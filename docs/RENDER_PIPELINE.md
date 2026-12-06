@@ -1004,3 +1004,93 @@ SH остаётся L1, APV L2. Debug history показывает реальн�
 Приёмка: directional_sh_trace_smoke (все divisor/rays, spatial off,
 intensity, trace distance, APV toggle, 10 debug views, mode release)
 и тесты world prefs, debug IDs, UI layout.
+
+
+## Directional SH GI — этап 10 (оптимизация и приёмка)
+
+Оптимизации без дополнительных RT/стадий и без изменения единиц SH:
+
+- `proxy_trace_id_bounded` ограничивает slab traversal и пересечения
+  диапазоном луча до вычисления нормали/материала. Старый unbounded wrapper
+  остаётся для RGB GI, SSR и PT. Исправлен адрес OBB inverse matrix в
+  `hit_proxies_bounded`: индекс бокса = global ID − num_spheres.
+  Back-facing солнечный вклад не запускает NEE shadow BVH.
+- `trace_gi_ray`: sky вычисляется только на miss; GiRays debug не запускает
+  transport. Screen hit, proxy hit, sky miss сохраняют прежний контракт.
+- Temporal: сначала проверка L00 (не читаем остальные bands для invalid);
+  `history_energy_scale` пропускает выборку четырёх соседей, если
+  history_luma <= max(0.05, 2 * center_luma). Это точный early-out:
+  полный upper bound не может быть ниже этой величины.
+- Общий SH gather использует четыре явных vec3 аккумулятора вместо
+  динамически индексируемого массива, одни веса для всех bands. Signed HDR
+  и confidence/coverage сохраняются. GI apply читает scene пиксель через
+  textureLoad (одинаковый internal extent), при intensity=0 пропускает
+  diffuse gather. Первоначальные дополнительные ветки в full-res gather
+  отклонены по A/B: ухудшали apply.
+- RGB history copy не выполняется при gi_accum_enabled=false / gi_enabled=false;
+  ключ сброса предотвращает чтение устаревшей истории после включения.
+  SH temporal/geometry commit сохраняется, нужен spatial и downstream.
+- В ключ GI добавлены ambient_sky, ambient_ground, sky env key и intensity.
+  Движение камеры SH по-прежнему репроецируется. Изменение окружения
+  сбрасывает историю, а не оставляет её старое освещение.
+
+### Измерения
+
+Headless DEBUG (dev profile optimized+debuginfo), RTX 4070 Ti / Vulkan,
+1920×1080, render_scale=1, TAA off, temporal on, 12 warmup + 2
+timestamp latency + 24 кадра. Камера Cornell фиксирована (0,2.1,6.8),
+Sponza — камера загрузки сцены. Между кадрами wait для timestamp/readiness.
+Одна выборка до (master 3d10ee6d) и финальная после; это не гарантия
+интерактивного FPS, число может варьировать при изменении нагрузки/драйвера.
+
+Сумма GPU timestamps четырёх GI-проходов (мс): trace + temporal + spatial
++ apply; не включает отдельные texture copies, остальные стадии и CPU.
+
+| Quality (divisor/rays/spatial) | Cornell до | Cornell после | Sponza до | Sponza после |
+|---|---:|---:|---:|---:|
+| 8/1/on | 0.3715 | 0.3372 | 0.3710 | 0.3549 |
+| 4/1/on | 0.4907 | 0.4536 | 0.4830 | 0.4652 |
+| 4/1/off | 0.4622 | 0.4224 | 0.4536 | 0.4134 |
+| 4/2/on | 0.5977 | 0.5587 | 0.5548 | 0.5075 |
+| 2/1/on | 0.9431 | 0.9401 | 0.8743 | 0.8668 |
+
+При 4/1/on temporal Cornell 0.0601→0.0506, Sponza 0.0564→0.0369.
+Полный timed GPU frame Sponza 6.6495→6.8549 мс; синхронный wall
+11.5937→12.4322 мс. Ускорение всего кадра НЕ доказано. Настройка
+для целевых 120 FPS — 1/4 + 1 ray, но реальный интерактивный profiler
+и CPU/GPU queue overlap определяют итог. Full-res GI не бенчмаркировался
+на 1080p; функциональный Full/8 rays проверен при 320×192.
+
+Повторяемый CSV benchmark (из корня репозитория):
+
+```powershell
+cargo run -p graphon_app --bin directional_gi_perf_smoke
+cargo run -p graphon_app --bin directional_gi_perf_smoke -- assets/scenes/test_sponza.ges 1920 1080
+```
+
+Можно передать другую .ges и размеры окна. Benchmark использует
+TIMESTAMP_QUERY; отсутствие поддержки или пропажа таймингов — fail,
+не фиктивные нули. Frame wall включает submit/wait и не равен FPS редактора.
+
+### Тестовые сцены и регрессии
+
+`assets/scenes/directional_gi_cornell.ges`: открытая Cornell-style комната,
+красная/зелёная стены, два блока, 6 см перегородка, точечный свет.
+`directional_sh_trace_smoke` рендерит её с day/night reset, процедурной
+brick-bevel normal map и normal+albedo decal (детерминированные
+GPU readbacks). Отдельная mixed sphere/OBB fixture проверяет 8 случаев,
+в том числе exact range, nearest, 6 см occluder и shadow visibility.
+Существующие spatial/resolve fixtures проверяют no cross-ID/depth
+bleed, signed bands, нормали, металлическую поверхность и coverage.
+Движение камеры/объекта, disocclusion, APV overlapping/zero coverage,
+SG 5 новых + legacy nodes, все quality и debug views проверяются тем же
+smoke. Дополнительно `gi_accum_smoke`, `directional_sh_smoke`,
+`directional_sh_targets_smoke`, `cargo test -p graphon_render --lib`,
+DEBUG build, fmt, clippy.
+
+Ограничения: L1 однобонсный screen/proxy transport, процедурное sky
+fallback, baked APV статичен. Тест тонкой стены подтверждает proxy
+intersection и фильтры, но не гарантирует отсутствие всех screen-space
+light leaks. Количественный parity с эталонным path tracer не выполнен
+(см. memory/gi-pt-topic.md, дефект CPU RNG). UI FPS пользовательской сцены
+не измерялся; profiler остаётся следующим инструментом при оптимизации.

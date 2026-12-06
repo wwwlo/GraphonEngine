@@ -341,9 +341,9 @@ fn fs_gi_apply_directional(in: VsOut) -> @location(0) vec4f {
     let mode = i32(frame.params.y + 0.5);
     let debug_sh = mode >= 52 && mode <= 61;
     let debug_gi = mode == 15 || mode == 16 || debug_sh;
-    let color = textureSampleLevel(scene, linear_sampler, in.uv, 0).rgb;
     let dims = vec2i(textureDimensions(directional_depth));
     let pix = clamp(vec2i(in.pos.xy), vec2i(0), dims - 1);
+    let color = textureLoad(scene, pix, 0).rgb;
     let depth = textureLoad(directional_depth, pix, 0);
     if !(depth >= 0.0 && depth < 1.0) {
         return vec4f(select(color, vec3f(0.0), debug_gi), 1.0);
@@ -372,7 +372,7 @@ fn fs_gi_apply_directional(in: VsOut) -> @location(0) vec4f {
         return vec4f(gi_sh_debug(mode, gathered, world, n), 1.0);
     }
     var indirect = vec3f(0.0);
-    if frame.post.z > 0.5 && g2.r < 1.0 {
+    if frame.post.z > 0.5 && g2.r < 1.0 && frame.normals.w > 0.0 {
         let resolved = gi_sh_reconstruct(in.uv, linear_depth(depth), n, mask, mode == 16);
         let fallback = mix(frame.ambient_ground.rgb, frame.ambient_sky.rgb, n.y * 0.5 + 0.5) * SH_PI;
         var irradiance = select(fallback, resolved.irradiance, resolved.valid);

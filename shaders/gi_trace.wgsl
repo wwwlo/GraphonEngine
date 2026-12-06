@@ -295,22 +295,24 @@ fn trace_gi_ray(p_view: vec3f, n_world: vec3f, dir: vec3f) -> GiRayResult {
     // (зеркало pathtrace.wgsl), и только полный промах — небо.
     let max_distance = select(RAY_MAX, frame.normals.z, frame.output.w > 0.5);
     var hit = march_screen(p_view, dir_view, max_distance);
-    var raw_radiance = sky_radiance(dir, 0.0);
     if (hit.uv.x >= 0.0) {
         hit.source = HIT_SCREEN;
-        raw_radiance = textureSampleLevel(scene, linear_sampler, hit.uv, 0).rgb
+        let radiance = textureSampleLevel(scene, linear_sampler, hit.uv, 0).rgb
             * edge_fade(hit.uv, EDGE_FADE);
-    } else {
-        let ro = (frame.inv_view * vec4f(p_view, 1.0)).xyz + n_world * 0.01;
-        let rd = normalize((frame.inv_view * vec4f(dir_view, 0.0)).xyz);
-        let proxy = hit_proxies(ro, rd);
-        if (proxy.t > 0.0 && (frame.output.w < 0.5 || proxy.t <= max_distance)) {
-            hit.source = HIT_PROXY;
-            hit.dist = proxy.t;
-            raw_radiance = proxy_direct_light(proxy, ro + rd * proxy.t);
-        }
+        return GiRayResult(hit, radiance);
     }
-    return GiRayResult(hit, raw_radiance);
+    let ro = (frame.inv_view * vec4f(p_view, 1.0)).xyz + n_world * 0.01;
+    let rd = normalize((frame.inv_view * vec4f(dir_view, 0.0)).xyz);
+    // Prune distant BVH nodes BEFORE resolving normals/materials. RGB retains
+    // its original unbounded fallback; the SH path uses its trace range.
+    let proxy = hit_proxies_bounded(ro, rd, select(1e30, max_distance, frame.output.w > 0.5));
+    if proxy.t > 0.0 {
+        hit.source = HIT_PROXY;
+        hit.dist = proxy.t;
+        return GiRayResult(hit, proxy_direct_light(proxy, ro + rd * proxy.t));
+    }
+    // Sky transport is evaluated only on actual misses.
+    return GiRayResult(hit, sky_radiance(dir, 0.0));
 }
 
 @fragment
@@ -354,6 +356,7 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
     }
 
     let dir = hemisphere_direction(n_world, p_view);
+    if mode == 13 { return vec4f(0.5 + 0.5 * dir, 0.0); }
     let ray = trace_gi_ray(p_view, n_world, dir);
     let hit = ray.hit;
     let raw_radiance = ray.radiance;
@@ -362,9 +365,6 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
     // не попадает; смена debug-вью в любом случае меняет ключ сброса).
     if (mode == 12) {
         return vec4f(hit_viz(hit), 0.0);
-    }
-    if (mode == 13) {
-        return vec4f(0.5 + 0.5 * dir, 0.0);
     }
     if (mode == 14) {
         return vec4f(raw_radiance / (vec3f(1.0) + raw_radiance), 0.0); // Рейнхард-превью

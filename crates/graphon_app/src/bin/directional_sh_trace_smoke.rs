@@ -6,8 +6,12 @@
 mod graph;
 #[path = "directional_sh_trace_smoke/hybrid.rs"]
 mod hybrid;
+#[path = "directional_sh_trace_smoke/proxy.rs"]
+mod proxy;
 #[path = "directional_sh_trace_smoke/resolve.rs"]
 mod resolve;
+#[path = "directional_sh_trace_smoke/scene.rs"]
+mod scene;
 
 use glam::{Mat4, Vec3};
 use graphon_app::asset_ids::{AssetRegistry, ASSETS_ROOT};
@@ -511,6 +515,7 @@ fn main() {
     spatial_fixture(&device, &queue);
     resolve::fixture(&device, &queue);
     hybrid::fixture(&device, &queue);
+    proxy::fixture(&device, &queue);
     let mut renderer = Renderer::new(&device, FORMAT, SIZE, 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("SH trace smoke output"),
@@ -1050,6 +1055,7 @@ fn main() {
         instance.instance.material.shader = shader;
     }
     graph::scene(&device, &queue, &mut renderer, &mut world, draw);
+    scene::cornell(&device, &queue, &mut renderer, &reg, draw);
     world.gi_mode = GiMode::Off;
     render(&mut renderer, &world, DebugView::Final);
     assert!(renderer.readback_source(LABELS[0]).is_none(), "GI off");

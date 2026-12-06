@@ -33,8 +33,12 @@ struct ProxyHit {
 // не трассирует насквозь: стекло подсвечивается как обычная поверхность
 // своим direct_light.
 fn hit_proxies(ro: vec3f, rd: vec3f) -> ProxyHit {
+    return hit_proxies_bounded(ro, rd, 1e30);
+}
+
+fn hit_proxies_bounded(ro: vec3f, rd: vec3f, max_distance: f32) -> ProxyHit {
     var hit_id: u32;
-    let t = proxy_trace_id(ro, rd, &hit_id);
+    let t = proxy_trace_id_bounded(ro, rd, max_distance, &hit_id);
     if (t < 0.0) {
         return ProxyHit(-1.0, vec3f(0.0), vec3f(0.0), vec3f(0.0), 0u);
     }
@@ -53,8 +57,7 @@ fn hit_proxies(ro: vec3f, rd: vec3f) -> ProxyHit {
     }
 
     // OBB: нормаль — локальная ось входа (доминанта локальной точки).
-    let num_boxes = u32(header.y);
-    let base = 1u + num_spheres + hit_id * 4u;
+    let base = 1u + num_spheres + (hit_id - num_spheres) * 4u;
     let inv = mat4x4<f32>(proxies[base], proxies[base + 1u], proxies[base + 2u], proxies[base + 3u]);
     let lp = (inv * vec4f(p, 1.0)).xyz;
     var axis = 0u;
@@ -85,8 +88,9 @@ fn proxy_direct_light(hit: ProxyHit, surface: vec3f) -> vec3f {
 
     if (frame.sun_dir.w > 0.0) {
         let l = normalize(frame.sun_dir.xyz);
-        if (!proxy_visible(shadow_origin, l, 1e30)) {
-            let ndotl = max(dot(n, l), 0.0);
+        let ndotl = max(dot(n, l), 0.0);
+        // Back-facing surfaces cannot contribute, so skip the shadow BVH.
+        if (ndotl > 0.0 && !proxy_visible(shadow_origin, l, 1e30)) {
             result += (hit.albedo / PI) * frame.sun_color.rgb * frame.sun_dir.w * ndotl;
         }
     }

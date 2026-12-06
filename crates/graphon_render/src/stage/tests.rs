@@ -567,6 +567,12 @@ mod pt_scene_tests {
         let a = snap_with_cube(Mat4::IDENTITY);
         let mut b = snap_with_cube(Mat4::IDENTITY);
         let key = super::super::scene_keys::gi_sh_scene_key(&a);
+        let mut environment = snap_with_cube(Mat4::IDENTITY);
+        environment.ambient_sky += Vec3::splat(0.25);
+        assert_ne!(key, super::super::scene_keys::gi_sh_scene_key(&environment));
+        let mut environment = snap_with_cube(Mat4::IDENTITY);
+        environment.sky_env_intensity += 0.5;
+        assert_ne!(key, super::super::scene_keys::gi_sh_scene_key(&environment));
         b.camera.view = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0));
         b.camera.position += Vec3::ONE;
         assert_eq!(key, super::super::scene_keys::gi_sh_scene_key(&b));

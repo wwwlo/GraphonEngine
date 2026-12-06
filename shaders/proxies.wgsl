@@ -27,7 +27,7 @@
 
 // Ближайшее попадание луча (МИР) по прокси-BVH; t > 0.01, промах −1.
 // В *hit_id пишется id прокси — нормали и материалы считаются снаружи по id.
-fn proxy_trace_id(ro: vec3f, rd: vec3f, hit_id: ptr<function, u32>) -> f32 {
+fn proxy_trace_id_bounded(ro: vec3f, rd: vec3f, max_distance: f32, hit_id: ptr<function, u32>) -> f32 {
     var best_t = -1.0;
     *hit_id = 0u;
 
@@ -57,7 +57,7 @@ fn proxy_trace_id(ro: vec3f, rd: vec3f, hit_id: ptr<function, u32>) -> f32 {
 
         // Slab-тест узла против текущего best_t.
         var t_min = 0.0;
-        var t_max = select(best_t, 1e30, best_t < 0.0);
+        var t_max = select(best_t, max_distance, best_t < 0.0);
         var hit_aabb = true;
         for (var a = 0; a < 3; a++) {
             let t0 = (v0[a] - ro[a]) * inv_rd[a];
@@ -89,7 +89,7 @@ fn proxy_trace_id(ro: vec3f, rd: vec3f, hit_id: ptr<function, u32>) -> f32 {
                         continue;
                     }
                     let t = -b - sqrt(disc);
-                    if (t > 0.01 && (best_t < 0.0 || t < best_t)) {
+                    if (t > 0.01 && t <= max_distance && (best_t < 0.0 || t < best_t)) {
                         best_t = t;
                         *hit_id = id;
                     }
@@ -118,7 +118,7 @@ fn proxy_trace_id(ro: vec3f, rd: vec3f, hit_id: ptr<function, u32>) -> f32 {
                     }
                     if (ok && b_max >= max(b_min, 0.01)) {
                         let t = max(b_min, 0.01);
-                        if (best_t < 0.0 || t < best_t) {
+                        if (t <= max_distance && (best_t < 0.0 || t < best_t)) {
                             best_t = t;
                             *hit_id = id;
                         }
@@ -134,6 +134,11 @@ fn proxy_trace_id(ro: vec3f, rd: vec3f, hit_id: ptr<function, u32>) -> f32 {
         }
     }
     return best_t;
+}
+
+// Legacy SSR/PT/debug callers retain their unbounded traversal.
+fn proxy_trace_id(ro: vec3f, rd: vec3f, hit_id: ptr<function, u32>) -> f32 {
+    return proxy_trace_id_bounded(ro, rd, 1e30, hit_id);
 }
 
 // Старая сигнатура (GI/SSR-фолбэки): только дистанция.

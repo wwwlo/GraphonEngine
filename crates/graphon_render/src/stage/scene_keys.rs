@@ -94,6 +94,11 @@ fn gi_key(snapshot: &RenderSnapshot, reproject: bool) -> u64 {
         mix(&mut h, std::sync::Arc::as_ptr(volume) as u64);
     }
     mix(&mut h, snapshot.probe_gi as u64);
+    // Ambient and environment changes affect the scene radiance sampled by GI.
+    mix3(&mut h, snapshot.ambient_sky);
+    mix3(&mut h, snapshot.ambient_ground);
+    mix(&mut h, snapshot.sky_env.as_ref().map_or(0, |env| env.key));
+    mix(&mut h, snapshot.sky_env_intensity.to_bits() as u64);
     if let Some(sun) = &snapshot.sun {
         mix3(&mut h, sun.dir_to_light);
         mix3(&mut h, sun.color);

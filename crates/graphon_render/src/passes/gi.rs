@@ -79,13 +79,13 @@ pub fn run_trace(ctx: &mut FrameContext) {
         );
     }
 
-    // Временнóе накопление (accumulate_gi в gi_trace.wgsl): копия свежего
-    // кадра в историю для блендинга следующего. ¼-разрешение — копия
-    // копеечная, идёт всегда (при выключенном тогле шейдер пишет свежий
-    // сэмпл без блендинга, история просто не используется).
-    // GI-таргеты — ¼ от полного размера (развязаны от internal), берём
-    // фактические размеры текстуры: формула ¼-разрешения живёт только тут
-    // и в render_targets.rs.
+    // RGB history follows the actual GI texture extent.
+    // No consumer can read RGB history while accumulation is disabled.
+    // The scene key includes both flags, so re-enable always starts fresh.
+    // Directional SH's separate history/guide is still committed above.
+    if !ctx.snapshot.gi_accum_enabled || !ctx.snapshot.gi_enabled {
+        return;
+    }
     let size = (rt.gi_tex.width(), rt.gi_tex.height());
     ctx.encoder.copy_texture_to_texture(
         rt.gi_tex.as_image_copy(),

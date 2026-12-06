@@ -23,7 +23,11 @@ fn gi_sh_gather(uv: vec2f, z: f32, n: vec3f, mask: u32, nearest: bool) -> GiShGa
     let f = fract(coord);
 
     let tolerance = max(0.06, z * 0.04);
-    var sum: ShL1Irradiance;
+    // Explicit vector accumulators avoid dynamically indexed local arrays.
+    var sum_0 = vec3f(0.0);
+    var sum_y = vec3f(0.0);
+    var sum_z = vec3f(0.0);
+    var sum_x = vec3f(0.0);
     var total = 0.0;
     var confidence_sum = 0.0;
     var count_sum = 0.0;
@@ -47,10 +51,10 @@ fn gi_sh_gather(uv: vec2f, z: f32, n: vec3f, mask: u32, nearest: bool) -> GiShGa
             let bilinear = select(1.0 - f.x, f.x, x == 1) * select(1.0 - f.y, f.y, y == 1);
             let w = select(bilinear, 1.0, nearest) * (1.0 - dz) * (1.0 - dz)
                 * mix(0.1, 1.0, agreement * agreement) * mix(0.5, 1.0, packed.l1_y.a);
-            let sh = gi_sh_unpack(packed);
-            for (var i = 0u; i < 4u; i++) {
-                sum.coeff[i] += sh.coeff[i] * w;
-            }
+            sum_0 += packed.l00.rgb * w;
+            sum_y += packed.l1_y.rgb * w;
+            sum_z += packed.l1_z.rgb * w;
+            sum_x += packed.l1_x.rgb * w;
             total += w;
             confidence_sum += packed.l1_y.a * w;
             count_sum += packed.l00.a * w;
@@ -58,8 +62,9 @@ fn gi_sh_gather(uv: vec2f, z: f32, n: vec3f, mask: u32, nearest: bool) -> GiShGa
         }
     }
     if total > 1e-6 {
-        for (var i = 0u; i < 4u; i++) { sum.coeff[i] /= total; }
-        return GiShGather(sum, true, clamp(confidence_sum / total, 0.0, 1.0), count_sum / total, fresh_sum / total);
+        let inv = 1.0 / total;
+        let sh = ShL1Irradiance(array<vec3f,4>(sum_0 * inv, sum_y * inv, sum_z * inv, sum_x * inv));
+        return GiShGather(sh, true, clamp(confidence_sum / total, 0.0, 1.0), count_sum / total, fresh_sum / total);
     }
     var empty: GiShGather;
     return empty;

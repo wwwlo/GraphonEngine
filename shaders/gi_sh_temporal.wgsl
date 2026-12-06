@@ -37,8 +37,8 @@ fn temporal_pack(sh: GiShMrt, geometry: vec4u) -> TemporalOut {
     return TemporalOut(sh.l00, sh.l1_y, sh.l1_z, sh.l1_x, geometry);
 }
 
-fn load_current(p: vec2i) -> GiShMrt {
-    return GiShMrt(textureLoad(current_l00, p, 0), textureLoad(current_y, p, 0),
+fn load_current(p: vec2i, l00: vec4f) -> GiShMrt {
+    return GiShMrt(l00, textureLoad(current_y, p, 0),
         textureLoad(current_z, p, 0), textureLoad(current_x, p, 0));
 }
 
@@ -66,6 +66,11 @@ fn history_energy_scale(p: vec2i, dims: vec2i, full: vec2i, depth: f32,
     normal: vec3f, mask: u32, current: GiShMrt, history: GiShMrt) -> f32 {
     let offsets = array<vec2i, 4>(vec2i(-1, 0), vec2i(1, 0), vec2i(0, -1), vec2i(0, 1));
     let center = sh_luma(current.l00.rgb);
+    let history_luma = sh_luma(history.l00.rgb);
+    // The local clamp upper bound is always >= max(0.05, 2*center).
+    // If already inside it, neighbor depth/normal/mask reads cannot change
+    // the result. Preserve the exact old estimator, especially dark taps.
+    if history_luma <= max(0.05, center * 2.0) { return 1.0; }
     var sum = center;
     var sum_sq = center * center;
     var count = 1.0;
@@ -89,7 +94,7 @@ fn history_energy_scale(p: vec2i, dims: vec2i, full: vec2i, depth: f32,
     let mean = sum / count;
     let sigma = sqrt(max(0.0, sum_sq / count - mean * mean));
     let upper = max(0.05, max(center * 2.0, mean * 2.0 + 3.0 * sigma));
-    return min(1.0, upper / max(sh_luma(history.l00.rgb), 1e-5));
+    return min(1.0, upper / max(history_luma, 1e-5));
 }
 
 @fragment
@@ -97,7 +102,9 @@ fn fs_gi_sh_temporal(in: VsOut) -> TemporalOut {
     var empty: TemporalOut;
     let dims = vec2i(textureDimensions(current_l00));
     let p = clamp(vec2i(in.uv * vec2f(dims)), vec2i(0), dims - 1);
-    let current = load_current(p);
+    let l00 = textureLoad(current_l00, p, 0);
+    if !gi_sh_l00_valid(l00) { return empty; }
+    let current = load_current(p, l00);
     if !gi_sh_valid(current) { return empty; }
     let full = vec2i(textureDimensions(g_depth));
     let px = surface_pixel(p, dims, full);

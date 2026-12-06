@@ -28,9 +28,12 @@ fn gi_sh_unpack(packed: GiShMrt) -> ShL1Irradiance {
 // Shared finite-value and metadata guard for temporal/spatial SH consumers.
 const SH_HISTORY_MAX: f32 = 32.0;
 
+fn gi_sh_l00_valid(l00: vec4f) -> bool {
+    return l00.a >= 1.0 && l00.a <= SH_HISTORY_MAX && all(abs(l00) <= vec4f(65504.0));
+}
+
 fn gi_sh_valid(s: GiShMrt) -> bool {
-    return s.l00.a >= 1.0 && s.l00.a <= SH_HISTORY_MAX
-        && all(abs(s.l00) <= vec4f(65504.0))
+    return gi_sh_l00_valid(s.l00)
         && all(abs(s.l1_y) <= vec4f(65504.0))
         && all(abs(s.l1_z) <= vec4f(65504.0))
         && all(abs(s.l1_x) <= vec4f(65504.0))

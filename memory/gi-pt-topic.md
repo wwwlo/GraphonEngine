@@ -12,13 +12,13 @@ metadata:
 Сжато 2026-11-29; старые исследования и повторные диагнозы удалены. Аудит фазы 4 — 2026-12-03.
 
 ## Контракты
-- APV этапы 1–4 реализованы; направления — SSRTGI+probe fallback, sky occlusion для day cycle, incremental rebake. Bake фиксирует мгновенный свет: анимированные огни требуют rebake. Вне volume probe contribution = 0 by design.
-- `gi_enabled` = SSRTGI|ProbeVolume, `indirect_enabled` только Webray. `path_trace` активен для PT/indirect view/Webray; при выключенном Webray вклад нулевой, но depth/id history copies сохраняются для чистого включения.
+- APV этапы 1–4 реализованы; гибрид Directional SH L1 + APV реализован. Открыто: sky occlusion для day cycle, incremental rebake. Bake фиксирует мгновенный свет: анимированные огни требуют rebake. Вне volume probe contribution = 0 by design.
+- `gi_enabled` = SSRTGI|DirectionalSh|ProbeVolume, `indirect_enabled` только Webray. `path_trace` активен для PT/indirect view/Webray; при выключенном Webray вклад нулевой, но depth/id history copies сохраняются для чистого включения.
 - `indirect` в cull buffer означает indirect draws, не Webray GI.
 - Ранний выход `fs_gi_trace` по disabled добавлен 11-19, запись была uncommitted; debug views 11–14 сохраняют march, остальные пишут 0. `gi_scene_key` включает enabled, поэтому выключенная history не протекает.
 - Temporal stage нельзя просто skip, если downstream читает history: использовать identity/copy или weight. Toggle изменений должен `world.touch()`.
 - k-OBB proxies реализованы `cd68fb5`; PT denoise off убирает 6 dispatches.
-- Основной GI-апсемпл — `gi_apply.wgsl::gi_filter`: 3×3 cross-bilateral по depth+normal+SSAO, радиус зависит от roughness. SG surface-путь использует упрощённый depth-only фильтр, Webray `indirect_apply` — обычный bilinear. Функционального GPU-теста против протечек через силуэты нет.
+- Основной GI-апсемпл — `gi_apply.wgsl::gi_filter`: 3×3 cross-bilateral по depth+normal+SSAO, радиус зависит от roughness. SG surface-путь использует упрощённый depth-only фильтр, Webray `indirect_apply` — обычный bilinear. Для Directional SH есть GPU fixtures на cross-ID/depth/normal rejection и тонкий proxy-окклюдер; это не гарантия отсутствия screen-space light leaks.
 - Текущий GI fallback: экранный hit читает scene LightBuffer; screen miss трассирует BVH аналитических ground/sphere/k-OBB proxies и шейдит hit через `proxy_direct_light` (NEE солнца/огней + ambient); полный miss получает процедурное небо. Старое проецирование proxy-hit обратно на экран удалено `474ab1f`, потому что читало радианс чужого пикселя. Формулировка `docs/RENDER_PIPELINE.md` фазы 4 про reprojection — историческая, не текущий контракт.
 - CPU `--bin pathtrace` — генератор PNG для захардкоженной сцены 640×360, 16 spp, 4 bounce, а не loader `.ges` и не автоматический parity-harness.
 
@@ -27,3 +27,10 @@ metadata:
 - Падение после перевода APV bake в thread (11-05): нужны момент и хвост консоли. Гипотеза TDR; кандидат — chunk dispatch ~4k probes + poll. Временный обход: 64 rays/density 1/exclusion. Не объявлять причину без новых данных.
 - Shadow acne fix `n·sign(n·l)·2·texel` в `march_cascade` был uncommitted — сверить git.
 - Оптимизация/качество APV не начаты без отдельного выбора; probe pulse не считать живым освещением.
+
+## Directional SH GI (2026-12-06)
+- Этапы 1–10 реализованы. L1 world-space, подписанные RGBA16F planes [L00,Y,Z,X], E в физических единицах, /π один раз при diffuse BRDF. APV L2 смешивается по coverage/confidence, не суммируется. Legacy RGB E/π остаётся совместимым.
+- Current/History/Filtered, geometry guide, temporal reprojection с motion/depth/normal/ID, cap 32 effective samples, spatial 3×3, full-res 2×2 edge-aware gather. Camera motion не сбрасывает SH; cut, mode/quality/scene/light/environment изменения сбрасывают. Debug 52–61. Shader Graph nodes работают в late deferred replace, без двойного GI.
+- Режим `Directional SH L1` в editor prefs, default 1/4 + 1 ray, quality 1/8..Full и 1/2/4/8 rays, temporal/spatial/hybrid toggles. `GRAPHON_GI_MODE=directional_sh`.
+- Этап 10: bounded BVH, OBB offset fix, lazy sky, exact temporal early-out, unrolled gather, RGB copy gate. GPU benchmark: `cargo run -p graphon_app --bin directional_gi_perf_smoke` (Cornell), или `-- assets/scenes/test_sponza.ges 1920 1080`. RTX 4070 Ti, 1/4/1 ray: GI timed sum Cornell 0.4907→0.4536 ms, Sponza 0.4830→0.4652 ms; полный FPS не подтверждён. Подробности и caveats в docs/RENDER_PIPELINE.md.
+- Регрессии: `directional_sh_trace_smoke`, `directional_sh_smoke`, `directional_sh_targets_smoke`, `gi_accum_smoke`. Cornell day/night, synthetic brick normal map, decal, thin-wall proxy, camera/object motion, overlapping APV, SG/debug/quality. CPU PT parity всё ещё открыт.

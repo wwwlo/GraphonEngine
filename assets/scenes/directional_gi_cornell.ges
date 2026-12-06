@@ -1,0 +1,131 @@
+scene:
+  version: 1
+  name: Directional GI Cornell test
+settings:
+  camera:
+    orbit_radius: 8.0
+    height: 2.8
+    target: [0.0, 1.8, 0.0]
+  sun:
+    dir: [0.5, 0.9, 0.2]
+    color: [1.0, 1.0, 1.0]
+    intensity: 0.0
+  ambient:
+    sky: [0.01, 0.012, 0.02]
+    sky_gain: 1.0
+    ground: [0.006, 0.004, 0.003]
+    ground_gain: 1.0
+nodes:
+- id: 1
+  name: Floor
+  kind: mesh
+  transform:
+    pos: [0, -0.1, 0]
+    scale: [6, 0.2, 6]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.75, 0.75, 0.75]
+      roughness: 0.85
+      metalness: 0.0
+- id: 2
+  name: Ceiling
+  kind: mesh
+  transform:
+    pos: [0, 4.1, 0]
+    scale: [6, 0.2, 6]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.75, 0.75, 0.75]
+      roughness: 0.85
+      metalness: 0.0
+- id: 3
+  name: Back
+  kind: mesh
+  transform:
+    pos: [0, 2, -3]
+    scale: [6, 4, 0.2]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.75, 0.75, 0.75]
+      roughness: 0.85
+      metalness: 0.0
+- id: 4
+  name: Red wall
+  kind: mesh
+  transform:
+    pos: [-3, 2, 0]
+    scale: [0.2, 4, 6]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.8, 0.05, 0.04]
+      roughness: 0.85
+      metalness: 0.0
+- id: 5
+  name: Green wall
+  kind: mesh
+  transform:
+    pos: [3, 2, 0]
+    scale: [0.2, 4, 6]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.05, 0.65, 0.08]
+      roughness: 0.85
+      metalness: 0.0
+- id: 6
+  name: White block
+  kind: mesh
+  transform:
+    pos: [-1.2, 0.65, -0.7]
+    scale: [1.3, 1.3, 1.3]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.75, 0.75, 0.75]
+      roughness: 0.85
+      metalness: 0.0
+- id: 7
+  name: Tall block
+  kind: mesh
+  transform:
+    pos: [1.1, 1, -1.2]
+    scale: [1, 2, 1.1]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.75, 0.75, 0.75]
+      roughness: 0.85
+      metalness: 0.0
+- id: 8
+  name: Thin divider
+  kind: mesh
+  transform:
+    pos: [0, 0.75, 0.9]
+    scale: [0.06, 1.5, 1.8]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.8, 0.8, 0.8]
+      roughness: 0.85
+      metalness: 0.0
+- id: 9
+  name: Ceiling point light
+  kind: light
+  transform:
+    pos: [0.0, 3.65, 0.0]
+  light:
+    color: [1.0, 0.95, 0.85]
+    intensity: 18.0
+    radius: 8.0
