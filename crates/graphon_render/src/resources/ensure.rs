@@ -4937,11 +4937,22 @@ impl FrameResources {
             self.data_textures_uploaded = 0;
             self.data_texture_gens.clear();
             self.material_data_tex_layers = capacity;
+            grown_color = true;
         }
         if grown_color {
             // Клоны view'ов — нельзя заём &self при пересборке группы.
             let color_view = self.material_tex_view.clone();
             let data_view = self.material_data_tex_view.clone();
+            self.frame_group_compute = Self::build_frame_compute_group(
+                device,
+                &self.bgl_frame_compute,
+                &self.frame_buffer,
+                &self.lights_buffer,
+                &self.post_params_buffer,
+                &color_view,
+                &data_view,
+                &self.material_sampler,
+            );
             self.frame_group = Self::build_frame_group(
                 device,
                 &self.bgl_frame,

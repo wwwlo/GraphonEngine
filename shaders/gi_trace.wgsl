@@ -256,6 +256,14 @@ fn proxy_scene_viz(uv: vec2f) -> vec3f {
     );
     let rd = normalize((frame.inv_view * vec4f(frustum_ray_view(uv), 0.0)).xyz);
     let sky = sky_radiance(rd, 0.0) * 0.35;
+    if (rt_enabled()) {
+        let hit=trace_surface(rt_ray(ro,rd,1e30,RT_GEOMETRY_MASK));
+        if (hit.t<=0.0) { return sky; }
+        // Stable primitive/object debug colors; actual geometry and normals.
+        let id=hit.object_id.x ^ (hit.object_id.y*1664525u) ^ (hit.primitive*1013904223u);
+        let hue=fract(vec3f(f32(id & 65535u))*vec3f(0.618034,0.381966,0.754878));
+        return mix(0.3*hit.albedo+0.4*hue+0.3*(hit.normal*0.5+0.5),sky,clamp(hit.t/80.0,0.0,0.85));
+    }
     let hit = hit_proxies(ro, rd);
     if (hit.t <= 0.0) {
         return sky;

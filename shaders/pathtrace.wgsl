@@ -32,10 +32,10 @@
 // финал, для прямого сравнения с финальным кадром и reference.png.
 
 #import "common.wgsl"
-#import "proxies.wgsl"
+#import "triangle_query.wgsl"
 
 // Огни — та же uniform-раскладка, что в light.wgsl (group 0, bgl_frame_compute).
-@group(0) @binding(1) var<uniform> point_lights: array<PointLight, 32>;
+// point_lights is supplied by the shared triangle/proxy shading module.
 
 // История RGB-сэмплов (rgb = сумма, a = счётчик). Ping-pong: кадр читает
 // историю из `accum` (прошлый кадр) и пишет результат в `accum_out` — иначе
@@ -112,7 +112,7 @@ const PT_WORKGROUP: u32 = 8u;
 const PT_TEMPORAL_NORMAL_MIN: f32 = 0.8;
 // Первичный луч + бонсы (стекло съедает 2 на вход/выход + Шлик-отражения).
 const MAX_BOUNCES: u32 = 4u;
-const PI: f32 = 3.14159265;
+// PI is supplied by proxy_shading.wgsl.
 // Длина истории для «быстрых» пикселей (Frames By Velocity): число
 // `frame_count_grazing` временного фильтра непрямого Unigine.
 const PT_FAST_FRAMES: f32 = 4.0;
@@ -298,7 +298,59 @@ fn direct_light(hit: PtHit, surface: vec3f) -> vec3f {
     return result;
 }
 
+// Triangle transport uses the same scene/material API as GI and SSR.
+// Face orientation is retained separately from the face-forward normal for IOR.
+fn trace_triangle_path(ro0: vec3f, rd0: vec3f, state: ptr<function,u32>, budget:u32,
+                       sun_scale:f32, initial_width:f32) -> vec3f {
+    let projection=frame.view_proj*frame.inv_view;
+    let spread=1.0/max(1.0,abs(projection[1].y)*frame.viewport.y);
+    var ray=Ray(ro0,normalize(rd0),RT_MIN_T,1e30,RT_GEOMETRY_MASK,initial_width,spread);
+    var throughput=vec3f(1.0);
+    var radiance=vec3f(0.0);
+    for (var bounce=0u; bounce<=budget; bounce+=1u) {
+        let hit=trace_surface(ray);
+        if (hit.t<=0.0) {
+            radiance+=throughput*sky_radiance(ray.direction,sun_scale);
+            break;
+        }
+        let surface=ray.origin+ray.direction*hit.t;
+        var direction=ray.direction;
+        if (hit.transmission>0.5) {
+            let ior=max(hit.ior,1.0001);
+            let eta=select(ior,1.0/ior,hit.front_face);
+            let n=hit.geometric_normal;
+            let cosine=clamp(dot(-ray.direction,n),0.0,1.0);
+            let sine=sqrt(max(0.0,1.0-cosine*cosine));
+            if (eta*sine>1.0 || schlick_reflectance(cosine,eta)>random_float(state)) {
+                direction=reflect(ray.direction,n);
+            } else {
+                direction=dielectric_refract(ray.direction,n,eta);
+            }
+            radiance+=throughput*hit.emissive;
+        } else {
+            radiance+=throughput*rt_direct_light(hit,surface);
+            if (hit.shading_model>=1.5) { break; }
+            throughput*=hit.albedo;
+            if (hit.metallic>0.5) {
+                direction=normalize(reflect(ray.direction,hit.normal)+hit.roughness*random_unit_vector(state));
+                if (dot(direction,hit.geometric_normal)<=0.0) { break; }
+            } else {
+                direction=cosine_hemisphere(hit.normal,state);
+                if (dot(direction,hit.geometric_normal)<=0.0) { break; }
+            }
+        }
+        let offset=select(-1.0,1.0,dot(direction,hit.geometric_normal)>=0.0);
+        ray.origin=surface+hit.geometric_normal*(0.001*offset);
+        ray.direction=normalize(direction);
+        ray.cone_width=hit.cone_width;
+        ray.cone_spread=max(ray.cone_spread,0.25*hit.roughness);
+        if (max(throughput.x,max(throughput.y,throughput.z))<0.01) { break; }
+    }
+    return radiance;
+}
+
 fn trace_path(ro0: vec3f, rd0: vec3f, state: ptr<function, u32>) -> vec3f {
+    if (rt_enabled()) { return trace_triangle_path(ro0,rd0,state,MAX_BOUNCES,frame.sun_dir.w*0.2,0.0); }
     var ro = ro0;
     var rd = rd0;
     var throughput = vec3f(1.0);
@@ -381,6 +433,11 @@ fn indirect_term(pos: vec3f, n: vec3f, albedo: vec3f, state: ptr<function, u32>)
 // Трасса с ограниченным бюджетом бонсов (indirect-ветка не должна сходить
 // с ума по цене — ядро то же, что у камеры).
 fn trace_path_budget(ro0: vec3f, rd0: vec3f, state: ptr<function, u32>, budget: u32) -> vec3f {
+    if (rt_enabled()) {
+        let projection=frame.view_proj*frame.inv_view;
+        let width=abs((frame.view*vec4f(ro0,1.0)).z)/max(1.0,abs(projection[1].y)*frame.viewport.y);
+        return trace_triangle_path(ro0,rd0,state,budget,0.0,width);
+    }
     var ro = ro0;
     var rd = rd0;
     var throughput = vec3f(1.0);

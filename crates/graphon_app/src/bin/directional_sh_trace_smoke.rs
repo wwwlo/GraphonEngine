@@ -1063,6 +1063,33 @@ fn main() {
     }
     graph::scene(&device, &queue, &mut renderer, &mut world, draw);
     scene::cornell(&device, &queue, &mut renderer, &reg, draw);
+    // Exercise the real render passes, not only the isolated ray query kernel.
+    let mut trace_snapshot = world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 80.0);
+    trace_snapshot.gi_enabled = false;
+    trace_snapshot.directional_gi_enabled = false;
+    trace_snapshot.pt_denoise_enabled = false;
+    trace_snapshot.pt_accum_enabled = false;
+    trace_snapshot.ssr_enabled = false;
+    trace_snapshot.indirect_enabled = false;
+    trace_snapshot.debug_view = DebugView::PathTrace;
+    draw(&mut renderer, &trace_snapshot);
+    let (tex, _, _) = renderer.readback_source("pt display").unwrap();
+    let pixels = read_half(&device, &queue, &tex);
+    assert!(pixels.iter().flatten().all(|v| v.is_finite()));
+    assert!(pixels.iter().any(|p| p[..3].iter().any(|v| *v > 0.001)));
+    trace_snapshot.debug_view = DebugView::Ssr;
+    trace_snapshot.ssr_enabled = true;
+    trace_snapshot.ssr_roughness_threshold = 1.0;
+    draw(&mut renderer, &trace_snapshot);
+    let (tex, _, _) = renderer.readback_source("reflect").unwrap();
+    let pixels = read_half(&device, &queue, &tex);
+    assert!(pixels.iter().flatten().all(|v| v.is_finite()));
+    assert!(pixels.iter().any(|p| p[..3].iter().any(|v| *v > 0.001)));
+    println!(
+        "PT and SSR render-pass readback: PASS ({:?})",
+        trace_snapshot.ray_backend.resolved()
+    );
+
     world.gi_mode = GiMode::Off;
     render(&mut renderer, &world, DebugView::Final);
     assert!(renderer.readback_source(LABELS[0]).is_none(), "GI off");

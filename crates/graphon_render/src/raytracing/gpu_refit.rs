@@ -158,7 +158,13 @@ impl GpuBlasRefit {
                     },
                 ],
             });
-            Self::dispatch(device, encoder, &self.skin_pipeline, &group, 1);
+            Self::dispatch(
+                device,
+                encoder,
+                &self.skin_pipeline,
+                &group,
+                job[2].div_ceil(64) as usize,
+            );
         }
     }
 }

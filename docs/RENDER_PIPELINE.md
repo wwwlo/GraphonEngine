@@ -1104,5 +1104,9 @@ units and temporal/spatial targets remain unchanged; actual triangle misses
 sample the sky rather than approximate boxes. The renderer caches local
 BLAS geometry, updates world-space TLAS bounds and uploads only the dynamic
 region when the static layout is unchanged. The proxy mode remains the
-compatibility default, and SSR/PT are unchanged. See [RAY_TRACING.md](RAY_TRACING.md)
-for the arena, query API, material evaluation, tests and remaining limitations.
+compatibility default. The shared triangle queries now also serve SSR
+fallback and Webray/PT. The editor persists the backend choice; the legacy
+environment variable overrides it for tests. Hardware BLAS/TLAS queries
+are validated in a separate experimental smoke, not yet in the live render
+passes. See [RAY_TRACING.md](RAY_TRACING.md) for the arena, query API,
+material evaluation, tests and remaining limitations.

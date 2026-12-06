@@ -1160,8 +1160,7 @@ impl Renderer {
         self.last_prep_breakdown.gi_proxy_bytes = self.gi_proxy_cache.byte_len;
         if gi_needed {
             let key_start = Instant::now();
-            let triangle_enabled = crate::raytracing::RayTracingBackend::requested()
-                == crate::raytracing::RayTracingBackend::SoftwareTriangles;
+            let triangle_enabled = snapshot.ray_backend.uses_triangles();
             let key =
                 crate::raytracing::scene_key(snapshot, gi_proxy_key(snapshot), triangle_enabled);
             self.last_prep_breakdown.gi_key_ms = key_start.elapsed().as_secs_f32() * 1000.0;

@@ -222,7 +222,7 @@ pub(super) fn bgl_frame_entries() -> Vec<BindGroupLayoutEntry> {
 }
 /// `bgl frame compute` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_frame_compute_entries() -> Vec<BindGroupLayoutEntry> {
-    vec![
+    let mut entries = vec![
         BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -253,7 +253,19 @@ pub(super) fn bgl_frame_compute_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
-    ]
+    ];
+    // Share material textures with the software triangle consumers (SSR/PT).
+    entries.extend(
+        bgl_frame_entries()
+            .into_iter()
+            .filter(|e| matches!(e.binding, 3 | 4 | 6))
+            .map(|mut e| {
+                e.visibility = wgpu::ShaderStages::COMPUTE;
+                e
+            }),
+    );
+    entries.sort_by_key(|e| e.binding);
+    entries
 }
 /// `bgl geometry` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_geometry_entries() -> Vec<BindGroupLayoutEntry> {
@@ -2559,7 +2571,7 @@ mod tests {
     /// сознательная правка биндингов, а не случайность.
     const EXPECTED_COUNTS: &[(&str, usize)] = &[
         ("bgl_frame", 8),
-        ("bgl_frame_compute", 3),
+        ("bgl_frame_compute", 6),
         ("bgl_geometry", 4),
         (
             "bgl_geometry_sg",

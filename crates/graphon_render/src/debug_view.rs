@@ -589,7 +589,7 @@ impl DebugView {
             DebugView::GiScene => "GI: сырой радианс попадания",
             DebugView::GiIndirect => "GI: изолированный вклад (×2)",
             DebugView::GiRaw => "GI: вклад без 3×3-фильтра",
-            DebugView::GiProxy => "GI: прокси-сцена (k-OBB объёмы)",
+            DebugView::GiProxy => "RT: геометрия (Proxy / Triangles)",
             DebugView::GiShL0 => "SH: L0",
             DebugView::GiShX => "SH: L1 X (signed)",
             DebugView::GiShY => "SH: L1 Y (signed)",

@@ -1117,6 +1117,7 @@ pub struct RenderSnapshot {
     pub gi_accum_enabled: bool,
     pub directional_gi_enabled: bool,
     pub directional_gi: DirectionalGiSettings,
+    pub ray_backend: crate::raytracing::RayTracingBackend,
     /// Полный сброс накопителя при смене GI-режима (indirect_enabled меняется).
     /// Дефолт вкл: ключ сцены геометрию GI не видит, без сброса старый
     /// webray-радианс EMA-тает до сотен кадров (остаточное изображение).

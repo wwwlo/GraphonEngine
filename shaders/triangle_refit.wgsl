@@ -65,11 +65,10 @@ fn skin_joint(base:u32,index:u32)->mat4x4f {
 fn skin_vertices(@builtin(workgroup_id) group:vec3u,
                  @builtin(local_invocation_index) lane:u32,
                  @builtin(num_workgroups) grid:vec3u) {
-    let index=group.x+group.y*grid.x;
-    if (index>=arrayLength(&jobs)){return;}
-    let job=jobs[index];
+    let job=jobs[0];
     let palette=skin_data[job.w].x;
-    for (var v=lane;v<job.z;v+=64u) {
+    let v=(group.x+group.y*grid.x)*64u+lane;
+    if (v<job.z) {
         let j=skin_data[job.w+1u+v*2u];
         let w=bitcast<vec4f>(skin_data[job.w+2u+v*2u]);
         let m=skin_joint(palette,j.x)*w.x+skin_joint(palette,j.y)*w.y+

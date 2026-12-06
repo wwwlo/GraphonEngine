@@ -48,6 +48,7 @@ struct TriangleHit {
     custom_diffuse: vec3f,
     cone_width: f32,
     cone_spread: f32,
+    front_face: bool,
 }
 
 fn rt_base() -> u32 {
@@ -354,6 +355,11 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
             let c = proxies[base+tri.z];
             let tuv = rt_triangle(lo,ld,a.xyz,b.xyz,c.xyz,ray.t_min,best);
             if (tuv.x <= 0.0) { continue; }
+            // Opaque visibility queries need no UV, material or cone evaluation.
+            if (any_hit && pbr.z <= 0.0 && (flags.y & 4u) == 0u) {
+                hit.t=tuv.x;
+                return hit;
+            }
             let bary = vec3f(1.0-tuv.y-tuv.z,tuv.y,tuv.z);
             let na = proxies[base+tri.x+1u];
             let nb = proxies[base+tri.y+1u];
@@ -361,9 +367,14 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
             let uv = vec2f(dot(vec3f(a.w,b.w,c.w),bary),dot(vec3f(na.w,nb.w,nc.w),bary));
             let color = rt_interpolate(proxies[base+tri.x+3u],proxies[base+tri.y+3u],proxies[base+tri.z+3u],bary);
             var tex = vec4f(1.0);
-            let footprint = rt_uv_footprint(ray,tuv.x,inv,a.xyz,b.xyz,c.xyz,vec2f(a.w,na.w),vec2f(b.w,nb.w),vec2f(c.w,nc.w));
-            let color_lod=rt_color_lod(footprint);
-            let data_lod=rt_data_lod(footprint);
+            var footprint=vec2f(0.0);
+            var color_lod=0.0;
+            var data_lod=0.0;
+            if (any(layers!=vec4u(0u)) || flags.z!=0u) {
+                footprint=rt_uv_footprint(ray,tuv.x,inv,a.xyz,b.xyz,c.xyz,vec2f(a.w,na.w),vec2f(b.w,nb.w),vec2f(c.w,nc.w));
+                color_lod=rt_color_lod(footprint);
+                if (!any_hit) { data_lod=rt_data_lod(footprint); }
+            }
             let raw_n=na.xyz*bary.x+nb.xyz*bary.y+nc.xyz*bary.z;
             let world_n=(transpose(inv)*vec4f(raw_n,0.0)).xyz;
             let safe_n=select(vec3f(0.0,1.0,0.0),normalize(world_n),dot(world_n,world_n)>1e-20);
@@ -395,7 +406,10 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
             hit.t = best;
             if (any_hit) { return hit; }
             var gn = normalize((transpose(inv)*vec4f(cross(b.xyz-a.xyz,c.xyz-a.xyz),0.0)).xyz);
-            if (dot(gn,rd) > 0.0) { gn = -gn; }
+            // Local winding is preserved by inverse transpose. Negative model
+            // scales mirror both winding and the rasterizer's front-face convention.
+            hit.front_face = dot(gn,rd) <= 0.0;
+            if (!hit.front_face) { gn = -gn; }
             let local_n = na.xyz*bary.x+nb.xyz*bary.y+nc.xyz*bary.z;
             var sn = gn;
             if (dot(local_n,local_n) > 1e-12) {

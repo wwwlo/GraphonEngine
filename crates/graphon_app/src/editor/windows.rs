@@ -625,6 +625,19 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                         }
                     });
             });
+            ui.horizontal(|ui| {
+                ui.label("Ray tracing backend");
+                egui::ComboBox::from_id_salt("ray_backend_settings")
+                    .selected_text(world.ray_backend.label())
+                    .show_ui(ui, |ui| {
+                        for backend in graphon_render::raytracing::RayTracingBackend::ALL {
+                            ui.selectable_value(&mut world.ray_backend, backend, backend.label());
+                        }
+                    });
+            });
+            if world.ray_backend.uses_triangles() {
+                ui.label("Software RT: GI / SSR / PT (экспериментально).");
+            }
             if world.gi_mode == crate::world::GiMode::DirectionalSh {
                 let quality = &mut world.directional_gi;
                 ui.horizontal(|ui| {
@@ -2817,6 +2830,7 @@ mod tests {
             "Масштаб рендера",
             "Нормали GBuffer",
             "Global Illumination",
+            "Ray tracing backend",
             "Directional SH L1",
             "SH-разрешение",
             "Лучей на тексель",
@@ -2868,6 +2882,7 @@ mod tests {
             "Масштаб рендера",
             "Нормали GBuffer",
             "Global Illumination",
+            "Ray tracing backend",
             "Directional SH L1",
             "SH-разрешение",
             "Лучей на тексель",

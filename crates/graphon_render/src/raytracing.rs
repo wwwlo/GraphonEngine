@@ -13,6 +13,7 @@ use crate::{
 
 mod gpu_build;
 mod gpu_refit;
+pub mod hardware;
 mod material_graph;
 pub use gpu_build::{GpuBlasBuilder, GpuBuildJob};
 pub use gpu_refit::{GpuBlasRefit, GpuSkinJobs};
@@ -1267,19 +1268,32 @@ impl RaySceneCache {
 
 /// Runtime selection. Hardware ray queries are deliberately not advertised
 /// until a separate backend can be implemented and validated.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RayTracingBackend {
+    #[default]
     Proxy,
     SoftwareTriangles,
 }
 
 impl RayTracingBackend {
-    pub fn requested() -> Self {
-        if std::env::var_os("GRAPHON_TRIANGLE_GI").is_some_and(|v| v == "1") {
-            Self::SoftwareTriangles
-        } else {
-            Self::Proxy
+    pub const ALL: [Self; 2] = [Self::Proxy, Self::SoftwareTriangles];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Proxy => "Proxy BVH",
+            Self::SoftwareTriangles => "Software triangles",
         }
+    }
+    /// Legacy automation override; normal editor runs use the persisted choice.
+    pub fn resolved(self) -> Self {
+        match std::env::var("GRAPHON_TRIANGLE_GI").as_deref() {
+            Ok("1") => Self::SoftwareTriangles,
+            Ok("0") => Self::Proxy,
+            _ => self,
+        }
+    }
+    pub fn uses_triangles(self) -> bool {
+        self.resolved() == Self::SoftwareTriangles
     }
 }
 

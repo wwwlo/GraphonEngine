@@ -1844,6 +1844,7 @@ pub struct World {
     /// камера всегда в ключе сброса — в движении свежий 1-spp за кадр).
     pub gi_accum_enabled: bool,
     pub directional_gi: graphon_render::snapshot::DirectionalGiSettings,
+    pub ray_backend: graphon_render::raytracing::RayTracingBackend,
     /// Реалтайм-стекло (forward-пасс прозрачных).
     pub glass_enabled: bool,
     /// «Стекло в глубине» (glass-depth): прозрачные пишут глубину в

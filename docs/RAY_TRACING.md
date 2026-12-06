@@ -1,11 +1,13 @@
-# Triangle BLAS / TLAS (software GI)
+# Triangle BLAS / TLAS (software GI, SSR and PT)
 
 ## Runtime switch
 
-The experimental software triangle backend is enabled with
-`GRAPHON_TRIANGLE_GI=1` (set before launching the engine). The default
-remains the existing proxy BVH. SSR and Webray/path tracing still use the
-legacy proxy scene. No hardware ray-query feature is required.
+The editor's Rendering settings expose **Ray tracing backend** (Proxy BVH
+or Software triangles). The preference is serialized with render settings;
+old files default to Proxy. The environment variable
+`GRAPHON_TRIANGLE_GI=1` or `0` overrides that selection for automated tests
+and comparison. No hardware ray-query feature is required by the renderer.
+Backend switches invalidate GI, SSR and PT accumulation keys.
 
 The shared RGB/Directional SH GI transport first marches screen space, then
 queries the selected off-screen geometry backend, then samples the sky. A
@@ -102,6 +104,46 @@ Color, MR, normal, emissive and alpha texture fetches use the computed LOD;
 standard graph texture nodes also use the hit footprint. Shadow rays inherit
 the hit cone. A zero-width, zero-spread ray retains LOD0 sampling.
 
+## SSR and Webray / Path Tracing
+
+SSR fallback uses the triangle scene for off-screen reflection rays and
+evaluates the hit material and lighting instead of reprojecting a potentially
+unrelated screen pixel. A true triangle miss falls through to the existing
+sky/probe fallback. The proxy path is retained for compatibility or an
+unavailable arena. Material texture arrays are available in compute bind
+groups and refreshed when either array grows.
+
+The PT primary and Webray indirect transport branches use the same surface
+and shadow query functions. Triangle hits preserve face orientation for
+enter/exit IOR, handle Schlick reflection and total internal reflection,
+and propagate the ray cone over bounces. The existing approximate transport
+model (diffuse/metal threshold, rough reflection, heuristic ambient) is
+not an unbiased reference integrator. The CPU reference RNG no longer
+halves its [0,1) output; quantitative CPU/GPU parity remains unverified.
+
+## Dynamic work and optimizations
+
+Skinning dispatches enough 64-thread workgroups to cover every source
+vertex instead of one workgroup per mesh. Opaque any-hit shadow queries
+return immediately after geometric intersection; textured/alpha-tested
+surfaces retain their material-aware test. Untextured hits skip unnecessary
+cone/LOD computations. No new frame-rate claim is made without profiling.
+
+The RT geometry debug view (legacy key `gi_proxy`) visualizes the active
+backend; triangle mode uses stable object and primitive IDs, geometric
+normal and distance shading. It is not a BLAS-node or heat-map overlay.
+
+## Hardware ray-query foundation
+
+`raytracing::hardware` provides feature-gated native indexed triangle BLAS,
+shared mesh instances in TLAS, affine transforms, masks and custom indices,
+plus TLAS-only rebuild. The separate `ray_query_hardware_smoke` executable
+requests the experimental wgpu feature only on a supporting adapter, then
+validates real inline hardware ray queries through GPU readback. Unsupported
+devices are skipped. The live renderer intentionally retains the software
+backend: hardware material/alpha parity, dynamic geometry and integration
+into production GI/SSR/PT pipelines are not yet implemented.
+
 ## Current limitations
 
 This is an opt-in software backend, not a fully general hardware or
@@ -123,18 +165,20 @@ shadow queries.
 Graph texture LOD uses the base triangle UV footprint, not derivatives
 propagated through arbitrary graph UV expressions. Explicit graph
 LOD/gradient/bias modes are not lowered. Hashed-alpha threshold still uses
-the fixed world-space hash footprint. Multiple-bounce cone transport,
-SSR/PT integration, live vertex-graph displacement and tessellation are
-not implemented. Morph position deltas affect ray geometry; raster morph
-delivery is still a separate task, so exact parity is not guaranteed.
+the fixed world-space hash footprint. Live vertex-graph displacement,
+terrain-specific deformation and tessellation are not implemented. Morph
+position deltas are CPU-applied to ray geometry; raster morph delivery is
+still a separate task, so exact parity is not guaranteed.
 The GPU build spatially reorders triangles within a CPU topology template,
 not a fully GPU-generated LBVH topology. GPU sort/refit performance on
-large animated scenes has not been measured. Hardware ray queries, runtime
-SH L2, SSR/PT and editor controls remain separate stages.
+large animated scenes has not been measured. APV bake still uses its
+existing backend, and standalone RT AO, hardware material parity, runtime
+SH L2, full BVH visualization and GPU timing/counter diagnostics remain open.
 
 
 ## Validation
 
+- `cargo run -p graphon_app --bin ray_query_hardware_smoke` (Vulkan RTX 4070 Ti: 8/8 PASS)
 - `cargo test -p graphon_render --lib raytracing`
 - `cargo test -p graphon_render --lib triangle_scene`
 - `cargo test -p graphon_render --lib wgsl_shaders_parse`

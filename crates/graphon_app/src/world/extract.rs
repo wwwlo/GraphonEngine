@@ -1263,6 +1263,7 @@ impl World {
             gi_accum_enabled: self.gi_accum_enabled,
             directional_gi_enabled: self.gi_mode == GiMode::DirectionalSh,
             directional_gi: self.directional_gi.sanitized(),
+            ray_backend: self.ray_backend,
             pt_reset_gi_switch: self.pt_reset_gi_switch,
             pt_reset_lights: self.pt_reset_lights,
             pt_reset_camera: self.pt_reset_camera,

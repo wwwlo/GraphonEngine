@@ -557,6 +557,8 @@ pub struct RenderPrefs {
     pub gi_accum_enabled: bool,
     #[serde(default)]
     pub directional_gi: graphon_render::snapshot::DirectionalGiSettings,
+    #[serde(default)]
+    pub ray_backend: graphon_render::raytracing::RayTracingBackend,
     /// Debug-режим кадра — ключ DebugView::as_str ("final", "unlit", …);
     /// восстанавливается поиском по DebugView::ALL, неизвестная строка
     /// оставляет текущий режим.
@@ -656,6 +658,7 @@ impl Default for RenderPrefs {
             gi_mode: default_gi_mode(),
             gi_accum_enabled: true,
             directional_gi: Default::default(),
+            ray_backend: Default::default(),
             debug_view: default_debug_view(),
             gbuffer_normals: default_gbuffer_normals(),
         }

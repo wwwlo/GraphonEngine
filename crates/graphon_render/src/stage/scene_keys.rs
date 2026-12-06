@@ -45,6 +45,7 @@ pub(crate) fn ssr_acc_scene_key(
     mix(&mut h, snapshot.debug_view.mode() as u64);
     mix(&mut h, snapshot.scene_version);
     mix(&mut h, snapshot.ssr_enabled as u64);
+    mix(&mut h, snapshot.ray_backend.uses_triangles() as u64);
     mix(&mut h, temporal as u64);
     mix(&mut h, internal_size.0 as u64);
     mix(&mut h, internal_size.1 as u64);
@@ -81,11 +82,7 @@ fn gi_key(snapshot: &RenderSnapshot, reproject: bool) -> u64 {
     mix(&mut h, mode as u64);
     mix(&mut h, snapshot.scene_version);
     mix(&mut h, snapshot.gi_enabled as u64);
-    mix(
-        &mut h,
-        (crate::raytracing::RayTracingBackend::requested()
-            == crate::raytracing::RayTracingBackend::SoftwareTriangles) as u64,
-    );
+    mix(&mut h, snapshot.ray_backend.uses_triangles() as u64);
     mix(&mut h, snapshot.indirect_enabled as u64);
     mix(&mut h, snapshot.gi_accum_enabled as u64);
     mix(&mut h, snapshot.directional_gi_enabled as u64);
@@ -250,6 +247,7 @@ pub(crate) fn pt_scene_key(snapshot: &RenderSnapshot, temporal: bool) -> u64 {
         }
     }
     mix(&mut h, snapshot.debug_view.mode() as u64);
+    mix(&mut h, snapshot.ray_backend.uses_triangles() as u64);
     // Мутация контента (редактор, этап 3): правка трансформа/материала
     // инстанса инвалидирует накопитель во всех режимах — старая история
     // описывает другую геометрию/радианс. База счётчика — серийник мира

@@ -4770,8 +4770,10 @@ fn editor_camera_prefs_round_trip() {
 /// константы — редактор возвращает сохранённые).
 #[test]
 fn directional_gi_render_prefs_round_trip_and_validation() {
+    use graphon_render::raytracing::RayTracingBackend;
     use graphon_render::snapshot::DirectionalGiSettings;
     let mut world = World::new();
+    world.ray_backend = RayTracingBackend::SoftwareTriangles;
     world.gi_mode = GiMode::DirectionalSh;
     world.directional_gi = DirectionalGiSettings {
         resolution_divisor: 8,
@@ -4789,11 +4791,13 @@ fn directional_gi_render_prefs_round_trip_and_validation() {
     restored.apply_render_prefs(&prefs);
     assert_eq!(restored.gi_mode, GiMode::DirectionalSh);
     assert_eq!(restored.directional_gi, world.directional_gi);
+    assert_eq!(restored.ray_backend, world.ray_backend);
     assert!(!restored.gi_accum_enabled);
     assert_eq!(restored.debug_view, DebugView::GiShConfidence);
     let snap = restored.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
     assert!(snap.directional_gi_enabled && snap.gi_enabled);
     assert_eq!(snap.directional_gi, world.directional_gi);
+    assert_eq!(snap.ray_backend, world.ray_backend);
     let invalid = DirectionalGiSettings {
         resolution_divisor: 3,
         rays_per_texel: 99,
@@ -4804,6 +4808,7 @@ fn directional_gi_render_prefs_round_trip_and_validation() {
     assert_eq!(invalid.sanitized(), DirectionalGiSettings::default());
     let old: crate::editor_settings::RenderPrefs = serde_yaml_ng::from_str("{}").unwrap();
     assert_eq!(old.directional_gi, DirectionalGiSettings::default());
+    assert_eq!(old.ray_backend, RayTracingBackend::Proxy);
 }
 
 #[test]

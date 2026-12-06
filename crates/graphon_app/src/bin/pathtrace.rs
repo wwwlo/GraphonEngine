@@ -432,7 +432,7 @@ impl Rng {
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
         let v = self.0.wrapping_mul(0x2545F4914F6CDD1D);
-        ((v >> 40) as f32) / (1u64 << 24) as f32 * 0.5
+        ((v >> 40) as f32) / (1u64 << 24) as f32
     }
     fn cosine_hemisphere(&mut self, n: Vec3) -> Vec3 {
         let r1 = self.next_f32() * std::f32::consts::TAU;

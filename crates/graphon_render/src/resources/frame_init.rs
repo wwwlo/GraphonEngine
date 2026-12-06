@@ -2863,24 +2863,16 @@ impl FrameResources {
                 },
             ],
         });
-        let frame_group_compute = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("frame group compute"),
-            layout: &bgl_frame_compute,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: frame_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: lights_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 5,
-                    resource: post_params_buffer.as_entire_binding(),
-                },
-            ],
-        });
+        let frame_group_compute = Self::build_frame_compute_group(
+            device,
+            &bgl_frame_compute,
+            &frame_buffer,
+            &lights_buffer,
+            &post_params_buffer,
+            &material_tex_view,
+            &material_data_tex_view,
+            &material_sampler,
+        );
         // Геометрия кадра: одна группа на все меши — динамический offset
         // ведёт биндинг на регион списка видимых своего меша (256-байтное
         // выравнивание соблюдено), число мешей ограничено лишь ёмкостью

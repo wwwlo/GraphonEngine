@@ -53,3 +53,11 @@ metadata:
 - Posed BLAS allocations keyed by object identity; CPU applies morph deltas and maintains conservative TLAS bounds, GPU skins positions/normals/tangents. GPU Morton centroid sort + primitive-ID interval and AABB refit on rebuild, CPU retains topology/allocation. Pose-only uploads source vertices and refits without sorting. Static baked BLAS unchanged.
 - World-space cone width/spread from camera footprint; affine UV gradients and grazing projection choose clamped mip for PBR/graph color/data/alpha textures. Shadow rays inherit hit cone. Arbitrary graph UV Jacobians, explicit graph mip modes, full GPU LBVH topology, raster morph parity, vertex displacement, SSR/PT and hardware remain open.
 - Renderer CPU: 841 passed, 4 ignored. Triangle GPU smoke 21/21, full Directional SH smoke PASS on RTX 4070 Ti. See docs/RAY_TRACING.md. No new performance claims; backend still opt-in.
+
+
+### Triangle stages 9-13 (partial continuation)
+- Software triangle backend integrated into SSR fallback and Webray/PT, including secondary hit materials, visibility, face orientation for refraction and multi-bounce ray cones. CPU reference RNG half-range bug fixed; reference parity remains open.
+- Opaque any-hit early-out, untextured LOD early-out, multi-workgroup GPU skinning. CPU morph preparation and CPU topology template retained. No new measured speedup yet.
+- Hardware foundation: optional wgpu native BLAS/TLAS and inline ray query smoke; RTX 4070 Ti Vulkan 8/8 PASS. Production GI/SSR/PT still software; hardware material/alpha/deformation parity remains open.
+- Editor persists Proxy / Software triangles backend, resets relevant accumulation keys on switch, and shows RT geometry via legacy gi_proxy debug key. Environment override 1/0 retained.
+- Still open: APV bake reuse, raster morph parity, graph displacement/tessellation, complete GPU LBVH, live hardware selection, BVH overlays and detailed timing/counters.

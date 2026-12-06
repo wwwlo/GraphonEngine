@@ -2997,6 +2997,48 @@ impl FrameResources {
         })
     }
 
+    pub(crate) fn build_frame_compute_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        frame: &Buffer,
+        lights: &Buffer,
+        post: &Buffer,
+        color: &TextureView,
+        data: &TextureView,
+        sampler: &Sampler,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("frame group compute"),
+            layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: frame.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: lights.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(color),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::Sampler(sampler),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: post.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(data),
+                },
+            ],
+        })
+    }
+
     pub(crate) fn build_frame_group(
         device: &Device,
         layout: &BindGroupLayout,

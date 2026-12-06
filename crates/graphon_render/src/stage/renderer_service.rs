@@ -1094,6 +1094,7 @@ impl Renderer {
             gi_accum_enabled: false,
             directional_gi_enabled: false,
             directional_gi: Default::default(),
+            ray_backend: Default::default(),
             pt_reset_gi_switch: false,
             pt_reset_lights: false,
             pt_reset_camera: false,

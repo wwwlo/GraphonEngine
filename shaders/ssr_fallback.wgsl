@@ -16,7 +16,7 @@
 
 #import "common.wgsl"
 #import "proxies.wgsl"
-#import "proxy_shading.wgsl"
+#import "triangle_query.wgsl"
 
 @group(1) @binding(0) var ssr_mask: texture_2d<f32>;
 @group(1) @binding(1) var<storage, read_write> miss_list: array<atomic<u32>>;
@@ -224,7 +224,20 @@ fn cs_fallback(@builtin(global_invocation_id) gid: vec3u) {
     // Сэмпл под поверхностью не трассируем: остаётся префильтрованное небо,
     // а не чёткий идеальный луч (такой сэмпл отсеивает и основной SSR).
     var reflection = sky_refl;
-    if (trace_enabled && (!SSR_VNDF || valid_dir)) {
+    if (trace_enabled && (!SSR_VNDF || valid_dir) && rt_enabled()) {
+        let origin = world + n * 0.02;
+        let projection = frame.view_proj * frame.inv_view;
+        let spread = 1.0 / max(1.0,abs(projection[1].y)*frame.viewport.y);
+        var ray = rt_ray(origin,r,1e30,RT_GEOMETRY_MASK);
+        ray.cone_width = abs((frame.view*vec4f(world,1.0)).z)*spread;
+        ray.cone_spread = spread;
+        let triangle = trace_surface(ray);
+        if (triangle.t > 0.0) {
+            // A screen-space miss is not evidence that the triangle is visible
+            // to the camera. Shade the actual hit, never an unrelated pixel.
+            reflection = rt_direct_light(triangle,origin+r*triangle.t);
+        }
+    } else if (trace_enabled && (!SSR_VNDF || valid_dir)) {
         let hit = hit_proxies(world + n * 0.02, r);
         if (hit.t > 0.0) {
             // Точка попадания — от СМЕЩЁННОГО начала луча (n·0.02 против acne).
