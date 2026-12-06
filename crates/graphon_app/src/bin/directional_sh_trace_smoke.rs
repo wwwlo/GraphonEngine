@@ -6,6 +6,8 @@
 mod graph;
 #[path = "directional_sh_trace_smoke/hybrid.rs"]
 mod hybrid;
+#[path = "directional_sh_trace_smoke/lifecycle.rs"]
+mod lifecycle;
 #[path = "directional_sh_trace_smoke/proxy.rs"]
 mod proxy;
 #[path = "directional_sh_trace_smoke/resolve.rs"]
@@ -502,12 +504,22 @@ fn check_spatial_scene(device: &Device, queue: &Queue, renderer: &Renderer) {
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let mode = std::env::args().nth(1);
+    assert!(matches!(
+        mode.as_deref(),
+        None | Some("--fixtures-only" | "--render-only" | "--lifecycle-only")
+    ));
+    let fixtures_only = mode.as_deref() == Some("--fixtures-only");
+    let lifecycle_only = mode.as_deref() == Some("--lifecycle-only");
+    let render_only = lifecycle_only || mode.as_deref() == Some("--render-only");
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()
     }))
     .expect("GPU adapter");
+    println!("Adapter: {:?}", adapter.get_info());
     let native = std::env::var_os("GRAPHON_HARDWARE_RT").is_some_and(|v| v == "1");
     let (required_features, experimental_features) = if native {
         assert!(
@@ -530,10 +542,27 @@ fn main() {
         ..Default::default()
     }))
     .expect("GPU device");
-    spatial_fixture(&device, &queue);
-    resolve::fixture(&device, &queue);
-    hybrid::fixture(&device, &queue);
-    proxy::fixture(&device, &queue);
+    let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
+    let scene = SceneData::from_ges_str(SCENE, &reg).expect("smoke scene");
+    let mut world = World::from_scene_in(&scene, &reg);
+    if !render_only {
+        spatial_fixture(&device, &queue);
+        resolve::fixture(&device, &queue);
+        hybrid::fixture(&device, &queue);
+        proxy::fixture(&device, &queue);
+        println!("Preparing triangle GPU query fixture...");
+        triangle::fixture(
+            &device,
+            &queue,
+            world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 80.0),
+        );
+    }
+    if fixtures_only {
+        println!("RT numeric GPU fixtures: PASS");
+        return;
+    }
+    println!("Creating live renderer...");
+    let start = std::time::Instant::now();
     let mut renderer = Renderer::new(&device, FORMAT, SIZE, 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("SH trace smoke output"),
@@ -550,13 +579,9 @@ fn main() {
         view_formats: &[],
     });
     let view = target.create_view(&Default::default());
-    let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
-    let scene = SceneData::from_ges_str(SCENE, &reg).expect("smoke scene");
-    let mut world = World::from_scene_in(&scene, &reg);
-    triangle::fixture(
-        &device,
-        &queue,
-        world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 80.0),
+    println!(
+        "Live renderer created in {:.2}s",
+        start.elapsed().as_secs_f64()
     );
     world.sun.intensity = 0.0;
     world.shadows_enabled = false;
@@ -568,8 +593,50 @@ fn main() {
         snapshot.debug_view = debug;
         queue.submit([renderer.render(&device, &queue, &snapshot, &view, SIZE, false)]);
     };
+    if lifecycle_only {
+        lifecycle::fixture(
+            &device,
+            &queue,
+            &mut renderer,
+            &view,
+            world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 80.0),
+            native,
+        );
+        return;
+    }
     renderer.set_directional_sh_enabled(false);
+    println!("Rendering first frame...");
     render(&mut renderer, &world, DebugView::Final);
+    let stats = renderer.prep_breakdown();
+    let triangles = world
+        .extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 80.0)
+        .ray_backend
+        .uses_triangles();
+    if triangles {
+        assert!(
+            stats.ray_scene.instances > 0,
+            "triangle scene silently fell back"
+        );
+        if std::env::var_os("GRAPHON_GPU_BVH").is_some_and(|v| v == "1") {
+            assert!(stats.rt_build_jobs > 0, "GPU builder was not scheduled");
+        }
+    }
+    let expected_native = if triangles && native {
+        stats.ray_scene.instances as usize
+    } else {
+        0
+    };
+    assert_eq!(
+        renderer.native_ray_scene_instances(),
+        expected_native,
+        "native scene silently fell back"
+    );
+    println!(
+        "RT first frame: triangle instances={}, native instances={}, build jobs={}",
+        stats.ray_scene.instances,
+        renderer.native_ray_scene_instances(),
+        stats.rt_build_jobs
+    );
     assert!(renderer.readback_source(LABELS[0]).is_none());
     renderer.set_directional_sh_enabled(true);
     world.time_s = 0.25;
@@ -1210,6 +1277,16 @@ fn main() {
         println!("RT heatmaps and BVH bounds: 5/5 PASS");
     }
 
+    if triangles {
+        lifecycle::fixture(
+            &device,
+            &queue,
+            &mut renderer,
+            &view,
+            world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 80.0),
+            native,
+        );
+    }
     world.gi_mode = GiMode::Off;
     render(&mut renderer, &world, DebugView::Final);
     assert!(renderer.readback_source(LABELS[0]).is_none(), "GI off");

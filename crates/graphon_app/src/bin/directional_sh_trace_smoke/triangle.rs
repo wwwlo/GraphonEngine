@@ -401,6 +401,10 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
         device.limits().max_storage_buffer_binding_size as u64,
     )
     .expect("triangle fixture fits");
+    assert!(
+        build_jobs.iter().any(|job| job.scene[2] == u32::MAX),
+        "GPU TLAS build job missing"
+    );
     // Erase all BLAS bounds so the query can pass only if GPU refit restores them.
     for &[base, root, count, _] in &refit_jobs {
         for n in 0..count {
@@ -437,6 +441,8 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
         label: Some("triangle query fixture"),
         source: wgpu::ShaderSource::Wgsl(source.into()),
     });
+    println!("Compiling triangle query fixture pipeline...");
+    let start = std::time::Instant::now();
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("triangle query fixture"),
         layout: None,
@@ -445,6 +451,10 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
         compilation_options: Default::default(),
         cache: None,
     });
+    println!(
+        "Triangle query fixture pipeline created in {:.2}s",
+        start.elapsed().as_secs_f64()
+    );
     const SIZE: u64 = 23 * 16;
     let out = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("triangle query results"),

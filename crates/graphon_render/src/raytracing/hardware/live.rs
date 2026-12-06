@@ -218,6 +218,7 @@ pub(crate) struct LiveHardwareScene {
     dummy: Geometry,
     copy: wgpu::ComputePipeline,
     initialized: bool,
+    active_instances: usize,
 }
 
 impl LiveHardwareScene {
@@ -318,12 +319,21 @@ impl LiveHardwareScene {
             dummy,
             copy,
             initialized: false,
+            active_instances: 0,
         }
     }
 
     pub(crate) fn initialized(&self) -> bool {
         self.initialized
     }
+    pub(crate) fn active_instances(&self) -> usize {
+        if self.initialized {
+            self.active_instances
+        } else {
+            0
+        }
+    }
+
     pub(crate) fn invalidate(&mut self) {
         self.initialized = false;
     }
@@ -331,7 +341,9 @@ impl LiveHardwareScene {
     fn disable(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
         self.map = Self::map_buffer(device, &[[0; 4]]);
         self.group = Self::bind(device, &self.layout, &self.tlas, &self.map);
-        if !self.initialized {
+        // Replace a previously populated TLAS, not just its shader map.
+        // Otherwise disabling native RT keeps the old BLAS allocations alive.
+        if !self.initialized || self.active_instances != 0 {
             let size = self.tlas.get().len();
             let slots = self.tlas.get_mut_slice(0..size).expect("TLAS capacity");
             slots.fill(None);
@@ -342,6 +354,8 @@ impl LiveHardwareScene {
             encoder.build_acceleration_structures([&self.dummy.build_entry()], [&self.tlas]);
             self.initialized = true;
         }
+        self.geometries.clear();
+        self.active_instances = 0;
     }
 
     fn transfer(
@@ -457,6 +471,7 @@ impl LiveHardwareScene {
             .collect::<Vec<_>>();
         encoder.build_acceleration_structures(&entries, [&self.tlas]);
         self.geometries = geometries;
+        self.active_instances = plan.instances.len();
         self.map = Self::map_buffer(device, &plan.map);
         self.group = Self::bind(device, &self.layout, &self.tlas, &self.map);
         self.initialized = true;

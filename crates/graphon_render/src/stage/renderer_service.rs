@@ -457,6 +457,15 @@ impl Renderer {
         self.last_prep_breakdown
     }
 
+    /// Prepared native instances, excluding the dummy/fallback TLAS.
+    /// A zero count means the renderer is not using a populated native scene.
+    pub fn native_ray_scene_instances(&self) -> usize {
+        self.resources
+            .native_rt
+            .as_ref()
+            .map_or(0, |rt| rt.active_instances())
+    }
+
     /// Внешние интервалы encode последнего кадра для performance-smoke.
     pub fn encode_breakdown(&self) -> EncodeBreakdown {
         self.last_encode_breakdown
@@ -1180,8 +1189,9 @@ impl Renderer {
     /// Прогоняет все стадии и возвращает командный буфер кадра.
     /// Вызывающий делает submit и present.
     ///
-    /// Legacy-путь (smoke, превью, тесты): всегда один последовательный
-    /// командный буфер, `GRAPHON_ENCODE_THREADS` здесь не учитывается.
+    /// Legacy-путь (smoke, превью, тесты): один scene CB; GPU-подготовка
+    /// при необходимости отправляется в queue перед возвратом.
+    /// `GRAPHON_ENCODE_THREADS` здесь не учитывается.
     /// Multi-CB и scoped workers доступны через [`Self::render_batched`];
     /// живой цикл и `profiler_smoke` используют именно его.
     pub fn render(
@@ -1195,22 +1205,30 @@ impl Renderer {
     ) -> CommandBuffer {
         let stage_names: Vec<&'static str> = self.stages.iter().map(|s| s.name).collect();
         let plan = EncodePlan::new(&stage_names, snapshot.debug_view, 1, false);
-        let mut commands = self
-            .encode_frame(
-                device,
-                queue,
-                snapshot,
-                target,
-                target_size,
-                photo,
-                &plan,
-                false,
-                None,
-                None,
-            )
-            .into_command_buffers();
-        debug_assert_eq!(commands.len(), 1, "legacy render всегда один CB");
-        commands.pop().expect("ровно один буфер кадра")
+        let mut frame = self.encode_frame(
+            device,
+            queue,
+            snapshot,
+            target,
+            target_size,
+            photo,
+            &plan,
+            false,
+            None,
+            None,
+        );
+        // GPU deformation and AS builds may create a preparation CB even
+        // when the staging belt is disabled. Preserve the single scene-CB
+        // API and submit preparation on the same queue before its consumer.
+        assert!(
+            frame.compute.is_none(),
+            "legacy render cannot use a separate compute queue"
+        );
+        assert_eq!(frame.scene.len(), 1, "legacy render requires one scene CB");
+        if let Some(upload) = frame.upload.take() {
+            queue.submit([upload]);
+        }
+        frame.scene.pop().expect("legacy scene CB")
     }
 
     /// Прогоняет стадии кадра и возвращает буферы для ОДНОГО `queue.submit`

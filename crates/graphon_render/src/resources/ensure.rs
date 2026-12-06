@@ -403,6 +403,11 @@ impl FrameResources {
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // Existing bind groups still reference the old uniform buffer.
+        for state in self.tess_states.values_mut() {
+            state.group = None;
+            state.group2 = None;
+        }
     }
 
     /// Состояние тесселяции меша по плану кадра: создаёт буферы результата

@@ -332,12 +332,6 @@ impl Renderer {
         self.upload_scene_assets(device, queue, uploads, snapshot, aspect);
         self.last_prep_breakdown.scene_assets_ms =
             scene_assets_start.elapsed().as_secs_f32() * 1000.0;
-        // Бинд-группы тесселяции: ensure_meshes (внутри upload_scene_assets)
-        // пересоздал GPU-буферы при реимпорте — группы пересобираем по
-        // поколению/версии view data-массива (см. rebuild_tess_group).
-        for id in self.tess_plan.keys().copied().collect::<Vec<_>>() {
-            self.resources.rebuild_tess_group(device, id);
-        }
         let cull_data_start = Instant::now();
         self.write_cull_and_graph_data(device, queue, uploads, snapshot, csm);
         self.last_prep_breakdown.cull_data_ms = cull_data_start.elapsed().as_secs_f32() * 1000.0;
@@ -1156,6 +1150,12 @@ impl Renderer {
 
         // Сцена для GI-фолбэка: прокси + BVH (фаза 5). Содержимое нужно
         // только активным потребителям; неизменный набор не пересобирается.
+        // Tessellation may dispatch in the RT preparation encoder, before
+        // the normal raster stage. Mesh and material texture uploads above
+        // must be complete before creating its bind groups.
+        for &id in self.tess_plan.keys() {
+            self.resources.rebuild_tess_group(device, id);
+        }
         let gi_needed = needs_gi_proxies(snapshot);
         let mut native_update: Option<Option<u32>> = None;
         self.last_prep_breakdown.gi_proxy_needed = gi_needed;

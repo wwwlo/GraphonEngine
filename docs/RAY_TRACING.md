@@ -304,5 +304,49 @@ cargo test -p graphon_render --lib wgsl_shaders_parse
 cargo run -p graphon_app --bin directional_sh_trace_smoke
 ```
 
-Live native integration has not been compiled or run on a GPU in this
-revision. The earlier standalone 8/8 result does not validate this path.
+Live native integration is covered by the Stage 1 regression matrix below.
+
+## Stage 1: GPU regression matrix (Windows)
+
+Run from the repository root in PowerShell:
+
+```powershell
+.\scripts\validate_rt.ps1
+# Run only selected cases:
+.\scripts\validate_rt.ps1 -Cases @('gpu','native-gpu','fixtures')
+```
+
+The runner builds current Debug binaries, isolates RT environment flags,
+requires nonzero test counts and explicit completion markers, and records
+exit codes, timeouts, stdout and stderr under `artifacts/rt-validation/`.
+The default timeout is 600 seconds per check. Hardware is required for the
+native cases; the standalone hardware-query skip is only accepted when
+`-AllowHardwareSkip` is explicitly supplied.
+
+| Case | Coverage |
+| --- | --- |
+| cpu | raytracing, triangle_scene, WGSL parse tests |
+| fixtures | numeric software triangle query, SH and proxy GPU fixtures |
+| hardware-query | standalone native BLAS/TLAS queries |
+| proxy / software | production render passes with proxy / triangle traversal |
+| gpu | software traversal, GPU static/TLAS build and raster tessellation transfer |
+| native / native-gpu | native queries, with and without GPU BVH build and tessellation |
+| lifecycle / native-lifecycle | focused runtime scene/cache/tessellation regression |
+
+The triangle integration cases check that geometry is active, and native
+cases require the native instance count to match the triangle scene rather
+than silently accepting a fallback. The lifecycle regression checks no
+repeated uploads/builds on unchanged frames, transformed ray hits, repeated
+scene removal/restoration, backend transitions and signed displacement
+with a 3x tessellation factor. Debug BVH overlays still use software traversal.
+
+The legacy single-command-buffer render API submits its optional GPU
+preparation buffer before returning the scene buffer; batched rendering
+retains ordered submission. Native disable replaces the old TLAS and
+releases retained BLAS geometry. Tessellation groups are built before
+RT dispatch and invalidated when their parameter buffer grows.
+
+Validation is scoped to the tested adapter/driver and scene fixtures.
+It is not a representative large-scene benchmark or a VRAM leak measurement.
+Offline APV baking, exact hardware/software image parity, arbitrary graph
+vertex displacement and layered material parity require separate coverage.
