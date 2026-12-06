@@ -258,6 +258,10 @@ fn pack_gpu_blas(arena: &mut Vec<Slot>, cpu: &CpuMesh) -> Option<(u32, Vec3, Vec
 }
 
 fn emit_tlas(arena: &mut Vec<Slot>, leaves: &mut [Leaf]) -> u32 {
+    emit_tlas_rec(arena, leaves, 0)
+}
+
+fn emit_tlas_rec(arena: &mut Vec<Slot>, leaves: &mut [Leaf], depth: u32) -> u32 {
     let min = leaves
         .iter()
         .fold(Vec3::splat(f32::INFINITY), |v, l| v.min(l.min));
@@ -268,23 +272,17 @@ fn emit_tlas(arena: &mut Vec<Slot>, leaves: &mut [Leaf]) -> u32 {
         return node(arena, min, max, leaves[0].instance, 1);
     }
     let root = node(arena, min, max, 0, 0);
-    let extent = max - min;
-    let axis = if extent.x >= extent.y && extent.x >= extent.z {
-        0
-    } else if extent.y >= extent.z {
-        1
-    } else {
-        2
-    };
-    let mid = leaves.len() / 2;
-    leaves.select_nth_unstable_by(mid, |a, b| {
-        (a.min[axis] + a.max[axis])
-            .total_cmp(&(b.min[axis] + b.max[axis]))
-            .then(a.instance.cmp(&b.instance))
-    });
+    let (_, mid) = crate::sah::partition(
+        leaves,
+        |leaf| (leaf.min, leaf.max),
+        |leaf| leaf.min * 0.5 + leaf.max * 0.5,
+        depth,
+        1,
+        true,
+    );
     let (left, right) = leaves.split_at_mut(mid);
-    let l = emit_tlas(arena, left);
-    let r = emit_tlas(arena, right);
+    let l = emit_tlas_rec(arena, left, depth + 1);
+    let r = emit_tlas_rec(arena, right, depth + 1);
     link_chain(arena, l, r);
     root
 }

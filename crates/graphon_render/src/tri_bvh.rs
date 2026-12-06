@@ -13,8 +13,8 @@
 //!               f32 min[3], f32 max[3]
 //! u32 tri_count, u32 tri_order[tri_count]
 //! ```
-//! Построение — медианный сплит по центроидам (как [`crate::bvh`]):
-//! детерминированный, глубина O(log n), лист ≤ 4 треугольников.
+//! Построение — 16-биновый object SAH с медианным fallback:
+//! детерминированное, глубина ≤ 30, лист ≤ 4 треугольников.
 
 use glam::Vec3;
 
@@ -60,9 +60,12 @@ pub struct TriHit {
 }
 
 impl TriBvh {
-    /// Медианный BVH по центроидам треугольников. Пустой меш — пустое
-    /// дерево (nodes пуст, рейкаст всегда None).
+    /// Binned SAH над треугольниками. Пустой меш — пустое дерево.
     pub fn build(cpu: &CpuMesh) -> TriBvh {
+        Self::build_with_sah(cpu, true)
+    }
+
+    fn build_with_sah(cpu: &CpuMesh, use_sah: bool) -> TriBvh {
         let tri_count = cpu.indices.len() / 3;
         let mut bvh = TriBvh::default();
         if tri_count == 0 {
@@ -100,6 +103,8 @@ impl TriBvh {
             &cents,
             0,
             tri_count,
+            0,
+            use_sah,
         );
         bvh
     }
@@ -308,6 +313,8 @@ fn build_rec(
     cents: &[[f32; 3]],
     start: usize,
     end: usize,
+    depth: u32,
+    use_sah: bool,
 ) -> i32 {
     let mut min = [f32::MAX; 3];
     let mut max = [f32::MIN; 3];
@@ -336,41 +343,17 @@ fn build_rec(
         };
         return idx;
     }
-    // Ось наибольшего разброса центроидов.
-    let mut cmin = [f32::MAX; 3];
-    let mut cmax = [f32::MIN; 3];
-    for &t in &order[start..end] {
-        for k in 0..3 {
-            cmin[k] = cmin[k].min(cents[t as usize][k]);
-            cmax[k] = cmax[k].max(cents[t as usize][k]);
-        }
-    }
-    let mut axis = 0usize;
-    let mut span = -1.0f32;
-    for k in 0..3 {
-        let s = cmax[k] - cmin[k];
-        if s > span {
-            span = s;
-            axis = k;
-        }
-    }
-    if span <= 1e-12 {
-        // Все центроиды совпали (плоскость из одинаковых точек) — лист.
-        nodes[idx as usize] = TriNode {
-            axis: NODE_AXIS_LEAF,
-            a: start as i32,
-            b: (end - start) as i32,
-            min,
-            max,
-        };
-        return idx;
-    }
-    let mid = start + (end - start) / 2;
-    order[start..end].select_nth_unstable_by(mid - start, |&x, &y| {
-        cents[x as usize][axis].total_cmp(&cents[y as usize][axis])
-    });
-    let left = build_rec(nodes, order, mins, maxs, cents, start, mid);
-    let right = build_rec(nodes, order, mins, maxs, cents, mid, end);
+    let (axis, left_count) = crate::sah::partition(
+        &mut order[start..end],
+        |&t| (Vec3::from_array(mins[t as usize]), Vec3::from_array(maxs[t as usize])),
+        |&t| Vec3::from_array(cents[t as usize]),
+        depth,
+        LEAF_TRIS,
+        use_sah,
+    );
+    let mid = start + left_count;
+    let left = build_rec(nodes, order, mins, maxs, cents, start, mid, depth + 1, use_sah);
+    let right = build_rec(nodes, order, mins, maxs, cents, mid, end, depth + 1, use_sah);
     nodes[idx as usize] = TriNode {
         axis: axis as u8,
         a: left,
@@ -444,6 +427,60 @@ fn ray_tri(cpu: &CpuMesh, origin: &[f32; 3], dir: &[f32; 3], tri: u32) -> Option
 mod tests {
     use super::*;
     use crate::mesh::{cube, plane};
+
+    fn weighted_cost(tree: &TriBvh) -> f64 {
+        tree.nodes.iter().map(|n| {
+            let e = Vec3::from_array(n.max).as_dvec3() - Vec3::from_array(n.min).as_dvec3();
+            let weight = if n.axis == NODE_AXIS_LEAF { n.b as f64 } else { 1.0 };
+            2.0 * (e.x * e.y + e.y * e.z + e.z * e.x) * weight
+        }).sum()
+    }
+
+    #[test]
+    fn sah_static_cluster_cost_and_leaf_contract() {
+        let mut cpu = CpuMesh { vertices: Vec::new(), indices: Vec::new() };
+        for i in 0..65 {
+            let x = if i == 64 { 1000.0 } else { i as f32 * 0.01 };
+            let first = cpu.vertices.len() as u32;
+            for p in [[x, 0.0, 0.0], [x, 1.0, 0.0], [x, 0.0, 1.0]] {
+                let mut v = [0.0; 16];
+                v[..3].copy_from_slice(&p);
+                cpu.vertices.push(v);
+            }
+            cpu.indices.extend([first, first + 1, first + 2]);
+        }
+        let sah = TriBvh::build(&cpu);
+        let median = TriBvh::build_with_sah(&cpu, false);
+        assert!(weighted_cost(&sah) < weighted_cost(&median));
+        assert_eq!(sah.write_bytes(), TriBvh::build(&cpu).write_bytes());
+        for i in [0, 17, 64] {
+            let x = if i == 64 { 1000.0 } else { i as f32 * 0.01 };
+            let ray = Vec3::new(x + 0.001, 0.2, 0.2);
+            let a = sah.raycast(&cpu, ray, Vec3::NEG_X).unwrap();
+            let b = median.raycast(&cpu, ray, Vec3::NEG_X).unwrap();
+            assert_eq!(a.tri, b.tri);
+            assert!((a.t - b.t).abs() < 1e-6);
+        }
+        // Identical centroids used to produce an unbounded-size leaf.
+        let mut coincident = cpu.clone();
+        coincident.indices = [0, 1, 2].repeat(129);
+        let tree = TriBvh::build(&coincident);
+        let mut stack = vec![(0, 0)];
+        let mut ids = Vec::new();
+        while let Some((i, depth)) = stack.pop() {
+            assert!(depth <= 30);
+            let node = tree.nodes[i];
+            if node.axis == NODE_AXIS_LEAF {
+                assert!((1..=4).contains(&node.b));
+                ids.extend_from_slice(&tree.tri_order[node.a as usize..(node.a + node.b) as usize]);
+            } else {
+                stack.push((node.a as usize, depth + 1));
+                stack.push((node.b as usize, depth + 1));
+            }
+        }
+        ids.sort_unstable();
+        assert_eq!(ids, (0..129).collect::<Vec<_>>());
+    }
 
     fn cube_mesh() -> CpuMesh {
         cube()
