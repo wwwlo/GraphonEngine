@@ -4,7 +4,21 @@ use super::*;
 /// Детализация CPU-подготовки для `scatter_perf_smoke`; не является настройкой
 /// рендера и не влияет на кадр.
 #[derive(Clone, Copy, Debug, Default)]
+pub struct RaySceneStats {
+    pub blas_count: u32,
+    pub blas_nodes: u64,
+    pub triangles: u64,
+    pub tlas_nodes: u32,
+    pub instances: u32,
+    pub arena_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
 pub struct PrepBreakdown {
+    pub ray_scene: RaySceneStats,
+    pub rt_geometry_upload_bytes: u64,
+    pub rt_refit_jobs: u32,
+    pub rt_build_jobs: u32,
     pub frame_uniforms_ms: f32,
     pub scene_assets_ms: f32,
     pub cull_data_ms: f32,
@@ -157,6 +171,7 @@ pub struct Renderer {
     /// Палитры скиннинга прошлого кадра по object_id. В отличие от
     /// prev_model здесь сохраняется именно скелетная деформация для velocity.
     pub(crate) prev_skin_blocks: std::collections::HashMap<u64, Vec<Mat4>>,
+    pub(crate) prev_morph_weights: crate::raster_morph::MorphHistory,
     /// object_id инстансов последнего кадра — зеркало записей instances
     /// buffer; пара к readback флагов окклюзии (сборка OcclusionFlags).
     pub(crate) last_instance_ids: Vec<u64>,
@@ -364,6 +379,7 @@ impl Renderer {
             prev_models: std::collections::HashMap::new(),
             prev_decal_models: std::collections::HashMap::new(),
             prev_skin_blocks: std::collections::HashMap::new(),
+            prev_morph_weights: Default::default(),
             last_instance_ids: Vec::new(),
             scratch_instance_data: Vec::new(),
             scratch_record_inputs: Vec::new(),
@@ -449,6 +465,7 @@ impl Renderer {
         self.frame_index = self.frame_index.saturating_sub(1);
         self.prev_view_proj = None;
         self.prev_skin_blocks.clear();
+        self.prev_morph_weights.clear();
         self.prev_csm = None;
         self.prev_cam_near = None;
         self.prev_cam_far = None;
@@ -1383,6 +1400,11 @@ impl Renderer {
                     | crate::DebugView::GiRays
                     | crate::DebugView::GiScene
                     | crate::DebugView::GiProxy
+                    | crate::DebugView::RtTlasHeat
+                    | crate::DebugView::RtBlasHeat
+                    | crate::DebugView::RtTriangleHeat
+                    | crate::DebugView::RtTlasBounds
+                    | crate::DebugView::RtBlasBounds
                     | crate::DebugView::PathTrace
             );
         let divisor = if want_directional {
@@ -1402,6 +1424,7 @@ impl Renderer {
             self.pyramid_valid = false;
             self.prev_view_proj = None;
             self.prev_skin_blocks.clear();
+            self.prev_morph_weights.clear();
         }
         // Размер теневого атласа (узел «Мир»): смена пересоздаёт текстуру
         // и группы; история теневого TAA гасится ключом ниже.
@@ -1501,6 +1524,7 @@ impl Renderer {
         if snapshot.reset_history || scene_changed {
             self.prev_view_proj = None;
             self.prev_skin_blocks.clear();
+            self.prev_morph_weights.clear();
             self.prev_csm = None;
             self.prev_cam_near = None;
             self.prev_cam_far = None;

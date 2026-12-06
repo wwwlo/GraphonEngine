@@ -844,6 +844,10 @@ impl FrameResources {
                     binding: 3,
                     resource: tex(&rt.depth_pyramid),
                 },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: gi_proxy.as_entire_binding(),
+                },
             ],
         });
         let gtao_denoise_a = device.create_bind_group(&BindGroupDescriptor {

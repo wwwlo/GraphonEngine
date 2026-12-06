@@ -1,4 +1,4 @@
-//! GPU spatial build on a preallocated CPU binary topology.
+//! GPU Morton sorting and radix topology build in a preallocated BLAS arena.
 use wgpu::util::DeviceExt;
 
 #[derive(Clone, Copy, Debug)]
@@ -12,6 +12,7 @@ pub struct GpuBlasBuilder {
     keys: wgpu::ComputePipeline,
     sort: wgpu::ComputePipeline,
     scatter: wgpu::ComputePipeline,
+    topology: wgpu::ComputePipeline,
 }
 
 impl GpuBlasBuilder {
@@ -72,6 +73,7 @@ impl GpuBlasBuilder {
             keys,
             sort,
             scatter,
+            topology: build("topology"),
         }
     }
 
@@ -122,6 +124,7 @@ impl GpuBlasBuilder {
                 k *= 2;
             }
             stages.push([padded, 0, 0, 0]);
+            stages.push([padded, 0, 0, job.nodes]);
             let mut params = vec![0u8; stride as usize * stages.len()];
             for (i, stage) in stages.iter().enumerate() {
                 for (n, value) in job.scene.iter().chain(stage).enumerate() {
@@ -163,6 +166,8 @@ impl GpuBlasBuilder {
                 let pipeline = if i == 0 {
                     &self.keys
                 } else if i + 1 == stages.len() {
+                    &self.topology
+                } else if i + 2 == stages.len() {
                     &self.scatter
                 } else {
                     &self.sort
@@ -173,7 +178,13 @@ impl GpuBlasBuilder {
                 });
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &group, &[i as u32 * stride]);
-                pass.dispatch_workgroups(x, y, 1);
+                if i + 1 == stages.len() {
+                    let groups = job.nodes.div_ceil(64);
+                    let gx = groups.min(limits.max_compute_workgroups_per_dimension);
+                    pass.dispatch_workgroups(gx, groups.div_ceil(gx), 1);
+                } else {
+                    pass.dispatch_workgroups(x, y, 1);
+                }
             }
             built.push([job.scene[0], job.scene[1], job.nodes, 0]);
         }

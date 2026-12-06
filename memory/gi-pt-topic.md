@@ -61,3 +61,11 @@ metadata:
 - Hardware foundation: optional wgpu native BLAS/TLAS and inline ray query smoke; RTX 4070 Ti Vulkan 8/8 PASS. Production GI/SSR/PT still software; hardware material/alpha/deformation parity remains open.
 - Editor persists Proxy / Software triangles backend, resets relevant accumulation keys on switch, and shows RT geometry via legacy gi_proxy debug key. Environment override 1/0 retained.
 - Still open: APV bake reuse, raster morph parity, graph displacement/tessellation, complete GPU LBVH, live hardware selection, BVH overlays and detailed timing/counters.
+
+### GPU deformation, radix topology and RT diagnostics
+- GPU morph accumulation before skinning, sparse raster morph inputs and previous weights, LOD0 and conservative bounds. Position deltas only; arbitrary custom vertex shaders and tessellation still open.
+- GPU Morton radix topology on dynamic BLAS rebuild and APV; host allocation and fallback templates, static runtime BLAS and TLAS still CPU.
+- APV uses shared BLAS packing, GPU builder and watertight intersection, original primitive IDs, bounded point-light shadows; static bake material table and CPU probe relocation retained.
+- GRAPHON_RTAO=1 opt-in software triangle AO with four rays and existing GTAO filters. Five RT debug modes (TLAS/BLAS heatmaps, triangle tests, TLAS/BLAS bounds), nine RT profiler CSV counters.
+- Live hardware material-aware integration and vertex displacement/tessellation remain open. No new performance claims.
+- Validation: 841 renderer tests passed, 4 ignored; profiler CSV test passed; GPU query 22/22, raster morph parity 1713 changed pixels and zero mismatch, RTAO PASS, 5/5 RT debug modes, APV volume smoke exit 0, full directional SH/SSR/PT smoke PASS. No separate full proxy smoke in this continuation.

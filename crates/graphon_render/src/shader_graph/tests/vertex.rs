@@ -104,7 +104,7 @@ fn no_vertex_output_leaves_markers_empty() {
     validate_wgsl(&src).unwrap();
     assert!(!src.contains(SG_VS_BEGIN) && !src.contains(SG_VS_END));
     assert!(!src.contains("vs_pos = vs_pos +"));
-    assert!(src.contains("var vs_pos = in.pos;"));
+    assert!(src.contains("var vs_pos = morph_position(object,vi,in.pos,false);"));
 }
 
 /// Текстурная нода в vertex-цепочке — NodeKindForbidden (textureSample

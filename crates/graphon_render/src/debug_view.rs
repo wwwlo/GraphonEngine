@@ -138,6 +138,11 @@ impl DebugCategory {
                 DebugView::GiIndirect,
                 DebugView::GiRaw,
                 DebugView::GiProxy,
+                DebugView::RtTlasHeat,
+                DebugView::RtBlasHeat,
+                DebugView::RtTriangleHeat,
+                DebugView::RtTlasBounds,
+                DebugView::RtBlasBounds,
                 DebugView::GiShL0,
                 DebugView::GiShX,
                 DebugView::GiShY,
@@ -249,6 +254,11 @@ pub enum DebugView {
     /// (плоскость-земля — такой же OBB) — ровно те объёмы, что видит
     /// трассировка. Цвет — материал прокси, яркость дробится по id коробки.
     GiProxy,
+    RtTlasHeat,
+    RtBlasHeat,
+    RtTriangleHeat,
+    RtTlasBounds,
+    RtBlasBounds,
     GiShL0,
     GiShX,
     GiShY,
@@ -338,7 +348,7 @@ pub enum DebugView {
 
 impl DebugView {
     /// Все режимы в порядке обхода `Tab`/`B` (по группам, группы — по `DebugCategory::ALL`).
-    pub const ALL: [DebugView; 62] = [
+    pub const ALL: [DebugView; 67] = [
         // Кадр
         DebugView::Final,
         DebugView::Unlit,
@@ -368,6 +378,11 @@ impl DebugView {
         DebugView::GiIndirect,
         DebugView::GiRaw,
         DebugView::GiProxy,
+        DebugView::RtTlasHeat,
+        DebugView::RtBlasHeat,
+        DebugView::RtTriangleHeat,
+        DebugView::RtTlasBounds,
+        DebugView::RtBlasBounds,
         DebugView::GiShL0,
         DebugView::GiShX,
         DebugView::GiShY,
@@ -442,6 +457,11 @@ impl DebugView {
             | DebugView::GiIndirect
             | DebugView::GiRaw
             | DebugView::GiProxy
+            | DebugView::RtTlasHeat
+            | DebugView::RtBlasHeat
+            | DebugView::RtTriangleHeat
+            | DebugView::RtTlasBounds
+            | DebugView::RtBlasBounds
             | DebugView::GiShL0
             | DebugView::GiShX
             | DebugView::GiShY
@@ -508,6 +528,11 @@ impl DebugView {
             DebugView::GiIndirect => 15,
             DebugView::GiRaw => 16,
             DebugView::GiProxy => 43,
+            DebugView::RtTlasHeat => 62,
+            DebugView::RtBlasHeat => 63,
+            DebugView::RtTriangleHeat => 64,
+            DebugView::RtTlasBounds => 65,
+            DebugView::RtBlasBounds => 66,
             DebugView::GiShL0 => 52,
             DebugView::GiShX => 53,
             DebugView::GiShY => 54,
@@ -590,6 +615,11 @@ impl DebugView {
             DebugView::GiIndirect => "GI: изолированный вклад (×2)",
             DebugView::GiRaw => "GI: вклад без 3×3-фильтра",
             DebugView::GiProxy => "RT: геометрия (Proxy / Triangles)",
+            DebugView::RtTlasHeat => "RT: TLAS traversal heatmap",
+            DebugView::RtBlasHeat => "RT: BLAS traversal heatmap",
+            DebugView::RtTriangleHeat => "RT: triangle tests heatmap",
+            DebugView::RtTlasBounds => "RT: TLAS node bounds",
+            DebugView::RtBlasBounds => "RT: BLAS node bounds",
             DebugView::GiShL0 => "SH: L0",
             DebugView::GiShX => "SH: L1 X (signed)",
             DebugView::GiShY => "SH: L1 Y (signed)",
@@ -714,6 +744,11 @@ impl DebugView {
             DebugView::GiIndirect => "gi_indirect",
             DebugView::GiRaw => "gi_raw",
             DebugView::GiProxy => "gi_proxy",
+            DebugView::RtTlasHeat => "rt_tlas_heat",
+            DebugView::RtBlasHeat => "rt_blas_heat",
+            DebugView::RtTriangleHeat => "rt_triangle_heat",
+            DebugView::RtTlasBounds => "rt_tlas_bounds",
+            DebugView::RtBlasBounds => "rt_blas_bounds",
             DebugView::GiShL0 => "gi_sh_l0",
             DebugView::GiShX => "gi_sh_x",
             DebugView::GiShY => "gi_sh_y",
@@ -767,7 +802,7 @@ mod tests {
         modes.sort_unstable();
         assert_eq!(modes, (0..DebugView::ALL.len() as u32).collect::<Vec<_>>());
         assert_eq!(DebugView::Final.mode(), 0);
-        assert_eq!(DebugView::ALL.len(), 62);
+        assert_eq!(DebugView::ALL.len(), 67);
     }
 
     /// Группы — точное разбиение ALL: сумма членов равна ALL, порядок

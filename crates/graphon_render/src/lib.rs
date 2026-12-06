@@ -72,6 +72,7 @@ pub mod passes {
     pub mod wireframe;
 }
 pub mod material_pass;
+mod raster_morph;
 pub mod raytracing;
 pub mod render_graph;
 pub mod resources;
@@ -225,6 +226,22 @@ mod tests {
             (
                 "triangle_query.wgsl",
                 include_str!("../../../shaders/triangle_query.wgsl"),
+            ),
+            (
+                "triangle_build.wgsl",
+                include_str!("../../../shaders/triangle_build.wgsl"),
+            ),
+            (
+                "triangle_refit.wgsl",
+                include_str!("../../../shaders/triangle_refit.wgsl"),
+            ),
+            (
+                "probe_bake.wgsl",
+                concat!(
+                    include_str!("../../../shaders/triangle_intersect.wgsl"),
+                    "\n",
+                    include_str!("../../../shaders/probe_bake.wgsl")
+                ),
             ),
             ("blit.wgsl", include_str!("../../../shaders/blit.wgsl")),
             ("mesh.wgsl", include_str!("../../../shaders/mesh.wgsl")),

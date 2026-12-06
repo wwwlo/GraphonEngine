@@ -20,6 +20,7 @@
 
 #import "common.wgsl"
 #import "objects.wgsl"
+#import "morph.wgsl"
 
 // Группа 0 — теневой VP-набор + контекст поверхности для редуцированного
 // блока графа. b0 (frame) и b5 (post) объявляет common.wgsl — свой ресурс
@@ -183,6 +184,7 @@ fn fs_sg_point_shadow(
 fn vs_sg_shadow(
     in: VsInSgShadow,
     @builtin(instance_index) ii: u32,
+    @builtin(vertex_index) vi: u32,
 ) -> VsOutSgShadow {
     // CPU-слот бакета: косвенность cull[ii], как у gbuffer-граф-дро.
     let oi = cull[ii];
@@ -190,7 +192,7 @@ fn vs_sg_shadow(
     // Vertex-стадия графа (SG18b): деформации позиции/нормали/тангента
     // (объектное пространство, до model-трансформа) — смещённая геометрия
     // отбрасывает смещённую тень.
-    var vs_pos = in.pos;
+    var vs_pos = morph_position(object,vi,in.pos,false);
     var vs_nrm = in.normal;
     var vs_tan = in.tangent.xyz;
     
@@ -215,12 +217,13 @@ fn vs_sg_shadow(
 fn vs_sg_shadow_skinned(
     in: VsInSgShadowSkin,
     @builtin(instance_index) ii: u32,
+    @builtin(vertex_index) vi: u32,
 ) -> VsOutSgShadow {
     let oi = cull[ii];
     let object = instances[oi];
     let base = u32(object.info.y);
     let skin = sg_skin_matrix(base, in.joints, in.weights);
-    var vs_pos = (skin * vec4f(in.pos, 1.0)).xyz;
+    var vs_pos = (skin * vec4f(morph_position(object,vi,in.pos,false), 1.0)).xyz;
     var vs_nrm = (skin * vec4f(in.normal, 0.0)).xyz;
     var vs_tan = (skin * vec4f(in.tangent.xyz, 0.0)).xyz;
     
@@ -254,10 +257,11 @@ fn sg_point_shadow_vertex(world: vec3f) -> vec4f {
 fn vs_sg_point_shadow(
     in: VsInSgShadow,
     @builtin(instance_index) ii: u32,
+    @builtin(vertex_index) vi: u32,
 ) -> VsOutSgShadow {
     let oi = cull[ii];
     let object = instances[oi];
-    var vs_pos = in.pos;
+    var vs_pos = morph_position(object,vi,in.pos,false);
     var vs_nrm = in.normal;
     var vs_tan = in.tangent.xyz;
     
@@ -281,12 +285,13 @@ fn vs_sg_point_shadow(
 fn vs_sg_point_shadow_skinned(
     in: VsInSgShadowSkin,
     @builtin(instance_index) ii: u32,
+    @builtin(vertex_index) vi: u32,
 ) -> VsOutSgShadow {
     let oi = cull[ii];
     let object = instances[oi];
     let base = u32(object.info.y);
     let skin = sg_skin_matrix(base, in.joints, in.weights);
-    var vs_pos = (skin * vec4f(in.pos, 1.0)).xyz;
+    var vs_pos = (skin * vec4f(morph_position(object,vi,in.pos,false), 1.0)).xyz;
     var vs_nrm = (skin * vec4f(in.normal, 0.0)).xyz;
     var vs_tan = (skin * vec4f(in.tangent.xyz, 0.0)).xyz;
     

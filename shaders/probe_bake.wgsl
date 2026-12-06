@@ -47,14 +47,6 @@ struct BakeLight {
     color: vec4f, // rgb × интенсивность
 };
 
-struct BvhNode {
-    min: vec4f,
-    max: vec4f,
-    // Интерьер: x = левый потомок, y = правый потомок, w = ось (0/1/2).
-    // Лист: x = первый треугольник, y = число треугольников, w = 255.
-    data: vec4f,
-};
-
 struct BvhTri {
     a: vec4f,
     b: vec4f,
@@ -65,7 +57,7 @@ struct BvhTri {
 
 @group(0) @binding(0) var<uniform> params: BakeParams;
 @group(0) @binding(1) var<storage, read> lights: array<BakeLight>;
-@group(0) @binding(2) var<storage, read> bvh_nodes: array<BvhNode>;
+@group(0) @binding(2) var<storage, read> bvh_nodes: array<vec4f>;
 @group(0) @binding(3) var<storage, read> bvh_tris: array<BvhTri>;
 @group(0) @binding(4) var<storage, read_write> out_sh: array<f32>;
 
@@ -79,67 +71,33 @@ fn sky_bake(dir: vec3f) -> vec3f {
 // Плоский обход ВСЕХ узлов: без стека (см. консерватизм в шапке). Цена
 // линейна по узлам, для оффлайн-бейка приемлема.
 
-const NODE_LEAF_AXIS: f32 = 255.0;
-const T_MAX: f32 = 1.0e30;
-const T_SCENE: f32 = 200.0; // колпак сцены, м: дальше — не сцена
-
-fn box_hit(n: BvhNode, ro: vec3f, inv: vec3f, t_cap: f32) -> bool {
-    let t0 = (n.min.xyz - ro) * inv;
-    let t1 = (n.max.xyz - ro) * inv;
-    let tmin = min(t0, t1);
-    let tmax = max(t0, t1);
-    let near = max(max(tmin.x, tmin.y), max(tmin.z, 0.0));
-    let far = min(min(tmax.x, tmax.y), tmax.z);
-    return near <= far && near <= t_cap;
-}
-
-// t в x, индекс треугольника в y, невалидно при x < 0.
-fn trace(ro: vec3f, rd: vec3f) -> vec2f {
-    var best_t = T_MAX;
-    var best_tri = -1.0;
-    let count = arrayLength(&bvh_nodes);
-    let inv = vec3f(1.0) / rd;
-    for (var ni = 0u; ni < count; ni++) {
-        let node = bvh_nodes[ni];
-        if (box_hit(node, ro, inv, best_t) && node.data.w == NODE_LEAF_AXIS) {
-            let start = u32(node.data.x + 0.5);
-            let n_tris = u32(node.data.y + 0.5);
-            for (var k = 0u; k < n_tris; k++) {
-                let idx = start + k;
-                if (idx < u32(params.tri_count + 0.5)) {
-                    let tri = bvh_tris[idx];
-                    let e1 = tri.b.xyz - tri.a.xyz;
-                    let e2 = tri.c.xyz - tri.a.xyz;
-                    let p = cross(rd, e2);
-                    let det = dot(e1, p);
-                    // Порог 1e-7: у 1e-9 выродившиеся лучи проходили
-                    // барицентрики и давали «хиты» на t ~ 1e12 (взрыв SH).
-                    if (abs(det) >= 1.0e-7) {
-                        let inv_det = 1.0 / det;
-                        let tv = ro - tri.a.xyz;
-                        let u = dot(tv, p) * inv_det;
-                        let v0 = dot(rd, cross(tv, e1)) * inv_det;
-                        if (u >= 0.0 && u <= 1.0 && v0 >= 0.0 && u + v0 <= 1.0) {
-                            let t = dot(e2, cross(tv, e1)) * inv_det;
-                            if (t > 1.0e-4 && t < T_SCENE && t < best_t) {
-                                best_t = t;
-                                best_tri = f32(idx);
-                            }
-                        }
-                    }
-                }
-            }
+const T_SCENE: f32 = 200.0;
+const BAKE_END: u32 = 0xffffffffu;
+fn trace_limit(ro: vec3f, rd: vec3f, limit: f32) -> vec2f {
+    var best=min(limit,T_SCENE);
+    var primitive=-1.0;
+    var current=bitcast<u32>(params.pad0);
+    let slots=arrayLength(&bvh_nodes);
+    // Exact same preorder/escape-node layout as the runtime BLAS.
+    while(current!=BAKE_END && current<slots && slots-current>=3u){
+        let n=bvh_nodes[current];
+        let h=bvh_nodes[current+1u];
+        let count=bitcast<u32>(bvh_nodes[current+2u].x);
+        let escape=bitcast<u32>(n.w);
+        if(rt_box_entry(ro,rd,n.xyz,h.xyz,1e-4,best)<0.0){current=escape;continue;}
+        if(count==0u){current+=3u;continue;}
+        let first=bitcast<u32>(h.w);
+        for(var k=0u;k<count;k+=1u){
+            let tri=bitcast<vec4u>(bvh_nodes[first+k]);
+            let hit=rt_triangle(ro,rd,bvh_nodes[tri.x].xyz,bvh_nodes[tri.y].xyz,bvh_nodes[tri.z].xyz,1e-4,best);
+            if(hit.x>0.0){best=hit.x;primitive=f32(tri.w);}
         }
+        current=escape;
     }
-    if (best_tri < 0.0) {
-        return vec2f(-1.0, -1.0);
-    }
-    return vec2f(best_t, best_tri);
+    return select(vec2f(-1.0),vec2f(best,primitive),primitive>=0.0);
 }
+fn trace(ro:vec3f,rd:vec3f)->vec2f {return trace_limit(ro,rd,T_SCENE);}
 
-// === Шейдинг ===============================================================
-
-// Прямая подсветка точки (emissive + солнце с теневым лучом + точечные NEE).
 fn direct_light(p: vec3f, n: vec3f, albedo: vec3f, emissive: vec3f) -> vec3f {
     var rad = emissive;
     let shadow_origin = p + n * 0.01;
@@ -164,7 +122,7 @@ fn direct_light(p: vec3f, n: vec3f, albedo: vec3f, emissive: vec3f) -> vec3f {
             let ndotl = dot(n, l);
             if (ndotl > 0.0) {
                 var vis = 1.0;
-                if (trace(shadow_origin, l).x >= 0.0) {
+                if (trace_limit(shadow_origin, l, dist - 0.01).x >= 0.0) {
                     vis = 0.0;
                 }
                 // Линейный фоллауф как в point_light_falloff (common.wgsl):

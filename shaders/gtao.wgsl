@@ -13,6 +13,7 @@
 // grazing: GT 0.63, тангент 1.00, порт эталона 0.81).
 
 #import "common.wgsl"
+#import "triangle_query.wgsl"
 
 // --- group(1): bgl_gtao_main (b0-b2) и bgl_gtao_denoise (b0, b3, b4) ---
 
@@ -93,6 +94,24 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         dot(world, vec3f(0.3998, 0.8341, 0.2743)),
     ));
 
+    // Opt-in RTAO replaces the horizon integral; the existing depth-aware
+    // filter, intensity and power retain their public meaning.
+    if (frame.gtao.x > 1.5 && rt_enabled()) {
+        let normal=normalize((frame.inv_view*vec4f(n_view,0.0)).xyz);
+        let tangent=normalize(cross(select(vec3f(0.0,1.0,0.0),vec3f(1.0,0.0,0.0),abs(normal.y)>0.99),normal));
+        let bitangent=cross(normal,tangent);
+        var visible=0.0;
+        for(var i=0u;i<4u;i+=1u) {
+            let u=(f32(i)+0.5)/4.0;
+            let phi=6.28318530718*fract(noise+f32(i)*0.61803398875);
+            let dir=tangent*(sqrt(u)*cos(phi))+bitangent*(sqrt(u)*sin(phi))+normal*sqrt(1.0-u);
+            let ray=rt_ray(world+normal*0.002,dir,frame.gtao.y,RT_GEOMETRY_MASK);
+            visible+=select(1.0,0.0,trace_any(ray));
+        }
+        let v=max(pow(1.0-clamp((1.0-visible*0.25)*frame.gtao.z,0.0,1.0),frame.gtao.w),0.03);
+        textureStore(ao_raw_out,pix,vec4f(v,v,v,1.0));
+        return;
+    }
     let view_vec = normalize(-p_view);
     let view_z = max(-p_view.z, 1e-3);
     let dims_f = vec2f(dims);

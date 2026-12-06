@@ -6,6 +6,7 @@
 
 #import "common.wgsl"
 #import "objects.wgsl"
+#import "morph.wgsl"
 
 @group(1) @binding(0) var<storage, read> instances: array<Object>;
 @group(1) @binding(1) var<storage, read> cull: array<u32>;
@@ -38,22 +39,22 @@ struct WireVertex {
 };
 
 @vertex
-fn vs_wireframe(in: VsIn, @builtin(instance_index) ii: u32) -> WireVertex {
+fn vs_wireframe(in: VsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi: u32) -> WireVertex {
     let oi = cull[ii];
     let object = instances[oi];
     var out: WireVertex;
-    out.pos = frame.view_proj * (object.model * vec4f(in.pos, 1.0));
+    out.pos = frame.view_proj * (object.model * vec4f(morph_position(object,vi,in.pos,false), 1.0));
     out.obj = oi;
     return out;
 }
 
 @vertex
-fn vs_wireframe_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> WireVertex {
+fn vs_wireframe_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi: u32) -> WireVertex {
     let oi = cull[ii];
     let object = instances[oi];
     let base = u32(object.info.y);
     let skin = skin_matrix(base, in.joints, in.weights);
-    let skinned = skin * vec4f(in.pos, 1.0);
+    let skinned = skin * vec4f(morph_position(object,vi,in.pos,false), 1.0);
     var out: WireVertex;
     out.pos = frame.view_proj * (object.model * skinned);
     out.obj = oi;

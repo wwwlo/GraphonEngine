@@ -2,6 +2,7 @@
 // vec4 arena immediately after its material table. Offsets are relative.
 #import "proxy_shading.wgsl"
 #import "alpha_hash.wgsl"
+#import "triangle_intersect.wgsl"
 
 @group(0) @binding(3) var rt_color_tex: texture_2d_array<f32>;
 @group(0) @binding(4) var rt_material_sampler: sampler;
@@ -49,6 +50,7 @@ struct TriangleHit {
     cone_width: f32,
     cone_spread: f32,
     front_face: bool,
+    traversal: vec3u,
 }
 
 fn rt_base() -> u32 {
@@ -61,69 +63,6 @@ fn rt_enabled() -> bool {
     if (base >= arrayLength(&proxies)) { return false; }
     let h = bitcast<vec4u>(proxies[base]);
     return h.x == RT_MAGIC && h.z > 0u && h.z <= arrayLength(&proxies) - base;
-}
-
-fn rt_box_entry(ro: vec3f, rd: vec3f, lo: vec3f, hi: vec3f, t_min: f32, limit: f32) -> f32 {
-    var near_t = t_min;
-    var far_t = limit;
-    for (var a = 0u; a < 3u; a += 1u) {
-        if (rd[a] == 0.0) {
-            if (ro[a] < lo[a] || ro[a] > hi[a]) { return -1.0; }
-        } else {
-            let t0 = (lo[a] - ro[a]) / rd[a];
-            let t1 = (hi[a] - ro[a]) / rd[a];
-            near_t = max(near_t, min(t0,t1));
-            far_t = min(far_t, max(t0,t1));
-            if (near_t > far_t) { return -1.0; }
-        }
-    }
-    return select(-1.0,near_t,far_t >= near_t);
-}
-
-// Dominant-axis shear (Woop/Benthin/Wald). Both triangles sharing an edge
-// evaluate the same projected edge with opposite signs. Canonical operand
-// order also avoids asymmetry if a backend contracts multiply/subtract.
-fn rt_edge(a: vec2f, b: vec2f) -> f32 {
-    if (a.x < b.x || (a.x == b.x && a.y <= b.y)) {
-        return a.x*b.y-a.y*b.x;
-    }
-    return -(b.x*a.y-b.y*a.x);
-}
-
-// t, u, v; transformed direction deliberately remains unnormalized.
-fn rt_triangle(ro: vec3f, rd: vec3f, a: vec3f, b: vec3f, c: vec3f, t_min: f32, limit: f32) -> vec3f {
-    let d = abs(rd);
-    var kz = 0u;
-    if (d.y > d.x) { kz = 1u; }
-    if (d.z > d[kz]) { kz = 2u; }
-    if (rd[kz] == 0.0) { return vec3f(-1.0); }
-    var kx = (kz+1u)%3u;
-    var ky = (kx+1u)%3u;
-    if (rd[kz] < 0.0) {
-        let swap = kx;
-        kx = ky;
-        ky = swap;
-    }
-    let sx = rd[kx]/rd[kz];
-    let sy = rd[ky]/rd[kz];
-    let pa = a-ro;
-    let pb = b-ro;
-    let pc = c-ro;
-    let ap = vec2f(pa[kx]-sx*pa[kz],pa[ky]-sy*pa[kz]);
-    let bp = vec2f(pb[kx]-sx*pb[kz],pb[ky]-sy*pb[kz]);
-    let cp = vec2f(pc[kx]-sx*pc[kz],pc[ky]-sy*pc[kz]);
-    let wa = rt_edge(bp,cp);
-    let wb = rt_edge(cp,ap);
-    let wc = rt_edge(ap,bp);
-    if ((min(wa,min(wb,wc)) < 0.0) && (max(wa,max(wb,wc)) > 0.0)) {
-        return vec3f(-1.0);
-    }
-    let det = wa+wb+wc;
-    if (det == 0.0) { return vec3f(-1.0); }
-    let bary = vec3f(wa,wb,wc)/det;
-    let t = dot(bary,vec3f(pa[kz],pb[kz],pc[kz]))/rd[kz];
-    if (!(t > t_min && t < limit)) { return vec3f(-1.0); }
-    return vec3f(t,bary.y,bary.z);
 }
 
 // A node's right child is the left child's escape link in preorder storage.
@@ -290,7 +229,7 @@ fn rt_graph_eval(base: u32, length_slots: u32, program: u32, ctx: RtGraphContext
 }
 
 fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
-           limit: f32, any_hit: bool) -> TriangleHit {
+           limit: f32, any_hit: bool, count_stats: bool) -> TriangleHit {
     let ro = ray.origin;
     let rd = ray.direction;
     var hit: TriangleHit;
@@ -324,6 +263,7 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
         sp -= 1u;
         let current = stack[sp];
         if (current == RT_END || current >= length_slots || length_slots-current < 3u) { continue; }
+        if (count_stats) { hit.traversal.y+=1u; }
         let n = base + current;
         let v0 = proxies[n];
         let v1 = proxies[n+1u];
@@ -353,6 +293,7 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
             let a = proxies[base+tri.x];
             let b = proxies[base+tri.y];
             let c = proxies[base+tri.z];
+            if (count_stats) { hit.traversal.z+=1u; }
             let tuv = rt_triangle(lo,ld,a.xyz,b.xyz,c.xyz,ray.t_min,best);
             if (tuv.x <= 0.0) { continue; }
             // Opaque visibility queries need no UV, material or cone evaluation.
@@ -490,7 +431,7 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
     return hit;
 }
 
-fn rt_trace(ray: Ray, any_hit: bool) -> TriangleHit {
+fn rt_trace_impl(ray: Ray, any_hit: bool,count_stats:bool) -> TriangleHit {
     let ro = ray.origin;
     let rd = ray.direction;
     let limit = ray.t_max;
@@ -502,11 +443,13 @@ fn rt_trace(ray: Ray, any_hit: bool) -> TriangleHit {
     var stack: array<u32,32>;
     var sp = 1u;
     stack[0] = header.y;
+    var stats=vec3u(0u);
     var best = limit;
     while (sp > 0u) {
         sp -= 1u;
         let current = stack[sp];
         if (current == RT_END || current >= header.z || header.z-current < 3u) { continue; }
+        if (count_stats) { stats.x+=1u; }
         let n = base + current;
         let v0 = proxies[n];
         let v1 = proxies[n+1u];
@@ -527,18 +470,93 @@ fn rt_trace(ray: Ray, any_hit: bool) -> TriangleHit {
         }
         let instance = bitcast<u32>(v1.w);
         if (instance < header.z && header.z-instance >= RT_INSTANCE_SLOTS) {
-            let candidate = rt_blas(base,header.z,instance,ray,best,any_hit);
+            let candidate = rt_blas(base,header.z,instance,ray,best,any_hit,count_stats);
+            if(count_stats) {stats+=candidate.traversal;}
             if (candidate.t > 0.0) {
                 hit = candidate;
                 best = candidate.t;
-                if (any_hit) { return hit; }
+                if (any_hit) { hit.traversal=stats; return hit; }
             }
         }
 
     }
+    hit.traversal=stats;
     return hit;
 }
 
+// Debug-only ray casting of node-box edges. The twelve edge prisms
+// remain visible even for planar/degenerate boxes. Parent and leaf nodes
+// use the same GPU bounds consumed by traversal.
+fn rt_debug_box(ro:vec3f, rd:vec3f, lo:vec3f, hi:vec3f, ray_min:f32, limit:f32)->f32 {
+    let pad=max((hi-lo)*0.012,vec3f(0.001));
+    var best=limit;
+    for(var axis=0u;axis<3u;axis+=1u){
+        let b=(axis+1u)%3u;
+        let c=(axis+2u)%3u;
+        for(var edge=0u;edge<4u;edge+=1u){
+            var low=lo-pad;
+            var high=hi+pad;
+            let v=select(lo[b],hi[b],(edge&1u)!=0u);
+            let w=select(lo[c],hi[c],(edge&2u)!=0u);
+            low[b]=v-pad[b]; high[b]=v+pad[b];
+            low[c]=w-pad[c]; high[c]=w+pad[c];
+            let t=rt_box_entry(ro,rd,low,high,ray_min,best);
+            if(t>=0.0){best=min(best,t);}
+        }
+    }
+    return best;
+}
+fn rt_debug_blas(base:u32,length_slots:u32,instance:u32,ray:Ray,limit:f32)->f32 {
+    let i=base+instance;
+    let inv=mat4x4f(proxies[i],proxies[i+1u],proxies[i+2u],proxies[i+3u]);
+    let info=bitcast<vec4u>(proxies[i+4u]);
+    let ro=(inv*vec4f(ray.origin,1.0)).xyz;
+    let rd=(inv*vec4f(ray.direction,0.0)).xyz;
+    var current=info.x;
+    var best=limit;
+    while(current!=RT_END && current<length_slots && length_slots-current>=3u){
+        let n=base+current;
+        let lo=proxies[n].xyz;
+        let hi=proxies[n+1u].xyz;
+        let node=bitcast<vec4u>(proxies[n+2u]);
+        let escape=bitcast<u32>(proxies[n].w);
+        let pad=max((hi-lo)*0.012,vec3f(0.001));
+        if(node.y>=info.z || node.z<info.y || rt_box_entry(ro,rd,lo-pad,hi+pad,ray.t_min,best)<0.0){
+            current=escape; continue;
+        }
+        best=rt_debug_box(ro,rd,lo,hi,ray.t_min,best);
+        if(node.x==0u){current+=3u;}else{current=escape;}
+    }
+    return best;
+}
+fn rt_debug_bounds(ray:Ray,blas:bool)->f32 {
+    if(!rt_enabled()){return -1.0;}
+    let base=rt_base();
+    let header=bitcast<vec4u>(proxies[base]);
+    var current=header.y;
+    var best=ray.t_max;
+    while(current!=RT_END && current<header.z && header.z-current>=3u){
+        let n=base+current;
+        let lo=proxies[n].xyz;
+        let hi=proxies[n+1u].xyz;
+        let count=bitcast<u32>(proxies[n+2u].x);
+        let escape=bitcast<u32>(proxies[n].w);
+        let pad=max((hi-lo)*0.012,vec3f(0.001));
+        if(rt_box_entry(ray.origin,ray.direction,lo-pad,hi+pad,ray.t_min,best)<0.0){
+            current=escape;continue;
+        }
+        if(!blas){best=rt_debug_box(ray.origin,ray.direction,lo,hi,ray.t_min,best);}
+        if(count==0u){current+=3u;}else{
+            let instance=bitcast<u32>(proxies[n+1u].w);
+            if(blas && instance<header.z && header.z-instance>=RT_INSTANCE_SLOTS){
+                best=rt_debug_blas(base,header.z,instance,ray,best);
+            }
+            current=escape;
+        }
+    }
+    return select(-1.0,best,best<ray.t_max);
+}
+fn rt_trace(ray:Ray,any_hit:bool)->TriangleHit {return rt_trace_impl(ray,any_hit,false);}
 fn trace_closest(ray: Ray) -> TriangleHit { return rt_trace(ray,false); }
 fn trace_any(ray: Ray) -> bool { return rt_trace(ray,true).t > 0.0; }
 fn trace_surface(ray: Ray) -> TriangleHit { return trace_closest(ray); }

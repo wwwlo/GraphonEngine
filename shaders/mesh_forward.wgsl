@@ -14,6 +14,7 @@
 
 #import "common.wgsl"
 #import "objects.wgsl"
+#import "morph.wgsl"
 #import "shading.wgsl"
 
 @group(2) @binding(0) var<storage, read> instances: array<Object>;
@@ -103,10 +104,11 @@ struct VsOutForward {
 };
 
 @vertex
-fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32) -> VsOutForward {
+fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi: u32) -> VsOutForward {
     let oi = cull[ii];
     let object = instances[oi];
-    var vs_pos = in.pos;
+    var vs_pos = morph_position(object,vi,in.pos,false);
+    let morph_motion = morph_position(object,vi,in.pos,true)-vs_pos;
     var vs_nrm = in.normal;
     var vs_tan = in.tangent.xyz;
     //%SG_VS_BEGIN%
@@ -121,7 +123,7 @@ fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32) -> VsOutForward {
         in.tangent.w,
     );
     out.clip_now = out.pos;
-    out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(vs_pos, 1.0);
+    out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(vs_pos+morph_motion, 1.0);
     out.obj = oi;
     out.uv = in.uv;
     out.color = in.color;
@@ -131,15 +133,15 @@ fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32) -> VsOutForward {
 }
 
 @vertex
-fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutForward {
+fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi: u32) -> VsOutForward {
     let oi = cull[ii];
     let object = instances[oi];
     let base = u32(object.info.y);
     let skin = skin_matrix(base, in.joints, in.weights);
-    var vs_pos = (skin * vec4f(in.pos, 1.0)).xyz;
+    var vs_pos = (skin * vec4f(morph_position(object,vi,in.pos,false), 1.0)).xyz;
     var vs_nrm = (skin * vec4f(in.normal, 0.0)).xyz;
     var vs_tan = (skin * vec4f(in.tangent.xyz, 0.0)).xyz;
-    let prev_pos = (prev_skin_matrix(base, in.joints, in.weights) * vec4f(in.pos, 1.0)).xyz;
+    let prev_pos = (prev_skin_matrix(base, in.joints, in.weights) * vec4f(morph_position(object,vi,in.pos,true), 1.0)).xyz;
     //%SG_VS_BEGIN%
     //%SG_VS_END%
     let world = object.model * vec4f(vs_pos, 1.0);

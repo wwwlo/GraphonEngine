@@ -194,6 +194,35 @@ fn pack_blas(
     Some((root, root_bounds.min.into(), root_bounds.max.into()))
 }
 
+/// Shared static BLAS arena for offline probe baking. Primitive IDs remain
+/// indices into the original material table even after GPU Morton sorting.
+pub fn pack_bake_blas(
+    cpu: &CpuMesh,
+    tree: &TriBvh,
+    max_bytes: u64,
+) -> Option<(Vec<[f32; 4]>, GpuBuildJob)> {
+    let estimated =
+        cpu.vertices.len() as u64 * VERTEX_SLOTS as u64 + cpu.indices.len() as u64 / 3 * 7;
+    if estimated > max_bytes / 16 {
+        return None;
+    }
+    let mut arena = Vec::new();
+    let (root, _, _) = pack_blas(&mut arena, cpu, Some(tree))?;
+    if arena.len() as u64 * 16 > max_bytes {
+        return None;
+    }
+    let job = GpuBuildJob {
+        scene: [
+            0,
+            root,
+            (cpu.vertices.len() * VERTEX_SLOTS as usize) as u32,
+            (cpu.indices.len() / 3) as u32,
+        ],
+        nodes: ((arena.len() - root as usize) / 3) as u32,
+    };
+    Some((arena, job))
+}
+
 fn emit_tlas(arena: &mut Vec<Slot>, leaves: &mut [Leaf]) -> u32 {
     let min = leaves
         .iter()
@@ -407,7 +436,11 @@ fn blas_key(asset: &crate::mesh::MeshAsset, inst: &crate::snapshot::InstanceSnap
     // The source skin/morph attributes are indexed by LOD0 vertices.
     (
         inst.mesh,
-        if animated { 0 } else { chosen_lod(asset, inst) },
+        if animated || asset.morphs.is_some() {
+            0
+        } else {
+            chosen_lod(asset, inst)
+        },
         animated.then_some(inst.object_id),
     )
 }
@@ -454,6 +487,7 @@ fn skin_bounds(
     cpu: &CpuMesh,
     skin: &crate::mesh::SkinAsset,
     palette: &[glam::Mat4],
+    bounds: (Vec3, Vec3),
 ) -> Option<(Vec3, Vec3)> {
     if skin.joints.len() != cpu.vertices.len()
         || skin.weights.len() != cpu.vertices.len()
@@ -476,7 +510,7 @@ fn skin_bounds(
         min_sum = min_sum.min(sum);
         max_sum = max_sum.max(sum);
     }
-    let (lo, hi) = mesh_bounds(cpu);
+    let (lo, hi) = bounds;
     let mut out_lo = Vec3::splat(f32::INFINITY);
     let mut out_hi = Vec3::splat(f32::NEG_INFINITY);
     for &matrix in palette {
@@ -490,26 +524,65 @@ fn skin_bounds(
     (lo.is_finite() && hi.is_finite()).then_some((lo - pad, hi + pad))
 }
 
+// Sum per-target intervals, including zero for sparse vertices. Repeated
+// entries for a vertex are conservatively covered by summing signed extrema
+// (not assuming imported targets contain unique indices).
+pub(crate) fn morph_bounds(
+    cpu: &CpuMesh,
+    morphs: Option<&crate::mesh::MorphTargets>,
+    weights: &[f32],
+) -> Option<(Vec3, Vec3)> {
+    let (mut lo, mut hi) = mesh_bounds(cpu);
+    if let Some(morphs) = morphs {
+        for (deltas, &weight) in morphs.deltas.iter().zip(weights) {
+            if !weight.is_finite() {
+                return None;
+            }
+            if weight == 0.0 {
+                continue;
+            }
+            let mut per_vertex = HashMap::<u32, Vec3>::new();
+            for &(index, delta) in deltas {
+                if index as usize >= cpu.vertices.len() {
+                    continue;
+                }
+                let delta = Vec3::from_array(delta);
+                if !delta.is_finite() {
+                    return None;
+                }
+                *per_vertex.entry(index).or_default() += delta;
+            }
+            let (a, b) = per_vertex
+                .values()
+                .fold((Vec3::ZERO, Vec3::ZERO), |(a, b), d| {
+                    (a.min(*d * weight), b.max(*d * weight))
+                });
+            lo += a;
+            hi += b;
+        }
+    }
+    let pad = lo.abs().max(hi.abs()) * 1e-5 + Vec3::splat(1e-5);
+    (lo.is_finite() && hi.is_finite()).then_some((lo - pad, hi + pad))
+}
+
 fn gpu_skin_source(
     asset: &crate::mesh::MeshAsset,
     inst: &crate::snapshot::InstanceSnapshot,
     snapshot: &RenderSnapshot,
 ) -> Option<(CpuMesh, Option<(Vec3, Vec3)>)> {
-    let cpu = morph_source(asset, inst);
+    let cpu = asset.cpu.clone();
     if !valid_cpu(&cpu) {
         return None;
     }
-    let Some(skin) = &asset.skin else {
-        return Some((cpu, None));
+    let bounds = morph_bounds(&cpu, asset.morphs.as_deref(), &inst.morph_weights)?;
+    let Some(skin) = asset.skin.as_ref().filter(|_| inst.skin_base != 0) else {
+        return Some((cpu, Some(bounds)));
     };
-    if inst.skin_base == 0 {
-        return Some((cpu, None));
-    }
     let start = inst.skin_base as usize;
     let palette = snapshot
         .skin_palette
         .get(start..start.checked_add(skin.skeleton.num_joints())?)?;
-    let bounds = skin_bounds(&cpu, skin, palette)?;
+    let bounds = skin_bounds(&cpu, skin, palette, bounds)?;
     Some((cpu, Some(bounds)))
 }
 
@@ -635,6 +708,24 @@ fn refit_tlas(nodes: &mut [Slot], leaves: &[Leaf], instance_base: u32) {
 }
 
 impl RaySceneCache {
+    pub(crate) fn stats(&self) -> crate::stage::RaySceneStats {
+        if self.header[0].to_bits() != MAGIC {
+            return Default::default();
+        }
+        crate::stage::RaySceneStats {
+            blas_count: self.blases.len() as u32,
+            blas_nodes: self
+                .blases
+                .values()
+                .map(|b| ((b.end() - b.root as usize) / 3) as u64)
+                .sum(),
+            triangles: self.blases.values().map(|b| b.triangles as u64).sum(),
+            tlas_nodes: (self.tlas.len() / 3) as u32,
+            instances: self.header[3].to_bits(),
+            arena_bytes: (self.geometry().len() + self.tail.len() + 1) as u64 * 16,
+        }
+    }
+
     fn allocate(&self, len: usize, limit: u64, excluded: BlasKey) -> Option<usize> {
         let mut spans: Vec<_> = self
             .blases
@@ -728,9 +819,21 @@ impl RaySceneCache {
                 asset.lod_cpu(lod).expect("validated LOD")
             };
             if gpu_bounds.is_some() {
-                let skin = asset.skin.as_ref().expect("validated skin");
-                let slots =
-                    1 + 2 * cpu.vertices.len() as u64 + 4 * skin.skeleton.num_joints() as u64;
+                let inst = poses[&key];
+                let mut slots = 1u64;
+                if let Some(skin) = asset.skin.as_ref().filter(|_| inst.skin_base != 0) {
+                    slots += 2 * cpu.vertices.len() as u64 + 4 * skin.skeleton.num_joints() as u64;
+                }
+                if let Some(morphs) = &asset.morphs {
+                    slots += cpu.vertices.len() as u64
+                        + morphs
+                            .deltas
+                            .iter()
+                            .zip(&inst.morph_weights)
+                            .filter(|(_, w)| **w != 0.0)
+                            .map(|(d, _)| d.len() as u64)
+                            .sum::<u64>();
+                }
                 if slots > limit {
                     return false;
                 }
@@ -1184,15 +1287,15 @@ impl RaySceneCache {
             .instances
             .iter()
             .take(MAX_INSTANCES)
-            .filter(|i| i.material.base_pass && i.skin_base != 0)
+            .filter(|i| i.material.base_pass)
         {
             let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else {
                 continue;
             };
-            let Some(skin) = &asset.skin else {
-                continue;
-            };
             let key = blas_key(asset, inst);
+            if key.2.is_none() {
+                continue;
+            }
             let Some(b) = self.blases.get(&key) else {
                 continue;
             };
@@ -1203,9 +1306,22 @@ impl RaySceneCache {
             {
                 continue;
             }
-            let start = inst.skin_base as usize;
-            let palette = &snapshot.skin_palette[start..start + skin.skeleton.num_joints()];
-            jobs.append(base, b.start as u32, skin, palette);
+            let skin = asset
+                .skin
+                .as_ref()
+                .filter(|_| inst.skin_base != 0)
+                .map(|skin| {
+                    let start = inst.skin_base as usize;
+                    (
+                        skin,
+                        &snapshot.skin_palette[start..start + skin.skeleton.num_joints()],
+                    )
+                });
+            let morph = asset
+                .morphs
+                .as_deref()
+                .map(|m| (m, inst.morph_weights.as_slice()));
+            jobs.append(base, b.start as u32, b.vertices, skin, morph);
         }
         jobs
     }

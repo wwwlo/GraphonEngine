@@ -77,17 +77,21 @@ heuristic.
 ## GPU spatial build and deformation
 
 Dynamic instances use an independent BLAS keyed by object identity and mesh.
-The CPU retains allocation, a balanced topology template, and conservative
-TLAS bounds; it does not need to read GPU results back. Morph position deltas
-are applied to the source vertices on the CPU. The compute skinning pass
-then applies the current bone palette to positions, normals and tangents.
-Skinning and bounds refit are encoded after uploads and before GI consumption.
+The CPU retains allocation, a fallback topology template, and conservative
+TLAS bounds; it does not need to read GPU results back. Sparse morph position
+deltas and weights are uploaded; GPU deformation accumulates the deltas before
+applying the current bone palette to positions, normals and tangents.
+Morph-only meshes use the same path. Raster vertex shaders use sparse inputs
+from the same snapshot, including previous-frame weights for motion vectors.
+Morph assets use LOD0. GPU deformation and bounds refit precede GI consumption.
 
 On an uploaded/rebuilt dynamic BLAS, the GPU computes 30-bit Morton keys
 from the posed triangle centroids, sorts by key and original primitive ID,
-writes the reordered triangle records, and refits bounds and primitive-ID
-intervals. Allocation and topology templates remain CPU-managed. If sort
-scratch exceeds device limits, the existing topology and order are retained.
+writes the reordered triangle records, generates preorder radix splits,
+child/escape links, leaf ranges and depths on GPU, and refits bounds and
+primitive-ID intervals. The host supplies node capacity and fallback layout;
+static baked BLAS and TLAS still use CPU construction. If sort scratch exceeds
+device limits, the existing topology and order are retained.
 On a pose-only update, just the source vertex range is uploaded; the GPU
 skins and refits the existing spatial order. Static baked BLASes are unchanged.
 Dynamic section bounds conservatively use the whole posed mesh bounds;
@@ -131,7 +135,24 @@ cone/LOD computations. No new frame-rate claim is made without profiling.
 
 The RT geometry debug view (legacy key `gi_proxy`) visualizes the active
 backend; triangle mode uses stable object and primitive IDs, geometric
-normal and distance shading. It is not a BLAS-node or heat-map overlay.
+normal and distance shading. Debug modes rt_tlas_heat, rt_blas_heat and
+rt_triangle_heat show actual primary-ray traversal counts on a log scale.
+rt_tlas_bounds and rt_blas_bounds ray-cast the real node-box edges. The
+profiler CSV adds nine rt_* counters for arena size, active instances, BLAS,
+node/triangle counts, geometry uploads and submitted build/refit jobs.
+
+## APV and RTAO
+
+APV bake packs the shared BLAS format, optionally GPU-reorders and builds
+its radix topology, and uses the shared bounded triangle intersection.
+Original primitive IDs index bake albedo/emissive data; point light
+occlusion is limited to the light distance. Bake remains static world-space
+geometry with a separate material table and CPU probe relocation.
+
+With Software triangles selected, GRAPHON_RTAO=1 uses four cosine
+hemisphere visibility rays per pixel in the existing GTAO output/filter
+path. SSAO must be enabled. Unavailable triangle arenas fall back to GTAO.
+This opt-in path is not a performance claim.
 
 ## Hardware ray-query foundation
 
@@ -166,14 +187,14 @@ Graph texture LOD uses the base triangle UV footprint, not derivatives
 propagated through arbitrary graph UV expressions. Explicit graph
 LOD/gradient/bias modes are not lowered. Hashed-alpha threshold still uses
 the fixed world-space hash footprint. Live vertex-graph displacement,
-terrain-specific deformation and tessellation are not implemented. Morph
-position deltas are CPU-applied to ray geometry; raster morph delivery is
-still a separate task, so exact parity is not guaranteed.
-The GPU build spatially reorders triangles within a CPU topology template,
-not a fully GPU-generated LBVH topology. GPU sort/refit performance on
-large animated scenes has not been measured. APV bake still uses its
-existing backend, and standalone RT AO, hardware material parity, runtime
-SH L2, full BVH visualization and GPU timing/counter diagnostics remain open.
+terrain-specific deformation and tessellation are not implemented.
+Morph targets contain position deltas only; arbitrary custom vertex
+shaders and every specialized raster pass are not guaranteed to match.
+GPU topology generation applies to dynamic BLAS rebuilds and APV, while
+allocation, fallback layout and runtime TLAS construction remain CPU-side.
+Large-scene GPU sort/refit performance has not been measured.
+Native hardware integration/material parity, runtime SH L2 and separate
+GPU timing for all RT maintenance passes remain open.
 
 
 ## Validation

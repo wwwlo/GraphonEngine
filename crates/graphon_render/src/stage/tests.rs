@@ -1358,6 +1358,11 @@ mod pt_scene_tests {
             crate::debug_view::DebugView::GiRays,
             crate::debug_view::DebugView::GiScene,
             crate::debug_view::DebugView::GiProxy,
+            crate::debug_view::DebugView::RtTlasHeat,
+            crate::debug_view::DebugView::RtBlasHeat,
+            crate::debug_view::DebugView::RtTriangleHeat,
+            crate::debug_view::DebugView::RtTlasBounds,
+            crate::debug_view::DebugView::RtBlasBounds,
             crate::debug_view::DebugView::Indirect,
             crate::debug_view::DebugView::PathTrace,
         ] {

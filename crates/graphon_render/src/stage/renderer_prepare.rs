@@ -1209,6 +1209,10 @@ impl Renderer {
                     let build =
                         self.ray_scene
                             .build_jobs((prefix_bytes / 16 - 1) as u32, &ranges, true);
+                    self.last_prep_breakdown.rt_geometry_upload_bytes =
+                        ranges.iter().map(|r| r.len() as u64 * 16).sum();
+                    self.last_prep_breakdown.rt_refit_jobs = jobs.len() as u32;
+                    self.last_prep_breakdown.rt_build_jobs = build.len() as u32;
                     for range in ranges {
                         let offset = prefix_bytes + range.start as u64 * 16;
                         uploads.write_buffer(
@@ -1250,6 +1254,9 @@ impl Renderer {
                 self.last_prep_breakdown.gi_proxy_count = proxy_count;
                 self.last_prep_breakdown.gi_proxy_bytes = gi_bytes;
                 self.last_prep_breakdown.gi_proxy_rebuilt = true;
+            }
+            if triangle_enabled {
+                self.last_prep_breakdown.ray_scene = self.ray_scene.stats();
             }
         }
 
@@ -1328,6 +1335,17 @@ impl Renderer {
         if self.prev_models.len() > 4 * MAX_INSTANCES as usize {
             self.prev_models.clear();
         }
+        let max_morph_matrices = (u64::from(device.limits().max_storage_buffer_binding_size)
+            .min(device.limits().max_buffer_size)
+            / 64)
+            & !63;
+        let raster_morphs = crate::raster_morph::prepare(
+            snapshot,
+            instance_count,
+            self.prev_view_proj.is_some(),
+            &mut self.prev_morph_weights,
+            max_morph_matrices,
+        );
         let mut instance_data = std::mem::take(&mut self.scratch_instance_data);
         let mut record_inputs = std::mem::take(&mut self.scratch_record_inputs);
         record_inputs.clear();
@@ -1353,11 +1371,18 @@ impl Renderer {
                 ),
                 None => (0.0, false),
             };
+            let (morph_base, morph_inflate) = raster_morphs.blocks[record_inputs.len()];
+            let scale = instance
+                .model
+                .x_axis
+                .length()
+                .max(instance.model.y_axis.length())
+                .max(instance.model.z_axis.length());
             record_inputs.push(InstanceRecordInput {
                 lod,
                 forced,
-                moved,
-                bounds_inflate,
+                moved: moved || morph_base != 0,
+                bounds_inflate: bounds_inflate + morph_inflate * scale,
                 tess_stage2,
             });
         }
@@ -1368,6 +1393,15 @@ impl Renderer {
             &mut instance_data,
             &mut self.frame_bounds,
         );
+        // params6.w packs the 5-bit reflection probe code plus morph palette base.
+        let stride = crate::resources::INSTANCE_RECORD_SIZE as usize / 4;
+        for (record, (base, _)) in instance_data
+            .chunks_exact_mut(stride)
+            .zip(&raster_morphs.blocks)
+        {
+            let code = record[stride - 1].to_bits() & 31;
+            record[stride - 1] = f32::from_bits(code | (*base << 5));
+        }
         self.last_prep_breakdown.instance_pack_ms = instance_start.elapsed().as_secs_f32() * 1000.0;
         self.scratch_record_inputs = record_inputs;
         if !instance_data.is_empty() {
@@ -1433,7 +1467,7 @@ impl Renderer {
         // Палитры скиннинга: текущая поза и поза прошлого кадра в той же
         // skin_base-разметке. Вторая даёт честный velocity для SSR/TAA при
         // скелетной анимации без движения корня или камеры.
-        if !snapshot.skin_palette.is_empty() {
+        if !snapshot.skin_palette.is_empty() || !raster_morphs.data.is_empty() {
             let previous = resolve_previous_skin_palette(
                 snapshot,
                 self.prev_view_proj.is_some(),
@@ -1447,8 +1481,15 @@ impl Renderer {
             for m in &previous {
                 prev_flat.extend_from_slice(&m.to_cols_array());
             }
+            if flat.is_empty() {
+                flat.extend_from_slice(&Mat4::IDENTITY.to_cols_array());
+            }
+            if prev_flat.is_empty() {
+                prev_flat.extend_from_slice(&Mat4::IDENTITY.to_cols_array());
+            }
+            flat.extend_from_slice(&raster_morphs.data);
             self.resources
-                .ensure_skin_capacity(device, snapshot.skin_palette.len() as u64);
+                .ensure_skin_capacity(device, (flat.len() / 16) as u64);
             uploads.write_buffer(&self.resources.skin_palette_buffer, 0, f32_bytes(&flat));
             uploads.write_buffer(
                 &self.resources.prev_skin_palette_buffer,

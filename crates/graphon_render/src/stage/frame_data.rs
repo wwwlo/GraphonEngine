@@ -924,7 +924,11 @@ pub(crate) fn build_frame_uniform(
     v4(
         &mut u,
         if snapshot.ssao.enabled && !planar {
-            1.0
+            if needs_rtao(snapshot) {
+                2.0
+            } else {
+                1.0
+            }
         } else {
             0.0
         },
@@ -1294,7 +1298,9 @@ pub(crate) fn select_frame_lods(
         .map(|instance| {
             let asset = snapshot.meshes.asset(instance.mesh);
             let count = asset.lod_count();
-            if let Some(k) = instance.lod_override {
+            if asset.morphs.is_some() {
+                (0, false)
+            } else if let Some(k) = instance.lod_override {
                 (k.min(count.saturating_sub(1) as u8), true)
             } else if !snapshot.lod_enabled
                 || count <= 1
@@ -1638,15 +1644,30 @@ pub(crate) fn write_custom_param_blocks(
 
 /// Содержимое прокси нужно не только SSRTGI: SSR fallback, Webray и ряд
 /// debug-видов читают тот же BVH независимо от `gi_enabled`.
+pub(crate) fn needs_rtao(snapshot: &RenderSnapshot) -> bool {
+    snapshot.ssao.enabled
+        && snapshot.ray_backend.uses_triangles()
+        && std::env::var_os("GRAPHON_RTAO").is_some_and(|v| v == "1")
+}
 pub(crate) fn needs_gi_proxies(snapshot: &RenderSnapshot) -> bool {
     use crate::debug_view::DebugView as V;
-    let forced = matches!(snapshot.debug_view, V::GiProxy | V::Indirect | V::PathTrace)
-        || (!snapshot.probe_gi
-            && matches!(
-                snapshot.debug_view,
-                V::Gi | V::GiHits | V::GiRays | V::GiScene
-            ));
-    (snapshot.gi_enabled && !snapshot.probe_gi)
+    let forced = matches!(
+        snapshot.debug_view,
+        V::GiProxy
+            | V::RtTlasHeat
+            | V::RtBlasHeat
+            | V::RtTriangleHeat
+            | V::RtTlasBounds
+            | V::RtBlasBounds
+            | V::Indirect
+            | V::PathTrace
+    ) || (!snapshot.probe_gi
+        && matches!(
+            snapshot.debug_view,
+            V::Gi | V::GiHits | V::GiRays | V::GiScene
+        ));
+    needs_rtao(snapshot)
+        || (snapshot.gi_enabled && !snapshot.probe_gi)
         || snapshot.indirect_enabled
         || snapshot.ssr_enabled
         || forced

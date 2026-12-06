@@ -246,7 +246,7 @@ fn accumulate_gi(uv: vec2f, fresh: vec3f) -> vec4f {
 // трассировка GI/PT. Цвет — материал прокси, яркость дробится по id (коробки
 // одного инстанса различимы), затенение — lambert с фиксированным «солнцем»,
 // дальние объёмы растворяются в небе (читаемость масштаба).
-fn proxy_scene_viz(uv: vec2f) -> vec3f {
+fn proxy_scene_viz(uv: vec2f, mode:i32) -> vec3f {
     // Ортокамера: лучи параллельны — начало из near-точки пикселя, а не
     // из позиции камеры (перспективу оставляем ровно как была).
     let ro = select(
@@ -256,6 +256,17 @@ fn proxy_scene_viz(uv: vec2f) -> vec3f {
     );
     let rd = normalize((frame.inv_view * vec4f(frustum_ray_view(uv), 0.0)).xyz);
     let sky = sky_radiance(rd, 0.0) * 0.35;
+    if (mode==65 || mode==66) {
+        let t=rt_debug_bounds(rt_ray(ro,rd,1e30,RT_GEOMETRY_MASK),mode==66);
+        return select(vec3f(0.015),select(vec3f(0.15,0.85,1.0),vec3f(1.0,0.65,0.12),mode==66)*mix(1.0,0.35,clamp(t/80.0,0.0,1.0)),t>=0.0);
+    }
+    if (mode>=62 && mode<=64) {
+        if (!rt_enabled()) {return vec3f(0.0);}
+        let hit=rt_trace_impl(rt_ray(ro,rd,1e30,RT_GEOMETRY_MASK),false,true);
+        let count=hit.traversal[u32(mode-62)];
+        let heat=clamp(log2(1.0+f32(count))/10.0,0.0,1.0);
+        return mix(mix(vec3f(0.02,0.04,0.12),vec3f(0.05,0.8,0.6),min(heat*2.0,1.0)),vec3f(1.0,0.08,0.02),max(0.0,heat*2.0-1.0));
+    }
     if (rt_enabled()) {
         let hit=trace_surface(rt_ray(ro,rd,1e30,RT_GEOMETRY_MASK));
         if (hit.t<=0.0) { return sky; }
@@ -346,8 +357,8 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
     // w = 0 — в историю не попадает (как прочие viz-режимы). Ветка ДО
     // раннего выхода на небе: глубина фона 1.0, иначе коробки не
     // рисовались бы по небу.
-    if (mode == 43) {
-        return vec4f(proxy_scene_viz(full_uv), 0.0);
+    if (mode == 43 || (mode>=62 && mode<=66)) {
+        return vec4f(proxy_scene_viz(full_uv,mode), 0.0);
     }
     // Ранний выход при выключенном GI (frame.post.z = 0 — тогл «GI: выкл»
     // или webray-непрямое вместо SSRTGI): весь марч ниже стоил ~7.5 мс GPU,

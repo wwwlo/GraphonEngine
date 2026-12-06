@@ -91,6 +91,11 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
         "objects.wgsl",
         include_str!("../../../shaders/objects.wgsl"),
     ),
+    ("morph.wgsl", include_str!("../../../shaders/morph.wgsl")),
+    (
+        "triangle_intersect.wgsl",
+        include_str!("../../../shaders/triangle_intersect.wgsl"),
+    ),
     (
         "proxies.wgsl",
         include_str!("../../../shaders/proxies.wgsl"),

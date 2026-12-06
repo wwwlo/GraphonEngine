@@ -970,6 +970,18 @@ const FRAME_DETAIL_COLUMNS: [&str; 23] = [
 /// агрегатов — CPU-мс стадий (`st_<имя>`) и затем GPU-мс (`st_<имя>_gpu`;
 /// нули, если при захвате была выключена галка «GPU»), порядок — топология
 /// конвейера: индекс стадии = индекс пасса; у сэмплов короче топологии — 0.
+const RT_DETAIL_COLUMNS: [&str; 9] = [
+    "rt_blas_count",
+    "rt_blas_nodes",
+    "rt_triangles",
+    "rt_tlas_nodes",
+    "rt_instances",
+    "rt_arena_bytes",
+    "rt_geometry_upload_bytes",
+    "rt_refit_jobs",
+    "rt_build_jobs",
+];
+
 pub fn csv_of(history: &ProfilerHistory) -> String {
     let topo = graphon_render::render_graph::topology();
     let mut out = String::from(
@@ -987,6 +999,10 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
         out.push_str(";st_");
         out.push_str(pass.name);
         out.push_str("_gpu");
+    }
+    for name in RT_DETAIL_COLUMNS {
+        out.push(';');
+        out.push_str(name);
     }
     out.push('\n');
     for s in history.iter() {
@@ -1044,6 +1060,19 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
             let ms = s.stage_gpu_ms.get(i).copied().unwrap_or(0.0);
             out.push_str(&format!(";{ms:.3}"));
         }
+        let rt = prep.ray_scene;
+        out.push_str(&format!(
+            ";{};{};{};{};{};{};{};{};{}",
+            rt.blas_count,
+            rt.blas_nodes,
+            rt.triangles,
+            rt.tlas_nodes,
+            rt.instances,
+            rt.arena_bytes,
+            prep.rt_geometry_upload_bytes,
+            prep.rt_refit_jobs,
+            prep.rt_build_jobs
+        ));
         out.push('\n');
     }
     out
@@ -1498,7 +1527,7 @@ mod tests {
         let topo = graphon_render::render_graph::topology();
         assert_eq!(
             header.len(),
-            37 + topo.passes.len() * 2,
+            37 + topo.passes.len() * 2 + RT_DETAIL_COLUMNS.len(),
             "колонки CPU и GPU на каждую стадию"
         );
         for (i, pass) in topo.passes.iter().enumerate() {
@@ -1508,6 +1537,7 @@ mod tests {
                 format!("st_{}_gpu", pass.name)
             );
         }
+        assert_eq!(&header[37 + topo.passes.len() * 2..], &RT_DETAIL_COLUMNS);
         assert_eq!(lines.len(), 3, "заголовок + два сэмпла");
         let first: Vec<&str> = lines[1].split(';').collect();
         assert_eq!(first.len(), header.len(), "строка уже заголовка");

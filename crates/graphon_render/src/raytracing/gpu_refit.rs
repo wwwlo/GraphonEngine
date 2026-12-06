@@ -12,20 +12,51 @@ impl GpuSkinJobs {
         &mut self,
         base: u32,
         start: u32,
-        skin: &crate::mesh::SkinAsset,
-        palette: &[glam::Mat4],
+        vertices: usize,
+        skin: Option<(&crate::mesh::SkinAsset, &[glam::Mat4])>,
+        morph: Option<(&crate::mesh::MorphTargets, &[f32])>,
     ) {
-        let offset = self.data.len() as u32;
-        let palette_base = offset + 1 + 2 * skin.joints.len() as u32;
+        let offset = self.data.len();
         self.jobs
-            .push([base, start, skin.joints.len() as u32, offset]);
-        self.data.push([palette_base, 0, 0, 0]);
-        for (&j, &w) in skin.joints.iter().zip(&skin.weights) {
-            self.data.extend([j, w.map(f32::to_bits)]);
+            .push([base, start, vertices as u32, offset as u32]);
+        // All pointers are relative to the per-mesh buffer, not the combined job list.
+        self.data.push([0; 4]);
+        if let Some((skin, palette)) = skin {
+            self.data[offset][0] = 1 + 2 * vertices as u32;
+            for (&j, &w) in skin.joints.iter().zip(&skin.weights) {
+                self.data.extend([j, w.map(f32::to_bits)]);
+            }
+            for mat in palette {
+                self.data
+                    .extend(mat.to_cols_array_2d().map(|v| v.map(f32::to_bits)));
+            }
         }
-        for mat in palette {
-            self.data
-                .extend(mat.to_cols_array_2d().map(|v| v.map(f32::to_bits)));
+        if let Some((morphs, weights)) = morph {
+            // CSR adjacency: one invocation owns one vertex, so no float atomics
+            // or races between targets. Multiplication and accumulation stay on GPU.
+            let mut rows = vec![Vec::<[u32; 4]>::new(); vertices];
+            for (deltas, &weight) in morphs.deltas.iter().zip(weights) {
+                if weight == 0.0 {
+                    continue;
+                }
+                for &(vertex, delta) in deltas {
+                    if let Some(row) = rows.get_mut(vertex as usize) {
+                        row.push([
+                            delta[0].to_bits(),
+                            delta[1].to_bits(),
+                            delta[2].to_bits(),
+                            weight.to_bits(),
+                        ]);
+                    }
+                }
+            }
+            self.data[offset][1] = (self.data.len() - offset) as u32;
+            let table = self.data.len();
+            self.data.resize(table + vertices, [0; 4]);
+            for (i, row) in rows.into_iter().enumerate() {
+                self.data[table + i] = [(self.data.len() - offset) as u32, row.len() as u32, 0, 0];
+                self.data.extend(row);
+            }
         }
     }
 }
@@ -136,9 +167,7 @@ impl GpuBlasRefit {
                 .jobs
                 .get(i + 1)
                 .map_or(skin.data.len(), |j| j[3] as usize);
-            let mut values = skin.data[start..end].to_vec();
-            values[0][0] -= start as u32;
-            let data = storage(device, "triangle skin data", &values);
+            let data = storage(device, "triangle deformation data", &skin.data[start..end]);
             let jobs = storage(device, "triangle skin job", &[[job[0], job[1], job[2], 0]]);
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("triangle skin bind group"),

@@ -8,6 +8,7 @@
 
 #import "common.wgsl"
 #import "objects.wgsl"
+#import "morph.wgsl"
 
 @group(1) @binding(0) var<storage, read> instances: array<Object>;
 @group(1) @binding(1) var<storage, read> cull: array<u32>;
@@ -49,10 +50,10 @@ struct OverrideVertex {
 };
 
 @vertex
-fn vs_override(in: VsIn, @builtin(instance_index) ii: u32) -> OverrideVertex {
+fn vs_override(in: VsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi: u32) -> OverrideVertex {
     let oi = cull[ii];
     let object = instances[oi];
-    let world = object.model * vec4f(in.pos, 1.0);
+    let world = object.model * vec4f(morph_position(object,vi,in.pos,false), 1.0);
     var out: OverrideVertex;
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
@@ -64,12 +65,12 @@ fn vs_override(in: VsIn, @builtin(instance_index) ii: u32) -> OverrideVertex {
 }
 
 @vertex
-fn vs_override_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> OverrideVertex {
+fn vs_override_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi: u32) -> OverrideVertex {
     let oi = cull[ii];
     let object = instances[oi];
     let base = u32(object.info.y);
     let skin = skin_matrix(base, in.joints, in.weights);
-    let skinned = skin * vec4f(in.pos, 1.0);
+    let skinned = skin * vec4f(morph_position(object,vi,in.pos,false), 1.0);
     let world = object.model * skinned;
     var out: OverrideVertex;
     out.pos = frame.view_proj * world;

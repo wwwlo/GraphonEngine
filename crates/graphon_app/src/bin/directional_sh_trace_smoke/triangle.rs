@@ -8,7 +8,7 @@ use graphon_render::{
 use wgpu::{util::DeviceExt, Device, Queue};
 
 const TEST: &str = r#"
-@group(1) @binding(10) var<storage, read_write> results: array<vec4f, 21>;
+@group(1) @binding(10) var<storage, read_write> results: array<vec4f, 22>;
 @compute @workgroup_size(1)
 fn test_triangles() {
     let up = vec3f(0.0,1.0,0.0);
@@ -72,6 +72,8 @@ fn test_triangles() {
     let fp=rt_uv_footprint(cone,2.0,identity,vec3f(0.0),vec3f(1.0,0.0,0.0),vec3f(0.0,0.0,1.0),uv0,uv1,uv2);
     let lod=rt_texture_lod(fp,vec2u(256u),9u);
     results[20]=vec4f(fp,lod,rt_texture_lod(vec2f(0.0),vec2u(256u),9u));
+    let stats=rt_trace_impl(rt_ray(ro,up,10.0,RT_GEOMETRY_MASK),false,true);
+    results[21]=vec4f(stats.t,select(0.0,1.0,stats.traversal.x>0u),select(0.0,1.0,stats.traversal.y>0u),select(0.0,1.0,stats.traversal.z>0u));
 
 
 
@@ -419,6 +421,7 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
         include_str!("../../../../../shaders/proxies.wgsl"),
         include_str!("../../../../../shaders/proxy_shading.wgsl"),
         include_str!("../../../../../shaders/alpha_hash.wgsl"),
+        include_str!("../../../../../shaders/triangle_intersect.wgsl"),
         include_str!("../../../../../shaders/triangle_query.wgsl"),
         TEST,
     ]
@@ -439,7 +442,7 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
         compilation_options: Default::default(),
         cache: None,
     });
-    const SIZE: u64 = 21 * 16;
+    const SIZE: u64 = 22 * 16;
     let out = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("triangle query results"),
         size: SIZE,
@@ -573,6 +576,7 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
         [0.5, 1.0, 0.0, 0.0],
         [3.5, 5.0, 105.0, 106.0],
         [0.5, 0.5, 7.0, 0.0],
+        [2.0, 1.0, 1.0, 1.0],
     ];
     for (i, (lane, want)) in mapped.chunks_exact(16).zip(expected).enumerate() {
         let actual: Vec<f32> = lane
@@ -589,5 +593,5 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
     }
     drop(mapped);
     read.unmap();
-    println!("Triangle BLAS/TLAS GPU: 21/21 PASS (GPU bounds refit, range, transforms, alpha, sections, shared edges, graph normals/custom lighting, skin/morph, cone LOD)");
+    println!("Triangle BLAS/TLAS GPU: 22/22 PASS (GPU bounds refit, range, transforms, alpha, sections, shared edges, graph normals/custom lighting, skin/morph, cone LOD)");
 }

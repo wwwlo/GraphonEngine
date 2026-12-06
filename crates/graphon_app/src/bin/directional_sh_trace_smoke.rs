@@ -1090,6 +1090,109 @@ fn main() {
         trace_snapshot.ray_backend.resolved()
     );
 
+    // Real raster deformation: translating every vertex must match a rigid
+    // model translation, including for a mesh with no skin.
+    let mut morph = world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 80.0);
+    morph.gi_enabled = false;
+    morph.directional_gi_enabled = false;
+    morph.indirect_enabled = false;
+    morph.debug_view = DebugView::Final;
+    morph.ssr_enabled = false;
+    morph.taa_enabled = false;
+    morph.occlusion.enabled = false;
+    let cpu = graphon_render::mesh::cube();
+    let deltas = (0..cpu.vertices.len() as u32)
+        .map(|i| (i, [1.0, 0.0, 0.0]))
+        .collect();
+    let mesh = std::sync::Arc::make_mut(&mut morph.meshes).push_full(
+        "GPU morph raster parity".into(),
+        graphon_render::mesh::LoadedMesh {
+            cpu,
+            skin: None,
+            morphs: Some(std::sync::Arc::new(graphon_render::mesh::MorphTargets {
+                names: vec!["translate".into()],
+                deltas: vec![deltas],
+            })),
+            bvh: None,
+            surfaces: vec![],
+            lods: vec![],
+            cols: vec![],
+        },
+    );
+    let mut inst = morph.instances[0].clone();
+    inst.mesh = mesh;
+    inst.material = Default::default();
+    inst.material.albedo = Vec3::new(0.9, 0.1, 0.2);
+    inst.model = Mat4::IDENTITY;
+    inst.prev_model = inst.model;
+    inst.skin_base = 0;
+    inst.sectioned = false;
+    inst.section = 0;
+    inst.lod_override = None;
+    inst.morph_weights = vec![0.0];
+    morph.instances = vec![inst];
+    let read_gbuffer = |renderer: &Renderer| {
+        let (tex, _, _) = renderer.readback_source("gbuffer0").unwrap();
+        read_bytes(&device, &queue, &tex, 4)
+    };
+    draw(&mut renderer, &morph);
+    let baseline = read_gbuffer(&renderer);
+    morph.instances[0].morph_weights[0] = 1.0;
+    draw(&mut renderer, &morph);
+    let deformed = read_gbuffer(&renderer);
+    morph.instances[0].morph_weights[0] = 0.0;
+    morph.instances[0].model = Mat4::from_translation(Vec3::X);
+    draw(&mut renderer, &morph);
+    let translated = read_gbuffer(&renderer);
+    let difference = |a: &[u8], b: &[u8]| {
+        a.chunks_exact(4)
+            .zip(b.chunks_exact(4))
+            .filter(|(x, y)| x != y)
+            .count()
+    };
+    let changed = difference(&baseline, &deformed);
+    let mismatch = difference(&deformed, &translated);
+    assert!(
+        changed > 100 && mismatch < changed / 10 + 16,
+        "GPU raster morph parity: changed={changed}, mismatch={mismatch}"
+    );
+    println!("GPU raster morph parity: PASS ({changed} changed pixels, {mismatch} mismatch)");
+
+    if trace_snapshot.ray_backend.uses_triangles() {
+        trace_snapshot.debug_view = DebugView::Final;
+        trace_snapshot.ssr_enabled = false;
+        trace_snapshot.ssao.enabled = true;
+        std::env::set_var("GRAPHON_RTAO", "1");
+        draw(&mut renderer, &trace_snapshot);
+        let (tex, _, _) = renderer.readback_source("ssao").unwrap();
+        let ao = read_bytes(&device, &queue, &tex, 4);
+        assert!(
+            ao.chunks_exact(4).any(|p| p[0] < 240),
+            "RTAO produced no occlusion"
+        );
+        assert!(renderer.prep_breakdown().ray_scene.instances > 0);
+        std::env::remove_var("GRAPHON_RTAO");
+        println!("RTAO render-pass readback: PASS");
+        for mode in [
+            DebugView::RtTlasHeat,
+            DebugView::RtBlasHeat,
+            DebugView::RtTriangleHeat,
+            DebugView::RtTlasBounds,
+            DebugView::RtBlasBounds,
+        ] {
+            trace_snapshot.debug_view = mode;
+            draw(&mut renderer, &trace_snapshot);
+            let (tex, _, _) = renderer.readback_source("gi irradiance").unwrap();
+            let pixels = read_half(&device, &queue, &tex);
+            assert!(pixels.iter().flatten().all(|v| v.is_finite()));
+            assert!(
+                pixels.iter().any(|p| p[0].max(p[1]).max(p[2]) > 0.1),
+                "empty RT debug view {mode:?}"
+            );
+        }
+        println!("RT heatmaps and BVH bounds: 5/5 PASS");
+    }
+
     world.gi_mode = GiMode::Off;
     render(&mut renderer, &world, DebugView::Final);
     assert!(renderer.readback_source(LABELS[0]).is_none(), "GI off");

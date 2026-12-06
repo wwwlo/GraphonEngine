@@ -366,7 +366,7 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
     } else if (mode == 11) {
         // gi (GI): SSRTGI-иррадианс (¼-res HDR) через ACES.
         color = tonemap_aces(textureSampleLevel(gi_tex, linear_sampler, in.uv, 0).rgb * exposure);
-    } else if (mode == 12 || mode == 13 || mode == 14 || mode == 43) {
+    } else if (mode == 12 || mode == 13 || mode == 14 || mode == 43 || (mode >=62 && mode<=66)) {
         // gi_hits / gi_rays / gi_scene / gi_proxy (GI): готовые viz-цвета из
         // gi_trace (пишутся прямо в ¼-буфер).
         color = textureSampleLevel(gi_tex, linear_sampler, in.uv, 0).rgb;

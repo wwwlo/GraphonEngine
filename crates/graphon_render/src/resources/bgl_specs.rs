@@ -1322,6 +1322,16 @@ pub(super) fn bgl_gtao_main_entries() -> Vec<BindGroupLayoutEntry> {
             count: None,
         },
         compute_tex_entry(3, false),
+        BindGroupLayoutEntry {
+            binding: 9,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
     ]
 }
 /// `bgl gtao denoise` — edge-aware 3×3: read-storage вход → write-storage
@@ -2595,7 +2605,7 @@ mod tests {
         ("bgl_blit", 4),
         ("bgl_ui", 2),
         ("bgl_sg_post", 6),
-        ("bgl_gtao_main", 4),
+        ("bgl_gtao_main", 5),
         ("bgl_sao", 1),
         ("bgl_sao_blur", 3),
         ("bgl_gtao_denoise", 3),

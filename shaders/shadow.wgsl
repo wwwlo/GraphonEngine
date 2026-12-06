@@ -12,6 +12,7 @@
 // per-меш списков.
 
 #import "objects.wgsl"
+#import "morph.wgsl"
 // Хэш-порог среза альфы (hashed-режим): общий с main-view модуль —
 // чистые функции без биндингов (common.wgsl сюда нельзя: коллизия g0b0/g0b5).
 #import "alpha_hash.wgsl"
@@ -135,6 +136,7 @@ fn vs_shadow(
     @location(2) uv: vec2f,
     @location(6) color: vec4f,
     @builtin(instance_index) raw: u32,
+    @builtin(vertex_index) vi: u32,
 ) -> ShadowVsOut {
     // Косвенная выборка: raw — позиция в списке кластеров (объём, меш).
     let ii = shadow_list[raw];
@@ -143,7 +145,7 @@ fn vs_shadow(
     if (u32(instances[ii].info.x) != sel[0].x) {
         return ShadowVsOut(vec4f(0.0, 0.0, 2.0, 1.0), vec2f(0.0), ii, vec3f(0.0), vec4f(1.0));
     }
-    let world = instances[ii].model * vec4f(pos, 1.0);
+    let world = instances[ii].model * vec4f(morph_position(instances[ii],vi,pos,false), 1.0);
     return ShadowVsOut(
         cascade_vp * world,
         uv,
@@ -164,6 +166,7 @@ fn vs_shadow_skinned(
     @location(5) weights: vec4f,
     @location(6) color: vec4f,
     @builtin(instance_index) raw: u32,
+    @builtin(vertex_index) vi: u32,
 ) -> ShadowVsOut {
     let ii = shadow_list[raw];
     if (u32(instances[ii].info.x) != sel[0].x) {
@@ -175,7 +178,7 @@ fn vs_shadow_skinned(
              + skin_mats[base + joints.y] * weights.y
              + skin_mats[base + joints.z] * weights.z
              + skin_mats[base + joints.w] * weights.w;
-    let world = object.model * (skin * vec4f(pos, 1.0));
+    let world = object.model * (skin * vec4f(morph_position(object,vi,pos,false), 1.0));
     return ShadowVsOut(
         cascade_vp * world,
         uv,
@@ -202,9 +205,10 @@ fn vs_point_shadow(
     @location(2) uv: vec2f,
     @location(6) color: vec4f,
     @builtin(instance_index) raw: u32,
+    @builtin(vertex_index) vi: u32,
 ) -> ShadowVsOut {
     let ii = shadow_list[raw];
-    let world_node = instances[ii].model * vec4f(pos, 1.0);
+    let world_node = instances[ii].model * vec4f(morph_position(instances[ii],vi,pos,false), 1.0);
     return ShadowVsOut(point_shadow_vertex(world_node.xyz), uv, ii, world_node.xyz, color);
 }
 
@@ -218,6 +222,7 @@ fn vs_point_shadow_skinned(
     @location(5) weights: vec4f,
     @location(6) color: vec4f,
     @builtin(instance_index) raw: u32,
+    @builtin(vertex_index) vi: u32,
 ) -> ShadowVsOut {
     let ii = shadow_list[raw];
     let object = instances[ii];
@@ -226,6 +231,6 @@ fn vs_point_shadow_skinned(
              + skin_mats[base + joints.y] * weights.y
              + skin_mats[base + joints.z] * weights.z
              + skin_mats[base + joints.w] * weights.w;
-    let world_node = object.model * (skin * vec4f(pos, 1.0));
+    let world_node = object.model * (skin * vec4f(morph_position(object,vi,pos,false), 1.0));
     return ShadowVsOut(point_shadow_vertex(world_node.xyz), uv, ii, world_node.xyz, color);
 }

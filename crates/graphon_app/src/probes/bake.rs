@@ -14,14 +14,19 @@
 use glam::Vec3;
 use graphon_render::mesh::CpuMesh;
 use graphon_render::probe::{ProbeVolumeData, SH_FLOATS_PER_PROBE};
-use graphon_render::tri_bvh::{TriBvh, NODE_AXIS_LEAF};
+use graphon_render::raytracing::{pack_bake_blas, GpuBlasBuilder, GpuBlasRefit};
+use graphon_render::tri_bvh::TriBvh;
 
 use crate::scene::SceneProbeVolume;
 
 use super::bricks::plan_bricks;
 
 /// WGSL запекания (include_str! — как шейдеры рендер-крейта).
-const SHADER_SRC: &str = include_str!("../../../../shaders/probe_bake.wgsl");
+const SHADER_SRC: &str = concat!(
+    include_str!("../../../../shaders/triangle_intersect.wgsl"),
+    "\n",
+    include_str!("../../../../shaders/probe_bake.wgsl")
+);
 
 /// Кап проб на запекание (суммарно по всем кирпичам; 40³ = 64000 проб ×
 /// 27 f32 ≈ 6,9 МБ SH — потолок v1, брики расходуют его экономнее).
@@ -193,17 +198,12 @@ pub fn bake(
     let bvh = TriBvh::build(&cpu);
 
     // GPU-пакеты: узлы BVH (12 f32) и треугольники с материалом (20 f32).
-    let mut node_f32 = Vec::with_capacity(bvh.nodes.len() * 12);
-    for n in &bvh.nodes {
-        node_f32.extend_from_slice(&[n.min[0], n.min[1], n.min[2], 0.0]);
-        node_f32.extend_from_slice(&[n.max[0], n.max[1], n.max[2], 0.0]);
-        let axis = if n.axis == NODE_AXIS_LEAF {
-            255.0
-        } else {
-            n.axis as f32
-        };
-        node_f32.extend_from_slice(&[n.a as f32, n.b as f32, 0.0, axis]);
-    }
+    let limits = device.limits();
+    let max_bytes = u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size);
+    let (arena, job) = pack_bake_blas(&cpu, &bvh, max_bytes).ok_or_else(|| {
+        "APV triangle BLAS exceeds device limits or contains invalid geometry".to_string()
+    })?;
+    let node_f32 = arena.as_flattened();
     let mut tri_f32 = Vec::with_capacity(tris.len() * 20);
     for (i, tri) in tris.iter().enumerate() {
         for v in tri {
@@ -233,13 +233,19 @@ pub fn bake(
     let lights_buf = buf("probe bake lights", &light_f32, wgpu::BufferUsages::STORAGE);
     let nodes_buf = buf(
         "probe bake bvh nodes",
-        &node_f32,
+        node_f32,
         wgpu::BufferUsages::STORAGE,
     );
     let tris_buf = buf("probe bake bvh tris", &tri_f32, wgpu::BufferUsages::STORAGE);
     queue.write_buffer(&lights_buf, 0, &f32_bytes(&light_f32));
-    queue.write_buffer(&nodes_buf, 0, &f32_bytes(&node_f32));
+    queue.write_buffer(&nodes_buf, 0, &f32_bytes(node_f32));
     queue.write_buffer(&tris_buf, 0, &f32_bytes(&tri_f32));
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("APV shared GPU BLAS build"),
+    });
+    let built = GpuBlasBuilder::new(device).encode(device, &mut encoder, &nodes_buf, &[job]);
+    GpuBlasRefit::new(device).encode(device, &mut encoder, &nodes_buf, &built);
+    queue.submit([encoder.finish()]);
 
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("probe bake bgl"),
@@ -296,7 +302,12 @@ pub fn bake(
         params.extend_from_slice(&[spacing.x, spacing.y, spacing.z, 0.0]);
         params.extend_from_slice(&[sun_dir[0], sun_dir[1], sun_dir[2], sun_flag]);
         params.extend_from_slice(&[sun_color[0], sun_color[1], sun_color[2], 0.0]);
-        params.extend_from_slice(&[env.lights.len() as f32, 0.0, 0.0, 0.0]);
+        params.extend_from_slice(&[
+            env.lights.len() as f32,
+            f32::from_bits(job.scene[1]),
+            0.0,
+            0.0,
+        ]);
 
         let params_buf = buf("probe bake params", &params, wgpu::BufferUsages::UNIFORM);
         let sh_len = count * SH_FLOATS_PER_PROBE;
