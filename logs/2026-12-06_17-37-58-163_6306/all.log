@@ -1,0 +1,22 @@
+GraphonEngine checks - 06.12.2026 17:37:58,25
+Repository: "D:\Destop\Проект А12\GraphonEngine"
+Branch: master
+
+============================== 00_preflight.log
+Rust toolchain: "C:\Users\Lis\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin"
+C:\Program Files\Git\cmd\git.exe
+
+============================== 01_git_update.log
+Repository: "D:\Destop\Проект А12\GraphonEngine"
+Branch: master
+Your branch is up to date with 'origin/master'.
+Already on 'master'
+From https://github.com/wwwlo/GraphonEngine
+ * branch              master     -> FETCH_HEAD
+Already up to date.
+
+Current commit:
+42e6a542 Apply CI rustfmt output to stage 5 and stage 8 changes
+
+============================== 02_cargo_fmt.log
+Command: cargo fmt --all -- --check

@@ -1,0 +1,10 @@
+Repository: "D:\Destop\Проект А12\GraphonEngine"
+Branch: master
+Your branch is up to date with 'origin/master'.
+Already on 'master'
+From https://github.com/wwwlo/GraphonEngine
+ * branch              master     -> FETCH_HEAD
+Already up to date.
+
+Current commit:
+42e6a542 Apply CI rustfmt output to stage 5 and stage 8 changes
