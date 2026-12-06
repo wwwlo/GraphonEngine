@@ -62,3 +62,6 @@ metadata:
 
 ## Contact Shadows stages 5–6
 - Opaque forward and deferred/SSS use local visibility; neutral captures; independent CSM and contact history; sorted non-caster object hashes; half-resolution raw + bilateral/temporal resolve with depth, normal, ID, velocity, frame stamp, per-light matching. GPU verification pending; late depth writers and dedicated SG nodes remain limitations.
+
+## Contact Shadows stages 7–8
+- ContactShadowAtten node (world, index=-1 sun), late deferred/forward read current masks, early/caster/captures neutral. Existing ShadowAtten combines contact in live variants. Hybrid opt-in uses existing triangle/native RT on screen misses, no separate compact queue; GPU verification pending.

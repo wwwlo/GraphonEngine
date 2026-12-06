@@ -551,6 +551,13 @@ impl Renderer {
                 .any(|(i, stage)| stage.name == name && plan.skips[i].is_none())
         };
         let r = &self.resources;
+        if active("shadow_taa") && super::frame_data::needs_contact_hybrid(snapshot) {
+            r.contact_shadows.prewarm_hybrid(
+                snapshot.shadows.contact.max_local_lights > 0
+                    && snapshot.lights.iter().any(|l| l.contact[0] > 0.0),
+                snapshot.sun.is_some_and(|s| s.intensity > 0.0),
+            );
+        }
         if active("ssr") && snapshot.ssr_enabled {
             let _ = r.ssr_fallback_pipeline.prewarm(true);
         }

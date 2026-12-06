@@ -438,6 +438,8 @@ pub struct ShadowSettings {
 #[serde(default)]
 pub struct ContactShadowSettings {
     pub hierarchical: bool,
+    /// Use the selected triangle RT backend on screen-space misses.
+    pub hybrid: bool,
     pub temporal: bool,
     pub spatial: bool,
     pub max_local_lights: u32,
@@ -462,6 +464,7 @@ impl Default for ContactShadowSettings {
         Self {
             enabled: false,
             hierarchical: true,
+            hybrid: false,
             temporal: true,
             spatial: true,
             max_local_lights: 4,
@@ -493,6 +496,7 @@ impl ContactShadowSettings {
         Self {
             enabled: self.enabled,
             hierarchical: self.hierarchical,
+            hybrid: self.hybrid,
             temporal: self.temporal,
             spatial: self.spatial,
             max_local_lights: self.max_local_lights.min(4),

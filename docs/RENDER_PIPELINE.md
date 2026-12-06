@@ -1128,3 +1128,5 @@ before GI/SSR/PT/RTAO. Abort restores pending tessellation work.
 Contact Shadows stages 3–4: separate padded MIN/MAX hierarchies in shadow_taa (opaque) and ssr (merged), independent of GTAO/occlusion MIN. Built-in deferred and SSS consume up to four per-pixel local-light visibility entries keyed by current light index; see [CONTACT_SHADOWS.md](CONTACT_SHADOWS.md).
 
 Contact Shadows stages 5–6: shadow_taa traces half-resolution sun/local masks, resolves full-resolution geometry-aware spatial/temporal history, resolves CSM independently, then combines sun visibility via MIN. Deferred and opaque forward read final sun/local masks; capture cameras bind neutral local visibility. See [CONTACT_SHADOWS.md](CONTACT_SHADOWS.md).
+
+Contact Shadows stages 7–8: resolved contact-only sun/local masks feed the surface late custom-lighting and forward variants. Optional hybrid triangle/native any-hit runs for unresolved screen-space rays using the shared RT scene; no duplicate tracing on screen hits. See CONTACT_SHADOWS.md.

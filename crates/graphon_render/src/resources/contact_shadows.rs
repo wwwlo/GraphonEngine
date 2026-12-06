@@ -13,6 +13,8 @@ pub(crate) struct ContactShadows {
     trace_layout: BindGroupLayout,
     combine_layout: BindGroupLayout,
     trace_pipeline: RenderPipeline,
+    hybrid_sun: RayPipeline<RenderPipeline>,
+    hybrid_local: RayPipeline<RenderPipeline>,
     combine_pipeline: RenderPipeline,
     targets: Targets,
     local_pipeline: RenderPipeline,
@@ -49,6 +51,7 @@ impl Targets {
         rt: &RenderTargets,
         params: &Buffer,
         excluded_casters: &Buffer,
+        proxies: &Buffer,
         trace: &BindGroupLayout,
         combine: &BindGroupLayout,
         bounds: &BoundsPipelines,
@@ -95,6 +98,10 @@ impl Targets {
                     binding: 8,
                     resource: excluded_casters.as_entire_binding(),
                 },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: proxies.as_entire_binding(),
+                },
             ],
         });
         let combine = std::array::from_fn(|i| {
@@ -134,8 +141,10 @@ impl ContactShadows {
     pub(crate) fn new(
         device: &Device,
         frame: &BindGroupLayout,
+        native: Option<&BindGroupLayout>,
         rt: &RenderTargets,
         blue_noise: &TextureView,
+        proxies: &Buffer,
     ) -> Self {
         let params = uniform_buffer(device, "contact shadow params", 32);
         let excluded_casters = device.create_buffer(&BufferDescriptor {
@@ -169,6 +178,16 @@ impl ContactShadows {
                         ty: BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: BufferSize::new(4),
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(16),
                     },
                     count: None,
                 },
@@ -229,6 +248,29 @@ impl ContactShadows {
             None,
             TextureFormat::Rgba16Uint,
         );
+        // Compile the triangle/native variant lazily, using the common RT
+        // shader cache and the same scene arena as GI/SSR/PT.
+        let ray_shader = RayShader::new(device, "hybrid contact shadows", &Self::hybrid_source());
+        let ray_layout = pipeline_layout(
+            device,
+            &crate::raytracing::hardware::trace_layouts(frame, &trace_layout, native),
+        );
+        let hybrid_sun = RayPipeline::fullscreen(
+            device,
+            "hybrid contact sun",
+            ray_shader.clone(),
+            ray_layout.clone(),
+            "fs_contact_trace",
+            &[FORMAT],
+        );
+        let hybrid_local = RayPipeline::fullscreen(
+            device,
+            "hybrid contact local",
+            ray_shader,
+            ray_layout,
+            "fs_contact_local",
+            &[TextureFormat::Rgba16Uint],
+        );
         let bounds_pipelines = BoundsPipelines::new(device);
         let filter = ContactFilter::new(device, frame);
         let targets = Targets::new(
@@ -236,6 +278,7 @@ impl ContactShadows {
             rt,
             &params,
             &excluded_casters,
+            proxies,
             &trace_layout,
             &combine_layout,
             &bounds_pipelines,
@@ -248,11 +291,39 @@ impl ContactShadows {
             trace_layout,
             combine_layout,
             trace_pipeline,
+            hybrid_sun,
+            hybrid_local,
             combine_pipeline,
             targets,
             local_pipeline,
             bounds_pipelines,
             filter,
+        }
+    }
+
+    pub(crate) fn hybrid_source() -> String {
+        let src = include_str!("../../../../shaders/contact_shadows.wgsl");
+        let fallback = include_str!("../../../../shaders/contact_hybrid.wgsl");
+        format!(
+            "#import \"triangle_query.wgsl\"\n{}",
+            src.replace(
+                "@group(0) @binding(1) var<uniform> contact_lights: array<PointLight, CONTACT_LIGHT_CAP>;",
+                "",
+            )
+            .replace("contact_lights[", "point_lights[")
+            .replace(
+                "fn contact_rt_miss(_p: vec3f, _n: vec3f, _l: vec3f, _length: f32, _strength: f32) -> f32 { return 1.0; }",
+                fallback,
+            )
+        )
+    }
+
+    pub(crate) fn prewarm_hybrid(&self, local: bool, sun: bool) {
+        if sun {
+            let _ = self.hybrid_sun.prewarm(true);
+        }
+        if local {
+            let _ = self.hybrid_local.prewarm(true);
         }
     }
 
@@ -308,6 +379,7 @@ impl ContactShadows {
         device: &Device,
         rt: &RenderTargets,
         blue_noise: &TextureView,
+        proxies: &Buffer,
     ) {
         self.filter.invalidate();
         self.targets = Targets::new(
@@ -315,6 +387,7 @@ impl ContactShadows {
             rt,
             &self.params,
             &self.excluded_casters,
+            proxies,
             &self.trace_layout,
             &self.combine_layout,
             &self.bounds_pipelines,
@@ -348,7 +421,10 @@ impl ContactShadows {
                 resources.rt.contact_bounds.size,
             );
         }
-        if local {
+        let hybrid = crate::stage::needs_contact_hybrid(ctx.snapshot);
+        if local && hybrid {
+            Self::draw_hybrid(ctx, true);
+        } else if local {
             let stamp = ctx.gpu_stamp("local contact shadows");
             fullscreen_draw(
                 ctx.encoder,
@@ -383,6 +459,10 @@ impl ContactShadows {
             });
             return;
         }
+        if hybrid {
+            Self::draw_hybrid(ctx, false);
+            return;
+        }
         let stamp = ctx.gpu_stamp("contact shadow trace");
         fullscreen_draw(
             ctx.encoder,
@@ -394,6 +474,50 @@ impl ContactShadows {
             wgpu::LoadOp::Clear(wgpu::Color::WHITE),
             stamp,
         );
+    }
+
+    fn draw_hybrid(ctx: &mut FrameContext, local: bool) {
+        let r = ctx.resources;
+        let c = &r.contact_shadows;
+        let (label, pipeline, view, clear) = if local {
+            (
+                "hybrid contact local",
+                c.hybrid_local.get(true),
+                &c.targets.filter.raw_local,
+                wgpu::Color::TRANSPARENT,
+            )
+        } else {
+            (
+                "hybrid contact sun",
+                c.hybrid_sun.get(true),
+                &c.targets.mask,
+                wgpu::Color::WHITE,
+            )
+        };
+        let stamp = ctx.gpu_stamp(label);
+        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(clear),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: stamp,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, r.frame_group(), &[]);
+        pass.set_bind_group(1, &c.targets.trace, &[]);
+        if let Some(native) = &r.native_rt {
+            pass.set_bind_group(2, &native.group, &[]);
+        }
+        pass.draw(0..3, 0..1);
     }
 
     pub(crate) fn resolve(ctx: &mut FrameContext) {

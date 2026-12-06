@@ -911,7 +911,14 @@ impl FrameResources {
             planar_fwd_group,
         } = groups;
         let sss_diffusion = SssDiffusion::new(device, &bgl_frame, &bgl_light, &rt);
-        let contact_shadows = ContactShadows::new(device, &bgl_frame, &rt, &blue_noise_view);
+        let contact_shadows = ContactShadows::new(
+            device,
+            &bgl_frame,
+            native_rt.as_ref().map(|native| &native.layout),
+            &rt,
+            &blue_noise_view,
+            &gi_proxy_buffer,
+        );
 
         // Тени зеркала (Э4): vp-группы каскадов — по шаблону теневых
         // (bgl_shadow_vp) над собственными sel/list (CPU-заполнение,

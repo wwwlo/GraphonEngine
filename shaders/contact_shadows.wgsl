@@ -58,7 +58,18 @@ fn can_cast_contact(pixel: vec2i) -> bool {
     return true;
 }
 
+// Replaced only in the lazy triangle variant, never in the raster module.
+fn contact_rt_miss(_p: vec3f, _n: vec3f, _l: vec3f, _length: f32, _strength: f32) -> f32 { return 1.0; }
+
 fn contact_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, max_length: f32, strength: f32) -> f32 {
+    if (contact_params.trace.x < 0.5 || strength <= 0.0 || -p.z >= contact_params.trace.z
+        || dot(normal, light) <= 0.0 || max_length <= 0.001) { return 1.0; }
+    let screen = contact_screen_trace(receiver, p, normal, light, max_length, strength);
+    if (screen < 1.0) { return screen; }
+    return contact_rt_miss(p, normal, light, max_length, strength);
+}
+
+fn contact_screen_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, max_length: f32, strength: f32) -> f32 {
     let params = contact_params.trace;
     let settings = contact_params.tuning;
     let size = vec2i(textureDimensions(contact_depth));

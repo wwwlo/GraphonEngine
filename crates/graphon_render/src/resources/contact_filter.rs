@@ -313,6 +313,7 @@ fn history_key(snapshot: &RenderSnapshot, exclusions: &[u32]) -> u64 {
     exclusions.hash(&mut hash);
     snapshot.shadows_enabled.hash(&mut hash);
     settings.spatial.hash(&mut hash);
+    crate::stage::needs_contact_hybrid(snapshot).hash(&mut hash);
     settings
         .uniform_words(snapshot.shadows_enabled)
         .map(f32::to_bits)

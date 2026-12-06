@@ -1668,6 +1668,18 @@ pub(crate) fn needs_gi_triangle_trace(snapshot: &RenderSnapshot) -> bool {
                 || matches!(snapshot.debug_view, V::Gi | V::GiHits | V::GiScene))))
 }
 
+/// Do not build an RT scene for contact-only frames unless explicitly enabled.
+pub(crate) fn needs_contact_hybrid(snapshot: &RenderSnapshot) -> bool {
+    let c = snapshot.shadows.contact.sanitized();
+    c.enabled
+        && c.hybrid
+        && c.intensity > 0.0
+        && snapshot.shadows_enabled
+        && snapshot.ray_backend.uses_triangles()
+        && (snapshot.sun.is_some_and(|s| s.intensity > 0.0)
+            || (c.max_local_lights > 0 && snapshot.lights.iter().any(|l| l.contact[0] > 0.0)))
+}
+
 pub(crate) fn needs_gi_proxies(snapshot: &RenderSnapshot) -> bool {
     use crate::debug_view::DebugView as V;
     let forced = matches!(
@@ -1686,6 +1698,7 @@ pub(crate) fn needs_gi_proxies(snapshot: &RenderSnapshot) -> bool {
             V::Gi | V::GiHits | V::GiRays | V::GiScene
         ));
     needs_rtao(snapshot)
+        || needs_contact_hybrid(snapshot)
         || (snapshot.gi_enabled && !snapshot.probe_gi)
         || snapshot.indirect_enabled
         || snapshot.ssr_enabled

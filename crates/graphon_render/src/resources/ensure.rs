@@ -294,6 +294,12 @@ impl FrameResources {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
+        self.contact_shadows.rebuild_targets(
+            device,
+            &self.rt,
+            &self.blue_noise_view,
+            &self.gi_proxy_buffer,
+        );
         // Буфер биндят GI trace, path tracer и SSR fallback. Пересобираем
         // весь RT-набор, иначе SSR продолжает читать старый Buffer.
         self.rebuild_rt_groups(device);
@@ -920,8 +926,12 @@ impl FrameResources {
                 }
             }
             self.sss_diffusion.rebuild_targets(device, &self.rt);
-            self.contact_shadows
-                .rebuild_targets(device, &self.rt, &self.blue_noise_view);
+            self.contact_shadows.rebuild_targets(
+                device,
+                &self.rt,
+                &self.blue_noise_view,
+                &self.gi_proxy_buffer,
+            );
             // Поколения: overlay_view может пересоздать таргеты до encode —
             // рендерер обязан увидеть смену и сбросить историю/shared-init.
             self.rt_size_generation = self.rt_size_generation.wrapping_add(1);
@@ -1274,8 +1284,12 @@ impl FrameResources {
         self.rt.gbuffer1_tex = tex.clone();
         self.rt.gbuffer1 = view;
         self.sss_diffusion.rebuild_targets(device, &self.rt);
-        self.contact_shadows
-            .rebuild_targets(device, &self.rt, &self.blue_noise_view);
+        self.contact_shadows.rebuild_targets(
+            device,
+            &self.rt,
+            &self.blue_noise_view,
+            &self.gi_proxy_buffer,
+        );
         if let Some(e) = self.rt.readback.iter_mut().find(|e| e.0 == "gbuffer1") {
             e.1 = tex;
             e.2 = formats[1];

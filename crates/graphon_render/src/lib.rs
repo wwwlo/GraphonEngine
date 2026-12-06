@@ -227,6 +227,17 @@ mod tests {
         )
         .validate(&module)
         .expect("contact filter shader must validate");
+        let hybrid = resources::resolve_imports(&resources::ContactShadows::hybrid_source());
+        for source in [hybrid.clone(), resources::native_ray_source(hybrid)] {
+            let module = naga::front::wgsl::parse_str(&source)
+                .unwrap_or_else(|e| panic!("hybrid contact: {}", e.emit_to_string(&source)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .expect("hybrid contact shader must validate");
+        }
         let native = resources::native_ray_source(resources::resolve_imports(include_str!(
             "../../../shaders/gi_trace.wgsl"
         )));
