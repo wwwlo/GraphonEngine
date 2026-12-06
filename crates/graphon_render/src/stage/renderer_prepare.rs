@@ -1565,7 +1565,14 @@ impl Renderer {
                     }
                 }
                 self.ray_scene.shared_vertex_count = shared_map.first().map_or(0, |h| h[2].to_bits());
-                let gi_bytes = map_offset + shared_map.len() as u64 * 16;
+                let (gi_bytes, history_plan) = self.ray_scene.plan_shared_history(
+                    device,
+                    snapshot,
+                    &mut shared_map,
+                    prefix_bytes - 16,
+                    map_offset,
+                    max_bytes,
+                );
                 let proxy_count = (gi_scene[0] + gi_scene[1]) as u32;
                 let upload_start = Instant::now();
                 self.resources.ensure_gi_proxy_capacity(device, gi_bytes);
@@ -1691,6 +1698,10 @@ impl Renderer {
                 } else {
                     self.ray_scene.invalidate_upload();
                 }
+                if let Some(history) = history_plan {
+                    let arena = &self.resources.gi_proxy_buffer;
+                    uploads.encode_after_upload(device, |encoder| history.encode(encoder, arena));
+                }
                 self.last_prep_breakdown.gi_upload_ms =
                     upload_start.elapsed().as_secs_f32() * 1000.0;
                 self.gi_proxy_cache = super::renderer_service::GiProxyCache {
@@ -1702,6 +1713,8 @@ impl Renderer {
                 self.last_prep_breakdown.gi_proxy_count = proxy_count;
                 self.last_prep_breakdown.gi_proxy_bytes = gi_bytes;
                 self.last_prep_breakdown.gi_proxy_rebuilt = true;
+            } else if let Some((offset, header)) = self.ray_scene.clear_shared_history_header() {
+                uploads.write_buffer(&self.resources.gi_proxy_buffer, offset, f32_bytes(&header));
             }
             if triangle_enabled {
                 self.last_prep_breakdown.ray_scene = self.ray_scene.stats();
@@ -1711,6 +1724,7 @@ impl Renderer {
             // Never expose the previous scene's shared vertex map in that case.
             self.gi_proxy_cache.key = None;
             self.ray_scene.shared_vertex_count = 0;
+            self.ray_scene.reset_shared_history();
             uploads.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&[0.0; 4]));
         }
 

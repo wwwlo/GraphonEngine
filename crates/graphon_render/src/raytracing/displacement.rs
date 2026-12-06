@@ -332,6 +332,45 @@ impl VertexDisplacement {
     }
 }
 
+/// GPU-only history of the last submitted live deformation, indexed by
+/// the stable BLAS identity. Retain the source asset generation to reject
+/// vertex correspondence changes even if the vertex count stays constant.
+#[derive(Clone, Copy)]
+struct HistoryEntry {
+    offset: u64,
+    bytes: u64,
+    asset_generation: u64,
+}
+
+#[derive(Default)]
+pub(super) struct SharedVertexHistory {
+    buffer: Option<wgpu::Buffer>,
+    entries: HashMap<BlasKey, HistoryEntry>,
+    header: Option<(u64, [f32; 4])>,
+}
+
+pub(crate) struct SharedHistoryPlan {
+    old: Option<wgpu::Buffer>,
+    next: wgpu::Buffer,
+    restore: Vec<(u64, u64, u64)>,
+    store: Vec<(u64, u64, u64)>,
+}
+
+impl SharedHistoryPlan {
+    pub(crate) fn encode(self, encoder: &mut wgpu::CommandEncoder, arena: &wgpu::Buffer) {
+        // The old buffer may be the same allocation as the next buffer.
+        // Restore every previous range before overwriting any of it.
+        if let Some(old) = &self.old {
+            for (src, dst, bytes) in self.restore {
+                encoder.copy_buffer_to_buffer(old, src, arena, dst, bytes);
+            }
+        }
+        for (src, dst, bytes) in self.store {
+            encoder.copy_buffer_to_buffer(arena, src, &self.next, dst, bytes);
+        }
+    }
+}
+
 impl RaySceneCache {
     /// A table indexed by the original raster instance index. Offsets are
     /// relative to the triangle arena header, not to the storage buffer.
@@ -355,6 +394,108 @@ impl RaySceneCache {
         }
         map[0] = super::words(0x47564431, count as u32, valid, 0);
         map
+    }
+
+    /// Retire history on scene changes and aborted frames. Leave the old
+    /// header token so a cache-hit frame can explicitly suppress stale data.
+    pub(crate) fn reset_shared_history(&mut self) {
+        self.shared_history.entries.clear();
+        self.shared_history_instances = 0;
+    }
+
+    /// On cache hits current vertices equal the preceding frame's vertices.
+    /// No history copy is needed; clear the previous-position selector once.
+    pub(crate) fn clear_shared_history_header(&mut self) -> Option<(u64, [f32; 4])> {
+        self.shared_history_instances = 0;
+        self.shared_history.header.take().map(|(offset, mut header)| {
+            header[3] = 0.0;
+            (offset, header)
+        })
+    }
+
+    /// Reserve previous-vertex storage after the lookup table. Build copy
+    /// commands against the persistent history buffer, not the current arena:
+    /// direct queue uploads may overwrite source vertices before encoding.
+    pub(crate) fn plan_shared_history(
+        &mut self,
+        device: &wgpu::Device,
+        snapshot: &RenderSnapshot,
+        map: &mut [[f32; 4]],
+        base_bytes: u64,
+        map_offset: u64,
+        max_bytes: u64,
+    ) -> (u64, Option<SharedHistoryPlan>) {
+        let map_end = map_offset + map.len() as u64 * 16;
+        self.shared_history.header = None;
+        self.shared_history_instances = 0;
+        if map.first().map_or(0, |h| h[2].to_bits()) == 0 {
+            self.reset_shared_history();
+            return (map_end, None);
+        }
+
+        let old = self.shared_history.buffer.clone();
+        let mut entries = HashMap::new();
+        let mut restore = Vec::new();
+        let mut store = Vec::new();
+        let mut next_bytes = 0u64;
+        let mut arena_end = map_end;
+        for (i, row) in map.iter_mut().skip(1).enumerate() {
+            let start = row[0].to_bits();
+            let vertices = row[1].to_bits();
+            if start == 0 || vertices == 0 {
+                continue;
+            }
+            let inst = &snapshot.instances[i];
+            let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else { continue };
+            let key = self.instance_blas_key(asset, inst, i);
+            let bytes = u64::from(vertices) * 64;
+            if next_bytes + bytes > max_bytes {
+                continue;
+            }
+            // Duplicate identities are rare; keep a single persistent
+            // copy but allow each raster row to address its previous data.
+            if !entries.contains_key(&key) {
+                entries.insert(key, HistoryEntry {
+                    offset: next_bytes,
+                    bytes,
+                    asset_generation: asset.generation,
+                });
+                store.push((base_bytes + u64::from(start) * 16, next_bytes, bytes));
+                next_bytes += bytes;
+            }
+            if let Some(previous) = self.shared_history.entries.get(&key) {
+                if old.is_some()
+                    && previous.bytes == bytes
+                    && previous.asset_generation == asset.generation
+                    && arena_end + bytes <= max_bytes
+                {
+                    row[3] = f32::from_bits(((arena_end - base_bytes) / 16) as u32);
+                    restore.push((previous.offset, arena_end, bytes));
+                    arena_end += bytes;
+                    self.shared_history_instances += 1;
+                }
+            }
+        }
+        if next_bytes == 0 {
+            self.reset_shared_history();
+            return (map_end, None);
+        }
+        let next = match &self.shared_history.buffer {
+            Some(buffer) if buffer.size() >= next_bytes => buffer.clone(),
+            _ => device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("shared displacement previous vertices"),
+                size: next_bytes,
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        };
+        if !restore.is_empty() {
+            map[0][3] = f32::from_bits(1);
+            self.shared_history.header = Some((map_offset, map[0]));
+        }
+        self.shared_history.buffer = Some(next.clone());
+        self.shared_history.entries = entries;
+        (arena_end, Some(SharedHistoryPlan { old, next, restore, store }))
     }
 
     pub(crate) fn displacement_jobs(

@@ -6,11 +6,12 @@ struct SgSharedVertex {
     position: vec3f,
     normal: vec3f,
     tangent: vec3f,
+    previous: vec3f,
     valid: bool,
 }
 
 fn sg_shared_vertex(oi: u32, vi: u32, lod: u32) -> SgSharedVertex {
-    var result = SgSharedVertex(vec3f(0.0), vec3f(0.0), vec3f(0.0), false);
+    var result = SgSharedVertex(vec3f(0.0), vec3f(0.0), vec3f(0.0), vec3f(0.0), false);
     let len = arrayLength(&sg_shared_vertices);
     if len == 0u { return result; }
     let h = sg_shared_vertices[0];
@@ -37,6 +38,13 @@ fn sg_shared_vertex(oi: u32, vi: u32, lod: u32) -> SgSharedVertex {
     result.position = sg_shared_vertices[slot].xyz;
     result.normal = sg_shared_vertices[slot + 1u].xyz;
     result.tangent = sg_shared_vertices[slot + 2u].xyz;
+    result.previous = result.position;
+    if header.w != 0u && v.w > rt.z && v.w < len - base {
+        let previous = base + v.w;
+        if previous > map + header.y && v.y <= (len - previous) / 4u {
+            result.previous = sg_shared_vertices[previous + vi * 4u].xyz;
+        }
+    }
     result.valid = true;
     return result;
 }

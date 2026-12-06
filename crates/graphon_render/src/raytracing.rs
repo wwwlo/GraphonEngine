@@ -683,6 +683,8 @@ pub(crate) struct RaySceneCache {
     blases: HashMap<BlasKey, BlasAllocation>,
     pub(crate) gpu_refit: bool,
     pub(crate) shared_vertex_count: u32,
+    pub(crate) shared_history_instances: u32,
+    shared_history: displacement::SharedVertexHistory,
     pub(crate) gpu_build: bool,
     refit_pipeline: Option<GpuBlasRefit>,
     build_pipeline: Option<GpuBlasBuilder>,
@@ -792,6 +794,7 @@ impl RaySceneCache {
             material_compiled_variants: self.material_compiled_variants,
             displaced_instances: self.displacement.active.len() as u32,
             shared_vertex_instances: self.shared_vertex_count,
+            shared_history_instances: self.shared_history_instances,
             unsupported_vertex_instances: self.displacement.unsupported_instances,
         }
     }
@@ -1209,6 +1212,7 @@ impl RaySceneCache {
         let previous_header = self.header;
         self.header = [0.0; 4];
         self.shared_vertex_count = 0;
+        self.shared_history_instances = 0;
         self.tlas_force_rebuild = true;
         self.tail.clear();
         if !enabled {
@@ -1807,6 +1811,7 @@ impl RaySceneCache {
 
     pub(crate) fn invalidate_upload(&mut self) {
         self.uploaded_geometry = None;
+        self.reset_shared_history();
     }
 }
 

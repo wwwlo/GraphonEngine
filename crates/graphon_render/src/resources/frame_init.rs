@@ -2415,7 +2415,7 @@ impl FrameResources {
         let gi_proxy_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("gi proxies"),
             size: GI_PROXY_BUFFER_SIZE,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         // Запечённые объёмы световых проб (APV этап 2, мультивольюмы):

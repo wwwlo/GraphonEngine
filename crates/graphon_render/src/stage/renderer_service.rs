@@ -16,6 +16,8 @@ pub struct RaySceneStats {
     /// Instances using a compiled GPU vertex program.
     pub displaced_instances: u32,
     pub shared_vertex_instances: u32,
+    /// Instances with a compatible previous-frame GPU vertex range.
+    pub shared_history_instances: u32,
     /// Instances using source triangles because their vertex program is unsupported.
     pub unsupported_vertex_instances: u32,
 }
@@ -1675,6 +1677,7 @@ impl Renderer {
         // point_shadow гасит атлас огней прежней сцены (№6 аудита смены сцен).
         let scene_changed = snapshot.scene_serial != self.prev_scene_serial;
         if snapshot.reset_history || scene_changed {
+            self.ray_scene.reset_shared_history();
             self.prev_view_proj = None;
             self.prev_skin_blocks.clear();
             self.prev_morph_weights.clear();

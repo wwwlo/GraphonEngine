@@ -291,7 +291,7 @@ impl FrameResources {
         self.gi_proxy_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("gi proxies"),
             size: capacity,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         // Буфер биндят GI trace, path tracer и SSR fallback. Пересобираем

@@ -951,6 +951,21 @@ fn generate_fragment(
             .replace("@group(1)", &format!("@group({group})"));
         out.push('\n');
         out.push_str(&declarations);
+        // Current and previous local-space positions come from the same
+        // evaluated deformation. On an incompatible/missing history range
+        // the lookup supplies the current position, never stale geometry.
+        if [MESH_WGSL, MESH_FORWARD_WGSL, MESH_FORWARD_FILL_WGSL].contains(&base) {
+            for previous in [
+                "vs_pos+morph_motion",
+                "prev_pos + (vs_pos - undeformed_pos)",
+                "prev_pos",
+            ] {
+                out = out.replace(
+                    &format!("vec4f({previous}, 1.0);"),
+                    &format!("vec4f(select({previous}, sg_shared.previous, sg_shared.valid), 1.0);"),
+                );
+            }
+        }
         let tangent = if base == GLASS_WGSL {
             ""
         } else {

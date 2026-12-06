@@ -358,6 +358,9 @@ pub(super) fn fixture(
     );
     snapshot.time_s = 0.8;
     let displaced = render(renderer, &snapshot);
+    if shared {
+        assert_eq!(renderer.prep_breakdown().ray_scene.shared_history_instances, 1);
+    }
     assert_ne!(
         flat, displaced,
         "VertexOutput did not change actual RT hits"
@@ -414,6 +417,7 @@ pub(super) fn fixture(
     assert_eq!(cached.rt_geometry_upload_bytes, 0);
     assert_eq!(cached.rt_build_jobs, 0);
     assert_eq!(cached.native_rt.vertex_transfers, 0);
+    assert_eq!(cached.ray_scene.shared_history_instances, 0);
     update_constant(&mut snapshot, 0.0);
     let changed = render(renderer, &snapshot);
     assert_ne!(changed, constant, "constant-only displacement edit left stale geometry");

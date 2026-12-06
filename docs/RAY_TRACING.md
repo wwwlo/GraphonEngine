@@ -547,12 +547,22 @@ The flag is off by default pending GPU validation. The layout adds a
 read-only vertex-stage storage binding; startup on lower-limit adapters
 still requires regression testing.
 
-Diagnostics: `RaySceneStats.displaced_instances`,
-`shared_vertex_instances` and `unsupported_vertex_instances`.
+The experimental path retains GPU vertex history for compatible
+object/section/LOD identities and asset generations. On changed frames,
+the previous local vertex positions are restored after the map and current
+vertices are copied to the persistent history buffer after deformation.
+Unchanged frames use current positions as previous without a copy.
+Deferred and forward velocity use the previous evaluated positions where
+available; new objects, topology/LOD changes, scene resets and exhausted
+memory budgets fall back to current positions. There is no GPU readback.
 
-Remaining limitations: no exact previous-frame deformed vertex buffer
-(the skinned mesh path only carries the current offset into its previous
-pose); no automatic normal/tangent reconstruction; no arbitrary raw WGSL
+Diagnostics: `RaySceneStats.displaced_instances`,
+`shared_vertex_instances`, `shared_history_instances` and
+`unsupported_vertex_instances`.
+
+Remaining limitations: exact animated velocity requires the experimental
+shared path (the non-shared skinned mesh path carries the current offset
+into its previous pose); no automatic normal/tangent reconstruction; no arbitrary raw WGSL
 or MaterialPass vertex contract; no combined per-instance Shader Graph
 tessellation and skin/morph pipeline; no exact displaced raster culling
 bounds or offline APV bake parity. Raster culling bypass remains a
