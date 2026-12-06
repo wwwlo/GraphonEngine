@@ -54,8 +54,11 @@ mod pt_scene_tests {
             .collect::<Vec<_>>();
         let first = cache.tail[4][0].to_bits();
         assert_eq!(first, cache.tail[14][0].to_bits(), "instances share BLAS");
-        assert!(cache.geometry_upload_needed(32, 16384));
-        assert!(!cache.geometry_upload_needed(32, 16384));
+        assert_eq!(
+            cache.geometry_upload_ranges(32, 16384),
+            vec![0..geometry_len]
+        );
+        assert!(cache.geometry_upload_ranges(32, 16384).is_empty());
         snapshot.instances[1].model = Mat4::from_translation(Vec3::new(4.1, 0.0, 0.0));
         assert!(cache.prepare(&snapshot, true, 16 * 1024 * 1024, 16));
         assert_eq!(geometry_len, cache.geometry().len());
@@ -68,11 +71,11 @@ mod pt_scene_tests {
                 .map(|x| x.to_bits())
                 .collect::<Vec<_>>()
         );
-        assert!(!cache.geometry_upload_needed(32, 16384));
+        assert!(cache.geometry_upload_ranges(32, 16384).is_empty());
         let root = (cache.header[1].to_bits() as usize) - geometry_len - 1;
         assert!((cache.tail[root + 1][0] - 4.6).abs() < 1e-5);
         assert!(
-            cache.geometry_upload_needed(48, 16384),
+            !cache.geometry_upload_ranges(48, 16384).is_empty(),
             "proxy prefix relocation invalidates upload"
         );
         snapshot.instances.clear();
@@ -80,6 +83,64 @@ mod pt_scene_tests {
         assert_eq!(cache.header[1].to_bits(), u32::MAX);
         assert_eq!(cache.header[3].to_bits(), 0);
         assert!(cache.tail.is_empty());
+    }
+
+    #[test]
+    fn triangle_scene_incremental_blas_refit_and_allocation() {
+        use crate::mesh::{self, MeshId};
+        let mut snapshot = snap_with_cube(Mat4::IDENTITY);
+        let mut second = snapshot.instances[0].clone();
+        second.mesh = MeshId::PLANE;
+        second.object_id = 42;
+        snapshot.instances.push(second);
+        let mut cache = crate::raytracing::RaySceneCache::default();
+        const LIMIT: u64 = 16 * 1024 * 1024;
+        assert!(cache.prepare(&snapshot, true, LIMIT, 16));
+        let geometry_len = cache.geometry().len();
+        let plane_root = cache.tail[14][0].to_bits();
+        let cube_root = cache.tail[4][0].to_bits();
+        let original = cache
+            .geometry()
+            .iter()
+            .map(|s| s.map(f32::to_bits))
+            .collect::<Vec<_>>();
+        cache.geometry_upload_ranges(32, LIMIT);
+        let mut cube = mesh::cube();
+        for v in &mut cube.vertices {
+            v[0] += 0.125;
+        }
+        assert!(std::sync::Arc::make_mut(&mut snapshot.meshes).replace(MeshId::CUBE, cube, None));
+        assert!(cache.prepare(&snapshot, true, LIMIT, 16));
+        assert_eq!(cache.geometry().len(), geometry_len);
+        assert_eq!(cache.tail[14][0].to_bits(), plane_root);
+        assert_eq!(cache.tail[4][0].to_bits(), cube_root);
+        let ranges = cache.geometry_upload_ranges(32, LIMIT);
+        assert_eq!(ranges.len(), 1);
+        assert!(ranges[0].len() < geometry_len);
+        for (i, s) in cache.geometry().iter().enumerate() {
+            if !ranges[0].contains(&i) {
+                assert_eq!(s.map(f32::to_bits), original[i]);
+            }
+        }
+        let root = cache.header[1].to_bits() as usize - geometry_len - 1;
+        assert!((cache.tail[root + 1][0] - 0.625).abs() < 1e-5);
+        // Growing a BLAS must not relocate the other mesh.
+        assert!(std::sync::Arc::make_mut(&mut snapshot.meshes).replace(
+            MeshId::CUBE,
+            mesh::sphere(16, 8),
+            None
+        ));
+        assert!(cache.prepare(&snapshot, true, LIMIT, 16));
+        assert_eq!(cache.tail[14][0].to_bits(), plane_root);
+        assert_ne!(cache.tail[4][0].to_bits(), cube_root);
+        let ranges = cache.geometry_upload_ranges(32, LIMIT);
+        assert_eq!(ranges.len(), 1);
+        assert!(ranges[0].start > plane_root as usize);
+        // Remove the large BLAS; adding it back reuses available space.
+        snapshot.instances.remove(0);
+        assert!(cache.prepare(&snapshot, true, LIMIT, 16));
+        assert_eq!(cache.tail[4][0].to_bits(), plane_root);
+        assert!(cache.geometry_upload_ranges(32, LIMIT).is_empty());
     }
 
     #[test]

@@ -8,7 +8,7 @@ use graphon_render::{
 use wgpu::{util::DeviceExt, Device, Queue};
 
 const TEST: &str = r#"
-@group(1) @binding(10) var<storage, read_write> results: array<vec4f, 10>;
+@group(1) @binding(10) var<storage, read_write> results: array<vec4f, 17>;
 @compute @workgroup_size(1)
 fn test_triangles() {
     let up = vec3f(0.0,1.0,0.0);
@@ -34,8 +34,120 @@ fn test_triangles() {
     results[7] = vec4f(section0.albedo,f32(section0.primitive));
     results[8] = vec4f(section1.albedo,f32(section1.primitive));
     results[9] = vec4f(h.bary.x+h.bary.y+h.bary.z,h.uv,select(0.0,1.0,trace_any(rt_ray(vec3f(10.0,0.0,0.0),up,4.0,RT_SHADOW_MASK))));
+    let near_first = rt_trace(rt_ray(vec3f(0.0,6.0,0.0),-up,10.0,RT_GEOMETRY_MASK),true);
+    results[10] = vec4f(near_first.t,0.0,0.0,0.0);
+    // Shared diagonal at large world coordinates with an oblique ray.
+    let a = vec3f(10000.0,2.0,10000.0);
+    let b = a+vec3f(2.0,0.0,0.0);
+    let c = a+vec3f(2.0,0.0,2.0);
+    let d = a+vec3f(0.0,0.0,2.0);
+    let direction = vec3f(0.25,1.0,-0.125);
+    let origin = a+vec3f(1.0,0.0,1.0)-direction*2.0;
+    let e0 = rt_triangle(origin,direction,a,b,c,0.0,10.0);
+    let e1 = rt_triangle(origin,direction,a,c,d,0.0,10.0);
+    results[11] = vec4f(max(e0.x,e1.x),select(0.0,1.0,e0.x>0.0 || e1.x>0.0),
+        rt_triangle(origin,direction,a,a,a,0.0,10.0).x,
+        rt_triangle(origin,direction,a,b,c,0.0,1.99).x);
+    let tiny_a = vec3f(0.0,0.0,0.0);
+    let tiny_b = vec3f(0.00001,0.0,0.0);
+    let tiny_c = vec3f(0.0,0.0,0.00001);
+    let tiny = rt_triangle(vec3f(0.000002,-1.0,0.000003),up,tiny_a,tiny_b,tiny_c,0.0,10.0);
+    results[12] = vec4f(tiny,0.0);
+    let graph0=trace_surface(rt_ray(vec3f(20.25,0.0,-0.25),up,10.0,RT_GEOMETRY_MASK));
+    let graph1=trace_surface(rt_ray(vec3f(25.25,0.0,-0.25),up,10.0,RT_GEOMETRY_MASK));
+    results[13]=vec4f(graph0.albedo,graph0.roughness);
+    results[14]=vec4f(graph1.albedo,graph1.roughness);
+    results[15]=vec4f(graph0.emissive,graph0.metallic);
+    let graph_alpha=trace_surface(rt_ray(vec3f(30.0,0.0,0.0),up,10.0,RT_GEOMETRY_MASK));
+    results[16]=vec4f(graph_alpha.t,f32(graph_alpha.object_id.x),
+        select(0.0,1.0,trace_any(rt_ray(vec3f(30.0,0.0,0.0),up,4.0,RT_SHADOW_MASK))),0.0);
+
+
 }
 "#;
+
+fn ray_graph(params_key: u64, gain: f32, masked: bool) -> graphon_render::snapshot::SgFrameGraph {
+    use graphon_render::shader_graph::{
+        self, SgEdge, SgNode, SgNodeKind as K, SgParam, SgParamValue, ShaderGraph,
+    };
+    let mut graph = ShaderGraph::new_surface("Triangle ray material");
+    graph.params.push(SgParam {
+        name: "gain".into(),
+        default: SgParamValue::Scalar(0.5),
+        is_static: false,
+        exposed: true,
+        options: None,
+        range: None,
+        desc: None,
+        sampler: None,
+        count: None,
+        array_defaults: vec![],
+    });
+    let mut node = |id, kind| graph.nodes.push(SgNode::new(id, [0.0; 2], kind));
+    node(2, K::Uv);
+    node(3, K::SplitVec2);
+    node(4, K::ConstantScalar { value: 0.25 });
+    node(5, K::CombineVec3);
+    node(
+        6,
+        K::ParamScalar {
+            name: "gain".into(),
+        },
+    );
+    node(7, K::Multiply);
+    node(8, K::ConstantScalar { value: 0.75 });
+    node(
+        9,
+        K::ConstantColor {
+            value: [0.1, 0.2, 0.3],
+        },
+    );
+    if masked {
+        node(
+            10,
+            K::BakedTexture {
+                layer: 1,
+                clamp: false,
+                mip: Default::default(),
+                sampler: None,
+                ty: Default::default(),
+                space: Default::default(),
+            },
+        );
+    }
+    let mut edge = |from_node, from_port, to_node, to_port| {
+        graph.edges.push(SgEdge {
+            from_node,
+            from_port,
+            to_node,
+            to_port,
+        })
+    };
+    edge(2, 0, 3, 0);
+    edge(3, 0, 5, 0);
+    edge(3, 1, 5, 1);
+    edge(4, 0, 5, 2);
+    edge(5, 0, 7, 0);
+    edge(6, 0, 7, 1);
+    edge(7, 0, 1, 0);
+    edge(6, 0, 1, 1);
+    edge(8, 0, 1, 2);
+    edge(9, 0, 1, 3);
+    if masked {
+        edge(10, 1, 1, 6);
+    }
+    let overrides = std::collections::BTreeMap::from([("gain".into(), SgParamValue::Scalar(gain))]);
+    let (params_page, _, _) = shader_graph::params_page(&graph, &mut |_| None, &overrides);
+    graphon_render::snapshot::SgFrameGraph {
+        uid: if masked { 102 } else { 101 },
+        graph,
+        params_key,
+        params_page,
+        statics: Default::default(),
+        identity_hash: if masked { 2 } else { 1 },
+        code: None,
+    }
+}
 
 pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapshot) {
     let mut prototype = snapshot.instances[0].clone();
@@ -134,6 +246,54 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
     b.section = 1;
     b.material.albedo = Vec3::Y;
     snapshot.instances = vec![near, far, cube, masked, behind_mask, a, b];
+    let mut graph0 = make(
+        MeshId::PLANE,
+        101,
+        Vec3::new(20.0, 2.0, 0.0),
+        Vec3::ONE,
+        Vec3::ONE,
+        true,
+    );
+    graph0.material.shader = 101;
+    graph0.material.sg_params_key = 11;
+    let mut graph1 = make(
+        MeshId::PLANE,
+        102,
+        Vec3::new(25.0, 2.0, 0.0),
+        Vec3::ONE,
+        Vec3::ONE,
+        true,
+    );
+    graph1.material.shader = 101;
+    graph1.material.sg_params_key = 12;
+    let mut graph_alpha = make(
+        MeshId::PLANE,
+        103,
+        Vec3::new(30.0, 2.0, 0.0),
+        Vec3::ONE,
+        Vec3::ONE,
+        true,
+    );
+    graph_alpha.material.shader = 102;
+    graph_alpha.material.sg_params_key = 13;
+    graph_alpha.material.alpha_cutoff = 0.5;
+    let graph_behind = make(
+        MeshId::PLANE,
+        104,
+        Vec3::new(30.0, 5.0, 0.0),
+        Vec3::ONE,
+        Vec3::ONE,
+        true,
+    );
+    snapshot.surface_graphs = vec![
+        ray_graph(11, 0.5, false),
+        ray_graph(12, 0.8, false),
+        ray_graph(13, 0.5, true),
+    ];
+    snapshot
+        .instances
+        .extend([graph0, graph1, graph_alpha, graph_behind]);
+
     let packed = pack_query_scene(
         &snapshot,
         device.limits().max_storage_buffer_binding_size as u64,
@@ -174,7 +334,7 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
         compilation_options: Default::default(),
         cache: None,
     });
-    const SIZE: u64 = 10 * 16;
+    const SIZE: u64 = 17 * 16;
     let out = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("triangle query results"),
         size: SIZE,
@@ -281,6 +441,13 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
         [1.0, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 1.0],
         [1.0, 0.5, 0.5, 0.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [2.0, 1.0, -1.0, -1.0],
+        [1.0, 0.2, 0.3, 0.0],
+        [0.375, 0.125, 0.125, 0.5],
+        [0.6, 0.2, 0.2, 0.8],
+        [0.1, 0.2, 0.3, 0.75],
+        [5.0, 104.0, 0.0, 0.0],
     ];
     for (i, (lane, want)) in mapped.chunks_exact(16).zip(expected).enumerate() {
         let actual: Vec<f32> = lane
@@ -297,5 +464,5 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
     }
     drop(mapped);
     read.unmap();
-    println!("Triangle BLAS/TLAS GPU: 10/10 PASS (range, affine transform, mask, alpha, sections, barycentric data)");
+    println!("Triangle BLAS/TLAS GPU: 17/17 PASS (range, transforms, mask, alpha, sections, near-first, shared edge, tiny triangles, graph UV/parameters/alpha)");
 }

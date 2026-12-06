@@ -1197,15 +1197,15 @@ impl Renderer {
                 self.resources.ensure_gi_proxy_capacity(device, gi_bytes);
                 uploads.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&gi_scene));
                 if triangle_ready {
-                    if self
+                    let ranges = self
                         .ray_scene
-                        .geometry_upload_needed(prefix_bytes, self.resources.gi_proxy_capacity)
-                        && geometry_bytes > 0
-                    {
+                        .geometry_upload_ranges(prefix_bytes, self.resources.gi_proxy_capacity);
+                    for range in ranges {
+                        let offset = prefix_bytes + range.start as u64 * 16;
                         uploads.write_buffer(
                             &self.resources.gi_proxy_buffer,
-                            prefix_bytes,
-                            f32_bytes(self.ray_scene.geometry().as_flattened()),
+                            offset,
+                            f32_bytes(self.ray_scene.geometry()[range].as_flattened()),
                         );
                     }
                     if tail_bytes > 0 {

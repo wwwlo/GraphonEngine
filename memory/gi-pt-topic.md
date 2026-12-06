@@ -40,3 +40,10 @@ metadata:
 - Opt-in `GRAPHON_TRIANGLE_GI=1`; proxy remains default until representative performance is measured. Shared RGB/Directional SH offscreen trace uses actual triangle hits, shadow rays and material textures; misses go directly to sky. SSR/PT unchanged.
 - Persistent geometry arena by mesh/LOD/generation; instance TLAS refit with cost-triggered rebuild, separate static/dynamic uploads. CPU cache and WGSL query API: `graphon_render/src/raytracing.rs`, `shaders/triangle_query.wgsl`.
 - Direct GPU query fixture 10/10 PASS; full Directional SH smoke passes in triangle and legacy modes. Remaining limitations: arbitrary ray-hit Shader Graph compilation, deformed meshes, incremental per-mesh BLAS allocator/build, near-first/watertight, runtime SH L2 and representative perf. Contract: [docs/RAY_TRACING.md](../docs/RAY_TRACING.md).
+
+### Triangle continuation (stages 1–8)
+- Both BLAS/TLAS now traverse near-first, bounded by validated tree depth; dominant-axis sheared triangle intersection handles shared edges. Stale TRIS bounds rejected and rebuilt. GPU fixture 17/17 PASS.
+- BLAS allocations survive unrelated mesh changes; same-index vertex updates refit bounds, topology/quality changes rebuild only affected BLAS. Freed slots reused; dirty GPU ranges uploaded unless buffer/prefix relocates. CPU renderer tests: 841 passed, 4 ignored.
+- Restricted ray-hit Shader Graph lowering in `raytracing/material_graph.rs`: variant-specific bounded register programs for base color, roughness, metallic, emissive and alpha, UV/world/local/vertex inputs, scalar/vector parameters and standard texture nodes. Unsupported outputs fall back to PBR; arbitrary graphs, graph normal/custom-lighting, live deformation and runtime SH L2 remain open. Triangle mode remains opt-in.
+
+- Section-aware TLAS bounds and BLAS primitive-ID range pruning: Sponza RTX 4070 Ti Vulkan 1080p divisor 4 trace 253.1119 -> 4.0173 ms (proxy 0.2121 ms); frame GPU 10.6627 ms vs proxy 7.8362 ms. Final triangle GPU smoke 17/17; renderer CPU 841 passed, 4 ignored. Remains opt-in.

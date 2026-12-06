@@ -11,10 +11,13 @@ use crate::{
     tri_bvh::{TriBvh, NODE_AXIS_LEAF},
 };
 
-const MAGIC: u32 = 0x47525432;
+mod material_graph;
+
+const MAGIC: u32 = 0x47525433;
 const INSTANCE_SLOTS: usize = 10;
 const VERTEX_SLOTS: u32 = 4;
 const END: u32 = u32::MAX;
+const MAX_BAKED_DEPTH: usize = 30;
 type Slot = [f32; 4];
 
 fn bits(value: u32) -> f32 {
@@ -40,8 +43,8 @@ fn node(arena: &mut Vec<Slot>, min: Vec3, max: Vec3, start: u32, count: u32) -> 
     offset
 }
 
-// Preorder layout: a rejected node jumps to its escape link; an accepted
-// internal node enters its first child. No per-ray stack or silent overflow.
+// Preorder layout: the left child follows its parent and its escape link
+// points to the right child. GPU traversal chooses near-first order.
 fn link_escape(arena: &mut [Slot], root: u32, next: u32) {
     arena[root as usize][3] = bits(next);
 }
@@ -62,6 +65,14 @@ fn emit_blas(arena: &mut Vec<Slot>, tree: &TriBvh, index: usize, tri_base: u32) 
         // Right subtree inherits the parent's escape at traversal time.
         // Set the entire rightmost chain when patching the parent below.
         link_chain(arena, left, right);
+        let l = arena[left as usize + 2];
+        let r = arena[right as usize + 2];
+        arena[root as usize + 2][1] = bits(l[1].to_bits().min(r[1].to_bits()));
+        arena[root as usize + 2][2] = bits(l[2].to_bits().max(r[2].to_bits()));
+    } else {
+        let ids = &tree.tri_order[n.a as usize..(n.a + n.b) as usize];
+        arena[root as usize + 2][1] = bits(*ids.iter().min().expect("nonempty leaf"));
+        arena[root as usize + 2][2] = bits(*ids.iter().max().expect("nonempty leaf"));
     }
     root
 }
@@ -77,7 +88,8 @@ fn link_chain(arena: &mut [Slot], mut root: u32, next: u32) {
     }
 }
 
-fn valid_tree(tree: &TriBvh, triangles: usize) -> bool {
+fn valid_tree(tree: &TriBvh, cpu: &CpuMesh) -> bool {
+    let triangles = cpu.indices.len() / 3;
     if tree.nodes.is_empty() || tree.tri_order.len() != triangles {
         return false;
     }
@@ -89,7 +101,7 @@ fn valid_tree(tree: &TriBvh, triangles: usize) -> bool {
         let Some(n) = tree.nodes.get(id) else {
             return false;
         };
-        if depth > 64
+        if depth > MAX_BAKED_DEPTH
             || seen[id]
             || !(0..3).all(|a| n.min[a].is_finite() && n.max[a].is_finite() && n.min[a] <= n.max[a])
         {
@@ -112,12 +124,27 @@ fn valid_tree(tree: &TriBvh, triangles: usize) -> bool {
                 if t >= triangles || order_seen[j] || triangle_seen[t] {
                     return false;
                 }
+                for &index in &cpu.indices[t * 3..t * 3 + 3] {
+                    let vertex = cpu.vertices[index as usize];
+                    if (0..3).any(|axis| vertex[axis] < n.min[axis] || vertex[axis] > n.max[axis]) {
+                        return false;
+                    }
+                }
                 order_seen[j] = true;
                 triangle_seen[t] = true;
             }
         } else {
             if n.axis > 2 || n.a < 0 || n.b < 0 {
                 return false;
+            }
+            for child in [n.a, n.b] {
+                let Some(child) = tree.nodes.get(child as usize) else {
+                    return false;
+                };
+                if (0..3).any(|axis| child.min[axis] < n.min[axis] || child.max[axis] > n.max[axis])
+                {
+                    return false;
+                }
             }
             stack.push((n.a as usize, depth + 1));
             stack.push((n.b as usize, depth + 1));
@@ -131,21 +158,11 @@ fn pack_blas(
     cpu: &CpuMesh,
     baked: Option<&TriBvh>,
 ) -> Option<(u32, Vec3, Vec3)> {
-    if cpu.indices.is_empty()
-        || cpu.indices.len() % 3 != 0
-        || cpu
-            .indices
-            .iter()
-            .any(|&i| i as usize >= cpu.vertices.len())
-        || cpu
-            .vertices
-            .iter()
-            .any(|v| v.iter().any(|x| !x.is_finite()))
-    {
+    if !valid_cpu(cpu) {
         return None;
     }
     let built;
-    let tree = match baked.filter(|t| valid_tree(t, cpu.indices.len() / 3)) {
+    let tree = match baked.filter(|t| valid_tree(t, cpu)) {
         Some(t) => t,
         None => {
             built = TriBvh::build(cpu);
@@ -155,10 +172,7 @@ fn pack_blas(
     let root_bounds = tree.nodes.first()?;
     let vertex_base = arena.len() as u32;
     for v in &cpu.vertices {
-        arena.push([v[0], v[1], v[2], v[6]]);
-        arena.push([v[3], v[4], v[5], v[7]]);
-        arena.push([v[8], v[9], v[10], v[11]]);
-        arena.push([v[12], v[13], v[14], v[15]]);
+        arena.extend(vertex_slots(v));
     }
     let tri_base = arena.len() as u32;
     for &tri in &tree.tri_order {
@@ -206,21 +220,190 @@ fn emit_tlas(arena: &mut Vec<Slot>, leaves: &mut [Leaf]) -> u32 {
     root
 }
 
+#[derive(Clone, Debug)]
+struct BlasAllocation {
+    start: usize,
+    len: usize,
+    root: u32,
+    min: Vec3,
+    max: Vec3,
+    generation: u64,
+    vertices: usize,
+    triangles: usize,
+    section_bounds: HashMap<(u32, u32), (Vec3, Vec3)>,
+    baseline_cost: f32,
+    refits: u32,
+}
+
+impl BlasAllocation {
+    fn end(&self) -> usize {
+        self.start + self.len
+    }
+}
+
+fn section_bounds(
+    asset: &crate::mesh::MeshAsset,
+    lod: usize,
+    cpu: &CpuMesh,
+) -> HashMap<(u32, u32), (Vec3, Vec3)> {
+    let count = if lod == 0 {
+        asset.surfaces.len()
+    } else {
+        asset.lods[lod - 1].surfaces.len()
+    };
+    let mut bounds = HashMap::new();
+    for section in 0..count {
+        let Some((first, count)) = asset.lod_surface_range(lod, section) else {
+            continue;
+        };
+        let Some(indices) = cpu
+            .indices
+            .get(first as usize..first as usize + count as usize)
+        else {
+            continue;
+        };
+        if indices.is_empty() {
+            continue;
+        }
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        for &idx in indices {
+            let v = &cpu.vertices[idx as usize];
+            let p = Vec3::new(v[0], v[1], v[2]);
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        bounds.insert((first, count), (lo, hi));
+    }
+    bounds
+}
+
+fn xyz(slot: Slot) -> Vec3 {
+    Vec3::new(slot[0], slot[1], slot[2])
+}
+
+fn vertex_slots(v: &[f32; 16]) -> [Slot; 4] {
+    [
+        [v[0], v[1], v[2], v[6]],
+        [v[3], v[4], v[5], v[7]],
+        [v[8], v[9], v[10], v[11]],
+        [v[12], v[13], v[14], v[15]],
+    ]
+}
+
+fn valid_cpu(cpu: &CpuMesh) -> bool {
+    !cpu.indices.is_empty()
+        && cpu.indices.len() % 3 == 0
+        && cpu
+            .indices
+            .iter()
+            .all(|&i| (i as usize) < cpu.vertices.len())
+        && cpu.vertices.iter().all(|v| v.iter().all(|x| x.is_finite()))
+}
+
+// Translate absolute slot pointers when a BLAS moves in the geometry arena.
+// Primitive IDs and END escape sentinels must not be changed.
+fn relocate_blas(
+    slots: &mut [Slot],
+    old: usize,
+    new: usize,
+    root: usize,
+    vertices: usize,
+    triangles: usize,
+) {
+    let move_ptr = |word: f32| bits(word.to_bits() - old as u32 + new as u32);
+    let tri_start = vertices * VERTEX_SLOTS as usize;
+    for tri in &mut slots[tri_start..tri_start + triangles] {
+        for index in &mut tri[..3] {
+            *index = move_ptr(*index);
+        }
+    }
+    for n in slots[root - old..].chunks_exact_mut(3) {
+        if n[0][3].to_bits() != END {
+            n[0][3] = move_ptr(n[0][3]);
+        }
+        if n[2][0].to_bits() != 0 {
+            n[1][3] = move_ptr(n[1][3]);
+        }
+    }
+}
+
+// Refit a changed mesh only if vertex/triangle counts and all index triples
+// match the previous BLAS. The original primitive order stays intact.
+fn refit_blas(
+    slots: &mut [Slot],
+    alloc: &BlasAllocation,
+    cpu: &CpuMesh,
+) -> Option<(Vec3, Vec3, f32)> {
+    if !valid_cpu(cpu)
+        || cpu.vertices.len() != alloc.vertices
+        || cpu.indices.len() / 3 != alloc.triangles
+    {
+        return None;
+    }
+    let tri_start = alloc.vertices * VERTEX_SLOTS as usize;
+    let local_root = alloc.root as usize - alloc.start;
+    for tri in &slots[tri_start..tri_start + alloc.triangles] {
+        let i = tri[3].to_bits() as usize * 3;
+        for axis in 0..3 {
+            if tri[axis].to_bits() as usize
+                != alloc.start + cpu.indices[i + axis] as usize * VERTEX_SLOTS as usize
+            {
+                return None;
+            }
+        }
+    }
+    for (dst, vertex) in slots[..tri_start].chunks_exact_mut(4).zip(&cpu.vertices) {
+        dst.copy_from_slice(&vertex_slots(vertex));
+    }
+    for index in (local_root..slots.len()).step_by(3).rev() {
+        let count = slots[index + 2][0].to_bits() as usize;
+        let (min, max) = if count == 0 {
+            let left = index + 3;
+            let right = slots[left][3].to_bits() as usize - alloc.start;
+            (
+                xyz(slots[left]).min(xyz(slots[right])),
+                xyz(slots[left + 1]).max(xyz(slots[right + 1])),
+            )
+        } else {
+            let first = slots[index + 1][3].to_bits() as usize - alloc.start;
+            let mut min = Vec3::splat(f32::INFINITY);
+            let mut max = Vec3::splat(f32::NEG_INFINITY);
+            for tri in first..first + count {
+                for axis in 0..3 {
+                    let p = xyz(slots[slots[tri][axis].to_bits() as usize - alloc.start]);
+                    min = min.min(p);
+                    max = max.max(p);
+                }
+            }
+            (min, max)
+        };
+        slots[index] = bound(min, slots[index][3].to_bits());
+        slots[index + 1] = bound(max, slots[index + 1][3].to_bits());
+    }
+    Some((
+        xyz(slots[local_root]),
+        xyz(slots[local_root + 1]),
+        tlas_cost(&slots[local_root..]),
+    ))
+}
+
 /// Persistent geometry arena and transform-only TLAS cache.
-/// BLAS offsets are stable while the set of (mesh, LOD, generation) is stable.
+/// BLAS allocations survive unrelated mesh/instance changes; only affected ranges are dirty.
 #[derive(Default)]
 pub(crate) struct RaySceneCache {
     keys: Vec<(MeshId, usize, u64)>,
     geometry: Vec<Slot>,
-    blases: HashMap<(MeshId, usize), (u32, Vec3, Vec3)>,
+    blases: HashMap<(MeshId, usize), BlasAllocation>,
+    dirty_geometry: Vec<std::ops::Range<usize>>,
     topology: Vec<(u64, MeshId, usize, u32, bool)>,
     tlas: Vec<Slot>,
+    section_bounds: HashMap<(u32, u32), (Vec3, Vec3)>,
     baseline_cost: f32,
     refits: u32,
     pub(crate) tail: Vec<Slot>,
     pub(crate) header: Slot,
-    geometry_generation: u64,
-    uploaded_geometry: Option<(u64, u64, u64)>,
+    uploaded_geometry: Option<(u64, u64)>,
 }
 
 fn chosen_lod(asset: &crate::mesh::MeshAsset, inst: &crate::snapshot::InstanceSnapshot) -> usize {
@@ -278,6 +461,210 @@ fn refit_tlas(nodes: &mut [Slot], leaves: &[Leaf], instance_base: u32) {
 }
 
 impl RaySceneCache {
+    fn allocate(&self, len: usize, limit: u64, excluded: (MeshId, usize)) -> Option<usize> {
+        let mut spans: Vec<_> = self
+            .blases
+            .iter()
+            .filter(|(k, _)| **k != excluded)
+            .map(|(_, b)| (b.start, b.end()))
+            .collect();
+        spans.sort_unstable();
+        let mut next = 1;
+        for (start, end) in spans {
+            if next + len <= start && (next + len) as u64 <= limit {
+                return Some(next);
+            }
+            next = next.max(end);
+        }
+        ((next + len) as u64 <= limit).then_some(next)
+    }
+
+    fn compact_geometry(&mut self) {
+        let mut order: Vec<_> = self.blases.iter().map(|(key, b)| (*key, b.start)).collect();
+        order.sort_unstable_by_key(|(_, start)| *start);
+        let mut next = 1;
+        for (key, _) in order {
+            let b = self.blases.get_mut(&key).expect("known BLAS");
+            if b.start != next {
+                let root = b.root as usize;
+                self.geometry.copy_within(b.start..b.end(), next);
+                relocate_blas(
+                    &mut self.geometry[next..next + b.len],
+                    b.start,
+                    next,
+                    root,
+                    b.vertices,
+                    b.triangles,
+                );
+                b.root = (root - b.start + next) as u32;
+                b.start = next;
+                self.dirty_geometry.push(next..next + b.len);
+            }
+            next += b.len;
+        }
+        self.geometry.truncate(next);
+    }
+
+    fn sync_geometry(
+        &mut self,
+        snapshot: &RenderSnapshot,
+        keys: &[(MeshId, usize, u64)],
+        limit: u64,
+    ) -> bool {
+        if limit == 0 {
+            return false;
+        }
+        if self.geometry.is_empty() {
+            self.geometry.push([0.0; 4]);
+        }
+        let old_len = self.geometry.len();
+        let active: std::collections::HashSet<_> =
+            keys.iter().map(|&(mesh, lod, _)| (mesh, lod)).collect();
+        self.blases.retain(|key, _| active.contains(key));
+        for &(mesh, lod, generation) in keys {
+            let key = (mesh, lod);
+            if self
+                .blases
+                .get(&key)
+                .is_some_and(|b| b.generation == generation)
+            {
+                continue;
+            }
+            let asset = snapshot.meshes.asset(mesh);
+            let cpu = asset.lod_cpu(lod).expect("validated LOD");
+            if cpu.indices.is_empty() {
+                self.blases.remove(&key);
+                continue;
+            }
+            // Refit an existing allocation when topology is unchanged. Quality
+            // degradation and periodic renewal trigger the normal builder.
+            if let Some(old) = self.blases.get_mut(&key) {
+                if old.refits < 64 {
+                    if let Some((min, max, cost)) =
+                        refit_blas(&mut self.geometry[old.start..old.end()], old, cpu)
+                    {
+                        if cost <= old.baseline_cost * 1.5 {
+                            old.min = min;
+                            old.max = max;
+                            old.section_bounds = section_bounds(asset, lod, cpu);
+                            old.generation = generation;
+                            old.refits += 1;
+                            self.dirty_geometry.push(old.start..old.end());
+                            continue;
+                        }
+                    }
+                }
+            }
+            // Scratch is local to this BLAS, not the complete scene.
+            let estimate = cpu.vertices.len() as u64 * VERTEX_SLOTS as u64
+                + (cpu.indices.len() as u64 / 3) * 7;
+            if estimate > limit {
+                return false;
+            }
+            let mut packed = Vec::new();
+            let Some((root, min, max)) = pack_blas(
+                &mut packed,
+                cpu,
+                if lod == 0 { asset.bvh.as_ref() } else { None },
+            ) else {
+                return false;
+            };
+            let len = packed.len();
+            let vertices = cpu.vertices.len();
+            let triangles = cpu.indices.len() / 3;
+            // Keep the previous slot when possible. A growing mesh can move
+            // into a hole or append, without relocating unrelated BLAS.
+            let mut start = self
+                .blases
+                .get(&key)
+                .filter(|b| len <= b.len && (b.start + len) as u64 <= limit)
+                .map(|b| b.start)
+                .or_else(|| self.allocate(len, limit, key));
+            if start.is_none() {
+                self.blases.remove(&key);
+                self.compact_geometry();
+                start = self.allocate(len, limit, key);
+            }
+            let Some(start) = start else {
+                return false;
+            };
+            let baseline_cost = tlas_cost(&packed[root as usize..]);
+            relocate_blas(&mut packed, 0, start, root as usize, vertices, triangles);
+            if self.geometry.len() < start + len {
+                self.geometry.resize(start + len, [0.0; 4]);
+            }
+            self.geometry[start..start + len].copy_from_slice(&packed);
+            self.blases.insert(
+                key,
+                BlasAllocation {
+                    start,
+                    len,
+                    root: root + start as u32,
+                    min,
+                    max,
+                    generation,
+                    vertices,
+                    triangles,
+                    section_bounds: section_bounds(asset, lod, cpu),
+                    baseline_cost,
+                    refits: 0,
+                },
+            );
+            self.dirty_geometry.push(start..start + len);
+        }
+        let end = self
+            .blases
+            .values()
+            .map(BlasAllocation::end)
+            .max()
+            .unwrap_or(1);
+        self.geometry.truncate(end);
+        // Reclaim fragmented arenas only if necessary to fit the limit.
+        if self.geometry.len() as u64 > limit {
+            self.compact_geometry();
+        }
+        if old_len != self.geometry.len() {
+            self.topology.clear();
+            self.tlas.clear();
+        }
+        self.geometry.len() as u64 <= limit
+    }
+
+    fn append_material_graphs(
+        &mut self,
+        snapshot: &RenderSnapshot,
+        instances: &[(usize, material_graph::Variant)],
+        base: u32,
+        limit: u64,
+        leaves: usize,
+    ) {
+        let mut programs = HashMap::new();
+        // Programs are shared across instances with the same resolved parameter/static variant.
+        let frames: HashMap<_, _> = snapshot
+            .surface_graphs
+            .iter()
+            .map(|g| (material_graph::graph_variant(g), g))
+            .collect();
+        for &(instance, variant) in instances {
+            let pointer = *programs.entry(variant).or_insert_with(|| {
+                let Some(frame) = frames.get(&variant) else {
+                    return 0;
+                };
+                let Some(graph) = material_graph::MaterialGraph::compile(frame) else {
+                    return 0;
+                };
+                if base as u64 + self.tail.len() as u64 + graph.slots() as u64 + leaves as u64 * 6
+                    > limit
+                {
+                    log::warn!("Ray-hit material graph exceeds arena budget; using PBR factors");
+                    return 0;
+                }
+                graph.append(&mut self.tail, base)
+            });
+            self.tail[instance + 9][2] = bits(pointer);
+        }
+    }
+
     /// Returns false if the arena cannot be represented within the adapter limits.
     /// No incomplete triangle scene is published in that case.
     pub(crate) fn prepare(
@@ -292,6 +679,7 @@ impl RaySceneCache {
         if !enabled {
             self.uploaded_geometry = None;
             self.geometry.clear();
+            self.dirty_geometry.clear();
             self.keys.clear();
             self.blases.clear();
             self.topology.clear();
@@ -312,41 +700,22 @@ impl RaySceneCache {
         keys.sort_unstable_by_key(|k| (k.0 .0, k.1, k.2));
         keys.dedup();
         if keys != self.keys || self.geometry.is_empty() {
-            let mut geometry = vec![[0.0; 4]];
-            let mut blases = HashMap::new();
-            for &(mesh, lod, _) in &keys {
-                let asset = snapshot.meshes.asset(mesh);
-                let cpu = asset.lod_cpu(lod).expect("validated LOD");
-                if cpu.indices.is_empty() {
-                    continue;
-                }
-                // Conservative preflight prevents allocating an unbounded arena.
-                let estimate = cpu.vertices.len() as u64 * VERTEX_SLOTS as u64
-                    + (cpu.indices.len() as u64 / 3) * 7;
-                if proxy_bytes + (geometry.len() as u64 + estimate) * 16 > max_bytes {
-                    log::warn!("Triangle BLAS storage limit exceeded; GI uses proxies");
-                    return false;
-                }
-                let Some(desc) = pack_blas(
-                    &mut geometry,
-                    cpu,
-                    if lod == 0 { asset.bvh.as_ref() } else { None },
-                ) else {
-                    log::warn!("Invalid triangle mesh {:?}; GI uses proxies", mesh);
-                    return false;
-                };
-                blases.insert((mesh, lod), desc);
+            if !self.sync_geometry(snapshot, &keys, max_bytes.saturating_sub(proxy_bytes) / 16) {
+                log::warn!("Invalid or oversized Triangle BLAS arena; GI uses proxies");
+                self.keys.clear();
+                self.blases.clear();
+                self.geometry.clear();
+                self.dirty_geometry.clear();
+                self.topology.clear();
+                self.tlas.clear();
+                self.uploaded_geometry = None;
+                return false;
             }
             self.keys = keys;
-            self.geometry = geometry;
-            self.blases = blases;
-            self.geometry_generation = self.geometry_generation.wrapping_add(1);
-            self.topology.clear();
-            self.tlas.clear();
-            self.uploaded_geometry = None;
         }
         let mut leaves = Vec::new();
         let mut topology = Vec::new();
+        let mut graph_instances = Vec::new();
         let instance_base = self.geometry.len() as u32;
         for inst in snapshot
             .instances
@@ -358,9 +727,10 @@ impl RaySceneCache {
                 continue;
             };
             let lod = chosen_lod(asset, inst);
-            let Some(&(root, lo, hi)) = self.blases.get(&(inst.mesh, lod)) else {
+            let Some(blas) = self.blases.get(&(inst.mesh, lod)) else {
                 continue;
             };
+            let (root, lo, hi) = (blas.root, blas.min, blas.max);
             let Some(cpu) = asset.lod_cpu(lod) else {
                 continue;
             };
@@ -387,10 +757,21 @@ impl RaySceneCache {
             {
                 continue;
             }
+            let (lo, hi) = if inst.sectioned {
+                blas.section_bounds
+                    .get(&(first, count))
+                    .copied()
+                    .unwrap_or((lo, hi))
+            } else {
+                (lo, hi)
+            };
             let Some((min, max)) = world_bounds(inst.model, lo, hi) else {
                 continue;
             };
             let instance = instance_base + self.tail.len() as u32;
+            if inst.material.shader != 0 {
+                graph_instances.push((self.tail.len(), material_graph::variant(&inst.material)));
+            }
             self.tail.extend(inverse.to_cols_array_2d());
             self.tail.push(words(
                 root,
@@ -418,6 +799,13 @@ impl RaySceneCache {
             leaves.push(Leaf { min, max, instance });
             topology.push((inst.object_id, inst.mesh, lod, inst.section, inst.sectioned));
         }
+        self.append_material_graphs(
+            snapshot,
+            &graph_instances,
+            instance_base,
+            max_bytes.saturating_sub(proxy_bytes) / 16,
+            leaves.len(),
+        );
         let tlas_start = instance_base + self.tail.len() as u32;
         if proxy_bytes + (tlas_start as u64 + leaves.len() as u64 * 6) * 16 > max_bytes {
             log::warn!("Triangle TLAS storage limit exceeded; GI uses proxies");
@@ -465,13 +853,43 @@ impl RaySceneCache {
         &self.geometry[1..]
     }
 
-    /// The old buffer may have been reallocated, or the preceding proxy layout
-    /// may have shifted. In either case re-upload the static region.
-    pub(crate) fn geometry_upload_needed(&mut self, offset: u64, capacity: u64) -> bool {
-        let key = (self.geometry_generation, offset, capacity);
-        let needed = self.uploaded_geometry != Some(key);
+    /// Return merged dirty ranges relative to geometry() (which omits header).
+    /// A relocated prefix or a new GPU buffer requires the full live arena.
+    pub(crate) fn geometry_upload_ranges(
+        &mut self,
+        offset: u64,
+        capacity: u64,
+    ) -> Vec<std::ops::Range<usize>> {
+        let key = (offset, capacity);
+        let full = self.uploaded_geometry != Some(key);
         self.uploaded_geometry = Some(key);
-        needed
+        let mut dirty = std::mem::take(&mut self.dirty_geometry);
+        let end = self.geometry.len();
+        if full {
+            return if end > 1 {
+                vec![0..end - 1]
+            } else {
+                Vec::new()
+            };
+        }
+        dirty.sort_unstable_by_key(|r| r.start);
+        let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
+        for r in dirty {
+            let start = r.start.max(1);
+            let stop = r.end.min(end);
+            if start >= stop {
+                continue;
+            }
+            let r = start - 1..stop - 1;
+            if let Some(last) = merged.last_mut() {
+                if r.start <= last.end {
+                    last.end = last.end.max(r.end);
+                    continue;
+                }
+            }
+            merged.push(r);
+        }
+        merged
     }
 
     pub(crate) fn invalidate_upload(&mut self) {
@@ -517,6 +935,13 @@ pub(crate) fn scene_key(snapshot: &RenderSnapshot, proxy_key: u64, enabled: bool
     proxy_key.hash(&mut h);
     enabled.hash(&mut h);
     if enabled {
+        for graph in &snapshot.surface_graphs {
+            material_graph::graph_variant(graph).hash(&mut h);
+            graph.identity_hash.hash(&mut h);
+            for value in graph.params_page {
+                value.to_bits().hash(&mut h);
+            }
+        }
         for inst in snapshot.instances.iter().take(MAX_INSTANCES) {
             inst.mesh.hash(&mut h);
             inst.object_id.hash(&mut h);
@@ -529,6 +954,9 @@ pub(crate) fn scene_key(snapshot: &RenderSnapshot, proxy_key: u64, enabled: bool
                 .map(|a| a.generation)
                 .hash(&mut h);
             inst.material.base_pass.hash(&mut h);
+            inst.material.shader.hash(&mut h);
+            inst.material.sg_params_key.hash(&mut h);
+            inst.material.sg_statics_key.hash(&mut h);
             inst.cast_shadows.hash(&mut h);
             inst.material.checker.hash(&mut h);
             inst.material.alpha_hashed.hash(&mut h);

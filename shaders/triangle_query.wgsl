@@ -7,7 +7,9 @@
 @group(0) @binding(4) var rt_material_sampler: sampler;
 @group(0) @binding(6) var rt_data_tex: texture_2d_array<f32>;
 
-const RT_MAGIC: u32 = 0x47525432u;
+const RT_MAGIC: u32 = 0x47525433u;
+// CPU accepts baked trees at depth <= 30; generated median trees are shallower.
+const RT_STACK_SIZE: u32 = 32u;
 const RT_END: u32 = 0xffffffffu;
 const RT_MIN_T: f32 = 0.0001;
 const RT_INSTANCE_SLOTS: u32 = 10u;
@@ -54,43 +56,167 @@ fn rt_enabled() -> bool {
     return h.x == RT_MAGIC && h.z > 0u && h.z <= arrayLength(&proxies) - base;
 }
 
-fn rt_box(ro: vec3f, rd: vec3f, lo: vec3f, hi: vec3f, t_min: f32, limit: f32) -> bool {
+fn rt_box_entry(ro: vec3f, rd: vec3f, lo: vec3f, hi: vec3f, t_min: f32, limit: f32) -> f32 {
     var near_t = t_min;
     var far_t = limit;
     for (var a = 0u; a < 3u; a += 1u) {
         if (rd[a] == 0.0) {
-            if (ro[a] < lo[a] || ro[a] > hi[a]) { return false; }
+            if (ro[a] < lo[a] || ro[a] > hi[a]) { return -1.0; }
         } else {
             let t0 = (lo[a] - ro[a]) / rd[a];
             let t1 = (hi[a] - ro[a]) / rd[a];
             near_t = max(near_t, min(t0,t1));
             far_t = min(far_t, max(t0,t1));
-            if (near_t > far_t) { return false; }
+            if (near_t > far_t) { return -1.0; }
         }
     }
-    return far_t >= near_t;
+    return select(-1.0,near_t,far_t >= near_t);
+}
+
+// Dominant-axis shear (Woop/Benthin/Wald). Both triangles sharing an edge
+// evaluate the same projected edge with opposite signs. Canonical operand
+// order also avoids asymmetry if a backend contracts multiply/subtract.
+fn rt_edge(a: vec2f, b: vec2f) -> f32 {
+    if (a.x < b.x || (a.x == b.x && a.y <= b.y)) {
+        return a.x*b.y-a.y*b.x;
+    }
+    return -(b.x*a.y-b.y*a.x);
 }
 
 // t, u, v; transformed direction deliberately remains unnormalized.
 fn rt_triangle(ro: vec3f, rd: vec3f, a: vec3f, b: vec3f, c: vec3f, t_min: f32, limit: f32) -> vec3f {
-    let e1 = b - a;
-    let e2 = c - a;
-    let p = cross(rd, e2);
-    let det = dot(e1,p);
-    if (abs(det) <= 1e-12 * length(e1) * length(p)) { return vec3f(-1.0); }
-    let s = ro - a;
-    let u = dot(s,p) / det;
-    if (u < 0.0 || u > 1.0) { return vec3f(-1.0); }
-    let q = cross(s,e1);
-    let v = dot(rd,q) / det;
-    if (v < 0.0 || u + v > 1.0) { return vec3f(-1.0); }
-    let t = dot(e2,q) / det;
-    if (t <= t_min || t >= limit) { return vec3f(-1.0); }
-    return vec3f(t,u,v);
+    let d = abs(rd);
+    var kz = 0u;
+    if (d.y > d.x) { kz = 1u; }
+    if (d.z > d[kz]) { kz = 2u; }
+    if (rd[kz] == 0.0) { return vec3f(-1.0); }
+    var kx = (kz+1u)%3u;
+    var ky = (kx+1u)%3u;
+    if (rd[kz] < 0.0) {
+        let swap = kx;
+        kx = ky;
+        ky = swap;
+    }
+    let sx = rd[kx]/rd[kz];
+    let sy = rd[ky]/rd[kz];
+    let pa = a-ro;
+    let pb = b-ro;
+    let pc = c-ro;
+    let ap = vec2f(pa[kx]-sx*pa[kz],pa[ky]-sy*pa[kz]);
+    let bp = vec2f(pb[kx]-sx*pb[kz],pb[ky]-sy*pb[kz]);
+    let cp = vec2f(pc[kx]-sx*pc[kz],pc[ky]-sy*pc[kz]);
+    let wa = rt_edge(bp,cp);
+    let wb = rt_edge(cp,ap);
+    let wc = rt_edge(ap,bp);
+    if ((min(wa,min(wb,wc)) < 0.0) && (max(wa,max(wb,wc)) > 0.0)) {
+        return vec3f(-1.0);
+    }
+    let det = wa+wb+wc;
+    if (det == 0.0) { return vec3f(-1.0); }
+    let bary = vec3f(wa,wb,wc)/det;
+    let t = dot(bary,vec3f(pa[kz],pb[kz],pc[kz]))/rd[kz];
+    if (!(t > t_min && t < limit)) { return vec3f(-1.0); }
+    return vec3f(t,bary.y,bary.z);
+}
+
+// A node's right child is the left child's escape link in preorder storage.
+// Push only intersected children, far first so that the next pop is near.
+fn rt_children(base: u32, length_slots: u32, current: u32, ro: vec3f, rd: vec3f,
+               t_min: f32, limit: f32) -> vec2u {
+    let left = current+3u;
+    if (left >= length_slots || length_slots-left < 3u) { return vec2u(RT_END); }
+    let right = bitcast<u32>(proxies[base+left].w);
+    if (right <= left || right >= length_slots || length_slots-right < 3u) { return vec2u(RT_END); }
+    let l = rt_box_entry(ro,rd,proxies[base+left].xyz,proxies[base+left+1u].xyz,t_min,limit);
+    let r = rt_box_entry(ro,rd,proxies[base+right].xyz,proxies[base+right+1u].xyz,t_min,limit);
+    if (l < 0.0) { return vec2u(select(right,RT_END,r < 0.0),RT_END); }
+    if (r < 0.0) { return vec2u(left,RT_END); }
+    return select(vec2u(right,left),vec2u(left,right),l <= r);
 }
 
 fn rt_interpolate(a: vec4f, b: vec4f, c: vec4f, bary: vec3f) -> vec4f {
     return a*bary.x+b*bary.y+c*bary.z;
+}
+
+// Ray-hit graph programs use the existing material arrays, and do not read
+// screen/depth derivatives. Each output has its own validated bounded program.
+const RT_GRAPH_REGS: u32 = 32u;
+struct RtGraphContext {
+    uv: vec2f,
+    world: vec3f,
+    local: vec3f,
+    color: vec4f,
+    albedo: vec3f,
+    roughness: f32,
+    metallic: f32,
+    emissive: f32,
+    texture_layer: u32,
+}
+
+fn rt_graph_eval(base: u32, length_slots: u32, program: u32, ctx: RtGraphContext, fallback: vec4f) -> vec4f {
+    if (program == 0u || program >= length_slots) { return fallback; }
+    let header = bitcast<vec4u>(proxies[base+program]);
+    if (header.x == 0u || header.x > RT_GRAPH_REGS || header.y >= header.x ||
+        1u+2u*header.x > length_slots-program) { return fallback; }
+    var regs: array<vec4f,32>;
+    for (var index = 0u; index < header.x; index += 1u) {
+        let instruction = bitcast<vec4u>(proxies[base+program+1u+index*2u]);
+        let payload = proxies[base+program+2u+index*2u];
+        let a = regs[min(instruction.y,31u)];
+        let b = regs[min(instruction.z,31u)];
+        let c = regs[min(instruction.w,31u)];
+        var value = vec4f(0.0);
+        switch instruction.x {
+            case 0u: { value = payload; }
+            case 1u: { value = vec4f(ctx.uv,0.0,0.0); }
+            case 2u: { value = vec4f(ctx.world,0.0); }
+            case 3u: { value = vec4f(ctx.local,0.0); }
+            case 4u: { value = ctx.color; }
+            case 5u: { value = vec4f(ctx.albedo,0.0); }
+            case 6u: { value = vec4f(ctx.roughness); }
+            case 7u: { value = vec4f(ctx.metallic); }
+            case 8u: { value = vec4f(ctx.emissive); }
+            case 9u: { value = a+b; }
+            case 10u: { value = a-b; }
+            case 11u: { value = a*b; }
+            case 12u: { value = a/b; }
+            case 13u: { value = min(a,b); }
+            case 14u: { value = max(a,b); }
+            case 15u: { value = mix(a,b,c); }
+            case 16u: { value = clamp(a,vec4f(0.0),vec4f(1.0)); }
+            case 17u: { value = vec4f(1.0)-a; }
+            case 18u: { value = abs(a); }
+            case 19u: { value = fract(a); }
+            case 20u: { value = floor(a); }
+            case 21u: { value = sin(a); }
+            case 22u: { value = cos(a); }
+            case 23u: { value = vec4f(a[min(instruction.z,3u)]); }
+            case 24u: {
+                let width = bitcast<u32>(payload.y);
+                value = vec4f(a.x,b.x,select(0.0,c.x,width>=3u),0.0);
+                if (width==4u) { value.w = regs[min(bitcast<u32>(payload.x),31u)].x; }
+            }
+            case 25u,26u: {
+                let layer = select(instruction.z,ctx.texture_layer,instruction.x==26u);
+                value = vec4f(1.0);
+                if (layer < textureNumLayers(rt_color_tex)) {
+                    value = textureSampleLevel(rt_color_tex,rt_material_sampler,a.xy,i32(layer),0.0);
+                }
+            }
+            case 27u: {
+                let width = min(instruction.w,4u);
+                let source_width = select(min(instruction.z,4u),4u,instruction.z==1u);
+                value = a;
+                for (var k = min(width,source_width); k < 4u; k += 1u) { value[k]=0.0; }
+            }
+            default: { return fallback; }
+        }
+        regs[index]=value;
+    }
+    var result=regs[header.y];
+    for (var k = min(header.z,4u); k < 4u; k += 1u) { result[k]=0.0; }
+    if (!all(abs(result) <= vec4f(3.402823e38))) { return fallback; }
+    return result;
 }
 
 fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
@@ -107,26 +233,44 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
     let pbr = proxies[i+7u];
     let layers = bitcast<vec4u>(proxies[i+8u]);
     let flags = bitcast<vec4u>(proxies[i+9u]);
+    var graph_outputs = vec4u(0u);
+    var graph_extra = vec4u(0u);
+    if (flags.z != 0u && flags.z < length_slots && length_slots-flags.z >= 2u) {
+        graph_outputs = bitcast<vec4u>(proxies[base+flags.z]);
+        graph_extra = bitcast<vec4u>(proxies[base+flags.z+1u]);
+    }
     // Ray visibility for shadow queries; primary GI sees non-shadow casters.
     let visibility = RT_GEOMETRY_MASK | ((flags.y & 1u) << 1u);
     if ((visibility & ray.mask) == 0u) { return hit; }
     let lo = (inv * vec4f(ro,1.0)).xyz;
     let ld = (inv * vec4f(rd,0.0)).xyz;
-    var current = instance_info.x;
+    var stack: array<u32,32>;
+    var sp = 1u;
+    stack[0] = instance_info.x;
     var best = limit;
-    while (current != RT_END && current < length_slots && length_slots-current >= 3u) {
+    while (sp > 0u) {
+        sp -= 1u;
+        let current = stack[sp];
+        if (current == RT_END || current >= length_slots || length_slots-current < 3u) { continue; }
         let n = base + current;
         let v0 = proxies[n];
         let v1 = proxies[n+1u];
-        let count = bitcast<u32>(proxies[n+2u].x);
-        let escape = bitcast<u32>(v0.w);
-        if (escape != RT_END && escape <= current) { return hit; }
-        if (!rt_box(lo,ld,v0.xyz,v1.xyz,ray.t_min,best)) {
-            current = escape;
-            continue;
-        }
+        let node_info = bitcast<vec4u>(proxies[n+2u]);
+        let count = node_info.x;
+        // A material section cannot intersect primitives outside its index range.
+        if (node_info.y >= instance_info.z || node_info.z < instance_info.y) { continue; }
+        if (rt_box_entry(lo,ld,v0.xyz,v1.xyz,ray.t_min,best) < 0.0) { continue; }
         if (count == 0u) {
-            current += 3u;
+            let children = rt_children(base,length_slots,current,lo,ld,ray.t_min,best);
+            // Bound follows the CPU depth contract. No valid tree can overflow.
+            if (children.y != RT_END && sp < RT_STACK_SIZE) {
+                stack[sp] = children.y;
+                sp += 1u;
+            }
+            if (children.x != RT_END && sp < RT_STACK_SIZE) {
+                stack[sp] = children.x;
+                sp += 1u;
+            }
             continue;
         }
         let start = bitcast<u32>(v1.w);
@@ -146,6 +290,7 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
             let uv = vec2f(dot(vec3f(a.w,b.w,c.w),bary),dot(vec3f(na.w,nb.w,nc.w),bary));
             let color = rt_interpolate(proxies[base+tri.x+3u],proxies[base+tri.y+3u],proxies[base+tri.z+3u],bary);
             var tex = vec4f(1.0);
+            let graph_ctx = RtGraphContext(uv,ro+rd*tuv.x,lo+ld*tuv.x,color,mat.rgb,pbr.x,mat.w,ext.x,layers.x);
             let checker = (flags.y & 2u) != 0u;
             let hashed = (flags.y & 4u) != 0u;
             let alpha_test = pbr.z > 0.0 || hashed;
@@ -163,7 +308,11 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
                     // A fixed world-space footprint is the fallback until ray cones exist.
                     cutoff = max(1e-6,hashed_alpha_hash(floor((ro+rd*tuv.x)*32.0)));
                 }
-                if (alpha*color.a < cutoff) { continue; }
+                alpha *= color.a;
+                if (graph_extra.x != 0u) {
+                    alpha = rt_graph_eval(base,length_slots,graph_extra.x,graph_ctx,vec4f(alpha)).x;
+                }
+                if (alpha < cutoff) { continue; }
             }
             best = tuv.x;
             hit.t = best;
@@ -205,6 +354,9 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
                 albedo = vec3f(select(0.32,0.85,fract(c0*0.5)<0.5));
             }
             albedo *= color.rgb;
+            if (graph_outputs.x != 0u) {
+                albedo = rt_graph_eval(base,length_slots,graph_outputs.x,graph_ctx,vec4f(albedo,0.0)).rgb;
+            }
             var emissive = albedo;
             if (layers.w > 0u && layers.w < textureNumLayers(rt_color_tex)) {
                 emissive = textureSampleLevel(rt_color_tex,rt_material_sampler,uv,i32(layers.w),0.0).rgb;
@@ -221,12 +373,20 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
             hit.primitive = tri.w;
             hit.albedo = albedo;
             hit.emissive = emissive*ext.x;
-            hit.roughness = clamp(pbr.x*mr.x,0.0,1.0);
-            hit.metallic = clamp(mat.w*mr.y,0.0,1.0);
+            if (graph_extra.y != 0u) { hit.emissive = albedo*ext.x; }
+            if (graph_outputs.w != 0u) {
+                hit.emissive = rt_graph_eval(base,length_slots,graph_outputs.w,graph_ctx,vec4f(hit.emissive,0.0)).rgb;
+            }
+            var roughness = pbr.x*mr.x;
+            var metallic = mat.w*mr.y;
+            if (graph_outputs.y != 0u) { roughness = rt_graph_eval(base,length_slots,graph_outputs.y,graph_ctx,vec4f(roughness)).x; }
+            if (graph_outputs.z != 0u) { metallic = rt_graph_eval(base,length_slots,graph_outputs.z,graph_ctx,vec4f(metallic)).x; }
+            hit.roughness = clamp(roughness,0.0,1.0);
+            hit.metallic = clamp(metallic,0.0,1.0);
             hit.transmission = ext.y;
             hit.ior = pbr.y;
         }
-        current = escape;
+
     }
     return hit;
 }
@@ -240,21 +400,30 @@ fn rt_trace(ray: Ray, any_hit: bool) -> TriangleHit {
     if (!rt_enabled() || ray.t_max <= ray.t_min || dot(rd,rd) <= 0.0) { return hit; }
     let base = rt_base();
     let header = bitcast<vec4u>(proxies[base]);
-    var current = header.y;
+    var stack: array<u32,32>;
+    var sp = 1u;
+    stack[0] = header.y;
     var best = limit;
-    while (current != RT_END && current < header.z && header.z-current >= 3u) {
+    while (sp > 0u) {
+        sp -= 1u;
+        let current = stack[sp];
+        if (current == RT_END || current >= header.z || header.z-current < 3u) { continue; }
         let n = base + current;
         let v0 = proxies[n];
         let v1 = proxies[n+1u];
         let count = bitcast<u32>(proxies[n+2u].x);
-        let escape = bitcast<u32>(v0.w);
-        if (escape != RT_END && escape <= current) { return hit; }
-        if (!rt_box(ro,rd,v0.xyz,v1.xyz,ray.t_min,best)) {
-            current = escape;
-            continue;
-        }
+        if (rt_box_entry(ro,rd,v0.xyz,v1.xyz,ray.t_min,best) < 0.0) { continue; }
         if (count == 0u) {
-            current += 3u;
+            let children = rt_children(base,header.z,current,ro,rd,ray.t_min,best);
+            // Bound follows the CPU depth contract. No valid tree can overflow.
+            if (children.y != RT_END && sp < RT_STACK_SIZE) {
+                stack[sp] = children.y;
+                sp += 1u;
+            }
+            if (children.x != RT_END && sp < RT_STACK_SIZE) {
+                stack[sp] = children.x;
+                sp += 1u;
+            }
             continue;
         }
         let instance = bitcast<u32>(v1.w);
@@ -266,7 +435,7 @@ fn rt_trace(ray: Ray, any_hit: bool) -> TriangleHit {
                 if (any_hit) { return hit; }
             }
         }
-        current = escape;
+
     }
     return hit;
 }
