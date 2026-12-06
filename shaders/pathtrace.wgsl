@@ -304,7 +304,8 @@ fn direct_light(hit: PtHit, surface: vec3f) -> vec3f {
 // RNG and ray-cone state are per path, independent of queue ordering.
 fn pt_triangle_step(ray:ptr<function,Ray>,throughput:ptr<function,vec3f>,
                     radiance:ptr<function,vec3f>,state:ptr<function,u32>,
-                    hit:TriangleHit,sun_scale:f32,kind:ptr<function,u32>)->bool {
+                    hit:TriangleHit,sun_scale:f32,kind:ptr<function,u32>,
+                    shadow_mask:vec2u,precomputed:bool)->bool {
     if (hit.t<=0.0) {
         (*radiance)+=(*throughput)*sky_radiance((*ray).direction,sun_scale);
         return false;
@@ -325,7 +326,7 @@ fn pt_triangle_step(ray:ptr<function,Ray>,throughput:ptr<function,vec3f>,
         }
         (*radiance)+=(*throughput)*hit.emissive;
     } else {
-        (*radiance)+=(*throughput)*rt_direct_light(hit,surface);
+        (*radiance)+=(*throughput)*rt_direct_light_visibility(hit,surface,shadow_mask,precomputed);
         if (hit.shading_model>=1.5) { return false; }
         (*throughput)*=hit.albedo;
         if (hit.metallic>0.5) {
@@ -357,7 +358,7 @@ fn trace_triangle_path(ro0: vec3f, rd0: vec3f, state: ptr<function,u32>, budget:
     var kind=0u;
     for (var bounce=0u; bounce<=budget; bounce+=1u) {
         let hit=trace_surface(ray);
-        if !pt_triangle_step(&ray,&throughput,&radiance,state,hit,sun_scale,&kind) {break;}
+        if !pt_triangle_step(&ray,&throughput,&radiance,state,hit,sun_scale,&kind,vec2u(0u),false) {break;}
     }
     return radiance;
 }

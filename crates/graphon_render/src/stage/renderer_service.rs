@@ -466,6 +466,11 @@ impl Renderer {
     }
 
     /// Пофазовая подготовка последнего кадра для performance-smoke.
+    /// Test-only readback source for same-frame raw-sample Wavefront parity.
+    pub fn wavefront_validation_buffer(&self) -> Option<(wgpu::Buffer, u64)> {
+        self.resources.wavefront.validation_buffer()
+    }
+
     pub fn prep_breakdown(&self) -> PrepBreakdown {
         self.last_prep_breakdown
     }
@@ -556,7 +561,9 @@ impl Renderer {
                     crate::DebugView::Indirect | crate::DebugView::PathTrace
                 ))
         {
-            let _ = r.pt_trace_pipeline.prewarm(true);
+            if snapshot.debug_view != crate::DebugView::PathTrace || !crate::raytracing::wavefront::enabled() {
+                let _ = r.pt_trace_pipeline.prewarm(true);
+            }
         }
         if active("ssao")
             && super::frame_data::needs_rtao(snapshot)

@@ -4,18 +4,29 @@ use crate::resources::FrameResources;
 use crate::stage::FrameContext;
 use wgpu::util::DeviceExt;
 
-const MAX_TILE: u32 = 262_144;
+const MAX_TILE: u32 = 131_072;
+const SHADOWS_PER_PATH: u64 = 33;
+const QUEUE_BYTES_PER_PATH: u64 = (SHADOWS_PER_PATH + 1) * 4;
 const PATH_BYTES: u64 = 80;
 const HIT_BYTES: u64 = 96;
-const CONTROL_BYTES: u64 = 260 * 4;
+const CONTROL_PREFIX_BYTES: u64 = 330 * 4;
+const VALIDATION_OFFSET: u64 = CONTROL_PREFIX_BYTES;
+const CONTROL_FIXED_BYTES: u64 = 334 * 4;
 const ARGS_OFFSET: u64 = 256 * 4;
+const SHADOW_ARGS_OFFSET: u64 = 326 * 4;
 const LAST_BOUNCE: u32 = 4;
-const ENTRY_POINTS: [&str; 6] = [
-    "wf_generate", "wf_histogram", "wf_prefix", "wf_scatter", "wf_intersect", "wf_shade",
+const ENTRY_POINTS: [&str; 11] = [
+    "wf_generate", "wf_histogram", "wf_prefix", "wf_scatter", "wf_intersect",
+    "wf_shadow_histogram", "wf_shadow_prefix", "wf_shadow_scatter", "wf_shadow_trace",
+    "wf_shade", "wf_validate",
 ];
 
 pub(crate) fn enabled() -> bool {
     std::env::var_os("GRAPHON_RT_WAVEFRONT").is_some_and(|v| v == "1")
+}
+
+fn validation_enabled() -> bool {
+    std::env::var_os("GRAPHON_RT_WAVEFRONT_VALIDATE").is_some_and(|v| v == "1")
 }
 
 pub(crate) struct WavefrontRuntime {
@@ -26,6 +37,13 @@ pub(crate) struct WavefrontRuntime {
 impl WavefrontRuntime {
     pub fn new(device: &wgpu::Device) -> Self {
         Self { device: device.clone(), state: Default::default() }
+    }
+
+    pub fn validation_buffer(&self) -> Option<(wgpu::Buffer, u64)> {
+        if !validation_enabled() {return None;}
+        let state=self.state.lock().ok()?;
+        let wavefront=state.as_ref()?.as_ref().ok()?;
+        Some((wavefront.control.clone(), VALIDATION_OFFSET))
     }
 
     pub fn encode(&self, ctx: &mut FrameContext) -> bool {
@@ -65,8 +83,9 @@ struct Wavefront {
 
 fn tile_capacity(limits: &wgpu::Limits) -> u32 {
     let limit = u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size);
-    u64::from(MAX_TILE).min(limit / HIT_BYTES)
-        .min(u64::from(limits.max_compute_workgroups_per_dimension)*64) as u32
+    u64::from(MAX_TILE).min(limit / QUEUE_BYTES_PER_PATH)
+        .min(limit.saturating_sub(CONTROL_FIXED_BYTES) / 8)
+        .min(u64::from(limits.max_compute_workgroups_per_dimension)*64/SHADOWS_PER_PATH) as u32
 }
 
 fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
@@ -119,7 +138,8 @@ impl Wavefront {
         let module=device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label:Some("wavefront path tracer"),source:wgpu::ShaderSource::Wgsl(source.into()),
         });
-        let pipelines=ENTRY_POINTS.iter().map(|&entry| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let entries = if validation_enabled() { &ENTRY_POINTS[..] } else { &ENTRY_POINTS[..10] };
+        let pipelines=entries.iter().map(|&entry| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label:Some(entry),layout:Some(&pipeline_layout),module:&module,entry_point:Some(entry),
             compilation_options:Default::default(),cache:None,
         })).collect();
@@ -134,9 +154,9 @@ impl Wavefront {
             layout,pipelines,capacity,
             paths:buffer("wavefront paths",u64::from(capacity)*PATH_BYTES,storage),
             hits:buffer("wavefront hits",u64::from(capacity)*HIT_BYTES,storage),
-            queue:buffer("wavefront compact ray indices",u64::from(capacity)*4,storage),
-            control:buffer("wavefront histogram and dispatch",CONTROL_BYTES,storage|wgpu::BufferUsages::COPY_SRC|wgpu::BufferUsages::COPY_DST),
-            indirect:buffer("wavefront indirect args",12,wgpu::BufferUsages::INDIRECT|wgpu::BufferUsages::COPY_DST),
+            queue:buffer("wavefront compact ray indices",u64::from(capacity)*QUEUE_BYTES_PER_PATH,storage),
+            control:buffer("wavefront histogram and dispatch",CONTROL_FIXED_BYTES+u64::from(capacity)*8,storage|wgpu::BufferUsages::COPY_SRC|wgpu::BufferUsages::COPY_DST),
+            indirect:buffer("wavefront indirect args",24,wgpu::BufferUsages::INDIRECT|wgpu::BufferUsages::COPY_DST),
         })
     }
 
@@ -169,13 +189,14 @@ impl Wavefront {
         if let Some(groups)=groups {
             pass.dispatch_workgroups(groups,1,1);
         } else {
-            pass.dispatch_workgroups_indirect(&self.indirect,0);
+            pass.dispatch_workgroups_indirect(&self.indirect,if entry==8 {12} else {0});
         }
     }
 
     fn encode(&self,device:&wgpu::Device,encoder:&mut wgpu::CommandEncoder,
               resources:&FrameResources,w:u32,h:u32,pixels:u32) {
         let sort=u32::from(std::env::var_os("GRAPHON_RT_RAY_SORT").as_deref()!=Some(std::ffi::OsStr::new("0")));
+        encoder.clear_buffer(&self.control,VALIDATION_OFFSET,Some(16));
         let mut first=0;
         while first<pixels {
             let count=(pixels-first).min(self.capacity);
@@ -183,13 +204,21 @@ impl Wavefront {
             for bounce in 0..=LAST_BOUNCE {
                 let group=self.group(device,resources,[w,h,first,count,sort,bounce,LAST_BOUNCE,0]);
                 if bounce==0 {self.dispatch(encoder,resources,&group,0,Some(groups));}
-                encoder.clear_buffer(&self.control,0,None);
+                encoder.clear_buffer(&self.control,0,Some(CONTROL_PREFIX_BYTES));
                 self.dispatch(encoder,resources,&group,1,Some(groups));
                 self.dispatch(encoder,resources,&group,2,Some(1));
                 self.dispatch(encoder,resources,&group,3,Some(groups));
                 encoder.copy_buffer_to_buffer(&self.control,ARGS_OFFSET,&self.indirect,0,12);
                 self.dispatch(encoder,resources,&group,4,None);
                 self.dispatch(encoder,resources,&group,5,None);
+                self.dispatch(encoder,resources,&group,6,Some(1));
+                self.dispatch(encoder,resources,&group,7,None);
+                encoder.copy_buffer_to_buffer(&self.control,SHADOW_ARGS_OFFSET,&self.indirect,12,12);
+                self.dispatch(encoder,resources,&group,8,None);
+                self.dispatch(encoder,resources,&group,9,None);
+                if bounce==LAST_BOUNCE && self.pipelines.len()==11 {
+                    self.dispatch(encoder,resources,&group,10,Some(groups));
+                }
             }
             first+=count;
         }
@@ -200,11 +229,23 @@ impl Wavefront {
 mod tests {
     use super::*;
     #[test]
+    fn wavefront_wgsl_validation() {
+        let mut source=crate::resources::resolve_imports(include_str!("../../../../shaders/pathtrace.wgsl"));
+        source.push_str(include_str!("../../../../shaders/pathtrace_wavefront.wgsl"));
+        for native in [false,true] {
+            let source=if native {crate::resources::native_ray_source(source.clone())} else {source.clone()};
+            let module=naga::front::wgsl::parse_str(&source).unwrap_or_else(|e|panic!("{}",e.emit_to_string(&source)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(),naga::valid::Capabilities::all())
+                .validate(&module).unwrap();
+        }
+    }
+
+    #[test]
     fn wavefront_capacity_contract() {
         let mut limits=wgpu::Limits::default();
-        limits.max_storage_buffer_binding_size=96*1000;
+        limits.max_storage_buffer_binding_size=136*1000;
         assert_eq!(tile_capacity(&limits),1000);
-        limits.max_compute_workgroups_per_dimension=10;
+        limits.max_compute_workgroups_per_dimension=330;
         assert_eq!(tile_capacity(&limits),640);
     }
 }

@@ -669,7 +669,16 @@ fn trace_closest(ray: Ray) -> TriangleHit { return rt_trace(ray,false); }
 fn trace_any(ray: Ray) -> bool { return rt_trace(ray,true).t > 0.0; }
 fn trace_surface(ray: Ray) -> TriangleHit { return trace_closest(ray); }
 
-fn rt_direct_light(hit: TriangleHit, surface: vec3f) -> vec3f {
+// Bit 0 is the sun, bits 1..32 are the punctual lights. Wavefront
+// resolves these visibility tests in its independent shadow queue.
+fn rt_light_occluded(ray:Ray,light:u32,mask:vec2u,precomputed:bool)->bool {
+    if precomputed {return (mask[light/32u]&(1u<<(light%32u)))!=0u;}
+    return trace_any(ray);
+}
+fn rt_direct_light(hit:TriangleHit,surface:vec3f)->vec3f {
+    return rt_direct_light_visibility(hit,surface,vec2u(0u),false);
+}
+fn rt_direct_light_visibility(hit: TriangleHit, surface: vec3f, mask:vec2u, precomputed:bool) -> vec3f {
     var result = hit.emissive;
     if (hit.shading_model>=0.25) { return result+hit.custom_diffuse; }
     let n = hit.normal;
@@ -679,7 +688,7 @@ fn rt_direct_light(hit: TriangleHit, surface: vec3f) -> vec3f {
         let l = normalize(frame.sun_dir.xyz);
         let ndotl = max(dot(n,l),0.0);
         if (ndotl > 0.0 && dot(hit.geometric_normal,l) > 0.0 &&
-            !trace_any(Ray(origin,l,RT_MIN_T,1e30,RT_SHADOW_MASK,hit.cone_width,hit.cone_spread))) {
+            !rt_light_occluded(Ray(origin,l,RT_MIN_T,1e30,RT_SHADOW_MASK,hit.cone_width,hit.cone_spread),0u,mask,precomputed)) {
             result += diffuse / PI * frame.sun_color.rgb * frame.sun_dir.w * ndotl;
         }
     }
@@ -692,7 +701,7 @@ fn rt_direct_light(hit: TriangleHit, surface: vec3f) -> vec3f {
         let l = to_light / dist;
         let ndotl = max(dot(n,l),0.0);
         if (ndotl <= 0.0 || dot(hit.geometric_normal,l) <= 0.0) { continue; }
-        if (trace_any(Ray(origin,l,RT_MIN_T,dist,RT_SHADOW_MASK,hit.cone_width,hit.cone_spread))) { continue; }
+        if (rt_light_occluded(Ray(origin,l,RT_MIN_T,dist,RT_SHADOW_MASK,hit.cone_width,hit.cone_spread),j+1u,mask,precomputed)) { continue; }
         result += diffuse / PI * ndotl * pl.color.rgb *
             point_light_falloff(dist,r) * spot_factor(pl,l);
     }
