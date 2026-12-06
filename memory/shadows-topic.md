@@ -59,3 +59,6 @@ metadata:
 
 ## Contact Shadows stages 3–4
 - Separate opaque/merged MIN/MAX hierarchies and GPU-ranked point/spot visibility in deferred/SSS. Fixed four-entry per-pixel ID/visibility mask, stable-ID configuration overrides. CI/GPU validation pending; forward/SG and other stages remain open.
+
+## Contact Shadows stages 5–6
+- Opaque forward and deferred/SSS use local visibility; neutral captures; independent CSM and contact history; sorted non-caster object hashes; half-resolution raw + bilateral/temporal resolve with depth, normal, ID, velocity, frame stamp, per-light matching. GPU verification pending; late depth writers and dedicated SG nodes remain limitations.

@@ -12,6 +12,8 @@ struct ContactParams {
 @group(1) @binding(4) var contact_bounds: texture_2d<f32>;
 @group(1) @binding(5) var csm_resolved: texture_2d<f32>;
 @group(1) @binding(6) var contact_blue_noise: texture_2d<f32>;
+@group(1) @binding(7) var caster_mask: texture_2d<u32>;
+@group(1) @binding(8) var<storage, read> excluded_casters: array<u32>;
 // Matches MAX_POINT_LIGHTS, CLUSTER_TILES/SLICES and CLUSTER_LIST_CAP on CPU.
 const CONTACT_LIGHT_CAP: u32 = 32u;
 const CONTACT_CLUSTER_TILES: u32 = 16u;
@@ -36,6 +38,24 @@ fn contact_inv_w(p: vec3f) -> f32 {
 // Perspective-correct interpolant at an evenly spaced screen-space parameter.
 fn contact_world_fraction(s: f32, k0: f32, k1: f32) -> f32 {
     return s * k1 / mix(k0, k1, s);
+}
+
+// Count + sorted 24-bit G-buffer object hashes. Mip zero only: the
+// conservative hierarchy can retain excluded depth, but cannot report it.
+fn can_cast_contact(pixel: vec2i) -> bool {
+    let count = min(excluded_casters[0], arrayLength(&excluded_casters) - 1u);
+    if (count == 0u) { return true; }
+    let id = (textureLoad(caster_mask, pixel, 0).x >> 1u) & 0x00ffffffu;
+    var lo = 0u;
+    var hi = count;
+    while (lo < hi) {
+        let middle = lo + (hi - lo) / 2u;
+        let candidate = excluded_casters[middle + 1u];
+        if (candidate == id) { return false; }
+        if (candidate < id) { lo = middle + 1u; }
+        else { hi = middle; }
+    }
+    return true;
 }
 
 fn contact_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, max_length: f32, strength: f32) -> f32 {
@@ -96,7 +116,7 @@ fn contact_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, max_len
             continue;
         }
         let scene = textureLoad(contact_depth, pix, 0);
-        if (scene >= 1.0) {
+        if (scene >= 1.0 || !can_cast_contact(pix)) {
             continue;
         }
         let surface = linear_depth(scene);
@@ -160,7 +180,7 @@ fn contact_hiz(receiver: vec2i, uv0: vec2f, start: vec3f, end: vec3f,
             mip -= 1u;
             continue;
         }
-        if (overlaps && any(cell != receiver)) {
+        if (overlaps && any(cell != receiver) && can_cast_contact(cell)) {
             let surface = linear_depth(bounds.x);
             var hit = t0;
             if (abs(z1 - z0) > 1e-5) {

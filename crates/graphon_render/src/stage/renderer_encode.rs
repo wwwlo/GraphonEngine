@@ -531,11 +531,18 @@ impl Renderer {
             0,
             f32_bytes(&contact),
         );
+        let exclusions = crate::resources::ContactShadows::exclusion_words(snapshot);
+        uploads.write_buffer(
+            self.resources.contact_shadows.excluded_casters(),
+            0,
+            cluster_bytes(&exclusions),
+        );
         let reset_contact = self.prev_view_proj.is_none() || snapshot.reset_history;
         let filter = self.resources.contact_shadows.prepare_filter(
             snapshot,
             self.frame_index,
             reset_contact,
+            &exclusions,
         );
         uploads.write_buffer(
             self.resources.contact_shadows.filter_params(),

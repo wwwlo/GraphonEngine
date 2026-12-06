@@ -124,9 +124,10 @@ impl ContactFilter {
         snapshot: &RenderSnapshot,
         frame: u64,
         reset: bool,
+        exclusions: &[u32],
     ) -> [f32; 4] {
         let settings = snapshot.shadows.contact.sanitized();
-        let key = history_key(snapshot);
+        let key = history_key(snapshot, exclusions);
         let reset = reset || self.previous_key != Some(key);
         self.previous_key = Some(key);
         [
@@ -297,10 +298,11 @@ fn frame_stamp(frame: u64) -> u32 {
     (frame % STAMP_PERIOD + 1) as u32
 }
 
-fn history_key(snapshot: &RenderSnapshot) -> u64 {
+fn history_key(snapshot: &RenderSnapshot, exclusions: &[u32]) -> u64 {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     let settings = snapshot.shadows.contact.sanitized();
     snapshot.scene_serial.hash(&mut hash);
+    exclusions.hash(&mut hash);
     snapshot.shadows_enabled.hash(&mut hash);
     settings.spatial.hash(&mut hash);
     settings
@@ -317,11 +319,18 @@ fn history_key(snapshot: &RenderSnapshot) -> u64 {
         .hash(&mut hash);
     snapshot.sun.is_some().hash(&mut hash);
     if let Some(sun) = snapshot.sun {
-        sun.dir_to_light.to_array().map(f32::to_bits).hash(&mut hash);
+        sun.dir_to_light
+            .to_array()
+            .map(f32::to_bits)
+            .hash(&mut hash);
         sun.intensity.to_bits().hash(&mut hash);
     }
     // Packed indices are frame-local: invalidate on slot remaps and moving lights.
-    for light in snapshot.lights.iter().take(crate::snapshot::MAX_POINT_LIGHTS) {
+    for light in snapshot
+        .lights
+        .iter()
+        .take(crate::snapshot::MAX_POINT_LIGHTS)
+    {
         light.id.hash(&mut hash);
         light.position.to_array().map(f32::to_bits).hash(&mut hash);
         light.color.to_array().map(f32::to_bits).hash(&mut hash);

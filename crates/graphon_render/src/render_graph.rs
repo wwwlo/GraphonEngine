@@ -444,10 +444,31 @@ fn build_topology() -> Topology {
         },
         ResourceNode {
             id: "shadow_hist",
-            title: "История теней (ping-pong)",
+            title: "Итоговая видимость солнца",
             format: "R8",
             size_hint: "внутр",
             internal: true,
+        },
+        ResourceNode {
+            id: "csm_hist",
+            title: "История CSM",
+            format: "R8",
+            size_hint: "внутр",
+            internal: true,
+        },
+        ResourceNode {
+            id: "contact_hist",
+            title: "История контактных теней",
+            format: "R8 + RGBA16U + RGBA32U",
+            size_hint: "внутр",
+            internal: true,
+        },
+        ResourceNode {
+            id: "contact_local",
+            title: "Локальные контактные тени",
+            format: "RGBA16U",
+            size_hint: "внутр",
+            internal: false,
         },
         ResourceNode {
             id: "reflect",
@@ -968,8 +989,14 @@ fn build_topology() -> Topology {
     r(&mut topo, "shadow_taa", "depth", EdgeKind::SameFrame);
     r(&mut topo, "shadow_taa", "shadow_atlas", EdgeKind::SameFrame);
     r(&mut topo, "shadow_taa", "gbuffer1", EdgeKind::SameFrame);
-    r(&mut topo, "shadow_taa", "shadow_hist", EdgeKind::PrevFrame);
+    r(&mut topo, "shadow_taa", "mask", EdgeKind::SameFrame);
+    r(&mut topo, "shadow_taa", "velocity", EdgeKind::SameFrame);
+    r(&mut topo, "shadow_taa", "csm_hist", EdgeKind::PrevFrame);
+    r(&mut topo, "shadow_taa", "contact_hist", EdgeKind::PrevFrame);
     w(&mut topo, "shadow_taa", "shadow_vis");
+    w(&mut topo, "shadow_taa", "csm_hist");
+    w(&mut topo, "shadow_taa", "contact_hist");
+    w(&mut topo, "shadow_taa", "contact_local");
     w(&mut topo, "shadow_taa", "shadow_hist");
 
     // --- Свет и непрямое ---------------------------------------------------
@@ -1022,7 +1049,8 @@ fn build_topology() -> Topology {
         "ssao",
         "sao",
         "shadow_atlas",
-        "shadow_vis",
+        "shadow_hist",
+        "contact_local",
     ] {
         r(&mut topo, "deferred_light", res, EdgeKind::SameFrame);
     }
@@ -1266,7 +1294,8 @@ fn build_topology() -> Topology {
     r(&mut topo, "forward_lit", "gi_applied", EdgeKind::SameFrame);
     r(&mut topo, "forward_lit", "cull_list", EdgeKind::SameFrame);
     r(&mut topo, "forward_lit", "depth", EdgeKind::SameFrame);
-    r(&mut topo, "forward_lit", "shadow_vis", EdgeKind::SameFrame);
+    r(&mut topo, "forward_lit", "shadow_hist", EdgeKind::SameFrame);
+    r(&mut topo, "forward_lit", "contact_local", EdgeKind::SameFrame);
     r(&mut topo, "forward_lit", "ssao", EdgeKind::SameFrame);
     r(&mut topo, "forward_lit", "probe_cubes", EdgeKind::SameFrame);
     w(&mut topo, "forward_lit", "gi_applied");

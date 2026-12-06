@@ -9,6 +9,7 @@ const FORMAT: TextureFormat = TextureFormat::R8Unorm;
 
 pub(crate) struct ContactShadows {
     params: Buffer,
+    excluded_casters: Buffer,
     trace_layout: BindGroupLayout,
     combine_layout: BindGroupLayout,
     trace_pipeline: RenderPipeline,
@@ -47,6 +48,7 @@ impl Targets {
         device: &Device,
         rt: &RenderTargets,
         params: &Buffer,
+        excluded_casters: &Buffer,
         trace: &BindGroupLayout,
         combine: &BindGroupLayout,
         bounds: &BoundsPipelines,
@@ -85,10 +87,22 @@ impl Targets {
                     binding: 6,
                     resource: BindingResource::TextureView(blue_noise),
                 },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::TextureView(&rt.mask),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: excluded_casters.as_entire_binding(),
+                },
             ],
         });
         let combine = std::array::from_fn(|i| {
-            let csm = if i == 0 { &rt.csm_hist_a } else { &rt.csm_hist_b };
+            let csm = if i == 0 {
+                &rt.csm_hist_a
+            } else {
+                &rt.csm_hist_b
+            };
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some("contact shadow combine input"),
                 layout: combine,
@@ -124,6 +138,12 @@ impl ContactShadows {
         blue_noise: &TextureView,
     ) -> Self {
         let params = uniform_buffer(device, "contact shadow params", 32);
+        let excluded_casters = device.create_buffer(&BufferDescriptor {
+            label: Some("contact shadow excluded casters"),
+            size: ((MAX_INSTANCES + 1) * 4) as u64,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let trace_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("contact shadow trace layout"),
             entries: &[
@@ -141,6 +161,17 @@ impl ContactShadows {
                 },
                 texture_entry(4, TextureSampleType::Float { filterable: false }),
                 texture_entry(6, TextureSampleType::Float { filterable: false }),
+                texture_entry(7, TextureSampleType::Uint),
+                BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(4),
+                    },
+                    count: None,
+                },
             ],
         });
         let combine_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -204,6 +235,7 @@ impl ContactShadows {
             device,
             rt,
             &params,
+            &excluded_casters,
             &trace_layout,
             &combine_layout,
             &bounds_pipelines,
@@ -212,6 +244,7 @@ impl ContactShadows {
         );
         Self {
             params,
+            excluded_casters,
             trace_layout,
             combine_layout,
             trace_pipeline,
@@ -227,6 +260,34 @@ impl ContactShadows {
         &self.params
     }
 
+    pub(crate) fn excluded_casters(&self) -> &Buffer {
+        &self.excluded_casters
+    }
+
+    /// The G-buffer object hash is 24 bits. If two IDs collide, a casting
+    /// object takes precedence so a collision never removes its shadow.
+    pub(crate) fn exclusion_words(snapshot: &crate::snapshot::RenderSnapshot) -> Vec<u32> {
+        if !snapshot.shadows_enabled || !snapshot.shadows.contact.enabled {
+            return vec![0];
+        }
+        let mut flags = std::collections::BTreeMap::new();
+        for inst in snapshot.instances.iter().take(MAX_INSTANCES) {
+            let hash = crate::stage::object_id_hash(inst.object_id);
+            flags
+                .entry(hash)
+                .and_modify(|casts| *casts |= inst.cast_shadows)
+                .or_insert(inst.cast_shadows);
+        }
+        let mut words = vec![0];
+        words.extend(
+            flags
+                .into_iter()
+                .filter_map(|(id, casts)| (!casts).then_some(id)),
+        );
+        words[0] = (words.len() - 1) as u32;
+        words
+    }
+
     pub(crate) fn filter_params(&self) -> &Buffer {
         self.filter.params()
     }
@@ -236,8 +297,9 @@ impl ContactShadows {
         snapshot: &crate::snapshot::RenderSnapshot,
         frame_index: u64,
         reset: bool,
+        exclusions: &[u32],
     ) -> [f32; 4] {
-        self.filter.prepare(snapshot, frame_index, reset)
+        self.filter.prepare(snapshot, frame_index, reset, exclusions)
     }
 
     pub(crate) fn rebuild_targets(
@@ -251,6 +313,7 @@ impl ContactShadows {
             device,
             rt,
             &self.params,
+            &self.excluded_casters,
             &self.trace_layout,
             &self.combine_layout,
             &self.bounds_pipelines,
@@ -334,7 +397,9 @@ impl ContactShadows {
 
     pub(crate) fn resolve(ctx: &mut FrameContext) {
         let contact = &ctx.resources.contact_shadows;
-        contact.filter.run(ctx, &contact.targets.filter, Self::enabled(ctx));
+        contact
+            .filter
+            .run(ctx, &contact.targets.filter, Self::enabled(ctx));
     }
 
     pub(crate) fn build_ssr_bounds(ctx: &mut FrameContext) {
