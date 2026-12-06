@@ -687,6 +687,10 @@ pub(crate) struct RaySceneCache {
     build_pipeline: Option<GpuBlasBuilder>,
     tess_pipeline: Option<gpu_tess::GpuTessTransfer>,
     tess_specs: HashMap<MeshId, gpu_tess::TessRaySpec>,
+    material_programs:
+        HashMap<(material_graph::Variant, u64, u64, u64), Option<material_graph::MaterialGraph>>,
+    material_unsupported_outputs: u32,
+    material_compiled_variants: u32,
     displacement: displacement::VertexDisplacement,
     dirty_geometry: Vec<std::ops::Range<usize>>,
     topology: Vec<(u64, MeshId, usize, u32, bool)>,
@@ -783,6 +787,8 @@ impl RaySceneCache {
             tlas_nodes: (self.tlas.len() / 3) as u32,
             instances: self.header[3].to_bits(),
             arena_bytes: (self.geometry().len() + self.tail.len() + 1) as u64 * 16,
+            material_unsupported_outputs: self.material_unsupported_outputs,
+            material_compiled_variants: self.material_compiled_variants,
         }
     }
 
@@ -1127,7 +1133,11 @@ impl RaySceneCache {
         limit: u64,
         leaves: usize,
     ) {
+        use std::hash::{Hash, Hasher};
         let mut programs = HashMap::new();
+        self.material_unsupported_outputs = 0;
+        self.material_compiled_variants = 0;
+        let mut active = std::collections::HashSet::new();
         // Programs are shared across instances with the same resolved parameter/static variant.
         let frames: HashMap<_, _> = snapshot
             .surface_graphs
@@ -1139,9 +1149,33 @@ impl RaySceneCache {
                 let Some(frame) = frames.get(&variant) else {
                     return 0;
                 };
-                let Some(graph) = material_graph::MaterialGraph::compile(frame) else {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                for value in frame.params_page {
+                    value.to_bits().hash(&mut h);
+                }
+                let key = (variant, frame.identity_hash, snapshot.custom_params.layout.layout_hash(), h.finish());
+                active.insert(key);
+                let graph = self.material_programs.entry(key).or_insert_with(|| {
+                    let graph = material_graph::MaterialGraph::compile(frame, snapshot);
+                    match &graph {
+                        Some(g) if g.unsupported_outputs != 0 => log::warn!(
+                            "RT Shader Graph {}: unsupported SurfaceOutput port mask {:#x}; using PBR fallback",
+                            frame.uid, g.unsupported_outputs
+                        ),
+                        None => log::warn!(
+                            "RT Shader Graph {}: unsupported material domain or program; using PBR fallback",
+                            frame.uid
+                        ),
+                        _ => {}
+                    }
+                    graph
+                });
+                let Some(graph) = graph.as_ref() else {
+                    self.material_unsupported_outputs += 1;
                     return 0;
                 };
+                self.material_unsupported_outputs += graph.unsupported_outputs.count_ones();
+                self.material_compiled_variants += 1;
                 if base as u64
                     + self.tail.len() as u64
                     + graph.slots() as u64
@@ -1155,6 +1189,7 @@ impl RaySceneCache {
             });
             self.tail[instance + 9][2] = bits(pointer);
         }
+        self.material_programs.retain(|key, _| active.contains(key));
     }
 
     /// Returns false if the arena cannot be represented within the adapter limits.
@@ -1172,6 +1207,7 @@ impl RaySceneCache {
         self.tail.clear();
         if !enabled {
             self.uploaded_geometry = None;
+            self.material_programs.clear();
             self.geometry.clear();
             self.dirty_geometry.clear();
             self.keys.clear();
@@ -1849,6 +1885,7 @@ pub(crate) fn scene_key(snapshot: &RenderSnapshot, proxy_key: u64, enabled: bool
     enabled.hash(&mut h);
     if enabled {
         std::env::var_os("GRAPHON_GPU_BVH").hash(&mut h);
+        snapshot.custom_params.layout.layout_hash().hash(&mut h);
         for graph in &snapshot.surface_graphs {
             material_graph::graph_variant(graph).hash(&mut h);
             graph.identity_hash.hash(&mut h);

@@ -234,7 +234,10 @@ fn shader(device: &Device, label: &str, src: &str) -> wgpu::ShaderModule {
 /// wgpu происходит на create_* сразу, так что future готов на первом опросе;
 /// Pending — добираем device.poll. Не дождались — None: остаётся страховка
 /// статических проверок shader_code.
-fn captured_validation_error(device: &Device, guard: wgpu::ErrorScopeGuard) -> Option<String> {
+pub(crate) fn captured_validation_error(
+    device: &Device,
+    guard: wgpu::ErrorScopeGuard,
+) -> Option<String> {
     use std::future::Future;
     use std::sync::Arc;
     use std::task::{Context, Poll, Wake, Waker};

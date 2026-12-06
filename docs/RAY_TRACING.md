@@ -175,19 +175,20 @@ It supports UV/world/local position, vertex color, object factors, constants,
 resolved parameter pages, static switches, arithmetic, split/combine,
 reroutes, normal/tangent/view direction, time, sun direction/color,
 vector math, and standard color/normal texture sampling.
-Programs are shared by resolved material variant and limited to 32
-instructions per output. Custom lighting replaces built-in direct/ambient
+Programs are shared by resolved material variant. See Stage 6 for the
+current instruction budget and register allocator. Custom lighting replaces built-in direct/ambient
 shading at secondary hits; custom diffuse and emissive are used as supplied.
-Unsupported outputs use PBR fallback. Arbitrary function graphs, raw WGSL,
+Unsupported outputs use PBR fallback. Numeric function graphs are supported
+as described in Stage 6; arbitrary function graphs, raw WGSL,
 screen-space nodes, derivatives, custom samplers and custom shadow nodes
 are not generally supported. The graph alpha is evaluated in closest and
 shadow queries.
 
 Graph texture LOD uses the base triangle UV footprint, not derivatives
 propagated through arbitrary graph UV expressions. Explicit graph
-LOD/gradient/bias modes are not lowered. Hashed-alpha threshold still uses
-the fixed world-space hash footprint. Live vertex-graph displacement,
-terrain-specific deformation and tessellation are not implemented.
+LOD/gradient/bias modes are supported as described in Stage 6. Hashed-alpha threshold still uses
+the fixed world-space hash footprint. Live vertex-graph displacement and GPU tessellation support are described
+in Stages 3–5; terrain-specific deformation still requires parity testing.
 Morph targets contain position deltas only; arbitrary custom vertex
 shaders and every specialized raster pass are not guaranteed to match.
 GPU topology generation applies to dynamic BLAS rebuilds and APV, while
@@ -330,7 +331,7 @@ Unsupported graph operations retain the existing per-output fallback. Native
 AS use the incremental native cache described in Stage 4 below.
 Invalid/oversized plans disable native
 queries for the entire scene, leaving software triangle traversal available.
-This is not arbitrary shader-graph vertex displacement or raw WGSL parity.
+This tessellation path is separate from the generated Surface graph vertex displacement in Stage 5; raw WGSL parity is not guaranteed.
 APV offline bake remains on the shared software triangle builder.
 
 New native shader validation and a native device option in the directional
@@ -510,4 +511,79 @@ section vertex buffers, retirement and tessellation displacement.
 
 ```powershell
 .\scripts\validate_rt.ps1 -Cases @('native-lifecycle','native-cpu-lifecycle','hardware-query','native-gpu','native','lifecycle')
+```
+
+## Stage 5: Shader Graph vertex displacement
+
+Generated Surface Shader Graphs with a VertexOutput can now execute the same
+vertex WGSL block in a compute entry point after morphing/skinning and before
+BLAS/TLAS construction. The shader receives the frame uniform, packed object
+record, graph parameter page and supported material texture/sampler resources.
+The software RT arena stores the resulting positions, normals and tangents;
+hardware BLAS transfer reads those same positions. Material-specific
+deformations are keyed by object and section instead of sharing an unchanged
+mesh BLAS. The actual frame-selected LOD is used for static displaced meshes.
+The GPU BVH builder is required for these graphs to produce exact bounds.
+Dynamic source vertices are refreshed conservatively every prepared frame,
+including Time, globals and texture edits. Raster graph bucketing bypasses
+static CPU/scatter/Hi-Z visibility for these graphs because the source sphere
+cannot bound arbitrary offsets.
+
+This is shared vertex code generation, not a single physical vertex buffer
+consumed by rasterization and RT. Generated Surface graphs are supported when
+their compute entry uses available bindings. Unsupported graph programs use
+the proxy fallback with a warning; raw WGSL, arbitrary material-pass/glass
+vertex entry points, combined Shader Graph tessellation and offline APV bake
+parity are not guaranteed. Normal/tangent offsets are respected; automatic
+differential reconstruction and previous-frame animated displacement motion
+vectors are separate work.
+
+## Stage 6: Expanded ray-hit Shader Graph compiler
+
+The common software/native ray-hit material interpreter uses last-use
+register allocation rather than one private register per instruction.
+A program can contain up to 512 instructions per output, with 32 simultaneously
+live registers and a bounded compiler recursion depth (256). Excess pressure,
+cycles and unsupported dependencies fall back per output, not by executing
+invalid bytecode. Function calls to numeric `.gsf` graphs are inlined with
+typed float/vector arguments and results, with recursion rejection. The
+existing flatten/repeat lowering remains in use.
+
+Supported additions include trigonometric/exponential/logarithmic math,
+rounding, modulo, step/smoothstep, length/distance, reflection/refraction
+vector math, integer/scalar/bool material parameters, static/enum switches,
+float/vector named constants, project globals, texture parameter pages and
+their UV tiling/offset. Material array samples support explicit LOD, Bias
+relative to the ray-cone LOD, and explicit Gradient (textureSampleGrad).
+Standard/Bias still use the base triangle footprint rather than arbitrary
+UV-expression derivatives. The default sampler is supported; custom sampler
+presets and unsupported resource bindings do not silently substitute a
+different shader.
+
+The CPU cache retains active compiled material variants across RT scene
+preparations using graph identity, resolved parameter page, static variant
+and custom layout. The shader evaluates the graph outputs using one
+interpreter call site rather than duplicating the instruction switch for
+each output. The same ray-hit shading is used by native and software RT.
+RaySceneStats includes material_compiled_variants and
+material_unsupported_outputs; unsupported port masks are logged once when
+an active variant is compiled.
+
+The existing base color, roughness, metallic, emissive, alpha, normal,
+custom lighting mode and custom diffuse outputs are supported. Connected
+translucency/subsurface weight/color/radius/thickness ports are explicitly
+reported as unsupported until ray transport consumes them. Arbitrary raw
+WGSL / CustomExpr, arbitrary resource/function pin types, screen-space nodes,
+custom shadow logic, full physically based SSS, layered BRDFs and material
+pass graph parity are not claimed. Existing material transmission/IOR
+factors remain in the ray-hit record, not general graph-driven BSDFs.
+
+The numeric triangle fixture includes a chain of 80 OneMinus operations,
+a float-vector function call, a static parameter preceding dynamic
+parameters, texture parameter UV transforms, and deliberately different
+mip colors for explicit LOD, Gradient and Bias. CPU tests cover last-use
+register allocation, repeated operands and excess register pressure.
+
+```powershell
+.\scripts\validate_rt.ps1 -Cases @('cpu','fixtures','hardware-query','native-lifecycle','native-cpu-lifecycle','lifecycle','gpu','native-gpu','software','native','proxy','bvh')
 ```

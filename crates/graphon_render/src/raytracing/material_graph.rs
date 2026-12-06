@@ -7,11 +7,12 @@ use crate::{
     shader_graph::{
         prepare_graph, SgKind, SgMipMode, SgNodeKind as K, SgParamValue, SgTexType, ShaderGraph,
     },
-    snapshot::{MaterialSnapshot, SgFrameGraph},
+    snapshot::{MaterialSnapshot, RenderSnapshot, SgFnGraph, SgFrameGraph},
 };
 
-const MAX_INSTRUCTIONS: usize = 32;
-const MAX_DEPTH: usize = 32;
+const MAX_INSTRUCTIONS: usize = 512;
+const MAX_REGISTERS: usize = 32;
+const MAX_DEPTH: usize = 256;
 const OUTPUTS: [u32; 8] = [0, 1, 2, 3, 6, 4, 5, 12];
 
 pub(super) type Variant = (u64, u64, u64);
@@ -68,6 +69,28 @@ enum Op {
     Power = 40,
     Sqrt = 41,
     Clamp = 42,
+    Tan = 43,
+    Exp = 44,
+    Exp2 = 45,
+    Log = 46,
+    Log2 = 47,
+    InverseSqrt = 48,
+    Sign = 49,
+    Ceil = 50,
+    Round = 51,
+    Trunc = 52,
+    Atan = 53,
+    Asin = 54,
+    Acos = 55,
+    Mod = 56,
+    Step = 57,
+    Atan2 = 58,
+    SmoothStep = 59,
+    Length = 60,
+    Distance = 61,
+    Reflect = 62,
+    Refract = 63,
+    Global = 64,
 }
 #[derive(Clone, Copy)]
 struct Register {
@@ -80,9 +103,84 @@ struct Program {
     result: Register,
 }
 
+// Register operands are encoded in header.y/z/w and (for Combine and
+// explicit texture gradients) payload.x. Other words are immediates.
+fn operand_fields(op: u32, payload: Slot) -> u8 {
+    match op {
+        0..=8 | 28..=33 | 64 => 0,
+        9..=14 | 38..=40 | 56..=58 | 61..=62 => 0b0011,
+        15 | 42 | 59 | 63 => 0b0111,
+        24 => match payload[1].to_bits() {
+            2 => 0b0011,
+            3 => 0b0111,
+            _ => 0b1111,
+        },
+        25 | 26 | 34 | 35 => match payload[1].to_bits() {
+            0 => 0b0001,
+            3 => 0b1101,
+            _ => 0b0101,
+        },
+        _ => 0b0001,
+    }
+}
+
+impl Program {
+    /// Linear-scan allocation from SSA last uses. Reuse an input's slot only
+    /// after all operands have been read by this instruction. Keep the final
+    /// result live through the end. Reject graphs exceeding live-register budget.
+    fn allocate(mut self) -> Option<Self> {
+        let count = self.instructions.len() / 2;
+        let mut uses = vec![0usize; count];
+        uses[self.result.id as usize] += 1;
+        for (i, pair) in self.instructions.chunks_exact(2).enumerate() {
+            let fields = operand_fields(pair[0][0].to_bits(), pair[1]);
+            for k in 0..4 {
+                if fields & (1 << k) != 0 {
+                    let id = if k < 3 { pair[0][k + 1] } else { pair[1][0] }.to_bits() as usize;
+                    if id >= i {
+                        return None;
+                    }
+                    uses[id] += 1;
+                }
+            }
+        }
+        let mut mapping = vec![0usize; count];
+        let mut free = [true; MAX_REGISTERS];
+        for (i, pair) in self.instructions.chunks_exact_mut(2).enumerate() {
+            let op = pair[0][0].to_bits();
+            let fields = operand_fields(op, pair[1]);
+            for k in 0..4 {
+                if fields & (1 << k) != 0 {
+                    let field = if k < 3 {
+                        &mut pair[0][k + 1]
+                    } else {
+                        &mut pair[1][0]
+                    };
+                    let id = field.to_bits() as usize;
+                    *field = bits(mapping[id] as u32);
+                    uses[id] -= 1;
+                    if uses[id] == 0 {
+                        free[mapping[id]] = true;
+                    }
+                }
+            }
+            let dst = free.iter().position(|v| *v)?;
+            mapping[i] = dst;
+            free[dst] = uses[i] == 0;
+            pair[0][0] = bits(op | ((dst as u32) << 8));
+        }
+        self.result.id = mapping[self.result.id as usize] as u32;
+        Some(self)
+    }
+}
+
 struct Compiler<'a> {
     graph: &'a ShaderGraph,
     frame: &'a SgFrameGraph,
+    functions: &'a [SgFnGraph],
+    custom: &'a crate::shader_graph::SgCustomParams,
+    call_stack: Vec<usize>,
+    arguments: HashMap<String, Register>,
     instructions: Vec<Slot>,
     cache: HashMap<(u64, u32), Register>,
     visiting: HashSet<(u64, u32)>,
@@ -184,11 +282,11 @@ impl Compiler<'_> {
         let mut row = 0usize;
         for p in &self.graph.params {
             if p.name == name {
-                if p.count.is_some() || p.is_static {
+                if p.count.is_some() {
                     return None;
                 }
                 let actual = match p.default {
-                    SgParamValue::Scalar(_) => 1,
+                    SgParamValue::Scalar(_) | SgParamValue::Int(_) | SgParamValue::Bool(_) => 1,
                     SgParamValue::Vec2(_) => 2,
                     SgParamValue::Vec3(_) | SgParamValue::Color(_) => 3,
                     _ => return None,
@@ -197,17 +295,168 @@ impl Compiler<'_> {
                     return None;
                 }
                 let mut value = [0.0; 4];
-                value[..width]
-                    .copy_from_slice(self.frame.params_page.get(row * 4..row * 4 + width)?);
+                if p.is_static {
+                    let resolved = self.frame.statics.get(name).unwrap_or(&p.default);
+                    match resolved {
+                        SgParamValue::Scalar(v) => value[0] = *v,
+                        SgParamValue::Int(v) => value[0] = v.0 as f32,
+                        SgParamValue::Bool(v) => value[0] = u32::from(*v) as f32,
+                        SgParamValue::Vec2(v) => value[..2].copy_from_slice(v),
+                        SgParamValue::Vec3(v) => value[..3].copy_from_slice(v),
+                        SgParamValue::Color(v) => value[..3].copy_from_slice(&v[..3]),
+                        _ => return None,
+                    }
+                } else {
+                    value[..width]
+                        .copy_from_slice(self.frame.params_page.get(row * 4..row * 4 + width)?);
+                }
+                if matches!(p.default, SgParamValue::Bool(_)) {
+                    value[0] = if value[0] > 0.5 { 1.0 } else { 0.0 };
+                }
                 if width == 1 {
                     value = [value[0]; 4];
                 }
                 return self.literal(value, width);
             }
-            row += p.count.unwrap_or(1) as usize;
+            if !p.is_static {
+                row += p.count.unwrap_or(1) as usize;
+            }
         }
         None
     }
+    fn texture_sample(
+        &mut self,
+        id: u64,
+        port: u32,
+        depth: usize,
+        mip: SgMipMode,
+        uv: Register,
+        op: Op,
+        layer: u32,
+        normal: bool,
+    ) -> Option<Register> {
+        if self
+            .graph
+            .edges
+            .iter()
+            .any(|e| e.to_node == id && e.to_port == 1)
+        {
+            return None;
+        }
+        let (mode, first, second) = match mip {
+            SgMipMode::Standard => (0, 0, 0),
+            SgMipMode::Lod | SgMipMode::Bias => {
+                let v = self.input(id, 2, depth)?;
+                if v.width != 1 {
+                    return None;
+                }
+                (if mip == SgMipMode::Lod { 1 } else { 2 }, v.id, 0)
+            }
+            SgMipMode::Gradient => {
+                let dx = self.input(id, 2, depth)?;
+                let dy = self.input(id, 3, depth)?;
+                (3, self.coerce(dx, 2)?.id, self.coerce(dy, 2)?.id)
+            }
+        };
+        let sample = self.emit(
+            op,
+            [uv.id, layer, first],
+            [bits(second), bits(mode), 0.0, 0.0],
+            4,
+        )?;
+        match port {
+            0 if normal => self.emit(Op::UnpackNormal, [sample.id, 0, 0], [0.0; 4], 3),
+            2 if normal => None,
+            0 => self.coerce(sample, 3),
+            1 => self.emit(Op::Component, [sample.id, 3, 0], [0.0; 4], 1),
+            2 => Some(sample),
+            3..=5 => self.emit(Op::Component, [sample.id, port - 3, 0], [0.0; 4], 1),
+            _ => None,
+        }
+    }
+
+    fn function(
+        &mut self,
+        id: u64,
+        port: u32,
+        depth: usize,
+        uid: u64,
+        path: &str,
+        args: &[crate::shader_graph::SgFnPin],
+        rets: &[crate::shader_graph::SgFnPin],
+    ) -> Option<Register> {
+        fn width(ty: &str) -> Option<usize> {
+            match ty {
+                "f32" => Some(1),
+                "vec2f" | "vec2<f32>" => Some(2),
+                "vec3f" | "vec3<f32>" => Some(3),
+                "vec4f" | "vec4<f32>" => Some(4),
+                _ => None,
+            }
+        }
+        let index = self
+            .functions
+            .iter()
+            .position(|f| (uid != 0 && f.uid == uid) || f.path == path)?;
+        if self.call_stack.contains(&index) || self.call_stack.len() >= 16 {
+            return None;
+        }
+        let graph = prepare_graph(&self.functions[index].graph).ok()?;
+        if graph.kind != SgKind::Function || !graph.params.is_empty() {
+            return None;
+        }
+        let input_nodes: Vec<_> = graph
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                K::FunctionInput { name, ty, .. } => Some((name, ty)),
+                _ => None,
+            })
+            .collect();
+        if input_nodes.len() != args.len() {
+            return None;
+        }
+        let out = graph
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, K::FunctionOutput { .. }))?;
+        let K::FunctionOutput { outputs } = &out.kind else {
+            return None;
+        };
+        let expected = rets.get(port as usize)?;
+        let actual = outputs.get(port as usize)?;
+        if actual.name != expected.name || actual.ty != expected.ty {
+            return None;
+        }
+        let result_width = width(&actual.ty)?;
+        let mut arguments = HashMap::new();
+        for (i, (name, ty)) in input_nodes.iter().enumerate() {
+            if args[i].name != **name || args[i].ty != **ty {
+                return None;
+            }
+            let value = self.input(id, i as u32, depth)?;
+            arguments.insert((*name).clone(), self.coerce(value, width(ty)?)?);
+        }
+        let mut call_stack = self.call_stack.clone();
+        call_stack.push(index);
+        let mut child = Compiler {
+            graph: &graph,
+            frame: self.frame,
+            functions: self.functions,
+            custom: self.custom,
+            call_stack,
+            arguments,
+            instructions: std::mem::take(&mut self.instructions),
+            cache: HashMap::new(),
+            visiting: HashSet::new(),
+        };
+        let result = child
+            .input(out.id, port, depth + 1)
+            .and_then(|r| child.coerce(r, result_width));
+        self.instructions = child.instructions;
+        result
+    }
+
     fn node(&mut self, id: u64, port: u32, depth: usize) -> Option<Register> {
         if depth > MAX_DEPTH {
             return None;
@@ -247,6 +496,8 @@ impl Compiler<'_> {
                 | K::ConstantColor { .. }
                 | K::ConstantVec2 { .. }
                 | K::ParamScalar { .. }
+                | K::ParamInt { .. }
+                | K::ParamBool { .. }
                 | K::ParamVec2 { .. }
                 | K::ParamVec3 { .. }
                 | K::ParamColor { .. }
@@ -272,15 +523,75 @@ impl Compiler<'_> {
             K::ConstantScalar { value } => self.literal([value; 4], 1),
             K::ConstantColor { value } => self.literal([value[0], value[1], value[2], 0.0], 3),
             K::ConstantVec2 { value } => self.literal([value[0], value[1], 0.0, 0.0], 2),
-            K::ParamScalar { name } => self.param(&name, 1),
+            K::ParamScalar { name } | K::ParamInt { name } | K::ParamBool { name } => {
+                self.param(&name, 1)
+            }
             K::ParamVec2 { name } => self.param(&name, 2),
             K::ParamVec3 { name } | K::ParamColor { name } => self.param(&name, 3),
             K::StaticSwitch { name } if port == 0 => {
-                let on = match self.frame.statics.get(&name)? {
+                let on = match self.frame.statics.get(&name).or_else(|| {
+                    self.graph
+                        .params
+                        .iter()
+                        .find(|p| p.name == name)
+                        .map(|p| &p.default)
+                })? {
                     SgParamValue::Bool(b) => *b,
+                    SgParamValue::Int(v) => v.0 != 0,
+                    SgParamValue::Scalar(v) => *v != 0.0,
                     _ => return None,
                 };
                 self.input(id, if on { 0 } else { 1 }, depth)
+            }
+            K::EnumSwitch { name, cases } if port == 0 && !cases.is_empty() => {
+                let value = self.frame.statics.get(&name).or_else(|| {
+                    self.graph
+                        .params
+                        .iter()
+                        .find(|p| p.name == name)
+                        .map(|p| &p.default)
+                });
+                let index = match value {
+                    Some(SgParamValue::Int(v)) => v.0 as i64,
+                    Some(SgParamValue::Scalar(v)) => *v as i64,
+                    _ => 0,
+                };
+                self.input(id, index.clamp(0, cases.len() as i64 - 1) as u32, depth)
+            }
+            K::FunctionInput { name, .. } if port == 0 => self.arguments.get(&name).copied(),
+            K::FunctionCall {
+                uid,
+                path,
+                args,
+                rets,
+                ..
+            } => self.function(id, port, depth, uid, &path, &args, &rets),
+            K::NamedConst { name, ty } if port == 0 => {
+                use crate::shader_graph::SgParamType as T;
+                let c = self
+                    .graph
+                    .consts
+                    .iter()
+                    .find(|c| c.name == name && c.ty == ty)?;
+                match (&c.value, ty) {
+                    (SgParamValue::Scalar(v), T::Scalar) => self.literal([*v; 4], 1),
+                    (SgParamValue::Vec2(v), T::Vec2) => self.literal([v[0], v[1], 0.0, 0.0], 2),
+                    (SgParamValue::Vec3(v), T::Vec3) => self.literal([v[0], v[1], v[2], 0.0], 3),
+                    (SgParamValue::Color(v), T::Color) => self.literal(*v, 4),
+                    _ => None,
+                }
+            }
+            K::ParamGlobal { name } if port == 0 => {
+                let (word, kind) = self.custom.global_word_of(&name)?;
+                if word >= 16 {
+                    return None;
+                }
+                let kind = match kind {
+                    crate::shader_graph::SgCustomKind::F32 => 0,
+                    crate::shader_graph::SgCustomKind::I32 => 1,
+                    crate::shader_graph::SgCustomKind::U32 => 2,
+                };
+                self.emit(Op::Global, [word, kind, 0], [0.0; 4], 1)
             }
             K::Reroute if port == 0 => self.input(id, 0, depth),
             K::Add
@@ -290,13 +601,17 @@ impl Compiler<'_> {
             | K::Min
             | K::Max
             | K::Power
+            | K::Mod
+            | K::Step
+            | K::Atan2
+            | K::SmoothStep
             | K::Clamp
             | K::Lerp
                 if port == 0 =>
             {
                 let a = self.input(id, 0, depth)?;
                 let b = self.input(id, 1, depth)?;
-                let c = if matches!(kind, K::Lerp | K::Clamp) {
+                let c = if matches!(kind, K::Lerp | K::Clamp | K::SmoothStep) {
                     Some(self.input(id, 2, depth)?)
                 } else {
                     None
@@ -317,6 +632,10 @@ impl Compiler<'_> {
                     K::Min => Op::Min,
                     K::Max => Op::Max,
                     K::Power => Op::Power,
+                    K::Mod => Op::Mod,
+                    K::Step => Op::Step,
+                    K::Atan2 => Op::Atan2,
+                    K::SmoothStep => Op::SmoothStep,
                     K::Clamp => Op::Clamp,
                     _ => Op::Lerp,
                 };
@@ -330,6 +649,20 @@ impl Compiler<'_> {
             | K::Sin
             | K::Cos
             | K::Normalize
+            | K::Tan
+            | K::Exp
+            | K::Exp2
+            | K::Log
+            | K::Log2
+            | K::InverseSqrt
+            | K::Sign
+            | K::Ceil
+            | K::Round
+            | K::Trunc
+            | K::Atan
+            | K::Asin
+            | K::Acos
+            | K::Length
             | K::Sqrt
                 if port == 0 =>
             {
@@ -343,28 +676,67 @@ impl Compiler<'_> {
                     K::Sin => Op::Sin,
                     K::Normalize => Op::Normalize,
                     K::Sqrt => Op::Sqrt,
+                    K::Tan => Op::Tan,
+                    K::Exp => Op::Exp,
+                    K::Exp2 => Op::Exp2,
+                    K::Log => Op::Log,
+                    K::Log2 => Op::Log2,
+                    K::InverseSqrt => Op::InverseSqrt,
+                    K::Sign => Op::Sign,
+                    K::Ceil => Op::Ceil,
+                    K::Round => Op::Round,
+                    K::Trunc => Op::Trunc,
+                    K::Atan => Op::Atan,
+                    K::Asin => Op::Asin,
+                    K::Acos => Op::Acos,
+                    K::Length => Op::Length,
                     _ => Op::Cos,
                 };
                 if matches!(kind, K::Normalize) && a.width == 1 {
                     return None;
                 }
-                self.emit(op, [a.id, a.width as u32, 0], [0.0; 4], a.width)
+                self.emit(
+                    op,
+                    [a.id, a.width as u32, 0],
+                    [0.0; 4],
+                    if matches!(kind, K::Length) {
+                        1
+                    } else {
+                        a.width
+                    },
+                )
             }
-            K::Dot | K::Cross if port == 0 => {
+            K::Dot | K::Cross | K::Distance | K::Reflect if port == 0 => {
                 let a = self.input(id, 0, depth)?;
                 let b = self.input(id, 1, depth)?;
-                let width = a.width.max(b.width);
-                if width < 2 || (matches!(kind, K::Cross) && width != 3) {
+                let width = if matches!(kind, K::Cross | K::Reflect) {
+                    3
+                } else {
+                    a.width.max(b.width)
+                };
+                if width < 2 && !matches!(kind, K::Distance) {
                     return None;
                 }
                 let a = self.coerce(a, width)?;
                 let b = self.coerce(b, width)?;
-                let (op, result_width) = if matches!(kind, K::Dot) {
-                    (Op::Dot, 1)
-                } else {
-                    (Op::Cross, 3)
+                let (op, result_width) = match kind {
+                    K::Dot => (Op::Dot, 1),
+                    K::Distance => (Op::Distance, 1),
+                    K::Reflect => (Op::Reflect, width),
+                    _ => (Op::Cross, 3),
                 };
                 self.emit(op, [a.id, b.id, width as u32], [0.0; 4], result_width)
+            }
+            K::Refract if port == 0 => {
+                let a = self.input(id, 0, depth)?;
+                let b = self.input(id, 1, depth)?;
+                let c = self.input(id, 2, depth)?;
+                let a = self.coerce(a, 3)?;
+                let b = self.coerce(b, 3)?;
+                if c.width != 1 {
+                    return None;
+                }
+                self.emit(Op::Refract, [a.id, b.id, c.id], [0.0; 4], 3)
             }
             K::SplitVec2 | K::SplitVec3 | K::SplitVec4 => {
                 let width = match kind {
@@ -400,13 +772,61 @@ impl Compiler<'_> {
                     width,
                 )
             }
+            K::ParamTexture {
+                name,
+                clamp: false,
+                mip,
+            } => {
+                let mut row = 0usize;
+                let mut found = false;
+                for p in &self.graph.params {
+                    if p.name == name {
+                        if p.is_static
+                            || p.count.is_some()
+                            || p.sampler.is_some()
+                            || !matches!(p.default, SgParamValue::Texture(_))
+                        {
+                            return None;
+                        }
+                        found = true;
+                        break;
+                    }
+                    if !p.is_static {
+                        row += p.count.unwrap_or(1) as usize;
+                    }
+                }
+                if !found {
+                    return None;
+                }
+                let page = &self.frame.params_page;
+                let layer = (*page.get(row * 4)? + 0.5).max(0.0) as u32;
+                let data = *page.get(row * 4 + 1)? > 0.5;
+                let transform = (crate::shader_graph::SG_TEX_TRANSFORM_BASE + row) * 4;
+                let transform = page.get(transform..transform + 4)?;
+                let scale = self.literal([transform[0], transform[1], 0.0, 0.0], 2)?;
+                let offset = self.literal([transform[2], transform[3], 0.0, 0.0], 2)?;
+                let uv = self.input(id, 0, depth)?;
+                let uv = self.coerce(uv, 2)?;
+                let uv = self.emit(Op::Mul, [uv.id, scale.id, 0], [0.0; 4], 2)?;
+                let uv = self.emit(Op::Add, [uv.id, offset.id, 0], [0.0; 4], 2)?;
+                self.texture_sample(
+                    id,
+                    port,
+                    depth,
+                    mip,
+                    uv,
+                    if data { Op::DataTexture } else { Op::Texture },
+                    layer,
+                    false,
+                )
+            }
             K::SampleTexture {
-                mip: SgMipMode::Standard,
+                mip,
                 space: crate::shader_graph::SgNormalSpace::Tangent,
                 ..
             }
             | K::BakedTexture {
-                mip: SgMipMode::Standard,
+                mip,
                 space: crate::shader_graph::SgNormalSpace::Tangent,
                 sampler: None,
                 clamp: false,
@@ -436,16 +856,7 @@ impl Compiler<'_> {
                         0,
                     ),
                 };
-                let sample = self.emit(op, [uv.id, layer, 0], [0.0; 4], 4)?;
-                match port {
-                    0 if normal => self.emit(Op::UnpackNormal, [sample.id, 0, 0], [0.0; 4], 3),
-                    2 if normal => None,
-                    0 => self.coerce(sample, 3),
-                    1 => self.emit(Op::Component, [sample.id, 3, 0], [0.0; 4], 1),
-                    2 => Some(sample),
-                    3..=5 => self.emit(Op::Component, [sample.id, port - 3, 0], [0.0; 4], 1),
-                    _ => None,
-                }
+                self.texture_sample(id, port, depth, mip, uv, op, layer, normal)
             }
             _ => None,
         }
@@ -458,9 +869,10 @@ pub(super) struct MaterialGraph {
     // Default emissive uses the resolved graph albedo rather than the texture
     // slot. Keep an explicit bit to avoid treating unsupported code as zero.
     default_emissive: bool,
+    pub(super) unsupported_outputs: u32,
 }
 impl MaterialGraph {
-    pub(super) fn compile(frame: &SgFrameGraph) -> Option<Self> {
+    pub(super) fn compile(frame: &SgFrameGraph, snapshot: &RenderSnapshot) -> Option<Self> {
         if frame.code.is_some() || frame.graph.kind != SgKind::Surface {
             return None;
         }
@@ -472,6 +884,23 @@ impl MaterialGraph {
             .find(|n| matches!(n.kind, K::SurfaceOutput))?;
         let mut programs = std::array::from_fn(|_| None);
         let mut default_emissive = false;
+        // Explicitly report connected surface ports not yet implemented by the ray transport.
+        let mut unsupported_outputs = (7..=11).fold(0u32, |mask, port| {
+            let connected = graph
+                .edges
+                .iter()
+                .any(|e| e.to_node == output.id && e.to_port == port);
+            let overridden = output
+                .kind
+                .inputs()
+                .get(port as usize)
+                .is_some_and(|p| output.defaults.contains_key(&p.name));
+            if connected || overridden {
+                mask | (1 << port)
+            } else {
+                mask
+            }
+        });
         for (i, &port) in OUTPUTS.iter().enumerate() {
             if port == 3
                 && !graph
@@ -486,6 +915,10 @@ impl MaterialGraph {
             let mut compiler = Compiler {
                 graph: &graph,
                 frame,
+                functions: &snapshot.fn_graphs,
+                custom: &snapshot.custom_params.layout,
+                call_stack: Vec::new(),
+                arguments: HashMap::new(),
                 instructions: Vec::new(),
                 cache: HashMap::new(),
                 visiting: HashSet::new(),
@@ -505,10 +938,14 @@ impl MaterialGraph {
                 .input(output.id, port, 0)
                 .and_then(|r| compiler.coerce(r, width))
             {
-                programs[i] = Some(Program {
+                programs[i] = Program {
                     instructions: compiler.instructions,
                     result,
-                });
+                }
+                .allocate();
+            }
+            if programs[i].is_none() {
+                unsupported_outputs |= 1 << port;
             }
         }
         if programs.iter().all(Option::is_none) && !default_emissive {
@@ -517,6 +954,7 @@ impl MaterialGraph {
         Some(Self {
             programs,
             default_emissive,
+            unsupported_outputs,
         })
     }
 
@@ -554,5 +992,61 @@ impl MaterialGraph {
         );
         arena[start + 2] = words(pointers[7], 0, 0, 0);
         base + start as u32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn register_allocator_reuses_last_use_slots() {
+        let mut instructions = vec![words(Op::Constant as u32, 0, 0, 0), [0.25; 4]];
+        for i in 1..160u32 {
+            instructions.extend([words(Op::OneMinus as u32, i - 1, 0, 0), [0.0; 4]]);
+        }
+        let program = Program {
+            instructions,
+            result: Register { id: 159, width: 1 },
+        }
+        .allocate()
+        .unwrap();
+        assert_eq!(program.instructions.len() / 2, 160);
+        assert!(program
+            .instructions
+            .chunks_exact(2)
+            .all(|pair| pair[0][0].to_bits() >> 8 == 0));
+        assert_eq!(program.result.id, 0);
+    }
+
+    #[test]
+    fn register_allocator_preserves_shared_values_and_rejects_excess_pressure() {
+        let mut instructions = vec![words(Op::Constant as u32, 0, 0, 0), [0.5; 4]];
+        instructions.extend([words(Op::Mul as u32, 0, 0, 0), [0.0; 4]]);
+        instructions.extend([words(Op::Add as u32, 0, 1, 0), [0.0; 4]]);
+        let program = Program {
+            instructions,
+            result: Register { id: 2, width: 1 },
+        }
+        .allocate()
+        .unwrap();
+        assert_eq!(program.instructions[2][0].to_bits() >> 8, 1);
+        assert_eq!(program.instructions[4][1].to_bits(), 0);
+        assert_eq!(program.instructions[4][2].to_bits(), 1);
+        let mut instructions = Vec::new();
+        for _ in 0..33 {
+            instructions.extend([words(Op::Constant as u32, 0, 0, 0), [1.0; 4]]);
+        }
+        let mut last = 0;
+        for i in 1..33 {
+            instructions.extend([words(Op::Add as u32, last, i, 0), [0.0; 4]]);
+            last = 33 + i - 1;
+        }
+        assert!(Program {
+            instructions,
+            result: Register { id: last, width: 1 }
+        }
+        .allocate()
+        .is_none());
     }
 }

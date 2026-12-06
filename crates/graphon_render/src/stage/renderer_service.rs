@@ -11,6 +11,8 @@ pub struct RaySceneStats {
     pub tlas_nodes: u32,
     pub instances: u32,
     pub arena_bytes: u64,
+    pub material_unsupported_outputs: u32,
+    pub material_compiled_variants: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

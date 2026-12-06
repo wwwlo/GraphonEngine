@@ -140,7 +140,13 @@ fn fill_param_rows(
 ) -> Vec<String> {
     let mut missing = Vec::new();
     let mut row_i = 0usize;
-    for p in params.iter().take(MAX_SG_PARAMS) {
+    // Match Codegen::build_param_tables: statics are compiled literals,
+    // never rows of the dynamic uniform page.
+    for p in params.iter().filter(|p| !p.is_static) {
+        let rows = p.count.unwrap_or(1) as usize;
+        if row_i.saturating_add(rows) > MAX_SG_PARAMS {
+            break;
+        }
         // Массив (42f): count строк подряд — элементы из array_defaults
         // поверх оверрайдов-ключей «name[j]» (скаляры, формат .gsm/.gmat
         // не меняется). Слот = кумулятивная сумма строк предыдущих.

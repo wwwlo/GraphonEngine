@@ -3006,6 +3006,13 @@ fn migrate_legacy_loop_yaml(value: &mut serde_yaml_ng::Value) {
 }
 
 impl ShaderGraph {
+    /// Whether this generated graph has an explicit vertex master stack.
+    pub fn has_vertex_output(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|n| matches!(n.kind, SgNodeKind::VertexOutput))
+    }
+
     /// Пустой surface-граф: один выход без подключений — все входы по
     /// умолчанию, генерирует дефолтную поверхность.
     pub fn new_surface(name: &str) -> Self {

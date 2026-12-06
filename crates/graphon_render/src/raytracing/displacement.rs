@@ -3,7 +3,7 @@
 use super::{material_graph, BlasKey, RaySceneCache};
 use crate::{
     resources::FrameResources,
-    shader_graph::{self, SgKind, SgNodeKind, ShaderGraph},
+    shader_graph::{self, SgKind, ShaderGraph},
     snapshot::{FrameFnSource, RenderSnapshot, SgFrameGraph},
 };
 use std::collections::{HashMap, HashSet};
@@ -28,13 +28,6 @@ pub(super) struct VertexDisplacement {
     pub active: HashMap<usize, ActiveVertex>,
     pub epoch: u64,
     pub requested: bool,
-}
-
-fn has_vertex(graph: &ShaderGraph) -> bool {
-    graph
-        .nodes
-        .iter()
-        .any(|n| matches!(n.kind, SgNodeKind::VertexOutput))
 }
 
 fn source(graph: &SgFrameGraph, snapshot: &RenderSnapshot) -> Result<String, String> {
@@ -109,6 +102,7 @@ impl Pipeline {
             }
             bindings.push((binding.group, binding.binding, name.to_owned()));
         }
+        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Shader Graph RT VertexOutput"),
             source: wgpu::ShaderSource::Wgsl(wgsl.into()),
@@ -121,6 +115,9 @@ impl Pipeline {
             compilation_options: Default::default(),
             cache: None,
         });
+        if let Some(error) = crate::resources::captured_validation_error(device, guard) {
+            return Err(error);
+        }
         Ok(Self { pipeline, bindings })
     }
 
@@ -227,7 +224,7 @@ impl VertexDisplacement {
             .surface_graphs
             .iter()
             .enumerate()
-            .filter(|(_, g)| has_vertex(&g.graph))
+            .filter(|(_, g)| g.graph.has_vertex_output())
             .map(|(i, g)| (material_graph::graph_variant(g), i))
             .collect();
         let mut used = HashSet::new();

@@ -638,8 +638,23 @@ impl Renderer {
             && self.resources.probe_capture_slot < 0;
         let camera_frustum = camera_cull
             .then(|| crate::passes::cull::Frustum::from_view_proj(snapshot.camera.view_proj));
+        // VertexOutput can move geometry outside the original source sphere.
+        // Static CPU/scatter/Hi-Z visibility is not conservative in this case.
+        let displaced: std::collections::HashSet<_> = snapshot
+            .surface_graphs
+            .iter()
+            .filter(|g| g.graph.has_vertex_output())
+            .map(|g| {
+                (
+                    g.uid,
+                    crate::shader_graph::ShaderGraph::static_hash_of(&g.statics),
+                )
+            })
+            .collect();
         let bucket_start = Instant::now();
         for (i, inst) in snapshot.instances.iter().enumerate().take(MAX_INSTANCES) {
+            let has_displacement =
+                displaced.contains(&(inst.material.shader, inst.material.sg_statics_key));
             // Уровень инстанса (49e): бакет ключуется им — дро рисует свой
             // диапазон (секция, уровень).
             let (lod, _) = self.frame_lods.get(i).copied().unwrap_or((0, false));
@@ -687,7 +702,7 @@ impl Renderer {
                 };
                 shadow_buckets[idx].5.push(i as u32);
             }
-            if camera_cull {
+            if camera_cull && !has_displacement {
                 let scatter_visibility = snapshot.camera_visibility.get(i).copied();
                 let outside = if inst.material.shader != 0
                     && scatter_visibility.is_some_and(|visibility| visibility != u8::MAX)
@@ -708,7 +723,7 @@ impl Renderer {
                     continue;
                 }
             }
-            if occluded_ids.contains(&inst.object_id) {
+            if !has_displacement && occluded_ids.contains(&inst.object_id) {
                 self.occl_skipped += 1;
                 continue; // окклюзирован — бакет не собираем, дро нет
             }

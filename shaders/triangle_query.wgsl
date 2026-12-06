@@ -88,6 +88,7 @@ fn rt_interpolate(a: vec4f, b: vec4f, c: vec4f, bary: vec3f) -> vec4f {
 // Ray-hit graph programs use the existing material arrays, and do not read
 // screen/depth derivatives. Each output has its own validated bounded program.
 const RT_GRAPH_REGS: u32 = 32u;
+const RT_GRAPH_MAX_INSTRUCTIONS: u32 = 512u;
 struct RtGraphContext {
     uv: vec2f,
     world: vec3f,
@@ -142,17 +143,20 @@ fn rt_data_lod(footprint: vec2f) -> f32 {
 fn rt_graph_eval(base: u32, length_slots: u32, program: u32, ctx: RtGraphContext, fallback: vec4f) -> vec4f {
     if (program == 0u || program >= length_slots) { return fallback; }
     let header = bitcast<vec4u>(proxies[base+program]);
-    if (header.x == 0u || header.x > RT_GRAPH_REGS || header.y >= header.x ||
+    if (header.x == 0u || header.x > RT_GRAPH_MAX_INSTRUCTIONS || header.y >= RT_GRAPH_REGS ||
         1u+2u*header.x > length_slots-program) { return fallback; }
     var regs: array<vec4f,32>;
     for (var index = 0u; index < header.x; index += 1u) {
         let instruction = bitcast<vec4u>(proxies[base+program+1u+index*2u]);
         let payload = proxies[base+program+2u+index*2u];
+        let opcode = instruction.x & 255u;
+        let dst = instruction.x >> 8u;
+        if dst >= RT_GRAPH_REGS { return fallback; }
         let a = regs[min(instruction.y,31u)];
         let b = regs[min(instruction.z,31u)];
         let c = regs[min(instruction.w,31u)];
         var value = vec4f(0.0);
-        switch instruction.x {
+        switch opcode {
             case 0u: { value = payload; }
             case 1u: { value = vec4f(ctx.uv,0.0,0.0); }
             case 2u: { value = vec4f(ctx.world,0.0); }
@@ -183,10 +187,13 @@ fn rt_graph_eval(base: u32, length_slots: u32, program: u32, ctx: RtGraphContext
                 if (width==4u) { value.w = regs[min(bitcast<u32>(payload.x),31u)].x; }
             }
             case 25u,26u: {
-                let layer = select(instruction.z,ctx.texture_layer,instruction.x==26u);
+                let layer = select(instruction.z,ctx.texture_layer,opcode==26u);
                 value = vec4f(1.0);
                 if (layer < textureNumLayers(rt_color_tex)) {
-                    value = textureSampleLevel(rt_color_tex,rt_material_sampler,a.xy,i32(layer),rt_color_lod(ctx.uv_footprint));
+                    let mode=bitcast<u32>(payload.y);
+                    let lod=rt_color_lod(ctx.uv_footprint);
+                    if mode==3u { value=textureSampleGrad(rt_color_tex,rt_material_sampler,a.xy,i32(layer),c.xy,regs[min(bitcast<u32>(payload.x),31u)].xy); }
+                    else {value=textureSampleLevel(rt_color_tex,rt_material_sampler,a.xy,i32(layer),select(select(lod,lod+c.x,mode==2u),c.x,mode==1u));}
                 }
             }
             case 27u: {
@@ -202,10 +209,13 @@ fn rt_graph_eval(base: u32, length_slots: u32, program: u32, ctx: RtGraphContext
             case 32u: { value=vec4f(frame.sun_color.rgb*frame.sun_dir.w,0.0); }
             case 33u: { value=vec4f(ctx.view_direction,0.0); }
             case 34u,35u: {
-                let layer=select(instruction.z,ctx.normal_layer,instruction.x==35u);
+                let layer=select(instruction.z,ctx.normal_layer,opcode==35u);
                 value=vec4f(0.5,0.5,1.0,1.0);
                 if (layer<textureNumLayers(rt_data_tex)) {
-                    value=textureSampleLevel(rt_data_tex,rt_material_sampler,a.xy,i32(layer),rt_data_lod(ctx.uv_footprint));
+                    let mode=bitcast<u32>(payload.y);
+                    let lod=rt_data_lod(ctx.uv_footprint);
+                    if mode==3u {value=textureSampleGrad(rt_data_tex,rt_material_sampler,a.xy,i32(layer),c.xy,regs[min(bitcast<u32>(payload.x),31u)].xy);}
+                    else {value=textureSampleLevel(rt_data_tex,rt_material_sampler,a.xy,i32(layer),select(select(lod,lod+c.x,mode==2u),c.x,mode==1u));}
                 }
             }
             case 36u: { value=vec4f(normalize(a.xyz*2.0-1.0),0.0); }
@@ -219,9 +229,31 @@ fn rt_graph_eval(base: u32, length_slots: u32, program: u32, ctx: RtGraphContext
             case 40u: { value=pow(a,b); }
             case 41u: { value=sqrt(a); }
             case 42u: { value=clamp(a,b,c); }
+            case 43u: {value=tan(a);}
+            case 44u: {value=exp(a);}
+            case 45u: {value=exp2(a);}
+            case 46u: {value=log(a);}
+            case 47u: {value=log2(a);}
+            case 48u: {value=inverseSqrt(a);}
+            case 49u: {value=sign(a);}
+            case 50u: {value=ceil(a);}
+            case 51u: {value=round(a);}
+            case 52u: {value=trunc(a);}
+            case 53u: {value=atan(a);}
+            case 54u: {value=asin(a);}
+            case 55u: {value=acos(a);}
+            case 56u: {value=a-b*floor(a/b);}
+            case 57u: {value=step(a,b);}
+            case 58u: {value=atan2(a,b);}
+            case 59u: {value=smoothstep(a,b,c);}
+            case 60u: {switch instruction.z {case 1u:{value=vec4f(abs(a.x));} case 2u:{value=vec4f(length(a.xy));} case 3u:{value=vec4f(length(a.xyz));} default:{value=vec4f(length(a));}}}
+            case 61u: {switch instruction.w {case 1u:{value=vec4f(abs(a.x-b.x));} case 2u:{value=vec4f(distance(a.xy,b.xy));} case 3u:{value=vec4f(distance(a.xyz,b.xyz));} default:{value=vec4f(distance(a,b));}}}
+            case 62u: {switch instruction.w {case 2u:{value=vec4f(reflect(a.xy,b.xy),0.0,0.0);} case 3u:{value=vec4f(reflect(a.xyz,b.xyz),0.0);} default:{value=reflect(a,b);}}}
+            case 63u: {value=vec4f(refract(a.xyz,b.xyz,c.x),0.0);}
+            case 64u: {let word=min(instruction.y,15u);let raw=frame.globals[word/4u][word%4u];switch instruction.z {case 1u:{value=vec4f(f32(bitcast<i32>(raw)));}case 2u:{value=vec4f(f32(bitcast<u32>(raw)));}default:{value=vec4f(raw);}}}
             default: { return fallback; }
         }
-        regs[index]=value;
+        regs[dst]=value;
     }
     var result=regs[header.y];
     for (var k = min(header.z,4u); k < 4u; k += 1u) { result[k]=0.0; }
@@ -290,46 +322,44 @@ fn rt_shade_candidate(base:u32,length_slots:u32,instance:u32,ray:Ray,
     let checker = (flags.y & 2u) != 0u;
     let hashed = (flags.y & 4u) != 0u;
     let alpha_test = pbr.z > 0.0 || hashed;
-    // Explicit LOD: no screen derivatives are valid at secondary hits.
+    // Explicit LOD: no implicit screen derivatives at secondary hits.
     if (!checker && layers.x > 0u && layers.x < textureNumLayers(rt_color_tex) && (!any_hit || alpha_test)) {
         tex = textureSampleLevel(rt_color_tex,rt_material_sampler,uv,i32(layers.x),color_lod);
     }
-    if (alpha_test) {
-        var alpha = tex.a;
-        var cutoff = pbr.z;
-        if (hashed) {
-            if (!checker && layers.x > 0u && layers.x < textureNumLayers(rt_color_tex)) {
-                alpha = textureSampleLevel(rt_color_tex,rt_material_sampler,uv,i32(layers.x),max(color_lod,ALPHA_CUT_MIP_FLOOR)).a;
-            }
-            // A fixed world-space footprint is the fallback until ray cones exist.
-            cutoff = max(1e-6,hashed_alpha_hash(floor((ro+rd*tuv.x)*32.0)));
+    var alpha = tex.a;
+    var cutoff = pbr.z;
+    if (hashed) {
+        if (!checker && layers.x > 0u && layers.x < textureNumLayers(rt_color_tex)) {
+            alpha = textureSampleLevel(rt_color_tex,rt_material_sampler,uv,i32(layers.x),max(color_lod,ALPHA_CUT_MIP_FLOOR)).a;
         }
-        alpha *= color.a;
-        if (graph_extra.x != 0u) {
-            alpha = rt_graph_eval(base,length_slots,graph_extra.x,graph_ctx,vec4f(alpha)).x;
-        }
-        if (alpha < cutoff) { return hit; }
+        cutoff = max(1e-6,hashed_alpha_hash(floor((ro+rd*tuv.x)*32.0)));
     }
+    alpha *= color.a;
+    if (alpha_test && graph_extra.x == 0u && alpha < cutoff) { return hit; }
+    if (any_hit && (!alpha_test || graph_extra.x == 0u)) {
+        hit.t = tuv.x;
+        return hit;
+    }
+
     let best = tuv.x;
-    hit.t = best;
-    if (any_hit) { return hit; }
     var gn = normalize((transpose(inv)*vec4f(cross(b.xyz-a.xyz,c.xyz-a.xyz),0.0)).xyz);
-    // Local winding is preserved by inverse transpose. Negative model
-    // scales mirror both winding and the rasterizer's front-face convention.
+    // Preserve local winding and orient shading normals against the ray.
     hit.front_face = dot(gn,rd) <= 0.0;
     if (!hit.front_face) { gn = -gn; }
-    let local_n = na.xyz*bary.x+nb.xyz*bary.y+nc.xyz*bary.z;
+    let local_n = raw_n;
     var sn = gn;
     if (dot(local_n,local_n) > 1e-12) {
-        sn = normalize((transpose(inv)*vec4f(local_n,0.0)).xyz);
+        sn = normalize(world_n);
         if (dot(sn,gn) < 0.0) { sn = -sn; }
         if (dot(sn,rd) > 0.0) { sn = gn; }
     }
-    graph_ctx.normal=sn;
-    if ((layers.y > 0u && layers.y < textureNumLayers(rt_data_tex)) || graph_extra.z!=0u || flags.z!=0u) {
+    graph_ctx.normal = sn;
+    var tn = vec3f(0.0);
+    var bn = vec3f(0.0);
+    var map_n = vec3f(0.0,0.0,1.0);
+    var has_tangent = false;
+    if ((layers.y > 0u && layers.y < textureNumLayers(rt_data_tex)) || flags.z!=0u) {
         let local_t = rt_interpolate(proxies[base+tri.x+2u],proxies[base+tri.y+2u],proxies[base+tri.z+2u],bary);
-        // Object-to-world tangent = inverse(inv_linear) * tangent.
-        // Compute via cofactor vectors (WGSL has no matrix inverse).
         let x = inv[0].xyz;
         let y = inv[1].xyz;
         let z = inv[2].xyz;
@@ -337,36 +367,62 @@ fn rt_shade_candidate(base:u32,length_slots:u32,instance:u32,ray:Ray,
         let tangent_world = vec3f(dot(cross(y,z),local_t.xyz),dot(cross(z,x),local_t.xyz),dot(cross(x,y),local_t.xyz)) * sign(det);
         let tangent = tangent_world-sn*dot(sn,tangent_world);
         if (dot(tangent,tangent) > 1e-12) {
-            let tn = normalize(tangent);
-            let bn = normalize(cross(sn,tn))*sign(local_t.w)*sign(det);
+            has_tangent = true;
+            tn = normalize(tangent);
+            bn = normalize(cross(sn,tn))*sign(local_t.w)*sign(det);
             graph_ctx.tangent=tn;
-            var map_n=vec3f(0.0,0.0,1.0);
-            if (layers.y>0u && layers.y<textureNumLayers(rt_data_tex)) { map_n=textureSampleLevel(rt_data_tex,rt_material_sampler,uv,i32(layers.y),data_lod).rgb*2.0-1.0; }
-            if (graph_extra.z!=0u) { map_n=rt_graph_eval(base,length_slots,graph_extra.z,graph_ctx,vec4f(map_n,0.0)).xyz; }
-            let mapped = tn*map_n.x+bn*map_n.y+sn*map_n.z;
-            if (dot(mapped,mapped)>1e-12 && dot(mapped,gn)>0.0 && dot(mapped,rd)<0.0) { sn = normalize(mapped); }
+            if (!any_hit && layers.y>0u && layers.y<textureNumLayers(rt_data_tex)) {
+                map_n=textureSampleLevel(rt_data_tex,rt_material_sampler,uv,i32(layers.y),data_lod).rgb*2.0-1.0;
+            }
         }
     }
+
     var albedo = mat.rgb*tex.rgb;
-    if (checker) {
-        let p = ro+rd*best;
-        let n_abs = abs(gn);
-        let uv_xy = select(p.xz,p.yz,n_abs.x>n_abs.y);
-        let xy = select(uv_xy,p.xy,n_abs.z>max(n_abs.x,n_abs.y));
-        let c0 = floor(xy.x*1.5)+floor(xy.y*1.5);
-        albedo = vec3f(select(0.32,0.85,fract(c0*0.5)<0.5));
-    }
-    albedo *= color.rgb;
-    if (graph_outputs.x != 0u) {
-        albedo = rt_graph_eval(base,length_slots,graph_outputs.x,graph_ctx,vec4f(albedo,0.0)).rgb;
-    }
     var emissive = albedo;
-    if (layers.w > 0u && layers.w < textureNumLayers(rt_color_tex)) {
-        emissive = textureSampleLevel(rt_color_tex,rt_material_sampler,uv,i32(layers.w),color_lod).rgb;
-    }
     var mr = vec2f(1.0);
-    if (layers.z > 0u && layers.z < textureNumLayers(rt_data_tex)) {
-        mr = textureSampleLevel(rt_data_tex,rt_material_sampler,uv,i32(layers.z),data_lod).gb;
+    let has_emissive_tex = layers.w > 0u && layers.w < textureNumLayers(rt_color_tex);
+    if (!any_hit) {
+        if (checker) {
+            let p = ro+rd*best;
+            let n_abs = abs(gn);
+            let uv_xy = select(p.xz,p.yz,n_abs.x>n_abs.y);
+            let xy = select(uv_xy,p.xy,n_abs.z>max(n_abs.x,n_abs.y));
+            let c0 = floor(xy.x*1.5)+floor(xy.y*1.5);
+            albedo = vec3f(select(0.32,0.85,fract(c0*0.5)<0.5));
+        }
+        albedo *= color.rgb;
+        emissive = albedo;
+        if (has_emissive_tex) {
+            emissive = textureSampleLevel(rt_color_tex,rt_material_sampler,uv,i32(layers.w),color_lod).rgb;
+        }
+        if (layers.z > 0u && layers.z < textureNumLayers(rt_data_tex)) {
+            mr = textureSampleLevel(rt_data_tex,rt_material_sampler,uv,i32(layers.z),data_lod).gb;
+        }
+    }
+    let programs = array<u32,8>(graph_extra.x,graph_extra.z,graph_outputs.x,
+        graph_outputs.y,graph_outputs.z,graph_outputs.w,graph_extra.w,graph_custom.x);
+    var values = array<vec4f,8>(vec4f(alpha),vec4f(map_n,0.0),vec4f(albedo,0.0),
+        vec4f(pbr.x*mr.x),vec4f(mat.w*mr.y),vec4f(emissive*ext.x,0.0),vec4f(0.0),vec4f(0.0));
+    // Keep a single interpreter call site. GPU drivers otherwise inline the
+    // complete instruction switch independently for every surface output.
+    let output_count = select(8u,1u,any_hit);
+    for (var output=0u; output<output_count; output+=1u) {
+        if (output==0u && !alpha_test) { continue; }
+        if (output==1u && !has_tangent) { continue; }
+        if (output==5u && (!has_emissive_tex || graph_extra.y!=0u)) {
+            values[output]=vec4f(values[2].rgb*ext.x,0.0);
+        }
+        if (programs[output]!=0u) {
+            values[output]=rt_graph_eval(base,length_slots,programs[output],graph_ctx,values[output]);
+        }
+        if (output==0u && values[output].x<cutoff) { return hit; }
+    }
+    hit.t = best;
+    if (any_hit) { return hit; }
+    if (has_tangent) {
+        map_n=values[1].xyz;
+        let mapped = tn*map_n.x+bn*map_n.y+sn*map_n.z;
+        if (dot(mapped,mapped)>1e-12 && dot(mapped,gn)>0.0 && dot(mapped,rd)<0.0) { sn = normalize(mapped); }
     }
     hit.normal = sn;
     hit.geometric_normal = gn;
@@ -374,22 +430,14 @@ fn rt_shade_candidate(base:u32,length_slots:u32,instance:u32,ray:Ray,
     hit.uv = uv;
     hit.object_id = vec2u(instance_info.w,flags.x);
     hit.primitive = tri.w;
-    hit.albedo = albedo;
-    hit.emissive = emissive*ext.x;
-    if (graph_extra.y != 0u) { hit.emissive = albedo*ext.x; }
-    if (graph_outputs.w != 0u) {
-        hit.emissive = rt_graph_eval(base,length_slots,graph_outputs.w,graph_ctx,vec4f(hit.emissive,0.0)).rgb;
-    }
-    var roughness = pbr.x*mr.x;
-    var metallic = mat.w*mr.y;
-    if (graph_outputs.y != 0u) { roughness = rt_graph_eval(base,length_slots,graph_outputs.y,graph_ctx,vec4f(roughness)).x; }
-    if (graph_outputs.z != 0u) { metallic = rt_graph_eval(base,length_slots,graph_outputs.z,graph_ctx,vec4f(metallic)).x; }
-    hit.roughness = clamp(roughness,0.0,1.0);
-    hit.metallic = clamp(metallic,0.0,1.0);
+    hit.albedo = values[2].rgb;
+    hit.emissive = values[5].rgb;
+    hit.roughness = clamp(values[3].x,0.0,1.0);
+    hit.metallic = clamp(values[4].x,0.0,1.0);
     hit.transmission = ext.y;
     hit.ior = pbr.y;
-    hit.shading_model=rt_graph_eval(base,length_slots,graph_extra.w,graph_ctx,vec4f(0.0)).x;
-    hit.custom_diffuse=rt_graph_eval(base,length_slots,graph_custom.x,graph_ctx,vec4f(0.0)).rgb;
+    hit.shading_model=values[6].x;
+    hit.custom_diffuse=values[7].rgb;
     hit.cone_width=max(0.0,ray.cone_width+ray.cone_spread*best*length(rd));
     hit.cone_spread=ray.cone_spread;
 

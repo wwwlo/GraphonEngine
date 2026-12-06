@@ -2219,3 +2219,57 @@ fn sg42f_structure_key() {
     g.params[0].array_defaults = vec![1.0, 2.0, 3.0, 4.0, 5.0];
     assert_ne!(base, g.structure_key(), "count структурен");
 }
+
+#[test]
+fn static_params_do_not_shift_uniform_rows() {
+    let mut g = ShaderGraph::new_surface("static and dynamic parameter layout");
+    let param = |name: &str, value: f32, is_static: bool| SgParam {
+        name: name.into(),
+        default: SgParamValue::Scalar(value),
+        is_static,
+        exposed: true,
+        options: None,
+        range: None,
+        desc: None,
+        sampler: None,
+        count: None,
+        array_defaults: vec![],
+    };
+    g.params = vec![
+        param("a_static", 7.0, true),
+        param("b_dynamic", 0.25, false),
+        param("c_static", 9.0, true),
+        param("d_dynamic", 0.75, false),
+    ];
+    g.nodes.push(n(
+        2,
+        0.0,
+        0.0,
+        SgNodeKind::ParamScalar {
+            name: "b_dynamic".into(),
+        },
+    ));
+    g.nodes.push(n(
+        3,
+        0.0,
+        0.0,
+        SgNodeKind::ParamScalar {
+            name: "d_dynamic".into(),
+        },
+    ));
+    g.edges.extend([e(2, 0, 1, 1), e(3, 0, 1, 2)]);
+    let (page, _, key) = params_page(&g, &mut |_| None, &BTreeMap::new());
+    assert_eq!(page[0], 0.25);
+    assert_eq!(page[4], 0.75);
+    assert_eq!(page[8], 0.0);
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("sg_params.data[0].x"));
+    assert!(src.contains("sg_params.data[1].x"));
+    let (_, _, static_override_key) = params_page(
+        &g,
+        &mut |_| None,
+        &BTreeMap::from([("a_static".into(), SgParamValue::Scalar(2.0))]),
+    );
+    assert_eq!(key, static_override_key);
+}

@@ -83,12 +83,40 @@ fn test_triangles() {
 
 fn ray_graph(params_key: u64, gain: f32, masked: bool) -> graphon_render::snapshot::SgFrameGraph {
     use graphon_render::shader_graph::{
-        self, SgEdge, SgNode, SgNodeKind as K, SgParam, SgParamValue, ShaderGraph,
+        self, SgEdge, SgFnPin, SgMipMode, SgNode, SgNodeKind as K, SgParam, SgParamValue,
+        SgTexture, ShaderGraph,
     };
     let mut graph = ShaderGraph::new_surface("Triangle ray material");
     graph.params.push(SgParam {
         name: "gain".into(),
         default: SgParamValue::Scalar(0.5),
+        is_static: false,
+        exposed: true,
+        options: None,
+        range: None,
+        desc: None,
+        sampler: None,
+        count: None,
+        array_defaults: vec![],
+    });
+    graph.params.push(SgParam {
+        name: "aaa_static".into(),
+        default: SgParamValue::Scalar(1.0),
+        is_static: true,
+        exposed: true,
+        options: None,
+        range: None,
+        desc: None,
+        sampler: None,
+        count: None,
+        array_defaults: vec![],
+    });
+    graph.params.push(SgParam {
+        name: "mip_tex".into(),
+        default: SgParamValue::Texture(SgTexture {
+            path: "fixture".into(),
+            ..Default::default()
+        }),
         is_static: false,
         exposed: true,
         options: None,
@@ -134,14 +162,67 @@ fn ray_graph(params_key: u64, gain: f32, masked: bool) -> graphon_render::snapsh
         node(
             10,
             K::BakedTexture {
-                layer: 1,
+                layer: 2,
                 clamp: false,
-                mip: Default::default(),
+                mip: SgMipMode::Lod,
                 sampler: None,
                 ty: Default::default(),
                 space: Default::default(),
             },
         );
+    }
+    node(
+        100,
+        K::FunctionCall {
+            name: "RT test identity".into(),
+            uid: 991,
+            path: "fixture/identity.gsf".into(),
+            args: vec![SgFnPin {
+                name: "c".into(),
+                ty: "vec3f".into(),
+                default: "vec3f(0.0)".into(),
+            }],
+            rets: vec![SgFnPin {
+                name: "out".into(),
+                ty: "vec3f".into(),
+                default: String::new(),
+            }],
+        },
+    );
+    node(
+        101,
+        K::ParamTexture {
+            name: "mip_tex".into(),
+            clamp: false,
+            mip: if gain < 0.7 {
+                SgMipMode::Gradient
+            } else {
+                SgMipMode::Bias
+            },
+        },
+    );
+    node(102, K::Multiply);
+    node(
+        103,
+        K::ParamScalar {
+            name: "aaa_static".into(),
+        },
+    );
+    node(104, K::Multiply);
+    // A long dependency chain exceeds the old 32-instruction budget but
+    // needs very few live registers. Paired negations preserve exact results.
+    for id in 20..100 {
+        node(id, K::OneMinus);
+    }
+    for n in &mut graph.nodes {
+        if n.id == 101 {
+            n.defaults.insert("ddx".into(), "vec2f(1.0, 0.0)".into());
+            n.defaults.insert("ddy".into(), "vec2f(0.0, 1.0)".into());
+            n.defaults.insert("bias".into(), "1.0".into());
+        }
+        if n.id == 10 {
+            n.defaults.insert("lod".into(), "1.0".into());
+        }
     }
     let mut edge = |from_node, from_port, to_node, to_port| {
         graph.edges.push(SgEdge {
@@ -157,7 +238,16 @@ fn ray_graph(params_key: u64, gain: f32, masked: bool) -> graphon_render::snapsh
     edge(4, 0, 5, 2);
     edge(5, 0, 7, 0);
     edge(6, 0, 7, 1);
-    edge(7, 0, 1, 0);
+    edge(7, 0, 20, 0);
+    for id in 20..99 {
+        edge(id, 0, id + 1, 0);
+    }
+    edge(99, 0, 100, 0);
+    edge(100, 0, 102, 0);
+    edge(101, 0, 102, 1);
+    edge(102, 0, 104, 0);
+    edge(103, 0, 104, 1);
+    edge(104, 0, 1, 0);
     edge(6, 0, 1, 1);
     edge(8, 0, 1, 2);
     edge(9, 0, 1, 3);
@@ -168,7 +258,11 @@ fn ray_graph(params_key: u64, gain: f32, masked: bool) -> graphon_render::snapsh
         edge(10, 1, 1, 6);
     }
     let overrides = std::collections::BTreeMap::from([("gain".into(), SgParamValue::Scalar(gain))]);
-    let (params_page, _, _) = shader_graph::params_page(&graph, &mut |_| None, &overrides);
+    let (params_page, _, _) = shader_graph::params_page(
+        &graph,
+        &mut |path| (path == "fixture").then_some((0, false)),
+        &overrides,
+    );
     graphon_render::snapshot::SgFrameGraph {
         uid: if masked { 102 } else { 101 },
         graph,
@@ -371,6 +465,39 @@ pub(super) fn fixture(
         Vec3::ONE,
         true,
     );
+    use graphon_render::shader_graph::{SgEdge, SgNode, SgNodeKind as K, ShaderGraph};
+    let mut function = ShaderGraph::new_function("RT test identity");
+    function.nodes.push(SgNode::new(
+        2,
+        [0.0; 2],
+        K::FunctionInput {
+            name: "c".into(),
+            ty: "vec3f".into(),
+            default: "vec3f(0.0)".into(),
+        },
+    ));
+    function.nodes.push(SgNode::new(3, [0.0; 2], K::Abs));
+    function.edges.extend([
+        SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 3,
+            to_port: 0,
+        },
+        SgEdge {
+            from_node: 3,
+            from_port: 0,
+            to_node: 1,
+            to_port: 0,
+        },
+    ]);
+    snapshot
+        .fn_graphs
+        .push(graphon_render::snapshot::SgFnGraph {
+            uid: 991,
+            path: "fixture/identity.gsf".into(),
+            graph: function,
+        });
     snapshot.surface_graphs = vec![
         ray_graph(11, 0.5, false),
         ray_graph(12, 0.8, false),
@@ -494,14 +621,14 @@ pub(super) fn fixture(
         mapped_at_creation: false,
     });
     let extent = wgpu::Extent3d {
-        width: 1,
-        height: 1,
-        depth_or_array_layers: 2,
+        width: 2,
+        height: 2,
+        depth_or_array_layers: 3,
     };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("triangle alpha mask layers"),
         size: extent,
-        mip_level_count: 1,
+        mip_level_count: 2,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
@@ -510,13 +637,37 @@ pub(super) fn fixture(
     });
     queue.write_texture(
         texture.as_image_copy(),
-        &[255, 255, 255, 255, 255, 255, 255, 0],
+        &[
+            [0, 0, 0, 255].repeat(4),
+            [255, 255, 255, 0].repeat(4),
+            [255, 255, 255, 255].repeat(4),
+        ]
+        .concat(),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(8),
+            rows_per_image: Some(2),
+        },
+        extent,
+    );
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 1,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &[255, 255, 255, 255, 255, 255, 255, 0, 255, 255, 255, 0],
         wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(4),
             rows_per_image: Some(1),
         },
-        extent,
+        wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 3,
+        },
     );
     let view = texture.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -626,7 +777,7 @@ pub(super) fn fixture(
     }
     drop(mapped);
     read.unmap();
-    println!("Triangle BLAS/TLAS GPU: 23/23 PASS (GPU bounds refit, range, transforms, alpha, sections, shared edges, graph normals/custom lighting, skin/morph, cone LOD)");
+    println!("Triangle BLAS/TLAS GPU: 23/23 PASS (GPU bounds refit, range, transforms, alpha, sections, shared edges, long graph/GSF/static params/explicit LOD-Grad-Bias, normals/custom lighting, skin/morph, cone LOD)");
 }
 
 // Readback is deliberately limited to this fixture, not the live RT path.
