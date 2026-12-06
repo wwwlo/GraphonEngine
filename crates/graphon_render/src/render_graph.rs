@@ -555,6 +555,34 @@ fn build_topology() -> Topology {
             internal: true,
         },
         ResourceNode {
+            id: "gi_sh_filtered_0",
+            title: "GI SH filtered L00 (opt-in)",
+            format: "RGBA16F",
+            size_hint: "¼ полный",
+            internal: true,
+        },
+        ResourceNode {
+            id: "gi_sh_filtered_y",
+            title: "GI SH filtered L1 Y (opt-in)",
+            format: "RGBA16F",
+            size_hint: "¼ полный",
+            internal: true,
+        },
+        ResourceNode {
+            id: "gi_sh_filtered_z",
+            title: "GI SH filtered L1 Z (opt-in)",
+            format: "RGBA16F",
+            size_hint: "¼ полный",
+            internal: true,
+        },
+        ResourceNode {
+            id: "gi_sh_filtered_x",
+            title: "GI SH filtered L1 X (opt-in)",
+            format: "RGBA16F",
+            size_hint: "¼ полный",
+            internal: true,
+        },
+        ResourceNode {
             id: "gi_applied",
             title: "Сцена + GI",
             format: "RGBA16F",
@@ -1094,6 +1122,15 @@ fn build_topology() -> Topology {
         "gi_sh_geometry_history",
     ] {
         r(&mut topo, "gi_trace", res, EdgeKind::PrevFrame);
+        w(&mut topo, "gi_trace", res);
+    }
+    // Spatial reads committed History within gi_trace, then writes Filtered.
+    for res in [
+        "gi_sh_filtered_0",
+        "gi_sh_filtered_y",
+        "gi_sh_filtered_z",
+        "gi_sh_filtered_x",
+    ] {
         w(&mut topo, "gi_trace", res);
     }
     r(&mut topo, "gi_trace", "velocity", EdgeKind::SameFrame);

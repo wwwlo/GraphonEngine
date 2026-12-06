@@ -37,6 +37,7 @@ use bgl_specs::*;
 
 pub(crate) mod decal_graph;
 pub mod directional_sh;
+pub mod directional_sh_spatial;
 mod directional_sh_temporal;
 mod ensure;
 mod frame_init;

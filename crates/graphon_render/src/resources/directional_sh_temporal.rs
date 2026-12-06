@@ -12,6 +12,7 @@ pub(crate) struct ShTemporal {
     geometry_current: Texture,
     geometry_current_view: TextureView,
     geometry_history: Texture,
+    pub(crate) spatial: super::directional_sh_spatial::ShSpatial,
 }
 
 impl ShTemporal {
@@ -111,6 +112,8 @@ impl ShTemporal {
             &[Some(frame_layout), Some(&layout)],
             Some(GEOMETRY_FORMAT),
         );
+        let spatial =
+            super::directional_sh_spatial::ShSpatial::new(device, sh, &geometry_history_view);
         Ok(Self {
             params,
             group,
@@ -118,6 +121,7 @@ impl ShTemporal {
             geometry_current,
             geometry_current_view,
             geometry_history,
+            spatial,
         })
     }
 
@@ -128,8 +132,8 @@ impl ShTemporal {
         frame_group: &BindGroup,
         stamp: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
-        // Filtered serves as temporal scratch until stage 5; History is
-        // the persistent, unfiltered temporal result available to that stage.
+        // Filtered is temporary scratch for this draw. Commit the unfiltered
+        // result to History before spatial filtering overwrites Filtered.
         let [a, b, c, d] = sh
             .set(DirectionalShSet::Filtered)
             .attachments(wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));

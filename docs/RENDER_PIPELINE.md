@@ -769,3 +769,43 @@ GPU-профайлер имеет отдельный timestamp `gi SH temporal` 
 Приёмка: `cargo run -p graphon_app --bin directional_sh_trace_smoke`
 (статическое накопление, камера/объекты, disocclusion, reset и режимы);
 `cargo test -p graphon_render --lib directional_sh`, WGSL validation.
+
+
+## Directional SH GI — этап 5 (Spatial Cross-Bilateral Filtering)
+
+После temporal resolve и копии в History стадия `gi_trace` выполняет
+`gi_sh_spatial.wgsl::fs_gi_sh_spatial` (GPU timestamp `gi SH spatial`).
+Один fullscreen draw с четырьмя RGBA16Float MRT в GI-разрешении.
+Входы: четыре текстуры History и `gi_sh_geometry_history` того же кадра;
+выходы: `gi_sh_filtered_0/y/z/x`. Никаких чтений full-res GBuffer или
+новых текстур. History сохраняется **нефильтрованной**, чтобы пространственный
+blur не накапливался во времени. Filtered временно используется temporal
+как scratch и только после commit перезаписывается итогом фильтра.
+
+- 3×3, до девяти текселей, гауссово-подобное ядро [1 2 1; 2 4 2; 1 2 1]/4.
+- Тап отбрасывается при несовпадении mask/id, отсутствии геометрии,
+  невалидной SH, разнице линейных глубин >= max(0.06 м, 4% глубины центра)
+  или cos нормалей <=0.85. Остальные получают плавные depth/normal веса.
+  За границей текстуры тапы пропускаются (без дублирования края).
+- Вес соседа умножается на mix(0.25, 1, confidence). Вес центра
+  1+2*confidence; итоговая сила mix(1, 0.35, confidence). Сходимость
+  temporal уменьшает пространственное размытие, fresh/disocclusion
+  получают более сильную поддержку. Все четыре полосы и RGB-каналы
+  используют одни и те же нормированные веса; отрицательные SH сохраняются.
+- L00.a (эффективный N), L1Y.a (confidence) сохраняются от центра:
+  spatial не симулирует дополнительные temporal-сэмплы.
+  Invalid/sky возвращает прозрачный ноль, изолированный центр — без изменений.
+  Общая проверка конечности и N/confidence вынесена в `gi_sh_mrt.wgsl`.
+- Проход выполняется и при выключенном temporal accumulation (свежий
+  History после commit), только в opt-in directional режиме. RGB/APV/Webray
+  не запускают его. Дополнительная VRAM для текстур: 0; полный SH-набор
+  128 Б/GI-тексель (15.82 МиБ на 1920×1080).
+- Фильтр консервативен к тонким/наклонным поверхностям; shading normal
+  из temporal metadata может уменьшать поддержку на normal maps.
+  Полноразмерное edge-aware восстановление и применение SH к PBR
+  остаются этапом 6. RGB compatibility не меняется.
+
+Приёмка: `cargo run -p graphon_app --bin directional_sh_trace_smoke`.
+Синтетический GPU-тест проверяет 12 случаев, веса четырёх знаковых полос,
+сохранение history побайтно и метаданных центра. Полный кадр проверяет,
+что Filtered отличается от History без NaN и сохраняет валидность/счётчик.

@@ -60,6 +60,8 @@ pub fn run_trace(ctx: &mut FrameContext) {
             temporal.resolve(ctx.encoder, sh, ctx.resources.frame_group(), stamp);
             ctx.note_pass("gi SH history copy");
             temporal.commit_history(ctx.encoder, sh);
+            let stamp = ctx.gpu_stamp("gi SH spatial");
+            temporal.spatial.resolve(ctx.encoder, sh, stamp);
         }
     } else {
         fullscreen_draw(

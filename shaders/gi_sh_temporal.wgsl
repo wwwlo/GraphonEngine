@@ -3,7 +3,6 @@
 #import "common.wgsl"
 #import "gi_sh_mrt.wgsl"
 
-const SH_HISTORY_MAX: f32 = 32.0;
 const SH_HISTORY_NORMAL_MIN: f32 = 0.85;
 const SH_HISTORY_DEPTH_REL: f32 = 0.025;
 const SH_HISTORY_DEPTH_ABS: f32 = 0.04;
@@ -46,15 +45,6 @@ fn load_current(p: vec2i) -> GiShMrt {
 fn load_history(p: vec2i) -> GiShMrt {
     return GiShMrt(textureLoad(history_l00, p, 0), textureLoad(history_y, p, 0),
         textureLoad(history_z, p, 0), textureLoad(history_x, p, 0));
-}
-
-fn valid_sh(s: GiShMrt) -> bool {
-    return s.l00.a >= 1.0 && s.l00.a <= SH_HISTORY_MAX
-        && all(abs(s.l00) <= vec4f(65504.0))
-        && all(abs(s.l1_y) <= vec4f(65504.0))
-        && all(abs(s.l1_z) <= vec4f(65504.0))
-        && all(abs(s.l1_x) <= vec4f(65504.0))
-        && s.l1_y.a >= 0.0 && s.l1_y.a <= 1.0;
 }
 
 fn inside(p: vec2i, dims: vec2i) -> bool {
@@ -108,7 +98,7 @@ fn fs_gi_sh_temporal(in: VsOut) -> TemporalOut {
     let dims = vec2i(textureDimensions(current_l00));
     let p = clamp(vec2i(in.uv * vec2f(dims)), vec2i(0), dims - 1);
     let current = load_current(p);
-    if !valid_sh(current) { return empty; }
+    if !gi_sh_valid(current) { return empty; }
     let full = vec2i(textureDimensions(g_depth));
     let px = surface_pixel(p, dims, full);
     let d = textureLoad(g_depth, px, 0);
@@ -167,7 +157,7 @@ fn fs_gi_sh_temporal(in: VsOut) -> TemporalOut {
     }
     if best.x < 0 { return fresh; }
     let previous = load_history(best);
-    if !valid_sh(previous) { return fresh; }
+    if !gi_sh_valid(previous) { return fresh; }
     let energy_scale = history_energy_scale(p, dims, full, depth, normal, mask, current, previous);
     // Adapt the effective history length to motion and radiance changes.
     // Small camera motion still accumulates; rapid motion forgets faster.

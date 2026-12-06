@@ -215,6 +215,278 @@ fn check_sh(planes: &[Vec<[f32; 4]>; 4]) {
     println!("SH samples: valid={valid}, background={invalid}, signed={signed}, projected RGB channels={tested}");
 }
 
+// The synthetic fixture runs the production spatial pipeline, not a CPU
+// approximation. All source values are exactly representable in FP16.
+fn half_bits(v: f32) -> u16 {
+    if v.is_nan() {
+        return 0x7e00;
+    }
+    if v == 0.0 {
+        return 0;
+    }
+    let b = v.to_bits();
+    let exponent = ((b >> 23) & 255) - 112;
+    assert!((1..31).contains(&exponent) && b & 0x1fff == 0);
+    (((b >> 16) & 0x8000) | (exponent << 10) | ((b >> 13) & 1023)) as u16
+}
+
+fn upload(queue: &Queue, tex: &Texture, stride: u32, bytes: &[u8]) {
+    queue.write_texture(
+        tex.as_image_copy(),
+        bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(tex.width() * stride),
+            rows_per_image: Some(tex.height()),
+        },
+        wgpu::Extent3d {
+            width: tex.width(),
+            height: tex.height(),
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+fn coefficients(v: f32) -> [[f32; 3]; 4] {
+    [
+        [v, v * 0.5, v * 0.25],
+        [-v * 0.5, v * 0.25, -v * 0.125],
+        [v * 0.25, -v * 0.5, v * 0.125],
+        [-v * 0.125, -v * 0.25, v * 0.5],
+    ]
+}
+
+#[derive(Clone, Copy)]
+enum SpatialCase {
+    Smooth,
+    Converged,
+    IdEdge,
+    DepthEdge,
+    NormalEdge,
+    InvalidTap,
+    NanTap,
+    SkyCenter,
+    InvalidCenter,
+    Constant,
+    Corner,
+    LowConfidenceTaps,
+}
+
+fn spatial_fixture(device: &Device, queue: &Queue) {
+    use graphon_render::resources::directional_sh::{
+        DirectionalShResources, DirectionalShSet as Set,
+    };
+    use graphon_render::resources::directional_sh_spatial::ShSpatial;
+    use SpatialCase::*;
+    let sh = DirectionalShResources::new(device, (20, 20)).unwrap();
+    let extent = wgpu::Extent3d {
+        width: 5,
+        height: 5,
+        depth_or_array_layers: 1,
+    };
+    let geometry = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("SH spatial fixture geometry"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba32Uint,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let filter = ShSpatial::new(device, &sh, &geometry.create_view(&Default::default()));
+    let mut low = 0.0;
+    for (name, case) in [
+        ("compatible taps", Smooth),
+        ("high center confidence", Converged),
+        ("object ID boundary", IdEdge),
+        ("depth discontinuity", DepthEdge),
+        ("normal discontinuity", NormalEdge),
+        ("invalid tap geometry", InvalidTap),
+        ("nonfinite SH tap", NanTap),
+        ("background center", SkyCenter),
+        ("nonfinite SH center", InvalidCenter),
+        ("constant field", Constant),
+        ("screen corner", Corner),
+        ("low tap confidence", LowConfidenceTaps),
+    ] {
+        let center_index = if matches!(case, Corner) { 0 } else { 12 };
+        let center_conf = if matches!(case, Converged) {
+            1.0
+        } else {
+            0.125
+        };
+        let center_count = if matches!(case, Converged) { 8.0 } else { 1.0 };
+        let mut planes: [Vec<u8>; 4] = std::array::from_fn(|_| Vec::new());
+        let mut surface_bytes = Vec::new();
+        for index in 0..25 {
+            let center = index == center_index;
+            let v = if center || matches!(case, Constant) {
+                2.0
+            } else {
+                8.0
+            };
+            let mut bands = coefficients(v);
+            if (!center && matches!(case, NanTap)) || (center && matches!(case, InvalidCenter)) {
+                bands[2][1] = f32::NAN;
+            }
+            let count = if center {
+                center_count
+            } else if matches!(case, LowConfidenceTaps) {
+                1.0
+            } else {
+                8.0
+            };
+            let confidence = if center {
+                center_conf
+            } else if matches!(case, LowConfidenceTaps) {
+                0.125
+            } else {
+                1.0
+            };
+            for (i, band) in bands.iter().enumerate() {
+                let alpha = match i {
+                    0 => count,
+                    1 => confidence,
+                    _ => 0.0,
+                };
+                for v in band.iter().copied().chain([alpha]) {
+                    planes[i].extend_from_slice(&half_bits(v).to_ne_bytes());
+                }
+            }
+            let depth: f32 = if !center && matches!(case, DepthEdge) {
+                6.0
+            } else {
+                3.0
+            };
+            let normal: u32 = if !center && matches!(case, NormalEdge) {
+                0x8000ffff
+            } else {
+                0x80008000
+            };
+            let mask: u32 = if !center && matches!(case, IdEdge) {
+                42
+            } else {
+                17
+            };
+            let status: u32 = if (!center && matches!(case, InvalidTap))
+                || (center && matches!(case, SkyCenter))
+            {
+                0
+            } else {
+                1
+            };
+            for v in [depth.to_bits(), normal, mask, status] {
+                surface_bytes.extend_from_slice(&v.to_ne_bytes());
+            }
+        }
+        upload(queue, &geometry, 16, &surface_bytes);
+        for (tex, data) in sh.set(Set::History).textures().iter().zip(&planes) {
+            upload(queue, tex, 8, data);
+        }
+        let mut encoder = device.create_command_encoder(&Default::default());
+        filter.resolve(&mut encoder, &sh, None);
+        queue.submit([encoder.finish()]);
+        let output = sh
+            .set(Set::Filtered)
+            .textures()
+            .each_ref()
+            .map(|t| read_half(device, queue, t));
+        // A spatial resolve must never mutate temporal history, even on NaN.
+        for (tex, data) in sh.set(Set::History).textures().iter().zip(&planes) {
+            assert_eq!(
+                read_bytes(device, queue, tex, 8),
+                *data,
+                "history changed: {name}"
+            );
+        }
+        let c = output.each_ref().map(|p| p[center_index]);
+        assert!(
+            output.iter().flatten().flatten().all(|v| v.is_finite()),
+            "{name}: nonfinite output"
+        );
+        if matches!(case, SkyCenter | InvalidCenter) {
+            assert_eq!(c, [[0.0; 4]; 4], "{name}");
+        } else {
+            assert_eq!(
+                [c[0][3], c[1][3], c[2][3], c[3][3]],
+                [center_count, center_conf, 0.0, 0.0]
+            );
+            let support = match case {
+                Corner => 1.25,
+                LowConfidenceTaps => 3.0 * (0.25 + 0.75 * 0.125),
+                _ => 3.0,
+            };
+            let weight = 1.0 + 2.0 * center_conf;
+            let strength = 1.0 - 0.65 * center_conf;
+            let expected = match case {
+                Smooth | Converged | Corner | LowConfidenceTaps => {
+                    2.0 + strength * 6.0 * support / (weight + support)
+                }
+                _ => 2.0,
+            };
+            for (actual, want) in c.iter().zip(coefficients(expected)) {
+                for (value, wanted) in actual[..3].iter().zip(want) {
+                    assert!(
+                        (*value - wanted).abs() < 0.005,
+                        "{name}: {value} != {wanted}"
+                    );
+                }
+            }
+            if matches!(case, Smooth) {
+                low = c[0][0];
+            }
+            if matches!(case, Converged | LowConfidenceTaps) {
+                assert!(c[0][0] < low, "{name}: confidence must reduce smoothing");
+            }
+            if matches!(case, Constant) {
+                for (i, plane) in output.iter().enumerate() {
+                    assert!(plane.iter().all(|v| v[..3] == coefficients(2.0)[i]));
+                }
+            }
+        }
+        println!("spatial {name}: PASS (center L00={:.4})", c[0][0]);
+    }
+    println!("Directional SH spatial synthetic GPU: 12/12 passed");
+}
+
+fn check_spatial_scene(device: &Device, queue: &Queue, renderer: &Renderer) {
+    let labels = ["0", "y", "z", "x"];
+    let mut changed = 0;
+    for suffix in labels {
+        let (source, _, _) = renderer
+            .readback_source(&format!("gi_sh_history_{suffix}"))
+            .unwrap();
+        let (target, _, _) = renderer
+            .readback_source(&format!("gi_sh_filtered_{suffix}"))
+            .unwrap();
+        assert_eq!(
+            (source.width(), source.height()),
+            (target.width(), target.height())
+        );
+        let history = read_half(device, queue, &source);
+        let filtered = read_half(device, queue, &target);
+        for (a, b) in history.iter().zip(&filtered) {
+            assert!(b.iter().all(|v| v.is_finite()));
+            assert_eq!(
+                a[3], b[3],
+                "filter must not inflate temporal count/confidence"
+            );
+            if suffix == "0" && a[3] == 0.0 {
+                assert_eq!(*b, [0.0; 4]);
+            }
+            if a[..3] != b[..3] {
+                changed += 1;
+            }
+        }
+    }
+    assert!(
+        changed > 100,
+        "spatial pass must actually filter the scene: {changed}"
+    );
+    println!("spatial full scene: {changed} coefficient texels changed, metadata preserved");
+}
+
 fn main() {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -228,6 +500,7 @@ fn main() {
         ..Default::default()
     }))
     .expect("GPU device");
+    spatial_fixture(&device, &queue);
     let mut renderer = Renderer::new(&device, FORMAT, SIZE, 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("SH trace smoke output"),
@@ -275,6 +548,8 @@ fn main() {
     check_sh(&second);
     assert_ne!(first, second, "directions must change with time");
     check_history_fresh(&device, &queue, &renderer);
+
+    check_spatial_scene(&device, &queue, &renderer);
 
     // Stage 4: accumulation disabled above still refreshes the geometry
     // and SH history. Enabling must start from a clean sample count.
@@ -379,5 +654,5 @@ fn main() {
     world.gi_mode = GiMode::Off;
     render(&mut renderer, &world, DebugView::Final);
     assert!(renderer.readback_source(LABELS[0]).is_none(), "GI off");
-    println!("Directional SH trace + temporal GPU smoke: PASS");
+    println!("Directional SH trace + temporal + spatial GPU smoke: PASS");
 }

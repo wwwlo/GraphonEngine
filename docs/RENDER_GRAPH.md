@@ -101,3 +101,10 @@ RGB-таргета `gi` и таймстамп GI не меняются.
 и geometry-history связаны с той же стадией через PrevFrame. Новая
 стадия в default_stages не добавляется. Внутренний scratch не имеет
 внешних потребителей до этапа 5.
+
+
+Этап 5 Directional SH: после копии temporal history в той же стадии
+`gi_trace` выполняется `gi SH spatial` (4 MRT). Читает текущие History
+и geometry-history, пишет `gi_sh_filtered_0/y/z/x` в ¼ полного размера.
+Эти opt-in выходы добавлены в топологию и доступны через readback.
+Внешние потребители появятся на этапе 6; порядок default_stages неизменен.
