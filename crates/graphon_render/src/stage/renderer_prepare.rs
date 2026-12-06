@@ -931,7 +931,7 @@ impl Renderer {
                 light.color.x,
                 light.color.y,
                 light.color.z,
-                0.0,
+                light.contact[0],
             ]);
             // Прожектор (36b): ось + косинусы конусов. Внутренний конус
             // строго меньше внешнего (клампы) — smoothstep шейдера требует
@@ -951,7 +951,7 @@ impl Renderer {
                 cos_outer,
                 cos_inner,
                 shadow_tile,
-                0.0,
+                light.contact[1],
             ]);
         }
         // ВРЕМЕННАЯ диагностика: дамп буфера огней/кластеров.

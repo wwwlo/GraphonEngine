@@ -22,3 +22,18 @@ contact:
 ## Этап 3
 
 Отдельные RG32Float MIN/MAX пирамиды для opaque depth (contact) и merged depth (SSR). Пустые ячейки имеют min > max; power-of-two padding сохраняет края нечётных размеров. GTAO/occlusion MIN pyramid не меняется. Иерархический обход пропускает непересекающиеся интервалы, спускается до mip 0 и уточняет slab hit; короткие лучи или hierarchical: false используют DDA. Сборка пирамид выполняется перед потребителями, только при активном эффекте. GPU-проверка и замеры ещё необходимы.
+
+## Этап 4
+GPU выбирает до четырёх point/spot lights на пиксель из текущего clustered light list, используя оценку прямого вклада, конус и радиус; при равенстве — меньший индекс. RGBA16Uint хранит (индекс+1, UNORM8 visibility) в каждом канале. Lookup по индексу, не по рангу, невыбранные источники получают 1. Маска не переиспользуется между кадрами. В built-in deferred и SSS учитывается MIN с атласом источника, даже без солнца.
+
+```yaml
+# In settings.shadows.contact, besides stage 1 parameters:
+hierarchical: true
+max_local_lights: 4
+local_overrides:
+  - id: 42
+    strength: 0.5
+    length_scale: 2.0
+```
+
+ID — стабильный ID ноды света; до восьми индивидуальных переопределений; нулевой strength отключает контактные тени света. cast_shadows должен быть true. Все остальные источники наследуют глобальные параметры. Forward/custom SG остаются этапами 5/7; Area Light отсутствует в текущей модели источников. Независимая temporal-история — этап 6. GPU smoke не подтверждён.

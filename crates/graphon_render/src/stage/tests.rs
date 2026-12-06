@@ -610,6 +610,7 @@ mod pt_scene_tests {
             radius: 0.3,
             spot: None,
             cast_shadows: true,
+            contact: [1.0, 1.0],
         }];
         let mut f = snap_with_cube(Mat4::IDENTITY);
         f.lights = vec![LightSnapshot {
@@ -709,6 +710,7 @@ mod pt_scene_tests {
             radius: 0.3,
             spot: None,
             cast_shadows: true,
+            contact: [1.0, 1.0],
         }];
         let mut g = snap_with_cube(Mat4::IDENTITY);
         g.lights = vec![LightSnapshot {
@@ -795,6 +797,7 @@ mod pt_scene_tests {
             radius: r,
             spot: None,
             cast_shadows: true,
+            contact: [1.0, 1.0],
         };
         // Два огня у центра экрана с близкой глубиной + один за far-планом.
         snap.lights = vec![

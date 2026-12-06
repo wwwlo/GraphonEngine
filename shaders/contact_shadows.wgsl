@@ -10,6 +10,8 @@ struct ContactParams {
 @group(1) @binding(2) var<uniform> contact_params: ContactParams;
 @group(1) @binding(3) var contact_mask: texture_2d<f32>;
 @group(1) @binding(4) var contact_bounds: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> contact_lights: array<PointLight, 32>;
+@group(0) @binding(2) var<storage, read> contact_clusters: array<u32>;
 
 fn contact_uv(p: vec3f) -> vec2f {
     if (frame.gi_accum.w > 0.5) {
@@ -28,30 +30,14 @@ fn contact_world_fraction(s: f32, k0: f32, k1: f32) -> f32 {
     return s * k1 / mix(k0, k1, s);
 }
 
-@fragment
-fn fs_contact_trace(in: VsOut) -> @location(0) f32 {
+fn contact_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, max_length: f32, strength: f32) -> f32 {
     let params = contact_params.trace;
     let settings = contact_params.tuning;
-    if (params.x < 0.5 || settings.y <= 0.0 || frame.sun_dir.w <= 0.0) {
-        return 1.0;
-    }
     let size = vec2i(textureDimensions(contact_depth));
     let dims = vec2f(size);
-    let receiver = clamp(vec2i(in.uv * dims), vec2i(0), size - vec2i(1));
-    let depth = textureLoad(contact_depth, receiver, 0);
-    if (depth >= 1.0) {
-        return 1.0;
-    }
     let uv0 = (vec2f(receiver) + 0.5) / dims;
-    let p = view_pos(uv0, depth);
     let distance = -p.z;
-    if (distance >= params.z) {
-        return 1.0;
-    }
-    let normal_world = g1_normal_world(textureLoad(contact_normal, receiver, 0));
-    let normal = normalize((frame.view * vec4f(normal_world, 0.0)).xyz);
-    let light = normalize((frame.view * vec4f(frame.sun_dir.xyz, 0.0)).xyz);
-    if (dot(normal, light) <= 0.0) {
+    if (params.x < 0.5 || strength <= 0.0 || distance >= params.z || dot(normal, light) <= 0.0) {
         return 1.0;
     }
     let start = p + normal * settings.x + light * max(settings.x * 0.5, 0.001);
@@ -61,7 +47,7 @@ fn fs_contact_trace(in: VsOut) -> @location(0) f32 {
         return 1.0;
     }
     // Clip the world ray to the camera depth interval before projecting.
-    var ray_length = params.y;
+    var ray_length = max_length;
     if (light.z > 0.00001) {
         ray_length = min(ray_length, (-start.z - near) / light.z);
     } else if (light.z < -0.00001) {
@@ -81,8 +67,8 @@ fn fs_contact_trace(in: VsOut) -> @location(0) f32 {
     let bias = max(settings.x * 0.25, 0.0005);
     // Expand a short depth slab modestly with distance, never into a long wall.
     let thickness = params.w * (1.0 + min(distance * 0.02, 1.0));
-    if (settings.w > 0.5 && span > 2.0) {
-        return contact_hiz(receiver, uv0, start, end, a * dims, delta, k0, k1, ray_length, params.y, settings.y, bias, thickness);
+    if (settings.w >= 8.0 && span > 2.0) {
+        return contact_hiz(receiver, uv0, start, end, a * dims, delta, k0, k1, ray_length, max_length, strength, bias, thickness);
     }
     for (var i = 0u; i < count; i += 1u) {
         let s = (f32(i) + 0.5) / f32(count);
@@ -116,10 +102,10 @@ fn fs_contact_trace(in: VsOut) -> @location(0) f32 {
             hit = mix(t0, t1, clamp((boundary - z0) / (z1 - z0), 0.0, 1.0));
         }
         let hit_distance = hit * ray_length;
-        let ray_fade = 1.0 - smoothstep(params.y * 0.75, params.y, hit_distance);
+        let ray_fade = 1.0 - smoothstep(max_length * 0.75, max_length, hit_distance);
         let distance_fade = 1.0 - smoothstep(params.z * 0.8, params.z, distance);
         let edge = min(edge_fade(uv0, 20.0), edge_fade(uv, 20.0));
-        return 1.0 - settings.y * ray_fade * distance_fade * edge;
+        return 1.0 - strength * ray_fade * distance_fade * edge;
     }
     return 1.0;
 }
@@ -176,6 +162,75 @@ fn contact_hiz(receiver: vec2i, uv0: vec2f, start: vec3f, end: vec3f,
         mip = min(mip + 1u, max_mip);
     }
     return 1.0;
+}
+
+@fragment
+fn fs_contact_trace(in: VsOut) -> @location(0) f32 {
+    let size = vec2i(textureDimensions(contact_depth));
+    let pix = clamp(vec2i(in.uv * vec2f(size)), vec2i(0), size - vec2i(1));
+    let depth = textureLoad(contact_depth, pix, 0);
+    if (depth >= 1.0 || frame.sun_dir.w <= 0.0) { return 1.0; }
+    let p = view_pos(in.uv, depth);
+    let n = g1_normal_world(textureLoad(contact_normal, pix, 0));
+    let normal = normalize((frame.view * vec4f(n, 0.0)).xyz);
+    let light = normalize((frame.view * vec4f(frame.sun_dir.xyz, 0.0)).xyz);
+    return contact_trace(pix, p, normal, light, contact_params.trace.y, contact_params.tuning.y);
+}
+
+// Four ranked local lights per pixel. Each 16-bit channel stores a one-based
+// current-frame light index in the high byte and UNORM8 visibility below.
+@fragment
+fn fs_contact_local(in: VsOut) -> @location(0) vec4u {
+    let size = vec2i(textureDimensions(contact_depth));
+    let pix = clamp(vec2i(in.uv * vec2f(size)), vec2i(0), size - vec2i(1));
+    let depth = textureLoad(contact_depth, pix, 0);
+    let limit = min(u32(contact_params.tuning.w) % 8u, 4u);
+    if (depth >= 1.0 || limit == 0u || contact_params.trace.x < 0.5) { return vec4u(0); }
+    let p = view_pos(in.uv, depth);
+    if (-p.z >= contact_params.trace.z) { return vec4u(0); }
+    let n = g1_normal_world(textureLoad(contact_normal, pix, 0));
+    let normal = normalize((frame.view * vec4f(n, 0.0)).xyz);
+    let world = world_pos(in.uv, depth);
+    let nd = clamp((-p.z - frame.misc.x) / (frame.misc.y - frame.misc.x), 0.0, 0.9999);
+    let xy = min(vec2u(in.uv * 16.0), vec2u(15));
+    let cluster = (u32(nd * 16.0) * 256u + xy.y * 16u + xy.x) * 17u;
+    var ids = vec4u(0);
+    var scores = vec4f(0.0);
+    for (var j = 0u; j < min(contact_clusters[cluster], 16u); j += 1u) {
+        let id = contact_clusters[cluster + 1u + j];
+        if (id >= 32u) { continue; }
+        let pl = contact_lights[id];
+        let to_light = pl.pos_radius.xyz - world;
+        let dist = length(to_light);
+        if (dist <= 1e-5 || dist >= pl.pos_radius.w || pl.color.w <= 0.0) { continue; }
+        let l = to_light / dist;
+        let score = max(dot(n, l), 0.0) * spot_factor(pl, l)
+            * point_light_falloff(dist, pl.pos_radius.w) * max(max(pl.color.r, pl.color.g), pl.color.b) * pl.color.w;
+        if (score <= 0.0) { continue; }
+        var rank = 0u;
+        while (rank < limit && (scores[rank] > score || (scores[rank] == score && ids[rank] < id + 1u))) { rank += 1u; }
+        if (rank == limit) { continue; }
+        var k = limit - 1u;
+        while (k > rank) {
+            scores[k] = scores[k - 1u];
+            ids[k] = ids[k - 1u];
+            k -= 1u;
+        }
+        scores[rank] = score;
+        ids[rank] = id + 1u;
+    }
+    var result = vec4u(0);
+    for (var i = 0u; i < limit; i += 1u) {
+        if (ids[i] == 0u) { continue; }
+        let pl = contact_lights[ids[i] - 1u];
+        let to_light = pl.pos_radius.xyz - world;
+        let dist = length(to_light);
+        let light = normalize((frame.view * vec4f(to_light / dist, 0.0)).xyz);
+        let length_limit = min(contact_params.trace.y * pl.cone.w, max(dist - contact_params.tuning.x, 0.0));
+        let vis = contact_trace(pix, p, normal, light, length_limit, contact_params.tuning.y * pl.color.w);
+        result[i] = (ids[i] << 8u) | u32(round(clamp(vis, 0.0, 1.0) * 255.0));
+    }
+    return result;
 }
 
 @fragment

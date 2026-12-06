@@ -87,6 +87,10 @@ const PROBE_SH_INITIAL: u64 = 4096;
 pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
     ("common.wgsl", include_str!("../../../shaders/common.wgsl")),
     (
+        "contact_lighting.wgsl",
+        include_str!("../../../shaders/contact_lighting.wgsl"),
+    ),
+    (
         "csm_visibility.wgsl",
         include_str!("../../../shaders/csm_visibility.wgsl"),
     ),

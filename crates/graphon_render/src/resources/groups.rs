@@ -2235,6 +2235,10 @@ impl FrameResources {
                     binding: 16,
                     resource: BindingResource::TextureView(&rt.sss_profile),
                 },
+                BindGroupEntry {
+                    binding: 17,
+                    resource: BindingResource::TextureView(&rt.contact_local),
+                },
             ]
         }
         let make = |hist: &TextureView, label: &str| {

@@ -438,6 +438,14 @@ pub struct ShadowSettings {
 #[serde(default)]
 pub struct ContactShadowSettings {
     pub hierarchical: bool,
+    pub max_local_lights: u32,
+    /// Per-light overrides keyed by persistent scene node ID.
+    #[serde(
+        deserialize_with = "deserialize_contact_overrides",
+        serialize_with = "serialize_contact_overrides",
+        skip_serializing_if = "contact_overrides_empty"
+    )]
+    pub local_overrides: [ContactLightOverride; 8],
     pub enabled: bool,
     pub ray_length: f32,
     pub max_distance: f32,
@@ -452,6 +460,8 @@ impl Default for ContactShadowSettings {
         Self {
             enabled: false,
             hierarchical: true,
+            max_local_lights: 4,
+            local_overrides: [ContactLightOverride::default(); 8],
             ray_length: 0.5,
             max_distance: 30.0,
             thickness: 0.02,
@@ -479,6 +489,8 @@ impl ContactShadowSettings {
         Self {
             enabled: self.enabled,
             hierarchical: self.hierarchical,
+            max_local_lights: self.max_local_lights.min(4),
+            local_overrides: self.local_overrides.map(ContactLightOverride::sanitized),
             ray_length: finite(self.ray_length, d.ray_length, 0.01, 10.0),
             max_distance: finite(self.max_distance, d.max_distance, 0.1, 5000.0),
             thickness: finite(self.thickness, d.thickness, 0.001, 1.0),
@@ -486,6 +498,16 @@ impl ContactShadowSettings {
             intensity: finite(self.intensity, d.intensity, 0.0, 1.0),
             max_steps: self.max_steps.clamp(1, 128),
         }
+    }
+
+    /// Returns strength and ray-length multiplier for the current light.
+    pub fn local_light(self, id: u64, casts_shadows: bool) -> [f32; 2] {
+        let entry = self.local_overrides.iter().find(|e| e.id != 0 && e.id == id);
+        let (strength, length) = entry.map_or((1.0, 1.0), |e| {
+            let e = e.sanitized();
+            (e.strength, e.length_scale)
+        });
+        [if casts_shadows { strength } else { 0.0 }, length]
     }
 
     pub(crate) fn uniform_words(self, enabled: bool) -> [f32; 8] {
@@ -498,14 +520,96 @@ impl ContactShadowSettings {
             s.normal_bias,
             s.intensity,
             s.max_steps as f32,
-            if s.hierarchical { 1.0 } else { 0.0 },
+            (s.max_local_lights + if s.hierarchical { 8 } else { 0 }) as f32,
         ]
     }
+}
+
+/// ID zero is unused. A zero strength explicitly disables the local light.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ContactLightOverride {
+    pub id: u64,
+    pub strength: f32,
+    pub length_scale: f32,
+}
+
+impl Default for ContactLightOverride {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            strength: 1.0,
+            length_scale: 1.0,
+        }
+    }
+}
+
+impl ContactLightOverride {
+    fn sanitized(self) -> Self {
+        Self {
+            id: self.id,
+            strength: if self.strength.is_finite() {
+                self.strength.clamp(0.0, 1.0)
+            } else {
+                1.0
+            },
+            length_scale: if self.length_scale.is_finite() {
+                self.length_scale.clamp(0.1, 4.0)
+            } else {
+                1.0
+            },
+        }
+    }
+}
+
+fn contact_overrides_empty(entries: &[ContactLightOverride; 8]) -> bool {
+    entries.iter().all(|e| e.id == 0)
+}
+
+fn deserialize_contact_overrides<'de, D>(
+    deserializer: D,
+) -> Result<[ContactLightOverride; 8], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let values = <Vec<ContactLightOverride> as serde::Deserialize>::deserialize(deserializer)?;
+    if values.len() > 8 {
+        return Err(serde::de::Error::custom("at most eight contact light overrides"));
+    }
+    let mut entries = [ContactLightOverride::default(); 8];
+    entries[..values.len()].copy_from_slice(&values);
+    Ok(entries)
+}
+
+fn serialize_contact_overrides<S>(
+    entries: &[ContactLightOverride; 8],
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    let values: Vec<_> = entries.iter().filter(|e| e.id != 0).collect();
+    serde::Serialize::serialize(&values, serializer)
 }
 
 #[cfg(test)]
 mod contact_shadow_settings_tests {
     use super::*;
+
+    #[test]
+    fn overrides_follow_node_id_and_cast_flag() {
+        let mut settings = ContactShadowSettings::default();
+        settings.local_overrides[0] = ContactLightOverride {
+            id: 42,
+            strength: 0.5,
+            length_scale: 2.0,
+        };
+        assert_eq!(settings.local_light(42, true), [0.5, 2.0]);
+        assert_eq!(settings.local_light(43, true), [1.0, 1.0]);
+        assert_eq!(settings.local_light(42, false), [0.0, 2.0]);
+        settings.max_local_lights = 99;
+        assert_eq!(settings.uniform_words(true)[7], 12.0);
+    }
 
     #[test]
     fn legacy_defaults_are_neutral_and_invalid_values_are_sanitized() {
@@ -681,6 +785,8 @@ pub struct SpotSnapshot {
 #[derive(Clone, Copy, Debug)]
 pub struct LightSnapshot {
     pub position: Vec3,
+    /// Contact strength and ray-length multiplier, resolved by scene ID.
+    pub contact: [f32; 2],
     /// Цвет, уже умноженный на интенсивность.
     pub color: Vec3,
     pub radius: f32,

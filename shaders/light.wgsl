@@ -6,7 +6,7 @@
 
 #import "common.wgsl"
 #import "probes.wgsl"
-#import "shading.wgsl"
+#import "contact_lighting.wgsl"
 
 // CLUSTER_STRIDE (17) — из shading.wgsl (общий с кластерным циклом точечных).
 
@@ -107,7 +107,7 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
         }
 
         // Точечные света через кластеры (тени атласа граней + просвет).
-        result += clustered_points(in.uv, linear_depth(depth), world, n, v, f0, rough, albedo, metal, trans);
+        result += clustered_contact_points(in.uv, linear_depth(depth), world, n, v, f0, rough, albedo, metal, trans);
 
         // Ambient: APV-пробы при покрытии объёмом, иначе hemi; плюс
         // спекулярный IBL окружения (shading.wgsl).

@@ -13,6 +13,7 @@ pub(crate) struct ContactShadows {
     trace_pipeline: RenderPipeline,
     combine_pipeline: RenderPipeline,
     targets: Targets,
+    local_pipeline: RenderPipeline,
     bounds_pipelines: BoundsPipelines,
 }
 
@@ -128,7 +129,7 @@ impl ContactShadows {
             "contact shadows",
             include_str!("../../../../shaders/contact_shadows.wgsl"),
         );
-        let pipeline = |label, entry, layout, blend| {
+        let pipeline = |label, entry, layout, blend, format| {
             device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout(device, &[Some(frame), Some(layout)])),
@@ -137,9 +138,9 @@ impl ContactShadows {
                     module: &module,
                     entry_point: Some(entry),
                     targets: &[Some(ColorTargetState {
-                        format: FORMAT,
+                        format,
                         blend,
-                        write_mask: ColorWrites::RED,
+                        write_mask: ColorWrites::ALL,
                     })],
                     compilation_options: Default::default(),
                 }),
@@ -155,6 +156,7 @@ impl ContactShadows {
             "fs_contact_trace",
             &trace_layout,
             None,
+            FORMAT,
         );
         let min = BlendComponent {
             src_factor: BlendFactor::One,
@@ -169,6 +171,14 @@ impl ContactShadows {
                 color: min,
                 alpha: min,
             }),
+            FORMAT,
+        );
+        let local_pipeline = pipeline(
+            "local contact shadows",
+            "fs_contact_local",
+            &trace_layout,
+            None,
+            TextureFormat::Rgba16Uint,
         );
         let bounds_pipelines = BoundsPipelines::new(device);
         let targets = Targets::new(
@@ -186,6 +196,7 @@ impl ContactShadows {
             trace_pipeline,
             combine_pipeline,
             targets,
+            local_pipeline,
             bounds_pipelines,
         }
     }
@@ -210,13 +221,39 @@ impl ContactShadows {
         s.enabled
             && s.intensity > 0.0
             && ctx.snapshot.shadows_enabled
-            && ctx.snapshot.sun.is_some_and(|sun| sun.intensity > 0.0)
     }
 
     pub(crate) fn trace(ctx: &mut FrameContext) {
         let resources = ctx.resources;
         let contact = &resources.contact_shadows;
-        if !Self::enabled(ctx) {
+        let enabled = Self::enabled(ctx);
+        let has_sun = ctx.snapshot.sun.is_some_and(|sun| sun.intensity > 0.0);
+        let local = enabled
+            && ctx.snapshot.shadows.contact.max_local_lights > 0
+            && ctx.snapshot.lights.iter().any(|light| light.contact[0] > 0.0);
+        if enabled && ctx.snapshot.shadows.contact.hierarchical && (has_sun || local) {
+            contact.bounds_pipelines.run(
+                ctx.encoder,
+                &contact.targets.contact_bounds,
+                resources.rt.contact_bounds.size,
+            );
+        }
+        if local {
+            let stamp = ctx.gpu_stamp("local contact shadows");
+            fullscreen_draw(
+                ctx.encoder,
+                resources,
+                "local contact shadows",
+                &contact.local_pipeline,
+                &contact.targets.trace,
+                &resources.rt.contact_local,
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                stamp,
+            );
+        } else {
+            clear_local(ctx);
+        }
+        if !enabled || !has_sun {
             // Clear even after a toggle or a sun disappearing: no stale mask.
             let _pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("contact shadow neutral"),
@@ -235,13 +272,6 @@ impl ContactShadows {
                 multiview_mask: None,
             });
             return;
-        }
-        if ctx.snapshot.shadows.contact.hierarchical {
-            contact.bounds_pipelines.run(
-                ctx.encoder,
-                &contact.targets.contact_bounds,
-                resources.rt.contact_bounds.size,
-            );
         }
         let stamp = ctx.gpu_stamp("contact shadow trace");
         fullscreen_draw(
@@ -266,7 +296,7 @@ impl ContactShadows {
     }
 
     pub(crate) fn combine(ctx: &mut FrameContext) {
-        if !Self::enabled(ctx) {
+        if !Self::enabled(ctx) || !ctx.snapshot.sun.is_some_and(|sun| sun.intensity > 0.0) {
             return;
         }
         let resources = ctx.resources;
@@ -283,4 +313,23 @@ impl ContactShadows {
             stamp,
         );
     }
+}
+
+fn clear_local(ctx: &mut FrameContext) {
+    let _pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("local contact neutral"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &ctx.resources.rt.contact_local,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
 }

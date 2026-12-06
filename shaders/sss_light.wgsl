@@ -1,6 +1,6 @@
 // Deferred light split for screen-space SSS. Keep the existing light.wgsl
 // entry for debug views, free lighting graphs and frames without SSS.
-#import "shading.wgsl"
+#import "contact_lighting.wgsl"
 
 @group(1) @binding(0) var g_albedo_ao: texture_2d<f32>;
 @group(1) @binding(1) var g_normal_rough: texture_2d<f32>;
@@ -62,7 +62,7 @@ fn fs_sss_light(in: VsOut) -> SssLightOut {
         if (frame.sun_dir.w > 0.0) {
             local += sun_lighting(n, normalize(frame.sun_dir.xyz), v, f0, rough, albedo, metal, trans, world, view_dist, in.uv);
         }
-        local += clustered_points(in.uv, view_dist, world, n, v, f0, rough, albedo, metal, trans);
+        local += clustered_contact_points(in.uv, view_dist, world, n, v, f0, rough, albedo, metal, trans);
         local += deferred_ambient_lighting(world, n, v, albedo, rough, f0, ao);
         out.local_light = vec4f(local, 1.0);
         return out;
@@ -90,14 +90,16 @@ fn fs_sss_light(in: VsOut) -> SssLightOut {
     let cx = min(i32(in.uv.x * 16.0), 15);
     let cy = min(i32(in.uv.y * 16.0), 15);
     let cluster = u32((slice * 16 + cy) * 16 + cx) * CLUSTER_STRIDE;
+    let contact_entries = load_contact_local(in.uv);
     for (var j = 0u; j < light_clusters[cluster]; j++) {
-        let pl = point_lights[light_clusters[cluster + 1u + j]];
+        let id = light_clusters[cluster + 1u + j];
+        let pl = point_lights[id];
         let to_light = pl.pos_radius.xyz - world;
         let dist = length(to_light);
         let radius = pl.pos_radius.w;
         if (dist < radius && dist > 1e-5) {
             let l = to_light / dist;
-            let shadow = point_shadow_factor(world, n, pl, point_atlas, point_cmp);
+            let shadow = min(point_shadow_factor(world, n, pl, point_atlas, point_cmp), contact_local_visibility(contact_entries, id));
             let radiance = pl.color.rgb * point_light_falloff(dist, radius) * spot_factor(pl, l) * shadow;
             let d = sss_direct_diffuse(n, l, v, f0, albedo, metal);
             diffuse += d * radiance;

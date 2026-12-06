@@ -1016,6 +1016,7 @@ pub(super) fn bgl_light_entries() -> Vec<BindGroupLayoutEntry> {
         // кадр ходит через экранный shadow_vis — биндится основной атлас.
         depth_tex_entry(15),
         uint_tex_entry(16),
+        uint_tex_entry(17),
     ]
 }
 

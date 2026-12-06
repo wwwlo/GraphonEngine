@@ -91,11 +91,11 @@ struct Frame {
 
 struct PointLight {
     pos_radius: vec4f,  // xyz позиция, w радиус
-    color: vec4f,       // rgb = цвет × интенсивность
+    color: vec4f,       // rgb = цвет × интенсивность, w = contact strength
     dir_kind: vec4f,    // xyz ось конуса (прожектор), w = 0 точечный / 1 прожектор
     cone: vec4f,        // x = cos(внешнего), y = cos(внутреннего),
                         // z = база тайлов точечных теней (38d: 1 + tile_base,
-                        // 0 = огонь без тени), w = резерв
+                        // 0 = огонь без тени), w = contact ray-length multiplier
 }
 
 // === Тени точечных источников (38d) =========================================
