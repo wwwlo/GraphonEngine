@@ -516,6 +516,7 @@ fn main() {
                 | "--pipelines-only"
                 | "--bvh-only"
                 | "--sort-only"
+                | "--hlbvh-only"
         )
     ));
     let fixtures_only = mode.as_deref() == Some("--fixtures-only");
@@ -562,6 +563,10 @@ fn main() {
     .expect("GPU device");
     if mode.as_deref() == Some("--sort-only") {
         triangle::sort_fixture(&device, &queue);
+        return;
+    }
+    if mode.as_deref() == Some("--hlbvh-only") {
+        triangle::hlbvh_fixture(&device, &queue);
         return;
     }
     let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));

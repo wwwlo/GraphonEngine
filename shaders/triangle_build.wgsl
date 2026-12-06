@@ -596,6 +596,46 @@ fn hybrid_range(node_id:u32)->vec4u {
     return vec4u(0u);
 }
 
+// Small lower ranges can refine the radix split by testing every legal
+// boundary between existing leaves. The candidate uses exact posed bounds
+// and keeps the original primitive order and the fixed leaf/node budget.
+fn refine_treelet_split(first:u32,last:u32,leaves:u32,depth:u32,radix_choice:u32)->u32 {
+    let count=last-first;
+    if count>8u || count<3u {return radix_choice;}
+    var leaf_bounds:array<Bounds,8>;
+    for(var l=0u;l<count;l+=1u) {
+        var b=empty_bounds();
+        for(var i=leaf_begin(first+l,leaves);i<leaf_begin(first+l+1u,leaves);i+=1u) {
+            let r=sorted_record(i);
+            b=merge_bounds(b,Bounds(r.lo.xyz,r.hi.xyz));
+        }
+        leaf_bounds[l]=b;
+    }
+    var suffix:array<Bounds,8>;
+    suffix[count-1u]=leaf_bounds[count-1u];
+    for(var l=count-1u;l>0u;l-=1u) {
+        suffix[l-1u]=merge_bounds(leaf_bounds[l-1u],suffix[l]);
+    }
+    let capacity=1u<<min(30u-depth-1u,30u);
+    let begin=leaf_begin(first,leaves);
+    let end=leaf_begin(last,leaves);
+    var left=empty_bounds();
+    var best=radix_choice;
+    var best_cost=3.402823e38;
+    for(var l=1u;l<count;l+=1u) {
+        left=merge_bounds(left,leaf_bounds[l-1u]);
+        if l>capacity || count-l>capacity {continue;}
+        let right=suffix[l];
+        let split=leaf_begin(first+l,leaves);
+        let cost=node_area(left.lo,left.hi)*f32(split-begin)
+                +node_area(right.lo,right.hi)*f32(end-split);
+        if cost<best_cost || (cost==best_cost && first+l==radix_choice) {
+            best=first+l;best_cost=cost;
+        }
+    }
+    return best;
+}
+
 @compute @workgroup_size(64)
 fn topology(@builtin(global_invocation_id) id:vec3u,
             @builtin(num_workgroups) grid:vec3u) {
@@ -612,7 +652,10 @@ fn topology(@builtin(global_invocation_id) id:vec3u,
         first=range.x;last=range.y;index=range.z;depth=range.w;
     }
     while (index!=node_id && last-first>1u) {
-        let split=radix_split(first,last,leaves,depth);
+        var split=radix_split(first,last,leaves,depth);
+        if params.stage.z!=0u {
+            split=refine_treelet_split(first,last,leaves,depth,split);
+        }
         let right=index+2u*(split-first);
         if (node_id<right) {index+=1u;last=split;}
         else {index=right;first=split;}

@@ -696,3 +696,58 @@ Final matrix: all 20 checks passed, including a 1,000,003-record A/B
 (113.647 ms Bitonic vs 67.853 ms Radix) and a 2,053-instance TLAS
 with bitwise parity, GPU skip and rebuild. See artifacts/rt-validation/
 2026-12-06_16-08-23-910/ on the test machine.
+
+## Stage 8: CPU SAH and GPU HLBVH
+
+New CPU triangle BVHs use 16-bin object SAH across all three centroid
+axes, with a deterministic median fallback for coincident centroids or
+invalid split costs. Leaf capacity is four triangles and depth is
+bounded by the existing 30-level traversal contract. CPU instance TLAS
+uses the same partition helper with one instance per leaf. The TRIS
+asset format and packed traversal ABI are unchanged. Existing valid baked
+TRIS trees are reused; rebake them to obtain the new static builder.
+CPU and GPU adaptive quality estimates weight leaf surface area by its
+primitive count instead of treating all leaves as one intersection.
+
+The experimental GPU hybrid builder is selected with
+`GRAPHON_GPU_BVH=1` and `GRAPHON_GPU_HLBVH=1`. Existing GPU BLAS/TLAS
+jobs (including deformation-driven GPU jobs and APV GPU builds) reuse
+the same builder and GPU adaptive refit scheduler:
+
+1. Generate Morton keys from current GPU bounds and sort using the
+   existing Bitonic/Radix selection.
+2. Form at most 64 contiguous Morton treelets, each retaining its original
+   range. Workgroups reduce true treelet AABBs in parallel.
+3. Build a bounded upper binary tree using 8-bin SAH across all axes.
+   The upper tree may permute entire treelets; their original primitive
+   ranges do not move. A median fallback bounds upper-tree depth.
+4. Emit the same preorder BVH2 layout; use radix topology inside treelets.
+   For lower ranges of up to eight leaves, test all legal contiguous
+   boundaries with weighted SAH and refine the local split.
+5. Finalize internal AABBs and primitive-ID ranges, then save the
+   weighted SAH baseline. A healthy refit skips all construction passes
+   via the existing GPU-written indirect dispatch arguments.
+
+The upper descriptor table and treelet bounds use 4,080 bytes appended
+to the existing sort scratch. If that extra allocation does not fit the
+adapter limits, or a job has fewer than 16 leaves, use the original LBVH.
+No host readback is needed for either construction path. HLBVH is opt-in
+until GPU correctness and performance have been validated; the original
+GPU LBVH remains the default. Native hardware BLAS layout is still
+driver-owned; this change improves the software triangle hierarchy,
+not the driver's internal acceleration structure.
+
+Validation (new tests, not evidence of a completed GPU run):
+```powershell
+.\scripts\validate_rt.ps1 -Cases @('cpu','hlbvh','hlbvh-fixtures','hlbvh-gpu','hlbvh-native-gpu','sort')
+```
+The HLBVH fixture covers coincident centroids, clustered and overlapping
+triangles, partial workgroups and both sorting backends. It checks full
+primitive coverage, containment, preorder links and depth, deterministic
+rebuilds, healthy refit skips and periodic rebuild. It also exercises a
+2,053-instance TLAS. Readback is test-only; an independent f64 cost
+calculation checks the GPU quality baseline and reports LBVH/HLBVH build
+times. Numeric ray-query fixtures and integrated smoke cases use the
+same hybrid setting. Local refinement is not a general post-build
+rotation/ reinsertion optimizer; no spatial splitting, global SAH
+optimality, ray-throughput gain or FPS improvement is claimed.

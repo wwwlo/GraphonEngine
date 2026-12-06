@@ -734,7 +734,7 @@ fn tlas_cost(nodes: &[Slot]) -> f32 {
             node_area(
                 Vec3::new(n[0][0], n[0][1], n[0][2]),
                 Vec3::new(n[1][0], n[1][1], n[1][2]),
-            )
+            ) * n[2][0].to_bits().max(1) as f32
         })
         .sum()
 }
