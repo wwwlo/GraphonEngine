@@ -112,3 +112,14 @@ cargo run -p graphon_app --bin point_shadow_smoke
 ```
 
 The AS smoke submits 12 builds/queries without CPU waits or explicit interqueue dependencies, mixing BLAS rebuilds and TLAS-only updates. The contact smoke asserts physical compute submission and actual RT-pass placement, asserts a populated native TLAS for hardware runs, and compares raw full-resolution sun/local masks byte-for-byte on the same device for divisors 1/2/4/2 with moving geometry. It benchmarks 16 warmup and 60 measured half-resolution frames per mode (SSAO on the native queue in both modes; only contact RT placement changes). End-to-end frame latency includes encoding, submit and GPU completion, not a dedicated compute timestamp. GPU overlap duration is not measured by this smoke; native compute timestamps are not yet integrated with the graphics profiler.
+
+#### Native queue validation results
+
+RTX 4070 Ti / Vulkan / NVIDIA 581.80, 1280 × 720, 16 warmup + 60 sampled frames per mode. Both hardware and software tests passed all four byte-exact contact mask comparisons; hardware AS query/refit tests passed 8/8 and 6/6, and the 12 cross-queue builds/queries passed with no explicit waits. The final source compiled and passed `cargo fmt --all -- --check`. The renderer library suite on the preceding implementation passed 869 tests, 0 failures, 4 ignored.
+
+| RT backend | Graphics RT p50 (ms) | Physical RT p50 (ms) | Graphics RT p95 (ms) | Physical RT p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Hardware | 16.5113 | 15.8989 | 17.6133 | 16.7998 |
+| Software | 28.6215 | 28.6202 | 31.4380 | 29.5659 |
+
+Hardware frame latency fell 3.71% at p50 and 4.62% at p95 in this run. Software p50 was effectively unchanged. The results are scene- and driver-specific; retain opt-in until larger workloads and cross-driver validation have been measured. Logs: `logs/hardware_as_async.log`, `logs/contact_async_final_1.log`, `logs/contact_async_final_0.log`.
