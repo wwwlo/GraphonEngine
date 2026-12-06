@@ -5920,6 +5920,7 @@ fn sg_inherently_nonuniform(kind: &SgNodeKind) -> bool {
             | ProjectToUv
             | EdgeFade
             | ShadowAtten
+            | ContactShadowAtten
             | SpotAtten
             | PointShadowAtten
             | SampleIrradiance

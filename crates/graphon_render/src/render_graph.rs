@@ -464,6 +464,13 @@ fn build_topology() -> Topology {
             internal: true,
         },
         ResourceNode {
+            id: "contact_sun",
+            title: "Контактные тени солнца",
+            format: "R8",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
             id: "contact_local",
             title: "Локальные контактные тени",
             format: "RGBA16U",
@@ -997,6 +1004,7 @@ fn build_topology() -> Topology {
     w(&mut topo, "shadow_taa", "csm_hist");
     w(&mut topo, "shadow_taa", "contact_hist");
     w(&mut topo, "shadow_taa", "contact_local");
+    w(&mut topo, "shadow_taa", "contact_sun");
     w(&mut topo, "shadow_taa", "shadow_hist");
 
     // --- Свет и непрямое ---------------------------------------------------
@@ -1204,6 +1212,9 @@ fn build_topology() -> Topology {
     ] {
         r(&mut topo, "custom_indirect", res, EdgeKind::SameFrame);
     }
+    for res in ["contact_sun", "contact_local"] {
+        r(&mut topo, "custom_indirect", res, EdgeKind::SameFrame);
+    }
     w(&mut topo, "custom_indirect", "gi_applied");
 
     // --- Прозрачное и атмосфера ------------------------------------------------
@@ -1301,6 +1312,7 @@ fn build_topology() -> Topology {
         "contact_local",
         EdgeKind::SameFrame,
     );
+    r(&mut topo, "forward_lit", "contact_sun", EdgeKind::SameFrame);
     r(&mut topo, "forward_lit", "ssao", EdgeKind::SameFrame);
     r(&mut topo, "forward_lit", "probe_cubes", EdgeKind::SameFrame);
     w(&mut topo, "forward_lit", "gi_applied");

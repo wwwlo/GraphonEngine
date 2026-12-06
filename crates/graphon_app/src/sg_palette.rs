@@ -41,6 +41,7 @@ pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
                 && matches!(
                     k,
                     SgNodeKind::SampleIrradiance
+                        | SgNodeKind::ContactShadowAtten
                         | SgNodeKind::SampleReflectionProbe
                         | SgNodeKind::SampleScreenGi
                         | SgNodeKind::SampleDirectionalGi

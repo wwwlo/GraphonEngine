@@ -1084,3 +1084,39 @@ fn sg_shadow_default_body_valid() {
     // Чистый шаблон — общий фолбэк вариантов без теневого модуля.
     validate_wgsl(SG_SHADOW_WGSL).unwrap();
 }
+
+#[test]
+fn contact_shadow_node_uses_phase_correct_bindings() {
+    let mut g = ShaderGraph::new_surface("Contact shadows");
+    g.nodes = vec![
+        n(1, 0.0, 0.0, SgNodeKind::ContactShadowAtten),
+        n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+    ];
+    g.edges = vec![e(1, 0, 2, 3)];
+    assert!(graph_uses_screen_indirect(&g, &NoFnSource));
+    let early = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&early).unwrap();
+    assert!(early.contains("fn sg_contact_shadow("));
+    assert!(!early.contains("var sg_contact_sun"));
+    let late = late_fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&late).unwrap();
+    assert!(late.contains("@group(3) @binding(10) var sg_contact_sun"));
+    let forward = fragment_source_with_group(
+        MESH_FORWARD_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        2,
+    )
+    .unwrap();
+    validate_wgsl(&forward).unwrap();
+    assert!(forward.contains("@group(1) @binding(18) var sg_contact_sun"));
+}
