@@ -1642,12 +1642,14 @@ impl Renderer {
         let contact_async = compute_range.is_some()
             && self.resources.contact_shadows.async_ready()
             && std::env::var("GRAPHON_CONTACT_ASYNC").as_deref() == Ok("1")
-            && ["depth_pyramid", "shadow_taa", "deferred_light"].into_iter().all(|name| {
-                self.stages
-                    .iter()
-                    .position(|stage| stage.name == name)
-                    .is_some_and(|index| plan.skips[index].is_none())
-            });
+            && ["depth_pyramid", "shadow_taa", "deferred_light"]
+                .into_iter()
+                .all(|name| {
+                    self.stages
+                        .iter()
+                        .position(|stage| stage.name == name)
+                        .is_some_and(|index| plan.skips[index].is_none())
+                });
 
         let mut encoded: Vec<EncodedRange> = Vec::with_capacity(plan.len());
         // Таймерный хвост отдельным буфером — только у параллельного энкода:
