@@ -2,13 +2,13 @@
 use glam::{Mat4, Vec3};
 use graphon_render::{
     mesh::{self, LoadedMesh, MeshId, MeshSurface},
-    raytracing::pack_query_scene,
+    raytracing::{pack_query_scene_gpu, GpuBlasBuilder, GpuBlasRefit},
     snapshot::{MaterialSnapshot, RenderSnapshot},
 };
 use wgpu::{util::DeviceExt, Device, Queue};
 
 const TEST: &str = r#"
-@group(1) @binding(10) var<storage, read_write> results: array<vec4f, 17>;
+@group(1) @binding(10) var<storage, read_write> results: array<vec4f, 21>;
 @compute @workgroup_size(1)
 fn test_triangles() {
     let up = vec3f(0.0,1.0,0.0);
@@ -21,7 +21,7 @@ fn test_triangles() {
     results[3] = vec4f(inside.t,inside.normal);
     let clipped = trace_closest(rt_ray(ro,up,1.99,RT_GEOMETRY_MASK));
     let miss = trace_closest(rt_ray(vec3f(2.0,0.0,0.0),up,10.0,RT_GEOMETRY_MASK));
-    let farther = trace_closest(Ray(ro,up,2.1,10.0,RT_GEOMETRY_MASK));
+    let farther = trace_closest(Ray(ro,up,2.1,10.0,RT_GEOMETRY_MASK,0.0,0.0));
     results[4] = vec4f(clipped.t,miss.t,farther.t,f32(farther.object_id.x));
     results[5] = vec4f(select(0.0,1.0,trace_any(rt_ray(ro,up,4.0,RT_SHADOW_MASK))),
         select(0.0,1.0,trace_any(rt_ray(ro,up,6.0,RT_SHADOW_MASK))),
@@ -61,6 +61,18 @@ fn test_triangles() {
     let graph_alpha=trace_surface(rt_ray(vec3f(30.0,0.0,0.0),up,10.0,RT_GEOMETRY_MASK));
     results[16]=vec4f(graph_alpha.t,f32(graph_alpha.object_id.x),
         select(0.0,1.0,trace_any(rt_ray(vec3f(30.0,0.0,0.0),up,4.0,RT_SHADOW_MASK))),0.0);
+    results[17]=vec4f(dot(graph0.normal,graph0.geometric_normal),graph0.shading_model,graph0.custom_diffuse.xy);
+    results[18]=vec4f(graph0.custom_diffuse.z,graph1.shading_model,0.0,0.0);
+    let pose0=trace_surface(rt_ray(vec3f(35.0,0.0,0.0),up,10.0,RT_GEOMETRY_MASK));
+    let pose1=trace_surface(rt_ray(vec3f(40.0,0.0,0.0),up,10.0,RT_GEOMETRY_MASK));
+    results[19]=vec4f(pose0.t,pose1.t,f32(pose0.object_id.x),f32(pose1.object_id.x));
+    let cone=Ray(ro,up,0.0,20.0,RT_GEOMETRY_MASK,0.125,0.0625);
+    let identity=mat4x4f(vec4f(1,0,0,0),vec4f(0,1,0,0),vec4f(0,0,1,0),vec4f(0,0,0,1));
+    let uv0=vec2f(0.0); let uv1=vec2f(1.0,0.0); let uv2=vec2f(0.0,1.0);
+    let fp=rt_uv_footprint(cone,2.0,identity,vec3f(0.0),vec3f(1.0,0.0,0.0),vec3f(0.0,0.0,1.0),uv0,uv1,uv2);
+    let lod=rt_texture_lod(fp,vec2u(256u),9u);
+    results[20]=vec4f(fp,lod,rt_texture_lod(vec2f(0.0),vec2u(256u),9u));
+
 
 
 }
@@ -102,6 +114,19 @@ fn ray_graph(params_key: u64, gain: f32, masked: bool) -> graphon_render::snapsh
             value: [0.1, 0.2, 0.3],
         },
     );
+    node(
+        11,
+        K::ConstantColor {
+            value: [0.6, 0.0, 0.8],
+        },
+    );
+    node(12, K::ConstantScalar { value: 1.0 });
+    node(
+        13,
+        K::ConstantColor {
+            value: [0.3, 0.4, 0.5],
+        },
+    );
     if masked {
         node(
             10,
@@ -133,6 +158,9 @@ fn ray_graph(params_key: u64, gain: f32, masked: bool) -> graphon_render::snapsh
     edge(6, 0, 1, 1);
     edge(8, 0, 1, 2);
     edge(9, 0, 1, 3);
+    edge(11, 0, 1, 4);
+    edge(12, 0, 1, 5);
+    edge(13, 0, 1, 12);
     if masked {
         edge(10, 1, 1, 6);
     }
@@ -147,6 +175,54 @@ fn ray_graph(params_key: u64, gain: f32, masked: bool) -> graphon_render::snapsh
         identity_hash: if masked { 2 } else { 1 },
         code: None,
     }
+}
+
+fn posed_fixture_mesh(snapshot: &mut RenderSnapshot) -> MeshId {
+    use graphon_render::{
+        anim::{LocalTransform, Skeleton},
+        mesh::{MorphTargets, SkinAsset},
+    };
+    use std::sync::Arc;
+    let cpu = mesh::plane();
+    let count = cpu.vertices.len();
+    let skin = SkinAsset {
+        joints: vec![[0; 4]; count],
+        weights: vec![[1.0, 0.0, 0.0, 0.0]; count],
+        skeleton: Arc::new(Skeleton {
+            name: "RT test skeleton".into(),
+            parents: vec![-1],
+            names: vec!["root".into()],
+            rest_local: vec![LocalTransform::default()],
+            inverse_binds: vec![Mat4::IDENTITY],
+        }),
+        clips: Arc::new(vec![]),
+        modifiers: vec![],
+        blend_spaces: vec![],
+        sections: vec![],
+        clip_tags: vec![],
+    };
+    let morphs = Arc::new(MorphTargets {
+        names: vec!["raise".into()],
+        deltas: vec![(0..count as u32).map(|i| (i, [0.0, 1.0, 0.0])).collect()],
+    });
+    let mesh = Arc::make_mut(&mut snapshot.meshes).push_full(
+        "RT posed plane".into(),
+        LoadedMesh {
+            cpu,
+            skin: Some(skin),
+            morphs: Some(morphs),
+            bvh: None,
+            surfaces: vec![],
+            lods: vec![],
+            cols: vec![],
+        },
+    );
+    snapshot.skin_palette = vec![
+        Mat4::IDENTITY,
+        Mat4::from_translation(Vec3::Y * 2.0),
+        Mat4::from_translation(Vec3::Y * 4.0),
+    ];
+    mesh
 }
 
 pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapshot) {
@@ -293,12 +369,41 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
     snapshot
         .instances
         .extend([graph0, graph1, graph_alpha, graph_behind]);
+    let posed_mesh = posed_fixture_mesh(&mut snapshot);
+    let mut pose0 = make(
+        posed_mesh,
+        105,
+        Vec3::new(35.0, 1.0, 0.0),
+        Vec3::ONE,
+        Vec3::ONE,
+        true,
+    );
+    pose0.skin_base = 1;
+    pose0.morph_weights = vec![0.5];
+    let mut pose1 = make(
+        posed_mesh,
+        106,
+        Vec3::new(40.0, 1.0, 0.0),
+        Vec3::ONE,
+        Vec3::ONE,
+        true,
+    );
+    pose1.skin_base = 2;
+    snapshot.instances.extend([pose0, pose1]);
 
-    let packed = pack_query_scene(
+    let (mut packed, refit_jobs, skin_jobs, build_jobs) = pack_query_scene_gpu(
         &snapshot,
         device.limits().max_storage_buffer_binding_size as u64,
     )
     .expect("triangle fixture fits");
+    // Erase all BLAS bounds so the query can pass only if GPU refit restores them.
+    for &[base, root, count, _] in &refit_jobs {
+        for n in 0..count {
+            let index = (base + root + n * 3) as usize;
+            packed[index][..3].fill(0.0);
+            packed[index + 1][..3].fill(0.0);
+        }
+    }
     let bytes: Vec<u8> = packed
         .into_iter()
         .flatten()
@@ -334,7 +439,7 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
         compilation_options: Default::default(),
         cache: None,
     });
-    const SIZE: u64 = 17 * 16;
+    const SIZE: u64 = 21 * 16;
     let out = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("triangle query results"),
         size: SIZE,
@@ -381,10 +486,20 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
         min_filter: wgpu::FilterMode::Linear,
         ..Default::default()
     });
+    let frame_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ray graph fixture frame"),
+        size: 1024,
+        usage: wgpu::BufferUsages::UNIFORM,
+        mapped_at_creation: false,
+    });
     let frame = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("triangle fixture material group"),
         layout: &pipeline.get_bind_group_layout(0),
         entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame_uniform.as_entire_binding(),
+            },
             wgpu::BindGroupEntry {
                 binding: 3,
                 resource: wgpu::BindingResource::TextureView(&view),
@@ -414,6 +529,12 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
         ],
     });
     let mut encoder = device.create_command_encoder(&Default::default());
+    let refit = GpuBlasRefit::new(device);
+    refit.encode_skin(device, &mut encoder, &scene, &skin_jobs);
+    refit.encode(device, &mut encoder, &scene, &refit_jobs);
+    let rebuilt = GpuBlasBuilder::new(device).encode(device, &mut encoder, &scene, &build_jobs);
+    assert!(!rebuilt.is_empty(), "GPU spatial build must run");
+    refit.encode(device, &mut encoder, &scene, &rebuilt);
     {
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&pipeline);
@@ -448,6 +569,10 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
         [0.6, 0.2, 0.2, 0.8],
         [0.1, 0.2, 0.3, 0.75],
         [5.0, 104.0, 0.0, 0.0],
+        [0.8, 1.0, 0.3, 0.4],
+        [0.5, 1.0, 0.0, 0.0],
+        [3.5, 5.0, 105.0, 106.0],
+        [0.5, 0.5, 7.0, 0.0],
     ];
     for (i, (lane, want)) in mapped.chunks_exact(16).zip(expected).enumerate() {
         let actual: Vec<f32> = lane
@@ -464,5 +589,5 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
     }
     drop(mapped);
     read.unmap();
-    println!("Triangle BLAS/TLAS GPU: 17/17 PASS (range, transforms, mask, alpha, sections, near-first, shared edge, tiny triangles, graph UV/parameters/alpha)");
+    println!("Triangle BLAS/TLAS GPU: 21/21 PASS (GPU bounds refit, range, transforms, alpha, sections, shared edges, graph normals/custom lighting, skin/morph, cone LOD)");
 }

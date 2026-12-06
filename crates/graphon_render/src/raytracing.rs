@@ -11,9 +11,13 @@ use crate::{
     tri_bvh::{TriBvh, NODE_AXIS_LEAF},
 };
 
+mod gpu_build;
+mod gpu_refit;
 mod material_graph;
+pub use gpu_build::{GpuBlasBuilder, GpuBuildJob};
+pub use gpu_refit::{GpuBlasRefit, GpuSkinJobs};
 
-const MAGIC: u32 = 0x47525433;
+const MAGIC: u32 = 0x47525434;
 const INSTANCE_SLOTS: usize = 10;
 const VERTEX_SLOTS: u32 = 4;
 const END: u32 = u32::MAX;
@@ -49,7 +53,7 @@ fn link_escape(arena: &mut [Slot], root: u32, next: u32) {
     arena[root as usize][3] = bits(next);
 }
 
-fn emit_blas(arena: &mut Vec<Slot>, tree: &TriBvh, index: usize, tri_base: u32) -> u32 {
+fn emit_blas(arena: &mut Vec<Slot>, tree: &TriBvh, index: usize, tri_base: u32, depth: u32) -> u32 {
     let n = &tree.nodes[index];
     let leaf = n.axis == NODE_AXIS_LEAF;
     let root = node(
@@ -59,9 +63,10 @@ fn emit_blas(arena: &mut Vec<Slot>, tree: &TriBvh, index: usize, tri_base: u32) 
         if leaf { tri_base + n.a as u32 } else { 0 },
         if leaf { n.b as u32 } else { 0 },
     );
+    arena[root as usize + 2][3] = bits(depth);
     if !leaf {
-        let left = emit_blas(arena, tree, n.a as usize, tri_base);
-        let right = emit_blas(arena, tree, n.b as usize, tri_base);
+        let left = emit_blas(arena, tree, n.a as usize, tri_base, depth + 1);
+        let right = emit_blas(arena, tree, n.b as usize, tri_base, depth + 1);
         // Right subtree inherits the parent's escape at traversal time.
         // Set the entire rightmost chain when patching the parent below.
         link_chain(arena, left, right);
@@ -184,7 +189,7 @@ fn pack_blas(
             tri,
         ));
     }
-    let root = emit_blas(arena, tree, 0, tri_base);
+    let root = emit_blas(arena, tree, 0, tri_base, 0);
     Some((root, root_bounds.min.into(), root_bounds.max.into()))
 }
 
@@ -330,11 +335,7 @@ fn relocate_blas(
 
 // Refit a changed mesh only if vertex/triangle counts and all index triples
 // match the previous BLAS. The original primitive order stays intact.
-fn refit_blas(
-    slots: &mut [Slot],
-    alloc: &BlasAllocation,
-    cpu: &CpuMesh,
-) -> Option<(Vec3, Vec3, f32)> {
+fn refit_vertices(slots: &mut [Slot], alloc: &BlasAllocation, cpu: &CpuMesh) -> Option<()> {
     if !valid_cpu(cpu)
         || cpu.vertices.len() != alloc.vertices
         || cpu.indices.len() / 3 != alloc.triangles
@@ -342,7 +343,6 @@ fn refit_blas(
         return None;
     }
     let tri_start = alloc.vertices * VERTEX_SLOTS as usize;
-    let local_root = alloc.root as usize - alloc.start;
     for tri in &slots[tri_start..tri_start + alloc.triangles] {
         let i = tri[3].to_bits() as usize * 3;
         for axis in 0..3 {
@@ -356,6 +356,16 @@ fn refit_blas(
     for (dst, vertex) in slots[..tri_start].chunks_exact_mut(4).zip(&cpu.vertices) {
         dst.copy_from_slice(&vertex_slots(vertex));
     }
+    Some(())
+}
+
+fn refit_blas(
+    slots: &mut [Slot],
+    alloc: &BlasAllocation,
+    cpu: &CpuMesh,
+) -> Option<(Vec3, Vec3, f32)> {
+    refit_vertices(slots, alloc, cpu)?;
+    let local_root = alloc.root as usize - alloc.start;
     for index in (local_root..slots.len()).step_by(3).rev() {
         let count = slots[index + 2][0].to_bits() as usize;
         let (min, max) = if count == 0 {
@@ -388,13 +398,176 @@ fn refit_blas(
     ))
 }
 
+type BlasKey = (MeshId, usize, Option<u64>);
+
+fn blas_key(asset: &crate::mesh::MeshAsset, inst: &crate::snapshot::InstanceSnapshot) -> BlasKey {
+    let animated = (asset.skin.is_some() && inst.skin_base != 0)
+        || (asset.morphs.is_some() && inst.morph_weights.iter().any(|&w| w != 0.0));
+    // The source skin/morph attributes are indexed by LOD0 vertices.
+    (
+        inst.mesh,
+        if animated { 0 } else { chosen_lod(asset, inst) },
+        animated.then_some(inst.object_id),
+    )
+}
+
+fn pose_generation(
+    asset: &crate::mesh::MeshAsset,
+    inst: &crate::snapshot::InstanceSnapshot,
+    snapshot: &RenderSnapshot,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    asset.generation.hash(&mut h);
+    for w in &inst.morph_weights {
+        w.to_bits().hash(&mut h);
+    }
+    if let Some(skin) = &asset.skin {
+        let start = inst.skin_base as usize;
+        let end = start.saturating_add(skin.skeleton.num_joints());
+        if let Some(palette) = snapshot.skin_palette.get(start..end) {
+            for mat in palette {
+                for value in mat.to_cols_array() {
+                    value.to_bits().hash(&mut h);
+                }
+            }
+        }
+    }
+    h.finish()
+}
+
+fn morph_source(
+    asset: &crate::mesh::MeshAsset,
+    inst: &crate::snapshot::InstanceSnapshot,
+) -> CpuMesh {
+    if let Some(morphs) = &asset.morphs {
+        morphs.apply(&asset.cpu, &inst.morph_weights)
+    } else {
+        asset.cpu.clone()
+    }
+}
+
+/// A positive weighted skinning blend lies in the union of each joint's
+/// transformed source bounds (scaled by the actual weight sum).
+fn skin_bounds(
+    cpu: &CpuMesh,
+    skin: &crate::mesh::SkinAsset,
+    palette: &[glam::Mat4],
+) -> Option<(Vec3, Vec3)> {
+    if skin.joints.len() != cpu.vertices.len()
+        || skin.weights.len() != cpu.vertices.len()
+        || palette.is_empty()
+    {
+        return None;
+    }
+    let mut min_sum = f32::INFINITY;
+    let mut max_sum = 0.0f32;
+    for (joints, weights) in skin.joints.iter().zip(&skin.weights) {
+        if joints.iter().any(|&j| j as usize >= palette.len())
+            || weights.iter().any(|&w| !w.is_finite() || w < 0.0)
+        {
+            return None;
+        }
+        let sum: f32 = weights.iter().sum();
+        if !sum.is_finite() {
+            return None;
+        }
+        min_sum = min_sum.min(sum);
+        max_sum = max_sum.max(sum);
+    }
+    let (lo, hi) = mesh_bounds(cpu);
+    let mut out_lo = Vec3::splat(f32::INFINITY);
+    let mut out_hi = Vec3::splat(f32::NEG_INFINITY);
+    for &matrix in palette {
+        let (a, b) = world_bounds(matrix, lo, hi)?;
+        out_lo = out_lo.min(a);
+        out_hi = out_hi.max(b);
+    }
+    let lo = (out_lo * min_sum).min(out_lo * max_sum);
+    let hi = (out_hi * min_sum).max(out_hi * max_sum);
+    let pad = lo.abs().max(hi.abs()) * 1e-5 + Vec3::splat(1e-5);
+    (lo.is_finite() && hi.is_finite()).then_some((lo - pad, hi + pad))
+}
+
+fn gpu_skin_source(
+    asset: &crate::mesh::MeshAsset,
+    inst: &crate::snapshot::InstanceSnapshot,
+    snapshot: &RenderSnapshot,
+) -> Option<(CpuMesh, Option<(Vec3, Vec3)>)> {
+    let cpu = morph_source(asset, inst);
+    if !valid_cpu(&cpu) {
+        return None;
+    }
+    let Some(skin) = &asset.skin else {
+        return Some((cpu, None));
+    };
+    if inst.skin_base == 0 {
+        return Some((cpu, None));
+    }
+    let start = inst.skin_base as usize;
+    let palette = snapshot
+        .skin_palette
+        .get(start..start.checked_add(skin.skeleton.num_joints())?)?;
+    let bounds = skin_bounds(&cpu, skin, palette)?;
+    Some((cpu, Some(bounds)))
+}
+
+/// Resolve the same local skeletal pose as vs_mesh_skinned. Morph deltas
+/// are applied before skinning. The source asset is never mutated.
+fn posed_mesh(
+    asset: &crate::mesh::MeshAsset,
+    inst: &crate::snapshot::InstanceSnapshot,
+    snapshot: &RenderSnapshot,
+) -> Option<CpuMesh> {
+    let mut cpu = morph_source(asset, inst);
+    if let Some(skin) = &asset.skin {
+        if inst.skin_base != 0 {
+            if skin.joints.len() != cpu.vertices.len() || skin.weights.len() != cpu.vertices.len() {
+                return None;
+            }
+            let start = inst.skin_base as usize;
+            let palette = snapshot
+                .skin_palette
+                .get(start..start.checked_add(skin.skeleton.num_joints())?)?;
+            for ((vertex, joints), weights) in
+                cpu.vertices.iter_mut().zip(&skin.joints).zip(&skin.weights)
+            {
+                let mut matrix = glam::Mat4::ZERO;
+                for (&joint, &weight) in joints.iter().zip(weights) {
+                    matrix += *palette.get(joint as usize)? * weight;
+                }
+                let p = (matrix * glam::Vec4::new(vertex[0], vertex[1], vertex[2], 1.0)).truncate();
+                let n = matrix.transform_vector3(Vec3::new(vertex[3], vertex[4], vertex[5]));
+                let t = matrix.transform_vector3(Vec3::new(vertex[8], vertex[9], vertex[10]));
+                vertex[0..3].copy_from_slice(&p.to_array());
+                vertex[3..6].copy_from_slice(&n.to_array());
+                vertex[8..11].copy_from_slice(&t.to_array());
+            }
+        }
+    }
+    valid_cpu(&cpu).then_some(cpu)
+}
+
+fn mesh_bounds(cpu: &CpuMesh) -> (Vec3, Vec3) {
+    cpu.vertices.iter().fold(
+        (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+        |(lo, hi), v| {
+            let p = Vec3::new(v[0], v[1], v[2]);
+            (lo.min(p), hi.max(p))
+        },
+    )
+}
+
 /// Persistent geometry arena and transform-only TLAS cache.
 /// BLAS allocations survive unrelated mesh/instance changes; only affected ranges are dirty.
 #[derive(Default)]
 pub(crate) struct RaySceneCache {
-    keys: Vec<(MeshId, usize, u64)>,
+    keys: Vec<(BlasKey, u64)>,
     geometry: Vec<Slot>,
-    blases: HashMap<(MeshId, usize), BlasAllocation>,
+    blases: HashMap<BlasKey, BlasAllocation>,
+    pub(crate) gpu_refit: bool,
+    refit_pipeline: Option<GpuBlasRefit>,
+    build_pipeline: Option<GpuBlasBuilder>,
     dirty_geometry: Vec<std::ops::Range<usize>>,
     topology: Vec<(u64, MeshId, usize, u32, bool)>,
     tlas: Vec<Slot>,
@@ -461,7 +634,7 @@ fn refit_tlas(nodes: &mut [Slot], leaves: &[Leaf], instance_base: u32) {
 }
 
 impl RaySceneCache {
-    fn allocate(&self, len: usize, limit: u64, excluded: (MeshId, usize)) -> Option<usize> {
+    fn allocate(&self, len: usize, limit: u64, excluded: BlasKey) -> Option<usize> {
         let mut spans: Vec<_> = self
             .blases
             .iter()
@@ -508,7 +681,8 @@ impl RaySceneCache {
     fn sync_geometry(
         &mut self,
         snapshot: &RenderSnapshot,
-        keys: &[(MeshId, usize, u64)],
+        keys: &[(BlasKey, u64)],
+        poses: &HashMap<BlasKey, &crate::snapshot::InstanceSnapshot>,
         limit: u64,
     ) -> bool {
         if limit == 0 {
@@ -518,11 +692,10 @@ impl RaySceneCache {
             self.geometry.push([0.0; 4]);
         }
         let old_len = self.geometry.len();
-        let active: std::collections::HashSet<_> =
-            keys.iter().map(|&(mesh, lod, _)| (mesh, lod)).collect();
+        let active: std::collections::HashSet<_> = keys.iter().map(|&(key, _)| key).collect();
         self.blases.retain(|key, _| active.contains(key));
-        for &(mesh, lod, generation) in keys {
-            let key = (mesh, lod);
+        for &(key, generation) in keys {
+            let (mesh, lod, pose) = key;
             if self
                 .blases
                 .get(&key)
@@ -531,7 +704,36 @@ impl RaySceneCache {
                 continue;
             }
             let asset = snapshot.meshes.asset(mesh);
-            let cpu = asset.lod_cpu(lod).expect("validated LOD");
+            let posed;
+            let mut gpu_bounds = None;
+            let cpu = if pose.is_some() {
+                let Some(inst) = poses.get(&key) else {
+                    return false;
+                };
+                if self.gpu_refit {
+                    let Some((mesh, bounds)) = gpu_skin_source(asset, inst, snapshot) else {
+                        return false;
+                    };
+                    posed = mesh;
+                    gpu_bounds = bounds;
+                } else {
+                    let Some(mesh) = posed_mesh(asset, inst, snapshot) else {
+                        return false;
+                    };
+                    posed = mesh;
+                }
+                &posed
+            } else {
+                asset.lod_cpu(lod).expect("validated LOD")
+            };
+            if gpu_bounds.is_some() {
+                let skin = asset.skin.as_ref().expect("validated skin");
+                let slots =
+                    1 + 2 * cpu.vertices.len() as u64 + 4 * skin.skeleton.num_joints() as u64;
+                if slots > limit {
+                    return false;
+                }
+            }
             if cpu.indices.is_empty() {
                 self.blases.remove(&key);
                 continue;
@@ -540,17 +742,46 @@ impl RaySceneCache {
             // degradation and periodic renewal trigger the normal builder.
             if let Some(old) = self.blases.get_mut(&key) {
                 if old.refits < 64 {
-                    if let Some((min, max, cost)) =
-                        refit_blas(&mut self.geometry[old.start..old.end()], old, cpu)
+                    if self.gpu_refit
+                        && pose.is_some()
+                        && refit_vertices(&mut self.geometry[old.start..old.end()], old, cpu)
+                            .is_some()
                     {
-                        if cost <= old.baseline_cost * 1.5 {
+                        let (min, max) = gpu_bounds.unwrap_or_else(|| mesh_bounds(cpu));
+                        // GPU refits the internal nodes before their first consumer. CPU
+                        // keeps conservative root and section bounds for TLAS construction.
+                        if node_area(min, max) <= node_area(old.min, old.max) * 1.5 {
                             old.min = min;
                             old.max = max;
-                            old.section_bounds = section_bounds(asset, lod, cpu);
+                            old.section_bounds = if gpu_bounds.is_some() {
+                                HashMap::new()
+                            } else {
+                                section_bounds(asset, lod, cpu)
+                            };
                             old.generation = generation;
                             old.refits += 1;
-                            self.dirty_geometry.push(old.start..old.end());
+                            self.dirty_geometry
+                                .push(old.start..old.start + old.vertices * VERTEX_SLOTS as usize);
                             continue;
+                        }
+                    }
+                    if gpu_bounds.is_none() {
+                        if let Some((min, max, cost)) =
+                            refit_blas(&mut self.geometry[old.start..old.end()], old, cpu)
+                        {
+                            if cost <= old.baseline_cost * 1.5 {
+                                old.min = min;
+                                old.max = max;
+                                old.section_bounds = if gpu_bounds.is_some() {
+                                    HashMap::new()
+                                } else {
+                                    section_bounds(asset, lod, cpu)
+                                };
+                                old.generation = generation;
+                                old.refits += 1;
+                                self.dirty_geometry.push(old.start..old.end());
+                                continue;
+                            }
                         }
                     }
                 }
@@ -565,10 +796,15 @@ impl RaySceneCache {
             let Some((root, min, max)) = pack_blas(
                 &mut packed,
                 cpu,
-                if lod == 0 { asset.bvh.as_ref() } else { None },
+                if lod == 0 && pose.is_none() {
+                    asset.bvh.as_ref()
+                } else {
+                    None
+                },
             ) else {
                 return false;
             };
+            let (min, max) = gpu_bounds.unwrap_or((min, max));
             let len = packed.len();
             let vertices = cpu.vertices.len();
             let triangles = cpu.indices.len() / 3;
@@ -605,7 +841,11 @@ impl RaySceneCache {
                     generation,
                     vertices,
                     triangles,
-                    section_bounds: section_bounds(asset, lod, cpu),
+                    section_bounds: if gpu_bounds.is_some() {
+                        HashMap::new()
+                    } else {
+                        section_bounds(asset, lod, cpu)
+                    },
                     baseline_cost,
                     refits: 0,
                 },
@@ -687,6 +927,7 @@ impl RaySceneCache {
             return false;
         }
         let mut keys = Vec::new();
+        let mut poses = HashMap::new();
         for inst in snapshot
             .instances
             .iter()
@@ -694,13 +935,25 @@ impl RaySceneCache {
             .filter(|i| i.material.base_pass)
         {
             if let Some(asset) = snapshot.meshes.try_asset(inst.mesh) {
-                keys.push((inst.mesh, chosen_lod(asset, inst), asset.generation));
+                let key = blas_key(asset, inst);
+                let generation = if key.2.is_some() {
+                    poses.insert(key, inst);
+                    pose_generation(asset, inst, snapshot)
+                } else {
+                    asset.generation
+                };
+                keys.push((key, generation));
             }
         }
-        keys.sort_unstable_by_key(|k| (k.0 .0, k.1, k.2));
+        keys.sort_unstable_by_key(|k| (k.0 .0 .0, k.0 .1, k.0 .2, k.1));
         keys.dedup();
         if keys != self.keys || self.geometry.is_empty() {
-            if !self.sync_geometry(snapshot, &keys, max_bytes.saturating_sub(proxy_bytes) / 16) {
+            if !self.sync_geometry(
+                snapshot,
+                &keys,
+                &poses,
+                max_bytes.saturating_sub(proxy_bytes) / 16,
+            ) {
                 log::warn!("Invalid or oversized Triangle BLAS arena; GI uses proxies");
                 self.keys.clear();
                 self.blases.clear();
@@ -726,8 +979,9 @@ impl RaySceneCache {
             let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else {
                 continue;
             };
-            let lod = chosen_lod(asset, inst);
-            let Some(blas) = self.blases.get(&(inst.mesh, lod)) else {
+            let key = blas_key(asset, inst);
+            let lod = key.1;
+            let Some(blas) = self.blases.get(&key) else {
                 continue;
             };
             let (root, lo, hi) = (blas.root, blas.min, blas.max);
@@ -849,6 +1103,120 @@ impl RaySceneCache {
         true
     }
 
+    fn refit_jobs(
+        &self,
+        base: u32,
+        ranges: &[std::ops::Range<usize>],
+        dynamic_only: bool,
+    ) -> Vec<[u32; 4]> {
+        self.blases
+            .iter()
+            .filter(|(key, b)| {
+                (!dynamic_only || key.2.is_some())
+                    && ranges
+                        .iter()
+                        .any(|r| r.start < b.end() - 1 && r.end > b.start - 1)
+            })
+            .map(|(_, b)| [base, b.root, ((b.end() - b.root as usize) / 3) as u32, 0])
+            .collect()
+    }
+
+    pub(crate) fn build_jobs(
+        &self,
+        base: u32,
+        ranges: &[std::ops::Range<usize>],
+        dynamic_only: bool,
+    ) -> Vec<GpuBuildJob> {
+        self.blases
+            .iter()
+            .filter(|(key, b)| {
+                (!dynamic_only || key.2.is_some())
+                    && ranges.iter().any(|r| {
+                        r.start < b.end() - 1
+                            && r.end > b.start + b.vertices * VERTEX_SLOTS as usize - 1
+                    })
+            })
+            .map(|(_, b)| GpuBuildJob {
+                scene: [
+                    base,
+                    b.root,
+                    (b.start + b.vertices * VERTEX_SLOTS as usize) as u32,
+                    b.triangles as u32,
+                ],
+                nodes: ((b.end() - b.root as usize) / 3) as u32,
+            })
+            .collect()
+    }
+
+    pub(crate) fn encode_gpu_refits(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        arena: &wgpu::Buffer,
+        jobs: &[[u32; 4]],
+        skin: &GpuSkinJobs,
+        build: &[GpuBuildJob],
+    ) {
+        let pipeline = self
+            .refit_pipeline
+            .get_or_insert_with(|| GpuBlasRefit::new(device));
+        pipeline.encode_skin(device, encoder, arena, skin);
+        pipeline.encode(device, encoder, arena, jobs);
+        if !build.is_empty() {
+            let rebuilt = self
+                .build_pipeline
+                .get_or_insert_with(|| GpuBlasBuilder::new(device))
+                .encode(device, encoder, arena, build);
+            pipeline.encode(device, encoder, arena, &rebuilt);
+        }
+    }
+
+    pub(crate) fn skin_jobs(
+        &self,
+        snapshot: &RenderSnapshot,
+        base: u32,
+        ranges: &[std::ops::Range<usize>],
+    ) -> GpuSkinJobs {
+        let mut jobs = GpuSkinJobs::default();
+        let mut seen = std::collections::HashSet::new();
+        for inst in snapshot
+            .instances
+            .iter()
+            .take(MAX_INSTANCES)
+            .filter(|i| i.material.base_pass && i.skin_base != 0)
+        {
+            let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else {
+                continue;
+            };
+            let Some(skin) = &asset.skin else {
+                continue;
+            };
+            let key = blas_key(asset, inst);
+            let Some(b) = self.blases.get(&key) else {
+                continue;
+            };
+            if !ranges
+                .iter()
+                .any(|r| r.start < b.end() - 1 && r.end > b.start - 1)
+                || !seen.insert(key)
+            {
+                continue;
+            }
+            let start = inst.skin_base as usize;
+            let palette = &snapshot.skin_palette[start..start + skin.skeleton.num_joints()];
+            jobs.append(base, b.start as u32, skin, palette);
+        }
+        jobs
+    }
+
+    pub(crate) fn dirty_refit_jobs(
+        &self,
+        base: u32,
+        ranges: &[std::ops::Range<usize>],
+    ) -> Vec<[u32; 4]> {
+        self.refit_jobs(base, ranges, true)
+    }
+
     pub(crate) fn geometry(&self) -> &[Slot] {
         &self.geometry[1..]
     }
@@ -918,6 +1286,14 @@ impl RayTracingBackend {
 /// Standalone query scene with an empty legacy proxy prefix. Useful for
 /// compute consumers and GPU parity fixtures using the same arena builder.
 pub fn pack_query_scene(snapshot: &RenderSnapshot, max_bytes: u64) -> Option<Vec<[f32; 4]>> {
+    pack_query_scene_with_refit_jobs(snapshot, max_bytes).map(|(packed, _)| packed)
+}
+
+/// Standalone CPU-valid arena and GPU refit jobs for compute tests/consumers.
+pub fn pack_query_scene_with_refit_jobs(
+    snapshot: &RenderSnapshot,
+    max_bytes: u64,
+) -> Option<(Vec<Slot>, Vec<[u32; 4]>)> {
     let mut scene = RaySceneCache::default();
     if !scene.prepare(snapshot, true, max_bytes, 16) {
         return None;
@@ -925,7 +1301,30 @@ pub fn pack_query_scene(snapshot: &RenderSnapshot, max_bytes: u64) -> Option<Vec
     let mut packed = vec![[0.0, 0.0, 0.0, 1.0], scene.header];
     packed.extend_from_slice(scene.geometry());
     packed.extend_from_slice(&scene.tail);
-    Some(packed)
+    let jobs = scene.refit_jobs(1, &[0..scene.geometry().len()], false);
+    Some((packed, jobs))
+}
+
+/// Scene with source vertices and pending GPU skin/refit jobs.
+pub fn pack_query_scene_gpu(
+    snapshot: &RenderSnapshot,
+    max_bytes: u64,
+) -> Option<(Vec<Slot>, Vec<[u32; 4]>, GpuSkinJobs, Vec<GpuBuildJob>)> {
+    let mut scene = RaySceneCache {
+        gpu_refit: true,
+        ..Default::default()
+    };
+    if !scene.prepare(snapshot, true, max_bytes, 16) {
+        return None;
+    }
+    let mut packed = vec![[0.0, 0.0, 0.0, 1.0], scene.header];
+    packed.extend_from_slice(scene.geometry());
+    packed.extend_from_slice(&scene.tail);
+    let ranges = [0..scene.geometry().len()];
+    let jobs = scene.refit_jobs(1, &ranges, false);
+    let skin = scene.skin_jobs(snapshot, 1, &ranges);
+    let build = scene.build_jobs(1, &ranges, false);
+    Some((packed, jobs, skin, build))
 }
 
 /// Separate content key includes non-primary material sections and LODs.
@@ -948,6 +1347,11 @@ pub(crate) fn scene_key(snapshot: &RenderSnapshot, proxy_key: u64, enabled: bool
             inst.section.hash(&mut h);
             inst.sectioned.hash(&mut h);
             inst.lod_override.hash(&mut h);
+            if let Some(asset) = snapshot.meshes.try_asset(inst.mesh) {
+                if blas_key(asset, inst).2.is_some() {
+                    pose_generation(asset, inst, snapshot).hash(&mut h);
+                }
+            }
             snapshot
                 .meshes
                 .try_asset(inst.mesh)

@@ -1,0 +1,164 @@
+//! GPU skinning and bounds construction/refit for CPU topology.
+use wgpu::util::DeviceExt;
+
+#[derive(Default)]
+pub struct GpuSkinJobs {
+    jobs: Vec<[u32; 4]>,
+    data: Vec<[u32; 4]>,
+}
+
+impl GpuSkinJobs {
+    pub(super) fn append(
+        &mut self,
+        base: u32,
+        start: u32,
+        skin: &crate::mesh::SkinAsset,
+        palette: &[glam::Mat4],
+    ) {
+        let offset = self.data.len() as u32;
+        let palette_base = offset + 1 + 2 * skin.joints.len() as u32;
+        self.jobs
+            .push([base, start, skin.joints.len() as u32, offset]);
+        self.data.push([palette_base, 0, 0, 0]);
+        for (&j, &w) in skin.joints.iter().zip(&skin.weights) {
+            self.data.extend([j, w.map(f32::to_bits)]);
+        }
+        for mat in palette {
+            self.data
+                .extend(mat.to_cols_array_2d().map(|v| v.map(f32::to_bits)));
+        }
+    }
+}
+
+pub struct GpuBlasRefit {
+    pipeline: wgpu::ComputePipeline,
+    skin_pipeline: wgpu::ComputePipeline,
+}
+
+fn storage(device: &wgpu::Device, label: &str, values: &[[u32; 4]]) -> wgpu::Buffer {
+    let bytes: Vec<u8> = values
+        .iter()
+        .flatten()
+        .flat_map(|x| x.to_ne_bytes())
+        .collect();
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(label),
+        contents: &bytes,
+        usage: wgpu::BufferUsages::STORAGE,
+    })
+}
+
+impl GpuBlasRefit {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("triangle BLAS compute"),
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!("../../../../shaders/triangle_refit.wgsl").into(),
+            ),
+        });
+        let build = |entry| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: None,
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        Self {
+            pipeline: build("refit_blas"),
+            skin_pipeline: build("skin_vertices"),
+        }
+    }
+
+    fn dispatch(
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::ComputePipeline,
+        group: &wgpu::BindGroup,
+        count: usize,
+    ) {
+        let max = device.limits().max_compute_workgroups_per_dimension;
+        let x = (count as u32).min(max);
+        let y = (count as u32).div_ceil(x);
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("triangle BLAS compute"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, group, &[]);
+        pass.dispatch_workgroups(x, y, 1);
+    }
+
+    /// Job = [arena header slot, relative BLAS root, node count, reserved].
+    /// Jobs must contain disjoint, validated trees.
+    pub fn encode(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        arena: &wgpu::Buffer,
+        jobs: &[[u32; 4]],
+    ) {
+        if jobs.is_empty() {
+            return;
+        }
+        let data = storage(device, "triangle refit jobs", jobs);
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("triangle BLAS refit bind group"),
+            layout: &self.pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: arena.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: data.as_entire_binding(),
+                },
+            ],
+        });
+        Self::dispatch(device, encoder, &self.pipeline, &group, jobs.len());
+    }
+
+    /// Apply skin only to freshly uploaded source vertices, before refit.
+    /// Split into bounded per-mesh buffers to respect storage binding limits.
+    pub fn encode_skin(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        arena: &wgpu::Buffer,
+        skin: &GpuSkinJobs,
+    ) {
+        for (i, &job) in skin.jobs.iter().enumerate() {
+            let start = job[3] as usize;
+            let end = skin
+                .jobs
+                .get(i + 1)
+                .map_or(skin.data.len(), |j| j[3] as usize);
+            let mut values = skin.data[start..end].to_vec();
+            values[0][0] -= start as u32;
+            let data = storage(device, "triangle skin data", &values);
+            let jobs = storage(device, "triangle skin job", &[[job[0], job[1], job[2], 0]]);
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("triangle skin bind group"),
+                layout: &self.skin_pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: arena.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: jobs.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: data.as_entire_binding(),
+                    },
+                ],
+            });
+            Self::dispatch(device, encoder, &self.skin_pipeline, &group, 1);
+        }
+    }
+}

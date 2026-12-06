@@ -59,6 +59,7 @@ pub(crate) struct FrameUploads<'a> {
     allow_small: bool,
     encoder: Option<CommandEncoder>,
     stats: UploadStats,
+    has_compute: bool,
     /// Belt не понижается до Direct: pending direct всегда предшествуют upload CB.
     /// Direct может повышаться до Belt при поздней крупной записи того же буфера.
     routes: HashMap<usize, UploadRoute>,
@@ -82,6 +83,7 @@ impl<'a> FrameUploads<'a> {
             allow_small,
             encoder,
             stats: UploadStats::default(),
+            has_compute: false,
             routes: HashMap::new(),
         }
     }
@@ -116,15 +118,31 @@ impl<'a> FrameUploads<'a> {
 
     /// `finish_and_recall_on_submit` обязан идти до `encoder.finish`, а CB —
     /// реально отправиться в queue. Иначе chunks не возвращаются в кольцо.
+    pub fn encode_after_upload(
+        &mut self,
+        device: &Device,
+        encode: impl FnOnce(&mut CommandEncoder),
+    ) {
+        let encoder = self.encoder.get_or_insert_with(|| {
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("frame upload compute"),
+            })
+        });
+        encode(encoder);
+        self.has_compute = true;
+    }
+
     pub fn finish(mut self) -> (Option<CommandBuffer>, UploadStats) {
-        if self.stats.belt_writes == 0 {
+        if self.stats.belt_writes == 0 && !self.has_compute {
             return (None, self.stats);
         }
         let encoder = self.encoder.take().expect("encoder у belt");
-        self.belt
-            .as_deref_mut()
-            .expect("belt при записях")
-            .finish_and_recall_on_submit(&encoder);
+        if self.stats.belt_writes != 0 {
+            self.belt
+                .as_deref_mut()
+                .expect("belt при записях")
+                .finish_and_recall_on_submit(&encoder);
+        }
         (Some(encoder.finish()), self.stats)
     }
 }

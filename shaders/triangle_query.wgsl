@@ -7,7 +7,7 @@
 @group(0) @binding(4) var rt_material_sampler: sampler;
 @group(0) @binding(6) var rt_data_tex: texture_2d_array<f32>;
 
-const RT_MAGIC: u32 = 0x47525433u;
+const RT_MAGIC: u32 = 0x47525434u;
 // CPU accepts baked trees at depth <= 30; generated median trees are shallower.
 const RT_STACK_SIZE: u32 = 32u;
 const RT_END: u32 = 0xffffffffu;
@@ -22,10 +22,12 @@ struct Ray {
     t_min: f32,
     t_max: f32,
     mask: u32,
+    cone_width: f32,
+    cone_spread: f32,
 }
 
 fn rt_ray(origin: vec3f, direction: vec3f, limit: f32, mask: u32) -> Ray {
-    return Ray(origin,direction,RT_MIN_T,limit,mask);
+    return Ray(origin,direction,RT_MIN_T,limit,mask,0.0,0.0);
 }
 
 struct TriangleHit {
@@ -42,6 +44,10 @@ struct TriangleHit {
     roughness: f32,
     transmission: f32,
     ior: f32,
+    shading_model: f32,
+    custom_diffuse: vec3f,
+    cone_width: f32,
+    cone_spread: f32,
 }
 
 fn rt_base() -> u32 {
@@ -151,6 +157,45 @@ struct RtGraphContext {
     metallic: f32,
     emissive: f32,
     texture_layer: u32,
+    uv_footprint: vec2f,
+    normal: vec3f,
+    tangent: vec3f,
+    normal_layer: u32,
+    view_direction: vec3f,
+}
+
+// UV gradients are covectors: transform them by inverse-transpose.
+// The circular cone projects onto the triangle with a grazing-angle bound.
+fn rt_uv_footprint(ray: Ray, t: f32, inv: mat4x4f, a: vec3f, b: vec3f, c: vec3f,
+                   uv_a: vec2f, uv_b: vec2f, uv_c: vec2f) -> vec2f {
+    let radius = max(0.0,ray.cone_width + ray.cone_spread*t*length(ray.direction));
+    if (radius == 0.0) { return vec2f(0.0); }
+    let e1=b-a;
+    let e2=c-a;
+    let n=cross(e1,e2);
+    let nn=dot(n,n);
+    if (nn <= 1e-30) { return vec2f(0.0); }
+    let g1=cross(e2,n)/nn;
+    let g2=cross(n,e1)/nn;
+    let du=uv_b-uv_a;
+    let dv=uv_c-uv_a;
+    let gu=(transpose(inv)*vec4f(g1*du.x+g2*dv.x,0.0)).xyz;
+    let gv=(transpose(inv)*vec4f(g1*du.y+g2*dv.y,0.0)).xyz;
+    let gn=normalize((transpose(inv)*vec4f(n,0.0)).xyz);
+    let grazing=max(abs(dot(gn,normalize(ray.direction))),0.05);
+    return 2.0*radius/grazing*vec2f(length(gu),length(gv));
+}
+
+fn rt_texture_lod(footprint: vec2f, dimensions: vec2u, levels: u32) -> f32 {
+    let texels=footprint*vec2f(dimensions);
+    return clamp(log2(max(1.0,max(texels.x,texels.y))),0.0,f32(max(1u,levels)-1u));
+}
+
+fn rt_color_lod(footprint: vec2f) -> f32 {
+    return rt_texture_lod(footprint,textureDimensions(rt_color_tex,0),textureNumLevels(rt_color_tex));
+}
+fn rt_data_lod(footprint: vec2f) -> f32 {
+    return rt_texture_lod(footprint,textureDimensions(rt_data_tex,0),textureNumLevels(rt_data_tex));
 }
 
 fn rt_graph_eval(base: u32, length_slots: u32, program: u32, ctx: RtGraphContext, fallback: vec4f) -> vec4f {
@@ -200,7 +245,7 @@ fn rt_graph_eval(base: u32, length_slots: u32, program: u32, ctx: RtGraphContext
                 let layer = select(instruction.z,ctx.texture_layer,instruction.x==26u);
                 value = vec4f(1.0);
                 if (layer < textureNumLayers(rt_color_tex)) {
-                    value = textureSampleLevel(rt_color_tex,rt_material_sampler,a.xy,i32(layer),0.0);
+                    value = textureSampleLevel(rt_color_tex,rt_material_sampler,a.xy,i32(layer),rt_color_lod(ctx.uv_footprint));
                 }
             }
             case 27u: {
@@ -209,6 +254,30 @@ fn rt_graph_eval(base: u32, length_slots: u32, program: u32, ctx: RtGraphContext
                 value = a;
                 for (var k = min(width,source_width); k < 4u; k += 1u) { value[k]=0.0; }
             }
+            case 28u: { value=vec4f(ctx.normal,0.0); }
+            case 29u: { value=vec4f(ctx.tangent,0.0); }
+            case 30u: { value=vec4f(frame.params.x); }
+            case 31u: { value=vec4f(frame.sun_dir.xyz,0.0); }
+            case 32u: { value=vec4f(frame.sun_color.rgb*frame.sun_dir.w,0.0); }
+            case 33u: { value=vec4f(ctx.view_direction,0.0); }
+            case 34u,35u: {
+                let layer=select(instruction.z,ctx.normal_layer,instruction.x==35u);
+                value=vec4f(0.5,0.5,1.0,1.0);
+                if (layer<textureNumLayers(rt_data_tex)) {
+                    value=textureSampleLevel(rt_data_tex,rt_material_sampler,a.xy,i32(layer),rt_data_lod(ctx.uv_footprint));
+                }
+            }
+            case 36u: { value=vec4f(normalize(a.xyz*2.0-1.0),0.0); }
+            case 37u: {
+                switch instruction.z { case 2u:{value=vec4f(normalize(a.xy),0.0,0.0);} case 3u:{value=vec4f(normalize(a.xyz),0.0);} default:{value=normalize(a);} }
+            }
+            case 38u: {
+                switch instruction.w {case 2u:{value=vec4f(dot(a.xy,b.xy));} case 3u:{value=vec4f(dot(a.xyz,b.xyz));} default:{value=vec4f(dot(a,b));}}
+            }
+            case 39u: { value=vec4f(cross(a.xyz,b.xyz),0.0); }
+            case 40u: { value=pow(a,b); }
+            case 41u: { value=sqrt(a); }
+            case 42u: { value=clamp(a,b,c); }
             default: { return fallback; }
         }
         regs[index]=value;
@@ -235,9 +304,11 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
     let flags = bitcast<vec4u>(proxies[i+9u]);
     var graph_outputs = vec4u(0u);
     var graph_extra = vec4u(0u);
-    if (flags.z != 0u && flags.z < length_slots && length_slots-flags.z >= 2u) {
+    var graph_custom = vec4u(0u);
+    if (flags.z != 0u && flags.z < length_slots && length_slots-flags.z >= 3u) {
         graph_outputs = bitcast<vec4u>(proxies[base+flags.z]);
         graph_extra = bitcast<vec4u>(proxies[base+flags.z+1u]);
+        graph_custom = bitcast<vec4u>(proxies[base+flags.z+2u]);
     }
     // Ray visibility for shadow queries; primary GI sees non-shadow casters.
     let visibility = RT_GEOMETRY_MASK | ((flags.y & 1u) << 1u);
@@ -290,20 +361,26 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
             let uv = vec2f(dot(vec3f(a.w,b.w,c.w),bary),dot(vec3f(na.w,nb.w,nc.w),bary));
             let color = rt_interpolate(proxies[base+tri.x+3u],proxies[base+tri.y+3u],proxies[base+tri.z+3u],bary);
             var tex = vec4f(1.0);
-            let graph_ctx = RtGraphContext(uv,ro+rd*tuv.x,lo+ld*tuv.x,color,mat.rgb,pbr.x,mat.w,ext.x,layers.x);
+            let footprint = rt_uv_footprint(ray,tuv.x,inv,a.xyz,b.xyz,c.xyz,vec2f(a.w,na.w),vec2f(b.w,nb.w),vec2f(c.w,nc.w));
+            let color_lod=rt_color_lod(footprint);
+            let data_lod=rt_data_lod(footprint);
+            let raw_n=na.xyz*bary.x+nb.xyz*bary.y+nc.xyz*bary.z;
+            let world_n=(transpose(inv)*vec4f(raw_n,0.0)).xyz;
+            let safe_n=select(vec3f(0.0,1.0,0.0),normalize(world_n),dot(world_n,world_n)>1e-20);
+            var graph_ctx = RtGraphContext(uv,ro+rd*tuv.x,lo+ld*tuv.x,color,mat.rgb,pbr.x,mat.w,ext.x,layers.x,footprint,safe_n,vec3f(0.0),layers.y,-normalize(rd));
             let checker = (flags.y & 2u) != 0u;
             let hashed = (flags.y & 4u) != 0u;
             let alpha_test = pbr.z > 0.0 || hashed;
             // Explicit LOD: no screen derivatives are valid at secondary hits.
             if (!checker && layers.x > 0u && layers.x < textureNumLayers(rt_color_tex) && (!any_hit || alpha_test)) {
-                tex = textureSampleLevel(rt_color_tex,rt_material_sampler,uv,i32(layers.x),0.0);
+                tex = textureSampleLevel(rt_color_tex,rt_material_sampler,uv,i32(layers.x),color_lod);
             }
             if (alpha_test) {
                 var alpha = tex.a;
                 var cutoff = pbr.z;
                 if (hashed) {
                     if (!checker && layers.x > 0u && layers.x < textureNumLayers(rt_color_tex)) {
-                        alpha = textureSampleLevel(rt_color_tex,rt_material_sampler,uv,i32(layers.x),ALPHA_CUT_MIP_FLOOR).a;
+                        alpha = textureSampleLevel(rt_color_tex,rt_material_sampler,uv,i32(layers.x),max(color_lod,ALPHA_CUT_MIP_FLOOR)).a;
                     }
                     // A fixed world-space footprint is the fallback until ray cones exist.
                     cutoff = max(1e-6,hashed_alpha_hash(floor((ro+rd*tuv.x)*32.0)));
@@ -326,7 +403,8 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
                 if (dot(sn,gn) < 0.0) { sn = -sn; }
                 if (dot(sn,rd) > 0.0) { sn = gn; }
             }
-            if (layers.y > 0u && layers.y < textureNumLayers(rt_data_tex)) {
+            graph_ctx.normal=sn;
+            if ((layers.y > 0u && layers.y < textureNumLayers(rt_data_tex)) || graph_extra.z!=0u || flags.z!=0u) {
                 let local_t = rt_interpolate(proxies[base+tri.x+2u],proxies[base+tri.y+2u],proxies[base+tri.z+2u],bary);
                 // Object-to-world tangent = inverse(inv_linear) * tangent.
                 // Compute via cofactor vectors (WGSL has no matrix inverse).
@@ -339,7 +417,10 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
                 if (dot(tangent,tangent) > 1e-12) {
                     let tn = normalize(tangent);
                     let bn = normalize(cross(sn,tn))*sign(local_t.w)*sign(det);
-                    let map_n = textureSampleLevel(rt_data_tex,rt_material_sampler,uv,i32(layers.y),0.0).rgb*2.0-1.0;
+                    graph_ctx.tangent=tn;
+                    var map_n=vec3f(0.0,0.0,1.0);
+                    if (layers.y>0u && layers.y<textureNumLayers(rt_data_tex)) { map_n=textureSampleLevel(rt_data_tex,rt_material_sampler,uv,i32(layers.y),data_lod).rgb*2.0-1.0; }
+                    if (graph_extra.z!=0u) { map_n=rt_graph_eval(base,length_slots,graph_extra.z,graph_ctx,vec4f(map_n,0.0)).xyz; }
                     let mapped = tn*map_n.x+bn*map_n.y+sn*map_n.z;
                     if (dot(mapped,mapped)>1e-12 && dot(mapped,gn)>0.0 && dot(mapped,rd)<0.0) { sn = normalize(mapped); }
                 }
@@ -359,11 +440,11 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
             }
             var emissive = albedo;
             if (layers.w > 0u && layers.w < textureNumLayers(rt_color_tex)) {
-                emissive = textureSampleLevel(rt_color_tex,rt_material_sampler,uv,i32(layers.w),0.0).rgb;
+                emissive = textureSampleLevel(rt_color_tex,rt_material_sampler,uv,i32(layers.w),color_lod).rgb;
             }
             var mr = vec2f(1.0);
             if (layers.z > 0u && layers.z < textureNumLayers(rt_data_tex)) {
-                mr = textureSampleLevel(rt_data_tex,rt_material_sampler,uv,i32(layers.z),0.0).gb;
+                mr = textureSampleLevel(rt_data_tex,rt_material_sampler,uv,i32(layers.z),data_lod).gb;
             }
             hit.normal = sn;
             hit.geometric_normal = gn;
@@ -385,6 +466,10 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
             hit.metallic = clamp(metallic,0.0,1.0);
             hit.transmission = ext.y;
             hit.ior = pbr.y;
+            hit.shading_model=rt_graph_eval(base,length_slots,graph_extra.w,graph_ctx,vec4f(0.0)).x;
+            hit.custom_diffuse=rt_graph_eval(base,length_slots,graph_custom.x,graph_ctx,vec4f(0.0)).rgb;
+            hit.cone_width=max(0.0,ray.cone_width+ray.cone_spread*best*length(rd));
+            hit.cone_spread=ray.cone_spread;
         }
 
     }
@@ -446,6 +531,7 @@ fn trace_surface(ray: Ray) -> TriangleHit { return trace_closest(ray); }
 
 fn rt_direct_light(hit: TriangleHit, surface: vec3f) -> vec3f {
     var result = hit.emissive;
+    if (hit.shading_model>=0.25) { return result+hit.custom_diffuse; }
     let n = hit.normal;
     let diffuse = hit.albedo*(1.0-hit.metallic);
     let origin = surface + hit.geometric_normal * 0.001;
@@ -453,7 +539,7 @@ fn rt_direct_light(hit: TriangleHit, surface: vec3f) -> vec3f {
         let l = normalize(frame.sun_dir.xyz);
         let ndotl = max(dot(n,l),0.0);
         if (ndotl > 0.0 && dot(hit.geometric_normal,l) > 0.0 &&
-            !trace_any(rt_ray(origin,l,1e30,RT_SHADOW_MASK))) {
+            !trace_any(Ray(origin,l,RT_MIN_T,1e30,RT_SHADOW_MASK,hit.cone_width,hit.cone_spread))) {
             result += diffuse / PI * frame.sun_color.rgb * frame.sun_dir.w * ndotl;
         }
     }
@@ -466,7 +552,7 @@ fn rt_direct_light(hit: TriangleHit, surface: vec3f) -> vec3f {
         let l = to_light / dist;
         let ndotl = max(dot(n,l),0.0);
         if (ndotl <= 0.0 || dot(hit.geometric_normal,l) <= 0.0) { continue; }
-        if (trace_any(rt_ray(origin,l,dist,RT_SHADOW_MASK))) { continue; }
+        if (trace_any(Ray(origin,l,RT_MIN_T,dist,RT_SHADOW_MASK,hit.cone_width,hit.cone_spread))) { continue; }
         result += diffuse / PI * ndotl * pl.color.rgb *
             point_light_falloff(dist,r) * spot_factor(pl,l);
     }

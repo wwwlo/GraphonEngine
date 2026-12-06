@@ -72,29 +72,66 @@ supported. Off-screen diffuse shading uses triangle visibility for direct
 sun and point/spot lights, and retains the legacy hemispherical ambient
 heuristic.
 
+## GPU spatial build and deformation
+
+Dynamic instances use an independent BLAS keyed by object identity and mesh.
+The CPU retains allocation, a balanced topology template, and conservative
+TLAS bounds; it does not need to read GPU results back. Morph position deltas
+are applied to the source vertices on the CPU. The compute skinning pass
+then applies the current bone palette to positions, normals and tangents.
+Skinning and bounds refit are encoded after uploads and before GI consumption.
+
+On an uploaded/rebuilt dynamic BLAS, the GPU computes 30-bit Morton keys
+from the posed triangle centroids, sorts by key and original primitive ID,
+writes the reordered triangle records, and refits bounds and primitive-ID
+intervals. Allocation and topology templates remain CPU-managed. If sort
+scratch exceeds device limits, the existing topology and order are retained.
+On a pose-only update, just the source vertex range is uploaded; the GPU
+skins and refits the existing spatial order. Static baked BLASes are unchanged.
+Dynamic section bounds conservatively use the whole posed mesh bounds;
+dynamic meshes use LOD0 skin/morph data.
+
+## Ray cones
+
+Ray carries a world-space cone radius and angular spread. GI initializes
+them from camera projection and pixel footprint. At a hit, the cone grows
+with traveled distance and projects onto the triangle; inverse-transposed
+UV gradients account for affine scale and a bounded grazing angle.
+Texture dimensions and available mip count determine explicit sample LOD.
+Color, MR, normal, emissive and alpha texture fetches use the computed LOD;
+standard graph texture nodes also use the hit footprint. Shadow rays inherit
+the hit cone. A zero-width, zero-spread ray retains LOD0 sampling.
+
 ## Current limitations
 
-This is an opt-in implementation of the software triangle foundation and
-its GI integration, not a fully general hardware/Shader Graph ray tracing
-pipeline. A bounded Shader Graph register compiler now evaluates supported
-surface outputs at ray hits (base color, roughness, metallic, emissive,
-alpha). It supports UV/world/local position, vertex color, object factors,
-scalar/vector/color constants and resolved parameter pages, static switches,
-arithmetic, split/combine, reroutes, and standard color texture sampling
-(material/baked layer with repeat, explicit LOD 0). Programs are shared by
-resolved material variant and limited to 32 instructions per output.
-Unsupported dependencies, raw WGSL, sampler modes, and arbitrary graph
-normal/custom-lighting outputs retain the existing PBR fallback per output;
-the graph alpha is evaluated in both closest and shadow queries.
-Screen-space nodes, multipass materials with no base pass, decal projection
-at off-screen hits, transparent transmission/refraction, ray-cone texture
-LOD and live skinned/morphed/vertex-displaced geometry are not reproduced.
-Skinned/deformed meshes use their source geometry until a shared
-deformed-vertex backend is introduced. Camera-dependent raster LOD is not
-used for rays. Parallel/GPU BLAS build/refit and improved ray-cone LOD
-remain future optimizations. No runtime SH L2 implementation is
-introduced here; a future L2 projection can reuse the same trace_gi_ray
-contract. Hardware, SSR/PT and editor controls are separate later stages.
+This is an opt-in software backend, not a fully general hardware or
+arbitrary Shader Graph ray tracing pipeline. A bounded register compiler
+evaluates base color, roughness, metallic, emissive, alpha, tangent-space
+normal, custom lighting model and custom diffuse at ray hits.
+It supports UV/world/local position, vertex color, object factors, constants,
+resolved parameter pages, static switches, arithmetic, split/combine,
+reroutes, normal/tangent/view direction, time, sun direction/color,
+vector math, and standard color/normal texture sampling.
+Programs are shared by resolved material variant and limited to 32
+instructions per output. Custom lighting replaces built-in direct/ambient
+shading at secondary hits; custom diffuse and emissive are used as supplied.
+Unsupported outputs use PBR fallback. Arbitrary function graphs, raw WGSL,
+screen-space nodes, derivatives, custom samplers and custom shadow nodes
+are not generally supported. The graph alpha is evaluated in closest and
+shadow queries.
+
+Graph texture LOD uses the base triangle UV footprint, not derivatives
+propagated through arbitrary graph UV expressions. Explicit graph
+LOD/gradient/bias modes are not lowered. Hashed-alpha threshold still uses
+the fixed world-space hash footprint. Multiple-bounce cone transport,
+SSR/PT integration, live vertex-graph displacement and tessellation are
+not implemented. Morph position deltas affect ray geometry; raster morph
+delivery is still a separate task, so exact parity is not guaranteed.
+The GPU build spatially reorders triangles within a CPU topology template,
+not a fully GPU-generated LBVH topology. GPU sort/refit performance on
+large animated scenes has not been measured. Hardware ray queries, runtime
+SH L2, SSR/PT and editor controls remain separate stages.
+
 
 ## Validation
 
@@ -106,7 +143,7 @@ contract. Hardware, SSR/PT and editor controls are separate later stages.
 - The smoke includes direct compute query readback over the production
   triangle packer (range, affine transform, object ID, alpha, materials,
   shadow mask, section selection, near-first traversal, shared edges,
-  tiny triangles and UV/parameter/alpha graph outputs), followed by real
+  tiny triangles, UV/parameter/alpha graph outputs, graph normals, custom lighting, GPU skinning/refit and cone LOD), followed by real
   rendering tests. CPU tests also cover incremental per-BLAS refit and
   allocation reuse.
 

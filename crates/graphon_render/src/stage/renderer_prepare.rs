@@ -1175,6 +1175,7 @@ impl Renderer {
                     .min(limits.max_buffer_size)
                     & !4095;
                 let proxy_bytes = (gi_scene.len() * 4) as u64;
+                self.ray_scene.gpu_refit = true;
                 let triangle_ready =
                     self.ray_scene
                         .prepare(snapshot, triangle_enabled, max_bytes, proxy_bytes);
@@ -1200,6 +1201,15 @@ impl Renderer {
                     let ranges = self
                         .ray_scene
                         .geometry_upload_ranges(prefix_bytes, self.resources.gi_proxy_capacity);
+                    let jobs = self
+                        .ray_scene
+                        .dirty_refit_jobs((prefix_bytes / 16 - 1) as u32, &ranges);
+                    let skin =
+                        self.ray_scene
+                            .skin_jobs(snapshot, (prefix_bytes / 16 - 1) as u32, &ranges);
+                    let build =
+                        self.ray_scene
+                            .build_jobs((prefix_bytes / 16 - 1) as u32, &ranges, true);
                     for range in ranges {
                         let offset = prefix_bytes + range.start as u64 * 16;
                         uploads.write_buffer(
@@ -1214,6 +1224,18 @@ impl Renderer {
                             prefix_bytes + geometry_bytes,
                             f32_bytes(self.ray_scene.tail.as_flattened()),
                         );
+                    }
+                    if !jobs.is_empty() {
+                        uploads.encode_after_upload(device, |encoder| {
+                            self.ray_scene.encode_gpu_refits(
+                                device,
+                                encoder,
+                                &self.resources.gi_proxy_buffer,
+                                &jobs,
+                                &skin,
+                                &build,
+                            )
+                        });
                     }
                 } else {
                     self.ray_scene.invalidate_upload();

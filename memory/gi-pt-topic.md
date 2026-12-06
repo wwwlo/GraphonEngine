@@ -47,3 +47,9 @@ metadata:
 - Restricted ray-hit Shader Graph lowering in `raytracing/material_graph.rs`: variant-specific bounded register programs for base color, roughness, metallic, emissive and alpha, UV/world/local/vertex inputs, scalar/vector parameters and standard texture nodes. Unsupported outputs fall back to PBR; arbitrary graphs, graph normal/custom-lighting, live deformation and runtime SH L2 remain open. Triangle mode remains opt-in.
 
 - Section-aware TLAS bounds and BLAS primitive-ID range pruning: Sponza RTX 4070 Ti Vulkan 1080p divisor 4 trace 253.1119 -> 4.0173 ms (proxy 0.2121 ms); frame GPU 10.6627 ms vs proxy 7.8362 ms. Final triangle GPU smoke 17/17; renderer CPU 841 passed, 4 ignored. Remains opt-in.
+
+### Ray-hit graphs, dynamic GPU BLAS, ray cones
+- Ray-hit VM supports tangent-space normal, Custom Lighting and Custom Diffuse outputs, normal/tangent/view/time/sun inputs and additional vector math; bounded 32 instructions/output. Arbitrary function/raw WGSL/screen-space graphs and unsupported samplers still fall back per output.
+- Posed BLAS allocations keyed by object identity; CPU applies morph deltas and maintains conservative TLAS bounds, GPU skins positions/normals/tangents. GPU Morton centroid sort + primitive-ID interval and AABB refit on rebuild, CPU retains topology/allocation. Pose-only uploads source vertices and refits without sorting. Static baked BLAS unchanged.
+- World-space cone width/spread from camera footprint; affine UV gradients and grazing projection choose clamped mip for PBR/graph color/data/alpha textures. Shadow rays inherit hit cone. Arbitrary graph UV Jacobians, explicit graph mip modes, full GPU LBVH topology, raster morph parity, vertex displacement, SSR/PT and hardware remain open.
+- Renderer CPU: 841 passed, 4 ignored. Triangle GPU smoke 21/21, full Directional SH smoke PASS on RTX 4070 Ti. See docs/RAY_TRACING.md. No new performance claims; backend still opt-in.

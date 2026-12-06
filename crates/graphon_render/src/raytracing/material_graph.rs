@@ -12,7 +12,7 @@ use crate::{
 
 const MAX_INSTRUCTIONS: usize = 32;
 const MAX_DEPTH: usize = 32;
-const OUTPUTS: [u32; 5] = [0, 1, 2, 3, 6];
+const OUTPUTS: [u32; 8] = [0, 1, 2, 3, 6, 4, 5, 12];
 
 pub(super) type Variant = (u64, u64, u64);
 pub(super) fn variant(m: &MaterialSnapshot) -> Variant {
@@ -53,6 +53,21 @@ enum Op {
     Texture = 25,
     MaterialTexture = 26,
     Coerce = 27,
+    Normal = 28,
+    Tangent = 29,
+    Time = 30,
+    SunDirection = 31,
+    SunColor = 32,
+    ViewDirection = 33,
+    DataTexture = 34,
+    MaterialNormal = 35,
+    UnpackNormal = 36,
+    Normalize = 37,
+    Dot = 38,
+    Cross = 39,
+    Power = 40,
+    Sqrt = 41,
+    Clamp = 42,
 }
 #[derive(Clone, Copy)]
 struct Register {
@@ -215,6 +230,12 @@ impl Compiler<'_> {
         let single = matches!(
             &kind,
             K::Uv
+                | K::Normal
+                | K::TangentWorld
+                | K::Time
+                | K::SunDirection
+                | K::SunColor
+                | K::ViewDirection
                 | K::WorldPos
                 | K::LocalPosition
                 | K::VertexColor
@@ -236,6 +257,12 @@ impl Compiler<'_> {
         match kind {
             K::Uv => self.leaf(Op::Uv, 2),
             K::WorldPos => self.leaf(Op::World, 3),
+            K::Normal => self.leaf(Op::Normal, 3),
+            K::TangentWorld => self.leaf(Op::Tangent, 3),
+            K::Time => self.leaf(Op::Time, 1),
+            K::SunDirection => self.leaf(Op::SunDirection, 3),
+            K::SunColor => self.leaf(Op::SunColor, 3),
+            K::ViewDirection => self.leaf(Op::ViewDirection, 3),
             K::LocalPosition => self.leaf(Op::Local, 3),
             K::VertexColor => self.leaf(Op::VertexColor, 4),
             K::ObjectAlbedo => self.leaf(Op::Albedo, 3),
@@ -256,12 +283,20 @@ impl Compiler<'_> {
                 self.input(id, if on { 0 } else { 1 }, depth)
             }
             K::Reroute if port == 0 => self.input(id, 0, depth),
-            K::Add | K::Subtract | K::Multiply | K::Divide | K::Min | K::Max | K::Lerp
+            K::Add
+            | K::Subtract
+            | K::Multiply
+            | K::Divide
+            | K::Min
+            | K::Max
+            | K::Power
+            | K::Clamp
+            | K::Lerp
                 if port == 0 =>
             {
                 let a = self.input(id, 0, depth)?;
                 let b = self.input(id, 1, depth)?;
-                let c = if matches!(kind, K::Lerp) {
+                let c = if matches!(kind, K::Lerp | K::Clamp) {
                     Some(self.input(id, 2, depth)?)
                 } else {
                     None
@@ -281,11 +316,21 @@ impl Compiler<'_> {
                     K::Divide => Op::Div,
                     K::Min => Op::Min,
                     K::Max => Op::Max,
+                    K::Power => Op::Power,
+                    K::Clamp => Op::Clamp,
                     _ => Op::Lerp,
                 };
                 self.emit(op, [a.id, b.id, c], [0.0; 4], width)
             }
-            K::Saturate | K::OneMinus | K::Abs | K::Fract | K::Floor | K::Sin | K::Cos
+            K::Saturate
+            | K::OneMinus
+            | K::Abs
+            | K::Fract
+            | K::Floor
+            | K::Sin
+            | K::Cos
+            | K::Normalize
+            | K::Sqrt
                 if port == 0 =>
             {
                 let a = self.input(id, 0, depth)?;
@@ -296,9 +341,30 @@ impl Compiler<'_> {
                     K::Fract => Op::Fract,
                     K::Floor => Op::Floor,
                     K::Sin => Op::Sin,
+                    K::Normalize => Op::Normalize,
+                    K::Sqrt => Op::Sqrt,
                     _ => Op::Cos,
                 };
-                self.emit(op, [a.id, 0, 0], [0.0; 4], a.width)
+                if matches!(kind, K::Normalize) && a.width == 1 {
+                    return None;
+                }
+                self.emit(op, [a.id, a.width as u32, 0], [0.0; 4], a.width)
+            }
+            K::Dot | K::Cross if port == 0 => {
+                let a = self.input(id, 0, depth)?;
+                let b = self.input(id, 1, depth)?;
+                let width = a.width.max(b.width);
+                if width < 2 || (matches!(kind, K::Cross) && width != 3) {
+                    return None;
+                }
+                let a = self.coerce(a, width)?;
+                let b = self.coerce(b, width)?;
+                let (op, result_width) = if matches!(kind, K::Dot) {
+                    (Op::Dot, 1)
+                } else {
+                    (Op::Cross, 3)
+                };
+                self.emit(op, [a.id, b.id, width as u32], [0.0; 4], result_width)
             }
             K::SplitVec2 | K::SplitVec3 | K::SplitVec4 => {
                 let width = match kind {
@@ -336,12 +402,12 @@ impl Compiler<'_> {
             }
             K::SampleTexture {
                 mip: SgMipMode::Standard,
-                ty: SgTexType::Default,
+                space: crate::shader_graph::SgNormalSpace::Tangent,
                 ..
             }
             | K::BakedTexture {
                 mip: SgMipMode::Standard,
-                ty: SgTexType::Default,
+                space: crate::shader_graph::SgNormalSpace::Tangent,
                 sampler: None,
                 clamp: false,
                 ..
@@ -356,12 +422,24 @@ impl Compiler<'_> {
                 }
                 let uv = self.input(id, 0, depth)?;
                 let uv = self.coerce(uv, 2)?;
+                let normal = kind.tex_type() == SgTexType::Normal;
                 let (op, layer) = match kind {
-                    K::BakedTexture { layer, .. } => (Op::Texture, layer),
-                    _ => (Op::MaterialTexture, 0),
+                    K::BakedTexture { layer, .. } => {
+                        (if normal { Op::DataTexture } else { Op::Texture }, layer)
+                    }
+                    _ => (
+                        if normal {
+                            Op::MaterialNormal
+                        } else {
+                            Op::MaterialTexture
+                        },
+                        0,
+                    ),
                 };
                 let sample = self.emit(op, [uv.id, layer, 0], [0.0; 4], 4)?;
                 match port {
+                    0 if normal => self.emit(Op::UnpackNormal, [sample.id, 0, 0], [0.0; 4], 3),
+                    2 if normal => None,
                     0 => self.coerce(sample, 3),
                     1 => self.emit(Op::Component, [sample.id, 3, 0], [0.0; 4], 1),
                     2 => Some(sample),
@@ -376,7 +454,7 @@ impl Compiler<'_> {
 
 #[derive(Clone)]
 pub(super) struct MaterialGraph {
-    programs: [Option<Program>; 5],
+    programs: [Option<Program>; 8],
     // Default emissive uses the resolved graph albedo rather than the texture
     // slot. Keep an explicit bit to avoid treating unsupported code as zero.
     default_emissive: bool,
@@ -412,7 +490,17 @@ impl MaterialGraph {
                 cache: HashMap::new(),
                 visiting: HashSet::new(),
             };
-            let width = if port == 0 || port == 3 { 3 } else { 1 };
+            // Unconnected normal retains existing PBR normal-map fallback.
+            if port == 4
+                && !graph
+                    .edges
+                    .iter()
+                    .any(|e| e.to_node == output.id && e.to_port == port)
+                && !output.defaults.contains_key("normal")
+            {
+                continue;
+            }
+            let width = if matches!(port, 0 | 3 | 4 | 12) { 3 } else { 1 };
             if let Some(result) = compiler
                 .input(output.id, port, 0)
                 .and_then(|r| compiler.coerce(r, width))
@@ -433,7 +521,7 @@ impl MaterialGraph {
     }
 
     pub(super) fn slots(&self) -> usize {
-        2 + self
+        3 + self
             .programs
             .iter()
             .flatten()
@@ -444,8 +532,8 @@ impl MaterialGraph {
     /// Append to a shared scene table. All offsets are absolute arena slots.
     pub(super) fn append(&self, arena: &mut Vec<Slot>, base: u32) -> u32 {
         let start = arena.len();
-        arena.extend([[0.0; 4]; 2]);
-        let mut pointers = [0u32; 5];
+        arena.extend([[0.0; 4]; 3]);
+        let mut pointers = [0u32; 8];
         for (i, p) in self.programs.iter().enumerate() {
             let Some(p) = p else { continue };
             pointers[i] = base + arena.len() as u32;
@@ -458,7 +546,13 @@ impl MaterialGraph {
             arena.extend_from_slice(&p.instructions);
         }
         arena[start] = words(pointers[0], pointers[1], pointers[2], pointers[3]);
-        arena[start + 1] = words(pointers[4], u32::from(self.default_emissive), 0, 0);
+        arena[start + 1] = words(
+            pointers[4],
+            u32::from(self.default_emissive),
+            pointers[5],
+            pointers[6],
+        );
+        arena[start + 2] = words(pointers[7], 0, 0, 0);
         base + start as u32
     }
 }

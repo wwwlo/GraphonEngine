@@ -307,7 +307,12 @@ fn trace_gi_ray(p_view: vec3f, n_world: vec3f, dir: vec3f) -> GiRayResult {
     // Prune distant BVH nodes BEFORE resolving normals/materials. RGB retains
     // its original unbounded fallback; the SH path uses its trace range.
     if (rt_enabled()) {
-        let triangle = trace_surface(rt_ray(ro, rd, select(1e30, max_distance, frame.output.w > 0.5), RT_GEOMETRY_MASK));
+        var ray = rt_ray(ro, rd, select(1e30, max_distance, frame.output.w > 0.5), RT_GEOMETRY_MASK);
+        let projection=frame.view_proj*frame.inv_view;
+        // A primary pixel cone transported into the secondary ray.
+        ray.cone_spread=1.0/max(1.0,abs(projection[1].y)*frame.viewport.y);
+        ray.cone_width=abs(p_view.z)*ray.cone_spread;
+        let triangle = trace_surface(ray);
         if (triangle.t > 0.0) {
             hit.source = HIT_PROXY;
             hit.dist = triangle.t;
