@@ -801,7 +801,11 @@ impl RaySceneCache {
             let asset = snapshot.meshes.asset(mesh);
             let posed;
             let mut gpu_bounds = None;
-            let tess = self.tess_specs.get(&mesh).copied().filter(|_| lod == 0 && pose.is_none());
+            let tess = self
+                .tess_specs
+                .get(&mesh)
+                .copied()
+                .filter(|_| lod == 0 && pose.is_none());
             let cpu = if let Some(tess) = tess {
                 // Only allocate topology on CPU. The real vertices are copied
                 // from the raster tessellation output before any RT consumer.
@@ -839,12 +843,16 @@ impl RaySceneCache {
                 }
                 if let Some(morphs) = &asset.morphs {
                     slots += cpu.vertices.len() as u64
-                        + [&morphs.deltas, &morphs.normal_deltas, &morphs.tangent_deltas]
-                            .into_iter()
-                            .flat_map(|channel| channel.iter().zip(&inst.morph_weights))
-                            .filter(|(_, w)| **w != 0.0)
-                            .map(|(d, _)| 2 * d.len() as u64)
-                            .sum::<u64>();
+                        + [
+                            &morphs.deltas,
+                            &morphs.normal_deltas,
+                            &morphs.tangent_deltas,
+                        ]
+                        .into_iter()
+                        .flat_map(|channel| channel.iter().zip(&inst.morph_weights))
+                        .filter(|(_, w)| **w != 0.0)
+                        .map(|(d, _)| 2 * d.len() as u64)
+                        .sum::<u64>();
                 }
                 if slots > limit {
                     return false;
@@ -1129,11 +1137,17 @@ impl RaySceneCache {
             {
                 continue;
             }
-            let multiplier = self.tess_specs.get(&inst.mesh)
+            let multiplier = self
+                .tess_specs
+                .get(&inst.mesh)
                 .filter(|_| lod == 0 && key.2.is_none())
                 .map_or(1, |tess| tess.factor * tess.factor);
-            let Some(first) = first.checked_mul(multiplier) else { continue; };
-            let Some(count) = count.checked_mul(multiplier) else { continue; };
+            let Some(first) = first.checked_mul(multiplier) else {
+                continue;
+            };
+            let Some(count) = count.checked_mul(multiplier) else {
+                continue;
+            };
             if u64::from(first) + u64::from(count) > blas.triangles as u64 * 3 {
                 continue;
             }
@@ -1256,7 +1270,8 @@ impl RaySceneCache {
         self.blases
             .iter()
             .filter(|(key, b)| {
-                (!dynamic_only || key.2.is_some()
+                (!dynamic_only
+                    || key.2.is_some()
                     || (key.1 == 0 && self.tess_specs.contains_key(&key.0)))
                     && ranges.iter().any(|r| {
                         r.start < b.end() - 1
@@ -1284,11 +1299,19 @@ impl RaySceneCache {
         self.tess_specs.clear();
         if enabled {
             for (&mesh, state) in &resources.tess_states {
-                let factor = state.factor * if state.stage2_active { state.factor2 } else { 1 };
-                self.tess_specs.insert(mesh, gpu_tess::TessRaySpec {
-                    factor,
-                    inflate: state.settings.total_amplitude(),
-                });
+                let factor = state.factor
+                    * if state.stage2_active {
+                        state.factor2
+                    } else {
+                        1
+                    };
+                self.tess_specs.insert(
+                    mesh,
+                    gpu_tess::TessRaySpec {
+                        factor,
+                        inflate: state.settings.total_amplitude(),
+                    },
+                );
             }
         }
     }
@@ -1318,13 +1341,24 @@ impl RaySceneCache {
     /// Copy jobs include all active tessellated BLASes, including cached
     /// allocations whose raster output changed without a topology change.
     pub(crate) fn tess_transfer_jobs(&self, base: u32) -> Vec<(MeshId, [u32; 4], [u32; 4])> {
-        self.blases.iter().filter(|(key, _)| {
-            key.1 == 0 && key.2.is_none() && self.tess_specs.contains_key(&key.0)
-        }).map(|(key, blas)| {
-            (key.0,
-             [base, blas.start as u32, blas.vertices as u32, 0],
-             [base, blas.root, ((blas.end() - blas.root as usize) / 3) as u32, 0])
-        }).collect()
+        self.blases
+            .iter()
+            .filter(|(key, _)| {
+                key.1 == 0 && key.2.is_none() && self.tess_specs.contains_key(&key.0)
+            })
+            .map(|(key, blas)| {
+                (
+                    key.0,
+                    [base, blas.start as u32, blas.vertices as u32, 0],
+                    [
+                        base,
+                        blas.root,
+                        ((blas.end() - blas.root as usize) / 3) as u32,
+                        0,
+                    ],
+                )
+            })
+            .collect()
     }
 
     pub(crate) fn encode_tess_transfer(
@@ -1367,7 +1401,9 @@ impl RaySceneCache {
         timer: Option<crate::gpu_timer::GpuTimerFrame<'_>>,
         keys: &mut crate::render_graph::PassPairKeys,
     ) {
-        use crate::gpu_timer::{measure_prep, RT_BLAS_BUILD, RT_BLAS_REFIT, RT_DEFORM, RT_TLAS_BUILD};
+        use crate::gpu_timer::{
+            measure_prep, RT_BLAS_BUILD, RT_BLAS_REFIT, RT_DEFORM, RT_TLAS_BUILD,
+        };
         let pipeline = self
             .refit_pipeline
             .get_or_insert_with(|| GpuBlasRefit::new(device));
@@ -1382,8 +1418,12 @@ impl RaySceneCache {
             });
         }
         if !build.is_empty() {
-            let builder = self.build_pipeline.get_or_insert_with(|| GpuBlasBuilder::new(device));
-            let (tlas, blas): (Vec<_>, Vec<_>) = build.iter().copied()
+            let builder = self
+                .build_pipeline
+                .get_or_insert_with(|| GpuBlasBuilder::new(device));
+            let (tlas, blas): (Vec<_>, Vec<_>) = build
+                .iter()
+                .copied()
                 .partition(|job| job.scene[2] == u32::MAX);
             if !blas.is_empty() {
                 let rebuilt = measure_prep(timer, keys, encoder, RT_BLAS_BUILD, |encoder| {

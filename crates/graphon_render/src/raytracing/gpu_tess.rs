@@ -1,5 +1,8 @@
 //! Reuse the effective raster tessellation geometry for triangle queries.
-use crate::{mesh::{CpuMesh, MeshId}, resources::FrameResources};
+use crate::{
+    mesh::{CpuMesh, MeshId},
+    resources::FrameResources,
+};
 use glam::Vec3;
 use wgpu::util::DeviceExt;
 
@@ -27,15 +30,14 @@ impl TessRaySpec {
         if !super::valid_cpu(cpu) || self.factor == 0 || !self.inflate.is_finite() {
             return None;
         }
-        let triangles = (cpu.indices.len() as u64 / 3)
-            .checked_mul(u64::from(self.factor).pow(2))?;
+        let triangles =
+            (cpu.indices.len() as u64 / 3).checked_mul(u64::from(self.factor).pow(2))?;
         let vertices = triangles.checked_mul(3)?;
         if vertices > crate::tess::MAX_TESS_VERTS || vertices * 4 + triangles * 7 > limit {
             return None;
         }
-        let placeholder = crate::tess::tessellate_cpu_stage(
-            cpu, self.factor, 0.0, 0.0, 1.0, &|_, _| 0.0, 2,
-        );
+        let placeholder =
+            crate::tess::tessellate_cpu_stage(cpu, self.factor, 0.0, 0.0, 1.0, &|_, _| 0.0, 2);
         let (lo, hi) = super::mesh_bounds(cpu);
         let pad = Vec3::splat(self.inflate.abs() + 1e-4);
         Some((placeholder, (lo - pad, hi + pad)))
@@ -50,7 +52,9 @@ impl GpuTessTransfer {
     pub fn new(device: &wgpu::Device) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("RT tessellation transfer"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../../../../shaders/triangle_tess_transfer.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!("../../../../shaders/triangle_tess_transfer.wgsl").into(),
+            ),
         });
         Self {
             pipeline: device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -72,13 +76,22 @@ impl GpuTessTransfer {
         jobs: &[(MeshId, [u32; 4], [u32; 4])],
     ) {
         for (mesh, params, _) in jobs {
-            let state = resources.tess_state(*mesh).expect("live RT tessellation state");
+            let state = resources
+                .tess_state(*mesh)
+                .expect("live RT tessellation state");
             let (source, vertices) = if state.stage2_active {
-                (state.vertex_buffer2.as_ref().expect("stage2 buffer"), state.vert2_count)
+                (
+                    state.vertex_buffer2.as_ref().expect("stage2 buffer"),
+                    state.vert2_count,
+                )
             } else {
                 (&state.vertex_buffer, state.vert_count)
             };
-            assert_eq!(u64::from(params[2]), vertices, "raster/RT tessellation topology mismatch");
+            assert_eq!(
+                u64::from(params[2]),
+                vertices,
+                "raster/RT tessellation topology mismatch"
+            );
             let bytes: Vec<u8> = params.iter().flat_map(|x| x.to_ne_bytes()).collect();
             let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("RT tessellation transfer job"),
@@ -89,9 +102,18 @@ impl GpuTessTransfer {
                 label: Some("RT tessellation transfer"),
                 layout: &self.pipeline.get_bind_group_layout(0),
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: source.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: resources.gi_proxy_buffer.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: uniform.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: source.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: resources.gi_proxy_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: uniform.as_entire_binding(),
+                    },
                 ],
             });
             let groups = params[2].div_ceil(64);
@@ -113,10 +135,17 @@ mod tests {
     #[test]
     fn tessellation_placeholder_expands_primitive_ranges_and_bounds() {
         let mesh = crate::mesh::plane();
-        let spec = TessRaySpec { factor: 6, inflate: 0.25 };
+        let spec = TessRaySpec {
+            factor: 6,
+            inflate: 0.25,
+        };
         let (expanded, (lo, hi)) = spec.placeholder(&mesh, 1 << 20).unwrap();
         assert_eq!(expanded.indices.len(), mesh.indices.len() * 36);
-        assert!(expanded.indices.iter().enumerate().all(|(i, v)| i == *v as usize));
+        assert!(expanded
+            .indices
+            .iter()
+            .enumerate()
+            .all(|(i, v)| i == *v as usize));
         assert!(lo.y <= -0.25 && hi.y >= 0.25);
         assert!(spec.placeholder(&mesh, 1).is_none());
     }

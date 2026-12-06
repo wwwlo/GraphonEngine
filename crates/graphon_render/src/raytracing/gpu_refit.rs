@@ -68,7 +68,12 @@ impl GpuSkinJobs {
             let table = self.data.len();
             self.data.resize(table + vertices, [0; 4]);
             for (i, row) in rows.into_iter().enumerate() {
-                self.data[table + i] = [(self.data.len() - offset) as u32, (row.len() / 2) as u32, 0, 0];
+                self.data[table + i] = [
+                    (self.data.len() - offset) as u32,
+                    (row.len() / 2) as u32,
+                    0,
+                    0,
+                ];
                 self.data.extend(row);
             }
         }

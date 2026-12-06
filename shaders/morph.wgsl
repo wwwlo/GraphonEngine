@@ -13,8 +13,8 @@ fn morph_attribute(object:Object,vertex:u32,value:vec3f,previous:bool,channel:u3
     var delta=vec3f(0.0);
     for(var i=0u;i<row.y;i+=1u){
         let entry=morph_word(base,row.x+2u*i);
-        let meta=morph_word(base,row.x+2u*i+1u);
-        if u32(meta.y)==channel { delta+=entry.xyz*select(entry.w,meta.x,previous); }
+        let channel_data=morph_word(base,row.x+2u*i+1u);
+        if u32(channel_data.y)==channel { delta+=entry.xyz*select(entry.w,channel_data.x,previous); }
     }
     return value+delta;
 }

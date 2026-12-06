@@ -100,8 +100,10 @@ impl FrameResources {
         normals_mode: crate::passes::gbuffer::NormalsMode,
     ) -> Self {
         let layouts = Self::create_layouts(device);
-        let native_rt = layouts.bgl_native_rt.clone().map(|layout|
-            crate::raytracing::hardware::LiveHardwareScene::new(device, layout));
+        let native_rt = layouts
+            .bgl_native_rt
+            .clone()
+            .map(|layout| crate::raytracing::hardware::LiveHardwareScene::new(device, layout));
         let volume_runtime = VolumeRuntime::new(device);
         // HDRI-небо: пустая 1×1 (процедурное небо) — ensure_sky_env заменит
         // при непустом снапшоте и пересоберёт sky-группу.

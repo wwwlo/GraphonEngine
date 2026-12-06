@@ -41,8 +41,12 @@ struct BuildPlan {
 }
 
 fn original_triangle_map(scene: &RaySceneCache, blas: &BlasAllocation) -> Option<Vec<[u32; 4]>> {
-    let first = blas.start.checked_add(blas.vertices.checked_mul(VERTEX_SLOTS as usize)?)?;
-    let records = scene.geometry.get(first..first.checked_add(blas.triangles)?)?;
+    let first = blas
+        .start
+        .checked_add(blas.vertices.checked_mul(VERTEX_SLOTS as usize)?)?;
+    let records = scene
+        .geometry
+        .get(first..first.checked_add(blas.triangles)?)?;
     let mut map = vec![[0u32; 4]; records.len()];
     for record in records {
         let tri = record.map(f32::to_bits);
@@ -52,7 +56,9 @@ fn original_triangle_map(scene: &RaySceneCache, blas: &BlasAllocation) -> Option
         }
         for &slot in &tri[..3] {
             let offset = (slot as usize).checked_sub(blas.start)?;
-            if offset % VERTEX_SLOTS as usize != 0 || offset / VERTEX_SLOTS as usize >= blas.vertices {
+            if offset % VERTEX_SLOTS as usize != 0
+                || offset / VERTEX_SLOTS as usize >= blas.vertices
+            {
                 return None;
             }
         }
@@ -66,8 +72,10 @@ fn original_triangle_map(scene: &RaySceneCache, blas: &BlasAllocation) -> Option
 
 fn plan(scene: &RaySceneCache, limits: &wgpu::Limits) -> Option<BuildPlan> {
     let count = scene.header[3].to_bits() as usize;
-    if scene.header[0].to_bits() != MAGIC || count == 0
-        || count > limits.max_tlas_instance_count as usize || count > 0xffffff
+    if scene.header[0].to_bits() != MAGIC
+        || count == 0
+        || count > limits.max_tlas_instance_count as usize
+        || count > 0xffffff
     {
         return None;
     }
@@ -86,7 +94,8 @@ fn plan(scene: &RaySceneCache, limits: &wgpu::Limits) -> Option<BuildPlan> {
         let flags = record[9].map(f32::to_bits);
         let blas = *allocations.get(&info[0])?;
         let primitive_count = info[2].checked_sub(info[1])?;
-        if primitive_count == 0 || info[2] as usize > blas.triangles
+        if primitive_count == 0
+            || info[2] as usize > blas.triangles
             || primitive_count > limits.max_blas_primitive_count
             || blas.vertices as u64 * 16 > max_bytes
         {
@@ -109,10 +118,18 @@ fn plan(scene: &RaySceneCache, limits: &wgpu::Limits) -> Option<BuildPlan> {
         } else {
             let first = map_start + info[1] as usize;
             let end = first + primitive_count as usize;
-            let indices = map.get(first..end)?.iter().flat_map(|tri| {
-                tri[..3].iter().map(|slot| (*slot - blas.start as u32) / VERTEX_SLOTS)
-            }).collect::<Vec<_>>();
-            if indices.len() > u32::MAX as usize || indices.len() as u64 * 4 > limits.max_buffer_size {
+            let indices = map
+                .get(first..end)?
+                .iter()
+                .flat_map(|tri| {
+                    tri[..3]
+                        .iter()
+                        .map(|slot| (*slot - blas.start as u32) / VERTEX_SLOTS)
+                })
+                .collect::<Vec<_>>();
+            if indices.len() > u32::MAX as usize
+                || indices.len() as u64 * 4 > limits.max_buffer_size
+            {
                 return None;
             }
             let section = sections.len();
@@ -132,8 +149,13 @@ fn plan(scene: &RaySceneCache, limits: &wgpu::Limits) -> Option<BuildPlan> {
             return None;
         }
         let mask = 1 | (((flags[1] & 1) as u8) << 1);
-        instances.push(HardwareInstance { mesh, model, custom_index: i as u32, mask });
-        map[1+i] = [
+        instances.push(HardwareInstance {
+            mesh,
+            model,
+            custom_index: i as u32,
+            mask,
+        });
+        map[1 + i] = [
             instance_base.checked_add(u32::try_from(start).ok()?)?,
             u32::try_from(map_start + info[1] as usize).ok()?,
             primitive_count,
@@ -141,11 +163,19 @@ fn plan(scene: &RaySceneCache, limits: &wgpu::Limits) -> Option<BuildPlan> {
         ];
     }
     map[0] = [1, count as u32, u32::try_from(map.len()).ok()?, 0];
-    Some(BuildPlan { sections, instances, map })
+    Some(BuildPlan {
+        sections,
+        instances,
+        map,
+    })
 }
 
 fn live_geometry(device: &wgpu::Device, vertices: wgpu::Buffer, section: &Section) -> Geometry {
-    let index_bytes: Vec<u8> = section.indices.iter().flat_map(|i| i.to_ne_bytes()).collect();
+    let index_bytes: Vec<u8> = section
+        .indices
+        .iter()
+        .flat_map(|i| i.to_ne_bytes())
+        .collect();
     let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("native RT section indices"),
         contents: &index_bytes,
@@ -166,9 +196,17 @@ fn live_geometry(device: &wgpu::Device, vertices: wgpu::Buffer, section: &Sectio
             flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
             update_mode: wgpu::AccelerationStructureUpdateMode::Build,
         },
-        wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size.clone()] },
+        wgpu::BlasGeometrySizeDescriptors::Triangles {
+            descriptors: vec![size.clone()],
+        },
     );
-    Geometry { blas, vertices, indices, size, vertex_stride: 16 }
+    Geometry {
+        blas,
+        vertices,
+        indices,
+        size,
+        vertex_stride: 16,
+    }
 }
 
 pub(crate) struct LiveHardwareScene {
@@ -184,27 +222,31 @@ pub(crate) struct LiveHardwareScene {
 
 impl LiveHardwareScene {
     pub(crate) fn layout(device: &wgpu::Device) -> Option<wgpu::BindGroupLayout> {
-        available(device).then(|| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("native RT queries"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::AccelerationStructure { vertex_return: false },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(16),
+        available(device).then(|| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("native RT queries"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::AccelerationStructure {
+                            vertex_return: false,
+                        },
+                        count: None,
                     },
-                    count: None,
-                },
-            ],
-        }))
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(16),
+                        },
+                        count: None,
+                    },
+                ],
+            })
+        })
     }
 
     fn map_buffer(device: &wgpu::Device, map: &[[u32; 4]]) -> wgpu::Buffer {
@@ -216,31 +258,48 @@ impl LiveHardwareScene {
         })
     }
 
-    fn bind(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, tlas: &wgpu::Tlas, map: &wgpu::Buffer) -> wgpu::BindGroup {
+    fn bind(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        tlas: &wgpu::Tlas,
+        map: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("native RT queries"),
             layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: tlas.as_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: map.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: tlas.as_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: map.as_entire_binding(),
+                },
             ],
         })
     }
 
     pub(crate) fn new(device: &wgpu::Device, layout: wgpu::BindGroupLayout) -> Self {
-        let max_instances = device.limits().max_tlas_instance_count.min(crate::snapshot::MAX_INSTANCES as u32);
+        let max_instances = device
+            .limits()
+            .max_tlas_instance_count
+            .min(crate::snapshot::MAX_INSTANCES as u32);
         let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
             label: Some("live native RT TLAS"),
             max_instances,
             flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
             update_mode: wgpu::AccelerationStructureUpdateMode::Build,
         });
-        let dummy = Geometry::new(device, &crate::mesh::plane()).expect("native RT fallback triangle");
+        let dummy =
+            Geometry::new(device, &crate::mesh::plane()).expect("native RT fallback triangle");
         let map = Self::map_buffer(device, &[[0; 4]]);
         let group = Self::bind(device, &layout, &tlas, &map);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("native RT vertex transfer"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../../../../../shaders/triangle_hardware_transfer.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!("../../../../../shaders/triangle_hardware_transfer.wgsl").into(),
+            ),
         });
         let copy = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("native RT vertex transfer"),
@@ -250,11 +309,24 @@ impl LiveHardwareScene {
             compilation_options: Default::default(),
             cache: None,
         });
-        Self { layout, group, tlas, map, geometries: Vec::new(), dummy, copy, initialized: false }
+        Self {
+            layout,
+            group,
+            tlas,
+            map,
+            geometries: Vec::new(),
+            dummy,
+            copy,
+            initialized: false,
+        }
     }
 
-    pub(crate) fn initialized(&self) -> bool { self.initialized }
-    pub(crate) fn invalidate(&mut self) { self.initialized = false; }
+    pub(crate) fn initialized(&self) -> bool {
+        self.initialized
+    }
+    pub(crate) fn invalidate(&mut self) {
+        self.initialized = false;
+    }
 
     fn disable(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
         self.map = Self::map_buffer(device, &[[0; 4]]);
@@ -263,14 +335,24 @@ impl LiveHardwareScene {
             let size = self.tlas.get().len();
             let slots = self.tlas.get_mut_slice(0..size).expect("TLAS capacity");
             slots.fill(None);
-            let transform: [f32; 12] = glam::Mat4::IDENTITY.transpose().to_cols_array()[..12].try_into().unwrap();
+            let transform: [f32; 12] = glam::Mat4::IDENTITY.transpose().to_cols_array()[..12]
+                .try_into()
+                .unwrap();
             slots[0] = Some(wgpu::TlasInstance::new(&self.dummy.blas, transform, 0, 0));
             encoder.build_acceleration_structures([&self.dummy.build_entry()], [&self.tlas]);
             self.initialized = true;
         }
     }
 
-    fn transfer(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, arena: &wgpu::Buffer, dest: &wgpu::Buffer, base: u32, source: VertexSource) {
+    fn transfer(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        arena: &wgpu::Buffer,
+        dest: &wgpu::Buffer,
+        base: u32,
+        source: VertexSource,
+    ) {
         let values = [base, source.start, source.count, 0];
         let bytes: Vec<u8> = values.iter().flat_map(|x| x.to_ne_bytes()).collect();
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -282,9 +364,18 @@ impl LiveHardwareScene {
             label: Some("native RT vertex transfer"),
             layout: &self.copy.get_bind_group_layout(0),
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: arena.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: dest.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: params.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: arena.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: dest.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: params.as_entire_binding(),
+                },
             ],
         });
         let groups = source.count.div_ceil(64);
@@ -336,16 +427,34 @@ impl LiveHardwareScene {
             });
             geometries.push(live_geometry(device, vertices.clone(), section));
         }
-        let values: Vec<_> = plan.instances.iter().map(|inst| {
-            let mat = inst.model.transpose().to_cols_array();
-            let transform = mat[..12].try_into().expect("affine rows");
-            wgpu::TlasInstance::new(&geometries[inst.mesh].blas, transform, inst.custom_index, inst.mask)
-        }).collect();
+        let values: Vec<_> = plan
+            .instances
+            .iter()
+            .map(|inst| {
+                let mat = inst.model.transpose().to_cols_array();
+                let transform = mat[..12].try_into().expect("affine rows");
+                wgpu::TlasInstance::new(
+                    &geometries[inst.mesh].blas,
+                    transform,
+                    inst.custom_index,
+                    inst.mask,
+                )
+            })
+            .collect();
         let size = self.tlas.get().len();
-        for (i, dst) in self.tlas.get_mut_slice(0..size).expect("TLAS capacity").iter_mut().enumerate() {
+        for (i, dst) in self
+            .tlas
+            .get_mut_slice(0..size)
+            .expect("TLAS capacity")
+            .iter_mut()
+            .enumerate()
+        {
             *dst = values.get(i).cloned();
         }
-        let entries = geometries.iter().map(Geometry::build_entry).collect::<Vec<_>>();
+        let entries = geometries
+            .iter()
+            .map(Geometry::build_entry)
+            .collect::<Vec<_>>();
         encoder.build_acceleration_structures(&entries, [&self.tlas]);
         self.geometries = geometries;
         self.map = Self::map_buffer(device, &plan.map);

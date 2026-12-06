@@ -175,7 +175,11 @@ impl TracePipelines {
                 label: Some("ssr fallback"),
                 layout: Some(&pipeline_layout(
                     device,
-                    &crate::raytracing::hardware::trace_layouts(&bgl_frame_compute, &bgl_ssr_fallback, layouts.bgl_native_rt.as_ref()),
+                    &crate::raytracing::hardware::trace_layouts(
+                        &bgl_frame_compute,
+                        &bgl_ssr_fallback,
+                        layouts.bgl_native_rt.as_ref(),
+                    ),
                 )),
                 module: &ssr_fallback_shader,
                 entry_point: Some("cs_fallback"),
@@ -190,7 +194,11 @@ impl TracePipelines {
             label: Some("pathtrace trace"),
             layout: Some(&pipeline_layout(
                 device,
-                &crate::raytracing::hardware::trace_layouts(&bgl_frame_compute, &bgl_pt, layouts.bgl_native_rt.as_ref()),
+                &crate::raytracing::hardware::trace_layouts(
+                    &bgl_frame_compute,
+                    &bgl_pt,
+                    layouts.bgl_native_rt.as_ref(),
+                ),
             )),
             module: &pt_shader,
             entry_point: Some("cs_trace"),

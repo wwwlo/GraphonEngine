@@ -1,8 +1,8 @@
 //! Experimental hardware triangle geometry query backend.
 //! Standalone geometry queries and the optional material-aware live backend.
 mod live;
-pub(crate) use live::{available, trace_layouts, LiveHardwareScene};
 use crate::mesh::CpuMesh;
+pub(crate) use live::{available, trace_layouts, LiveHardwareScene};
 use wgpu::util::DeviceExt;
 
 pub const FEATURE: wgpu::Features = wgpu::Features::EXPERIMENTAL_RAY_QUERY;

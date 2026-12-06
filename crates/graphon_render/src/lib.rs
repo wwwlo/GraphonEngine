@@ -197,9 +197,9 @@ mod tests {
     /// общие модули (common/objects/proxies) проверяем и сами по себе.
     #[test]
     fn wgsl_shaders_parse() {
-        let native = resources::native_ray_source(resources::resolve_imports(
-            include_str!("../../../shaders/gi_trace.wgsl"),
-        ));
+        let native = resources::native_ray_source(resources::resolve_imports(include_str!(
+            "../../../shaders/gi_trace.wgsl"
+        )));
         let module = naga::front::wgsl::parse_str(&native)
             .unwrap_or_else(|e| panic!("native RT: {}", e.emit_to_string(&native)));
         naga::valid::Validator::new(

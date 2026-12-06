@@ -368,7 +368,11 @@ impl Gfx {
         let async_requested = async_compute_requested();
         let async_supported = adapter.async_compute_supported();
         let hardware_requested = std::env::var_os("GRAPHON_HARDWARE_RT").is_some_and(|v| v == "1");
-        let native = if hardware_requested && adapter.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY) {
+        let native = if hardware_requested
+            && adapter
+                .features()
+                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+        {
             let native_descriptor = wgpu::DeviceDescriptor {
                 label: Some("graphon native RT device"),
                 required_features: required_features | wgpu::Features::EXPERIMENTAL_RAY_QUERY,
@@ -379,7 +383,10 @@ impl Gfx {
             };
             match pollster::block_on(adapter.request_device(&native_descriptor)) {
                 Ok(pair) => Some(pair),
-                Err(error) => { log::warn!("native RT unavailable: {error}"); None }
+                Err(error) => {
+                    eprintln!("native RT unavailable: {error}");
+                    None
+                }
             }
         } else {
             None

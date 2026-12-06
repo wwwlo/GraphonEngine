@@ -76,7 +76,10 @@ pub fn run_trace(ctx: &mut FrameContext) {
                 view: &rt.gi,
                 resolve_target: None,
                 depth_slice: None,
-                ops: wgpu::Operations { load: CLEAR_BLACK, store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: CLEAR_BLACK,
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             timestamp_writes: stamp,
             ..Default::default()

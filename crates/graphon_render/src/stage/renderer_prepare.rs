@@ -1170,7 +1170,9 @@ impl Renderer {
             );
             let base_key =
                 crate::raytracing::scene_key(snapshot, gi_proxy_key(snapshot), triangle_enabled);
-            let key = self.ray_scene.tess_scene_key(base_key, &self.resources, self.frame_index);
+            let key = self
+                .ray_scene
+                .tess_scene_key(base_key, &self.resources, self.frame_index);
             self.last_prep_breakdown.gi_key_ms = key_start.elapsed().as_secs_f32() * 1000.0;
             let cache_valid = self.gi_proxy_cache.key == Some(key)
                 && self.gi_proxy_cache.capacity == self.resources.gi_proxy_capacity;
@@ -1217,14 +1219,12 @@ impl Renderer {
                             .skin_jobs(snapshot, (prefix_bytes / 16 - 1) as u32, &ranges);
                     // New GPU static/TLAS builds are explicitly opt-in until
                     // representative GPU regression and performance checks pass.
-                    let full_gpu_build = std::env::var_os("GRAPHON_GPU_BVH")
-                        .is_some_and(|value| value == "1");
+                    let full_gpu_build =
+                        std::env::var_os("GRAPHON_GPU_BVH").is_some_and(|value| value == "1");
                     let arena_base = (prefix_bytes / 16 - 1) as u32;
-                    let mut build = self.ray_scene.build_jobs(
-                        arena_base,
-                        &ranges,
-                        !full_gpu_build,
-                    );
+                    let mut build = self
+                        .ray_scene
+                        .build_jobs(arena_base, &ranges, !full_gpu_build);
                     if full_gpu_build {
                         build.extend(self.ray_scene.tlas_build_job(arena_base));
                     }
@@ -1260,7 +1260,9 @@ impl Renderer {
                         );
                     }
                     if !jobs.is_empty() || !build.is_empty() {
-                        let timer = self.gpu_timer.as_ref()
+                        let timer = self
+                            .gpu_timer
+                            .as_ref()
                             .filter(|_| crate::gpu_timer::gpu_timing_enabled())
                             .map(|timer| timer.frame_view());
                         let ray_scene = &mut self.ray_scene;
@@ -1270,11 +1272,22 @@ impl Renderer {
                         uploads.encode_after_upload(device, |encoder| {
                             if !tess_transfer.is_empty() {
                                 crate::gpu_timer::measure_prep(
-                                    timer, keys, encoder, crate::gpu_timer::RT_DEFORM, |encoder| {
+                                    timer,
+                                    keys,
+                                    encoder,
+                                    crate::gpu_timer::RT_DEFORM,
+                                    |encoder| {
                                         if !tess_jobs.is_empty() {
-                                            crate::passes::tessellate::encode_jobs(encoder, resources, &tess_jobs, None);
+                                            crate::passes::tessellate::encode_jobs(
+                                                encoder, resources, &tess_jobs, None,
+                                            );
                                         }
-                                        ray_scene.encode_tess_transfer(device, encoder, resources, &tess_transfer);
+                                        ray_scene.encode_tess_transfer(
+                                            device,
+                                            encoder,
+                                            resources,
+                                            &tess_transfer,
+                                        );
                                     },
                                 );
                             }

@@ -1010,7 +1010,9 @@ fn collect_morphs(
     if morphs.deltas.is_empty() {
         return None;
     }
-    morphs.names = (0..morphs.deltas.len()).map(|i| format!("morph_{i}")).collect();
+    morphs.names = (0..morphs.deltas.len())
+        .map(|i| format!("morph_{i}"))
+        .collect();
     log::info!("glTF {path}: морф-таргетов {}", morphs.deltas.len());
     Some(morphs)
 }

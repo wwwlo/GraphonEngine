@@ -96,11 +96,14 @@ pub(crate) fn measure_prep<T>(
         return encode(encoder);
     };
     let occurrence = keys.iter().filter(|(_, key)| key.label == label).count() as u32;
-    keys.push((pair, crate::render_graph::PassKey {
-        stage: PREP_STAGE,
-        label: label.to_owned(),
-        occurrence,
-    }));
+    keys.push((
+        pair,
+        crate::render_graph::PassKey {
+            stage: PREP_STAGE,
+            label: label.to_owned(),
+            occurrence,
+        },
+    ));
     {
         let _pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some(label),
@@ -132,7 +135,9 @@ pub(crate) fn prep_region_ms(
     keys: &[crate::render_graph::PassKey],
     label: &str,
 ) -> f32 {
-    times.iter().zip(keys)
+    times
+        .iter()
+        .zip(keys)
         .filter(|(_, key)| key.stage == PREP_STAGE && key.label == label)
         .map(|(ms, _)| *ms)
         .sum()

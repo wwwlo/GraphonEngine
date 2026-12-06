@@ -510,10 +510,15 @@ fn main() {
     .expect("GPU adapter");
     let native = std::env::var_os("GRAPHON_HARDWARE_RT").is_some_and(|v| v == "1");
     let (required_features, experimental_features) = if native {
-        assert!(adapter.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
-            "native RT smoke requires a hardware ray-query adapter");
-        (wgpu::Features::EXPERIMENTAL_RAY_QUERY,
-            unsafe { wgpu::ExperimentalFeatures::enabled() })
+        assert!(
+            adapter
+                .features()
+                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
+            "native RT smoke requires a hardware ray-query adapter"
+        );
+        (wgpu::Features::EXPERIMENTAL_RAY_QUERY, unsafe {
+            wgpu::ExperimentalFeatures::enabled()
+        })
     } else {
         (wgpu::Features::empty(), Default::default())
     };

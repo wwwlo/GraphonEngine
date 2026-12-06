@@ -52,13 +52,9 @@ pub(crate) fn prepare(
         }
         let vertices = asset.cpu.vertices.len();
         let mut rows = vec![Vec::<[f32; 4]>::new(); vertices];
-        for (channel, targets) in [
-            &morph.deltas,
-            &morph.normal_deltas,
-            &morph.tangent_deltas,
-        ]
-        .into_iter()
-        .enumerate()
+        for (channel, targets) in [&morph.deltas, &morph.normal_deltas, &morph.tangent_deltas]
+            .into_iter()
+            .enumerate()
         {
             for (target, deltas) in targets.iter().enumerate() {
                 let w = weights.get(target).copied().unwrap_or(0.0);

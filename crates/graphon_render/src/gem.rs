@@ -516,7 +516,10 @@ fn morphs_payload(morphs: &MorphTargets) -> Result<Vec<u8>, String> {
     w.u32(morphs.names.len() as u32);
     for (i, name) in morphs.names.iter().enumerate() {
         w.str(name);
-        write_morph_channel(&mut w, morphs.deltas.get(i).map(Vec::as_slice).unwrap_or(&[]));
+        write_morph_channel(
+            &mut w,
+            morphs.deltas.get(i).map(Vec::as_slice).unwrap_or(&[]),
+        );
     }
     // Append an optional extension; existing MRPH position-only files remain readable.
     if morphs.normal_deltas.iter().any(|d| !d.is_empty())
@@ -526,11 +529,19 @@ fn morphs_payload(morphs: &MorphTargets) -> Result<Vec<u8>, String> {
         for i in 0..morphs.names.len() {
             write_morph_channel(
                 &mut w,
-                morphs.normal_deltas.get(i).map(Vec::as_slice).unwrap_or(&[]),
+                morphs
+                    .normal_deltas
+                    .get(i)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
             );
             write_morph_channel(
                 &mut w,
-                morphs.tangent_deltas.get(i).map(Vec::as_slice).unwrap_or(&[]),
+                morphs
+                    .tangent_deltas
+                    .get(i)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
             );
         }
     }

@@ -43,11 +43,10 @@ pub(crate) fn encode_jobs(
     // стадии 1 внутри того же пасса для чтения стадией 2 (одна память под
     // разными группами) — отдельный пасс даёт полный барьер.
     {
-        let mut pass = encoder
-            .begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("tessellate stage1"),
-                timestamp_writes: stamp,
-            });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("tessellate stage1"),
+            timestamp_writes: stamp,
+        });
         pass.set_pipeline(&resources.tessellate_pipeline);
         for (id, stage1_threads, _) in jobs {
             if *stage1_threads == 0 {
@@ -70,11 +69,10 @@ pub(crate) fn encode_jobs(
         }
     }
     {
-        let mut pass = encoder
-            .begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("tessellate stage2"),
-                timestamp_writes: None,
-            });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("tessellate stage2"),
+            timestamp_writes: None,
+        });
         pass.set_pipeline(&resources.tessellate_pipeline);
         for (id, _, stage2_threads) in jobs {
             if *stage2_threads == 0 {
