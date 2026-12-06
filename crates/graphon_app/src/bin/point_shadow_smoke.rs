@@ -487,6 +487,110 @@ fn read_contact_mask(
     pixels
 }
 
+fn vgsf_smoke(
+    world: &mut World,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    target_view: &wgpu::TextureView,
+) {
+    world.sun.intensity = 3.0;
+    world.shadows_enabled = true;
+    world.shadows.blur_enabled = false;
+    world.shadows.denoiser.enabled = true;
+    world.shadows.denoiser.max_history = 4;
+    world.taa_enabled = false;
+    world.debug_view = graphon_render::DebugView::Final;
+    let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+    // The test fixture is static, including the previous transforms.
+    for instance in &mut snapshot.instances {
+        instance.prev_model = instance.model;
+    }
+    assert!(snapshot.surface_graphs.is_empty());
+    let mut sums = vec![[0.0f32; 2]; (WIDTH * HEIGHT) as usize];
+    let mut full_history = 0;
+    let mut shadowed = 0;
+    let mut sky = 0;
+    for frame in 1..=4 {
+        snapshot.reset_history = frame == 1;
+        queue.submit([renderer.render(
+            device,
+            queue,
+            &snapshot,
+            target_view,
+            (WIDTH, HEIGHT),
+            false,
+        )]);
+        let raw = read_contact_mask(device, queue, renderer, "shadow vis", 1);
+        let moments = read_contact_mask(device, queue, renderer, "shadow_moments", 16);
+        assert_eq!(moments.len(), sums.len() * 16);
+        for (i, pixel) in moments.chunks_exact(16).enumerate() {
+            let f = |lane: usize| {
+                f32::from_le_bytes(pixel[lane * 4..lane * 4 + 4].try_into().unwrap())
+            };
+            let (m1, m2, variance, count) = (f(0), f(1), f(2), f(3));
+            let v = f32::from(raw[i]) / 255.0;
+            sums[i][0] += v;
+            sums[i][1] += v * v;
+            assert!(m1.is_finite() && m2.is_finite() && variance.is_finite());
+            assert!((0.0..=1.0).contains(&m1) && (0.0..=1.0).contains(&m2));
+            assert!((0.0..=0.25001).contains(&variance));
+            assert!((0.0..=frame as f32).contains(&count));
+            if count == 0.0 {
+                assert_eq!((m1, m2, variance), (1.0, 1.0, 0.0));
+                if frame == 4 {
+                    sky += 1;
+                }
+            } else if count == frame as f32 {
+                let expected_m1 = sums[i][0] / count;
+                let expected_m2 = sums[i][1] / count;
+                assert!((m1 - expected_m1).abs() < 1e-5);
+                assert!((m2 - expected_m2).abs() < 1e-5);
+                if frame == 4 {
+                    let expected_variance = (expected_m2 - expected_m1 * expected_m1).max(0.0);
+                    assert!((variance - expected_variance).abs() < 1e-5);
+                    full_history += 1;
+                    if m1 < 0.9 {
+                        shadowed += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(full_history > 100 && shadowed > 100 && sky > 100);
+    // Reallocation at an odd internal extent must restart history.
+    snapshot.render_scale = 0.751;
+    snapshot.reset_history = false;
+    queue.submit([renderer.render(
+        device,
+        queue,
+        &snapshot,
+        target_view,
+        (WIDTH, HEIGHT),
+        false,
+    )]);
+    let (_, _, size) = renderer.readback_source("shadow_moments").unwrap();
+    assert_eq!(size, (961, 540));
+    let resized = read_contact_mask(device, queue, renderer, "shadow_moments", 16);
+    assert!(resized.chunks_exact(16).all(|pixel| {
+        let count = f32::from_le_bytes(pixel[12..16].try_into().unwrap());
+        count == 0.0 || count == 1.0
+    }));
+    snapshot.shadows.denoiser.enabled = false;
+    queue.submit([renderer.render(
+        device,
+        queue,
+        &snapshot,
+        target_view,
+        (WIDTH, HEIGHT),
+        false,
+    )]);
+    assert!(renderer.readback_source("shadow_moments").is_none());
+    println!(
+        "VGSF OK: {full_history} stable pixels, {shadowed} shadowed, {sky} sky; FP32 moments/variance, odd resize and disable"
+    );
+}
+
 fn contact_async_smoke(
     world: &mut World,
     device: &wgpu::Device,
@@ -689,6 +793,10 @@ fn main() {
     world.sun.intensity = 0.0;
     world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
 
+    if std::env::var("GRAPHON_VGSF_SMOKE").as_deref() == Ok("1") {
+        vgsf_smoke(&mut world, &device, &queue, &mut renderer, &target_view);
+        return;
+    }
     if async_smoke {
         world.sun.intensity = 3.0;
         world.shadows_enabled = true;

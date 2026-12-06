@@ -43,5 +43,7 @@ guides and spatial filtering are later stages. No measured GPU speedup or
 visual improvement is asserted yet.
 
 Tests: shadow_denoiser unit tests for configuration/defaults and reference
-variance; wgsl_shaders_parse validates both shader entrypoints. GPU smoke
-and numerical readback validation still required on the target adapter.
+variance; wgsl_shaders_parse validates both shader entrypoints. GPU smoke: set `GRAPHON_VGSF_SMOKE=1`, then run
+`cargo run -p graphon_app --bin point_shadow_smoke`. It compares GPU
+moments with CPU accumulation of raw visibility, checks sky, odd
+resolution reallocation, and disabled resource release.

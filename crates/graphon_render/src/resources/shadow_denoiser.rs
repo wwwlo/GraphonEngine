@@ -129,11 +129,15 @@ impl ShadowDenoiserResources {
                 view_formats: &[],
             })
         };
-        let moments = ["shadow moments a", "shadow moments b"]
-            .map(|label| make(label, MOMENTS_FORMAT));
+        let moments =
+            ["shadow moments a", "shadow moments b"].map(|label| make(label, MOMENTS_FORMAT));
         let guides = ["shadow guide a", "shadow guide b"].map(|label| make(label, GUIDE_FORMAT));
-        let moment_views = moments.each_ref().map(|t| t.create_view(&Default::default()));
-        let guide_views = guides.each_ref().map(|t| t.create_view(&Default::default()));
+        let moment_views = moments
+            .each_ref()
+            .map(|t| t.create_view(&Default::default()));
+        let guide_views = guides
+            .each_ref()
+            .map(|t| t.create_view(&Default::default()));
         let mut bytes = [0u8; 16];
         bytes[..4].copy_from_slice(&settings.max_history.to_le_bytes());
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -198,7 +202,11 @@ impl HistoryKey {
                 || !instance.morph_weights.is_empty()
         }) || !snapshot.surface_graphs.is_empty()
             || (snapshot.particles_enabled
-                && snapshot.particles.draws.iter().any(|draw| draw.cast_shadows))
+                && snapshot
+                    .particles
+                    .draws
+                    .iter()
+                    .any(|draw| draw.cast_shadows))
         {
             return None;
         }
@@ -222,11 +230,15 @@ struct ShadowDenoiserHistory {
 
 impl ShadowDenoiserHistory {
     fn prepare(&mut self, snapshot: &RenderSnapshot, frame: u64, temporal: bool) {
-        let key = temporal.then(|| HistoryKey::from_snapshot(snapshot)).flatten();
+        let key = temporal
+            .then(|| HistoryKey::from_snapshot(snapshot))
+            .flatten();
         self.accumulate = !snapshot.reset_history
-            && self.previous.as_ref().zip(key.as_ref()).is_some_and(|((last, previous), current)| {
-                last.checked_add(1) == Some(frame) && previous == current
-            });
+            && self.previous.as_ref().zip(key.as_ref()).is_some_and(
+                |((last, previous), current)| {
+                    last.checked_add(1) == Some(frame) && previous == current
+                },
+            );
         self.current = (frame % 2) as usize;
         self.previous = key.map(|key| (frame, key));
     }
@@ -270,7 +282,8 @@ impl ShadowDenoiser {
     }
 
     pub(crate) fn prepare(&mut self, snapshot: &RenderSnapshot, frame: u64) {
-        self.history.prepare(snapshot, frame, self.settings.temporal);
+        self.history
+            .prepare(snapshot, frame, self.settings.temporal);
     }
 
     pub(crate) fn encode(
@@ -320,7 +333,10 @@ mod tests {
         settings.denoiser.enabled = true;
         settings.denoiser.max_history = 48;
         let yaml = serde_yaml_ng::to_string(&settings).unwrap();
-        assert_eq!(serde_yaml_ng::from_str::<ShadowSettings>(&yaml).unwrap(), settings);
+        assert_eq!(
+            serde_yaml_ng::from_str::<ShadowSettings>(&yaml).unwrap(),
+            settings
+        );
         settings.denoiser.max_history = u32::MAX;
         assert_eq!(settings.sanitized().denoiser.max_history, 64);
         settings.denoiser.max_history = 0;

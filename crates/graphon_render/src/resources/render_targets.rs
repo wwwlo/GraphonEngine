@@ -280,7 +280,9 @@ impl RenderTargets {
         active: bool,
     ) {
         let settings = snapshot.shadows.denoiser.sanitized();
-        if !active || !settings.enabled || !snapshot.shadows_enabled
+        if !active
+            || !settings.enabled
+            || !snapshot.shadows_enabled
             || !snapshot.sun.is_some_and(|sun| sun.intensity > 0.0)
         {
             self.shadow_denoiser = None;

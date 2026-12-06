@@ -1755,9 +1755,11 @@ impl Renderer {
             &csm,
             photo,
         );
-        let shadow_denoise_active = self.stages.iter().enumerate().any(|(i, stage)| {
-            stage.name == "shadow_taa" && plan.skips[i].is_none()
-        });
+        let shadow_denoise_active = self
+            .stages
+            .iter()
+            .enumerate()
+            .any(|(i, stage)| stage.name == "shadow_taa" && plan.skips[i].is_none());
         self.resources.rt.prepare_shadow_denoiser(
             device,
             snapshot,
