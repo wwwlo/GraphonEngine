@@ -1243,8 +1243,9 @@ impl Renderer {
                 meta[base + 8] = d.spacing[0];
                 meta[base + 9] = d.spacing[1];
                 meta[base + 10] = d.spacing[2];
-                meta[base + 12] = sh_offset as f32;
-                sh_offset += d.sh.len();
+                meta[base + 12] = sh_offset as f32; // probe index, not float offset
+                                                    // Both APV WGSL readers multiply this PROBE index by 27.
+                sh_offset += d.sh.len() / crate::probe::SH_FLOATS_PER_PROBE;
             }
             uploads.write_buffer(&self.resources.probe_meta_buffer, 0, f32_bytes(&meta));
             self.prev_probes = probe_list.into_iter().cloned().collect();

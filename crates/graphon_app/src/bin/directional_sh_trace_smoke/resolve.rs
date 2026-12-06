@@ -4,7 +4,7 @@ use glam::Vec3;
 use wgpu::{Device, Queue};
 
 const TEST: &str = r#"
-@group(2) @binding(7) var<storage, read_write> results: array<vec4f, 14>;
+@group(2) @binding(7) var<storage, read_write> results: array<vec4f, 15>;
 fn save(i: u32, r: GiShResolve) {
     results[i] = vec4f(r.irradiance, select(0.0, 1.0, r.valid));
 }
@@ -28,6 +28,9 @@ fn cs_test() {
     results[11] = vec4f(gi_sh_diffuse(e, a, 0.5, 0.25), 1.0);
     results[12] = vec4f(gi_sh_diffuse(SH_PI * vec3f(-2,1,0), a, 0.0, 1.0), 1.0);
     save(13u, gi_sh_reconstruct(uv, 8.0, vec3f(-1,0,0), 42u, false));
+    results[14] = vec4f(gi_sh_reconstruct(uv,3.0,n,17u,false).confidence,
+        gi_sh_reconstruct(vec2f(0.25,0.75),3.0,n,17u,true).confidence,
+        gi_sh_reconstruct(uv,3.0,n,99u,false).confidence,1.0);
 }
 "#;
 
@@ -78,17 +81,28 @@ pub(super) fn fixture(device: &Device, queue: &Queue) {
     });
     let mut planes: [Vec<u8>; 4] = std::array::from_fn(|_| Vec::new());
     let mut geometry_bytes = Vec::new();
-    for (v, depth, normal, mask) in [
+    for (index, (v, depth, normal, mask)) in [
         (2.0, 3.0_f32, 0x80008000_u32, 17_u32),
         (32.0, 3.0, 0x80008000, 42),
         (8.0, 3.0, 0x80008000, 17),
         (64.0, 8.0, 0x8000ffff, 42),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         for (i, band) in coefficients(v).into_iter().enumerate() {
             let alpha = if i == 0 {
-                8.0
+                if index == 2 {
+                    2.0
+                } else {
+                    8.0
+                }
             } else if i == 1 {
-                1.0
+                if index == 2 {
+                    0.25
+                } else {
+                    1.0
+                }
             } else {
                 0.0
             };
@@ -104,7 +118,7 @@ pub(super) fn fixture(device: &Device, queue: &Queue) {
     for (tex, data) in sh.set(Set::Filtered).textures().iter().zip(&planes) {
         upload(queue, tex, 8, data);
     }
-    const BYTES: u64 = 14 * 16;
+    const BYTES: u64 = 15 * 16;
     let output = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("SH resolve results"),
         size: BYTES,
@@ -170,12 +184,12 @@ pub(super) fn fixture(device: &Device, queue: &Queue) {
     let expected = [
         (
             "four-tap reconstruction / ID boundary",
-            eval(5.0, Vec3::Z),
+            eval(7.0 / 1.625, Vec3::Z),
             true,
         ),
         (
             "rotated final material normal",
-            eval(5.0, Vec3::new(0.6, 0.0, 0.8)),
+            eval(7.0 / 1.625, Vec3::new(0.6, 0.0, 0.8)),
             true,
         ),
         ("nearest validated raw texel", eval(2.0, Vec3::Z), true),
@@ -194,6 +208,11 @@ pub(super) fn fixture(device: &Device, queue: &Queue) {
         ("metallic mix and AO", Vec3::new(0.672, 0.168, 0.042), true),
         ("negative irradiance clamp", Vec3::new(0.0, 0.48, 0.0), true),
         ("normal discontinuity", Vec3::ZERO, false),
+        (
+            "reconstructed confidence",
+            Vec3::new(1.15625 / 1.625, 0.25, 0.0),
+            true,
+        ),
     ];
     for (i, (name, want, valid)) in expected.into_iter().enumerate() {
         let lane = &data[i * 16..i * 16 + 16];
@@ -208,5 +227,5 @@ pub(super) fn fixture(device: &Device, queue: &Queue) {
     }
     drop(data);
     readback.unmap();
-    println!("Directional SH resolve GPU: 14/14 passed");
+    println!("Directional SH resolve GPU: 15/15 passed");
 }

@@ -101,6 +101,14 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
     ),
     ("probes.wgsl", include_str!("../../../shaders/probes.wgsl")),
     (
+        "probe_sampling.wgsl",
+        include_str!("../../../shaders/probe_sampling.wgsl"),
+    ),
+    (
+        "gi_sh_hybrid.wgsl",
+        include_str!("../../../shaders/gi_sh_hybrid.wgsl"),
+    ),
+    (
         "spherical_harmonics.wgsl",
         include_str!("../../../shaders/spherical_harmonics.wgsl"),
     ),

@@ -863,3 +863,65 @@ apply остаётся без изменений.
 Numeric GPU fixture использует production SH reconstruction/BRDF;
 scene smoke проверяет full-res PBR, Metallic=1, Unlit, Custom Lighting,
 замену ambient и регрессии temporal/spatial.
+
+
+## Directional SH GI — этап 7 (Hybrid SH + APV)
+
+В экспериментальном режиме `GRAPHON_GI_DIRECTIONAL_SH=1` + SSRTGI
+гибрид автоматически активен при наличии запечённых APV-объёмов.
+Режим ProbeVolume (только APV) и обычный RGB SSRTGI остаются отдельными
+путями; переключатель/UI будет на этапе 9.
+
+`gi_sh_resolve.wgsl` возвращает signed E, валидность и усреднённый
+Confidence (по тем же весам, что и 2×2 реконструкция). Новый
+`gi_sh_hybrid.wgsl` сэмплит **полный SH L2** существующего APV-атласа
+в world position и по той же итоговой world shading normal.
+`probe_sampling.wgsl` — общий код существующего L2/trilinear sampler;
+bindings вынесены в legacy `probes.wgsl` (g1b10/11) и hybrid (g3b0/1).
+
+APV: внутри каждого объёма — трилинейная интерполяция 8 проб,
+между перекрывающимися объёмами — нормализация по весам
+`w_i = clamp(distance_to_edge_i / PROBE_FADE, 0, 1)`.
+Для гибрида сохраняется абсолютное покрытие `A = max(w_i)`
+(0 на внешней границе, 1 на расстоянии ≥ 1 м внутрь).
+Проверяются metadata/границы атласа и конечность оценок.
+Нулевой иррадианс не означает отсутствие данных.
+
+Гибрид смешивает **иррадианс E**, а не готовый albedo × GI:
+`base = valid_dynamic ? E_dynamic : π × hemi_ambient`;
+`C = valid_dynamic ? confidence : 0`;
+`w_APV = A × (1 − C)`;
+`E_final = mix(base, E_APV, w_APV)`.
+E_APV уже включает 4π нормализацию старого формата коэффициентов;
+E_dynamic и E_APV делятся на π ровно один раз в `gi_sh_diffuse`.
+BRDF, metallic, AO и защита Unlit остаются на этапе resolve.
+При C=1 пропускаются APV-чтения, при отсутствии APV остаётся
+этап 6; вне покрытых точек валидная динамическая оценка не ослабляется.
+На disocclusion/свежем SH (C=1/8) APV стабилизирует освещение,
+при невалидной динамике APV замещает её с затуханием у края.
+Hemi — последняя страховка, а не дополнительный источник.
+Внутри deferred light прежний diffuse ambient по-прежнему отключён
+флагом Frame.output.w; specular IBL, direct/emissive неизменны.
+
+В `ShApply` отдельная группа 3 содержит ссылки на существующие
+`probe_meta_buffer` и `probe_sh_buffer`; `ensure_probe_capacity`
+пересобирает её при росте storage. Новых буферов данных, текстур и
+GPU-проходов нет (требуется 4 bind groups). Исправлено смещение
+`sh_offset`: CPU передаёт индекс пробы, а не число f32, так как оба
+runtime/Shader Graph APV reader умножают индекс на 27. Формат .gepv
+не меняется. Перезапекание/удаление объёмов уже входит в GI scene key.
+
+Ограничения: Confidence — степень temporal convergence, не проверка
+актуальности статического бейка. При отключённом накоплении C=1/8;
+покрытые APV области в этом режиме преимущественно запечённые.
+Флаги индивидуальной valid/dilation проб по-прежнему не передаются
+на GPU (существующий APV использует восстановленные коэффициенты).
+Новых SH-нормалей для forward/transparent или новых SG-ноды нет.
+GiIndirect/GiRaw показывают гибридный вклад; раздельный debug — этап 9.
+APV-only legacy BRDF оставлен прежним, E/π контракт выше — для гибрида.
+
+Приёмка: `cargo run -p graphon_app --bin directional_sh_trace_smoke`.
+20 численных GPU-кейсов hybrid (L2, трёхлинейность, overlap/edge,
+black/invalid, confidence, no double count, E/π), 15 resolve-кейсов,
+реальная сцена: второй APV-объём, рост атласа, смена цвета,
+convergence, выключение/удаление APV и legacy APV-only.

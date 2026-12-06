@@ -15,6 +15,7 @@ struct GiShResolve {
     // Signed cosine-convolved irradiance E. Validity is independent of energy.
     irradiance: vec3f,
     valid: bool,
+    confidence: f32,
 }
 
 fn gi_sh_filtered_load(p: vec2i) -> GiShMrt {
@@ -31,6 +32,7 @@ fn gi_sh_reconstruct(uv: vec2f, z: f32, n: vec3f, mask: u32, nearest: bool) -> G
     let tolerance = max(0.06, z * 0.04);
     var sum = vec3f(0.0);
     var total = 0.0;
+    var confidence_sum = 0.0;
     for (var y = 0; y < 2; y++) {
         for (var x = 0; x < 2; x++) {
             let p = base + vec2i(x, y);
@@ -54,12 +56,13 @@ fn gi_sh_reconstruct(uv: vec2f, z: f32, n: vec3f, mask: u32, nearest: bool) -> G
             // the SAME final normal, then normalize; clamp only at resolve.
             sum += sh_l1_evaluate(gi_sh_unpack(packed), n) * w;
             total += w;
+            confidence_sum += packed.l1_y.a * w;
         }
     }
     if total > 1e-6 {
-        return GiShResolve(sum / total, true);
+        return GiShResolve(sum / total, true, clamp(confidence_sum / total, 0.0, 1.0));
     }
-    return GiShResolve(vec3f(0.0), false);
+    return GiShResolve(vec3f(0.0), false, 0.0);
 }
 
 // SH stores E, unlike legacy RGB GI which already stores E/pi.

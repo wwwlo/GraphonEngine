@@ -313,6 +313,8 @@ impl FrameResources {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        self.rt
+            .rebind_directional_sh_probes(device, [&self.probe_meta_buffer, &self.probe_sh_buffer]);
         self.groups.gi_trace_a = Self::build_gi_trace_group(
             device,
             &self.bgl_gi_trace,

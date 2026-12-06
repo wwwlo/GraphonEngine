@@ -7,6 +7,8 @@ use super::*;
 pub(crate) struct ShApply {
     pub(crate) group: BindGroup,
     pub(crate) pipeline: RenderPipeline,
+    apv_layout: BindGroupLayout,
+    pub(crate) apv_group: BindGroup,
 }
 
 impl ShApply {
@@ -18,6 +20,7 @@ impl ShApply {
         depth: &TextureView,
         frame_layout: &BindGroupLayout,
         apply_layout: &BindGroupLayout,
+        probes: [&Buffer; 2],
     ) -> Result<Self, &'static str> {
         // Count actual layout entries, including unused frame material arrays:
         // WebGPU limits apply to the layout, not just active shader resources.
@@ -31,12 +34,12 @@ impl ShApply {
             })
             .count();
         let limits = device.limits();
-        if limits.max_bind_groups < 3
+        if limits.max_bind_groups < 4
             || (limits.max_sampled_textures_per_shader_stage as usize)
                 < existing_count + extra_count
         {
             return Err(
-                "Directional SH apply requires 3 bind groups and the desktop texture budget",
+                "Directional SH apply requires 4 bind groups and the desktop texture budget",
             );
         }
         let entries: [_; GI_SH_COEFFICIENTS + 3] = std::array::from_fn(|i| BindGroupLayoutEntry {
@@ -76,6 +79,34 @@ impl ShApply {
             layout: &layout,
             entries: &entries,
         });
+        // Separate APV group reuses the existing atlas buffers. It can be
+        // rebuilt independently when ensure_probe_capacity grows the atlas.
+        let apv_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("directional SH APV layout"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(crate::probe::PROBE_TABLE_BYTES as u64),
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(4),
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let apv_group = Self::probe_group(device, &apv_layout, probes);
         let module = shader(
             device,
             "gi_apply directional",
@@ -85,7 +116,12 @@ impl ShApply {
             label: Some("gi apply directional"),
             layout: Some(&pipeline_layout(
                 device,
-                &[Some(frame_layout), Some(apply_layout), Some(&layout)],
+                &[
+                    Some(frame_layout),
+                    Some(apply_layout),
+                    Some(&layout),
+                    Some(&apv_layout),
+                ],
             )),
             vertex: fullscreen_vertex_state(&module),
             fragment: Some(FragmentState {
@@ -104,6 +140,32 @@ impl ShApply {
             multiview_mask: None,
             cache: None,
         });
-        Ok(Self { group, pipeline })
+        Ok(Self {
+            group,
+            pipeline,
+            apv_layout,
+            apv_group,
+        })
+    }
+
+    fn probe_group(device: &Device, layout: &BindGroupLayout, probes: [&Buffer; 2]) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("directional SH APV group"),
+            layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: probes[0].as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: probes[1].as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    pub(super) fn rebind_probes(&mut self, device: &Device, probes: [&Buffer; 2]) {
+        self.apv_group = Self::probe_group(device, &self.apv_layout, probes);
     }
 }

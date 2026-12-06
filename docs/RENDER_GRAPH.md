@@ -115,3 +115,11 @@ RGB-таргета `gi` и таймстамп GI не меняются.
 записывает существующий `gi_applied`. Один full-res resolve заменяет
 старый RGB apply, без дополнительного таргета/стадии. RGB GI остаётся
 доступен старым Shader Graph screen-indirect нодам.
+
+
+Этап 7 Directional SH: существующий `gi_apply directional` дополнительно
+читает CPU-uploaded APV meta/SH atlas (group 3, без новых текстурных
+ресурсов графа). Bind group пересобирается при ensure_probe_capacity.
+Внутри того же resolve происходит нормализованный hybrid blend в E,
+затем единственное применение diffuse BRDF; topology/default_stages
+не меняются.

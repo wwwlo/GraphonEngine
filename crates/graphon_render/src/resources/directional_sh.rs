@@ -270,6 +270,7 @@ impl DirectionalShResources {
         apply_layout: &BindGroupLayout,
         sao: &TextureView,
         depth: &TextureView,
+        probes: [&Buffer; 2],
     ) -> Result<(), &'static str> {
         if self.apply.is_none() {
             let geometry = self
@@ -286,9 +287,16 @@ impl DirectionalShResources {
                 depth,
                 frame_layout,
                 apply_layout,
+                probes,
             )?);
         }
         Ok(())
+    }
+
+    pub(super) fn rebind_probes(&mut self, device: &Device, probes: [&Buffer; 2]) {
+        if let Some(apply) = self.apply.as_mut() {
+            apply.rebind_probes(device, probes);
+        }
     }
 
     pub(crate) fn apply(&self) -> Option<&super::directional_sh_apply::ShApply> {

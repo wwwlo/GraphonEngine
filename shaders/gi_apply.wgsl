@@ -14,6 +14,7 @@
 
 #import "common.wgsl"
 #import "gi_sh_resolve.wgsl"
+#import "gi_sh_hybrid.wgsl"
 
 @group(1) @binding(0) var scene: texture_2d<f32>;   // reflect
 @group(1) @binding(1) var gi: texture_2d<f32>;      // ¼ res иррадианс
@@ -333,18 +334,15 @@ fn fs_gi_apply_directional(in: VsOut) -> @location(0) vec4f {
     if frame.sao.x > 0.5 {
         ao = min(ao, textureSampleLevel(directional_sao, linear_sampler, in.uv, 0).r);
     }
+    let world = world_pos(in.uv, depth);
     var indirect = vec3f(0.0);
     if frame.post.z > 0.5 && g2.r < 1.0 {
         let resolved = gi_sh_reconstruct(in.uv, linear_depth(depth), n, mask, mode == 16);
-        // No validated low-res coverage (thin geometry / silhouette):
-        // use local hemi ambient, NOT a sample from the wrong object.
-        // APV coverage/blending is stage 7.
         let fallback = mix(frame.ambient_ground.rgb, frame.ambient_sky.rgb, n.y * 0.5 + 0.5) * SH_PI;
-        let irradiance = select(fallback, resolved.irradiance, resolved.valid);
+        let irradiance = gi_sh_hybrid(resolved, world, n, fallback);
         indirect = gi_sh_diffuse(irradiance, g0.rgb, g2.r, ao);
     }
     if debug_gi { return vec4f(indirect * 2.0, 1.0); }
-    let world = world_pos(in.uv, depth);
     let view_dir = normalize(frame.camera_pos.xyz - world);
     let f0 = mix(vec3f(0.04), g0.rgb, g2.r);
     let probe = probe_reflection(in.uv, world, n, view_dir, rough, f0, ssao);

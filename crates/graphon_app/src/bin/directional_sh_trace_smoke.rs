@@ -2,6 +2,8 @@
 //! disocclusion, count/reset semantics and mode switching.
 //! Run: cargo run -p graphon_app --bin directional_sh_trace_smoke
 
+#[path = "directional_sh_trace_smoke/hybrid.rs"]
+mod hybrid;
 #[path = "directional_sh_trace_smoke/resolve.rs"]
 mod resolve;
 
@@ -506,6 +508,7 @@ fn main() {
     .expect("GPU device");
     spatial_fixture(&device, &queue);
     resolve::fixture(&device, &queue);
+    hybrid::fixture(&device, &queue);
     let mut renderer = Renderer::new(&device, FORMAT, SIZE, 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("SH trace smoke output"),
@@ -733,6 +736,95 @@ fn main() {
         "ambient replacement: legacy={legacy_energy:.3}, SH deferred base={directional_energy:.3}"
     );
 
+    // Stage 7: use real uploaded APV buffers, not the compute fixture.
+    // Two volumes, the first is out of view. If the second offset is in
+    // floats instead of probe indices, the strongly coloured result fails.
+    let no_apv = read_indirect(&renderer);
+    let sum_rgb = |pixels: &[[f32; 4]]| {
+        pixels
+            .iter()
+            .fold(Vec3::ZERO, |sum, p| sum + Vec3::new(p[0], p[1], p[2]))
+    };
+    let no_apv_rgb = sum_rgb(&no_apv);
+    let far = hybrid::constant_volume([100.; 3], [4.; 3], [2; 3], Vec3::splat(1.0));
+    let red = hybrid::constant_volume([-12.; 3], [24.; 3], [2; 3], Vec3::new(8.0, 0.0, 0.0));
+    ambient.probe_volumes = vec![far.clone(), red];
+    ambient.reset_history = false;
+    draw(&mut renderer, &ambient);
+    let red_rgb = sum_rgb(&read_indirect(&renderer));
+    assert!(
+        red_rgb.x > no_apv_rgb.x + 10000.0 && red_rgb.x > 3.0 * red_rgb.y,
+        "hybrid APV not sampled: {red_rgb:?}, no APV {no_apv_rgb:?}"
+    );
+    assert!(
+        ambient_energy(&renderer) < 0.01,
+        "APV also injected into deferred base"
+    );
+    println!(
+        "hybrid second volume: red={:.2}, green={:.2}",
+        red_rgb.x, red_rgb.y
+    );
+
+    // Force atlas buffer growth in a live directional frame. Its bind group
+    // must be rebuilt with the new storage buffer, not retain the old red.
+    let green = hybrid::constant_volume(
+        [-12.; 3],
+        [24.0 / 9.0; 3],
+        [10; 3],
+        Vec3::new(0.0, 8.0, 0.0),
+    );
+    ambient.probe_volumes = vec![far, green];
+    draw(&mut renderer, &ambient);
+    let green_rgb = sum_rgb(&read_indirect(&renderer));
+    assert!(
+        green_rgb.y > no_apv_rgb.y + 10000.0 && green_rgb.y > 3.0 * green_rgb.x,
+        "hybrid atlas growth must use new data: {green_rgb:?}"
+    );
+    println!(
+        "hybrid atlas growth: red={:.2}, green={:.2}",
+        green_rgb.x, green_rgb.y
+    );
+    check_history_fresh(&device, &queue, &renderer);
+
+    // Convergence replaces APV progressively; never add a second diffuse term.
+    ambient.gi_accum_enabled = true;
+    for _ in 0..10 {
+        draw(&mut renderer, &ambient);
+    }
+    let converged = sum_rgb(&read_indirect(&renderer));
+    assert!(
+        converged.y < green_rgb.y * 0.5,
+        "converged SH must take over: fresh={green_rgb:?}, converged={converged:?}"
+    );
+    println!(
+        "hybrid dynamic takeover: green {:.2} -> {:.2}",
+        green_rgb.y, converged.y
+    );
+
+    // Explicit APV-only mode must still take the original pipeline.
+    ambient.probe_gi = true;
+    draw(&mut renderer, &ambient);
+    assert!(
+        renderer.readback_source(LABELS[0]).is_none(),
+        "APV-only must not allocate SH"
+    );
+    let apv_only = sum_rgb(&read_indirect(&renderer));
+    assert!(
+        apv_only.y > 10000.0 && apv_only.y > 3.0 * apv_only.x,
+        "legacy APV-only atlas read failed: {apv_only:?}"
+    );
+    ambient.probe_gi = false;
+    ambient.probe_volumes.clear();
+    ambient.gi_accum_enabled = false;
+    draw(&mut renderer, &ambient);
+    let removed = sum_rgb(&read_indirect(&renderer));
+    assert!(
+        removed.y < green_rgb.y * 0.5,
+        "removed probes still contribute: {removed:?}"
+    );
+    check_history_fresh(&device, &queue, &renderer);
+    println!("APV-only compatibility, removal and SH reset: PASS");
+
     // Material shader variants must use the existing shading-model contract.
     let unlit_uid = 0xD1A0_0000_0000_0001;
     let custom_uid = 0xD1A0_0000_0000_0002;
@@ -827,5 +919,5 @@ fn main() {
     world.gi_mode = GiMode::Off;
     render(&mut renderer, &world, DebugView::Final);
     assert!(renderer.readback_source(LABELS[0]).is_none(), "GI off");
-    println!("Directional SH trace + temporal + spatial + PBR resolve GPU smoke: PASS");
+    println!("Directional SH trace + temporal + spatial + PBR + hybrid GPU smoke: PASS");
 }

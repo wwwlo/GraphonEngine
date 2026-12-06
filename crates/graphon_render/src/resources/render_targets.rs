@@ -285,6 +285,7 @@ impl RenderTargets {
         frame_layout: &BindGroupLayout,
         trace_layout: &BindGroupLayout,
         apply_layout: &BindGroupLayout,
+        probes: [&Buffer; 2],
     ) -> Result<(), &'static str> {
         self.ensure_directional_sh(device)?;
         let sh = self
@@ -297,7 +298,20 @@ impl RenderTargets {
             frame_layout,
             [&self.depth, &self.gbuffer1, &self.mask, &self.velocity],
         )?;
-        sh.ensure_apply(device, frame_layout, apply_layout, &self.sao, &self.depth)
+        sh.ensure_apply(
+            device,
+            frame_layout,
+            apply_layout,
+            &self.sao,
+            &self.depth,
+            probes,
+        )
+    }
+
+    pub(super) fn rebind_directional_sh_probes(&mut self, device: &Device, probes: [&Buffer; 2]) {
+        if let Some(sh) = self.directional_sh.as_mut() {
+            sh.rebind_probes(device, probes);
+        }
     }
 
     /// Drop GPU allocations on mode disable. Re-enable starts with invalid history.

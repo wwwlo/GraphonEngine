@@ -129,6 +129,7 @@ pub fn run_apply(ctx: &mut FrameContext) {
         pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
         pass.set_bind_group(1, ctx.resources.gi_apply_group(parity), &[]);
         pass.set_bind_group(2, &apply.group, &[]);
+        pass.set_bind_group(3, &apply.apv_group, &[]);
         pass.draw(0..3, 0..1);
         return;
     }
