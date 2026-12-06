@@ -91,7 +91,16 @@ impl Targets {
         );
         let rt_visibility = contact_rt_queue::visibility_view(device, raw_extent, use_hybrid);
         let queue_targets = use_hybrid.then(|| {
-            hybrid.targets(device, rt, params, proxies, &mask, &raw_local, &rt_visibility, raw_extent)
+            hybrid.targets(
+                device,
+                rt,
+                params,
+                proxies,
+                &mask,
+                &raw_local,
+                &rt_visibility,
+                raw_extent,
+            )
         });
         let filter = filter.targets(device, rt, &mask, raw_local, &rt_visibility);
         let tiles = classifier.targets(device, &rt.depth, raw_extent);
@@ -478,10 +487,21 @@ impl ContactShadows {
             (
                 "contact shadow trace",
                 &targets.mask,
-                wgpu::Color { r: 255.0, g: 0.0, b: 0.0, a: 0.0 },
+                wgpu::Color {
+                    r: 255.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.0,
+                },
             )
         };
-        let pipeline = active.then(|| if local { &c.local_pipeline } else { &c.trace_pipeline });
+        let pipeline = active.then(|| {
+            if local {
+                &c.local_pipeline
+            } else {
+                &c.trace_pipeline
+            }
+        });
         let stamp = ctx.gpu_stamp(label);
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(label),

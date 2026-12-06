@@ -36,11 +36,10 @@ pub(super) fn hybrid_source() -> String {
 }
 
 fn batch_capacity(limits: &wgpu::Limits) -> u32 {
-    let by_binding = u64::from(limits.max_storage_buffer_binding_size)
-        .min(limits.max_buffer_size)
+    let by_binding = u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size)
         / (u64::from(SLOTS) * RAY_BYTES);
-    let by_dispatch = u64::from(limits.max_compute_workgroups_per_dimension)
-        * u64::from(WORKGROUP) / u64::from(SLOTS);
+    let by_dispatch = u64::from(limits.max_compute_workgroups_per_dimension) * u64::from(WORKGROUP)
+        / u64::from(SLOTS);
     by_binding.min(by_dispatch).min(u64::from(u32::MAX)) as u32
 }
 
@@ -117,22 +116,42 @@ impl ContactRtQueue {
                 buffer(9, BufferBindingType::Storage { read_only: true }, 16),
             ],
         });
-        let module = shader(device, "contact RT compaction", include_str!("../../../../shaders/contact_rt_queue.wgsl"));
+        let module = shader(
+            device,
+            "contact RT compaction",
+            include_str!("../../../../shaders/contact_rt_queue.wgsl"),
+        );
         let compact_layout = pipeline_layout(device, &[Some(frame), Some(&layout)]);
-        let pipeline = |entry| device.create_compute_pipeline(&ComputePipelineDescriptor {
-            label: Some(entry),
-            layout: Some(&compact_layout),
-            module: &module,
-            entry_point: Some(entry),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let pipeline = |entry| {
+            device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&compact_layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
         let compact = pipeline("cs_contact_compact");
         let args = pipeline("cs_contact_args");
         let ray_shader = RayShader::new(device, "contact RT compact rays", &hybrid_source());
-        let ray_layout = pipeline_layout(device, &crate::raytracing::hardware::trace_layouts(frame, &layout, native));
-        let trace = RayPipeline::compute(device, "contact RT indirect trace", ray_shader, ray_layout, "cs_contact_rt_trace");
-        Self { layout, compact, args, trace }
+        let ray_layout = pipeline_layout(
+            device,
+            &crate::raytracing::hardware::trace_layouts(frame, &layout, native),
+        );
+        let trace = RayPipeline::compute(
+            device,
+            "contact RT indirect trace",
+            ray_shader,
+            ray_layout,
+            "cs_contact_rt_trace",
+        );
+        Self {
+            layout,
+            compact,
+            args,
+            trace,
+        }
     }
 
     pub(super) fn prewarm(&self) {
@@ -153,15 +172,34 @@ impl ContactRtQueue {
         let pixels = size.0.checked_mul(size.1).expect("contact pixel count");
         assert!(pixels <= u32::MAX / SLOTS, "contact queue index range");
         let capacity = pixels.min(batch_capacity(&device.limits()));
-        assert!(capacity > 0, "contact queue requires storage and compute limits");
-        let buffer = |label, size, usage| device.create_buffer(&BufferDescriptor {
-            label: Some(label), size, usage, mapped_at_creation: false,
-        });
+        assert!(
+            capacity > 0,
+            "contact queue requires storage and compute limits"
+        );
+        let buffer = |label, size, usage| {
+            device.create_buffer(&BufferDescriptor {
+                label: Some(label),
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
         // At most five misses per pixel; even the worst batch fits the device.
-        let rays = buffer("contact compact ray IDs", u64::from(capacity) * u64::from(SLOTS) * RAY_BYTES, BufferUsages::STORAGE);
-        let control = buffer("contact RT queue counter and args", CONTROL_BYTES,
-            BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC);
-        let indirect = buffer("contact RT indirect dispatch", 12, BufferUsages::COPY_DST | BufferUsages::INDIRECT);
+        let rays = buffer(
+            "contact compact ray IDs",
+            u64::from(capacity) * u64::from(SLOTS) * RAY_BYTES,
+            BufferUsages::STORAGE,
+        );
+        let control = buffer(
+            "contact RT queue counter and args",
+            CONTROL_BYTES,
+            BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+        );
+        let indirect = buffer(
+            "contact RT indirect dispatch",
+            12,
+            BufferUsages::COPY_DST | BufferUsages::INDIRECT,
+        );
         let mut batches = Vec::new();
         let mut first = 0;
         while first < pixels {
@@ -177,35 +215,75 @@ impl ContactRtQueue {
                 label: Some("contact RT batch"),
                 layout: &self.layout,
                 entries: &[
-                    BindGroupEntry { binding: 0, resource: BindingResource::TextureView(&rt.depth) },
-                    BindGroupEntry { binding: 1, resource: BindingResource::TextureView(&rt.gbuffer1) },
-                    BindGroupEntry { binding: 2, resource: params.as_entire_binding() },
-                    BindGroupEntry { binding: 3, resource: BindingResource::TextureView(raw_sun) },
-                    BindGroupEntry { binding: 4, resource: BindingResource::TextureView(raw_local) },
-                    BindGroupEntry { binding: 5, resource: rays.as_entire_binding() },
-                    BindGroupEntry { binding: 6, resource: control.as_entire_binding() },
-                    BindGroupEntry { binding: 7, resource: batch.as_entire_binding() },
-                    BindGroupEntry { binding: 8, resource: BindingResource::TextureView(visibility) },
-                    BindGroupEntry { binding: 9, resource: proxies.as_entire_binding() },
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::TextureView(&rt.depth),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::TextureView(&rt.gbuffer1),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: params.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 3,
+                        resource: BindingResource::TextureView(raw_sun),
+                    },
+                    BindGroupEntry {
+                        binding: 4,
+                        resource: BindingResource::TextureView(raw_local),
+                    },
+                    BindGroupEntry {
+                        binding: 5,
+                        resource: rays.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 6,
+                        resource: control.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 7,
+                        resource: batch.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 8,
+                        resource: BindingResource::TextureView(visibility),
+                    },
+                    BindGroupEntry {
+                        binding: 9,
+                        resource: proxies.as_entire_binding(),
+                    },
                 ],
             });
-            batches.push(Batch { group, pixels: count });
+            batches.push(Batch {
+                group,
+                pixels: count,
+            });
             first += count;
         }
-        QueueTargets { control, indirect, batches }
+        QueueTargets {
+            control,
+            indirect,
+            batches,
+        }
     }
 
     pub(super) fn run(&self, ctx: &mut FrameContext, targets: &QueueTargets) {
         let frame = ctx.resources.frame_group_compute();
         let trace = self.trace.get(true);
         for batch in &targets.batches {
-            ctx.encoder.clear_buffer(&targets.control, 0, Some(CONTROL_BYTES));
+            ctx.encoder
+                .clear_buffer(&targets.control, 0, Some(CONTROL_BYTES));
             let stamp = ctx.gpu_stamp_compute("contact RT ray compaction");
             {
-                let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("contact RT ray compaction"),
-                    timestamp_writes: stamp,
-                });
+                let mut pass = ctx
+                    .encoder
+                    .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("contact RT ray compaction"),
+                        timestamp_writes: stamp,
+                    });
                 pass.set_pipeline(&self.compact);
                 pass.set_bind_group(0, frame, &[]);
                 pass.set_bind_group(1, &batch.group, &[]);
@@ -214,12 +292,15 @@ impl ContactRtQueue {
                 pass.dispatch_workgroups(1, 1, 1);
             }
             // Separate INDIRECT usage; no storage/indirect conflict in trace pass.
-            ctx.encoder.copy_buffer_to_buffer(&targets.control, 4, &targets.indirect, 0, 12);
+            ctx.encoder
+                .copy_buffer_to_buffer(&targets.control, 4, &targets.indirect, 0, 12);
             let stamp = ctx.gpu_stamp_compute("contact RT indirect trace");
-            let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("contact RT indirect trace"),
-                timestamp_writes: stamp,
-            });
+            let mut pass = ctx
+                .encoder
+                .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("contact RT indirect trace"),
+                    timestamp_writes: stamp,
+                });
             pass.set_pipeline(trace);
             pass.set_bind_group(0, frame, &[]);
             pass.set_bind_group(1, &batch.group, &[]);
@@ -239,9 +320,13 @@ mod tests {
         let limits = wgpu::Limits::default();
         let capacity = batch_capacity(&limits);
         assert!(capacity > 0);
-        assert!(u64::from(capacity) * u64::from(SLOTS) * RAY_BYTES
-            <= u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size));
-        assert!((capacity * SLOTS).div_ceil(WORKGROUP) <= limits.max_compute_workgroups_per_dimension);
+        assert!(
+            u64::from(capacity) * u64::from(SLOTS) * RAY_BYTES
+                <= u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size)
+        );
+        assert!(
+            (capacity * SLOTS).div_ceil(WORKGROUP) <= limits.max_compute_workgroups_per_dimension
+        );
         let mut small = limits;
         small.max_storage_buffer_binding_size = 4096;
         assert_eq!(batch_capacity(&small), 204);

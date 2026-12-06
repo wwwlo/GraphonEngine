@@ -26,7 +26,8 @@ fn cs_contact_rt_trace(@builtin(global_invocation_id) gid: vec3u) {
     let raw = textureDimensions(queue_sun);
     let pixel = vec2u(index % raw.x, index / raw.x);
     let dims = textureDimensions(queue_depth);
-    let receiver = min(vec2u((vec2f(pixel) + 0.5) * vec2f(dims) / vec2f(raw)), dims - vec2u(1));
+    let raw_uv = (vec2f(pixel) + 0.5) / vec2f(raw);
+    let receiver = min(vec2u(raw_uv * vec2f(dims)), dims - vec2u(1));
     let depth = textureLoad(queue_depth, vec2i(receiver), 0);
     let uv = (vec2f(receiver) + 0.5) / vec2f(dims);
     let p = view_pos(uv, depth);

@@ -26,7 +26,7 @@ fn cs_contact_compact(@builtin(global_invocation_id) gid: vec3u,
     var mask = 0u;
     if (gid.x < queue_batch.y) {
         let raw = textureDimensions(queue_sun);
-        let p = vec2i(index % raw.x, index / raw.x);
+        let p = vec2i(vec2u(index % raw.x, index / raw.x));
         if (textureLoad(queue_sun, p, 0).r == 256u) { mask |= 1u; }
         let lights = textureLoad(queue_local, p, 0);
         for (var slot = 0u; slot < 4u; slot += 1u) {

@@ -236,9 +236,14 @@ mod tests {
         .validate(&module)
         .expect("contact tile classifier must validate");
         let queue = include_str!("../../../shaders/contact_rt_queue.wgsl");
-        let module = naga::front::wgsl::parse_str(queue).unwrap_or_else(|e| panic!("contact RT queue: {}", e.emit_to_string(queue)));
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-            .validate(&module).expect("contact RT queue must validate");
+        let module = naga::front::wgsl::parse_str(queue)
+            .unwrap_or_else(|e| panic!("contact RT queue: {}", e.emit_to_string(queue)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("contact RT queue must validate");
         let hybrid = resources::resolve_imports(&resources::ContactShadows::hybrid_source());
         for source in [hybrid.clone(), resources::native_ray_source(hybrid)] {
             let module = naga::front::wgsl::parse_str(&source)

@@ -339,12 +339,37 @@ fn main() {
         ..Default::default()
     }))
     .expect("нет GPU-адаптера");
+    let hybrid = std::env::var("GRAPHON_CONTACT_HYBRID").as_deref() == Ok("1");
+    let hardware = hybrid && std::env::var("GRAPHON_CONTACT_HARDWARE").as_deref() == Ok("1");
+    let feature = graphon_render::raytracing::hardware::FEATURE;
+    if hardware && !adapter.features().contains(feature) {
+        println!("SKIP: adapter has no hardware ray query");
+        return;
+    }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("point shadow smoke"),
-        required_limits: graphon_gfx::desktop_limits(&adapter),
+        required_limits: if hardware {
+            adapter.limits()
+        } else {
+            graphon_gfx::desktop_limits(&adapter)
+        },
+        required_features: if hardware {
+            feature
+        } else {
+            wgpu::Features::empty()
+        },
+        experimental_features: if hardware {
+            unsafe { wgpu::ExperimentalFeatures::enabled() }
+        } else {
+            Default::default()
+        },
         ..Default::default()
     }))
     .expect("нет устройства");
+    println!(
+        "Adapter: {:?}; hybrid={hybrid}; hardware={hardware}",
+        adapter.get_info()
+    );
 
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
@@ -383,6 +408,51 @@ fn main() {
         world.shadows.contact.ray_length = 2.0;
         world.shadows.contact.max_steps = 48;
         world.shadows.contact.adaptive_steps = true;
+        if hybrid {
+            world.ray_backend = graphon_render::raytracing::RayTracingBackend::SoftwareTriangles;
+            world.shadows.contact.temporal = false;
+            world.shadows.contact.trace_divisor = 2;
+            let mut differences = 0;
+            for view in [
+                graphon_render::DebugView::ContactSun,
+                graphon_render::DebugView::ContactLocal,
+            ] {
+                world.debug_view = view;
+                world.shadows.contact.hybrid = false;
+                let screen = render_frames_and_capture(
+                    &mut world,
+                    4,
+                    &device,
+                    &queue,
+                    &mut renderer,
+                    &target,
+                    &target_view,
+                    &readback,
+                );
+                world.shadows.contact.hybrid = true;
+                let traced = render_frames_and_capture(
+                    &mut world,
+                    4,
+                    &device,
+                    &queue,
+                    &mut renderer,
+                    &target,
+                    &target_view,
+                    &readback,
+                );
+                let changed = screen
+                    .chunks_exact(4)
+                    .zip(traced.chunks_exact(4))
+                    .filter(|(a, b)| a[0] > b[0].saturating_add(5))
+                    .count();
+                println!("hybrid {view:?}: {changed} additionally shadowed pixels");
+                differences += changed;
+            }
+            assert!(
+                differences > 0,
+                "queued RT must resolve additional occlusion"
+            );
+        }
         let mut darkened = 0;
         for divisor in [1, 2, 4] {
             world.shadows.contact.trace_divisor = divisor;
@@ -433,7 +503,9 @@ fn main() {
                 "disabled contact visibility must be neutral ({view:?})"
             );
         }
-        println!("CONTACT SMOKE OK: full/half/quarter and disable");
+        println!(
+            "CONTACT SMOKE OK: full/half/quarter and disable; hybrid={hybrid}; hardware={hardware}"
+        );
         return;
     }
 
