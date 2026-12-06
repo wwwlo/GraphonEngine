@@ -1,5 +1,6 @@
 //! Separate full-resolution contact visibility, combined after CSM resolve.
 use super::contact_filter::{ContactFilter, FilterTargets};
+use super::contact_rt_queue::{self, ContactRtQueue, QueueTargets};
 use super::depth_bounds::{BoundsGroups, BoundsPipelines};
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
 use super::*;
@@ -7,6 +8,7 @@ use crate::stage::{fullscreen_draw, FrameContext};
 use wgpu::util::DeviceExt;
 
 const FORMAT: TextureFormat = TextureFormat::R8Unorm;
+const RAW_SUN_FORMAT: TextureFormat = TextureFormat::R16Uint;
 
 pub(crate) struct ContactShadows {
     params: Buffer,
@@ -14,8 +16,7 @@ pub(crate) struct ContactShadows {
     trace_layout: BindGroupLayout,
     combine_layout: BindGroupLayout,
     trace_pipeline: RenderPipeline,
-    hybrid_sun: RayPipeline<RenderPipeline>,
-    hybrid_local: RayPipeline<RenderPipeline>,
+    hybrid: ContactRtQueue,
     combine_pipeline: RenderPipeline,
     targets: Option<Targets>,
     combine: [BindGroup; 2],
@@ -36,6 +37,7 @@ struct Targets {
     hierarchical: bool,
     filter: FilterTargets,
     tiles: TileList,
+    hybrid: Option<QueueTargets>,
 }
 
 fn texture_entry(binding: u32, sample_type: TextureSampleType) -> BindGroupLayoutEntry {
@@ -61,6 +63,8 @@ impl Targets {
         trace: &BindGroupLayout,
         bounds: &BoundsPipelines,
         classifier: &TileClassifier,
+        hybrid: &ContactRtQueue,
+        use_hybrid: bool,
         divisor: u32,
         hierarchical: bool,
         filter: &ContactFilter,
@@ -74,11 +78,22 @@ impl Targets {
         let (texture, mask) = rt_texture(
             device,
             "contact shadow visibility",
-            FORMAT,
+            RAW_SUN_FORMAT,
             raw_extent,
             TextureUsages::empty(),
         );
-        let filter = filter.targets(device, rt, &mask, raw_extent);
+        let (_, raw_local) = rt_texture(
+            device,
+            "contact raw local",
+            TextureFormat::Rgba16Uint,
+            raw_extent,
+            TextureUsages::empty(),
+        );
+        let rt_visibility = contact_rt_queue::visibility_view(device, raw_extent, use_hybrid);
+        let queue_targets = use_hybrid.then(|| {
+            hybrid.targets(device, rt, params, proxies, &mask, &raw_local, &rt_visibility, raw_extent)
+        });
+        let filter = filter.targets(device, rt, &mask, raw_local, &rt_visibility);
         let tiles = classifier.targets(device, &rt.depth, raw_extent);
         let trace = device.create_bind_group(&BindGroupDescriptor {
             label: Some("contact shadow trace inputs"),
@@ -113,10 +128,6 @@ impl Targets {
                     resource: excluded_casters.as_entire_binding(),
                 },
                 BindGroupEntry {
-                    binding: 9,
-                    resource: proxies.as_entire_binding(),
-                },
-                BindGroupEntry {
                     binding: 10,
                     resource: tiles.coords.as_entire_binding(),
                 },
@@ -132,6 +143,7 @@ impl Targets {
             hierarchical,
             filter,
             tiles,
+            hybrid: queue_targets,
         }
     }
 }
@@ -168,6 +180,7 @@ impl ContactShadows {
     pub(crate) fn new(
         device: &Device,
         frame: &BindGroupLayout,
+        frame_compute: &BindGroupLayout,
         native: Option<&BindGroupLayout>,
         rt: &RenderTargets,
         _blue_noise: &TextureView,
@@ -205,16 +218,6 @@ impl ContactShadows {
                         ty: BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: BufferSize::new(4),
-                    },
-                    count: None,
-                },
-                BindGroupLayoutEntry {
-                    binding: 9,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Buffer {
-                        ty: BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: BufferSize::new(16),
                     },
                     count: None,
                 },
@@ -276,7 +279,7 @@ impl ContactShadows {
             "fs_contact_trace",
             &trace_layout,
             None,
-            FORMAT,
+            RAW_SUN_FORMAT,
         );
         let combine_pipeline = pipeline(
             "contact shadow combine",
@@ -292,31 +295,7 @@ impl ContactShadows {
             None,
             TextureFormat::Rgba16Uint,
         );
-        // Compile the triangle/native variant lazily, using the common RT
-        // shader cache and the same scene arena as GI/SSR/PT.
-        let ray_shader = RayShader::new(device, "hybrid contact shadows", &Self::hybrid_source());
-        let ray_layout = pipeline_layout(
-            device,
-            &crate::raytracing::hardware::trace_layouts(frame, &trace_layout, native),
-        );
-        let hybrid_sun = RayPipeline::fullscreen_with_vertex(
-            device,
-            "hybrid contact sun",
-            ray_shader.clone(),
-            ray_layout.clone(),
-            "fs_contact_trace",
-            "vs_contact_tile",
-            &[FORMAT],
-        );
-        let hybrid_local = RayPipeline::fullscreen_with_vertex(
-            device,
-            "hybrid contact local",
-            ray_shader,
-            ray_layout,
-            "fs_contact_local",
-            "vs_contact_tile",
-            &[TextureFormat::Rgba16Uint],
-        );
+        let hybrid = ContactRtQueue::new(device, frame_compute, native);
         let bounds_pipelines = BoundsPipelines::new(device);
         let classifier = TileClassifier::new(device);
         let filter = ContactFilter::new(device, frame);
@@ -328,8 +307,7 @@ impl ContactShadows {
             trace_layout,
             combine_layout,
             trace_pipeline,
-            hybrid_sun,
-            hybrid_local,
+            hybrid,
             combine_pipeline,
             targets: None,
             combine,
@@ -341,29 +319,14 @@ impl ContactShadows {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn hybrid_source() -> String {
-        let src = include_str!("../../../../shaders/contact_shadows.wgsl");
-        let fallback = include_str!("../../../../shaders/contact_hybrid.wgsl");
-        format!(
-            "#import \"triangle_query.wgsl\"\n{}",
-            src.replace(
-                "@group(0) @binding(1) var<uniform> contact_lights: array<PointLight, CONTACT_LIGHT_CAP>;",
-                "",
-            )
-            .replace("contact_lights[", "point_lights[")
-            .replace(
-                "fn contact_rt_miss(_p: vec3f, _n: vec3f, _l: vec3f, _length: f32, _strength: f32) -> f32 { return 1.0; }",
-                fallback,
-            )
-        )
+        contact_rt_queue::hybrid_source()
     }
 
     pub(crate) fn prewarm_hybrid(&self, local: bool, sun: bool) {
-        if sun {
-            let _ = self.hybrid_sun.prewarm(true);
-        }
-        if local {
-            let _ = self.hybrid_local.prewarm(true);
+        if local || sun {
+            self.hybrid.prewarm();
         }
     }
 
@@ -439,6 +402,7 @@ impl ContactShadows {
     ) {
         let settings = snapshot.shadows.contact.sanitized();
         let active = settings.active(snapshot);
+        let use_hybrid = crate::stage::needs_contact_hybrid(snapshot);
         if !active {
             if self.targets.take().is_some() {
                 self.filter.invalidate();
@@ -446,7 +410,9 @@ impl ContactShadows {
             return;
         }
         if self.targets.as_ref().is_some_and(|t| {
-            t.divisor == settings.trace_divisor && t.hierarchical == settings.hierarchical
+            t.divisor == settings.trace_divisor
+                && t.hierarchical == settings.hierarchical
+                && t.hybrid.is_some() == use_hybrid
         }) {
             return;
         }
@@ -460,6 +426,8 @@ impl ContactShadows {
             &self.trace_layout,
             &self.bounds_pipelines,
             &self.classifier,
+            &self.hybrid,
+            use_hybrid,
             settings.trace_divisor,
             settings.hierarchical,
             &self.filter,
@@ -487,12 +455,14 @@ impl ContactShadows {
         }
         let stamp = ctx.gpu_stamp_compute("contact tile classification");
         contact.classifier.run(ctx.encoder, &targets.tiles, stamp);
-        let hybrid = crate::stage::needs_contact_hybrid(ctx.snapshot);
-        Self::draw_tiles(ctx, true, local, hybrid);
-        Self::draw_tiles(ctx, false, has_sun, hybrid);
+        Self::draw_tiles(ctx, true, local);
+        Self::draw_tiles(ctx, false, has_sun);
+        if let Some(queue) = &targets.hybrid {
+            contact.hybrid.run(ctx, queue);
+        }
     }
 
-    fn draw_tiles(ctx: &mut FrameContext, local: bool, active: bool, hybrid: bool) {
+    fn draw_tiles(ctx: &mut FrameContext, local: bool, active: bool) {
         let r = ctx.resources;
         let c = &r.contact_shadows;
         let Some(targets) = c.targets.as_ref() else {
@@ -505,14 +475,13 @@ impl ContactShadows {
                 wgpu::Color::TRANSPARENT,
             )
         } else {
-            ("contact shadow trace", &targets.mask, wgpu::Color::WHITE)
+            (
+                "contact shadow trace",
+                &targets.mask,
+                wgpu::Color { r: 255.0, g: 0.0, b: 0.0, a: 0.0 },
+            )
         };
-        let pipeline = active.then(|| match (local, hybrid) {
-            (true, true) => c.hybrid_local.get(true),
-            (false, true) => c.hybrid_sun.get(true),
-            (true, false) => &c.local_pipeline,
-            (false, false) => &c.trace_pipeline,
-        });
+        let pipeline = active.then(|| if local { &c.local_pipeline } else { &c.trace_pipeline });
         let stamp = ctx.gpu_stamp(label);
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(label),
@@ -534,11 +503,6 @@ impl ContactShadows {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, r.frame_group(), &[]);
             pass.set_bind_group(1, &targets.trace, &[]);
-            if hybrid {
-                if let Some(native) = &r.native_rt {
-                    pass.set_bind_group(2, &native.group, &[]);
-                }
-            }
             pass.draw_indirect(&targets.tiles.args, 0);
         }
     }

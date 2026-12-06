@@ -70,15 +70,17 @@ fn can_cast_contact(pixel: vec2i) -> bool {
     return true;
 }
 
-// Replaced only in the lazy triangle variant, never in the raster module.
-fn contact_rt_miss(_p: vec3f, _n: vec3f, _l: vec3f, _length: f32, _strength: f32) -> f32 { return 1.0; }
-
-fn contact_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, max_length: f32, strength: f32) -> f32 {
+// 0..255 = visibility, 256 = eligible unresolved ray (hybrid only).
+fn contact_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, max_length: f32, strength: f32) -> u32 {
     if (contact_params.trace.x < 0.5 || strength <= 0.0 || -p.z >= contact_params.trace.z
-        || dot(normal, light) <= 0.0 || max_length <= 0.001) { return 1.0; }
+        || dot(normal, light) <= 0.0 || max_length <= 0.001) { return 255u; }
     let screen = contact_screen_trace(receiver, p, normal, light, max_length, strength);
-    if (screen < 1.0) { return screen; }
-    return contact_rt_miss(p, normal, light, max_length, strength);
+    if (screen < 1.0) { return u32(round(clamp(screen, 0.0, 1.0) * 255.0)); }
+    let bias = max(contact_params.tuning.x, 0.001);
+    if ((u32(contact_params.tuning.w) & 64u) != 0u && max_length - max(bias * 0.5, 0.001) > 0.0001) {
+        return 256u;
+    }
+    return 255u;
 }
 
 fn contact_screen_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, max_length: f32, strength: f32) -> f32 {
@@ -231,11 +233,11 @@ fn contact_hiz(receiver: vec2i, uv0: vec2f, start: vec3f, end: vec3f,
 }
 
 @fragment
-fn fs_contact_trace(in: VsOut) -> @location(0) f32 {
+fn fs_contact_trace(in: VsOut) -> @location(0) u32 {
     let size = vec2i(textureDimensions(contact_depth));
     let pix = clamp(vec2i(in.uv * vec2f(size)), vec2i(0), size - vec2i(1));
     let depth = textureLoad(contact_depth, pix, 0);
-    if (depth >= 1.0 || frame.sun_dir.w <= 0.0) { return 1.0; }
+    if (depth >= 1.0 || frame.sun_dir.w <= 0.0) { return 255u; }
     let uv = (vec2f(pix) + 0.5) / vec2f(size);
     let p = view_pos(uv, depth);
     let n = g1_normal_world(textureLoad(contact_normal, pix, 0));
@@ -297,7 +299,8 @@ fn fs_contact_local(in: VsOut) -> @location(0) vec4u {
         let light = normalize((frame.view * vec4f(to_light / dist, 0.0)).xyz);
         let length_limit = min(contact_params.trace.y * pl.cone.w, max(dist - contact_params.tuning.x, 0.0));
         let vis = contact_trace(pix, p, normal, light, length_limit, contact_params.tuning.y * pl.color.w);
-        result[i] = (ids[i] << 8u) | u32(round(clamp(vis, 0.0, 1.0) * 255.0));
+        // Bit 15 is unused by one-based IDs (1..32), and is stripped by resolve.
+        result[i] = (ids[i] << 8u) | select(vis, 0x80ffu, vis == 256u);
     }
     return result;
 }

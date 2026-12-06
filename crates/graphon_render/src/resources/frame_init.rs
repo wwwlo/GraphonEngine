@@ -914,6 +914,7 @@ impl FrameResources {
         let contact_shadows = ContactShadows::new(
             device,
             &bgl_frame,
+            &bgl_frame_compute,
             native_rt.as_ref().map(|native| &native.layout),
             &rt,
             &blue_noise_view,

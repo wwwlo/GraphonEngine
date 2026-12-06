@@ -5,7 +5,8 @@
 @group(1) @binding(1) var resolve_normal: texture_2d<f32>;
 @group(1) @binding(2) var resolve_mask: texture_2d<u32>;
 @group(1) @binding(3) var resolve_velocity: texture_2d<f32>;
-@group(1) @binding(4) var raw_sun: texture_2d<f32>;
+@group(1) @binding(4) var raw_sun: texture_2d<u32>;
+@group(1) @binding(10) var rt_visibility: texture_2d_array<u32>;
 @group(1) @binding(5) var raw_local: texture_2d<u32>;
 @group(1) @binding(6) var previous_sun: texture_2d<f32>;
 @group(1) @binding(7) var previous_local: texture_2d<u32>;
@@ -85,9 +86,19 @@ fn fs_contact_resolve(in: VsOut) -> ContactResolveOut {
         let footprint = max(f32(full.x) / f32(raw_dims.x), 1.0);
         let w = exp(-dot(offset, offset) * 0.72 / (footprint * footprint) - dz / threshold * 2.0)
             * pow(max(agreement, 0.0), 8.0);
-        let sun = textureLoad(raw_sun, q, 0).r;
+        let raw = textureLoad(raw_sun, q, 0).r;
+        var sun_byte = min(raw, 255u);
+        if (raw == 256u) { sun_byte = textureLoad(rt_visibility, q, 0, 0).r; }
+        let sun = f32(sun_byte) / 255.0;
         weights[i] = w;
-        local_samples[i] = textureLoad(raw_local, q, 0);
+        var lights = textureLoad(raw_local, q, 0);
+        for (var slot = 0u; slot < 4u; slot += 1u) {
+            if ((lights[slot] & 0x8000u) != 0u) {
+                let vis = textureLoad(rt_visibility, q, i32(slot + 1u), 0).r;
+                lights[slot] = (lights[slot] & 0x7f00u) | vis;
+            }
+        }
+        local_samples[i] = lights;
         sun_sum += w * sun;
         weight_sum += w;
         sun_min = min(sun_min, sun);

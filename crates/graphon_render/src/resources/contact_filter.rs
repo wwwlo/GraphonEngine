@@ -62,11 +62,20 @@ impl ContactFilter {
                 sampled(1, float),
                 sampled(2, TextureSampleType::Uint),
                 sampled(3, float),
-                sampled(4, float),
+                sampled(4, TextureSampleType::Uint),
                 sampled(5, TextureSampleType::Uint),
                 sampled(6, float),
                 sampled(7, TextureSampleType::Uint),
                 sampled(8, TextureSampleType::Uint),
+                BindGroupLayoutEntry {
+                    binding: 10,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Uint,
+                        view_dimension: TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    ..sampled(10, TextureSampleType::Uint)
+                },
                 BindGroupLayoutEntry {
                     binding: 9,
                     visibility: ShaderStages::FRAGMENT,
@@ -147,15 +156,9 @@ impl ContactFilter {
         device: &Device,
         rt: &RenderTargets,
         raw_sun: &TextureView,
-        raw_extent: (u32, u32),
+        raw_local: TextureView,
+        rt_visibility: &TextureView,
     ) -> FilterTargets {
-        let (_, raw_local) = rt_texture(
-            device,
-            "contact raw local",
-            LOCAL,
-            raw_extent,
-            TextureUsages::empty(),
-        );
         let history: [History; 2] = std::array::from_fn(|_| {
             let (sun_tex, sun) = rt_texture(
                 device,
@@ -210,6 +213,10 @@ impl ContactFilter {
             entries.push(BindGroupEntry {
                 binding: 9,
                 resource: self.params.as_entire_binding(),
+            });
+            entries.push(BindGroupEntry {
+                binding: 10,
+                resource: BindingResource::TextureView(rt_visibility),
             });
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some("contact resolve group"),

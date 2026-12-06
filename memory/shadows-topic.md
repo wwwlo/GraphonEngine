@@ -70,3 +70,5 @@ metadata:
 - Quality divisor 1/2/4, optional projected-length budget, lazy contact history/hierarchy, neutral consumer masks and World inspector controls. GPU compact queue and automatic timing feedback not yet implemented.
 
 - GPU 8×8 raw tile classification + compact active tiles and indirect draw shared by sun/local and hybrid. Per-ray RT queue remains pending.
+
+- Hybrid contact RT now uses individual screen-miss compaction, bounded GPU batches, GPU-generated indirect dispatch and per-slot result array before filtering (no fragment RT). Reuses shared hardware/software any-hit.

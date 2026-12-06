@@ -522,10 +522,13 @@ impl Renderer {
             out
         };
         self.resources.sss_diffusion.prepare(snapshot);
-        let contact = snapshot
+        let mut contact = snapshot
             .shadows
             .contact
             .uniform_words(snapshot.shadows_enabled);
+        if crate::stage::needs_contact_hybrid(snapshot) {
+            contact[7] += 64.0; // bit 6: emit eligible screen misses for RT compaction
+        }
         uploads.write_buffer(
             self.resources.contact_shadows.params(),
             0,
