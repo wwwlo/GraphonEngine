@@ -1,4 +1,4 @@
-version: 2
+version: 3
 kind: surface
 name: 'Демо: параметрический пульс свечения (SG9 scalar-оверрайд)'
 params:
@@ -7,97 +7,97 @@ params:
 nodes:
 - id: 1
   pos:
-  - 40.0
-  - 40.0
+  - 283.77777
+  - 481.88892
   kind: object-albedo
 - id: 2
   pos:
-  - 40.0
-  - 160.0
+  - -82.8634
+  - -12.799004
   kind: sample-texture
 - id: 3
   pos:
-  - 260.0
-  - 90.0
+  - 502.42996
+  - 388.2584
   kind: multiply
 - id: 4
   pos:
-  - 40.0
-  - 300.0
+  - -154.22223
+  - 173.8889
   kind: uv
 - id: 5
   pos:
-  - 340.0
-  - 300.0
+  - 257.16898
+  - 171.39433
   kind: multiply
 - id: 6
   pos:
-  - 200.0
-  - 380.0
+  - 57.77777
+  - 173.8889
   kind: constant-scalar
   value: 8.0
 - id: 7
   pos:
-  - 480.0
-  - 300.0
+  - 495.77777
+  - 250.8889
   kind: fract
 - id: 8
   pos:
-  - 700.0
-  - 160.0
+  - 933.7778
+  - 291.88892
   kind: surface-output
 - id: 9
   pos:
-  - 40.0
-  - 470.0
+  - -154.22223
+  - 273.88892
   kind: time
 - id: 10
   pos:
-  - 200.0
-  - 470.0
+  - 57.77777
+  - 345.88892
   kind: sin
 - id: 11
   pos:
-  - 340.0
-  - 470.0
+  - 283.77777
+  - 558.8889
   kind: abs
 - id: 12
   pos:
-  - 480.0
-  - 470.0
+  - 495.77777
+  - 499.88892
   kind: multiply
 - id: 13
   pos:
-  - 200.0
-  - 300.0
+  - 57.77777
+  - 250.8889
   kind: split-vec2
 - id: 14
   pos:
-  - 480.0
-  - 550.0
+  - 283.77777
+  - 635.8889
   kind: param-scalar
   name: pulse
 - id: 15
   pos:
-  - 620.0
-  - 300.0
+  - 721.7778
+  - 173.8889
   kind: lerp
 - id: 16
   pos:
-  - 560.0
-  - 420.0
+  - 495.77777
+  - 327.88892
   kind: constant-scalar
   value: 0.3
 - id: 17
   pos:
-  - 640.0
-  - 420.0
+  - 495.77777
+  - 173.8889
   kind: constant-scalar
   value: 0.9
 - id: 18
   pos:
-  - 480.0
-  - 200.0
+  - 715.1255
+  - 418.99786
   kind: multiply
 edges:
 - from_node: 1

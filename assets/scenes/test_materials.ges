@@ -268,7 +268,7 @@ nodes:
         emissive: 0.0
         checker: false
         transmission: 1.0
-        ior: 1.45
+        ior: 1.17
 - id: 7
   name: Шахматка
   kind: mesh
