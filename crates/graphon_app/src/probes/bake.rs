@@ -211,7 +211,10 @@ pub fn bake(
     let wide_plan = WidePlan::new(
         wide_bvh_width(),
         binary_slots,
-        &[WideTree { root: job.scene[1], nodes: job.nodes }],
+        &[WideTree {
+            root: job.scene[1],
+            nodes: job.nodes,
+        }],
         (max_bytes / 16).saturating_sub(u64::from(binary_slots)),
     );
     if let Some(plan) = &wide_plan {
@@ -286,7 +289,12 @@ pub fn bake(
         source: wgpu::ShaderSource::Wgsl(if wide_plan.is_some() {
             SHADER_SRC.into()
         } else {
-            SHADER_SRC.replace("const RT_WIDE_ENABLED: bool = true;", "const RT_WIDE_ENABLED: bool = false;").into()
+            SHADER_SRC
+                .replace(
+                    "const RT_WIDE_ENABLED: bool = true;",
+                    "const RT_WIDE_ENABLED: bool = false;",
+                )
+                .into()
         }),
     });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {

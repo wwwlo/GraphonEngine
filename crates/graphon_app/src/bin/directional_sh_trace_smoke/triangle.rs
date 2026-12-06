@@ -548,12 +548,19 @@ pub(super) fn fixture(
             .all(|v| v.to_bits() == 0));
     }
     let width = graphon_render::raytracing::wide_bvh_width();
-    let wide_trees: Vec<_> = build_jobs.iter().map(|job| graphon_render::raytracing::WideTree {
-        root: job.scene[1], nodes: job.nodes,
-    }).collect();
+    let wide_trees: Vec<_> = build_jobs
+        .iter()
+        .map(|job| graphon_render::raytracing::WideTree {
+            root: job.scene[1],
+            nodes: job.nodes,
+        })
+        .collect();
     let wide_plan = graphon_render::raytracing::WidePlan::new(
-        width, packed[1][2].to_bits(), &wide_trees,
-        (u64::from(device.limits().max_storage_buffer_binding_size) / 16).saturating_sub(packed.len() as u64),
+        width,
+        packed[1][2].to_bits(),
+        &wide_trees,
+        (u64::from(device.limits().max_storage_buffer_binding_size) / 16)
+            .saturating_sub(packed.len() as u64),
     );
     if let Some(plan) = &wide_plan {
         let size = packed.len() + plan.slots() as usize;
@@ -587,8 +594,13 @@ pub(super) fn fixture(
     adaptive_fixture(device, queue, &scene, &builder, &blas, &tlas);
     if let Some(plan) = &wide_plan {
         let mut encoder = device.create_command_encoder(&Default::default());
-        graphon_render::raytracing::WideBuilder::new(device)
-            .encode(device, &mut encoder, &scene, 1, plan);
+        graphon_render::raytracing::WideBuilder::new(device).encode(
+            device,
+            &mut encoder,
+            &scene,
+            1,
+            plan,
+        );
         queue.submit([encoder.finish()]);
         verify_wide(&read_slots(device, queue, &scene), 1, plan);
     } else {
@@ -1151,9 +1163,16 @@ fn append_wide_fixture(
 ) -> Option<graphon_render::raytracing::WidePlan> {
     use graphon_render::raytracing::{wide_bvh_width, WidePlan, WideTree};
     let width = wide_bvh_width();
-    let plan = WidePlan::new(width, slots.len() as u32,
-        &[WideTree { root: root as u32, nodes: nodes as u32 }],
-        (u64::from(device.limits().max_storage_buffer_binding_size) / 16).saturating_sub(slots.len() as u64));
+    let plan = WidePlan::new(
+        width,
+        slots.len() as u32,
+        &[WideTree {
+            root: root as u32,
+            nodes: nodes as u32,
+        }],
+        (u64::from(device.limits().max_storage_buffer_binding_size) / 16)
+            .saturating_sub(slots.len() as u64),
+    );
     if let Some(plan) = &plan {
         let size = slots.len() + plan.slots() as usize;
         slots.extend_from_slice(plan.header());
@@ -1164,11 +1183,21 @@ fn append_wide_fixture(
     plan
 }
 
-fn convert_wide_fixture(device: &Device, queue: &Queue, arena: &wgpu::Buffer,
-                        plan: &Option<graphon_render::raytracing::WidePlan>) {
+fn convert_wide_fixture(
+    device: &Device,
+    queue: &Queue,
+    arena: &wgpu::Buffer,
+    plan: &Option<graphon_render::raytracing::WidePlan>,
+) {
     if let Some(plan) = plan {
         let mut encoder = device.create_command_encoder(&Default::default());
-        graphon_render::raytracing::WideBuilder::new(device).encode(device, &mut encoder, arena, 0, plan);
+        graphon_render::raytracing::WideBuilder::new(device).encode(
+            device,
+            &mut encoder,
+            arena,
+            0,
+            plan,
+        );
         queue.submit([encoder.finish()]);
         verify_wide(&read_slots(device, queue, arena), 0, plan);
     }
@@ -1415,7 +1444,6 @@ pub(super) fn hlbvh_fixture(device: &Device, queue: &Queue) {
     radix_tlas_fixture(device, queue, &hybrid, &lbvh, false);
     println!("GPU HLBVH quality, topology and adaptive rebuild: PASS");
 }
-
 
 /// Independently walk the emitted wide frontiers and compare each decoded
 /// AABB with its full-precision binary source, including leaf coverage.
