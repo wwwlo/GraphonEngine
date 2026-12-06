@@ -17,6 +17,9 @@ const SSR_FLAT_WG: u32 = 8;
 use crate::stage::FrameContext;
 
 pub fn run(ctx: &mut FrameContext) {
+    if ctx.snapshot.ssr_enabled {
+        crate::resources::ContactShadows::build_ssr_bounds(ctx);
+    }
     {
         let stamp = ctx.gpu_stamp("ssr");
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

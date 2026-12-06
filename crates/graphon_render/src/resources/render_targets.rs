@@ -63,6 +63,8 @@ pub struct RenderTargets {
     pub gbuffer1_tex: Texture,
     pub gbuffer2: TextureView,
     pub sss_profile: TextureView,
+    pub(crate) contact_bounds: super::depth_bounds::DepthBounds,
+    pub(crate) ssr_bounds: super::depth_bounds::DepthBounds,
     /// Текстура gbuffer2 (источник копии для декалей).
     pub gbuffer2_tex: Texture,
     /// Копии GBuffer0/1/2 (50a): декаль читает прежние значения каналов и
@@ -928,6 +930,8 @@ impl RenderTargets {
             keep_alive.push(tex.clone());
             (views.0, views.1, views.2, tex)
         };
+        let contact_bounds = super::depth_bounds::DepthBounds::new(device, internal);
+        let ssr_bounds = super::depth_bounds::DepthBounds::new(device, internal);
         let mut this = Self {
             size: internal,
             full_size: full,
@@ -939,6 +943,8 @@ impl RenderTargets {
             gbuffer1_tex,
             gbuffer2,
             sss_profile,
+            contact_bounds,
+            ssr_bounds,
             gbuffer2_tex,
             decal_copies,
             depth,

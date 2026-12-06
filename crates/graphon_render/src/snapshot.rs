@@ -437,6 +437,7 @@ pub struct ShadowSettings {
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ContactShadowSettings {
+    pub hierarchical: bool,
     pub enabled: bool,
     pub ray_length: f32,
     pub max_distance: f32,
@@ -450,6 +451,7 @@ impl Default for ContactShadowSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            hierarchical: true,
             ray_length: 0.5,
             max_distance: 30.0,
             thickness: 0.02,
@@ -476,6 +478,7 @@ impl ContactShadowSettings {
         };
         Self {
             enabled: self.enabled,
+            hierarchical: self.hierarchical,
             ray_length: finite(self.ray_length, d.ray_length, 0.01, 10.0),
             max_distance: finite(self.max_distance, d.max_distance, 0.1, 5000.0),
             thickness: finite(self.thickness, d.thickness, 0.001, 1.0),
@@ -495,7 +498,7 @@ impl ContactShadowSettings {
             s.normal_bias,
             s.intensity,
             s.max_steps as f32,
-            0.0,
+            if s.hierarchical { 1.0 } else { 0.0 },
         ]
     }
 }
@@ -516,6 +519,7 @@ mod contact_shadow_settings_tests {
             normal_bias: -1.0,
             intensity: 2.0,
             max_steps: u32::MAX,
+            ..d
         }
         .sanitized();
         assert_eq!(s.ray_length, d.ray_length);

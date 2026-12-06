@@ -1,4 +1,5 @@
 //! Separate full-resolution sun contact visibility, combined with CSM before shadow TAA.
+use super::depth_bounds::{BoundsGroups, BoundsPipelines};
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
 use super::*;
 use crate::stage::{fullscreen_draw, FrameContext};
@@ -12,6 +13,7 @@ pub(crate) struct ContactShadows {
     trace_pipeline: RenderPipeline,
     combine_pipeline: RenderPipeline,
     targets: Targets,
+    bounds_pipelines: BoundsPipelines,
 }
 
 struct Targets {
@@ -19,6 +21,8 @@ struct Targets {
     mask: TextureView,
     trace: BindGroup,
     combine: BindGroup,
+    contact_bounds: BoundsGroups,
+    ssr_bounds: BoundsGroups,
 }
 
 fn texture_entry(binding: u32, sample_type: TextureSampleType) -> BindGroupLayoutEntry {
@@ -41,6 +45,7 @@ impl Targets {
         params: &Buffer,
         trace: &BindGroupLayout,
         combine: &BindGroupLayout,
+        bounds: &BoundsPipelines,
     ) -> Self {
         let (texture, mask) = rt_texture(
             device,
@@ -65,6 +70,10 @@ impl Targets {
                     binding: 2,
                     resource: params.as_entire_binding(),
                 },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::TextureView(&rt.contact_bounds.view),
+                },
             ],
         });
         let combine = device.create_bind_group(&BindGroupDescriptor {
@@ -80,6 +89,8 @@ impl Targets {
             mask,
             trace,
             combine,
+            contact_bounds: bounds.groups(device, &rt.contact_bounds, &rt.depth),
+            ssr_bounds: bounds.groups(device, &rt.ssr_bounds, &rt.depth_merged),
         }
     }
 }
@@ -102,6 +113,7 @@ impl ContactShadows {
                     },
                     count: None,
                 },
+                texture_entry(4, TextureSampleType::Float { filterable: false }),
             ],
         });
         let combine_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -158,7 +170,15 @@ impl ContactShadows {
                 alpha: min,
             }),
         );
-        let targets = Targets::new(device, rt, &params, &trace_layout, &combine_layout);
+        let bounds_pipelines = BoundsPipelines::new(device);
+        let targets = Targets::new(
+            device,
+            rt,
+            &params,
+            &trace_layout,
+            &combine_layout,
+            &bounds_pipelines,
+        );
         Self {
             params,
             trace_layout,
@@ -166,6 +186,7 @@ impl ContactShadows {
             trace_pipeline,
             combine_pipeline,
             targets,
+            bounds_pipelines,
         }
     }
 
@@ -180,6 +201,7 @@ impl ContactShadows {
             &self.params,
             &self.trace_layout,
             &self.combine_layout,
+            &self.bounds_pipelines,
         );
     }
 
@@ -214,6 +236,13 @@ impl ContactShadows {
             });
             return;
         }
+        if ctx.snapshot.shadows.contact.hierarchical {
+            contact.bounds_pipelines.run(
+                ctx.encoder,
+                &contact.targets.contact_bounds,
+                resources.rt.contact_bounds.size,
+            );
+        }
         let stamp = ctx.gpu_stamp("contact shadow trace");
         fullscreen_draw(
             ctx.encoder,
@@ -224,6 +253,15 @@ impl ContactShadows {
             &contact.targets.mask,
             wgpu::LoadOp::Clear(wgpu::Color::WHITE),
             stamp,
+        );
+    }
+
+    pub(crate) fn build_ssr_bounds(ctx: &mut FrameContext) {
+        let contact = &ctx.resources.contact_shadows;
+        contact.bounds_pipelines.run(
+            ctx.encoder,
+            &contact.targets.ssr_bounds,
+            ctx.resources.rt.ssr_bounds.size,
         );
     }
 

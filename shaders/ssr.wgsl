@@ -46,7 +46,7 @@ const SSR_VNDF: bool = true;
 // эволюционирует на месте, а не скользит по экрану — целочисленный сдвиг
 // тайла давал когерентный дрейф шума в верхний левый угол.
 @group(1) @binding(6) var blue_noise: texture_2d<f32>;
-// Max-пирамида глубины (R32Float, сид — depth_merged): Hi-Z мapч. Читается
+// MIN/MAX depth bounds (RG32Float, seed depth_merged): Hi-Z мapч. Читается
 // textureLoad'ом по мипам — базовое вью несёт всю цепочку.
 @group(1) @binding(7) var depth_pyramid: texture_2d<f32>;
 
@@ -217,62 +217,46 @@ fn fs_ssr(in: VsOut) -> SsOut {
         for (var iter = 0; iter < 64; iter++) {
             let pos = p_view + r_dir * t;
             let uv = project_to_uv(pos);
-            if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || t > 64.0) {
+            if (uv.x < 0.0 || uv.x >= 1.0 || uv.y < 0.0 || uv.y >= 1.0 || t > 64.0) {
                 break; // за кромкой экрана / исчерпан бюджет дистанции
             }
-            let mw = max(dims.x >> mip, 1u);
-            let mh = max(dims.y >> mip, 1u);
-            let cf = uv * vec2f(f32(mw), f32(mh));
-            let cl = min(vec2i(cf), vec2i(i32(mw) - 1, i32(mh) - 1));
-            let d_floor = textureLoad(depth_pyramid, cl, i32(mip)).r;
-            // t касания пола ячейки: L(t_floor) = linear_depth(d_floor).
-            let L_floor = linear_depth(d_floor);
-            let t_floor = (L_floor - L0) / s;
-            // Выход из ячейки: ближайшая граница по x/y в направлении
-            // движения. ndc = pos.xy / L; d(uv)/dt ∝ r.xy·L − pos.xy·s.
+            let cell_size = f32(1u << mip);
+            let cf = uv * vec2f(dims);
+            let cl = vec2i(floor(cf / cell_size));
+            let bounds = textureLoad(depth_pyramid, cl, i32(mip)).rg;
             let L = L0 + s * t;
             let gs = r_dir.xy * L - pos.xy * s;
-            let ndc_bx = (select(f32(cl.x) / f32(mw), f32(cl.x + 1) / f32(mw), gs.x > 0.0)
-                * 2.0 - 1.0) * frame.fog.z * frame.misc.z;
-            let ndc_by = (1.0
-                - select(f32(cl.y) / f32(mh), f32(cl.y + 1) / f32(mh), gs.y > 0.0) * 2.0)
-                * frame.fog.z;
-            var t_exit = t + max(t * 1e-3, 1e-4); // луч ‖ границе
+            let bx = (f32(cl.x) + select(0.0, 1.0, gs.x > 0.0)) * cell_size / f32(dims.x);
+            let by = (f32(cl.y) + select(0.0, 1.0, gs.y < 0.0)) * cell_size / f32(dims.y);
+            let ndc_bx = (bx * 2.0 - 1.0) * frame.fog.z * frame.misc.z;
+            let ndc_by = (1.0 - by * 2.0) * frame.fog.z;
+            var t_exit = 64.0;
             let dnx = r_dir.x - ndc_bx * s;
             if (abs(dnx) > 1e-6) {
                 let tx = (ndc_bx * L0 - p_view.x) / dnx;
-                if (tx > t) {
-                    t_exit = min(t_exit, tx);
-                }
+                if (tx > t) { t_exit = min(t_exit, tx); }
             }
             let dny = r_dir.y - ndc_by * s;
             if (abs(dny) > 1e-6) {
                 let ty = (ndc_by * L0 - p_view.y) / dny;
-                if (ty > t) {
-                    t_exit = min(t_exit, ty);
-                }
+                if (ty > t) { t_exit = min(t_exit, ty); }
             }
-            if (t_floor <= t_exit) {
-                // Касание пола внутри ячейки (включая «вошли уже под пол»).
-                if (mip == 0u) {
-                    // mip 0: пол = поверхность (сид пирамиды — depth_merged,
-                    // паритет g_depth). Слэб толщины в единицах L; перебор —
-                    // промах (тонкая стена пробита насквозь), паритет
-                    // прежнего band-теста.
-                    let band = (0.5 + 0.05 * t) * band_gain;
-                    if (max(L - L_floor, 0.0) < band) {
-                        hit_uv = uv; // уточнится общим рефайном ниже
-                        lo = p_view + r_dir * t_clear;
-                        // hi: точка касания пола; если вошли в ячейку уже
-                        // под полом (t_floor < t_clear) — текущая точка.
-                        let hi_t = max(clamp(t_floor, t_clear, t_exit), min(t, t_exit));
-                        hi = p_view + r_dir * hi_t;
-                        march = hi;
-                    }
-                    break; // поверхность этой ячейки проверена
+            let L_min = linear_depth(bounds.x);
+            let L_max = linear_depth(bounds.y);
+            let band = (0.5 + 0.05 * t_exit) * band_gain;
+            if (bounds.x <= bounds.y && L0 + s * t_exit >= L_min && L <= L_max + band) {
+                if (mip > 0u) {
+                    mip -= 1u;
+                    continue;
                 }
-                mip -= 1u;
-                continue; // тот же t — перепроверка на мипе точнее
+                let t_floor = (L_min - L0) / s;
+                if (max(L - L_min, 0.0) < (0.5 + 0.05 * t) * band_gain) {
+                    hit_uv = uv;
+                    lo = p_view + r_dir * t_clear;
+                    hi = p_view + r_dir * max(t, clamp(t_floor, t_clear, t_exit));
+                    march = hi;
+                    break;
+                }
             }
             t_clear = t_exit;
             t = t_exit + max(t_exit * 1e-4, 1e-5);

@@ -37,6 +37,7 @@ mod contact_shadows;
 use bgl_specs::*;
 
 pub(crate) mod decal_graph;
+mod depth_bounds;
 pub mod directional_sh;
 mod directional_sh_apply;
 pub mod directional_sh_spatial;

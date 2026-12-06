@@ -1124,7 +1124,7 @@ impl FrameResources {
                 // глубины, базовое вью несёт всю мип-цепочку.
                 BindGroupEntry {
                     binding: 7,
-                    resource: tex(&rt.depth_pyramid),
+                    resource: tex(&rt.ssr_bounds.view),
                 },
             ],
         });
