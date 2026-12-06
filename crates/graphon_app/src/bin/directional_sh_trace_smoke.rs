@@ -509,9 +509,16 @@ fn main() {
     let mode = std::env::args().nth(1);
     assert!(matches!(
         mode.as_deref(),
-        None | Some("--fixtures-only" | "--render-only" | "--lifecycle-only" | "--pipelines-only")
+        None | Some(
+            "--fixtures-only"
+                | "--render-only"
+                | "--lifecycle-only"
+                | "--pipelines-only"
+                | "--bvh-only"
+        )
     ));
     let fixtures_only = mode.as_deref() == Some("--fixtures-only");
+    let bvh_only = mode.as_deref() == Some("--bvh-only");
     let lifecycle_only = mode.as_deref() == Some("--lifecycle-only");
     let pipelines_only = mode.as_deref() == Some("--pipelines-only");
     let render_only = lifecycle_only || pipelines_only || mode.as_deref() == Some("--render-only");
@@ -555,6 +562,15 @@ fn main() {
     let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
     let scene = SceneData::from_ges_str(SCENE, &reg).expect("smoke scene");
     let mut world = World::from_scene_in(&scene, &reg);
+    if bvh_only {
+        triangle::fixture(
+            &device,
+            &queue,
+            world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 80.0),
+            true,
+        );
+        return;
+    }
     if !render_only {
         spatial_fixture(&device, &queue);
         resolve::fixture(&device, &queue);
@@ -565,6 +581,7 @@ fn main() {
             &device,
             &queue,
             world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 80.0),
+            false,
         );
     }
     if fixtures_only {

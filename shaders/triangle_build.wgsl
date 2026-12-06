@@ -4,10 +4,64 @@
 // Bounds are used by TLAS records; BLAS records keep their primitive payload.
 struct Record { key: vec2u, tri: vec4u, lo: vec4f, hi: vec4f }
 const TLAS_BUILD: u32 = 0xffffffffu;
-struct Params { scene: vec4u, stage: vec4u }
+struct Params { scene: vec4u, stage: vec4u, build_info: vec4u }
 @group(0) @binding(0) var<storage, read_write> arena: array<vec4f>;
 @group(0) @binding(1) var<storage, read_write> records: array<Record>;
 @group(0) @binding(2) var<uniform> params: Params;
+@group(0) @binding(3) var<storage, read_write> indirect_args: array<u32>;
+
+var<workgroup> quality_sum: array<f32,64>;
+fn node_area(lo:vec3f,hi:vec3f)->f32 {
+    let e=max(hi-lo,vec3f(0.0));
+    return 2.0*(e.x*e.y+e.x*e.z+e.y*e.z);
+}
+fn quality_cost(lane:u32)->f32 {
+    let root=params.scene.x+params.scene.y;
+    var cost=0.0;
+    let root_area=max(node_area(arena[root].xyz,arena[root+1u].xyz),1e-20);
+    for(var i=lane;i<params.build_info.x;i+=64u) {
+        let n=root+i*3u;
+        cost+=node_area(arena[n].xyz,arena[n+1u].xyz)/root_area;
+    }
+    quality_sum[lane]=cost;
+    workgroupBarrier();
+    for(var step=32u;step>0u;step/=2u) {
+        if lane<step {quality_sum[lane]+=quality_sum[lane+step];}
+        workgroupBarrier();
+    }
+    return quality_sum[0];
+}
+fn write_dispatch(offset:u32,count:u32,enabled:bool) {
+    let x=min(count,params.build_info.w);
+    indirect_args[offset]=select(0u,x,enabled);
+    indirect_args[offset+1u]=(count+x-1u)/x;
+    indirect_args[offset+2u]=1u;
+}
+// Only the GPU decides whether a refitted tree needs a new Morton build.
+@compute @workgroup_size(64)
+fn schedule_build(@builtin(local_invocation_index) lane:u32) {
+    var cost=0.0;
+    if params.build_info.z==0u && params.build_info.y!=0xffffffffu {cost=quality_cost(lane);}
+    if lane==0u {
+        var rebuild=params.build_info.z!=0u;
+        if !rebuild && params.build_info.y!=0xffffffffu {
+            let slot=params.scene.x+params.build_info.y;
+            let previous=arena[slot];
+            let count=previous.y+1.0;
+            rebuild=previous.z<0.5 || !(cost<=max(previous.x*1.5,1e-20)) || count>=64.0;
+            arena[slot]=vec4f(previous.x,count,previous.z,0.0);
+        }
+        write_dispatch(0u,(params.stage.x+63u)/64u,rebuild);
+        write_dispatch(3u,(params.build_info.x+63u)/64u,rebuild);
+        write_dispatch(6u,1u,rebuild);
+    }
+}
+@compute @workgroup_size(64)
+fn save_quality(@builtin(local_invocation_index) lane:u32) {
+    if params.build_info.y==0xffffffffu {return;}
+    let cost=quality_cost(lane);
+    if lane==0u {arena[params.scene.x+params.build_info.y]=vec4f(cost,0.0,1.0,0.0);}
+}
 
 fn spread(v: u32) -> u32 {
     var x=v & 1023u;
@@ -19,31 +73,130 @@ fn spread(v: u32) -> u32 {
 fn linear_id(id: vec3u, grid: vec3u) -> u32 {
     return id.x+id.y*grid.x*64u;
 }
+// Sections share the BLAS. Prune disjoint primitive-ID intervals and
+// consume fully covered subtrees, scanning only partially covered leaves.
+struct Bounds { lo: vec3f, hi: vec3f }
+fn section_bounds(base:u32, root:u32, first:u32, end:u32)->Bounds {
+    var lo=vec3f(3.402823e38);
+    var hi=vec3f(-3.402823e38);
+    var ptr=root;
+    loop {
+        if ptr==0xffffffffu {break;}
+        let node=base+ptr;
+        let info=bitcast<vec4u>(arena[node+2u]);
+        let escape=bitcast<u32>(arena[node].w);
+        if info.z<first || info.y>=end {
+            ptr=escape;
+            continue;
+        }
+        if info.y>=first && info.z<end {
+            lo=min(lo,arena[node].xyz);
+            hi=max(hi,arena[node+1u].xyz);
+            ptr=escape;
+            continue;
+        }
+        if info.x==0u {
+            ptr+=3u;
+            continue;
+        }
+        let start=base+bitcast<u32>(arena[node+1u].w);
+        for(var i=0u;i<info.x;i+=1u) {
+            let tri=bitcast<vec4u>(arena[start+i]);
+            if tri.w<first || tri.w>=end {continue;}
+            for(var k=0u;k<3u;k+=1u) {
+                let p=arena[base+tri[k]].xyz;
+                lo=min(lo,p);
+                hi=max(hi,p);
+            }
+        }
+        ptr=escape;
+    }
+    // A validated nonempty section must have at least one primitive.
+    // The full root is a conservative fallback if a source is malformed.
+    if any(lo>hi) {return Bounds(arena[base+root].xyz,arena[base+root+1u].xyz);}
+    return Bounds(lo,hi);
+}
+fn instance_bounds(base:u32, instance:u32, i:u32)->Bounds {
+    let count=params.scene.w;
+    let info=bitcast<u32>(arena[base+instance+4u].x);
+    let range=bitcast<vec4u>(arena[base+instance+4u]);
+    let bounds=section_bounds(base,info,range.y,range.z);
+    let center=(bounds.lo+bounds.hi)*0.5;
+    let extent=(bounds.hi-bounds.lo)*0.5;
+    let transform=base+params.scene.y+(count*2u-1u)*3u+i*3u;
+    let a=arena[transform];
+    let b=arena[transform+1u];
+    let c=arena[transform+2u];
+    let p=vec3f(dot(a,vec4f(center,1.0)),dot(b,vec4f(center,1.0)),dot(c,vec4f(center,1.0)));
+    let radius=vec3f(dot(abs(a.xyz),extent),dot(abs(b.xyz),extent),dot(abs(c.xyz),extent));
+    let pad=(abs(p)+radius)*1e-6+vec3f(1e-6);
+    return Bounds(p-radius-pad,p+radius+pad);
+}
+// Input triangles are still in their original (or previous Morton) order.
+@compute @workgroup_size(64)
+fn load_records(@builtin(global_invocation_id) id: vec3u,
+                @builtin(num_workgroups) grid: vec3u) {
+    let i=linear_id(id,grid);
+    if i>=params.stage.x { return; }
+    let base=params.scene.x;
+    let count=params.scene.w;
+    var record=Record(vec2u(0xffffffffu),vec4u(0u),vec4f(0.0),vec4f(0.0));
+    if i>=count { records[i]=record; return; }
+    if params.scene.z==TLAS_BUILD {
+        // Read exact posed BLAS root bounds after GPU build/refit. Affine
+        // transforms are supplied as three rows; section ranges prune the shared BLAS.
+        let instance=params.stage.w+i*10u;
+        let bounds=instance_bounds(base,instance,i);
+        record.lo=vec4f(bounds.lo,0.0);
+        record.hi=vec4f(bounds.hi,0.0);
+        record.tri.w=instance;
+    } else {
+        record.tri=bitcast<vec4u>(arena[base+params.scene.z+i]);
+        let a=arena[base+record.tri.x].xyz;
+        let b=arena[base+record.tri.y].xyz;
+        let c=arena[base+record.tri.z].xyz;
+        record.lo=vec4f(min(a,min(b,c)),0.0);
+        record.hi=vec4f(max(a,max(b,c)),0.0);
+    }
+    records[i]=record;
+}
+
+var<workgroup> bounds_lo: array<vec3f,64>;
+var<workgroup> bounds_hi: array<vec3f,64>;
+// The root bounds are reduced from actual input records, never CPU estimates.
+@compute @workgroup_size(64)
+fn reduce_bounds(@builtin(local_invocation_index) lane: u32) {
+    var lo=vec3f(3.402823e38);
+    var hi=vec3f(-3.402823e38);
+    for(var i=lane;i<params.scene.w;i+=64u) {
+        lo=min(lo,records[i].lo.xyz);
+        hi=max(hi,records[i].hi.xyz);
+    }
+    bounds_lo[lane]=lo;
+    bounds_hi[lane]=hi;
+    workgroupBarrier();
+    for(var step=32u;step>0u;step/=2u) {
+        if lane<step {
+            bounds_lo[lane]=min(bounds_lo[lane],bounds_lo[lane+step]);
+            bounds_hi[lane]=max(bounds_hi[lane],bounds_hi[lane+step]);
+        }
+        workgroupBarrier();
+    }
+    if lane==0u {
+        let root=params.scene.x+params.scene.y;
+        arena[root]=vec4f(bounds_lo[0],0.0);
+        arena[root+1u]=vec4f(bounds_hi[0],0.0);
+    }
+}
+
 @compute @workgroup_size(64)
 fn morton_keys(@builtin(global_invocation_id) id: vec3u,
                @builtin(num_workgroups) grid: vec3u) {
     let i=linear_id(id,grid);
-    if i>=params.stage.x { return; }
-    let base=params.scene.x;
-    let root=base+params.scene.y;
-    let is_tlas=params.scene.z==TLAS_BUILD;
-    var record=Record(vec2u(0xffffffffu),vec4u(0u),vec4f(0.0),vec4f(0.0));
-    var center=vec3f(0.0);
-    if (is_tlas) {
-        // Copy leaf AABBs and instance pointers before rewriting the tree.
-        // Internal nodes and padded lanes sort after all real leaves.
-        if (i>=2u*params.scene.w-1u) { records[i]=record; return; }
-        let node=root+i*3u;
-        if (bitcast<u32>(arena[node+2u].x)==0u) { records[i]=record; return; }
-        record.lo=arena[node];
-        record.hi=arena[node+1u];
-        record.tri.w=bitcast<u32>(record.hi.w);
-        center=(record.lo.xyz+record.hi.xyz)*0.5;
-    } else {
-        if (i>=params.scene.w) { records[i]=record; return; }
-        record.tri=bitcast<vec4u>(arena[base+params.scene.z+i]);
-        center=(arena[base+record.tri.x].xyz+arena[base+record.tri.y].xyz+arena[base+record.tri.z].xyz)/3.0;
-    }
+    if i>=params.scene.w { return; }
+    let root=params.scene.x+params.scene.y;
+    var record=records[i];
+    let center=(record.lo.xyz+record.hi.xyz)*0.5;
     let lo=arena[root].xyz;
     let extent=max(arena[root+1u].xyz-lo,vec3f(1e-20));
     let p=vec3u(clamp((center-lo)/extent,vec3f(0.0),vec3f(1.0))*1023.0);
@@ -125,23 +278,24 @@ fn topology(@builtin(global_invocation_id) id:vec3u,
     }
     var lo=vec3f(0.0);
     var hi=vec3f(0.0);
-    if (params.scene.z==TLAS_BUILD) {
-        // The sorted records retain immutable leaf bounds. Each invocation
-        // reduces its own contiguous leaf interval without cross-group races.
-        lo=records[first].lo.xyz;
-        hi=records[first].hi.xyz;
-        for(var leaf=first+1u;leaf<last;leaf+=1u) {
-            lo=min(lo,records[leaf].lo.xyz);
-            hi=max(hi,records[leaf].hi.xyz);
+    var min_id=0xffffffffu;
+    var max_id=0u;
+    if last-first==1u {
+        let begin=leaf_begin(first,leaves);
+        let end=leaf_begin(last,leaves);
+        lo=records[begin].lo.xyz;
+        hi=records[begin].hi.xyz;
+        for(var i=begin;i<end;i+=1u) {
+            lo=min(lo,records[i].lo.xyz);
+            hi=max(hi,records[i].hi.xyz);
+            min_id=min(min_id,records[i].tri.w);
+            max_id=max(max_id,records[i].tri.w);
         }
-        if(last-first==1u) {
-            start=records[first].tri.w;
-            count=1u;
-        }
+        if params.scene.z==TLAS_BUILD {start=records[first].tri.w;count=1u;}
     }
     arena[slot]=vec4f(lo,bitcast<f32>(escape));
     arena[slot+1u]=vec4f(hi,bitcast<f32>(start));
-    arena[slot+2u]=bitcast<vec4f>(vec4u(count,0u,0u,depth));
+    arena[slot+2u]=bitcast<vec4f>(vec4u(count,min_id,max_id,depth));
 }
 
 @compute @workgroup_size(64)
@@ -150,4 +304,51 @@ fn scatter(@builtin(global_invocation_id) id: vec3u,
     let i=linear_id(id,grid);
     if params.scene.z==TLAS_BUILD || i>=params.scene.w { return; }
     arena[params.scene.x+params.scene.z+i]=bitcast<vec4f>(records[i].tri);
+}
+
+// One workgroup owns a tree. Only internal nodes are reduced; leaves already
+// contain exact GPU bounds. Every node is processed once, child levels first.
+fn reduce_internal_nodes(lane:u32) {
+    let base=params.scene.x;
+    let root=params.scene.y;
+    for(var level=31u;level>0u;level-=1u) {
+        for(var i=lane;i<params.build_info.x;i+=64u) {
+            let node=base+root+i*3u;
+            let info=bitcast<vec4u>(arena[node+2u]);
+            if info.x!=0u || info.w!=level-1u {continue;}
+            let left=node+3u;
+            let right=base+bitcast<u32>(arena[left].w);
+            let lo=min(arena[left].xyz,arena[right].xyz);
+            let hi=max(arena[left+1u].xyz,arena[right+1u].xyz);
+            let a=bitcast<vec4u>(arena[left+2u]);
+            let b=bitcast<vec4u>(arena[right+2u]);
+            arena[node]=vec4f(lo,arena[node].w);
+            arena[node+1u]=vec4f(hi,arena[node+1u].w);
+            arena[node+2u]=bitcast<vec4f>(vec4u(0u,min(a.y,b.y),max(a.z,b.z),info.w));
+        }
+        storageBarrier();
+    }
+}
+
+@compute @workgroup_size(64)
+fn finalize_nodes(@builtin(local_invocation_index) lane:u32) {
+    reduce_internal_nodes(lane);
+}
+
+@compute @workgroup_size(64)
+fn refit_tlas(@builtin(local_invocation_index) lane:u32) {
+    let base=params.scene.x;
+    let root=params.scene.y;
+    for(var i=lane;i<params.build_info.x;i+=64u) {
+        let node=base+root+i*3u;
+        let info=bitcast<vec4u>(arena[node+2u]);
+        if info.x==0u {continue;}
+        let instance=bitcast<u32>(arena[node+1u].w);
+        let index=(instance-params.stage.w)/10u;
+        let bounds=instance_bounds(base,instance,index);
+        arena[node]=vec4f(bounds.lo,arena[node].w);
+        arena[node+1u]=vec4f(bounds.hi,arena[node+1u].w);
+    }
+    storageBarrier();
+    reduce_internal_nodes(lane);
 }

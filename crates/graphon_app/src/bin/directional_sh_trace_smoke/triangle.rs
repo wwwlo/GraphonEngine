@@ -230,7 +230,12 @@ fn posed_fixture_mesh(snapshot: &mut RenderSnapshot) -> MeshId {
     mesh
 }
 
-pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapshot) {
+pub(super) fn fixture(
+    device: &Device,
+    queue: &Queue,
+    mut snapshot: RenderSnapshot,
+    bvh_only: bool,
+) {
     let mut prototype = snapshot.instances[0].clone();
     prototype.material = MaterialSnapshot::default();
     prototype.sectioned = false;
@@ -396,7 +401,7 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
     pose1.skin_base = 2;
     snapshot.instances.extend([pose0, pose1]);
 
-    let (mut packed, refit_jobs, skin_jobs, build_jobs) = pack_query_scene_gpu(
+    let (packed, refit_jobs, skin_jobs, build_jobs) = pack_query_scene_gpu(
         &snapshot,
         device.limits().max_storage_buffer_binding_size as u64,
     )
@@ -405,13 +410,15 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
         build_jobs.iter().any(|job| job.scene[2] == u32::MAX),
         "GPU TLAS build job missing"
     );
-    // Erase all BLAS bounds so the query can pass only if GPU refit restores them.
-    for &[base, root, count, _] in &refit_jobs {
-        for n in 0..count {
-            let index = (base + root + n * 3) as usize;
-            packed[index][..3].fill(0.0);
-            packed[index + 1][..3].fill(0.0);
-        }
+    // The GPU-only packer must contain no CPU topology, even for one-leaf BLAS.
+    assert!(refit_jobs.is_empty());
+    for job in &build_jobs {
+        let first = (job.scene[0] + job.scene[1]) as usize;
+        let end = first + job.nodes as usize * 3;
+        assert!(packed[first..end]
+            .iter()
+            .flatten()
+            .all(|v| v.to_bits() == 0));
     }
     let bytes: Vec<u8> = packed
         .into_iter()
@@ -421,8 +428,26 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
     let scene = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("triangle fixture scene"),
         contents: &bytes,
-        usage: wgpu::BufferUsages::STORAGE,
+        usage: wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_SRC
+            | wgpu::BufferUsages::COPY_DST,
     });
+    let builder = GpuBlasBuilder::new(device);
+    let (tlas, blas): (Vec<_>, Vec<_>) = build_jobs
+        .into_iter()
+        .partition(|job| job.scene[2] == u32::MAX);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let refit = GpuBlasRefit::new(device);
+    refit.encode_skin(device, &mut encoder, &scene, &skin_jobs);
+    refit.encode(device, &mut encoder, &scene, &refit_jobs);
+    let rebuilt = builder.encode(device, &mut encoder, &scene, &blas);
+    assert_eq!(rebuilt.len(), blas.len(), "every GPU BLAS must be built");
+    builder.encode(device, &mut encoder, &scene, &tlas);
+    queue.submit([encoder.finish()]);
+    adaptive_fixture(device, queue, &scene, &builder, &blas, &tlas);
+    if bvh_only {
+        return;
+    }
     let source = [
         include_str!("../../../../../shaders/common.wgsl"),
         include_str!("../../../../../shaders/proxies.wgsl"),
@@ -545,12 +570,6 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
         ],
     });
     let mut encoder = device.create_command_encoder(&Default::default());
-    let refit = GpuBlasRefit::new(device);
-    refit.encode_skin(device, &mut encoder, &scene, &skin_jobs);
-    refit.encode(device, &mut encoder, &scene, &refit_jobs);
-    let rebuilt = GpuBlasBuilder::new(device).encode(device, &mut encoder, &scene, &build_jobs);
-    assert!(!rebuilt.is_empty(), "GPU spatial build must run");
-    refit.encode(device, &mut encoder, &scene, &rebuilt);
     {
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&pipeline);
@@ -608,4 +627,224 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
     drop(mapped);
     read.unmap();
     println!("Triangle BLAS/TLAS GPU: 23/23 PASS (GPU bounds refit, range, transforms, alpha, sections, shared edges, graph normals/custom lighting, skin/morph, cone LOD)");
+}
+
+// Readback is deliberately limited to this fixture, not the live RT path.
+fn read_slots(device: &Device, queue: &Queue, arena: &wgpu::Buffer) -> Vec<[f32; 4]> {
+    let size = arena.size();
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("GPU BVH validation readback"),
+        size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_buffer(arena, 0, &buffer, 0, size);
+    queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    rx.recv().unwrap().unwrap();
+    let mapped = buffer.slice(..).get_mapped_range().unwrap();
+    let result = mapped
+        .chunks_exact(16)
+        .map(|row| {
+            std::array::from_fn(|i| f32::from_ne_bytes(row[i * 4..i * 4 + 4].try_into().unwrap()))
+        })
+        .collect();
+    drop(mapped);
+    buffer.unmap();
+    result
+}
+
+fn verify_gpu_tree(slots: &[[f32; 4]], job: graphon_render::raytracing::GpuBuildJob) {
+    let base = job.scene[0] as usize;
+    let root = job.scene[1] as usize;
+    let tlas = job.scene[2] == u32::MAX;
+    let mut seen = Vec::new();
+    let mut next = root;
+    let mut visited = 0;
+    while next != u32::MAX as usize {
+        assert!(next >= root && next < root + job.nodes as usize * 3);
+        let lo = slots[base + next];
+        let hi = slots[base + next + 1];
+        let info = slots[base + next + 2].map(f32::to_bits);
+        assert!(info[3] <= 30);
+        assert!((0..3).all(|a| lo[a].is_finite() && hi[a].is_finite() && lo[a] <= hi[a]));
+        visited += 1;
+        assert!(visited <= job.nodes, "cycle in GPU preorder tree");
+        if info[0] == 0 {
+            let left = next + 3;
+            let right = slots[base + left][3].to_bits() as usize;
+            for child in [left, right] {
+                assert!(child > next && child < root + job.nodes as usize * 3);
+                assert!((0..3).all(
+                    |a| lo[a] <= slots[base + child][a] && hi[a] >= slots[base + child + 1][a]
+                ));
+            }
+            next = left;
+        } else {
+            let first = hi[3].to_bits() as usize;
+            if tlas {
+                assert_eq!(info[0], 1);
+                let instance = (first - job.instance_base as usize) / 10;
+                assert_eq!(first, job.instance_base as usize + instance * 10);
+                seen.push(instance as u32);
+                // Independently reduce actual vertices in the instance section.
+                let inst = slots[base + first + 4].map(f32::to_bits);
+                let mut local_lo = [f32::INFINITY; 3];
+                let mut local_hi = [f32::NEG_INFINITY; 3];
+                let mut node = inst[0] as usize;
+                while node != u32::MAX as usize {
+                    let info = slots[base + node + 2].map(f32::to_bits);
+                    if info[0] == 0 {
+                        node += 3;
+                        continue;
+                    }
+                    let start = slots[base + node + 1][3].to_bits() as usize;
+                    for tri in &slots[base + start..base + start + info[0] as usize] {
+                        let ids = tri.map(f32::to_bits);
+                        if ids[3] < inst[1] || ids[3] >= inst[2] {
+                            continue;
+                        }
+                        for &ptr in &ids[..3] {
+                            for a in 0..3 {
+                                let v = slots[base + ptr as usize][a];
+                                local_lo[a] = local_lo[a].min(v);
+                                local_hi[a] = local_hi[a].max(v);
+                            }
+                        }
+                    }
+                    node = slots[base + node][3].to_bits() as usize;
+                }
+                let transform = base + root + job.nodes as usize * 3 + instance * 3;
+                let mut expected_lo = [f32::INFINITY; 3];
+                let mut expected_hi = [f32::NEG_INFINITY; 3];
+                for corner in 0..8 {
+                    let p: [f32; 3] = std::array::from_fn(|a| {
+                        if corner & (1 << a) != 0 {
+                            local_hi[a]
+                        } else {
+                            local_lo[a]
+                        }
+                    });
+                    for a in 0..3 {
+                        let row = slots[transform + a];
+                        let world = row[0] * p[0] + row[1] * p[1] + row[2] * p[2] + row[3];
+                        expected_lo[a] = expected_lo[a].min(world);
+                        expected_hi[a] = expected_hi[a].max(world);
+                    }
+                }
+                for a in 0..3 {
+                    assert!(lo[a] <= expected_lo[a] + 1e-4 && hi[a] >= expected_hi[a] - 1e-4);
+                    assert!((lo[a] - expected_lo[a]).abs() <= 1e-3 * (1.0 + expected_lo[a].abs()));
+                    assert!((hi[a] - expected_hi[a]).abs() <= 1e-3 * (1.0 + expected_hi[a].abs()));
+                }
+            } else {
+                for tri in &slots[base + first..base + first + info[0] as usize] {
+                    let ids = tri.map(f32::to_bits);
+                    seen.push(ids[3]);
+                    for ptr in &ids[..3] {
+                        let p = slots[base + *ptr as usize];
+                        assert!((0..3).all(|a| p[a] >= lo[a] && p[a] <= hi[a]));
+                    }
+                }
+            }
+            next = lo[3].to_bits() as usize;
+        }
+    }
+    assert_eq!(visited, job.nodes);
+    seen.sort_unstable();
+    assert_eq!(seen, (0..job.scene[3]).collect::<Vec<_>>());
+}
+
+fn adaptive_fixture(
+    device: &Device,
+    queue: &Queue,
+    arena: &wgpu::Buffer,
+    builder: &GpuBlasBuilder,
+    blas: &[graphon_render::raytracing::GpuBuildJob],
+    tlas: &[graphon_render::raytracing::GpuBuildJob],
+) {
+    let initial = read_slots(device, queue, arena);
+    for &job in blas.iter().chain(tlas) {
+        verify_gpu_tree(&initial, job);
+    }
+    let mut job = *blas
+        .iter()
+        .find(|job| job.nodes > 1)
+        .expect("multi-node BLAS fixture");
+    let quality = (job.scene[0] + job.quality_slot) as usize;
+    let state = initial[quality];
+    assert!(state[0] > 0.0 && state[1] == 0.0 && state[2] == 1.0);
+    job.force_rebuild = false;
+    let run = || {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        builder.encode(device, &mut encoder, arena, &[job]);
+        queue.submit([encoder.finish()]);
+        read_slots(device, queue, arena)
+    };
+    let unchanged = run();
+    assert_eq!(
+        unchanged[quality][1], 1.0,
+        "healthy refit must skip rebuild"
+    );
+    let first = (job.scene[0] + job.scene[1]) as usize;
+    let end = first + job.nodes as usize * 3;
+    assert!(initial[first..end]
+        .iter()
+        .zip(&unchanged[first..end])
+        .all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
+    // Simulate a known degraded baseline to exercise the GPU threshold.
+    // The production path writes this state only from GPU quality reduction.
+    let bad = [state[0] * 0.1, 1.0, 1.0, 0.0];
+    let bytes: Vec<_> = bad.into_iter().flat_map(f32::to_ne_bytes).collect();
+    queue.write_buffer(arena, quality as u64 * 16, &bytes);
+    let rebuilt = run();
+    assert_eq!(rebuilt[quality][1], 0.0, "degraded hierarchy must rebuild");
+    assert!(rebuilt[quality][0] >= state[0] * 0.99);
+    verify_gpu_tree(&rebuilt, job);
+    // Periodic renewal is independent of the quality threshold.
+    let expired = [rebuilt[quality][0], 63.0, 1.0, 0.0];
+    let bytes: Vec<_> = expired.into_iter().flat_map(f32::to_ne_bytes).collect();
+    queue.write_buffer(arena, quality as u64 * 16, &bytes);
+    let renewed = run();
+    assert_eq!(renewed[quality][1], 0.0, "periodic renewal must rebuild");
+    verify_gpu_tree(&renewed, job);
+    let mut top = tlas[0];
+    let top_quality = (top.scene[0] + top.quality_slot) as usize;
+    let top_root = (top.scene[0] + top.scene[1]) as usize;
+    assert_eq!(renewed[top_quality][2], 1.0);
+    // Refit an unchanged TLAS first; the GPU must keep its topology.
+    top.force_rebuild = false;
+    let run_top = |job| {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        builder.encode(device, &mut encoder, arena, &[job]);
+        queue.submit([encoder.finish()]);
+        read_slots(device, queue, arena)
+    };
+    let unchanged = run_top(top);
+    assert_eq!(unchanged[top_quality][1], 1.0);
+    verify_gpu_tree(&unchanged, top);
+    // Update one uploaded affine row. GPU refit must use the new transform
+    // and publish correct leaf/root bounds without needing CPU node writes.
+    let transform = top_root + top.nodes as usize * 3;
+    let original = unchanged[transform];
+    let mut moved = original;
+    moved[3] += 100.0;
+    let bytes: Vec<_> = moved.into_iter().flat_map(f32::to_ne_bytes).collect();
+    queue.write_buffer(arena, transform as u64 * 16, &bytes);
+    let shifted = run_top(top);
+    verify_gpu_tree(&shifted, top);
+    assert_ne!(unchanged[top_root + 1][0], shifted[top_root + 1][0]);
+    // Restore the original scene before the ray-query portion of the fixture.
+    let bytes: Vec<_> = original.into_iter().flat_map(f32::to_ne_bytes).collect();
+    queue.write_buffer(arena, transform as u64 * 16, &bytes);
+    top.force_rebuild = true;
+    let restored = run_top(top);
+    verify_gpu_tree(&restored, top);
+    assert_eq!(restored[top_quality][1], 0.0);
+    println!("GPU BVH topology, exact posed bounds, adaptive indirect rebuild: PASS");
 }

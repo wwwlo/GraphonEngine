@@ -219,18 +219,57 @@ spatial enabled: proxy trace 0.2121 ms; triangle before section pruning
 timed GPU frame: 7.8362 ms proxy vs 10.6627 ms triangle. These are
 benchmark timings, not live-editor FPS or a guarantee for other hardware.
 
-## Experimental static GPU BLAS and TLAS topology
+## Stage 3: GPU-owned software BLAS/TLAS topology
 
-Set `GRAPHON_GPU_BVH=1` with Software triangles selected to enable
-GPU Morton builds for uploaded static BLAS as well as dynamic BLAS,
-and GPU topology construction for TLAS on scene updates. The TLAS
-builder copies conservative leaf bounds from the uploaded fallback tree,
-sorts by Morton code and instance pointer, then emits preorder nodes,
-escape links and subtree bounds. CPU layout/allocation and a valid fallback
-remain available when scratch capacity is exceeded. The TLAS subtree
-reduction is O(N log N) work for balanced trees; large-scene performance
-and GPU regression tests must be confirmed before changing the default.
-The direct GPU query fixture includes the new TLAS build job.
+Opt in with `GRAPHON_GPU_BVH=1` and the Software triangles backend. In this
+mode the CPU arena contains source vertices, original primitive-ID records,
+reserved node slots and instance/material data, **not** a built fallback
+hierarchy. Node capacity for a BLAS is derived from the triangle count with
+up to four primitives per leaf. A newly allocated or relocated tree is
+unconditionally built on the GPU before any consumer. Legacy CPU topology
+remains available with `GRAPHON_GPU_BVH=0`; changing the owner invalidates the
+scene cache.
+
+Build order:
+1. Upload only changed source ranges; GPU morph, skin and raster tessellation
+   transfer finish before the BLAS work.
+2. Refit existing dirty BLASes with compatible index topology. Compute a
+   normalized sum of actual node surface areas on the GPU. A persistent
+   per-tree baseline and refit counter select Morton rebuild when cost
+   exceeds 1.5 times baseline or after 64 refits. New allocations force a build.
+3. The GPU writes indirect workgroup counts (zero for a healthy refit).
+   Load actual posed triangle AABBs, reduce root bounds, calculate Morton
+   keys, sort, scatter primitive records, emit preorder nodes and finalize
+   parent bounds and primitive ID intervals. Scratch is retained and reused
+   by the builder. The bitonic sort is deliberately unchanged until stage 7.
+4. Compute TLAS leaves from the posed BLAS, pruning section primitive-ID
+   intervals and scanning partially covered leaves. Transform exact local
+   section bounds into conservative world AABBs with a small outward pad.
+   GPU refit of existing TLAS topology is used when instance layout and
+   storage are unchanged; GPU quality evaluation selects a rebuild with the
+   same policy. Instance layout changes, relocated arena and first use force
+   rebuild. Tail uploads preserve reusable TLAS nodes and quality metadata.
+
+The GPU-owned path does not map/read back the hierarchy or quality data on
+the CPU. The CPU still validates geometry and deformation inputs, tracks asset
+generation and dirty upload ranges, manages logical arena slots and physical
+buffers, and submits candidate descriptors/individual build stages. There is
+not yet a fully GPU-resident scene allocator, global dirty-list prefix-sum
+compaction, or batched multi-tree build. A single workgroup reduces each
+tree's bounds. The diagnostic `rt_build_jobs` counts submitted candidates,
+not the number of GPU rebuild decisions. Very large scene scaling and
+cross-vendor performance remain to be measured; the GPU mode stays opt-in.
+If the raw scene/scratch cannot fit adapter limits the renderer does not
+publish a partial triangle arena and falls back to proxy tracing.
+
+GPU regression tests independently verify every node/escape link, primitive
+coverage, exact local posed bounds, transformed section bounds, healthy
+refit skipping, forced quality/periodic renewal, and TLAS motion. The test
+fixtures read back GPU state only for verification; the runtime does not.
+
+```powershell
+.\scripts\validate_rt.ps1 -Cases @('cpu','bvh','fixtures','gpu','native-gpu','lifecycle','native-lifecycle','software','proxy')
+```
 
 ## Morph normal/tangent channels
 

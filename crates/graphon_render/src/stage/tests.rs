@@ -144,6 +144,73 @@ mod pt_scene_tests {
     }
 
     #[test]
+    fn triangle_scene_gpu_raw_allocations_and_dirty_candidates() {
+        use crate::mesh::{self, MeshId};
+        const LIMIT: u64 = 16 * 1024 * 1024;
+        let mut snapshot = snap_with_cube(Mat4::IDENTITY);
+        let mut second = snapshot.instances[0].clone();
+        second.mesh = MeshId::PLANE;
+        second.object_id = 42;
+        snapshot.instances.push(second);
+        let mut cache = crate::raytracing::RaySceneCache::default();
+        cache.set_gpu_build(true);
+        assert!(cache.prepare(&snapshot, true, LIMIT, 16));
+        let ranges = cache.geometry_upload_ranges(32, LIMIT);
+        let jobs = cache.build_jobs(1, &ranges, false);
+        assert_eq!(jobs.len(), 2);
+        for job in &jobs {
+            assert!(job.force_rebuild);
+            let root = job.scene[1] as usize - 1;
+            assert!(cache.geometry()[root..root + job.nodes as usize * 3]
+                .iter()
+                .flatten()
+                .all(|v| v.to_bits() == 0));
+        }
+        let tlas = cache.tlas_build_job(1).unwrap();
+        assert_eq!(tlas.nodes, 3);
+        assert!(tlas.force_rebuild);
+        let root = tlas.scene[1] as usize - cache.geometry().len() - 1;
+        assert!(cache.tail[root..root + 9]
+            .iter()
+            .flatten()
+            .all(|v| v.to_bits() == 0));
+        snapshot.instances[1].model = Mat4::from_translation(Vec3::X * 2.0);
+        assert!(cache.prepare(&snapshot, true, LIMIT, 16));
+        let ranges = cache.geometry_upload_ranges(32, LIMIT);
+        assert!(ranges.is_empty());
+        assert!(cache.build_jobs(1, &ranges, false).is_empty());
+        assert!(!cache.tlas_build_job(1).unwrap().force_rebuild);
+        assert_eq!(
+            cache.tail_upload_ranges(),
+            vec![0..root - 1, root + 9..cache.tail.len()]
+        );
+        let mut cube = mesh::cube();
+        for v in &mut cube.vertices {
+            v[0] += 0.125;
+        }
+        assert!(std::sync::Arc::make_mut(&mut snapshot.meshes).replace(MeshId::CUBE, cube, None));
+        assert!(cache.prepare(&snapshot, true, LIMIT, 16));
+        let ranges = cache.geometry_upload_ranges(32, LIMIT);
+        let jobs = cache.build_jobs(1, &ranges, false);
+        assert_eq!(jobs.len(), 1);
+        assert!(
+            !jobs[0].force_rebuild,
+            "same topology is GPU quality candidate"
+        );
+        assert_eq!(cache.dirty_refit_jobs(1, &ranges).len(), 1);
+        let ranges = cache.geometry_upload_ranges(48, LIMIT);
+        assert!(cache.tlas_build_job(1).unwrap().force_rebuild);
+        assert!(cache
+            .build_jobs(1, &ranges, false)
+            .iter()
+            .all(|job| job.force_rebuild));
+        // Switching the topology owner must not expose stale CPU/GPU nodes.
+        cache.set_gpu_build(false);
+        assert!(cache.prepare(&snapshot, true, LIMIT, 16));
+        assert!(cache.tlas_build_job(1).is_none());
+    }
+
+    #[test]
     fn triangle_scene_limit_disables_backend_without_partial_header() {
         let snapshot = snap_with_cube(Mat4::IDENTITY);
         let mut cache = crate::raytracing::RaySceneCache::default();

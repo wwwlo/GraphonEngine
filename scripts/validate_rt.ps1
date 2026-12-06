@@ -1,8 +1,8 @@
 # Reproducible RT validation matrix. Run from any directory (Windows).
 [CmdletBinding()]
 param(
-    [ValidateSet('cpu','fixtures','hardware-query','proxy','software','gpu','native','native-gpu','lifecycle','native-lifecycle','pipelines','native-pipelines')]
-    [string[]]$Cases = @('cpu','fixtures','hardware-query','proxy','software','gpu','native','native-gpu','pipelines','native-pipelines'),
+    [ValidateSet('cpu','fixtures','hardware-query','proxy','software','gpu','native','native-gpu','lifecycle','native-lifecycle','pipelines','native-pipelines','bvh')]
+    [string[]]$Cases = @('cpu','fixtures','hardware-query','proxy','software','gpu','native','native-gpu','pipelines','native-pipelines','bvh'),
     [ValidateRange(1,3600)][int]$TimeoutSeconds = 600,
     [switch]$AllowHardwareSkip
 )
@@ -107,6 +107,9 @@ try {
             switch ($case) {
                 'hardware-query' {
                     $null = Invoke-Check $case $hardware @() 'Hardware BLAS/TLAS query: 8/8 PASS' -Hardware
+                }
+                'bvh' {
+                    $null = Invoke-Check $case $trace @('--bvh-only') 'GPU BVH topology, exact posed bounds, adaptive indirect rebuild: PASS'
                 }
                 'fixtures' {
                     $null = Invoke-Check $case $trace @('--fixtures-only') 'RT numeric GPU fixtures: PASS'

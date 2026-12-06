@@ -220,8 +220,40 @@ pub fn pack_bake_blas(
             (cpu.indices.len() / 3) as u32,
         ],
         nodes: ((arena.len() - root as usize) / 3) as u32,
+        instance_base: 0,
+        quality_slot: END,
+        force_rebuild: true,
     };
     Some((arena, job))
+}
+
+/// Raw source geometry in original primitive order. Reserve node capacity,
+/// but never construct CPU topology for the GPU-owned hierarchy.
+fn pack_gpu_blas(arena: &mut Vec<Slot>, cpu: &CpuMesh) -> Option<(u32, Vec3, Vec3)> {
+    if !valid_cpu(cpu) {
+        return None;
+    }
+    let count = cpu.indices.len() / 3;
+    let leaves = count.div_ceil(4);
+    let nodes = leaves.checked_mul(2)?.checked_sub(1)?;
+    let vertex_base = u32::try_from(arena.len()).ok()?;
+    for vertex in &cpu.vertices {
+        arena.extend(vertex_slots(vertex));
+    }
+    for (id, tri) in cpu.indices.chunks_exact(3).enumerate() {
+        arena.push(words(
+            vertex_base + tri[0] * VERTEX_SLOTS,
+            vertex_base + tri[1] * VERTEX_SLOTS,
+            vertex_base + tri[2] * VERTEX_SLOTS,
+            id as u32,
+        ));
+    }
+    // Persistent GPU quality baseline and refit counter; not a traversal node.
+    arena.push([0.0; 4]);
+    let root = u32::try_from(arena.len()).ok()?;
+    arena.resize(arena.len().checked_add(nodes.checked_mul(3)?)?, [0.0; 4]);
+    let (lo, hi) = mesh_bounds(cpu);
+    Some((root, lo, hi))
 }
 
 fn emit_tlas(arena: &mut Vec<Slot>, leaves: &mut [Leaf]) -> u32 {
@@ -346,6 +378,7 @@ fn relocate_blas(
     root: usize,
     vertices: usize,
     triangles: usize,
+    gpu_owned: bool,
 ) {
     let move_ptr = |word: f32| bits(word.to_bits() - old as u32 + new as u32);
     let tri_start = vertices * VERTEX_SLOTS as usize;
@@ -353,6 +386,12 @@ fn relocate_blas(
         for index in &mut tri[..3] {
             *index = move_ptr(*index);
         }
+    }
+    if gpu_owned {
+        // CPU mirror has no valid topology to relocate. The full dirty range
+        // forces a new GPU build at the relocated address.
+        slots[root - old - 1..].fill([0.0; 4]);
+        return;
     }
     for n in slots[root - old..].chunks_exact_mut(3) {
         if n[0][3].to_bits() != END {
@@ -641,6 +680,7 @@ pub(crate) struct RaySceneCache {
     geometry: Vec<Slot>,
     blases: HashMap<BlasKey, BlasAllocation>,
     pub(crate) gpu_refit: bool,
+    pub(crate) gpu_build: bool,
     refit_pipeline: Option<GpuBlasRefit>,
     build_pipeline: Option<GpuBlasBuilder>,
     tess_pipeline: Option<gpu_tess::GpuTessTransfer>,
@@ -648,6 +688,7 @@ pub(crate) struct RaySceneCache {
     dirty_geometry: Vec<std::ops::Range<usize>>,
     topology: Vec<(u64, MeshId, usize, u32, bool)>,
     tlas: Vec<Slot>,
+    tlas_force_rebuild: bool,
     section_bounds: HashMap<(u32, u32), (Vec3, Vec3)>,
     baseline_cost: f32,
     refits: u32,
@@ -711,6 +752,19 @@ fn refit_tlas(nodes: &mut [Slot], leaves: &[Leaf], instance_base: u32) {
 }
 
 impl RaySceneCache {
+    pub(crate) fn set_gpu_build(&mut self, enabled: bool) {
+        if self.gpu_build != enabled {
+            self.gpu_build = enabled;
+            self.keys.clear();
+            self.blases.clear();
+            self.geometry.clear();
+            self.dirty_geometry.clear();
+            self.topology.clear();
+            self.tlas.clear();
+            self.uploaded_geometry = None;
+        }
+    }
+
     pub(crate) fn stats(&self) -> crate::stage::RaySceneStats {
         if self.header[0].to_bits() != MAGIC {
             return Default::default();
@@ -763,6 +817,7 @@ impl RaySceneCache {
                     root,
                     b.vertices,
                     b.triangles,
+                    self.gpu_build,
                 );
                 b.root = (root - b.start + next) as u32;
                 b.start = next;
@@ -865,8 +920,21 @@ impl RaySceneCache {
             // Refit an existing allocation when topology is unchanged. Quality
             // degradation and periodic renewal trigger the normal builder.
             if let Some(old) = self.blases.get_mut(&key) {
-                if old.refits < 64 {
-                    if self.gpu_refit
+                if self.gpu_build || old.refits < 64 {
+                    if self.gpu_build
+                        && refit_vertices(&mut self.geometry[old.start..old.end()], old, cpu)
+                            .is_some()
+                    {
+                        let (min, max) = gpu_bounds.unwrap_or_else(|| mesh_bounds(cpu));
+                        old.min = min;
+                        old.max = max;
+                        old.generation = generation;
+                        self.dirty_geometry
+                            .push(old.start..old.start + old.vertices * VERTEX_SLOTS as usize);
+                        continue;
+                    }
+                    if !self.gpu_build
+                        && self.gpu_refit
                         && pose.is_some()
                         && refit_vertices(&mut self.geometry[old.start..old.end()], old, cpu)
                             .is_some()
@@ -889,7 +957,7 @@ impl RaySceneCache {
                             continue;
                         }
                     }
-                    if gpu_bounds.is_none() {
+                    if !self.gpu_build && gpu_bounds.is_none() {
                         if let Some((min, max, cost)) =
                             refit_blas(&mut self.geometry[old.start..old.end()], old, cpu)
                         {
@@ -917,15 +985,23 @@ impl RaySceneCache {
                 return false;
             }
             let mut packed = Vec::new();
-            let Some((root, min, max)) = pack_blas(
-                &mut packed,
-                cpu,
-                if lod == 0 && pose.is_none() && tess.is_none() {
-                    asset.bvh.as_ref()
-                } else {
-                    None
-                },
-            ) else {
+            let packed_bounds = if self.gpu_build {
+                if !gpu_build::scratch_fits(cpu.indices.len() / 3, limit * 16) {
+                    return false;
+                }
+                pack_gpu_blas(&mut packed, cpu)
+            } else {
+                pack_blas(
+                    &mut packed,
+                    cpu,
+                    if lod == 0 && pose.is_none() && tess.is_none() {
+                        asset.bvh.as_ref()
+                    } else {
+                        None
+                    },
+                )
+            };
+            let Some((root, min, max)) = packed_bounds else {
                 return false;
             };
             let (min, max) = gpu_bounds.unwrap_or((min, max));
@@ -948,8 +1024,20 @@ impl RaySceneCache {
             let Some(start) = start else {
                 return false;
             };
-            let baseline_cost = tlas_cost(&packed[root as usize..]);
-            relocate_blas(&mut packed, 0, start, root as usize, vertices, triangles);
+            let baseline_cost = if self.gpu_build {
+                0.0
+            } else {
+                tlas_cost(&packed[root as usize..])
+            };
+            relocate_blas(
+                &mut packed,
+                0,
+                start,
+                root as usize,
+                vertices,
+                triangles,
+                self.gpu_build,
+            );
             if self.geometry.len() < start + len {
                 self.geometry.resize(start + len, [0.0; 4]);
             }
@@ -965,7 +1053,7 @@ impl RaySceneCache {
                     generation,
                     vertices,
                     triangles,
-                    section_bounds: if gpu_bounds.is_some() {
+                    section_bounds: if self.gpu_build || gpu_bounds.is_some() {
                         HashMap::new()
                     } else {
                         section_bounds(asset, lod, cpu)
@@ -1017,7 +1105,10 @@ impl RaySceneCache {
                 let Some(graph) = material_graph::MaterialGraph::compile(frame) else {
                     return 0;
                 };
-                if base as u64 + self.tail.len() as u64 + graph.slots() as u64 + leaves as u64 * 6
+                if base as u64
+                    + self.tail.len() as u64
+                    + graph.slots() as u64
+                    + leaves as u64 * if self.gpu_build { 9 } else { 6 }
                     > limit
                 {
                     log::warn!("Ray-hit material graph exceeds arena budget; using PBR factors");
@@ -1038,7 +1129,9 @@ impl RaySceneCache {
         max_bytes: u64,
         proxy_bytes: u64,
     ) -> bool {
+        let previous_header = self.header;
         self.header = [0.0; 4];
+        self.tlas_force_rebuild = true;
         self.tail.clear();
         if !enabled {
             self.uploaded_geometry = None;
@@ -1095,6 +1188,7 @@ impl RaySceneCache {
         let mut leaves = Vec::new();
         let mut topology = Vec::new();
         let mut graph_instances = Vec::new();
+        let mut transforms = Vec::new();
         let instance_base = self.geometry.len() as u32;
         for inst in snapshot
             .instances
@@ -1159,8 +1253,14 @@ impl RaySceneCache {
             } else {
                 (lo, hi)
             };
-            let Some((min, max)) = world_bounds(inst.model, lo, hi) else {
-                continue;
+            let (min, max) = if self.gpu_build {
+                // GPU computes section/instance bounds after deformation.
+                (Vec3::ZERO, Vec3::ZERO)
+            } else {
+                let Some(bounds) = world_bounds(inst.model, lo, hi) else {
+                    continue;
+                };
+                bounds
             };
             let instance = instance_base + self.tail.len() as u32;
             if inst.material.shader != 0 {
@@ -1191,6 +1291,10 @@ impl RaySceneCache {
             self.tail
                 .push(words((inst.object_id >> 32) as u32, flags, 0, 0));
             leaves.push(Leaf { min, max, instance });
+            if self.gpu_build {
+                // Three affine rows used by the GPU to transform the actual posed BLAS bounds.
+                transforms.extend_from_slice(&inst.model.transpose().to_cols_array_2d()[..3]);
+            }
             topology.push((inst.object_id, inst.mesh, lod, inst.section, inst.sectioned));
         }
         self.append_material_graphs(
@@ -1200,8 +1304,16 @@ impl RaySceneCache {
             max_bytes.saturating_sub(proxy_bytes) / 16,
             leaves.len(),
         );
+        if self.gpu_build && !leaves.is_empty() {
+            self.tail.push([0.0; 4]); // Persistent TLAS quality baseline.
+        }
         let tlas_start = instance_base + self.tail.len() as u32;
-        if proxy_bytes + (tlas_start as u64 + leaves.len() as u64 * 6) * 16 > max_bytes {
+        let leaf_slots = if self.gpu_build { 9 } else { 6 };
+        if proxy_bytes + (tlas_start as u64 + leaves.len() as u64 * leaf_slots) * 16 > max_bytes
+            || (self.gpu_build
+                && !leaves.is_empty()
+                && !gpu_build::scratch_fits(leaves.len(), max_bytes))
+        {
             log::warn!("Triangle TLAS storage limit exceeded; GI uses proxies");
             self.tail.clear();
             return false;
@@ -1209,6 +1321,14 @@ impl RaySceneCache {
         if leaves.is_empty() {
             self.tlas.clear();
             self.topology.clear();
+        } else if self.gpu_build {
+            self.tlas_force_rebuild = previous_header[0].to_bits() != MAGIC
+                || previous_header[1].to_bits() != tlas_start
+                || previous_header[3].to_bits() != leaves.len() as u32
+                || topology != self.topology
+                || self.tlas.is_empty();
+            self.tlas.resize((2 * leaves.len() - 1) * 3, [0.0; 4]);
+            self.topology = topology;
         } else {
             let mut rebuild = topology != self.topology || self.tlas.is_empty();
             if !rebuild {
@@ -1228,11 +1348,12 @@ impl RaySceneCache {
         for n in self.tlas.chunks_exact(3) {
             let escape = n[0][3].to_bits();
             let mut v = n[0];
-            if escape != END {
+            if !self.gpu_build && escape != END {
                 v[3] = bits(tlas_start + escape);
             }
             self.tail.extend([v, n[1], n[2]]);
         }
+        self.tail.extend(transforms);
         let root = if leaves.is_empty() { END } else { tlas_start };
         self.header = words(
             MAGIC,
@@ -1273,10 +1394,18 @@ impl RaySceneCache {
                 (!dynamic_only
                     || key.2.is_some()
                     || (key.1 == 0 && self.tess_specs.contains_key(&key.0)))
-                    && ranges.iter().any(|r| {
+                    && (ranges.iter().any(|r| {
                         r.start < b.end() - 1
-                            && r.end > b.start + b.vertices * VERTEX_SLOTS as usize - 1
-                    })
+                            && r.end
+                                > if self.gpu_build {
+                                    b.start - 1
+                                } else {
+                                    b.start + b.vertices * VERTEX_SLOTS as usize - 1
+                                }
+                    }) || (self.gpu_build
+                        && key.1 == 0
+                        && key.2.is_none()
+                        && self.tess_specs.contains_key(&key.0)))
             })
             .map(|(_, b)| GpuBuildJob {
                 scene: [
@@ -1286,6 +1415,13 @@ impl RaySceneCache {
                     b.triangles as u32,
                 ],
                 nodes: ((b.end() - b.root as usize) / 3) as u32,
+                instance_base: 0,
+                quality_slot: if self.gpu_build { b.root - 1 } else { END },
+                force_rebuild: !self.gpu_build
+                    || ranges.iter().any(|r| {
+                        r.start < b.end() - 1
+                            && r.end > b.start + b.vertices * VERTEX_SLOTS as usize - 1
+                    }),
             })
             .collect()
     }
@@ -1376,17 +1512,19 @@ impl RaySceneCache {
             .encode(device, encoder, resources, jobs);
     }
 
-    /// TLAS leaf bounds are already conservative in the CPU fallback arena.
-    /// The GPU builder sorts those leaves and generates a new topology.
+    /// GPU TLAS consumes instance records and affine rows after the reserved tree.
     pub(crate) fn tlas_build_job(&self, base: u32) -> Option<GpuBuildJob> {
         let count = self.header[3].to_bits();
         let root = self.header[1].to_bits();
-        if self.header[0].to_bits() != MAGIC || count < 2 || root == END {
+        if !self.gpu_build || self.header[0].to_bits() != MAGIC || count == 0 || root == END {
             return None;
         }
         Some(GpuBuildJob {
             scene: [base, root, u32::MAX, count],
             nodes: (self.tlas.len() / 3) as u32,
+            instance_base: self.geometry.len() as u32,
+            quality_slot: root - 1,
+            force_rebuild: self.tlas_force_rebuild,
         })
     }
 
@@ -1426,14 +1564,9 @@ impl RaySceneCache {
                 .copied()
                 .partition(|job| job.scene[2] == u32::MAX);
             if !blas.is_empty() {
-                let rebuilt = measure_prep(timer, keys, encoder, RT_BLAS_BUILD, |encoder| {
-                    builder.encode(device, encoder, arena, &blas)
+                measure_prep(timer, keys, encoder, RT_BLAS_BUILD, |encoder| {
+                    builder.encode(device, encoder, arena, &blas);
                 });
-                if !rebuilt.is_empty() {
-                    measure_prep(timer, keys, encoder, RT_BLAS_REFIT, |encoder| {
-                        pipeline.encode(device, encoder, arena, &rebuilt);
-                    });
-                }
             }
             if !tlas.is_empty() {
                 measure_prep(timer, keys, encoder, RT_TLAS_BUILD, |encoder| {
@@ -1499,7 +1632,7 @@ impl RaySceneCache {
         base: u32,
         ranges: &[std::ops::Range<usize>],
     ) -> Vec<[u32; 4]> {
-        self.refit_jobs(base, ranges, true)
+        self.refit_jobs(base, ranges, !self.gpu_build)
     }
 
     pub(crate) fn geometry(&self) -> &[Slot] {
@@ -1519,6 +1652,7 @@ impl RaySceneCache {
         let mut dirty = std::mem::take(&mut self.dirty_geometry);
         let end = self.geometry.len();
         if full {
+            self.tlas_force_rebuild = true;
             return if end > 1 {
                 vec![0..end - 1]
             } else {
@@ -1543,6 +1677,20 @@ impl RaySceneCache {
             merged.push(r);
         }
         merged
+    }
+
+    /// Upload instance/material data and affine rows without overwriting a
+    /// reusable GPU-owned TLAS (including its quality baseline).
+    pub(crate) fn tail_upload_ranges(&self) -> Vec<std::ops::Range<usize>> {
+        if !self.gpu_build || self.tlas_force_rebuild || self.header[3].to_bits() == 0 {
+            return if self.tail.is_empty() {
+                Vec::new()
+            } else {
+                vec![0..self.tail.len()]
+            };
+        }
+        let root = self.header[1].to_bits() as usize - self.geometry.len();
+        vec![0..root - 1, root + self.tlas.len()..self.tail.len()]
     }
 
     pub(crate) fn invalidate_upload(&mut self) {
@@ -1610,6 +1758,7 @@ pub fn pack_query_scene_gpu(
 ) -> Option<(Vec<Slot>, Vec<[u32; 4]>, GpuSkinJobs, Vec<GpuBuildJob>)> {
     let mut scene = RaySceneCache {
         gpu_refit: true,
+        gpu_build: true,
         ..Default::default()
     };
     if !scene.prepare(snapshot, true, max_bytes, 16) {
@@ -1619,7 +1768,7 @@ pub fn pack_query_scene_gpu(
     packed.extend_from_slice(scene.geometry());
     packed.extend_from_slice(&scene.tail);
     let ranges = [0..scene.geometry().len()];
-    let jobs = scene.refit_jobs(1, &ranges, false);
+    let jobs = Vec::new(); // No CPU-built nodes exist to refit before the first build.
     let skin = scene.skin_jobs(snapshot, 1, &ranges);
     let mut build = scene.build_jobs(1, &ranges, false);
     build.extend(scene.tlas_build_job(1));
@@ -1633,6 +1782,7 @@ pub(crate) fn scene_key(snapshot: &RenderSnapshot, proxy_key: u64, enabled: bool
     proxy_key.hash(&mut h);
     enabled.hash(&mut h);
     if enabled {
+        std::env::var_os("GRAPHON_GPU_BVH").hash(&mut h);
         for graph in &snapshot.surface_graphs {
             material_graph::graph_variant(graph).hash(&mut h);
             graph.identity_hash.hash(&mut h);

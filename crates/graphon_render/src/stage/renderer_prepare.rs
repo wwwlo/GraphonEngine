@@ -1185,6 +1185,8 @@ impl Renderer {
                     & !4095;
                 let proxy_bytes = (gi_scene.len() * 4) as u64;
                 self.ray_scene.gpu_refit = true;
+                self.ray_scene
+                    .set_gpu_build(std::env::var_os("GRAPHON_GPU_BVH").is_some_and(|v| v == "1"));
                 let triangle_ready =
                     self.ray_scene
                         .prepare(snapshot, triangle_enabled, max_bytes, proxy_bytes);
@@ -1217,10 +1219,8 @@ impl Renderer {
                     let skin =
                         self.ray_scene
                             .skin_jobs(snapshot, (prefix_bytes / 16 - 1) as u32, &ranges);
-                    // New GPU static/TLAS builds are explicitly opt-in until
-                    // representative GPU regression and performance checks pass.
-                    let full_gpu_build =
-                        std::env::var_os("GRAPHON_GPU_BVH").is_some_and(|value| value == "1");
+                    // Full GPU-owned topology remains an explicit opt-in.
+                    let full_gpu_build = self.ray_scene.gpu_build;
                     let arena_base = (prefix_bytes / 16 - 1) as u32;
                     let mut build = self
                         .ray_scene
@@ -1233,6 +1233,14 @@ impl Renderer {
                         if !jobs.contains(refit) {
                             jobs.push(*refit);
                         }
+                    }
+                    if full_gpu_build {
+                        // New or relocated raw allocations have no valid nodes until GPU build.
+                        jobs.retain(|job| {
+                            !build.iter().any(|b| {
+                                b.scene[2] != u32::MAX && b.scene[1] == job[1] && b.force_rebuild
+                            })
+                        });
                     }
                     let tess_jobs = if tess_transfer.is_empty() {
                         Vec::new()
@@ -1252,11 +1260,14 @@ impl Renderer {
                             f32_bytes(self.ray_scene.geometry()[range].as_flattened()),
                         );
                     }
-                    if tail_bytes > 0 {
+                    for range in self.ray_scene.tail_upload_ranges() {
+                        if range.is_empty() {
+                            continue;
+                        }
                         uploads.write_buffer(
                             &self.resources.gi_proxy_buffer,
-                            prefix_bytes + geometry_bytes,
-                            f32_bytes(self.ray_scene.tail.as_flattened()),
+                            prefix_bytes + geometry_bytes + range.start as u64 * 16,
+                            f32_bytes(self.ray_scene.tail[range].as_flattened()),
                         );
                     }
                     if !jobs.is_empty() || !build.is_empty() {
