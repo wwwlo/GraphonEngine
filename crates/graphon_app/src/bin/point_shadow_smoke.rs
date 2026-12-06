@@ -373,7 +373,9 @@ fn contact_benchmark(
                 .expect("benchmark poll");
             let elapsed = start.elapsed().as_secs_f64() * 1000.0;
             renderer.service_gpu_timer(device);
-            let report = renderer.take_frame_report().expect("benchmark frame report");
+            let report = renderer
+                .take_frame_report()
+                .expect("benchmark frame report");
             if index < WARMUP {
                 continue;
             }
@@ -553,10 +555,7 @@ fn main() {
                         "hardware contact smoke used an empty/fallback TLAS"
                     );
                 } else {
-                    assert_eq!(
-                        native_instances, 0,
-                        "software contact smoke used native RT"
-                    );
+                    assert_eq!(native_instances, 0, "software contact smoke used native RT");
                 }
                 println!("CONTACT RT native_instances={native_instances} hardware={hardware}");
                 let changed = screen
