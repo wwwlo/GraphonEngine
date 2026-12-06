@@ -1209,25 +1209,43 @@ fn main() {
     trace_snapshot.debug_view = DebugView::PathTrace;
     draw(&mut renderer, &trace_snapshot);
     if std::env::var_os("GRAPHON_RT_WAVEFRONT_VALIDATE").is_some_and(|v| v == "1") {
-        let (source, offset)=renderer.wavefront_validation_buffer().expect("wavefront must execute, not fall back");
-        let read=device.create_buffer(&wgpu::BufferDescriptor {
-            label:Some("wavefront parity readback"),size:16,
-            usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false,
+        let (source, offset) = renderer
+            .wavefront_validation_buffer()
+            .expect("wavefront must execute, not fall back");
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("wavefront parity readback"),
+            size: 16,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
         });
-        let mut encoder=device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&source,offset,&read,0,16);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&source, offset, &read, 0, 16);
         queue.submit([encoder.finish()]);
-        let slice=read.slice(..);
-        let (tx,rx)=std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read,move |r|{let _=tx.send(r);});
+        let slice = read.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         rx.recv().unwrap().unwrap();
-        let data=slice.get_mapped_range();
-        let words:Vec<_>=data.chunks_exact(4).map(|w|u32::from_ne_bytes(w.try_into().unwrap())).collect();
-        assert_eq!(words[0],SIZE.0*SIZE.1);
-        assert_eq!(words[1],0,"wavefront sample mismatch; max absolute error {}",f32::from_bits(words[2]));
-        assert_eq!(words[3],0,"unfinished paths");
-        println!("Wavefront raw sample parity: PASS; {} pixels, max absolute error {}",words[0],f32::from_bits(words[2]));
+        let data = slice.get_mapped_range();
+        let words: Vec<_> = data
+            .chunks_exact(4)
+            .map(|w| u32::from_ne_bytes(w.try_into().unwrap()))
+            .collect();
+        assert_eq!(words[0], SIZE.0 * SIZE.1);
+        assert_eq!(
+            words[1],
+            0,
+            "wavefront sample mismatch; max absolute error {}",
+            f32::from_bits(words[2])
+        );
+        assert_eq!(words[3], 0, "unfinished paths");
+        println!(
+            "Wavefront raw sample parity: PASS; {} pixels, max absolute error {}",
+            words[0],
+            f32::from_bits(words[2])
+        );
         drop(data);
         read.unmap();
     }

@@ -561,7 +561,9 @@ impl Renderer {
                     crate::DebugView::Indirect | crate::DebugView::PathTrace
                 ))
         {
-            if snapshot.debug_view != crate::DebugView::PathTrace || !crate::raytracing::wavefront::enabled() {
+            if snapshot.debug_view != crate::DebugView::PathTrace
+                || !crate::raytracing::wavefront::enabled()
+            {
                 let _ = r.pt_trace_pipeline.prewarm(true);
             }
         }
