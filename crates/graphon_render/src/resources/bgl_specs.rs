@@ -1064,6 +1064,7 @@ pub(super) fn bgl_forward_light_entries() -> Vec<BindGroupLayoutEntry> {
         // зеркало биндит свой мини-атлас planar_shadow, основной кадр —
         // основной атлас (марш не бежит, слот для декларации shading).
         depth_tex_entry(15),
+        uint_tex_entry(17),
     ]
 }
 

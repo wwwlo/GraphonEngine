@@ -162,6 +162,9 @@ pub struct RenderTargets {
     pub shadow_vis: TextureView,
     pub shadow_hist_a: TextureView,
     pub shadow_hist_b: TextureView,
+    /// Independent CSM history; shadow_hist_a/b contain combined final visibility.
+    pub(crate) csm_hist_a: TextureView,
+    pub(crate) csm_hist_b: TextureView,
     /// Промежуточный буфер сепарабельного blur поля видимости (vis→tmp→vis).
     pub shadow_blur_tmp: TextureView,
     /// Path tracer (фаза 5d): HDR-среднее кадра — storage-запись кернела,
@@ -706,6 +709,8 @@ impl RenderTargets {
         let shadow_vis = make("shadow vis", TextureFormat::R8Unorm);
         let shadow_hist_a = make("shadow hist a", TextureFormat::R8Unorm);
         let shadow_hist_b = make("shadow hist b", TextureFormat::R8Unorm);
+        let csm_hist_a = make("csm hist a", TextureFormat::R8Unorm);
+        let csm_hist_b = make("csm hist b", TextureFormat::R8Unorm);
         let shadow_blur_tmp = make("shadow blur tmp", TextureFormat::R8Unorm);
         // Path tracer: storage-запись + сэмплирование композитом.
         let (pt_display_tex, pt_display) = rt_texture(
@@ -1016,6 +1021,8 @@ impl RenderTargets {
             shadow_vis,
             shadow_hist_a,
             shadow_hist_b,
+            csm_hist_a,
+            csm_hist_b,
             shadow_blur_tmp,
             pt_display,
             pt_display_pol_a,

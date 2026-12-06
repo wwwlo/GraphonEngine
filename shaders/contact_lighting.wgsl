@@ -1,4 +1,4 @@
-// Built-in deferred only; forward/capture/free graph ABI remains unchanged.
+// Built-in deferred and opaque forward; captures bind an invalid-light dummy.
 #import "shading.wgsl"
 @group(1) @binding(17) var local_contact_mask: texture_2d<u32>;
 

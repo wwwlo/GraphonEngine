@@ -23,6 +23,8 @@ pub fn run(ctx: &mut FrameContext) {
     let has_sun = ctx.snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false);
     crate::resources::ContactShadows::trace(ctx);
     if !has_sun {
+        // The combine shader returns white without reading old CSM.
+        crate::resources::ContactShadows::combine(ctx);
         ctx.note_skip("нет солнца");
         return;
     }
@@ -68,15 +70,12 @@ pub fn run(ctx: &mut FrameContext) {
         );
     }
 
-    // Контактные тени добавляются после CSM blur, чтобы сохранить мелкий контакт.
-    crate::resources::ContactShadows::combine(ctx);
-
     // 2. Накопление: история prev → свежая история (пари чередует A/B).
     let stamp = ctx.gpu_stamp("shadow taa");
     let out_view = if parity % 2 == 0 {
-        &ctx.resources.rt.shadow_hist_a
+        &ctx.resources.rt.csm_hist_a
     } else {
-        &ctx.resources.rt.shadow_hist_b
+        &ctx.resources.rt.csm_hist_b
     };
     fullscreen_draw(
         ctx.encoder,
@@ -88,4 +87,6 @@ pub fn run(ctx: &mut FrameContext) {
         wgpu::LoadOp::Clear(wgpu::Color::WHITE),
         stamp,
     );
+    // Contact shadows must not be fed back into the CSM history.
+    crate::resources::ContactShadows::combine(ctx);
 }

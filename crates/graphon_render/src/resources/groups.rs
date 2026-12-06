@@ -768,9 +768,9 @@ impl FrameResources {
         // Обратная пара: пари 0 пишет A → TAA читает B (hist b→a) и наоборот.
         let [shadow_taa_a, shadow_taa_b] = std::array::from_fn(|i| {
             let hist = if i == 0 {
-                &rt.shadow_hist_b
+                &rt.csm_hist_b
             } else {
-                &rt.shadow_hist_a
+                &rt.csm_hist_a
             };
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some(if i == 0 {
@@ -2343,6 +2343,10 @@ impl FrameResources {
                     binding: 15,
                     resource: BindingResource::TextureView(sun_shadow_atlas),
                 },
+                BindGroupEntry {
+                    binding: 17,
+                    resource: BindingResource::TextureView(&rt.contact_local),
+                },
             ]
         }
         let make = |hist: &TextureView, label: &str| {
@@ -2702,6 +2706,16 @@ impl FrameResources {
         brdf_lut: &TextureView,
         label: &str,
     ) -> BindGroup {
+        // Capture cameras must never sample main-camera contact visibility.
+        // An unwritten WebGPU texture is initialized to zero on first use;
+        // zero is the packed invalid-light entry (neutral visibility).
+        let (_, contact_neutral) = rt_texture(
+            device,
+            "capture contact neutral",
+            TextureFormat::Rgba16Uint,
+            (1, 1),
+            TextureUsages::empty(),
+        );
         device.create_bind_group(&BindGroupDescriptor {
             label: Some(label),
             layout,
@@ -2751,6 +2765,10 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 15,
                     resource: BindingResource::TextureView(sun_shadow_atlas),
+                },
+                BindGroupEntry {
+                    binding: 17,
+                    resource: BindingResource::TextureView(&contact_neutral),
                 },
             ],
         })

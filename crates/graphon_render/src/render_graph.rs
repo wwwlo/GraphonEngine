@@ -967,6 +967,7 @@ fn build_topology() -> Topology {
     // --- Тени --------------------------------------------------------------
     r(&mut topo, "shadow_taa", "depth", EdgeKind::SameFrame);
     r(&mut topo, "shadow_taa", "shadow_atlas", EdgeKind::SameFrame);
+    r(&mut topo, "shadow_taa", "gbuffer1", EdgeKind::SameFrame);
     r(&mut topo, "shadow_taa", "shadow_hist", EdgeKind::PrevFrame);
     w(&mut topo, "shadow_taa", "shadow_vis");
     w(&mut topo, "shadow_taa", "shadow_hist");

@@ -10,6 +10,7 @@ struct ContactParams {
 @group(1) @binding(2) var<uniform> contact_params: ContactParams;
 @group(1) @binding(3) var contact_mask: texture_2d<f32>;
 @group(1) @binding(4) var contact_bounds: texture_2d<f32>;
+@group(1) @binding(5) var csm_resolved: texture_2d<f32>;
 // Matches MAX_POINT_LIGHTS, CLUSTER_TILES/SLICES and CLUSTER_LIST_CAP on CPU.
 const CONTACT_LIGHT_CAP: u32 = 32u;
 const CONTACT_CLUSTER_TILES: u32 = 16u;
@@ -244,5 +245,6 @@ fn fs_contact_local(in: VsOut) -> @location(0) vec4u {
 fn fs_contact_combine(in: VsOut) -> @location(0) f32 {
     let size = vec2i(textureDimensions(contact_mask));
     let pix = clamp(vec2i(in.uv * vec2f(size)), vec2i(0), size - vec2i(1));
-    return textureLoad(contact_mask, pix, 0).r;
+    if (frame.sun_dir.w <= 0.0) { return 1.0; }
+    return min(textureLoad(contact_mask, pix, 0).r, textureLoad(csm_resolved, pix, 0).r);
 }

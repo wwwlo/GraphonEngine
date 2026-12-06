@@ -1,4 +1,4 @@
-//! Separate full-resolution sun contact visibility, combined with CSM before shadow TAA.
+//! Separate full-resolution contact visibility, combined after CSM resolve.
 use super::depth_bounds::{BoundsGroups, BoundsPipelines};
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
 use super::*;
@@ -21,7 +21,7 @@ struct Targets {
     _texture: Texture,
     mask: TextureView,
     trace: BindGroup,
-    combine: BindGroup,
+    combine: [BindGroup; 2],
     contact_bounds: BoundsGroups,
     ssr_bounds: BoundsGroups,
 }
@@ -77,13 +77,22 @@ impl Targets {
                 },
             ],
         });
-        let combine = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("contact shadow combine input"),
-            layout: combine,
-            entries: &[BindGroupEntry {
-                binding: 3,
-                resource: BindingResource::TextureView(&mask),
-            }],
+        let combine = std::array::from_fn(|i| {
+            let csm = if i == 0 { &rt.csm_hist_a } else { &rt.csm_hist_b };
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("contact shadow combine input"),
+                layout: combine,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 3,
+                        resource: BindingResource::TextureView(&mask),
+                    },
+                    BindGroupEntry {
+                        binding: 5,
+                        resource: BindingResource::TextureView(csm),
+                    },
+                ],
+            })
         });
         Self {
             _texture: texture,
@@ -119,10 +128,10 @@ impl ContactShadows {
         });
         let combine_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("contact shadow combine layout"),
-            entries: &[texture_entry(
-                3,
-                TextureSampleType::Float { filterable: false },
-            )],
+            entries: &[
+                texture_entry(3, TextureSampleType::Float { filterable: false }),
+                texture_entry(5, TextureSampleType::Float { filterable: false }),
+            ],
         });
         let module = shader(
             device,
@@ -158,19 +167,11 @@ impl ContactShadows {
             None,
             FORMAT,
         );
-        let min = BlendComponent {
-            src_factor: BlendFactor::One,
-            dst_factor: BlendFactor::One,
-            operation: BlendOperation::Min,
-        };
         let combine_pipeline = pipeline(
             "contact shadow combine",
             "fs_contact_combine",
             &combine_layout,
-            Some(BlendState {
-                color: min,
-                alpha: min,
-            }),
+            None,
             FORMAT,
         );
         let local_pipeline = pipeline(
@@ -298,20 +299,23 @@ impl ContactShadows {
     }
 
     pub(crate) fn combine(ctx: &mut FrameContext) {
-        if !Self::enabled(ctx) || !ctx.snapshot.sun.is_some_and(|sun| sun.intensity > 0.0) {
-            return;
-        }
         let resources = ctx.resources;
         let contact = &resources.contact_shadows;
+        let parity = (ctx.frame_index % 2) as usize;
+        let target = if parity == 0 {
+            &resources.rt.shadow_hist_a
+        } else {
+            &resources.rt.shadow_hist_b
+        };
         let stamp = ctx.gpu_stamp("contact shadow combine");
         fullscreen_draw(
             ctx.encoder,
             resources,
             "contact shadow combine",
             &contact.combine_pipeline,
-            &contact.targets.combine,
-            &resources.rt.shadow_vis,
-            wgpu::LoadOp::Load,
+            &contact.targets.combine[parity],
+            target,
+            wgpu::LoadOp::Clear(wgpu::Color::WHITE),
             stamp,
         );
     }

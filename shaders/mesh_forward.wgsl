@@ -15,7 +15,7 @@
 #import "common.wgsl"
 #import "objects.wgsl"
 #import "morph.wgsl"
-#import "shading.wgsl"
+#import "contact_lighting.wgsl"
 
 @group(2) @binding(0) var<storage, read> instances: array<Object>;
 @group(2) @binding(1) var<storage, read> cull: array<u32>;
@@ -310,7 +310,7 @@ fn fs_forward_impl(in: VsOutForward, ff: bool, fade: f32) -> vec4f {
         let l = normalize(frame.sun_dir.xyz);
         result += sun_lighting(n, l, v, f0, rough, sg_albedo, metal, sg_translucency, in.world, view_dist, screen_uv);
     }
-    result += clustered_points(screen_uv, view_dist, in.world, n, v, f0, rough, sg_albedo, metal, sg_translucency);
+    result += clustered_contact_points(screen_uv, view_dist, in.world, n, v, f0, rough, sg_albedo, metal, sg_translucency);
     result += ambient_lighting(in.world, n, v, sg_albedo, rough, f0, ao);
     return vec4f(result, 1.0);
 }
