@@ -731,6 +731,8 @@ pub struct FrameResources {
     pub(crate) tess_params_capacity: u64,
     /// Тесселированные буферы по мешам кадра (план ставит записи + pending).
     pub(crate) tess_states: std::collections::HashMap<crate::mesh::MeshId, TessGpuState>,
+    /// Effective buffers already generated in the upload encoder for RT.
+    pub(crate) tess_prepared_for_rt: bool,
     /// Окклюзионный куллинг (Hi-Z, кадр N−1): счётчики гистерезиса
     /// (2 × u32 на инстанс, персистентны — не очищаются между кадрами),
     /// слово статистики `occluded_count` (CPU обнуляет перед диспетчем),

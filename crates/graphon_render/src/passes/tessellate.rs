@@ -17,24 +17,43 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("нет мешей с тесселяцией");
         return;
     }
-    let stamp = ctx.gpu_stamp_compute("tessellate");
+    if !ctx.resources.tess_prepared_for_rt {
+        let stamp = ctx.gpu_stamp_compute("tessellate");
+        encode_jobs(ctx.encoder, ctx.resources, &jobs, stamp);
+    } else {
+        ctx.note_pass("tessellate (RT preparation)");
+    }
+    for (id, _, _) in jobs {
+        // `pending` снимает владелец после join диапазонов (ресурсы кадра в
+        // энкоде только для чтения — этап 4, параллельный энкод).
+        ctx.side_effects.tess_done.push(id);
+    }
+}
+
+/// The same compute dispatches can run in the upload encoder when RT needs
+/// the displaced geometry before BLAS refit. The regular stage must not
+/// regenerate the buffers in that case.
+pub(crate) fn encode_jobs(
+    encoder: &mut wgpu::CommandEncoder,
+    resources: &crate::resources::FrameResources,
+    jobs: &[(crate::mesh::MeshId, u64, u64)],
+    stamp: Option<wgpu::ComputePassTimestampWrites<'_>>,
+) {
     // Стадии — в РАЗНЫХ compute-пассах: wgpu не гарантирует видимость записей
     // стадии 1 внутри того же пасса для чтения стадией 2 (одна память под
     // разными группами) — отдельный пасс даёт полный барьер.
     {
-        let mut pass = ctx
-            .encoder
+        let mut pass = encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("tessellate stage1"),
                 timestamp_writes: stamp,
             });
-        pass.set_pipeline(&ctx.resources.tessellate_pipeline);
-        for (id, stage1_threads, _) in &jobs {
+        pass.set_pipeline(&resources.tessellate_pipeline);
+        for (id, stage1_threads, _) in jobs {
             if *stage1_threads == 0 {
                 continue;
             }
-            let st = ctx
-                .resources
+            let st = resources
                 .tess_state(*id)
                 .expect("tess_jobs отдаёт только живые состояния");
             let group = st
@@ -51,19 +70,17 @@ pub fn run(ctx: &mut FrameContext) {
         }
     }
     {
-        let mut pass = ctx
-            .encoder
+        let mut pass = encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("tessellate stage2"),
                 timestamp_writes: None,
             });
-        pass.set_pipeline(&ctx.resources.tessellate_pipeline);
-        for (id, _, stage2_threads) in &jobs {
+        pass.set_pipeline(&resources.tessellate_pipeline);
+        for (id, _, stage2_threads) in jobs {
             if *stage2_threads == 0 {
                 continue;
             }
-            let st = ctx
-                .resources
+            let st = resources
                 .tess_state(*id)
                 .expect("tess_jobs отдаёт только живые состояния");
             let group2 = st
@@ -81,10 +98,5 @@ pub fn run(ctx: &mut FrameContext) {
                 1,
             );
         }
-    }
-    for (id, _, _) in jobs {
-        // `pending` снимает владелец после join диапазонов (ресурсы кадра в
-        // энкоде только для чтения — этап 4, параллельный энкод).
-        ctx.side_effects.tess_done.push(id);
     }
 }

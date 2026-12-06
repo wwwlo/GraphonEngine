@@ -112,6 +112,7 @@ impl Renderer {
     ) -> Mat4 {
         self.last_prep_breakdown = Default::default();
         self.gpu_prep_pairs.clear();
+        self.resources.tess_prepared_for_rt = false;
         let num_lights = snapshot.lights.len().min(MAX_POINT_LIGHTS) as u32;
         let aspect = internal_size.0 as f32 / internal_size.1.max(1) as f32;
         let uniforms_start = Instant::now();
@@ -1162,8 +1163,13 @@ impl Renderer {
         if gi_needed {
             let key_start = Instant::now();
             let triangle_enabled = snapshot.ray_backend.uses_triangles();
-            let key =
+            self.ray_scene.configure_tessellation(
+                &self.resources,
+                triangle_enabled && std::env::var_os("GRAPHON_RT_TESS").is_some_and(|v| v == "1"),
+            );
+            let base_key =
                 crate::raytracing::scene_key(snapshot, gi_proxy_key(snapshot), triangle_enabled);
+            let key = self.ray_scene.tess_scene_key(base_key, &self.resources, self.frame_index);
             self.last_prep_breakdown.gi_key_ms = key_start.elapsed().as_secs_f32() * 1000.0;
             let cache_valid = self.gi_proxy_cache.key == Some(key)
                 && self.gi_proxy_cache.capacity == self.resources.gi_proxy_capacity;
@@ -1201,7 +1207,7 @@ impl Renderer {
                     let ranges = self
                         .ray_scene
                         .geometry_upload_ranges(prefix_bytes, self.resources.gi_proxy_capacity);
-                    let jobs = self
+                    let mut jobs = self
                         .ray_scene
                         .dirty_refit_jobs((prefix_bytes / 16 - 1) as u32, &ranges);
                     let skin =
@@ -1220,6 +1226,18 @@ impl Renderer {
                     if full_gpu_build {
                         build.extend(self.ray_scene.tlas_build_job(arena_base));
                     }
+                    let tess_transfer = self.ray_scene.tess_transfer_jobs(arena_base);
+                    for (_, _, refit) in &tess_transfer {
+                        if !jobs.contains(refit) {
+                            jobs.push(*refit);
+                        }
+                    }
+                    let tess_jobs = if tess_transfer.is_empty() {
+                        Vec::new()
+                    } else {
+                        self.resources.tess_jobs()
+                    };
+                    self.resources.tess_prepared_for_rt = !tess_jobs.is_empty();
                     self.last_prep_breakdown.rt_geometry_upload_bytes =
                         ranges.iter().map(|r| r.len() as u64 * 16).sum();
                     self.last_prep_breakdown.rt_refit_jobs = jobs.len() as u32;
@@ -1245,8 +1263,19 @@ impl Renderer {
                             .map(|timer| timer.frame_view());
                         let ray_scene = &mut self.ray_scene;
                         let keys = &mut self.gpu_prep_pairs;
-                        let arena = &self.resources.gi_proxy_buffer;
+                        let resources = &self.resources;
+                        let arena = &resources.gi_proxy_buffer;
                         uploads.encode_after_upload(device, |encoder| {
+                            if !tess_transfer.is_empty() {
+                                crate::gpu_timer::measure_prep(
+                                    timer, keys, encoder, crate::gpu_timer::RT_DEFORM, |encoder| {
+                                        if !tess_jobs.is_empty() {
+                                            crate::passes::tessellate::encode_jobs(encoder, resources, &tess_jobs, None);
+                                        }
+                                        ray_scene.encode_tess_transfer(device, encoder, resources, &tess_transfer);
+                                    },
+                                );
+                            }
                             ray_scene.encode_gpu_refits(
                                 device, encoder, arena, &jobs, &skin, &build, timer, keys,
                             )

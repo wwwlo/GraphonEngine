@@ -484,6 +484,12 @@ impl Renderer {
         self.gi_proxy_cache.key = None;
         self.ray_scene.invalidate_upload();
         self.gpu_prep_pairs.clear();
+        self.resources.tess_prepared_for_rt = false;
+        // A discarded upload/graphics command buffer may contain the only
+        // static tessellation dispatch. Restore pending work after abort.
+        for state in self.resources.tess_states.values_mut() {
+            state.pending = true;
+        }
         self.ssr_acc_prev_key = None;
         self.fog_prev_key = None;
         // Следующий кадр обязан повторить scene-reset: серийник миров растёт

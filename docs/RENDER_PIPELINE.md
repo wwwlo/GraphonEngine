@@ -1110,3 +1110,13 @@ environment variable overrides it for tests. Hardware BLAS/TLAS queries
 are validated in a separate experimental smoke, not yet in the live render
 passes. See [RAY_TRACING.md](RAY_TRACING.md) for the arena, query API,
 material evaluation, tests and remaining limitations.
+
+### Experimental RT tessellation preparation
+
+With Software triangles and `GRAPHON_RT_TESS=1`, pending raster tessellation
+jobs are encoded after uploads and before triangle BLAS maintenance, only
+when tessellated RT geometry is needed. The regular tessellate stage records
+the completed jobs without dispatching a second time. No stage is removed
+or reordered in the canonical list. RT transfer reads the same effective
+vertex buffer used for drawing LOD0, including stage2, and refits the arena
+before GI/SSR/PT/RTAO. Abort restores pending tessellation work.

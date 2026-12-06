@@ -72,3 +72,7 @@ metadata:
 
 ### Morph normal and tangent extension
 - glTF and optional NT01 MRPH suffix preserve sparse normal/tangent deltas; CPU reference, raster morph attribute helper, and GPU RT deformation consume the same channels before skinning. Legacy MRPH position-only files remain readable. GEM round-trip and RT query assertions added; not compiled or GPU-tested because the Windows device is offline. Custom vertex code, tessellation, live native hardware and timings remain open.
+
+### RT preparation timestamps and tessellation transfer
+- Separate delayed GPU timestamps (deformation, BLAS build/refit, TLAS build) share the frame query set and export CSV fields; CPU timing remains independent. Added region-key regression test. Not compiled/GPU-tested.
+- Experimental GRAPHON_RT_TESS=1 transfers the actual raster tessellation output, including stage2, into BLAS before refit. Flat CPU placeholder supplies topology/primitive ranges, conservative amplitude supplies TLAS bounds, upload encoder runs pending tess jobs once. Existing raster restrictions and RT LOD0 rules remain. Shader Graph/raw vertex displacement and live native ray-query material integration remain open. No validation claims while the Windows device is offline.

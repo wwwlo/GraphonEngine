@@ -13,6 +13,7 @@ use crate::{
 
 mod gpu_build;
 mod gpu_refit;
+mod gpu_tess;
 pub mod hardware;
 mod material_graph;
 pub use gpu_build::{GpuBlasBuilder, GpuBuildJob};
@@ -642,6 +643,8 @@ pub(crate) struct RaySceneCache {
     pub(crate) gpu_refit: bool,
     refit_pipeline: Option<GpuBlasRefit>,
     build_pipeline: Option<GpuBlasBuilder>,
+    tess_pipeline: Option<gpu_tess::GpuTessTransfer>,
+    tess_specs: HashMap<MeshId, gpu_tess::TessRaySpec>,
     dirty_geometry: Vec<std::ops::Range<usize>>,
     topology: Vec<(u64, MeshId, usize, u32, bool)>,
     tlas: Vec<Slot>,
@@ -798,7 +801,17 @@ impl RaySceneCache {
             let asset = snapshot.meshes.asset(mesh);
             let posed;
             let mut gpu_bounds = None;
-            let cpu = if pose.is_some() {
+            let tess = self.tess_specs.get(&mesh).copied().filter(|_| lod == 0 && pose.is_none());
+            let cpu = if let Some(tess) = tess {
+                // Only allocate topology on CPU. The real vertices are copied
+                // from the raster tessellation output before any RT consumer.
+                let Some((placeholder, bounds)) = tess.placeholder(&asset.cpu, limit) else {
+                    return false;
+                };
+                posed = placeholder;
+                gpu_bounds = Some(bounds);
+                &posed
+            } else if pose.is_some() {
                 let Some(inst) = poses.get(&key) else {
                     return false;
                 };
@@ -818,7 +831,7 @@ impl RaySceneCache {
             } else {
                 asset.lod_cpu(lod).expect("validated LOD")
             };
-            if gpu_bounds.is_some() {
+            if gpu_bounds.is_some() && pose.is_some() {
                 let inst = poses[&key];
                 let mut slots = 1u64;
                 if let Some(skin) = asset.skin.as_ref().filter(|_| inst.skin_base != 0) {
@@ -899,7 +912,7 @@ impl RaySceneCache {
             let Some((root, min, max)) = pack_blas(
                 &mut packed,
                 cpu,
-                if lod == 0 && pose.is_none() {
+                if lod == 0 && pose.is_none() && tess.is_none() {
                     asset.bvh.as_ref()
                 } else {
                     None
@@ -1042,6 +1055,8 @@ impl RaySceneCache {
                 let generation = if key.2.is_some() {
                     poses.insert(key, inst);
                     pose_generation(asset, inst, snapshot)
+                } else if let Some(tess) = self.tess_specs.get(&inst.mesh).filter(|_| key.1 == 0) {
+                    tess.generation(asset.generation)
                 } else {
                     asset.generation
                 };
@@ -1112,6 +1127,14 @@ impl RaySceneCache {
                 || count % 3 != 0
                 || first as u64 + count as u64 > cpu.indices.len() as u64
             {
+                continue;
+            }
+            let multiplier = self.tess_specs.get(&inst.mesh)
+                .filter(|_| lod == 0 && key.2.is_none())
+                .map_or(1, |tess| tess.factor * tess.factor);
+            let Some(first) = first.checked_mul(multiplier) else { continue; };
+            let Some(count) = count.checked_mul(multiplier) else { continue; };
+            if u64::from(first) + u64::from(count) > blas.triangles as u64 * 3 {
                 continue;
             }
             let (lo, hi) = if inst.sectioned {
@@ -1233,7 +1256,8 @@ impl RaySceneCache {
         self.blases
             .iter()
             .filter(|(key, b)| {
-                (!dynamic_only || key.2.is_some())
+                (!dynamic_only || key.2.is_some()
+                    || (key.1 == 0 && self.tess_specs.contains_key(&key.0)))
                     && ranges.iter().any(|r| {
                         r.start < b.end() - 1
                             && r.end > b.start + b.vertices * VERTEX_SLOTS as usize - 1
@@ -1249,6 +1273,73 @@ impl RaySceneCache {
                 nodes: ((b.end() - b.root as usize) / 3) as u32,
             })
             .collect()
+    }
+
+    /// Capture the exact effective tessellation factor chosen by rasterization.
+    pub(crate) fn configure_tessellation(
+        &mut self,
+        resources: &crate::resources::FrameResources,
+        enabled: bool,
+    ) {
+        self.tess_specs.clear();
+        if enabled {
+            for (&mesh, state) in &resources.tess_states {
+                let factor = state.factor * if state.stage2_active { state.factor2 } else { 1 };
+                self.tess_specs.insert(mesh, gpu_tess::TessRaySpec {
+                    factor,
+                    inflate: state.settings.total_amplitude(),
+                });
+            }
+        }
+    }
+
+    pub(crate) fn tess_scene_key(
+        &self,
+        base_key: u64,
+        resources: &crate::resources::FrameResources,
+        frame_index: u64,
+    ) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        base_key.hash(&mut h);
+        let mut specs: Vec<_> = self.tess_specs.iter().collect();
+        specs.sort_unstable_by_key(|(mesh, _)| mesh.0);
+        for (mesh, spec) in specs {
+            mesh.hash(&mut h);
+            spec.factor.hash(&mut h);
+            spec.inflate.to_bits().hash(&mut h);
+        }
+        if !self.tess_specs.is_empty() && !resources.tess_jobs().is_empty() {
+            frame_index.hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// Copy jobs include all active tessellated BLASes, including cached
+    /// allocations whose raster output changed without a topology change.
+    pub(crate) fn tess_transfer_jobs(&self, base: u32) -> Vec<(MeshId, [u32; 4], [u32; 4])> {
+        self.blases.iter().filter(|(key, _)| {
+            key.1 == 0 && key.2.is_none() && self.tess_specs.contains_key(&key.0)
+        }).map(|(key, blas)| {
+            (key.0,
+             [base, blas.start as u32, blas.vertices as u32, 0],
+             [base, blas.root, ((blas.end() - blas.root as usize) / 3) as u32, 0])
+        }).collect()
+    }
+
+    pub(crate) fn encode_tess_transfer(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        resources: &crate::resources::FrameResources,
+        jobs: &[(MeshId, [u32; 4], [u32; 4])],
+    ) {
+        if jobs.is_empty() {
+            return;
+        }
+        self.tess_pipeline
+            .get_or_insert_with(|| gpu_tess::GpuTessTransfer::new(device))
+            .encode(device, encoder, resources, jobs);
     }
 
     /// TLAS leaf bounds are already conservative in the CPU fallback arena.

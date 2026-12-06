@@ -253,3 +253,20 @@ and post-build refit regions. CPU preparation timings remain separate.
 No timestamps are issued without TIMESTAMP_QUERY or with profiling off.
 These are delayed samples, not current-frame synchronization points.
 GPU validation is pending.
+
+## Experimental RT tessellation and texture displacement
+
+With Software triangles and `GRAPHON_RT_TESS=1`, RT uses the exact
+effective GPU tessellation vertex buffer selected by the rasterizer,
+including its proximity-dependent second stage. The CPU creates a flat
+subdivision only to reserve the BLAS topology; its section primitive ranges
+are multiplied by the effective factor squared. Conservative TLAS bounds
+include the displacement amplitude. GPU transfer repacks the raster vertex
+layout, then the existing BLAS refit/build runs before the first consumer.
+Pending/dynamic raster tessellation dispatches run in the upload encoder
+and the regular tessellation stage does not repeat them. Cached static
+geometry is reused; dynamic and active second-stage output changes refresh
+the RT scene. The path follows existing raster eligibility (built-in PBR,
+no skin or morph targets) and RT LOD0 selection. Arbitrary vertex shader
+and Shader Graph displacement are not yet supported. Allocation failure
+uses the existing proxy fallback. Compile and GPU validation are pending.

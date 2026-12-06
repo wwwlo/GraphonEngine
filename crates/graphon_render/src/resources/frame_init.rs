@@ -1211,6 +1211,7 @@ impl FrameResources {
             tess_params_buffer,
             tess_params_capacity: INITIAL_MESH_CAPACITY,
             tess_states: HashMap::new(),
+            tess_prepared_for_rt: false,
             occl_counters,
             occl_stats_buffer,
             occl_flags,
