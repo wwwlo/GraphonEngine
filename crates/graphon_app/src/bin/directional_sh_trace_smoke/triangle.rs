@@ -999,3 +999,207 @@ fn adaptive_fixture(
     assert_eq!(restored[top_quality][1], 0.0);
     println!("GPU BVH topology, exact posed bounds, adaptive indirect rebuild: PASS");
 }
+
+pub(super) fn sort_fixture(device: &Device, queue: &Queue) {
+    use graphon_render::raytracing::GpuBuildJob;
+    let radix = GpuBlasBuilder::new(device);
+    let bitonic = GpuBlasBuilder::with_bitonic(device, true);
+    let mut random = 0x9e3779b9u32;
+    let mut next = || {
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        random
+    };
+    for (count, equal) in [
+        (1, false),
+        (63, false),
+        (1023, false),
+        (1024, true),
+        (1025, false),
+        (8191, false),
+        (65537, false),
+        (262144, false),
+        (1000003, false),
+    ] {
+        let count = count as usize;
+        let estimated_bytes = (count * 5 + (count.div_ceil(4) * 2 - 1) * 3 + 1) as u64 * 16;
+        if estimated_bytes > u64::from(device.limits().max_storage_buffer_binding_size)
+            || estimated_bytes > device.limits().max_buffer_size
+        {
+            println!("BVH sort parity {count}: SKIP (adapter buffer limit)");
+            continue;
+        }
+        let mut slots = vec![[0.0f32; 4]; count * 5];
+        let mut ids: Vec<u32> = (0..count as u32).collect();
+        for i in (1..count).rev() {
+            ids.swap(i, next() as usize % (i + 1));
+        }
+        for (i, &id) in ids.iter().enumerate() {
+            let p = if equal {
+                [0.0, 0.0, 0.0, 0.0]
+            } else {
+                [
+                    (next() % 32) as f32,
+                    (next() % 32) as f32,
+                    (next() % 32) as f32,
+                    0.0,
+                ]
+            };
+            slots[i * 4] = p;
+            let ptr = (i * 4) as u32;
+            slots[count * 4 + i] = [ptr, ptr, ptr, id.wrapping_mul(0x9e3779b9)].map(f32::from_bits);
+        }
+        let leaves = count.div_ceil(4);
+        let nodes = leaves * 2 - 1;
+        slots.resize(count * 5 + nodes * 3 + 1, [0.0; 4]);
+        let job = GpuBuildJob {
+            scene: [0, (count * 5) as u32, (count * 4) as u32, count as u32],
+            nodes: nodes as u32,
+            instance_base: 0,
+            quality_slot: (count * 5 + nodes * 3) as u32,
+            force_rebuild: true,
+        };
+        let bytes: Vec<u8> = slots
+            .iter()
+            .flatten()
+            .flat_map(|x| x.to_ne_bytes())
+            .collect();
+        let arena = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("radix parity fixture"),
+            contents: &bytes,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+        });
+        let run = |builder: &GpuBlasBuilder| {
+            queue.write_buffer(&arena, 0, &bytes);
+            queue.submit([]);
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let start = std::time::Instant::now();
+            let mut encoder = device.create_command_encoder(&Default::default());
+            assert_eq!(
+                builder.encode(device, &mut encoder, &arena, &[job]).len(),
+                1
+            );
+            queue.submit([encoder.finish()]);
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            start.elapsed().as_secs_f64() * 1000.0
+        };
+        run(&bitonic);
+        run(&radix);
+        let mut old = [0.0; 3];
+        let mut new = [0.0; 3];
+        for i in 0..3 {
+            old[i] = run(&bitonic);
+            new[i] = run(&radix);
+        }
+        old.sort_by(f64::total_cmp);
+        new.sort_by(f64::total_cmp);
+        let actual = read_slots(device, queue, &arena);
+        run(&bitonic);
+        let reference = read_slots(device, queue, &arena);
+        let range = count * 4..count * 5 + nodes * 3;
+        assert!(
+            actual[range.clone()]
+                .iter()
+                .zip(&reference[range])
+                .all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)),
+            "radix vs bitonic mismatch at {count}"
+        );
+        if equal {
+            let sorted: Vec<_> = actual[count * 4..count * 5]
+                .iter()
+                .map(|x| x[3].to_bits())
+                .collect();
+            assert!(sorted.windows(2).all(|p| p[0] < p[1]));
+        }
+        println!("BVH sort parity {count}: PASS; bitonic {:.3} ms, auto {:.3} ms (median full GPU build + submit)",old[1],new[1]);
+    }
+    radix_tlas_fixture(device, queue, &radix, &bitonic);
+    println!("GPU radix sort and BVH parity: PASS");
+}
+
+fn radix_tlas_fixture(
+    device: &Device,
+    queue: &Queue,
+    radix: &GpuBlasBuilder,
+    bitonic: &GpuBlasBuilder,
+) {
+    use graphon_render::raytracing::GpuBuildJob;
+    let count = 2053usize;
+    let instance_base = 10usize;
+    let root = instance_base + count * 10;
+    let nodes = count * 2 - 1;
+    let transform = root + nodes * 3;
+    let quality = transform + count * 3;
+    let mut slots = vec![[0.0f32; 4]; quality + 1];
+    // One shared BLAS with a single primitive and exact point bounds.
+    slots[5] = [1, 1, 1, 0].map(f32::from_bits);
+    slots[6] = [0.0, 0.0, 0.0, f32::from_bits(u32::MAX)];
+    slots[7] = [0.0, 0.0, 0.0, f32::from_bits(5)];
+    slots[8] = [1u32, 0, 0, 0].map(f32::from_bits);
+    for i in 0..count {
+        let inst = instance_base + i * 10;
+        slots[inst + 4] = [6, 0, 1, i as u32].map(f32::from_bits);
+        let x = ((i * 73) % 17) as f32;
+        let y = ((i * 31) % 13) as f32;
+        let z = ((i * 11) % 7) as f32;
+        slots[transform + i * 3] = [1.0, 0.0, 0.0, x];
+        slots[transform + i * 3 + 1] = [0.0, 1.0, 0.0, y];
+        slots[transform + i * 3 + 2] = [0.0, 0.0, 1.0, z];
+    }
+    let bytes: Vec<_> = slots
+        .iter()
+        .flatten()
+        .flat_map(|x| x.to_ne_bytes())
+        .collect();
+    let arena = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("radix TLAS parity"),
+        contents: &bytes,
+        usage: wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_SRC
+            | wgpu::BufferUsages::COPY_DST,
+    });
+    let mut job = GpuBuildJob {
+        scene: [0, root as u32, u32::MAX, count as u32],
+        nodes: nodes as u32,
+        instance_base: instance_base as u32,
+        quality_slot: quality as u32,
+        force_rebuild: true,
+    };
+    let run = |builder: &GpuBlasBuilder, job: GpuBuildJob| {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        builder.encode(device, &mut encoder, &arena, &[job]);
+        queue.submit([encoder.finish()]);
+        read_slots(device, queue, &arena)
+    };
+    let expected = run(bitonic, job);
+    let actual = run(radix, job);
+    assert!(actual[root..transform]
+        .iter()
+        .zip(&expected[root..transform])
+        .all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
+    verify_gpu_tree(&actual, job);
+    job.force_rebuild = false;
+    let unchanged = run(radix, job);
+    assert_eq!(
+        unchanged[quality][1], 1.0,
+        "healthy large TLAS must not run radix passes"
+    );
+    assert!(actual[root..transform]
+        .iter()
+        .zip(&unchanged[root..transform])
+        .all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
+    let expired = [actual[quality][0], 63.0, 1.0, 0.0];
+    let bytes: Vec<_> = expired.into_iter().flat_map(f32::to_ne_bytes).collect();
+    queue.write_buffer(&arena, quality as u64 * 16, &bytes);
+    let renewed = run(radix, job);
+    assert_eq!(renewed[quality][1], 0.0);
+    verify_gpu_tree(&renewed, job);
+    assert!(actual[root..transform]
+        .iter()
+        .zip(&renewed[root..transform])
+        .all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
+    println!("Radix TLAS {count} instances: PASS (bitwise parity, GPU skip and rebuild)");
+}

@@ -12,17 +12,37 @@ pub struct GpuBuildJob {
     pub force_rebuild: bool,
 }
 
+const RADIX_THRESHOLD: u32 = 1024;
+const RADIX_PASSES: u32 = 16;
+fn radix_bytes(count: u32) -> u64 {
+    (u64::from(count) * 6 + 16 * (u64::from(count.div_ceil(64)) + 1)) * 4
+}
+
 pub(super) fn scratch_fits(count: usize, max_bytes: u64) -> bool {
-    count
-        .checked_next_power_of_two()
-        .and_then(|n| (n as u64).checked_mul(64))
-        .is_some_and(|bytes| bytes <= max_bytes)
+    let Ok(count) = u32::try_from(count) else {
+        return false;
+    };
+    let record_count = if count >= RADIX_THRESHOLD {
+        count
+    } else {
+        let Some(n) = count.checked_next_power_of_two() else {
+            return false;
+        };
+        n
+    };
+    u64::from(record_count) * 64 <= max_bytes
+        && (count < RADIX_THRESHOLD || radix_bytes(count) <= max_bytes)
 }
 
 pub struct GpuBlasBuilder {
     layout: wgpu::BindGroupLayout,
     schedule: wgpu::ComputePipeline,
     scratch: std::sync::Mutex<Option<wgpu::Buffer>>,
+    radix_scratch: std::sync::Mutex<Option<wgpu::Buffer>>,
+    radix_histogram: wgpu::ComputePipeline,
+    radix_prefix: wgpu::ComputePipeline,
+    radix_scatter: wgpu::ComputePipeline,
+    force_bitonic: bool,
     finalize: wgpu::ComputePipeline,
     refit_tlas: wgpu::ComputePipeline,
     save_quality: wgpu::ComputePipeline,
@@ -36,6 +56,11 @@ pub struct GpuBlasBuilder {
 
 impl GpuBlasBuilder {
     pub fn new(device: &wgpu::Device) -> Self {
+        Self::with_bitonic(device, false)
+    }
+
+    /// Legacy reference path for GPU parity and performance fixtures.
+    pub fn with_bitonic(device: &wgpu::Device, force_bitonic: bool) -> Self {
         let storage = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -51,6 +76,7 @@ impl GpuBlasBuilder {
             entries: &[
                 storage(0),
                 storage(1),
+                storage(4),
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -99,6 +125,11 @@ impl GpuBlasBuilder {
             layout,
             schedule,
             scratch: Default::default(),
+            radix_scratch: Default::default(),
+            radix_histogram: build("radix_histogram"),
+            radix_prefix: build("radix_prefix"),
+            radix_scatter: build("radix_scatter"),
+            force_bitonic,
             finalize: build("finalize_nodes"),
             refit_tlas: build("refit_tlas"),
             save_quality: build("save_quality"),
@@ -126,6 +157,7 @@ impl GpuBlasBuilder {
             * limits.min_uniform_buffer_offset_alignment;
         let mut built = Vec::new();
         let mut scratch_cache = self.scratch.lock().expect("BVH scratch lock");
+        let mut radix_cache = self.radix_scratch.lock().expect("BVH radix scratch lock");
         for job in jobs {
             let count = job.scene[3];
             if count == 0 {
@@ -135,14 +167,24 @@ impl GpuBlasBuilder {
             if is_tlas && job.nodes != count.saturating_mul(2).saturating_sub(1) {
                 continue;
             }
-            let record_count = count;
-            let Some(padded) = record_count.checked_next_power_of_two() else {
-                continue;
+            let use_radix = !self.force_bitonic
+                && count >= RADIX_THRESHOLD
+                && limits.max_compute_workgroups_per_dimension >= 16;
+            let padded = if use_radix {
+                count
+            } else {
+                let Some(p) = count.checked_next_power_of_two() else {
+                    continue;
+                };
+                p
             };
+            let radix_size = if use_radix { radix_bytes(count) } else { 4 };
             // WGSL Record: key, alignment padding, payload, two vec4 bounds.
             let scratch_size = u64::from(padded) * 64;
             if scratch_size > u64::from(limits.max_storage_buffer_binding_size)
                 || scratch_size > limits.max_buffer_size
+                || radix_size > u64::from(limits.max_storage_buffer_binding_size)
+                || radix_size > limits.max_buffer_size
             {
                 continue;
             }
@@ -158,25 +200,40 @@ impl GpuBlasBuilder {
                 }));
             }
             let scratch = scratch_cache.as_ref().expect("BVH scratch");
+            if radix_cache.as_ref().is_none_or(|b| b.size() < radix_size) {
+                *radix_cache = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("persistent BVH radix keys and histograms"),
+                    size: radix_size,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                }));
+            }
+            let radix = radix_cache.as_ref().expect("radix scratch");
             let mut stages = vec![
                 [padded, 0, 0, job.instance_base],
                 [padded, 0, 0, 0],
                 [padded, 0, 0, 0],
             ];
-            let mut k = 2;
-            while k <= padded {
-                let mut j = k / 2;
-                while j > 0 {
-                    stages.push([padded, k, j, 0]);
-                    j /= 2;
+            if use_radix {
+                for digit in 0..RADIX_PASSES {
+                    stages.push([padded, digit % 2, digit * 4, 0]);
                 }
-                if k == padded {
-                    break;
+            } else {
+                let mut k = 2;
+                while k <= padded {
+                    let mut j = k / 2;
+                    while j > 0 {
+                        stages.push([padded, k, j, 0]);
+                        j /= 2;
+                    }
+                    if k == padded {
+                        break;
+                    }
+                    k *= 2;
                 }
-                k *= 2;
             }
-            stages.push([padded, 0, 0, 0]);
-            stages.push([padded, 0, 0, job.nodes]);
+            stages.push([padded, u32::from(use_radix), 0, 0]);
+            stages.push([padded, u32::from(use_radix), 0, job.nodes]);
             stages.push([padded, 0, 0, job.nodes]); // finalize
             stages.push([padded, 0, 0, job.nodes]); // quality baseline
             let meta = [
@@ -210,6 +267,10 @@ impl GpuBlasBuilder {
                         resource: scratch.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: radix.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
                         binding: 2,
                         resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                             buffer: &uniform,
@@ -223,7 +284,7 @@ impl GpuBlasBuilder {
             // sets all counts to zero without a CPU readback or query stall.
             let args = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("GPU BVH indirect dispatch"),
-                size: 36,
+                size: 48,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
                 mapped_at_creation: false,
             });
@@ -263,6 +324,19 @@ impl GpuBlasBuilder {
                 pass.dispatch_workgroups(1, 1, 1);
             }
             for i in 0..stages.len() {
+                if use_radix && i >= 3 && i + 4 < stages.len() {
+                    for (pipeline, offset) in [
+                        (&self.radix_histogram, 0),
+                        (&self.radix_prefix, 36),
+                        (&self.radix_scatter, 0),
+                    ] {
+                        let mut pass = encoder.begin_compute_pass(&Default::default());
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, &group, &[i as u32 * stride]);
+                        pass.dispatch_workgroups_indirect(&args, offset);
+                    }
+                    continue;
+                }
                 let pipeline = if i == 0 {
                     &self.load
                 } else if i == 1 {

@@ -515,6 +515,7 @@ fn main() {
                 | "--lifecycle-only"
                 | "--pipelines-only"
                 | "--bvh-only"
+                | "--sort-only"
         )
     ));
     let fixtures_only = mode.as_deref() == Some("--fixtures-only");
@@ -559,6 +560,10 @@ fn main() {
         ..Default::default()
     }))
     .expect("GPU device");
+    if mode.as_deref() == Some("--sort-only") {
+        triangle::sort_fixture(&device, &queue);
+        return;
+    }
     let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
     let scene = SceneData::from_ges_str(SCENE, &reg).expect("smoke scene");
     let mut world = World::from_scene_in(&scene, &reg);

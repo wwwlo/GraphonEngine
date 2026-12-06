@@ -1,6 +1,6 @@
 // GPU Morton ordering and radix topology for a preallocated BLAS arena.
-// Each bitonic stage compares disjoint pairs, with a dispatch boundary
-// between stages. Padding records sort after every real primitive.
+// Small jobs use bitonic compare/swap. Larger jobs use stable parallel
+// radix histograms, prefix sums and compact-key scatter.
 // Bounds are used by TLAS records; BLAS records keep their primitive payload.
 struct Record { key: vec2u, tri: vec4u, lo: vec4f, hi: vec4f }
 const TLAS_BUILD: u32 = 0xffffffffu;
@@ -54,6 +54,7 @@ fn schedule_build(@builtin(local_invocation_index) lane:u32) {
         write_dispatch(0u,(params.stage.x+63u)/64u,rebuild);
         write_dispatch(3u,(params.build_info.x+63u)/64u,rebuild);
         write_dispatch(6u,1u,rebuild);
+        write_dispatch(9u,16u,rebuild);
     }
 }
 @compute @workgroup_size(64)
@@ -222,6 +223,121 @@ fn bitonic(@builtin(global_invocation_id) id: vec3u,
         records[j]=a;
     }
 }
+
+// Stable LSD radix sorting of (Morton, primitive ID), carrying the original
+// record index. Only compact keys move; the 64-byte bounds records stay put.
+// Each digit has a block-major histogram stored in digit-major order.
+@group(0) @binding(4) var<storage, read_write> radix: array<u32>;
+const RADIX_BINS:u32=16u;
+const RADIX_BLOCK:u32=64u;
+fn radix_blocks()->u32 {return (params.scene.w+63u)/64u;}
+fn histogram_base()->u32 {return params.scene.w*6u;}
+fn hist_address(digit:u32,block:u32)->u32 {
+    return histogram_base()+digit*(radix_blocks()+1u)+block;
+}
+fn radix_key(i:u32,side:u32)->vec3u {
+    let p=(side*params.scene.w+i)*3u;
+    return vec3u(radix[p],radix[p+1u],radix[p+2u]);
+}
+fn radix_write(i:u32,side:u32,key:vec3u) {
+    let p=(side*params.scene.w+i)*3u;
+    radix[p]=key.x;radix[p+1u]=key.y;radix[p+2u]=key.z;
+}
+fn radix_digit(key:vec3u)->u32 {
+    let shift=params.stage.z;
+    // LSD: all ID bits first, then all Morton bits.
+    return (select(key.y,key.x,shift>=32u)>>(shift&31u))&15u;
+}
+fn radix_input(i:u32)->vec3u {
+    if params.stage.z==0u {return vec3u(records[i].key,i);}
+    return radix_key(i,params.stage.y);
+}
+fn sorted_record(i:u32)->Record {
+    if params.stage.y==1u {return records[radix_key(i,0u).z];}
+    return records[i];
+}
+
+var<workgroup> histogram:array<atomic<u32>,16>;
+@compute @workgroup_size(64)
+fn radix_histogram(@builtin(workgroup_id) group:vec3u,
+                   @builtin(num_workgroups) grid:vec3u,
+                   @builtin(local_invocation_index) lane:u32) {
+    let block=group.x+group.y*grid.x;
+    if block>=radix_blocks(){return;}
+    if lane<RADIX_BINS {atomicStore(&histogram[lane],0u);}
+    workgroupBarrier();
+    let i=block*64u+lane;
+    if i<params.scene.w {atomicAdd(&histogram[radix_digit(radix_input(i))],1u);}
+    workgroupBarrier();
+    if lane<RADIX_BINS {radix[hist_address(lane,block)]=atomicLoad(&histogram[lane]);}
+}
+
+// Each digit owns one workgroup. Each lane scans a contiguous slice of
+// the block histogram; the 64 lane totals are scanned in shared memory.
+// This is linear work, independent of input distribution.
+var<workgroup> prefix:array<u32,64>;
+@compute @workgroup_size(64)
+fn radix_prefix(@builtin(workgroup_id) group:vec3u,
+                @builtin(local_invocation_index) lane:u32) {
+    let digit=group.x;
+    let blocks=radix_blocks();
+    let chunk=(blocks+63u)/64u;
+    let begin=min(lane*chunk,blocks);
+    let end=min(begin+chunk,blocks);
+    var total=0u;
+    for(var i=begin;i<end;i+=1u){total+=radix[hist_address(digit,i)];}
+    prefix[lane]=total;
+    workgroupBarrier();
+    for(var step=1u;step<64u;step*=2u){
+        var add=0u;
+        if lane>=step {add=prefix[lane-step];}
+        workgroupBarrier();
+        prefix[lane]+=add;
+        workgroupBarrier();
+    }
+    var running=prefix[lane]-total;
+    for(var i=begin;i<end;i+=1u){
+        let addr=hist_address(digit,i);
+        let n=radix[addr];radix[addr]=running;running+=n;
+    }
+    if lane==63u {radix[hist_address(digit,blocks)]=prefix[lane];}
+}
+
+// Two 32-bit lane masks per digit provide stable local rank in O(1).
+// Unlike atomicAdd ranks, this preserves input order for equal digits.
+var<workgroup> masks:array<atomic<u32>,32>;
+var<workgroup> digit_base:array<u32,16>;
+@compute @workgroup_size(64)
+fn radix_scatter(@builtin(workgroup_id) group:vec3u,
+                 @builtin(num_workgroups) grid:vec3u,
+                 @builtin(local_invocation_index) lane:u32) {
+    let block=group.x+group.y*grid.x;
+    let blocks=radix_blocks();
+    if block>=blocks{return;}
+    if lane<32u {atomicStore(&masks[lane],0u);}
+    if lane<16u {
+        var sum=0u;
+        for(var d=0u;d<lane;d+=1u){sum+=radix[hist_address(d,blocks)];}
+        digit_base[lane]=sum+radix[hist_address(lane,block)];
+    }
+    workgroupBarrier();
+    let i=block*64u+lane;
+    var key=vec3u(0u);
+    var digit=0u;
+    if i<params.scene.w {
+        key=radix_input(i);digit=radix_digit(key);
+        atomicOr(&masks[digit*2u+lane/32u],1u<<(lane&31u));
+    }
+    workgroupBarrier();
+    if i<params.scene.w {
+        let lower=(1u<<(lane&31u))-1u;
+        let lo=atomicLoad(&masks[digit*2u]);
+        let hi=atomicLoad(&masks[digit*2u+1u]);
+        let rank=select(countOneBits(lo&lower),countOneBits(lo)+countOneBits(hi&lower),lane>=32u);
+        radix_write(digit_base[digit]+rank,1u-params.stage.y,key);
+    }
+}
+
 // Leaf groups partition all sorted primitives. The host supplies capacity,
 // not the spatial split; preorder offsets follow from subtree leaf counts.
 fn leaf_begin(leaf:u32, leaves:u32)->u32 {
@@ -229,8 +345,8 @@ fn leaf_begin(leaf:u32, leaves:u32)->u32 {
     return leaf*(count/leaves)+min(leaf,count%leaves);
 }
 fn radix_split(first:u32,last:u32,leaves:u32,depth:u32)->u32 {
-    let a=records[leaf_begin(first,leaves)].key.x;
-    let b=records[leaf_begin(last-1u,leaves)].key.x;
+    let a=sorted_record(leaf_begin(first,leaves)).key.x;
+    let b=sorted_record(leaf_begin(last-1u,leaves)).key.x;
     var split=first+(last-first)/2u;
     if (a!=b) {
         let bit=1u<<(31u-countLeadingZeros(a^b));
@@ -238,7 +354,7 @@ fn radix_split(first:u32,last:u32,leaves:u32,depth:u32)->u32 {
         var high=last;
         while (low<high) {
             let mid=low+(high-low)/2u;
-            if ((records[leaf_begin(mid,leaves)].key.x & bit)==(a & bit)) { low=mid+1u; }
+            if ((sorted_record(leaf_begin(mid,leaves)).key.x & bit)==(a & bit)) { low=mid+1u; }
             else { high=mid; }
         }
         // Keep enough levels for either subtree under the traversal stack cap.
@@ -283,15 +399,16 @@ fn topology(@builtin(global_invocation_id) id:vec3u,
     if last-first==1u {
         let begin=leaf_begin(first,leaves);
         let end=leaf_begin(last,leaves);
-        lo=records[begin].lo.xyz;
-        hi=records[begin].hi.xyz;
+        lo=sorted_record(begin).lo.xyz;
+        hi=sorted_record(begin).hi.xyz;
         for(var i=begin;i<end;i+=1u) {
-            lo=min(lo,records[i].lo.xyz);
-            hi=max(hi,records[i].hi.xyz);
-            min_id=min(min_id,records[i].tri.w);
-            max_id=max(max_id,records[i].tri.w);
+            let record=sorted_record(i);
+            lo=min(lo,record.lo.xyz);
+            hi=max(hi,record.hi.xyz);
+            min_id=min(min_id,record.tri.w);
+            max_id=max(max_id,record.tri.w);
         }
-        if params.scene.z==TLAS_BUILD {start=records[first].tri.w;count=1u;}
+        if params.scene.z==TLAS_BUILD {start=sorted_record(first).tri.w;count=1u;}
     }
     arena[slot]=vec4f(lo,bitcast<f32>(escape));
     arena[slot+1u]=vec4f(hi,bitcast<f32>(start));
@@ -303,7 +420,7 @@ fn scatter(@builtin(global_invocation_id) id: vec3u,
            @builtin(num_workgroups) grid: vec3u) {
     let i=linear_id(id,grid);
     if params.scene.z==TLAS_BUILD || i>=params.scene.w { return; }
-    arena[params.scene.x+params.scene.z+i]=bitcast<vec4f>(records[i].tri);
+    arena[params.scene.x+params.scene.z+i]=bitcast<vec4f>(sorted_record(i).tri);
 }
 
 // One workgroup owns a tree. Only internal nodes are reduced; leaves already

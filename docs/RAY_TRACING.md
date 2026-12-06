@@ -242,7 +242,7 @@ Build order:
    Load actual posed triangle AABBs, reduce root bounds, calculate Morton
    keys, sort, scatter primitive records, emit preorder nodes and finalize
    parent bounds and primitive ID intervals. Scratch is retained and reused
-   by the builder. The bitonic sort is deliberately unchanged until stage 7.
+   by the builder. The sorting backend is described in Stage 7.
 4. Compute TLAS leaves from the posed BLAS, pruning section primitive-ID
    intervals and scanning partially covered leaves. Transform exact local
    section bounds into conservative world AABBs with a small outward pad.
@@ -587,3 +587,65 @@ register allocation, repeated operands and excess register pressure.
 ```powershell
 .\scripts\validate_rt.ps1 -Cases @('cpu','fixtures','hardware-query','native-lifecycle','native-cpu-lifecycle','lifecycle','gpu','native-gpu','software','native','proxy','bvh')
 ```
+
+## Stage 7: Parallel radix sort
+
+The GPU BVH builder selects stable LSD radix sorting for jobs with at least
+1024 records and retains bitonic compare/swap for smaller jobs. Both BLAS
+and TLAS use the same path, including runtime adaptive rebuilds and APV
+bake jobs that use GpuBlasBuilder. The reference Bitonic path is explicitly
+selectable in the GPU fixture.
+
+The ordered key is (30-bit Morton code, full 32-bit original primitive ID
+or instance arena offset). Sixteen four-bit digit passes process the ID
+first and then the Morton code; each pass uses three indirect dispatches:
+workgroup histograms, exclusive block-prefix scans, and stable scatter.
+The scatter computes local ranks using two 32-bit masks per digit and
+popcount, avoiding nondeterministic atomic allocation of ranks. Only
+12-byte keys (two key words and original record index) are ping-ponged;
+the existing 64-byte bounds records remain in place. Topology construction
+and primitive scatter consume the final sorted index array. There is no
+CPU readback or CPU topology generation in this sorting path.
+
+Radix jobs no longer require power-of-two record padding. The persistent
+auxiliary buffer uses 24 bytes per real record for ping-pong keys plus
+64 bytes per 64-record histogram block and 64 bytes for digit totals.
+The original record buffer is 64 bytes per real record. Thus at exact
+powers of two, combined scratch is larger than Bitonic, but just above
+powers of two the absence of padding saves memory. Each buffer is checked
+against the device binding and buffer limits. The GPU rebuild scheduler
+zeros all indirect dispatch counts when a healthy refit can be retained.
+
+Reproduce the numeric A/B and timing test on Windows:
+```powershell
+.\scripts\validate_rt.ps1 -Cases @('cpu','sort','bvh','fixtures','gpu','native-gpu')
+```
+The sort fixture uses shuffled full-width IDs, coincident centroids,
+repeated Morton codes, non-power-of-two input and partial workgroups.
+It compares primitive records and the entire BVH topology bitwise
+against Bitonic, and validates a multi-instance TLAS plus adaptive skip
+and rebuild. The large fixture is skipped only if the adapter cannot
+bind the required arena. The benchmark reports median of three warmed
+full builds including CPU encoding, submit and GPU completion, excluding
+upload, shader compilation and readback. It is not a GPU timestamp
+measurement of sort alone or a frame-rate benchmark.
+
+Initial RTX 4070 Ti / Vulkan 581.80 measurements (ms):
+| Records | Bitonic | Radix |
+| ---: | ---: | ---: |
+| 1,024 | 1.053 | 0.972 |
+| 1,025 | 1.603 | 0.998 |
+| 8,191 | 2.916 | 1.520 |
+| 65,537 | 8.746 | 4.921 |
+| 262,144 | 22.901 | 17.117 |
+
+The portable four-bit implementation does not require subgroup features.
+The per-digit prefix scan uses one workgroup with 64 contiguous chunks;
+very large jobs may benefit from a deeper hierarchical scan or
+subgroup-specific kernels. SAH/HLBVH, wide BVHs, and ray sorting are later
+stages and are not changed here.
+
+Final matrix: all 20 checks passed, including a 1,000,003-record A/B
+(113.647 ms Bitonic vs 67.853 ms Radix) and a 2,053-instance TLAS
+with bitwise parity, GPU skip and rebuild. See artifacts/rt-validation/
+2026-12-06_16-08-23-910/ on the test machine.
