@@ -492,6 +492,34 @@ fn build_topology() -> Topology {
             internal: false,
         },
         ResourceNode {
+            id: "gi_sh_0",
+            title: "GI SH L00 (opt-in)",
+            format: "RGBA16F",
+            size_hint: "¼ полный",
+            internal: true,
+        },
+        ResourceNode {
+            id: "gi_sh_y",
+            title: "GI SH L1 Y (opt-in)",
+            format: "RGBA16F",
+            size_hint: "¼ полный",
+            internal: true,
+        },
+        ResourceNode {
+            id: "gi_sh_z",
+            title: "GI SH L1 Z (opt-in)",
+            format: "RGBA16F",
+            size_hint: "¼ полный",
+            internal: true,
+        },
+        ResourceNode {
+            id: "gi_sh_x",
+            title: "GI SH L1 X (opt-in)",
+            format: "RGBA16F",
+            size_hint: "¼ полный",
+            internal: true,
+        },
+        ResourceNode {
             id: "gi_applied",
             title: "Сцена + GI",
             format: "RGBA16F",
@@ -1017,6 +1045,10 @@ fn build_topology() -> Topology {
         r(&mut topo, "gi_trace", res, EdgeKind::SameFrame);
     }
     w(&mut topo, "gi_trace", "gi");
+    // Optional outputs of the directional trace variant (no new stage).
+    for res in ["gi_sh_0", "gi_sh_y", "gi_sh_z", "gi_sh_x"] {
+        w(&mut topo, "gi_trace", res);
+    }
     for res in ["gi", "gbuffer0", "depth_merged", "ssao"] {
         r(&mut topo, "gi_apply", res, EdgeKind::SameFrame);
     }

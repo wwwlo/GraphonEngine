@@ -7,6 +7,7 @@
 //! вход тумана. BVH-фолбэк промахов и глубинная фильтрация апсемпла —
 //! фаза 4 (сейчас это честно зафиксировано в спеке).
 
+use crate::resources::directional_sh::DirectionalShSet;
 use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 
 // Webray-непрямое освещение (фаза 5e) живёт в отдельной ветке
@@ -21,16 +22,50 @@ pub fn run_trace(ctx: &mut FrameContext) {
     let stamp = ctx.gpu_stamp("gi trace");
     let parity = (ctx.frame_index % 2) as u32;
     let rt = &ctx.resources.rt;
-    fullscreen_draw(
-        ctx.encoder,
-        &ctx.resources,
-        "gi trace",
-        &ctx.resources.gi_trace_pipeline,
-        ctx.resources.gi_trace_group(parity),
-        &rt.gi,
-        CLEAR_BLACK,
-        stamp,
-    );
+    if let Some((sh, pipeline)) = rt
+        .directional_sh()
+        .and_then(|sh| sh.trace_pipeline().map(|pipeline| (sh, pipeline)))
+    {
+        let [l00, y, z, x] = sh
+            .set(DirectionalShSet::Current)
+            .attachments(wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+        let attachments = [
+            l00,
+            y,
+            z,
+            x,
+            Some(wgpu::RenderPassColorAttachment {
+                view: &rt.gi,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: CLEAR_BLACK,
+                    store: wgpu::StoreOp::Store,
+                },
+            }),
+        ];
+        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("gi trace directional"),
+            color_attachments: &attachments,
+            timestamp_writes: stamp,
+            ..Default::default()
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+        pass.set_bind_group(1, ctx.resources.gi_trace_group(parity), &[]);
+        pass.draw(0..3, 0..1);
+    } else {
+        fullscreen_draw(
+            ctx.encoder,
+            &ctx.resources,
+            "gi trace",
+            &ctx.resources.gi_trace_pipeline,
+            ctx.resources.gi_trace_group(parity),
+            &rt.gi,
+            CLEAR_BLACK,
+            stamp,
+        );
+    }
 
     // Временнóе накопление (accumulate_gi в gi_trace.wgsl): копия свежего
     // кадра в историю для блендинга следующего. ¼-разрешение — копия

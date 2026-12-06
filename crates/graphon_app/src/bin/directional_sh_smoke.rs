@@ -8,9 +8,11 @@ use glam::Vec3;
 const SHADER: &str = concat!(
     include_str!("../../../../shaders/spherical_harmonics.wgsl"),
     "\n",
+    include_str!("../../../../shaders/gi_sh_sampling.wgsl"),
+    "\n",
     include_str!("../../../graphon_render/tests/directional_sh_test.wgsl"),
 );
-const RESULT_COUNT: usize = 10;
+const RESULT_COUNT: usize = 14;
 const BUFFER_SIZE: u64 = (RESULT_COUNT * 16) as u64;
 
 fn main() {
@@ -117,6 +119,10 @@ fn main() {
         ("APV L2 to L1", apv_l1),
         ("linear SH blend", (color * PI).lerp(apv_l1, 0.25)),
         ("unclamped evaluation", color * -0.282095),
+        ("mixture PDF moments", Vec3::new(2.0, 1.0, 2.0 / 3.0)),
+        ("mixture basis and PDF", Vec3::ZERO),
+        ("hemisphere Lambert", color),
+        ("opposite hemisphere Lambert", Vec3::ZERO),
     ];
     for (i, (name, expected)) in expected.into_iter().enumerate() {
         let lane = &data[i * 16..(i + 1) * 16];

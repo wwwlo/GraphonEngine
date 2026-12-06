@@ -103,13 +103,28 @@ pub fn create_directional_sh_pipeline(
     entry: &str,
     layouts: &[Option<&BindGroupLayout>],
 ) -> RenderPipeline {
-    let targets: [_; GI_SH_COEFFICIENTS] = std::array::from_fn(|_| {
+    create_sh_pipeline(device, label, module, entry, layouts, None)
+}
+
+fn create_sh_pipeline(
+    device: &Device,
+    label: &str,
+    module: &wgpu::ShaderModule,
+    entry: &str,
+    layouts: &[Option<&BindGroupLayout>],
+    compatibility_format: Option<TextureFormat>,
+) -> RenderPipeline {
+    let target = |format| {
         Some(ColorTargetState {
-            format: GI_SH_FORMAT,
+            format,
             blend: None,
             write_mask: ColorWrites::ALL,
         })
-    });
+    };
+    let mut targets = vec![target(GI_SH_FORMAT); GI_SH_COEFFICIENTS];
+    if let Some(format) = compatibility_format {
+        targets.push(target(format));
+    }
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(&pipeline_layout(device, layouts)),
@@ -133,6 +148,7 @@ pub struct DirectionalShResources {
     sets: [ShCoefficientTargets; SH_SET_COUNT],
     copy_groups: [BindGroup; SH_SET_COUNT],
     copy_pipeline: RenderPipeline,
+    trace_pipeline: Option<RenderPipeline>,
 }
 
 impl DirectionalShResources {
@@ -189,7 +205,61 @@ impl DirectionalShResources {
             sets,
             copy_groups,
             copy_pipeline,
+            trace_pipeline: None,
         })
+    }
+
+    /// Trace writes four SH attachments and the existing RGB compatibility
+    /// target in one draw. No extra ray and no separate resolve pass.
+    pub(crate) fn ensure_trace_pipeline(
+        &mut self,
+        device: &Device,
+        frame_layout: &BindGroupLayout,
+        trace_layout: &BindGroupLayout,
+    ) -> Result<(), &'static str> {
+        if self.trace_pipeline.is_some() {
+            return Ok(());
+        }
+        let limits = device.limits();
+        // Both supported LightBuffer formats fit a conservative 8-byte
+        // attachment budget (including WebGPU's render-target byte accounting).
+        if limits.max_color_attachments < 5 || limits.max_color_attachment_bytes_per_sample < 40 {
+            return Err("Directional SH trace requires five MRT attachments / 40 bytes per sample");
+        }
+        let module = shader(
+            device,
+            "gi_trace directional",
+            include_str!("../../../../shaders/gi_trace.wgsl"),
+        );
+        self.trace_pipeline = Some(create_sh_pipeline(
+            device,
+            "gi trace directional",
+            &module,
+            "fs_gi_trace_directional",
+            &[Some(frame_layout), Some(trace_layout)],
+            Some(gbuffer_spec::light_buffer_format()),
+        ));
+        Ok(())
+    }
+
+    pub(crate) fn trace_pipeline(&self) -> Option<&RenderPipeline> {
+        self.trace_pipeline.as_ref()
+    }
+
+    pub(crate) fn readback_source(
+        &self,
+        label: &str,
+    ) -> Option<(Texture, TextureFormat, (u32, u32))> {
+        for set in DirectionalShSet::ALL {
+            if let Some(index) = set.labels().iter().position(|name| *name == label) {
+                return Some((
+                    self.set(set).textures()[index].clone(),
+                    GI_SH_FORMAT,
+                    self.size,
+                ));
+            }
+        }
+        None
     }
 
     pub fn size(&self) -> (u32, u32) {

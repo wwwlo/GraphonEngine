@@ -1,5 +1,5 @@
 // Test-only compute entry point; no engine frame bindings.
-@group(0) @binding(0) var<storage, read_write> results: array<vec4f, 10>;
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f, 14>;
 
 fn write_result(i: u32, v: vec3f) {
     results[i] = vec4f(v, 0.0);
@@ -46,4 +46,34 @@ fn cs_test() {
     var negative: ShL1Irradiance;
     negative.coeff[0] = -color;
     write_result(9u, sh_l1_evaluate(negative, normal));
+
+    // GPU evaluation of the actual mixed sampler. Midpoint stratification
+    // provides deterministic quadrature over its CDF, not random tolerance.
+    var moments = vec3f(0.0);
+    var hemi_sh: ShL1Radiance;
+    var errors = vec3f(0.0);
+    let hemisphere_normal = vec3f(0.0, 0.0, -1.0);
+    for (var k = 0u; k < 1024u; k++) {
+        let u = (f32(k) + 0.5) / 1024.0;
+        let phi = 2.399963 * f32(k);
+        let ray = gi_sh_hemisphere(hemisphere_normal, u, phi);
+        let z = dot(hemisphere_normal, ray.direction);
+        moments += vec3f(1.0, z, z * z) / (SH_PI * ray.pdf * 1024.0);
+        let projected = sh_l1_project(color, ray.direction, ray.pdf);
+        for (var i = 0u; i < 4u; i++) {
+            hemi_sh.coeff[i] += projected.coeff[i] / 1024.0;
+        }
+        // Include all six axial normals to exercise tangent basis poles.
+        for (var i = 0u; i < 6u; i++) {
+            let r = gi_sh_hemisphere(axes[i], u, phi);
+            let cosine = dot(axes[i], r.direction);
+            errors = max(errors, vec3f(abs(length(r.direction) - 1.0),
+                max(-cosine, 0.0), abs(r.pdf * SH_PI - (0.25 + 0.5 * cosine))));
+        }
+    }
+    write_result(10u, moments);
+    write_result(11u, errors);
+    let hemi_e = sh_l1_convolve_cosine(hemi_sh);
+    write_result(12u, sh_l1_evaluate(hemi_e, hemisphere_normal) / SH_PI);
+    write_result(13u, sh_l1_evaluate(hemi_e, -hemisphere_normal) / SH_PI);
 }

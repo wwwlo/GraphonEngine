@@ -279,6 +279,19 @@ impl RenderTargets {
         self.directional_sh.as_ref()
     }
 
+    pub(crate) fn ensure_directional_sh_trace(
+        &mut self,
+        device: &Device,
+        frame_layout: &BindGroupLayout,
+        trace_layout: &BindGroupLayout,
+    ) -> Result<(), &'static str> {
+        self.ensure_directional_sh(device)?;
+        self.directional_sh
+            .as_mut()
+            .expect("SH resources initialized")
+            .ensure_trace_pipeline(device, frame_layout, trace_layout)
+    }
+
     /// Drop GPU allocations on mode disable. Re-enable starts with invalid history.
     pub fn release_directional_sh(&mut self) {
         self.directional_sh = None;
@@ -291,6 +304,7 @@ impl RenderTargets {
             .iter()
             .find(|(l, ..)| l == label)
             .map(|(_, t, f, s)| (t.clone(), *f, *s))
+            .or_else(|| self.directional_sh.as_ref()?.readback_source(label))
     }
 
     pub(crate) fn new(

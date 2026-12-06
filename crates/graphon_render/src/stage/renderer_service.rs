@@ -56,6 +56,7 @@ pub struct Renderer {
     pub(crate) stages: Vec<Stage>,
     pub(crate) resources: FrameResources,
     pub(crate) frame_index: u64,
+    directional_sh_requested: bool,
     pub(crate) warned_instances: bool,
     /// Активные грани точечных теней кадра (38d): selection × 6 граней.
     pub(crate) shadow_point_faces: usize,
@@ -354,6 +355,8 @@ impl Renderer {
             probe_bake: None,
             probe_baked_uploaded: [None; crate::snapshot::MAX_REFLECTION_PROBES],
             frame_index: 0,
+            directional_sh_requested: std::env::var("GRAPHON_GI_DIRECTIONAL_SH").as_deref()
+                == Ok("1"),
             warned_instances: false,
             lod_state: std::collections::HashMap::new(),
             prev_models: std::collections::HashMap::new(),
@@ -771,6 +774,12 @@ impl Renderer {
             .to_vec();
         staging.unmap();
         Ok(data)
+    }
+
+    /// Experimental stage-3 toggle; UI/settings integration is stage 9.
+    /// The actual resource lifecycle is decided during frame preparation.
+    pub fn set_directional_sh_enabled(&mut self, enabled: bool) {
+        self.directional_sh_requested = enabled;
     }
 
     /// Ручка таргета для readback-миниатюры панели «Конвейер» (RG-d):
@@ -1392,6 +1401,47 @@ impl Renderer {
             .unwrap_or(snapshot.normals_mode);
         self.resources
             .ensure_gbuffer_normals_mode(device, normals_mode);
+        // Keep legacy ray-debug views, APV and Webray on their original path.
+        // Allocation/pipeline compilation happens before any parallel encoders.
+        let was_directional = self
+            .resources
+            .rt
+            .directional_sh()
+            .is_some_and(|sh| sh.trace_pipeline().is_some());
+        let want_directional = self.directional_sh_requested
+            && snapshot.gi_enabled
+            && !snapshot.probe_gi
+            && !snapshot.indirect_enabled
+            && !matches!(
+                snapshot.debug_view,
+                crate::DebugView::GiHits
+                    | crate::DebugView::GiRays
+                    | crate::DebugView::GiScene
+                    | crate::DebugView::GiProxy
+                    | crate::DebugView::PathTrace
+            );
+        if want_directional {
+            if let Err(error) = self.resources.rt.ensure_directional_sh_trace(
+                device,
+                &self.resources.bgl_frame,
+                &self.resources.bgl_gi_trace,
+            ) {
+                log::warn!("Directional SH GI disabled: {error}");
+                self.directional_sh_requested = false;
+                self.resources.rt.release_directional_sh();
+            }
+        } else {
+            self.resources.rt.release_directional_sh();
+        }
+        let directional = self
+            .resources
+            .rt
+            .directional_sh()
+            .is_some_and(|sh| sh.trace_pipeline().is_some());
+        if was_directional != directional {
+            // Do not mix RGB samples from two different sampling domains.
+            self.gi_prev_key = None;
+        }
         // Native async compute: общие shared-таргеты обязаны быть
         // инициализированы ДО энкода compute CB, иначе compute-submit несёт
         // init-action и core требует graphics render-pass clear. Поколение

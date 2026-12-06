@@ -196,7 +196,7 @@ mod tests {
     #[test]
     fn wgsl_shaders_parse() {
         let sh_test = resources::resolve_imports(concat!(
-            "#import \"spherical_harmonics.wgsl\"\n",
+            "#import \"spherical_harmonics.wgsl\"\n#import \"gi_sh_sampling.wgsl\"\n",
             include_str!("../tests/directional_sh_test.wgsl"),
         ));
         let module = naga::front::wgsl::parse_str(&sh_test)

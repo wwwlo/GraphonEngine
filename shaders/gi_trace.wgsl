@@ -28,6 +28,8 @@
 #import "proxies.wgsl"
 #import "proxy_shading.wgsl"
 #import "probes.wgsl"
+#import "gi_sh_mrt.wgsl"
+#import "gi_sh_sampling.wgsl"
 
 // Огни и прокси-шейдинг (ProxyHit/hit_proxies/proxy_direct_light) живут в
 // proxy_shading.wgsl — общий модуль с SSR-фолбэком (план отражений Этап 3).
@@ -175,7 +177,7 @@ fn march_screen(p_view: vec3f, dir_view: vec3f) -> TraceHit {
 // Косинус-семплинг полусферы вокруг нормали. Зерно — от МИРОВОЙ позиции
 // (те же плоскости, что в SSAO), фаза вращается золотым углом со временем —
 // TAA усредняет.
-fn hemisphere_direction(n_world: vec3f, p_view: vec3f) -> vec3f {
+fn hemisphere_random(p_view: vec3f) -> vec2f {
     let world = (frame.inv_view * vec4f(p_view, 1.0)).xyz;
     let u1 = hash12(vec2f(
         dot(world, vec3f(0.9873, 0.1618, 0.5492)),
@@ -185,8 +187,13 @@ fn hemisphere_direction(n_world: vec3f, p_view: vec3f) -> vec3f {
         dot(world, vec3f(0.3998, 0.8341, 0.2743)),
         dot(world, vec3f(0.9873, 0.1618, 0.5492)),
     ) + vec2f(frame.params.x * 3.0, frame.params.x * 5.0));
-    let r = sqrt(u1);
-    let phi = 6.2831853 * u2 + 2.399963 * frame.params.x;
+    return vec2f(u1, u2);
+}
+
+fn hemisphere_direction(n_world: vec3f, p_view: vec3f) -> vec3f {
+    let u = hemisphere_random(p_view);
+    let r = sqrt(u.x);
+    let phi = 6.2831853 * u.y + 2.399963 * frame.params.x;
     let up = select(vec3f(0.0, 0.0, 1.0), vec3f(1.0, 0.0, 0.0), abs(n_world.y) > 0.9);
     let tangent = normalize(cross(up, n_world));
     let bitangent = cross(n_world, tangent);
@@ -276,6 +283,36 @@ fn hit_viz(hit: TraceHit) -> vec3f {
     return vec3f(0.3, 0.05, 0.05);
 }
 
+struct GiRayResult {
+    hit: TraceHit,
+    radiance: vec3f,
+}
+
+// Shared screen -> BVH proxy -> sky transport, used by both trace variants.
+fn trace_gi_ray(p_view: vec3f, n_world: vec3f, dir: vec3f) -> GiRayResult {
+    let dir_view = normalize((frame.view * vec4f(dir, 0.0)).xyz);
+
+    // Экранный марш; промах — физическая подсветка прокси-попадания
+    // (зеркало pathtrace.wgsl), и только полный промах — небо.
+    var hit = march_screen(p_view, dir_view);
+    var raw_radiance = sky_radiance(dir, 0.0);
+    if (hit.uv.x >= 0.0) {
+        hit.source = HIT_SCREEN;
+        raw_radiance = textureSampleLevel(scene, linear_sampler, hit.uv, 0).rgb
+            * edge_fade(hit.uv, EDGE_FADE);
+    } else {
+        let ro = (frame.inv_view * vec4f(p_view, 1.0)).xyz + n_world * 0.01;
+        let rd = normalize((frame.inv_view * vec4f(dir_view, 0.0)).xyz);
+        let proxy = hit_proxies(ro, rd);
+        if (proxy.t > 0.0) {
+            hit.source = HIT_PROXY;
+            hit.dist = proxy.t;
+            raw_radiance = proxy_direct_light(proxy, ro + rd * proxy.t);
+        }
+    }
+    return GiRayResult(hit, raw_radiance);
+}
+
 @fragment
 fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
     let full_uv = in.uv;
@@ -317,26 +354,9 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
     }
 
     let dir = hemisphere_direction(n_world, p_view);
-    let dir_view = normalize((frame.view * vec4f(dir, 0.0)).xyz);
-
-    // Экранный марш; промах — физическая подсветка прокси-попадания
-    // (зеркало pathtrace.wgsl), и только полный промах — небо.
-    var hit = march_screen(p_view, dir_view);
-    var raw_radiance = sky_radiance(dir, 0.0);
-    if (hit.uv.x >= 0.0) {
-        hit.source = HIT_SCREEN;
-        raw_radiance = textureSampleLevel(scene, linear_sampler, hit.uv, 0).rgb
-            * edge_fade(hit.uv, EDGE_FADE);
-    } else {
-        let ro = (frame.inv_view * vec4f(p_view, 1.0)).xyz + n_world * 0.01;
-        let rd = normalize((frame.inv_view * vec4f(dir_view, 0.0)).xyz);
-        let proxy = hit_proxies(ro, rd);
-        if (proxy.t > 0.0) {
-            hit.source = HIT_PROXY;
-            hit.dist = proxy.t;
-            raw_radiance = proxy_direct_light(proxy, ro + rd * proxy.t);
-        }
-    }
+    let ray = trace_gi_ray(p_view, n_world, dir);
+    let hit = ray.hit;
+    let raw_radiance = ray.radiance;
 
     // Расширенный дебаг: визуализация вместо радианса (w = 0 — в историю
     // не попадает; смена debug-вью в любом случае меняет ключ сброса).
@@ -360,4 +380,104 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
         return vec4f(0.0);
     }
     return vec4f(accumulate_gi(full_uv, out), 1.0);
+}
+
+// Directional stage 3: sample a geometric hemisphere reconstructed from
+// depth, rather than a normal-map-perturbed hemisphere. Choose the closer
+// depth neighbour on each axis; reject background and discontinuities.
+struct GiDepthDelta {
+    delta: vec3f,
+    valid: bool,
+}
+
+fn gi_depth_delta(pixel: vec2i, offset: vec2i, center: vec3f, dims: vec2i) -> GiDepthDelta {
+    let p = pixel + offset;
+    if any(p < vec2i(0)) || any(p >= dims) {
+        return GiDepthDelta(vec3f(0.0), false);
+    }
+    let depth = textureLoad(g_depth, p, 0);
+    if depth >= 1.0 {
+        return GiDepthDelta(vec3f(0.0), false);
+    }
+    let uv = (vec2f(p) + 0.5) / vec2f(dims);
+    let delta = view_pos(uv, depth) - center;
+    let valid = all(abs(delta) < vec3f(1.0e20))
+        && abs(delta.z) <= max(0.02, abs(center.z) * 0.1);
+    return GiDepthDelta(delta, valid);
+}
+
+fn gi_depth_axis(pixel: vec2i, axis: vec2i, center: vec3f, dims: vec2i) -> GiDepthDelta {
+    let a = gi_depth_delta(pixel, axis, center, dims);
+    let b = gi_depth_delta(pixel, -axis, center, dims);
+    if a.valid && (!b.valid || abs(a.delta.z) <= abs(b.delta.z)) {
+        return a;
+    }
+    return GiDepthDelta(-b.delta, b.valid);
+}
+
+fn gi_geometric_normal(pixel: vec2i, center: vec3f, dims: vec2i, shading: vec3f) -> vec3f {
+    let dx = gi_depth_axis(pixel, vec2i(1, 0), center, dims);
+    let dy = gi_depth_axis(pixel, vec2i(0, 1), center, dims);
+    let normal = cross(dx.delta, dy.delta);
+    let norm2 = dot(normal, normal);
+    if !dx.valid || !dy.valid || !(norm2 > 1e-20 && norm2 < 1e30) {
+        return shading;
+    }
+    let world = normalize((frame.inv_view * vec4f(normal * inverseSqrt(norm2), 0.0)).xyz);
+    return select(world, -world, dot(world, shading) < 0.0);
+}
+
+// A fifth output keeps existing RGB readers alive without a second ray or
+// SH truncation in the compatibility path. The four SH outputs are raw
+// single-sample cosine-convolved E coefficients, not temporal averages.
+struct GiDirectionalTraceOut {
+    @location(0) l00: vec4f,
+    @location(1) l1_y: vec4f,
+    @location(2) l1_z: vec4f,
+    @location(3) l1_x: vec4f,
+    @location(4) rgb: vec4f,
+}
+
+@fragment
+fn fs_gi_trace_directional(in: VsOut) -> GiDirectionalTraceOut {
+    var result: GiDirectionalTraceOut;
+    if frame.post.z < 0.5 || frame.gi_accum.z > 0.5 {
+        return result;
+    }
+    let dims = vec2i(textureDimensions(g_depth));
+    let pixel = clamp(vec2i(in.uv * vec2f(dims)), vec2i(0), dims - 1);
+    let depth = textureLoad(g_depth, pixel, 0);
+    if depth >= 1.0 {
+        return result;
+    }
+    let uv = (vec2f(pixel) + 0.5) / vec2f(dims);
+    let p_view = view_pos(uv, depth);
+    let shading = g1_normal_world(textureLoad(g_normal_rough, pixel, 0));
+    if !(all(abs(shading) <= vec3f(1.01)) && all(abs(p_view) < vec3f(1e20))) {
+        return result;
+    }
+    let geometric = gi_geometric_normal(pixel, p_view, dims, shading);
+    let u = hemisphere_random(p_view);
+    let sample = gi_sh_hemisphere(geometric, u.x, 6.2831853 * u.y + 2.399963 * frame.params.x);
+    if !(sample.pdf > 0.0 && all(abs(sample.direction) <= vec3f(1.01))) {
+        return result;
+    }
+    let traced = trace_gi_ray(p_view, geometric, sample.direction);
+    if !all(abs(traced.radiance) < vec3f(1.0e30)) {
+        return result;
+    }
+    let radiance = knee(max(traced.radiance, vec3f(0.0)));
+    let sh = sh_l1_convolve_cosine(sh_l1_project(radiance, sample.direction, sample.pdf));
+    // The mixture PDF and knee bound every coefficient well below FP16 max.
+    // Confidence at this stage indicates valid sample, not hit reliability.
+    let packed = gi_sh_pack(sh, 1.0, 1.0);
+    result.l00 = packed.l00;
+    result.l1_y = packed.l1_y;
+    result.l1_z = packed.l1_z;
+    result.l1_x = packed.l1_x;
+    // Unbiased Lambert estimator over the sampled hemisphere, same units
+    // as legacy rt.gi (E/pi). SH evaluation for PBR arrives in stage 6.
+    let rgb = radiance * (max(dot(shading, sample.direction), 0.0) / (SH_PI * sample.pdf));
+    result.rgb = vec4f(accumulate_gi(in.uv, rgb), 1.0);
+    return result;
 }

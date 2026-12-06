@@ -684,3 +684,42 @@ RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC | COPY_DST. RGB хранит
 порядок, уникальные имена и Naga validation);
 `cargo run -p graphon_app --bin directional_sh_targets_smoke` (GPU:
 FP16 signed MRT, metadata, copy, clear, resize и disable/re-enable).
+
+
+## Directional SH GI — этап 3 (однолучевая трассировка)
+
+Экспериментальный режим: `GRAPHON_GI_DIRECTIONAL_SH=1` до создания
+Renderer, либо `Renderer::set_directional_sh_enabled(true)`.
+Он применяется только к SSRTGI (не APV, Webray, Off или PathTrace);
+`GiHits/GiRays/GiScene/GiProxy` остаются на старом пути. При отключении
+SH-ресурсы освобождаются, RGB-история сбрасывается при переходе между
+режимами. Существующие проектные настройки/ассеты не меняются.
+
+- `gi_trace.wgsl::trace_gi_ray` — общий транспорт screen → BVH proxy → sky,
+  включая существующий радианс сцены с SSR, emissive и мягкое колено.
+- `fs_gi_trace_directional` восстанавливает приближённую геометрическую
+  нормаль по ближайшим depth-соседям в view-space, ориентирует её по
+  shading normal. На невалидных/разрывных соседях — shading fallback.
+  Это экранная оценка геометрической нормали, не отдельный GBuffer.
+- `gi_sh_sampling.wgsl`: 50% uniform + 50% cosine, одна инверсия CDF
+  z=(sqrt(1+8u)-1)/2, PDF=(0.25+0.5z)/π; направление в world-space.
+  PDF ограничена снизу, RGB-радианс конечен и ограничен knee. Проекция
+  L(w)Y(w)/pdf(w) и свёртка с cosine дают E-коэффициенты из одного луча.
+  Поле продолжено нулём за пределами выбранной полусферы.
+- MRT locations 0..3 = L00,Y,Z,X (RGBA16F); sample count=1, confidence=1
+  для валидного луча, 0 для неба/невалидного. Confidence здесь только
+  индикатор валидности, не оценка надёжности транспорта.
+- MRT location 4 = прежний RGB `rt.gi` (E/π): из того же луча
+  L × max(dot(shading_normal,w),0)/(π×pdf). Старый RGB temporal путь
+  сохраняется. `gi_apply` и SG Sample Screen GI работают с этим RGB.
+  Требуется 5 color attachments и консервативный лимит 40 Б/сэмпель;
+  при недостатке лимитов — legacy RGB. Нет второго марча или resolve.
+- Current SH перезаписывается каждый кадр. History/Filtered пока
+  не заполняются, SH temporal/filter — этапы 4–5; PBR-оценка SH по
+  произвольной нормали — этап 6. Поэтому экспериментальный режим
+  пока не демонстрирует финальное направленное освещение.
+
+Проверки: `directional_sh_smoke` (аналитические интегралы PDF, базис
+шести осей, полусфера), `directional_sh_trace_smoke` (полный кадр,
+readback четырёх SH-таргетов, signed FP16, отношение полос, смена фазы,
+legacy debug и Off), `directional_sh_targets_smoke` (ресурсы).

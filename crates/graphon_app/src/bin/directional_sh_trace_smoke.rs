@@ -1,0 +1,259 @@
+//! Stage 3 smoke: render a real scene through the directional GI stage,
+//! inspect all four signed SH render targets, and verify mode switching.
+//! Run: cargo run -p graphon_app --bin directional_sh_trace_smoke
+
+use glam::Vec3;
+use graphon_app::asset_ids::{AssetRegistry, ASSETS_ROOT};
+use graphon_app::scene::SceneData;
+use graphon_app::world::{GiMode, World};
+use graphon_render::{DebugView, Renderer};
+use wgpu::{Device, Queue, Texture};
+
+const SIZE: (u32, u32) = (320, 192);
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
+const LABELS: [&str; 4] = ["gi_sh_0", "gi_sh_y", "gi_sh_z", "gi_sh_x"];
+const SCENE: &str = r#"
+scene:
+  version: 1
+  name: Directional SH smoke
+settings:
+  camera:
+    orbit_radius: 8.0
+    height: 3.0
+    target: [0.0, 0.6, 0.0]
+  sun:
+    dir: [0.5, 0.9, 0.2]
+    color: [1.0, 1.0, 1.0]
+    intensity: 0.0
+  ambient:
+    sky: [0.01, 0.012, 0.02]
+    sky_gain: 1.0
+    ground: [0.006, 0.004, 0.003]
+    ground_gain: 1.0
+nodes:
+- id: 1
+  name: Floor
+  kind: mesh
+  transform:
+    scale: [10.0, 1.0, 10.0]
+  mesh:
+    source:
+      path: procedural:plane
+    material:
+      albedo: [0.75, 0.73, 0.7]
+      roughness: 0.9
+      metalness: 0.0
+- id: 2
+  name: Red cube
+  kind: mesh
+  transform:
+    pos: [0.0, 0.5, 0.0]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.85, 0.4, 0.3]
+      roughness: 0.7
+      metalness: 0.0
+- id: 3
+  name: Light
+  kind: light
+  transform:
+    pos: [1.8, 3.2, 0.0]
+  light:
+    color: [1.0, 0.95, 0.85]
+    intensity: 12.0
+    radius: 9.0
+"#;
+
+// Read RGBA16Float without another dependency. Explicitly retain Inf/NaN.
+fn half(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exponent = ((bits >> 10) & 31) as i32;
+    let mantissa = (bits & 1023) as f32;
+    match exponent {
+        0 => sign * mantissa * 2.0_f32.powi(-24),
+        31 if mantissa == 0.0 => sign * f32::INFINITY,
+        31 => f32::NAN,
+        _ => sign * (1.0 + mantissa / 1024.0) * 2.0_f32.powi(exponent - 15),
+    }
+}
+
+fn read_half(device: &Device, queue: &Queue, tex: &Texture) -> Vec<[f32; 4]> {
+    assert_eq!(tex.format(), wgpu::TextureFormat::Rgba16Float);
+    let (width, height) = (tex.width(), tex.height());
+    let row = (width * 8).div_ceil(256) * 256;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("directional SH trace readback"),
+        size: u64::from(row) * u64::from(height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        tex.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: Some(height),
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("GPU poll");
+    rx.recv().unwrap().unwrap();
+    let data = buffer.slice(..).get_mapped_range().unwrap();
+    let mut out = Vec::with_capacity((width * height) as usize);
+    for line in data.chunks_exact(row as usize) {
+        for pixel in line[..width as usize * 8].chunks_exact(8) {
+            out.push(std::array::from_fn(|i| {
+                half(u16::from_ne_bytes([pixel[i * 2], pixel[i * 2 + 1]]))
+            }));
+        }
+    }
+    drop(data);
+    buffer.unmap();
+    out
+}
+
+fn read_sh(device: &Device, queue: &Queue, renderer: &Renderer) -> [Vec<[f32; 4]>; 4] {
+    LABELS.map(|label| {
+        let (tex, format, size) = renderer.readback_source(label).expect(label);
+        assert_eq!(format, wgpu::TextureFormat::Rgba16Float);
+        assert_eq!(size, (SIZE.0 / 4, SIZE.1 / 4));
+        read_half(device, queue, &tex)
+    })
+}
+
+fn check_sh(planes: &[Vec<[f32; 4]>; 4]) {
+    let mut valid = 0;
+    let mut invalid = 0;
+    let mut signed = 0;
+    let mut tested = 0;
+    for i in 0..planes[0].len() {
+        let c = planes.each_ref().map(|p| p[i]);
+        assert!(c.iter().flatten().all(|v| v.is_finite()));
+        if c[0][3] == 0.0 {
+            assert!(c.iter().flatten().all(|v| *v == 0.0));
+            invalid += 1;
+            continue;
+        }
+        valid += 1;
+        assert_eq!([c[0][3], c[1][3], c[2][3], c[3][3]], [1.0, 1.0, 0.0, 0.0]);
+        assert!(c[0][..3].iter().all(|v| *v >= 0.0));
+        if c[1..].iter().any(|v| v[..3].iter().any(|x| *x < 0.0)) {
+            signed += 1;
+        }
+        // A single ray contributes to ALL bands. For nonblack channels,
+        // ||L1||/L00 = (2/3)*Y1/Y00, independent of radiance and PDF.
+        for channel in 0..3 {
+            if c[0][channel] > 0.01 {
+                let ratio =
+                    Vec3::new(c[3][channel], c[1][channel], c[2][channel]).length() / c[0][channel];
+                assert!(
+                    (ratio - 1.1547).abs() < 0.004,
+                    "invalid SH sample ratio {ratio}"
+                );
+                tested += 1;
+            }
+        }
+    }
+    assert!(
+        valid > 100 && invalid > 0 && signed > 20 && tested > 100,
+        "valid={valid}, invalid={invalid}, signed={signed}, tested={tested}"
+    );
+    println!("SH samples: valid={valid}, background={invalid}, signed={signed}, projected RGB channels={tested}");
+}
+
+fn main() {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .expect("GPU adapter");
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("directional SH trace smoke"),
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .expect("GPU device");
+    let mut renderer = Renderer::new(&device, FORMAT, SIZE, 1.0);
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("SH trace smoke output"),
+        size: wgpu::Extent3d {
+            width: SIZE.0,
+            height: SIZE.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
+    let scene = SceneData::from_ges_str(SCENE, &reg).expect("smoke scene");
+    let mut world = World::from_scene_in(&scene, &reg);
+    world.sun.intensity = 0.0;
+    world.shadows_enabled = false;
+    world.gi_mode = GiMode::Ssrtgi;
+    world.gi_accum_enabled = false;
+    world.set_free_camera(Vec3::new(-4.5, 2.6, 4.2), Vec3::new(0.0, 0.6, -0.3));
+    let render = |renderer: &mut Renderer, world: &World, debug: DebugView| {
+        let mut snapshot = world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 80.0);
+        snapshot.debug_view = debug;
+        queue.submit([renderer.render(&device, &queue, &snapshot, &view, SIZE, false)]);
+    };
+    renderer.set_directional_sh_enabled(false);
+    render(&mut renderer, &world, DebugView::Final);
+    assert!(renderer.readback_source(LABELS[0]).is_none());
+    renderer.set_directional_sh_enabled(true);
+    world.time_s = 0.25;
+    render(&mut renderer, &world, DebugView::Final);
+    let first = read_sh(&device, &queue, &renderer);
+    check_sh(&first);
+    let (rgb, _, _) = renderer.readback_source("gi irradiance").unwrap();
+    let rgb = read_half(&device, &queue, &rgb);
+    assert!(rgb.iter().flatten().all(|v| v.is_finite()));
+    assert!(rgb.iter().any(|p| p[..3].iter().any(|v| *v > 0.01)));
+    world.time_s = 0.75;
+    render(&mut renderer, &world, DebugView::Final);
+    let second = read_sh(&device, &queue, &renderer);
+    check_sh(&second);
+    assert_ne!(first, second, "directions must change with time");
+    // Stage 3 must not pretend to have temporal history or filtering yet.
+    for label in ["gi_sh_history_0", "gi_sh_filtered_0"] {
+        let (tex, _, _) = renderer.readback_source(label).unwrap();
+        assert!(read_half(&device, &queue, &tex)
+            .iter()
+            .flatten()
+            .all(|v| *v == 0.0));
+    }
+    render(&mut renderer, &world, DebugView::GiHits);
+    assert!(
+        renderer.readback_source(LABELS[0]).is_none(),
+        "legacy ray debug"
+    );
+    render(&mut renderer, &world, DebugView::Final);
+    check_sh(&read_sh(&device, &queue, &renderer));
+    world.gi_mode = GiMode::Off;
+    render(&mut renderer, &world, DebugView::Final);
+    assert!(renderer.readback_source(LABELS[0]).is_none(), "GI off");
+    println!("Directional SH trace GPU smoke: PASS");
+}
