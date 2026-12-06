@@ -218,3 +218,16 @@ spatial enabled: proxy trace 0.2121 ms; triangle before section pruning
 253.1119 ms; triangle after pruning 4.0173 ms (63x improvement). Total
 timed GPU frame: 7.8362 ms proxy vs 10.6627 ms triangle. These are
 benchmark timings, not live-editor FPS or a guarantee for other hardware.
+
+## Experimental static GPU BLAS and TLAS topology
+
+Set `GRAPHON_GPU_BVH=1` with Software triangles selected to enable
+GPU Morton builds for uploaded static BLAS as well as dynamic BLAS,
+and GPU topology construction for TLAS on scene updates. The TLAS
+builder copies conservative leaf bounds from the uploaded fallback tree,
+sorts by Morton code and instance pointer, then emits preorder nodes,
+escape links and subtree bounds. CPU layout/allocation and a valid fallback
+remain available when scratch capacity is exceeded. The TLAS subtree
+reduction is O(N log N) work for balanced trees; large-scene performance
+and GPU regression tests must be confirmed before changing the default.
+The direct GPU query fixture includes the new TLAS build job.

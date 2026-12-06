@@ -1,7 +1,9 @@
 // GPU Morton ordering and radix topology for a preallocated BLAS arena.
 // Each bitonic stage compares disjoint pairs, with a dispatch boundary
 // between stages. Padding records sort after every real primitive.
-struct Record { key: vec2u, tri: vec4u }
+// Bounds are used by TLAS records; BLAS records keep their primitive payload.
+struct Record { key: vec2u, tri: vec4u, lo: vec4f, hi: vec4f }
+const TLAS_BUILD: u32 = 0xffffffffu;
 struct Params { scene: vec4u, stage: vec4u }
 @group(0) @binding(0) var<storage, read_write> arena: array<vec4f>;
 @group(0) @binding(1) var<storage, read_write> records: array<Record>;
@@ -22,19 +24,32 @@ fn morton_keys(@builtin(global_invocation_id) id: vec3u,
                @builtin(num_workgroups) grid: vec3u) {
     let i=linear_id(id,grid);
     if i>=params.stage.x { return; }
-    if i>=params.scene.w {
-        records[i]=Record(vec2u(0xffffffffu),vec4u(0u));
-        return;
-    }
     let base=params.scene.x;
     let root=base+params.scene.y;
-    let tri=bitcast<vec4u>(arena[base+params.scene.z+i]);
-    let center=(arena[base+tri.x].xyz+arena[base+tri.y].xyz+arena[base+tri.z].xyz)/3.0;
+    let is_tlas=params.scene.z==TLAS_BUILD;
+    var record=Record(vec2u(0xffffffffu),vec4u(0u),vec4f(0.0),vec4f(0.0));
+    var center=vec3f(0.0);
+    if (is_tlas) {
+        // Copy leaf AABBs and instance pointers before rewriting the tree.
+        // Internal nodes and padded lanes sort after all real leaves.
+        if (i>=2u*params.scene.w-1u) { records[i]=record; return; }
+        let node=root+i*3u;
+        if (bitcast<u32>(arena[node+2u].x)==0u) { records[i]=record; return; }
+        record.lo=arena[node];
+        record.hi=arena[node+1u];
+        record.tri.w=bitcast<u32>(record.hi.w);
+        center=(record.lo.xyz+record.hi.xyz)*0.5;
+    } else {
+        if (i>=params.scene.w) { records[i]=record; return; }
+        record.tri=bitcast<vec4u>(arena[base+params.scene.z+i]);
+        center=(arena[base+record.tri.x].xyz+arena[base+record.tri.y].xyz+arena[base+record.tri.z].xyz)/3.0;
+    }
     let lo=arena[root].xyz;
     let extent=max(arena[root+1u].xyz-lo,vec3f(1e-20));
     let p=vec3u(clamp((center-lo)/extent,vec3f(0.0),vec3f(1.0))*1023.0);
     let code=spread(p.x)|(spread(p.y)<<1u)|(spread(p.z)<<2u);
-    records[i]=Record(vec2u(code,tri.w),tri);
+    record.key=vec2u(code,record.tri.w);
+    records[i]=record;
 }
 fn less(a: vec2u,b: vec2u) -> bool {
     return a.x<b.x || (a.x==b.x && a.y<b.y);
@@ -108,8 +123,24 @@ fn topology(@builtin(global_invocation_id) id:vec3u,
         start=params.scene.z+leaf_begin(first,leaves);
         count=leaf_begin(last,leaves)-leaf_begin(first,leaves);
     }
-    arena[slot]=vec4f(vec3f(0.0),bitcast<f32>(escape));
-    arena[slot+1u]=vec4f(vec3f(0.0),bitcast<f32>(start));
+    var lo=vec3f(0.0);
+    var hi=vec3f(0.0);
+    if (params.scene.z==TLAS_BUILD) {
+        // The sorted records retain immutable leaf bounds. Each invocation
+        // reduces its own contiguous leaf interval without cross-group races.
+        lo=records[first].lo.xyz;
+        hi=records[first].hi.xyz;
+        for(var leaf=first+1u;leaf<last;leaf+=1u) {
+            lo=min(lo,records[leaf].lo.xyz);
+            hi=max(hi,records[leaf].hi.xyz);
+        }
+        if(last-first==1u) {
+            start=records[first].tri.w;
+            count=1u;
+        }
+    }
+    arena[slot]=vec4f(lo,bitcast<f32>(escape));
+    arena[slot+1u]=vec4f(hi,bitcast<f32>(start));
     arena[slot+2u]=bitcast<vec4f>(vec4u(count,0u,0u,depth));
 }
 
@@ -117,6 +148,6 @@ fn topology(@builtin(global_invocation_id) id:vec3u,
 fn scatter(@builtin(global_invocation_id) id: vec3u,
            @builtin(num_workgroups) grid: vec3u) {
     let i=linear_id(id,grid);
-    if i>=params.scene.w { return; }
+    if params.scene.z==TLAS_BUILD || i>=params.scene.w { return; }
     arena[params.scene.x+params.scene.z+i]=bitcast<vec4f>(records[i].tri);
 }

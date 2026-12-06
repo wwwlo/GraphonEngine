@@ -1252,6 +1252,20 @@ impl RaySceneCache {
             .collect()
     }
 
+    /// TLAS leaf bounds are already conservative in the CPU fallback arena.
+    /// The GPU builder sorts those leaves and generates a new topology.
+    pub(crate) fn tlas_build_job(&self, base: u32) -> Option<GpuBuildJob> {
+        let count = self.header[3].to_bits();
+        let root = self.header[1].to_bits();
+        if self.header[0].to_bits() != MAGIC || count < 2 || root == END {
+            return None;
+        }
+        Some(GpuBuildJob {
+            scene: [base, root, u32::MAX, count],
+            nodes: (self.tlas.len() / 3) as u32,
+        })
+    }
+
     pub(crate) fn encode_gpu_refits(
         &mut self,
         device: &wgpu::Device,
@@ -1453,7 +1467,8 @@ pub fn pack_query_scene_gpu(
     let ranges = [0..scene.geometry().len()];
     let jobs = scene.refit_jobs(1, &ranges, false);
     let skin = scene.skin_jobs(snapshot, 1, &ranges);
-    let build = scene.build_jobs(1, &ranges, false);
+    let mut build = scene.build_jobs(1, &ranges, false);
+    build.extend(scene.tlas_build_job(1));
     Some((packed, jobs, skin, build))
 }
 

@@ -1206,9 +1206,19 @@ impl Renderer {
                     let skin =
                         self.ray_scene
                             .skin_jobs(snapshot, (prefix_bytes / 16 - 1) as u32, &ranges);
-                    let build =
-                        self.ray_scene
-                            .build_jobs((prefix_bytes / 16 - 1) as u32, &ranges, true);
+                    // New GPU static/TLAS builds are explicitly opt-in until
+                    // representative GPU regression and performance checks pass.
+                    let full_gpu_build = std::env::var_os("GRAPHON_GPU_BVH")
+                        .is_some_and(|value| value == "1");
+                    let arena_base = (prefix_bytes / 16 - 1) as u32;
+                    let mut build = self.ray_scene.build_jobs(
+                        arena_base,
+                        &ranges,
+                        !full_gpu_build,
+                    );
+                    if full_gpu_build {
+                        build.extend(self.ray_scene.tlas_build_job(arena_base));
+                    }
                     self.last_prep_breakdown.rt_geometry_upload_bytes =
                         ranges.iter().map(|r| r.len() as u64 * 16).sum();
                     self.last_prep_breakdown.rt_refit_jobs = jobs.len() as u32;
@@ -1228,7 +1238,7 @@ impl Renderer {
                             f32_bytes(self.ray_scene.tail.as_flattened()),
                         );
                     }
-                    if !jobs.is_empty() {
+                    if !jobs.is_empty() || !build.is_empty() {
                         uploads.encode_after_upload(device, |encoder| {
                             self.ray_scene.encode_gpu_refits(
                                 device,

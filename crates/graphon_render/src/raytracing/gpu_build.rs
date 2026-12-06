@@ -3,7 +3,7 @@ use wgpu::util::DeviceExt;
 
 #[derive(Clone, Copy, Debug)]
 pub struct GpuBuildJob {
-    pub scene: [u32; 4], // base, root, triangle start, triangle count
+    pub scene: [u32; 4], // base, root, triangle start (u32::MAX for TLAS), leaf/primitive count
     pub nodes: u32,
 }
 
@@ -95,10 +95,16 @@ impl GpuBlasBuilder {
             if count <= 1 {
                 continue;
             }
-            let Some(padded) = count.checked_next_power_of_two() else {
+            let is_tlas = job.scene[2] == u32::MAX;
+            if is_tlas && job.nodes != count.saturating_mul(2).saturating_sub(1) {
+                continue;
+            }
+            let record_count = if is_tlas { job.nodes } else { count };
+            let Some(padded) = record_count.checked_next_power_of_two() else {
                 continue;
             };
-            let scratch_size = u64::from(padded) * 32;
+            // WGSL Record: key, alignment padding, payload, two vec4 bounds.
+            let scratch_size = u64::from(padded) * 64;
             if scratch_size > u64::from(limits.max_storage_buffer_binding_size)
                 || scratch_size > limits.max_buffer_size
             {
@@ -186,7 +192,9 @@ impl GpuBlasBuilder {
                     pass.dispatch_workgroups(x, y, 1);
                 }
             }
-            built.push([job.scene[0], job.scene[1], job.nodes, 0]);
+            if !is_tlas {
+                built.push([job.scene[0], job.scene[1], job.nodes, 0]);
+            }
         }
         built
     }
