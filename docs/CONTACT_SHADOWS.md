@@ -65,4 +65,25 @@ Debug views: Shadows > ContactSun / ContactLocal (mode 67/68, no change to older
 ## Hybrid RT wavefront queue
 The screen tile pass encodes eligible misses only (sun R16Uint value 256, local packed bit 15); hits and ineligible receivers never enter the RT queue. The compute classifier compacts individual (pixel, light slot) IDs using a workgroup prefix reservation and one global atomic reservation per nonempty workgroup. Each bounded batch reserves space for all five potential rays per pixel, so it cannot truncate misses. The GPU builds dispatch arguments from the actual count; a separate indirect buffer avoids storage/indirect aliasing. A shared triangle any-hit compute pipeline traces only queued misses (native ray query when ready, software otherwise), with unique output texels in five R32Uint array layers. The filter substitutes those visibility bytes before spatial/temporal reconstruction and strips the miss flag; screen-only mode never reads the dummy RT output. Queue allocation is lazy and recreated on hybrid, extent or resource changes. No CPU readback or per-pixel fragment RT remains. This is a separate logical compute queue on the graphics command encoder, not a separate Vulkan async hardware queue.
 
-Validation on RTX 4070 Ti / Vulkan: `cargo fmt --all -- --check` passed; `cargo test -p graphon_render --lib`: 869 passed, 0 failed, 4 ignored. `GRAPHON_CONTACT_SMOKE=1 GRAPHON_CONTACT_HYBRID=1 cargo run -p graphon_app --bin point_shadow_smoke` passed with both default software-only device and `GRAPHON_CONTACT_HARDWARE=1` experimental ray-query-enabled device. Both runs reported 2,249 additional shadowed sun pixels and 4,397 local pixels compared with screen-only, exercised full/half/quarter and neutral output after disabling. Hardware-feature-enabled smoke does not separately assert that native TLAS has populated instances; software fallback remains valid. No GPU timing benchmark or exact queue-length readback was performed.
+Validation on RTX 4070 Ti / Vulkan: `cargo fmt --all -- --check` passed; `cargo test -p graphon_render --lib`: 869 passed, 0 failed, 4 ignored. `GRAPHON_CONTACT_SMOKE=1 GRAPHON_CONTACT_HYBRID=1 cargo run -p graphon_app --bin point_shadow_smoke` passed with both default software-only device and `GRAPHON_CONTACT_HARDWARE=1` experimental ray-query-enabled device. Both runs reported 2,249 additional shadowed sun pixels and 4,397 local pixels compared with screen-only, exercised full/half/quarter and neutral output after disabling. The hardware smoke now requires the native ray-query feature and a populated native TLAS (three live instances in this scene); it fails rather than accepting an unsupported device or a zero-instance software fallback. The software run checks that there are no native instances.
+
+### Contact RT benchmark (RTX 4070 Ti, Vulkan, driver 581.80)
+
+Set `GRAPHON_CONTACT_SMOKE=1`, `GRAPHON_CONTACT_HYBRID=1`, `GRAPHON_CONTACT_BENCH=1`; run `cargo run -p graphon_app --bin point_shadow_smoke` with `GRAPHON_CONTACT_HARDWARE=0` and again with `GRAPHON_CONTACT_HARDWARE=1`. The benchmark uses a 1280 × 720 frame, half-resolution contact tracing, disabled contact temporal accumulation, 16 warm-up and 60 measured frames per mode. GPU timestamps report the median of each measured pass; frame timing includes CPU encoding, submit and GPU completion.
+
+| Mode | Software contact GPU sum p50 (ms) | Hardware contact GPU sum p50 (ms) |
+| --- | ---: | ---: |
+| Off | 0.0102 | 0.0102 |
+| Screen | 0.3944 | 0.4066 |
+| Hybrid | 0.4657 | 0.4616 |
+
+| Hybrid pass | Software GPU p50 (ms) | Hardware GPU p50 (ms) |
+| --- | ---: | ---: |
+| Ray compaction | 0.0100 | 0.0100 |
+| Indirect trace | 0.0542 | 0.0391 |
+
+Indirect trace time decreased by 27.9% in this scene (1.39x). The contact sum is only the sum of timestamped contact passes, not complete GPU frame time. The separate device runs have different off-mode frame baselines, so their total frame times are not a controlled contact-only speedup. Exact queued-ray count is not read back.
+
+### Remaining physical queue limitation
+
+The contact RT work still runs on the graphics queue. The vendored Vulkan backend supports a separate compute queue for SSAO, but AS backing buffers are allocated with EXCLUSIVE sharing and cross-queue dependency tracking currently covers buffers/textures rather than acceleration structures. A safe contact migration needs shared raw masks, ray buffers, material textures, RT scene data, and output visibility; AS sharing/ownership and build-to-query synchronization; plus a split schedule that produces the screen misses before compute dispatch and waits for RT visibility before filtering. The above measurements do not measure physical async overlap. Keep the existing graphics path as the fallback until those changes pass native queue submission and image-parity tests.
