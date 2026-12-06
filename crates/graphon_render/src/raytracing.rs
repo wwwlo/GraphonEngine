@@ -11,6 +11,7 @@ use crate::{
     tri_bvh::{TriBvh, NODE_AXIS_LEAF},
 };
 
+mod displacement;
 mod gpu_build;
 mod gpu_refit;
 mod gpu_tess;
@@ -468,7 +469,8 @@ fn refit_blas(
     ))
 }
 
-type BlasKey = (MeshId, usize, Option<u64>);
+// Section identity is included only for material-specific displacement.
+type BlasKey = (MeshId, usize, Option<(u64, Option<u32>)>);
 
 fn blas_key(asset: &crate::mesh::MeshAsset, inst: &crate::snapshot::InstanceSnapshot) -> BlasKey {
     let animated = (asset.skin.is_some() && inst.skin_base != 0)
@@ -481,7 +483,7 @@ fn blas_key(asset: &crate::mesh::MeshAsset, inst: &crate::snapshot::InstanceSnap
         } else {
             chosen_lod(asset, inst)
         },
-        animated.then_some(inst.object_id),
+        animated.then_some((inst.object_id, None)),
     )
 }
 
@@ -685,6 +687,7 @@ pub(crate) struct RaySceneCache {
     build_pipeline: Option<GpuBlasBuilder>,
     tess_pipeline: Option<gpu_tess::GpuTessTransfer>,
     tess_specs: HashMap<MeshId, gpu_tess::TessRaySpec>,
+    displacement: displacement::VertexDisplacement,
     dirty_geometry: Vec<std::ops::Range<usize>>,
     topology: Vec<(u64, MeshId, usize, u32, bool)>,
     tlas: Vec<Slot>,
@@ -828,6 +831,40 @@ impl RaySceneCache {
         self.geometry.truncate(next);
     }
 
+    pub(crate) fn configure_displacement(
+        &mut self,
+        device: &wgpu::Device,
+        snapshot: &RenderSnapshot,
+        lods: &[(u8, bool)],
+        epoch: u64,
+        enabled: bool,
+    ) -> bool {
+        self.displacement
+            .configure(device, snapshot, lods, epoch, enabled)
+    }
+
+    pub(crate) fn has_displacement(&self) -> bool {
+        self.displacement.requested
+    }
+
+    fn instance_blas_key(
+        &self,
+        asset: &crate::mesh::MeshAsset,
+        inst: &crate::snapshot::InstanceSnapshot,
+        index: usize,
+    ) -> BlasKey {
+        let mut key = blas_key(asset, inst);
+        if let Some(active) = self.displacement.active.get(&index) {
+            key.1 = if key.2.is_some() || asset.morphs.is_some() {
+                0
+            } else {
+                active.lod.min(asset.lod_count() - 1)
+            };
+            key.2 = Some((inst.object_id, Some(inst.section)));
+        }
+        key
+    }
+
     fn sync_geometry(
         &mut self,
         snapshot: &RenderSnapshot,
@@ -870,7 +907,7 @@ impl RaySceneCache {
                 posed = placeholder;
                 gpu_bounds = Some(bounds);
                 &posed
-            } else if pose.is_some() {
+            } else if pose.is_some() && lod == 0 {
                 let Some(inst) = poses.get(&key) else {
                     return false;
                 };
@@ -1145,17 +1182,30 @@ impl RaySceneCache {
         }
         let mut keys = Vec::new();
         let mut poses = HashMap::new();
-        for inst in snapshot
+        for (index, inst) in snapshot
             .instances
             .iter()
             .take(MAX_INSTANCES)
-            .filter(|i| i.material.base_pass)
+            .enumerate()
+            .filter(|(_, i)| i.material.base_pass)
         {
             if let Some(asset) = snapshot.meshes.try_asset(inst.mesh) {
-                let key = blas_key(asset, inst);
+                let key = self.instance_blas_key(asset, inst, index);
                 let generation = if key.2.is_some() {
                     poses.insert(key, inst);
-                    pose_generation(asset, inst, snapshot)
+                    let generation = pose_generation(asset, inst, snapshot);
+                    if self.displacement.active.contains_key(&index) {
+                        // Every frame is conservative: time, material, texture and global inputs
+                        // may change without an asset generation change.
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        generation.hash(&mut h);
+                        self.displacement.epoch.hash(&mut h);
+                        material_graph::variant(&inst.material).hash(&mut h);
+                        h.finish()
+                    } else {
+                        generation
+                    }
                 } else if let Some(tess) = self.tess_specs.get(&inst.mesh).filter(|_| key.1 == 0) {
                     tess.generation(asset.generation)
                 } else {
@@ -1190,16 +1240,17 @@ impl RaySceneCache {
         let mut graph_instances = Vec::new();
         let mut transforms = Vec::new();
         let instance_base = self.geometry.len() as u32;
-        for inst in snapshot
+        for (index, inst) in snapshot
             .instances
             .iter()
             .take(MAX_INSTANCES)
-            .filter(|i| i.material.base_pass)
+            .enumerate()
+            .filter(|(_, i)| i.material.base_pass)
         {
             let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else {
                 continue;
             };
-            let key = blas_key(asset, inst);
+            let key = self.instance_blas_key(asset, inst, index);
             let lod = key.1;
             let Some(blas) = self.blases.get(&key) else {
                 continue;
@@ -1468,6 +1519,9 @@ impl RaySceneCache {
             spec.factor.hash(&mut h);
             spec.inflate.to_bits().hash(&mut h);
         }
+        if self.displacement.requested {
+            frame_index.hash(&mut h);
+        }
         if !self.tess_specs.is_empty() && !resources.tess_jobs().is_empty() {
             frame_index.hash(&mut h);
         }
@@ -1535,6 +1589,9 @@ impl RaySceneCache {
         arena: &wgpu::Buffer,
         jobs: &[[u32; 4]],
         skin: &GpuSkinJobs,
+        displacement: &[(usize, [u32; 4])],
+        resources: &crate::resources::FrameResources,
+        snapshot: &RenderSnapshot,
         build: &[GpuBuildJob],
         timer: Option<crate::gpu_timer::GpuTimerFrame<'_>>,
         keys: &mut crate::render_graph::PassPairKeys,
@@ -1550,9 +1607,17 @@ impl RaySceneCache {
                 pipeline.encode_skin(device, encoder, arena, skin);
             });
         }
+        if !displacement.is_empty() {
+            measure_prep(timer, keys, encoder, RT_DEFORM, |encoder| {
+                self.encode_displacement(device, encoder, resources, snapshot, displacement);
+            });
+        }
         if !jobs.is_empty() {
             measure_prep(timer, keys, encoder, RT_BLAS_REFIT, |encoder| {
-                pipeline.encode(device, encoder, arena, jobs);
+                self.refit_pipeline
+                    .as_ref()
+                    .expect("RT refit pipeline")
+                    .encode(device, encoder, arena, jobs);
             });
         }
         if !build.is_empty() {
@@ -1584,17 +1649,18 @@ impl RaySceneCache {
     ) -> GpuSkinJobs {
         let mut jobs = GpuSkinJobs::default();
         let mut seen = std::collections::HashSet::new();
-        for inst in snapshot
+        for (index, inst) in snapshot
             .instances
             .iter()
             .take(MAX_INSTANCES)
-            .filter(|i| i.material.base_pass)
+            .enumerate()
+            .filter(|(_, i)| i.material.base_pass)
         {
             let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else {
                 continue;
             };
-            let key = blas_key(asset, inst);
-            if key.2.is_none() {
+            let key = self.instance_blas_key(asset, inst, index);
+            if key.2.is_none() || key.1 != 0 {
                 continue;
             }
             let Some(b) = self.blases.get(&key) else {

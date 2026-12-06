@@ -305,6 +305,95 @@ pub(super) fn fixture(
         baseline.instances
     );
 
+    // Real Shader Graph vertex code, driven by the frame uniform. Compare
+    // a local vertex translation against the equivalent rigid transform.
+    use graphon_render::shader_graph::{
+        SgEdge, SgNode, SgNodeKind as K, ShaderGraph, SG_PARAMS_PAGE_FLOATS,
+    };
+    let old_graphs = std::mem::take(&mut snapshot.surface_graphs);
+    let old_time = snapshot.time_s;
+    let mut graph = ShaderGraph::new_surface("RT animated vertex displacement");
+    graph.nodes.push(SgNode::new(2, [0.0; 2], K::Time));
+    graph.nodes.push(SgNode::new(3, [0.0; 2], K::CombineVec3));
+    graph.nodes.push(SgNode::new(4, [0.0; 2], K::VertexOutput));
+    graph.edges.extend([
+        SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 3,
+            to_port: 0,
+        },
+        SgEdge {
+            from_node: 3,
+            from_port: 0,
+            to_node: 4,
+            to_port: 0,
+        },
+    ]);
+    let uid = 77123;
+    let params_key = 77124;
+    let statics = Default::default();
+    snapshot.instances[1].material.shader = uid;
+    snapshot.instances[1].material.sg_params_key = params_key;
+    snapshot.instances[1].material.sg_statics_key = ShaderGraph::static_hash_of(&statics);
+    snapshot.instances[1].lod_override = Some(0);
+    snapshot.instances[1].material.tess = None;
+    snapshot.surface_graphs = vec![graphon_render::snapshot::SgFrameGraph {
+        uid,
+        graph,
+        params_key,
+        params_page: [0.0; SG_PARAMS_PAGE_FLOATS],
+        statics,
+        identity_hash: 77125,
+        code: None,
+    }];
+    snapshot.time_s = 0.0;
+    let flat = render(renderer, &snapshot);
+    assert_eq!(
+        renderer.prep_breakdown().ray_scene.instances,
+        baseline.instances
+    );
+    snapshot.time_s = 0.8;
+    let displaced = render(renderer, &snapshot);
+    assert_ne!(
+        flat, displaced,
+        "VertexOutput did not change actual RT hits"
+    );
+    assert_eq!(
+        renderer.prep_breakdown().ray_scene.instances,
+        baseline.instances
+    );
+    assert!(renderer.prep_breakdown().rt_geometry_upload_bytes > 0);
+    if native {
+        let stats = renderer.prep_breakdown().native_rt;
+        assert_eq!(stats.vertex_transfers, 1);
+        assert_eq!(stats.blas_rebuilt, 1);
+        assert_eq!(stats.blas_created, 0);
+    }
+    let model = snapshot.instances[1].model;
+    snapshot.time_s = 0.0;
+    snapshot.instances[1].model = model * Mat4::from_translation(Vec3::X * 0.8);
+    let rigid = render(renderer, &snapshot);
+    let error = displaced
+        .iter()
+        .zip(&rigid)
+        .map(|(a, b)| (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs())
+        .sum::<f32>();
+    let signal = displaced
+        .iter()
+        .zip(&flat)
+        .map(|(a, b)| (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs())
+        .sum::<f32>();
+    assert!(
+        signal > 1.0 && error < signal * 0.1 + 1.0,
+        "RT vertex versus rigid translation error={error}, signal={signal}"
+    );
+    snapshot.surface_graphs = old_graphs;
+    snapshot.instances = original.clone();
+    snapshot.time_s = old_time;
+    assert_eq!(render(renderer, &snapshot), initial);
+    println!("RT Shader Graph VertexOutput animated displacement parity: PASS (error={error}, signal={signal})");
+
     // Exercise RT tessellation with a constant displacement (height bias).
     // Both positive and negative bias must refresh GPU vertex transfer even
     // when the effective tessellation topology/absolute bounds are unchanged.
