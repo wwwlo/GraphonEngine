@@ -525,9 +525,8 @@ fn vgsf_smoke(
         let moments = read_contact_mask(device, queue, renderer, "shadow_moments", 16);
         assert_eq!(moments.len(), sums.len() * 16);
         for (i, pixel) in moments.chunks_exact(16).enumerate() {
-            let f = |lane: usize| {
-                f32::from_le_bytes(pixel[lane * 4..lane * 4 + 4].try_into().unwrap())
-            };
+            let f =
+                |lane: usize| f32::from_le_bytes(pixel[lane * 4..lane * 4 + 4].try_into().unwrap());
             let (m1, m2, variance, count) = (f(0), f(1), f(2), f(3));
             let v = f32::from(raw[i]) / 255.0;
             sums[i][0] += v;
