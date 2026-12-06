@@ -138,6 +138,16 @@ impl DebugCategory {
                 DebugView::GiIndirect,
                 DebugView::GiRaw,
                 DebugView::GiProxy,
+                DebugView::GiShL0,
+                DebugView::GiShX,
+                DebugView::GiShY,
+                DebugView::GiShZ,
+                DebugView::GiShDirection,
+                DebugView::GiShDirectionality,
+                DebugView::GiShConfidence,
+                DebugView::GiShHistory,
+                DebugView::GiShDisocclusion,
+                DebugView::GiShApvBlend,
             ],
             DebugCategory::Tracing => &[DebugView::Indirect, DebugView::PathTrace],
             DebugCategory::Reflections => &[
@@ -239,6 +249,16 @@ pub enum DebugView {
     /// (плоскость-земля — такой же OBB) — ровно те объёмы, что видит
     /// трассировка. Цвет — материал прокси, яркость дробится по id коробки.
     GiProxy,
+    GiShL0,
+    GiShX,
+    GiShY,
+    GiShZ,
+    GiShDirection,
+    GiShDirectionality,
+    GiShConfidence,
+    GiShHistory,
+    GiShDisocclusion,
+    GiShApvBlend,
     // --- Трассировка webray (mode 17–18) ---
     /// Изолированный вклад webray-непрямого освещения (MC-накопление).
     Indirect,
@@ -318,7 +338,7 @@ pub enum DebugView {
 
 impl DebugView {
     /// Все режимы в порядке обхода `Tab`/`B` (по группам, группы — по `DebugCategory::ALL`).
-    pub const ALL: [DebugView; 52] = [
+    pub const ALL: [DebugView; 62] = [
         // Кадр
         DebugView::Final,
         DebugView::Unlit,
@@ -348,6 +368,16 @@ impl DebugView {
         DebugView::GiIndirect,
         DebugView::GiRaw,
         DebugView::GiProxy,
+        DebugView::GiShL0,
+        DebugView::GiShX,
+        DebugView::GiShY,
+        DebugView::GiShZ,
+        DebugView::GiShDirection,
+        DebugView::GiShDirectionality,
+        DebugView::GiShConfidence,
+        DebugView::GiShHistory,
+        DebugView::GiShDisocclusion,
+        DebugView::GiShApvBlend,
         // Трассировка
         DebugView::Indirect,
         DebugView::PathTrace,
@@ -411,7 +441,17 @@ impl DebugView {
             | DebugView::GiScene
             | DebugView::GiIndirect
             | DebugView::GiRaw
-            | DebugView::GiProxy => DebugCategory::Gi,
+            | DebugView::GiProxy
+            | DebugView::GiShL0
+            | DebugView::GiShX
+            | DebugView::GiShY
+            | DebugView::GiShZ
+            | DebugView::GiShDirection
+            | DebugView::GiShDirectionality
+            | DebugView::GiShConfidence
+            | DebugView::GiShHistory
+            | DebugView::GiShDisocclusion
+            | DebugView::GiShApvBlend => DebugCategory::Gi,
             DebugView::Indirect | DebugView::PathTrace => DebugCategory::Tracing,
             DebugView::Ssr
             | DebugView::SsrMiss
@@ -442,6 +482,10 @@ impl DebugView {
 
     /// Индекс режима в `frame.params.y` — контракт с `composite.wgsl` и
     /// ветками GI/трассировки. Единственное место, где номер задан.
+    pub fn is_directional_gi_debug(self) -> bool {
+        matches!(self.mode(), 52..=61)
+    }
+
     pub fn mode(self) -> u32 {
         match self {
             DebugView::Final => 0,
@@ -464,6 +508,16 @@ impl DebugView {
             DebugView::GiIndirect => 15,
             DebugView::GiRaw => 16,
             DebugView::GiProxy => 43,
+            DebugView::GiShL0 => 52,
+            DebugView::GiShX => 53,
+            DebugView::GiShY => 54,
+            DebugView::GiShZ => 55,
+            DebugView::GiShDirection => 56,
+            DebugView::GiShDirectionality => 57,
+            DebugView::GiShConfidence => 58,
+            DebugView::GiShHistory => 59,
+            DebugView::GiShDisocclusion => 60,
+            DebugView::GiShApvBlend => 61,
             DebugView::Indirect => 17,
             DebugView::PathTrace => 18,
             DebugView::Bloom => 19,
@@ -536,6 +590,16 @@ impl DebugView {
             DebugView::GiIndirect => "GI: изолированный вклад (×2)",
             DebugView::GiRaw => "GI: вклад без 3×3-фильтра",
             DebugView::GiProxy => "GI: прокси-сцена (k-OBB объёмы)",
+            DebugView::GiShL0 => "SH: L0",
+            DebugView::GiShX => "SH: L1 X (signed)",
+            DebugView::GiShY => "SH: L1 Y (signed)",
+            DebugView::GiShZ => "SH: L1 Z (signed)",
+            DebugView::GiShDirection => "SH: Dominant Direction",
+            DebugView::GiShDirectionality => "SH: Directionality",
+            DebugView::GiShConfidence => "SH: Confidence",
+            DebugView::GiShHistory => "SH: History / 32",
+            DebugView::GiShDisocclusion => "SH: Fresh / Reprojected",
+            DebugView::GiShApvBlend => "SH: APV Blend",
             DebugView::Indirect => "webray-непрямое (MC-накопление)",
             DebugView::PathTrace => "path tracer (эталон)",
             DebugView::Ssr => "SSR — изолированный вклад (как UE Reflections)",
@@ -650,6 +714,16 @@ impl DebugView {
             DebugView::GiIndirect => "gi_indirect",
             DebugView::GiRaw => "gi_raw",
             DebugView::GiProxy => "gi_proxy",
+            DebugView::GiShL0 => "gi_sh_l0",
+            DebugView::GiShX => "gi_sh_x",
+            DebugView::GiShY => "gi_sh_y",
+            DebugView::GiShZ => "gi_sh_z",
+            DebugView::GiShDirection => "gi_sh_direction",
+            DebugView::GiShDirectionality => "gi_sh_directionality",
+            DebugView::GiShConfidence => "gi_sh_confidence",
+            DebugView::GiShHistory => "gi_sh_history",
+            DebugView::GiShDisocclusion => "gi_sh_disocclusion",
+            DebugView::GiShApvBlend => "gi_sh_apv_blend",
             DebugView::Indirect => "indirect",
             DebugView::PathTrace => "path_trace",
             DebugView::Ssr => "ssr",
@@ -693,7 +767,7 @@ mod tests {
         modes.sort_unstable();
         assert_eq!(modes, (0..DebugView::ALL.len() as u32).collect::<Vec<_>>());
         assert_eq!(DebugView::Final.mode(), 0);
-        assert_eq!(DebugView::ALL.len(), 52);
+        assert_eq!(DebugView::ALL.len(), 62);
     }
 
     /// Группы — точное разбиение ALL: сумма членов равна ALL, порядок

@@ -76,8 +76,8 @@ struct Frame {
                           // (тексели), z = мягкие тени (1/0), w = сторона
                           // тайла-каскада, px (тексель = 2·radius/w)
     debug_extra: vec4f,   // x/y = диапазон глубины вида атласа теней
-                          // (mode 47): яркость = (depth−x)/(y−x)
-    normals: vec4f,       // x = режим кодирования нормалей GBuffer1
+                          // (mode 47): яркость = (depth−x)/(y−x); z = planar shadow, w = disable APV hybrid
+    normals: vec4f,       // y = GI rays, z = GI distance, w = GI intensity; x = режим кодирования нормалей GBuffer1
                           // (0 = RGBA8 oct, 1 = RG16 oct, 2 = RGB10A2 XYZ;
                           // в режимах 1/2 шероховатость живёт в GBuffer0.a) —
                           // выбор в настройках редактора, для игры константа

@@ -609,11 +609,66 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                 )
                 .changed()
                 .then(|| world.touch());
-            ui.checkbox(&mut world.gi_accum_enabled, "Накопление SSRTGI")
+            ui.horizontal(|ui| {
+                ui.label("Global Illumination");
+                egui::ComboBox::from_id_salt("gi_mode_settings")
+                    .selected_text(world.gi_mode.name_ru())
+                    .show_ui(ui, |ui| {
+                        for mode in [
+                            crate::world::GiMode::Off,
+                            crate::world::GiMode::Ssrtgi,
+                            crate::world::GiMode::DirectionalSh,
+                            crate::world::GiMode::ProbeVolume,
+                            crate::world::GiMode::Webray,
+                        ] {
+                            ui.selectable_value(&mut world.gi_mode, mode, mode.name_ru());
+                        }
+                    });
+            });
+            if world.gi_mode == crate::world::GiMode::DirectionalSh {
+                let quality = &mut world.directional_gi;
+                ui.horizontal(|ui| {
+                    ui.label("SH-разрешение");
+                    egui::ComboBox::from_id_salt("gi_sh_resolution")
+                        .selected_text(if quality.resolution_divisor == 1 {
+                            "Full".to_owned()
+                        } else {
+                            format!("1/{}", quality.resolution_divisor)
+                        })
+                        .show_ui(ui, |ui| {
+                            for (divisor, label) in
+                                [(8, "1/8"), (4, "1/4"), (2, "1/2"), (1, "Full")]
+                            {
+                                ui.selectable_value(
+                                    &mut quality.resolution_divisor,
+                                    divisor,
+                                    label,
+                                );
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Лучей на тексель");
+                    for rays in [1, 2, 4, 8] {
+                        ui.selectable_value(&mut quality.rays_per_texel, rays, rays.to_string());
+                    }
+                });
+                ui.checkbox(&mut quality.spatial, "Spatial Filtering");
+                ui.checkbox(&mut quality.hybrid_apv, "APV Hybrid");
+                ui.add(egui::Slider::new(&mut quality.intensity, 0.0..=8.0).text("GI Intensity"));
+                ui.add(
+                    egui::Slider::new(&mut quality.trace_distance, 0.5..=128.0)
+                        .text("Trace Distance (м)"),
+                );
+                ui.label("Full и 8 лучей существенно увеличивают стоимость GI.");
+                if ui.button("Сброс качества GI").clicked() {
+                    *quality = Default::default();
+                }
+            }
+            ui.checkbox(&mut world.gi_accum_enabled, "Temporal GI")
                 .on_hover_text(
-                    "Сведéние статики ¼-буфера SSRTGI (лучи вращаются по \
-                     кадрам); в движении камеры история сбрасывается — \
-                     свежий 1-spp, как и без галочки",
+                    "Directional SH: репроекция по движению и накопление до 32 сэмплов. \
+                     SSRTGI RGB: накопление статики, сброс при движении камеры.",
                 )
                 .changed()
                 .then(|| world.touch());
@@ -2738,6 +2793,7 @@ mod tests {
         let mut session = crate::editor::test_session();
         session.main_open = true;
         let mut world = World::new();
+        world.gi_mode = crate::world::GiMode::DirectionalSh;
 
         // Док-вариант: секция раскрыта по умолчанию, клик не нужен.
         session.main_docked = true;
@@ -2760,6 +2816,15 @@ mod tests {
             "Вес истории",
             "Масштаб рендера",
             "Нормали GBuffer",
+            "Global Illumination",
+            "Directional SH L1",
+            "SH-разрешение",
+            "Лучей на тексель",
+            "Spatial Filtering",
+            "APV Hybrid",
+            "GI Intensity",
+            "Trace Distance",
+            "Temporal GI",
             "Сигмы детектора истории",
         ] {
             assert!(
@@ -2802,6 +2867,15 @@ mod tests {
             "Вес истории",
             "Масштаб рендера",
             "Нормали GBuffer",
+            "Global Illumination",
+            "Directional SH L1",
+            "SH-разрешение",
+            "Лучей на тексель",
+            "Spatial Filtering",
+            "APV Hybrid",
+            "GI Intensity",
+            "Trace Distance",
+            "Temporal GI",
             "Сигмы детектора истории",
         ] {
             assert!(

@@ -7,6 +7,8 @@ struct GiShGather {
     sh: ShL1Irradiance,
     valid: bool,
     confidence: f32,
+    sample_count: f32,
+    fresh_fraction: f32,
 }
 
 fn gi_sh_filtered_load(p: vec2i) -> GiShMrt {
@@ -24,6 +26,8 @@ fn gi_sh_gather(uv: vec2f, z: f32, n: vec3f, mask: u32, nearest: bool) -> GiShGa
     var sum: ShL1Irradiance;
     var total = 0.0;
     var confidence_sum = 0.0;
+    var count_sum = 0.0;
+    var fresh_sum = 0.0;
     for (var y = 0; y < 2; y++) {
         for (var x = 0; x < 2; x++) {
             let p = base + vec2i(x, y);
@@ -49,11 +53,13 @@ fn gi_sh_gather(uv: vec2f, z: f32, n: vec3f, mask: u32, nearest: bool) -> GiShGa
             }
             total += w;
             confidence_sum += packed.l1_y.a * w;
+            count_sum += packed.l00.a * w;
+            fresh_sum += select(0.0, w, surface.w == 1u);
         }
     }
     if total > 1e-6 {
         for (var i = 0u; i < 4u; i++) { sum.coeff[i] /= total; }
-        return GiShGather(sum, true, clamp(confidence_sum / total, 0.0, 1.0));
+        return GiShGather(sum, true, clamp(confidence_sum / total, 0.0, 1.0), count_sum / total, fresh_sum / total);
     }
     var empty: GiShGather;
     return empty;

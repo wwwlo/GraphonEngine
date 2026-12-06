@@ -60,8 +60,11 @@ pub fn run_trace(ctx: &mut FrameContext) {
             temporal.resolve(ctx.encoder, sh, ctx.resources.frame_group(), stamp);
             ctx.note_pass("gi SH history copy");
             temporal.commit_history(ctx.encoder, sh);
-            let stamp = ctx.gpu_stamp("gi SH spatial");
-            temporal.spatial.resolve(ctx.encoder, sh, stamp);
+            if ctx.snapshot.directional_gi.spatial {
+                let stamp = ctx.gpu_stamp("gi SH spatial");
+                temporal.spatial.resolve(ctx.encoder, sh, stamp);
+            }
+            // Filtered already contains the temporal output when spatial is disabled.
         }
     } else {
         fullscreen_draw(

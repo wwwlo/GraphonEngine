@@ -130,3 +130,10 @@ RGB-таргета `gi` и таймстамп GI не меняются.
 Только late fragment sample ноды читают актуальный SH; ранние варианты
 возвращают ноль. Выход — replace gi_applied, без чтения attachment
 новыми нодами. Порядок стадий неизменен.
+
+
+Этап 9: размер SH Current/History/Filtered, geometry guide и RGB GI MRT
+в directional mode определяется quality divisor 8/4/2/1 от full.
+Spatial off не запускает spatial subpass (Filtered = temporal result).
+Debug 52..61 использует существующие gi_apply и composite, custom_indirect
+не перезаписывает gi_applied. Новых стадий нет.

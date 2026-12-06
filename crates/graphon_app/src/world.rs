@@ -884,6 +884,8 @@ pub enum GiMode {
     Webray,
     /// SSRTGI «полный картофель» Tiny Glade: 1 косинус-луч на ¼-тексель.
     Ssrtgi,
+    /// Directional SH L1, optional baked APV fallback.
+    DirectionalSh,
     /// Запечённый объём световых проб (APV этап 1): gi_trace сэмплит
     /// запечённый SH-объём по world-позиции (требует бейк секцией
     /// «Объём проб» узла «Мир»; без запечённого объёма — чёрный GI).
@@ -894,11 +896,12 @@ pub enum GiMode {
 }
 
 impl GiMode {
-    /// Цикл клавишей G: webray → SSRTGI → объём проб → выкл → webray.
+    /// Цикл G: Webray → SSRTGI RGB → Directional SH → APV → Off.
     pub fn next(self) -> Self {
         match self {
             GiMode::Webray => GiMode::Ssrtgi,
-            GiMode::Ssrtgi => GiMode::ProbeVolume,
+            GiMode::Ssrtgi => GiMode::DirectionalSh,
+            GiMode::DirectionalSh => GiMode::ProbeVolume,
             GiMode::ProbeVolume => GiMode::Off,
             GiMode::Off => GiMode::Webray,
         }
@@ -908,7 +911,8 @@ impl GiMode {
     pub fn name_ru(self) -> &'static str {
         match self {
             GiMode::Webray => "webray",
-            GiMode::Ssrtgi => "SSRTGI",
+            GiMode::Ssrtgi => "SSRTGI RGB",
+            GiMode::DirectionalSh => "Directional SH L1",
             GiMode::ProbeVolume => "объём проб",
             GiMode::Off => "выкл",
         }
@@ -919,6 +923,7 @@ impl GiMode {
         match self {
             GiMode::Webray => "webray",
             GiMode::Ssrtgi => "ssrtgi",
+            GiMode::DirectionalSh => "directional_sh",
             GiMode::ProbeVolume => "probevolume",
             GiMode::Off => "off",
         }
@@ -929,6 +934,7 @@ impl GiMode {
         match value.trim().to_ascii_lowercase().as_str() {
             "webray" | "indirect" | "1" => Some(GiMode::Webray),
             "ssrtgi" | "gi" => Some(GiMode::Ssrtgi),
+            "directional_sh" | "sh" | "sh_l1" => Some(GiMode::DirectionalSh),
             "probevolume" | "probe_volume" | "probes" | "apv" => Some(GiMode::ProbeVolume),
             "off" | "none" | "0" => Some(GiMode::Off),
             _ => None,
@@ -1837,6 +1843,7 @@ pub struct World {
     /// Временнóе накопление SSRTGI (сведéние статики ¼-буфера gi_trace;
     /// камера всегда в ключе сброса — в движении свежий 1-spp за кадр).
     pub gi_accum_enabled: bool,
+    pub directional_gi: graphon_render::snapshot::DirectionalGiSettings,
     /// Реалтайм-стекло (forward-пасс прозрачных).
     pub glass_enabled: bool,
     /// «Стекло в глубине» (glass-depth): прозрачные пишут глубину в

@@ -1089,6 +1089,8 @@ impl Renderer {
             pt_denoise_enabled: false,
             pt_accum_enabled: false,
             gi_accum_enabled: false,
+            directional_gi_enabled: false,
+            directional_gi: Default::default(),
             pt_reset_gi_switch: false,
             pt_reset_lights: false,
             pt_reset_camera: false,
@@ -1367,8 +1369,25 @@ impl Renderer {
             ((target_size.1 as f32) * scale) as u32,
         );
         let internal_size = (internal_size.0.max(1), internal_size.1.max(1));
+        let want_directional = (self.directional_sh_requested || snapshot.directional_gi_enabled)
+            && snapshot.gi_enabled
+            && !snapshot.probe_gi
+            && !snapshot.indirect_enabled
+            && !matches!(
+                snapshot.debug_view,
+                crate::DebugView::GiHits
+                    | crate::DebugView::GiRays
+                    | crate::DebugView::GiScene
+                    | crate::DebugView::GiProxy
+                    | crate::DebugView::PathTrace
+            );
+        let divisor = if want_directional {
+            snapshot.directional_gi.sanitized().resolution_divisor
+        } else {
+            4
+        };
         self.resources
-            .ensure_size(device, internal_size, target_size);
+            .ensure_size_with_gi(device, internal_size, target_size, divisor);
         // Смотрим ПОКОЛЕНИЕ, а не возврат ensure_size: render-поток зовёт
         // overlay_view до encode, и таргеты могли быть пересозданы там.
         // Пирамида глубины пересоздана — первый кадр после неё окклюзионный
@@ -1417,18 +1436,7 @@ impl Renderer {
             .rt
             .directional_sh()
             .is_some_and(|sh| sh.trace_pipeline().is_some());
-        let want_directional = self.directional_sh_requested
-            && snapshot.gi_enabled
-            && !snapshot.probe_gi
-            && !snapshot.indirect_enabled
-            && !matches!(
-                snapshot.debug_view,
-                crate::DebugView::GiHits
-                    | crate::DebugView::GiRays
-                    | crate::DebugView::GiScene
-                    | crate::DebugView::GiProxy
-                    | crate::DebugView::PathTrace
-            );
+        // want_directional was determined before target allocation.
         if want_directional {
             if let Err(error) = self.resources.rt.ensure_directional_sh_trace(
                 device,

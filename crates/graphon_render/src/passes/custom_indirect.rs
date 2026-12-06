@@ -39,12 +39,14 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("PathTrace");
         return;
     }
-    if matches!(
-        ctx.snapshot.debug_view,
-        crate::debug_view::DebugView::GiIndirect
-            | crate::debug_view::DebugView::GiRaw
-            | crate::debug_view::DebugView::GlassProbe
-    ) {
+    if ctx.snapshot.debug_view.is_directional_gi_debug()
+        || matches!(
+            ctx.snapshot.debug_view,
+            crate::debug_view::DebugView::GiIndirect
+                | crate::debug_view::DebugView::GiRaw
+                | crate::debug_view::DebugView::GlassProbe
+        )
+    {
         // Эти режимы показывают gi_applied как «вклад GI»/«пробу стекла»:
         // replace-цвет late-материалов там не является таким вкладом —
         // честнее оставить deferred-вид (ранний direct-only + движковой GI).

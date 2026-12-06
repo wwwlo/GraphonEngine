@@ -123,7 +123,7 @@ fn ray_below_both_surfaces(uv: vec2f, ray_z: f32) -> bool {
 
 // Экранный марш: состояние «перед/за поверхностью», пересечение только
 // спереди-назад (ближайший окклюдер), уточнение точки бисекцией.
-fn march_screen(p_view: vec3f, dir_view: vec3f) -> TraceHit {
+fn march_screen(p_view: vec3f, dir_view: vec3f, max_distance: f32) -> TraceHit {
     var hit: TraceHit;
     hit.uv = vec2f(-1.0);
     hit.dist = 0.0;
@@ -132,7 +132,7 @@ fn march_screen(p_view: vec3f, dir_view: vec3f) -> TraceHit {
     var prev_pos = p_view;
     var prev_t = 0.0;
     for (var i = 1u; i <= MARCH_STEPS; i++) {
-        let t = RAY_STEP0 * f32(i * i);
+        let t = max_distance * f32(i * i) / f32(MARCH_STEPS * MARCH_STEPS);
         let pos = p_view + dir_view * t;
         let uv = project_to_uv(pos);
         if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) {
@@ -293,7 +293,8 @@ fn trace_gi_ray(p_view: vec3f, n_world: vec3f, dir: vec3f) -> GiRayResult {
 
     // Экранный марш; промах — физическая подсветка прокси-попадания
     // (зеркало pathtrace.wgsl), и только полный промах — небо.
-    var hit = march_screen(p_view, dir_view);
+    let max_distance = select(RAY_MAX, frame.normals.z, frame.output.w > 0.5);
+    var hit = march_screen(p_view, dir_view, max_distance);
     var raw_radiance = sky_radiance(dir, 0.0);
     if (hit.uv.x >= 0.0) {
         hit.source = HIT_SCREEN;
@@ -303,7 +304,7 @@ fn trace_gi_ray(p_view: vec3f, n_world: vec3f, dir: vec3f) -> GiRayResult {
         let ro = (frame.inv_view * vec4f(p_view, 1.0)).xyz + n_world * 0.01;
         let rd = normalize((frame.inv_view * vec4f(dir_view, 0.0)).xyz);
         let proxy = hit_proxies(ro, rd);
-        if (proxy.t > 0.0) {
+        if (proxy.t > 0.0 && (frame.output.w < 0.5 || proxy.t <= max_distance)) {
             hit.source = HIT_PROXY;
             hit.dist = proxy.t;
             raw_radiance = proxy_direct_light(proxy, ro + rd * proxy.t);
@@ -457,26 +458,31 @@ fn fs_gi_trace_directional(in: VsOut) -> GiDirectionalTraceOut {
     }
     let geometric = gi_geometric_normal(pixel, p_view, dims, shading);
     let u = hemisphere_random(p_view);
-    let sample = gi_sh_hemisphere(geometric, u.x, 6.2831853 * u.y + 2.399963 * frame.params.x);
-    if !(sample.pdf > 0.0 && all(abs(sample.direction) <= vec3f(1.01))) {
-        return result;
+    let rays = u32(clamp(frame.normals.y, 1.0, 8.0));
+    var sum: ShL1Irradiance;
+    var rgb_sum = vec3f(0.0);
+    var count = 0.0;
+    for (var ray = 0u; ray < rays; ray++) {
+        // Cranley-Patterson offsets: ray zero preserves the old sample,
+        // other rays cover distinct points of the same mixture PDF.
+        let random = fract(u + f32(ray) * vec2f(0.754877666, 0.569840296));
+        let sample = gi_sh_hemisphere(geometric, random.x, 6.2831853 * random.y + 2.399963 * frame.params.x);
+        if !(sample.pdf > 0.0 && all(abs(sample.direction) <= vec3f(1.01))) { continue; }
+        let traced = trace_gi_ray(p_view, geometric, sample.direction);
+        if !all(abs(traced.radiance) < vec3f(1.0e30)) { continue; }
+        let radiance = knee(max(traced.radiance, vec3f(0.0)));
+        let projected = sh_l1_convolve_cosine(sh_l1_project(radiance, sample.direction, sample.pdf));
+        for (var band = 0u; band < 4u; band++) { sum.coeff[band] += projected.coeff[band]; }
+        rgb_sum += radiance * (max(dot(shading, sample.direction), 0.0) / (SH_PI * sample.pdf));
+        count += 1.0;
     }
-    let traced = trace_gi_ray(p_view, geometric, sample.direction);
-    if !all(abs(traced.radiance) < vec3f(1.0e30)) {
-        return result;
-    }
-    let radiance = knee(max(traced.radiance, vec3f(0.0)));
-    let sh = sh_l1_convolve_cosine(sh_l1_project(radiance, sample.direction, sample.pdf));
-    // The mixture PDF and knee bound every coefficient well below FP16 max.
-    // Confidence at this stage indicates valid sample, not hit reliability.
-    let packed = gi_sh_pack(sh, 1.0, 1.0);
+    if count == 0.0 { return result; }
+    for (var band = 0u; band < 4u; band++) { sum.coeff[band] /= count; }
+    let packed = gi_sh_pack(sum, count, 1.0);
     result.l00 = packed.l00;
     result.l1_y = packed.l1_y;
     result.l1_z = packed.l1_z;
     result.l1_x = packed.l1_x;
-    // Unbiased Lambert estimator over the sampled hemisphere, same units
-    // as legacy rt.gi (E/pi). SH evaluation for PBR arrives in stage 6.
-    let rgb = radiance * (max(dot(shading, sample.direction), 0.0) / (SH_PI * sample.pdf));
-    result.rgb = accumulate_gi(in.uv, rgb);
+    result.rgb = accumulate_gi(in.uv, rgb_sum / count);
     return result;
 }

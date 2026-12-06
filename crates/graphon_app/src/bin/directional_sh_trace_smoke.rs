@@ -177,7 +177,7 @@ fn read_sh(device: &Device, queue: &Queue, renderer: &Renderer) -> [Vec<[f32; 4]
     LABELS.map(|label| {
         let (tex, format, size) = renderer.readback_source(label).expect(label);
         assert_eq!(format, wgpu::TextureFormat::Rgba16Float);
-        assert_eq!(size, (SIZE.0 / 4, SIZE.1 / 4));
+        assert_eq!(size, (tex.width(), tex.height()));
         read_half(device, queue, &tex)
     })
 }
@@ -826,6 +826,137 @@ fn main() {
     );
     check_history_fresh(&device, &queue, &renderer);
     println!("APV-only compatibility, removal and SH reset: PASS");
+
+    // Stage 9: use snapshot selection, not the experimental renderer override.
+    // The four MRT coefficient planes and RGB compatibility have identical sizes.
+    renderer.set_directional_sh_enabled(false);
+    let mut quality = world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 80.0);
+    quality.directional_gi_enabled = true;
+    quality.taa_enabled = false;
+    quality.gi_accum_enabled = false;
+    quality.debug_view = DebugView::GiIndirect;
+    quality.directional_gi.spatial = false;
+    for (divisor, rays) in [(8, 1), (4, 2), (2, 4), (1, 8)] {
+        quality.directional_gi.resolution_divisor = divisor;
+        quality.directional_gi.rays_per_texel = rays;
+        draw(&mut renderer, &quality);
+        let expected = (SIZE.0 / divisor, SIZE.1 / divisor);
+        for label in [
+            LABELS[0],
+            "gi irradiance",
+            "gi_sh_history_0",
+            "gi_sh_filtered_0",
+        ] {
+            assert_eq!(
+                renderer.readback_source(label).unwrap().2,
+                expected,
+                "{label}"
+            );
+        }
+        let current = read_sh(&device, &queue, &renderer);
+        assert!(current[0].iter().any(|p| p[3] == rays as f32));
+        assert!(current[0]
+            .iter()
+            .all(|p| p[3] == 0.0 || p[3] == rays as f32));
+        for suffix in ["0", "y", "z", "x"] {
+            let history = renderer
+                .readback_source(&format!("gi_sh_history_{suffix}"))
+                .unwrap()
+                .0;
+            let filtered = renderer
+                .readback_source(&format!("gi_sh_filtered_{suffix}"))
+                .unwrap()
+                .0;
+            assert_eq!(
+                read_bytes(&device, &queue, &history, 8),
+                read_bytes(&device, &queue, &filtered, 8),
+                "spatial off must preserve temporal data"
+            );
+        }
+        println!("GI quality divisor={divisor} rays={rays}: PASS");
+    }
+    quality.directional_gi = Default::default();
+    quality.directional_gi.spatial = false;
+    quality.directional_gi.intensity = 0.0;
+    draw(&mut renderer, &quality);
+    assert_eq!(lit_count(&read_indirect(&renderer)), 0, "intensity zero");
+    quality.directional_gi.intensity = 1.0;
+    draw(&mut renderer, &quality);
+    let base = read_indirect(&renderer);
+    assert!(lit_count(&base) > 1000);
+    quality.directional_gi.intensity = 2.0;
+    draw(&mut renderer, &quality);
+    let doubled = read_indirect(&renderer);
+    // Same time/geometry, temporal disabled, exact deterministic rays.
+    let error = base
+        .iter()
+        .zip(&doubled)
+        .map(|(a, b)| (a[0] * 2.0 - b[0]).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(error < 0.03, "intensity not linear: {error}");
+    quality.directional_gi.intensity = 1.0;
+    let before = read_sh(&device, &queue, &renderer);
+    quality.directional_gi.trace_distance = 0.5;
+    draw(&mut renderer, &quality);
+    assert_ne!(
+        before,
+        read_sh(&device, &queue, &renderer),
+        "trace distance must affect actual transport"
+    );
+    quality.directional_gi.trace_distance = 32.0;
+
+    // All debug outputs reach gi_applied, and preserve SH accumulation when
+    // switching among the diagnostic modes. APV blend is disabled explicitly.
+    quality.probe_volumes = vec![hybrid::constant_volume(
+        [-12.; 3],
+        [24.; 3],
+        [2; 3],
+        Vec3::new(8.0, 0.0, 0.0),
+    )];
+    quality.debug_view = DebugView::GiShApvBlend;
+    draw(&mut renderer, &quality);
+    assert!(lit_count(&read_indirect(&renderer)) > 1000);
+    quality.directional_gi.hybrid_apv = false;
+    draw(&mut renderer, &quality);
+    assert_eq!(lit_count(&read_indirect(&renderer)), 0, "hybrid toggle");
+    quality.gi_accum_enabled = true;
+    quality.debug_view = DebugView::GiShConfidence;
+    draw(&mut renderer, &quality);
+    for mode in DebugView::ALL
+        .into_iter()
+        .filter(|v| v.is_directional_gi_debug())
+    {
+        quality.debug_view = mode;
+        draw(&mut renderer, &quality);
+        let pixels = read_indirect(&renderer);
+        assert!(
+            pixels
+                .iter()
+                .all(|p| p[..3].iter().all(|v| (0.0..=1.001).contains(v))),
+            "{mode:?}"
+        );
+        if mode != DebugView::GiShApvBlend {
+            assert!(lit_count(&pixels) > 1000, "debug output empty: {mode:?}");
+        }
+    }
+    assert!(
+        read_history(&device, &queue, &renderer)
+            .iter()
+            .filter(|p| p[3] > 5.0)
+            .count()
+            > 500,
+        "debug views must not reset SH history"
+    );
+    quality.directional_gi_enabled = false;
+    draw(&mut renderer, &quality);
+    assert!(renderer.readback_source(LABELS[0]).is_none());
+    assert_eq!(
+        lit_count(&read_indirect(&renderer)),
+        0,
+        "SH debug must be black in RGB mode"
+    );
+    renderer.set_directional_sh_enabled(true);
+    println!("GI quality toggles, intensity, distance and 10 debug views: PASS");
 
     // Material shader variants must use the existing shading-model contract.
     let unlit_uid = 0xD1A0_0000_0000_0001;

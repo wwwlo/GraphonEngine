@@ -717,6 +717,7 @@ impl World {
             auto_exposure_enabled: true,
             gi_mode: GiMode::Webray,
             gi_accum_enabled: true,
+            directional_gi: Default::default(),
             glass_enabled: true,
             glass_depth_enabled: true,
             z_prepass_enabled: true,

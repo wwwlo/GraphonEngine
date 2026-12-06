@@ -891,6 +891,65 @@ impl Default for ReflectionProbeSnapshot {
     }
 }
 
+/// Directional SH quality controls. Old editor preferences deserialize defaults.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct DirectionalGiSettings {
+    pub resolution_divisor: u32,
+    pub rays_per_texel: u32,
+    pub spatial: bool,
+    pub hybrid_apv: bool,
+    pub intensity: f32,
+    pub trace_distance: f32,
+}
+
+impl Default for DirectionalGiSettings {
+    fn default() -> Self {
+        Self {
+            resolution_divisor: 4,
+            rays_per_texel: 1,
+            spatial: true,
+            hybrid_apv: true,
+            intensity: 1.0,
+            trace_distance: 32.0,
+        }
+    }
+}
+
+impl DirectionalGiSettings {
+    pub fn sanitized(self) -> Self {
+        let d = Self::default();
+        Self {
+            resolution_divisor: if matches!(self.resolution_divisor, 1 | 2 | 4 | 8) {
+                self.resolution_divisor
+            } else {
+                d.resolution_divisor
+            },
+            rays_per_texel: if matches!(self.rays_per_texel, 1 | 2 | 4 | 8) {
+                self.rays_per_texel
+            } else {
+                d.rays_per_texel
+            },
+            intensity: if self.intensity.is_finite() {
+                self.intensity.clamp(0.0, 8.0)
+            } else {
+                d.intensity
+            },
+            trace_distance: if self.trace_distance.is_finite() {
+                self.trace_distance.clamp(0.5, 128.0)
+            } else {
+                d.trace_distance
+            },
+            ..self
+        }
+    }
+
+    pub fn size(self, full: (u32, u32)) -> (u32, u32) {
+        let d = self.sanitized().resolution_divisor;
+        ((full.0 / d).max(1), (full.1 / d).max(1))
+    }
+}
+
 /// Immutable-вход рендера на кадр.
 pub struct RenderSnapshot {
     pub time_s: f32,
@@ -1056,6 +1115,8 @@ pub struct RenderSnapshot {
     /// только статика: камера всегда в ключе сброса). false — свежий
     /// 1-spp за кадр, как до накопления.
     pub gi_accum_enabled: bool,
+    pub directional_gi_enabled: bool,
+    pub directional_gi: DirectionalGiSettings,
     /// Полный сброс накопителя при смене GI-режима (indirect_enabled меняется).
     /// Дефолт вкл: ключ сцены геометрию GI не видит, без сброса старый
     /// webray-радианс EMA-тает до сотен кадров (остаточное изображение).

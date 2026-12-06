@@ -108,7 +108,8 @@ fn fs_gi_sh_temporal(in: VsOut) -> TemporalOut {
     if !(all(abs(normal) <= vec3f(1.01)) && depth > 0.0 && depth < 1e20) { return empty; }
     let mask = textureLoad(g_mask, px, 0).x;
     var geometry = vec4u(bitcast<u32>(depth), pack2x16unorm(oct_encode(normal)), mask, 1u);
-    let fresh = temporal_pack(gi_sh_pack(gi_sh_unpack(current), 1.0, 0.125), geometry);
+    let fresh_count = current.l00.a;
+    let fresh = temporal_pack(gi_sh_pack(gi_sh_unpack(current), fresh_count, clamp(fresh_count / 8.0, 0.0, 1.0)), geometry);
     if frame.gi_accum.x < 0.5 || temporal_params.x > 0.5 { return fresh; }
 
     // Motion vectors are NDC current-minus-previous, not UV offsets.
@@ -162,10 +163,10 @@ fn fs_gi_sh_temporal(in: VsOut) -> TemporalOut {
     // Adapt the effective history length to motion and radiance changes.
     // Small camera motion still accumulates; rapid motion forgets faster.
     let speed = length(velocity * 0.5 * vec2f(dims));
-    let motion_cap = max(2.0, SH_HISTORY_MAX / (1.0 + 0.35 * speed));
-    let retained = min(previous.l00.a, motion_cap - 1.0) * energy_scale;
-    let count = min(SH_HISTORY_MAX, 1.0 + retained);
-    let weight = 1.0 / count;
+    let motion_cap = max(fresh_count + 1.0, SH_HISTORY_MAX / (1.0 + 0.35 * speed));
+    let retained = min(previous.l00.a, motion_cap - fresh_count) * energy_scale;
+    let count = min(SH_HISTORY_MAX, fresh_count + retained);
+    let weight = fresh_count / count;
     var history = gi_sh_unpack(previous);
     for (var i = 0u; i < 4u; i++) { history.coeff[i] *= energy_scale; }
     let accumulated = sh_l1_lerp(history, gi_sh_unpack(current), weight);

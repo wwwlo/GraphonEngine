@@ -1240,7 +1240,10 @@ impl World {
             // Объём проб идёт через те же стадии, что SSRTGI (gi_trace
             // пишет иррадианс, gi_apply добавляет его к свету) — gi_enabled
             // общий; ветку выбирает флаг probe_gi (frame gi_accum.z).
-            gi_enabled: matches!(self.gi_mode, GiMode::Ssrtgi | GiMode::ProbeVolume),
+            gi_enabled: matches!(
+                self.gi_mode,
+                GiMode::Ssrtgi | GiMode::DirectionalSh | GiMode::ProbeVolume
+            ),
             indirect_enabled: self.gi_mode == GiMode::Webray,
             // Все запечённые кирпичи всех вольюмов (этап 3: базовая сетка +
             // вставки — каждый кирпич запись таблицы; рендер конкатенирует
@@ -1258,6 +1261,8 @@ impl World {
             pt_denoise_enabled: self.pt_denoise_enabled,
             pt_accum_enabled: self.pt_accum_enabled,
             gi_accum_enabled: self.gi_accum_enabled,
+            directional_gi_enabled: self.gi_mode == GiMode::DirectionalSh,
+            directional_gi: self.directional_gi.sanitized(),
             pt_reset_gi_switch: self.pt_reset_gi_switch,
             pt_reset_lights: self.pt_reset_lights,
             pt_reset_camera: self.pt_reset_camera,

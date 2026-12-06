@@ -72,11 +72,22 @@ fn gi_key(snapshot: &RenderSnapshot, reproject: bool) -> u64 {
             mix(h, c.to_bits() as u64);
         }
     }
-    mix(&mut h, snapshot.debug_view.mode() as u64);
+    // SH diagnostics read existing data without resetting its convergence.
+    let mode = if reproject && snapshot.debug_view.is_directional_gi_debug() {
+        0
+    } else {
+        snapshot.debug_view.mode()
+    };
+    mix(&mut h, mode as u64);
     mix(&mut h, snapshot.scene_version);
     mix(&mut h, snapshot.gi_enabled as u64);
     mix(&mut h, snapshot.indirect_enabled as u64);
     mix(&mut h, snapshot.gi_accum_enabled as u64);
+    mix(&mut h, snapshot.directional_gi_enabled as u64);
+    let quality = snapshot.directional_gi.sanitized();
+    mix(&mut h, quality.resolution_divisor as u64);
+    mix(&mut h, quality.rays_per_texel as u64);
+    mix(&mut h, quality.trace_distance.to_bits() as u64);
     // Объёмы проб (APV этап 2): перезапекание/загрузка ставят новые Arc —
     // указатели как идентичность (содержимое не хэшируем: ~МБ SH на кадр).
     for volume in &snapshot.probe_volumes {

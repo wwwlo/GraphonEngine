@@ -370,7 +370,7 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         // gi_hits / gi_rays / gi_scene / gi_proxy (GI): готовые viz-цвета из
         // gi_trace (пишутся прямо в ¼-буфер).
         color = textureSampleLevel(gi_tex, linear_sampler, in.uv, 0).rgb;
-    } else if (mode == 15 || mode == 16) {
+    } else if (mode == 15 || mode == 16 || (mode >= 52 && mode <= 61)) {
         // gi_indirect / gi_raw (GI): вклад GI из gi_apply (полное разрешение).
         color = textureSampleLevel(gi_applied_tex, linear_sampler, in.uv, 0).rgb;
     } else if (mode == 17) {

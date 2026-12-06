@@ -992,7 +992,7 @@ pub(crate) fn build_frame_uniform(
     // в интересующем диапазоне. z = флаг атлас-марша теней зеркала
     // (Э4: 1.0 — зеркальный кадр с planar.shadows читает выделенный атлас
     // мини-CSM вместо экранного shadow_vis главной камеры; shading.wgsl).
-    // w — 0 (резерв).
+    // w = disable APV hybrid in directional GI.
     let mut range_min = snapshot.debug_shadow_range[0];
     let mut range_max = snapshot.debug_shadow_range[1];
     if !range_min.is_finite() {
@@ -1010,12 +1010,23 @@ pub(crate) fn build_frame_uniform(
         } else {
             0.0
         },
-        0.0,
+        if snapshot.directional_gi.hybrid_apv {
+            0.0
+        } else {
+            1.0
+        },
     );
     // normals: x = режим кодирования нормалей GBuffer1 (0/1/2, см.
     // NormalsMode::frame_value) — WGSL хелперы common.wgsl ветвятся по нему.
-    // yzw — резерв.
-    v4(&mut u, snapshot.normals_mode.frame_value(), 0.0, 0.0, 0.0);
+    // y = GI rays per texel, z = max distance, w = intensity.
+    let gi = snapshot.directional_gi.sanitized();
+    v4(
+        &mut u,
+        snapshot.normals_mode.frame_value(),
+        gi.rays_per_texel as f32,
+        gi.trace_distance,
+        gi.intensity,
+    );
     // output: x = ручной sRGB-энкод финального блита — 1, когда свопчейн
     // не-sRGB (10-битный Rgb10a2Unorm; encode в fs_blit/fs_rcas), 0 у sRGB8
     // (аппаратный sRGB-view кодирует при записи). y = кадр фототеста:

@@ -56,6 +56,7 @@ impl World {
             max_fps: self.max_fps,
             gi_mode: self.gi_mode.as_key().to_string(),
             gi_accum_enabled: self.gi_accum_enabled,
+            directional_gi: self.directional_gi,
             debug_view: self.debug_view.as_str().to_string(),
             gbuffer_normals: self.normals_mode.as_key().to_string(),
         }
@@ -131,6 +132,7 @@ impl World {
             self.gi_mode = gi;
         }
         self.gi_accum_enabled = prefs.gi_accum_enabled;
+        self.directional_gi = prefs.directional_gi.sanitized();
         if let Some(v) = DebugView::ALL
             .iter()
             .copied()

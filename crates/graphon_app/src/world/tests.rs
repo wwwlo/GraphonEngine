@@ -4531,23 +4531,34 @@ fn hierarchy_children_of_hopper_move_with_it() {
 /// Цикл G: webray → SSRTGI → объём проб → выкл → webray (без пропусков
 /// и залипаний; APV этап 1 добавил ProbeVolume четвёртым состоянием).
 #[test]
-fn gi_mode_cycles_through_four_states() {
+fn gi_mode_cycles_through_five_states() {
     use super::GiMode;
     assert_eq!(GiMode::Webray.next(), GiMode::Ssrtgi);
-    assert_eq!(GiMode::Ssrtgi.next(), GiMode::ProbeVolume);
+    assert_eq!(GiMode::Ssrtgi.next(), GiMode::DirectionalSh);
+    assert_eq!(GiMode::DirectionalSh.next(), GiMode::ProbeVolume);
     assert_eq!(GiMode::ProbeVolume.next(), GiMode::Off);
     assert_eq!(GiMode::Off.next(), GiMode::Webray);
     // Все состояния различимы и названы.
     let names: Vec<&str> = [
         GiMode::Webray,
         GiMode::Ssrtgi,
+        GiMode::DirectionalSh,
         GiMode::ProbeVolume,
         GiMode::Off,
     ]
     .iter()
     .map(|m| m.name_ru())
     .collect();
-    assert_eq!(names, vec!["webray", "SSRTGI", "объём проб", "выкл"]);
+    assert_eq!(
+        names,
+        vec![
+            "webray",
+            "SSRTGI RGB",
+            "Directional SH L1",
+            "объём проб",
+            "выкл"
+        ]
+    );
 }
 
 /// Снапшот получает РОВНО один активный осветитель: webray → indirect,
@@ -4558,6 +4569,7 @@ fn extract_maps_gi_mode_to_flags() {
     let expected = [
         (GiMode::Webray, true, false),
         (GiMode::Ssrtgi, false, true),
+        (GiMode::DirectionalSh, false, true),
         (GiMode::Off, false, false),
     ];
     for (mode, indirect, gi) in expected {
@@ -4566,6 +4578,7 @@ fn extract_maps_gi_mode_to_flags() {
         let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
         assert_eq!(snap.indirect_enabled, indirect, "{:?}: indirect", mode);
         assert_eq!(snap.gi_enabled, gi, "{:?}: gi", mode);
+        assert_eq!(snap.directional_gi_enabled, mode == GiMode::DirectionalSh);
     }
 }
 
@@ -4575,6 +4588,7 @@ fn gi_mode_parses_env_keys() {
     use super::GiMode;
     assert_eq!(GiMode::parse("webray"), Some(GiMode::Webray));
     assert_eq!(GiMode::parse(" SSRTGI "), Some(GiMode::Ssrtgi));
+    assert_eq!(GiMode::parse("directional_sh"), Some(GiMode::DirectionalSh));
     assert_eq!(GiMode::parse("off"), Some(GiMode::Off));
     assert_eq!(GiMode::parse("нет такого"), None);
 }
@@ -4754,6 +4768,44 @@ fn editor_camera_prefs_round_trip() {
 /// Снимок/восстановление рендер-переключателей: тоглы, ручки, GI и
 /// debug-режим переживают перезагрузку сцены (сцена каждый раз ставит
 /// константы — редактор возвращает сохранённые).
+#[test]
+fn directional_gi_render_prefs_round_trip_and_validation() {
+    use graphon_render::snapshot::DirectionalGiSettings;
+    let mut world = World::new();
+    world.gi_mode = GiMode::DirectionalSh;
+    world.directional_gi = DirectionalGiSettings {
+        resolution_divisor: 8,
+        rays_per_texel: 4,
+        spatial: false,
+        hybrid_apv: false,
+        intensity: 1.75,
+        trace_distance: 48.0,
+    };
+    world.gi_accum_enabled = false;
+    world.debug_view = DebugView::GiShConfidence;
+    let yaml = serde_yaml_ng::to_string(&world.render_prefs()).unwrap();
+    let prefs: crate::editor_settings::RenderPrefs = serde_yaml_ng::from_str(&yaml).unwrap();
+    let mut restored = World::new();
+    restored.apply_render_prefs(&prefs);
+    assert_eq!(restored.gi_mode, GiMode::DirectionalSh);
+    assert_eq!(restored.directional_gi, world.directional_gi);
+    assert!(!restored.gi_accum_enabled);
+    assert_eq!(restored.debug_view, DebugView::GiShConfidence);
+    let snap = restored.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
+    assert!(snap.directional_gi_enabled && snap.gi_enabled);
+    assert_eq!(snap.directional_gi, world.directional_gi);
+    let invalid = DirectionalGiSettings {
+        resolution_divisor: 3,
+        rays_per_texel: 99,
+        intensity: f32::NAN,
+        trace_distance: f32::INFINITY,
+        ..Default::default()
+    };
+    assert_eq!(invalid.sanitized(), DirectionalGiSettings::default());
+    let old: crate::editor_settings::RenderPrefs = serde_yaml_ng::from_str("{}").unwrap();
+    assert_eq!(old.directional_gi, DirectionalGiSettings::default());
+}
+
 #[test]
 fn render_prefs_round_trip() {
     let mut world = World::new();

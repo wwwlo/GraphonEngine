@@ -137,6 +137,8 @@ mod pt_scene_tests {
             pt_denoise_enabled: true,
             pt_accum_enabled: true,
             gi_accum_enabled: true,
+            directional_gi_enabled: false,
+            directional_gi: Default::default(),
             pt_reset_gi_switch: false,
             pt_reset_lights: false,
             pt_reset_camera: false,

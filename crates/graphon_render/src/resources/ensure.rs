@@ -864,14 +864,26 @@ impl FrameResources {
     }
 
     pub fn ensure_size(&mut self, device: &Device, internal: (u32, u32), full: (u32, u32)) -> bool {
-        if self.rt.size != internal || self.rt.full_size != full {
+        self.ensure_size_with_gi(device, internal, full, self.rt.gi_divisor)
+    }
+
+    pub(crate) fn ensure_size_with_gi(
+        &mut self,
+        device: &Device,
+        internal: (u32, u32),
+        full: (u32, u32),
+        gi_divisor: u32,
+    ) -> bool {
+        if self.rt.size != internal || self.rt.full_size != full || self.rt.gi_divisor != gi_divisor
+        {
             let had_directional_sh = self.rt.directional_sh().is_some();
-            self.rt = RenderTargets::new(
+            self.rt = RenderTargets::new_with_gi(
                 device,
                 self.target_format,
                 internal,
                 full,
                 self.normals_mode,
+                gi_divisor,
             );
             // Keep the opt-in allocation across resize, but never carry stale SH history.
             if had_directional_sh {

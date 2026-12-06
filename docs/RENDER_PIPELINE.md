@@ -948,3 +948,59 @@ gi/mask как placeholders, а frame.output.w=0 не допускает SH-чт
 budget (32) используется и для late layout.
 Выход по-прежнему replace `gi_applied` без feedback.
 Контракт нод и ограничения: docs/SHADER_GRAPH.md.
+
+
+## Directional SH GI — этап 9 (Quality / Debug)
+
+В настройках редактора «Сглаживание и денойз» появился выбор GI:
+Off / SSRTGI RGB / Directional SH L1 / ProbeVolume / Webray.
+KeyG циклически проходит все пять; прежние ключи prefs/env сохранены.
+`GRAPHON_GI_MODE=directional_sh` (или sh/sh_l1); старый экспериментальный
+`GRAPHON_GI_DIRECTIONAL_SH=1` остаётся принудительным opt-in для SSRTGI.
+`editor_settings.yaml` render.directional_gi хранит качество; старые
+prefs получают defaults. Настройки редакторские, не меняют формат .ges.
+
+- resolution_divisor: 8/4/2/1, default 4, от полного размера окна
+  (независимо от internal/SSAA); обе оси floor, min 1. RGB compatibility
+  MRT и history имеют тот же размер, что SH. При смене divisor существующий
+  механизм rebuild render targets пересоздаёт RT и инвалидирует историю;
+  при выключении SH возвращается 1/4 RGB, SH allocation освобождается.
+- rays_per_texel: 1/2/4/8, default 1. Каждый луч получает собственный
+  low-discrepancy offset в mixture PDF; SH/RGB среднее по valid rays.
+  L00.a текущего SH = фактическое число лучей, temporal N = число
+  эффективных сэмплов (cap 32), вес fresh = fresh_count / N, confidence
+  = min(N/8,1). Смена расстояния/разрешения/лучей сбрасывает историю.
+- Temporal GI: существующий gi_accum_enabled; off сохраняет fresh history
+  и surface guide, без репроекции. Spatial Filtering: off пропускает
+  spatial draw, Filtered уже содержит temporal scratch/resolve.
+- hybrid_apv: default true; off пропускает APV lookup в PBR resolve,
+  независимая нода Sample APV GI остаётся доступной.
+- intensity: 0..8, default 1, множитель итогового diffuse hybrid PBR
+  (не меняет SH/Shader Graph irradiance, direct/specular/emissive).
+- trace_distance: 0.5..128 м, default 32. Масштабирует 14 шагов screen
+  march и ограничивает proxy hit в directional mode; вне range sky.
+  Legacy RGB сохраняет исходный march range и proxy path.
+- Frame ABI не растёт: normals.yzw — rays, trace distance, intensity;
+  debug_extra.w — disable hybrid. Все входы санитизируются на границе
+  prefs/extract/renderer; auxiliary camera output.w=0, legacy unaffected.
+
+DebugCategory::Gi, новые mode ID 52..61 (старые ID 0..51 неизменны):
+L0 (RGB compressed HDR), L1 X/Y/Z (signed, 0→0.5),
+Dominant Direction (world XYZ→RGB), Directionality (0..1),
+Confidence (0..1), History (N/32), Fresh/Reprojected (red/green),
+APV Blend (фактический вес APV). Fresh включает reset и temporal-off,
+не только disocclusion. APV Blend чёрный при hybrid-off/zero coverage.
+Диагностика читает тот же bilateral gather и выводит в gi_applied,
+без late replace поверх debug. Переключение между Final и SH debug
+не инвалидирует SH history. В RGB/Off/APV/Webray SH debug чёрный.
+Новые стадии/текстуры отсутствуют; разрешение меняет размер существующих.
+
+Стоимость SH-текстур = 128 байт/тексель, RGB pair дополнительно 16.
+Для 1920×1080 при 1/8,1/4,1/2,1: ~3.95/15.82/63.28/253.13 МиБ
+только SH; high-res multi-ray существенно дороже. Не считать FPS
+проверенным без профайлера. Full/L2 не эквивалентны: динамический
+SH остаётся L1, APV L2. Debug history показывает реальное N.
+
+Приёмка: directional_sh_trace_smoke (все divisor/rays, spatial off,
+intensity, trace distance, APV toggle, 10 debug views, mode release)
+и тесты world prefs, debug IDs, UI layout.

@@ -257,6 +257,7 @@ fn gi_filter(uv: vec2f, depth: f32, n_c: vec3f, ao_c: f32, rough: f32) -> vec3f 
 @fragment
 fn fs_gi_apply(in: VsOut) -> @location(0) vec4f {
     let mode = i32(frame.params.y + 0.5);
+    if mode >= 52 && mode <= 61 { return vec4f(0.0, 0.0, 0.0, 1.0); }
     let color = textureSampleLevel(scene, linear_sampler, in.uv, 0).rgb;
     let dims = textureDimensions(g_depth);
     let pix = vec2i(in.uv * vec2f(dims));
@@ -303,12 +304,43 @@ fn fs_gi_apply(in: VsOut) -> @location(0) vec4f {
     return vec4f(color + indirect + probe, 1.0);
 }
 
+// SH diagnostics are display-space encodings of the actual validated gather.
+fn gi_sh_debug(mode: i32, g: GiShGather, world: vec3f, n: vec3f) -> vec3f {
+    if mode == 61 {
+        if frame.debug_extra.w > 0.5 { return vec3f(0.0); }
+        let c = select(0.0, g.confidence, g.valid);
+        if c >= 1.0 { return vec3f(0.0); }
+        return vec3f(hybrid_probe_sample(world,n).coverage * (1.0-c));
+    }
+    if !g.valid { return vec3f(0.0); }
+    if mode == 52 {
+        let l0 = max(g.sh.coeff[0],vec3f(0.0));
+        return l0/(1.0+l0);
+    }
+    if mode >= 53 && mode <= 55 {
+        // X,Y,Z (storage order 0,Y,Z,X); neutral gray is zero.
+        let band = array<u32,3>(3u,1u,2u)[u32(mode-53)];
+        let c = g.sh.coeff[band];
+        return 0.5 + 0.5*c/(1.0+abs(c));
+    }
+    let luma = vec3f(0.2126,0.7152,0.0722);
+    let moment = vec3f(dot(g.sh.coeff[3],luma),dot(g.sh.coeff[1],luma),dot(g.sh.coeff[2],luma));
+    let magnitude = length(moment);
+    if mode == 56 { return select(vec3f(0.0), 0.5 + 0.5*moment/max(magnitude,1e-6), magnitude > 1e-6); }
+    if mode == 57 { return vec3f(clamp(magnitude / max(1.1547005*dot(g.sh.coeff[0],luma),1e-6),0.0,1.0)); }
+    if mode == 58 { return vec3f(g.confidence); }
+    if mode == 59 { return vec3f(clamp(g.sample_count/32.0,0.0,1.0)); }
+    // Red = fresh/rejected, green = reprojected. Reset/temporal-off also fresh.
+    return vec3f(g.fresh_fraction, 1.0-g.fresh_fraction, 0.0);
+}
+
 // Directional variant uses the same scene/reflection composition as the
 // RGB variant. The extra group exists only in this pipeline.
 @fragment
 fn fs_gi_apply_directional(in: VsOut) -> @location(0) vec4f {
     let mode = i32(frame.params.y + 0.5);
-    let debug_gi = mode == 15 || mode == 16;
+    let debug_sh = mode >= 52 && mode <= 61;
+    let debug_gi = mode == 15 || mode == 16 || debug_sh;
     let color = textureSampleLevel(scene, linear_sampler, in.uv, 0).rgb;
     let dims = vec2i(textureDimensions(directional_depth));
     let pix = clamp(vec2i(in.pos.xy), vec2i(0), dims - 1);
@@ -320,8 +352,8 @@ fn fs_gi_apply_directional(in: VsOut) -> @location(0) vec4f {
     let g1 = textureLoad(g_normal_rough, pix, 0);
     let g2 = textureLoad(g_metal, pix, 0);
     let mask = textureLoad(g_mask, pix, 0).x;
-    // Forward opaque is shaded later; Unlit must remain untouched.
-    if g2.b * 2.0 >= 1.5 || (mask & MASK_BIT_FORWARD) != 0u {
+    // Forward opaque is shaded later; Unlit must remain untouched except GI diagnostics.
+    if (!debug_sh && g2.b * 2.0 >= 1.5) || (mask & MASK_BIT_FORWARD) != 0u {
         return vec4f(select(color, vec3f(0.0), debug_gi), 1.0);
     }
     let n = g1_normal_world(g1);
@@ -335,12 +367,17 @@ fn fs_gi_apply_directional(in: VsOut) -> @location(0) vec4f {
         ao = min(ao, textureSampleLevel(directional_sao, linear_sampler, in.uv, 0).r);
     }
     let world = world_pos(in.uv, depth);
+    if debug_sh {
+        let gathered = gi_sh_gather(in.uv, linear_depth(depth), n, mask, false);
+        return vec4f(gi_sh_debug(mode, gathered, world, n), 1.0);
+    }
     var indirect = vec3f(0.0);
     if frame.post.z > 0.5 && g2.r < 1.0 {
         let resolved = gi_sh_reconstruct(in.uv, linear_depth(depth), n, mask, mode == 16);
         let fallback = mix(frame.ambient_ground.rgb, frame.ambient_sky.rgb, n.y * 0.5 + 0.5) * SH_PI;
-        let irradiance = gi_sh_hybrid(resolved, world, n, fallback);
-        indirect = gi_sh_diffuse(irradiance, g0.rgb, g2.r, ao);
+        var irradiance = select(fallback, resolved.irradiance, resolved.valid);
+        if frame.debug_extra.w < 0.5 { irradiance = gi_sh_hybrid(resolved, world, n, fallback); }
+        indirect = gi_sh_diffuse(irradiance, g0.rgb, g2.r, ao) * frame.normals.w;
     }
     if debug_gi { return vec4f(indirect * 2.0, 1.0); }
     let view_dir = normalize(frame.camera_pos.xyz - world);

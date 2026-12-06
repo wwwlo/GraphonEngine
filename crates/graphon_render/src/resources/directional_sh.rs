@@ -155,6 +155,10 @@ pub struct DirectionalShResources {
 
 impl DirectionalShResources {
     pub fn new(device: &Device, full: (u32, u32)) -> Result<Self, &'static str> {
+        Self::new_sized(device, gi_buffer_size(full))
+    }
+
+    pub(super) fn new_sized(device: &Device, size: (u32, u32)) -> Result<Self, &'static str> {
         let limits = device.limits();
         if limits.max_color_attachments < GI_SH_COEFFICIENTS as u32
             || u64::from(limits.max_color_attachment_bytes_per_sample)
@@ -162,7 +166,6 @@ impl DirectionalShResources {
         {
             return Err("Directional SH GI requires four RGBA16Float color attachments");
         }
-        let size = gi_buffer_size(full);
         let sets = DirectionalShSet::ALL.map(|set| ShCoefficientTargets::new(device, size, set));
         let layout_entries: [_; GI_SH_COEFFICIENTS] =
             std::array::from_fn(|i| BindGroupLayoutEntry {

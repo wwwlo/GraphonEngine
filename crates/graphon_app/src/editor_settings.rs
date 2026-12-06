@@ -555,6 +555,8 @@ pub struct RenderPrefs {
     /// Временнóе накопление SSRTGI (сведéние статики ¼-буфера).
     #[serde(default = "default_true")]
     pub gi_accum_enabled: bool,
+    #[serde(default)]
+    pub directional_gi: graphon_render::snapshot::DirectionalGiSettings,
     /// Debug-режим кадра — ключ DebugView::as_str ("final", "unlit", …);
     /// восстанавливается поиском по DebugView::ALL, неизвестная строка
     /// оставляет текущий режим.
@@ -653,6 +655,7 @@ impl Default for RenderPrefs {
             max_fps: 0.0,
             gi_mode: default_gi_mode(),
             gi_accum_enabled: true,
+            directional_gi: Default::default(),
             debug_view: default_debug_view(),
             gbuffer_normals: default_gbuffer_normals(),
         }

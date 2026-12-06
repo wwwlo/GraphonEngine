@@ -1,5 +1,5 @@
 //! RenderTargets: цветные/depth-таргеты кадра и их пересоздание при ресайзе (этап R2: механический вынос из resources.rs без изменения логики).
-use super::directional_sh::{gi_buffer_size, DirectionalShResources};
+use super::directional_sh::DirectionalShResources;
 use super::*;
 
 /// Таргет с мип-цепочкой: базовое вью на ВСЮ цепочку (сэмплинг с LOD —
@@ -53,6 +53,7 @@ pub struct RenderTargets {
     pub size: (u32, u32),
     /// Полный размер вывода (свопчейн); отличается от size при апскейле.
     pub full_size: (u32, u32),
+    pub(super) gi_divisor: u32,
     pub light_buffer: TextureView,
     pub gbuffer0: TextureView,
     /// Текстура gbuffer0 (источник копии для декалей).
@@ -269,7 +270,10 @@ impl RenderTargets {
         device: &Device,
     ) -> Result<&DirectionalShResources, &'static str> {
         if self.directional_sh.is_none() {
-            self.directional_sh = Some(DirectionalShResources::new(device, self.full_size)?);
+            self.directional_sh = Some(DirectionalShResources::new_sized(
+                device,
+                (self.gi_tex.width(), self.gi_tex.height()),
+            )?);
         }
         Ok(self
             .directional_sh
@@ -397,6 +401,17 @@ impl RenderTargets {
         internal: (u32, u32),
         full: (u32, u32),
         normals_mode: gbuffer_spec::NormalsMode,
+    ) -> Self {
+        Self::new_with_gi(device, target_format, internal, full, normals_mode, 4)
+    }
+
+    pub(super) fn new_with_gi(
+        device: &Device,
+        target_format: TextureFormat,
+        internal: (u32, u32),
+        full: (u32, u32),
+        normals_mode: gbuffer_spec::NormalsMode,
+        gi_divisor: u32,
     ) -> Self {
         let gbuf_formats = gbuffer_spec::gbuffer_formats(normals_mode);
         // Native async compute (GRAPHON_ASYNC_COMPUTE=1): только таргеты,
@@ -815,7 +830,7 @@ impl RenderTargets {
         // ¼-рез + temporal-накопление + TAA этого не требует; развязано
         // от render scale.
         let (gi, gi_tex, gi_hist, gi_hist_tex, gi_applied, gi_applied_mips) = {
-            let gi_size = gi_buffer_size(full);
+            let gi_size = ((full.0 / gi_divisor).max(1), (full.1 / gi_divisor).max(1));
             let (gi_tex, gi_view) = rt_texture(
                 device,
                 "gi irradiance",
@@ -915,6 +930,7 @@ impl RenderTargets {
         let mut this = Self {
             size: internal,
             full_size: full,
+            gi_divisor,
             light_buffer,
             gbuffer0,
             gbuffer0_tex,
