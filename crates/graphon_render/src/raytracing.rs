@@ -18,6 +18,7 @@ mod gpu_tess;
 pub mod hardware;
 mod material_graph;
 mod wide;
+pub(crate) mod wavefront;
 pub use gpu_build::{GpuBlasBuilder, GpuBuildJob};
 pub use gpu_refit::{GpuBlasRefit, GpuSkinJobs};
 pub use wide::{wide_bvh_width, WideBuilder, WidePlan, WideTree};

@@ -1173,6 +1173,7 @@ impl FrameResources {
             ssr_zero_pipeline,
             ssr_fallback_pipeline,
             pt_trace_pipeline,
+            wavefront: crate::raytracing::wavefront::WavefrontRuntime::new(device),
             pt_resolve_pipeline,
             pt_filter_pipeline,
             pt_post_pipeline,

@@ -36,7 +36,9 @@ pub fn run(ctx: &mut FrameContext) {
         // temporal-накопитель (cs_resolve → pt_display + история).
         // Два отдельных compute-пасса: pt_raw пишется в первом и читается во
         // втором — в одной области видимости wgpu запретил бы такие usages.
-        {
+        let resources = ctx.resources;
+        let wavefront = pt_mode && resources.wavefront.encode(ctx);
+        if !wavefront {
             let stamp = ctx.gpu_stamp_compute("pathtrace trace");
             let mut c = ctx
                 .encoder

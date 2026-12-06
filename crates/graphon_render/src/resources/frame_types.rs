@@ -654,6 +654,7 @@ pub struct FrameResources {
     pub ssr_fallback_pipeline: RayPipeline<ComputePipeline>,
     /// Path tracer (фаза 5d): прогрессивное накопление сэмплов.
     pub pt_trace_pipeline: RayPipeline<ComputePipeline>,
+    pub(crate) wavefront: crate::raytracing::wavefront::WavefrontRuntime,
     pub pt_resolve_pipeline: wgpu::ComputePipeline,
     pub pt_filter_pipeline: wgpu::ComputePipeline,
     pub pt_post_pipeline: wgpu::ComputePipeline,

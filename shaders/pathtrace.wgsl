@@ -300,6 +300,53 @@ fn direct_light(hit: PtHit, surface: vec3f) -> vec3f {
 
 // Triangle transport uses the same scene/material API as GI and SSR.
 // Face orientation is retained separately from the face-forward normal for IOR.
+// One transport event shared by the megakernel and wavefront shade pass.
+// RNG and ray-cone state are per path, independent of queue ordering.
+fn pt_triangle_step(ray:ptr<function,Ray>,throughput:ptr<function,vec3f>,
+                    radiance:ptr<function,vec3f>,state:ptr<function,u32>,
+                    hit:TriangleHit,sun_scale:f32,kind:ptr<function,u32>)->bool {
+    if (hit.t<=0.0) {
+        (*radiance)+=(*throughput)*sky_radiance((*ray).direction,sun_scale);
+        return false;
+    }
+    let surface=(*ray).origin+(*ray).direction*hit.t;
+    var direction=(*ray).direction;
+    if (hit.transmission>0.5) {
+        *kind=3u;
+        let ior=max(hit.ior,1.0001);
+        let eta=select(ior,1.0/ior,hit.front_face);
+        let n=hit.geometric_normal;
+        let cosine=clamp(dot(-(*ray).direction,n),0.0,1.0);
+        let sine=sqrt(max(0.0,1.0-cosine*cosine));
+        if (eta*sine>1.0 || schlick_reflectance(cosine,eta)>random_float(state)) {
+            direction=reflect((*ray).direction,n);
+        } else {
+            direction=dielectric_refract((*ray).direction,n,eta);
+        }
+        (*radiance)+=(*throughput)*hit.emissive;
+    } else {
+        (*radiance)+=(*throughput)*rt_direct_light(hit,surface);
+        if (hit.shading_model>=1.5) { return false; }
+        (*throughput)*=hit.albedo;
+        if (hit.metallic>0.5) {
+            *kind=2u;
+            direction=normalize(reflect((*ray).direction,hit.normal)+hit.roughness*random_unit_vector(state));
+            if (dot(direction,hit.geometric_normal)<=0.0) { return false; }
+        } else {
+            *kind=1u;
+            direction=cosine_hemisphere(hit.normal,state);
+            if (dot(direction,hit.geometric_normal)<=0.0) { return false; }
+        }
+    }
+    let offset=select(-1.0,1.0,dot(direction,hit.geometric_normal)>=0.0);
+    (*ray).origin=surface+hit.geometric_normal*(0.001*offset);
+    (*ray).direction=normalize(direction);
+    (*ray).cone_width=hit.cone_width;
+    (*ray).cone_spread=max((*ray).cone_spread,0.25*hit.roughness);
+    if (max((*throughput).x,max((*throughput).y,(*throughput).z))<0.01) { return false; }
+    return true;
+}
+
 fn trace_triangle_path(ro0: vec3f, rd0: vec3f, state: ptr<function,u32>, budget:u32,
                        sun_scale:f32, initial_width:f32) -> vec3f {
     let projection=frame.view_proj*frame.inv_view;
@@ -307,44 +354,10 @@ fn trace_triangle_path(ro0: vec3f, rd0: vec3f, state: ptr<function,u32>, budget:
     var ray=Ray(ro0,normalize(rd0),RT_MIN_T,1e30,RT_GEOMETRY_MASK,initial_width,spread);
     var throughput=vec3f(1.0);
     var radiance=vec3f(0.0);
+    var kind=0u;
     for (var bounce=0u; bounce<=budget; bounce+=1u) {
         let hit=trace_surface(ray);
-        if (hit.t<=0.0) {
-            radiance+=throughput*sky_radiance(ray.direction,sun_scale);
-            break;
-        }
-        let surface=ray.origin+ray.direction*hit.t;
-        var direction=ray.direction;
-        if (hit.transmission>0.5) {
-            let ior=max(hit.ior,1.0001);
-            let eta=select(ior,1.0/ior,hit.front_face);
-            let n=hit.geometric_normal;
-            let cosine=clamp(dot(-ray.direction,n),0.0,1.0);
-            let sine=sqrt(max(0.0,1.0-cosine*cosine));
-            if (eta*sine>1.0 || schlick_reflectance(cosine,eta)>random_float(state)) {
-                direction=reflect(ray.direction,n);
-            } else {
-                direction=dielectric_refract(ray.direction,n,eta);
-            }
-            radiance+=throughput*hit.emissive;
-        } else {
-            radiance+=throughput*rt_direct_light(hit,surface);
-            if (hit.shading_model>=1.5) { break; }
-            throughput*=hit.albedo;
-            if (hit.metallic>0.5) {
-                direction=normalize(reflect(ray.direction,hit.normal)+hit.roughness*random_unit_vector(state));
-                if (dot(direction,hit.geometric_normal)<=0.0) { break; }
-            } else {
-                direction=cosine_hemisphere(hit.normal,state);
-                if (dot(direction,hit.geometric_normal)<=0.0) { break; }
-            }
-        }
-        let offset=select(-1.0,1.0,dot(direction,hit.geometric_normal)>=0.0);
-        ray.origin=surface+hit.geometric_normal*(0.001*offset);
-        ray.direction=normalize(direction);
-        ray.cone_width=hit.cone_width;
-        ray.cone_spread=max(ray.cone_spread,0.25*hit.roughness);
-        if (max(throughput.x,max(throughput.y,throughput.z))<0.01) { break; }
+        if !pt_triangle_step(&ray,&throughput,&radiance,state,hit,sun_scale,&kind) {break;}
     }
     return radiance;
 }
