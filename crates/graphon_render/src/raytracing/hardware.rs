@@ -1,6 +1,7 @@
 //! Experimental hardware triangle geometry query backend.
-//! Raw geometry only: alpha and Shader Graph material evaluation are not
-//! part of this interface. The live renderer still uses the software backend.
+//! Standalone geometry queries and the optional material-aware live backend.
+mod live;
+pub(crate) use live::{available, trace_layouts, LiveHardwareScene};
 use crate::mesh::CpuMesh;
 use wgpu::util::DeviceExt;
 
@@ -20,6 +21,7 @@ struct Geometry {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     size: wgpu::BlasTriangleGeometrySizeDescriptor,
+    vertex_stride: u64,
 }
 
 impl Geometry {
@@ -75,6 +77,7 @@ impl Geometry {
             vertices: buffer("hardware positions", &positions),
             indices: buffer("hardware indices", &indices),
             size,
+            vertex_stride: 12,
         })
     }
     fn build_entry(&self) -> wgpu::BlasBuildEntry<'_> {
@@ -84,7 +87,7 @@ impl Geometry {
                 size: &self.size,
                 vertex_buffer: &self.vertices,
                 first_vertex: 0,
-                vertex_stride: 12,
+                vertex_stride: self.vertex_stride,
                 index_buffer: Some(&self.indices),
                 first_index: Some(0),
                 transform_buffer: None,

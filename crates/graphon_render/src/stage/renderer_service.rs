@@ -469,6 +469,7 @@ impl Renderer {
     /// (включая shared-инициализацию) не трогаются: следующий кадр
     /// пересоберёт их сам.
     pub fn abort_frame(&mut self) {
+        if let Some(native) = self.resources.native_rt.as_mut() { native.invalidate(); }
         self.frame_index = self.frame_index.saturating_sub(1);
         self.prev_view_proj = None;
         self.prev_skin_blocks.clear();
@@ -1489,6 +1490,7 @@ impl Renderer {
                     &self.resources.probe_sh_buffer,
                 ],
                 &self.resources.bgl_sg_screen_indirect,
+                self.resources.native_rt.as_ref().map(|rt| &rt.layout),
             ) {
                 log::warn!("Directional SH GI disabled: {error}");
                 self.directional_sh_requested = false;

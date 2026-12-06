@@ -270,3 +270,39 @@ the RT scene. The path follows existing raster eligibility (built-in PBR,
 no skin or morph targets) and RT LOD0 selection. Arbitrary vertex shader
 and Shader Graph displacement are not yet supported. Allocation failure
 uses the existing proxy fallback. Compile and GPU validation are pending.
+
+## Experimental live hardware queries
+
+Set `GRAPHON_HARDWARE_RT=1` before starting the application, and select
+Software triangles (or `GRAPHON_TRIANGLE_GI=1`). The flag requests
+wgpu's experimental ray-query feature at device creation; if the request
+fails or the adapter lacks support, the application requests its ordinary
+software-capable device. Native RT uses the graphics queue, not the
+experimental dedicated compute queue. On a native device, an extra query
+bind group is attached to GI trace (RGB and SH), SSR fallback, PT and RTAO.
+The debug BVH overlays and traversal counters still describe the software BVH.
+
+Each section receives a native BLAS with the same posed/tessellated positions
+copied from the triangle arena after deformation. A primitive map preserves
+original IDs independent of GPU Morton ordering. Non-opaque native candidates
+are tested by the same material/alpha evaluator as software intersections;
+committed hits use its PBR, texture, ray cone and supported graph outputs.
+Unsupported graph operations retain the existing per-output fallback. Native
+AS currently rebuild on scene-key changes (including animated geometry),
+without incremental native refit. Invalid/oversized plans disable native
+queries for the entire scene, leaving software triangle traversal available.
+This is not arbitrary shader-graph vertex displacement or raw WGSL parity.
+APV offline bake remains on the shared software triangle builder.
+
+New native shader validation and a native device option in the directional
+SH smoke are included. Run in PowerShell:
+
+```powershell
+$env:GRAPHON_TRIANGLE_GI='1'
+$env:GRAPHON_HARDWARE_RT='1'
+cargo test -p graphon_render --lib wgsl_shaders_parse
+cargo run -p graphon_app --bin directional_sh_trace_smoke
+```
+
+Live native integration has not been compiled or run on a GPU in this
+revision. The earlier standalone 8/8 result does not validate this path.

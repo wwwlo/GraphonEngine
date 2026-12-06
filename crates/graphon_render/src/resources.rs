@@ -183,8 +183,21 @@ fn try_expand_imports(
     Ok(())
 }
 
+pub(crate) fn native_ray_source(src: String) -> String {
+    format!("enable wgpu_ray_query;\n{}", src
+        .replace("//%RT_NATIVE_MODULE%", include_str!("../../../shaders/triangle_hardware.wgsl"))
+        .replace("//%RT_NATIVE_DISPATCH%", "if (rt_enabled() && rt_native_map[0].x == 1u) { return rt_hardware_trace(ray, any_hit); }"))
+}
+
 fn shader(device: &Device, label: &str, src: &str) -> wgpu::ShaderModule {
     let resolved = resolve_imports(src);
+    let resolved = if crate::raytracing::hardware::available(device)
+        && resolved.contains("//%RT_NATIVE_MODULE%")
+    {
+        native_ray_source(resolved)
+    } else {
+        resolved
+    };
     device.create_shader_module(ShaderModuleDescriptor {
         label: Some(label),
         source: ShaderSource::Wgsl(std::borrow::Cow::Owned(resolved)),

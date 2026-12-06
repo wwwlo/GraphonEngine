@@ -100,6 +100,9 @@ pub fn run(ctx: &mut FrameContext) {
             timestamp_writes: stamp,
         });
     c.set_pipeline(&ctx.resources.ssr_fallback_pipeline);
+    if let Some(native) = &ctx.resources.native_rt {
+        c.set_bind_group(2, &native.group, &[]);
+    }
     c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
     c.set_bind_group(1, ctx.resources.ssr_fallback_group(), &[]);
     c.dispatch_workgroups(gw, gh, 1);

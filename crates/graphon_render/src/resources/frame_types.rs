@@ -698,6 +698,7 @@ pub struct FrameResources {
     pub exposure_buffer: Buffer,
     pub cluster_buffer: Buffer,
     pub gi_proxy_buffer: Buffer,
+    pub(crate) native_rt: Option<crate::raytracing::hardware::LiveHardwareScene>,
     /// Вместимость gi_proxy_buffer (байт); растёт по требованию.
     pub(crate) gi_proxy_capacity: u64,
     /// Meta/SH запечённого объёма проб (APV этап 1) — заливка в stage.rs.
@@ -1163,6 +1164,7 @@ pub struct FrameResources {
 /// Лейауты бинд-групп кадра (см. `FrameResources::create_layouts`).
 #[derive(Clone)]
 pub(crate) struct FrameLayouts {
+    pub(crate) bgl_native_rt: Option<BindGroupLayout>,
     pub(crate) bgl_frame: BindGroupLayout,
     pub(crate) bgl_frame_compute: BindGroupLayout,
     pub(crate) bgl_geometry: BindGroupLayout,

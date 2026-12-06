@@ -293,13 +293,14 @@ impl RenderTargets {
         apply_layout: &BindGroupLayout,
         probes: [&Buffer; 2],
         screen_layout: &BindGroupLayout,
+        native_layout: Option<&BindGroupLayout>,
     ) -> Result<(), &'static str> {
         self.ensure_directional_sh(device)?;
         let sh = self
             .directional_sh
             .as_mut()
             .expect("SH resources initialized");
-        sh.ensure_trace_pipeline(device, frame_layout, trace_layout)?;
+        sh.ensure_trace_pipeline(device, frame_layout, trace_layout, native_layout)?;
         sh.ensure_temporal(
             device,
             frame_layout,

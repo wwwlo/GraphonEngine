@@ -53,6 +53,9 @@ pub fn run_trace(ctx: &mut FrameContext) {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
         pass.set_bind_group(1, ctx.resources.gi_trace_group(parity), &[]);
+        if let Some(native) = &ctx.resources.native_rt {
+            pass.set_bind_group(2, &native.group, &[]);
+        }
         pass.draw(0..3, 0..1);
         drop(pass);
         if let Some(temporal) = sh.temporal() {
@@ -67,16 +70,24 @@ pub fn run_trace(ctx: &mut FrameContext) {
             // Filtered already contains the temporal output when spatial is disabled.
         }
     } else {
-        fullscreen_draw(
-            ctx.encoder,
-            &ctx.resources,
-            "gi trace",
-            &ctx.resources.gi_trace_pipeline,
-            ctx.resources.gi_trace_group(parity),
-            &rt.gi,
-            CLEAR_BLACK,
-            stamp,
-        );
+        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("gi trace"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &rt.gi,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations { load: CLEAR_BLACK, store: wgpu::StoreOp::Store },
+            })],
+            timestamp_writes: stamp,
+            ..Default::default()
+        });
+        pass.set_pipeline(&ctx.resources.gi_trace_pipeline);
+        pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+        pass.set_bind_group(1, ctx.resources.gi_trace_group(parity), &[]);
+        if let Some(native) = &ctx.resources.native_rt {
+            pass.set_bind_group(2, &native.group, &[]);
+        }
+        pass.draw(0..3, 0..1);
     }
 
     // RGB history follows the actual GI texture extent.

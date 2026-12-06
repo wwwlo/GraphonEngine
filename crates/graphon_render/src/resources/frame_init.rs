@@ -100,6 +100,8 @@ impl FrameResources {
         normals_mode: crate::passes::gbuffer::NormalsMode,
     ) -> Self {
         let layouts = Self::create_layouts(device);
+        let native_rt = layouts.bgl_native_rt.clone().map(|layout|
+            crate::raytracing::hardware::LiveHardwareScene::new(device, layout));
         let volume_runtime = VolumeRuntime::new(device);
         // HDRI-небо: пустая 1×1 (процедурное небо) — ensure_sky_env заменит
         // при непустом снапшоте и пересоберёт sky-группу.
@@ -1212,6 +1214,7 @@ impl FrameResources {
             tess_params_capacity: INITIAL_MESH_CAPACITY,
             tess_states: HashMap::new(),
             tess_prepared_for_rt: false,
+            native_rt,
             occl_counters,
             occl_stats_buffer,
             occl_flags,
@@ -1780,6 +1783,7 @@ impl FrameResources {
             }],
         });
         FrameLayouts {
+            bgl_native_rt: crate::raytracing::hardware::LiveHardwareScene::layout(device),
             bgl_frame,
             bgl_frame_compute,
             bgl_geometry,

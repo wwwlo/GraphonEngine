@@ -223,6 +223,7 @@ impl DirectionalShResources {
         device: &Device,
         frame_layout: &BindGroupLayout,
         trace_layout: &BindGroupLayout,
+        native_layout: Option<&BindGroupLayout>,
     ) -> Result<(), &'static str> {
         if self.trace_pipeline.is_some() {
             return Ok(());
@@ -243,7 +244,7 @@ impl DirectionalShResources {
             "gi trace directional",
             &module,
             "fs_gi_trace_directional",
-            &[Some(frame_layout), Some(trace_layout)],
+            &crate::raytracing::hardware::trace_layouts(frame_layout, trace_layout, native_layout),
             Some(gbuffer_spec::GI_FORMAT),
         ));
         Ok(())

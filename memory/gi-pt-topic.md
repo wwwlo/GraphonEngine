@@ -76,3 +76,7 @@ metadata:
 ### RT preparation timestamps and tessellation transfer
 - Separate delayed GPU timestamps (deformation, BLAS build/refit, TLAS build) share the frame query set and export CSV fields; CPU timing remains independent. Added region-key regression test. Not compiled/GPU-tested.
 - Experimental GRAPHON_RT_TESS=1 transfers the actual raster tessellation output, including stage2, into BLAS before refit. Flat CPU placeholder supplies topology/primitive ranges, conservative amplitude supplies TLAS bounds, upload encoder runs pending tess jobs once. Existing raster restrictions and RT LOD0 rules remain. Shader Graph/raw vertex displacement and live native ray-query material integration remain open. No validation claims while the Windows device is offline.
+
+### Live native ray-query integration
+- Experimental GRAPHON_HARDWARE_RT=1 requests native ray-query device features; GI RGB/SH, SSR fallback, PT and RTAO get a shared native acceleration structure/map. Section BLAS uses posed arena positions; stable primitive map + shared software/native hit material evaluator and alpha candidate confirmation. Whole-scene fallback for unsupported plans. Native rebuild on scene-key change, no incremental native refit yet. Debug traversal remains software and APV bake uses the software builder.
+- Added native shader parser/validator and native option in directional smoke. Not compiled or GPU-tested (device offline). Earlier standalone native 8/8 does not establish live parity. Arbitrary graph/raw vertex displacement and full GPU-only allocation/topology still open.

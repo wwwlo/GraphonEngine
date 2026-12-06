@@ -140,7 +140,7 @@ impl LightPipelines {
             label: Some("gtao main"),
             layout: Some(&pipeline_layout(
                 device,
-                &[Some(&bgl_frame_compute), Some(&bgl_gtao_main)],
+                &crate::raytracing::hardware::trace_layouts(&bgl_frame_compute, &bgl_gtao_main, layouts.bgl_native_rt.as_ref()),
             )),
             module: &gtao_shader,
             entry_point: Some("cs_main"),
@@ -359,7 +359,7 @@ impl LightPipelines {
             label: Some("gi trace"),
             layout: Some(&pipeline_layout(
                 device,
-                &[Some(&bgl_frame), Some(&bgl_gi_trace)],
+                &crate::raytracing::hardware::trace_layouts(&bgl_frame, &bgl_gi_trace, layouts.bgl_native_rt.as_ref()),
             )),
             vertex: fullscreen_vertex_state(&gi_trace_shader),
             fragment: Some(FragmentState {

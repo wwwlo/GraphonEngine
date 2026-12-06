@@ -1157,6 +1157,7 @@ impl Renderer {
         // Сцена для GI-фолбэка: прокси + BVH (фаза 5). Содержимое нужно
         // только активным потребителям; неизменный набор не пересобирается.
         let gi_needed = needs_gi_proxies(snapshot);
+        let mut native_update: Option<Option<u32>> = None;
         self.last_prep_breakdown.gi_proxy_needed = gi_needed;
         self.last_prep_breakdown.gi_proxy_count = self.gi_proxy_cache.proxy_count;
         self.last_prep_breakdown.gi_proxy_bytes = self.gi_proxy_cache.byte_len;
@@ -1188,6 +1189,7 @@ impl Renderer {
                 gi_scene.extend(self.ray_scene.header);
                 self.last_prep_breakdown.gi_build_ms = build_start.elapsed().as_secs_f32() * 1000.0;
                 let prefix_bytes = (gi_scene.len() * 4) as u64;
+                native_update = Some(triangle_ready.then_some((prefix_bytes / 16 - 1) as u32));
                 let geometry_bytes = if triangle_ready {
                     (self.ray_scene.geometry().len() * 16) as u64
                 } else {
@@ -1298,6 +1300,16 @@ impl Renderer {
             }
             if triangle_enabled {
                 self.last_prep_breakdown.ray_scene = self.ray_scene.stats();
+            }
+        }
+
+        if let Some(native) = self.resources.native_rt.as_mut() {
+            if !native.initialized() || native_update.is_some() {
+                let scene = native_update.flatten().map(|base| (&self.ray_scene, base));
+                let arena = &self.resources.gi_proxy_buffer;
+                uploads.encode_after_upload(device, |encoder| {
+                    native.rebuild(device, encoder, arena, scene);
+                });
             }
         }
 
