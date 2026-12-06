@@ -217,6 +217,16 @@ mod tests {
         )
         .validate(&module)
         .expect("depth bounds shader must validate");
+        let filter =
+            resources::resolve_imports(include_str!("../../../shaders/contact_filter.wgsl"));
+        let module = naga::front::wgsl::parse_str(&filter)
+            .unwrap_or_else(|e| panic!("contact filter: {}", e.emit_to_string(&filter)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("contact filter shader must validate");
         let native = resources::native_ray_source(resources::resolve_imports(include_str!(
             "../../../shaders/gi_trace.wgsl"
         )));

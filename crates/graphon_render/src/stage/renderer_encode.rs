@@ -531,6 +531,17 @@ impl Renderer {
             0,
             f32_bytes(&contact),
         );
+        let reset_contact = self.prev_view_proj.is_none() || snapshot.reset_history;
+        let filter = self.resources.contact_shadows.prepare_filter(
+            snapshot,
+            self.frame_index,
+            reset_contact,
+        );
+        uploads.write_buffer(
+            self.resources.contact_shadows.filter_params(),
+            0,
+            f32_bytes(&filter),
+        );
         self.resources.ensure_surface_variants(
             device,
             &graph_variants,

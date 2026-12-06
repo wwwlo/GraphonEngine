@@ -605,6 +605,7 @@ mod pt_scene_tests {
         // Точечный огонь — тоже свет.
         let mut e = snap_with_cube(Mat4::IDENTITY);
         e.lights = vec![LightSnapshot {
+            id: 1,
             position: Vec3::ONE,
             color: Vec3::splat(2.0),
             radius: 0.3,
@@ -705,6 +706,7 @@ mod pt_scene_tests {
 
         let mut f = snap_with_cube(Mat4::IDENTITY);
         f.lights = vec![LightSnapshot {
+            id: 1,
             position: Vec3::ONE,
             color: Vec3::splat(2.0),
             radius: 0.3,
@@ -792,6 +794,7 @@ mod pt_scene_tests {
         snap.camera.proj = proj;
         snap.camera.view_proj = proj;
         let light = |p: Vec3, r: f32| LightSnapshot {
+            id: 1,
             position: p,
             color: Vec3::ONE,
             radius: r,

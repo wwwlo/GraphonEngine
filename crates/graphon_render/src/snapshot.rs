@@ -438,6 +438,8 @@ pub struct ShadowSettings {
 #[serde(default)]
 pub struct ContactShadowSettings {
     pub hierarchical: bool,
+    pub temporal: bool,
+    pub spatial: bool,
     pub max_local_lights: u32,
     /// Per-light overrides keyed by persistent scene node ID.
     #[serde(
@@ -460,6 +462,8 @@ impl Default for ContactShadowSettings {
         Self {
             enabled: false,
             hierarchical: true,
+            temporal: true,
+            spatial: true,
             max_local_lights: 4,
             local_overrides: [ContactLightOverride::default(); MAX_POINT_LIGHTS],
             ray_length: 0.5,
@@ -489,6 +493,8 @@ impl ContactShadowSettings {
         Self {
             enabled: self.enabled,
             hierarchical: self.hierarchical,
+            temporal: self.temporal,
+            spatial: self.spatial,
             max_local_lights: self.max_local_lights.min(4),
             local_overrides: self.local_overrides.map(ContactLightOverride::sanitized),
             ray_length: finite(self.ray_length, d.ray_length, 0.01, 10.0),
@@ -523,7 +529,8 @@ impl ContactShadowSettings {
             s.normal_bias,
             s.intensity,
             s.max_steps as f32,
-            (s.max_local_lights + if s.hierarchical { 8 } else { 0 }) as f32,
+            (s.max_local_lights | (u32::from(s.hierarchical) << 3) | (u32::from(s.temporal) << 4))
+                as f32,
         ]
     }
 }
@@ -611,7 +618,7 @@ mod contact_shadow_settings_tests {
         assert_eq!(settings.local_light(43, true), [1.0, 1.0]);
         assert_eq!(settings.local_light(42, false), [0.0, 2.0]);
         settings.max_local_lights = 99;
-        assert_eq!(settings.uniform_words(true)[7], 12.0);
+        assert_eq!(settings.uniform_words(true)[7], 28.0);
     }
 
     #[test]
@@ -787,6 +794,8 @@ pub struct SpotSnapshot {
 /// Данные одного точечного источника.
 #[derive(Clone, Copy, Debug)]
 pub struct LightSnapshot {
+    /// Persistent scene identity, independent of the current packed light slot.
+    pub id: u64,
     pub position: Vec3,
     /// Contact strength and ray-length multiplier, resolved by scene ID.
     pub contact: [f32; 2],

@@ -22,6 +22,7 @@ pub fn run(ctx: &mut FrameContext) {
     // история сойдётся сама за десятки кадров (вес 0.15/кадр).
     let has_sun = ctx.snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false);
     crate::resources::ContactShadows::trace(ctx);
+    crate::resources::ContactShadows::resolve(ctx);
     if !has_sun {
         // The combine shader returns white without reading old CSM.
         crate::resources::ContactShadows::combine(ctx);

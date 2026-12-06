@@ -11,6 +11,7 @@ struct ContactParams {
 @group(1) @binding(3) var contact_mask: texture_2d<f32>;
 @group(1) @binding(4) var contact_bounds: texture_2d<f32>;
 @group(1) @binding(5) var csm_resolved: texture_2d<f32>;
+@group(1) @binding(6) var contact_blue_noise: texture_2d<f32>;
 // Matches MAX_POINT_LIGHTS, CLUSTER_TILES/SLICES and CLUSTER_LIST_CAP on CPU.
 const CONTACT_LIGHT_CAP: u32 = 32u;
 const CONTACT_CLUSTER_TILES: u32 = 16u;
@@ -74,11 +75,18 @@ fn contact_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, max_len
     let bias = max(settings.x * 0.25, 0.0005);
     // Expand a short depth slab modestly with distance, never into a long wall.
     let thickness = max(params.w * (1.0 + min(distance * 0.02, 1.0)), bias + 0.0005);
-    if (settings.w >= 8.0 && span > 2.0) {
+    if ((u32(settings.w) & 8u) != 0u && span > 2.0) {
         return contact_hiz(receiver, uv0, start, end, a * dims, delta, k0, k1, ray_length, max_length, strength, bias, thickness);
     }
+    // DDA sub-step jitter only: the exact Hi-Z cell traversal stays conservative.
+    var phase = 0.5;
+    if ((u32(settings.w) & 16u) != 0u) {
+        let noise_size = vec2i(textureDimensions(contact_blue_noise));
+        let noise = textureLoad(contact_blue_noise, receiver % noise_size, 0).r;
+        phase = mix(0.25, 0.75, fract(noise + frame.shadows.y * 0.61803398875));
+    }
     for (var i = 0u; i < count; i += 1u) {
-        let s = (f32(i) + 0.5) / f32(count);
+        let s = (f32(i) + phase) / f32(count);
         let uv = mix(a, b, s);
         if (any(uv < vec2f(0.0)) || any(uv >= vec2f(1.0))) {
             break;
@@ -177,7 +185,8 @@ fn fs_contact_trace(in: VsOut) -> @location(0) f32 {
     let pix = clamp(vec2i(in.uv * vec2f(size)), vec2i(0), size - vec2i(1));
     let depth = textureLoad(contact_depth, pix, 0);
     if (depth >= 1.0 || frame.sun_dir.w <= 0.0) { return 1.0; }
-    let p = view_pos(in.uv, depth);
+    let uv = (vec2f(pix) + 0.5) / vec2f(size);
+    let p = view_pos(uv, depth);
     let n = g1_normal_world(textureLoad(contact_normal, pix, 0));
     let normal = normalize((frame.view * vec4f(n, 0.0)).xyz);
     let light = normalize((frame.view * vec4f(frame.sun_dir.xyz, 0.0)).xyz);
@@ -193,13 +202,14 @@ fn fs_contact_local(in: VsOut) -> @location(0) vec4u {
     let depth = textureLoad(contact_depth, pix, 0);
     let limit = min(u32(contact_params.tuning.w) % 8u, 4u);
     if (depth >= 1.0 || limit == 0u || contact_params.trace.x < 0.5) { return vec4u(0); }
-    let p = view_pos(in.uv, depth);
+    let uv = (vec2f(pix) + 0.5) / vec2f(size);
+    let p = view_pos(uv, depth);
     if (-p.z >= contact_params.trace.z) { return vec4u(0); }
     let n = g1_normal_world(textureLoad(contact_normal, pix, 0));
     let normal = normalize((frame.view * vec4f(n, 0.0)).xyz);
-    let world = world_pos(in.uv, depth);
+    let world = world_pos(uv, depth);
     let nd = clamp((-p.z - frame.misc.x) / (frame.misc.y - frame.misc.x), 0.0, 0.9999);
-    let xy = min(vec2u(in.uv * f32(CONTACT_CLUSTER_TILES)), vec2u(CONTACT_CLUSTER_TILES - 1u));
+    let xy = min(vec2u(uv * f32(CONTACT_CLUSTER_TILES)), vec2u(CONTACT_CLUSTER_TILES - 1u));
     let cluster = ((u32(nd * f32(CONTACT_CLUSTER_SLICES)) * CONTACT_CLUSTER_TILES + xy.y)
         * CONTACT_CLUSTER_TILES + xy.x) * CONTACT_CLUSTER_STRIDE;
     var ids = vec4u(0);

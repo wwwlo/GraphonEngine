@@ -33,6 +33,7 @@ use crate::snapshot::{
 };
 mod bgl_specs;
 pub(crate) mod blue_noise;
+mod contact_filter;
 mod contact_shadows;
 use bgl_specs::*;
 

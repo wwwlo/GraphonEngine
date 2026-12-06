@@ -64,6 +64,7 @@ pub struct RenderTargets {
     pub gbuffer2: TextureView,
     pub sss_profile: TextureView,
     pub(crate) contact_local: TextureView,
+    pub(crate) contact_local_tex: Texture,
     pub(crate) contact_bounds: super::depth_bounds::DepthBounds,
     pub(crate) ssr_bounds: super::depth_bounds::DepthBounds,
     /// Текстура gbuffer2 (источник копии для декалей).
@@ -936,12 +937,12 @@ impl RenderTargets {
             keep_alive.push(tex.clone());
             (views.0, views.1, views.2, tex)
         };
-        let (_, contact_local) = rt_texture(
+        let (contact_local_tex, contact_local) = rt_texture(
             device,
             "contact local visibility",
             TextureFormat::Rgba16Uint,
             internal,
-            TextureUsages::empty(),
+            TextureUsages::COPY_DST,
         );
         let contact_bounds = super::depth_bounds::DepthBounds::new(device, internal);
         let ssr_bounds = super::depth_bounds::DepthBounds::new(device, internal);
@@ -957,6 +958,7 @@ impl RenderTargets {
             gbuffer2,
             sss_profile,
             contact_local,
+            contact_local_tex,
             contact_bounds,
             ssr_bounds,
             gbuffer2_tex,

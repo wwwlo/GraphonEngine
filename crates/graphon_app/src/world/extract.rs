@@ -1177,6 +1177,7 @@ impl World {
                 .iter()
                 .filter(|l| self.visible_in_editor(l.id))
                 .map(|l| LightSnapshot {
+                    id: l.id,
                     position: l.position(),
                     contact: self.shadows.contact.local_light(l.id, l.cast_shadows),
                     // Баланс против солнца 8.0: цвета ×5-8 с радиусами до 8
