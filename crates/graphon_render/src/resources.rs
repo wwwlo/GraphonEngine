@@ -206,6 +206,13 @@ pub(crate) fn resolve_ray_source(src: &str, triangles: bool) -> String {
         triangles,
     )
     .unwrap_or_else(|error| panic!("RT shader #import: {error}"));
+    if triangles && crate::raytracing::wide_bvh_width() == 2 {
+        // Preserve the smaller private traversal stack and eliminate the
+        // wide branch on default BVH2 pipelines. Cache keys hash the source.
+        out = out
+            .replace("const RT_WIDE_ENABLED: bool = true;", "const RT_WIDE_ENABLED: bool = false;")
+            .replace("const RT_STACK_SIZE: u32 = 80u;", "const RT_STACK_SIZE: u32 = 32u;");
+    }
     out
 }
 

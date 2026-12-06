@@ -10,7 +10,8 @@
 
 const RT_MAGIC: u32 = 0x47525434u;
 // CPU accepts baked trees at depth <= 30; generated median trees are shallower.
-const RT_STACK_SIZE: u32 = 32u;
+// At most 7 pending siblings per three binary levels (depth <= 30).
+const RT_STACK_SIZE: u32 = 80u;
 const RT_END: u32 = 0xffffffffu;
 const RT_MIN_T: f32 = 0.0001;
 const RT_INSTANCE_SLOTS: u32 = 10u;
@@ -79,6 +80,92 @@ fn rt_children(base: u32, length_slots: u32, current: u32, ro: vec3f, rd: vec3f,
     if (l < 0.0) { return vec2u(select(right,RT_END,r < 0.0),RT_END); }
     if (r < 0.0) { return vec2u(left,RT_END); }
     return select(vec2u(right,left),vec2u(left,right),l <= r);
+}
+
+// Optional wide sidecar begins exactly after the original binary payload.
+// Each directory entry names a source BVH2 and its compact wide-node map.
+const RT_WIDE_ENABLED: bool = true;
+const RT_WIDE_MAGIC: u32 = 0x47525739u;
+fn rt_wide_tree(base:u32,length_slots:u32,root:u32)->vec4u {
+    if !RT_WIDE_ENABLED || length_slots>=arrayLength(&proxies)-base {
+        return vec4u(0u);
+    }
+    let h=bitcast<vec4u>(proxies[base+length_slots]);
+    if h.x!=RT_WIDE_MAGIC || (h.y!=4u && h.y!=8u) || h.w==0u
+        || h.w>arrayLength(&proxies)-base-length_slots || h.z>=h.w {
+        return vec4u(0u);
+    }
+    var lo=0u;
+    var hi=h.z;
+    while lo<hi {
+        let mid=lo+(hi-lo)/2u;
+        let d=bitcast<vec4u>(proxies[base+length_slots+1u+mid]);
+        if d.x<root {lo=mid+1u;} else {hi=mid;}
+    }
+    if lo>=h.z {return vec4u(0u);}
+    let d=bitcast<vec4u>(proxies[base+length_slots+1u+lo]);
+    let end=length_slots+h.w;
+    if d.x!=root || d.y<3u || root>=length_slots || d.y>(length_slots-root)/3u
+        || d.z<length_slots+1u+h.z || d.z>=end || d.w>=end
+        || d.w<d.z || (d.y+3u)/4u>d.w-d.z || d.y-1u>end-d.w {
+        return vec4u(0u);
+    }
+    return d;
+}
+fn rt_wide_word(base:u32,ptr:u32,word:u32)->u32 {
+    return bitcast<vec4u>(proxies[base+ptr+word/4u])[word%4u];
+}
+fn rt_unpack_bounds(value:u32)->vec3f {
+    return vec3f(vec3u(value&255u,(value>>8u)&255u,(value>>16u)&255u))/255.0;
+}
+struct RtWideChildren {
+    nodes: array<u32,8>,
+    count: u32,
+    valid: bool,
+}
+fn rt_wide_children(base:u32,tree:vec4u,current:u32,ro:vec3f,rd:vec3f,
+                    t_min:f32,limit:f32)->RtWideChildren {
+    var result:RtWideChildren;
+    if tree.y==0u || current<tree.x || (current-tree.x)%3u!=0u {return result;}
+    let index=(current-tree.x)/3u;
+    if index>=tree.y {return result;}
+    let ptr=rt_wide_word(base,tree.z,index);
+    let end=tree.w+tree.y-1u;
+    if ptr<tree.w || ptr>=end {return result;}
+    let count=rt_wide_word(base,ptr,0u);
+    if count<2u || count>8u || (1u+3u*count+3u)/4u>end-ptr {return result;}
+    let lo=proxies[base+current].xyz;
+    let hi=proxies[base+current+1u].xyz;
+    let span=hi-lo;
+    // Rounding at large translated coordinates and narrow intervals must
+    // expand, not shrink, the reconstructed AABB.
+    let pad=max(max(abs(lo),abs(hi)),span)*1e-6+vec3f(1e-20);
+    var distances:array<f32,8>;
+    for(var i=0u;i<count;i+=1u) {
+        let word=1u+i*3u;
+        let child=rt_wide_word(base,ptr,word);
+        if child<=current || (child-tree.x)%3u!=0u || (child-tree.x)/3u>=tree.y {
+            return RtWideChildren(result.nodes,0u,false);
+        }
+        let a=rt_unpack_bounds(rt_wide_word(base,ptr,word+1u));
+        let b=rt_unpack_bounds(rt_wide_word(base,ptr,word+2u));
+        if any(a>b) {return RtWideChildren(result.nodes,0u,false);}
+        let near=rt_box_entry(ro,rd,lo+span*a-pad,lo+span*b+pad,t_min,limit);
+        if near<0.0 {continue;}
+        // Stable insertion sort of only the hit children, nearest first.
+        var j=result.count;
+        while j>0u {
+            if distances[j-1u]<=near {break;}
+            distances[j]=distances[j-1u];
+            result.nodes[j]=result.nodes[j-1u];
+            j-=1u;
+        }
+        distances[j]=near;
+        result.nodes[j]=child;
+        result.count+=1u;
+    }
+    result.valid=true;
+    return result;
 }
 
 fn rt_interpolate(a: vec4f, b: vec4f, c: vec4f, bary: vec3f) -> vec4f {
@@ -456,9 +543,10 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
     if((visibility&ray.mask)==0u){return hit;}
     let lo=(inv*vec4f(ray.origin,1.0)).xyz;
     let ld=(inv*vec4f(ray.direction,0.0)).xyz;
-    var stack: array<u32,32>;
+    var stack: array<u32,RT_STACK_SIZE>;
     var sp = 1u;
     stack[0] = instance_info.x;
+    let wide_tree=rt_wide_tree(base,length_slots,instance_info.x);
     var best = limit;
     while (sp > 0u) {
         sp -= 1u;
@@ -474,6 +562,16 @@ fn rt_blas(base: u32, length_slots: u32, instance: u32, ray: Ray,
         if (node_info.y >= instance_info.z || node_info.z < instance_info.y) { continue; }
         if (rt_box_entry(lo,ld,v0.xyz,v1.xyz,ray.t_min,best) < 0.0) { continue; }
         if (count == 0u) {
+            if RT_WIDE_ENABLED && wide_tree.y!=0u {
+                let children=rt_wide_children(base,wide_tree,current,lo,ld,ray.t_min,best);
+                if children.valid && sp+children.count<=RT_STACK_SIZE {
+                    for(var k=children.count;k>0u;k-=1u) {
+                        stack[sp]=children.nodes[k-1u];
+                        sp+=1u;
+                    }
+                    continue;
+                }
+            }
             let children = rt_children(base,length_slots,current,lo,ld,ray.t_min,best);
             // Bound follows the CPU depth contract. No valid tree can overflow.
             if (children.y != RT_END && sp < RT_STACK_SIZE) {
@@ -519,9 +617,10 @@ fn rt_trace_impl(ray: Ray, any_hit: bool,count_stats:bool) -> TriangleHit {
     if (!rt_enabled() || ray.t_max <= ray.t_min || dot(rd,rd) <= 0.0) { return hit; }
     let base = rt_base();
     let header = bitcast<vec4u>(proxies[base]);
-    var stack: array<u32,32>;
+    var stack: array<u32,RT_STACK_SIZE>;
     var sp = 1u;
     stack[0] = header.y;
+    let wide_tree=rt_wide_tree(base,header.z,header.y);
     var stats=vec3u(0u);
     var best = limit;
     while (sp > 0u) {
@@ -535,6 +634,16 @@ fn rt_trace_impl(ray: Ray, any_hit: bool,count_stats:bool) -> TriangleHit {
         let count = bitcast<u32>(proxies[n+2u].x);
         if (rt_box_entry(ro,rd,v0.xyz,v1.xyz,ray.t_min,best) < 0.0) { continue; }
         if (count == 0u) {
+            if RT_WIDE_ENABLED && wide_tree.y!=0u {
+                let children=rt_wide_children(base,wide_tree,current,ro,rd,ray.t_min,best);
+                if children.valid && sp+children.count<=RT_STACK_SIZE {
+                    for(var k=children.count;k>0u;k-=1u) {
+                        stack[sp]=children.nodes[k-1u];
+                        sp+=1u;
+                    }
+                    continue;
+                }
+            }
             let children = rt_children(base,header.z,current,ro,rd,ray.t_min,best);
             // Bound follows the CPU depth contract. No valid tree can overflow.
             if (children.y != RT_END && sp < RT_STACK_SIZE) {

@@ -528,7 +528,7 @@ pub(super) fn fixture(
     pose1.skin_base = 2;
     snapshot.instances.extend([pose0, pose1]);
 
-    let (packed, refit_jobs, skin_jobs, build_jobs) = pack_query_scene_gpu(
+    let (mut packed, refit_jobs, skin_jobs, build_jobs) = pack_query_scene_gpu(
         &snapshot,
         device.limits().max_storage_buffer_binding_size as u64,
     )
@@ -546,6 +546,19 @@ pub(super) fn fixture(
             .iter()
             .flatten()
             .all(|v| v.to_bits() == 0));
+    }
+    let width = graphon_render::raytracing::wide_bvh_width();
+    let wide_trees: Vec<_> = build_jobs.iter().map(|job| graphon_render::raytracing::WideTree {
+        root: job.scene[1], nodes: job.nodes,
+    }).collect();
+    let wide_plan = graphon_render::raytracing::WidePlan::new(
+        width, packed[1][2].to_bits(), &wide_trees,
+        (u64::from(device.limits().max_storage_buffer_binding_size) / 16).saturating_sub(packed.len() as u64),
+    );
+    if let Some(plan) = &wide_plan {
+        let size = packed.len() + plan.slots() as usize;
+        packed.extend_from_slice(plan.header());
+        packed.resize(size, [0.0; 4]);
     }
     let bytes: Vec<u8> = packed
         .into_iter()
@@ -572,6 +585,15 @@ pub(super) fn fixture(
     builder.encode(device, &mut encoder, &scene, &tlas);
     queue.submit([encoder.finish()]);
     adaptive_fixture(device, queue, &scene, &builder, &blas, &tlas);
+    if let Some(plan) = &wide_plan {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        graphon_render::raytracing::WideBuilder::new(device)
+            .encode(device, &mut encoder, &scene, 1, plan);
+        queue.submit([encoder.finish()]);
+        verify_wide(&read_slots(device, queue, &scene), 1, plan);
+    } else {
+        assert_eq!(width, 2, "wide fixture must allocate its sidecar");
+    }
     if bvh_only {
         return;
     }
@@ -1356,4 +1378,74 @@ pub(super) fn hlbvh_fixture(device: &Device, queue: &Queue) {
     }
     radix_tlas_fixture(device, queue, &hybrid, &lbvh, false);
     println!("GPU HLBVH quality, topology and adaptive rebuild: PASS");
+}
+
+
+/// Independently walk the emitted wide frontiers and compare each decoded
+/// AABB with its full-precision binary source, including leaf coverage.
+fn verify_wide(slots: &[[f32; 4]], base: usize, plan: &graphon_render::raytracing::WidePlan) {
+    let header = plan.header()[0].map(f32::to_bits);
+    let width = header[1] as usize;
+    let word = |ptr: usize, i: usize| slots[base + ptr + i / 4][i % 4].to_bits();
+    let mut records = 0usize;
+    let mut bytes = 0usize;
+    for directory in &plan.header()[1..] {
+        let [root, nodes, map, data] = directory.map(f32::to_bits).map(|x| x as usize);
+        let mut expected = Vec::new();
+        let mut todo = vec![root];
+        while let Some(node) = todo.pop() {
+            if slots[base + node + 2][0].to_bits() != 0 {
+                expected.push(node);
+            } else {
+                let left = node + 3;
+                let right = slots[base + left][3].to_bits() as usize;
+                todo.extend([left, right]);
+            }
+        }
+        let mut leaves = Vec::new();
+        let mut visited = 0usize;
+        todo.push(root);
+        while let Some(node) = todo.pop() {
+            visited += 1;
+            assert!(visited <= nodes && node >= root && node < root + nodes * 3);
+            if slots[base + node + 2][0].to_bits() != 0 {
+                leaves.push(node);
+                continue;
+            }
+            let ptr = word(map, (node - root) / 3) as usize;
+            if ptr == 0 {
+                let left = node + 3;
+                todo.extend([left, slots[base + left][3].to_bits() as usize]);
+                continue;
+            }
+            assert!(ptr >= data && ptr < data + nodes - 1);
+            let count = word(ptr, 0) as usize;
+            assert!((2..=width).contains(&count));
+            assert!(ptr + (1 + 3 * count).div_ceil(4) <= data + nodes - 1);
+            records += 1;
+            bytes += (1 + 3 * count).div_ceil(4) * 16;
+            for i in 0..count {
+                let child = word(ptr, 1 + 3 * i) as usize;
+                assert!(child > node && child < root + nodes * 3 && (child - root) % 3 == 0);
+                let a = word(ptr, 2 + 3 * i);
+                let b = word(ptr, 3 + 3 * i);
+                for axis in 0..3 {
+                    let lo = slots[base + node][axis];
+                    let hi = slots[base + node + 1][axis];
+                    let span = hi - lo;
+                    let pad = lo.abs().max(hi.abs()).max(span) * 1e-6 + 1e-20;
+                    let qlo = ((a >> (axis * 8)) & 255) as f32 / 255.0;
+                    let qhi = ((b >> (axis * 8)) & 255) as f32 / 255.0;
+                    assert!(lo + span * qlo - pad <= slots[base + child][axis]);
+                    assert!(lo + span * qhi + pad >= slots[base + child + 1][axis]);
+                }
+                todo.push(child);
+            }
+        }
+        leaves.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(leaves, expected, "wide frontier lost or duplicated a leaf");
+    }
+    assert!(records > 0, "wide conversion did not produce any records");
+    println!("BVH{width} quantized bounds and leaf coverage: PASS; {records} records, {bytes} used record bytes, {} reserved sidecar bytes", plan.slots() * 16);
 }
