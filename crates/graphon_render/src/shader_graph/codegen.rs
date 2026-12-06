@@ -807,6 +807,32 @@ fn fn_def(
     Ok(text)
 }
 
+/// Generate the compute entry with the unwrapped vertex block, while using
+/// the exact raster template for material declarations and function planning.
+pub(crate) fn vertex_compute_source(
+    base: &str,
+    compute: &str,
+    graph: &ShaderGraph,
+    statics: &BTreeMap<String, SgParamValue>,
+    fns: &dyn SgFnSource,
+    custom: &SgCustomParams,
+) -> Result<String, SgError> {
+    let mut source = fragment_source_with(base, graph, statics, fns, custom)?;
+    let plan = plan_functions(graph, fns)?;
+    let env = CgEnv {
+        statics,
+        fn_names: &plan.names,
+        fn_object_params6w: &plan.object_params6w,
+        fn_shadow_camera_pos: &plan.shadow_camera_pos,
+        custom,
+        shadow: false,
+    };
+    let block = vertex_block(graph, false, &env)?;
+    source.push('\n');
+    source.push_str(&replace_all_spans(compute, SG_VS_BEGIN, SG_VS_END, &block));
+    Ok(source)
+}
+
 fn generate_fragment(
     base: &str,
     graph: &ShaderGraph,
@@ -911,7 +937,44 @@ fn generate_fragment(
     // (2×SG_PROBE_STEPS тапов по глубине на пиксель) мёртв.
     out = elide_fixed_probe_prelude(out, &block);
     // (vs_mesh и vs_mesh_skinned). Нет ноды VertexOutput — маркеры пусты.
-    let vblock = vertex_block(graph, statics, inline_consts, custom)?;
+    let mut vblock = vertex_block(graph, inline_consts, &env)?;
+    // The map is published only for the live, compatible triangle scene.
+    // Other instances keep the exact generated raster deformation.
+    if !inline_consts
+        && !vblock.is_empty()
+        && crate::raytracing::shared_deformation_enabled()
+        && matches!(graph.kind, SgKind::Surface | SgKind::Glass)
+        && [MESH_WGSL, MESH_FORWARD_WGSL, MESH_FORWARD_FILL_WGSL, SG_SHADOW_WGSL, GLASS_WGSL]
+            .contains(&base)
+    {
+        let declarations = include_str!("../../../../shaders/triangle_shared_vertex.wgsl")
+            .replace("@group(1)", &format!("@group({group})"));
+        out.push('\n');
+        out.push_str(&declarations);
+        // Current and previous local-space positions come from the same
+        // evaluated deformation. On an incompatible/missing history range
+        // the lookup supplies the current position, never stale geometry.
+        if [MESH_WGSL, MESH_FORWARD_WGSL, MESH_FORWARD_FILL_WGSL].contains(&base) {
+            for previous in [
+                "vs_pos+morph_motion",
+                "prev_pos + (vs_pos - undeformed_pos)",
+                "prev_pos",
+            ] {
+                out = out.replace(
+                    &format!("vec4f({previous}, 1.0);"),
+                    &format!("vec4f(select({previous}, sg_shared.previous, sg_shared.valid), 1.0);"),
+                );
+            }
+        }
+        let tangent = if base == GLASS_WGSL {
+            ""
+        } else {
+            "vs_tan = sg_shared.tangent;\n"
+        };
+        vblock = format!(
+            "let sg_shared = sg_shared_vertex(oi, vi, u32(object.params4.y));\nif sg_shared.valid {{\nvs_pos = sg_shared.position;\nvs_nrm = sg_shared.normal;\n{tangent}}} else {{\n{vblock}\n}}\n"
+        );
+    }
     out = replace_all_spans(&out, SG_VS_BEGIN, SG_VS_END, &vblock);
     // Кастомные интерполяторы (SG27g): поля структуры + записи в ОБЕИХ
     // vs-функциях. Маркеры живут только в surface-шаблоне — чужой класс
@@ -1091,7 +1154,7 @@ fn generate_fragment(
     let preset_decls: String = SG_PRESETS
         .iter()
         .enumerate()
-        .filter(|(_, p)| out.contains(p.name))
+        .filter(|(_, p)| out.contains(p.name) || fn_defs.contains(p.name))
         .map(|(i, p)| {
             format!(
                 "@group({group}) @binding({}) var {}: sampler;\n",
@@ -1720,9 +1783,8 @@ fn probe_consts(graph: &ShaderGraph) -> String {
 /// прежняя).
 fn vertex_block(
     graph: &ShaderGraph,
-    statics: &BTreeMap<String, SgParamValue>,
     inline_consts: bool,
-    custom: &SgCustomParams,
+    env: &CgEnv<'_>,
 ) -> Result<String, SgError> {
     // Подграфы (SG10c): вершина — та же плоская модель.
     let graph = &crate::shader_graph::prepare_graph(graph)?;
@@ -1746,7 +1808,19 @@ fn vertex_block(
         });
     }
     let out_id = out_node.id;
-    let ctx = Codegen::new(graph, statics, inline_consts, SgStage::Vertex, custom)?;
+    let ctx = Codegen::new_with_fns(
+        graph,
+        env.statics,
+        inline_consts,
+        SgStage::Vertex,
+        env.fn_names,
+        env.fn_object_params6w,
+        env.fn_shadow_camera_pos,
+        env.custom,
+        graph.kind,
+        None,
+    )?
+    .with_shadow_context(env.shadow);
     // У glass-вершины нет vs_tan/in.color — ноды, читающие отсутствующие
     // атрибуты, в вершинной цепочке запрещены (палитра их тоже скрывает).
     if graph.kind == SgKind::Glass

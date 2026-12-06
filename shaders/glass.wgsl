@@ -62,7 +62,7 @@ struct GlassVsOut {
 };
 
 @vertex
-fn vs_glass(in: VsIn, @builtin(instance_index) ii: u32) -> GlassVsOut {
+fn vs_glass(in: VsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi: u32) -> GlassVsOut {
     let oi = cull[ii];
     let object = instances[oi];
     // Vertex-стадия графа (SG18b для стекла): смещения прибавляются к

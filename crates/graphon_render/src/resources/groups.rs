@@ -174,6 +174,7 @@ impl FrameResources {
         let geometry_sg_group = Self::build_geometry_sg_group(
             device,
             &bgl_geometry_sg,
+            &gi_proxy_buffer,
             &instances_buffer,
             &cull_buffer,
             &skin_palette_buffer,
@@ -202,6 +203,7 @@ impl FrameResources {
         let planar_geometry_sg_group = Self::build_geometry_sg_group(
             device,
             &bgl_geometry_sg,
+            &gi_proxy_buffer,
             &instances_buffer,
             &cull_buffer,
             &skin_palette_buffer,
@@ -226,6 +228,7 @@ impl FrameResources {
         let capture_geometry_sg_group = Self::build_geometry_sg_group(
             device,
             &bgl_geometry_sg,
+            &gi_proxy_buffer,
             &instances_buffer,
             &cull_buffer,
             &skin_palette_buffer,
@@ -250,6 +253,7 @@ impl FrameResources {
         let shadow_sg_geom_group = Self::build_shadow_geometry_sg_group(
             device,
             &bgl_shadow_sg_geom,
+            &gi_proxy_buffer,
             &instances_buffer,
             &cull_buffer,
             &skin_palette_buffer,
@@ -440,6 +444,8 @@ impl FrameResources {
         let glass_sg_group = Self::build_glass_sg_group(
             device,
             &bgl_glass_sg,
+            &gi_proxy_buffer,
+            &sg_preset_samplers,
             &instances_buffer,
             &cull_buffer,
             &rt,
@@ -2458,6 +2464,7 @@ impl FrameResources {
     pub(crate) fn build_geometry_sg_group(
         device: &Device,
         layout: &BindGroupLayout,
+        shared_vertices: &Buffer,
         instances: &Buffer,
         cull: &Buffer,
         skin_palette: &Buffer,
@@ -2568,6 +2575,12 @@ impl FrameResources {
                 resource: reflection_params.as_entire_binding(),
             },
         ];
+        if crate::raytracing::shared_deformation_enabled() {
+            entries.push(BindGroupEntry {
+                binding: 30,
+                resource: shared_vertices.as_entire_binding(),
+            });
+        }
         for (i, s) in preset_samplers.iter().enumerate() {
             entries.push(BindGroupEntry {
                 binding: crate::shader_graph::SG_PRESET_BINDING_BASE + i as u32,
@@ -2585,6 +2598,8 @@ impl FrameResources {
     pub(crate) fn build_glass_sg_group(
         device: &Device,
         layout: &BindGroupLayout,
+        shared_vertices: &Buffer,
+        preset_samplers: &[Sampler],
         instances: &Buffer,
         cull: &Buffer,
         rt: &RenderTargets,
@@ -2596,10 +2611,7 @@ impl FrameResources {
         planar_params: &Buffer,
         planar_reflect: &TextureView,
     ) -> BindGroup {
-        device.create_bind_group(&BindGroupDescriptor {
-            label: Some("glass sg group"),
-            layout,
-            entries: &[
+        let mut entries = vec![
                 BindGroupEntry {
                     binding: 0,
                     resource: instances.as_entire_binding(),
@@ -2647,7 +2659,23 @@ impl FrameResources {
                     binding: 8,
                     resource: BindingResource::TextureView(planar_reflect),
                 },
-            ],
+        ];
+        if crate::raytracing::shared_deformation_enabled() {
+            entries.push(BindGroupEntry {
+                binding: 30,
+                resource: shared_vertices.as_entire_binding(),
+            });
+        }
+        for (i, sampler) in preset_samplers.iter().enumerate() {
+            entries.push(BindGroupEntry {
+                binding: crate::shader_graph::SG_PRESET_BINDING_BASE + i as u32,
+                resource: BindingResource::Sampler(sampler),
+            });
+        }
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("glass sg group"),
+            layout,
+            entries: &entries,
         })
     }
 
@@ -3379,6 +3407,7 @@ impl FrameResources {
     pub(crate) fn build_shadow_geometry_sg_group(
         device: &Device,
         layout: &BindGroupLayout,
+        shared_vertices: &Buffer,
         instances: &Buffer,
         cull: &Buffer,
         skin_palette: &Buffer,
@@ -3426,6 +3455,12 @@ impl FrameResources {
                 resource: BindingResource::TextureView(sg_env_view),
             },
         ];
+        if crate::raytracing::shared_deformation_enabled() {
+            entries.push(BindGroupEntry {
+                binding: 30,
+                resource: shared_vertices.as_entire_binding(),
+            });
+        }
         for (i, s) in preset_samplers.iter().enumerate() {
             entries.push(BindGroupEntry {
                 binding: crate::shader_graph::SG_PRESET_BINDING_BASE + i as u32,

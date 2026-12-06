@@ -3,6 +3,15 @@
 @group(0) @binding(30) var<storage, read_write> rt_vertex_arena: array<vec4f>;
 @group(0) @binding(31) var<uniform> rt_vertex_job: vec4u;
 
+// Independent of the raster host's VsIn layout (Glass omits tangent/color).
+struct RtVertexInput {
+    pos: vec3f,
+    normal: vec3f,
+    uv: vec2f,
+    tangent: vec4f,
+    color: vec4f,
+};
+
 @compute @workgroup_size(64)
 fn cs_rt_vertex(@builtin(global_invocation_id) id: vec3u,
                 @builtin(num_workgroups) grid: vec3u) {
@@ -15,7 +24,7 @@ fn cs_rt_vertex(@builtin(global_invocation_id) id: vec3u,
     let n = rt_vertex_arena[slot + 1u];
     let t = rt_vertex_arena[slot + 2u];
     let color = rt_vertex_arena[slot + 3u];
-    let in = VsIn(p.xyz, n.xyz, vec2f(p.w, n.w), t, color);
+    let in = RtVertexInput(p.xyz, n.xyz, vec2f(p.w, n.w), t, color);
     var vs_pos = p.xyz;
     var vs_nrm = n.xyz;
     var vs_tan = t.xyz;

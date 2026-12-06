@@ -349,12 +349,18 @@ pub(super) fn fixture(
     }];
     snapshot.time_s = 0.0;
     let flat = render(renderer, &snapshot);
+    let shared = std::env::var_os("GRAPHON_SHARED_DEFORM").is_some_and(|v| v == "1");
+    assert_eq!(renderer.prep_breakdown().ray_scene.displaced_instances, 1);
+    assert_eq!(renderer.prep_breakdown().ray_scene.shared_vertex_instances, u32::from(shared));
     assert_eq!(
         renderer.prep_breakdown().ray_scene.instances,
         baseline.instances
     );
     snapshot.time_s = 0.8;
     let displaced = render(renderer, &snapshot);
+    if shared {
+        assert_eq!(renderer.prep_breakdown().ray_scene.shared_history_instances, 1);
+    }
     assert_ne!(
         flat, displaced,
         "VertexOutput did not change actual RT hits"
@@ -388,6 +394,47 @@ pub(super) fn fixture(
         signal > 1.0 && error < signal * 0.1 + 1.0,
         "RT vertex versus rigid translation error={error}, signal={signal}"
     );
+    // Switch to a constant program and verify the cache survives unchanged
+    // frames, then update only the parameter page and check actual ray hits.
+    snapshot.instances[1].model = model;
+    snapshot.surface_graphs[0].identity_hash = 77126;
+    let update_constant = |snapshot: &mut RenderSnapshot, value: f32| {
+        let graph = &mut snapshot.surface_graphs[0];
+        graph.graph.nodes.iter_mut().find(|n| n.id == 2).unwrap().kind =
+            K::ConstantScalar { value };
+        let (page, _, key) = graphon_render::shader_graph::params_page(
+            &graph.graph, &mut |_| None, &Default::default()
+        );
+        graph.params_page = page;
+        graph.params_key = key;
+        snapshot.instances[1].material.sg_params_key = key;
+    };
+    update_constant(&mut snapshot, 0.8);
+    let constant = render(renderer, &snapshot);
+    render(renderer, &snapshot);
+    assert_eq!(render(renderer, &snapshot), constant);
+    let cached = renderer.prep_breakdown();
+    assert_eq!(cached.rt_geometry_upload_bytes, 0);
+    assert_eq!(cached.rt_build_jobs, 0);
+    assert_eq!(cached.native_rt.vertex_transfers, 0);
+    assert_eq!(cached.ray_scene.shared_history_instances, 0);
+    update_constant(&mut snapshot, 0.0);
+    let changed = render(renderer, &snapshot);
+    assert_ne!(changed, constant, "constant-only displacement edit left stale geometry");
+    assert!(renderer.prep_breakdown().rt_geometry_upload_bytes > 0);
+    println!("RT static displacement cache and parameter edit: PASS");
+
+    // A vertex program that cannot be compiled must not disable unrelated RT.
+    // The failed program remains represented by its original source triangles.
+    snapshot.surface_graphs[0].identity_hash = 77127;
+    snapshot.surface_graphs[0].code = Some("@vertex fn unsupported() {}".into());
+    render(renderer, &snapshot);
+    assert_eq!(renderer.prep_breakdown().ray_scene.instances, baseline.instances);
+    assert_eq!(renderer.prep_breakdown().ray_scene.unsupported_vertex_instances, 1);
+    assert_eq!(renderer.prep_breakdown().ray_scene.displaced_instances, 0);
+    assert_eq!(renderer.prep_breakdown().ray_scene.shared_vertex_instances, 0);
+    println!("RT unsupported vertex program isolation: PASS");
+
     snapshot.surface_graphs = old_graphs;
     snapshot.instances = original.clone();
     snapshot.time_s = old_time;

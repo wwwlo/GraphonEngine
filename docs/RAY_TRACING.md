@@ -515,28 +515,75 @@ section vertex buffers, retirement and tessellation displacement.
 
 ## Stage 5: Shader Graph vertex displacement
 
-Generated Surface Shader Graphs with a VertexOutput can now execute the same
-vertex WGSL block in a compute entry point after morphing/skinning and before
-BLAS/TLAS construction. The shader receives the frame uniform, packed object
-record, graph parameter page and supported material texture/sampler resources.
-The software RT arena stores the resulting positions, normals and tangents;
-hardware BLAS transfer reads those same positions. Material-specific
-deformations are keyed by object and section instead of sharing an unchanged
-mesh BLAS. The actual frame-selected LOD is used for static displaced meshes.
-The GPU BVH builder is required for these graphs to produce exact bounds.
-Dynamic source vertices are refreshed conservatively every prepared frame,
-including Time, globals and texture edits. Raster graph bucketing bypasses
-static CPU/scatter/Hi-Z visibility for these graphs because the source sphere
-cannot bound arbitrary offsets.
+Generated Surface Shader Graphs with a VertexOutput execute the same vertex
+WGSL block after morph/skinning and before BLAS/TLAS construction. The shader
+receives the frame uniform, packed object record, graph parameter page and
+supported material texture/sampler resources. Function graph names and
+resources are resolved by the same code generator as rasterization.
+Generated Glass vertex programs are supported for static meshes only.
+This does not change ray-hit Glass material semantics.
 
-This is shared vertex code generation, not a single physical vertex buffer
-consumed by rasterization and RT. Generated Surface graphs are supported when
-their compute entry uses available bindings. Unsupported graph programs use
-the proxy fallback with a warning; raw WGSL, arbitrary material-pass/glass
-vertex entry points, combined Shader Graph tessellation and offline APV bake
-parity are not guaranteed. Normal/tangent offsets are respected; automatic
-differential reconstruction and previous-frame animated displacement motion
-vectors are separate work.
+The software RT arena stores resulting positions, normals and tangents;
+hardware BLAS transfer reads those positions. Deformations are keyed by
+object and section, and static displaced meshes use the frame-selected LOD.
+The GPU BVH builder is required for exact post-deformation triangle bounds.
+Unsupported vertex programs retain their original source triangles and log
+a warning instead of disabling unrelated triangle instances.
+
+The pipeline cache hashes the graph variant, parameter page and packed
+object record; unchanged inputs can reuse a deformed BLAS. Programs reading
+frame, texture or other mutable resources still refresh conservatively per
+prepared frame. This is CPU-side invalidation, not GPU dirty tracking.
+
+Experimental shared raster/RT path: set `GRAPHON_SHARED_DEFORM=1` before
+starting the renderer with Triangle RT active. A versioned per-instance
+lookup table follows the existing triangle arena payload. Compatible
+generated Surface/Glass vertex passes (including forward and shadow)
+read current positions/normals/tangents directly from that arena. Missing
+entries and LOD mismatches retain the original vertex shader path. Buffer
+growth rebinds raster consumers. When no ray consumer is scheduled, the
+table is invalidated and raster deformation continues normally.
+The flag is off by default pending GPU validation. Only enabled processes
+add the read-only vertex-stage storage binding. Startup on lower-limit
+adapters still requires regression testing.
+
+The experimental path retains GPU vertex history for compatible
+object/section/LOD identities and asset generations. On changed frames,
+the previous local vertex positions are restored after the map and current
+vertices are copied to the persistent history buffer after deformation.
+Unchanged frames use current positions as previous without a copy.
+Deferred and forward velocity use the previous evaluated positions where
+available; new objects, topology/LOD changes, scene resets and exhausted
+memory budgets fall back to current positions. There is no GPU readback.
+
+Diagnostics: `RaySceneStats.displaced_instances`,
+`shared_vertex_instances`, `shared_history_instances` and
+`unsupported_vertex_instances`.
+
+Optional `GRAPHON_DEFORM_REBUILD_FRAME=1` (with shared deformation enabled)
+rebuilds un-authored normals/tangents after displacement on the GPU using
+cached indexed adjacency and UVs. It preserves explicit graph outputs,
+vertex splits and source tangent handedness, and handles degenerate faces
+and UVs conservatively. This is a geometric reconstruction, not an exact
+MikkTSpace bake; it requires GPU visual validation.
+
+Remaining limitations: exact animated velocity requires the experimental
+shared path (the non-shared skinned mesh path carries the current offset
+into its previous pose); automatic normal/tangent reconstruction is opt-in; no arbitrary raw WGSL
+or MaterialPass vertex contract; no combined per-instance Shader Graph
+tessellation and skin/morph pipeline; no exact displaced raster culling
+bounds or offline APV bake parity. Raster culling bypass remains a
+conservative correctness fallback for arbitrary offsets.
+
+Validation commands (new cases must be run on a GPU-equipped machine):
+```powershell
+.\scripts\validate_rt.ps1 -Cases cpu,shared-deform,native-shared-deform,shared-deform-frame,native-shared-deform-frame
+```
+The lifecycle fixture covers Time displacement vs rigid translation,
+static cache reuse, a parameter-only edit, unsupported program isolation,
+shared-map publication and backend switches. The shared path is experimental;
+these additions require a fresh build and validation, not reuse of the
+previous stage's smoke results.
 
 ## Stage 6: Expanded ray-hit Shader Graph compiler
 

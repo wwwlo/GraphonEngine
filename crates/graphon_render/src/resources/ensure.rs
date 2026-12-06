@@ -39,6 +39,7 @@ impl FrameResources {
         self.geometry_sg_group = Self::build_geometry_sg_group(
             device,
             &self.bgl_geometry_sg,
+            &self.gi_proxy_buffer,
             &self.instances_buffer,
             &self.cull_buffer,
             &self.skin_palette_buffer,
@@ -62,6 +63,7 @@ impl FrameResources {
         self.planar_geometry_sg_group = Self::build_geometry_sg_group(
             device,
             &self.bgl_geometry_sg,
+            &self.gi_proxy_buffer,
             &self.instances_buffer,
             &self.cull_buffer,
             &self.skin_palette_buffer,
@@ -84,6 +86,7 @@ impl FrameResources {
         self.capture_geometry_sg_group = Self::build_geometry_sg_group(
             device,
             &self.bgl_geometry_sg,
+            &self.gi_proxy_buffer,
             &self.instances_buffer,
             &self.cull_buffer,
             &self.skin_palette_buffer,
@@ -189,6 +192,7 @@ impl FrameResources {
         self.geometry_sg_group = Self::build_geometry_sg_group(
             device,
             &self.bgl_geometry_sg,
+            &self.gi_proxy_buffer,
             &self.instances_buffer,
             &self.cull_buffer,
             &self.skin_palette_buffer,
@@ -213,6 +217,7 @@ impl FrameResources {
         self.planar_geometry_sg_group = Self::build_geometry_sg_group(
             device,
             &self.bgl_geometry_sg,
+            &self.gi_proxy_buffer,
             &self.instances_buffer,
             &self.cull_buffer,
             &self.skin_palette_buffer,
@@ -235,6 +240,7 @@ impl FrameResources {
         self.capture_geometry_sg_group = Self::build_geometry_sg_group(
             device,
             &self.bgl_geometry_sg,
+            &self.gi_proxy_buffer,
             &self.instances_buffer,
             &self.cull_buffer,
             &self.skin_palette_buffer,
@@ -257,6 +263,7 @@ impl FrameResources {
         self.shadow_sg_geom_group = Self::build_shadow_geometry_sg_group(
             device,
             &self.bgl_shadow_sg_geom,
+            &self.gi_proxy_buffer,
             &self.instances_buffer,
             &self.cull_buffer,
             &self.skin_palette_buffer,
@@ -284,12 +291,26 @@ impl FrameResources {
         self.gi_proxy_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("gi proxies"),
             size: capacity,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         // Буфер биндят GI trace, path tracer и SSR fallback. Пересобираем
         // весь RT-набор, иначе SSR продолжает читать старый Buffer.
         self.rebuild_rt_groups(device);
+        self.rebuild_geometry_sg_group(device);
+        self.glass_sg_group = Self::build_glass_sg_group(
+            device,
+            &self.bgl_glass_sg,
+            &self.gi_proxy_buffer,
+            &self.sg_preset_samplers,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.rt,
+            &self.linear_sampler,
+            &self.graph_params_buffer,
+            &self.planar_params_buffer,
+            &self.planar_reflect_view,
+        );
     }
 
     /// Гарантирует вместимость SH-буфера запечённых проб (APV этап 1):
@@ -685,6 +706,8 @@ impl FrameResources {
         self.glass_sg_group = Self::build_glass_sg_group(
             device,
             &self.bgl_glass_sg,
+            &self.gi_proxy_buffer,
+            &self.sg_preset_samplers,
             &self.instances_buffer,
             &self.cull_buffer,
             &self.rt,
@@ -1074,6 +1097,8 @@ impl FrameResources {
         self.glass_sg_group = Self::build_glass_sg_group(
             device,
             &self.bgl_glass_sg,
+            &self.gi_proxy_buffer,
+            &self.sg_preset_samplers,
             &self.instances_buffer,
             &self.cull_buffer,
             &self.rt,
