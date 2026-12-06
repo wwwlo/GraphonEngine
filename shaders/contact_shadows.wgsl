@@ -3,7 +3,7 @@
 
 struct ContactParams {
     trace: vec4f, // enabled, ray length, camera distance, thickness
-    filter: vec4f, // normal bias, strength, step budget, unused
+    tuning: vec4f, // normal bias, strength, step budget, unused
 }
 @group(1) @binding(0) var contact_depth: texture_depth_2d;
 @group(1) @binding(1) var contact_normal: texture_2d<f32>;
@@ -30,7 +30,7 @@ fn contact_world_fraction(s: f32, k0: f32, k1: f32) -> f32 {
 @fragment
 fn fs_contact_trace(in: VsOut) -> @location(0) f32 {
     let params = contact_params.trace;
-    let settings = contact_params.filter;
+    let settings = contact_params.tuning;
     if (params.x < 0.5 || settings.y <= 0.0 || frame.sun_dir.w <= 0.0) {
         return 1.0;
     }

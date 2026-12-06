@@ -1723,7 +1723,9 @@ impl Renderer {
             sh_key.cascade_size,
             sh_key
                 .contact
-                .uniform_words(snapshot.shadows_enabled && snapshot.sun.is_some_and(|s| s.intensity > 0.0))
+                .uniform_words(
+                    snapshot.shadows_enabled && snapshot.sun.is_some_and(|s| s.intensity > 0.0),
+                )
                 .map(f32::to_bits),
         ));
         if self.prev_shadow_key.is_some() && self.prev_shadow_key != shadow_key {

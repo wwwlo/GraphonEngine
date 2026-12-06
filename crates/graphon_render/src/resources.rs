@@ -33,6 +33,7 @@ use crate::snapshot::{
 };
 mod bgl_specs;
 pub(crate) mod blue_noise;
+mod contact_shadows;
 use bgl_specs::*;
 
 pub(crate) mod decal_graph;
@@ -56,11 +57,10 @@ mod render_targets;
 pub use ray_pipeline::RayPipeline;
 use ray_pipeline::RayShader;
 mod sss;
-mod contact_shadows;
-pub(crate) use contact_shadows::ContactShadows;
 #[cfg(test)]
 mod tests;
 mod volume;
+pub(crate) use contact_shadows::ContactShadows;
 pub(crate) use sss::SssDiffusion;
 
 pub(crate) use frame_types::TessGpuState;

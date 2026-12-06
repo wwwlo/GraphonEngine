@@ -525,7 +525,11 @@ impl Renderer {
         let contact = snapshot.shadows.contact.uniform_words(
             snapshot.shadows_enabled && snapshot.sun.is_some_and(|sun| sun.intensity > 0.0),
         );
-        uploads.write_buffer(self.resources.contact_shadows.params(), 0, f32_bytes(&contact));
+        uploads.write_buffer(
+            self.resources.contact_shadows.params(),
+            0,
+            f32_bytes(&contact),
+        );
         self.resources.ensure_surface_variants(
             device,
             &graph_variants,

@@ -35,23 +35,52 @@ fn texture_entry(binding: u32, sample_type: TextureSampleType) -> BindGroupLayou
 }
 
 impl Targets {
-    fn new(device: &Device, rt: &RenderTargets, params: &Buffer, trace: &BindGroupLayout, combine: &BindGroupLayout) -> Self {
-        let (texture, mask) = rt_texture(device, "contact shadow visibility", FORMAT, rt.size, TextureUsages::empty());
+    fn new(
+        device: &Device,
+        rt: &RenderTargets,
+        params: &Buffer,
+        trace: &BindGroupLayout,
+        combine: &BindGroupLayout,
+    ) -> Self {
+        let (texture, mask) = rt_texture(
+            device,
+            "contact shadow visibility",
+            FORMAT,
+            rt.size,
+            TextureUsages::empty(),
+        );
         let trace = device.create_bind_group(&BindGroupDescriptor {
             label: Some("contact shadow trace inputs"),
             layout: trace,
             entries: &[
-                BindGroupEntry { binding: 0, resource: BindingResource::TextureView(&rt.depth) },
-                BindGroupEntry { binding: 1, resource: BindingResource::TextureView(&rt.gbuffer1) },
-                BindGroupEntry { binding: 2, resource: params.as_entire_binding() },
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&rt.gbuffer1),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: params.as_entire_binding(),
+                },
             ],
         });
         let combine = device.create_bind_group(&BindGroupDescriptor {
             label: Some("contact shadow combine input"),
             layout: combine,
-            entries: &[BindGroupEntry { binding: 3, resource: BindingResource::TextureView(&mask) }],
+            entries: &[BindGroupEntry {
+                binding: 3,
+                resource: BindingResource::TextureView(&mask),
+            }],
         });
-        Self { _texture: texture, mask, trace, combine }
+        Self {
+            _texture: texture,
+            mask,
+            trace,
+            combine,
+        }
     }
 }
 
@@ -66,7 +95,11 @@ impl ContactShadows {
                 BindGroupLayoutEntry {
                     binding: 2,
                     visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Buffer { ty: BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: BufferSize::new(32) },
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: BufferSize::new(32),
+                    },
                     count: None,
                 },
             ],
@@ -75,7 +108,11 @@ impl ContactShadows {
             label: Some("contact shadow combine layout"),
             entries: &[texture_entry(3, TextureSampleType::Float { filterable: false })],
         });
-        let module = shader(device, "contact shadows", include_str!("../../../../shaders/contact_shadows.wgsl"));
+        let module = shader(
+            device,
+            "contact shadows",
+            include_str!("../../../../shaders/contact_shadows.wgsl"),
+        );
         let pipeline = |label, entry, layout, blend| {
             device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(label),
@@ -84,7 +121,11 @@ impl ContactShadows {
                 fragment: Some(FragmentState {
                     module: &module,
                     entry_point: Some(entry),
-                    targets: &[Some(ColorTargetState { format: FORMAT, blend, write_mask: ColorWrites::RED })],
+                    targets: &[Some(ColorTargetState {
+                        format: FORMAT,
+                        blend,
+                        write_mask: ColorWrites::RED,
+                    })],
                     compilation_options: Default::default(),
                 }),
                 primitive: PrimitiveState::default(),
@@ -94,15 +135,35 @@ impl ContactShadows {
                 cache: None,
             })
         };
-        let trace_pipeline = pipeline("contact shadow trace", "fs_contact_trace", &trace_layout, None);
+        let trace_pipeline = pipeline(
+            "contact shadow trace",
+            "fs_contact_trace",
+            &trace_layout,
+            None,
+        );
         let min = BlendComponent {
             src_factor: BlendFactor::One,
             dst_factor: BlendFactor::One,
             operation: BlendOperation::Min,
         };
-        let combine_pipeline = pipeline("contact shadow combine", "fs_contact_combine", &combine_layout, Some(BlendState { color: min, alpha: min }));
+        let combine_pipeline = pipeline(
+            "contact shadow combine",
+            "fs_contact_combine",
+            &combine_layout,
+            Some(BlendState {
+                color: min,
+                alpha: min,
+            }),
+        );
         let targets = Targets::new(device, rt, &params, &trace_layout, &combine_layout);
-        Self { params, trace_layout, combine_layout, trace_pipeline, combine_pipeline, targets }
+        Self {
+            params,
+            trace_layout,
+            combine_layout,
+            trace_pipeline,
+            combine_pipeline,
+            targets,
+        }
     }
 
     pub(crate) fn params(&self) -> &Buffer {
@@ -110,12 +171,20 @@ impl ContactShadows {
     }
 
     pub(crate) fn rebuild_targets(&mut self, device: &Device, rt: &RenderTargets) {
-        self.targets = Targets::new(device, rt, &self.params, &self.trace_layout, &self.combine_layout);
+        self.targets = Targets::new(
+            device,
+            rt,
+            &self.params,
+            &self.trace_layout,
+            &self.combine_layout,
+        );
     }
 
     fn enabled(ctx: &FrameContext) -> bool {
         let s = ctx.snapshot.shadows.contact.sanitized();
-        s.enabled && s.intensity > 0.0 && ctx.snapshot.shadows_enabled
+        s.enabled
+            && s.intensity > 0.0
+            && ctx.snapshot.shadows_enabled
             && ctx.snapshot.sun.is_some_and(|sun| sun.intensity > 0.0)
     }
 
@@ -129,7 +198,10 @@ impl ContactShadows {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &contact.targets.mask,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::WHITE), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                        store: wgpu::StoreOp::Store,
+                    },
                     depth_slice: None,
                 })],
                 depth_stencil_attachment: None,
@@ -140,7 +212,16 @@ impl ContactShadows {
             return;
         }
         let stamp = ctx.gpu_stamp("contact shadow trace");
-        fullscreen_draw(ctx.encoder, resources, "contact shadow trace", &contact.trace_pipeline, &contact.targets.trace, &contact.targets.mask, wgpu::LoadOp::Clear(wgpu::Color::WHITE), stamp);
+        fullscreen_draw(
+            ctx.encoder,
+            resources,
+            "contact shadow trace",
+            &contact.trace_pipeline,
+            &contact.targets.trace,
+            &contact.targets.mask,
+            wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+            stamp,
+        );
     }
 
     pub(crate) fn combine(ctx: &mut FrameContext) {
@@ -150,6 +231,15 @@ impl ContactShadows {
         let resources = ctx.resources;
         let contact = &resources.contact_shadows;
         let stamp = ctx.gpu_stamp("contact shadow combine");
-        fullscreen_draw(ctx.encoder, resources, "contact shadow combine", &contact.combine_pipeline, &contact.targets.combine, &resources.rt.shadow_vis, wgpu::LoadOp::Load, stamp);
+        fullscreen_draw(
+            ctx.encoder,
+            resources,
+            "contact shadow combine",
+            &contact.combine_pipeline,
+            &contact.targets.combine,
+            &resources.rt.shadow_vis,
+            wgpu::LoadOp::Load,
+            stamp,
+        );
     }
 }

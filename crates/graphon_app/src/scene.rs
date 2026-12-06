@@ -2181,7 +2181,12 @@ nodes:
             soft_shadows: false,
             blur_enabled: true,
             blur_radius: 4.0,
-            contact: Default::default(),
+            contact: graphon_render::snapshot::ContactShadowSettings {
+                enabled: true,
+                ray_length: 0.75,
+                max_steps: 48,
+                ..Default::default()
+            },
         };
         let text = s.to_ges_string(None).unwrap();
         assert!(

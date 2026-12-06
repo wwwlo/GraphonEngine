@@ -50,4 +50,9 @@ metadata:
 - `test_terrain.ges near_pad=256` — компенсация исправленного NDC corners bug; кандидат сбросить 16–32 с visual smoke.
 - Debug ShadowAtlas: рамка XY slice каскада предложена, не реализована.
 - SG free graph shadow codegen.
-- Кандидаты без реализации: atlas 8192, rotating dither+shadow TAA point lights, SDSM splits, contact shadows, Far Shadow analogue. Static shadow cache отложен из-за TAA.
+- Кандидаты без реализации: atlas 8192, rotating dither+shadow TAA point lights, SDSM splits, Far Shadow analogue. Static shadow cache отложен из-за TAA.
+
+
+## Contact Shadows — этапы 1–2 (2026-12-06)
+- `ShadowSettings.contact` → существующий scene/world/snapshot контракт; default OFF. Отдельная R8Unorm маска и MIN-композит в `shadow_taa`. Поддерживается направленный свет. Документ: [CONTACT_SHADOWS.md](../docs/CONTACT_SHADOWS.md).
+- GPU smoke и сборка ещё не подтверждены. Hi-Z, локальный свет, независимый temporal, Shader Graph, RT и UI — следующие этапы.
