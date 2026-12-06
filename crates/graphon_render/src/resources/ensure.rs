@@ -288,12 +288,16 @@ impl FrameResources {
             capacity
         );
         self.gi_proxy_capacity = capacity;
-        self.gi_proxy_buffer = device.create_buffer(&BufferDescriptor {
-            label: Some("gi proxies"),
-            size: capacity,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
+        self.gi_proxy_buffer = graphon_gfx::create_buffer_with_sharing(
+            device,
+            &BufferDescriptor {
+                label: Some("gi proxies"),
+                size: capacity,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            },
+            graphon_gfx::device_has_async_compute(device),
+        );
         self.contact_shadows.rebuild_targets(
             device,
             &self.rt,
@@ -4934,20 +4938,24 @@ impl FrameResources {
                 self.material_tex_layers,
                 capacity
             );
-            self.material_tex = device.create_texture(&TextureDescriptor {
-                label: Some("material textures"),
-                size: Extent3d {
-                    width: crate::textures::TEXTURE_SIZE,
-                    height: crate::textures::TEXTURE_SIZE,
-                    depth_or_array_layers: capacity,
+            self.material_tex = graphon_gfx::create_texture_with_sharing(
+                device,
+                &TextureDescriptor {
+                    label: Some("material textures"),
+                    size: Extent3d {
+                        width: crate::textures::TEXTURE_SIZE,
+                        height: crate::textures::TEXTURE_SIZE,
+                        depth_or_array_layers: capacity,
+                    },
+                    mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format: TextureFormat::Rgba8UnormSrgb,
+                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                    view_formats: &[],
                 },
-                mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: TextureFormat::Rgba8UnormSrgb,
-                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
+                graphon_gfx::device_has_async_compute(device),
+            );
             self.material_tex_view = self.material_tex.create_view(&TextureViewDescriptor {
                 label: Some("material textures view"),
                 dimension: Some(TextureViewDimension::D2Array),
@@ -4973,20 +4981,24 @@ impl FrameResources {
                 self.material_data_tex_layers,
                 capacity
             );
-            self.material_data_tex = device.create_texture(&TextureDescriptor {
-                label: Some("material data textures"),
-                size: Extent3d {
-                    width: crate::textures::TEXTURE_SIZE,
-                    height: crate::textures::TEXTURE_SIZE,
-                    depth_or_array_layers: capacity,
+            self.material_data_tex = graphon_gfx::create_texture_with_sharing(
+                device,
+                &TextureDescriptor {
+                    label: Some("material data textures"),
+                    size: Extent3d {
+                        width: crate::textures::TEXTURE_SIZE,
+                        height: crate::textures::TEXTURE_SIZE,
+                        depth_or_array_layers: capacity,
+                    },
+                    mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format: TextureFormat::Rgba8Unorm,
+                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                    view_formats: &[],
                 },
-                mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: TextureFormat::Rgba8Unorm,
-                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
+                graphon_gfx::device_has_async_compute(device),
+            );
             self.material_data_tex_view =
                 self.material_data_tex.create_view(&TextureViewDescriptor {
                     label: Some("material data textures view"),

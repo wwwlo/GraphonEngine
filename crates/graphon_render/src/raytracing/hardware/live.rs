@@ -352,11 +352,19 @@ impl LiveHardwareScene {
 
     fn map_buffer(device: &wgpu::Device, map: &[[u32; 4]]) -> wgpu::Buffer {
         let bytes: Vec<u8> = map.iter().flatten().flat_map(|x| x.to_ne_bytes()).collect();
-        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("native RT primitive and material map"),
-            contents: &bytes,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-        })
+        let buffer = graphon_gfx::create_buffer_with_sharing(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("native RT primitive and material map"),
+                size: bytes.len() as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: true,
+            },
+            graphon_gfx::device_has_async_compute(device),
+        );
+        buffer.slice(..).get_mapped_range_mut().expect("mapped native RT map").copy_from_slice(&bytes);
+        buffer.unmap();
+        buffer
     }
 
     fn bind(
@@ -474,12 +482,16 @@ impl LiveHardwareScene {
             let limit = u64::from(device.limits().max_storage_buffer_binding_size)
                 .min(device.limits().max_buffer_size);
             let capacity = size.next_power_of_two().min(limit);
-            self.map = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("persistent native RT map"),
-                size: capacity,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            self.map = graphon_gfx::create_buffer_with_sharing(
+                device,
+                &wgpu::BufferDescriptor {
+                    label: Some("persistent native RT map"),
+                    size: capacity,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+                graphon_gfx::device_has_async_compute(device),
+            );
             self.group = Self::bind(device, &self.layout, &self.tlas, &self.map);
             stats.map_reallocations += 1;
         }

@@ -1762,6 +1762,9 @@ impl Renderer {
             &self.resources.gi_proxy_buffer,
             snapshot,
         );
+        if compute.is_some() && std::env::var("GRAPHON_CONTACT_ASYNC").as_deref() == Ok("1") {
+            self.resources.contact_shadows.init_async_targets(device, queue);
+        }
         self.last_encode_breakdown.prepare_uniforms_ms =
             prepare_start.elapsed().as_secs_f32() * 1000.0;
         if let Some(verts) = crate::passes::ui::prepare_vertices(

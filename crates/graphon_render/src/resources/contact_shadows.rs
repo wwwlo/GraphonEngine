@@ -4,7 +4,7 @@ use super::contact_rt_queue::{self, ContactRtQueue, QueueTargets};
 use super::depth_bounds::{BoundsGroups, BoundsPipelines};
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
 use super::*;
-use crate::stage::{fullscreen_draw, FrameContext};
+use crate::stage::{fullscreen_draw, ComputeEncoder, FrameContext};
 use wgpu::util::DeviceExt;
 
 const FORMAT: TextureFormat = TextureFormat::R8Unorm;
@@ -38,6 +38,7 @@ struct Targets {
     filter: FilterTargets,
     tiles: TileList,
     hybrid: Option<QueueTargets>,
+    async_ready: bool,
 }
 
 fn texture_entry(binding: u32, sample_type: TextureSampleType) -> BindGroupLayoutEntry {
@@ -75,19 +76,22 @@ impl Targets {
             if hierarchical { rt.size } else { (1, 1) },
         );
         let raw_extent = super::contact_filter::raw_size(rt.size, divisor);
-        let (texture, mask) = rt_texture(
+        let shared = use_hybrid && graphon_gfx::device_has_async_compute(device);
+        let (texture, mask) = rt_texture_with_sharing(
             device,
             "contact shadow visibility",
             RAW_SUN_FORMAT,
             raw_extent,
             TextureUsages::empty(),
+            shared,
         );
-        let (_, raw_local) = rt_texture(
+        let (_, raw_local) = rt_texture_with_sharing(
             device,
             "contact raw local",
             TextureFormat::Rgba16Uint,
             raw_extent,
             TextureUsages::empty(),
+            shared,
         );
         let rt_visibility = contact_rt_queue::visibility_view(device, raw_extent, use_hybrid);
         let queue_targets = use_hybrid.then(|| {
@@ -153,6 +157,7 @@ impl Targets {
             filter,
             tiles,
             hybrid: queue_targets,
+            async_ready: false,
         }
     }
 }
@@ -195,7 +200,12 @@ impl ContactShadows {
         _blue_noise: &TextureView,
         _proxies: &Buffer,
     ) -> Self {
-        let params = uniform_buffer(device, "contact shadow params", 32);
+        let params = uniform_buffer_with_sharing(
+            device,
+            "contact shadow params",
+            32,
+            graphon_gfx::device_has_async_compute(device),
+        );
         let excluded_casters = device.create_buffer(&BufferDescriptor {
             label: Some("contact shadow excluded casters"),
             size: ((MAX_INSTANCES + 1) * 4) as u64,
@@ -444,7 +454,48 @@ impl ContactShadows {
         ));
     }
 
+    /// Initialize render-attachment masks on graphics before encoding the
+    /// compute consumer, including after resize, mode changes and arena growth.
+    pub(crate) fn init_async_targets(&mut self, device: &Device, queue: &Queue) {
+        let Some(targets) = self.targets.as_mut() else { return; };
+        if targets.hybrid.is_none() || targets.async_ready {
+            return;
+        }
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("contact async shared init"),
+        });
+        for view in [&targets.mask, &targets.filter.raw_local] {
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("contact async mask init"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        }
+        queue.submit([encoder.finish()]);
+        targets.async_ready = true;
+    }
+
+    pub(crate) fn async_ready(&self) -> bool {
+        self.targets.as_ref().is_some_and(|targets| targets.async_ready)
+    }
+
     pub(crate) fn trace(ctx: &mut FrameContext) {
+        Self::trace_screen(ctx);
+        Self::trace_rt(ctx);
+    }
+
+    pub(crate) fn trace_screen(ctx: &mut FrameContext) {
         let resources = ctx.resources;
         let contact = &resources.contact_shadows;
         let Some(targets) = contact.targets.as_ref() else {
@@ -466,7 +517,11 @@ impl ContactShadows {
         contact.classifier.run(ctx.encoder, &targets.tiles, stamp);
         Self::draw_tiles(ctx, true, local);
         Self::draw_tiles(ctx, false, has_sun);
-        if let Some(queue) = &targets.hybrid {
+    }
+
+    pub(crate) fn trace_rt<E: ComputeEncoder>(ctx: &mut FrameContext<E>) {
+        let contact = &ctx.resources.contact_shadows;
+        if let Some(queue) = contact.targets.as_ref().and_then(|targets| targets.hybrid.as_ref()) {
             contact.hybrid.run(ctx, queue);
         }
     }

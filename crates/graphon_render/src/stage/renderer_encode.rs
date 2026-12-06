@@ -31,6 +31,7 @@ pub(crate) struct RangeEncoder<'a> {
     shadow_cascade_count: usize,
     /// Query-set и атомарный курсор пар кадра (None — тайминги выключены).
     gpu_timer: Option<crate::gpu_timer::GpuTimerFrame<'a>>,
+    contact_async: bool,
 }
 
 impl RangeEncoder<'_> {
@@ -82,7 +83,14 @@ impl RangeEncoder<'_> {
                 continue;
             }
             let started = Instant::now();
-            (stage.run)(&mut ctx);
+            if self.contact_async && stage.name == "shadow_taa" {
+                crate::passes::shadow_taa::run_after_contact_trace(&mut ctx);
+            } else {
+                (stage.run)(&mut ctx);
+                if self.contact_async && stage.name == "depth_pyramid" {
+                    crate::resources::ContactShadows::trace_screen(&mut ctx);
+                }
+            }
             let stage_ms = started.elapsed().as_secs_f32() * 1000.0;
             ctx.report.end_stage(stage_ms);
             if self.frame_index < LOG_FIRST_FRAMES {
@@ -195,16 +203,25 @@ impl RangeEncoder<'_> {
         for stage_idx in range {
             let stage = &self.stages[stage_idx];
             ctx.report.begin_stage(stage_idx);
-            if let Some(reason) = plan.skips.get(stage_idx).copied().flatten() {
-                ctx.report.note_skip(reason);
-                continue;
+            let skip = plan.skips.get(stage_idx).copied().flatten();
+            if let Some(reason) = skip {
+                if !self.contact_async {
+                    ctx.report.note_skip(reason);
+                    continue;
+                }
             }
             debug_assert_eq!(
                 stage.name, "ssao",
                 "compute-сегмент канона — только ssao, иначе нужен отдельный путь"
             );
             let started = Instant::now();
-            crate::passes::sg_compute::run(&mut ctx);
+            if skip.is_none() {
+                crate::passes::sg_compute::run(&mut ctx);
+            }
+            if self.contact_async {
+                crate::resources::ContactShadows::trace_rt(&mut ctx);
+                log::trace!("contact RT recorded on native compute queue");
+            }
             let stage_ms = started.elapsed().as_secs_f32() * 1000.0;
             ctx.report.end_stage(stage_ms);
             if self.frame_index < LOG_FIRST_FRAMES {
@@ -1564,6 +1581,7 @@ impl Renderer {
             frame_index: self.frame_index,
             shadow_point_faces: self.shadow_point_faces,
             shadow_cascade_count: self.shadow_cascade_count,
+            contact_async: false,
             gpu_timer: if gpu_active {
                 self.gpu_timer.as_ref().map(|t| t.frame_view())
             } else {
@@ -1614,6 +1632,14 @@ impl Renderer {
                 .position(|s| s.kind == SegmentKind::Compute),
             _ => None,
         };
+
+        let contact_async = compute_range.is_some()
+            && self.resources.contact_shadows.async_ready()
+            && std::env::var("GRAPHON_CONTACT_ASYNC").as_deref() == Ok("1")
+            && ["depth_pyramid", "shadow_taa"].into_iter().all(|name| {
+                self.stages.iter().position(|stage| stage.name == name)
+                    .is_some_and(|index| plan.skips[index].is_none())
+            });
 
         let mut encoded: Vec<EncodedRange> = Vec::with_capacity(plan.len());
         // Таймерный хвост отдельным буфером — только у параллельного энкода:
@@ -1696,8 +1722,10 @@ impl Renderer {
             for (i, range) in plan.ranges.iter().enumerate() {
                 // Native compute-сегмент: отдельный ComputeCommandEncoder.
                 if Some(i) == compute_range {
+                    let mut renderer = self.range_encoder(gpu_active);
+                    renderer.contact_async = contact_async;
                     let (cb, report, effects) =
-                        self.range_encoder(gpu_active).encode_compute_range(
+                        renderer.encode_compute_range(
                             plan,
                             range.clone(),
                             compute.expect("compute_range без compute queue"),
@@ -1721,7 +1749,9 @@ impl Renderer {
                 self.last_encode_breakdown.encoder_create_ms +=
                     encoder_create_start.elapsed().as_secs_f32() * 1000.0;
                 let stage_loop_start = Instant::now();
-                let (report, effects) = self.range_encoder(gpu_active).encode_stage_range(
+                let mut renderer = self.range_encoder(gpu_active);
+                renderer.contact_async = contact_async;
+                let (report, effects) = renderer.encode_stage_range(
                     plan,
                     range.clone(),
                     &mut encoder,

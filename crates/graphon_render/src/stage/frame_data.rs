@@ -61,6 +61,16 @@ impl FrameSideEffects {
 /// и тот же built-in GTAO / фиксированный стек SG через оба типа энкодера без
 /// дублирования пассов.
 pub trait ComputeEncoder {
+    fn clear_buffer(&mut self, buffer: &wgpu::Buffer, offset: u64, size: Option<u64>);
+    fn copy_buffer_to_buffer(
+        &mut self,
+        source: &wgpu::Buffer,
+        source_offset: u64,
+        destination: &wgpu::Buffer,
+        destination_offset: u64,
+        size: u64,
+    );
+
     fn begin_compute_pass<'encoder>(
         &'encoder mut self,
         desc: &wgpu::ComputePassDescriptor<'_>,
@@ -77,6 +87,21 @@ pub trait ComputeEncoder {
 }
 
 impl ComputeEncoder for CommandEncoder {
+    fn clear_buffer(&mut self, buffer: &wgpu::Buffer, offset: u64, size: Option<u64>) {
+        CommandEncoder::clear_buffer(self, buffer, offset, size);
+    }
+
+    fn copy_buffer_to_buffer(
+        &mut self,
+        source: &wgpu::Buffer,
+        source_offset: u64,
+        destination: &wgpu::Buffer,
+        destination_offset: u64,
+        size: u64,
+    ) {
+        CommandEncoder::copy_buffer_to_buffer(self, source, source_offset, destination, destination_offset, size);
+    }
+
     fn begin_compute_pass<'encoder>(
         &'encoder mut self,
         desc: &wgpu::ComputePassDescriptor<'_>,
@@ -94,6 +119,21 @@ impl ComputeEncoder for CommandEncoder {
 }
 
 impl ComputeEncoder for wgpu::ComputeCommandEncoder {
+    fn clear_buffer(&mut self, buffer: &wgpu::Buffer, offset: u64, size: Option<u64>) {
+        wgpu::ComputeCommandEncoder::clear_buffer(self, buffer, offset, size);
+    }
+
+    fn copy_buffer_to_buffer(
+        &mut self,
+        source: &wgpu::Buffer,
+        source_offset: u64,
+        destination: &wgpu::Buffer,
+        destination_offset: u64,
+        size: u64,
+    ) {
+        wgpu::ComputeCommandEncoder::copy_buffer_to_buffer(self, source, source_offset, destination, destination_offset, size);
+    }
+
     fn begin_compute_pass<'encoder>(
         &'encoder mut self,
         desc: &wgpu::ComputePassDescriptor<'_>,

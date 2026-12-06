@@ -11,6 +11,13 @@
 use crate::stage::{fullscreen_draw, FrameContext};
 
 pub fn run(ctx: &mut FrameContext) {
+    crate::resources::ContactShadows::trace(ctx);
+    run_after_contact_trace(ctx);
+}
+
+/// On the native compute path, screen masks and RT dispatch have already
+/// been recorded in the graphics prefix and compute segment respectively.
+pub(crate) fn run_after_contact_trace(ctx: &mut FrameContext) {
     // Стадия не гейтится тоглом shadow_taa_enabled: лайт-пасс читает историю
     // (shadow_hist), без марча и записи она замерла бы. Выключение тогла
     // поднимает вес истории frame.taa.w до 1.0 (stage.rs) — resolve пишет
@@ -21,7 +28,6 @@ pub fn run(ctx: &mut FrameContext) {
     // Крайний случай «на кадре смены нет солнца» здесь пропускается — тогда
     // история сойдётся сама за десятки кадров (вес 0.15/кадр).
     let has_sun = ctx.snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false);
-    crate::resources::ContactShadows::trace(ctx);
     crate::resources::ContactShadows::resolve(ctx);
     if !has_sun {
         // The combine shader returns white without reading old CSM.

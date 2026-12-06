@@ -2423,12 +2423,16 @@ impl FrameResources {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let gi_proxy_buffer = device.create_buffer(&BufferDescriptor {
-            label: Some("gi proxies"),
-            size: GI_PROXY_BUFFER_SIZE,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
+        let gi_proxy_buffer = graphon_gfx::create_buffer_with_sharing(
+            device,
+            &BufferDescriptor {
+                label: Some("gi proxies"),
+                size: GI_PROXY_BUFFER_SIZE,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            },
+            async_shared,
+        );
         // Запечённые объёмы световых проб (APV этап 2, мультивольюмы):
         // meta — uniform-таблица (шапка 4 f32 + MAX_PROBE_TABLE_ENTRIES × 16 f32),
         // нулевая запись = «вольюмов нет», шейдеры фолбэкаются на hemi;
@@ -2718,20 +2722,24 @@ impl FrameResources {
         // размерности; заливка ленивая из библиотеки снапшота
         // (ensure_textures), слой 0 инициализирован белым. Число слоёв
         // растёт с библиотекой (кап снят, пересоздание при росте).
-        let material_tex = device.create_texture(&TextureDescriptor {
-            label: Some("material textures"),
-            size: Extent3d {
-                width: crate::textures::TEXTURE_SIZE,
-                height: crate::textures::TEXTURE_SIZE,
-                depth_or_array_layers: INITIAL_TEXTURE_LAYERS,
+        let material_tex = graphon_gfx::create_texture_with_sharing(
+            device,
+            &TextureDescriptor {
+                label: Some("material textures"),
+                size: Extent3d {
+                    width: crate::textures::TEXTURE_SIZE,
+                    height: crate::textures::TEXTURE_SIZE,
+                    depth_or_array_layers: INITIAL_TEXTURE_LAYERS,
+                },
+                mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8UnormSrgb,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
             },
-            mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba8UnormSrgb,
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+            async_shared,
+        );
         let material_tex_view = material_tex.create_view(&TextureViewDescriptor {
             label: Some("material textures view"),
             dimension: Some(TextureViewDimension::D2Array),
@@ -2810,20 +2818,24 @@ impl FrameResources {
         // Карты данных материала (44b): normal/MR — ЛИНЕЙНЫЙ массив
         // (rgba8unorm — БЕЗ sRGB-декода: данные, не цвет). Слой 0 — белый;
         // использование слоя 0 шейдер гасит селектом.
-        let material_data_tex = device.create_texture(&TextureDescriptor {
-            label: Some("material data textures"),
-            size: Extent3d {
-                width: crate::textures::TEXTURE_SIZE,
-                height: crate::textures::TEXTURE_SIZE,
-                depth_or_array_layers: INITIAL_TEXTURE_LAYERS,
+        let material_data_tex = graphon_gfx::create_texture_with_sharing(
+            device,
+            &TextureDescriptor {
+                label: Some("material data textures"),
+                size: Extent3d {
+                    width: crate::textures::TEXTURE_SIZE,
+                    height: crate::textures::TEXTURE_SIZE,
+                    depth_or_array_layers: INITIAL_TEXTURE_LAYERS,
+                },
+                mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8Unorm,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
             },
-            mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba8Unorm,
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+            async_shared,
+        );
         let material_data_tex_view = material_data_tex.create_view(&TextureViewDescriptor {
             label: Some("material data textures view"),
             dimension: Some(TextureViewDimension::D2Array),
