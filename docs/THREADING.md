@@ -249,9 +249,9 @@ backend-переключателя нет.
   `Device::create_buffer_shared`/`create_texture_shared`,
   `ComputeQueue::create_command_encoder/submit/wait_for_idle`,
   `ComputeCommandEncoder/Buffer`, `ComputeSubmit { command_buffers, ... }`.
-  Graphics `Queue::submit` автоматически добавляет cross-queue ожидания по
-  shared-ресурсам; compute их не получает автоматически и передаёт явный
-  префикс `wait_for`.
+  Обе очереди автоматически добавляют cross-queue ожидания по shared
+  буферам/текстурам и консервативному AS-трекеру; compute также получает
+  явный префикс `wait_for`.
 - **Shared-набор.** CONCURRENT-ресурсы (только они; остальные таргеты
   остаются EXCLUSIVE): текстуры `depth`, `depth_merged`, `gbuffer1`,
   `depth_pyramid`, `ao_raw`, `ao_hist`, `ssao`, `sg_chain[2]`; буферы
@@ -273,6 +273,15 @@ backend-переключателя нет.
   `ssao` выполняет cross-queue tracker graphics-очереди. `wait_for`
   реализован timeline-семафором с консервативным `ALL_COMMANDS` wait-stage —
   более тонкая специализация стадий API не обещает.
+- **Contact RT (opt-in).** При `GRAPHON_CONTACT_ASYNC=1` и активных гибридных
+  тенях D0 дополнительно строит экранные маски, C0 компактифицирует и
+  трассирует лучи indirect dispatch, D1 независимо записывает CSM, D2
+  выполняет resolve/combine перед deferred light. Join по shared RT visibility
+  выполняется автоматически. BLAS/TLAS поддерживают concurrent sharing;
+  межочередной AS-трекер консервативно упорядочивает AS-операции всего
+  устройства. Одновременно `GRAPHON_HARDWARE_RT=1` запрашивает аппаратные
+  ray queries и dedicated compute на одном устройстве. Подробности и тесты:
+  [CONTACT_SHADOWS.md](CONTACT_SHADOWS.md).
 - **Layouts и init.** Перед fan-out D0 в конце graphics prefix переводит
   `depth_merged`/`gbuffer1`/`depth_pyramid`/`depth` в явный `RESOURCE`; C0
   делает тот же переход в начале. Иначе трекер мог бы выбрать GENERAL на

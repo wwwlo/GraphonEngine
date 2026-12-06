@@ -63,7 +63,7 @@ GPU tile classification: one 8×8 workgroup tests the representative opaque dept
 Debug views: Shadows > ContactSun / ContactLocal (mode 67/68, no change to older numeric modes). Local view shows minimum visibility across selected light IDs. `GRAPHON_CONTACT_SMOKE=1 cargo run -p graphon_app --bin point_shadow_smoke` exercises full/half/quarter, sun/local visibility and disabled neutral output. Existing point shadow smoke remains the default.
 
 ## Hybrid RT wavefront queue
-The screen tile pass encodes eligible misses only (sun R16Uint value 256, local packed bit 15); hits and ineligible receivers never enter the RT queue. The compute classifier compacts individual (pixel, light slot) IDs using a workgroup prefix reservation and one global atomic reservation per nonempty workgroup. Each bounded batch reserves space for all five potential rays per pixel, so it cannot truncate misses. The GPU builds dispatch arguments from the actual count; a separate indirect buffer avoids storage/indirect aliasing. A shared triangle any-hit compute pipeline traces only queued misses (native ray query when ready, software otherwise), with unique output texels in five R32Uint array layers. The filter substitutes those visibility bytes before spatial/temporal reconstruction and strips the miss flag; screen-only mode never reads the dummy RT output. Queue allocation is lazy and recreated on hybrid, extent or resource changes. No CPU readback or per-pixel fragment RT remains. This is a separate logical compute queue on the graphics command encoder, not a separate Vulkan async hardware queue.
+The screen tile pass encodes eligible misses only (sun R16Uint value 256, local packed bit 15); hits and ineligible receivers never enter the RT queue. The compute classifier compacts individual (pixel, light slot) IDs using a workgroup prefix reservation and one global atomic reservation per nonempty workgroup. Each bounded batch reserves space for all five potential rays per pixel, so it cannot truncate misses. The GPU builds dispatch arguments from the actual count; a separate indirect buffer avoids storage/indirect aliasing. A shared triangle any-hit compute pipeline traces only queued misses (native ray query when ready, software otherwise), with unique output texels in five R32Uint array layers. The filter substitutes those visibility bytes before spatial/temporal reconstruction and strips the miss flag; screen-only mode never reads the dummy RT output. Queue allocation is lazy and recreated on hybrid, extent or resource changes. No CPU readback or per-pixel fragment RT remains. This queue uses the graphics command encoder in the default path, or a dedicated Vulkan compute queue in the native async path described below.
 
 Validation on RTX 4070 Ti / Vulkan: `cargo fmt --all -- --check` passed; `cargo test -p graphon_render --lib`: 869 passed, 0 failed, 4 ignored. `GRAPHON_CONTACT_SMOKE=1 GRAPHON_CONTACT_HYBRID=1 cargo run -p graphon_app --bin point_shadow_smoke` passed with both default software-only device and `GRAPHON_CONTACT_HARDWARE=1` experimental ray-query-enabled device. Both runs reported 2,249 additional shadowed sun pixels and 4,397 local pixels compared with screen-only, exercised full/half/quarter and neutral output after disabling. The hardware smoke now requires the native ray-query feature and a populated native TLAS (three live instances in this scene); it fails rather than accepting an unsupported device or a zero-instance software fallback. The software run checks that there are no native instances.
 
@@ -84,6 +84,31 @@ Set `GRAPHON_CONTACT_SMOKE=1`, `GRAPHON_CONTACT_HYBRID=1`, `GRAPHON_CONTACT_BENC
 
 Indirect trace time decreased by 27.9% in this scene (1.39x). The contact sum is only the sum of timestamped contact passes, not complete GPU frame time. The separate device runs have different off-mode frame baselines, so their total frame times are not a controlled contact-only speedup. Exact queued-ray count is not read back.
 
-### Remaining physical queue limitation
+### Physical Vulkan compute queue (opt-in)
 
-The contact RT work still runs on the graphics queue. The vendored Vulkan backend supports a separate compute queue for SSAO, but AS backing buffers are allocated with EXCLUSIVE sharing and cross-queue dependency tracking currently covers buffers/textures rather than acceleration structures. A safe contact migration needs shared raw masks, ray buffers, material textures, RT scene data, and output visibility; AS sharing/ownership and build-to-query synchronization; plus a split schedule that produces the screen misses before compute dispatch and waits for RT visibility before filtering. The above measurements do not measure physical async overlap. Keep the existing graphics path as the fallback until those changes pass native queue submission and image-parity tests.
+Enable `GRAPHON_ASYNC_COMPUTE=1` and `GRAPHON_CONTACT_ASYNC=1` before starting the editor. For hardware triangle ray queries also set `GRAPHON_HARDWARE_RT=1` and select the triangle backend plus hybrid contact shadows. Device creation now requests both hardware RT and the dedicated compute family in a single request; if unavailable it retains the graphics fallback. Contact async is off by default. Debug/non-Final views, noncanonical stages, free compute graphs and manually disabled prerequisite stages retain the graphics path.
+
+The native schedule uses the existing Vulkan compute-only family (shared with SSAO, not a third queue):
+
+- D0 graphics prefix: RT scene preparation (BLAS/TLAS), GBuffer, depth hierarchy, screen contact traces and raw masks.
+- C0 compute: SSAO plus individual ray compaction, GPU indirect argument generation and ray-query dispatch. Waits for D0 using its timeline value.
+- D1 graphics: independent SAO/CSM shadow march, blur and CSM accumulation, environment and probe work.
+- D2 graphics tail: reads shared per-ray visibility, automatically joins C0, filters contact shadows, combines with CSM before deferred lighting.
+
+Raw masks, per-ray visibility, queue buffers, contact parameters, RT arena and native primitive map, material arrays are shared across families. Raw render-attachment masks are initialized on graphics before compute encoding, including after divisor or target changes. Native AS backing storage uses concurrent sharing when dedicated compute is present. The vendored core orders AS submissions conservatively device-wide (including BLAS rebuilds, TLAS updates and compaction copies) and keeps referenced BLAS alive until the consuming submission completes. This is safe ordering but not a per-AS read/write scheduler; it can serialize otherwise independent AS operations.
+
+GPU smoke commands:
+
+```powershell
+$env:WGPU_BACKEND = 'vulkan'
+$env:GRAPHON_ASYNC_COMPUTE = '1'
+cargo run -p graphon_app --bin ray_query_hardware_smoke
+$env:GRAPHON_CONTACT_ASYNC_SMOKE = '1'
+$env:GRAPHON_CONTACT_HYBRID = '1'
+$env:GRAPHON_CONTACT_HARDWARE = '1'
+cargo run -p graphon_app --bin point_shadow_smoke
+$env:GRAPHON_CONTACT_HARDWARE = '0'
+cargo run -p graphon_app --bin point_shadow_smoke
+```
+
+The AS smoke submits 12 builds/queries without CPU waits or explicit interqueue dependencies, mixing BLAS rebuilds and TLAS-only updates. The contact smoke asserts physical compute submission and actual RT-pass placement, asserts a populated native TLAS for hardware runs, and compares raw full-resolution sun/local masks byte-for-byte on the same device for divisors 1/2/4/2 with moving geometry. It benchmarks 16 warmup and 60 measured half-resolution frames per mode (SSAO on the native queue in both modes; only contact RT placement changes). End-to-end frame latency includes encoding, submit and GPU completion, not a dedicated compute timestamp. GPU overlap duration is not measured by this smoke; native compute timestamps are not yet integrated with the graphics profiler.
