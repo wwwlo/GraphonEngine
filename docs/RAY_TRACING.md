@@ -543,9 +543,9 @@ read current positions/normals/tangents directly from that arena. Missing
 entries and LOD mismatches retain the original vertex shader path. Buffer
 growth rebinds raster consumers. When no ray consumer is scheduled, the
 table is invalidated and raster deformation continues normally.
-The flag is off by default pending GPU validation. The layout adds a
-read-only vertex-stage storage binding; startup on lower-limit adapters
-still requires regression testing.
+The flag is off by default pending GPU validation. Only enabled processes
+add the read-only vertex-stage storage binding. Startup on lower-limit
+adapters still requires regression testing.
 
 The experimental path retains GPU vertex history for compatible
 object/section/LOD identities and asset generations. On changed frames,
@@ -560,9 +560,16 @@ Diagnostics: `RaySceneStats.displaced_instances`,
 `shared_vertex_instances`, `shared_history_instances` and
 `unsupported_vertex_instances`.
 
+Optional `GRAPHON_DEFORM_REBUILD_FRAME=1` (with shared deformation enabled)
+rebuilds un-authored normals/tangents after displacement on the GPU using
+cached indexed adjacency and UVs. It preserves explicit graph outputs,
+vertex splits and source tangent handedness, and handles degenerate faces
+and UVs conservatively. This is a geometric reconstruction, not an exact
+MikkTSpace bake; it requires GPU visual validation.
+
 Remaining limitations: exact animated velocity requires the experimental
 shared path (the non-shared skinned mesh path carries the current offset
-into its previous pose); no automatic normal/tangent reconstruction; no arbitrary raw WGSL
+into its previous pose); automatic normal/tangent reconstruction is opt-in; no arbitrary raw WGSL
 or MaterialPass vertex contract; no combined per-instance Shader Graph
 tessellation and skin/morph pipeline; no exact displaced raster culling
 bounds or offline APV bake parity. Raster culling bypass remains a
@@ -570,7 +577,7 @@ conservative correctness fallback for arbitrary offsets.
 
 Validation commands (new cases must be run on a GPU-equipped machine):
 ```powershell
-.\scripts\validate_rt.ps1 -Cases cpu,shared-deform,native-shared-deform
+.\scripts\validate_rt.ps1 -Cases cpu,shared-deform,native-shared-deform,shared-deform-frame,native-shared-deform-frame
 ```
 The lifecycle fixture covers Time displacement vs rigid translation,
 static cache reuse, a parameter-only edit, unsupported program isolation,

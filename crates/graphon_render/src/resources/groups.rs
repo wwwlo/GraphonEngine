@@ -2575,10 +2575,12 @@ impl FrameResources {
                 resource: reflection_params.as_entire_binding(),
             },
         ];
-        entries.push(BindGroupEntry {
-            binding: 30,
-            resource: shared_vertices.as_entire_binding(),
-        });
+        if crate::raytracing::shared_deformation_enabled() {
+            entries.push(BindGroupEntry {
+                binding: 30,
+                resource: shared_vertices.as_entire_binding(),
+            });
+        }
         for (i, s) in preset_samplers.iter().enumerate() {
             entries.push(BindGroupEntry {
                 binding: crate::shader_graph::SG_PRESET_BINDING_BASE + i as u32,
@@ -2658,10 +2660,12 @@ impl FrameResources {
                     resource: BindingResource::TextureView(planar_reflect),
                 },
         ];
-        entries.push(BindGroupEntry {
-            binding: 30,
-            resource: shared_vertices.as_entire_binding(),
-        });
+        if crate::raytracing::shared_deformation_enabled() {
+            entries.push(BindGroupEntry {
+                binding: 30,
+                resource: shared_vertices.as_entire_binding(),
+            });
+        }
         for (i, sampler) in preset_samplers.iter().enumerate() {
             entries.push(BindGroupEntry {
                 binding: crate::shader_graph::SG_PRESET_BINDING_BASE + i as u32,
@@ -3451,10 +3455,12 @@ impl FrameResources {
                 resource: BindingResource::TextureView(sg_env_view),
             },
         ];
-        entries.push(BindGroupEntry {
-            binding: 30,
-            resource: shared_vertices.as_entire_binding(),
-        });
+        if crate::raytracing::shared_deformation_enabled() {
+            entries.push(BindGroupEntry {
+                binding: 30,
+                resource: shared_vertices.as_entire_binding(),
+            });
+        }
         for (i, s) in preset_samplers.iter().enumerate() {
             entries.push(BindGroupEntry {
                 binding: crate::shader_graph::SG_PRESET_BINDING_BASE + i as u32,

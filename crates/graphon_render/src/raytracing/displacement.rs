@@ -22,6 +22,7 @@ pub(super) struct ActiveVertex {
 struct Pipeline {
     pipeline: wgpu::ComputePipeline,
     bindings: Vec<(u32, u32, String)>,
+    rebuild_flags: u32,
 }
 
 #[derive(Default)]
@@ -29,6 +30,7 @@ pub(super) struct VertexDisplacement {
     pipelines: HashMap<PipelineKey, Result<Pipeline, String>>,
     pub active: HashMap<usize, ActiveVertex>,
     pub unsupported_instances: u32,
+    reconstruction: Option<Result<FrameRebuild, String>>,
 }
 
 fn source(graph: &SgFrameGraph, snapshot: &RenderSnapshot) -> Result<String, String> {
@@ -91,11 +93,151 @@ fn vertex_generation(
 ) -> u64 {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     key.hash(&mut hash);
+    frame_rebuild_enabled().hash(&mut hash);
     epoch.hash(&mut hash);
     for value in params.iter().chain(record) {
         value.to_bits().hash(&mut hash);
     }
     hash.finish()
+}
+
+fn frame_rebuild_enabled() -> bool {
+    super::shared_deformation_enabled()
+        && std::env::var_os("GRAPHON_DEFORM_REBUILD_FRAME").is_some_and(|v| v == "1")
+}
+
+/// Explicit normal/tangent outputs (including default overrides) take
+/// precedence over automatic geometric reconstruction.
+fn frame_rebuild_flags(graph: &ShaderGraph) -> u32 {
+    let Ok(flat) = shader_graph::prepare_graph(graph) else { return 0 };
+    let Some(node) = flat.nodes.iter().find(|n| matches!(n.kind, shader_graph::SgNodeKind::VertexOutput)) else {
+        return 0;
+    };
+    let ports = node.kind.inputs();
+    let authored = |port: usize| {
+        flat.edges.iter().any(|e| e.to_node == node.id && e.to_port == port as u32)
+            || ports.get(port).is_some_and(|p| node.defaults.contains_key(&p.name))
+    };
+    if !authored(0) { return 0; }
+    u32::from(!authored(1)) | (u32::from(!authored(2)) << 1)
+}
+
+/// Compact CSR adjacency. Each incident triangle contributes the two
+/// cyclically ordered neighboring vertex indices. Source UVs are stored
+/// separately so compute never reads a normal slot another lane writes.
+fn adjacency_words(mesh: &crate::mesh::CpuMesh) -> Option<Vec<u32>> {
+    let n = mesh.vertices.len();
+    let edges = mesh.indices.len();
+    if n == 0 || edges % 3 != 0 || edges > u32::MAX as usize {
+        return None;
+    }
+    let mut offsets = vec![0u32; n + 1];
+    for &index in &mesh.indices {
+        let count = offsets.get_mut(index as usize + 1)?;
+        *count = count.checked_add(1)?;
+    }
+    for i in 1..=n {
+        offsets[i] = offsets[i].checked_add(offsets[i - 1])?;
+    }
+    let pair_base = n + 1;
+    let uv_base = pair_base.checked_add(edges.checked_mul(2)?)?;
+    let size = uv_base.checked_add(n.checked_mul(2)?)?;
+    if size > u32::MAX as usize { return None; }
+    let mut words = vec![0u32; size];
+    words[..pair_base].copy_from_slice(&offsets);
+    let mut cursor = offsets;
+    for tri in mesh.indices.chunks_exact(3) {
+        for i in 0..3 {
+            let v = tri[i] as usize;
+            let at = pair_base + cursor[v] as usize * 2;
+            words[at] = tri[(i + 1) % 3];
+            words[at + 1] = tri[(i + 2) % 3];
+            cursor[v] += 1;
+        }
+    }
+    for (i, vertex) in mesh.vertices.iter().enumerate() {
+        words[uv_base + 2 * i] = vertex[6].to_bits();
+        words[uv_base + 2 * i + 1] = vertex[7].to_bits();
+    }
+    Some(words)
+}
+
+struct FrameRebuild {
+    pipeline: wgpu::ComputePipeline,
+    adjacency: HashMap<(crate::mesh::MeshId, usize, u64), wgpu::Buffer>,
+}
+
+impl FrameRebuild {
+    fn new(device: &wgpu::Device) -> Result<Self, String> {
+        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("RT displaced normal/tangent reconstruction"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../../../../shaders/triangle_rebuild_frame.wgsl").into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("RT displaced normal/tangent reconstruction"),
+            layout: None,
+            module: &module,
+            entry_point: Some("cs_rebuild_frame"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        if let Some(error) = crate::resources::captured_validation_error(device, guard) {
+            return Err(error);
+        }
+        Ok(Self { pipeline, adjacency: HashMap::new() })
+    }
+
+    fn encode(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        arena: &wgpu::Buffer,
+        key: (crate::mesh::MeshId, usize, u64),
+        mesh: &crate::mesh::CpuMesh,
+        job: [u32; 4],
+    ) {
+        let count = job[2];
+        if count == 0 || mesh.vertices.len() != count as usize { return; }
+        if !self.adjacency.contains_key(&key) {
+            let bytes = (3u64 * count as u64 + 1 + 2 * mesh.indices.len() as u64) * 4;
+            let limits = device.limits();
+            if bytes > limits.max_buffer_size || bytes > u64::from(limits.max_storage_buffer_binding_size) {
+                log::warn!("RT frame reconstruction adjacency exceeds device limits");
+                return;
+            }
+            let Some(words) = adjacency_words(mesh) else { return };
+            let data: Vec<u8> = words.iter().flat_map(|x| x.to_ne_bytes()).collect();
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("RT vertex adjacency and UVs"),
+                contents: &data,
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+            self.adjacency.retain(|(mesh, lod, _), _| *mesh != key.0 || *lod != key.1);
+            self.adjacency.insert(key, buffer);
+        }
+        let bytes: Vec<u8> = job.iter().flat_map(|x| x.to_ne_bytes()).collect();
+        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("RT frame reconstruction job"),
+            contents: &bytes,
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("RT frame reconstruction resources"),
+            layout: &self.pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: arena.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: self.adjacency[&key].as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: uniform.as_entire_binding() },
+            ],
+        });
+        let groups = count.div_ceil(64);
+        let x = groups.min(device.limits().max_compute_workgroups_per_dimension);
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(x, groups.div_ceil(x), 1);
+    }
 }
 
 impl Pipeline {
@@ -148,7 +290,7 @@ impl Pipeline {
         if let Some(error) = crate::resources::captured_validation_error(device, guard) {
             return Err(error);
         }
-        Ok(Self { pipeline, bindings })
+        Ok(Self { pipeline, bindings, rebuild_flags: frame_rebuild_flags(&graph.graph) })
     }
 
     fn encode(
@@ -252,6 +394,7 @@ impl VertexDisplacement {
         self.unsupported_instances = 0;
         if !enabled {
             self.pipelines.clear();
+            self.reconstruction = None;
             return;
         }
         let graphs: HashMap<_, _> = snapshot
@@ -329,6 +472,13 @@ impl VertexDisplacement {
             );
         }
         self.pipelines.retain(|key, _| used.contains(key));
+        if let Some(Ok(rebuild)) = self.reconstruction.as_mut() {
+            rebuild.adjacency.retain(|(mesh, lod, generation), _| {
+                snapshot.meshes.try_asset(*mesh).is_some_and(|asset| {
+                    asset.generation == *generation && asset.lod_cpu(*lod).is_some()
+                })
+            });
+        }
     }
 }
 
@@ -527,7 +677,7 @@ impl RaySceneCache {
     }
 
     pub(super) fn encode_displacement(
-        &self,
+        &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         resources: &FrameResources,
@@ -547,6 +697,26 @@ impl RaySceneCache {
                 job,
                 &snapshot.surface_graphs[active.graph],
             );
+            let flags = pipeline.rebuild_flags;
+            if flags == 0 || !frame_rebuild_enabled() { continue; }
+            let inst = &snapshot.instances[i];
+            let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else { continue };
+            let key = self.instance_blas_key(asset, inst, i);
+            let Some(mesh) = asset.lod_cpu(key.1) else { continue };
+            let rebuild = self.displacement.reconstruction.get_or_insert_with(|| {
+                let result = FrameRebuild::new(device);
+                if let Err(error) = &result {
+                    log::warn!("RT frame reconstruction disabled: {error}");
+                }
+                result
+            });
+            if let Ok(rebuild) = rebuild {
+                rebuild.encode(
+                    device, encoder, &resources.gi_proxy_buffer,
+                    (inst.mesh, key.1, asset.generation), mesh,
+                    [job[0], job[1], job[2], flags],
+                );
+            }
         }
     }
 }
@@ -568,6 +738,24 @@ mod tests {
             vertex_generation(key, &[], &[], Some(1)),
             vertex_generation(key, &[], &[], Some(2))
         );
+    }
+
+    #[test]
+    fn displacement_frame_adjacency_and_shader() {
+        let mut mesh = crate::mesh::CpuMesh {
+            vertices: vec![[0.0; 16]; 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+        };
+        mesh.vertices[1][6] = 0.75;
+        let words = adjacency_words(&mesh).unwrap();
+        assert_eq!(&words[..5], &[0, 2, 3, 5, 6]);
+        assert_eq!(&words[5..9], &[1, 2, 2, 3]);
+        assert_eq!(f32::from_bits(words[19]), 0.75);
+        mesh.indices[0] = 4;
+        assert!(adjacency_words(&mesh).is_none());
+        let module = naga::front::wgsl::parse_str(include_str!("../../../../shaders/triangle_rebuild_frame.wgsl")).unwrap();
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module).unwrap();
     }
 
     #[test]

@@ -525,7 +525,7 @@ pub(super) fn bgl_geometry_sg_entries() -> Vec<BindGroupLayoutEntry> {
     // 3 (g0/g1 легаси) + 13 = 16, запас 0 (см. SG_PRESETS).
     // VERTEX_FRAGMENT: LOD-выборка текстур в vertex-стадии.
     .chain(sg_preset_entries())
-    .chain(std::iter::once(shared_vertex_entry()))
+    .chain(crate::raytracing::shared_deformation_enabled().then(shared_vertex_entry))
     .collect()
 }
 
@@ -2472,7 +2472,7 @@ pub(super) fn bgl_glass_sg_entries() -> Vec<BindGroupLayoutEntry> {
     ]
     .into_iter()
     .chain(sg_preset_entries())
-    .chain(std::iter::once(shared_vertex_entry()))
+    .chain(crate::raytracing::shared_deformation_enabled().then(shared_vertex_entry))
     .collect()
 }
 /// `bgl particles` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -2603,14 +2603,14 @@ mod tests {
         ("bgl_geometry", 4),
         (
             "bgl_geometry_sg",
-            18 + crate::shader_graph::SG_PRESETS.len(),
+            17 + crate::shader_graph::SG_PRESETS.len(),
         ),
         ("bgl_cull_compute", 7),
         ("bgl_shadow_vp", 7),
         ("bgl_shadow_sg_vp", 12),
         (
             "bgl_shadow_sg_geom",
-            8 + crate::shader_graph::SG_PRESETS.len(),
+            7 + crate::shader_graph::SG_PRESETS.len(),
         ),
         ("bgl_shadow_cull", 3),
         ("bgl_light", 17),
@@ -2659,7 +2659,7 @@ mod tests {
         ("bgl_pt_post", 6),
         ("bgl_indirect_apply", 5),
         ("bgl_glass", 8),
-        ("bgl_glass_sg", 10 + crate::shader_graph::SG_PRESETS.len()),
+        ("bgl_glass_sg", 9 + crate::shader_graph::SG_PRESETS.len()),
         ("bgl_particles", 5),
         ("bgl_fade", 1),
     ];
@@ -2668,7 +2668,9 @@ mod tests {
     fn bgl_counts_match_snapshot() {
         for (name, expected) in EXPECTED_COUNTS {
             let got = entries(name);
-            assert_eq!(got.len(), *expected, "{name}: число входов изменилось");
+            let shared = crate::raytracing::shared_deformation_enabled()
+                && matches!(*name, "bgl_geometry_sg" | "bgl_shadow_sg_geom" | "bgl_glass_sg");
+            assert_eq!(got.len(), *expected + usize::from(shared), "{name}: число входов изменилось");
             let mut bindings: Vec<_> = got.iter().map(|e| e.binding).collect();
             bindings.sort_unstable();
             bindings.dedup();

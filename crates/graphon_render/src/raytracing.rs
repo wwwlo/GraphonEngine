@@ -2001,5 +2001,6 @@ mod tests {
 
 /// Opt-in while the shared raster/RT path is awaiting on-device validation.
 pub(crate) fn shared_deformation_enabled() -> bool {
-    std::env::var_os("GRAPHON_SHARED_DEFORM").is_some_and(|v| v == "1")
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("GRAPHON_SHARED_DEFORM").is_some_and(|v| v == "1"))
 }
