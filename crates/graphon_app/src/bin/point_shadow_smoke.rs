@@ -376,6 +376,40 @@ fn main() {
     world.sun.intensity = 0.0;
     world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
 
+    if std::env::var("GRAPHON_CONTACT_SMOKE").as_deref() == Ok("1") {
+        world.sun.intensity = 3.0;
+        world.shadows_enabled = true;
+        world.shadows.contact.enabled = true;
+        world.shadows.contact.ray_length = 2.0;
+        world.shadows.contact.max_steps = 48;
+        world.shadows.contact.adaptive_steps = true;
+        let mut darkened = 0;
+        for divisor in [1, 2, 4] {
+            world.shadows.contact.trace_divisor = divisor;
+            for view in [graphon_render::DebugView::ContactSun, graphon_render::DebugView::ContactLocal] {
+                world.debug_view = view;
+                let image = render_frames_and_capture(
+                    &mut world, 4, &device, &queue, &mut renderer, &target, &target_view, &readback,
+                );
+                let count = image.chunks_exact(4).filter(|p| p[0] < 240 && p[1] < 240 && p[2] < 240).count();
+                println!("contact {view:?}, divisor {divisor}: {count} dark pixels");
+                darkened += count;
+            }
+        }
+        assert!(darkened > 0, "contact masks must contain occlusion");
+        world.shadows.contact.enabled = false;
+        for view in [graphon_render::DebugView::ContactSun, graphon_render::DebugView::ContactLocal] {
+            world.debug_view = view;
+            let image = render_frames_and_capture(
+                &mut world, 2, &device, &queue, &mut renderer, &target, &target_view, &readback,
+            );
+            assert!(image.chunks_exact(4).all(|p| p[0] >= 250 && p[1] >= 250 && p[2] >= 250),
+                "disabled contact visibility must be neutral ({view:?})");
+        }
+        println!("CONTACT SMOKE OK: full/half/quarter and disable");
+        return;
+    }
+
     // 40 кадров: истории TAA/теневой TAA сходятся (0.85^40 < 0.1%).
     world.shadows_enabled = true;
     let on = render_frames_and_capture(

@@ -129,6 +129,8 @@ impl DebugCategory {
                 DebugView::ShadowVis,
                 DebugView::ShadowCascades,
                 DebugView::ShadowAtlas,
+                DebugView::ContactSun,
+                DebugView::ContactLocal,
             ],
             DebugCategory::Gi => &[
                 DebugView::Gi,
@@ -237,6 +239,8 @@ pub enum DebugView {
     /// Атлас направленных теней (аналог Shadow Debug Mode «Visualize
     /// Directional Atlas» Unity): 2×2 тайла-каскада, яркость = глубина.
     ShadowAtlas,
+    ContactSun,
+    ContactLocal,
     // --- GI: SSRTGI (mode 11–16, прокси — 43) ---
     /// Тонмап ¼-разрешения иррадианса SSRTGI.
     Gi,
@@ -348,7 +352,7 @@ pub enum DebugView {
 
 impl DebugView {
     /// Все режимы в порядке обхода `Tab`/`B` (по группам, группы — по `DebugCategory::ALL`).
-    pub const ALL: [DebugView; 67] = [
+    pub const ALL: [DebugView; 69] = [
         // Кадр
         DebugView::Final,
         DebugView::Unlit,
@@ -370,6 +374,8 @@ impl DebugView {
         DebugView::ShadowVis,
         DebugView::ShadowCascades,
         DebugView::ShadowAtlas,
+        DebugView::ContactSun,
+        DebugView::ContactLocal,
         // GI
         DebugView::Gi,
         DebugView::GiHits,
@@ -447,7 +453,11 @@ impl DebugView {
             | DebugView::Roughness
             | DebugView::SpecularF0
             | DebugView::WorldPos => DebugCategory::Geometry,
-            DebugView::ShadowVis | DebugView::ShadowCascades | DebugView::ShadowAtlas => {
+            DebugView::ShadowVis
+            | DebugView::ShadowCascades
+            | DebugView::ShadowAtlas
+            | DebugView::ContactSun
+            | DebugView::ContactLocal => {
                 DebugCategory::Shadows
             }
             DebugView::Gi
@@ -514,6 +524,8 @@ impl DebugView {
             DebugView::Ssao => 3,
             DebugView::Sao => 46,
             DebugView::ShadowAtlas => 47,
+            DebugView::ContactSun => 67,
+            DebugView::ContactLocal => 68,
             DebugView::Velocity => 4,
             DebugView::MaterialMask => 5,
             DebugView::Depth => 6,
@@ -608,6 +620,8 @@ impl DebugView {
             DebugView::ShadowVis => "накопленное поле теней",
             DebugView::ShadowCascades => "каскадные полосы × тень",
             DebugView::ShadowAtlas => "атлас теней (2×2 каскада, глубина)",
+            DebugView::ContactSun => "Контактные тени: солнце",
+            DebugView::ContactLocal => "Контактные тени: локальные источники",
             DebugView::Gi => "SSRTGI иррадианс (¼)",
             DebugView::GiHits => "GI: класс попадания луча",
             DebugView::GiRays => "GI: направления лучей",
@@ -737,6 +751,8 @@ impl DebugView {
             DebugView::ShadowVis => "shadow_vis",
             DebugView::ShadowCascades => "shadow_cascades",
             DebugView::ShadowAtlas => "shadow_atlas",
+            DebugView::ContactSun => "contact_sun",
+            DebugView::ContactLocal => "contact_local",
             DebugView::Gi => "gi",
             DebugView::GiHits => "gi_hits",
             DebugView::GiRays => "gi_rays",
@@ -802,7 +818,7 @@ mod tests {
         modes.sort_unstable();
         assert_eq!(modes, (0..DebugView::ALL.len() as u32).collect::<Vec<_>>());
         assert_eq!(DebugView::Final.mode(), 0);
-        assert_eq!(DebugView::ALL.len(), 67);
+        assert_eq!(DebugView::ALL.len(), 69);
     }
 
     /// Группы — точное разбиение ALL: сумма членов равна ALL, порядок

@@ -1501,6 +1501,8 @@ impl FrameResources {
             reflect: &'a TextureView,
             ssr_miss: &'a TextureView,
             planar_reflect: &'a TextureView,
+            contact_sun: &'a TextureView,
+            contact_local: &'a TextureView,
             linear: &'a Sampler,
             exposure_state: &'a Buffer,
         ) -> Vec<BindGroupEntry<'a>> {
@@ -1598,6 +1600,14 @@ impl FrameResources {
                     resource: tex(planar_reflect),
                 },
                 BindGroupEntry {
+                    binding: 24,
+                    resource: tex(contact_sun),
+                },
+                BindGroupEntry {
+                    binding: 25,
+                    resource: tex(contact_local),
+                },
+                BindGroupEntry {
                     binding: 17,
                     resource: exposure_state.as_entire_binding(),
                 },
@@ -1631,6 +1641,8 @@ impl FrameResources {
                 &rt.ssr_hist_b,
                 &rt.ssr_miss,
                 planar_reflect,
+                &rt.contact_sun,
+                &rt.contact_local,
                 linear,
                 exposure_buffer,
             ),
@@ -1661,6 +1673,8 @@ impl FrameResources {
                 &rt.ssr_hist_a,
                 &rt.ssr_miss,
                 planar_reflect,
+                &rt.contact_sun,
+                &rt.contact_local,
                 linear,
                 exposure_buffer,
             ),

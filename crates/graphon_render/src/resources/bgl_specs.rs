@@ -1234,6 +1234,8 @@ pub(super) fn bgl_composite_entries() -> Vec<BindGroupLayoutEntry> {
         color_tex_entry(13, true), // reflect (сцена + вклад SSR)
         color_tex_entry(15, true), // ssr_miss (R8Unorm — filterable float)
         color_tex_entry(23, true), // planar_reflect (960×540)
+        color_tex_entry(24, false), // contact sun
+        uint_tex_entry(25), // contact local
         BindGroupLayoutEntry {
             binding: 17,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -2618,11 +2620,11 @@ mod tests {
             7 + crate::shader_graph::SG_PRESETS.len(),
         ),
         ("bgl_shadow_cull", 3),
-        ("bgl_light", 17),
+        ("bgl_light", 18),
         ("bgl_forward_light", 11),
         ("bgl_env_spec", 11),
         ("bgl_sky", 3),
-        ("bgl_composite", 24),
+        ("bgl_composite", 26),
         ("bgl_depth_pyramid_seed", 2),
         ("bgl_depth_pyramid_down", 2),
         ("bgl_blit", 4),

@@ -952,12 +952,18 @@ impl RenderTargets {
             "contact local visibility",
             TextureFormat::Rgba16Uint,
             internal,
-            TextureUsages::COPY_DST,
+            TextureUsages::COPY_DST | TextureUsages::COPY_SRC,
         );
         readback_cell.borrow_mut().push((
             "contact sun visibility".into(),
             contact_sun_tex.clone(),
             TextureFormat::R8Unorm,
+            internal,
+        ));
+        readback_cell.borrow_mut().push((
+            "contact local visibility".into(),
+            contact_local_tex.clone(),
+            TextureFormat::Rgba16Uint,
             internal,
         ));
         let ssr_bounds = super::depth_bounds::DepthBounds::new(device, internal);

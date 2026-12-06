@@ -47,6 +47,8 @@ struct ExposureState {
 // Планарное зеркало воды (debug mode 50, 960×540): зеркальный кадр
 // из-под плоскости воды.
 @group(1) @binding(23) var planar_reflect_tex: texture_2d<f32>;
+@group(1) @binding(24) var contact_sun_debug: texture_2d<f32>;
+@group(1) @binding(25) var contact_local_debug: texture_2d<u32>;
 
 // ACES/грейд/виньетка (SG13e) переехали в common.wgsl: те же функции зовут
 // шейдер-графовые ноды AcesTonemap/Grade/Vignette.
@@ -326,6 +328,17 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         let dims = textureDimensions(light_raw);
         let pix = vec2i(in.uv * vec2f(dims));
         color = textureLoad(light_raw, pix, 0).rgb;
+    } else if (mode == 67) {
+        color = vec3f(textureLoad(contact_sun_debug, pix, 0).r);
+    } else if (mode == 68) {
+        let entries = textureLoad(contact_local_debug, pix, 0);
+        var visibility = 1.0;
+        for (var i = 0u; i < 4u; i += 1u) {
+            if ((entries[i] >> 8u) != 0u) {
+                visibility = min(visibility, f32(entries[i] & 255u) / 255.0);
+            }
+        }
+        color = vec3f(visibility);
     } else if (mode == 9) {
         // shadow_vis (Тени): накопленное теневое поле. 0 = тень, 1 = свет.
         color = vec3f(textureSampleLevel(shadow_vis, linear_sampler, in.uv, 0).r);
