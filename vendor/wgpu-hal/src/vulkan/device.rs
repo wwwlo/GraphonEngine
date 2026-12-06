@@ -1311,6 +1311,7 @@ impl crate::Device for super::Device {
         Ok(super::CommandEncoder {
             raw,
             device: Arc::clone(&self.shared),
+            compute_only: desc.queue.family_index != self.shared.family_index,
             active: vk::CommandBuffer::null(),
             bind_point: vk::PipelineBindPoint::default(),
             temp: super::Temp::default(),
@@ -2730,13 +2731,24 @@ impl crate::Device for super::Device {
             .as_ref()
             .expect("Feature `RAY_TRACING` not enabled");
 
-        let vk_buffer_info = vk::BufferCreateInfo::default()
+        // AS backing storage is read by ray queries on either queue family.
+        // Timeline dependencies are supplied by wgpu-core at submission.
+        let families = [
+            self.shared.family_index,
+            self.shared.compute_family_index.unwrap_or(self.shared.family_index),
+        ];
+        let mut vk_buffer_info = vk::BufferCreateInfo::default()
             .size(desc.size)
             .usage(
                 vk::BufferUsageFlags::ACCELERATION_STRUCTURE_STORAGE_KHR
                     | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
             )
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        if families[0] != families[1] {
+            vk_buffer_info = vk_buffer_info
+                .sharing_mode(vk::SharingMode::CONCURRENT)
+                .queue_family_indices(&families);
+        }
 
         unsafe {
             let raw_buffer = self

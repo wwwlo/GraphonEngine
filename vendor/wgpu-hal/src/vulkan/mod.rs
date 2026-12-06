@@ -1076,6 +1076,7 @@ struct TempTextureViewKey {
 pub struct CommandEncoder {
     raw: vk::CommandPool,
     device: Arc<DeviceShared>,
+    compute_only: bool,
 
     /// The current command buffer, if `self` is in the ["recording"]
     /// state.

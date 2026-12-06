@@ -116,6 +116,29 @@ impl super::CommandEncoder {
     }
 }
 
+// Generic shader usage includes graphics-only pipeline stages. On a
+// dedicated compute family use a conservative memory scope supported by that
+// family; the queue's timeline wait orders accesses made by other families.
+fn queue_barrier_scope(
+    compute_only: bool,
+    stages: vk::PipelineStageFlags,
+    access: vk::AccessFlags,
+) -> (vk::PipelineStageFlags, vk::AccessFlags) {
+    if !compute_only {
+        return (stages, access);
+    }
+    let mut scope = vk::PipelineStageFlags::ALL_COMMANDS;
+    let mut memory = vk::AccessFlags::empty();
+    if !access.is_empty() {
+        memory |= vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE;
+    }
+    if stages.contains(vk::PipelineStageFlags::HOST) {
+        scope |= vk::PipelineStageFlags::HOST;
+        memory |= access & (vk::AccessFlags::HOST_READ | vk::AccessFlags::HOST_WRITE);
+    }
+    (scope, memory)
+}
+
 impl crate::CommandEncoder for super::CommandEncoder {
     type A = super::Api;
 
@@ -204,8 +227,12 @@ impl crate::CommandEncoder for super::CommandEncoder {
 
         for bar in barriers {
             let (src_stage, src_access) = conv::map_buffer_usage_to_barrier(bar.usage.from);
+            let (src_stage, src_access) =
+                queue_barrier_scope(self.compute_only, src_stage, src_access);
             src_stages |= src_stage;
             let (dst_stage, dst_access) = conv::map_buffer_usage_to_barrier(bar.usage.to);
+            let (dst_stage, dst_access) =
+                queue_barrier_scope(self.compute_only, dst_stage, dst_access);
             dst_stages |= dst_stage;
 
             vk_barriers.push(
@@ -248,9 +275,13 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 &self.device.private_caps,
             );
             let (src_stage, src_access) = conv::map_texture_usage_to_barrier(bar.usage.from);
+            let (src_stage, src_access) =
+                queue_barrier_scope(self.compute_only, src_stage, src_access);
             let src_layout = conv::derive_image_layout(bar.usage.from, bar.texture.format);
             src_stages |= src_stage;
             let (dst_stage, dst_access) = conv::map_texture_usage_to_barrier(bar.usage.to);
+            let (dst_stage, dst_access) =
+                queue_barrier_scope(self.compute_only, dst_stage, dst_access);
             let dst_layout = conv::derive_image_layout(bar.usage.to, bar.texture.format);
             dst_stages |= dst_stage;
 
@@ -757,6 +788,10 @@ impl crate::CommandEncoder for super::CommandEncoder {
             self.device.features,
         );
 
+        let (src_stage, src_access) =
+            queue_barrier_scope(self.compute_only, src_stage, src_access);
+        let (dst_stage, dst_access) =
+            queue_barrier_scope(self.compute_only, dst_stage, dst_access);
         unsafe {
             self.device.raw.cmd_pipeline_barrier(
                 self.active,

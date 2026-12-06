@@ -765,6 +765,7 @@ pub(crate) struct PendingSubmission<'a> {
     // Command buffers to be executed, along with trackers for the resources they use.
     pub executions: Vec<EncoderInFlight>,
     refit_records: RefitRecords,
+    uses_as: bool,
     // Surface textures referenced by command buffers in this submission. These need to be
     // passed to the HAL `submit` call. Deduplicated using a hashmap to avoid vulkan
     // deadlocking from the same surface texture being submitted multiple times.
@@ -1568,12 +1569,13 @@ impl Queue {
                             .and_then(|data| mem::take(&mut data.trace_commands));
 
                         let mut baked = match cmd_buf_data {
-                            Ok(cmd_buf_data) => {
+                            Ok(mut cmd_buf_data) => {
+                                submission.uses_as |= cmd_buf_data.uses_acceleration_structures();
                                 let res = validate_command_buffer(
                                     command_buffer,
                                     self,
                                     QueueKind::Graphics,
-                                    &cmd_buf_data,
+                                    &mut cmd_buf_data,
                                     &submission.snatch_guard,
                                     &mut submission.surface_textures,
                                     &mut used_surface_textures,
@@ -1793,6 +1795,7 @@ impl Queue {
             command_index_guard,
             executions: Vec::new(),
             refit_records: RefitRecords::default(),
+            uses_as: false,
             surface_textures: FastHashMap::default(),
             index,
         };
@@ -1823,9 +1826,10 @@ impl Queue {
         let PendingSubmission {
             queue: _,
             snatch_guard,
-            command_index_guard,
+            mut command_index_guard,
             mut executions,
             refit_records,
+            uses_as,
             mut surface_textures,
             index: submit_index,
         } = prepared;
@@ -1870,6 +1874,7 @@ impl Queue {
             };
         }
 
+        let uses_as = uses_as || !pending_writes.copied_blas_s.is_empty();
         match pending_writes.pre_submit(&self.device.command_allocator, &self.device, self) {
             Ok(Some(pending_execution)) => {
                 executions.insert(0, pending_execution);
@@ -1886,7 +1891,7 @@ impl Queue {
         // a resource last used by the async compute queue must wait for that
         // compute submission before it starts. Resources shared across queues
         // must have been created with the `*_shared` constructors.
-        let waits = {
+        let mut waits = {
             let mut trackers = self.device.trackers.lock();
             let mut registration = trackers
                 .cross_queue
@@ -1904,6 +1909,16 @@ impl Queue {
                 Err(ident) => return Err(QueueSubmitError::CrossQueueSharedRequired(ident)),
             }
         };
+
+        if uses_as {
+            if let Some(value) = command_index_guard.last_as_submission[QueueKind::Compute.index()] {
+                if let Some((_, previous)) = waits.iter_mut().find(|(kind, _)| *kind == QueueKind::Compute) {
+                    *previous = (*previous).max(value);
+                } else {
+                    waits.push((QueueKind::Compute, value));
+                }
+            }
+        }
 
         {
             let mut submit_surface_textures =
@@ -1955,6 +1970,10 @@ impl Queue {
             drop(pending_writes);
 
             refit_records.commit();
+            if uses_as {
+                command_index_guard.last_as_submission[QueueKind::Graphics.index()] =
+                    Some(submit_index);
+            }
             // Advance the successful submission index.
             self.device
                 .last_successful_submission_index
@@ -2192,6 +2211,7 @@ impl Queue {
 
         let mut executions = Vec::new();
         let mut refit_records = RefitRecords::default();
+        let mut uses_as = false;
         let mut first_error: Option<QueueSubmitError> = None;
 
         if !command_buffers.is_empty() {
@@ -2207,12 +2227,13 @@ impl Queue {
                 }
 
                 let mut baked = match cmd_buf_data {
-                    Ok(cmd_buf_data) => {
+                    Ok(mut cmd_buf_data) => {
+                        uses_as |= cmd_buf_data.uses_acceleration_structures();
                         if let Err(err) = validate_command_buffer(
                             command_buffer,
                             self,
                             QueueKind::Compute,
-                            &cmd_buf_data,
+                            &mut cmd_buf_data,
                             &snatch_guard,
                             // Compute submissions never carry surface textures.
                             &mut no_surface_textures,
@@ -2350,6 +2371,13 @@ impl Queue {
             }));
         }
 
+        if uses_as {
+            if let Some(value) = command_index_guard.last_as_submission[QueueKind::Graphics.index()] {
+                let slot = &mut per_queue[QueueKind::Graphics.index()];
+                *slot = Some(slot.map_or(value, |existing| existing.max(value)));
+            }
+        }
+
         // Explicit user-provided waits, resolved back to their queue.
         for wait_index in wait_indices {
             let kind = command_index_guard.kind_of(*wait_index);
@@ -2396,6 +2424,9 @@ impl Queue {
         }
 
         refit_records.commit();
+        if uses_as {
+            command_index_guard.last_as_submission[QueueKind::Compute.index()] = Some(index);
+        }
         // Advance the successful submission index for compute submissions too:
         // `Device::poll` rejects indices above it as "wrong submission index".
         self.device
@@ -2754,7 +2785,7 @@ fn validate_command_buffer(
     command_buffer: &CommandBuffer,
     queue: &Queue,
     kind: QueueKind,
-    cmd_buf_data: &crate::command::CommandBufferMutable,
+    cmd_buf_data: &mut crate::command::CommandBufferMutable,
     snatch_guard: &SnatchGuard,
     surface_textures: &mut FastHashMap<*const Texture, Arc<Texture>>,
     used_surface_textures: &mut track::TextureUsageScope,

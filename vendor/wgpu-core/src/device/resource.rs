@@ -80,6 +80,9 @@ pub(crate) struct CommandIndices {
     /// [`last_successful_submission_index`]: Device::last_successful_submission_index
     pub(crate) active_submission_index: hal::FenceValue,
     pub(crate) next_acceleration_structure_build_command_index: u64,
+    // Last successful AS submission on each queue. Conservative device-wide
+    // ordering also covers BLAS dependencies and compaction copies.
+    pub(crate) last_as_submission: [Option<SubmissionIndex>; 2],
     /// The queue each submission index was submitted on.
     ///
     /// `submission_kinds[i]` describes the submission with index
@@ -97,6 +100,7 @@ impl CommandIndices {
             active_submission_index: 0,
             // By starting at one, we can put the result in a NonZeroU64.
             next_acceleration_structure_build_command_index: 1,
+            last_as_submission: [None; 2],
             submission_kinds: Vec::new(),
             first_submission_index: 1,
         }

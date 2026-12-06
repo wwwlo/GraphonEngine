@@ -505,8 +505,12 @@ impl CommandBufferMutable {
         Ok(())
     }
 
+    pub(crate) fn uses_acceleration_structures(&self) -> bool {
+        !self.as_actions.is_empty()
+    }
+
     pub(crate) fn validate_acceleration_structure_actions(
-        &self,
+        &mut self,
         snatch_guard: &SnatchGuard,
         command_index_guard: &mut RwLockWriteGuard<CommandIndices>,
     ) -> Result<(), ValidateAsActionsError> {
@@ -572,6 +576,10 @@ impl CommandBufferMutable {
                             ));
                         }
                         blas.try_raw(snatch_guard)?;
+                        // Retain the BLAS snapshot used by this query until
+                        // this submission completes, even if a later TLAS
+                        // rebuild replaces its dependency list.
+                        self.trackers.blas_s.insert_single(blas.clone());
                     }
                 }
             }
