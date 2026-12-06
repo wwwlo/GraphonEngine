@@ -1,0 +1,275 @@
+//! Device-local trace shader and pipeline variants. Compile only on demand.
+use super::{ray_cache::PersistentRayCache, *};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, OnceLock,
+};
+
+#[derive(Clone)]
+pub(crate) struct RayShader(Arc<RayShaderInner>);
+
+struct RayShaderInner {
+    device: Device,
+    label: &'static str,
+    source: String,
+    modules: [OnceLock<CompiledShader>; 2],
+}
+
+struct CompiledShader {
+    module: wgpu::ShaderModule,
+    hash: u64,
+    cache: OnceLock<Option<PersistentRayCache>>,
+}
+
+impl RayShader {
+    pub(crate) fn new(device: &Device, label: &'static str, source: &str) -> Self {
+        Self(Arc::new(RayShaderInner {
+            device: device.clone(),
+            label,
+            source: source.to_owned(),
+            modules: Default::default(),
+        }))
+    }
+
+    fn compiled(&self, triangles: bool) -> &CompiledShader {
+        self.0.modules[usize::from(triangles)].get_or_init(|| {
+            let start = std::time::Instant::now();
+            let source = resolve_ray_source(&self.0.source, triangles);
+            let source = if triangles && crate::raytracing::hardware::available(&self.0.device) {
+                native_ray_source(source)
+            } else {
+                source
+            };
+            let hash = crate::hash::fnv1a(source.as_bytes());
+            let module = self.0.device.create_shader_module(ShaderModuleDescriptor {
+                label: Some(self.0.label),
+                source: ShaderSource::Wgsl(source.into()),
+            });
+            log::info!(
+                "RT shader {} triangles={triangles} hash={hash:016x}: {:.2} ms",
+                self.0.label,
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+            CompiledShader {
+                module,
+                hash,
+                cache: OnceLock::new(),
+            }
+        })
+    }
+
+    pub(crate) fn get(&self, triangles: bool) -> &wgpu::ShaderModule {
+        &self.compiled(triangles).module
+    }
+
+    fn cache(&self, triangles: bool) -> Option<&PersistentRayCache> {
+        let compiled = self.compiled(triangles);
+        compiled
+            .cache
+            .get_or_init(|| PersistentRayCache::open(&self.0.device, compiled.hash))
+            .as_ref()
+    }
+}
+
+/// A pipeline is compiled once per mode, even when parallel stage encoders
+/// encounter it simultaneously. Handles live with FrameResources, not targets.
+pub struct RayPipeline<P>(Arc<RayPipelineInner<P>>);
+
+struct RayPipelineInner<P> {
+    variants: [OnceLock<P>; 2],
+    queued: [AtomicBool; 2],
+    create: Box<dyn Fn(bool) -> P + Send + Sync>,
+    label: &'static str,
+}
+
+impl<P> Clone for RayPipeline<P> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<P> RayPipeline<P> {
+    fn new(label: &'static str, create: impl Fn(bool) -> P + Send + Sync + 'static) -> Self {
+        Self(Arc::new(RayPipelineInner {
+            variants: Default::default(),
+            queued: Default::default(),
+            create: Box::new(create),
+            label,
+        }))
+    }
+
+    pub fn get(&self, triangles: bool) -> &P {
+        let slot = &self.0.variants[usize::from(triangles)];
+        if let Some(pipeline) = slot.get() {
+            return pipeline;
+        }
+        slot.get_or_init(|| {
+            let start = std::time::Instant::now();
+            let pipeline = (self.0.create)(triangles);
+            log::info!(
+                "RT pipeline {} triangles={triangles}: {:.2} ms",
+                self.0.label,
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+            pipeline
+        })
+    }
+
+    pub fn is_ready(&self, triangles: bool) -> bool {
+        self.0.variants[usize::from(triangles)].get().is_some()
+    }
+}
+
+impl<P: Send + Sync + 'static> RayPipeline<P> {
+    /// Queue a single worker per variant. First use joins the same OnceLock;
+    /// never render with a lower-quality fallback just because compilation is pending.
+    pub(crate) fn prewarm(&self, triangles: bool) -> Option<std::thread::JoinHandle<()>> {
+        let index = usize::from(triangles);
+        if self.is_ready(triangles) || self.0.queued[index].swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        let pipeline = self.clone();
+        match std::thread::Builder::new()
+            .name(format!("rt-{}", self.0.label))
+            .spawn(move || {
+                pipeline.get(triangles);
+                pipeline.0.queued[index].store(false, Ordering::Release);
+            }) {
+            Ok(worker) => Some(worker),
+            Err(error) => {
+                self.0.queued[index].store(false, Ordering::Release);
+                log::warn!("RT prewarm worker unavailable: {error}");
+                None
+            }
+        }
+    }
+}
+
+impl RayPipeline<ComputePipeline> {
+    pub(crate) fn compute(
+        device: &Device,
+        label: &'static str,
+        shader: RayShader,
+        layout: wgpu::PipelineLayout,
+        entry: &'static str,
+    ) -> Self {
+        let device = device.clone();
+        Self::new(label, move |triangles| {
+            let module = shader.get(triangles);
+            let cache = shader.cache(triangles);
+            let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: cache.map(|c| &c.cache),
+            });
+            if let Some(cache) = cache {
+                cache.save();
+            }
+            pipeline
+        })
+    }
+}
+
+impl RayPipeline<RenderPipeline> {
+    pub(crate) fn fullscreen(
+        device: &Device,
+        label: &'static str,
+        shader: RayShader,
+        layout: wgpu::PipelineLayout,
+        entry: &'static str,
+        formats: &[TextureFormat],
+    ) -> Self {
+        let device = device.clone();
+        let targets = formats
+            .iter()
+            .map(|&format| {
+                Some(ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })
+            })
+            .collect::<Vec<_>>();
+        Self::new(label, move |triangles| {
+            let module = shader.get(triangles);
+            let cache = shader.cache(triangles);
+            let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: frame_init::fullscreen_vertex_state(module),
+                fragment: Some(FragmentState {
+                    module,
+                    entry_point: Some(entry),
+                    targets: &targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: cache.map(|c| &c.cache),
+            });
+            if let Some(cache) = cache {
+                cache.save();
+            }
+            pipeline
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn rt_pipeline_lazy_prewarm_and_first_use_share_one_compilation() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let variants = RayPipeline::new("test", move |triangles| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            usize::from(triangles)
+        });
+        assert!(!variants.is_ready(false) && !variants.is_ready(true));
+        let worker = variants.prewarm(true).unwrap();
+        assert_eq!(*variants.get(true), 1);
+        worker.join().unwrap();
+        assert!(variants.prewarm(true).is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(!variants.is_ready(false));
+        assert_eq!(*variants.get(false), 0);
+        assert_eq!(*variants.get(false), 0);
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn rt_pipeline_proxy_sources_validate_without_triangle_evaluator() {
+        for source in [
+            include_str!("../../../../shaders/gi_trace.wgsl"),
+            include_str!("../../../../shaders/ssr_fallback.wgsl"),
+            include_str!("../../../../shaders/gtao.wgsl"),
+            include_str!("../../../../shaders/pathtrace.wgsl"),
+        ] {
+            let proxy = resolve_ray_source(source, false);
+            let full = resolve_ray_source(source, true);
+            assert!(!proxy.contains("RT_GRAPH_REGS"));
+            assert!(!proxy.contains("//%RT_NATIVE_MODULE%"));
+            assert!(full.contains("RT_GRAPH_REGS"));
+            assert_ne!(
+                crate::hash::fnv1a(proxy.as_bytes()),
+                crate::hash::fnv1a(full.as_bytes())
+            );
+            let module = naga::front::wgsl::parse_str(&proxy)
+                .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&proxy)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .expect("proxy shader validation");
+        }
+    }
+}

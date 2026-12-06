@@ -50,7 +50,11 @@ mod groups;
 /// shadows + pt_temporal + sky + gi_accum + shadow_params + gtao + viewport.
 // === этап R2: механический вынос без изменения логики ===
 mod layout;
+mod ray_cache;
+mod ray_pipeline;
 mod render_targets;
+pub use ray_pipeline::RayPipeline;
+use ray_pipeline::RayShader;
 mod sss;
 #[cfg(test)]
 mod tests;
@@ -154,7 +158,7 @@ pub(crate) fn resolve_imports(src: &str) -> String {
 /// шейдер с неизвестным `#import` — ошибка валидации, а не падение кадра.
 pub(crate) fn try_resolve_imports(src: &str) -> Result<String, String> {
     let mut out = String::with_capacity(src.len() * 2);
-    try_expand_imports(src, &mut out, &mut std::collections::HashSet::new())?;
+    try_expand_imports(src, &mut out, &mut std::collections::HashSet::new(), true)?;
     Ok(out)
 }
 
@@ -162,6 +166,7 @@ fn try_expand_imports(
     src: &str,
     out: &mut String,
     seen: &mut std::collections::HashSet<&'static str>,
+    triangles: bool,
 ) -> Result<(), String> {
     for line in src.lines() {
         let Some(name) = line.trim_start().strip_prefix("#import ") else {
@@ -177,10 +182,31 @@ fn try_expand_imports(
             ));
         };
         if seen.insert(module_name) {
-            try_expand_imports(module_src, out, seen)?;
+            if !triangles && *module_name == "triangle_query.wgsl" {
+                let (abi, _) = module_src
+                    .split_once("//%RT_QUERY_IMPLEMENTATION%")
+                    .expect("triangle query ABI marker");
+                try_expand_imports(abi, out, seen, triangles)?;
+                out.push_str(include_str!("../../../shaders/triangle_query_proxy.wgsl"));
+                out.push('\n');
+            } else {
+                try_expand_imports(module_src, out, seen, triangles)?;
+            }
         }
     }
     Ok(())
+}
+
+pub(crate) fn resolve_ray_source(src: &str, triangles: bool) -> String {
+    let mut out = String::new();
+    try_expand_imports(
+        src,
+        &mut out,
+        &mut std::collections::HashSet::new(),
+        triangles,
+    )
+    .unwrap_or_else(|error| panic!("RT shader #import: {error}"));
+    out
 }
 
 pub(crate) fn native_ray_source(src: String) -> String {

@@ -1649,6 +1649,25 @@ pub(crate) fn needs_rtao(snapshot: &RenderSnapshot) -> bool {
         && snapshot.ray_backend.uses_triangles()
         && std::env::var_os("GRAPHON_RTAO").is_some_and(|v| v == "1")
 }
+/// Whether the RGB/SH GI pass can actually reach the triangle traversal.
+/// The black-output and APV-only paths use the lightweight variant.
+pub(crate) fn needs_gi_triangle_trace(snapshot: &RenderSnapshot) -> bool {
+    use crate::debug_view::DebugView as V;
+    snapshot.ray_backend.uses_triangles()
+        && (matches!(
+            snapshot.debug_view,
+            V::GiProxy
+                | V::RtTlasHeat
+                | V::RtBlasHeat
+                | V::RtTriangleHeat
+                | V::RtTlasBounds
+                | V::RtBlasBounds
+        ) || (!snapshot.probe_gi
+            && snapshot.debug_view != V::GiRays
+            && (snapshot.gi_enabled
+                || matches!(snapshot.debug_view, V::Gi | V::GiHits | V::GiScene))))
+}
+
 pub(crate) fn needs_gi_proxies(snapshot: &RenderSnapshot) -> bool {
     use crate::debug_view::DebugView as V;
     let forced = matches!(

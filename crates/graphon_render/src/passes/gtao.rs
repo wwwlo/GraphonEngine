@@ -23,7 +23,11 @@ pub fn run<E: ComputeEncoder>(ctx: &mut FrameContext<'_, E>) {
                 label: Some("gtao main"),
                 timestamp_writes: stamp,
             });
-        pass.set_pipeline(&ctx.resources.gtao_main_pipeline);
+        pass.set_pipeline(
+            ctx.resources
+                .gtao_main_pipeline
+                .get(crate::stage::needs_rtao(ctx.snapshot)),
+        );
         pass.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
         pass.set_bind_group(1, ctx.resources.gtao_main_group(), &[]);
         if let Some(native) = &ctx.resources.native_rt {

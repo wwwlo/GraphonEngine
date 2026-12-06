@@ -53,6 +53,7 @@ struct TriangleHit {
     traversal: vec3u,
 }
 
+//%RT_QUERY_IMPLEMENTATION%
 fn rt_base() -> u32 {
     let h = proxies[0];
     return u32(h.w) + 3u * (u32(h.x) + u32(h.y));

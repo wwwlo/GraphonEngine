@@ -8,6 +8,8 @@ mod graph;
 mod hybrid;
 #[path = "directional_sh_trace_smoke/lifecycle.rs"]
 mod lifecycle;
+#[path = "directional_sh_trace_smoke/pipelines.rs"]
+mod pipelines;
 #[path = "directional_sh_trace_smoke/proxy.rs"]
 mod proxy;
 #[path = "directional_sh_trace_smoke/resolve.rs"]
@@ -507,11 +509,12 @@ fn main() {
     let mode = std::env::args().nth(1);
     assert!(matches!(
         mode.as_deref(),
-        None | Some("--fixtures-only" | "--render-only" | "--lifecycle-only")
+        None | Some("--fixtures-only" | "--render-only" | "--lifecycle-only" | "--pipelines-only")
     ));
     let fixtures_only = mode.as_deref() == Some("--fixtures-only");
     let lifecycle_only = mode.as_deref() == Some("--lifecycle-only");
-    let render_only = lifecycle_only || mode.as_deref() == Some("--render-only");
+    let pipelines_only = mode.as_deref() == Some("--pipelines-only");
+    let render_only = lifecycle_only || pipelines_only || mode.as_deref() == Some("--render-only");
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -521,7 +524,7 @@ fn main() {
     .expect("GPU adapter");
     println!("Adapter: {:?}", adapter.get_info());
     let native = std::env::var_os("GRAPHON_HARDWARE_RT").is_some_and(|v| v == "1");
-    let (required_features, experimental_features) = if native {
+    let (mut required_features, experimental_features) = if native {
         assert!(
             adapter
                 .features()
@@ -534,6 +537,13 @@ fn main() {
     } else {
         (wgpu::Features::empty(), Default::default())
     };
+    if std::env::var("GRAPHON_RT_CACHE").as_deref() != Ok("0") {
+        required_features |= adapter.features() & wgpu::Features::PIPELINE_CACHE;
+    }
+    println!(
+        "Pipeline cache feature: {}",
+        required_features.contains(wgpu::Features::PIPELINE_CACHE)
+    );
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("directional SH trace smoke"),
         required_features,
@@ -564,6 +574,11 @@ fn main() {
     println!("Creating live renderer...");
     let start = std::time::Instant::now();
     let mut renderer = Renderer::new(&device, FORMAT, SIZE, 1.0);
+    assert_eq!(
+        renderer.ray_pipeline_counts(),
+        [0, 0],
+        "RT pipelines must be lazy at startup"
+    );
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("SH trace smoke output"),
         size: wgpu::Extent3d {
@@ -593,6 +608,16 @@ fn main() {
         snapshot.debug_view = debug;
         queue.submit([renderer.render(&device, &queue, &snapshot, &view, SIZE, false)]);
     };
+    if pipelines_only {
+        pipelines::fixture(
+            &device,
+            &queue,
+            &mut renderer,
+            &view,
+            world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 80.0),
+        );
+        return;
+    }
     if lifecycle_only {
         lifecycle::fixture(
             &device,

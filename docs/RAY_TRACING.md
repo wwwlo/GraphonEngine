@@ -350,3 +350,59 @@ Validation is scoped to the tested adapter/driver and scene fixtures.
 It is not a representative large-scene benchmark or a VRAM leak measurement.
 Offline APV baking, exact hardware/software image parity, arbitrary graph
 vertex displacement and layered material parity require separate coverage.
+
+## Stage 2: RT pipeline compilation
+
+The production GI RGB/SH, SSR fallback, PT and GTAO/RTAO trace entry points
+use device-local lazy pipeline variants. Proxy/screen-space variants keep the
+same shader ABI but substitute a small non-traversing implementation for the
+triangle material evaluator and traversal. The ordinary GTAO variant never
+compiles RTAO when it is off. GI off/APV-only uses the lightweight variant;
+explicit BVH debug views still use the triangle implementation.
+
+The shader module is shared by the entry points of each shader family.
+A pipeline is compiled once per variant with a thread-safe OnceLock, retained
+in FrameResources across resize and SH disable/re-enable. Pipeline selection
+is based on the snapshot/actual pass requirements; a cold first use waits for
+the correct pipeline, never silently substitutes a lower-quality renderer.
+
+On Vulkan devices that expose PIPELINE_CACHE, Graphon requests the optional
+feature and passes the cache to the lazy compute/render pipeline descriptors.
+Cache files are segregated by expanded WGSL hash (including imports and native
+query source), adapter, driver, features and engine version. Consequently a
+source change invalidates only the affected shader family/variant. Files are
+size-bounded, checksum-checked and atomically replaced. The driver validates
+its opaque cache format and may ignore entries. Windows stores generated
+data under %LOCALAPPDATA%/GraphonEngine/rt-cache-v1, not in the project or
+distributed assets. The cache directory must be trusted; the checksum detects
+accidental corruption, not malicious tampering.
+
+| Environment variable | Behavior |
+| --- | --- |
+| GRAPHON_RT_CACHE=0 | Disable application-managed persistent cache |
+| GRAPHON_RT_ASYNC=0 | Compile requested variants synchronously on first use |
+| GRAPHON_RT_PREWARM=proxy | Explicitly prewarm the lightweight variants at startup |
+| GRAPHON_RT_PREWARM=triangles (or 1) | Explicitly prewarm triangle variants |
+| GRAPHON_RT_PREWARM=all | Explicitly prewarm both variants |
+
+By default, the renderer queues active expensive triangle variants on workers
+before scene preparation. Disabled RT functions do not prewarm expensive
+variants. Explicit prewarming may intentionally compile otherwise inactive
+passes. The worker and first-use path share the same OnceLock. Prewarming is
+not a guarantee that a cold first frame will be nonblocking.
+
+For profiling and regression tests (PowerShell):
+
+```powershell
+$env:RUST_LOG = 'warn,graphon_render::resources::ray_pipeline=info,graphon_render::resources::ray_cache=info'
+.\scripts\validate_rt.ps1 -Cases @('cpu','pipelines','native-pipelines','proxy','gpu','native-gpu')
+```
+
+The focused pipeline fixture checks zero initialized RT pipelines immediately
+after renderer creation, zero triangle pipelines with GI/SSR/PT/RTAO disabled,
+SH compilation on demand, reuse after changing GI resolution and toggling SH,
+and explicit asynchronous prewarming. CPU tests check proxy WGSL validation,
+one compilation across concurrent first-use/prewarm, and corrupt cache envelope
+rejection. Logs contain source hashes, cache load/miss/save and CPU pipeline
+creation time in milliseconds. These timings include cache I/O and are not GPU
+execution timings; driver-managed cache state affects wall-clock results.

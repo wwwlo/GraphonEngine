@@ -84,7 +84,11 @@ pub fn run_trace(ctx: &mut FrameContext) {
             timestamp_writes: stamp,
             ..Default::default()
         });
-        pass.set_pipeline(&ctx.resources.gi_trace_pipeline);
+        pass.set_pipeline(
+            ctx.resources
+                .gi_trace_pipeline
+                .get(crate::stage::needs_gi_triangle_trace(ctx.snapshot)),
+        );
         pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
         pass.set_bind_group(1, ctx.resources.gi_trace_group(parity), &[]);
         if let Some(native) = &ctx.resources.native_rt {

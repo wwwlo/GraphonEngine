@@ -359,6 +359,9 @@ impl Gfx {
         // Opt-in native async compute: только явный флаг и реальная
         // dedicated compute-семья. Без флага — прежний request_device и
         // побайтно прежнее устройство; глобального backend-переключателя нет.
+        if std::env::var("GRAPHON_RT_CACHE").as_deref() != Ok("0") {
+            required_features |= adapter.features() & wgpu::Features::PIPELINE_CACHE;
+        }
         let descriptor = wgpu::DeviceDescriptor {
             label: Some("graphon device"),
             required_features,

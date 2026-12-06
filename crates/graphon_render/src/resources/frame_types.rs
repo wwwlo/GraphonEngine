@@ -595,7 +595,7 @@ pub struct FrameResources {
     /// Игровой UI (Этап 1, docs/ui.md): квады из атласа (глифы/заливки).
     pub ui_pipeline: RenderPipeline,
     /// GTAO (XeGTAO-подобный): интеграл + денойз ×2 (compute, full-res).
-    pub gtao_main_pipeline: ComputePipeline,
+    pub gtao_main_pipeline: RayPipeline<ComputePipeline>,
     pub gtao_denoise_pipeline: ComputePipeline,
     pub gtao_denoise_final_pipeline: ComputePipeline,
     /// SAO (второй AO, порт GShade AO_SAO): расчёт + блюр V/H.
@@ -630,7 +630,8 @@ pub struct FrameResources {
     pub fog_apply_pipeline: RenderPipeline,
     pub ssr_pipeline: RenderPipeline,
     pub ssr_acc_pipeline: RenderPipeline,
-    pub gi_trace_pipeline: RenderPipeline,
+    pub gi_trace_pipeline: RayPipeline<RenderPipeline>,
+    pub(crate) gi_directional_trace_pipeline: RayPipeline<RenderPipeline>,
     pub gi_apply_pipeline: RenderPipeline,
     pub cas_pipeline: RenderPipeline,
     /// Куллинг фазы 5: обнуление счётчиков и фрустум-компакция.
@@ -650,9 +651,9 @@ pub struct FrameResources {
     /// SSR-фолбэк (фаза 5c): компакция промахов + BVH-трасса.
     pub ssr_compact_pipeline: wgpu::ComputePipeline,
     pub ssr_zero_pipeline: wgpu::ComputePipeline,
-    pub ssr_fallback_pipeline: wgpu::ComputePipeline,
+    pub ssr_fallback_pipeline: RayPipeline<ComputePipeline>,
     /// Path tracer (фаза 5d): прогрессивное накопление сэмплов.
-    pub pt_trace_pipeline: wgpu::ComputePipeline,
+    pub pt_trace_pipeline: RayPipeline<ComputePipeline>,
     pub pt_resolve_pipeline: wgpu::ComputePipeline,
     pub pt_filter_pipeline: wgpu::ComputePipeline,
     pub pt_post_pipeline: wgpu::ComputePipeline,
@@ -1250,7 +1251,7 @@ pub(crate) struct FrameShaders {
     pub(crate) fog_apply_shader: wgpu::ShaderModule,
     pub(crate) fog_scatter_shader: wgpu::ShaderModule,
     pub(crate) gi_apply_shader: wgpu::ShaderModule,
-    pub(crate) gi_trace_shader: wgpu::ShaderModule,
+    pub(crate) gi_trace_shader: RayShader,
     pub(crate) glass_shader: wgpu::ShaderModule,
     pub(crate) grid_shader: wgpu::ShaderModule,
     pub(crate) indirect_apply_shader: wgpu::ShaderModule,
@@ -1262,7 +1263,7 @@ pub(crate) struct FrameShaders {
     /// Шаблон теневого прохода частиц (particles_shadow.wgsl) без кодогена —
     /// built-in caster'ы CSM/точечных теней.
     pub(crate) particle_shadow_shader: wgpu::ShaderModule,
-    pub(crate) pt_shader: wgpu::ShaderModule,
+    pub(crate) pt_shader: RayShader,
     pub(crate) shadow_blur_shader: wgpu::ShaderModule,
     pub(crate) shadow_march_shader: wgpu::ShaderModule,
     pub(crate) shadow_shader: wgpu::ShaderModule,
@@ -1272,9 +1273,9 @@ pub(crate) struct FrameShaders {
     pub(crate) sg_shadow_shader: wgpu::ShaderModule,
     pub(crate) shadow_taa_shader: wgpu::ShaderModule,
     pub(crate) sky_shader: wgpu::ShaderModule,
-    pub(crate) gtao_shader: wgpu::ShaderModule,
+    pub(crate) gtao_shader: RayShader,
     pub(crate) sao_shader: wgpu::ShaderModule,
-    pub(crate) ssr_fallback_shader: wgpu::ShaderModule,
+    pub(crate) ssr_fallback_shader: RayShader,
     pub(crate) ssr_shader: wgpu::ShaderModule,
     pub(crate) ssr_acc_shader: wgpu::ShaderModule,
     /// Конволюция reflection-проб (Этап 4 плана «аналог HDRP»).
@@ -1330,7 +1331,7 @@ pub(crate) struct FramePipelines {
     pub(crate) post_blit_pipeline: RenderPipeline,
     pub(crate) blit_pipeline: RenderPipeline,
     pub(crate) ui_pipeline: RenderPipeline,
-    pub(crate) gtao_main_pipeline: ComputePipeline,
+    pub(crate) gtao_main_pipeline: RayPipeline<ComputePipeline>,
     pub(crate) gtao_denoise_pipeline: ComputePipeline,
     pub(crate) gtao_denoise_final_pipeline: ComputePipeline,
     pub(crate) sao_pipeline: RenderPipeline,
@@ -1380,7 +1381,8 @@ pub(crate) struct FramePipelines {
     pub(crate) easu_pipeline: RenderPipeline,
     pub(crate) rcas_pipeline: RenderPipeline,
     pub(crate) downsample_pipeline: RenderPipeline,
-    pub(crate) gi_trace_pipeline: RenderPipeline,
+    pub(crate) gi_trace_pipeline: RayPipeline<RenderPipeline>,
+    pub(crate) gi_directional_trace_pipeline: RayPipeline<RenderPipeline>,
     pub(crate) gi_apply_pipeline: RenderPipeline,
     pub(crate) cull_pipeline: ComputePipeline,
     pub(crate) shadow_cull_pipeline: ComputePipeline,
@@ -1390,8 +1392,8 @@ pub(crate) struct FramePipelines {
     pub(crate) fog_scatter_pipeline: ComputePipeline,
     pub(crate) ssr_compact_pipeline: ComputePipeline,
     pub(crate) ssr_zero_pipeline: ComputePipeline,
-    pub(crate) ssr_fallback_pipeline: ComputePipeline,
-    pub(crate) pt_trace_pipeline: ComputePipeline,
+    pub(crate) ssr_fallback_pipeline: RayPipeline<ComputePipeline>,
+    pub(crate) pt_trace_pipeline: RayPipeline<ComputePipeline>,
     pub(crate) pt_resolve_pipeline: ComputePipeline,
     pub(crate) pt_filter_pipeline: ComputePipeline,
     pub(crate) pt_post_pipeline: ComputePipeline,

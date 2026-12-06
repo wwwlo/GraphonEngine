@@ -457,6 +457,114 @@ impl Renderer {
         self.last_prep_breakdown
     }
 
+    /// Number of initialized lightweight and triangle trace pipelines, respectively.
+    pub fn ray_pipeline_counts(&self) -> [usize; 2] {
+        [false, true].map(|triangles| {
+            let r = &self.resources;
+            [
+                r.gi_trace_pipeline.is_ready(triangles),
+                r.gi_directional_trace_pipeline.is_ready(triangles),
+                r.ssr_fallback_pipeline.is_ready(triangles),
+                r.pt_trace_pipeline.is_ready(triangles),
+                r.gtao_main_pipeline.is_ready(triangles),
+            ]
+            .into_iter()
+            .filter(|ready| *ready)
+            .count()
+        })
+    }
+
+    /// Explicit prewarming of a future backend. Workers share the same device-local
+    /// cache as the render stages and never publish a partially compiled pipeline.
+    pub fn prewarm_ray_pipelines(
+        &self,
+        device: &Device,
+        triangles: bool,
+    ) -> Vec<std::thread::JoinHandle<()>> {
+        let r = &self.resources;
+        let mut jobs = vec![
+            r.gi_trace_pipeline.prewarm(triangles),
+            r.ssr_fallback_pipeline.prewarm(triangles),
+            r.pt_trace_pipeline.prewarm(triangles),
+            r.gtao_main_pipeline.prewarm(triangles),
+        ];
+        let limits = device.limits();
+        if limits.max_color_attachments >= 5 && limits.max_color_attachment_bytes_per_sample >= 40 {
+            jobs.push(r.gi_directional_trace_pipeline.prewarm(triangles));
+        }
+        jobs.into_iter().flatten().collect()
+    }
+
+    /// Optional startup prewarm; normal startup compiles only active passes.
+    pub fn prewarm_requested_ray_pipelines(&self, device: &Device) {
+        match std::env::var("GRAPHON_RT_PREWARM").as_deref() {
+            Ok("proxy") => {
+                drop(self.prewarm_ray_pipelines(device, false));
+            }
+            Ok("triangles" | "1") => {
+                drop(self.prewarm_ray_pipelines(device, true));
+            }
+            Ok("all") => {
+                drop(self.prewarm_ray_pipelines(device, false));
+                drop(self.prewarm_ray_pipelines(device, true));
+            }
+            _ => {}
+        }
+    }
+
+    /// Queue active expensive variants before scene preparation. The actual
+    /// pass waits on the same OnceLock if the worker has not finished yet.
+    fn prewarm_active_ray_pipelines(
+        &self,
+        device: &Device,
+        snapshot: &RenderSnapshot,
+        plan: &EncodePlan,
+        directional: bool,
+    ) {
+        if !snapshot.ray_backend.uses_triangles()
+            || std::env::var("GRAPHON_RT_ASYNC").as_deref() == Ok("0")
+        {
+            return;
+        }
+        let active = |name| {
+            self.stages
+                .iter()
+                .enumerate()
+                .any(|(i, stage)| stage.name == name && plan.skips[i].is_none())
+        };
+        let r = &self.resources;
+        if active("ssr") && snapshot.ssr_enabled {
+            let _ = r.ssr_fallback_pipeline.prewarm(true);
+        }
+        if active("path_trace")
+            && (snapshot.indirect_enabled
+                || matches!(
+                    snapshot.debug_view,
+                    crate::DebugView::Indirect | crate::DebugView::PathTrace
+                ))
+        {
+            let _ = r.pt_trace_pipeline.prewarm(true);
+        }
+        if active("ssao")
+            && super::frame_data::needs_rtao(snapshot)
+            && snapshot.free_compute.is_empty()
+            && snapshot.compute_graphs.is_empty()
+        {
+            let _ = r.gtao_main_pipeline.prewarm(true);
+        }
+        if active("gi_trace") && super::frame_data::needs_gi_triangle_trace(snapshot) {
+            let limits = device.limits();
+            if directional
+                && limits.max_color_attachments >= 5
+                && limits.max_color_attachment_bytes_per_sample >= 40
+            {
+                let _ = r.gi_directional_trace_pipeline.prewarm(true);
+            } else {
+                let _ = r.gi_trace_pipeline.prewarm(true);
+            }
+        }
+    }
+
     /// Prepared native instances, excluding the dummy/fallback TLAS.
     /// A zero count means the renderer is not using a populated native scene.
     pub fn native_ray_scene_instances(&self) -> usize {
@@ -1442,6 +1550,7 @@ impl Renderer {
                     | crate::DebugView::RtBlasBounds
                     | crate::DebugView::PathTrace
             );
+        self.prewarm_active_ray_pipelines(device, snapshot, plan, want_directional);
         let divisor = if want_directional {
             snapshot.directional_gi.sanitized().resolution_divisor
         } else {
@@ -1503,14 +1612,14 @@ impl Renderer {
             if let Err(error) = self.resources.rt.ensure_directional_sh_trace(
                 device,
                 &self.resources.bgl_frame,
-                &self.resources.bgl_gi_trace,
+                &self.resources.gi_directional_trace_pipeline,
                 &self.resources.bgl_gi_apply,
                 [
                     &self.resources.probe_meta_buffer,
                     &self.resources.probe_sh_buffer,
                 ],
                 &self.resources.bgl_sg_screen_indirect,
-                self.resources.native_rt.as_ref().map(|rt| &rt.layout),
+                snapshot.ray_backend.uses_triangles(),
             ) {
                 log::warn!("Directional SH GI disabled: {error}");
                 self.directional_sh_requested = false;

@@ -12,13 +12,14 @@ pub(crate) struct LightPipelines {
     pub(crate) env_spec_brdf_pipeline: ComputePipeline,
     pub(crate) fog_scatter_pipeline: ComputePipeline,
     pub(crate) fog_apply_pipeline: RenderPipeline,
-    pub(crate) gtao_main_pipeline: ComputePipeline,
+    pub(crate) gtao_main_pipeline: RayPipeline<ComputePipeline>,
     pub(crate) gtao_denoise_pipeline: ComputePipeline,
     pub(crate) gtao_denoise_final_pipeline: ComputePipeline,
     pub(crate) sao_pipeline: RenderPipeline,
     pub(crate) sao_blur_v_pipeline: RenderPipeline,
     pub(crate) sao_blur_h_pipeline: RenderPipeline,
-    pub(crate) gi_trace_pipeline: RenderPipeline,
+    pub(crate) gi_trace_pipeline: RayPipeline<RenderPipeline>,
+    pub(crate) gi_directional_trace_pipeline: RayPipeline<RenderPipeline>,
     pub(crate) gi_apply_pipeline: RenderPipeline,
     pub(crate) indirect_apply_pipeline: RenderPipeline,
     pub(crate) scene_color_copy_pipeline: RenderPipeline,
@@ -136,21 +137,20 @@ impl LightPipelines {
         });
 
         // GTAO (XeGTAO-подобный, compute): интеграл + две итерации денойза.
-        let gtao_main_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            label: Some("gtao main"),
-            layout: Some(&pipeline_layout(
+        let gtao_main_pipeline = RayPipeline::compute(
+            device,
+            "gtao main",
+            gtao_shader.clone(),
+            pipeline_layout(
                 device,
                 &crate::raytracing::hardware::trace_layouts(
                     &bgl_frame_compute,
                     &bgl_gtao_main,
                     layouts.bgl_native_rt.as_ref(),
                 ),
-            )),
-            module: &gtao_shader,
-            entry_point: Some("cs_main"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+            ),
+            "cs_main",
+        );
 
         let gtao_denoise_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
             label: Some("gtao denoise"),
@@ -158,7 +158,7 @@ impl LightPipelines {
                 device,
                 &[Some(&bgl_frame_compute), Some(&bgl_gtao_denoise)],
             )),
-            module: &gtao_shader,
+            module: gtao_shader.get(false),
             entry_point: Some("cs_denoise"),
             compilation_options: Default::default(),
             cache: None,
@@ -171,7 +171,7 @@ impl LightPipelines {
                     device,
                     &[Some(&bgl_frame_compute), Some(&bgl_gtao_denoise)],
                 )),
-                module: &gtao_shader,
+                module: gtao_shader.get(false),
                 entry_point: Some("cs_denoise_final"),
                 compilation_options: Default::default(),
                 cache: None,
@@ -359,33 +359,35 @@ impl LightPipelines {
             cache: None,
         });
 
-        let gi_trace_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("gi trace"),
-            layout: Some(&pipeline_layout(
-                device,
-                &crate::raytracing::hardware::trace_layouts(
-                    &bgl_frame,
-                    &bgl_gi_trace,
-                    layouts.bgl_native_rt.as_ref(),
-                ),
-            )),
-            vertex: fullscreen_vertex_state(&gi_trace_shader),
-            fragment: Some(FragmentState {
-                module: &gi_trace_shader,
-                entry_point: Some("fs_gi_trace"),
-                targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::GI_FORMAT,
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let gi_layout = pipeline_layout(
+            device,
+            &crate::raytracing::hardware::trace_layouts(
+                &bgl_frame,
+                &bgl_gi_trace,
+                layouts.bgl_native_rt.as_ref(),
+            ),
+        );
+        let gi_trace_pipeline = RayPipeline::fullscreen(
+            device,
+            "gi trace",
+            gi_trace_shader.clone(),
+            gi_layout.clone(),
+            "fs_gi_trace",
+            &[gbuffer_spec::GI_FORMAT],
+        );
+        let mut sh_formats = vec![
+            crate::resources::directional_sh::GI_SH_FORMAT;
+            crate::resources::directional_sh::GI_SH_COEFFICIENTS
+        ];
+        sh_formats.push(gbuffer_spec::GI_FORMAT);
+        let gi_directional_trace_pipeline = RayPipeline::fullscreen(
+            device,
+            "gi trace directional",
+            gi_trace_shader,
+            gi_layout,
+            "fs_gi_trace_directional",
+            &sh_formats,
+        );
 
         let gi_apply_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("gi apply"),
@@ -425,6 +427,7 @@ impl LightPipelines {
             sao_blur_v_pipeline,
             sao_blur_h_pipeline,
             gi_trace_pipeline,
+            gi_directional_trace_pipeline,
             gi_apply_pipeline,
             indirect_apply_pipeline,
             scene_color_copy_pipeline,

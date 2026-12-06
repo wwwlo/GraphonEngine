@@ -221,32 +221,16 @@ impl DirectionalShResources {
     pub(crate) fn ensure_trace_pipeline(
         &mut self,
         device: &Device,
-        frame_layout: &BindGroupLayout,
-        trace_layout: &BindGroupLayout,
-        native_layout: Option<&BindGroupLayout>,
+        variants: &RayPipeline<RenderPipeline>,
+        triangles: bool,
     ) -> Result<(), &'static str> {
-        if self.trace_pipeline.is_some() {
-            return Ok(());
-        }
         let limits = device.limits();
         // Both supported LightBuffer formats fit a conservative 8-byte
         // attachment budget (including WebGPU's render-target byte accounting).
         if limits.max_color_attachments < 5 || limits.max_color_attachment_bytes_per_sample < 40 {
             return Err("Directional SH trace requires five MRT attachments / 40 bytes per sample");
         }
-        let module = shader(
-            device,
-            "gi_trace directional",
-            include_str!("../../../../shaders/gi_trace.wgsl"),
-        );
-        self.trace_pipeline = Some(create_sh_pipeline(
-            device,
-            "gi trace directional",
-            &module,
-            "fs_gi_trace_directional",
-            &crate::raytracing::hardware::trace_layouts(frame_layout, trace_layout, native_layout),
-            Some(gbuffer_spec::GI_FORMAT),
-        ));
+        self.trace_pipeline = Some(variants.get(triangles).clone());
         Ok(())
     }
 

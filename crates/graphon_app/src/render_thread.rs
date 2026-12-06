@@ -723,6 +723,7 @@ fn run(
     // см. [`WATCHDOG_RETRY`]).
     let mut last_watchdog_redraw: Option<Instant> = None;
     let mut renderer = Renderer::new(&gfx.device, gfx.surface_format(), initial, render_scale);
+    renderer.prewarm_requested_ray_pipelines(&gfx.device);
     // Отчёт кадра (RG-a): цикл забирает его из рендерера после render(),
     // дозаписывает кадровые тайминги (submit/present/pacing) и публикует
     // в ячейку целиком: UI не видит полупустой отчёт (гонка чтения между
@@ -856,6 +857,7 @@ fn run(
                     (gfx.config.width, gfx.config.height),
                     render_scale,
                 );
+                renderer.prewarm_requested_ray_pipelines(&gfx.device);
             }
             pacing.vsync = vsync;
             pacing.max_fps = max_fps;

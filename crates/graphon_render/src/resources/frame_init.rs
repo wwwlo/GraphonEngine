@@ -759,6 +759,7 @@ impl FrameResources {
             rcas_pipeline,
             downsample_pipeline,
             gi_trace_pipeline,
+            gi_directional_trace_pipeline,
             gi_apply_pipeline,
             cull_pipeline,
             shadow_cull_pipeline,
@@ -1156,6 +1157,7 @@ impl FrameResources {
             ssr_pipeline,
             ssr_acc_pipeline,
             gi_trace_pipeline,
+            gi_directional_trace_pipeline,
             gi_apply_pipeline,
             cas_pipeline,
             cull_pipeline,
@@ -1896,7 +1898,7 @@ impl FrameResources {
             "ui.wgsl",
             include_str!("../../../../shaders/ui.wgsl"),
         );
-        let gtao_shader = shader(
+        let gtao_shader = RayShader::new(
             device,
             "gtao.wgsl",
             include_str!("../../../../shaders/gtao.wgsl"),
@@ -1973,7 +1975,7 @@ impl FrameResources {
             "cas.wgsl",
             include_str!("../../../../shaders/cas.wgsl"),
         );
-        let gi_trace_shader = shader(
+        let gi_trace_shader = RayShader::new(
             device,
             "gi_trace.wgsl",
             include_str!("../../../../shaders/gi_trace.wgsl"),
@@ -2063,8 +2065,8 @@ impl FrameResources {
             );
             ssr_fallback_src = replaced;
         }
-        let ssr_fallback_shader = shader(device, "ssr_fallback.wgsl", &ssr_fallback_src);
-        let pt_shader = shader(
+        let ssr_fallback_shader = RayShader::new(device, "ssr_fallback.wgsl", &ssr_fallback_src);
+        let pt_shader = RayShader::new(
             device,
             "pathtrace.wgsl",
             include_str!("../../../../shaders/pathtrace.wgsl"),
@@ -2329,6 +2331,7 @@ impl FrameResources {
             rcas_pipeline: post.rcas_pipeline,
             downsample_pipeline: post.downsample_pipeline,
             gi_trace_pipeline: light.gi_trace_pipeline,
+            gi_directional_trace_pipeline: light.gi_directional_trace_pipeline,
             gi_apply_pipeline: light.gi_apply_pipeline,
             cull_pipeline: trace.cull_pipeline,
             shadow_cull_pipeline: trace.shadow_cull_pipeline,

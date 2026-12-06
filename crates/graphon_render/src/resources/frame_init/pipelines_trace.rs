@@ -10,8 +10,8 @@ pub(crate) struct TracePipelines {
     pub(crate) ssr_acc_pipeline: RenderPipeline,
     pub(crate) ssr_compact_pipeline: ComputePipeline,
     pub(crate) ssr_zero_pipeline: ComputePipeline,
-    pub(crate) ssr_fallback_pipeline: ComputePipeline,
-    pub(crate) pt_trace_pipeline: ComputePipeline,
+    pub(crate) ssr_fallback_pipeline: RayPipeline<ComputePipeline>,
+    pub(crate) pt_trace_pipeline: RayPipeline<ComputePipeline>,
     pub(crate) pt_resolve_pipeline: ComputePipeline,
     pub(crate) pt_filter_pipeline: ComputePipeline,
     pub(crate) pt_post_pipeline: ComputePipeline,
@@ -152,7 +152,7 @@ impl TracePipelines {
                     device,
                     &[Some(&bgl_frame_compute), Some(&bgl_ssr_fallback)],
                 )),
-                module: &ssr_fallback_shader,
+                module: ssr_fallback_shader.get(false),
                 entry_point: Some("cs_compact"),
                 compilation_options: Default::default(),
                 cache: None,
@@ -164,47 +164,44 @@ impl TracePipelines {
                 device,
                 &[Some(&bgl_frame_compute), Some(&bgl_ssr_fallback)],
             )),
-            module: &ssr_fallback_shader,
+            module: ssr_fallback_shader.get(false),
             entry_point: Some("cs_zero"),
             compilation_options: Default::default(),
             cache: None,
         });
 
-        let ssr_fallback_pipeline =
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("ssr fallback"),
-                layout: Some(&pipeline_layout(
-                    device,
-                    &crate::raytracing::hardware::trace_layouts(
-                        &bgl_frame_compute,
-                        &bgl_ssr_fallback,
-                        layouts.bgl_native_rt.as_ref(),
-                    ),
-                )),
-                module: &ssr_fallback_shader,
-                entry_point: Some("cs_fallback"),
-                compilation_options: Default::default(),
-                cache: None,
-            });
+        let ssr_fallback_pipeline = RayPipeline::compute(
+            device,
+            "ssr fallback",
+            ssr_fallback_shader.clone(),
+            pipeline_layout(
+                device,
+                &crate::raytracing::hardware::trace_layouts(
+                    &bgl_frame_compute,
+                    &bgl_ssr_fallback,
+                    layouts.bgl_native_rt.as_ref(),
+                ),
+            ),
+            "cs_fallback",
+        );
 
         // Path tracer (фаза 5d, webray-style): прогрессивное накопление.
         // Структура Unigine: сэмпл-генератор и temporal-накопитель — два
         // пайплайна одной группы (cs_trace → pt_raw, cs_resolve → pt_display).
-        let pt_trace_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("pathtrace trace"),
-            layout: Some(&pipeline_layout(
+        let pt_trace_pipeline = RayPipeline::compute(
+            device,
+            "pathtrace trace",
+            pt_shader.clone(),
+            pipeline_layout(
                 device,
                 &crate::raytracing::hardware::trace_layouts(
                     &bgl_frame_compute,
                     &bgl_pt,
                     layouts.bgl_native_rt.as_ref(),
                 ),
-            )),
-            module: &pt_shader,
-            entry_point: Some("cs_trace"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+            ),
+            "cs_trace",
+        );
 
         let pt_resolve_pipeline =
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -213,7 +210,7 @@ impl TracePipelines {
                     device,
                     &[Some(&bgl_frame_compute), Some(&bgl_pt)],
                 )),
-                module: &pt_shader,
+                module: pt_shader.get(false),
                 entry_point: Some("cs_resolve"),
                 compilation_options: Default::default(),
                 cache: None,
@@ -227,7 +224,7 @@ impl TracePipelines {
                 device,
                 &[Some(&bgl_frame_compute), Some(&bgl_pt_filter)],
             )),
-            module: &pt_shader,
+            module: pt_shader.get(false),
             entry_point: Some("cs_filter"),
             compilation_options: Default::default(),
             cache: None,
@@ -239,7 +236,7 @@ impl TracePipelines {
                 device,
                 &[Some(&bgl_frame_compute), Some(&bgl_pt_post)],
             )),
-            module: &pt_shader,
+            module: pt_shader.get(false),
             entry_point: Some("cs_filter_display"),
             compilation_options: Default::default(),
             cache: None,
