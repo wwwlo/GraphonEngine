@@ -911,7 +911,7 @@ fn generate_fragment(
     // (2×SG_PROBE_STEPS тапов по глубине на пиксель) мёртв.
     out = elide_fixed_probe_prelude(out, &block);
     // (vs_mesh и vs_mesh_skinned). Нет ноды VertexOutput — маркеры пусты.
-    let vblock = vertex_block(graph, statics, inline_consts, custom)?;
+    let vblock = vertex_block(graph, inline_consts, &env)?;
     out = replace_all_spans(&out, SG_VS_BEGIN, SG_VS_END, &vblock);
     // Кастомные интерполяторы (SG27g): поля структуры + записи в ОБЕИХ
     // vs-функциях. Маркеры живут только в surface-шаблоне — чужой класс
@@ -1091,7 +1091,7 @@ fn generate_fragment(
     let preset_decls: String = SG_PRESETS
         .iter()
         .enumerate()
-        .filter(|(_, p)| out.contains(p.name))
+        .filter(|(_, p)| out.contains(p.name) || fn_defs.contains(p.name))
         .map(|(i, p)| {
             format!(
                 "@group({group}) @binding({}) var {}: sampler;\n",
@@ -1720,9 +1720,8 @@ fn probe_consts(graph: &ShaderGraph) -> String {
 /// прежняя).
 fn vertex_block(
     graph: &ShaderGraph,
-    statics: &BTreeMap<String, SgParamValue>,
     inline_consts: bool,
-    custom: &SgCustomParams,
+    env: &CgEnv<'_>,
 ) -> Result<String, SgError> {
     // Подграфы (SG10c): вершина — та же плоская модель.
     let graph = &crate::shader_graph::prepare_graph(graph)?;
@@ -1746,7 +1745,19 @@ fn vertex_block(
         });
     }
     let out_id = out_node.id;
-    let ctx = Codegen::new(graph, statics, inline_consts, SgStage::Vertex, custom)?;
+    let ctx = Codegen::new_with_fns(
+        graph,
+        env.statics,
+        inline_consts,
+        SgStage::Vertex,
+        env.fn_names,
+        env.fn_object_params6w,
+        env.fn_shadow_camera_pos,
+        env.custom,
+        graph.kind,
+        None,
+    )?
+    .with_shadow_context(env.shadow);
     // У glass-вершины нет vs_tan/in.color — ноды, читающие отсутствующие
     // атрибуты, в вершинной цепочке запрещены (палитра их тоже скрывает).
     if graph.kind == SgKind::Glass

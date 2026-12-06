@@ -13,6 +13,10 @@ pub struct RaySceneStats {
     pub arena_bytes: u64,
     pub material_unsupported_outputs: u32,
     pub material_compiled_variants: u32,
+    /// Instances using a compiled GPU vertex program.
+    pub displaced_instances: u32,
+    /// Instances using source triangles because their vertex program is unsupported.
+    pub unsupported_vertex_instances: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

@@ -1501,14 +1501,15 @@ impl Renderer {
         if gi_needed {
             let key_start = Instant::now();
             let triangle_requested = snapshot.ray_backend.uses_triangles();
-            let supported = self.ray_scene.configure_displacement(
+            self.ray_scene.configure_displacement(
                 device,
                 snapshot,
                 &self.frame_lods,
+                &self.scratch_instance_data,
                 self.frame_index,
                 triangle_requested,
             );
-            let triangle_enabled = triangle_requested && supported;
+            let triangle_enabled = triangle_requested;
             self.ray_scene.configure_tessellation(
                 &self.resources,
                 triangle_enabled && std::env::var_os("GRAPHON_RT_TESS").is_some_and(|v| v == "1"),

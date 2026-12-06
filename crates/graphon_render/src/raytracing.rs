@@ -789,6 +789,8 @@ impl RaySceneCache {
             arena_bytes: (self.geometry().len() + self.tail.len() + 1) as u64 * 16,
             material_unsupported_outputs: self.material_unsupported_outputs,
             material_compiled_variants: self.material_compiled_variants,
+            displaced_instances: self.displacement.active.len() as u32,
+            unsupported_vertex_instances: self.displacement.unsupported_instances,
         }
     }
 
@@ -842,15 +844,16 @@ impl RaySceneCache {
         device: &wgpu::Device,
         snapshot: &RenderSnapshot,
         lods: &[(u8, bool)],
+        instance_records: &[f32],
         epoch: u64,
         enabled: bool,
-    ) -> bool {
+    ) {
         self.displacement
-            .configure(device, snapshot, lods, epoch, enabled)
+            .configure(device, snapshot, lods, instance_records, epoch, enabled);
     }
 
     pub(crate) fn has_displacement(&self) -> bool {
-        self.displacement.requested
+        !self.displacement.active.is_empty()
     }
 
     fn instance_blas_key(
@@ -1230,13 +1233,11 @@ impl RaySceneCache {
                 let generation = if key.2.is_some() {
                     poses.insert(key, inst);
                     let generation = pose_generation(asset, inst, snapshot);
-                    if self.displacement.active.contains_key(&index) {
-                        // Every frame is conservative: time, material, texture and global inputs
-                        // may change without an asset generation change.
+                    if let Some(active) = self.displacement.active.get(&index) {
                         use std::hash::{Hash, Hasher};
                         let mut h = std::collections::hash_map::DefaultHasher::new();
                         generation.hash(&mut h);
-                        self.displacement.epoch.hash(&mut h);
+                        active.generation.hash(&mut h);
                         material_graph::variant(&inst.material).hash(&mut h);
                         h.finish()
                     } else {
@@ -1555,9 +1556,14 @@ impl RaySceneCache {
             spec.factor.hash(&mut h);
             spec.inflate.to_bits().hash(&mut h);
         }
-        if self.displacement.requested {
-            frame_index.hash(&mut h);
+        let mut displaced: Vec<_> = self.displacement.active.iter().collect();
+        displaced.sort_unstable_by_key(|(index, _)| **index);
+        for (index, active) in displaced {
+            index.hash(&mut h);
+            active.lod.hash(&mut h);
+            active.generation.hash(&mut h);
         }
+        self.displacement.unsupported_instances.hash(&mut h);
         if !self.tess_specs.is_empty() && !resources.tess_jobs().is_empty() {
             frame_index.hash(&mut h);
         }

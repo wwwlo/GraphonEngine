@@ -7,6 +7,7 @@ use crate::{
     snapshot::{FrameFnSource, RenderSnapshot, SgFrameGraph},
 };
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use wgpu::util::DeviceExt;
 
 type PipelineKey = (u64, u64, u64, u64);
@@ -15,6 +16,7 @@ pub(super) struct ActiveVertex {
     key: PipelineKey,
     graph: usize,
     pub lod: usize,
+    pub generation: u64,
 }
 
 struct Pipeline {
@@ -26,17 +28,21 @@ struct Pipeline {
 pub(super) struct VertexDisplacement {
     pipelines: HashMap<PipelineKey, Result<Pipeline, String>>,
     pub active: HashMap<usize, ActiveVertex>,
-    pub epoch: u64,
-    pub requested: bool,
+    pub unsupported_instances: u32,
 }
 
 fn source(graph: &SgFrameGraph, snapshot: &RenderSnapshot) -> Result<String, String> {
-    if graph.code.is_some() || graph.graph.kind != SgKind::Surface {
-        return Err("RT VertexOutput requires a generated Surface graph".into());
+    if graph.code.is_some() {
+        return Err("raw vertex WGSL has no shared deformation contract".into());
     }
+    let raster_template = match graph.graph.kind {
+        SgKind::Surface => shader_graph::MESH_WGSL,
+        SgKind::Glass => include_str!("../../../../shaders/glass.wgsl"),
+        _ => return Err("RT VertexOutput requires a generated Surface or Glass graph".into()),
+    };
     let template = format!(
         "{}\n{}",
-        shader_graph::MESH_WGSL,
+        raster_template,
         include_str!("../../../../shaders/triangle_vertex_displacement.wgsl")
     );
     let wgsl = shader_graph::fragment_source_with(
@@ -65,7 +71,35 @@ fn supported_binding(name: &str) -> bool {
             | "point_lights"
             | "rt_vertex_arena"
             | "rt_vertex_job"
-    )
+    ) || preset_sampler_index(name).is_some()
+}
+
+fn preset_sampler_index(name: &str) -> Option<usize> {
+    shader_graph::SG_PRESETS.iter().position(|preset| preset.name == name)
+}
+
+/// The exact compute entry-point resource usage determines invalidation.
+/// Anything beyond immutable source vertices, the graph page and the packed
+/// object record remains conservatively volatile until its resource version
+/// is available (frame, textures, custom storage and samplers).
+fn needs_frame_refresh(bindings: &[(u32, u32, String)]) -> bool {
+    bindings.iter().any(|(_, _, name)| !matches!(name.as_str(),
+        "instances" | "sg_params" | "rt_vertex_arena" | "rt_vertex_job"))
+}
+
+fn vertex_generation(
+    key: PipelineKey,
+    params: &[f32],
+    record: &[f32],
+    epoch: Option<u64>,
+) -> u64 {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hash);
+    epoch.hash(&mut hash);
+    for value in params.iter().chain(record) {
+        value.to_bits().hash(&mut hash);
+    }
+    hash.finish()
 }
 
 impl Pipeline {
@@ -178,7 +212,10 @@ impl Pipeline {
                         "point_lights" => resources.lights_buffer.as_entire_binding(),
                         "rt_vertex_arena" => arena.as_entire_binding(),
                         "rt_vertex_job" => job_buffer.as_entire_binding(),
-                        _ => unreachable!("checked resource"),
+                        name => wgpu::BindingResource::Sampler(
+                            &resources.sg_preset_samplers[preset_sampler_index(name)
+                                .expect("checked preset sampler")],
+                        ),
                     };
                     wgpu::BindGroupEntry {
                         binding: *binding,
@@ -204,31 +241,35 @@ impl Pipeline {
 }
 
 impl VertexDisplacement {
-    /// Preflight the complete active vertex programs before publishing any RT scene.
+    /// Preflight individual vertex programs. Unsupported objects retain source
+    /// triangles; they must never invalidate unrelated acceleration structures.
     pub fn configure(
         &mut self,
         device: &wgpu::Device,
         snapshot: &RenderSnapshot,
         lods: &[(u8, bool)],
+        instance_records: &[f32],
         epoch: u64,
         enabled: bool,
-    ) -> bool {
+    ) {
         self.active.clear();
-        self.epoch = epoch;
-        self.requested = false;
+        self.unsupported_instances = 0;
         if !enabled {
             self.pipelines.clear();
-            return true;
+            return;
         }
         let graphs: HashMap<_, _> = snapshot
             .surface_graphs
             .iter()
             .enumerate()
-            .filter(|(_, g)| g.graph.has_vertex_output())
+            .filter(|(_, g)| {
+                g.graph.has_vertex_output()
+                    || g.code.as_deref().is_some_and(|code| code.contains("@vertex"))
+            })
             .map(|(i, g)| (material_graph::graph_variant(g), i))
             .collect();
         let mut used = HashSet::new();
-        let mut valid = true;
+        let stride = crate::resources::INSTANCE_RECORD_SIZE as usize / 4;
         for (i, inst) in snapshot
             .instances
             .iter()
@@ -241,7 +282,6 @@ impl VertexDisplacement {
             let Some(&graph_index) = graphs.get(&material_graph::variant(&inst.material)) else {
                 continue;
             };
-            self.requested = true;
             let graph = &snapshot.surface_graphs[graph_index];
             let key = (
                 graph.uid,
@@ -254,16 +294,26 @@ impl VertexDisplacement {
                 let result = Pipeline::new(device, graph, snapshot);
                 if let Err(error) = &result {
                     log::warn!(
-                        "RT VertexOutput {}: {error}; using proxy fallback",
+                        "RT VertexOutput {}: {error}; using source triangles for affected instances only",
                         graph.uid
                     );
                 }
                 result
             });
-            if result.is_err() {
-                valid = false;
+            let Ok(pipeline) = result else {
+                self.unsupported_instances += 1;
                 continue;
-            }
+            };
+            let Some(record) = instance_records.get(i * stride..(i + 1) * stride) else {
+                self.unsupported_instances += 1;
+                continue;
+            };
+            let generation = vertex_generation(
+                key,
+                &graph.params_page,
+                record,
+                needs_frame_refresh(&pipeline.bindings).then_some(epoch),
+            );
             let lod = lods.get(i).map_or(0, |v| v.0 as usize);
             self.active.insert(
                 i,
@@ -271,11 +321,11 @@ impl VertexDisplacement {
                     key,
                     graph: graph_index,
                     lod,
+                    generation,
                 },
             );
         }
         self.pipelines.retain(|key, _| used.contains(key));
-        valid
     }
 }
 
@@ -330,5 +380,43 @@ impl RaySceneCache {
                 &snapshot.surface_graphs[active.graph],
             );
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stable_vertex_generation_tracks_program_page_and_object() {
+        let key = (1, 2, 3, 4);
+        let baseline = vertex_generation(key, &[0.25], &[1.0], None);
+        assert_eq!(baseline, vertex_generation(key, &[0.25], &[1.0], None));
+        assert_ne!(baseline, vertex_generation(key, &[0.5], &[1.0], None));
+        assert_ne!(baseline, vertex_generation(key, &[0.25], &[2.0], None));
+        assert_ne!(baseline, vertex_generation((1, 3, 3, 4), &[0.25], &[1.0], None));
+        assert_ne!(
+            vertex_generation(key, &[], &[], Some(1)),
+            vertex_generation(key, &[], &[], Some(2))
+        );
+    }
+
+    #[test]
+    fn vertex_resource_policy_is_conservative() {
+        let mut bindings = vec![
+            (0, 30, "rt_vertex_arena".into()),
+            (0, 31, "rt_vertex_job".into()),
+            (1, 0, "instances".into()),
+            (1, 5, "sg_params".into()),
+        ];
+        assert!(!needs_frame_refresh(&bindings));
+        bindings.push((0, 0, "frame".into()));
+        assert!(needs_frame_refresh(&bindings));
+        for (index, preset) in shader_graph::SG_PRESETS.iter().enumerate() {
+            assert!(supported_binding(preset.name));
+            assert_eq!(preset_sampler_index(preset.name), Some(index));
+        }
+        assert!(!supported_binding("g_depth"));
     }
 }
