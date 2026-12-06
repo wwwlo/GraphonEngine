@@ -265,8 +265,8 @@ pub(crate) struct EncodedFrame {
 fn frame_pass_keys(
     encoded: &[EncodedRange],
     ranges: &[std::ops::Range<usize>],
+    mut pairs: crate::render_graph::PassPairKeys,
 ) -> Vec<crate::render_graph::PassKey> {
-    let mut pairs = Vec::new();
     for (encoded, range) in encoded.iter().zip(ranges.iter()) {
         debug_assert!(!range.is_empty());
         pairs.extend(encoded.report().pair_keys());
@@ -1554,7 +1554,10 @@ impl Renderer {
         // Число граней считает та же чистая функция, что и CPU-запись кадра;
         // пассы читают его из FrameContext (одинаково во всех диапазонах).
         self.shadow_point_faces = point_shadow_selection(snapshot).len() * POINT_FACE_FACES;
-        let gpu_active = self.gpu_timer.is_some() && crate::gpu_timer::gpu_timing_enabled();
+        let gpu_active = self.gpu_timer.as_ref().is_some_and(|timer| {
+            crate::gpu_timer::gpu_timing_enabled() || timer.used_slots() > 0
+        });
+        let prep_pairs = std::mem::take(&mut self.gpu_prep_pairs);
         let last = plan.len().saturating_sub(1);
         // Индекс compute-сегмента в plan.ranges (split-план строится ровно по
         // сегментам расписания). Без compute-очереди/расписания — None.
@@ -1633,7 +1636,7 @@ impl Renderer {
                 .map(|(cb, report, effects)| EncodedRange::Graphics(cb, report, effects))
                 .collect();
             if gpu_active && self.gpu_timer.as_ref().is_some_and(|t| t.used_slots() > 0) {
-                let keys = frame_pass_keys(&encoded, &plan.ranges);
+                let keys = frame_pass_keys(&encoded, &plan.ranges, prep_pairs);
                 let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("graphon frame timer tail"),
                 });
@@ -1643,7 +1646,7 @@ impl Renderer {
                 timer_tail = Some(encoder.finish());
             }
         } else {
-            let mut pair_keys: crate::render_graph::PassPairKeys = Vec::new();
+            let mut pair_keys = prep_pairs;
             for (i, range) in plan.ranges.iter().enumerate() {
                 // Native compute-сегмент: отдельный ComputeCommandEncoder.
                 if Some(i) == compute_range {
@@ -1756,6 +1759,11 @@ impl Renderer {
         let gpu_assign_start = Instant::now();
         if gpu_active && !last_pass_ms.is_empty() {
             report.assign_gpu_ms_by_key(last_pass_ms, last_keys);
+            use crate::gpu_timer::{prep_region_ms, RT_BLAS_BUILD, RT_BLAS_REFIT, RT_DEFORM, RT_TLAS_BUILD};
+            self.last_prep_breakdown.rt_deform_gpu_ms = prep_region_ms(last_pass_ms, last_keys, RT_DEFORM);
+            self.last_prep_breakdown.rt_blas_build_gpu_ms = prep_region_ms(last_pass_ms, last_keys, RT_BLAS_BUILD);
+            self.last_prep_breakdown.rt_blas_refit_gpu_ms = prep_region_ms(last_pass_ms, last_keys, RT_BLAS_REFIT);
+            self.last_prep_breakdown.rt_tlas_build_gpu_ms = prep_region_ms(last_pass_ms, last_keys, RT_TLAS_BUILD);
         }
         self.last_encode_breakdown.gpu_assign_ms =
             gpu_assign_start.elapsed().as_secs_f32() * 1000.0;

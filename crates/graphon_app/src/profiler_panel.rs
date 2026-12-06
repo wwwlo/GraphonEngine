@@ -970,7 +970,7 @@ const FRAME_DETAIL_COLUMNS: [&str; 23] = [
 /// агрегатов — CPU-мс стадий (`st_<имя>`) и затем GPU-мс (`st_<имя>_gpu`;
 /// нули, если при захвате была выключена галка «GPU»), порядок — топология
 /// конвейера: индекс стадии = индекс пасса; у сэмплов короче топологии — 0.
-const RT_DETAIL_COLUMNS: [&str; 9] = [
+const RT_DETAIL_COLUMNS: [&str; 13] = [
     "rt_blas_count",
     "rt_blas_nodes",
     "rt_triangles",
@@ -980,6 +980,10 @@ const RT_DETAIL_COLUMNS: [&str; 9] = [
     "rt_geometry_upload_bytes",
     "rt_refit_jobs",
     "rt_build_jobs",
+    "rt_deform_gpu_ms",
+    "rt_blas_build_gpu_ms",
+    "rt_blas_refit_gpu_ms",
+    "rt_tlas_build_gpu_ms",
 ];
 
 pub fn csv_of(history: &ProfilerHistory) -> String {
@@ -1073,6 +1077,14 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
             prep.rt_refit_jobs,
             prep.rt_build_jobs
         ));
+        for ms in [
+            prep.rt_deform_gpu_ms,
+            prep.rt_blas_build_gpu_ms,
+            prep.rt_blas_refit_gpu_ms,
+            prep.rt_tlas_build_gpu_ms,
+        ] {
+            out.push_str(&format!(";{ms:.3}"));
+        }
         out.push('\n');
     }
     out

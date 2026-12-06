@@ -8,6 +8,10 @@ pub struct GpuSkinJobs {
 }
 
 impl GpuSkinJobs {
+    pub(super) fn is_empty(&self) -> bool {
+        self.jobs.is_empty()
+    }
+
     pub(super) fn append(
         &mut self,
         base: u32,

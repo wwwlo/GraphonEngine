@@ -111,6 +111,7 @@ impl Renderer {
         photo: bool,
     ) -> Mat4 {
         self.last_prep_breakdown = Default::default();
+        self.gpu_prep_pairs.clear();
         let num_lights = snapshot.lights.len().min(MAX_POINT_LIGHTS) as u32;
         let aspect = internal_size.0 as f32 / internal_size.1.max(1) as f32;
         let uniforms_start = Instant::now();
@@ -1239,14 +1240,15 @@ impl Renderer {
                         );
                     }
                     if !jobs.is_empty() || !build.is_empty() {
+                        let timer = self.gpu_timer.as_ref()
+                            .filter(|_| crate::gpu_timer::gpu_timing_enabled())
+                            .map(|timer| timer.frame_view());
+                        let ray_scene = &mut self.ray_scene;
+                        let keys = &mut self.gpu_prep_pairs;
+                        let arena = &self.resources.gi_proxy_buffer;
                         uploads.encode_after_upload(device, |encoder| {
-                            self.ray_scene.encode_gpu_refits(
-                                device,
-                                encoder,
-                                &self.resources.gi_proxy_buffer,
-                                &jobs,
-                                &skin,
-                                &build,
+                            ray_scene.encode_gpu_refits(
+                                device, encoder, arena, &jobs, &skin, &build, timer, keys,
                             )
                         });
                     }

@@ -242,3 +242,14 @@ is retained. Existing position-only MRPH files remain readable. The GEM
 round-trip and RT query fixtures cover the added channels. GPU/compile
 validation is pending; arbitrary custom vertex code and tessellation are
 not addressed by the morph channel extension.
+
+## BVH GPU timestamps
+
+The profiler's GPU toggle also records RT preparation regions in the
+shared frame timestamp query set. CSV columns rt_deform_gpu_ms,
+rt_blas_build_gpu_ms, rt_blas_refit_gpu_ms and rt_tlas_build_gpu_ms
+contain the last completed readback. BLAS refit sums both the initial
+and post-build refit regions. CPU preparation timings remain separate.
+No timestamps are issued without TIMESTAMP_QUERY or with profiling off.
+These are delayed samples, not current-frame synchronization points.
+GPU validation is pending.

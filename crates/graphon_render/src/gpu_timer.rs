@@ -72,6 +72,72 @@ pub struct GpuTimerFrame<'a> {
     pub capacity: u32,
 }
 
+/// Preparation commands use the same query set, but are not render stages.
+pub(crate) const PREP_STAGE: usize = usize::MAX;
+pub(crate) const RT_DEFORM: &str = "rt_deform";
+pub(crate) const RT_BLAS_BUILD: &str = "rt_blas_build";
+pub(crate) const RT_BLAS_REFIT: &str = "rt_blas_refit";
+pub(crate) const RT_TLAS_BUILD: &str = "rt_tlas_build";
+
+/// Measure a GPU command region across multiple compute passes. Timestamp
+/// writes at empty pass boundaries require only TIMESTAMP_QUERY, unlike
+/// CommandEncoder::write_timestamp (a separate optional device feature).
+pub(crate) fn measure_prep<T>(
+    timer: Option<GpuTimerFrame<'_>>,
+    keys: &mut crate::render_graph::PassPairKeys,
+    encoder: &mut CommandEncoder,
+    label: &'static str,
+    encode: impl FnOnce(&mut CommandEncoder) -> T,
+) -> T {
+    let Some(timer) = timer else {
+        return encode(encoder);
+    };
+    let Some(pair) = alloc_pair(timer.cursor, timer.capacity) else {
+        return encode(encoder);
+    };
+    let occurrence = keys.iter().filter(|(_, key)| key.label == label).count() as u32;
+    keys.push((pair, crate::render_graph::PassKey {
+        stage: PREP_STAGE,
+        label: label.to_owned(),
+        occurrence,
+    }));
+    {
+        let _pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(label),
+            timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                query_set: timer.query_set,
+                beginning_of_pass_write_index: Some(pair * 2),
+                end_of_pass_write_index: None,
+            }),
+        });
+    }
+    let result = encode(encoder);
+    {
+        let _pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(label),
+            timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                query_set: timer.query_set,
+                beginning_of_pass_write_index: None,
+                end_of_pass_write_index: Some(pair * 2 + 1),
+            }),
+        });
+    }
+    result
+}
+
+/// Sum regions with the same logical preparation label. Readback is delayed,
+/// so never assign durations according to the current frame's slot order.
+pub(crate) fn prep_region_ms(
+    times: &[f32],
+    keys: &[crate::render_graph::PassKey],
+    label: &str,
+) -> f32 {
+    times.iter().zip(keys)
+        .filter(|(_, key)| key.stage == PREP_STAGE && key.label == label)
+        .map(|(ms, _)| *ms)
+        .sum()
+}
+
 /// Разбор resolve-буфера (тики → мс на пасс) — чистая функция для тестов.
 /// `ticks` — сырые u64 в порядке слотов; берутся пары (begin, end) с шага 0.
 /// `period_ns` — наносекунд на тик (`Queue::get_timestamp_period`).
@@ -313,6 +379,26 @@ impl GpuTimer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prep_regions_sum_repeated_refits_without_counting_render_stages() {
+        use crate::render_graph::PassKey;
+        let key = |stage, label: &str, occurrence| PassKey {
+            stage,
+            label: label.to_owned(),
+            occurrence,
+        };
+        let keys = [
+            key(PREP_STAGE, RT_BLAS_REFIT, 0),
+            key(0, RT_BLAS_REFIT, 0),
+            key(PREP_STAGE, RT_BLAS_BUILD, 0),
+            key(PREP_STAGE, RT_BLAS_REFIT, 1),
+        ];
+        let times = [0.25, 99.0, 2.0, 0.75];
+        assert_eq!(prep_region_ms(&times, &keys, RT_BLAS_REFIT), 1.0);
+        assert_eq!(prep_region_ms(&times, &keys, RT_BLAS_BUILD), 2.0);
+        assert_eq!(prep_region_ms(&times, &keys, RT_TLAS_BUILD), 0.0);
+    }
 
     /// Тики → мс: период 1 нс, дельта 2_000_000 тиков = 2 мс.
     #[test]

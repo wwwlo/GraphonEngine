@@ -19,6 +19,11 @@ pub struct PrepBreakdown {
     pub rt_geometry_upload_bytes: u64,
     pub rt_refit_jobs: u32,
     pub rt_build_jobs: u32,
+    /// Last completed GPU timestamp readback, not CPU preparation time.
+    pub rt_deform_gpu_ms: f32,
+    pub rt_blas_build_gpu_ms: f32,
+    pub rt_blas_refit_gpu_ms: f32,
+    pub rt_tlas_build_gpu_ms: f32,
     pub frame_uniforms_ms: f32,
     pub scene_assets_ms: f32,
     pub cull_data_ms: f32,
@@ -233,6 +238,7 @@ pub struct Renderer {
     /// TIMESTAMP_QUERY; пассы пишут таймстампы, только когда галка
     /// «Профайлера» включена (graphon_render::gpu_timer::gpu_timing_enabled).
     pub(crate) gpu_timer: Option<crate::gpu_timer::GpuTimer>,
+    pub(crate) gpu_prep_pairs: crate::render_graph::PassPairKeys,
     /// Кольцо крупных staging-uploads для render_batched. Включено по умолчанию;
     /// `GRAPHON_UPLOAD_BELT=0` сохраняет direct-write для A/B и отката.
     /// Используется только в render_batched; legacy render пишет через Queue.
@@ -428,6 +434,7 @@ impl Renderer {
                 .features()
                 .contains(wgpu::Features::TIMESTAMP_QUERY)
                 .then(|| crate::gpu_timer::GpuTimer::new(device)),
+            gpu_prep_pairs: Vec::new(),
             upload_belt: (std::env::var("GRAPHON_UPLOAD_BELT").as_deref() != Ok("0"))
                 .then(|| wgpu::util::StagingBelt::new(device.clone(), UPLOAD_BELT_CHUNK_BYTES)),
             upload_belt_all_writes: std::env::var("GRAPHON_UPLOAD_BELT").as_deref() != Ok("large"),
@@ -476,6 +483,7 @@ impl Renderer {
         self.gi_sh_prev_key = None;
         self.gi_proxy_cache.key = None;
         self.ray_scene.invalidate_upload();
+        self.gpu_prep_pairs.clear();
         self.ssr_acc_prev_key = None;
         self.fog_prev_key = None;
         // Следующий кадр обязан повторить scene-reset: серийник миров растёт

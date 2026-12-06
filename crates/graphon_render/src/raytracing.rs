@@ -1273,18 +1273,42 @@ impl RaySceneCache {
         jobs: &[[u32; 4]],
         skin: &GpuSkinJobs,
         build: &[GpuBuildJob],
+        timer: Option<crate::gpu_timer::GpuTimerFrame<'_>>,
+        keys: &mut crate::render_graph::PassPairKeys,
     ) {
+        use crate::gpu_timer::{measure_prep, RT_BLAS_BUILD, RT_BLAS_REFIT, RT_DEFORM, RT_TLAS_BUILD};
         let pipeline = self
             .refit_pipeline
             .get_or_insert_with(|| GpuBlasRefit::new(device));
-        pipeline.encode_skin(device, encoder, arena, skin);
-        pipeline.encode(device, encoder, arena, jobs);
+        if !skin.is_empty() {
+            measure_prep(timer, keys, encoder, RT_DEFORM, |encoder| {
+                pipeline.encode_skin(device, encoder, arena, skin);
+            });
+        }
+        if !jobs.is_empty() {
+            measure_prep(timer, keys, encoder, RT_BLAS_REFIT, |encoder| {
+                pipeline.encode(device, encoder, arena, jobs);
+            });
+        }
         if !build.is_empty() {
-            let rebuilt = self
-                .build_pipeline
-                .get_or_insert_with(|| GpuBlasBuilder::new(device))
-                .encode(device, encoder, arena, build);
-            pipeline.encode(device, encoder, arena, &rebuilt);
+            let builder = self.build_pipeline.get_or_insert_with(|| GpuBlasBuilder::new(device));
+            let (tlas, blas): (Vec<_>, Vec<_>) = build.iter().copied()
+                .partition(|job| job.scene[2] == u32::MAX);
+            if !blas.is_empty() {
+                let rebuilt = measure_prep(timer, keys, encoder, RT_BLAS_BUILD, |encoder| {
+                    builder.encode(device, encoder, arena, &blas)
+                });
+                if !rebuilt.is_empty() {
+                    measure_prep(timer, keys, encoder, RT_BLAS_REFIT, |encoder| {
+                        pipeline.encode(device, encoder, arena, &rebuilt);
+                    });
+                }
+            }
+            if !tlas.is_empty() {
+                measure_prep(timer, keys, encoder, RT_TLAS_BUILD, |encoder| {
+                    builder.encode(device, encoder, arena, &tlas);
+                });
+            }
         }
     }
 
