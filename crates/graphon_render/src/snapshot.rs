@@ -556,8 +556,7 @@ impl ContactShadowSettings {
             (s.max_local_lights
                 | (u32::from(s.hierarchical) << 3)
                 | (u32::from(s.temporal) << 4)
-                | (u32::from(s.adaptive_steps) << 5))
-                as f32,
+                | (u32::from(s.adaptive_steps) << 5)) as f32,
         ]
     }
 }

@@ -637,7 +637,11 @@ fn contact_settings_ui(
             .selected_text(format!("1:{}", settings.trace_divisor))
             .show_ui(ui, |ui| {
                 for divisor in [1, 2, 4] {
-                    ui.selectable_value(&mut settings.trace_divisor, divisor, format!("1:{divisor}"));
+                    ui.selectable_value(
+                        &mut settings.trace_divisor,
+                        divisor,
+                        format!("1:{divisor}"),
+                    );
                 }
             });
         ui.checkbox(&mut settings.hierarchical, "Hi-Z");
@@ -724,7 +728,13 @@ mod tests {
             probe(&mut full)
         };
         let texts = run(&mut world, &mut session);
-        for needle in ["Контактные тени", "Максимум шагов", "Интерфейс", "Язык UI", "Полномочия"] {
+        for needle in [
+            "Контактные тени",
+            "Максимум шагов",
+            "Интерфейс",
+            "Язык UI",
+            "Полномочия",
+        ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "док: «{needle}» пропала: {texts:?}"
@@ -756,7 +766,13 @@ mod tests {
         };
         let _warmup = run(&mut world, &mut session);
         let texts = run(&mut world, &mut session);
-        for needle in ["Контактные тени", "Максимум шагов", "Интерфейс", "Язык UI", "Полномочия"] {
+        for needle in [
+            "Контактные тени",
+            "Максимум шагов",
+            "Интерфейс",
+            "Язык UI",
+            "Полномочия",
+        ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "плавающее окно: «{needle}» пропала: {texts:?}"

@@ -126,28 +126,32 @@ impl Targets {
     }
 }
 
-fn combine_groups(device: &Device, rt: &RenderTargets, combine: &BindGroupLayout) -> [BindGroup; 2] {
-        std::array::from_fn(|i| {
-            let csm = if i == 0 {
-                &rt.csm_hist_a
-            } else {
-                &rt.csm_hist_b
-            };
-            device.create_bind_group(&BindGroupDescriptor {
-                label: Some("contact shadow combine input"),
-                layout: combine,
-                entries: &[
-                    BindGroupEntry {
-                        binding: 3,
-                        resource: BindingResource::TextureView(&rt.contact_sun),
-                    },
-                    BindGroupEntry {
-                        binding: 5,
-                        resource: BindingResource::TextureView(csm),
-                    },
-                ],
-            })
+fn combine_groups(
+    device: &Device,
+    rt: &RenderTargets,
+    combine: &BindGroupLayout,
+) -> [BindGroup; 2] {
+    std::array::from_fn(|i| {
+        let csm = if i == 0 {
+            &rt.csm_hist_a
+        } else {
+            &rt.csm_hist_b
+        };
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("contact shadow combine input"),
+            layout: combine,
+            entries: &[
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(&rt.contact_sun),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: BindingResource::TextureView(csm),
+                },
+            ],
         })
+    })
 }
 
 impl ContactShadows {
@@ -389,7 +393,9 @@ impl ContactShadows {
         self.filter.invalidate();
         self.targets = None;
         self.combine = combine_groups(device, rt, &self.combine_layout);
-        self.ssr_bounds = self.bounds_pipelines.groups(device, &rt.ssr_bounds, &rt.depth_merged);
+        self.ssr_bounds = self
+            .bounds_pipelines
+            .groups(device, &rt.ssr_bounds, &rt.depth_merged);
     }
 
     pub(crate) fn ensure_active(
@@ -443,11 +449,9 @@ impl ContactShadows {
                 .iter()
                 .any(|light| light.contact[0] > 0.0);
         if ctx.snapshot.shadows.contact.hierarchical && (has_sun || local) {
-            contact.bounds_pipelines.run(
-                ctx.encoder,
-                &targets.contact_bounds,
-                targets.bounds_size,
-            );
+            contact
+                .bounds_pipelines
+                .run(ctx.encoder, &targets.contact_bounds, targets.bounds_size);
         }
         let hybrid = crate::stage::needs_contact_hybrid(ctx.snapshot);
         if local && hybrid {

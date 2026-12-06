@@ -11,7 +11,10 @@ const GEOMETRY: TextureFormat = TextureFormat::Rgba32Uint;
 const STAMP_PERIOD: u64 = 65_535;
 
 pub(super) fn raw_size(size: (u32, u32), divisor: u32) -> (u32, u32) {
-    (size.0.max(1).div_ceil(divisor), size.1.max(1).div_ceil(divisor))
+    (
+        size.0.max(1).div_ceil(divisor),
+        size.1.max(1).div_ceil(divisor),
+    )
 }
 
 pub(super) struct ContactFilter {
