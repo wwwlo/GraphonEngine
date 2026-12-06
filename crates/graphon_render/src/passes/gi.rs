@@ -96,9 +96,42 @@ pub fn run_trace(ctx: &mut FrameContext) {
 }
 
 pub fn run_apply(ctx: &mut FrameContext) {
-    let stamp = ctx.gpu_stamp("gi apply");
+    let directional = ctx
+        .resources
+        .rt
+        .directional_sh()
+        .and_then(|sh| sh.apply())
+        .is_some();
+    let stamp = ctx.gpu_stamp(if directional {
+        "gi apply directional"
+    } else {
+        "gi apply"
+    });
     let parity = (ctx.frame_index % 2) as u32;
     let rt = &ctx.resources.rt;
+    if let Some(apply) = rt.directional_sh().and_then(|sh| sh.apply()) {
+        let attachments = [Some(wgpu::RenderPassColorAttachment {
+            view: &rt.gi_applied_mips[0],
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: CLEAR_BLACK,
+                store: wgpu::StoreOp::Store,
+            },
+        })];
+        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("gi apply directional"),
+            color_attachments: &attachments,
+            timestamp_writes: stamp,
+            ..Default::default()
+        });
+        pass.set_pipeline(&apply.pipeline);
+        pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+        pass.set_bind_group(1, ctx.resources.gi_apply_group(parity), &[]);
+        pass.set_bind_group(2, &apply.group, &[]);
+        pass.draw(0..3, 0..1);
+        return;
+    }
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,

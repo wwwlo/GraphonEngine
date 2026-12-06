@@ -150,6 +150,7 @@ pub struct DirectionalShResources {
     copy_pipeline: RenderPipeline,
     trace_pipeline: Option<RenderPipeline>,
     temporal: Option<super::directional_sh_temporal::ShTemporal>,
+    apply: Option<super::directional_sh_apply::ShApply>,
 }
 
 impl DirectionalShResources {
@@ -208,6 +209,7 @@ impl DirectionalShResources {
             copy_pipeline,
             trace_pipeline: None,
             temporal: None,
+            apply: None,
         })
     }
 
@@ -259,6 +261,38 @@ impl DirectionalShResources {
             )?);
         }
         Ok(())
+    }
+
+    pub(super) fn ensure_apply(
+        &mut self,
+        device: &Device,
+        frame_layout: &BindGroupLayout,
+        apply_layout: &BindGroupLayout,
+        sao: &TextureView,
+        depth: &TextureView,
+    ) -> Result<(), &'static str> {
+        if self.apply.is_none() {
+            let geometry = self
+                .temporal
+                .as_ref()
+                .expect("SH temporal initialized")
+                .geometry_history()
+                .create_view(&Default::default());
+            self.apply = Some(super::directional_sh_apply::ShApply::new(
+                device,
+                self,
+                &geometry,
+                sao,
+                depth,
+                frame_layout,
+                apply_layout,
+            )?);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply(&self) -> Option<&super::directional_sh_apply::ShApply> {
+        self.apply.as_ref()
     }
 
     pub(crate) fn temporal(&self) -> Option<&super::directional_sh_temporal::ShTemporal> {

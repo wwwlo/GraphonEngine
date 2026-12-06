@@ -284,6 +284,7 @@ impl RenderTargets {
         device: &Device,
         frame_layout: &BindGroupLayout,
         trace_layout: &BindGroupLayout,
+        apply_layout: &BindGroupLayout,
     ) -> Result<(), &'static str> {
         self.ensure_directional_sh(device)?;
         let sh = self
@@ -295,7 +296,8 @@ impl RenderTargets {
             device,
             frame_layout,
             [&self.depth, &self.gbuffer1, &self.mask, &self.velocity],
-        )
+        )?;
+        sh.ensure_apply(device, frame_layout, apply_layout, &self.sao, &self.depth)
     }
 
     /// Drop GPU allocations on mode disable. Re-enable starts with invalid history.
@@ -578,6 +580,12 @@ impl RenderTargets {
             internal,
             TextureUsages::COPY_SRC,
         );
+        readback_cell.borrow_mut().push((
+            "material mask".into(),
+            mask_tex.clone(),
+            TextureFormat::R32Uint,
+            internal,
+        ));
         let fogged = make("fogged", gbuffer_spec::light_buffer_format());
         let fog_mask = make("fog reactive mask", TextureFormat::R8Unorm);
         // Маска выделения редактора (контур Unity-стиля): заливка

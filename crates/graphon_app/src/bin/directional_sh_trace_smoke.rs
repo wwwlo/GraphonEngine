@@ -2,6 +2,9 @@
 //! disocclusion, count/reset semantics and mode switching.
 //! Run: cargo run -p graphon_app --bin directional_sh_trace_smoke
 
+#[path = "directional_sh_trace_smoke/resolve.rs"]
+mod resolve;
+
 use glam::{Mat4, Vec3};
 use graphon_app::asset_ids::{AssetRegistry, ASSETS_ROOT};
 use graphon_app::scene::SceneData;
@@ -488,6 +491,7 @@ fn check_spatial_scene(device: &Device, queue: &Queue, renderer: &Renderer) {
 }
 
 fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -501,6 +505,7 @@ fn main() {
     }))
     .expect("GPU device");
     spatial_fixture(&device, &queue);
+    resolve::fixture(&device, &queue);
     let mut renderer = Renderer::new(&device, FORMAT, SIZE, 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("SH trace smoke output"),
@@ -651,8 +656,176 @@ fn main() {
     );
     render(&mut renderer, &world, DebugView::Final);
     check_sh(&read_sh(&device, &queue, &renderer));
+    // Stage 6: the actual gi_apply pipeline must shade the full-size GBuffer,
+    // with no Lambertian diffuse on metallic or unlit surfaces.
+    let read_indirect = |renderer: &Renderer| {
+        let (tex, _, size) = renderer.readback_source("gi applied").unwrap();
+        assert_eq!(size, SIZE);
+        let pixels = read_half(&device, &queue, &tex);
+        assert!(pixels.iter().flatten().all(|v| v.is_finite()));
+        pixels
+    };
+    let lit_count = |pixels: &[[f32; 4]]| {
+        pixels
+            .iter()
+            .filter(|p| p[..3].iter().any(|v| *v > 0.001))
+            .count()
+    };
+    let mut pbr = world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 80.0);
+    pbr.debug_view = DebugView::GiIndirect;
+    pbr.gi_accum_enabled = false;
+    pbr.taa_enabled = false;
+    draw(&mut renderer, &pbr);
+    let diffuse_count = lit_count(&read_indirect(&renderer));
+    assert!(
+        diffuse_count > 1000,
+        "directional full-res GI must illuminate dielectrics"
+    );
+    for instance in &mut pbr.instances {
+        instance.material.metalness = 1.0;
+    }
+    draw(&mut renderer, &pbr);
+    assert_eq!(
+        lit_count(&read_indirect(&renderer)),
+        0,
+        "pure metals must not receive diffuse GI"
+    );
+    println!("full-res PBR: {diffuse_count} lit dielectric pixels; metallic diffuse zero");
+
+    // With only ambient light and no reflections/direct/emissive, the
+    // built-in deferred light must not include the old ambient in SH mode.
+    let mut ambient = world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 80.0);
+    ambient.debug_view = DebugView::GiIndirect;
+    ambient.gi_accum_enabled = false;
+    ambient.taa_enabled = false;
+    ambient.sun = None;
+    ambient.lights.clear();
+    ambient.env_spec_enabled = false;
+    ambient.ambient_sky = Vec3::splat(0.25);
+    ambient.ambient_ground = Vec3::splat(0.25);
+    let ambient_energy = |renderer: &Renderer| {
+        let (light, _, _) = renderer.readback_source("light buffer").unwrap();
+        let pixels = read_half(&device, &queue, &light);
+        let (mask, _, _) = renderer.readback_source("material mask").unwrap();
+        let masks = read_bytes(&device, &queue, &mask, 4);
+        pixels
+            .iter()
+            .zip(masks.chunks_exact(4))
+            .filter(|(_, m)| u32::from_ne_bytes((*m).try_into().unwrap()) != 0)
+            .map(|(p, _)| p[0] + p[1] + p[2])
+            .sum::<f32>()
+    };
+    renderer.set_directional_sh_enabled(false);
+    draw(&mut renderer, &ambient);
+    let legacy_energy = ambient_energy(&renderer);
+    renderer.set_directional_sh_enabled(true);
+    draw(&mut renderer, &ambient);
+    let directional_energy = ambient_energy(&renderer);
+    assert!(
+        legacy_energy > 100.0 && directional_energy < 0.01,
+        "ambient double count: legacy={legacy_energy}, directional={directional_energy}"
+    );
+    assert!(
+        lit_count(&read_indirect(&renderer)) > 1000,
+        "directional GI replaces ambient"
+    );
+    println!(
+        "ambient replacement: legacy={legacy_energy:.3}, SH deferred base={directional_energy:.3}"
+    );
+
+    // Material shader variants must use the existing shading-model contract.
+    let unlit_uid = 0xD1A0_0000_0000_0001;
+    let custom_uid = 0xD1A0_0000_0000_0002;
+    world.shader_graphs.insert(
+        unlit_uid,
+        graphon_render::ShaderGraph::new_unlit("SH smoke unlit"),
+    );
+    // The full-custom preset uses model 2 (authors own all lighting).
+    // Explicitly select model 1 to exercise engine-provided indirect.
+    let mut custom = graphon_render::ShaderGraph::new_custom_lighting("SH smoke custom direct");
+    custom
+        .nodes
+        .iter_mut()
+        .find(|node| {
+            matches!(
+                node.kind,
+                graphon_render::shader_graph::SgNodeKind::SurfaceOutput
+            )
+        })
+        .expect("surface output")
+        .defaults
+        .insert("custom_lighting".into(), "1.0".into());
+    world.shader_graphs.insert(custom_uid, custom);
+    let full_custom_uid = 0xD1A0_0000_0000_0003;
+    world.shader_graphs.insert(
+        full_custom_uid,
+        graphon_render::ShaderGraph::new_custom_lighting("SH smoke full custom"),
+    );
+    let saved: Vec<_> = world
+        .instances
+        .iter()
+        .map(|o| o.instance.material.shader)
+        .collect();
+    for (uid, expected_model) in [(unlit_uid, 2), (custom_uid, 1), (full_custom_uid, 2)] {
+        for instance in &mut world.instances {
+            instance.instance.material_asset = 0;
+            instance.instance.material.shader = uid;
+            for surface in instance.instance.surface_mats.values_mut() {
+                surface.material_asset = 0;
+                surface.material.shader = uid;
+            }
+        }
+        let mut graph_snapshot = world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 80.0);
+        graph_snapshot.debug_view = DebugView::GiIndirect;
+        assert!(
+            graph_snapshot.surface_graphs.iter().any(|g| g.uid == uid),
+            "graph not extracted"
+        );
+        assert!(
+            graph_snapshot
+                .instances
+                .iter()
+                .any(|i| i.material.shader == uid),
+            "material not extracted"
+        );
+        draw(&mut renderer, &graph_snapshot);
+        let (g2, _, _) = renderer.readback_source("gbuffer2").unwrap();
+        let material = read_bytes(&device, &queue, &g2, 4);
+        let pixels = read_indirect(&renderer);
+        let mut matched = 0;
+        let mut positive = 0;
+        for (m, p) in material.chunks_exact(4).zip(pixels) {
+            let model = ((m[2] as f32 / 255.0) * 2.0).round() as u32;
+            if model != expected_model {
+                continue;
+            }
+            matched += 1;
+            if p[..3].iter().any(|v| *v > 0.001) {
+                positive += 1;
+            }
+        }
+        assert!(
+            matched > 1000,
+            "shader graph model {expected_model} missing: {matched}"
+        );
+        if expected_model == 2 {
+            assert_eq!(
+                positive, 0,
+                "Unlit/full custom must not receive directional GI"
+            );
+        } else {
+            assert!(
+                positive > 1000,
+                "Custom Lighting direct-only must receive directional GI"
+            );
+        }
+        println!("shading model {expected_model}: {matched} pixels, {positive} with indirect");
+    }
+    for (instance, shader) in world.instances.iter_mut().zip(saved) {
+        instance.instance.material.shader = shader;
+    }
     world.gi_mode = GiMode::Off;
     render(&mut renderer, &world, DebugView::Final);
     assert!(renderer.readback_source(LABELS[0]).is_none(), "GI off");
-    println!("Directional SH trace + temporal + spatial GPU smoke: PASS");
+    println!("Directional SH trace + temporal + spatial + PBR resolve GPU smoke: PASS");
 }

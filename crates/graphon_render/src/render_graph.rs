@@ -1144,6 +1144,17 @@ fn build_topology() -> Topology {
     // SSR (маска промахов × сфера влияния) добавляется к выходу.
     r(&mut topo, "gi_apply", "ssr_acc", EdgeKind::SameFrame);
     r(&mut topo, "gi_apply", "probe_cubes", EdgeKind::SameFrame);
+    for res in [
+        "gi_sh_filtered_0",
+        "gi_sh_filtered_y",
+        "gi_sh_filtered_z",
+        "gi_sh_filtered_x",
+        "gi_sh_geometry_history",
+        "sao",
+    ] {
+        r(&mut topo, "gi_apply", res, EdgeKind::SameFrame);
+    }
+    r(&mut topo, "gi_apply", "depth", EdgeKind::SameFrame);
     w(&mut topo, "gi_apply", "gi_applied");
 
     // --- Поздний custom-lighting (SG-ноды Sample Screen GI / SSR) ---------

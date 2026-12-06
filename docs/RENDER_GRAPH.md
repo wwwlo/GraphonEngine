@@ -108,3 +108,10 @@ RGB-таргета `gi` и таймстамп GI не меняются.
 и geometry-history, пишет `gi_sh_filtered_0/y/z/x` в ¼ полного размера.
 Эти opt-in выходы добавлены в топологию и доступны через readback.
 Внешние потребители появятся на этапе 6; порядок default_stages неизменен.
+
+
+Этап 6 Directional SH: `gi_apply` в opt-in режиме читает
+`gi_sh_filtered_0/y/z/x`, `gi_sh_geometry_history`, opaque depth и SAO;
+записывает существующий `gi_applied`. Один full-res resolve заменяет
+старый RGB apply, без дополнительного таргета/стадии. RGB GI остаётся
+доступен старым Shader Graph screen-indirect нодам.

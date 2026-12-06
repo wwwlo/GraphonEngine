@@ -13,6 +13,7 @@
 // Нумерация — из debug_view.rs (DebugView::mode).
 
 #import "common.wgsl"
+#import "gi_sh_resolve.wgsl"
 
 @group(1) @binding(0) var scene: texture_2d<f32>;   // reflect
 @group(1) @binding(1) var gi: texture_2d<f32>;      // ¼ res иррадианс
@@ -298,5 +299,54 @@ fn fs_gi_apply(in: VsOut) -> @location(0) vec4f {
     let view_dir = normalize(frame.camera_pos.xyz - world);
     let n_world = g1_normal_world(g1);
     let probe = probe_reflection(in.uv, world, n_world, view_dir, rough, f0, ao);
+    return vec4f(color + indirect + probe, 1.0);
+}
+
+// Directional variant uses the same scene/reflection composition as the
+// RGB variant. The extra group exists only in this pipeline.
+@fragment
+fn fs_gi_apply_directional(in: VsOut) -> @location(0) vec4f {
+    let mode = i32(frame.params.y + 0.5);
+    let debug_gi = mode == 15 || mode == 16;
+    let color = textureSampleLevel(scene, linear_sampler, in.uv, 0).rgb;
+    let dims = vec2i(textureDimensions(directional_depth));
+    let pix = clamp(vec2i(in.pos.xy), vec2i(0), dims - 1);
+    let depth = textureLoad(directional_depth, pix, 0);
+    if !(depth >= 0.0 && depth < 1.0) {
+        return vec4f(select(color, vec3f(0.0), debug_gi), 1.0);
+    }
+    let g0 = textureLoad(g_albedo, pix, 0);
+    let g1 = textureLoad(g_normal_rough, pix, 0);
+    let g2 = textureLoad(g_metal, pix, 0);
+    let mask = textureLoad(g_mask, pix, 0).x;
+    // Forward opaque is shaded later; Unlit must remain untouched.
+    if g2.b * 2.0 >= 1.5 || (mask & MASK_BIT_FORWARD) != 0u {
+        return vec4f(select(color, vec3f(0.0), debug_gi), 1.0);
+    }
+    let n = g1_normal_world(g1);
+    if !(all(abs(n) <= vec3f(1.01)) && dot(n, n) > 0.5) {
+        return vec4f(select(color, vec3f(0.0), debug_gi), 1.0);
+    }
+    let rough = g1_rough(g0, g1);
+    let ssao = textureSampleLevel(ssao_tex, linear_sampler, in.uv, 0).r;
+    var ao = ssao;
+    if frame.sao.x > 0.5 {
+        ao = min(ao, textureSampleLevel(directional_sao, linear_sampler, in.uv, 0).r);
+    }
+    var indirect = vec3f(0.0);
+    if frame.post.z > 0.5 && g2.r < 1.0 {
+        let resolved = gi_sh_reconstruct(in.uv, linear_depth(depth), n, mask, mode == 16);
+        // No validated low-res coverage (thin geometry / silhouette):
+        // use local hemi ambient, NOT a sample from the wrong object.
+        // APV coverage/blending is stage 7.
+        let fallback = mix(frame.ambient_ground.rgb, frame.ambient_sky.rgb, n.y * 0.5 + 0.5) * SH_PI;
+        let irradiance = select(fallback, resolved.irradiance, resolved.valid);
+        indirect = gi_sh_diffuse(irradiance, g0.rgb, g2.r, ao);
+    }
+    if debug_gi { return vec4f(indirect * 2.0, 1.0); }
+    let world = world_pos(in.uv, depth);
+    let view_dir = normalize(frame.camera_pos.xyz - world);
+    let f0 = mix(vec3f(0.04), g0.rgb, g2.r);
+    let probe = probe_reflection(in.uv, world, n, view_dir, rough, f0, ssao);
     return vec4f(color + indirect + probe, 1.0);
 }

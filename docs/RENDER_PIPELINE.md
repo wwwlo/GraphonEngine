@@ -809,3 +809,57 @@ blur не накапливался во времени. Filtered временн�
 Синтетический GPU-тест проверяет 12 случаев, веса четырёх знаковых полос,
 сохранение history побайтно и метаданных центра. Полный кадр проверяет,
 что Filtered отличается от History без NaN и сохраняет валидность/счётчик.
+
+
+## Directional SH GI — этап 6 (PBR resolve)
+
+Opt-in режим `GRAPHON_GI_DIRECTIONAL_SH=1` выбирает отдельный entry
+`gi_apply.wgsl::fs_gi_apply_directional` внутри существующей стадии
+`gi_apply`. Он читает четыре Filtered RGBA16F и matching
+`gi_sh_geometry_history` (группа 2), итоговые GBuffer0/1/2 и mask
+после deferred decals, **opaque depth** (не glass depth), SSAO и SAO.
+Scene/SSR parity и reflection probes остаются в штатной группе 1.
+Новых fullscreen-проходов и render targets не требуется. При недостатке
+MRT/texture/bind-group лимитов остаётся обычный RGB-путь.
+
+`gi_sh_resolve.wgsl::gi_sh_reconstruct` восстанавливает E в полном
+внутреннем разрешении по четырём ближайшим GI-текселям (2×2):
+- точный mask/id, valid geometry и SH, глубина ±max(0.06 м, 4%),
+  dot(world shading normal, guide normal)>0;
+- нормализованные bilinear × depth × normal × confidence веса;
+  normal guide мягче spatial для деталей Normal Map и декалей;
+- все SH-полосы оцениваются по одной итоговой world normal:
+  E(n) = sum(c_lm Y_lm(n)), коэффициенты уже cosine-convolved.
+  Оценка линейна, поэтому подписанные E соседей смешиваются до clamp;
+- если подходящих текселей нет (тонкая геометрия/силуэт), локальный
+  hemi ambient используется вместо чужого RGB/GI. APV hybrid — этап 7.
+
+Диффузный BRDF: L = max(E,0)/π × albedo × 0.96 × (1-metallic)
+× mix(1, min(SSAO,SAO), 0.4); SAO участвует только при включении.
+0.96 — запас энергии dielectric F0=0.04, тот же F0, что у GGX.
+Никакой повторной cosine convolution, sRGB/exposure или HDR clamp.
+Режим GiIndirect показывает итоговый вклад ×2, GiRaw — nearest
+валидированный Filtered SH без bilinear upsample (spatial уже выполнен).
+В профайлере отдельное имя `gi apply directional` вместо `gi apply`.
+
+Main camera uniform `Frame.output.w` = 1 только после успешного
+создания directional apply. Built-in deferred light и SSS split
+не добавляют прежний diffuse hemi/APV при этом флаге; прямой свет,
+emissive, specular IBL и reflection-probe fallback не отключаются.
+GI добавляется один раз. Вспомогательные зеркальные/probe камеры и
+forward ambient остаются прежними; forward opaque перекрашивается позже.
+GI для SSS пока добавляется после diffusion (не размывается SSS отдельно).
+
+ShadingModel 2 (Unlit) не получает GI. ShadingModel 1 (Custom Lighting)
+получает движковую диффузную добавку, сохраняя авторский direct/emissive.
+Поздние графы с Sample Screen GI/SSR по-прежнему заменяют цвет
+`gi_applied`, не складываются с ним. Их старые экранные ноды читают
+RGB compatibility (SH-ноды и переход этих потребителей — этап 8).
+Авторский ambient/indirect внутри свободного или custom-графа движок
+автоматически не удаляет. Для legacy RGB/APV/Webray флаг 0 и старый
+apply остаётся без изменений.
+
+Приёмка: `cargo run -p graphon_app --bin directional_sh_trace_smoke`.
+Numeric GPU fixture использует production SH reconstruction/BRDF;
+scene smoke проверяет full-res PBR, Metallic=1, Unlit, Custom Lighting,
+замену ambient и регрессии temporal/spatial.

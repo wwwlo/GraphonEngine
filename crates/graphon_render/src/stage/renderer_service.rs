@@ -1434,6 +1434,7 @@ impl Renderer {
                 device,
                 &self.resources.bgl_frame,
                 &self.resources.bgl_gi_trace,
+                &self.resources.bgl_gi_apply,
             ) {
                 log::warn!("Directional SH GI disabled: {error}");
                 self.directional_sh_requested = false;

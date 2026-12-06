@@ -228,6 +228,18 @@ fn ambient_lighting(
     return diffuse + env_specular(n, v, rough, f0, ao);
 }
 
+// Only deferred built-in ambient is replaced by directional GI; forward,
+// planar/probe cameras keep their existing ambient. No diffuse double count.
+fn deferred_ambient_lighting(
+    world: vec3f, n: vec3f, v: vec3f,
+    albedo: vec3f, rough: f32, f0: vec3f, ao: f32,
+) -> vec3f {
+    if frame.output.w > 0.5 {
+        return env_specular(n, v, rough, f0, ao);
+    }
+    return ambient_lighting(world, n, v, albedo, rough, f0, ao);
+}
+
 // Спекулярный IBL (split-sum): префильтр окружения по отражённому лучу ×
 // масштаб Френеля из BRDF LUT (f0 применяется здесь, кубмапа запекается
 // при f0=1). Взаимодействие с SSR (Этап 2 плана отражений): стохастический

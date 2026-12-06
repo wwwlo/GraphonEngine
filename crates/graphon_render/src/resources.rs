@@ -37,6 +37,7 @@ use bgl_specs::*;
 
 pub(crate) mod decal_graph;
 pub mod directional_sh;
+mod directional_sh_apply;
 pub mod directional_sh_spatial;
 mod directional_sh_temporal;
 mod ensure;
@@ -106,6 +107,10 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
     (
         "gi_sh_mrt.wgsl",
         include_str!("../../../shaders/gi_sh_mrt.wgsl"),
+    ),
+    (
+        "gi_sh_resolve.wgsl",
+        include_str!("../../../shaders/gi_sh_resolve.wgsl"),
     ),
     (
         "gi_sh_sampling.wgsl",

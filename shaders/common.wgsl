@@ -86,7 +86,7 @@ struct Frame {
                           // 0 = sRGB8 — аппаратный sRGB-view кодирует сам);
                           // y = кадр фототеста (финальный блит без оверлея UI);
                           // z = порог roughness трассировки SSR/BVH
-                          // (выше — только env/probes), w — резерв
+                          // (выше — только env/probes), w = directional SH resolve главной камеры
 }
 
 struct PointLight {

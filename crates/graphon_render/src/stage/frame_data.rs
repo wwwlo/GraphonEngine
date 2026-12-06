@@ -1021,8 +1021,8 @@ pub(crate) fn build_frame_uniform(
     // (аппаратный sRGB-view кодирует при записи). y = кадр фототеста:
     // финальный блит пропускает бленд egui-оверлея — фото без панелей.
     // z = порог roughness трассировки SSR/BVH (выше — только env/probes).
-    // w свободен: зеркальный клип ниже плоскости воды с Этапа 7 — oblique
-    // near-plane в проекции зеркальной камеры (discard mesh_forward удалён).
+    // w = directional SH resolve, по умолчанию 0 для всех камер; main
+    // uniform устанавливает его после успешного создания SH apply.
     let ssr_roughness_threshold = if snapshot.ssr_roughness_threshold.is_finite() {
         snapshot.ssr_roughness_threshold.clamp(0.0, 1.0)
     } else {

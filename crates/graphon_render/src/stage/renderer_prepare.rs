@@ -524,7 +524,7 @@ impl Renderer {
             1.0
         };
 
-        let frame_uniform = build_frame_uniform(
+        let mut frame_uniform = build_frame_uniform(
             snapshot,
             &csm,
             num_lights,
@@ -549,6 +549,17 @@ impl Renderer {
             photo,
             None,
         );
+        // output.w is set only for the main camera, after successful allocation.
+        // Auxiliary probe/mirror uniforms keep the builder's zero default.
+        if self
+            .resources
+            .rt
+            .directional_sh()
+            .and_then(|sh| sh.apply())
+            .is_some()
+        {
+            *frame_uniform.last_mut().expect("Frame.output.w") = 1.0;
+        }
         if self.frame_index == 0 {
             log::info!(
                 "DBG uniform: misc={:?} sun={:?} len={}",
