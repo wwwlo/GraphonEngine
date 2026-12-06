@@ -345,15 +345,40 @@ fn build_rec(
     }
     let (axis, left_count) = crate::sah::partition(
         &mut order[start..end],
-        |&t| (Vec3::from_array(mins[t as usize]), Vec3::from_array(maxs[t as usize])),
+        |&t| {
+            (
+                Vec3::from_array(mins[t as usize]),
+                Vec3::from_array(maxs[t as usize]),
+            )
+        },
         |&t| Vec3::from_array(cents[t as usize]),
         depth,
         LEAF_TRIS,
         use_sah,
     );
     let mid = start + left_count;
-    let left = build_rec(nodes, order, mins, maxs, cents, start, mid, depth + 1, use_sah);
-    let right = build_rec(nodes, order, mins, maxs, cents, mid, end, depth + 1, use_sah);
+    let left = build_rec(
+        nodes,
+        order,
+        mins,
+        maxs,
+        cents,
+        start,
+        mid,
+        depth + 1,
+        use_sah,
+    );
+    let right = build_rec(
+        nodes,
+        order,
+        mins,
+        maxs,
+        cents,
+        mid,
+        end,
+        depth + 1,
+        use_sah,
+    );
     nodes[idx as usize] = TriNode {
         axis: axis as u8,
         a: left,
@@ -429,16 +454,26 @@ mod tests {
     use crate::mesh::{cube, plane};
 
     fn weighted_cost(tree: &TriBvh) -> f64 {
-        tree.nodes.iter().map(|n| {
-            let e = Vec3::from_array(n.max).as_dvec3() - Vec3::from_array(n.min).as_dvec3();
-            let weight = if n.axis == NODE_AXIS_LEAF { n.b as f64 } else { 1.0 };
-            2.0 * (e.x * e.y + e.y * e.z + e.z * e.x) * weight
-        }).sum()
+        tree.nodes
+            .iter()
+            .map(|n| {
+                let e = Vec3::from_array(n.max).as_dvec3() - Vec3::from_array(n.min).as_dvec3();
+                let weight = if n.axis == NODE_AXIS_LEAF {
+                    n.b as f64
+                } else {
+                    1.0
+                };
+                2.0 * (e.x * e.y + e.y * e.z + e.z * e.x) * weight
+            })
+            .sum()
     }
 
     #[test]
     fn sah_static_cluster_cost_and_leaf_contract() {
-        let mut cpu = CpuMesh { vertices: Vec::new(), indices: Vec::new() };
+        let mut cpu = CpuMesh {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+        };
         for i in 0..65 {
             let x = if i == 64 { 1000.0 } else { i as f32 * 0.01 };
             let first = cpu.vertices.len() as u32;

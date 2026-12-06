@@ -2669,8 +2669,15 @@ mod tests {
         for (name, expected) in EXPECTED_COUNTS {
             let got = entries(name);
             let shared = crate::raytracing::shared_deformation_enabled()
-                && matches!(*name, "bgl_geometry_sg" | "bgl_shadow_sg_geom" | "bgl_glass_sg");
-            assert_eq!(got.len(), *expected + usize::from(shared), "{name}: число входов изменилось");
+                && matches!(
+                    *name,
+                    "bgl_geometry_sg" | "bgl_shadow_sg_geom" | "bgl_glass_sg"
+                );
+            assert_eq!(
+                got.len(),
+                *expected + usize::from(shared),
+                "{name}: число входов изменилось"
+            );
             let mut bindings: Vec<_> = got.iter().map(|e| e.binding).collect();
             bindings.sort_unstable();
             bindings.dedup();

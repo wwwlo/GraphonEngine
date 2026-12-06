@@ -3087,13 +3087,12 @@ fn sg19_multi_output_function_uses_struct() {
 
 // ── Кастомные параметры поверхностей (42a) ────────────────────────────
 
-
 #[test]
 fn sg_function_in_vertex_output_uses_shared_function_plan() {
     let mut g = caller_graph();
-    g.nodes.iter_mut().find(|node| node.id == 10).unwrap().kind =
-        SgNodeKind::VertexPosition;
-    g.nodes.push(SgNode::new(12, [0.0; 2], SgNodeKind::VertexOutput));
+    g.nodes.iter_mut().find(|node| node.id == 10).unwrap().kind = SgNodeKind::VertexPosition;
+    g.nodes
+        .push(SgNode::new(12, [0.0; 2], SgNodeKind::VertexOutput));
     g.edges.retain(|edge| edge.to_node != 1);
     g.edges.push(SgEdge {
         from_node: 11,
@@ -3105,7 +3104,11 @@ fn sg_function_in_vertex_output_uses_shared_function_plan() {
         MESH_WGSL,
         &g,
         &BTreeMap::new(),
-        &fn_map(vec![("shader_graphs/functions/tint.gsf", 77, triplanar_like_fn(0.25))]),
+        &fn_map(vec![(
+            "shader_graphs/functions/tint.gsf",
+            77,
+            triplanar_like_fn(0.25),
+        )]),
         &SgCustomParams::default(),
     )
     .unwrap();

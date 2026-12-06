@@ -73,7 +73,9 @@ fn supported_binding(name: &str) -> bool {
 }
 
 fn preset_sampler_index(name: &str) -> Option<usize> {
-    shader_graph::SG_PRESETS.iter().position(|preset| preset.name == name)
+    shader_graph::SG_PRESETS
+        .iter()
+        .position(|preset| preset.name == name)
 }
 
 /// The exact compute entry-point resource usage determines invalidation.
@@ -81,16 +83,15 @@ fn preset_sampler_index(name: &str) -> Option<usize> {
 /// object record remains conservatively volatile until its resource version
 /// is available (frame, textures, custom storage and samplers).
 fn needs_frame_refresh(bindings: &[(u32, u32, String)]) -> bool {
-    bindings.iter().any(|(_, _, name)| !matches!(name.as_str(),
-        "instances" | "sg_params" | "rt_vertex_arena" | "rt_vertex_job"))
+    bindings.iter().any(|(_, _, name)| {
+        !matches!(
+            name.as_str(),
+            "instances" | "sg_params" | "rt_vertex_arena" | "rt_vertex_job"
+        )
+    })
 }
 
-fn vertex_generation(
-    key: PipelineKey,
-    params: &[f32],
-    record: &[f32],
-    epoch: Option<u64>,
-) -> u64 {
+fn vertex_generation(key: PipelineKey, params: &[f32], record: &[f32], epoch: Option<u64>) -> u64 {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     key.hash(&mut hash);
     frame_rebuild_enabled().hash(&mut hash);
@@ -109,16 +110,28 @@ fn frame_rebuild_enabled() -> bool {
 /// Explicit normal/tangent outputs (including default overrides) take
 /// precedence over automatic geometric reconstruction.
 fn frame_rebuild_flags(graph: &ShaderGraph) -> u32 {
-    let Ok(flat) = shader_graph::prepare_graph(graph) else { return 0 };
-    let Some(node) = flat.nodes.iter().find(|n| matches!(n.kind, shader_graph::SgNodeKind::VertexOutput)) else {
+    let Ok(flat) = shader_graph::prepare_graph(graph) else {
+        return 0;
+    };
+    let Some(node) = flat
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, shader_graph::SgNodeKind::VertexOutput))
+    else {
         return 0;
     };
     let ports = node.kind.inputs();
     let authored = |port: usize| {
-        flat.edges.iter().any(|e| e.to_node == node.id && e.to_port == port as u32)
-            || ports.get(port).is_some_and(|p| node.defaults.contains_key(&p.name))
+        flat.edges
+            .iter()
+            .any(|e| e.to_node == node.id && e.to_port == port as u32)
+            || ports
+                .get(port)
+                .is_some_and(|p| node.defaults.contains_key(&p.name))
     };
-    if !authored(0) { return 0; }
+    if !authored(0) {
+        return 0;
+    }
     u32::from(!authored(1)) | (u32::from(!authored(2)) << 1)
 }
 
@@ -142,7 +155,9 @@ fn adjacency_words(mesh: &crate::mesh::CpuMesh) -> Option<Vec<u32>> {
     let pair_base = n + 1;
     let uv_base = pair_base.checked_add(edges.checked_mul(2)?)?;
     let size = uv_base.checked_add(n.checked_mul(2)?)?;
-    if size > u32::MAX as usize { return None; }
+    if size > u32::MAX as usize {
+        return None;
+    }
     let mut words = vec![0u32; size];
     words[..pair_base].copy_from_slice(&offsets);
     let mut cursor = offsets;
@@ -172,7 +187,9 @@ impl FrameRebuild {
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("RT displaced normal/tangent reconstruction"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../../../../shaders/triangle_rebuild_frame.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!("../../../../shaders/triangle_rebuild_frame.wgsl").into(),
+            ),
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("RT displaced normal/tangent reconstruction"),
@@ -185,7 +202,10 @@ impl FrameRebuild {
         if let Some(error) = crate::resources::captured_validation_error(device, guard) {
             return Err(error);
         }
-        Ok(Self { pipeline, adjacency: HashMap::new() })
+        Ok(Self {
+            pipeline,
+            adjacency: HashMap::new(),
+        })
     }
 
     fn encode(
@@ -198,22 +218,29 @@ impl FrameRebuild {
         job: [u32; 4],
     ) {
         let count = job[2];
-        if count == 0 || mesh.vertices.len() != count as usize { return; }
+        if count == 0 || mesh.vertices.len() != count as usize {
+            return;
+        }
         if !self.adjacency.contains_key(&key) {
             let bytes = (3u64 * count as u64 + 1 + 2 * mesh.indices.len() as u64) * 4;
             let limits = device.limits();
-            if bytes > limits.max_buffer_size || bytes > u64::from(limits.max_storage_buffer_binding_size) {
+            if bytes > limits.max_buffer_size
+                || bytes > u64::from(limits.max_storage_buffer_binding_size)
+            {
                 log::warn!("RT frame reconstruction adjacency exceeds device limits");
                 return;
             }
-            let Some(words) = adjacency_words(mesh) else { return };
+            let Some(words) = adjacency_words(mesh) else {
+                return;
+            };
             let data: Vec<u8> = words.iter().flat_map(|x| x.to_ne_bytes()).collect();
             let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("RT vertex adjacency and UVs"),
                 contents: &data,
                 usage: wgpu::BufferUsages::STORAGE,
             });
-            self.adjacency.retain(|(mesh, lod, _), _| *mesh != key.0 || *lod != key.1);
+            self.adjacency
+                .retain(|(mesh, lod, _), _| *mesh != key.0 || *lod != key.1);
             self.adjacency.insert(key, buffer);
         }
         let bytes: Vec<u8> = job.iter().flat_map(|x| x.to_ne_bytes()).collect();
@@ -226,9 +253,18 @@ impl FrameRebuild {
             label: Some("RT frame reconstruction resources"),
             layout: &self.pipeline.get_bind_group_layout(0),
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: arena.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: self.adjacency[&key].as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: uniform.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: arena.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.adjacency[&key].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: uniform.as_entire_binding(),
+                },
             ],
         });
         let groups = count.div_ceil(64);
@@ -290,7 +326,11 @@ impl Pipeline {
         if let Some(error) = crate::resources::captured_validation_error(device, guard) {
             return Err(error);
         }
-        Ok(Self { pipeline, bindings, rebuild_flags: frame_rebuild_flags(&graph.graph) })
+        Ok(Self {
+            pipeline,
+            bindings,
+            rebuild_flags: frame_rebuild_flags(&graph.graph),
+        })
     }
 
     fn encode(
@@ -351,8 +391,8 @@ impl Pipeline {
                         "rt_vertex_arena" => arena.as_entire_binding(),
                         "rt_vertex_job" => job_buffer.as_entire_binding(),
                         name => wgpu::BindingResource::Sampler(
-                            &resources.sg_preset_samplers[preset_sampler_index(name)
-                                .expect("checked preset sampler")],
+                            &resources.sg_preset_samplers
+                                [preset_sampler_index(name).expect("checked preset sampler")],
                         ),
                     };
                     wgpu::BindGroupEntry {
@@ -403,7 +443,9 @@ impl VertexDisplacement {
             .enumerate()
             .filter(|(_, g)| {
                 g.graph.has_vertex_output()
-                    || g.code.as_deref().is_some_and(|code| code.contains("@vertex"))
+                    || g.code
+                        .as_deref()
+                        .is_some_and(|code| code.contains("@vertex"))
             })
             .map(|(i, g)| (material_graph::graph_variant(g), i))
             .collect();
@@ -530,9 +572,13 @@ impl RaySceneCache {
         let mut valid = 0u32;
         for (&i, active) in &self.displacement.active {
             let inst = &snapshot.instances[i];
-            let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else { continue };
+            let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else {
+                continue;
+            };
             let key = self.instance_blas_key(asset, inst, i);
-            let Some(blas) = self.blases.get(&key) else { continue };
+            let Some(blas) = self.blases.get(&key) else {
+                continue;
+            };
             if key.1 != active.lod || blas.vertices == 0 {
                 continue;
             }
@@ -557,10 +603,13 @@ impl RaySceneCache {
     /// No history copy is needed; clear the previous-position selector once.
     pub(crate) fn clear_shared_history_header(&mut self) -> Option<(u64, [f32; 4])> {
         self.shared_history_instances = 0;
-        self.shared_history.header.take().map(|(offset, mut header)| {
-            header[3] = 0.0;
-            (offset, header)
-        })
+        self.shared_history
+            .header
+            .take()
+            .map(|(offset, mut header)| {
+                header[3] = 0.0;
+                (offset, header)
+            })
     }
 
     /// Reserve previous-vertex storage after the lookup table. Build copy
@@ -596,7 +645,9 @@ impl RaySceneCache {
                 continue;
             }
             let inst = &snapshot.instances[i];
-            let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else { continue };
+            let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else {
+                continue;
+            };
             let key = self.instance_blas_key(asset, inst, i);
             let bytes = u64::from(vertices) * 64;
             if next_bytes + bytes > max_bytes {
@@ -605,11 +656,14 @@ impl RaySceneCache {
             // Duplicate identities are rare; keep a single persistent
             // copy but allow each raster row to address its previous data.
             if !entries.contains_key(&key) {
-                entries.insert(key, HistoryEntry {
-                    offset: next_bytes,
-                    bytes,
-                    asset_generation: asset.generation,
-                });
+                entries.insert(
+                    key,
+                    HistoryEntry {
+                        offset: next_bytes,
+                        bytes,
+                        asset_generation: asset.generation,
+                    },
+                );
                 store.push((base_bytes + u64::from(start) * 16, next_bytes, bytes));
                 next_bytes += bytes;
             }
@@ -645,7 +699,15 @@ impl RaySceneCache {
         }
         self.shared_history.buffer = Some(next.clone());
         self.shared_history.entries = entries;
-        (arena_end, Some(SharedHistoryPlan { old, next, restore, store }))
+        (
+            arena_end,
+            Some(SharedHistoryPlan {
+                old,
+                next,
+                restore,
+                store,
+            }),
+        )
     }
 
     pub(crate) fn displacement_jobs(
@@ -698,11 +760,17 @@ impl RaySceneCache {
                 &snapshot.surface_graphs[active.graph],
             );
             let flags = pipeline.rebuild_flags;
-            if flags == 0 || !frame_rebuild_enabled() { continue; }
+            if flags == 0 || !frame_rebuild_enabled() {
+                continue;
+            }
             let inst = &snapshot.instances[i];
-            let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else { continue };
+            let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else {
+                continue;
+            };
             let key = self.instance_blas_key(asset, inst, i);
-            let Some(mesh) = asset.lod_cpu(key.1) else { continue };
+            let Some(mesh) = asset.lod_cpu(key.1) else {
+                continue;
+            };
             let rebuild = self.displacement.reconstruction.get_or_insert_with(|| {
                 let result = FrameRebuild::new(device);
                 if let Err(error) = &result {
@@ -712,15 +780,17 @@ impl RaySceneCache {
             });
             if let Ok(rebuild) = rebuild {
                 rebuild.encode(
-                    device, encoder, &resources.gi_proxy_buffer,
-                    (inst.mesh, key.1, asset.generation), mesh,
+                    device,
+                    encoder,
+                    &resources.gi_proxy_buffer,
+                    (inst.mesh, key.1, asset.generation),
+                    mesh,
                     [job[0], job[1], job[2], flags],
                 );
             }
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -733,7 +803,10 @@ mod tests {
         assert_eq!(baseline, vertex_generation(key, &[0.25], &[1.0], None));
         assert_ne!(baseline, vertex_generation(key, &[0.5], &[1.0], None));
         assert_ne!(baseline, vertex_generation(key, &[0.25], &[2.0], None));
-        assert_ne!(baseline, vertex_generation((1, 3, 3, 4), &[0.25], &[1.0], None));
+        assert_ne!(
+            baseline,
+            vertex_generation((1, 3, 3, 4), &[0.25], &[1.0], None)
+        );
         assert_ne!(
             vertex_generation(key, &[], &[], Some(1)),
             vertex_generation(key, &[], &[], Some(2))
@@ -753,9 +826,16 @@ mod tests {
         assert_eq!(f32::from_bits(words[19]), 0.75);
         mesh.indices[0] = 4;
         assert!(adjacency_words(&mesh).is_none());
-        let module = naga::front::wgsl::parse_str(include_str!("../../../../shaders/triangle_rebuild_frame.wgsl")).unwrap();
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-            .validate(&module).unwrap();
+        let module = naga::front::wgsl::parse_str(include_str!(
+            "../../../../shaders/triangle_rebuild_frame.wgsl"
+        ))
+        .unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
     }
 
     #[test]
@@ -765,7 +845,9 @@ mod tests {
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::all(),
-        ).validate(&module).expect("shared vertex lookup validation");
+        )
+        .validate(&module)
+        .expect("shared vertex lookup validation");
         assert!(source.contains("0x47525434u"));
         assert!(source.contains("0x47564431u"));
         assert!(source.contains("v.z != lod"));

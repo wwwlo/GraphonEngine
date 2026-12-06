@@ -351,7 +351,10 @@ pub(super) fn fixture(
     let flat = render(renderer, &snapshot);
     let shared = std::env::var_os("GRAPHON_SHARED_DEFORM").is_some_and(|v| v == "1");
     assert_eq!(renderer.prep_breakdown().ray_scene.displaced_instances, 1);
-    assert_eq!(renderer.prep_breakdown().ray_scene.shared_vertex_instances, u32::from(shared));
+    assert_eq!(
+        renderer.prep_breakdown().ray_scene.shared_vertex_instances,
+        u32::from(shared)
+    );
     assert_eq!(
         renderer.prep_breakdown().ray_scene.instances,
         baseline.instances
@@ -359,7 +362,10 @@ pub(super) fn fixture(
     snapshot.time_s = 0.8;
     let displaced = render(renderer, &snapshot);
     if shared {
-        assert_eq!(renderer.prep_breakdown().ray_scene.shared_history_instances, 1);
+        assert_eq!(
+            renderer.prep_breakdown().ray_scene.shared_history_instances,
+            1
+        );
     }
     assert_ne!(
         flat, displaced,
@@ -400,10 +406,17 @@ pub(super) fn fixture(
     snapshot.surface_graphs[0].identity_hash = 77126;
     let update_constant = |snapshot: &mut RenderSnapshot, value: f32| {
         let graph = &mut snapshot.surface_graphs[0];
-        graph.graph.nodes.iter_mut().find(|n| n.id == 2).unwrap().kind =
-            K::ConstantScalar { value };
+        graph
+            .graph
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == 2)
+            .unwrap()
+            .kind = K::ConstantScalar { value };
         let (page, _, key) = graphon_render::shader_graph::params_page(
-            &graph.graph, &mut |_| None, &Default::default()
+            &graph.graph,
+            &mut |_| None,
+            &Default::default(),
         );
         graph.params_page = page;
         graph.params_key = key;
@@ -420,7 +433,10 @@ pub(super) fn fixture(
     assert_eq!(cached.ray_scene.shared_history_instances, 0);
     update_constant(&mut snapshot, 0.0);
     let changed = render(renderer, &snapshot);
-    assert_ne!(changed, constant, "constant-only displacement edit left stale geometry");
+    assert_ne!(
+        changed, constant,
+        "constant-only displacement edit left stale geometry"
+    );
     assert!(renderer.prep_breakdown().rt_geometry_upload_bytes > 0);
     println!("RT static displacement cache and parameter edit: PASS");
 
@@ -429,10 +445,22 @@ pub(super) fn fixture(
     snapshot.surface_graphs[0].identity_hash = 77127;
     snapshot.surface_graphs[0].code = Some("@vertex fn unsupported() {}".into());
     render(renderer, &snapshot);
-    assert_eq!(renderer.prep_breakdown().ray_scene.instances, baseline.instances);
-    assert_eq!(renderer.prep_breakdown().ray_scene.unsupported_vertex_instances, 1);
+    assert_eq!(
+        renderer.prep_breakdown().ray_scene.instances,
+        baseline.instances
+    );
+    assert_eq!(
+        renderer
+            .prep_breakdown()
+            .ray_scene
+            .unsupported_vertex_instances,
+        1
+    );
     assert_eq!(renderer.prep_breakdown().ray_scene.displaced_instances, 0);
-    assert_eq!(renderer.prep_breakdown().ray_scene.shared_vertex_instances, 0);
+    assert_eq!(
+        renderer.prep_breakdown().ray_scene.shared_vertex_instances,
+        0
+    );
     println!("RT unsupported vertex program isolation: PASS");
 
     snapshot.surface_graphs = old_graphs;

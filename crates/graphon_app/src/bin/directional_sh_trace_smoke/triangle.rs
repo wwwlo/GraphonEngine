@@ -1210,9 +1210,7 @@ fn radix_tlas_fixture(
         .zip(&renewed[root..transform])
         .all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
     println!("TLAS {count} instances: PASS (valid topology, deterministic rebuild, GPU skip)");
-
 }
-
 
 /// Independent weighted surface-area cost (unit traversal/intersection
 /// costs); the GPU's saved quality baseline must agree with the readback.
@@ -1232,8 +1230,10 @@ fn checked_sah_cost(slots: &[[f32; 4]], job: graphon_render::raytracing::GpuBuil
         cost += area(node) / root_area * f64::from(weight);
     }
     let saved = f64::from(slots[(job.scene[0] + job.quality_slot) as usize][0]);
-    assert!(saved.is_finite() && (saved - cost).abs() <= 1e-4 * (1.0 + cost),
-        "GPU quality baseline {saved} differs from independent SAH {cost}");
+    assert!(
+        saved.is_finite() && (saved - cost).abs() <= 1e-4 * (1.0 + cost),
+        "GPU quality baseline {saved} differs from independent SAH {cost}"
+    );
     cost
 }
 
@@ -1241,7 +1241,13 @@ pub(super) fn hlbvh_fixture(device: &Device, queue: &Queue) {
     use graphon_render::raytracing::GpuBuildJob;
     let lbvh = GpuBlasBuilder::with_hybrid(device, false);
     let hybrid = GpuBlasBuilder::with_hybrid(device, true);
-    for (count, coincident) in [(63usize, true), (257, false), (1025, false), (8191, false), (16385, false)] {
+    for (count, coincident) in [
+        (63usize, true),
+        (257, false),
+        (1025, false),
+        (8191, false),
+        (16385, false),
+    ] {
         let triangle_base = count * 12;
         let root = count * 13;
         let nodes = count.div_ceil(4) * 2 - 1;
@@ -1250,22 +1256,47 @@ pub(super) fn hlbvh_fixture(device: &Device, queue: &Queue) {
         // Nonuniform clusters, long overlapping triangles and a distant
         // outlier. Real nonzero-area triangles expose traversal cost.
         for i in 0..count {
-            let x = if coincident { 0.0 } else if i + 1 == count { 200.0 }
-                else { ((i * 73) % 103) as f32 * 0.07 };
-            let y = if coincident { 0.0 } else { ((i * 29) % 97) as f32 * 0.03 };
-            let z = if coincident { 0.0 } else { ((i * 11) % 31) as f32 * 0.05 };
+            let x = if coincident {
+                0.0
+            } else if i + 1 == count {
+                200.0
+            } else {
+                ((i * 73) % 103) as f32 * 0.07
+            };
+            let y = if coincident {
+                0.0
+            } else {
+                ((i * 29) % 97) as f32 * 0.03
+            };
+            let z = if coincident {
+                0.0
+            } else {
+                ((i * 11) % 31) as f32 * 0.05
+            };
             let extent = if coincident || i % 17 != 0 { 0.04 } else { 6.0 };
             let first = i * 12;
             slots[first] = [x, y, z, 0.0];
             slots[first + 4] = [x + extent, y, z, 0.0];
             slots[first + 8] = [x, y + 0.07, z, 0.0];
-            slots[triangle_base + i] = [first as u32, (first + 4) as u32, (first + 8) as u32, i as u32].map(f32::from_bits);
+            slots[triangle_base + i] = [
+                first as u32,
+                (first + 4) as u32,
+                (first + 8) as u32,
+                i as u32,
+            ]
+            .map(f32::from_bits);
         }
-        let bytes: Vec<_> = slots.iter().flatten().flat_map(|x| x.to_ne_bytes()).collect();
+        let bytes: Vec<_> = slots
+            .iter()
+            .flatten()
+            .flat_map(|x| x.to_ne_bytes())
+            .collect();
         let arena = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("HLBVH quality fixture"),
             contents: &bytes,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
         });
         let mut job = GpuBuildJob {
             scene: [0, root as u32, triangle_base as u32, count as u32],
@@ -1277,7 +1308,10 @@ pub(super) fn hlbvh_fixture(device: &Device, queue: &Queue) {
         let run = |builder: &GpuBlasBuilder, job: GpuBuildJob| {
             let start = std::time::Instant::now();
             let mut encoder = device.create_command_encoder(&Default::default());
-            assert_eq!(builder.encode(device, &mut encoder, &arena, &[job]).len(), 1);
+            assert_eq!(
+                builder.encode(device, &mut encoder, &arena, &[job]).len(),
+                1
+            );
             queue.submit([encoder.finish()]);
             device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             let elapsed = start.elapsed().as_secs_f64() * 1000.0;
@@ -1295,16 +1329,24 @@ pub(super) fn hlbvh_fixture(device: &Device, queue: &Queue) {
         let before = checked_sah_cost(&reference, job);
         let after = checked_sah_cost(&actual, job);
         let same = |other: &[[f32; 4]]| {
-            actual[triangle_base..quality].iter().zip(&other[triangle_base..quality])
+            actual[triangle_base..quality]
+                .iter()
+                .zip(&other[triangle_base..quality])
                 .all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits))
         };
         let (repeated, _) = run(&hybrid, job);
-        assert!(same(&repeated), "HLBVH must be deterministic after Morton reorder");
+        assert!(
+            same(&repeated),
+            "HLBVH must be deterministic after Morton reorder"
+        );
         job.force_rebuild = false;
         let (retained, _) = run(&hybrid, job);
         assert_eq!(retained[quality][1], 1.0);
         assert!(same(&retained));
-        let expired: Vec<_> = [actual[quality][0], 63.0, 1.0, 0.0].into_iter().flat_map(f32::to_ne_bytes).collect();
+        let expired: Vec<_> = [actual[quality][0], 63.0, 1.0, 0.0]
+            .into_iter()
+            .flat_map(f32::to_ne_bytes)
+            .collect();
         queue.write_buffer(&arena, quality as u64 * 16, &expired);
         let (renewed, _) = run(&hybrid, job);
         assert_eq!(renewed[quality][1], 0.0);

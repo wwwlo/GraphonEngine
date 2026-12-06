@@ -69,8 +69,7 @@ pub(crate) fn partition<T>(
     } else {
         2
     };
-    let max_child = leaf_capacity
-        .saturating_mul(1usize << MAX_DEPTH.saturating_sub(depth + 1));
+    let max_child = leaf_capacity.saturating_mul(1usize << MAX_DEPTH.saturating_sub(depth + 1));
     let mut best = None;
     let mut best_cost = f64::INFINITY;
     if use_sah && items.len() > 2 {
@@ -82,7 +81,11 @@ pub(crate) fn partition<T>(
             for item in items.iter() {
                 let (min, max) = bounds(item);
                 let b = bin_index(centroid(item)[a], lo[a], hi[a]);
-                bins[b] = bins[b].merge(Bin { lo: min, hi: max, count: 1 });
+                bins[b] = bins[b].merge(Bin {
+                    lo: min,
+                    hi: max,
+                    count: 1,
+                });
             }
             let mut suffix = [Bin::EMPTY; BINS];
             suffix[BINS - 1] = bins[BINS - 1];
@@ -93,8 +96,10 @@ pub(crate) fn partition<T>(
             for b in 0..BINS - 1 {
                 left = left.merge(bins[b]);
                 let right = suffix[b + 1];
-                if left.count == 0 || right.count == 0
-                    || left.count > max_child || right.count > max_child
+                if left.count == 0
+                    || right.count == 0
+                    || left.count > max_child
+                    || right.count > max_child
                 {
                     continue;
                 }
@@ -134,7 +139,9 @@ mod tests {
             &mut values,
             |x| (Vec3::new(*x, 0.0, 0.0), Vec3::new(*x + 0.01, 1.0, 1.0)),
             |x| Vec3::new(*x, 0.5, 0.5),
-            0, 4, true,
+            0,
+            4,
+            true,
         );
         assert_eq!((axis, mid), (0, 31));
         assert_eq!(values[mid], 100.0);
@@ -144,7 +151,12 @@ mod tests {
     fn sah_partition_depth_and_degeneracy() {
         let mut values = [0u32; 8];
         let (_, mid) = partition(
-            &mut values, |_| (Vec3::ZERO, Vec3::ONE), |_| Vec3::ZERO, 29, 4, true,
+            &mut values,
+            |_| (Vec3::ZERO, Vec3::ONE),
+            |_| Vec3::ZERO,
+            29,
+            4,
+            true,
         );
         assert_eq!(mid, 4);
     }

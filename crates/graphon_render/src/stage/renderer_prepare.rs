@@ -1553,18 +1553,20 @@ impl Renderer {
                     0
                 };
                 let map_offset = prefix_bytes + geometry_bytes + tail_bytes;
-                let mut shared_map = if triangle_ready && crate::raytracing::shared_deformation_enabled() {
-                    self.ray_scene.shared_vertex_map(snapshot)
-                } else {
-                    vec![[0.0; 4]]
-                };
+                let mut shared_map =
+                    if triangle_ready && crate::raytracing::shared_deformation_enabled() {
+                        self.ray_scene.shared_vertex_map(snapshot)
+                    } else {
+                        vec![[0.0; 4]]
+                    };
                 if map_offset + shared_map.len() as u64 * 16 > max_bytes {
                     shared_map.clear();
                     if map_offset + 16 <= max_bytes {
                         shared_map.push([0.0; 4]);
                     }
                 }
-                self.ray_scene.shared_vertex_count = shared_map.first().map_or(0, |h| h[2].to_bits());
+                self.ray_scene.shared_vertex_count =
+                    shared_map.first().map_or(0, |h| h[2].to_bits());
                 let (gi_bytes, history_plan) = self.ray_scene.plan_shared_history(
                     device,
                     snapshot,

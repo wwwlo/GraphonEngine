@@ -944,8 +944,14 @@ fn generate_fragment(
         && !vblock.is_empty()
         && crate::raytracing::shared_deformation_enabled()
         && matches!(graph.kind, SgKind::Surface | SgKind::Glass)
-        && [MESH_WGSL, MESH_FORWARD_WGSL, MESH_FORWARD_FILL_WGSL, SG_SHADOW_WGSL, GLASS_WGSL]
-            .contains(&base)
+        && [
+            MESH_WGSL,
+            MESH_FORWARD_WGSL,
+            MESH_FORWARD_FILL_WGSL,
+            SG_SHADOW_WGSL,
+            GLASS_WGSL,
+        ]
+        .contains(&base)
     {
         let declarations = include_str!("../../../../shaders/triangle_shared_vertex.wgsl")
             .replace("@group(1)", &format!("@group({group})"));
@@ -962,7 +968,9 @@ fn generate_fragment(
             ] {
                 out = out.replace(
                     &format!("vec4f({previous}, 1.0);"),
-                    &format!("vec4f(select({previous}, sg_shared.previous, sg_shared.valid), 1.0);"),
+                    &format!(
+                        "vec4f(select({previous}, sg_shared.previous, sg_shared.valid), 1.0);"
+                    ),
                 );
             }
         }

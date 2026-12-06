@@ -2612,53 +2612,53 @@ impl FrameResources {
         planar_reflect: &TextureView,
     ) -> BindGroup {
         let mut entries = vec![
-                BindGroupEntry {
-                    binding: 0,
-                    resource: instances.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::Buffer(BufferBinding {
-                        buffer: cull,
-                        offset: 0,
-                        size: BufferSize::new(MAX_INSTANCES as u64 * 4),
-                    }),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: BindingResource::TextureView(&rt.scene_color),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: BindingResource::TextureView(&rt.depth),
-                },
-                BindGroupEntry {
-                    binding: 4,
-                    resource: BindingResource::Sampler(linear),
-                },
-                BindGroupEntry {
-                    binding: 5,
-                    resource: BindingResource::Buffer(BufferBinding {
-                        buffer: params,
-                        offset: 0,
-                        size: BufferSize::new(SG_PARAMS_PAGE_BYTES),
-                    }),
-                },
-                // gi_applied — отражённая проба стекла (Этап 4), общий
-                // слот b6 с bgl_glass.
-                BindGroupEntry {
-                    binding: 6,
-                    resource: BindingResource::TextureView(&rt.gi_applied),
-                },
-                // Planar-отражение (Этап 9 доработки): общие слоты b7/b8.
-                BindGroupEntry {
-                    binding: 7,
-                    resource: planar_params.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 8,
-                    resource: BindingResource::TextureView(planar_reflect),
-                },
+            BindGroupEntry {
+                binding: 0,
+                resource: instances.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::Buffer(BufferBinding {
+                    buffer: cull,
+                    offset: 0,
+                    size: BufferSize::new(MAX_INSTANCES as u64 * 4),
+                }),
+            },
+            BindGroupEntry {
+                binding: 2,
+                resource: BindingResource::TextureView(&rt.scene_color),
+            },
+            BindGroupEntry {
+                binding: 3,
+                resource: BindingResource::TextureView(&rt.depth),
+            },
+            BindGroupEntry {
+                binding: 4,
+                resource: BindingResource::Sampler(linear),
+            },
+            BindGroupEntry {
+                binding: 5,
+                resource: BindingResource::Buffer(BufferBinding {
+                    buffer: params,
+                    offset: 0,
+                    size: BufferSize::new(SG_PARAMS_PAGE_BYTES),
+                }),
+            },
+            // gi_applied — отражённая проба стекла (Этап 4), общий
+            // слот b6 с bgl_glass.
+            BindGroupEntry {
+                binding: 6,
+                resource: BindingResource::TextureView(&rt.gi_applied),
+            },
+            // Planar-отражение (Этап 9 доработки): общие слоты b7/b8.
+            BindGroupEntry {
+                binding: 7,
+                resource: planar_params.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 8,
+                resource: BindingResource::TextureView(planar_reflect),
+            },
         ];
         if crate::raytracing::shared_deformation_enabled() {
             entries.push(BindGroupEntry {

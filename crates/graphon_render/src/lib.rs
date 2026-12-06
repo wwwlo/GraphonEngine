@@ -76,6 +76,7 @@ mod raster_morph;
 pub mod raytracing;
 pub mod render_graph;
 pub mod resources;
+mod sah;
 pub mod sg_runtime;
 pub mod shader_code;
 pub mod shader_graph;
@@ -86,7 +87,6 @@ pub mod stage;
 pub mod terrain;
 pub mod tess;
 pub mod textures;
-mod sah;
 pub mod tri_bvh;
 pub mod ui_designer;
 
