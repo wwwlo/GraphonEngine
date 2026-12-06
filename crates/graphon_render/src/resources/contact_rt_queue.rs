@@ -44,20 +44,26 @@ fn batch_capacity(limits: &wgpu::Limits) -> u32 {
 
 pub(super) fn visibility_view(device: &Device, size: (u32, u32), active: bool) -> TextureView {
     let size = if active { size } else { (1, 1) };
-    let texture = graphon_gfx::create_texture_with_sharing(device, &TextureDescriptor {
-        label: Some("contact RT per-ray visibility"),
-        size: Extent3d {
-            width: size.0,
-            height: size.1,
-            depth_or_array_layers: SLOTS,
+    let texture = graphon_gfx::create_texture_with_sharing(
+        device,
+        &TextureDescriptor {
+            label: Some("contact RT per-ray visibility"),
+            size: Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: SLOTS,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::R32Uint,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::STORAGE_BINDING
+                | TextureUsages::COPY_DST,
+            view_formats: &[],
         },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: TextureFormat::R32Uint,
-        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING | TextureUsages::COPY_DST,
-        view_formats: &[],
-    }, active && graphon_gfx::device_has_async_compute(device));
+        active && graphon_gfx::device_has_async_compute(device),
+    );
     texture.create_view(&TextureViewDescriptor {
         dimension: Some(TextureViewDimension::D2Array),
         ..Default::default()
@@ -219,7 +225,11 @@ impl ContactRtQueue {
                 },
                 graphon_gfx::device_has_async_compute(device),
             );
-            batch.slice(..).get_mapped_range_mut().expect("mapped batch").copy_from_slice(&bytes);
+            batch
+                .slice(..)
+                .get_mapped_range_mut()
+                .expect("mapped batch")
+                .copy_from_slice(&bytes);
             batch.unmap();
             let group = device.create_bind_group(&BindGroupDescriptor {
                 label: Some("contact RT batch"),

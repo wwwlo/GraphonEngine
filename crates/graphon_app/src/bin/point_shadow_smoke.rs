@@ -460,17 +460,26 @@ fn read_contact_mask(
                 rows_per_image: None,
             },
         },
-        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
     );
     queue.submit([encoder.finish()]);
     let (tx, rx) = mpsc::channel();
-    buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
-        tx.send(result).expect("readback receiver");
-    });
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("contact mask poll");
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            tx.send(result).expect("readback receiver");
+        });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("contact mask poll");
     rx.recv().expect("readback callback").expect("readback map");
     let data = buffer.slice(..).get_mapped_range().expect("mapped mask");
-    let pixels = data.chunks_exact(row as usize)
+    let pixels = data
+        .chunks_exact(row as usize)
         .flat_map(|line| line[..(width * bytes_per_pixel) as usize].iter().copied())
         .collect();
     drop(data);
@@ -485,7 +494,9 @@ fn contact_async_smoke(
     target_view: &wgpu::TextureView,
     hardware: bool,
 ) {
-    let compute = device.compute_queue().expect("dedicated Vulkan compute queue");
+    let compute = device
+        .compute_queue()
+        .expect("dedicated Vulkan compute queue");
     world.debug_view = graphon_render::DebugView::Final;
     world.shadows.contact.enabled = true;
     world.shadows.contact.hybrid = true;
@@ -494,7 +505,12 @@ fn contact_async_smoke(
     let mut reference: Vec<[Vec<u8>; 2]> = Vec::new();
     for native in [false, true] {
         std::env::set_var("GRAPHON_CONTACT_ASYNC", if native { "1" } else { "0" });
-        let mut renderer = Renderer::new(device, wgpu::TextureFormat::Bgra8UnormSrgb, (WIDTH, HEIGHT), 1.0);
+        let mut renderer = Renderer::new(
+            device,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            (WIDTH, HEIGHT),
+            1.0,
+        );
         let mut samples = Vec::new();
         for (case, divisor) in [1, 2, 4, 2].into_iter().enumerate() {
             world.shadows.contact.trace_divisor = divisor;
@@ -504,27 +520,49 @@ fn contact_async_smoke(
                 // Repeated transform changes force the native TLAS to update.
                 if case != 3 {
                     if let Some(instance) = snapshot.instances.get_mut(1) {
-                        instance.model = Mat4::from_translation(Vec3::X * (frame as f32 * 0.02)) * instance.model;
+                        instance.model = Mat4::from_translation(Vec3::X * (frame as f32 * 0.02))
+                            * instance.model;
                     }
                 }
                 let start = std::time::Instant::now();
                 let commands = renderer.render_batched_split_async(
-                    device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false, Some(&compute),
+                    device,
+                    queue,
+                    &snapshot,
+                    target_view,
+                    (WIDTH, HEIGHT),
+                    false,
+                    Some(&compute),
                 );
-                assert!(commands.has_compute() && !commands.fallback, "physical queue not scheduled");
+                assert!(
+                    commands.has_compute() && !commands.fallback,
+                    "physical queue not scheduled"
+                );
                 let report = renderer.take_frame_report().expect("contact async report");
                 let stages = graphon_render::default_stages();
-                let compute_stage = stages.iter().position(|stage| stage.name == "ssao").unwrap();
-                let actual = report.stages[compute_stage].sub_passes.iter()
+                let compute_stage = stages
+                    .iter()
+                    .position(|stage| stage.name == "ssao")
+                    .unwrap();
+                let actual = report.stages[compute_stage]
+                    .sub_passes
+                    .iter()
                     .any(|pass| pass == "contact RT indirect trace");
                 assert_eq!(actual, native, "RT pass must execute on the selected queue");
-                let submitted = commands.submit(queue, Some(&compute)).expect("contact async submit");
+                let submitted = commands
+                    .submit(queue, Some(&compute))
+                    .expect("contact async submit");
                 assert!(submitted.native && submitted.compute.is_some());
                 if hardware {
-                    assert!(renderer.native_ray_scene_instances() > 0, "native TLAS empty");
+                    assert!(
+                        renderer.native_ray_scene_instances() > 0,
+                        "native TLAS empty"
+                    );
                 }
                 if case == 3 {
-                    device.poll(wgpu::PollType::wait_indefinitely()).expect("perf poll");
+                    device
+                        .poll(wgpu::PollType::wait_indefinitely())
+                        .expect("perf poll");
                     if frame >= 16 {
                         samples.push(start.elapsed().as_secs_f64() * 1000.0);
                     }
@@ -538,7 +576,10 @@ fn contact_async_smoke(
                 for (i, (actual, expected)) in masks.iter().zip(&reference[case]).enumerate() {
                     let differences = actual.iter().zip(expected).filter(|(a, b)| a != b).count();
                     assert_eq!(actual.len(), expected.len());
-                    assert_eq!(differences, 0, "contact parity case={case} divisor={divisor} mask={i}");
+                    assert_eq!(
+                        differences, 0,
+                        "contact parity case={case} divisor={divisor} mask={i}"
+                    );
                 }
                 println!("CONTACT ASYNC PARITY OK divisor={divisor} case={case}");
             } else {
@@ -556,7 +597,8 @@ fn contact_async_smoke(
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()
@@ -566,8 +608,14 @@ fn main() {
     let hardware = hybrid && std::env::var("GRAPHON_CONTACT_HARDWARE").as_deref() == Ok("1");
     let benchmark = std::env::var("GRAPHON_CONTACT_BENCH").as_deref() == Ok("1");
     let async_smoke = std::env::var("GRAPHON_CONTACT_ASYNC_SMOKE").as_deref() == Ok("1");
-    assert!(!async_smoke || hybrid, "async contact smoke requires hybrid");
-    assert!(!async_smoke || adapter.async_compute_supported(), "dedicated Vulkan compute family required");
+    assert!(
+        !async_smoke || hybrid,
+        "async contact smoke requires hybrid"
+    );
+    assert!(
+        !async_smoke || adapter.async_compute_supported(),
+        "dedicated Vulkan compute family required"
+    );
     assert!(
         !benchmark || hybrid,
         "benchmark requires GRAPHON_CONTACT_HYBRID=1"
@@ -604,7 +652,8 @@ fn main() {
         pollster::block_on(adapter.request_device_async_compute(&descriptor))
     } else {
         pollster::block_on(adapter.request_device(&descriptor))
-    }.expect("нет устройства");
+    }
+    .expect("нет устройства");
     println!(
         "Adapter: {:?}; hybrid={hybrid}; hardware={hardware}",
         adapter.get_info()

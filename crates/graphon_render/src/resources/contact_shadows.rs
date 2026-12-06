@@ -457,7 +457,9 @@ impl ContactShadows {
     /// Initialize render-attachment masks on graphics before encoding the
     /// compute consumer, including after resize, mode changes and arena growth.
     pub(crate) fn init_async_targets(&mut self, device: &Device, queue: &Queue) {
-        let Some(targets) = self.targets.as_mut() else { return; };
+        let Some(targets) = self.targets.as_mut() else {
+            return;
+        };
         if targets.hybrid.is_none() || targets.async_ready {
             return;
         }
@@ -487,7 +489,9 @@ impl ContactShadows {
     }
 
     pub(crate) fn async_ready(&self) -> bool {
-        self.targets.as_ref().is_some_and(|targets| targets.async_ready)
+        self.targets
+            .as_ref()
+            .is_some_and(|targets| targets.async_ready)
     }
 
     pub(crate) fn trace(ctx: &mut FrameContext) {
@@ -521,7 +525,11 @@ impl ContactShadows {
 
     pub(crate) fn trace_rt<E: ComputeEncoder>(ctx: &mut FrameContext<E>) {
         let contact = &ctx.resources.contact_shadows;
-        if let Some(queue) = contact.targets.as_ref().and_then(|targets| targets.hybrid.as_ref()) {
+        if let Some(queue) = contact
+            .targets
+            .as_ref()
+            .and_then(|targets| targets.hybrid.as_ref())
+        {
             contact.hybrid.run(ctx, queue);
         }
     }

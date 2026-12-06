@@ -1637,7 +1637,9 @@ impl Renderer {
             && self.resources.contact_shadows.async_ready()
             && std::env::var("GRAPHON_CONTACT_ASYNC").as_deref() == Ok("1")
             && ["depth_pyramid", "shadow_taa"].into_iter().all(|name| {
-                self.stages.iter().position(|stage| stage.name == name)
+                self.stages
+                    .iter()
+                    .position(|stage| stage.name == name)
                     .is_some_and(|index| plan.skips[index].is_none())
             });
 
@@ -1724,19 +1726,18 @@ impl Renderer {
                 if Some(i) == compute_range {
                     let mut renderer = self.range_encoder(gpu_active);
                     renderer.contact_async = contact_async;
-                    let (cb, report, effects) =
-                        renderer.encode_compute_range(
-                            plan,
-                            range.clone(),
-                            compute.expect("compute_range без compute queue"),
-                            queue,
-                            snapshot,
-                            target,
-                            internal_size,
-                            render_scale,
-                            scene_changed,
-                            &format!("graphon frame compute range {i}"),
-                        );
+                    let (cb, report, effects) = renderer.encode_compute_range(
+                        plan,
+                        range.clone(),
+                        compute.expect("compute_range без compute queue"),
+                        queue,
+                        snapshot,
+                        target,
+                        internal_size,
+                        render_scale,
+                        scene_changed,
+                        &format!("graphon frame compute range {i}"),
+                    );
                     // v1: у compute-пассов нет graphics query-пар, поэтому в
                     // pair_keys ничего не добавляем.
                     encoded.push(EncodedRange::Compute(cb, report, effects));

@@ -362,7 +362,11 @@ impl LiveHardwareScene {
             },
             graphon_gfx::device_has_async_compute(device),
         );
-        buffer.slice(..).get_mapped_range_mut().expect("mapped native RT map").copy_from_slice(&bytes);
+        buffer
+            .slice(..)
+            .get_mapped_range_mut()
+            .expect("mapped native RT map")
+            .copy_from_slice(&bytes);
         buffer.unmap();
         buffer
     }

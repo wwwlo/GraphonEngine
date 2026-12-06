@@ -99,7 +99,14 @@ impl ComputeEncoder for CommandEncoder {
         destination_offset: u64,
         size: u64,
     ) {
-        CommandEncoder::copy_buffer_to_buffer(self, source, source_offset, destination, destination_offset, size);
+        CommandEncoder::copy_buffer_to_buffer(
+            self,
+            source,
+            source_offset,
+            destination,
+            destination_offset,
+            size,
+        );
     }
 
     fn begin_compute_pass<'encoder>(
@@ -131,7 +138,14 @@ impl ComputeEncoder for wgpu::ComputeCommandEncoder {
         destination_offset: u64,
         size: u64,
     ) {
-        wgpu::ComputeCommandEncoder::copy_buffer_to_buffer(self, source, source_offset, destination, destination_offset, size);
+        wgpu::ComputeCommandEncoder::copy_buffer_to_buffer(
+            self,
+            source,
+            source_offset,
+            destination,
+            destination_offset,
+            size,
+        );
     }
 
     fn begin_compute_pass<'encoder>(

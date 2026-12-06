@@ -242,10 +242,12 @@ fn run_cross_queue(device: &wgpu::Device, queue: &wgpu::Queue, compute: &wgpu::C
             pass.dispatch_workgroups(1, 1, 1);
         }
         encoder.copy_buffer_to_buffer(&output, 0, &read, 0, 64);
-        compute.submit(wgpu::ComputeSubmit {
-            command_buffers: &[&encoder.finish()],
-            wait_for: &[],
-        }).expect("physical AS compute submit");
+        compute
+            .submit(wgpu::ComputeSubmit {
+                command_buffers: &[&encoder.finish()],
+                wait_for: &[],
+            })
+            .expect("physical AS compute submit");
         readbacks.push((distance, read));
     }
     compute.wait_for_idle().expect("compute idle");
@@ -262,8 +264,10 @@ fn run_cross_queue(device: &wgpu::Device, queue: &wgpu::Queue, compute: &wgpu::C
             let offset = ray * 16;
             let hit = f32::from_ne_bytes(data[offset..offset + 4].try_into().unwrap());
             let id = f32::from_ne_bytes(data[offset + 4..offset + 8].try_into().unwrap());
-            assert!((hit - distance).abs() < 1e-4 && id == 7.0,
-                "cross-queue ray {ray}: expected {distance}, got {hit}, id={id}");
+            assert!(
+                (hit - distance).abs() < 1e-4 && id == 7.0,
+                "cross-queue ray {ray}: expected {distance}, got {hit}, id={id}"
+            );
         }
         drop(data);
         read.unmap();
@@ -478,7 +482,10 @@ fn main() {
         ..Default::default()
     };
     let async_requested = std::env::var("GRAPHON_ASYNC_COMPUTE").as_deref() == Ok("1");
-    assert!(!async_requested || adapter.async_compute_supported(), "dedicated Vulkan compute family required");
+    assert!(
+        !async_requested || adapter.async_compute_supported(),
+        "dedicated Vulkan compute family required"
+    );
     let result = if async_requested {
         pollster::block_on(adapter.request_device_async_compute(&descriptor))
     } else {
@@ -487,13 +494,20 @@ fn main() {
     let (device, queue) = match result {
         Ok(pair) => pair,
         Err(error) => {
-            assert!(!async_requested, "async hardware device request failed: {error}");
+            assert!(
+                !async_requested,
+                "async hardware device request failed: {error}"
+            );
             println!("SKIP: hardware feature device request failed: {error}");
             return;
         }
     };
     run(&device, &queue);
     if async_requested {
-        run_cross_queue(&device, &queue, &device.compute_queue().expect("physical compute queue"));
+        run_cross_queue(
+            &device,
+            &queue,
+            &device.compute_queue().expect("physical compute queue"),
+        );
     }
 }
