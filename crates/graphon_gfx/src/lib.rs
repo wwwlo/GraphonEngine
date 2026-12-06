@@ -384,7 +384,21 @@ impl Gfx {
                 experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
                 ..Default::default()
             };
-            match pollster::block_on(adapter.request_device(&native_descriptor)) {
+            // Hardware ray query and dedicated compute are independent
+            // opt-ins; prefer a device with both instead of silently losing
+            // the physical compute queue when hardware RT is enabled.
+            let requested = if async_requested && async_supported {
+                match pollster::block_on(adapter.request_device_async_compute(&native_descriptor)) {
+                    Ok(pair) => Ok(pair),
+                    Err(error) => {
+                        eprintln!("native RT + async compute unavailable: {error}; trying native RT on graphics");
+                        pollster::block_on(adapter.request_device(&native_descriptor))
+                    }
+                }
+            } else {
+                pollster::block_on(adapter.request_device(&native_descriptor))
+            };
+            match requested {
                 Ok(pair) => Some(pair),
                 Err(error) => {
                     eprintln!("native RT unavailable: {error}");
