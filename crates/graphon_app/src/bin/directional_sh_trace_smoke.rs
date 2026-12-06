@@ -1228,7 +1228,7 @@ fn main() {
         });
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         rx.recv().unwrap().unwrap();
-        let data = slice.get_mapped_range();
+        let data = slice.get_mapped_range().unwrap();
         let words: Vec<_> = data
             .chunks_exact(4)
             .map(|w| u32::from_ne_bytes(w.try_into().unwrap()))
