@@ -12,12 +12,14 @@ use crate::stage::{fullscreen_draw, FrameContext};
 
 pub fn run(ctx: &mut FrameContext) {
     crate::resources::ContactShadows::trace(ctx);
-    run_after_contact_trace(ctx);
+    crate::resources::ContactShadows::resolve(ctx);
+    run_csm(ctx);
+    crate::resources::ContactShadows::combine(ctx);
 }
 
-/// On the native compute path, screen masks and RT dispatch have already
-/// been recorded in the graphics prefix and compute segment respectively.
-pub(crate) fn run_after_contact_trace(ctx: &mut FrameContext) {
+/// CSM has no dependency on the current contact RT output. On the physical
+/// compute path this is recorded in graphics_mid while compute traces rays.
+pub(crate) fn run_csm(ctx: &mut FrameContext) {
     // Стадия не гейтится тоглом shadow_taa_enabled: лайт-пасс читает историю
     // (shadow_hist), без марча и записи она замерла бы. Выключение тогла
     // поднимает вес истории frame.taa.w до 1.0 (stage.rs) — resolve пишет
@@ -28,10 +30,7 @@ pub(crate) fn run_after_contact_trace(ctx: &mut FrameContext) {
     // Крайний случай «на кадре смены нет солнца» здесь пропускается — тогда
     // история сойдётся сама за десятки кадров (вес 0.15/кадр).
     let has_sun = ctx.snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false);
-    crate::resources::ContactShadows::resolve(ctx);
     if !has_sun {
-        // The combine shader returns white without reading old CSM.
-        crate::resources::ContactShadows::combine(ctx);
         return;
     }
     let parity = (ctx.frame_index % 2) as u32;
@@ -93,6 +92,5 @@ pub(crate) fn run_after_contact_trace(ctx: &mut FrameContext) {
         wgpu::LoadOp::Clear(wgpu::Color::WHITE),
         stamp,
     );
-    // Contact shadows must not be fed back into the CSM history.
-    crate::resources::ContactShadows::combine(ctx);
+    // Contact shadows are combined later, never fed into CSM history.
 }

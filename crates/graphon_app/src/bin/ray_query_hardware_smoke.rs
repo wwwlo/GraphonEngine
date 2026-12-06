@@ -202,7 +202,9 @@ fn run_cross_queue(device: &wgpu::Device, queue: &wgpu::Queue, compute: &wgpu::C
         instance.model = Mat4::from_translation(Vec3::Y * distance);
         scene.set_instances(&[instance]).expect("async instances");
         let mut build = device.create_command_encoder(&Default::default());
-        if frame == 0 {
+        // Rebuild the same BLAS while the previous compute query can still
+        // be in flight, interleaved with cheaper TLAS-only updates.
+        if frame % 3 == 0 {
             scene.encode_build(&mut build);
         } else {
             scene.encode_tlas(&mut build);

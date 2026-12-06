@@ -84,8 +84,14 @@ impl RangeEncoder<'_> {
             }
             let started = Instant::now();
             if self.contact_async && stage.name == "shadow_taa" {
-                crate::passes::shadow_taa::run_after_contact_trace(&mut ctx);
+                crate::passes::shadow_taa::run_csm(&mut ctx);
             } else {
+                if self.contact_async && stage.name == "deferred_light" {
+                    // Join on the shared per-ray visibility before filtering.
+                    // Keep CSM and other independent mid passes off this CB.
+                    crate::resources::ContactShadows::resolve(&mut ctx);
+                    crate::resources::ContactShadows::combine(&mut ctx);
+                }
                 (stage.run)(&mut ctx);
                 if self.contact_async && stage.name == "depth_pyramid" {
                     crate::resources::ContactShadows::trace_screen(&mut ctx);
@@ -1636,7 +1642,7 @@ impl Renderer {
         let contact_async = compute_range.is_some()
             && self.resources.contact_shadows.async_ready()
             && std::env::var("GRAPHON_CONTACT_ASYNC").as_deref() == Ok("1")
-            && ["depth_pyramid", "shadow_taa"].into_iter().all(|name| {
+            && ["depth_pyramid", "shadow_taa", "deferred_light"].into_iter().all(|name| {
                 self.stages
                     .iter()
                     .position(|stage| stage.name == name)
