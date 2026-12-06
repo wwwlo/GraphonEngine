@@ -43,7 +43,7 @@ pub(crate) fn prepare(
             continue;
         }
         current.insert(key, weights.to_vec());
-        let active = morph.deltas.iter().enumerate().any(|(i, _)| {
+        let active = morph.names.iter().enumerate().any(|(i, _)| {
             weights.get(i).copied().unwrap_or(0.0) != 0.0
                 || old.get(i).copied().unwrap_or(0.0) != 0.0
         });
@@ -52,18 +52,30 @@ pub(crate) fn prepare(
         }
         let vertices = asset.cpu.vertices.len();
         let mut rows = vec![Vec::<[f32; 4]>::new(); vertices];
-        for (target, deltas) in morph.deltas.iter().enumerate() {
-            let w = weights.get(target).copied().unwrap_or(0.0);
-            let prev = old.get(target).copied().unwrap_or(0.0);
-            if w == 0.0 && prev == 0.0 {
-                continue;
-            }
-            for &(index, delta) in deltas {
-                if delta.iter().any(|d| !d.is_finite()) {
+        for (channel, targets) in [
+            &morph.deltas,
+            &morph.normal_deltas,
+            &morph.tangent_deltas,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (target, deltas) in targets.iter().enumerate() {
+                let w = weights.get(target).copied().unwrap_or(0.0);
+                let prev = old.get(target).copied().unwrap_or(0.0);
+                if w == 0.0 && prev == 0.0 {
                     continue;
                 }
-                if let Some(row) = rows.get_mut(index as usize) {
-                    row.extend([[delta[0], delta[1], delta[2], w], [prev, 0.0, 0.0, 0.0]]);
+                for &(index, delta) in deltas {
+                    if delta.iter().any(|d| !d.is_finite()) {
+                        continue;
+                    }
+                    if let Some(row) = rows.get_mut(index as usize) {
+                        row.extend([
+                            [delta[0], delta[1], delta[2], w],
+                            [prev, channel as f32, 0.0, 0.0],
+                        ]);
+                    }
                 }
             }
         }

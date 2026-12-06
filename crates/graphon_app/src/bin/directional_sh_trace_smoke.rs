@@ -1112,6 +1112,7 @@ fn main() {
             morphs: Some(std::sync::Arc::new(graphon_render::mesh::MorphTargets {
                 names: vec!["translate".into()],
                 deltas: vec![deltas],
+                ..Default::default()
             })),
             bvh: None,
             surfaces: vec![],

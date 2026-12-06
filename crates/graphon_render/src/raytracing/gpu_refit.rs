@@ -35,18 +35,28 @@ impl GpuSkinJobs {
             // CSR adjacency: one invocation owns one vertex, so no float atomics
             // or races between targets. Multiplication and accumulation stay on GPU.
             let mut rows = vec![Vec::<[u32; 4]>::new(); vertices];
-            for (deltas, &weight) in morphs.deltas.iter().zip(weights) {
-                if weight == 0.0 {
-                    continue;
-                }
-                for &(vertex, delta) in deltas {
-                    if let Some(row) = rows.get_mut(vertex as usize) {
-                        row.push([
-                            delta[0].to_bits(),
-                            delta[1].to_bits(),
-                            delta[2].to_bits(),
-                            weight.to_bits(),
-                        ]);
+            for (channel, deltas) in [
+                &morphs.deltas,
+                &morphs.normal_deltas,
+                &morphs.tangent_deltas,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                for (deltas, &weight) in deltas.iter().zip(weights) {
+                    if weight == 0.0 {
+                        continue;
+                    }
+                    for &(vertex, delta) in deltas {
+                        if let Some(row) = rows.get_mut(vertex as usize) {
+                            row.push([
+                                delta[0].to_bits(),
+                                delta[1].to_bits(),
+                                delta[2].to_bits(),
+                                weight.to_bits(),
+                            ]);
+                            row.push([channel as u32, 0, 0, 0]);
+                        }
                     }
                 }
             }
@@ -54,7 +64,7 @@ impl GpuSkinJobs {
             let table = self.data.len();
             self.data.resize(table + vertices, [0; 4]);
             for (i, row) in rows.into_iter().enumerate() {
-                self.data[table + i] = [(self.data.len() - offset) as u32, row.len() as u32, 0, 0];
+                self.data[table + i] = [(self.data.len() - offset) as u32, (row.len() / 2) as u32, 0, 0];
                 self.data.extend(row);
             }
         }

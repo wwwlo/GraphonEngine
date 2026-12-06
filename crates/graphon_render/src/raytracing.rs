@@ -826,12 +826,11 @@ impl RaySceneCache {
                 }
                 if let Some(morphs) = &asset.morphs {
                     slots += cpu.vertices.len() as u64
-                        + morphs
-                            .deltas
-                            .iter()
-                            .zip(&inst.morph_weights)
+                        + [&morphs.deltas, &morphs.normal_deltas, &morphs.tangent_deltas]
+                            .into_iter()
+                            .flat_map(|channel| channel.iter().zip(&inst.morph_weights))
                             .filter(|(_, w)| **w != 0.0)
-                            .map(|(d, _)| d.len() as u64)
+                            .map(|(d, _)| 2 * d.len() as u64)
                             .sum::<u64>();
                 }
                 if slots > limit {

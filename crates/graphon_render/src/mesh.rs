@@ -149,16 +149,16 @@ impl SkinAsset {
     }
 }
 
-/// Морф-таргеты (этап 16g): разреженные дельты позиций по вершинам меша
-/// (MORPH_TARGET_POSITION glTF; дельты нормалей/тангентов движок не читает
-/// — вершинный формат фиксирован). Имена — «morph_N», если glTF не дал
-/// своих (targetNames).
+/// Sparse glTF position, normal and tangent deltas. Tangent handedness
+/// is inherited from the base vertex (glTF morph tangents are VEC3).
 #[derive(Clone, Debug, Default)]
 pub struct MorphTargets {
     pub names: Vec<String>,
     /// По морфу: (индекс вершины, дельта позиции) — нулевые дельты
     /// отброшены при импорте.
     pub deltas: Vec<Vec<(u32, [f32; 3])>>,
+    pub normal_deltas: Vec<Vec<(u32, [f32; 3])>>,
+    pub tangent_deltas: Vec<Vec<(u32, [f32; 3])>>,
 }
 
 impl MorphTargets {
@@ -166,18 +166,21 @@ impl MorphTargets {
     /// вне диапазона (битые дельты) пропускаются.
     pub fn apply(&self, base: &CpuMesh, weights: &[f32]) -> CpuMesh {
         let mut out = base.clone();
-        for (mi, w) in weights.iter().enumerate() {
-            let Some(deltas) = self.deltas.get(mi) else {
-                break;
-            };
-            if *w == 0.0 {
-                continue;
-            }
-            for &(vi, d) in deltas {
-                if let Some(v) = out.vertices.get_mut(vi as usize) {
-                    v[0] += w * d[0];
-                    v[1] += w * d[1];
-                    v[2] += w * d[2];
+        for (channel, offset) in [
+            (&self.deltas, 0),
+            (&self.normal_deltas, 3),
+            (&self.tangent_deltas, 8),
+        ] {
+            for (deltas, &weight) in channel.iter().zip(weights) {
+                if weight == 0.0 {
+                    continue;
+                }
+                for &(vertex, delta) in deltas {
+                    if let Some(v) = out.vertices.get_mut(vertex as usize) {
+                        for i in 0..3 {
+                            v[offset + i] += weight * delta[i];
+                        }
+                    }
                 }
             }
         }

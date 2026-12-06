@@ -189,8 +189,8 @@ fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi
     // маркеры = бит-в-бит прежняя геометрия.
     var vs_pos = morph_position(object,vi,in.pos,false);
     let morph_motion = morph_position(object,vi,in.pos,true)-vs_pos;
-    var vs_nrm = in.normal;
-    var vs_tan = in.tangent.xyz;
+    var vs_nrm = morph_normal(object,vi,in.normal);
+    var vs_tan = morph_tangent(object,vi,in.tangent.xyz);
     
     let world = object.model * vec4f(vs_pos, 1.0);
     var out: VsOutGBuffer;
@@ -224,8 +224,8 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(vert
     let base = u32(object.info.y);
     let skin = skin_matrix(base, in.joints, in.weights);
     var vs_pos = (skin * vec4f(morph_position(object,vi,in.pos,false), 1.0)).xyz;
-    var vs_nrm = (skin * vec4f(in.normal, 0.0)).xyz;
-    var vs_tan = (skin * vec4f(in.tangent.xyz, 0.0)).xyz;
+    var vs_nrm = (skin * vec4f(morph_normal(object,vi,in.normal), 0.0)).xyz;
+    var vs_tan = (skin * vec4f(morph_tangent(object,vi,in.tangent.xyz), 0.0)).xyz;
     let prev_pos = (prev_skin_matrix(base, in.joints, in.weights) * vec4f(morph_position(object,vi,in.pos,true), 1.0)).xyz;
     
     let world = object.model * vec4f(vs_pos, 1.0);

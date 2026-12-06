@@ -231,3 +231,14 @@ remain available when scratch capacity is exceeded. The TLAS subtree
 reduction is O(N log N) work for balanced trees; large-scene performance
 and GPU regression tests must be confirmed before changing the default.
 The direct GPU query fixture includes the new TLAS build job.
+
+## Morph normal/tangent channels
+
+The optional MRPH extension NT01 stores sparse normal and tangent deltas
+alongside position deltas. glTF import preserves all three channels. CPU
+reference application, triangle deformation compute and raster vertex
+shaders consume weighted deltas before skinning. The base tangent handedness
+is retained. Existing position-only MRPH files remain readable. The GEM
+round-trip and RT query fixtures cover the added channels. GPU/compile
+validation is pending; arbitrary custom vertex code and tessellation are
+not addressed by the morph channel extension.

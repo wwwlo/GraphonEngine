@@ -57,7 +57,7 @@ fn vs_override(in: VsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index
     var out: OverrideVertex;
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
-    out.normal = normalize((object.normal_mat * vec4f(in.normal, 0.0)).xyz);
+    out.normal = normalize((object.normal_mat * vec4f(morph_normal(object,vi,in.normal), 0.0)).xyz);
     out.obj = oi;
     out.uv = in.uv;
     out.local = in.pos;
@@ -75,7 +75,7 @@ fn vs_override_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(
     var out: OverrideVertex;
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
-    out.normal = normalize((object.normal_mat * (skin * vec4f(in.normal, 0.0))).xyz);
+    out.normal = normalize((object.normal_mat * (skin * vec4f(morph_normal(object,vi,in.normal), 0.0))).xyz);
     out.obj = oi;
     out.uv = in.uv;
     out.local = in.pos;

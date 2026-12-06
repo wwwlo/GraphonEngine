@@ -967,40 +967,52 @@ fn pick_mesh<'a>(
     }
 }
 
-/// Морф-таргеты примитивов меша (этап 16g): только дельты позиций
-/// (MORPH_TARGET_POSITION), сплющенные в разреженные списки по вершинам
-/// единого массива (`bases` — стартовые смещения вершин примитивов).
-/// Нормальные/тангентные дельты glTF движок не читает (вершинный формат
-/// фиксирован). None — у меша нет морфов.
+/// Flatten glTF morph channels into sparse lists using primitive vertex bases.
 fn collect_morphs(
     path: &str,
     mesh: &gltf::Mesh,
     buffers: &[gltf::buffer::Data],
     bases: &[u32],
 ) -> Option<MorphTargets> {
-    let mut deltas: Vec<Vec<(u32, [f32; 3])>> = Vec::new();
+    let mut morphs = MorphTargets::default();
     for (pi, primitive) in mesh.primitives().enumerate() {
         let base = bases.get(pi).copied().unwrap_or(0);
         let reader = primitive.reader(|buffer| buffers.get(buffer.index()).map(|d| d.0.as_slice()));
-        for (ti, (pos, _normals, _tangents)) in reader.read_morph_targets().enumerate() {
-            if deltas.len() <= ti {
-                deltas.push(Vec::new());
+        for (ti, (pos, normals, tangents)) in reader.read_morph_targets().enumerate() {
+            if morphs.deltas.len() <= ti {
+                morphs.deltas.resize_with(ti + 1, Vec::new);
+                morphs.normal_deltas.resize_with(ti + 1, Vec::new);
+                morphs.tangent_deltas.resize_with(ti + 1, Vec::new);
             }
-            let Some(iter) = pos else { continue };
-            for (i, d) in iter.enumerate() {
-                if d == [0.0, 0.0, 0.0] {
-                    continue; // разреженное хранение: нулевые дельты не пишем
-                }
-                deltas[ti].push((base + i as u32, d));
+            if let Some(iter) = pos {
+                morphs.deltas[ti].extend(
+                    iter.enumerate()
+                        .filter(|(_, d)| *d != [0.0; 3])
+                        .map(|(i, d)| (base + i as u32, d)),
+                );
+            }
+            if let Some(iter) = normals {
+                morphs.normal_deltas[ti].extend(
+                    iter.enumerate()
+                        .filter(|(_, d)| *d != [0.0; 3])
+                        .map(|(i, d)| (base + i as u32, d)),
+                );
+            }
+            if let Some(iter) = tangents {
+                morphs.tangent_deltas[ti].extend(
+                    iter.enumerate()
+                        .filter(|(_, d)| *d != [0.0; 3])
+                        .map(|(i, d)| (base + i as u32, d)),
+                );
             }
         }
     }
-    if deltas.is_empty() {
+    if morphs.deltas.is_empty() {
         return None;
     }
-    let names: Vec<String> = (0..deltas.len()).map(|i| format!("morph_{i}")).collect();
-    log::info!("glTF {path}: морф-таргетов {}", deltas.len());
-    Some(MorphTargets { names, deltas })
+    morphs.names = (0..morphs.deltas.len()).map(|i| format!("morph_{i}")).collect();
+    log::info!("glTF {path}: морф-таргетов {}", morphs.deltas.len());
+    Some(morphs)
 }
 
 /// Загрузка меша из glTF-файла. `name = None` — первый меш файла.

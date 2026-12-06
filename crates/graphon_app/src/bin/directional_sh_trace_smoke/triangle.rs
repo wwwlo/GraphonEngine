@@ -8,7 +8,7 @@ use graphon_render::{
 use wgpu::{util::DeviceExt, Device, Queue};
 
 const TEST: &str = r#"
-@group(1) @binding(10) var<storage, read_write> results: array<vec4f, 22>;
+@group(1) @binding(10) var<storage, read_write> results: array<vec4f, 23>;
 @compute @workgroup_size(1)
 fn test_triangles() {
     let up = vec3f(0.0,1.0,0.0);
@@ -66,6 +66,7 @@ fn test_triangles() {
     let pose0=trace_surface(rt_ray(vec3f(35.0,0.0,0.0),up,10.0,RT_GEOMETRY_MASK));
     let pose1=trace_surface(rt_ray(vec3f(40.0,0.0,0.0),up,10.0,RT_GEOMETRY_MASK));
     results[19]=vec4f(pose0.t,pose1.t,f32(pose0.object_id.x),f32(pose1.object_id.x));
+    results[22]=vec4f(abs(dot(pose0.normal,pose0.geometric_normal)),abs(pose0.normal.x),abs(dot(pose1.normal,pose1.geometric_normal)),abs(pose1.normal.x));
     let cone=Ray(ro,up,0.0,20.0,RT_GEOMETRY_MASK,0.125,0.0625);
     let identity=mat4x4f(vec4f(1,0,0,0),vec4f(0,1,0,0),vec4f(0,0,1,0),vec4f(0,0,0,1));
     let uv0=vec2f(0.0); let uv1=vec2f(1.0,0.0); let uv2=vec2f(0.0,1.0);
@@ -206,6 +207,8 @@ fn posed_fixture_mesh(snapshot: &mut RenderSnapshot) -> MeshId {
     let morphs = Arc::new(MorphTargets {
         names: vec!["raise".into()],
         deltas: vec![(0..count as u32).map(|i| (i, [0.0, 1.0, 0.0])).collect()],
+        normal_deltas: vec![(0..count as u32).map(|i| (i, [1.0, 0.0, 0.0])).collect()],
+        tangent_deltas: vec![(0..count as u32).map(|i| (i, [0.0, 0.0, 1.0])).collect()],
     });
     let mesh = Arc::make_mut(&mut snapshot.meshes).push_full(
         "RT posed plane".into(),
@@ -442,7 +445,7 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
         compilation_options: Default::default(),
         cache: None,
     });
-    const SIZE: u64 = 22 * 16;
+    const SIZE: u64 = 23 * 16;
     let out = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("triangle query results"),
         size: SIZE,
@@ -577,6 +580,7 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
         [3.5, 5.0, 105.0, 106.0],
         [0.5, 0.5, 7.0, 0.0],
         [2.0, 1.0, 1.0, 1.0],
+        [0.8944272, 0.4472136, 1.0, 0.0],
     ];
     for (i, (lane, want)) in mapped.chunks_exact(16).zip(expected).enumerate() {
         let actual: Vec<f32> = lane
@@ -593,5 +597,5 @@ pub(super) fn fixture(device: &Device, queue: &Queue, mut snapshot: RenderSnapsh
     }
     drop(mapped);
     read.unmap();
-    println!("Triangle BLAS/TLAS GPU: 22/22 PASS (GPU bounds refit, range, transforms, alpha, sections, shared edges, graph normals/custom lighting, skin/morph, cone LOD)");
+    println!("Triangle BLAS/TLAS GPU: 23/23 PASS (GPU bounds refit, range, transforms, alpha, sections, shared edges, graph normals/custom lighting, skin/morph, cone LOD)");
 }

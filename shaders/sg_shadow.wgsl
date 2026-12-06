@@ -207,8 +207,8 @@ fn vs_sg_shadow(
     // (объектное пространство, до model-трансформа) — смещённая геометрия
     // отбрасывает смещённую тень.
     var vs_pos = morph_position(object,vi,in.pos,false);
-    var vs_nrm = in.normal;
-    var vs_tan = in.tangent.xyz;
+    var vs_nrm = morph_normal(object,vi,in.normal);
+    var vs_tan = morph_tangent(object,vi,in.tangent.xyz);
     //%SG_VS_BEGIN%
     //%SG_VS_END%
     let world = object.model * vec4f(vs_pos, 1.0);
@@ -240,8 +240,8 @@ fn vs_sg_shadow_skinned(
     let base = u32(object.info.y);
     let skin = sg_skin_matrix(base, in.joints, in.weights);
     var vs_pos = (skin * vec4f(morph_position(object,vi,in.pos,false), 1.0)).xyz;
-    var vs_nrm = (skin * vec4f(in.normal, 0.0)).xyz;
-    var vs_tan = (skin * vec4f(in.tangent.xyz, 0.0)).xyz;
+    var vs_nrm = (skin * vec4f(morph_normal(object,vi,in.normal), 0.0)).xyz;
+    var vs_tan = (skin * vec4f(morph_tangent(object,vi,in.tangent.xyz), 0.0)).xyz;
     //%SG_VS_BEGIN%
     //%SG_VS_END%
     let world = object.model * vec4f(vs_pos, 1.0);
@@ -280,8 +280,8 @@ fn vs_sg_point_shadow(
     let oi = cull[ii];
     let object = instances[oi];
     var vs_pos = morph_position(object,vi,in.pos,false);
-    var vs_nrm = in.normal;
-    var vs_tan = in.tangent.xyz;
+    var vs_nrm = morph_normal(object,vi,in.normal);
+    var vs_tan = morph_tangent(object,vi,in.tangent.xyz);
     //%SG_VS_BEGIN%
     //%SG_VS_END%
     let world_node = object.model * vec4f(vs_pos, 1.0);
@@ -312,8 +312,8 @@ fn vs_sg_point_shadow_skinned(
     let base = u32(object.info.y);
     let skin = sg_skin_matrix(base, in.joints, in.weights);
     var vs_pos = (skin * vec4f(morph_position(object,vi,in.pos,false), 1.0)).xyz;
-    var vs_nrm = (skin * vec4f(in.normal, 0.0)).xyz;
-    var vs_tan = (skin * vec4f(in.tangent.xyz, 0.0)).xyz;
+    var vs_nrm = (skin * vec4f(morph_normal(object,vi,in.normal), 0.0)).xyz;
+    var vs_tan = (skin * vec4f(morph_tangent(object,vi,in.tangent.xyz), 0.0)).xyz;
     //%SG_VS_BEGIN%
     //%SG_VS_END%
     let world_node = object.model * vec4f(vs_pos, 1.0);

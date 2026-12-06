@@ -514,17 +514,37 @@ fn write_blocks(w: &mut BinWriter, blocks: &[PreparedBlock]) {
 fn morphs_payload(morphs: &MorphTargets) -> Result<Vec<u8>, String> {
     let mut w = BinWriter::new();
     w.u32(morphs.names.len() as u32);
-    for (name, deltas) in morphs.names.iter().zip(&morphs.deltas) {
+    for (i, name) in morphs.names.iter().enumerate() {
         w.str(name);
-        w.u32(deltas.len() as u32);
-        for &(vi, d) in deltas {
-            w.u32(vi);
-            w.f32(d[0]);
-            w.f32(d[1]);
-            w.f32(d[2]);
+        write_morph_channel(&mut w, morphs.deltas.get(i).map(Vec::as_slice).unwrap_or(&[]));
+    }
+    // Append an optional extension; existing MRPH position-only files remain readable.
+    if morphs.normal_deltas.iter().any(|d| !d.is_empty())
+        || morphs.tangent_deltas.iter().any(|d| !d.is_empty())
+    {
+        w.u32(fourcc(b"NT01"));
+        for i in 0..morphs.names.len() {
+            write_morph_channel(
+                &mut w,
+                morphs.normal_deltas.get(i).map(Vec::as_slice).unwrap_or(&[]),
+            );
+            write_morph_channel(
+                &mut w,
+                morphs.tangent_deltas.get(i).map(Vec::as_slice).unwrap_or(&[]),
+            );
         }
     }
     Ok(w.out)
+}
+
+fn write_morph_channel(w: &mut BinWriter, deltas: &[(u32, [f32; 3])]) {
+    w.u32(deltas.len() as u32);
+    for &(vi, d) in deltas {
+        w.u32(vi);
+        w.f32(d[0]);
+        w.f32(d[1]);
+        w.f32(d[2]);
+    }
 }
 
 /// Payload блока SURF (41a): u32 count; × (str name, u32 first, u32 count).
@@ -756,7 +776,13 @@ pub fn write_mesh_bytes_full(
         }
     }
     if let Some(m) = morphs {
-        for (mi, deltas) in m.deltas.iter().enumerate() {
+        for (mi, deltas) in m
+            .deltas
+            .iter()
+            .enumerate()
+            .chain(m.normal_deltas.iter().enumerate())
+            .chain(m.tangent_deltas.iter().enumerate())
+        {
             for &(vi, _) in deltas {
                 if vi as usize >= cpu.vertices.len() {
                     return Err(format!(
@@ -1940,7 +1966,36 @@ fn parse_morphs(payload: &[u8]) -> Result<MorphTargets, String> {
         }
         deltas.push(d);
     }
-    Ok(MorphTargets { names, deltas })
+    let mut normal_deltas = Vec::new();
+    let mut tangent_deltas = Vec::new();
+    if r.pos < payload.len() {
+        if r.u32()? != fourcc(b"NT01") {
+            return Err("gem: unknown MRPH extension".into());
+        }
+        for _ in 0..count {
+            normal_deltas.push(read_morph_channel(&mut r)?);
+            tangent_deltas.push(read_morph_channel(&mut r)?);
+        }
+        if r.pos != payload.len() {
+            return Err("gem: trailing MRPH data".into());
+        }
+    }
+    Ok(MorphTargets {
+        names,
+        deltas,
+        normal_deltas,
+        tangent_deltas,
+    })
+}
+
+fn read_morph_channel(r: &mut BinReader<'_>) -> Result<Vec<(u32, [f32; 3])>, String> {
+    let count = r.u32()? as usize;
+    if count > (r.data.len() - r.pos) / 16 {
+        return Err("gem: truncated morph channel".into());
+    }
+    (0..count)
+        .map(|_| Ok((r.u32()?, [r.f32()?, r.f32()?, r.f32()?])))
+        .collect()
 }
 
 /// Читает `.gem` с диска.
@@ -3738,16 +3793,23 @@ mod tests {
                 vec![(0, [0.0, 1.0, 0.0]), (2, [0.5, 0.0, 0.0])],
                 vec![(0, [0.0, -2.0, 0.0])],
             ],
+            normal_deltas: vec![vec![(0, [0.25, 0.0, 0.0])], vec![]],
+            tangent_deltas: vec![vec![(0, [0.0, 0.5, 0.0])], vec![]],
         };
         let bytes = write_mesh_bytes("m", &cpu, &[], None, Some(&morphs)).unwrap();
         let read = read_mesh_bytes(&bytes).unwrap();
         let m = read.morphs.expect("морфы прочитаны");
         assert_eq!(m.names, morphs.names);
         assert_eq!(m.deltas, morphs.deltas);
+        assert_eq!(m.normal_deltas, morphs.normal_deltas);
+        assert_eq!(m.tangent_deltas, morphs.tangent_deltas);
 
         // Применение: вес 1 первого морфа поднимает вершину 0.
         let spiked = m.apply(&cpu, &[1.0, 0.0]);
         assert!((spiked.vertices[0][1] - (cpu.vertices[0][1] + 1.0)).abs() < 1e-6);
+        assert!((spiked.vertices[0][3] - (cpu.vertices[0][3] + 0.25)).abs() < 1e-3);
+        assert!((spiked.vertices[0][9] - (cpu.vertices[0][9] + 0.5)).abs() < 1e-3);
+        assert_eq!(spiked.vertices[0][11], cpu.vertices[0][11]);
         // Веса короче списка — остальные нулевые; вершина 2 сдвинута.
         let both = m.apply(&cpu, &[0.5]);
         assert!((both.vertices[2][0] - (cpu.vertices[2][0] + 0.25)).abs() < 1e-6);
@@ -3761,6 +3823,7 @@ mod tests {
         let morphs = MorphTargets {
             names: vec!["битый".into()],
             deltas: vec![vec![(999_999, [0.0, 1.0, 0.0])]],
+            ..Default::default()
         };
         let err = write_mesh_bytes("m", &cpu, &[], None, Some(&morphs)).unwrap_err();
         assert!(err.contains("999999"), "{err}");

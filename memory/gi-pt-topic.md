@@ -69,3 +69,6 @@ metadata:
 - GRAPHON_RTAO=1 opt-in software triangle AO with four rays and existing GTAO filters. Five RT debug modes (TLAS/BLAS heatmaps, triangle tests, TLAS/BLAS bounds), nine RT profiler CSV counters.
 - Live hardware material-aware integration and vertex displacement/tessellation remain open. No new performance claims.
 - Validation: 841 renderer tests passed, 4 ignored; profiler CSV test passed; GPU query 22/22, raster morph parity 1713 changed pixels and zero mismatch, RTAO PASS, 5/5 RT debug modes, APV volume smoke exit 0, full directional SH/SSR/PT smoke PASS. No separate full proxy smoke in this continuation.
+
+### Morph normal and tangent extension
+- glTF and optional NT01 MRPH suffix preserve sparse normal/tangent deltas; CPU reference, raster morph attribute helper, and GPU RT deformation consume the same channels before skinning. Legacy MRPH position-only files remain readable. GEM round-trip and RT query assertions added; not compiled or GPU-tested because the Windows device is offline. Custom vertex code, tessellation, live native hardware and timings remain open.

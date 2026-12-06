@@ -72,16 +72,27 @@ fn skin_vertices(@builtin(workgroup_id) group:vec3u,
     if (v<job.z) {
         let dst=job.x+job.y+v*4u;
         var p=arena[dst];
-        let n=arena[dst+1u];
-        let t=arena[dst+2u];
+        var n=arena[dst+1u];
+        var t=arena[dst+2u];
         if (header.y!=0u) {
             let row=skin_data[header.y+v];
-            var delta=vec3f(0.0);
+            var dp=vec3f(0.0);
+            var dn=vec3f(0.0);
+            var dt=vec3f(0.0);
             for (var k=0u;k<row.y;k+=1u) {
-                let entry=bitcast<vec4f>(skin_data[row.x+k]);
-                delta+=entry.xyz*entry.w;
+                let entry=bitcast<vec4f>(skin_data[row.x+2u*k]);
+                let channel=skin_data[row.x+2u*k+1u].x;
+                let delta=entry.xyz*entry.w;
+                switch channel {
+                    case 0u: { dp+=delta; }
+                    case 1u: { dn+=delta; }
+                    case 2u: { dt+=delta; }
+                    default: {}
+                }
             }
-            p=vec4f(p.xyz+delta,p.w);
+            p=vec4f(p.xyz+dp,p.w);
+            n=vec4f(n.xyz+dn,n.w);
+            t=vec4f(t.xyz+dt,t.w);
         }
         if (palette!=0u) {
             let j=skin_data[job.w+1u+v*2u];
@@ -89,9 +100,11 @@ fn skin_vertices(@builtin(workgroup_id) group:vec3u,
             let m=skin_joint(palette,j.x)*w.x+skin_joint(palette,j.y)*w.y+
                   skin_joint(palette,j.z)*w.z+skin_joint(palette,j.w)*w.w;
             p=vec4f((m*vec4f(p.xyz,1.0)).xyz,p.w);
-            arena[dst+1u]=vec4f((m*vec4f(n.xyz,0.0)).xyz,n.w);
-            arena[dst+2u]=vec4f((m*vec4f(t.xyz,0.0)).xyz,t.w);
+            n=vec4f((m*vec4f(n.xyz,0.0)).xyz,n.w);
+            t=vec4f((m*vec4f(t.xyz,0.0)).xyz,t.w);
         }
         arena[dst]=p;
+        arena[dst+1u]=n;
+        arena[dst+2u]=t;
     }
 }
