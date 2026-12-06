@@ -7,5 +7,10 @@ fn copy_positions(@builtin(global_invocation_id) id: vec3u,
                   @builtin(num_workgroups) grid: vec3u) {
     let v=id.x+id.y*grid.x*64u;
     if(v>=job.z){return;}
-    positions[v]=vec4f(arena[job.x+job.y+v*4u].xyz,1.0);
+    let position = arena[job.x+job.y+v*4u].xyz;
+    // NaN coordinates mark Vulkan triangles inactive; UPDATE cannot change
+    // active/inactive status. Keep malformed input finite in native RT.
+    let exponent = bitcast<vec3u>(position) & vec3u(0x7f800000u);
+    let finite = all(exponent != vec3u(0x7f800000u));
+    positions[v] = vec4f(select(vec3f(0.0), position, finite), 1.0);
 }

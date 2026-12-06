@@ -1158,6 +1158,7 @@ impl CommandEncoder {
             );
         }
 
+        let queue_kind = cmd_buf_data.encoder.kind;
         for command in commands {
             if matches!(
                 command,
@@ -1172,6 +1173,7 @@ impl CommandEncoder {
                 // documentation of [`EncodingState`].
                 let mut state = EncodingState {
                     device,
+                    queue_kind,
                     raw_encoder: &mut cmd_buf_data.encoder,
                     tracker: &mut cmd_buf_data.trackers,
                     buffer_memory_init_actions: &mut cmd_buf_data.buffer_memory_init_actions,
@@ -1264,6 +1266,7 @@ impl CommandEncoder {
                 let raw_encoder = cmd_buf_data.encoder.open_if_closed()?;
                 let mut state = EncodingState {
                     device,
+                    queue_kind,
                     raw_encoder,
                     tracker: &mut cmd_buf_data.trackers,
                     buffer_memory_init_actions: &mut cmd_buf_data.buffer_memory_init_actions,

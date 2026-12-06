@@ -9,7 +9,9 @@ use wgt::{math::align_to, BufferUsages, BufferUses, Features};
 
 use crate::{
     command::encoder::EncodingState,
-    ray_tracing::{AsAction, AsBuild, TlasBuild, ValidateAsActionsError},
+    ray_tracing::{
+        AsAction, AsBuild, RefitRecord, RefitRecords, TlasBuild, ValidateAsActionsError,
+    },
     resource::InvalidResourceError,
 };
 use crate::{command::EncoderStateError, device::resource::CommandIndices};
@@ -36,12 +38,14 @@ struct BlasStore<'a> {
     blas: Arc<Blas>,
     entries: hal::AccelerationStructureEntries<'a, dyn hal::DynBuffer>,
     scratch_buffer_offset: u64,
+    update: bool,
 }
 
 struct UnsafeTlasStore<'a> {
     tlas: Arc<Tlas>,
     entries: hal::AccelerationStructureEntries<'a, dyn hal::DynBuffer>,
     scratch_buffer_offset: u64,
+    update: bool,
 }
 
 struct TlasStore<'a> {
@@ -82,11 +86,17 @@ impl Global {
 
                 for blas in blas_ids {
                     let blas = hub.blas_s.get(*blas).get()?;
+                    build_command
+                        .refits
+                        .insert(RefitRecord::raw_blas(blas.clone()));
                     build_command.blas_s_built.push(blas);
                 }
 
                 for tlas in tlas_ids {
                     let tlas = hub.tlas_s.get(*tlas).get()?;
+                    build_command
+                        .refits
+                        .insert(RefitRecord::raw_tlas(tlas.clone()));
                     build_command.tlas_s_built.push(TlasBuild {
                         tlas,
                         dependencies: Vec::new(),
@@ -221,12 +231,6 @@ pub(crate) fn build_acceleration_structures(
         let tlas = &package.tlas;
         state.tracker.tlas_s.insert_single(tlas.clone());
 
-        let scratch_buffer_offset = scratch_buffer_tlas_size;
-        scratch_buffer_tlas_size = scratch_buffer_tlas_size.saturating_add(align_to(
-            tlas.size_info.build_scratch_size,
-            u64::from(state.device.alignments.ray_tracing_scratch_buffer_alignment),
-        ));
-
         let first_byte_index = instance_buffer_staging_source.len();
 
         let mut dependencies = Vec::new();
@@ -271,10 +275,30 @@ pub(crate) fn build_acceleration_structures(
             dependencies.push(blas.clone());
         }
 
+        let refit = RefitRecord::tlas(
+            tlas.clone(),
+            &dependencies,
+            state.queue_kind,
+            state.as_actions,
+        );
+        let update = refit.update;
+        if !build_command.refits.insert(refit) {
+            return Err(
+                BuildAccelerationStructureError::DuplicateAccelerationStructureBuild(
+                    tlas.error_ident(),
+                ),
+            );
+        }
         build_command.tlas_s_built.push(TlasBuild {
             tlas: tlas.clone(),
             dependencies,
         });
+
+        let scratch_buffer_offset = scratch_buffer_tlas_size;
+        scratch_buffer_tlas_size = scratch_buffer_tlas_size.saturating_add(align_to(
+            scratch_bytes(&tlas.size_info, update),
+            u64::from(state.device.alignments.ray_tracing_scratch_buffer_alignment),
+        ));
 
         if instance_count > tlas.max_instance_count {
             return Err(BuildAccelerationStructureError::TlasInstanceCountExceeded(
@@ -295,6 +319,7 @@ pub(crate) fn build_acceleration_structures(
                     },
                 ),
                 scratch_buffer_offset,
+                update,
             },
             range: first_byte_index..instance_buffer_staging_source.len(),
         });
@@ -311,7 +336,7 @@ pub(crate) fn build_acceleration_structures(
         return Err(crate::device::DeviceError::OutOfMemory.into());
     }
 
-    let scratch_buffer = ScratchBuffer::new(state.device, scratch_size)?;
+    let scratch_buffer = ScratchBuffer::new(state.device, scratch_size, state.queue_kind)?;
 
     let scratch_buffer_barrier = hal::BufferBarrier::<dyn hal::DynBuffer> {
         buffer: scratch_buffer.raw(),
@@ -329,19 +354,18 @@ pub(crate) fn build_acceleration_structures(
                 ref tlas,
                 ref entries,
                 ref scratch_buffer_offset,
+                update,
             },
         ..
     } in &tlas_storage
     {
-        if tlas.update_mode == wgt::AccelerationStructureUpdateMode::PreferUpdate {
-            log::warn!("build_acceleration_structures called with PreferUpdate, but only rebuild is implemented");
-        }
+        let raw = tlas.try_raw(state.snatch_guard)?;
         tlas_descriptors.push(hal::BuildAccelerationStructureDescriptor {
             entries,
-            mode: hal::AccelerationStructureBuildMode::Build,
+            mode: build_mode(update),
             flags: tlas.flags,
-            source_acceleration_structure: None,
-            destination_acceleration_structure: tlas.try_raw(state.snatch_guard)?,
+            source_acceleration_structure: update.then_some(raw),
+            destination_acceleration_structure: raw,
             scratch_buffer: scratch_buffer.raw(),
             scratch_buffer_offset: *scratch_buffer_offset,
         })
@@ -467,6 +491,20 @@ pub(crate) fn build_acceleration_structures(
 }
 
 impl CommandBufferMutable {
+    pub(crate) fn validate_refit_records(
+        &self,
+        pending: &mut RefitRecords,
+    ) -> Result<(), ValidateAsActionsError> {
+        for action in &self.as_actions {
+            if let AsAction::Build(build) = action {
+                for record in build.refits.iter() {
+                    record.validate(pending)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_acceleration_structure_actions(
         &self,
         snatch_guard: &SnatchGuard,
@@ -601,6 +639,20 @@ fn iter_blas<'snatch_guard: 'buffers, 'buffers>(
         state.tracker.blas_s.insert_single(blas.clone());
 
         build_command.blas_s_built.push(blas.clone());
+        let refit = RefitRecord::blas(
+            blas.clone(),
+            &entry.geometries,
+            state.queue_kind,
+            state.as_actions,
+        );
+        let update = refit.update;
+        if !build_command.refits.insert(refit) {
+            return Err(
+                BuildAccelerationStructureError::DuplicateAccelerationStructureBuild(
+                    blas.error_ident(),
+                ),
+            );
+        }
 
         match &entry.geometries {
             ArcBlasGeometries::TriangleGeometries(triangle_geometries) => {
@@ -937,7 +989,7 @@ fn iter_blas<'snatch_guard: 'buffers, 'buffers>(
                 {
                     let scratch_buffer_offset = *scratch_buffer_blas_size;
                     *scratch_buffer_blas_size = scratch_buffer_blas_size.saturating_add(align_to(
-                        blas.size_info.build_scratch_size,
+                        scratch_bytes(&blas.size_info, update),
                         u64::from(state.device.alignments.ray_tracing_scratch_buffer_alignment),
                     ));
 
@@ -945,6 +997,7 @@ fn iter_blas<'snatch_guard: 'buffers, 'buffers>(
                         blas: blas.clone(),
                         entries: hal::AccelerationStructureEntries::Triangles(triangle_entries),
                         scratch_buffer_offset,
+                        update,
                     });
                 }
             }
@@ -1066,7 +1119,7 @@ fn iter_blas<'snatch_guard: 'buffers, 'buffers>(
                 {
                     let scratch_buffer_offset = *scratch_buffer_blas_size;
                     *scratch_buffer_blas_size = scratch_buffer_blas_size.saturating_add(align_to(
-                        blas.size_info.build_scratch_size,
+                        scratch_bytes(&blas.size_info, update),
                         u64::from(state.device.alignments.ray_tracing_scratch_buffer_alignment),
                     ));
 
@@ -1074,12 +1127,30 @@ fn iter_blas<'snatch_guard: 'buffers, 'buffers>(
                         blas: blas.clone(),
                         entries: hal::AccelerationStructureEntries::AABBs(aabb_entries),
                         scratch_buffer_offset,
+                        update,
                     });
                 }
             }
         }
     }
     Ok(())
+}
+
+fn scratch_bytes(sizes: &hal::AccelerationStructureBuildSizes, update: bool) -> u64 {
+    // Even a driver reporting zero scratch bytes still receives a valid address.
+    if update {
+        sizes.update_scratch_size.max(1)
+    } else {
+        sizes.build_scratch_size.max(1)
+    }
+}
+
+fn build_mode(update: bool) -> hal::AccelerationStructureBuildMode {
+    if update {
+        hal::AccelerationStructureBuildMode::Update
+    } else {
+        hal::AccelerationStructureBuildMode::Build
+    }
 }
 
 fn map_blas<'a>(
@@ -1102,10 +1173,8 @@ fn map_blas<'a>(
         blas,
         entries,
         scratch_buffer_offset,
+        update,
     } = storage;
-    if blas.update_mode == wgt::AccelerationStructureUpdateMode::PreferUpdate {
-        log::debug!("only rebuild implemented")
-    }
     let raw = blas.try_raw(snatch_guard)?;
 
     let state_lock = blas.compacted_state.lock();
@@ -1123,9 +1192,9 @@ fn map_blas<'a>(
     }
     Ok(hal::BuildAccelerationStructureDescriptor {
         entries,
-        mode: hal::AccelerationStructureBuildMode::Build,
+        mode: build_mode(*update),
         flags: blas.flags,
-        source_acceleration_structure: None,
+        source_acceleration_structure: (*update).then_some(raw),
         destination_acceleration_structure: raw,
         scratch_buffer,
         scratch_buffer_offset: *scratch_buffer_offset,
@@ -1150,14 +1219,18 @@ fn build_blas<'a>(
 ) {
     unsafe {
         cmd_buf_raw.transition_buffers(&input_barriers);
+        cmd_buf_raw.transition_buffers(core::slice::from_ref(&scratch_buffer_barrier));
     }
 
     if blas_present {
         unsafe {
             cmd_buf_raw.place_acceleration_structure_barrier(hal::AccelerationStructureBarrier {
                 usage: hal::StateTransition {
-                    from: hal::AccelerationStructureUses::BUILD_INPUT,
-                    to: hal::AccelerationStructureUses::BUILD_OUTPUT,
+                    from: hal::AccelerationStructureUses::BUILD_INPUT
+                        | hal::AccelerationStructureUses::BUILD_OUTPUT
+                        | hal::AccelerationStructureUses::SHADER_INPUT,
+                    to: hal::AccelerationStructureUses::BUILD_INPUT
+                        | hal::AccelerationStructureUses::BUILD_OUTPUT,
                 },
             });
 
@@ -1192,8 +1265,10 @@ fn build_blas<'a>(
         destination_usage |= hal::AccelerationStructureUses::BUILD_INPUT
     }
     if tlas_present {
-        source_usage |= hal::AccelerationStructureUses::SHADER_INPUT;
-        destination_usage |= hal::AccelerationStructureUses::BUILD_OUTPUT;
+        source_usage |= hal::AccelerationStructureUses::SHADER_INPUT
+            | hal::AccelerationStructureUses::BUILD_OUTPUT;
+        destination_usage |= hal::AccelerationStructureUses::BUILD_INPUT
+            | hal::AccelerationStructureUses::BUILD_OUTPUT;
     }
     unsafe {
         cmd_buf_raw.place_acceleration_structure_barrier(hal::AccelerationStructureBarrier {

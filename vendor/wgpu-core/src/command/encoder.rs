@@ -35,6 +35,7 @@ use crate::{
 /// cbindgen:ignore
 pub(crate) struct EncodingState<'snatch_guard, 'cmd_enc, E: ?Sized = dyn hal::DynCommandEncoder> {
     pub(crate) device: &'cmd_enc Arc<Device>,
+    pub(crate) queue_kind: crate::QueueKind,
 
     pub(crate) raw_encoder: &'cmd_enc mut E,
 

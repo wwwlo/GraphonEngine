@@ -1,6 +1,37 @@
 //! Real hardware BLAS/TLAS and inline ray query smoke. Unsupported adapters
 //! report SKIP; the live renderer is not switched to this experimental API.
 use glam::{Mat4, Vec3};
+use std::sync::atomic::{AtomicU32, Ordering};
+use wgpu::util::DeviceExt;
+
+static BLAS_UPDATES: AtomicU32 = AtomicU32::new(0);
+static TLAS_UPDATES: AtomicU32 = AtomicU32::new(0);
+static SCRATCH_REUSES: AtomicU32 = AtomicU32::new(0);
+
+struct RefitLog;
+impl log::Log for RefitLog {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.target() == "wgpu_core::rt_refit" || metadata.level() <= log::Level::Warn
+    }
+    fn log(&self, record: &log::Record<'_>) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let message = record.args().to_string();
+        if record.target() == "wgpu_core::rt_refit" {
+            if message == "BLAS update submitted" {
+                BLAS_UPDATES.fetch_add(1, Ordering::Relaxed);
+            } else if message == "TLAS update submitted" {
+                TLAS_UPDATES.fetch_add(1, Ordering::Relaxed);
+            } else if message.starts_with("scratch reused:") {
+                SCRATCH_REUSES.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        eprintln!("{} {}: {}", record.level(), record.target(), message);
+    }
+    fn flush(&self) {}
+}
+static REFIT_LOG: RefitLog = RefitLog;
 use graphon_render::{
     mesh,
     raytracing::hardware::{HardwareInstance, HardwareRayScene, FEATURE},
@@ -137,10 +168,196 @@ fn run(device: &wgpu::Device, queue: &wgpu::Queue) {
         drop(data);
         read.unmap();
     }
-    println!("Hardware BLAS/TLAS query: 8/8 PASS (instance masks, affine transform, barycentrics, miss/range, TLAS rebuild)");
+    println!("Hardware BLAS/TLAS query: 8/8 PASS (instance masks, affine transform, barycentrics, miss/range, TLAS refit)");
+    run_refit(device, queue, &pipeline, &output, &read);
+}
+
+fn positions(y: f32) -> Vec<u8> {
+    [-1.0, y, -1.0, 2.0, y, -1.0, -1.0, y, 2.0]
+        .into_iter()
+        .flat_map(f32::to_ne_bytes)
+        .collect()
+}
+
+fn run_refit(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    pipeline: &wgpu::ComputePipeline,
+    output: &wgpu::Buffer,
+    read: &wgpu::Buffer,
+) {
+    let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("refit test positions"),
+        contents: &positions(2.0),
+        usage: wgpu::BufferUsages::BLAS_INPUT | wgpu::BufferUsages::COPY_DST,
+    });
+    let make_indices = |indices: [u32; 3]| {
+        let bytes: Vec<_> = indices.into_iter().flat_map(u32::to_ne_bytes).collect();
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("refit test immutable indices"),
+            contents: &bytes,
+            usage: wgpu::BufferUsages::BLAS_INPUT,
+        })
+    };
+    let indices = make_indices([0, 1, 2]);
+    let changed_indices = make_indices([0, 2, 1]);
+    let size = wgpu::BlasTriangleGeometrySizeDescriptor {
+        vertex_format: wgpu::VertexFormat::Float32x3,
+        vertex_count: 3,
+        index_format: Some(wgpu::IndexFormat::Uint32),
+        index_count: Some(3),
+        flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+    };
+    let flags = wgpu::AccelerationStructureFlags::ALLOW_UPDATE
+        | wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE;
+    let mode = wgpu::AccelerationStructureUpdateMode::PreferUpdate;
+    let blas = device.create_blas(
+        &wgpu::CreateBlasDescriptor {
+            label: Some("refit test BLAS"),
+            flags,
+            update_mode: mode,
+        },
+        wgpu::BlasGeometrySizeDescriptors::Triangles {
+            descriptors: vec![size.clone()],
+        },
+    );
+    let mut tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
+        label: Some("refit test TLAS"),
+        max_instances: 2,
+        flags,
+        update_mode: mode,
+    });
+    let instance = |y: f32, id: u32| {
+        let transform = Mat4::from_translation(Vec3::Y * y)
+            .transpose()
+            .to_cols_array();
+        wgpu::TlasInstance::new(&blas, transform[..12].try_into().unwrap(), id, 3)
+    };
+    let entry = |index_buffer| wgpu::BlasBuildEntry {
+        blas: &blas,
+        geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+            size: &size,
+            vertex_buffer: &vertices,
+            first_vertex: 0,
+            vertex_stride: 12,
+            index_buffer: Some(index_buffer),
+            first_index: Some(0),
+            transform_buffer: None,
+            transform_buffer_offset: None,
+        }]),
+    };
+
+    // An encoded but abandoned first build must not turn a later build into UPDATE.
+    {
+        tlas.get_mut_slice(0..1).unwrap()[0] = Some(instance(0.0, 7));
+        let mut abandoned = device.create_command_encoder(&Default::default());
+        abandoned.build_acceleration_structures([&entry(&indices)], [&tlas]);
+        drop(abandoned.finish());
+    }
+
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("refit test bindings"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: tlas.as_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: output.as_entire_binding(),
+            },
+        ],
+    });
+    let initial_reuses = SCRATCH_REUSES.load(Ordering::Relaxed);
+    // Initial build; vertex refit; transform refit; count change (rebuild);
+    // transform refit again; immutable index buffer change (BLAS rebuild).
+    for (frame, (expected_distance, expected_blas_updates, expected_tlas_updates)) in [
+        (2.0, 0, 0),
+        (3.0, 1, 1),
+        (4.0, 0, 1),
+        (4.0, 0, 0),
+        (5.0, 0, 1),
+        (5.0, 0, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let blas_before = BLAS_UPDATES.load(Ordering::Relaxed);
+        let tlas_before = TLAS_UPDATES.load(Ordering::Relaxed);
+        if frame == 1 {
+            queue.write_buffer(&vertices, 0, &positions(3.0));
+        }
+        if frame == 2 || frame == 4 {
+            tlas.get_mut_slice(0..1).unwrap()[0] =
+                Some(instance(if frame == 2 { 1.0 } else { 2.0 }, 7));
+        }
+        if frame == 3 {
+            tlas.get_mut_slice(1..2).unwrap()[0] = Some(instance(10.0, 11));
+        }
+        let mut encoder = device.create_command_encoder(&Default::default());
+        if frame == 0 || frame == 1 || frame == 5 {
+            encoder.build_acceleration_structures(
+                [&entry(if frame == 5 {
+                    &changed_indices
+                } else {
+                    &indices
+                })],
+                [&tlas],
+            );
+        } else {
+            encoder.build_acceleration_structures(
+                std::iter::empty::<&wgpu::BlasBuildEntry<'_>>(),
+                [&tlas],
+            );
+        }
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(output, 0, read, 0, 64);
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        read.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        let data = read.slice(..).get_mapped_range().unwrap();
+        for ray in 0..2 {
+            let offset = ray * 16;
+            let distance = f32::from_ne_bytes(data[offset..offset + 4].try_into().unwrap());
+            let id = f32::from_ne_bytes(data[offset + 4..offset + 8].try_into().unwrap());
+            assert!(
+                (distance - expected_distance).abs() < 1e-4 && id == 7.0,
+                "refit frame {frame}, ray {ray}: distance={distance}, id={id}"
+            );
+        }
+        drop(data);
+        read.unmap();
+        assert_eq!(
+            BLAS_UPDATES.load(Ordering::Relaxed) - blas_before,
+            expected_blas_updates,
+            "BLAS hardware update mode, frame {frame}"
+        );
+        assert_eq!(
+            TLAS_UPDATES.load(Ordering::Relaxed) - tlas_before,
+            expected_tlas_updates,
+            "TLAS hardware update mode, frame {frame}"
+        );
+    }
+    assert!(
+        SCRATCH_REUSES.load(Ordering::Relaxed) > initial_reuses,
+        "scratch pool must reuse a retired buffer"
+    );
+    println!("Hardware refit: 6/6 PASS (BLAS deformation, TLAS transform, topology/count fallback, abandoned encoder, scratch reuse)");
 }
 
 fn main() {
+    log::set_logger(&REFIT_LOG).unwrap();
+    log::set_max_level(log::LevelFilter::Debug);
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {

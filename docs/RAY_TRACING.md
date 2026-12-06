@@ -158,7 +158,7 @@ This opt-in path is not a performance claim.
 
 `raytracing::hardware` provides feature-gated native indexed triangle BLAS,
 shared mesh instances in TLAS, affine transforms, masks and custom indices,
-plus TLAS-only rebuild. The separate `ray_query_hardware_smoke` executable
+plus TLAS-only refit or rebuild. The separate `ray_query_hardware_smoke` executable
 requests the experimental wgpu feature only on a supporting adapter, then
 validates real inline hardware ray queries through GPU readback. Unsupported
 devices are skipped. The live renderer intentionally retains the software
@@ -462,8 +462,8 @@ creation is needed in that case.
 | Instance transform or shadow mask | TLAS build only |
 | PBR/graph material factors | Shared software material arena update only |
 | Instance addition/removal using existing section | TLAS and primitive map update |
-| Skin/morph pose or vertex data change | Copy affected posed positions, rebuild affected BLAS in place, TLAS build |
-| Tessellation/displacement | Refresh affected posed vertices when RT tessellation is prepared; rebuild affected BLAS |
+| Skin/morph pose or vertex data change | Copy affected posed positions, refit compatible BLAS and TLAS or rebuild |
+| Tessellation/displacement | Refresh affected posed vertices when RT tessellation is prepared; refit compatible BLAS or rebuild |
 | Index topology/count/section range change | Create affected section BLAS/index buffer; reuse compatible vertex buffers |
 | Last instance of a section removed | Retire section BLAS; retire vertex buffer when no section uses it |
 | Backend disable, empty/unsupported scene | Masked dummy TLAS and zero map header; release scene BLAS/vertex caches |
@@ -476,18 +476,29 @@ between frames. wgpu retains submitted resources until completion;
 the renderer does not explicitly destroy an in-flight BLAS. Aborted frames
 invalidate the native cache so an unsubmitted build cannot be reused.
 
-**Driver/API limitation:** the vendored wgpu-core
-`command/ray_tracing.rs` currently maps both BLAS and TLAS builds to
-`AccelerationStructureBuildMode::Build`, including `PreferUpdate`.
-This stage therefore performs selective native rebuilds, not true Vulkan
-AS UPDATE/refit. Compatible AS allocations are retained, but native scratch
-allocation remains owned by wgpu. No unsafe HAL bypass or vendor patch is
-introduced. Hardware remains opt-in via `GRAPHON_HARDWARE_RT=1`.
+**Native acceleration-structure updates:** Graphon patches the vendored
+wgpu-core to select the HAL `Update` mode for compatible BLAS/TLAS builds
+created with `ALLOW_UPDATE | PreferUpdate`. First builds, changed geometry
+descriptors, mutable index buffers, changed immutable index buffers, changes
+to active TLAS instance references/count/order, and unknown raw-HAL histories
+use full Build. Refit is in-place and uses the driver's update scratch size.
+After 32 consecutive refits, a full rebuild limits traversal degradation.
+The submission-local history is validated in queue order and published only
+after successful HAL submission; abandoned commands cannot establish a build.
+The native vertex transfer keeps invalid non-finite positions finite because
+Vulkan UPDATE cannot change active/inactive triangle status.
+
+A per-device, per-queue scratch pool reuses GPU buffers only after the
+lifetime tracker retires their submissions (or an encoder is discarded).
+Idle retention is bounded to eight buffers / 256 MiB per queue; oversized
+temporary allocations remain uncached. Scratch allocations and reuse and
+submitted updates can be inspected with `RUST_LOG=wgpu_core::rt_refit=debug`.
+Hardware remains opt-in via `GRAPHON_HARDWARE_RT=1`.
 Tessellated sources are conservatively refreshed on RT scene preparation;
 the entire tessellation input change-detection problem is separate.
 
 `PrepBreakdown::native_rt` reports per-preparation BLAS creates, in-place
-rebuilds, reuse and retirements, vertex transfers/bytes, TLAS builds, map
+update requests (including refits), reuse and retirements, vertex transfers/bytes, TLAS update requests, map
 upload bytes/reallocations, CPU plan rebuilds and live cache sizes. These
 are operation counts, not measured GPU timings. Unchanged frames report
 zero work (and retain cache size counts).

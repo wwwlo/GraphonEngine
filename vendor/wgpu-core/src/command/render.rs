@@ -2363,6 +2363,7 @@ pub(super) fn encode_render_pass(
             pass: pass::PassState {
                 base: EncodingState {
                     device,
+                    queue_kind: parent_state.queue_kind,
                     raw_encoder,
                     tracker: parent_state.tracker,
                     buffer_memory_init_actions: parent_state.buffer_memory_init_actions,

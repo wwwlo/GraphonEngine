@@ -288,8 +288,9 @@ fn live_geometry(device: &wgpu::Device, vertices: wgpu::Buffer, section: &Sectio
     let blas = device.create_blas(
         &wgpu::CreateBlasDescriptor {
             label: Some("native RT section BLAS"),
-            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE
+                | wgpu::AccelerationStructureFlags::ALLOW_UPDATE,
+            update_mode: wgpu::AccelerationStructureUpdateMode::PreferUpdate,
         },
         wgpu::BlasGeometrySizeDescriptors::Triangles {
             descriptors: vec![size.clone()],
@@ -388,8 +389,9 @@ impl LiveHardwareScene {
         let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
             label: Some("live native RT TLAS"),
             max_instances,
-            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE
+                | wgpu::AccelerationStructureFlags::ALLOW_UPDATE,
+            update_mode: wgpu::AccelerationStructureUpdateMode::PreferUpdate,
         });
         let dummy =
             Geometry::new(device, &crate::mesh::plane()).expect("native RT fallback triangle");
@@ -568,9 +570,8 @@ impl LiveHardwareScene {
         pass.dispatch_workgroups(x, groups.div_ceil(x), 1);
     }
 
-    /// Order after software deformation and before trace. The current wgpu
-    /// implementation does not support native refit, even with PreferUpdate.
-    /// Rebuild only changed native BLASes, retaining compatible allocations.
+    /// Order after software deformation and before trace. The vendored wgpu
+    /// refits compatible BLAS/TLAS allocations and rebuilds on topology changes.
     pub(crate) fn update(
         &mut self,
         device: &wgpu::Device,

@@ -284,6 +284,7 @@ pub struct Device {
     pub(crate) compute_command_allocator: command::CommandAllocator,
 
     pub(crate) command_indices: RwLock<CommandIndices>,
+    pub(crate) scratch_pool: crate::scratch::ScratchPool,
 
     /// The index of the last successful submission to this device's
     /// [`hal::Queue`].
@@ -375,6 +376,7 @@ impl Drop for Device {
 
         // SAFETY: We are in the Drop impl and we don't use self.zero_buffer anymore after this
         // point.
+        self.scratch_pool.dispose(self.raw.as_ref());
         let zero_buffer = unsafe { ManuallyDrop::take(&mut self.zero_buffer) };
         // SAFETY: We are in the Drop impl and we don't use self.empty_bgl anymore after this point.
         let empty_bgl = unsafe { ManuallyDrop::take(&mut self.empty_bgl) };
@@ -596,6 +598,7 @@ impl Device {
             command_allocator,
             compute_command_allocator: command::CommandAllocator::new(),
             command_indices: RwLock::new(rank::DEVICE_COMMAND_INDICES, CommandIndices::new()),
+            scratch_pool: Default::default(),
             last_successful_submission_index: AtomicU64::new(0),
             fence: ManuallyDrop::new(fence),
             snatchable_lock: unsafe { SnatchLock::new(rank::DEVICE_SNATCHABLE_LOCK) },

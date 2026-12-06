@@ -31,7 +31,7 @@ use crate::{
     id::{self, BlasId, QueueId},
     init_tracker::{has_copy_partial_init_tracker_coverage, TextureInitRange},
     lock::{rank, Mutex, MutexGuard, RwLock, RwLockWriteGuard},
-    ray_tracing::{BlasCompactReadyPendingClosure, CompactBlasError},
+    ray_tracing::{BlasCompactReadyPendingClosure, CompactBlasError, RefitRecords},
     resource::{
         Blas, BlasCompactState, Buffer, BufferAccessError, BufferMapState, DestroyedBuffer,
         DestroyedQuerySet, DestroyedResourceError, DestroyedTexture, Fallible,
@@ -764,6 +764,7 @@ pub(crate) struct PendingSubmission<'a> {
     command_index_guard: RwLockWriteGuard<'a, CommandIndices>,
     // Command buffers to be executed, along with trackers for the resources they use.
     pub executions: Vec<EncoderInFlight>,
+    refit_records: RefitRecords,
     // Surface textures referenced by command buffers in this submission. These need to be
     // passed to the HAL `submit` call. Deduplicated using a hashmap to avoid vulkan
     // deadlocking from the same surface texture being submitted multiple times.
@@ -1577,6 +1578,7 @@ impl Queue {
                                     &mut submission.surface_textures,
                                     &mut used_surface_textures,
                                     &mut submission.command_index_guard,
+                                    &mut submission.refit_records,
                                 );
                                 if let Err(err) = res {
                                     #[cfg(feature = "trace")]
@@ -1790,6 +1792,7 @@ impl Queue {
             snatch_guard,
             command_index_guard,
             executions: Vec::new(),
+            refit_records: RefitRecords::default(),
             surface_textures: FastHashMap::default(),
             index,
         };
@@ -1822,6 +1825,7 @@ impl Queue {
             snatch_guard,
             command_index_guard,
             mut executions,
+            refit_records,
             mut surface_textures,
             index: submit_index,
         } = prepared;
@@ -1950,6 +1954,7 @@ impl Queue {
             // from claiming the next index and reaching `submit` before we do.
             drop(pending_writes);
 
+            refit_records.commit();
             // Advance the successful submission index.
             self.device
                 .last_successful_submission_index
@@ -2055,6 +2060,7 @@ impl Queue {
             sizes: blas.sizes.clone(),
             flags: blas.flags & !AccelerationStructureFlags::ALLOW_COMPACTION,
             update_mode: blas.update_mode,
+            refit_history: Default::default(),
             // Bypass the submit checks which update this because we don't submit this normally.
             built_index: RwLock::new(rank::BLAS_BUILT_INDEX, Some(built_index)),
             handle,
@@ -2185,6 +2191,7 @@ impl Queue {
         }
 
         let mut executions = Vec::new();
+        let mut refit_records = RefitRecords::default();
         let mut first_error: Option<QueueSubmitError> = None;
 
         if !command_buffers.is_empty() {
@@ -2211,6 +2218,7 @@ impl Queue {
                             &mut no_surface_textures,
                             &mut used_surface_textures,
                             &mut command_index_guard,
+                            &mut refit_records,
                         ) {
                             first_error.get_or_insert(err);
                             continue;
@@ -2387,6 +2395,7 @@ impl Queue {
             return Err((index, self.device.handle_hal_error(e).into()));
         }
 
+        refit_records.commit();
         // Advance the successful submission index for compute submissions too:
         // `Device::poll` rejects indices above it as "wrong submission index".
         self.device
@@ -2750,6 +2759,7 @@ fn validate_command_buffer(
     surface_textures: &mut FastHashMap<*const Texture, Arc<Texture>>,
     used_surface_textures: &mut track::TextureUsageScope,
     command_index_guard: &mut RwLockWriteGuard<CommandIndices>,
+    refit_records: &mut RefitRecords,
 ) -> Result<(), QueueSubmitError> {
     command_buffer.same_device_as(queue)?;
 
@@ -2815,6 +2825,7 @@ fn validate_command_buffer(
             }
         }
 
+        cmd_buf_data.validate_refit_records(refit_records)?;
         if let Err(e) =
             cmd_buf_data.validate_acceleration_structure_actions(snatch_guard, command_index_guard)
         {

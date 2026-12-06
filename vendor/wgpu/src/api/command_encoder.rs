@@ -364,6 +364,15 @@ impl CommandEncoder {
     ///
     /// A bottom level acceleration structure may be build and used as a reference in a top level acceleration structure in the same invocation of this function.
     ///
+    /// # Graphon native refit
+    ///
+    /// Structures created with ALLOW_UPDATE and PreferUpdate can be refitted
+    /// in place. Indexed BLAS refits require immutable index buffers; changed
+    /// descriptors or instance references fall back to a full build. When opting
+    /// into refit, vertex/AABB data must not change primitive activity (for
+    /// example by introducing or removing NaN positions). Mutable topology
+    /// should use Build or create a new BLAS.
+    ///
     /// # Bind group usage
     ///
     /// When a top level acceleration structure is used in a bind group, some validation takes place:

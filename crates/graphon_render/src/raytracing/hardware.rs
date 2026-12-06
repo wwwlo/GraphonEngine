@@ -126,8 +126,9 @@ impl HardwareRayScene {
         let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
             label: Some("Graphon hardware TLAS"),
             max_instances: instances.len() as u32,
-            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE
+                | wgpu::AccelerationStructureFlags::ALLOW_UPDATE,
+            update_mode: wgpu::AccelerationStructureUpdateMode::PreferUpdate,
         });
         let mut scene = Self { geometries, tlas };
         scene.set_instances(instances)?;
@@ -170,7 +171,7 @@ impl HardwareRayScene {
             .collect::<Vec<_>>();
         encoder.build_acceleration_structures(&entries, [&self.tlas]);
     }
-    /// Rebuild only TLAS after moving existing geometry.
+    /// Refit or rebuild only TLAS after moving existing geometry.
     pub fn encode_tlas(&self, encoder: &mut wgpu::CommandEncoder) {
         encoder.build_acceleration_structures(
             std::iter::empty::<&wgpu::BlasBuildEntry<'_>>(),

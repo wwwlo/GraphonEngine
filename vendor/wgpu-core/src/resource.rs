@@ -2541,6 +2541,7 @@ pub struct Blas {
     pub(crate) sizes: wgt::BlasGeometrySizeDescriptors,
     pub(crate) flags: wgt::AccelerationStructureFlags,
     pub(crate) update_mode: wgt::AccelerationStructureUpdateMode,
+    pub(crate) refit_history: crate::ray_tracing::RefitHistory,
     pub(crate) built_index: RwLock<Option<NonZeroU64>>,
     pub(crate) handle: u64,
     /// The `label` from the descriptor used to create the resource.
@@ -2690,6 +2691,7 @@ pub struct Tlas {
     pub(crate) max_instance_count: u32,
     pub(crate) flags: wgt::AccelerationStructureFlags,
     pub(crate) update_mode: wgt::AccelerationStructureUpdateMode,
+    pub(crate) refit_history: crate::ray_tracing::RefitHistory,
     pub(crate) built_index: RwLock<Option<NonZeroU64>>,
     pub(crate) dependencies: RwLock<Vec<Arc<Blas>>>,
     pub(crate) instance_buffer: ManuallyDrop<Box<dyn hal::DynBuffer>>,

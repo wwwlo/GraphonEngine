@@ -1,7 +1,7 @@
 // Ray tracing
 // Major missing optimizations (no api surface changes needed):
 // - use custom tracker to track build state
-// - no forced rebuilt (build mode deduction)
+// - additional acceleration-structure build scheduling optimizations
 // - lazy instance buffer allocation
 // - maybe share scratch and instance staging buffer allocation
 // - partial instance buffer uploads (api surface already designed with this in mind)
@@ -9,6 +9,9 @@
 // - ([non performance] extract function in build (rust function extraction with guards is a pain))
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
+
+mod refit;
+pub(crate) use refit::{RefitHistory, RefitRecord, RefitRecords};
 
 #[cfg(feature = "serde")]
 use macro_rules_attribute::apply;
@@ -177,6 +180,9 @@ pub enum BuildAccelerationStructureError {
     #[error("Blas {0:?} is compacted and so cannot be built")]
     CompactedBlas(ResourceErrorIdent),
 
+    #[error("Acceleration structure {0:?} occurs twice in one build batch")]
+    DuplicateAccelerationStructureBuild(ResourceErrorIdent),
+
     #[error("Blas {0:?} build sizes require index buffer but none was provided")]
     MissingIndexBuffer(ResourceErrorIdent),
 
@@ -240,6 +246,7 @@ impl WebGpuError for BuildAccelerationStructureError {
             | Self::IncompatibleBlasIndexCount(..)
             | Self::DifferentBlasIndexFormats(..)
             | Self::CompactedBlas(..)
+            | Self::DuplicateAccelerationStructureBuild(..)
             | Self::MissingIndexBuffer(..)
             | Self::TlasInvalidCustomIndex(..)
             | Self::TlasInstanceCountExceeded(..)
@@ -267,15 +274,19 @@ pub enum ValidateAsActionsError {
 
     #[error("Blas {0:?} is newer than the containing Tlas {1:?}")]
     BlasNewerThenTlas(ResourceErrorIdent, ResourceErrorIdent),
+
+    #[error("Acceleration structure {0:?} changed before its recorded refit was submitted")]
+    IncompatibleRefit(ResourceErrorIdent),
 }
 
 impl WebGpuError for ValidateAsActionsError {
     fn webgpu_error_type(&self) -> ErrorType {
         match self {
             Self::DestroyedResource(e) => e.webgpu_error_type(),
-            Self::UsedUnbuiltTlas(..) | Self::UsedUnbuiltBlas(..) | Self::BlasNewerThenTlas(..) => {
-                ErrorType::Validation
-            }
+            Self::UsedUnbuiltTlas(..)
+            | Self::UsedUnbuiltBlas(..)
+            | Self::BlasNewerThenTlas(..)
+            | Self::IncompatibleRefit(..) => ErrorType::Validation,
         }
     }
 }
@@ -341,6 +352,7 @@ pub(crate) struct TlasBuild {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AsBuild {
     pub blas_s_built: Vec<Arc<Blas>>,
+    pub refits: RefitRecords,
     pub tlas_s_built: Vec<TlasBuild>,
 }
 
@@ -348,6 +360,7 @@ impl AsBuild {
     pub(crate) fn with_capacity(blas: usize, tlas: usize) -> Self {
         Self {
             blas_s_built: Vec::with_capacity(blas),
+            refits: RefitRecords::with_capacity(blas + tlas),
             tlas_s_built: Vec::with_capacity(tlas),
         }
     }
