@@ -72,3 +72,5 @@ metadata:
 - GPU 8×8 raw tile classification + compact active tiles and indirect draw shared by sun/local and hybrid. Per-ray RT queue remains pending.
 
 - Hybrid contact RT now uses individual screen-miss compaction, bounded GPU batches, GPU-generated indirect dispatch and per-slot result array before filtering (no fragment RT). Reuses shared hardware/software any-hit.
+
+- GPU validation RTX 4070 Ti/Vulkan: screen+compact queue Software BVH and hardware-ray-query-enabled device smoke both exit 0; 869 render tests passed, 4 ignored, fmt check passed. Native TLAS population and perf not separately measured.
