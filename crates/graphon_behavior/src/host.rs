@@ -143,6 +143,8 @@ pub struct BgCharacterSettings {
     pub max_step_height: f32,
     pub stick_to_floor: bool,
     pub stick_distance: f32,
+    /// Horizontal force in newtons applied to dynamic bodies on contact; zero disables pushing.
+    pub push_force: f32,
 }
 
 impl Default for BgCharacterSettings {
@@ -152,6 +154,7 @@ impl Default for BgCharacterSettings {
             max_step_height: 0.0,
             stick_to_floor: false,
             stick_distance: 0.3,
+            push_force: 0.0,
         }
     }
 }
