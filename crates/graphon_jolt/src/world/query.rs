@@ -263,16 +263,21 @@ fn cast_convex_against_support(
     let mut t = 0.0_f32;
     let mut last_n = displacement.normalize_or_zero();
     for _ in 0..ITERATIONS {
-        let moving_support = |d: Vec3| -> Vec3 {
-            rotation * moving.support(inverse * d) + from + displacement * t
-        };
+        let moving_support =
+            |d: Vec3| -> Vec3 { rotation * moving.support(inverse * d) + from + displacement * t };
         match crate::gjk::gjk_closest(&moving_support, target_support) {
             crate::gjk::GjkResult::Intersecting => {
                 let p = moving_support(last_n);
                 return Some((t, last_n, p));
             }
-            crate::gjk::GjkResult::Separated { point_a, point_b, distance } => {
-                if !distance.is_finite() { return None; }
+            crate::gjk::GjkResult::Separated {
+                point_a,
+                point_b,
+                distance,
+            } => {
+                if !distance.is_finite() {
+                    return None;
+                }
                 if distance <= SLOP {
                     return Some((t, last_n, point_a));
                 }
@@ -314,12 +319,15 @@ impl PhysicsSystem {
             return None;
         }
         let start = moving.local_bounds().transformed(rotation, from);
-        let end = moving.local_bounds().transformed(rotation, from + displacement);
+        let end = moving
+            .local_bounds()
+            .transformed(rotation, from + displacement);
         let swept = crate::math::Aabb::union(&start, &end);
         let mut closest: Option<ShapeCastHit> = None;
         self.tree.aabb_traverse(&swept, |index| {
             let body = &self.bodies[index as usize];
-            if !body.alive || Some(BodyId(index)) == exclude
+            if !body.alive
+                || Some(BodyId(index)) == exclude
                 || mask & (1u16 << body.collision_layer) == 0
                 || (!include_sensors && body.is_sensor)
             {
@@ -338,7 +346,9 @@ impl PhysicsSystem {
                     continue;
                 }
                 let mut consider = |hit: Option<(f32, Vec3, Vec3)>| {
-                    let Some((toi, normal, point)) = hit else { return; };
+                    let Some((toi, normal, point)) = hit else {
+                        return;
+                    };
                     if closest.as_ref().is_none_or(|old| toi < old.toi) {
                         closest = Some(ShapeCastHit {
                             body: BodyId(index),
@@ -363,22 +373,37 @@ impl PhysicsSystem {
                             local.include_point(inv * (p - pos));
                         }
                         mesh.for_each_triangle_overlapping(&local, |_, tri| {
-                            let world_tri = [rot * tri[0] + pos, rot * tri[1] + pos, rot * tri[2] + pos];
+                            let world_tri =
+                                [rot * tri[0] + pos, rot * tri[1] + pos, rot * tri[2] + pos];
                             let support = |d: Vec3| -> Vec3 {
                                 let mut best = world_tri[0];
                                 for &p in &world_tri[1..] {
-                                    if p.dot(d) > best.dot(d) { best = p; }
+                                    if p.dot(d) > best.dot(d) {
+                                        best = p;
+                                    }
                                 }
                                 best
                             };
-                            consider(cast_convex_against_support(moving, from, rotation, displacement, &support));
+                            consider(cast_convex_against_support(
+                                moving,
+                                from,
+                                rotation,
+                                displacement,
+                                &support,
+                            ));
                             true
                         });
                     }
                     _ if shape.is_convex() => {
                         let inv = rot.inverse();
                         let support = |d: Vec3| rot * shape.support(inv * d) + pos;
-                        consider(cast_convex_against_support(moving, from, rotation, displacement, &support));
+                        consider(cast_convex_against_support(
+                            moving,
+                            from,
+                            rotation,
+                            displacement,
+                            &support,
+                        ));
                     }
                     _ => {}
                 }

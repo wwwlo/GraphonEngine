@@ -588,7 +588,13 @@ impl PhysicsWorldJolt {
     ) -> Option<(u64, f32, Vec3, Vec3)> {
         let excluded = exclude.and_then(|id| self.ids.get(&id).copied());
         let hit = self.sys.shape_cast(
-            moving, from, rotation, displacement, excluded, mask, include_sensors
+            moving,
+            from,
+            rotation,
+            displacement,
+            excluded,
+            mask,
+            include_sensors,
         )?;
         let author_id = self.sys.body(hit.body)?.user_id;
         Some((author_id, hit.toi, hit.normal, hit.point))
@@ -602,10 +608,17 @@ impl PhysicsWorldJolt {
         mask: u16,
         exclude: Option<u64>,
     ) -> Option<(u64, f32, Vec3, Vec3)> {
-        if radius <= 0.0 { return None; }
+        if radius <= 0.0 {
+            return None;
+        }
         self.shape_cast(
-            &Shape::Sphere { radius }, from, Quat::IDENTITY,
-            displacement, mask, false, exclude,
+            &Shape::Sphere { radius },
+            from,
+            Quat::IDENTITY,
+            displacement,
+            mask,
+            false,
+            exclude,
         )
     }
 
