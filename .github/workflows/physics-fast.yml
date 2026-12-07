@@ -1,0 +1,25 @@
+name: Physics fast CI
+
+on:
+  push:
+    branches: [fix/physics-stability-2026-12-07]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: physics-fast-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  physics-fast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Physics core and adapter unit tests
+        run: cargo test --locked -p graphon_jolt -p graphon_physics --lib
+      - name: Physics compilation checks
+        run: cargo check --locked -p graphon_jolt -p graphon_physics
