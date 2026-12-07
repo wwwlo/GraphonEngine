@@ -2847,11 +2847,27 @@ fn vehicle_character_test_scene_loads_and_compiles() {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let ges = std::fs::read_to_string(assets.join("scenes/vehicle_character_test.ges")).unwrap();
     let scene: crate::scene::GesDocument = serde_yaml_ng::from_str(&ges).unwrap();
-    let player = scene.nodes.iter().find(|n| n.id == 10).expect("FPS character");
-    assert!(player.behavior_graph.iter().any(|b| b.path == "behaviors/fps_controller.geb"));
-    assert!(player.children.iter().any(|c| c.camera.as_ref().is_some_and(|cam| cam.active)));
+    let player = scene
+        .nodes
+        .iter()
+        .find(|n| n.id == 10)
+        .expect("FPS character");
+    assert!(player
+        .behavior_graph
+        .iter()
+        .any(|b| b.path == "behaviors/fps_controller.geb"));
+    assert!(player
+        .children
+        .iter()
+        .any(|c| c.camera.as_ref().is_some_and(|cam| cam.active)));
     let car = scene.nodes.iter().find(|n| n.id == 40).expect("vehicle");
-    assert!(car.physics.is_some() && car.behavior_graph.iter().any(|b| b.path == "behaviors/vehicle_test_drive.geb"));
+    assert!(
+        car.physics.is_some()
+            && car
+                .behavior_graph
+                .iter()
+                .any(|b| b.path == "behaviors/vehicle_test_drive.geb")
+    );
     assert!(car.children.len() == 4, "four visual wheels");
     assert!(scene.nodes.iter().filter(|n| n.physics.is_some()).count() >= 20);
 
@@ -2866,10 +2882,22 @@ fn vehicle_character_test_scene_loads_and_compiles() {
     let graph = BehaviorGraph::from_geb_str(&geb).unwrap();
     let plan = graph.compile(&bg_registry()).unwrap();
     assert_eq!(plan.schedule, crate::behavior_graph::BgSchedule::FixedPre);
-    assert!(graph.nodes.iter().any(|n| n.kind.as_str() == "physics-raycast"));
-    assert!(graph.nodes.iter().any(|n| n.kind.as_str() == "physics-body-state"));
-    assert!(graph.nodes.iter().any(|n| n.kind.as_str() == "physics-apply-force"));
-    assert!(graph.nodes.iter().any(|n| n.kind.as_str() == "physics-apply-torque"));
+    assert!(graph
+        .nodes
+        .iter()
+        .any(|n| n.kind.as_str() == "physics-raycast"));
+    assert!(graph
+        .nodes
+        .iter()
+        .any(|n| n.kind.as_str() == "physics-body-state"));
+    assert!(graph
+        .nodes
+        .iter()
+        .any(|n| n.kind.as_str() == "physics-apply-force"));
+    assert!(graph
+        .nodes
+        .iter()
+        .any(|n| n.kind.as_str() == "physics-apply-torque"));
 }
 
 /// Full Play smoke: the vehicle asset is attached to a simulated Rigidbody,
@@ -2882,10 +2910,11 @@ fn vehicle_character_test_drive_moves_chassis_in_play() {
 
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let ges = std::fs::read_to_string(assets.join("scenes/vehicle_character_test.ges")).unwrap();
-    let scene = crate::scene::SceneData::from_ges_str(
-        &ges, &crate::asset_ids::AssetRegistry::empty()
-    ).expect("convert test-course scene");
-    let graph_src = std::fs::read_to_string(assets.join("behaviors/vehicle_test_drive.geb")).unwrap();
+    let scene =
+        crate::scene::SceneData::from_ges_str(&ges, &crate::asset_ids::AssetRegistry::empty())
+            .expect("convert test-course scene");
+    let graph_src =
+        std::fs::read_to_string(assets.join("behaviors/vehicle_test_drive.geb")).unwrap();
     let graph = BehaviorGraph::from_geb_str(&graph_src).unwrap();
     let map_src = std::fs::read_to_string(assets.join("input/vehicle_test.geim")).unwrap();
     let map = InputMapAsset::from_geim_str(&map_src).unwrap();
@@ -2893,13 +2922,19 @@ fn vehicle_character_test_drive_moves_chassis_in_play() {
     let vehicle_id = 40;
     let graph_uid = 8100465171032472;
     world.behavior_graphs.insert(graph_uid, graph);
-    let vehicle = world.instances.iter_mut().find(|o| o.id == vehicle_id).unwrap();
+    let vehicle = world
+        .instances
+        .iter_mut()
+        .find(|o| o.id == vehicle_id)
+        .unwrap();
     vehicle.behavior_graph.clear();
     vehicle.behavior_graph.push(graph_uid);
     world.start_play();
     assert!(world.play_bg.iter().any(|b| b.entity == vehicle_id
         && b.plan.schedule == crate::behavior_graph::BgSchedule::FixedPre));
-    let before = BgHost::physics_body_state(&world, vehicle_id).unwrap().position;
+    let before = BgHost::physics_body_state(&world, vehicle_id)
+        .unwrap()
+        .position;
 
     let mut input = InputManager::new(map);
     input.set_key(KeyCode::ArrowUp, true);
@@ -2910,8 +2945,11 @@ fn vehicle_character_test_drive_moves_chassis_in_play() {
     }
     let after = BgHost::physics_body_state(&world, vehicle_id).unwrap();
     assert!(after.position.is_finite() && after.linear_velocity.is_finite());
-    assert!(after.position.z < before.z - 0.3,
-        "vehicle did not accelerate toward -Z; before={before:?}, after={:?}", after.position);
+    assert!(
+        after.position.z < before.z - 0.3,
+        "vehicle did not accelerate toward -Z; before={before:?}, after={:?}",
+        after.position
+    );
     world.stop_play();
 }
 
