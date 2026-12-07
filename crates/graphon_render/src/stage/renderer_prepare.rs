@@ -1562,7 +1562,11 @@ impl Renderer {
             self.resources.surface_flash_vertex_count = (flash.verts.len() / 3) as u32;
         }
 
-        let gi_needed = needs_gi_proxies(snapshot);
+        // Two-Phase dynamic bounds reuse the triangle deformation/refit arena
+        // even when no ray effect is active. This keeps raster occlusion bounds
+        // on the GPU and identical to the supported RT vertex deformation.
+        let occlusion_gpu_bounds = crate::raytracing::occlusion_gpu_bounds_needed(snapshot);
+        let gi_needed = needs_gi_proxies(snapshot) || occlusion_gpu_bounds;
         let mut native_update: Option<Option<u32>> = None;
         self.last_prep_breakdown.gi_proxy_needed = gi_needed;
         self.last_prep_breakdown.gi_proxy_count = self.gi_proxy_cache.proxy_count;
@@ -1570,18 +1574,20 @@ impl Renderer {
         if gi_needed {
             let key_start = Instant::now();
             let triangle_requested = snapshot.ray_backend.uses_triangles();
+            let triangle_enabled = triangle_requested || occlusion_gpu_bounds;
             self.ray_scene.configure_displacement(
                 device,
                 snapshot,
                 &self.frame_lods,
                 &self.scratch_instance_data,
                 self.frame_index,
-                triangle_requested,
+                triangle_enabled,
             );
-            let triangle_enabled = triangle_requested;
             self.ray_scene.configure_tessellation(
                 &self.resources,
-                triangle_enabled && std::env::var_os("GRAPHON_RT_TESS").is_some_and(|v| v == "1"),
+                triangle_enabled
+                    && (occlusion_gpu_bounds
+                        || std::env::var_os("GRAPHON_RT_TESS").is_some_and(|v| v == "1")),
             );
             let base_key =
                 crate::raytracing::scene_key(snapshot, gi_proxy_key(snapshot), triangle_enabled);
@@ -1610,7 +1616,9 @@ impl Renderer {
                 gi_scene.extend(self.ray_scene.header);
                 self.last_prep_breakdown.gi_build_ms = build_start.elapsed().as_secs_f32() * 1000.0;
                 let prefix_bytes = (gi_scene.len() * 4) as u64;
-                native_update = Some(triangle_ready.then_some((prefix_bytes / 16 - 1) as u32));
+                if triangle_requested {
+                    native_update = Some(triangle_ready.then_some((prefix_bytes / 16 - 1) as u32));
+                }
                 let geometry_bytes = if triangle_ready {
                     (self.ray_scene.geometry().len() * 16) as u64
                 } else {
@@ -1695,6 +1703,11 @@ impl Renderer {
                         .ray_scene
                         .displacement_jobs(snapshot, arena_base, &ranges);
                     let tess_transfer = self.ray_scene.tess_transfer_jobs(arena_base);
+                    let occlusion_bound_jobs = if occlusion_gpu_bounds {
+                        self.ray_scene.occlusion_bounds_jobs(snapshot, arena_base)
+                    } else {
+                        Vec::new()
+                    };
                     for (_, _, refit) in &tess_transfer {
                         if !jobs.contains(refit) {
                             jobs.push(*refit);
@@ -1736,7 +1749,10 @@ impl Renderer {
                             f32_bytes(self.ray_scene.tail[range].as_flattened()),
                         );
                     }
-                    if !jobs.is_empty() || !build.is_empty() {
+                    if !jobs.is_empty()
+                        || !build.is_empty()
+                        || !occlusion_bound_jobs.is_empty()
+                    {
                         let timer = self
                             .gpu_timer
                             .as_ref()
@@ -1778,6 +1794,7 @@ impl Renderer {
                                 resources,
                                 snapshot,
                                 &build,
+                                &occlusion_bound_jobs,
                                 timer,
                                 keys,
                             )
