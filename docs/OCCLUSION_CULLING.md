@@ -158,3 +158,52 @@ old/new A/B of graph compaction. Open scenes still regress against Off;
 a universal speedup, adaptive mode selection and physical async compute
 are not established. The production/resize/multi-adapter matrix remains
 incomplete.
+
+## Stages 11–12: dynamic bounds and conservative depth (partial)
+
+Stage 11 now uses a shared conservative affine scale bound (including
+shear), skin-palette AABB evaluation reused from the RT subsystem and a
+world sphere enclosing the current pose, with morph and tessellation
+expansion. The current sphere is uploaded to the same instance record
+used by GPU culling and CPU frustum tests. Invalid pose/morph bounds,
+unknown vertex displacement and independent pass-chain geometry fail
+open. Moving instances with confirmed bounds may enter Two-Phase
+classification because the late test uses current-frame depth; Legacy
+retains the motion bypass. CPU legacy graph readback is not used for
+skinned/morphed objects.
+
+This is **CPU bounds computation with GPU visibility testing**, not yet
+a GPU reduction of the shared deformed-vertex arena. Remaining stage 11
+work: GPU Dynamic AABB/Sphere, incremental bounds updates, confirmed
+Vertex Displacement/RT vertex reuse, and animated GPU parity tests.
+
+Stage 12 adds a separate conservative built-in depth fragment for
+Two-Phase. It shares the main mesh vertex entries and alpha helpers,
+but excludes Alpha Hashed cutout and fade surfaces. The history MAX
+hierarchy for Two-Phase now comes from early/late depth before GBuffer,
+not final material depth. Legacy retains its prior history behavior.
+Generated Surface/Forward depth variants prune non-coverage fragment
+outputs while retaining the vertex graph. Free Surface variants retain
+their existing full-source reflection checks. Naga validates resource
+dependencies of both vertex entries and the depth fragment.
+
+Raw Deferred WGSL may explicitly implement:
+```wgsl
+fn graphon_occlusion_coverage(in: VsOutGBuffer, ff: bool) -> bool {
+    // Must reproduce fs_gbuffer coverage for stable materials.
+    return true; // valid only for a genuinely opaque surface
+}
+```
+The generated wrapper rejects hashed cutout and fade materials, uses
+the original vertex entries and fixed-function depth, and rejects custom
+frag_depth and unsupported resource dependencies. The author is
+responsible for matching the real material silhouette; this contract is
+not an automatic proof of equivalence. Missing/incompatible contracts
+remain non-occluders. Raw vertex bounds remain fail-open.
+
+New CPU tests cover shear and translated skinned bounds with expansion;
+the GPU smoke adds a moving receiver and an opaque-to-hashed occluder
+transition, checking same-frame recovery and clean history in both
+standard and sectioned paths. Final compilation, new tests and GPU
+silhouette parity are not confirmed at the time of this update (Desktop
+Commander stopped responding). Stages 11–12 are not considered complete.
