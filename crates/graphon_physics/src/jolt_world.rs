@@ -808,6 +808,60 @@ impl PhysicsWorldJolt {
             .move_capsule_ex(exclude, pos, desired, radius, half_height, dt, settings)
     }
 
+    /// Опциональное физическое взаимодействие виртуального персонажа:
+    /// контроллер вычисляет тот же ход, что и move_character_ex, но
+    /// перед ним continuous sweep ищет ТОЛЬКО динамические тела.
+    /// Статика и движущаяся платформа не прячут толкаемый объект.
+    /// push_force (Н) преобразуется в импульс за dt, ограниченный
+    /// положительной горизонтальной компонентой движения к контакту.
+    /// Возвращаем applied impulse для записи в replay на уровне обёртки.
+    #[allow(clippy::too_many_arguments)]
+    pub fn move_character_push_ex(
+        &mut self,
+        id: u64,
+        pos: Vec3,
+        desired: Vec3,
+        radius: f32,
+        half_height: f32,
+        dt: f32,
+        settings: &graphon_jolt::CharacterSettings,
+        push_force: f32,
+    ) -> (graphon_jolt::CharacterMove, Option<(u64, Vec3)>) {
+        let movement = self.move_character_ex(
+            id, pos, desired, radius, half_height, dt, settings,
+        );
+        if !dt.is_finite() || dt <= 0.0 || !push_force.is_finite()
+            || push_force <= 0.0 || !desired.is_finite() || desired.length_squared() < 1e-10
+            || radius <= 0.0 || half_height < 0.0
+        {
+            return (movement, None);
+        }
+        let exclude = self.ids.get(&id).copied();
+        let mask = exclude
+            .and_then(|b| self.sys.body(b))
+            .map_or(0xFFFF, |b| self.layer_masks[b.collision_layer as usize]);
+        let shape = Shape::Capsule { half_height, radius };
+        let Some(hit) = self.sys.shape_cast_dynamic(
+            &shape, pos, Quat::IDENTITY, desired, exclude, mask,
+        ) else {
+            return (movement, None);
+        };
+        let direction = Vec3::new(hit.normal.x, 0.0, hit.normal.z).normalize_or_zero();
+        let motion = Vec3::new(desired.x, 0.0, desired.z).normalize_or_zero();
+        let alignment = direction.dot(motion).max(0.0);
+        if alignment <= 1e-4 {
+            return (movement, None);
+        }
+        let impulse = direction * (push_force * dt * alignment);
+        let Some(author_id) = self.sys.body(hit.body).map(|body| body.user_id) else {
+            return (movement, None);
+        };
+        if !self.apply_impulse(author_id, impulse) {
+            return (movement, None);
+        }
+        (movement, Some((author_id, impulse)))
+    }
+
     /// Авторский id тела опоры из результата хода персонажа. Маппинг тот
     /// же, что в `cast_ray` (через `Body::user_id`); без опоры → None.
     pub fn character_ground_entity(&self, movement: &graphon_jolt::CharacterMove) -> Option<u64> {
