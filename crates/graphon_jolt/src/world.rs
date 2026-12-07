@@ -25,14 +25,14 @@ use crate::solver::{
 use crate::stats::StepStats;
 
 /// Идентификатор тела (стабильный индекс слота).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct BodyId(pub u32);
 
 /// Пара тел (индексы, a < b), давшая контакт в этом шаге.
 pub type CollisionPair = (u32, u32);
 
 /// Фаза контакта пары.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum ContactEventKind {
     /// Пара появилась в множестве manifold'ов шага.
     Started,
@@ -41,7 +41,7 @@ pub enum ContactEventKind {
 }
 
 /// Событие контакта пары тел (буфер шага, забирается через step/take).
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ContactEvent {
     pub body_a: u32,
     pub body_b: u32,
@@ -75,13 +75,14 @@ const CONTACT_RETAIN_STEPS: u8 = 4;
 /// кэш narrow phase и тайминг. При восстановлении BVH пересоздаётся
 /// из сохранённых world AABB. Конфигурация worker pool не входит в
 /// состояние симуляции.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PhysicsSnapshot {
     gravity: Vec3,
     bodies: Vec<Body>,
     free: Vec<u32>,
     manifolds: Vec<ContactManifold>,
     joints: Vec<JointData>,
+    #[serde(with = "snapshot_cache")]
     cache: HashMap<CollisionPair, Vec<CachedContactPoint>>,
     prev_contacts: Vec<CollisionPair>,
     events: Vec<ContactEvent>,
@@ -90,6 +91,93 @@ pub struct PhysicsSnapshot {
     step_counter: u32,
     broadphase_dirty: bool,
     layer_masks: [u16; 16],
+}
+
+// serde_json не принимает tuple-ключи в JSON object. Представляем
+// warm-start cache детерминированным отсортированным массивом пар.
+mod snapshot_cache {
+    use super::*;
+    use serde::{Deserialize, Serialize};
+
+    pub fn serialize<S: serde::Serializer>(
+        map: &HashMap<CollisionPair, Vec<CachedContactPoint>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut pairs: Vec<_> = map.iter().collect();
+        pairs.sort_unstable_by_key(|(pair, _)| **pair);
+        pairs.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<HashMap<CollisionPair, Vec<CachedContactPoint>>, D::Error> {
+        let entries: Vec<(CollisionPair, Vec<CachedContactPoint>)> =
+            Vec::deserialize(deserializer)?;
+        let mut map = HashMap::with_capacity(entries.len());
+        for (pair, points) in entries {
+            if map.insert(pair, points).is_some() {
+                return Err(serde::de::Error::custom("duplicate cache collision pair"));
+            }
+        }
+        Ok(map)
+    }
+}
+
+impl PhysicsSnapshot {
+    /// Формат GPSN v1: фиксированный magic + LE-версия + JSON
+    /// с полным runtime-состоянием. JSON сохраняет f32 без
+    /// округления, mesh BVH пересоздаётся при чтении.
+    pub fn to_bytes(&self) -> std::io::Result<Vec<u8>> {
+        let json = serde_json::to_vec(self)
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+        let mut output = Vec::with_capacity(json.len() + 8);
+        output.extend_from_slice(b"GPSN");
+        output.extend_from_slice(&1u32.to_le_bytes());
+        output.extend_from_slice(&json);
+        Ok(output)
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> std::io::Result<Self> {
+        let invalid = |msg: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
+        if bytes.len() < 8 || &bytes[..4] != b"GPSN" {
+            return Err(invalid("invalid GPSN header"));
+        }
+        if u32::from_le_bytes(bytes[4..8].try_into().unwrap()) != 1 {
+            return Err(invalid("unsupported GPSN version"));
+        }
+        const MAX_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
+        if bytes.len() > MAX_SNAPSHOT_BYTES {
+            return Err(invalid("GPSN snapshot exceeds 256 MiB"));
+        }
+        let snap: PhysicsSnapshot = serde_json::from_slice(&bytes[8..])
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+        if snap.bodies.len() > 1_000_000 || snap.joints.len() > 4_000_000
+            || snap.manifolds.len() > 4_000_000 || snap.cache.len() > 4_000_000
+        {
+            return Err(invalid("GPSN body/joint/contact count exceeds limit"));
+        }
+        for (index, body) in snap.bodies.iter().enumerate() {
+            if body.index as usize != index
+                || !body.position.is_finite()
+                || !body.rotation.is_finite()
+                || !body.linear_velocity.is_finite()
+                || !body.angular_velocity.is_finite()
+            {
+                return Err(invalid("GPSN body index or transform is invalid"));
+            }
+        }
+        if snap.free.iter().any(|&i| i as usize >= snap.bodies.len())
+            || snap.joints.iter().any(|j| j.body_a as usize >= snap.bodies.len()
+                || j.body_b as usize >= snap.bodies.len())
+            || snap.manifolds.iter().any(|m| m.body_a as usize >= snap.bodies.len()
+                || m.body_b as usize >= snap.bodies.len())
+            || snap.cache.keys().any(|&(a, b)| a as usize >= snap.bodies.len()
+                || b as usize >= snap.bodies.len())
+        {
+            return Err(invalid("GPSN snapshot references invalid body index"));
+        }
+        Ok(snap)
+    }
 }
 
 /// Физический мир.
