@@ -863,8 +863,7 @@ impl Renderer {
                     .iter()
                     .filter(|pass| pass.error.is_none())
                     .filter(|pass| {
-                        pass.layout.execution
-                            == crate::material_pass::PassExecution::Geometry
+                        pass.layout.execution == crate::material_pass::PassExecution::Geometry
                     })
                 {
                     has_geometry = true;
@@ -926,12 +925,12 @@ impl Renderer {
             .enumerate()
             .map(|(i, inst)| {
                 let gpu_bound = gpu_bounds.get(i).copied().unwrap_or(false);
-                let cpu_bound = self.frame_bounds.get(i).is_some_and(|bounds| {
-                    bounds.iter().all(|v| v.is_finite()) && bounds[3] >= 0.0
-                });
+                let cpu_bound = self
+                    .frame_bounds
+                    .get(i)
+                    .is_some_and(|bounds| bounds.iter().all(|v| v.is_finite()) && bounds[3] >= 0.0);
                 let base_graph_bound = inst.material.shader == 0
-                    || safe_graphs
-                        .contains(&(inst.material.shader, inst.material.sg_statics_key))
+                    || safe_graphs.contains(&(inst.material.shader, inst.material.sg_statics_key))
                     || gpu_vertex_bounds.get(i).copied().unwrap_or(false);
                 let (has_geometry_pass, material_pass_safe) = material_pass_visibility
                     .get(&inst.material.material_asset)
@@ -1298,7 +1297,11 @@ impl Renderer {
         // MaterialPass geometry appends more camera slots later; remember the
         // surface prefix and patch the header once those draws are known.
         let surface_camera_slots = slot;
-        phase_header[12] = if two_phase { surface_camera_slots as u32 } else { 0 };
+        phase_header[12] = if two_phase {
+            surface_camera_slots as u32
+        } else {
+            0
+        };
         uploads.write_buffer(
             self.resources.cull_buffer(),
             resources::cull_phase_words_base(mesh_count as u64) * 4,
