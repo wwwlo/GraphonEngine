@@ -2888,11 +2888,20 @@ impl crate::behavior_graph::BgHost for World {
     fn physics_body_state(&self, id: u64) -> Option<graphon_behavior::BgPhysicsBodyState> {
         let p = self.play_physics.as_ref()?;
         let (linear_velocity, angular_velocity) = p.body_velocities(id)?;
+        let transform = p.body_transform(id)?;
+        // Body transform включает масштаб рендер-сущности. Нормализация
+        // базиса убирает его из физической тяги и steering.
+        let right = transform.x_axis.truncate().normalize_or_zero();
+        let up = transform.y_axis.truncate().normalize_or_zero();
+        let forward = -transform.z_axis.truncate().normalize_or_zero();
         Some(graphon_behavior::BgPhysicsBodyState {
             position: p.body_position(id)?,
             linear_velocity,
             angular_velocity,
             mass: p.body_mass(id)?,
+            forward,
+            right,
+            up,
         })
     }
 

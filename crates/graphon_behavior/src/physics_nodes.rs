@@ -27,6 +27,10 @@ const STATE_OUT: &[BgPort] = &[
     data_out("скорость, м/с", BgType::Vec3),
     data_out("вращение, рад/с", BgType::Vec3),
     data_out("масса, кг", BgType::F32),
+    // Новые выходы в конце сохраняют индексы старых графов.
+    data_out("вперёд (-Z)", BgType::Vec3),
+    data_out("вправо (+X)", BgType::Vec3),
+    data_out("вверх (+Y)", BgType::Vec3),
 ];
 
 pub struct PhysicsBodyState;
@@ -58,6 +62,9 @@ impl BgNodeDef for PhysicsBodyState {
             2 => BgValue::Vec3(state.map_or(Vec3::ZERO, |s| s.linear_velocity).to_array()),
             3 => BgValue::Vec3(state.map_or(Vec3::ZERO, |s| s.angular_velocity).to_array()),
             4 => BgValue::F32(state.map_or(0.0, |s| s.mass)),
+            5 => BgValue::Vec3(state.map_or(Vec3::ZERO, |s| s.forward).to_array()),
+            6 => BgValue::Vec3(state.map_or(Vec3::ZERO, |s| s.right).to_array()),
+            7 => BgValue::Vec3(state.map_or(Vec3::ZERO, |s| s.up).to_array()),
             _ => return None,
         })
     }

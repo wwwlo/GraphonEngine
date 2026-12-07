@@ -2851,6 +2851,10 @@ fn behavior_physics_bridge_force_at_point_and_masked_raycast() {
     let initial = BgHost::physics_body_state(&world, vehicle).unwrap();
     assert!(initial.mass > 0.0);
     assert_eq!(initial.linear_velocity, glam::Vec3::ZERO);
+    assert!(initial.forward.is_finite() && initial.right.is_finite());
+    assert!((initial.forward.length() - 1.0).abs() < 1e-4);
+    assert!((initial.right.length() - 1.0).abs() < 1e-4);
+    assert!(initial.forward.dot(initial.right).abs() < 1e-4);
     let point = initial.position + glam::Vec3::X;
     assert_eq!(
         BgHost::physics_velocity_at_point(&world, vehicle, point),

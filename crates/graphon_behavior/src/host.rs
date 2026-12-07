@@ -188,6 +188,11 @@ pub struct BgPhysicsBodyState {
     pub angular_velocity: glam::Vec3,
     /// Масса в кг; static/kinematic = 0.
     pub mass: f32,
+    /// Ортонормированный базис физического тела в мировом пространстве.
+    /// forward направлен вдоль локальной -Z, right вдоль +X, up вдоль +Y.
+    pub forward: glam::Vec3,
+    pub right: glam::Vec3,
+    pub up: glam::Vec3,
 }
 
 /// Заявка на слот вокруг цели (нода «Занять слот»): кто занял, индекс в

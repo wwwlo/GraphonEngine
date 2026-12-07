@@ -97,7 +97,8 @@
   fixed/physics события видны камере сразу, а объектным Frame-графам — один
   раз на следующем render frame; UI-события доходят до обеих фаз.
 - **Физические узлы:** `physics-body-state` (позиция, скорость,
-  угловая скорость, масса), `physics-point-velocity` (скорость точки
+  угловая скорость, масса и нормализованные оси кузова forward -Z,
+  right +X, up +Y), `physics-point-velocity` (скорость точки
   с учётом вращения), `physics-apply-force`, `physics-apply-torque`,
   `physics-apply-impulse`, `physics-force-at-point` (сила в мировой
   точке и момент от плеча), `physics-raycast` (маска слоёв, исключение
