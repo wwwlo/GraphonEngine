@@ -39,6 +39,7 @@ mod contact_shadows;
 mod contact_vgsf;
 pub(crate) mod shadow_denoiser;
 mod shadow_denoiser_spatial;
+mod shadow_denoiser_debug;
 mod shadow_local;
 mod shadow_penumbra;
 mod shadow_tiles;

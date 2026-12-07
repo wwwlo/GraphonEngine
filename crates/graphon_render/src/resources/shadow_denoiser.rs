@@ -350,6 +350,7 @@ pub(crate) struct ShadowDenoiser {
     resources: ShadowDenoiserResources,
     history: ShadowDenoiserHistory,
     pub(crate) penumbra: Option<ShadowPenumbra>,
+    debug: Option<super::shadow_denoiser_debug::ShadowDebug>,
 }
 
 impl ShadowDenoiser {
@@ -377,6 +378,11 @@ impl ShadowDenoiser {
             settings,
             frame,
         );
+        denoiser.debug = Some(super::shadow_denoiser_debug::ShadowDebug::new(
+            device, rt, graphics_frame, settings,
+            &denoiser.resources.moments, &denoiser.resources.guides, penumbra.view(),
+            denoiser.resources.spatial.tile_source().map(|(texture, _, _)| texture),
+        ));
         denoiser.penumbra = Some(penumbra);
         denoiser
     }
@@ -395,6 +401,7 @@ impl ShadowDenoiser {
             resources,
             history: ShadowDenoiserHistory::default(),
             penumbra: None,
+            debug: None,
         }
     }
 
@@ -482,6 +489,12 @@ impl ShadowDenoiser {
         self.resources
             .spatial
             .resolve(encoder, target, self.history.current, stamp);
+    }
+
+    pub(crate) fn draw_debug(&self, encoder: &mut CommandEncoder, frame: &BindGroup, target: &TextureView, stamp: Option<RenderPassTimestampWrites<'_>>) {
+        if let Some(debug) = &self.debug {
+            debug.draw(encoder, frame, target, self.history.current, stamp);
+        }
     }
 
     pub(crate) fn readback_source(

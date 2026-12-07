@@ -131,6 +131,15 @@ impl DebugCategory {
                 DebugView::ShadowAtlas,
                 DebugView::ContactSun,
                 DebugView::ContactLocal,
+                DebugView::VgsfRaw,
+                DebugView::VgsfVariance,
+                DebugView::VgsfHistory,
+                DebugView::VgsfConfidence,
+                DebugView::VgsfDisocclusion,
+                DebugView::VgsfPenumbra,
+                DebugView::VgsfActiveTiles,
+                DebugView::VgsfIterations,
+                DebugView::VgsfHitDistance,
             ],
             DebugCategory::Gi => &[
                 DebugView::Gi,
@@ -241,6 +250,15 @@ pub enum DebugView {
     ShadowAtlas,
     ContactSun,
     ContactLocal,
+    VgsfRaw,
+    VgsfVariance,
+    VgsfHistory,
+    VgsfConfidence,
+    VgsfDisocclusion,
+    VgsfPenumbra,
+    VgsfActiveTiles,
+    VgsfIterations,
+    VgsfHitDistance,
     // --- GI: SSRTGI (mode 11–16, прокси — 43) ---
     /// Тонмап ¼-разрешения иррадианса SSRTGI.
     Gi,
@@ -352,7 +370,7 @@ pub enum DebugView {
 
 impl DebugView {
     /// Все режимы в порядке обхода `Tab`/`B` (по группам, группы — по `DebugCategory::ALL`).
-    pub const ALL: [DebugView; 69] = [
+    pub const ALL: [DebugView; 78] = [
         // Кадр
         DebugView::Final,
         DebugView::Unlit,
@@ -376,6 +394,15 @@ impl DebugView {
         DebugView::ShadowAtlas,
         DebugView::ContactSun,
         DebugView::ContactLocal,
+        DebugView::VgsfRaw,
+        DebugView::VgsfVariance,
+        DebugView::VgsfHistory,
+        DebugView::VgsfConfidence,
+        DebugView::VgsfDisocclusion,
+        DebugView::VgsfPenumbra,
+        DebugView::VgsfActiveTiles,
+        DebugView::VgsfIterations,
+        DebugView::VgsfHitDistance,
         // GI
         DebugView::Gi,
         DebugView::GiHits,
@@ -457,7 +484,16 @@ impl DebugView {
             | DebugView::ShadowCascades
             | DebugView::ShadowAtlas
             | DebugView::ContactSun
-            | DebugView::ContactLocal => DebugCategory::Shadows,
+            | DebugView::ContactLocal
+            | DebugView::VgsfRaw
+            | DebugView::VgsfVariance
+            | DebugView::VgsfHistory
+            | DebugView::VgsfConfidence
+            | DebugView::VgsfDisocclusion
+            | DebugView::VgsfPenumbra
+            | DebugView::VgsfActiveTiles
+            | DebugView::VgsfIterations
+            | DebugView::VgsfHitDistance => DebugCategory::Shadows,
             DebugView::Gi
             | DebugView::GiHits
             | DebugView::GiRays
@@ -514,6 +550,10 @@ impl DebugView {
         matches!(self.mode(), 52..=61)
     }
 
+    pub fn is_vgsf(self) -> bool {
+        matches!(self.mode(), 69..=77)
+    }
+
     pub fn mode(self) -> u32 {
         match self {
             DebugView::Final => 0,
@@ -524,6 +564,15 @@ impl DebugView {
             DebugView::ShadowAtlas => 47,
             DebugView::ContactSun => 67,
             DebugView::ContactLocal => 68,
+            DebugView::VgsfRaw => 69,
+            DebugView::VgsfVariance => 70,
+            DebugView::VgsfHistory => 71,
+            DebugView::VgsfConfidence => 72,
+            DebugView::VgsfDisocclusion => 73,
+            DebugView::VgsfPenumbra => 74,
+            DebugView::VgsfActiveTiles => 75,
+            DebugView::VgsfIterations => 76,
+            DebugView::VgsfHitDistance => 77,
             DebugView::Velocity => 4,
             DebugView::MaterialMask => 5,
             DebugView::Depth => 6,
@@ -620,6 +669,15 @@ impl DebugView {
             DebugView::ShadowAtlas => "атлас теней (2×2 каскада, глубина)",
             DebugView::ContactSun => "Контактные тени: солнце",
             DebugView::ContactLocal => "Контактные тени: локальные источники",
+            DebugView::VgsfRaw => "VGSF: исходная видимость",
+            DebugView::VgsfVariance => "VGSF: дисперсия",
+            DebugView::VgsfHistory => "VGSF: длина истории",
+            DebugView::VgsfConfidence => "VGSF: доверие истории",
+            DebugView::VgsfDisocclusion => "VGSF: сброс истории",
+            DebugView::VgsfPenumbra => "VGSF: радиус полутени",
+            DebugView::VgsfActiveTiles => "VGSF: активные тайлы",
+            DebugView::VgsfIterations => "VGSF: итерации фильтра",
+            DebugView::VgsfHitDistance => "VGSF: расстояние до блокера",
             DebugView::Gi => "SSRTGI иррадианс (¼)",
             DebugView::GiHits => "GI: класс попадания луча",
             DebugView::GiRays => "GI: направления лучей",
@@ -751,6 +809,15 @@ impl DebugView {
             DebugView::ShadowAtlas => "shadow_atlas",
             DebugView::ContactSun => "contact_sun",
             DebugView::ContactLocal => "contact_local",
+            DebugView::VgsfRaw => "vgsf_raw",
+            DebugView::VgsfVariance => "vgsf_variance",
+            DebugView::VgsfHistory => "vgsf_history",
+            DebugView::VgsfConfidence => "vgsf_confidence",
+            DebugView::VgsfDisocclusion => "vgsf_disocclusion",
+            DebugView::VgsfPenumbra => "vgsf_penumbra",
+            DebugView::VgsfActiveTiles => "vgsf_active_tiles",
+            DebugView::VgsfIterations => "vgsf_iterations",
+            DebugView::VgsfHitDistance => "vgsf_hit_distance",
             DebugView::Gi => "gi",
             DebugView::GiHits => "gi_hits",
             DebugView::GiRays => "gi_rays",
@@ -816,7 +883,7 @@ mod tests {
         modes.sort_unstable();
         assert_eq!(modes, (0..DebugView::ALL.len() as u32).collect::<Vec<_>>());
         assert_eq!(DebugView::Final.mode(), 0);
-        assert_eq!(DebugView::ALL.len(), 69);
+        assert_eq!(DebugView::ALL.len(), 78);
     }
 
     /// Группы — точное разбиение ALL: сумма членов равна ALL, порядок

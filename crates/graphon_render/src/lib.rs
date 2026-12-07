@@ -207,6 +207,7 @@ mod tests {
             include_str!("../../../shaders/shadow_local_pack.wgsl"),
             include_str!("../../../shaders/contact_vgsf.wgsl"),
             include_str!("../../../shaders/shadow_tile_classify.wgsl"),
+            include_str!("../../../shaders/shadow_denoise_debug.wgsl"),
         ] {
             let source = resources::resolve_imports(source);
             let module = naga::front::wgsl::parse_str(&source)

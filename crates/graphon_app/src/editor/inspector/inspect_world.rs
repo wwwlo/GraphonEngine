@@ -482,6 +482,7 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
                 }
             });
         }
+        dirty |= vgsf_settings_ui(ui, &mut world.shadows.denoiser);
         dirty |= contact_settings_ui(ui, &mut world.shadows.contact);
         if dirty {
             world.touch();
@@ -609,6 +610,68 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
     ui.small("свет/эмиттеры в «Иерархии».");
 }
 
+fn vgsf_settings_ui(
+    ui: &mut egui::Ui,
+    settings: &mut graphon_render::snapshot::ShadowDenoiserSettings,
+) -> bool {
+    let before = *settings;
+    ui.separator();
+    ui.checkbox(&mut settings.enabled, "Variance-guided Shadow Filtering")
+        .on_hover_text("Заменяет legacy blur/TAA солнца; отдельная история для каждого света.");
+    if settings.enabled {
+        ui.label("Качество VGSF");
+        ui.horizontal_wrapped(|ui| {
+            for (quality, label) in ["Low", "Medium", "High", "Ultra"].into_iter().enumerate() {
+                if ui.button(label).clicked() {
+                    settings.apply_quality(quality as u32);
+                }
+            }
+        });
+        ui.checkbox(&mut settings.temporal, "Временная репроекция");
+        ui.add_enabled_ui(settings.temporal, |ui| {
+            ui.label("Длина истории VGSF");
+            ui.add(egui::Slider::new(&mut settings.max_history, 1..=64));
+        });
+        ui.checkbox(&mut settings.spatial, "À-trous фильтрация");
+        ui.add_enabled_ui(settings.spatial, |ui| {
+            ui.label("Итерации À-trous");
+            ui.add(egui::Slider::new(&mut settings.atrous_iterations, 0..=5));
+            ui.label("Чувствительность к дисперсии");
+            ui.add(egui::Slider::new(&mut settings.variance_sensitivity, 0.1..=8.0));
+            ui.label("Резкость границ нормалей");
+            ui.add(egui::Slider::new(&mut settings.normal_sharpness, 1.0..=128.0));
+            ui.checkbox(&mut settings.penumbra_aware, "Учитывать полутень");
+            ui.checkbox(&mut settings.adaptive_tiles, "Адаптивные тайлы");
+        });
+        ui.checkbox(&mut settings.local_shadows, "Point / Spot VGSF");
+        ui.add_enabled_ui(settings.local_shadows, |ui| {
+            ui.label("Разрешение локальных теней");
+            egui::ComboBox::from_id_salt("vgsf_local_divisor")
+                .selected_text(format!("1:{}", settings.local_resolution_divisor))
+                .show_ui(ui, |ui| {
+                    for divisor in [2, 4] {
+                        ui.selectable_value(&mut settings.local_resolution_divisor, divisor, format!("1:{divisor}"));
+                    }
+                });
+        });
+        ui.checkbox(&mut settings.contact_shadows, "Contact VGSF");
+        ui.label("Радиус локального источника, м");
+        ui.add(egui::Slider::new(&mut settings.local_source_radius, 0.0..=10.0));
+        ui.add_enabled_ui(settings.contact_shadows, |ui| {
+            ui.checkbox(&mut settings.adaptive_rays, "Адаптивные RT-лучи")
+                .on_hover_text("Hybrid RT и адаптивные тайлы: дополнительные лучи в шумных областях.");
+            ui.checkbox(&mut settings.async_compute, "Async Compute VGSF")
+                .on_hover_text("Требуется физическая Vulkan compute queue и GRAPHON_CONTACT_ASYNC=1; иначе graphics.");
+        });
+        ui.small("Диагностика: Debug View → Тени → VGSF.");
+        if ui.button("Сброс VGSF").clicked() {
+            *settings = graphon_render::snapshot::ShadowDenoiserSettings { enabled: true, ..Default::default() };
+        }
+    }
+    *settings = settings.sanitized();
+    *settings != before
+}
+
 fn contact_settings_ui(
     ui: &mut egui::Ui,
     settings: &mut graphon_render::snapshot::ContactShadowSettings,
@@ -706,6 +769,7 @@ mod tests {
         session.selected_world = true;
         let mut world = crate::world::World::new();
         world.shadows.contact.enabled = true;
+        world.shadows.denoiser.enabled = true;
 
         // Док-вариант, высокий экран — секции без скролла (4000: список
         // секций мира длиннее «Тумана» из стража тумана — «Интерфейс» в
@@ -731,6 +795,9 @@ mod tests {
         for needle in [
             "Контактные тени",
             "Максимум шагов",
+            "Variance-guided Shadow Filtering",
+            "Длина истории VGSF",
+            "Async Compute VGSF",
             "Интерфейс",
             "Язык UI",
             "Полномочия",
@@ -769,6 +836,9 @@ mod tests {
         for needle in [
             "Контактные тени",
             "Максимум шагов",
+            "Variance-guided Shadow Filtering",
+            "Длина истории VGSF",
+            "Async Compute VGSF",
             "Интерфейс",
             "Язык UI",
             "Полномочия",
