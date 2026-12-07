@@ -89,6 +89,61 @@ fn virtual_capsule_wall_resolution_does_not_double_count_manifold_points() {
 }
 
 #[test]
+fn compound_sweep_prunes_far_leaves_without_missing_nearest_contact() {
+    let mut world = PhysicsSystem::new(Vec3::ZERO);
+    let box_shape = Shape::Box {
+        half: Vec3::splat(0.5),
+    };
+    let child = |x: f32| crate::shapes::CompoundChild {
+        shape: box_shape.clone(),
+        translation: Vec3::new(x, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+    };
+    let body_id = world.add_body(BodySettings {
+        position: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        shape: Shape::Compound {
+            children: vec![child(-80.0), child(2.0), child(120.0)],
+        },
+        motion_type: MotionType::Dynamic,
+        friction: 0.5,
+        restitution: 0.0,
+        mass_override: Some(1.0),
+        user_id: 7,
+        collision_layer: 0,
+        layer_mask: 0xFFFF,
+        is_sensor: false,
+    });
+    let moving = Shape::Capsule {
+        half_height: 0.5,
+        radius: 0.3,
+    };
+    let hit = world
+        .shape_cast_dynamic(
+            &moving,
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Vec3::X * 3.0,
+            None,
+            0xFFFF,
+        )
+        .expect("near child is preserved when far compound leaves are culled");
+    assert_eq!(hit.body, body_id);
+    assert!((hit.toi - 0.4).abs() < 0.002, "toi={}", hit.toi);
+    assert!(hit.normal.dot(Vec3::X) > 0.99);
+    assert!(world
+        .shape_cast_dynamic(
+            &moving,
+            Vec3::new(0.0, 4.0, 0.0),
+            Quat::IDENTITY,
+            Vec3::X * 3.0,
+            None,
+            0xFFFF,
+        )
+        .is_none());
+}
+
+#[test]
 fn capsule_shape_cast_box_hits_flat_face_without_gjk_degeneracy() {
     let mut world = PhysicsSystem::new(Vec3::ZERO);
     let box_id = world.add_body(BodySettings {
