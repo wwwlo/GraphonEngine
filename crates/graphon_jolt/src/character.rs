@@ -324,18 +324,20 @@ impl PhysicsSystem {
             }
         }
         for _ in 0..4 {
+            // Контакты рассчитаны для ОДНОЙ позиции. Суммирование
+            // нескольких точек одной плоской грани (например, двух
+            // торцов лежащей капсулы) выталкивало персонажа дважды
+            // и отбрасывало его от стены на 5–10 см за шаг.
+            // Разрешаем самое глубокое проникновение, затем заново
+            // запрашиваем manifold в обновлённой позиции (Gauss–Seidel).
             let hits = self.capsule_query(pos, radius, half_height, exclude);
-            let mut any = false;
-            for c in &hits {
-                if floors_only && c.n.y > -0.7 {
-                    continue;
-                }
-                if c.pen > 0.0 {
-                    pos -= c.n * c.pen;
-                    any = true;
-                }
-            }
-            if !any {
+            let deepest = hits
+                .iter()
+                .filter(|c| c.pen > 0.0 && (!floors_only || c.n.y <= -0.7))
+                .max_by(|a, b| a.pen.total_cmp(&b.pen));
+            if let Some(c) = deepest {
+                pos -= c.n * c.pen;
+            } else {
                 break;
             }
         }
