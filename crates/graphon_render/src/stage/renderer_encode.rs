@@ -880,10 +880,13 @@ impl Renderer {
                 )
             })
             .collect();
-        let gpu_bounds = if two_phase {
-            self.ray_scene.occlusion_gpu_bounds_mask(snapshot)
+        let (gpu_bounds, gpu_vertex_bounds) = if two_phase {
+            (
+                self.ray_scene.occlusion_gpu_bounds_mask(snapshot),
+                self.ray_scene.occlusion_gpu_vertex_mask(snapshot),
+            )
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         let eligibility: Vec<u32> = snapshot
             .instances
@@ -898,7 +901,7 @@ impl Renderer {
                 let graph_bound = inst.material.shader == 0
                     || safe_graphs
                         .contains(&(inst.material.shader, inst.material.sg_statics_key))
-                    || gpu_bound;
+                    || gpu_vertex_bounds.get(i).copied().unwrap_or(false);
                 let safe = (cpu_bound || gpu_bound)
                     && inst.material.base_pass
                     && material_pipeline_of
