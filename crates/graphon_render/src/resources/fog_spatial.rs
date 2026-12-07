@@ -54,11 +54,7 @@ fn tex(binding: u32, view: &TextureView) -> BindGroupEntry<'_> {
     }
 }
 impl FogSpatial {
-    pub(crate) fn new(
-        device: &Device,
-        r: &FrameResources,
-        settings: DitheringSettings,
-    ) -> Self {
+    pub(crate) fn new(device: &Device, r: &FrameResources, settings: DitheringSettings) -> Self {
         let grid = r.fog_grid;
         let signal = std::array::from_fn(|_| {
             volume(

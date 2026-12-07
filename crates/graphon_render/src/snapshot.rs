@@ -573,11 +573,13 @@ struct ShadowSettingsWire {
     blur_radius: f32,
 }
 
-
 impl From<ShadowSettingsWire> for ShadowSettings {
     fn from(wire: ShadowSettingsWire) -> Self {
         Self {
-            dithering: wire.dithering.unwrap_or_else(|| wire.denoiser.dithering()).sanitized(),
+            dithering: wire
+                .dithering
+                .unwrap_or_else(|| wire.denoiser.dithering())
+                .sanitized(),
             denoiser: wire.denoiser.shadow,
             contact: wire.contact,
             max_distance: wire.max_distance,
@@ -2225,7 +2227,10 @@ mod strict_camera_policy_tests {
         settings.denoiser.apply_quality(0);
         assert_eq!(settings.dithering.atrous_iterations, 5);
         let encoded = serde_yaml_ng::to_string(&settings).unwrap();
-        assert_eq!(serde_yaml_ng::from_str::<ShadowSettings>(&encoded).unwrap(), settings);
+        assert_eq!(
+            serde_yaml_ng::from_str::<ShadowSettings>(&encoded).unwrap(),
+            settings
+        );
         let explicit = format!("{old}dithering:\n  camera_two_frame: false\n");
         let migrated: ShadowSettings = serde_yaml_ng::from_str(&explicit).unwrap();
         assert_eq!(migrated.dithering, DitheringSettings::default());

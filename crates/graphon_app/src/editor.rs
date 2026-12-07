@@ -38,6 +38,7 @@ use crate::world::{
 pub mod ai_debug_overlay;
 mod brush;
 mod collider_gizmo;
+mod dithering_window;
 pub(crate) mod fonts;
 mod frame;
 mod gizmo;
@@ -53,7 +54,6 @@ mod scenes;
 mod selection;
 mod session;
 mod settings_window;
-mod dithering_window;
 pub(crate) mod spawn;
 pub(crate) mod undo;
 mod widgets;

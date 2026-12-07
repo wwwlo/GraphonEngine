@@ -3,7 +3,7 @@
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
 use super::shadow_denoiser::{params_buffer, sampled, storage, uniform};
 use super::*;
-use crate::snapshot::{RenderSnapshot, DitheringSettings};
+use crate::snapshot::{DitheringSettings, RenderSnapshot};
 use crate::stage::ComputeEncoder;
 use wgpu::{
     Color, CommandEncoder, ComputePassDescriptor, LoadOp, Operations, RenderPassColorAttachment,
@@ -348,14 +348,7 @@ pub(crate) struct SignalFilters {
     pub(crate) ssr: [Option<SignalSpatial>; 2],
     pub(crate) fog: Option<super::fog_spatial::FogSpatial>,
     pub(crate) sh: Option<super::sh_adaptive::ShAdaptive>,
-    key: (
-        DitheringSettings,
-        bool,
-        bool,
-        bool,
-        (u32, u32, u32),
-        bool,
-    ),
+    key: (DitheringSettings, bool, bool, bool, (u32, u32, u32), bool),
 }
 
 impl SignalFilters {

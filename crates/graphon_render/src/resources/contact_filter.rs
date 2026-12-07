@@ -169,7 +169,10 @@ impl ContactFilter {
             u32::from(settings.spatial) | (u32::from(guided) << 1) | (u32::from(reactive) << 2);
         [
             flags as f32,
-            if !snapshot.shadows.dithering.strict_camera() && settings.temporal && (!guided || d.temporal) {
+            if !snapshot.shadows.dithering.strict_camera()
+                && settings.temporal
+                && (!guided || d.temporal)
+            {
                 1.0
             } else {
                 0.0
