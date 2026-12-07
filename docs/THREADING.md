@@ -140,7 +140,8 @@ Behavior больше не передаёт `&mut World` worker-потокам. 
 - `LOCAL`-планы работают только с `BgRuntime/BgFrame` и исполняются
   persistent `BatchExecutor` workers.
   `BatchExecutor::run_batch` планирует owned-графы чанками
-  (в режиме `Shared` — два чанка на worker, в `Steal` — четыре).
+  (в `Shared` — обычно два чанка на worker, при более чем 8192
+  графах — четыре; в `Steal` — четыре с пределом 64 графа на чанк).
   По умолчанию используется `BatchScheduling::Auto`: singleton выполняется
   inline без пробуждения worker (исключения по-прежнему перехватываются),
   короткая или ровная многозадачная нагрузка отправляется
