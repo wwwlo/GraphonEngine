@@ -2,6 +2,26 @@
 use super::*;
 
 #[test]
+fn gpsn_core_snapshot_bytes_restore_joints_and_contact_cache() {
+    let mut world = crate::scenes::joint_chain(8);
+    for _ in 0..15 { world.step(crate::scenes::DT); }
+    let bytes = world.snapshot().to_bytes().expect("serialize GPSN");
+    assert_eq!(&bytes[..4], b"GPSN");
+    let parsed = PhysicsSnapshot::from_bytes(&bytes).expect("deserialize GPSN");
+    let mut restored = PhysicsSystem::new(Vec3::ZERO);
+    restored.restore_snapshot(&parsed);
+    assert_eq!(restored.state_hash(), world.state_hash());
+    for frame in 0..60 {
+        world.step(crate::scenes::DT);
+        restored.step(crate::scenes::DT);
+        assert_eq!(restored.state_hash(), world.state_hash(), "frame {frame}");
+    }
+    let mut invalid = bytes;
+    invalid[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(PhysicsSnapshot::from_bytes(&invalid).is_err());
+}
+
+#[test]
 fn shared_query_filter_respects_motion_type_layers_and_sensors() {
     let mut world = PhysicsSystem::new(Vec3::ZERO);
     let add = |world: &mut PhysicsSystem, kind: MotionType, x: f32, sensor: bool, layer: u8| {
