@@ -8177,6 +8177,35 @@ fn graph_tick_interval_zero_ticks_every_frame() {
     assert_eq!(world.bg_var_f32(id, "n"), Some(3.0));
 }
 
+#[test]
+fn local_behavior_instances_run_on_persistent_worker_batch() {
+    let (mut world, first) = world_with_object();
+    let mut second_object = world.instances[0].clone();
+    let second = first + 1;
+    second_object.id = second;
+    second_object.name = "подопытный-2".into();
+    world.instances.push(second_object);
+
+    assert!(world.set_behavior_worker_threads(2));
+    world.behavior_multithreading = true;
+    world.playing = true;
+    attach_graph(&mut world, first, &interval_graph(0.0));
+    attach_graph(&mut world, second, &interval_graph(0.0));
+
+    world.play_bg_tick(1.0 / 60.0);
+
+    assert_eq!(world.bg_var_f32(first, "n"), Some(1.0));
+    assert_eq!(world.bg_var_f32(second, "n"), Some(1.0));
+    assert!(
+        world.behavior_parallel_jobs >= 2,
+        "два LOCAL-инстанса должны попасть в worker batch"
+    );
+    assert!(
+        world.behavior_parallel_batches >= 1,
+        "scheduler должен создать хотя бы одну parallel batch"
+    );
+}
+
 /// tick_interval режет частоту Frame-графа, dt копится и приходит разом.
 #[test]
 fn graph_tick_interval_throttles_and_accumulates_dt() {
