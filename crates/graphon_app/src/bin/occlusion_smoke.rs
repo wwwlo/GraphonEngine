@@ -141,15 +141,11 @@ fn render_one(
     let header = graphon_render::resources::CULL_PHASE_HEADER_WORDS as usize;
     let states = &phase[header + 2 * cap..header + 2 * cap + live];
     let mut seen = std::collections::HashSet::new();
-    for (&index, expected) in phase[header..header + early]
-        .iter()
-        .map(|i| (i, 1))
-        .chain(
-            phase[header + cap..header + cap + candidates]
-                .iter()
-                .map(|i| (i, 2)),
-        )
-    {
+    for (&index, expected) in phase[header..header + early].iter().map(|i| (i, 1)).chain(
+        phase[header + cap..header + cap + candidates]
+            .iter()
+            .map(|i| (i, 2)),
+    ) {
         assert!((index as usize) < live);
         assert!(seen.insert(index), "duplicate phase index {index}");
         assert_eq!(states[index as usize], expected);
