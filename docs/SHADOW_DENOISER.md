@@ -621,3 +621,36 @@ against the quantized (5-bit) foreground alpha guide, excluding invalid guide
 pixels. This is a coverage-only analytic reference, not a high-sample HDR
 reference or perceptual image metric. Use `scripts/validate_dithering.ps1
 -Performance` for the additional four-resolution dense/sparse matrix.
+
+### GPU verification — RTX 4070 Ti / Vulkan
+
+Fixture: `hashed_alpha_smoke`, debug profile, static tree scene, adaptive
+classification on, 8 warmup + 16 measured frames per configuration.
+Initial benchmark (715816b, before guide/copy timestamps), summed measured
+GPU passes in ms, dense / sparse:
+
+| Resolution | 1 iteration | 3 iterations | 5 iterations |
+|---|---:|---:|---:|
+| 1280×720 | 0.2290 / 0.2223 | 0.4962 / 0.3960 | 0.6128 / 0.5540 |
+| 1920×1080 | 0.5390 / 0.4768 | 1.3732 / 0.9354 | 1.7514 / 1.1739 |
+| 2560×1440 | 1.2304 / 0.9606 | 2.2966 / 1.2603 | 2.7839 / 2.3255 |
+| 3840×2160 | 2.1806 / 2.7057 | 3.9009 / 2.8706 | 5.3374 / 3.2132 |
+
+Second run (8c0ee2c, including guides and copy regions), 1920×1080:
+
+| Iterations | Dense GPU ms | Sparse GPU ms | Dense wall ms | Sparse wall ms |
+|---|---:|---:|---:|---:|
+| 1 | 0.8953 | 0.7841 | 82.4544 | 89.1013 |
+| 3 | 1.6507 | 1.1622 | 98.8632 | 102.3564 |
+| 5 | 2.0202 | 1.4574 | 87.9853 | 87.5788 |
+
+These are measured pass sums, not a fully synchronized GPU frame interval.
+The 5-iteration inclusive GPU sum at 1080p is 27.9% lower, but the debug
+wall times do not establish an overall frame-rate improvement. The 4K
+one-iteration initial run was slower with sparse filtering. No claim of
+universal speedup is made. Six dense/sparse HDR and coverage fingerprints
+matched exactly at 720p (two material paths, three frames each, 1aafb0c).
+The 8c0ee2c rerun passed all four GPU smoke modes and 879 render library
+tests (4 ignored). Forward frame 2 coverage RMSE: 0.263343 raw, 0.231458
+pair, 0.147061 filtered; deferred: 0.263340, 0.231456, 0.147059.
+The reference is the quantized alpha guide, not a multisample HDR render.

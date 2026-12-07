@@ -5,13 +5,25 @@ $dir = Join-Path (Get-Location) 'artifacts/dithering-validation'
 New-Item -ItemType Directory -Force $dir | Out-Null
 function Run-Checked([string]$name, [string[]]$arguments) {
     $log = Join-Path $dir "$name.log"
+    # Windows PowerShell can wrap native stderr (including compiler warnings)
+    # in ErrorRecords. Judge native success by its exit code, not stderr.
+    $ErrorActionPreference = 'Continue'
     & cargo @arguments 2>&1 | Tee-Object -FilePath $log | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "$name failed ($LASTEXITCODE)" }
+    $code = $LASTEXITCODE
+    if ($code -ne 0) { throw "$name failed ($code)" }
 }
 $modes = @('GRAPHON_DITHER_CAMERA_SMOKE','GRAPHON_COMPLEMENTARY_ALPHA_SMOKE','GRAPHON_STRICT_GRAPH_SMOKE','GRAPHON_SIGNAL_ATROUS_SMOKE','GRAPHON_DITHER_DENSE_REFERENCE','GRAPHON_DITHER_PERF','GRAPHON_DITHER_SIZE')
 $previous = @{}
+$previousPath = $env:PATH
 foreach ($mode in $modes) { $previous[$mode] = [Environment]::GetEnvironmentVariable($mode, 'Process') }
 try {
+    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+        $bin = Join-Path $env:USERPROFILE '.rustup/toolchains/stable-x86_64-pc-windows-msvc/bin'
+        if (-not (Test-Path (Join-Path $bin 'cargo.exe'))) {
+            throw 'cargo not found; add the Rust toolchain to PATH'
+        }
+        $env:PATH = "$bin;$env:PATH"
+    }
     foreach ($mode in $modes) { [Environment]::SetEnvironmentVariable($mode, $null, 'Process') }
     Run-Checked 'shader-parse' @('test','-p','graphon_render','--lib','wgsl_shaders_parse')
     Run-Checked 'shader-examples' @('test','-p','graphon_render','--lib','shader_code::tests::repo_examples_validate')
@@ -49,5 +61,6 @@ try {
         }
     }
 } finally {
+    $env:PATH = $previousPath
     foreach ($mode in $modes) { [Environment]::SetEnvironmentVariable($mode, $previous[$mode], 'Process') }
 }
