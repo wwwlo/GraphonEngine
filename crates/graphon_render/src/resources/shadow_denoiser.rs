@@ -402,7 +402,10 @@ impl ShadowDenoiser {
         label: &str,
     ) -> Option<(Texture, TextureFormat, (u32, u32))> {
         let (texture, format) = match label {
-            "shadow_moments" => (&self.resources.moments[self.history.current], MOMENTS_FORMAT),
+            "shadow_moments" => (
+                &self.resources.moments[self.history.current],
+                MOMENTS_FORMAT,
+            ),
             "shadow_guide" => (&self.resources.guides[self.history.current], GUIDE_FORMAT),
             "shadow_filtered" => return self.resources.spatial.readback_source(),
             _ => return None,

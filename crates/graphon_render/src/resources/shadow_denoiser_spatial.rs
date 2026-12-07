@@ -1,7 +1,9 @@
 //! Multi-scale à-trous filtering and the existing R8 CSM consumer ABI.
 
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
-use super::shadow_denoiser::{entries, params_buffer, sampled, storage, texture, uniform, WORKGROUP};
+use super::shadow_denoiser::{
+    entries, params_buffer, sampled, storage, texture, uniform, WORKGROUP,
+};
 use crate::snapshot::ShadowDenoiserSettings;
 use wgpu::*;
 
@@ -153,7 +155,9 @@ impl ShadowSpatial {
             multiview_mask: None,
             cache: None,
         });
-        let output = atrous.as_ref().map(|a| a.output().create_view(&Default::default()));
+        let output = atrous
+            .as_ref()
+            .map(|a| a.output().create_view(&Default::default()));
         let groups = std::array::from_fn(|parity| {
             let bindings = [output.as_ref().unwrap_or(&moments[parity]), &guides[parity]];
             device.create_bind_group(&BindGroupDescriptor {
@@ -226,6 +230,10 @@ impl ShadowSpatial {
     }
 
     pub(super) fn readback_source(&self) -> Option<(Texture, TextureFormat, (u32, u32))> {
-        Some((self.atrous.as_ref()?.output().clone(), FILTER_FORMAT, self.size))
+        Some((
+            self.atrous.as_ref()?.output().clone(),
+            FILTER_FORMAT,
+            self.size,
+        ))
     }
 }

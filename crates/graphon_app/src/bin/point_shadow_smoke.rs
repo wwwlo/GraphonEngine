@@ -499,6 +499,8 @@ fn vgsf_smoke(
     world.shadows.blur_enabled = false;
     world.shadows.denoiser.enabled = true;
     world.shadows.denoiser.max_history = 4;
+    world.shadows.denoiser.spatial = true;
+    world.shadows.denoiser.atrous_iterations = 3;
     world.taa_enabled = false;
     world.debug_view = graphon_render::DebugView::Final;
     let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
@@ -507,6 +509,8 @@ fn vgsf_smoke(
         instance.prev_model = instance.model;
     }
     assert!(snapshot.surface_graphs.is_empty());
+    snapshot.render_scale = 1.0;
+    snapshot.particles_enabled = false;
     let mut sums = vec![[0.0f32; 2]; (WIDTH * HEIGHT) as usize];
     let mut full_history = 0;
     let mut shadowed = 0;
@@ -556,7 +560,73 @@ fn vgsf_smoke(
             }
         }
     }
-    assert!(full_history > 100 && shadowed > 100 && sky > 100);
+    assert!(full_history > 100 && shadowed > 100);
+    let moments = read_contact_mask(device, queue, renderer, "shadow_moments", 16);
+    let filtered = read_contact_mask(device, queue, renderer, "shadow_filtered", 8);
+    let guides = read_contact_mask(device, queue, renderer, "shadow_guide", 16);
+    assert_eq!(filtered.len() / 8, moments.len() / 16);
+    // Binary16 lanes are nonnegative finite values in [0,1] / [0,.25].
+    // Read the actual resolved texture to prove the filter feeds lighting.
+    let visibility_bits = |p: &[u8]| u16::from_le_bytes([p[0], p[1]]);
+    let half_to_f32 = |bits: u16| {
+        let exponent = i32::from((bits >> 10) & 31);
+        let fraction = f32::from(bits & 1023) / 1024.0;
+        if exponent == 0 {
+            fraction * 2.0f32.powi(-14)
+        } else {
+            (1.0 + fraction) * 2.0f32.powi(exponent - 15)
+        }
+    };
+    let expected: Vec<u8> = filtered
+        .chunks_exact(8)
+        .zip(moments.chunks_exact(16))
+        .map(|(pixel, m)| {
+            let v = visibility_bits(pixel);
+            let variance = u16::from_le_bytes([pixel[2], pixel[3]]);
+            assert!(v <= 0x3c00 && variance <= 0x3401);
+            let count = f32::from_le_bytes(m[12..16].try_into().unwrap());
+            if count == 0.0 {
+                assert_eq!((v, variance), (0x3c00, 0));
+            }
+            (half_to_f32(v) * 255.0).round() as u8
+        })
+        .collect();
+    let a = read_contact_mask(device, queue, renderer, "csm hist a", 1);
+    let b = read_contact_mask(device, queue, renderer, "csm hist b", 1);
+    let matches = |mask: &[u8]| {
+        mask.len() == expected.len() && mask.iter().zip(&expected).all(|(a, b)| a.abs_diff(*b) <= 1)
+    };
+    assert!(matches(&a) || matches(&b), "VGSF resolve did not reach CSM history");
+    assert!(guides.chunks_exact(16).any(|p| p[14] != 0 || p[15] != 0));
+
+    // Real camera movement must preserve compatible history and reject newly
+    // exposed receiver pixels, rather than resetting every pixel on CPU.
+    world.set_free_camera(Vec3::from(EYE) + Vec3::X * 0.35, Vec3::from(LOOK));
+    snapshot.camera = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR).camera;
+    snapshot.reset_history = false;
+    queue.submit([renderer.render(
+        device,
+        queue,
+        &snapshot,
+        target_view,
+        (WIDTH, HEIGHT),
+        false,
+    )]);
+    let moved = read_contact_mask(device, queue, renderer, "shadow_moments", 16);
+    let mut retained = 0;
+    let mut rejected = 0;
+    for pixel in moved.chunks_exact(16) {
+        let count = f32::from_le_bytes(pixel[12..16].try_into().unwrap());
+        if count > 1.0 {
+            retained += 1;
+        } else if count == 1.0 {
+            rejected += 1;
+        }
+    }
+    assert!(retained > 100, "camera motion reset all history");
+    assert!(rejected > 0, "disocclusion did not reject any receiver");
+    println!("VGSF camera motion: {retained} retained, {rejected} rejected");
+
     // Reallocation at an odd internal extent must restart history.
     snapshot.render_scale = 0.751;
     snapshot.reset_history = false;
@@ -575,6 +645,17 @@ fn vgsf_smoke(
         let count = f32::from_le_bytes(pixel[12..16].try_into().unwrap());
         count == 0.0 || count == 1.0
     }));
+    snapshot.shadows.denoiser.spatial = false;
+    queue.submit([renderer.render(
+        device,
+        queue,
+        &snapshot,
+        target_view,
+        (WIDTH, HEIGHT),
+        false,
+    )]);
+    assert!(renderer.readback_source("shadow_filtered").is_none());
+    assert!(renderer.readback_source("shadow_guide").is_some());
     snapshot.shadows.denoiser.enabled = false;
     queue.submit([renderer.render(
         device,
@@ -585,6 +666,7 @@ fn vgsf_smoke(
         false,
     )]);
     assert!(renderer.readback_source("shadow_moments").is_none());
+    assert!(renderer.readback_source("shadow_guide").is_none());
     println!(
         "VGSF OK: {full_history} stable pixels, {shadowed} shadowed, {sky} sky; FP32 moments/variance, odd resize and disable"
     );

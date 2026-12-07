@@ -63,3 +63,8 @@ Remaining stages: physical penumbra/hit-distance guidance, local/contact
 producers, adaptive tiles, compact storage, lower-resolution reconstruction,
 async compute, editor controls and performance validation. No performance
 gain is claimed until measured on target hardware.
+
+GPU smoke: set `GRAPHON_VGSF_SMOKE=1` and run
+`cargo run -p graphon_app --bin point_shadow_smoke`.
+Checks FP32 moments against raw samples, confidence, actual R8 CSM
+resolve, camera movement/disocclusion, odd resize and lazy release.

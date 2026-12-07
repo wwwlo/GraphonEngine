@@ -142,6 +142,7 @@ fn estimate(p: vec2i, dims: vec2i, allow_history: bool, reactive: bool) {
             let speed = length(velocity * vec2f(dims) * 0.5);
             let cap = f32(params.max_history);
             var effective_cap = min(cap, max(2.0, floor(cap / (1.0 + speed * 0.12))));
+            if old.confidence < 0.8 { effective_cap = min(effective_cap, 2.0); }
             if reactive { effective_cap = min(effective_cap, 4.0); }
             // A stable, almost uniform current neighborhood contradicting
             // old visibility is a reactive shadow change, not camera motion.
