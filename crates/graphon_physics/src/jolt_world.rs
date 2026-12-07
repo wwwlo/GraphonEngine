@@ -32,6 +32,19 @@ pub struct CollisionEvent {
     pub point: Vec3,
 }
 
+/// Полный оперативный снимок адаптера: core solver-state, сопоставление
+/// author ID, масштаб, слои и последние события. Не изменяет реплей и
+/// не предназначен для стабильного файлового формата.
+#[derive(Clone)]
+pub struct PhysicsWorldSnapshot {
+    core: graphon_jolt::PhysicsSnapshot,
+    ids: HashMap<u64, BodyId>,
+    order: Vec<u64>,
+    scale_of: HashMap<u64, Vec3>,
+    events: Vec<CollisionEvent>,
+    layer_masks: [u16; 16],
+}
+
 /// Мир физики поверх graphon_jolt (дроп-ин замена rapier-обёртки).
 pub struct PhysicsWorldJolt {
     sys: PhysicsSystem,
@@ -58,6 +71,27 @@ impl PhysicsWorldJolt {
             events: Vec::new(),
             layer_masks: [0xFFFF; 16],
         }
+    }
+
+    pub fn snapshot(&self) -> PhysicsWorldSnapshot {
+        PhysicsWorldSnapshot {
+            core: self.sys.snapshot(),
+            ids: self.ids.clone(),
+            order: self.order.clone(),
+            scale_of: self.scale_of.clone(),
+            events: self.events.clone(),
+            layer_masks: self.layer_masks,
+        }
+    }
+
+    /// Откат симуляции вместе с author-id mapping без смены thread pool.
+    pub fn restore_snapshot(&mut self, snapshot: &PhysicsWorldSnapshot) {
+        self.sys.restore_snapshot(&snapshot.core);
+        self.ids.clone_from(&snapshot.ids);
+        self.order.clone_from(&snapshot.order);
+        self.scale_of.clone_from(&snapshot.scale_of);
+        self.events.clone_from(&snapshot.events);
+        self.layer_masks = snapshot.layer_masks;
     }
 
     /// Матрица коллизий слоёв (ПР3): строки-битмаски; живые тела ядра
