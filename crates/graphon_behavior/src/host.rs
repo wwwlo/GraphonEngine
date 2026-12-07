@@ -1741,6 +1741,27 @@ mod tests {
     }
 
     #[test]
+    fn recycled_worker_command_buffers_keep_capacity_and_reset_content() {
+        let mut storage = Vec::with_capacity(32);
+        storage.push(BgCommand::DestroyEntity { id: 99 });
+        let local = BgLocalHost::with_commands(7, storage);
+        assert!(local.into_commands().is_empty());
+
+        let mut local = BgLocalHost::with_commands(7, Vec::with_capacity(32));
+        BgHost::set_enabled(&mut local, 12, true);
+        let storage = local.into_commands();
+        assert_eq!(storage, vec![BgCommand::SetEnabled { id: 12, on: true }]);
+        assert!(storage.capacity() >= 32);
+        let snapshot = Arc::new(BgWorldSnapshot::default());
+        let mut worker = BgSnapshotHost::with_commands(snapshot, storage);
+        BgHost::set_position(&mut worker, 12, Vec3::X);
+        assert_eq!(
+            worker.into_commands(),
+            vec![BgCommand::SetPosition { id: 12, pos: Vec3::X }]
+        );
+    }
+
+    #[test]
     fn zero_ttl_keeps_same_tick_claims_distinct() {
         let mut claims = Vec::new();
         let a = claim_slot_in(&mut claims, 2, 1.0, 0.0, 3.0, 7, Vec3::ZERO).unwrap();

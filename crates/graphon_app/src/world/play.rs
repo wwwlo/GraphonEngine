@@ -2186,8 +2186,11 @@ impl World {
     fn behavior_world_snapshot(
         &self,
         fields: BgWorldFields,
-        mut snapshot: crate::behavior_graph::BgWorldSnapshot,
+        mut shared: Arc<crate::behavior_graph::BgWorldSnapshot>,
     ) -> Arc<crate::behavior_graph::BgWorldSnapshot> {
+        // With the batch joined, the Arc is unique and no data/control-block
+        // allocation is needed in the steady state.
+        let snapshot = Arc::make_mut(&mut shared);
         snapshot.active_camera = self.play_source_camera_id().unwrap_or(0);
         snapshot.camera_yaw = self.play_cam.yaw;
         snapshot.gravity_y = self.physics_gravity.y;
@@ -2228,21 +2231,27 @@ impl World {
             for &id in &snapshot.entity_order {
                 if fields.intersects(BgWorldFields::POSITION) {
                     if let Some(position) = self.bg_self_pos(id) {
-                        snapshot.positions.insert(id, position);
+                        if snapshot.positions.get(&id).copied() != Some(position) {
+                            snapshot.positions.insert(id, position);
+                        }
                     } else {
                         snapshot.positions.remove(&id);
                     }
                 }
                 if fields.intersects(BgWorldFields::TRANSFORM) {
                     if let Some(transform) = self.world_transform_of(id) {
-                        snapshot.transforms.insert(id, transform);
+                        if snapshot.transforms.get(&id).copied() != Some(transform) {
+                            snapshot.transforms.insert(id, transform);
+                        }
                     } else {
                         snapshot.transforms.remove(&id);
                     }
                 }
                 if fields.intersects(BgWorldFields::PARENT) {
                     if let Some(parent) = self.parent_of_id(id) {
-                        snapshot.parents.insert(id, parent);
+                        if snapshot.parents.get(&id).copied() != Some(parent) {
+                            snapshot.parents.insert(id, parent);
+                        }
                     } else {
                         snapshot.parents.remove(&id);
                     }
@@ -2288,7 +2297,7 @@ impl World {
         snapshot.entity_vars.clear();
         snapshot.group_vars.clear();
         snapshot.machine_params.clear();
-        Arc::new(snapshot)
+        shared
     }
 
     fn play_bg_flush_local_batch(&mut self, batch: &mut BgLocalBatch) {
@@ -2319,7 +2328,10 @@ impl World {
         let shared_snapshot = if batch.read_fields.is_empty() {
             None
         } else {
-            let storage = std::mem::take(&mut self.behavior_snapshot_cache);
+            let storage = self
+                .behavior_snapshot_cache
+                .take()
+                .unwrap_or_else(|| Arc::new(Default::default()));
             Some(self.behavior_world_snapshot(batch.read_fields, storage))
         };
         batch.read_fields = BgWorldFields::NONE;
@@ -2408,11 +2420,10 @@ impl World {
             }
         }
         self.behavior_results_cache = results;
-        if let Some(snapshot) = shared_snapshot {
-            if let Ok(storage) = Arc::try_unwrap(snapshot) {
-                self.behavior_snapshot_cache = storage;
-            }
-        }
+        // No worker holds the Arc after run_jobs_into returns. Keep the same
+        // allocation for the next snapshot; Arc::make_mut will copy only if
+        // an unexpected external owner is still alive.
+        self.behavior_snapshot_cache = shared_snapshot;
         let elapsed_ms = wall_started.elapsed().as_secs_f32() * 1000.0;
         if parallel {
             self.behavior_parallel_wall_ms += elapsed_ms;
