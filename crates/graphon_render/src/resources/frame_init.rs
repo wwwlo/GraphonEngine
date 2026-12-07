@@ -692,6 +692,8 @@ impl FrameResources {
             gbuffer_skinned_pipeline,
             prepass_pipeline,
             prepass_skinned_pipeline,
+            occlusion_prepass_pipeline,
+            occlusion_prepass_skinned_pipeline,
             gbuffer_fill_pipeline,
             gbuffer_fill_skinned_pipeline,
             forward_lit_pipeline,
@@ -1110,6 +1112,8 @@ impl FrameResources {
             gbuffer_skinned_pipeline,
             prepass_pipeline,
             prepass_skinned_pipeline,
+            occlusion_prepass_pipeline,
+            occlusion_prepass_skinned_pipeline,
             gbuffer_fill_pipeline,
             gbuffer_fill_skinned_pipeline,
             forward_lit_pipeline,
@@ -1888,7 +1892,11 @@ impl FrameResources {
         let mesh_shader = shader(
             device,
             "mesh.wgsl",
-            include_str!("../../../../shaders/mesh.wgsl"),
+            concat!(
+                include_str!("../../../../shaders/mesh.wgsl"),
+                "\n",
+                include_str!("../../../../shaders/occlusion_depth.wgsl")
+            ),
         );
         let mesh_forward_shader = shader(
             device,
@@ -2297,6 +2305,8 @@ impl FrameResources {
             gbuffer_skinned_pipeline: geometry.gbuffer_skinned_pipeline,
             prepass_pipeline: geometry.prepass_pipeline,
             prepass_skinned_pipeline: geometry.prepass_skinned_pipeline,
+            occlusion_prepass_pipeline: geometry.occlusion_prepass_pipeline,
+            occlusion_prepass_skinned_pipeline: geometry.occlusion_prepass_skinned_pipeline,
             gbuffer_fill_pipeline: geometry.gbuffer_fill_pipeline,
             gbuffer_fill_skinned_pipeline: geometry.gbuffer_fill_skinned_pipeline,
             forward_lit_pipeline: geometry.forward_lit_pipeline,
