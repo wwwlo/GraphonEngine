@@ -73,6 +73,11 @@ settings:
     frames: 2
     margin: 0.0055
     mip_bias: -0.2
+    early_prepass: false
+    two_phase: false
+    max_hiz_cells: 64
+    min_instances: 0
+    diagnostics: true
   shadows:
     max_distance: 50.0
     near_pad: 256.0
@@ -105631,13 +105636,13 @@ nodes:
     - 90.83539
     - -1.0129855
     - -39.53806
-    rot_x: 0.10769896
-    rot_y: 0.01153834
+    rot_x: 0.10769897
+    rot_y: 0.011538342
     rot_z: 0.21325335
     scale:
     - 1.0
     - 1.0
-    - 0.99999666
+    - 0.9999966
   mesh:
     source:
       path: procedural:cube
