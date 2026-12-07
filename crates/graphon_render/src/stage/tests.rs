@@ -808,8 +808,7 @@ mod pt_scene_tests {
             light(Vec3::new(0.0, 0.0, -10.5), 1.0),
             light(Vec3::new(0.0, 0.0, -200.0), 1.0),
         ];
-        let clusters =
-            super::super::build_light_clusters(&snap);
+        let clusters = super::super::build_light_clusters(&snap);
         let cell = |clusters: &[u32], s: u32, x: u32, y: u32| -> (u32, Vec<u32>) {
             let base = ((s * 16 + y) * 16 + x) as usize * CLUSTER_STRIDE as usize;
             let count = clusters[base];
@@ -843,8 +842,7 @@ mod pt_scene_tests {
             light(Vec3::new(0.0, 0.0, 5.0), 6.0),
             light(Vec3::new(0.0, 0.0, 5.0), 2.0),
         ];
-        let clusters =
-            super::super::build_light_clusters(&snap);
+        let clusters = super::super::build_light_clusters(&snap);
         let (count, list) = cell(&clusters, 0, 8, 8);
         assert_eq!(count, 1, "огонь за спиной досвечивает в кадр: {list:?}");
         assert_eq!(
@@ -856,8 +854,7 @@ mod pt_scene_tests {
         snap.lights = (0..17)
             .map(|i| light(Vec3::new(0.0, 0.0, -10.0 - i as f32 * 0.001), 0.1))
             .collect();
-        let clusters =
-            super::super::build_light_clusters(&snap);
+        let clusters = super::super::build_light_clusters(&snap);
         let (count, list) = cell(&clusters, 1, 8, 8);
         assert_eq!(
             count, CLUSTER_LIST_CAP,
@@ -877,9 +874,8 @@ mod pt_scene_tests {
         let eye = Vec3::new(0.0, 2.1, 6.8);
         let target = Vec3::new(0.0, 1.8, -0.5);
         let view = glam::camera::rh::view::look_at_mat4(eye, target, Vec3::Y);
-        let proj = glam::camera::rh::proj::directx::perspective(
-            50f32.to_radians(), 16.0 / 9.0, 0.1, 80.0,
-        );
+        let proj =
+            glam::camera::rh::proj::directx::perspective(50f32.to_radians(), 16.0 / 9.0, 0.1, 80.0);
         snap.camera.position = eye;
         snap.camera.view = view;
         snap.camera.proj = proj;
@@ -909,21 +905,23 @@ mod pt_scene_tests {
         ] {
             assert!(p.distance(pos) < 6.0, "{name} outside light range");
             let clip = snap.camera.view_proj * p.extend(1.0);
-            let uv = glam::Vec2::new(
-                clip.x / clip.w * 0.5 + 0.5,
-                0.5 - clip.y / clip.w * 0.5,
+            let uv = glam::Vec2::new(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+            assert!(
+                uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0,
+                "{name} off-screen at {uv:?}"
             );
-            assert!(uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0,
-                "{name} off-screen at {uv:?}");
             let depth = -(view * p.extend(1.0)).z;
             let s = (((depth - 0.1) / (80.0 - 0.1)) * 16.0)
-                .floor().clamp(0.0, 15.0) as usize;
+                .floor()
+                .clamp(0.0, 15.0) as usize;
             let x = (uv.x * 16.0).floor() as usize;
             let y = (uv.y * 16.0).floor() as usize;
             let base = ((s * 16 + y) * 16 + x) * CLUSTER_STRIDE as usize;
             let count = clusters[base] as usize;
-            assert!(clusters[base + 1..base + 1 + count].contains(&0),
-                "{name} at uv={uv:?}, slice={s}, tile=({x},{y}) lost point light");
+            assert!(
+                clusters[base + 1..base + 1 + count].contains(&0),
+                "{name} at uv={uv:?}, slice={s}, tile=({x},{y}) lost point light"
+            );
         }
     }
 
@@ -936,14 +934,21 @@ mod pt_scene_tests {
         let mut snap = snap_with_cube(Mat4::IDENTITY);
         snap.camera.view = Mat4::IDENTITY;
         snap.camera.proj = glam::camera::rh::proj::directx::perspective(
-            60f32.to_radians(), 16.0 / 9.0, 0.1, 100.0,
+            60f32.to_radians(),
+            16.0 / 9.0,
+            0.1,
+            100.0,
         );
         snap.camera.near = 0.1;
         snap.camera.far = 100.0;
         snap.lights = vec![LightSnapshot {
-            id: 1, position: Vec3::new(0.0, 0.0, -1.0),
-            color: Vec3::ONE, radius: 5.0, spot: None,
-            cast_shadows: false, contact: [0.0, 0.0],
+            id: 1,
+            position: Vec3::new(0.0, 0.0, -1.0),
+            color: Vec3::ONE,
+            radius: 5.0,
+            spot: None,
+            cast_shadows: false,
+            contact: [0.0, 0.0],
         }];
         let clusters = super::super::build_light_clusters(&snap);
         for y in 0..16_usize {
