@@ -276,6 +276,184 @@ pub fn ragdoll_row(count: u32) -> PhysicsSystem {
     sys
 }
 
+/// Сцена CPU-stress: десятки динамических Hull (консервативный
+/// 26-DOP от плотного сферического облака) над статичной плитой.
+pub fn hull_stress(count: u32) -> PhysicsSystem {
+    let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+    add_floor(&mut sys, 50.0);
+    let mut points = Vec::new();
+    for lat in 0..16 {
+        for lon in 0..24 {
+            let phi = std::f32::consts::PI * (lat as f32 + 0.5) / 16.0;
+            let theta = std::f32::consts::TAU * lon as f32 / 24.0;
+            points.push(Vec3::new(
+                phi.sin() * theta.cos() * 0.4,
+                phi.cos() * 0.45,
+                phi.sin() * theta.sin() * 0.4,
+            ));
+        }
+    }
+    let hull = Shape::hull_bounded(points, 64);
+    for i in 0..count {
+        let x = (i % 16) as f32 * 1.15 - 8.0;
+        let z = (i / 16) as f32 * 1.15 - 2.0;
+        dynamic(&mut sys, hull.clone(), Vec3::new(x, 2.0, z), 1000 + i as u64);
+    }
+    sys
+}
+
+/// Сцена CPU-stress: иерархические Compound, которые разворачиваются
+/// при Body::new. Проверяет, что десятки дочерних форм не пропадают.
+pub fn compound_stress(count: u32) -> PhysicsSystem {
+    use crate::shapes::CompoundChild;
+    let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+    add_floor(&mut sys, 50.0);
+    let mut children = Vec::new();
+    for i in 0..4 {
+        let mut leaves = Vec::new();
+        for j in 0..4 {
+            leaves.push(CompoundChild {
+                shape: Shape::Box { half: Vec3::splat(0.15) },
+                rotation: Quat::IDENTITY,
+                translation: Vec3::new(j as f32 * 0.3 - 0.45, i as f32 * 0.01, 0.0),
+            });
+        }
+        children.push(CompoundChild {
+            shape: Shape::Compound { children: leaves },
+            rotation: Quat::IDENTITY,
+            translation: Vec3::new(0.0, 0.0, i as f32 * 0.35 - 0.525),
+        });
+    }
+    for i in 0..count {
+        let x = (i % 12) as f32 * 2.0 - 10.0;
+        let z = (i / 12) as f32 * 2.0 - 2.0;
+        dynamic(
+            &mut sys,
+            Shape::Compound { children: children.clone() },
+            Vec3::new(x, 2.0, z),
+            2000 + i as u64,
+        );
+    }
+    sys
+}
+
+/// Сцена CPU-stress: перемещаемые Triangle Mesh с умеренным числом
+/// треугольников (heavy BVH и mesh-convex narrow phase).
+pub fn dynamic_mesh_stress(count: u32) -> PhysicsSystem {
+    let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+    add_floor(&mut sys, 50.0);
+    let mut vertices = Vec::new();
+    for y in 0..12 {
+        for x in 0..12 {
+            vertices.push(Vec3::new(
+                x as f32 * 0.09 - 0.5,
+                0.05 * ((x + y) as f32 * 0.5).sin(),
+                y as f32 * 0.09 - 0.5,
+            ));
+        }
+    }
+    let mut triangles = Vec::new();
+    for y in 0..11u32 {
+        for x in 0..11u32 {
+            let a = y * 12 + x;
+            triangles.push([a, a + 1, a + 12]);
+            triangles.push([a + 1, a + 13, a + 12]);
+        }
+    }
+    let mesh = std::sync::Arc::new(crate::mesh::TriMesh::new(vertices, triangles));
+    for i in 0..count {
+        let x = (i % 8) as f32 * 2.0 - 7.0;
+        let z = (i / 8) as f32 * 2.0 - 2.0;
+        dynamic(
+            &mut sys, Shape::Mesh { mesh: mesh.clone() },
+            Vec3::new(x, 1.0, z), 3000 + i as u64,
+        );
+    }
+    sys
+}
+
+/// Сцена CPU-stress: последовательно связанные динамические боксы,
+/// начальная сборка без проникновений (joint solver, islands, sleep).
+pub fn joint_chain(links: u32) -> PhysicsSystem {
+    let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+    let anchor = sys.add_body(BodySettings {
+        position: Vec3::new(0.0, 5.0, 0.0),
+        rotation: Quat::IDENTITY,
+        shape: Shape::Box { half: Vec3::splat(0.2) },
+        motion_type: MotionType::Static,
+        friction: 0.5,
+        restitution: 0.0,
+        mass_override: None,
+        user_id: 4000,
+        collision_layer: 0,
+        layer_mask: 0xFFFF,
+        is_sensor: false,
+    });
+    let mut prev = anchor;
+    for i in 0..links {
+        let pos = Vec3::new(0.0, 4.5 - i as f32 * 0.5, 0.0);
+        let id = dynamic(
+            &mut sys,
+            Shape::Box { half: Vec3::splat(0.2) },
+            pos,
+            4001 + i as u64,
+        );
+        let at = Vec3::new(0.0, 4.75 - i as f32 * 0.5, 0.0);
+        link(&mut sys, prev, id, JointKind::Spherical, Vec3::X, None, at);
+        prev = id;
+    }
+    sys
+}
+
+/// 64 ragdolls (576 тел + статичный якорь), для отдельного
+/// масштабного замера solver; слишком тяжела для обычного smoke suite.
+pub fn ragdoll_64() -> PhysicsSystem {
+    ragdoll_row(64)
+}
+
+/// Множество независимых virtual characters над общим деревом BVH.
+/// Не создаёт реальные dynamic bodies; нагрузка приходится на запросы.
+pub struct CharacterCrowd {
+    pub sys: PhysicsSystem,
+    positions: Vec<Vec3>,
+    settings: CharacterSettings,
+}
+
+impl CharacterCrowd {
+    pub fn tick(&mut self, step: u32) -> crate::stats::StepStats {
+        let dir = if (step / 360) % 2 == 0 { 1.0 } else { -1.0 };
+        for pos in &mut self.positions {
+            let desired = Vec3::new(dir * 0.06, -0.04, 0.0);
+            let result = self.sys.move_capsule_ex(
+                None, *pos, desired, 0.3, 0.6, DT, &self.settings,
+            );
+            *pos += result.delta;
+        }
+        self.sys.step_profile(DT)
+    }
+
+    pub fn count(&self) -> usize {
+        self.positions.len()
+    }
+}
+
+pub fn character_crowd(count: u32) -> CharacterCrowd {
+    let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+    add_floor(&mut sys, 50.0);
+    let mut positions = Vec::new();
+    for i in 0..count {
+        positions.push(Vec3::new(
+            -9.0 - (i / 16) as f32 * 1.5, 0.9,
+            (i % 16) as f32 * 0.65 - 4.8,
+        ));
+    }
+    CharacterCrowd {
+        sys,
+        positions,
+        settings: CharacterSettings::default(),
+    }
+}
+
 /// Трек для виртуального персонажа: пол, лестница из 6 ступеней, пандус
 /// 20° вниз, и две kinematic-платформы, качающиеся над коридором (нагрузка
 /// на запросы капсулы). Капсула в мире тела не имеет — позой ведёт
