@@ -271,7 +271,10 @@ fn cs_cull_early(@builtin(global_invocation_id) gid: vec3u) {
     // включая прозрачных (полностью окклюдированное стекло невидимо).
     var occluded = false;
     if (occl_params.settings.x > 0.5 && safe) {
-        if (instances[i].params5.x > 0.5) {
+        // Moving and deformed objects with confirmed current bounds can
+        // enter two-phase classification: the late test uses CURRENT Hi-Z.
+        // Legacy has no same-frame recovery and must still fail open.
+        if (instances[i].params5.x > 0.5 && atomicLoad(&cull[phase + 8u]) == 0u) {
             occlusion_reset(i);
         } else if (occlusion_hysteresis(i, occlusion_culled(center, radius, frame.prev_view_proj))) {
             atomicStore(&occl_flags[i], 1u);
