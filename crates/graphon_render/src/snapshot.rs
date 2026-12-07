@@ -435,14 +435,17 @@ pub struct ShadowSettings {
     pub blur_radius: f32,
 }
 
-/// Opt-in statistics for variance-guided shadow filtering. Stages 1–2
-/// collect statistics; the legacy lighting resolve is unchanged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Opt-in variance-guided CSM shadow filtering. Disabled keeps legacy blur/TAA.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ShadowDenoiserSettings {
     pub enabled: bool,
     pub temporal: bool,
     pub max_history: u32,
+    pub spatial: bool,
+    pub atrous_iterations: u32,
+    pub variance_sensitivity: f32,
+    pub normal_sharpness: f32,
 }
 
 impl Default for ShadowDenoiserSettings {
@@ -451,6 +454,10 @@ impl Default for ShadowDenoiserSettings {
             enabled: false,
             temporal: true,
             max_history: 32,
+            spatial: true,
+            atrous_iterations: 3,
+            variance_sensitivity: 2.0,
+            normal_sharpness: 32.0,
         }
     }
 }
@@ -463,6 +470,17 @@ impl ShadowDenoiserSettings {
     pub fn sanitized(self) -> Self {
         Self {
             max_history: self.max_history.clamp(1, 64),
+            atrous_iterations: self.atrous_iterations.min(5),
+            variance_sensitivity: if self.variance_sensitivity.is_finite() {
+                self.variance_sensitivity.clamp(0.1, 8.0)
+            } else {
+                Self::default().variance_sensitivity
+            },
+            normal_sharpness: if self.normal_sharpness.is_finite() {
+                self.normal_sharpness.clamp(1.0, 128.0)
+            } else {
+                Self::default().normal_sharpness
+            },
             ..self
         }
     }

@@ -1,4 +1,4 @@
-# Variance-guided Shadow Filtering — stages 1–2
+# Variance-guided Shadow Filtering — stages 1–4
 
 Opt-in in an existing scene's settings.shadows (keep other fields):
 
@@ -7,43 +7,59 @@ denoiser:
   enabled: true
   temporal: true
   max_history: 32
+  spatial: true
+  atrous_iterations: 3
+  variance_sensitivity: 2.0
+  normal_sharpness: 32.0
 ```
 
 The existing ShadowSettings -> World -> RenderSnapshot contract carries
 these serde-defaulted settings. Disabled is the default, with no resources
-or dispatches. The new pass runs inside shadow_taa immediately after
-shadow_march, before blur and legacy TAA. CSM/contact lighting is unchanged.
+or dispatches. VGSF runs inside shadow_taa immediately after shadow_march,
+replacing legacy blur/TAA when enabled. The R8 csm_hist consumer ABI and
+independent contact combine are unchanged. Raw shadow_vis stays raw.
 
-The producer interface accepts raw visibility, opaque depth, receiver mask
-and extent. The first producer is the existing directional CSM/PCSS
-R8Unorm mask. Two independent ping-pong sets hold RGBA32Float (M1, M2,
-estimated variance, sample count) and RG32Uint (device depth bits, mask).
+Two independent ping-pong sets hold RGBA32Float (M1, M2, variance,
+effective sample count) and RGBA32Uint (device depth bits, octahedral
+world normal, receiver mask, packed UNORM16 temporal visibility/confidence).
 M1 and M2 are accumulated independently in FP32, with a clamped 1..64
 history length; after the cap, accumulation uses an exponential window.
 Variance is max(M2-M1*M1,0); for fewer than four samples the output uses
-the maximum of temporal variance and a tapered same-mask, depth-compatible
-3x3 spatial estimate. Spatial estimates are not fed back into moments.
-Sky writes (1,1,0,0). Odd dimensions are bounds-checked.
-The current moments texture is available via Renderer::readback_source
-("shadow_moments"). It has one GPU timestamp: "shadow moments / variance".
+the maximum of temporal variance and a tapered geometry-compatible
+3x3 spatial estimate. Neither clipped nor spatial visibility is fed
+back into raw moments. Sky is neutral. Odd dimensions are bounds-checked.
 
-History is intentionally same-pixel until stage 3: a changed camera,
-scene serial/version, sun direction/size, settings, frame gap, explicit
-reset, changed receiver guide, or potentially animated geometry causes
-a reset. Shader graph surfaces, morphs, skinning, moving instances and
-shadow-casting particles conservatively disable accumulation. Disabled or
-skipped stages release the optional resources; resizing reconstructs them.
-No additional CPU/GPU waits, dependencies or changes to native async RT.
+Stage 3: NDC motion vectors map receivers into the previous frame.
+A nearest valid 2x2 history tap is selected by spatial weight and
+geometry confidence; depth is predicted with previous view-projection,
+normal and exact mask must agree. Disocclusion, frame gaps, camera cuts,
+projection/near/far changes, scene serial/version, sun direction/size,
+backend or settings changes reset history. Moving casters, skin/morph,
+SG surfaces and shadow-casting particles use a conservative global
+reactive mode (short history, higher current-frame weight, contradictory
+uniform neighborhoods reset). Depth-changing object motion can
+conservatively reject history because velocity carries XY only.
+The temporal displayed visibility uses local mean/variance and min/max
+clipping, without modifying statistical moments.
 
-The full-resolution working set is 48 bytes/pixel (two 16-byte moment and
-two 8-byte guide textures): approximately 94.9 MiB at 1920x1080.
-This deliberately prioritizes statistical precision at this stage; compact
-formats, lower resolution, reprojection, per-light/contact inputs, penumbra
-guides and spatial filtering are later stages. No measured GPU speedup or
-visual improvement is asserted yet.
+Stage 4: optional 0..5 full-resolution 5x5 B-spline à-trous passes use
+strides 1/2/4/8/16. Exact mask, world normal, symmetric tangent-plane
+distance and variance-scaled visibility weights reject incompatible
+samples. Variance propagates as sum(w*w*variance)/sum(w)^2 (independence
+approximation); it is not accumulated into next-frame history. Two
+RGBA16Float scratch textures store filtered visibility and variance;
+they are omitted with spatial off/zero iterations. The final fullscreen
+resolve writes existing csm_hist, and ContactShadows::combine runs as before.
+Per-pass GPU timestamps report temporal/variance, each atrous, and resolve.
 
-Tests: shadow_denoiser unit tests for configuration/defaults and reference
-variance; wgsl_shaders_parse validates both shader entrypoints. GPU smoke: set `GRAPHON_VGSF_SMOKE=1`, then run
-`cargo run -p graphon_app --bin point_shadow_smoke`. It compares GPU
-moments with CPU accumulation of raw visibility, checks sky, odd
-resolution reallocation, and disabled resource release.
+Readback: shadow_moments, shadow_guide (packed confidence in W high 16 bits),
+shadow_filtered (when spatial active). All are lazy and released on disable,
+resize, or skipped shadow stage; normal-format changes rebuild bindings.
+Full-resolution working set: 64 bytes/pixel temporal + 16 spatial, about
+158.2 MiB at 1920x1080 with spatial enabled. No CPU readback or new waits
+in the normal render path. CSM stays on graphics queue in native async RT.
+
+Remaining stages: physical penumbra/hit-distance guidance, local/contact
+producers, adaptive tiles, compact storage, lower-resolution reconstruction,
+async compute, editor controls and performance validation. No performance
+gain is claimed until measured on target hardware.

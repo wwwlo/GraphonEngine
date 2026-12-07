@@ -1,0 +1,79 @@
+// 5x5 à-trous B-spline, increasing stride; separate variance propagation.
+#import "common.wgsl"
+
+struct FilterParams {
+    stride: u32,
+    first: u32,
+    phi_visibility: f32,
+    normal_power: f32,
+}
+
+@group(1) @binding(0) var source: texture_2d<f32>;
+@group(1) @binding(1) var guides: texture_2d<u32>;
+@group(1) @binding(2) var output: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(3) var<uniform> params: FilterParams;
+
+const KERNEL: array<f32, 5> = array<f32, 5>(1.0, 4.0, 6.0, 4.0, 1.0);
+
+fn signal(p: vec2i, g: vec4u) -> vec2f {
+    let value = textureLoad(source, p, 0);
+    if params.first != 0u {
+        return vec2f(unpack2x16unorm(g.w).x, value.z);
+    }
+    return value.xy;
+}
+
+fn uv(p: vec2i, dims: vec2i) -> vec2f {
+    return (vec2f(p) + 0.5) / vec2f(dims);
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_atrous(@builtin(global_invocation_id) gid: vec3u) {
+    let dims = vec2i(textureDimensions(guides));
+    if any(gid.xy >= vec2u(dims)) { return; }
+    let p = vec2i(gid.xy);
+    let g = textureLoad(guides, p, 0);
+    let d = bitcast<f32>(g.x);
+    if !(d >= 0.0 && d < 1.0) {
+        textureStore(output, p, vec4f(1.0, 0.0, 0.0, 0.0));
+        return;
+    }
+    let center = signal(p, g);
+    let normal = oct_decode(unpack2x16unorm(g.y));
+    let world = world_pos(uv(p, dims), d);
+    let depth_scale = max(0.008, linear_depth(d) * 0.003);
+    var sum = 0.0;
+    var sum_variance = 0.0;
+    var weight_sum = 0.0;
+    for (var y = -2; y <= 2; y++) {
+        for (var x = -2; x <= 2; x++) {
+            let q = p + vec2i(x, y) * i32(params.stride);
+            if any(q < vec2i(0)) || any(q >= dims) { continue; }
+            let other = textureLoad(guides, q, 0);
+            let qd = bitcast<f32>(other.x);
+            if other.z != g.z || !(qd >= 0.0 && qd < 1.0) { continue; }
+            let qn = oct_decode(unpack2x16unorm(other.y));
+            let agreement = dot(normal, qn);
+            if agreement < 0.8 { continue; }
+            let delta = world_pos(uv(q, dims), qd) - world;
+            let plane_distance = max(abs(dot(delta, normal)), abs(dot(delta, qn)));
+            if plane_distance > depth_scale * 3.0 { continue; }
+            let value = signal(q, other);
+            let sigma = sqrt(max(center.y + value.y, 0.0));
+            let phi = 0.015 + params.phi_visibility * sigma;
+            let w_visibility = exp(-abs(center.x - value.x) / phi);
+            let w_depth = exp(-plane_distance / depth_scale);
+            let w_normal = pow(clamp(agreement, 0.0, 1.0), params.normal_power);
+            let w = KERNEL[u32(x + 2)] * KERNEL[u32(y + 2)] * w_visibility * w_depth * w_normal;
+            sum += w * value.x;
+            sum_variance += w * w * max(value.y, 0.0);
+            weight_sum += w;
+        }
+    }
+    let total = max(weight_sum, 1e-6);
+    textureStore(output, p, vec4f(
+        clamp(sum / total, 0.0, 1.0),
+        max(sum_variance / (total * total), 0.0),
+        0.0, 0.0,
+    ));
+}

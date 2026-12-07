@@ -278,6 +278,8 @@ impl RenderTargets {
         snapshot: &crate::snapshot::RenderSnapshot,
         frame: u64,
         active: bool,
+        frame_compute_layout: &BindGroupLayout,
+        reset: bool,
     ) {
         let settings = snapshot.shadows.denoiser.sanitized();
         if !active
@@ -290,11 +292,14 @@ impl RenderTargets {
         }
         if self.shadow_denoiser.as_ref().map(|d| d.settings()) != Some(settings) {
             self.shadow_denoiser = Some(super::shadow_denoiser::ShadowDenoiser::new(
-                device, self, settings,
+                device,
+                self,
+                settings,
+                frame_compute_layout,
             ));
         }
         if let Some(denoiser) = &mut self.shadow_denoiser {
-            denoiser.prepare(snapshot, frame);
+            denoiser.prepare(snapshot, frame, reset);
         }
     }
 

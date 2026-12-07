@@ -144,3 +144,10 @@ Optional `settings.shadows.denoiser` runs an 8x8 compute subpass inside
 `shadow_taa` after CSM march and before legacy blur/TAA. The graph exposes
 `shadow_moments` with a previous-frame feedback edge; no stage order or
 lighting consumer changes. See [SHADOW_DENOISER.md](SHADOW_DENOISER.md).
+
+## VGSF temporal and spatial resolve (stages 3–4)
+
+When enabled, `shadow_taa` runs CSM march → temporal moments and motion
+reprojection → optional à-trous iterations → R8 CSM resolve → contact combine.
+`shadow_moments` carries independent history and `shadow_filtered` is transient;
+legacy blur/TAA is bypassed. See [SHADOW_DENOISER.md](SHADOW_DENOISER.md).

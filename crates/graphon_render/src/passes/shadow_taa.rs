@@ -48,7 +48,9 @@ pub(crate) fn run_csm(ctx: &mut FrameContext) {
         stamp,
     );
 
-    crate::passes::shadow_denoise::run(ctx);
+    if crate::passes::shadow_denoise::run(ctx) {
+        return;
+    }
 
     // 1b. Пространственный blur (PCSS-шум до накопления): сепарабельный
     // H/V ping-pong vis→tmp→vis — накопление ниже читает vis как раньше.

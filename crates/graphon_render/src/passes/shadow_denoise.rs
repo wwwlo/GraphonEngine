@@ -1,13 +1,24 @@
-//! Variance-guided shadow statistics, recorded before legacy CSM blur/TAA.
+//! Variance-guided CSM resolve. A true return replaces legacy blur/TAA.
 
 use crate::stage::FrameContext;
 
-pub(crate) fn run(ctx: &mut FrameContext) {
-    if ctx.resources.rt.shadow_denoiser.is_none() {
-        return;
+pub(crate) fn run(ctx: &mut FrameContext) -> bool {
+    let Some(denoiser) = &ctx.resources.rt.shadow_denoiser else {
+        return false;
+    };
+    let frame = ctx.resources.frame_group_compute();
+    let stamp = ctx.gpu_stamp_compute("shadow VGSF temporal / variance");
+    denoiser.encode(ctx.encoder, frame, stamp);
+    for iteration in 0..denoiser.iterations() {
+        let stamp = ctx.gpu_stamp_compute(format!("shadow VGSF atrous {}", iteration + 1));
+        denoiser.filter(ctx.encoder, frame, iteration, stamp);
     }
-    let stamp = ctx.gpu_stamp_compute("shadow moments / variance");
-    if let Some(denoiser) = &ctx.resources.rt.shadow_denoiser {
-        denoiser.encode(ctx.encoder, stamp);
-    }
+    let stamp = ctx.gpu_stamp("shadow VGSF resolve");
+    let target = if ctx.frame_index % 2 == 0 {
+        &ctx.resources.rt.csm_hist_a
+    } else {
+        &ctx.resources.rt.csm_hist_b
+    };
+    denoiser.resolve(ctx.encoder, target, stamp);
+    true
 }

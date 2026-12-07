@@ -1,47 +1,115 @@
-//! Lazy per-channel shadow statistics. Stages 1–2 deliberately do not
-//! feed statistics into lighting or replace the legacy shadow resolve.
+//! Lazy per-channel temporal shadow statistics and geometry guides.
+//! Spatial filtering never feeds its result back into the moments.
 
 use super::frame_init::pipeline_layout;
+use super::shadow_denoiser_spatial::ShadowSpatial;
 use super::RenderTargets;
 use crate::snapshot::{RenderSnapshot, ShadowDenoiserSettings, ShadowSettings};
 use wgpu::util::DeviceExt;
 use wgpu::*;
 
-const MOMENTS_FORMAT: TextureFormat = TextureFormat::Rgba32Float;
-const GUIDE_FORMAT: TextureFormat = TextureFormat::Rg32Uint;
-const WORKGROUP: u32 = 8;
+pub(super) const MOMENTS_FORMAT: TextureFormat = TextureFormat::Rgba32Float;
+pub(super) const GUIDE_FORMAT: TextureFormat = TextureFormat::Rgba32Uint;
+pub(super) const WORKGROUP: u32 = 8;
+
+pub(super) fn sampled(binding: u32, sample_type: TextureSampleType) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::COMPUTE,
+        ty: BindingType::Texture {
+            sample_type,
+            view_dimension: TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+pub(super) fn storage(binding: u32, format: TextureFormat) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::COMPUTE,
+        ty: BindingType::StorageTexture {
+            access: StorageTextureAccess::WriteOnly,
+            format,
+            view_dimension: TextureViewDimension::D2,
+        },
+        count: None,
+    }
+}
+
+pub(super) fn uniform(binding: u32) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::COMPUTE,
+        ty: BindingType::Buffer {
+            ty: BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: BufferSize::new(16),
+        },
+        count: None,
+    }
+}
+
+pub(super) fn texture(
+    device: &Device,
+    label: &str,
+    format: TextureFormat,
+    size: (u32, u32),
+) -> Texture {
+    device.create_texture(&TextureDescriptor {
+        label: Some(label),
+        size: Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage: TextureUsages::TEXTURE_BINDING
+            | TextureUsages::STORAGE_BINDING
+            | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
+pub(super) fn params_buffer(device: &Device, words: [u32; 4]) -> Buffer {
+    let mut bytes = [0u8; 16];
+    for (chunk, word) in bytes.chunks_exact_mut(4).zip(words) {
+        chunk.copy_from_slice(&word.to_le_bytes());
+    }
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("shadow denoiser params"),
+        contents: &bytes,
+        usage: BufferUsages::UNIFORM,
+    })
+}
+
+pub(super) fn entries<'a>(views: &[&'a TextureView]) -> Vec<BindGroupEntry<'a>> {
+    views
+        .iter()
+        .enumerate()
+        .map(|(binding, view)| BindGroupEntry {
+            binding: binding as u32,
+            resource: BindingResource::TextureView(view),
+        })
+        .collect()
+}
 
 struct ShadowDenoiserPipelines {
     layout: BindGroupLayout,
     reset: ComputePipeline,
     accumulate: ComputePipeline,
+    reactive: ComputePipeline,
 }
 
 impl ShadowDenoiserPipelines {
-    fn new(device: &Device) -> Self {
-        let sampled = |binding, sample_type| BindGroupLayoutEntry {
-            binding,
-            visibility: ShaderStages::COMPUTE,
-            ty: BindingType::Texture {
-                sample_type,
-                view_dimension: TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        };
-        let storage = |binding, format| BindGroupLayoutEntry {
-            binding,
-            visibility: ShaderStages::COMPUTE,
-            ty: BindingType::StorageTexture {
-                access: StorageTextureAccess::WriteOnly,
-                format,
-                view_dimension: TextureViewDimension::D2,
-            },
-            count: None,
-        };
+    fn new(device: &Device, frame: &BindGroupLayout) -> Self {
         let float = TextureSampleType::Float { filterable: false };
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("shadow denoiser layout"),
+            label: Some("shadow VGSF temporal layout"),
             entries: &[
                 sampled(0, float),
                 sampled(1, TextureSampleType::Depth),
@@ -50,25 +118,17 @@ impl ShadowDenoiserPipelines {
                 sampled(4, TextureSampleType::Uint),
                 storage(5, MOMENTS_FORMAT),
                 storage(6, GUIDE_FORMAT),
-                BindGroupLayoutEntry {
-                    binding: 7,
-                    visibility: ShaderStages::COMPUTE,
-                    ty: BindingType::Buffer {
-                        ty: BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: BufferSize::new(16),
-                    },
-                    count: None,
-                },
+                sampled(7, float),
+                sampled(8, float),
+                uniform(9),
             ],
         });
-        let module = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("shadow variance"),
-            source: ShaderSource::Wgsl(
-                include_str!("../../../../shaders/shadow_denoise_variance.wgsl").into(),
-            ),
-        });
-        let pipeline_layout = pipeline_layout(device, &[Some(&layout)]);
+        let module = super::shader(
+            device,
+            "shadow VGSF temporal",
+            include_str!("../../../../shaders/shadow_denoise_variance.wgsl"),
+        );
+        let pipeline_layout = pipeline_layout(device, &[Some(frame), Some(&layout)]);
         let make = |entry| {
             device.create_compute_pipeline(&ComputePipelineDescriptor {
                 label: Some(entry),
@@ -81,26 +141,31 @@ impl ShadowDenoiserPipelines {
         };
         let reset = make("cs_reset");
         let accumulate = make("cs_accumulate");
+        let reactive = make("cs_reactive");
         Self {
             layout,
             reset,
             accumulate,
+            reactive,
         }
     }
 }
 
-/// A producer supplies visibility and its receiver guides, independent of
-/// whether the visibility was generated by rasterization or ray tracing.
+/// Producer-independent visibility and receiver guides.
 struct ShadowDenoiserInput<'a> {
     visibility: &'a TextureView,
     depth: &'a TextureView,
     mask: &'a TextureView,
+    normal: &'a TextureView,
+    velocity: &'a TextureView,
     size: (u32, u32),
 }
 
 struct ShadowDenoiserResources {
     moments: [Texture; 2],
+    guides: [Texture; 2],
     groups: [BindGroup; 2],
+    spatial: ShadowSpatial,
     size: (u32, u32),
 }
 
@@ -110,41 +175,19 @@ impl ShadowDenoiserResources {
         input: ShadowDenoiserInput<'_>,
         pipelines: &ShadowDenoiserPipelines,
         settings: ShadowDenoiserSettings,
+        frame: &BindGroupLayout,
     ) -> Self {
-        let make = |label, format| {
-            device.create_texture(&TextureDescriptor {
-                label: Some(label),
-                size: Extent3d {
-                    width: input.size.0,
-                    height: input.size.1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format,
-                usage: TextureUsages::TEXTURE_BINDING
-                    | TextureUsages::STORAGE_BINDING
-                    | TextureUsages::COPY_SRC,
-                view_formats: &[],
-            })
-        };
-        let moments =
-            ["shadow moments a", "shadow moments b"].map(|label| make(label, MOMENTS_FORMAT));
-        let guides = ["shadow guide a", "shadow guide b"].map(|label| make(label, GUIDE_FORMAT));
+        let moments = ["shadow moments a", "shadow moments b"]
+            .map(|label| texture(device, label, MOMENTS_FORMAT, input.size));
+        let guides = ["shadow guide a", "shadow guide b"]
+            .map(|label| texture(device, label, GUIDE_FORMAT, input.size));
         let moment_views = moments
             .each_ref()
             .map(|t| t.create_view(&Default::default()));
         let guide_views = guides
             .each_ref()
             .map(|t| t.create_view(&Default::default()));
-        let mut bytes = [0u8; 16];
-        bytes[..4].copy_from_slice(&settings.max_history.to_le_bytes());
-        let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("shadow denoiser settings"),
-            contents: &bytes,
-            usage: BufferUsages::UNIFORM,
-        });
+        let params = params_buffer(device, [settings.max_history, 0, 0, 0]);
         let groups = std::array::from_fn(|i| {
             let views = [
                 input.visibility,
@@ -154,17 +197,12 @@ impl ShadowDenoiserResources {
                 &guide_views[1 - i],
                 &moment_views[i],
                 &guide_views[i],
+                input.normal,
+                input.velocity,
             ];
-            let mut entries: Vec<_> = views
-                .iter()
-                .enumerate()
-                .map(|(binding, view)| BindGroupEntry {
-                    binding: binding as u32,
-                    resource: BindingResource::TextureView(view),
-                })
-                .collect();
+            let mut entries = entries(&views);
             entries.push(BindGroupEntry {
-                binding: 7,
+                binding: 9,
                 resource: params.as_entire_binding(),
             });
             device.create_bind_group(&BindGroupDescriptor {
@@ -173,52 +211,67 @@ impl ShadowDenoiserResources {
                 entries: &entries,
             })
         });
+        let spatial = ShadowSpatial::new(
+            device,
+            frame,
+            input.size,
+            settings,
+            &moment_views,
+            &guide_views,
+        );
         Self {
             moments,
+            guides,
             groups,
+            spatial,
             size: input.size,
         }
     }
 }
 
-/// Stage 2 deliberately uses only same-pixel history. Camera motion and
-/// potentially animated geometry invalidate it; motion reprojection is stage 3.
 #[derive(PartialEq)]
 struct HistoryKey {
-    view_proj: glam::Mat4,
+    projection: glam::Mat4,
+    near_far: [f32; 2],
     scene_serial: u64,
     scene_version: u64,
     light_direction: glam::Vec3,
     light_size: f32,
+    backend: crate::raytracing::RayTracingBackend,
     settings: ShadowSettings,
 }
 
 impl HistoryKey {
     fn from_snapshot(snapshot: &RenderSnapshot) -> Option<Self> {
         let sun = snapshot.sun?;
-        if snapshot.instances.iter().any(|instance| {
-            instance.model != instance.prev_model
-                || instance.skin_base != 0
-                || !instance.morph_weights.is_empty()
-        }) || !snapshot.surface_graphs.is_empty()
-            || (snapshot.particles_enabled
-                && snapshot
-                    .particles
-                    .draws
-                    .iter()
-                    .any(|draw| draw.cast_shadows))
-        {
-            return None;
-        }
         Some(Self {
-            view_proj: snapshot.camera.view_proj,
+            projection: snapshot.camera.proj,
+            near_far: [snapshot.camera.near, snapshot.camera.far],
             scene_serial: snapshot.scene_serial,
             scene_version: snapshot.scene_version,
             light_direction: sun.dir_to_light,
             light_size: sun.sun_size,
+            backend: snapshot.ray_backend,
             settings: snapshot.shadows.validated(),
         })
     }
+}
+
+/// Receiver motion is handled per pixel; moving casters elsewhere on screen
+/// still affect a static receiver, so their presence shortens history globally.
+fn reactive_casters(snapshot: &RenderSnapshot) -> bool {
+    snapshot.instances.iter().any(|instance| {
+        instance.cast_shadows
+            && (instance.model != instance.prev_model
+                || instance.skin_base != 0
+                || !instance.morph_weights.is_empty())
+    }) || !snapshot.surface_graphs.is_empty()
+        || (snapshot.particles_enabled
+            && snapshot
+                .particles
+                .draws
+                .iter()
+                .any(|draw| draw.cast_shadows))
 }
 
 #[derive(Default)]
@@ -226,19 +279,22 @@ struct ShadowDenoiserHistory {
     previous: Option<(u64, HistoryKey)>,
     current: usize,
     accumulate: bool,
+    reactive: bool,
 }
 
 impl ShadowDenoiserHistory {
-    fn prepare(&mut self, snapshot: &RenderSnapshot, frame: u64, temporal: bool) {
+    fn prepare(&mut self, snapshot: &RenderSnapshot, frame: u64, temporal: bool, reset: bool) {
         let key = temporal
             .then(|| HistoryKey::from_snapshot(snapshot))
             .flatten();
-        self.accumulate = !snapshot.reset_history
+        self.accumulate = !reset
+            && !snapshot.reset_history
             && self.previous.as_ref().zip(key.as_ref()).is_some_and(
                 |((last, previous), current)| {
                     last.checked_add(1) == Some(frame) && previous == current
                 },
             );
+        self.reactive = self.accumulate && reactive_casters(snapshot);
         self.current = (frame % 2) as usize;
         self.previous = key.map(|key| (frame, key));
     }
@@ -256,18 +312,22 @@ impl ShadowDenoiser {
         device: &Device,
         rt: &RenderTargets,
         settings: ShadowDenoiserSettings,
+        frame: &BindGroupLayout,
     ) -> Self {
-        let pipelines = ShadowDenoiserPipelines::new(device);
+        let pipelines = ShadowDenoiserPipelines::new(device, frame);
         let resources = ShadowDenoiserResources::new(
             device,
             ShadowDenoiserInput {
                 visibility: &rt.shadow_vis,
                 depth: &rt.depth,
                 mask: &rt.mask,
+                normal: &rt.gbuffer1,
+                velocity: &rt.velocity,
                 size: rt.size,
             },
             &pipelines,
             settings,
+            frame,
         );
         Self {
             settings,
@@ -281,42 +341,73 @@ impl ShadowDenoiser {
         self.settings
     }
 
-    pub(crate) fn prepare(&mut self, snapshot: &RenderSnapshot, frame: u64) {
+    pub(crate) fn prepare(&mut self, snapshot: &RenderSnapshot, frame: u64, reset: bool) {
         self.history
-            .prepare(snapshot, frame, self.settings.temporal);
+            .prepare(snapshot, frame, self.settings.temporal, reset);
     }
 
     pub(crate) fn encode(
         &self,
         encoder: &mut CommandEncoder,
+        frame: &BindGroup,
         stamp: Option<ComputePassTimestampWrites<'_>>,
     ) {
-        let pipeline = if self.history.accumulate {
-            &self.pipelines.accumulate
-        } else {
+        let pipeline = if !self.history.accumulate {
             &self.pipelines.reset
+        } else if self.history.reactive {
+            &self.pipelines.reactive
+        } else {
+            &self.pipelines.accumulate
         };
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
-            label: Some("shadow moments / variance"),
+            label: Some("shadow VGSF temporal / variance"),
             timestamp_writes: stamp,
         });
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &self.resources.groups[self.history.current], &[]);
+        pass.set_bind_group(0, frame, &[]);
+        pass.set_bind_group(1, &self.resources.groups[self.history.current], &[]);
         let (width, height) = self.resources.size;
         pass.dispatch_workgroups(width.div_ceil(WORKGROUP), height.div_ceil(WORKGROUP), 1);
+    }
+
+    pub(crate) fn iterations(&self) -> usize {
+        self.resources.spatial.iterations()
+    }
+
+    pub(crate) fn filter(
+        &self,
+        encoder: &mut CommandEncoder,
+        frame: &BindGroup,
+        iteration: usize,
+        stamp: Option<ComputePassTimestampWrites<'_>>,
+    ) {
+        self.resources
+            .spatial
+            .filter(encoder, frame, self.history.current, iteration, stamp);
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        encoder: &mut CommandEncoder,
+        target: &TextureView,
+        stamp: Option<RenderPassTimestampWrites<'_>>,
+    ) {
+        self.resources
+            .spatial
+            .resolve(encoder, target, self.history.current, stamp);
     }
 
     pub(crate) fn readback_source(
         &self,
         label: &str,
     ) -> Option<(Texture, TextureFormat, (u32, u32))> {
-        (label == "shadow_moments").then(|| {
-            (
-                self.resources.moments[self.history.current].clone(),
-                MOMENTS_FORMAT,
-                self.resources.size,
-            )
-        })
+        let (texture, format) = match label {
+            "shadow_moments" => (&self.resources.moments[self.history.current], MOMENTS_FORMAT),
+            "shadow_guide" => (&self.resources.guides[self.history.current], GUIDE_FORMAT),
+            "shadow_filtered" => return self.resources.spatial.readback_source(),
+            _ => return None,
+        };
+        Some((texture.clone(), format, self.resources.size))
     }
 }
 
@@ -338,7 +429,11 @@ mod tests {
             settings
         );
         settings.denoiser.max_history = u32::MAX;
+        settings.denoiser.atrous_iterations = u32::MAX;
+        settings.denoiser.variance_sensitivity = f32::NAN;
         assert_eq!(settings.sanitized().denoiser.max_history, 64);
+        assert_eq!(settings.sanitized().denoiser.atrous_iterations, 5);
+        assert_eq!(settings.sanitized().denoiser.variance_sensitivity, 2.0);
         settings.denoiser.max_history = 0;
         assert_eq!(settings.sanitized().denoiser.max_history, 1);
     }

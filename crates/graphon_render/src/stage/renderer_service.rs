@@ -1623,6 +1623,7 @@ impl Renderer {
             .unwrap_or(snapshot.normals_mode);
         // Temporal group holds the normal view; recreate on normal-format changes.
         if self.resources.normals_mode != normals_mode {
+            self.resources.rt.shadow_denoiser = None;
             self.resources.rt.release_directional_sh();
             self.gi_sh_prev_key = None;
             self.gi_prev_key = None;
@@ -1744,6 +1745,9 @@ impl Renderer {
             upload_belt.as_mut(),
             self.upload_belt_all_writes,
         );
+        if self.resources.rt.shadow_denoiser.is_some() && !snapshot.shadows.denoiser.enabled {
+            self.prev_csm = None;
+        }
         let prepare_start = Instant::now();
         let view_proj = self.prepare_frame_uniforms(
             device,
@@ -1765,6 +1769,8 @@ impl Renderer {
             snapshot,
             self.frame_index,
             shadow_denoise_active,
+            &self.resources.bgl_frame_compute,
+            self.prev_view_proj.is_none(),
         );
         self.resources.contact_shadows.ensure_active(
             device,
