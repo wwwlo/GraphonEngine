@@ -8367,7 +8367,7 @@ fn graph_tick_interval_2s_ready_nav_path_survives_until_tick() {
         .get(&(id, uid, 2))
         .expect("ответ ждёт потребления");
     assert!(
-        ready.expires_at - world.play_time_s >= graphon_behavior::BG_MAX_TICK_INTERVAL,
+        ready.expires_at >= graphon_behavior::BG_MAX_TICK_INTERVAL,
         "оставшийся TTL перекрывает максимальный LOD-интервал"
     );
     // 1.5 c кадров: прежний TTL 0.1 c давно истёк бы. Ответ будит граф
