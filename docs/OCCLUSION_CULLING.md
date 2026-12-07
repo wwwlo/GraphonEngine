@@ -65,3 +65,61 @@ skinning and independent material pass chains. CPU material membership and LOD
 remain; legacy mode retains its old readback. Two-Phase does not use it.
 GPU diagnostics distinguish candidates, recovered and final occluded.
 The smoke includes a moving occluder and static receiver in both draw paths.
+
+## Integration status and validation (2026-12-07)
+
+Enable World → GPU Occlusion Culling → Enabled + Two-Phase. Old scene defaults
+are intentionally unchanged. Two-Phase implies the current-depth prepass.
+Compatible generated Forward and Free Surface variants now have depth-only
+pipelines derived from the corresponding vertex/alpha shader. Naga entry-point
+resource reflection rejects dependencies unavailable before shading. Raw WGSL,
+unsupported graphs, fade/stochastic coverage and non-depth-writing materials
+are not treated as guaranteed early occluders.
+
+The two-phase GPU smoke on RTX 4070 Ti (Vulkan) passed for sectioned and
+standard draws: moving a wall produced one candidate and one recovered object
+in the same frame; images in the isolated visibility test matched exactly
+(maximum channel delta 0). The test checks list partition, uniqueness and
+dispatch size. Legacy gating, hysteresis and CPU bucket regression tests
+also passed. In an earlier test with procedural checker and screen effects,
+41 pixels differed above 2/255; parity for arbitrary production materials
+and temporal effects is not established by the isolated test. Render library
+tests: 885 passed, 4 ignored, 0 failed.
+
+### Timestamp A/B benchmark
+
+PowerShell:
+```powershell
+$env:GRAPHON_OCCLUSION_PERF = '1'
+cargo run -p graphon_app --bin occlusion_smoke
+```
+
+1280x720, optimized dev build, NVIDIA GeForce RTX 4070 Ti, Vulkan, driver
+581.80. 8 warmup + 16 measured frames per configuration. Synthetic standard
+draws with 1024 or 4096 additional cubes; wall in view or translated away.
+SSR, fog and procedural checker disabled. Values are the median sum of GPU
+stage timestamp durations in ms, not editor FPS or complete device latency.
+
+| Added cubes | Wall | Off | Legacy | Two-phase | Two-phase p95 |
+|---:|---|---:|---:|---:|---:|
+| 1024 | in view | 0.888 | 0.790 | 0.850 | 0.856 |
+| 1024 | moved away | 0.883 | 0.944 | 0.985 | 0.988 |
+| 4096 | in view | 2.081 | 0.759 | 0.818 | 0.828 |
+| 4096 | moved away | 2.061 | 2.107 | 2.178 | 2.194 |
+
+Two-phase improves the heavily occluded synthetic case versus disabled, but
+costs more than the legacy path and can regress lightly occluded scenes.
+Keep the opt-in and minimum-instance threshold. No claim of universal speedup.
+
+### Remaining limitations
+
+- CPU material/LOD assignment and fixed maximum instance/bucket capacities.
+- Independent MaterialPass chains, arbitrary raw WGSL, unknown vertex
+  deformation bounds and skinned meshes remain conservative fail-open cases.
+  The generated SG depth path was compiled with the library; this benchmark
+  is not a dedicated Forward/Free SG visual compatibility test.
+- No physical async compute queue or automatic GPU-time mode selector.
+- No dedicated color-coded occlusion debug overlay; console counters and
+  GPU stage timings are available.
+- No complete production-scene, multi-adapter, resize, camera-cut, animated
+  material, reflection and worst-case stress benchmark matrix.
