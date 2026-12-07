@@ -162,6 +162,10 @@ pub fn cull_graph_words_base(mesh_count: u64) -> u64 {
 pub const MAX_GRAPH_DRAWS: usize = 128;
 /// Максимум draw-слотов MaterialPass за кадр (переходы pass-list'а).
 pub const MAX_MATERIAL_PASS_DRAWS: usize = 128;
+/// Camera-visible geometry draw slots compacted by Two-Phase. Surface/forward/
+/// glass slots and geometry MaterialPass slots share the same GPU compactor;
+/// fullscreen MaterialPass entries never consume this capacity.
+pub const MAX_CAMERA_CULL_DRAWS: usize = MAX_GRAPH_DRAWS + MAX_MATERIAL_PASS_DRAWS;
 /// Страниц параметров под пост-цепочку (SG8): после слотов surface/glass.
 pub const SG_POST_PARAM_PAGES: usize = 16;
 /// Максимум compute-графов в стеке сцены (SG15): страниц параметров под них
@@ -297,16 +301,17 @@ pub fn cull_late_list_base(mesh_count: u64) -> u64 {
 /// Independent camera graph lists; original buckets remain for reflection/shadow.
 pub fn cull_camera_graph_args_base(mesh_count: u64, late: bool) -> u64 {
     (cull_late_list_base(mesh_count) + cull_compact_words(mesh_count)).next_multiple_of(64)
-        + u64::from(late) * MAX_GRAPH_DRAWS as u64 * CULL_ARGS_STRIDE
+        + u64::from(late) * MAX_CAMERA_CULL_DRAWS as u64 * CULL_ARGS_STRIDE
 }
 pub fn cull_camera_graph_list_base(mesh_count: u64, late: bool) -> u64 {
-    (cull_camera_graph_args_base(mesh_count, true) + MAX_GRAPH_DRAWS as u64 * CULL_ARGS_STRIDE)
+    (cull_camera_graph_args_base(mesh_count, true)
+        + MAX_CAMERA_CULL_DRAWS as u64 * CULL_ARGS_STRIDE)
         .next_multiple_of(64)
-        + u64::from(late) * MAX_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES
+        + u64::from(late) * MAX_CAMERA_CULL_DRAWS as u64 * GRAPH_SLOT_ENTRIES
 }
 pub fn cull_buffer_size(mesh_count: u64) -> u64 {
     (cull_camera_graph_list_base(mesh_count, true)
-        + MAX_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES
+        + MAX_CAMERA_CULL_DRAWS as u64 * GRAPH_SLOT_ENTRIES
         + MAX_INSTANCES as u64)
         * 4
 }
