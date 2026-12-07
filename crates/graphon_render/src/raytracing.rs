@@ -2286,9 +2286,10 @@ pub(crate) fn occlusion_gpu_bounds_needed(snapshot: &RenderSnapshot) -> bool {
             if !graph_bound_known {
                 return false;
             }
-            let asset_dynamic = snapshot.meshes.try_asset(inst.mesh).is_some_and(|asset| {
-                asset.skin.is_some() || asset.morphs.is_some()
-            });
+            let asset_dynamic = snapshot
+                .meshes
+                .try_asset(inst.mesh)
+                .is_some_and(|asset| asset.skin.is_some() || asset.morphs.is_some());
             let supported_vertex_graph = graph.is_some_and(|entry| {
                 entry.code.is_none()
                     && entry.graph.has_vertex_output()
