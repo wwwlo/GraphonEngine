@@ -1139,19 +1139,27 @@ fn jolt_hull_from_vertices_collides() {
     let y = world.body_transform(2).expect("hull жив").w_axis[1];
     assert!((y - 0.5).abs() < 0.15, "hull осел на полу: y={y}");
     let y = world.body_transform(2).expect("hull жив").w_axis[1];
-    let (_id, t, _n) = world
+    let (id, t, n) = world
         .cast_ray(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 100.0)
         .expect("луч в hull");
+    assert_eq!(id, 2, "луч должен попасть в hull, а не в пол");
     let hit_y = 5.0 - t;
-    // Допуск широкий: GJK-рейкаст точки против Hull занижает t на подходе
-    // к ЦЕНТРУ грани (вырожденный симплекс, witness зависает на углах) —
-    // известное ограничение gjk_closest с В2-5, не этого этапа. Главное —
-    // хит есть и он по телу hull (не по полу под ним).
     assert!(
-        (hit_y - (y + 0.5)).abs() < 0.45,
-        "хит у верхней грани hull (центр {y}, верх {}): hit_y={hit_y}",
-        y + 0.5
+        (hit_y - (y + 0.5)).abs() < 0.15,
+        "хит близок к верхней грани осевшего hull: hit_y={hit_y}, y={y}"
     );
+    assert!(n.y > 0.85, "нормаль верхней грани hull: {n:?}");
+
+    // Отдельно проверяем точность на осевом кубе без влияния солвера.
+    let mut static_world = PhysicsWorldJolt::new(Vec3::ZERO);
+    let params = BodyParams { collider: ColliderKind::Hull, ..Default::default() };
+    static_world.add_body_hull(9, &params, Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)), &verts);
+    let (hit_id, t, n) = static_world.cast_ray(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 10.0)
+        .expect("луч в центр плоской грани");
+    assert_eq!(hit_id, 9);
+    assert!((t - 1.5).abs() < 1e-4, "точное попадание: t={t}");
+    assert!(n.dot(Vec3::Y) > 0.999, "точная нормаль грани: {n:?}");
+
 }
 
 /// Сенсор end-to-end через публичный API: тело проваливается сквозь
