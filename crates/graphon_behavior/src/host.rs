@@ -982,6 +982,7 @@ pub trait BgHost {
 #[derive(Default)]
 pub struct BgLocalHost {
     violation: std::cell::Cell<Option<&'static str>>,
+    commands: Vec<BgCommand>,
 }
 
 impl BgLocalHost {
@@ -993,6 +994,10 @@ impl BgLocalHost {
 
     pub fn violation(&self) -> Option<&'static str> {
         self.violation.get()
+    }
+
+    pub fn into_commands(self) -> Vec<BgCommand> {
+        self.commands
     }
 }
 
@@ -1006,12 +1011,12 @@ impl BgHost for BgLocalHost {
         None
     }
 
-    fn translate(&mut self, _id: u64, _delta: glam::Vec3) {
-        self.forbid("translate");
+    fn translate(&mut self, id: u64, delta: glam::Vec3) {
+        self.commands.push(BgCommand::Translate { id, delta });
     }
 
-    fn rotate_deg(&mut self, _id: u64, _delta_deg: glam::Vec3) {
-        self.forbid("rotate_deg");
+    fn rotate_deg(&mut self, id: u64, delta_deg: glam::Vec3) {
+        self.commands.push(BgCommand::RotateDeg { id, delta_deg });
     }
 
     fn set_enabled(&mut self, _id: u64, _on: bool) {
