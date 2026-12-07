@@ -399,8 +399,13 @@ impl ShadowDenoiser {
         reset: bool,
         light_index: usize,
     ) {
-        self.history
-            .prepare(snapshot, frame, self.settings.temporal, reset, Some(light_index));
+        self.history.prepare(
+            snapshot,
+            frame,
+            self.settings.temporal,
+            reset,
+            Some(light_index),
+        );
     }
 
     pub(crate) fn encode(

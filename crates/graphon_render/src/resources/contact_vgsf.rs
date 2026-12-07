@@ -1,7 +1,9 @@
 //! Raw-resolution VGSF for the sun and the four ranked local contacts.
 //! ID matching, not rank matching, protects temporal and spatial samples.
 use super::frame_init::pipeline_layout;
-use super::shadow_denoiser::{params_buffer, sampled, storage, texture, uniform, GUIDE_FORMAT, MOMENTS_FORMAT, WORKGROUP};
+use super::shadow_denoiser::{
+    params_buffer, sampled, storage, texture, uniform, GUIDE_FORMAT, MOMENTS_FORMAT, WORKGROUP,
+};
 use super::{shader, RenderTargets};
 use crate::{snapshot::ShadowDenoiserSettings, stage::FrameContext};
 use wgpu::*;
@@ -11,105 +13,304 @@ const FILTER: TextureFormat = TextureFormat::Rgba16Float;
 
 fn array_entry(mut e: BindGroupLayoutEntry) -> BindGroupLayoutEntry {
     match &mut e.ty {
-        BindingType::Texture { view_dimension, .. } | BindingType::StorageTexture { view_dimension, .. } => *view_dimension = TextureViewDimension::D2Array,
+        BindingType::Texture { view_dimension, .. }
+        | BindingType::StorageTexture { view_dimension, .. } => {
+            *view_dimension = TextureViewDimension::D2Array
+        }
         _ => unreachable!(),
     }
     e
 }
-fn array_view(device: &Device, size: (u32,u32), layers: u32, format: TextureFormat) -> TextureView {
-    device.create_texture(&TextureDescriptor {
-        label: Some("contact VGSF array"),
-        size: Extent3d { width: size.0, height: size.1, depth_or_array_layers: layers },
-        mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2, format,
-        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
-        view_formats: &[],
-    }).create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() })
+fn array_view(
+    device: &Device,
+    size: (u32, u32),
+    layers: u32,
+    format: TextureFormat,
+) -> TextureView {
+    device
+        .create_texture(&TextureDescriptor {
+            label: Some("contact VGSF array"),
+            size: Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: layers,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2Array),
+            ..Default::default()
+        })
 }
 fn view(binding: u32, v: &TextureView) -> BindGroupEntry<'_> {
-    BindGroupEntry { binding, resource: BindingResource::TextureView(v) }
+    BindGroupEntry {
+        binding,
+        resource: BindingResource::TextureView(v),
+    }
 }
 fn buffer(binding: u32, b: &Buffer) -> BindGroupEntry<'_> {
-    BindGroupEntry { binding, resource: b.as_entire_binding() }
+    BindGroupEntry {
+        binding,
+        resource: b.as_entire_binding(),
+    }
 }
 
 pub(super) struct ContactVgsf {
     pub(super) sun: TextureView,
     pub(super) local: TextureView,
     temporal: ComputePipeline,
-    temporal_groups: [BindGroup;2],
+    temporal_groups: [BindGroup; 2],
     spatial: ComputePipeline,
-    spatial_groups: [Vec<BindGroup>;2],
+    spatial_groups: [Vec<BindGroup>; 2],
     pack: ComputePipeline,
-    pack_groups: [BindGroup;2],
-    size: (u32,u32),
+    pack_groups: [BindGroup; 2],
+    size: (u32, u32),
     layers: u32,
 }
 
 impl ContactVgsf {
-    pub(super) fn new(device: &Device, frame: &BindGroupLayout, rt: &RenderTargets,
-        raw_sun: &TextureView, raw_local: &TextureView, rt_visibility: &TextureView,
-        frame_params: &Buffer, size: (u32,u32), config: Config) -> Self {
+    pub(super) fn new(
+        device: &Device,
+        frame: &BindGroupLayout,
+        rt: &RenderTargets,
+        raw_sun: &TextureView,
+        raw_local: &TextureView,
+        rt_visibility: &TextureView,
+        frame_params: &Buffer,
+        size: (u32, u32),
+        config: Config,
+    ) -> Self {
         let (settings, locals) = config;
         let layers = 1 + locals.min(4);
         let float = TextureSampleType::Float { filterable: false };
         let uint = TextureSampleType::Uint;
-        let module = shader(device, "contact VGSF", include_str!("../../../../shaders/contact_vgsf.wgsl"));
-        let layout = |entries: &[BindGroupLayoutEntry]| device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("contact VGSF"), entries });
-        let pipeline = |entry, l: &BindGroupLayout| device.create_compute_pipeline(&ComputePipelineDescriptor {
-            label: Some(entry), layout: Some(&pipeline_layout(device, &[Some(frame), Some(l)])),
-            module: &module, entry_point: Some(entry), compilation_options: Default::default(), cache: None,
-        });
-        let group = |layout: &BindGroupLayout, entries: &[BindGroupEntry]| device.create_bind_group(&BindGroupDescriptor { label: Some("contact VGSF"), layout, entries });
-        let temporal_layout = layout(&[
-            sampled(0,TextureSampleType::Depth), sampled(1,float), sampled(2,uint), sampled(3,float),
-            sampled(4,uint), sampled(5,uint), array_entry(sampled(6,uint)), array_entry(sampled(7,float)),
-            array_entry(sampled(8,uint)), array_entry(storage(9,MOMENTS_FORMAT)), array_entry(storage(10,GUIDE_FORMAT)),
-            uniform(11), uniform(12),
-        ]);
-        let spatial_layout = layout(&[uniform(12),array_entry(sampled(13,float)),array_entry(sampled(14,uint)),array_entry(storage(15,FILTER)),uniform(16)]);
-        let pack_layout = layout(&[uniform(12),array_entry(sampled(13,float)),array_entry(sampled(14,uint)),uniform(16),storage(17,TextureFormat::R32Uint),storage(18,TextureFormat::Rgba32Uint)]);
-        let temporal = pipeline("cs_contact_temporal",&temporal_layout);
-        let spatial = pipeline("cs_contact_atrous",&spatial_layout);
-        let pack = pipeline("cs_contact_pack",&pack_layout);
-        let moments: [TextureView;2] = std::array::from_fn(|_| array_view(device,size,layers,MOMENTS_FORMAT));
-        let guides: [TextureView;2] = std::array::from_fn(|_| array_view(device,size,layers,GUIDE_FORMAT));
-        let iterations = if settings.spatial { settings.atrous_iterations as usize } else { 0 };
-        let filtered: Vec<_> = (0..iterations.min(2)).map(|_|array_view(device,size,layers,FILTER)).collect();
-        let sun = texture(device,"contact VGSF resolved sun",TextureFormat::R32Uint,size).create_view(&Default::default());
-        let local = texture(device,"contact VGSF resolved local",TextureFormat::Rgba32Uint,size).create_view(&Default::default());
-        let config = params_buffer(device,[settings.max_history,layers,settings.local_source_radius.to_bits(),u32::from(settings.penumbra_aware)]);
-        let temporal_groups = std::array::from_fn(|i| group(&temporal_layout,&[
-            view(0,&rt.depth),view(1,&rt.gbuffer1),view(2,&rt.mask),view(3,&rt.velocity),
-            view(4,raw_sun),view(5,raw_local),view(6,rt_visibility),view(7,&moments[1-i]),view(8,&guides[1-i]),
-            view(9,&moments[i]),view(10,&guides[i]),buffer(11,frame_params),buffer(12,&config),
-        ]));
-        let spatial_groups = std::array::from_fn(|i| (0..iterations).map(|k| {
-            let params=params_buffer(device,[1<<k,u32::from(k==0),settings.variance_sensitivity.to_bits(),settings.normal_sharpness.to_bits()]);
-            let input=if k==0 { &moments[i] } else { &filtered[(k-1)%2] };
-            group(&spatial_layout,&[buffer(12,&config),view(13,input),view(14,&guides[i]),view(15,&filtered[k%2]),buffer(16,&params)])
-        }).collect());
-        let pack_params=params_buffer(device,[0,u32::from(iterations==0),0,0]);
-        let pack_groups=std::array::from_fn(|i| {
-            let input=if iterations==0 { &moments[i] } else { &filtered[(iterations-1)%2] };
-            group(&pack_layout,&[buffer(12,&config),view(13,input),view(14,&guides[i]),buffer(16,&pack_params),view(17,&sun),view(18,&local)])
-        });
-        Self { sun,local,temporal,temporal_groups,spatial,spatial_groups,pack,pack_groups,size,layers }
-    }
-    pub(super) fn run(&self,ctx:&mut FrameContext) {
-        let i=(ctx.frame_index%2) as usize;
-        let frame=ctx.resources.frame_group_compute();
-        let mut dispatch=|ctx:&mut FrameContext,label:&str,pipeline:&ComputePipeline,group:&BindGroup,layers:u32| {
-            let stamp=ctx.gpu_stamp_compute(label);
-            let mut pass=ctx.encoder.begin_compute_pass(&ComputePassDescriptor {label:Some(label),timestamp_writes:stamp});
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0,frame,&[]);
-            pass.set_bind_group(1,group,&[]);
-            pass.dispatch_workgroups(self.size.0.div_ceil(WORKGROUP),self.size.1.div_ceil(WORKGROUP),layers);
+        let module = shader(
+            device,
+            "contact VGSF",
+            include_str!("../../../../shaders/contact_vgsf.wgsl"),
+        );
+        let layout = |entries: &[BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("contact VGSF"),
+                entries,
+            })
         };
-        dispatch(ctx,"contact VGSF temporal",&self.temporal,&self.temporal_groups[i],self.layers);
-        for group in &self.spatial_groups[i] {
-            dispatch(ctx,"contact VGSF atrous",&self.spatial,group,self.layers);
+        let pipeline = |entry, l: &BindGroupLayout| {
+            device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout(device, &[Some(frame), Some(l)])),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let group = |layout: &BindGroupLayout, entries: &[BindGroupEntry]| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("contact VGSF"),
+                layout,
+                entries,
+            })
+        };
+        let temporal_layout = layout(&[
+            sampled(0, TextureSampleType::Depth),
+            sampled(1, float),
+            sampled(2, uint),
+            sampled(3, float),
+            sampled(4, uint),
+            sampled(5, uint),
+            array_entry(sampled(6, uint)),
+            array_entry(sampled(7, float)),
+            array_entry(sampled(8, uint)),
+            array_entry(storage(9, MOMENTS_FORMAT)),
+            array_entry(storage(10, GUIDE_FORMAT)),
+            uniform(11),
+            uniform(12),
+        ]);
+        let spatial_layout = layout(&[
+            uniform(12),
+            array_entry(sampled(13, float)),
+            array_entry(sampled(14, uint)),
+            array_entry(storage(15, FILTER)),
+            uniform(16),
+        ]);
+        let pack_layout = layout(&[
+            uniform(12),
+            array_entry(sampled(13, float)),
+            array_entry(sampled(14, uint)),
+            uniform(16),
+            storage(17, TextureFormat::R32Uint),
+            storage(18, TextureFormat::Rgba32Uint),
+        ]);
+        let temporal = pipeline("cs_contact_temporal", &temporal_layout);
+        let spatial = pipeline("cs_contact_atrous", &spatial_layout);
+        let pack = pipeline("cs_contact_pack", &pack_layout);
+        let moments: [TextureView; 2] =
+            std::array::from_fn(|_| array_view(device, size, layers, MOMENTS_FORMAT));
+        let guides: [TextureView; 2] =
+            std::array::from_fn(|_| array_view(device, size, layers, GUIDE_FORMAT));
+        let iterations = if settings.spatial {
+            settings.atrous_iterations as usize
+        } else {
+            0
+        };
+        let filtered: Vec<_> = (0..iterations.min(2))
+            .map(|_| array_view(device, size, layers, FILTER))
+            .collect();
+        let sun = texture(
+            device,
+            "contact VGSF resolved sun",
+            TextureFormat::R32Uint,
+            size,
+        )
+        .create_view(&Default::default());
+        let local = texture(
+            device,
+            "contact VGSF resolved local",
+            TextureFormat::Rgba32Uint,
+            size,
+        )
+        .create_view(&Default::default());
+        let config = params_buffer(
+            device,
+            [
+                settings.max_history,
+                layers,
+                settings.local_source_radius.to_bits(),
+                u32::from(settings.penumbra_aware),
+            ],
+        );
+        let temporal_groups = std::array::from_fn(|i| {
+            group(
+                &temporal_layout,
+                &[
+                    view(0, &rt.depth),
+                    view(1, &rt.gbuffer1),
+                    view(2, &rt.mask),
+                    view(3, &rt.velocity),
+                    view(4, raw_sun),
+                    view(5, raw_local),
+                    view(6, rt_visibility),
+                    view(7, &moments[1 - i]),
+                    view(8, &guides[1 - i]),
+                    view(9, &moments[i]),
+                    view(10, &guides[i]),
+                    buffer(11, frame_params),
+                    buffer(12, &config),
+                ],
+            )
+        });
+        let spatial_groups = std::array::from_fn(|i| {
+            (0..iterations)
+                .map(|k| {
+                    let params = params_buffer(
+                        device,
+                        [
+                            1 << k,
+                            u32::from(k == 0),
+                            settings.variance_sensitivity.to_bits(),
+                            settings.normal_sharpness.to_bits(),
+                        ],
+                    );
+                    let input = if k == 0 {
+                        &moments[i]
+                    } else {
+                        &filtered[(k - 1) % 2]
+                    };
+                    group(
+                        &spatial_layout,
+                        &[
+                            buffer(12, &config),
+                            view(13, input),
+                            view(14, &guides[i]),
+                            view(15, &filtered[k % 2]),
+                            buffer(16, &params),
+                        ],
+                    )
+                })
+                .collect()
+        });
+        let pack_params = params_buffer(device, [0, u32::from(iterations == 0), 0, 0]);
+        let pack_groups = std::array::from_fn(|i| {
+            let input = if iterations == 0 {
+                &moments[i]
+            } else {
+                &filtered[(iterations - 1) % 2]
+            };
+            group(
+                &pack_layout,
+                &[
+                    buffer(12, &config),
+                    view(13, input),
+                    view(14, &guides[i]),
+                    buffer(16, &pack_params),
+                    view(17, &sun),
+                    view(18, &local),
+                ],
+            )
+        });
+        Self {
+            sun,
+            local,
+            temporal,
+            temporal_groups,
+            spatial,
+            spatial_groups,
+            pack,
+            pack_groups,
+            size,
+            layers,
         }
-        dispatch(ctx,"contact VGSF pack",&self.pack,&self.pack_groups[i],1);
+    }
+    pub(super) fn run(&self, ctx: &mut FrameContext) {
+        let i = (ctx.frame_index % 2) as usize;
+        let frame = ctx.resources.frame_group_compute();
+        let mut dispatch = |ctx: &mut FrameContext,
+                            label: &str,
+                            pipeline: &ComputePipeline,
+                            group: &BindGroup,
+                            layers: u32| {
+            let stamp = ctx.gpu_stamp_compute(label);
+            let mut pass = ctx.encoder.begin_compute_pass(&ComputePassDescriptor {
+                label: Some(label),
+                timestamp_writes: stamp,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, frame, &[]);
+            pass.set_bind_group(1, group, &[]);
+            pass.dispatch_workgroups(
+                self.size.0.div_ceil(WORKGROUP),
+                self.size.1.div_ceil(WORKGROUP),
+                layers,
+            );
+        };
+        dispatch(
+            ctx,
+            "contact VGSF temporal",
+            &self.temporal,
+            &self.temporal_groups[i],
+            self.layers,
+        );
+        for group in &self.spatial_groups[i] {
+            dispatch(
+                ctx,
+                "contact VGSF atrous",
+                &self.spatial,
+                group,
+                self.layers,
+            );
+        }
+        dispatch(
+            ctx,
+            "contact VGSF pack",
+            &self.pack,
+            &self.pack_groups[i],
+            1,
+        );
     }
 }

@@ -108,7 +108,15 @@ impl Targets {
                 raw_extent,
             )
         });
-        let filter = filter.targets(device, rt, &mask, raw_local, &rt_visibility, raw_extent, vgsf);
+        let filter = filter.targets(
+            device,
+            rt,
+            &mask,
+            raw_local,
+            &rt_visibility,
+            raw_extent,
+            vgsf,
+        );
         let tiles = classifier.targets(device, &rt.depth, raw_extent);
         let trace = device.create_bind_group(&BindGroupDescriptor {
             label: Some("contact shadow trace inputs"),

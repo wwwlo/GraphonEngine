@@ -55,7 +55,11 @@ fn sampled(binding: u32, sample_type: TextureSampleType) -> BindGroupLayoutEntry
 }
 
 impl ContactFilter {
-    pub(super) fn new(device: &Device, frame: &BindGroupLayout, frame_compute: &BindGroupLayout) -> Self {
+    pub(super) fn new(
+        device: &Device,
+        frame: &BindGroupLayout,
+        frame_compute: &BindGroupLayout,
+    ) -> Self {
         let params = uniform_buffer(device, "contact resolve params", 16);
         let float = TextureSampleType::Float { filterable: false };
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -150,10 +154,15 @@ impl ContactFilter {
         let d = snapshot.shadows.denoiser.sanitized();
         let guided = d.enabled && d.contact_shadows;
         let reactive = guided && super::shadow_denoiser::reactive_casters(snapshot);
-        let flags = u32::from(settings.spatial) | (u32::from(guided) << 1) | (u32::from(reactive) << 2);
+        let flags =
+            u32::from(settings.spatial) | (u32::from(guided) << 1) | (u32::from(reactive) << 2);
         [
             flags as f32,
-            if settings.temporal && (!guided || d.temporal) { 1.0 } else { 0.0 },
+            if settings.temporal && (!guided || d.temporal) {
+                1.0
+            } else {
+                0.0
+            },
             if reset { 1.0 } else { 0.0 },
             frame_stamp(frame) as f32,
         ]
@@ -169,7 +178,19 @@ impl ContactFilter {
         raw_extent: (u32, u32),
         config: Option<Config>,
     ) -> FilterTargets {
-        let vgsf = config.map(|c| ContactVgsf::new(device, &self.frame_compute, rt, raw_sun, &raw_local, rt_visibility, &self.params, raw_extent, c));
+        let vgsf = config.map(|c| {
+            ContactVgsf::new(
+                device,
+                &self.frame_compute,
+                rt,
+                raw_sun,
+                &raw_local,
+                rt_visibility,
+                &self.params,
+                raw_extent,
+                c,
+            )
+        });
         let history: [History; 2] = std::array::from_fn(|_| {
             let (sun_tex, sun) = rt_texture(
                 device,
@@ -259,7 +280,9 @@ impl ContactFilter {
     }
 
     pub(super) fn run(&self, ctx: &mut FrameContext, targets: &FilterTargets) {
-        if let Some(vgsf) = &targets.vgsf { vgsf.run(ctx); }
+        if let Some(vgsf) = &targets.vgsf {
+            vgsf.run(ctx);
+        }
         let parity = (ctx.frame_index % 2) as usize;
         let current = &targets.history[parity];
         let rt = &ctx.resources.rt;

@@ -282,7 +282,9 @@ impl RtView {
             | RtView::ShadowVis
             | RtView::ContactSun
             | RtView::SsaoTex => "texture_2d<f32>",
-            RtView::SssProfile | RtView::ContactLocal | RtView::LocalShadowMask => "texture_2d<u32>",
+            RtView::SssProfile | RtView::ContactLocal | RtView::LocalShadowMask => {
+                "texture_2d<u32>"
+            }
             RtView::GDepth | RtView::ShadowAtlas | RtView::PointAtlas => "texture_depth_2d",
         }
     }

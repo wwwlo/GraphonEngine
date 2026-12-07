@@ -34,13 +34,13 @@ use crate::snapshot::{
 mod bgl_specs;
 pub(crate) mod blue_noise;
 mod contact_filter;
-mod contact_vgsf;
 mod contact_rt_queue;
 mod contact_shadows;
+mod contact_vgsf;
 pub(crate) mod shadow_denoiser;
 mod shadow_denoiser_spatial;
-mod shadow_penumbra;
 mod shadow_local;
+mod shadow_penumbra;
 use bgl_specs::*;
 
 pub(crate) mod decal_graph;

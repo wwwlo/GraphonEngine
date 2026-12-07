@@ -1624,7 +1624,8 @@ impl Renderer {
         // Temporal group holds the normal view; recreate on normal-format changes.
         if self.resources.normals_mode != normals_mode {
             self.resources.rt.shadow_denoiser = None;
-            self.resources.rt.local_shadow_dirty |= self.resources.rt.local_shadow_channels.is_some();
+            self.resources.rt.local_shadow_dirty |=
+                self.resources.rt.local_shadow_channels.is_some();
             self.resources.rt.local_shadow_channels = None;
             self.resources.rt.release_directional_sh();
             self.gi_sh_prev_key = None;

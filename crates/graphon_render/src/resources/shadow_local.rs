@@ -3,7 +3,9 @@
 //! the packed result only after receiver depth/normal validation.
 
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
-use super::shadow_denoiser::{params_buffer, sampled, uniform, ShadowDenoiser, ShadowDenoiserInput};
+use super::shadow_denoiser::{
+    params_buffer, sampled, uniform, ShadowDenoiser, ShadowDenoiserInput,
+};
 use super::shadow_penumbra::FORMAT as GUIDE_FORMAT;
 use super::FrameResources;
 use crate::snapshot::{RenderSnapshot, ShadowDenoiserSettings};
@@ -88,26 +90,59 @@ impl LocalChannel {
     ) -> Self {
         let rt = &resources.rt;
         let (_, raw) = super::rt_texture(
-            device, "local shadow raw", TextureFormat::R8Unorm, size, TextureUsages::empty(),
+            device,
+            "local shadow raw",
+            TextureFormat::R8Unorm,
+            size,
+            TextureUsages::empty(),
         );
         let (penumbra_tex, penumbra) = super::rt_texture(
-            device, "local shadow penumbra", GUIDE_FORMAT, size, TextureUsages::COPY_SRC,
+            device,
+            "local shadow penumbra",
+            GUIDE_FORMAT,
+            size,
+            TextureUsages::COPY_SRC,
         );
         let (_, output) = super::rt_texture(
-            device, "local shadow resolved", TextureFormat::R8Unorm, size, TextureUsages::empty(),
+            device,
+            "local shadow resolved",
+            TextureFormat::R8Unorm,
+            size,
+            TextureUsages::empty(),
         );
-        let params = params_buffer(device, [
-            index as u32, settings.local_source_radius.to_bits(), size.0, size.1,
-        ]);
+        let params = params_buffer(
+            device,
+            [
+                index as u32,
+                settings.local_source_radius.to_bits(),
+                size.0,
+                size.1,
+            ],
+        );
         let producer = device.create_bind_group(&BindGroupDescriptor {
             label: Some("local shadow producer"),
             layout,
             entries: &[
-                BindGroupEntry { binding: 0, resource: BindingResource::TextureView(&rt.depth) },
-                BindGroupEntry { binding: 1, resource: BindingResource::TextureView(&rt.gbuffer1) },
-                BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&resources.point_shadow_atlas_view) },
-                BindGroupEntry { binding: 3, resource: BindingResource::Sampler(&resources.comparison_sampler) },
-                BindGroupEntry { binding: 4, resource: params.as_entire_binding() },
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&rt.gbuffer1),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(&resources.point_shadow_atlas_view),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::Sampler(&resources.comparison_sampler),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: params.as_entire_binding(),
+                },
             ],
         });
         let denoiser = ShadowDenoiser::new_channel(
@@ -124,7 +159,14 @@ impl LocalChannel {
             settings,
             &resources.bgl_frame_compute,
         );
-        Self { denoiser, raw, penumbra, penumbra_tex, output, producer }
+        Self {
+            denoiser,
+            raw,
+            penumbra,
+            penumbra_tex,
+            output,
+            producer,
+        }
     }
 }
 
@@ -158,50 +200,88 @@ impl LocalShadows {
                 fragment_entry(1, float),
                 fragment_entry(2, TextureSampleType::Depth),
                 BindGroupLayoutEntry {
-                    binding: 3, visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Sampler(SamplerBindingType::Comparison), count: None,
+                    binding: 3,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Comparison),
+                    count: None,
                 },
-                BindGroupLayoutEntry { visibility: ShaderStages::FRAGMENT, ..uniform(4) },
+                BindGroupLayoutEntry {
+                    visibility: ShaderStages::FRAGMENT,
+                    ..uniform(4)
+                },
             ],
         });
         let march = render_pipeline(
-            device, &r.bgl_frame, &march_layout,
+            device,
+            &r.bgl_frame,
+            &march_layout,
             include_str!("../../../../shaders/shadow_local_march.wgsl"),
-            "fs_local_march", &[TextureFormat::R8Unorm, GUIDE_FORMAT],
+            "fs_local_march",
+            &[TextureFormat::R8Unorm, GUIDE_FORMAT],
         );
-        let channels: Vec<_> = selection.iter().map(|&(index, _)| {
-            LocalChannel::new(device, r, &march_layout, settings, size, index)
-        }).collect();
+        let channels: Vec<_> = selection
+            .iter()
+            .map(|&(index, _)| LocalChannel::new(device, r, &march_layout, settings, size, index))
+            .collect();
 
         let mut pack_entries: Vec<_> = (0..MAX_LIGHTS as u32)
-            .map(|i| fragment_entry(i, float)).collect();
+            .map(|i| fragment_entry(i, float))
+            .collect();
         pack_entries.extend([
             fragment_entry(6, TextureSampleType::Depth),
             fragment_entry(7, float),
-            BindGroupLayoutEntry { visibility: ShaderStages::FRAGMENT, ..uniform(8) },
+            BindGroupLayoutEntry {
+                visibility: ShaderStages::FRAGMENT,
+                ..uniform(8)
+            },
         ]);
         let pack_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("local shadow pack layout"), entries: &pack_entries,
+            label: Some("local shadow pack layout"),
+            entries: &pack_entries,
         });
         let pack = render_pipeline(
-            device, &r.bgl_frame, &pack_layout,
+            device,
+            &r.bgl_frame,
+            &pack_layout,
             include_str!("../../../../shaders/shadow_local_pack.wgsl"),
-            "fs_local_pack", &[TextureFormat::Rgba32Uint],
+            "fs_local_pack",
+            &[TextureFormat::Rgba32Uint],
         );
         let params = params_buffer(device, [channels.len() as u32, 0, 0, 0]);
-        let mut bindings: Vec<_> = (0..MAX_LIGHTS).map(|i| BindGroupEntry {
-            binding: i as u32,
-            resource: BindingResource::TextureView(&channels[i.min(channels.len() - 1)].output),
-        }).collect();
+        let mut bindings: Vec<_> = (0..MAX_LIGHTS)
+            .map(|i| BindGroupEntry {
+                binding: i as u32,
+                resource: BindingResource::TextureView(&channels[i.min(channels.len() - 1)].output),
+            })
+            .collect();
         bindings.extend([
-            BindGroupEntry { binding: 6, resource: BindingResource::TextureView(&r.rt.depth) },
-            BindGroupEntry { binding: 7, resource: BindingResource::TextureView(&r.rt.gbuffer1) },
-            BindGroupEntry { binding: 8, resource: params.as_entire_binding() },
+            BindGroupEntry {
+                binding: 6,
+                resource: BindingResource::TextureView(&r.rt.depth),
+            },
+            BindGroupEntry {
+                binding: 7,
+                resource: BindingResource::TextureView(&r.rt.gbuffer1),
+            },
+            BindGroupEntry {
+                binding: 8,
+                resource: params.as_entire_binding(),
+            },
         ]);
         let pack_group = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("local shadow pack"), layout: &pack_layout, entries: &bindings,
+            label: Some("local shadow pack"),
+            layout: &pack_layout,
+            entries: &bindings,
         });
-        Self { settings, selection, channels, march, pack, pack_group, size }
+        Self {
+            settings,
+            selection,
+            channels,
+            march,
+            pack,
+            pack_group,
+            size,
+        }
     }
 
     pub(crate) fn run(ctx: &mut FrameContext) {
@@ -223,7 +303,15 @@ impl LocalShadows {
                     label: Some("local shadow march"),
                     color_attachments: &[
                         attachment(&channel.raw, Color::WHITE),
-                        attachment(&channel.penumbra, Color { r: -1.0, g: 0.0, b: 0.0, a: 0.0 }),
+                        attachment(
+                            &channel.penumbra,
+                            Color {
+                                r: -1.0,
+                                g: 0.0,
+                                b: 0.0,
+                                a: 0.0,
+                            },
+                        ),
                     ],
                     timestamp_writes: stamp,
                     ..Default::default()
@@ -234,13 +322,20 @@ impl LocalShadows {
                 pass.draw(0..3, 0..1);
             }
             let stamp = ctx.gpu_stamp_compute(format!("local VGSF temporal {slot}"));
-            channel.denoiser.encode(ctx.encoder, r.frame_group_compute(), stamp);
+            channel
+                .denoiser
+                .encode(ctx.encoder, r.frame_group_compute(), stamp);
             for iteration in 0..channel.denoiser.iterations() {
-                let stamp = ctx.gpu_stamp_compute(format!("local VGSF atrous {slot}/{}", iteration + 1));
-                channel.denoiser.filter(ctx.encoder, r.frame_group_compute(), iteration, stamp);
+                let stamp =
+                    ctx.gpu_stamp_compute(format!("local VGSF atrous {slot}/{}", iteration + 1));
+                channel
+                    .denoiser
+                    .filter(ctx.encoder, r.frame_group_compute(), iteration, stamp);
             }
             let stamp = ctx.gpu_stamp(format!("local VGSF resolve {slot}"));
-            channel.denoiser.resolve(ctx.encoder, &channel.output, stamp);
+            channel
+                .denoiser
+                .resolve(ctx.encoder, &channel.output, stamp);
         }
         let stamp = ctx.gpu_stamp("local VGSF pack");
         let mut pass = ctx.encoder.begin_render_pass(&RenderPassDescriptor {
@@ -256,7 +351,8 @@ impl LocalShadows {
     }
 
     pub(crate) fn readback_source(
-        &self, label: &str,
+        &self,
+        label: &str,
     ) -> Option<(Texture, TextureFormat, (u32, u32))> {
         let (slot, field) = label.strip_prefix("shadow_local_")?.split_once('_')?;
         let channel = self.channels.get(slot.parse::<usize>().ok()?)?;
@@ -278,10 +374,16 @@ impl FrameResources {
         reset: bool,
     ) {
         let settings = snapshot.shadows.denoiser.sanitized();
-        let selection: Vec<_> = if shadow_stage && point_stage && settings.enabled
-            && settings.local_shadows && snapshot.shadows_enabled {
-            crate::stage::point_shadow_selection(snapshot).into_iter()
-                .map(|i| (i, snapshot.lights[i].id)).collect()
+        let selection: Vec<_> = if shadow_stage
+            && point_stage
+            && settings.enabled
+            && settings.local_shadows
+            && snapshot.shadows_enabled
+        {
+            crate::stage::point_shadow_selection(snapshot)
+                .into_iter()
+                .map(|i| (i, snapshot.lights[i].id))
+                .collect()
         } else {
             Vec::new()
         };
@@ -294,15 +396,20 @@ impl FrameResources {
             }
             return;
         }
-        let rebuild = !self.rt.local_shadow_channels.as_ref().is_some_and(|local| {
-            local.settings == settings && local.selection == selection
-        });
+        let rebuild = !self
+            .rt
+            .local_shadow_channels
+            .as_ref()
+            .is_some_and(|local| local.settings == settings && local.selection == selection);
         if rebuild {
-            self.rt.local_shadow_channels = Some(LocalShadows::new(device, self, settings, selection));
+            self.rt.local_shadow_channels =
+                Some(LocalShadows::new(device, self, settings, selection));
         }
         if let Some(local) = &mut self.rt.local_shadow_channels {
             for ((index, _), channel) in local.selection.iter().zip(&mut local.channels) {
-                channel.denoiser.prepare_local(snapshot, frame, reset, *index);
+                channel
+                    .denoiser
+                    .prepare_local(snapshot, frame, reset, *index);
             }
         }
         self.rt.local_shadow_dirty = true;

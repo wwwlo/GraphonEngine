@@ -1037,7 +1037,12 @@ fn build_topology() -> Topology {
     w(&mut topo, "shadow_taa", "shadow_filtered");
     w(&mut topo, "shadow_taa", "shadow_penumbra");
     w(&mut topo, "shadow_taa", "local_shadow_mask");
-    r(&mut topo, "deferred_light", "local_shadow_mask", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "deferred_light",
+        "local_shadow_mask",
+        EdgeKind::SameFrame,
+    );
     r(&mut topo, "shadow_taa", "contact_hist", EdgeKind::PrevFrame);
     w(&mut topo, "shadow_taa", "shadow_vis");
     w(&mut topo, "shadow_taa", "csm_hist");

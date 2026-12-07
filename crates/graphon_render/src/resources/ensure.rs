@@ -1944,12 +1944,12 @@ impl FrameResources {
             let hash = crate::hash::fnv1a(src.as_bytes());
             let values_hash = Self::free_values_hash(&fc.graph);
             // Contact visibility is generated after the early free-compute chain.
-            if fc
-                .graph
-                .resources
-                .iter()
-                .any(|r| matches!(r.name.as_str(), "local_contact_mask" | "sg_contact_sun" | "local_shadow_mask"))
-            {
+            if fc.graph.resources.iter().any(|r| {
+                matches!(
+                    r.name.as_str(),
+                    "local_contact_mask" | "sg_contact_sun" | "local_shadow_mask"
+                )
+            }) {
                 log::error!("free compute[{i}]: contact visibility is only available to lighting");
                 self.sg_free_compute = Vec::new();
                 return;
@@ -2462,7 +2462,9 @@ impl FrameResources {
             S::RtView(RtView::GMetal) => BindingResource::TextureView(&rt.gbuffer2),
             S::RtView(RtView::SssProfile) => BindingResource::TextureView(&rt.sss_profile),
             S::RtView(RtView::ContactLocal) => BindingResource::TextureView(&rt.contact_local),
-            S::RtView(RtView::LocalShadowMask) => BindingResource::TextureView(&rt.local_shadow_mask),
+            S::RtView(RtView::LocalShadowMask) => {
+                BindingResource::TextureView(&rt.local_shadow_mask)
+            }
             S::RtView(RtView::ContactSun) => BindingResource::TextureView(&rt.contact_sun),
             S::RtView(RtView::GDepth) => BindingResource::TextureView(&rt.depth),
             S::RtView(RtView::ShadowAtlas) => BindingResource::TextureView(atlas),
