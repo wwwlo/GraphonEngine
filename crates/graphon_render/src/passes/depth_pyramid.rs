@@ -11,7 +11,7 @@ pub fn run(ctx: &mut FrameContext) {
     let (w, h) = ctx.target_size;
 
     // Graphics prefix: read the opaque depth, not the merged glass depth.
-    if ctx.snapshot.occlusion.active(ctx.snapshot.instances.len()) {
+    if !ctx.resources.frame_two_phase && ctx.snapshot.occlusion.active(ctx.snapshot.instances.len()) {
         build_occlusion_hiz(ctx, "history MAX Hi-Z");
     }
 
