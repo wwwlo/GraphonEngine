@@ -1654,6 +1654,7 @@ impl RaySceneCache {
         resources: &crate::resources::FrameResources,
         snapshot: &RenderSnapshot,
         build: &[GpuBuildJob],
+        occlusion_bounds: &[[u32; 4]],
         timer: Option<crate::gpu_timer::GpuTimerFrame<'_>>,
         keys: &mut crate::render_graph::PassPairKeys,
     ) {
@@ -1699,6 +1700,20 @@ impl RaySceneCache {
                     builder.encode(device, encoder, arena, &tlas);
                 });
             }
+        }
+        if !occlusion_bounds.is_empty() {
+            measure_prep(timer, keys, encoder, RT_DEFORM, |encoder| {
+                self.refit_pipeline
+                    .as_ref()
+                    .expect("RT refit pipeline")
+                    .encode_occlusion_bounds(
+                        device,
+                        encoder,
+                        arena,
+                        resources.instances_buffer(),
+                        occlusion_bounds,
+                    );
+            });
         }
     }
 
@@ -1752,6 +1767,64 @@ impl RaySceneCache {
             jobs.append(base, b.start as u32, b.vertices, skin, morph);
         }
         jobs
+    }
+
+    /// Dynamic instances whose exact current deformation is present in the
+    /// RT arena. Jobs are consumed after skin/morph/displacement/tessellation
+    /// and BLAS refit/build, so root bounds describe this frame.
+    pub(crate) fn occlusion_bounds_jobs(
+        &self,
+        snapshot: &RenderSnapshot,
+        base: u32,
+    ) -> Vec<[u32; 4]> {
+        snapshot
+            .instances
+            .iter()
+            .take(MAX_INSTANCES)
+            .enumerate()
+            .filter(|(_, inst)| inst.material.base_pass)
+            .filter_map(|(index, inst)| {
+                let asset = snapshot.meshes.try_asset(inst.mesh)?;
+                let dynamic = asset.skin.is_some()
+                    || asset.morphs.is_some()
+                    || self.displacement.active.contains_key(&index)
+                    || self.tess_specs.contains_key(&inst.mesh);
+                if !dynamic {
+                    return None;
+                }
+                let key = self.instance_blas_key(asset, inst, index);
+                let blas = self.blases.get(&key)?;
+                Some([base, blas.root, index as u32, 0])
+            })
+            .collect()
+    }
+
+    /// CPU-side confidence bit only; the bounds themselves remain GPU-owned.
+    /// Used to allow Two-Phase classification for deformation that the base
+    /// mesh sphere cannot conservatively describe.
+    pub(crate) fn occlusion_gpu_bounds_mask(&self, snapshot: &RenderSnapshot) -> Vec<bool> {
+        snapshot
+            .instances
+            .iter()
+            .take(MAX_INSTANCES)
+            .enumerate()
+            .map(|(index, inst)| {
+                if !inst.material.base_pass {
+                    return false;
+                }
+                let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else {
+                    return false;
+                };
+                let dynamic = asset.skin.is_some()
+                    || asset.morphs.is_some()
+                    || self.displacement.active.contains_key(&index)
+                    || self.tess_specs.contains_key(&inst.mesh);
+                dynamic
+                    && self
+                        .blases
+                        .contains_key(&self.instance_blas_key(asset, inst, index))
+            })
+            .collect()
     }
 
     pub(crate) fn dirty_refit_jobs(
@@ -2041,6 +2114,37 @@ mod tests {
         ids.sort_unstable();
         assert_eq!(ids, (0..17).collect::<Vec<_>>());
     }
+}
+
+/// Two-Phase needs an exact current deformation bound only when the base mesh
+/// sphere can be invalidated by animation, tessellation or a generated vertex graph.
+/// In that case the existing RT deformation/refit arena is prepared even when no ray
+/// effect is active; unsupported/raw vertex code remains fail-open.
+pub(crate) fn occlusion_gpu_bounds_needed(snapshot: &RenderSnapshot) -> bool {
+    if !snapshot.occlusion.two_phase || !snapshot.occlusion.active(snapshot.instances.len()) {
+        return false;
+    }
+    let vertex_graphs: std::collections::HashSet<_> = snapshot
+        .surface_graphs
+        .iter()
+        .filter(|entry| entry.graph.has_vertex_output())
+        .map(|entry| {
+            (
+                entry.uid,
+                crate::shader_graph::ShaderGraph::static_hash_of(&entry.statics),
+            )
+        })
+        .collect();
+    snapshot
+        .instances
+        .iter()
+        .take(MAX_INSTANCES)
+        .any(|inst| {
+            let asset = snapshot.meshes.try_asset(inst.mesh);
+            asset.is_some_and(|asset| asset.skin.is_some() || asset.morphs.is_some())
+                || (inst.material.shader == 0 && inst.material.tess.is_some())
+                || vertex_graphs.contains(&(inst.material.shader, inst.material.sg_statics_key))
+        })
 }
 
 /// Opt-in while the shared raster/RT path is awaiting on-device validation.
