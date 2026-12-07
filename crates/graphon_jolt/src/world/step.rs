@@ -28,6 +28,61 @@ impl PhysicsSystem {
         }
     }
 
+    /// Снимок всей симуляции, пригодный для отката или временного
+    /// save-state в памяти. Не меняет состояние мира.
+    pub fn snapshot(&self) -> PhysicsSnapshot {
+        PhysicsSnapshot {
+            gravity: self.gravity,
+            bodies: self.bodies.clone(),
+            free: self.free.clone(),
+            manifolds: self.manifolds.clone(),
+            joints: self.joints.clone(),
+            cache: self.cache.clone(),
+            prev_contacts: self.prev_contacts.clone(),
+            events: self.events.clone(),
+            sleep_islands: self.sleep_islands.clone(),
+            contact_history: self.contact_history.clone(),
+            step_counter: self.step_counter,
+            broadphase_dirty: self.broadphase_dirty,
+            layer_masks: self.layer_masks,
+        }
+    }
+
+    /// Восстановление точного solver-state после снапшота. Для отличия
+    /// от сериализации на диск здесь формы разделяют Arc<Mesh> с копией
+    /// сцены, а broad-phase перестраивается из актуальных AABB.
+    pub fn restore_snapshot(&mut self, snapshot: &PhysicsSnapshot) {
+        self.gravity = snapshot.gravity;
+        self.bodies.clone_from(&snapshot.bodies);
+        self.free.clone_from(&snapshot.free);
+        self.manifolds.clone_from(&snapshot.manifolds);
+        self.joints.clone_from(&snapshot.joints);
+        self.cache.clone_from(&snapshot.cache);
+        self.prev_contacts.clone_from(&snapshot.prev_contacts);
+        self.events.clone_from(&snapshot.events);
+        self.sleep_islands.clone_from(&snapshot.sleep_islands);
+        self.contact_history.clone_from(&snapshot.contact_history);
+        self.step_counter = snapshot.step_counter;
+        self.layer_masks = snapshot.layer_masks;
+
+        self.tree = BroadTree::new();
+        self.leaves = vec![u32::MAX; self.bodies.len()];
+        for (index, body) in self.bodies.iter().enumerate() {
+            if body.alive {
+                let leaf = self.tree.insert(index as u32, body.bounds);
+                self.leaves[index] = leaf;
+            }
+        }
+        // При восстановлении topology дерева могла измениться, поэтому
+        // следующий шаг обновит moving bounds вне frozen-пути.
+        self.broadphase_dirty = true;
+        #[cfg(test)]
+        {
+            self.debug_contacts = 0;
+            self.debug_acc_n = 0.0;
+        }
+    }
+
     pub fn gravity(&self) -> Vec3 {
         self.gravity
     }
