@@ -516,3 +516,9 @@ dither variance stats, dither tile budget. No GI, SSR, AO or froxel producer
 adapter is implied by the shared math. HDR variance is scalar luminance,
 not full RGB covariance. Spatial filtering runs in fullscreen render passes;
 indirect compaction for camera filtering is a later optimization.
+
+Strict CSM/local and contact visibility now also estimate covariance from
+geometry-validated raw pairs; fewer than four valid taps fall back to the
+single-frame local variance divided by the valid sample count. Contact
+matches the previous light rank and frame stamp. This does not assume
+antithetic binary samples for PCSS or RT visibility.

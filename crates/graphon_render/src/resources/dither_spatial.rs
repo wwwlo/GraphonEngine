@@ -261,3 +261,27 @@ impl DitherSpatial {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn antithetic_variance_matches_discrete_ranks() {
+        for coverage in 0..=256 {
+            let alpha = coverage as f64 / 256.0;
+            let mut sum = 0.0;
+            let mut square = 0.0;
+            for rank in 0..256 {
+                let u = (rank as f64 + 0.5) / 256.0;
+                let pair = (u <= alpha) as u8 as f64 * 0.5
+                    + (1.0 - u <= alpha) as u8 as f64 * 0.5;
+                sum += pair;
+                square += pair * pair;
+            }
+            let mean = sum / 256.0;
+            let measured = square / 256.0 - mean * mean;
+            let m = alpha.min(1.0 - alpha);
+            assert!((mean - alpha).abs() < 1e-12);
+            assert!((measured - m * (0.5 - m)).abs() < 1e-12);
+        }
+    }
+}

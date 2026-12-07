@@ -38,3 +38,18 @@ fn denoise_signal_weight(delta: f32, variance: f32, sensitivity: f32, floor_phi:
 fn denoise_normal_weight(agreement: f32, power: f32) -> f32 {
     return pow(clamp(agreement,0.0,1.0),power);
 }
+
+struct DenoisePairStats {
+    sum: vec2f,
+    square: vec2f,
+    cross: f32,
+    count: f32,
+}
+fn denoise_pair_add(m: DenoisePairStats, s: vec2f) -> DenoisePairStats {
+    return DenoisePairStats(m.sum+s,m.square+s*s,m.cross+s.x*s.y,m.count+1.0);
+}
+fn denoise_pair_estimate(m: DenoisePairStats, fallback: f32) -> f32 {
+    if m.count<4.0 {return fallback;}
+    let n=m.count;
+    return denoise_pair_variance(m.sum/n,m.square/n,m.cross/n);
+}

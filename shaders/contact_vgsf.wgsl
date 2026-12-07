@@ -110,6 +110,8 @@ fn cs_contact_temporal(@builtin(global_invocation_id) gid: vec3u) {
     var m = vec2f(v,v*v);
     var count = 1.0;
     var resolved = v;
+    var strict_previous = v;
+    var strict_pixel = vec2i(-1);
     let stamp = u32(cv_frame.w);
     let old_stamp = select(stamp-1u,65535u,stamp==1u);
     var gap = contact_hit_distance(entry);
@@ -124,6 +126,7 @@ fn cs_contact_temporal(@builtin(global_invocation_id) gid: vec3u) {
             var best = -1.0;
             var old_m = vec4f(0.0);
             var old_g = vec4u(0u);
+            var old_pixel = vec2i(-1);
             for (var y=0;y<2;y++) {
                 for (var x=0;x<2;x++) {
                     let q=base+vec2i(x,y);
@@ -140,7 +143,7 @@ fn cs_contact_temporal(@builtin(global_invocation_id) gid: vec3u) {
                         if dz>tol || agreement<0.9 { continue; }
                         let offset=abs(vec2f(q)-position);
                         let score=max(0.0,1.0-offset.x)*max(0.0,1.0-offset.y)*agreement*(1.0-0.5*dz/tol);
-                        if score>best { best=score; old_m=om; old_g=g; }
+                        if score>best { best=score; old_m=om; old_g=g; old_pixel=q; }
                     }
                 }
             }
@@ -153,6 +156,8 @@ fn cs_contact_temporal(@builtin(global_invocation_id) gid: vec3u) {
                     if !(reactive && high-low<0.08 && abs(previous_raw-v)>0.25) {
                         count = 2.0;
                         resolved = 0.5 * (v + previous_raw);
+                        strict_previous = previous_raw;
+                        strict_pixel = old_pixel;
                     }
                     // Do not carry a previously reconstructed blocker gap.
                 } else if !(reactive && high-low<0.08 && abs(old_v-v)>0.25) {
@@ -174,6 +179,42 @@ fn cs_contact_temporal(@builtin(global_invocation_id) gid: vec3u) {
     var noise=max(cv_var(m),local_var*max(0.0,4.0-count)/3.0);
     if cv_settings.x == 2u {
         noise = local_var / count;
+        if count == 2.0 {
+            var pairs=denoise_pair_add(DenoisePairStats(vec2f(0.0),vec2f(0.0),0.0,0.0),vec2f(v,strict_previous));
+            for(var y=-1;y<=1;y++){
+                for(var x=-1;x<=1;x++){
+                    if x==0 && y==0 {continue;}
+                    let q=p+vec2i(x,y);
+                    let oq=strict_pixel+vec2i(x,y);
+                    if !cv_inside(q,dims) || !cv_inside(oq,dims) {continue;}
+                    let rr=cv_receiver(q,dims);
+                    let d=textureLoad(cv_depth,rr,0);
+                    if d>=1.0 || textureLoad(cv_mask,rr,0).r!=id {continue;}
+                    let nn=g1_normal_world(textureLoad(cv_normal,rr,0));
+                    let qw=world_pos(cv_uv(rr,full),d);
+                    if dot(n,nn)<0.9 || abs(dot(qw-world,n))>max(0.01,linear_depth(z)*0.005) {continue;}
+                    let e=cv_raw_for_id(q,light);
+                    if light!=63u && e==0u {continue;}
+                    let prev_uv=cv_uv(rr,full)-textureLoad(cv_velocity,rr,0).xy*vec2f(0.5,-0.5);
+                    if length(prev_uv*vec2f(dims)-vec2f(oq)-0.5)>1.0 {continue;}
+                    let clip=frame.prev_view_proj*vec4f(qw,1.0);
+                    if clip.w<=1e-8 {continue;}
+                    let pd=clip.z/clip.w;
+                    if pd<0.0 || pd>=1.0 {continue;}
+                    for(var k=0u;k<cv_settings.y;k++){
+                        let g=textureLoad(cv_old_g,oq,i32(k),0);
+                        let om=textureLoad(cv_old_m,oq,i32(k),0);
+                        let packed=u32(om.w);
+                        let od=bitcast<f32>(g.x);
+                        if cv_g_id(g)!=light || g.z!=id || packed/128u!=old_stamp || packed%128u==0u || od<0.0 || od>=1.0 {continue;}
+                        if dot(oct_decode(unpack2x16unorm(g.y)),nn)<0.9 || abs(linear_depth(od)-linear_depth(pd))>max(0.02,linear_depth(pd)*0.015) {continue;}
+                        pairs=denoise_pair_add(pairs,vec2f(cv_visibility(e),om.y));
+                        break;
+                    }
+                }
+            }
+            noise=denoise_pair_estimate(pairs,noise);
+        }
         m = vec2f(resolved, v);
     }
     let packed=light|(u32(round(clamp(resolved,0.0,1.0)*1023.0))<<6u)|(pack2x16float(vec2f(gap,0.0))<<16u);

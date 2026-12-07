@@ -1,5 +1,6 @@
 // VGSF: unfiltered FP32 moments and independent, clipped temporal visibility.
 #import "common.wgsl"
+#import "denoise_common.wgsl"
 
 struct Params {
     max_history: u32,
@@ -126,6 +127,29 @@ fn reproject(p: vec2i, dims: vec2i, z: f32, id: u32, normal: vec3f, velocity: ve
     return result;
 }
 
+// Gather only raw current/previous visibility, never accumulated moments.
+fn paired_noise(p: vec2i,dims: vec2i,z: f32,id: u32,n: vec3f,v: f32,old_v: f32,fallback: f32) -> f32 {
+    let world=world_pos(pixel_uv(p,dims),z);
+    let tolerance=max(0.01,linear_depth(z)*0.005);
+    var stats=denoise_pair_add(DenoisePairStats(vec2f(0.0),vec2f(0.0),0.0,0.0),vec2f(v,old_v));
+    for(var y=-1;y<=1;y++){
+        for(var x=-1;x<=1;x++){
+            if x==0 && y==0 {continue;}
+            let q=p+vec2i(x,y);
+            if !inside(q,dims) {continue;}
+            let r=receiver_pixel(q,dims);
+            let d=textureLoad(depth,r,0);
+            if d>=1.0 || textureLoad(mask,r,0).r!=id {continue;}
+            let nn=g1_normal_world(textureLoad(normals,r,0));
+            if dot(nn,n)<0.9 || abs(dot(world_pos(pixel_uv(q,dims),d)-world,n))>tolerance {continue;}
+            let old=reproject(q,dims,d,id,nn,textureLoad(velocity_tex,r,0).xy);
+            if old.confidence<0.7 {continue;}
+            stats=denoise_pair_add(stats,vec2f(clamp(textureLoad(raw_visibility,q,0).r,0.0,1.0),old.moments.y));
+        }
+    }
+    return denoise_pair_estimate(stats,fallback);
+}
+
 fn estimate(p: vec2i, dims: vec2i, allow_history: bool, reactive: bool) {
     let receiver = receiver_pixel(p, dims);
     let z = textureLoad(depth, receiver, 0);
@@ -143,6 +167,7 @@ fn estimate(p: vec2i, dims: vec2i, allow_history: bool, reactive: bool) {
     var count = 1.0;
     var resolved = v;
     var confidence = 0.0;
+    var strict_previous = v;
     if allow_history && params.max_history > 1u {
         let velocity = textureLoad(velocity_tex, receiver, 0).xy;
         let old = reproject(p, dims, z, id, normal, velocity);
@@ -154,6 +179,7 @@ fn estimate(p: vec2i, dims: vec2i, allow_history: bool, reactive: bool) {
             if !changed {
                 count = 2.0;
                 resolved = 0.5 * (v + previous_raw);
+                strict_previous = previous_raw;
                 confidence = 0.5 * old.confidence;
             }
         } else if old.confidence > 0.0 {
@@ -186,9 +212,10 @@ fn estimate(p: vec2i, dims: vec2i, allow_history: bool, reactive: bool) {
         noise = max(noise, local_variance * (4.0 - count) / 3.0);
     }
     if params.max_history == 2u {
-        // Use the spatial raw variance / sample count as a conservative
-        // guide for the antithetic pair; never reuse old variance or resolve.
         noise = local_variance / count;
+        if count == 2.0 {
+            noise = paired_noise(p,dims,z,id,normal,v,strict_previous,noise);
+        }
         moments = vec2f(resolved, v);
     }
     textureStore(output_moments, p, vec4f(moments, noise, count));
