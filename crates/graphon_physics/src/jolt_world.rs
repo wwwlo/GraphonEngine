@@ -403,6 +403,59 @@ impl PhysicsWorldJolt {
         self.sys.apply_angular_impulse(body, impulse)
     }
 
+    /// Точные пересечения с формами в Play. Порядок результатов —
+    /// author entity ID; depth > 0 в метрах. Sensor определяется
+    /// явным флагом, exclude — author ID вызывающей сущности.
+    fn overlap_entities(&self, hits: Vec<graphon_jolt::OverlapHit>) -> Vec<(u64, f32)> {
+        let mut results: Vec<_> = hits.into_iter()
+            .filter_map(|hit| {
+                self.sys.body(hit.body).map(|body| (body.user_id, hit.depth))
+            })
+            .collect();
+        results.sort_by_key(|&(id, _)| id);
+        results
+    }
+
+    pub fn overlap_sphere(
+        &self, center: Vec3, radius: f32, mask: u16,
+        include_sensors: bool, exclude: Option<u64>,
+    ) -> Vec<(u64, f32)> {
+        let excluded = exclude.and_then(|id| self.ids.get(&id).copied());
+        self.overlap_entities(self.sys.overlap_sphere(center, radius, excluded, mask, include_sensors))
+    }
+
+    pub fn overlap_box(
+        &self, center: Vec3, half: Vec3, rotation: Quat, mask: u16,
+        include_sensors: bool, exclude: Option<u64>,
+    ) -> Vec<(u64, f32)> {
+        let excluded = exclude.and_then(|id| self.ids.get(&id).copied());
+        self.overlap_entities(self.sys.overlap_box(
+            center, half, rotation, excluded, mask, include_sensors,
+        ))
+    }
+
+    pub fn overlap_capsule(
+        &self, center: Vec3, radius: f32, half_height: f32,
+        rotation: Quat, mask: u16, include_sensors: bool, exclude: Option<u64>,
+    ) -> Vec<(u64, f32)> {
+        let excluded = exclude.and_then(|id| self.ids.get(&id).copied());
+        self.overlap_entities(self.sys.overlap_capsule(
+            center, radius, half_height, rotation, excluded, mask, include_sensors,
+        ))
+    }
+
+    pub fn overlap_aabb(
+        &self, min: Vec3, max: Vec3, mask: u16,
+        include_sensors: bool, exclude: Option<u64>,
+    ) -> Vec<u64> {
+        let excluded = exclude.and_then(|id| self.ids.get(&id).copied());
+        let mut ids: Vec<_> = self.sys.overlap_aabb(
+            graphon_jolt::Aabb::new(min, max), excluded, mask, include_sensors,
+        ).into_iter().filter_map(|id| self.sys.body(id).map(|b| b.user_id)).collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// Дельта kinematic-носителя под точкой у ног (перенос платформами).
     pub fn ground_delta(&mut self, id: u64, pos: Vec3) -> Option<Vec3> {
         let body_id = self.kinematic_ground(id, pos)?;
