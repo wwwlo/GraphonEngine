@@ -246,6 +246,28 @@ fn jolt_joint_island_can_sleep_and_wake_atomically() {
 }
 
 #[test]
+fn jolt_character_cannot_push_dynamic_body_through_a_wall() {
+    let mut world = PhysicsWorldJolt::new(Vec3::ZERO);
+    let params = dyn_params(ColliderKind::Box);
+    // Неподвижная стена вплотную перед персонажем, коробка за ней.
+    world.add_body(
+        71, &BodyParams::default(),
+        Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0)),
+    );
+    world.add_body(
+        72, &params,
+        Mat4::from_translation(Vec3::new(3.0, 0.0, 0.0)),
+    );
+    let (_, pushed) = world.move_character_push_ex(
+        999, Vec3::ZERO, Vec3::X * 4.0, 0.3, 0.5, DT,
+        &crate::CharacterSettings::default(), 300.0,
+    );
+    assert!(pushed.is_none(), "blocked character cannot push hidden dynamic body");
+    let v = world.body_velocities(72).expect("body velocity").0;
+    assert_eq!(v, Vec3::ZERO);
+}
+
+#[test]
 fn jolt_character_push_impulse_replays_identically() {
     let mut world = ReplayWorld::new(Vec3::ZERO);
     let params = dyn_params(ColliderKind::Box);
