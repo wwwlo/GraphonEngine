@@ -101,6 +101,40 @@ impl Shape {
         }
     }
 
+    /// Убирает произвольную вложенность Compound один раз при
+    /// создании физического тела; локальные трансформы композиционно
+    /// переносятся в плоские листья. O(n), обход нерекурсивный.
+    pub fn flatten_compound(self) -> Self {
+        let children = match self {
+            Shape::Compound { children } => children,
+            other => return other,
+        };
+        let mut pending = Vec::with_capacity(children.len());
+        for child in children.into_iter().rev() {
+            pending.push((child.shape, child.translation, child.rotation));
+        }
+        let mut flattened = Vec::new();
+        while let Some((shape, pos, rot)) = pending.pop() {
+            match shape {
+                Shape::Compound { children } => {
+                    for child in children.into_iter().rev() {
+                        pending.push((
+                            child.shape,
+                            pos + rot * child.translation,
+                            rot * child.rotation,
+                        ));
+                    }
+                }
+                leaf => flattened.push(CompoundChild {
+                    shape: leaf,
+                    translation: pos,
+                    rotation: rot,
+                }),
+            }
+        }
+        Shape::Compound { children: flattened }
+    }
+
     /// Форма выпуклая (поддерживает support-функцию для GJK).
     pub fn is_convex(&self) -> bool {
         matches!(
@@ -738,6 +772,29 @@ mod tests {
         let n = hit.1.normalize();
         let want = Vec3::new(1.0, 1.0, -1.0).normalize();
         assert!((n - want).length() < 0.05, "нормаль грани (не AABB): {n:?}");
+    }
+
+    #[test]
+    fn nested_compound_flattens_without_losing_transform() {
+        let inner = Shape::Compound {
+            children: vec![CompoundChild {
+                shape: Shape::Sphere { radius: 0.5 },
+                translation: Vec3::X,
+                rotation: Quat::IDENTITY,
+            }],
+        };
+        let outer = Shape::Compound {
+            children: vec![CompoundChild {
+                shape: inner,
+                translation: Vec3::new(0.0, 3.0, 0.0),
+                rotation: Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+            }],
+        };
+        let flat = outer.flatten_compound();
+        let Shape::Compound { children } = flat else { panic!("compound expected"); };
+        assert_eq!(children.len(), 1);
+        assert!(children[0].translation.distance(Vec3::new(0.0, 4.0, 0.0)) < 1e-5);
+        assert!(matches!(&children[0].shape, Shape::Sphere { .. }));
     }
 
     #[test]
