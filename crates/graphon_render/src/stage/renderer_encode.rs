@@ -605,7 +605,7 @@ impl Renderer {
             );
         }
         // Reset counts, including zero-work late dispatch; the GPU fills x.
-        let phase_header = [
+        let mut phase_header = [
             0u32,
             0,
             0,
@@ -618,16 +618,11 @@ impl Renderer {
             resources::cull_late_args_base(mesh_count as u64) as u32,
             resources::cull_camera_graph_args_base(mesh_count as u64, false) as u32,
             resources::cull_camera_graph_args_base(mesh_count as u64, true) as u32,
-            resources::MAX_GRAPH_DRAWS as u32,
+            0, // actual camera graph slot count, filled below
             0,
             0,
             0,
         ];
-        uploads.write_buffer(
-            self.resources.cull_buffer(),
-            resources::cull_phase_words_base(mesh_count as u64) * 4,
-            cluster_bytes(&phase_header),
-        );
 
         // Окклюзионный куллинг (Hi-Z): настройки узла «Мир» → uniform cs_cull
         // (x = вкл, y = порог кадров, z = глубинный запас, w = mip-сдвиг;
@@ -1259,14 +1254,17 @@ impl Renderer {
                 }
             }
         }
+        // The shader guards rounded workgroups using the live slot count.
+        // Upload the phase header once, after the camera buckets are known.
+        phase_header[12] = if two_phase { slot as u32 } else { 0 };
+        uploads.write_buffer(
+            self.resources.cull_buffer(),
+            resources::cull_phase_words_base(mesh_count as u64) * 4,
+            cluster_bytes(&phase_header),
+        );
         if two_phase && slot != 0 {
-            // Match the rounded dispatch in compact_graph. Zero the padded
-            // lanes of its last workgroup so they cannot read stale records
-            // when the number of camera buckets shrinks between frames.
-            let record_count = (slot.div_ceil(64) * 64).min(resources::MAX_GRAPH_DRAWS);
             for late in [false, true] {
-                let mut records =
-                    vec![0u32; record_count * resources::CULL_ARGS_STRIDE as usize];
+                let mut records = vec![0u32; slot * resources::CULL_ARGS_STRIDE as usize];
                 for gd in self
                     .resources
                     .graph_draws
