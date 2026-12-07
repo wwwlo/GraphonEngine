@@ -638,9 +638,16 @@ fn vgsf_settings_ui(
     if settings.enabled || camera_active {
         ui.checkbox(&mut settings.temporal, "Временная репроекция");
         ui.add_enabled_ui(settings.temporal, |ui| {
-            ui.label(if settings.enabled { "Длина истории VGSF" } else { "Кадры реконструкции" });
-            let max_history = if settings.enabled { 64 } else { 2 };
-            ui.add(egui::Slider::new(&mut settings.max_history, 1..=max_history));
+            if settings.enabled {
+                ui.label("Длина истории VGSF");
+                ui.add(egui::Slider::new(&mut settings.max_history, 1..=64));
+            } else {
+                ui.label("Кадры реконструкции");
+                let mut camera_frames = settings.max_history.min(2);
+                if ui.add(egui::Slider::new(&mut camera_frames, 1..=2)).changed() {
+                    settings.max_history = camera_frames;
+                }
+            }
             if camera_active {
                 ui.small("Камера: не более двух raw-кадров независимо от VGSF.");
             }
@@ -803,6 +810,8 @@ mod tests {
         let mut world = crate::world::World::new();
         world.shadows.contact.enabled = true;
         world.shadows.denoiser.enabled = true;
+        world.shadows.denoiser.complementary_alpha = true;
+        world.shadows.denoiser.camera_two_frame = true;
 
         // Док-вариант, высокий экран — секции без скролла (4000: список
         // секций мира длиннее «Тумана» из стража тумана — «Интерфейс» в
@@ -829,6 +838,8 @@ mod tests {
             "Контактные тени",
             "Максимум шагов",
             "Variance-guided Shadow Filtering",
+            "Complementary Blue Noise",
+            "Strict Two-Frame Resolve",
             "Длина истории VGSF",
             "Async Compute VGSF",
             "Интерфейс",
@@ -870,6 +881,8 @@ mod tests {
             "Контактные тени",
             "Максимум шагов",
             "Variance-guided Shadow Filtering",
+            "Complementary Blue Noise",
+            "Strict Two-Frame Resolve",
             "Длина истории VGSF",
             "Async Compute VGSF",
             "Интерфейс",
