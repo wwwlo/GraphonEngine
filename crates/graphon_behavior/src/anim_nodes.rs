@@ -8,7 +8,7 @@ use crate::model::{
     data_in, exec_port, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType, BgPort,
     BgValue, NEXT_OUT,
 };
-use crate::registry::{BgNodeCategory, BgNodeDef};
+use crate::registry::{BgNodeAccess, BgNodeCategory, BgNodeDef};
 
 const ANIM_IN: &[BgPort] = &[
     exec_port("пуск"),
@@ -104,6 +104,10 @@ fn aim_target_of(cx: &mut ExecCx) -> Option<u64> {
 pub struct PlayAnim;
 
 impl BgNodeDef for PlayAnim {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "play-anim"
     }
@@ -146,6 +150,10 @@ impl BgNodeDef for PlayAnim {
 pub struct StopAnim;
 
 impl BgNodeDef for StopAnim {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "stop-anim"
     }
@@ -187,6 +195,10 @@ impl BgNodeDef for StopAnim {
 pub struct PlayMachineAnim;
 
 impl BgNodeDef for PlayMachineAnim {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "play-machine-anim"
     }
@@ -223,6 +235,10 @@ impl BgNodeDef for PlayMachineAnim {
 pub struct StopMachineAnim;
 
 impl BgNodeDef for StopMachineAnim {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "stop-machine-anim"
     }
@@ -299,6 +315,10 @@ impl BgNodeDef for SetMachine {
 pub struct SetMachineFade;
 
 impl BgNodeDef for SetMachineFade {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "set-machine-fade"
     }
@@ -336,6 +356,10 @@ impl BgNodeDef for SetMachineFade {
 pub struct SetMachineParamF32;
 
 impl BgNodeDef for SetMachineParamF32 {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "set-machine-param-f32"
     }
@@ -376,6 +400,10 @@ impl BgNodeDef for SetMachineParamF32 {
 pub struct SetMachineParamBool;
 
 impl BgNodeDef for SetMachineParamBool {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "set-machine-param-bool"
     }
@@ -459,6 +487,10 @@ impl BgNodeDef for PlayNla {
 pub struct StopNla;
 
 impl BgNodeDef for StopNla {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "stop-nla"
     }
@@ -485,6 +517,10 @@ impl BgNodeDef for StopNla {
 pub struct PlaySection;
 
 impl BgNodeDef for PlaySection {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "play-section"
     }
@@ -515,6 +551,10 @@ impl BgNodeDef for PlaySection {
 pub struct JumpSection;
 
 impl BgNodeDef for JumpSection {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "jump-section"
     }
@@ -544,6 +584,10 @@ impl BgNodeDef for JumpSection {
 pub struct PlayBlendSpace;
 
 impl BgNodeDef for PlayBlendSpace {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "play-blend-space"
     }
@@ -574,6 +618,10 @@ impl BgNodeDef for PlayBlendSpace {
 pub struct StopBlendSpace;
 
 impl BgNodeDef for StopBlendSpace {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "stop-blend-space"
     }
@@ -603,6 +651,10 @@ impl BgNodeDef for StopBlendSpace {
 pub struct SetAnimParam;
 
 impl BgNodeDef for SetAnimParam {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "set-anim-param"
     }
@@ -632,6 +684,10 @@ impl BgNodeDef for SetAnimParam {
 pub struct SetLayerWeight;
 
 impl BgNodeDef for SetLayerWeight {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "set-layer-weight"
     }
@@ -661,6 +717,10 @@ impl BgNodeDef for SetLayerWeight {
 pub struct SetRootMotion;
 
 impl BgNodeDef for SetRootMotion {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "set-root-motion"
     }
@@ -688,6 +748,10 @@ impl BgNodeDef for SetRootMotion {
 pub struct SetAimTarget;
 
 impl BgNodeDef for SetAimTarget {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "set-aim-target"
     }
@@ -714,6 +778,10 @@ impl BgNodeDef for SetAimTarget {
 pub struct SetLookTarget;
 
 impl BgNodeDef for SetLookTarget {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "set-look-target"
     }
@@ -740,6 +808,10 @@ impl BgNodeDef for SetLookTarget {
 pub struct SetIkTarget;
 
 impl BgNodeDef for SetIkTarget {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "set-ik-target"
     }
@@ -766,6 +838,10 @@ impl BgNodeDef for SetIkTarget {
 pub struct SetNlaIkTarget;
 
 impl BgNodeDef for SetNlaIkTarget {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "set-nla-ik-target"
     }

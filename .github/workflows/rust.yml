@@ -18,6 +18,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  batch-chunks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            crates/graphon_app/src/background.rs
+            scripts/bench_behavior_batch.rs
+          sparse-checkout-cone-mode: false
+      - name: Compile std-only BatchExecutor tests
+        run: rustc --edition=2021 --test crates/graphon_app/src/background.rs -o /tmp/graphon-background-tests
+      - name: Exercise chunk-based scheduling
+        run: /tmp/graphon-background-tests batch_
+      - name: Microbenchmark legacy vs chunk vs work stealing
+        run: |
+          rustc --edition=2021 -O scripts/bench_behavior_batch.rs -o /tmp/graphon-batch-bench
+          for jobs in 256 4096 16384; do
+            for mode in old chunk steal; do
+              /tmp/graphon-batch-bench "$mode" "$jobs" 4 16 25
+            done
+          done
+
   build-and-test:
     permissions:
       contents: write
@@ -74,7 +97,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p graphon_app --lib behavior_graph::tests::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p graphon_app --lib background::tests::batch_results_preserve_submission_order
+          cargo test --locked -p graphon_app --lib background::tests::batch_
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p graphon_app --lib behavior_runtime_section_visible_headless
 
