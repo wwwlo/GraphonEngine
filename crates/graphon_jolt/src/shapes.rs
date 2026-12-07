@@ -14,7 +14,7 @@ use crate::math::{
 use crate::mesh::TriMesh;
 
 /// Дочерняя форма compound (трансформ в локале родителя).
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct CompoundChild {
     pub rotation: Quat,
     pub translation: Vec3,
@@ -22,7 +22,7 @@ pub struct CompoundChild {
 }
 
 /// Форма коллайдера.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum Shape {
     Sphere {
         radius: f32,
@@ -51,6 +51,7 @@ pub enum Shape {
         points: Vec<Vec3>,
         /// Ленивая геометрия граней для точного луча. Arc сохраняет кэш
         /// между копиями Shape и гарантирует безопасную публикацию в MT.
+        #[serde(skip)]
         faces: Arc<OnceLock<Option<Vec<[usize; 3]>>>>,
     },
     /// Набор форм с локальными трансформами (блок COLS .gem).
