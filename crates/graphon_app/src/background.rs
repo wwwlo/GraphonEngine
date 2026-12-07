@@ -7,7 +7,7 @@
 
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
@@ -342,14 +342,51 @@ type BatchWork = Box<dyn FnOnce() + Send + 'static>;
 
 #[derive(Default)]
 struct BatchQueueState {
-    tasks: VecDeque<BatchWork>,
     shutdown: bool,
+    next_queue: usize,
 }
 
-#[derive(Default)]
+/// Persistent work-stealing pool: every worker owns a FIFO deque and idle
+/// workers steal from the opposite end of another worker's deque. Only the
+/// short deque operations are locked; a chunk executes without holding locks.
 struct BatchShared {
+    queues: Vec<Mutex<VecDeque<BatchWork>>>,
     state: Mutex<BatchQueueState>,
+    pending: AtomicUsize,
     wake: Condvar,
+}
+
+impl BatchShared {
+    fn new(worker_count: usize) -> Self {
+        Self {
+            queues: (0..worker_count)
+                .map(|_| Mutex::new(VecDeque::new()))
+                .collect(),
+            state: Mutex::new(BatchQueueState::default()),
+            pending: AtomicUsize::new(0),
+            wake: Condvar::new(),
+        }
+    }
+
+    /// The local owner pops from the front; thieves pop from the back.
+    /// Each chunk is removed atomically from exactly one deque.
+    fn pop_task(&self, worker: usize) -> Option<BatchWork> {
+        let local = self.queues[worker].lock().unwrap().pop_front();
+        if let Some(task) = local {
+            self.pending.fetch_sub(1, Ordering::AcqRel);
+            return Some(task);
+        }
+        // Rotate the victim scan by worker ID to avoid identical first victims.
+        for offset in 1..self.queues.len() {
+            let victim = (worker + offset) % self.queues.len();
+            let stolen = self.queues[victim].lock().unwrap().pop_back();
+            if let Some(task) = stolen {
+                self.pending.fetch_sub(1, Ordering::AcqRel);
+                return Some(task);
+            }
+        }
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -375,14 +412,14 @@ fn batch_chunk_size(job_count: usize, workers: usize) -> usize {
 impl BatchExecutor {
     pub fn new(worker_count: usize) -> Self {
         let count = worker_count.max(1);
-        let shared = Arc::new(BatchShared::default());
+        let shared = Arc::new(BatchShared::new(count));
         let mut workers = Vec::with_capacity(count);
         for index in 0..count {
             let shared = Arc::clone(&shared);
             workers.push(
                 std::thread::Builder::new()
                     .name(format!("graphon-behavior-{index}"))
-                    .spawn(move || batch_worker_loop(shared))
+                    .spawn(move || batch_worker_loop(shared, index))
                     .expect("запуск behavior worker"),
             );
         }
@@ -436,11 +473,21 @@ impl BatchExecutor {
         drop(tx);
 
         {
+            // Serialized submission publishes each chunk into a per-worker
+            // queue. The pending counter is updated while holding the deque
+            // lock, so thieves cannot remove an uncounted task.
             let mut state = self.shared.state.lock().unwrap();
             if state.shutdown {
                 return (0..count).map(|_| Err(BatchError::Shutdown)).collect();
             }
-            state.tasks.extend(queued);
+            for task in queued {
+                let worker = state.next_queue;
+                state.next_queue = (worker + 1) % self.worker_count();
+                let mut queue = self.shared.queues[worker].lock().unwrap();
+                queue.push_back(task);
+                self.shared.pending.fetch_add(1, Ordering::Release);
+            }
+            // All workers must be able to steal newly published work.
             self.shared.wake.notify_all();
         }
 
@@ -470,7 +517,12 @@ impl Drop for BatchExecutor {
         {
             let mut state = self.shared.state.lock().unwrap();
             state.shutdown = true;
-            state.tasks.clear();
+            // Do not execute tasks that have not yet been claimed, preserving
+            // the old executor's drop contract. In-flight chunks may finish.
+            for queue in &self.shared.queues {
+                queue.lock().unwrap().clear();
+            }
+            self.shared.pending.store(0, Ordering::Release);
             self.shared.wake.notify_all();
         }
         for worker in self.workers.drain(..) {
@@ -479,21 +531,23 @@ impl Drop for BatchExecutor {
     }
 }
 
-fn batch_worker_loop(shared: Arc<BatchShared>) {
+fn batch_worker_loop(shared: Arc<BatchShared>, index: usize) {
     loop {
-        let task = {
-            let mut state = shared.state.lock().unwrap();
-            loop {
-                if let Some(task) = state.tasks.pop_front() {
-                    break task;
-                }
-                if state.shutdown {
-                    return;
-                }
-                state = shared.wake.wait(state).unwrap();
-            }
-        };
-        task();
+        if let Some(task) = shared.pop_task(index) {
+            task();
+            continue;
+        }
+        // The condition is checked under the same mutex used by submit to
+        // signal new chunks. This prevents a lost wake-up between checking
+        // pending and sleeping on the condvar.
+        let mut state = shared.state.lock().unwrap();
+        while !state.shutdown && shared.pending.load(Ordering::Acquire) == 0 {
+            state = shared.wake.wait(state).unwrap();
+        }
+        if state.shutdown {
+            return;
+        }
+        // Pending work may be in any queue; retry own queue and all victims.
     }
 }
 
@@ -653,6 +707,83 @@ mod tests {
                 assert_eq!(result, Ok(frame * 97 + i));
             }
         }
+    }
+
+    #[test]
+    fn batch_stealing_takes_opposite_end_of_busy_queue() {
+        let shared = BatchShared::new(3);
+        let (tx, rx) = mpsc::channel();
+        {
+            let mut victim = shared.queues[0].lock().unwrap();
+            for index in 0..5 {
+                let tx = tx.clone();
+                victim.push_back(Box::new(move || tx.send(index).unwrap()));
+                shared.pending.fetch_add(1, Ordering::Release);
+            }
+        }
+        // Worker 2 has no local work: it must steal from worker 0's back.
+        shared.pop_task(2).expect("stolen chunk")();
+        assert_eq!(rx.recv().unwrap(), 4);
+        // Owner still pops from the front (FIFO).
+        shared.pop_task(0).expect("own chunk")();
+        assert_eq!(rx.recv().unwrap(), 0);
+        assert_eq!(shared.pending.load(Ordering::Acquire), 3);
+        for _ in 0..3 {
+            shared.pop_task(1).expect("victim still has work")();
+        }
+        assert_eq!(shared.pending.load(Ordering::Acquire), 0);
+        assert!(shared.pop_task(1).is_none());
+    }
+
+    #[test]
+    fn batch_stealing_handles_skewed_load_without_duplicate_execution() {
+        let executor = BatchExecutor::new(4);
+        let counts = Arc::new(
+            (0..8193)
+                .map(|_| AtomicUsize::new(0))
+                .collect::<Vec<_>>(),
+        );
+        let tasks: Vec<Box<dyn FnOnce() -> usize + Send>> = (0..8193)
+            .map(|i| {
+                let counts = Arc::clone(&counts);
+                Box::new(move || {
+                    counts[i].fetch_add(1, Ordering::Relaxed);
+                    // Deliberately skew some chunks.
+                    if i % 101 == 0 {
+                        std::thread::sleep(std::time::Duration::from_micros(20));
+                    }
+                    i
+                }) as Box<dyn FnOnce() -> usize + Send>
+            })
+            .collect();
+        let results = executor.run_batch(tasks);
+        for (i, result) in results.into_iter().enumerate() {
+            assert_eq!(result, Ok(i));
+            assert_eq!(counts[i].load(Ordering::Relaxed), 1);
+        }
+    }
+
+    #[test]
+    fn batch_stealing_concurrent_submitters_remain_isolated() {
+        let executor = Arc::new(BatchExecutor::new(4));
+        std::thread::scope(|scope| {
+            for client in 0..4 {
+                let executor = Arc::clone(&executor);
+                scope.spawn(move || {
+                    for round in 0..12 {
+                        let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0..47)
+                            .map(|i| {
+                                Box::new(move || client * 100_000 + round * 100 + i)
+                                    as Box<dyn FnOnce() -> usize + Send>
+                            })
+                            .collect();
+                        for (i, result) in executor.run_batch(jobs).into_iter().enumerate() {
+                            assert_eq!(result, Ok(client * 100_000 + round * 100 + i));
+                        }
+                    }
+                });
+            }
+        });
     }
 
     #[test]
