@@ -235,6 +235,160 @@ impl PhysicsSystem {
     }
 }
 
+/// Результат непрерывного sweep: toi — доля смещения в интервале [0,1].
+/// normal направлена от движущейся формы к препятствию.
+#[derive(Clone, Copy, Debug)]
+pub struct ShapeCastHit {
+    pub body: BodyId,
+    pub toi: f32,
+    pub normal: Vec3,
+    pub point: Vec3,
+}
+
+/// Conservative advancement по GJK distance двух выпуклых форм.
+/// Приближается к первой точке касания с защитным зазором 0.1 мм.
+/// Функция target_support возвращает МИРОВУЮ опору статичной цели.
+/// В отличие от дискретных временных выборок не пропускает тонкие
+/// треугольники при длинном перемещении.
+fn cast_convex_against_support(
+    moving: &Shape,
+    from: Vec3,
+    rotation: Quat,
+    displacement: Vec3,
+    target_support: &dyn Fn(Vec3) -> Vec3,
+) -> Option<(f32, Vec3, Vec3)> {
+    const SLOP: f32 = 1e-4;
+    const ITERATIONS: usize = 64;
+    let inverse = rotation.inverse();
+    let mut t = 0.0_f32;
+    let mut last_n = displacement.normalize_or_zero();
+    for _ in 0..ITERATIONS {
+        let moving_support = |d: Vec3| -> Vec3 {
+            rotation * moving.support(inverse * d) + from + displacement * t
+        };
+        match crate::gjk::gjk_closest(&moving_support, target_support) {
+            crate::gjk::GjkResult::Intersecting => {
+                let p = moving_support(last_n);
+                return Some((t, last_n, p));
+            }
+            crate::gjk::GjkResult::Separated { point_a, point_b, distance } => {
+                if !distance.is_finite() { return None; }
+                if distance <= SLOP {
+                    return Some((t, last_n, point_a));
+                }
+                let normal = (point_b - point_a) / distance;
+                last_n = normal;
+                let closing = displacement.dot(normal);
+                if closing <= 1e-8 {
+                    return None;
+                }
+                // Шагаем не дальше гарантированного дистанцией участка.
+                // Малый запас сглаживает ошибки свидетелей GJK.
+                let advance = ((distance - SLOP) / closing).max(1e-6);
+                t += advance;
+                if t > 1.0 {
+                    return None;
+                }
+            }
+        }
+    }
+    None
+}
+
+impl PhysicsSystem {
+    /// Непрерывное перемещение одной выпуклой формы через физический
+    /// мир. Возвращает первый контакт, в том числе с triangle mesh и
+    /// любыми вложенными Compound. Не меняет состояние мира.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shape_cast(
+        &self,
+        moving: &Shape,
+        from: Vec3,
+        rotation: Quat,
+        displacement: Vec3,
+        exclude: Option<BodyId>,
+        mask: u16,
+        include_sensors: bool,
+    ) -> Option<ShapeCastHit> {
+        if !moving.is_convex() || !from.is_finite() || !displacement.is_finite() {
+            return None;
+        }
+        let start = moving.local_bounds().transformed(rotation, from);
+        let end = moving.local_bounds().transformed(rotation, from + displacement);
+        let swept = crate::math::Aabb::union(&start, &end);
+        let mut closest: Option<ShapeCastHit> = None;
+        self.tree.aabb_traverse(&swept, |index| {
+            let body = &self.bodies[index as usize];
+            if !body.alive || Some(BodyId(index)) == exclude
+                || mask & (1u16 << body.collision_layer) == 0
+                || (!include_sensors && body.is_sensor)
+            {
+                return true;
+            }
+            let mut candidates = vec![(&body.shape, body.position, body.rotation)];
+            while let Some((shape, pos, rot)) = candidates.pop() {
+                if let Shape::Compound { children } = shape {
+                    for child in children.iter().rev() {
+                        candidates.push((
+                            &child.shape,
+                            pos + rot * child.translation,
+                            rot * child.rotation,
+                        ));
+                    }
+                    continue;
+                }
+                let mut consider = |hit: Option<(f32, Vec3, Vec3)>| {
+                    let Some((toi, normal, point)) = hit else { return; };
+                    if closest.as_ref().is_none_or(|old| toi < old.toi) {
+                        closest = Some(ShapeCastHit {
+                            body: BodyId(index),
+                            toi,
+                            normal,
+                            point,
+                        });
+                    }
+                };
+                match shape {
+                    Shape::Mesh { mesh } => {
+                        // Тримеш не выпуклый: перебираем только
+                        // треугольники BVH, пересекающие swept AABB.
+                        let inv = rot.inverse();
+                        let mut local = crate::math::Aabb::invalid();
+                        for i in 0..8 {
+                            let p = Vec3::new(
+                                if i & 1 == 0 { swept.min.x } else { swept.max.x },
+                                if i & 2 == 0 { swept.min.y } else { swept.max.y },
+                                if i & 4 == 0 { swept.min.z } else { swept.max.z },
+                            );
+                            local.include_point(inv * (p - pos));
+                        }
+                        mesh.for_each_triangle_overlapping(&local, |_, tri| {
+                            let world_tri = [rot * tri[0] + pos, rot * tri[1] + pos, rot * tri[2] + pos];
+                            let support = |d: Vec3| -> Vec3 {
+                                let mut best = world_tri[0];
+                                for &p in &world_tri[1..] {
+                                    if p.dot(d) > best.dot(d) { best = p; }
+                                }
+                                best
+                            };
+                            consider(cast_convex_against_support(moving, from, rotation, displacement, &support));
+                            true
+                        });
+                    }
+                    _ if shape.is_convex() => {
+                        let inv = rot.inverse();
+                        let support = |d: Vec3| rot * shape.support(inv * d) + pos;
+                        consider(cast_convex_against_support(moving, from, rotation, displacement, &support));
+                    }
+                    _ => {}
+                }
+            }
+            true
+        });
+        closest
+    }
+}
+
 /// Рейкаст по форме (локально): (t, локальная нормаль поверхности).
 pub(crate) fn ray_cast_shape(
     shape: &Shape,
