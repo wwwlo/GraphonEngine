@@ -180,6 +180,16 @@ pub struct BgRayHit {
     pub normal: glam::Vec3,
 }
 
+/// Состояние физического тела в мировых координатах для Behavior.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BgPhysicsBodyState {
+    pub position: glam::Vec3,
+    pub linear_velocity: glam::Vec3,
+    pub angular_velocity: glam::Vec3,
+    /// Масса в кг; static/kinematic = 0.
+    pub mass: f32,
+}
+
 /// Заявка на слот вокруг цели (нода «Занять слот»): кто занял, индекс в
 /// кольце и до какого игрового времени (сек) заявка жива.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -934,6 +944,39 @@ pub trait BgHost {
     }
 
     // ─── Физика/эффекты ──────────────────────────────────────────────────
+
+    /// Физическое состояние в Play (не трансформ сцены).
+    fn physics_body_state(&self, _id: u64) -> Option<BgPhysicsBodyState> {
+        None
+    }
+
+    /// Скорость мировой точки, в т.ч. вращательная составляющая.
+    fn physics_velocity_at_point(&self, id: u64, point: glam::Vec3) -> Option<glam::Vec3> {
+        let s = self.physics_body_state(id)?;
+        Some(s.linear_velocity + s.angular_velocity.cross(point - s.position))
+    }
+
+    /// Сила в Н на следующий physics step; накопитель тратится за шаг.
+    fn physics_apply_force(&mut self, _id: u64, _force: glam::Vec3) -> bool { false }
+
+    /// Момент в Н·м на следующий physics step.
+    fn physics_apply_torque(&mut self, _id: u64, _torque: glam::Vec3) -> bool { false }
+
+    /// Мгновенный импульс в Н·с.
+    fn physics_apply_impulse(&mut self, _id: u64, _impulse: glam::Vec3) -> bool { false }
+
+    /// Сила в мировой точке = F + (point-center) × F.
+    fn physics_apply_force_at_point(
+        &mut self, _id: u64, _force: glam::Vec3, _point: glam::Vec3
+    ) -> bool { false }
+
+    /// Луч по произвольной маске слоёв с исключением собственного тела.
+    fn physics_raycast(
+        &mut self, _origin: glam::Vec3, _dir: glam::Vec3, _max_dist: f32,
+        _mask: u16, _exclude: u64
+    ) -> Option<BgRayHit> { None }
+
+
 
     /// Включить/выключить физ-куклу сущности (ragdoll). Возвращает число
     /// активированных/деактивированных тел (0 — куклы нет).

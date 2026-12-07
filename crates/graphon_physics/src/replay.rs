@@ -395,6 +395,19 @@ impl ReplayWorld {
         ok
     }
 
+    /// Мировая сила в точке: F + (point-center) × F. Две стандартные
+    /// операции в оп-логе; формат реплея и порядок мутаций не меняются.
+    pub fn apply_force_at_point(&mut self, id: u64, force: Vec3, point: Vec3) -> bool {
+        if !force.is_finite() || !point.is_finite()
+            || self.inner.body_kind(id) != Some(crate::BodyKind::Dynamic) {
+            return false;
+        }
+        let Some(center) = self.inner.body_position(id) else { return false; };
+        let torque = (point - center).cross(force);
+        if !torque.is_finite() { return false; }
+        self.apply_force(id, force) && self.apply_torque(id, torque)
+    }
+
     pub fn apply_torque(&mut self, id: u64, torque: Vec3) -> bool {
         let ok = self.inner.apply_torque(id, torque);
         if ok {

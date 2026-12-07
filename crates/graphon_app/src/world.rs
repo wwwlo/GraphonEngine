@@ -2878,6 +2878,53 @@ impl crate::behavior_graph::BgHost for World {
         graphon_behavior::host::claim_slot_in(claims, slots, radius, ttl, now, claimant, target_pos)
     }
 
+    // ─── Физические узлы Behavior (только реальный Play-world) ──────────
+    fn physics_body_state(&self, id: u64) -> Option<graphon_behavior::BgPhysicsBodyState> {
+        let p = self.play_physics.as_ref()?;
+        let (linear_velocity, angular_velocity) = p.body_velocities(id)?;
+        Some(graphon_behavior::BgPhysicsBodyState {
+            position: p.body_position(id)?, linear_velocity, angular_velocity,
+            mass: p.body_mass(id)?,
+        })
+    }
+
+    fn physics_velocity_at_point(&self, id: u64, point: glam::Vec3) -> Option<glam::Vec3> {
+        self.play_physics.as_ref()?.body_velocity_at_point(id, point)
+    }
+
+    fn physics_apply_force(&mut self, id: u64, v: glam::Vec3) -> bool {
+        v.is_finite() && self.play_physics.as_mut().is_some_and(|p| p.apply_force(id, v))
+    }
+
+    fn physics_apply_torque(&mut self, id: u64, v: glam::Vec3) -> bool {
+        v.is_finite() && self.play_physics.as_mut().is_some_and(|p| p.apply_torque(id, v))
+    }
+
+    fn physics_apply_impulse(&mut self, id: u64, v: glam::Vec3) -> bool {
+        v.is_finite() && self.play_physics.as_mut().is_some_and(|p| p.apply_impulse(id, v))
+    }
+
+    fn physics_apply_force_at_point(&mut self, id: u64, f: glam::Vec3, point: glam::Vec3) -> bool {
+        f.is_finite() && point.is_finite()
+            && self.play_physics.as_mut().is_some_and(|p| p.apply_force_at_point(id, f, point))
+    }
+
+    fn physics_raycast(&mut self, origin: glam::Vec3, dir: glam::Vec3,
+        max_dist: f32, mask: u16, exclude: u64
+    ) -> Option<crate::behavior_graph::BgRayHit> {
+        if !origin.is_finite() || !dir.is_finite() || !max_dist.is_finite() || max_dist <= 0.0 {
+            return None;
+        }
+        let direction = dir.normalize_or_zero();
+        if direction == glam::Vec3::ZERO { return None; }
+        self.play_physics.as_mut()?
+            .cast_ray_masked_ex(origin, direction, max_dist, mask,
+                                if exclude == 0 { None } else { Some(exclude) })
+            .map(|(target, dist, normal)| crate::behavior_graph::BgRayHit {
+                target, dist, point: origin + direction * dist, normal,
+            })
+    }
+
     // ─── Луч и навигация ─────────────────────────────────────────────────
 
     fn cast_ray(

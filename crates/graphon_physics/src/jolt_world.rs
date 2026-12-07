@@ -1038,6 +1038,19 @@ impl PhysicsWorldJolt {
         )
     }
 
+    /// Масса в кг; для static и kinematic возвращает 0.
+    pub fn body_mass(&self, id: u64) -> Option<f32> {
+        let b = self.sys.body(*self.ids.get(&id)?)?;
+        Some(if b.inverse_mass > 0.0 { 1.0 / b.inverse_mass } else { 0.0 })
+    }
+
+    /// Скорость мировой точки тела: v + omega × r.
+    pub fn body_velocity_at_point(&self, id: u64, point: Vec3) -> Option<Vec3> {
+        if !point.is_finite() { return None; }
+        let b = self.sys.body(*self.ids.get(&id)?)?;
+        Some(b.linear_velocity + b.angular_velocity.cross(point - b.position))
+    }
+
     /// Поза до последнего fixed-step в той же системе, что `body_transform`.
     /// Используется только render-интерполяцией; simulation-состояние не меняется.
     pub fn body_previous_transform(&self, id: u64) -> Option<Mat4> {
