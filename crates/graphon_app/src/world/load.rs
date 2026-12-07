@@ -465,7 +465,6 @@ impl World {
                 crate::background::default_behavior_worker_count(),
             ),
             behavior_async_navigation: true,
-            behavior_background_budget_ms: 4.0,
             behavior_parallel_jobs: 0,
             behavior_parallel_batches: 0,
             behavior_serial_jobs: 0,
