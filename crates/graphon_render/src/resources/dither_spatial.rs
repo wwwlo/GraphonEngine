@@ -14,6 +14,13 @@ pub(super) struct DitherSpatial {
     pub pair: Target,
     stats: Target,
     scratch: Vec<Target>,
+    coverage_seed: Target,
+    coverage_scratch: Vec<Target>,
+    coverage_tiles: ShadowTiles,
+    coverage_seed_pipeline: RenderPipeline,
+    coverage_filter_pipeline: RenderPipeline,
+    coverage_groups: Vec<BindGroup>,
+    coverage_params: Vec<Buffer>,
     tiles: ShadowTiles,
     layout: BindGroupLayout,
     variance_pipeline: RenderPipeline,
@@ -44,6 +51,14 @@ impl DitherSpatial {
         let scratch = (0..iterations.min(2))
             .map(|_| target("dither atrous scratch", FORMAT))
             .collect();
+        let coverage_seed = target("dither coverage resolved", FORMAT);
+        let coverage_scratch = (0..iterations.min(2))
+            .map(|_| target("dither coverage scratch", FORMAT))
+            .collect();
+        let coverage_arrays = [array_view(&coverage_seed.0), array_view(&coverage_seed.0)];
+        let coverage_tiles = ShadowTiles::new(
+            device, size, 1, iterations, settings.adaptive_tiles, false, true, &coverage_arrays,
+        );
         let stats_arrays = [array_view(&stats.0), array_view(&stats.0)];
         let tiles = ShadowTiles::new(
             device,
@@ -111,6 +126,14 @@ impl DitherSpatial {
         let variance_pipeline = make_pipeline("fs_variance", FORMAT);
         let filter_pipeline = make_pipeline("fs_atrous", FORMAT);
         let output_pipeline = make_pipeline("fs_output", hdr);
+        let coverage_seed_pipeline = make_pipeline("fs_coverage_seed", FORMAT);
+        let coverage_filter_pipeline = make_pipeline("fs_coverage_atrous", FORMAT);
+        let coverage_params = (0..=iterations).map(|i| params_buffer(device, [
+            (1u32 << i.saturating_sub(1)) | if settings.adaptive_tiles { 256 } else { 0 },
+            0,
+            settings.variance_sensitivity.to_bits(),
+            settings.normal_sharpness.to_bits(),
+        ])).collect();
         let params = (0..iterations + 2)
             .map(|i| {
                 params_buffer(
@@ -129,6 +152,13 @@ impl DitherSpatial {
             pair,
             stats,
             scratch,
+            coverage_seed,
+            coverage_scratch,
+            coverage_tiles,
+            coverage_seed_pipeline,
+            coverage_filter_pipeline,
+            coverage_groups: Vec::new(),
+            coverage_params,
             tiles,
             layout,
             variance_pipeline,
@@ -186,6 +216,17 @@ impl DitherSpatial {
                 })
             })
             .collect();
+        let coverage_budget = self.coverage_tiles.budget_texture().create_view(&Default::default());
+        self.coverage_groups = (0..=iterations).map(|i| {
+            let source = if i == 0 { &self.resolved.1 } else if i == 1 { &self.coverage_seed.1 }
+                else { &self.coverage_scratch[(i-2)%2].1 };
+            let views = [source,&self.pair.1,diagnostics,guides[0],guides[1],guides[2],
+                guides[3],guides[4],&self.stats.1,&coverage_budget];
+            let mut entries = super::shadow_denoiser::entries(&views);
+            entries.push(BindGroupEntry {binding:10, resource:self.coverage_params[i].as_entire_binding()});
+            entries.push(BindGroupEntry {binding:11, resource:BindingResource::TextureView(actual_mask)});
+            device.create_bind_group(&BindGroupDescriptor{label:Some("dither coverage iteration"),layout:&self.layout,entries:&entries})
+        }).collect();
     }
 
     pub(super) fn run(
@@ -209,6 +250,13 @@ impl DitherSpatial {
             }
         }
         self.draw(encoder, frame, iterations + 1, &self.output_pipeline, out);
+        Self::draw_group(encoder,frame,&self.coverage_groups[0],&self.coverage_seed_pipeline,&self.coverage_seed.1);
+        if iterations > 0 {
+            self.coverage_tiles.classify(encoder,0,None);
+            for i in 0..iterations {
+                Self::draw_group(encoder,frame,&self.coverage_groups[i+1],&self.coverage_filter_pipeline,&self.coverage_scratch[i%2].1);
+            }
+        }
     }
 
     fn draw(
@@ -216,6 +264,16 @@ impl DitherSpatial {
         encoder: &mut wgpu::CommandEncoder,
         frame: &BindGroup,
         group: usize,
+        pipeline: &RenderPipeline,
+        target: &TextureView,
+    ) {
+        Self::draw_group(encoder, frame, &self.groups[group], pipeline, target);
+    }
+
+    fn draw_group(
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &BindGroup,
+        group: &BindGroup,
         pipeline: &RenderPipeline,
         target: &TextureView,
     ) {
@@ -237,7 +295,7 @@ impl DitherSpatial {
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, frame, &[]);
-        pass.set_bind_group(1, &self.groups[group], &[]);
+        pass.set_bind_group(1, group, &[]);
         pass.draw(0..3, 0..1);
     }
 
@@ -249,6 +307,14 @@ impl DitherSpatial {
             "dither resolved HDR" => &self.resolved,
             "dither paired raw luminance" => &self.pair,
             "dither variance stats" => &self.stats,
+            "dither coverage resolved" => &self.coverage_seed,
+            "dither coverage filtered" => {
+                let n = self.coverage_params.len()-1;
+                if n == 0 { &self.coverage_seed } else { &self.coverage_scratch[(n-1)%2] }
+            }
+            "dither coverage tile budget" if self.coverage_params.len()>1 => {
+                return Some(self.coverage_tiles.readback_source())
+            }
             "dither tile budget" if self.params.len() > 2 => {
                 return Some(self.tiles.readback_source())
             }

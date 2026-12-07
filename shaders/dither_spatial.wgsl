@@ -184,3 +184,46 @@ fn fs_atrous(in: VsOut) -> @location(0) vec4f {
 fn fs_output(in: VsOut) -> @location(0) vec4f {
     return vec4f(textureLoad(source,vec2i(in.pos.xy),0).rgb,1.0);
 }
+
+// Scalar coverage resolve is independent of luminance contrast. Its variance
+// and tile budgets remain useful even if foreground and background colors match.
+@fragment
+fn fs_coverage_seed(in:VsOut)->@location(0) vec4f {
+    let p=vec2i(in.pos.xy);
+    let dims=vec2i(textureDimensions(source));
+    let g=load_guide(p,dims);
+    let diag=textureLoad(diagnostics,p,0);
+    let s=textureLoad(pair_data,p,0);
+    let valid=guide_valid(p,g);
+    let value=select(s.z,0.5*(s.z+s.w),diag.y>0.5);
+    let count=select(1.0,2.0,diag.y>0.5);
+    return vec4f(select(g.alpha,value,valid),s.z,select(0.0,textureLoad(stats,p,0).y,valid),select(0.0,count,valid));
+}
+@fragment
+fn fs_coverage_atrous(in:VsOut)->@location(0) vec4f {
+    let p=vec2i(in.pos.xy);
+    let dims=vec2i(textureDimensions(source));
+    let center=textureLoad(source,p,0);
+    let g=load_guide(p,dims);
+    if center.w<=0.0 || !guide_valid(p,g){return center;}
+    let stride=i32(config.x&255u);
+    let adaptive=(config.x&256u)!=0u;
+    if adaptive && ((1u<<textureLoad(tile_budget,p/8,0).x)<=u32(stride) || denoise_budget(center.z)==0u){return center;}
+    var total=36.0;
+    var value=center.x*total;
+    var variance=center.z*total*total;
+    for(var y=-2;y<=2;y++){
+        for(var x=-2;x<=2;x++){
+            if x==0&&y==0{continue;}
+            let q=p+vec2i(x,y)*stride;
+            if !valid_pixel(q,dims){continue;}
+            let s=textureLoad(source,q,0);
+            let other=load_guide(q,dims);
+            if s.w<=0.0 || !guide_valid(q,other) || !guide_compatible(g,other){continue;}
+            let w=denoise_kernel(x,y)*denoise_normal_weight(dot(g.normal,other.normal),bitcast<f32>(config.w))*
+                denoise_signal_weight(center.x-s.x,center.z+s.z,bitcast<f32>(config.z),0.015);
+            total+=w;value+=s.x*w;variance+=s.z*w*w;
+        }
+    }
+    return vec4f(clamp(value/total,0.0,1.0),center.y,clamp(variance/(total*total),0.0,0.25),center.w);
+}

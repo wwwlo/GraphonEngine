@@ -536,3 +536,11 @@ variance tile classifier. The integration pass reads the filtered volume;
 scatter's previous-frame volume is never overwritten by the spatial result.
 Empty/dense boundaries stop the kernel. Shader Graph Volume rendering is
 unchanged.
+
+Independent scalar coverage is now resolved and spatially filtered using
+its own variance-driven tile budget. Readbacks: dither coverage resolved,
+dither coverage filtered (R reconstructed coverage, G raw current binary
+sample, B residual variance, A valid sample count), dither coverage tile
+budget. The output is not fed back into camera history; the final HDR
+continues to use its separately filtered color. Shader Graph consumers are
+part of stage 8.
