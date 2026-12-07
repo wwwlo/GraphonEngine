@@ -159,51 +159,92 @@ a universal speedup, adaptive mode selection and physical async compute
 are not established. The production/resize/multi-adapter matrix remains
 incomplete.
 
-## Stages 11–12: dynamic bounds and conservative depth (partial)
+## Stages 11–13: dynamic bounds, universal depth and MaterialPass
 
-Stage 11 now uses a shared conservative affine scale bound (including
-shear), skin-palette AABB evaluation reused from the RT subsystem and a
-world sphere enclosing the current pose, with morph and tessellation
-expansion. The current sphere is uploaded to the same instance record
-used by GPU culling and CPU frustum tests. Invalid pose/morph bounds,
-unknown vertex displacement and independent pass-chain geometry fail
-open. Moving instances with confirmed bounds may enter Two-Phase
-classification because the late test uses current-frame depth; Legacy
-retains the motion bypass. CPU legacy graph readback is not used for
-skinned/morphed objects.
+### Stage 11 — dynamic bounds
 
-This is **CPU bounds computation with GPU visibility testing**, not yet
-a GPU reduction of the shared deformed-vertex arena. Remaining stage 11
-work: GPU Dynamic AABB/Sphere, incremental bounds updates, confirmed
-Vertex Displacement/RT vertex reuse, and animated GPU parity tests.
+Two-Phase now consumes the same current deformed geometry as the triangle RT
+subsystem. After skinning, morphing, generated Surface/Glass VertexOutput,
+tessellation transfer and BLAS refit/build, `triangle_refit.wgsl` reads each
+dynamic BLAS root AABB and writes a conservative world-space sphere directly
+to the raster `Object.bounds` record. The affine transform uses absolute
+matrix columns, so non-uniform scale and shear remain conservative. Invalid
+GPU bounds write a huge finite sphere and therefore fail open.
 
-Stage 12 adds a separate conservative built-in depth fragment for
-Two-Phase. It shares the main mesh vertex entries and alpha helpers,
-but excludes Alpha Hashed cutout and fade surfaces. The history MAX
-hierarchy for Two-Phase now comes from early/late depth before GBuffer,
-not final material depth. Legacy retains its prior history behavior.
-Generated Surface/Forward depth variants prune non-coverage fragment
-outputs while retaining the vertex graph. Free Surface variants retain
-their existing full-source reflection checks. Naga validates resource
-dependencies of both vertex entries and the depth fragment.
+When ray tracing is otherwise disabled, occlusion uses a **bounds-only** arena:
+only dynamic BLAS allocations are prepared; TLAS, ray-material tails and wide
+BVH construction are omitted. The cache key contains dynamic geometry/pose/
+VertexOutput state rather than unrelated static scene state. On a warm cache
+the CPU instance upload may overwrite `Object.bounds`, so a small GPU pass
+re-emits only current world bounds from persistent BLAS roots without skin,
+refit or rebuild. Model-only motion therefore updates bounds incrementally.
+
+Skinned meshes, morph targets, generated supported VertexOutput and
+tessellation can enter Two-Phase only when the matching current BLAS exists.
+Normal procedural/runtime `MeshAsset` geometry participates through its asset
+`generation`; changing topology/generation invalidates the BLAS. Raw WGSL,
+unsupported Free VertexOutput, independent geometry with unknown deformation
+and invalid data remain conservative fail-open cases. The older CPU pose bound
+is retained as a fallback and for CPU frustum work, but it is no longer the
+authoritative Two-Phase bound when a confirmed GPU deformation bound exists.
+
+### Stage 12 — universal conservative depth
+
+Two-Phase uses a dedicated conservative depth path before the final material
+passes. Built-in meshes share the real raster vertex entries and coverage
+inputs. Generated Deferred Surface and Forward variants derive a depth-only
+fragment from the material while retaining the original vertex graph; Free
+Surface variants keep their full generated source and are accepted only when
+entry-point reflection proves all required pre-shading resources are present.
+
+Ordinary alpha cutout uses its real cutoff. Alpha Hashed no longer has to be
+excluded globally: only the phase-invariant fully opaque coverage core may
+write the occlusion MAX hierarchy, while stochastic partial coverage is
+discarded. Mesh/depth fade remains excluded because its silhouette depends on
+scene depth. This keeps the hierarchy conservative without hash-phase flicker.
 
 Raw Deferred WGSL may explicitly implement:
 ```wgsl
 fn graphon_occlusion_coverage(in: VsOutGBuffer, ff: bool) -> bool {
-    // Must reproduce fs_gbuffer coverage for stable materials.
+    // Must reproduce a stable conservative subset of fs_gbuffer coverage.
     return true; // valid only for a genuinely opaque surface
 }
 ```
-The generated wrapper rejects hashed cutout and fade materials, uses
-the original vertex entries and fixed-function depth, and rejects custom
-frag_depth and unsupported resource dependencies. The author is
-responsible for matching the real material silhouette; this contract is
-not an automatic proof of equivalence. Missing/incompatible contracts
-remain non-occluders. Raw vertex bounds remain fail-open.
+The wrapper keeps the original vertex entries, uses fixed-function depth and
+rejects custom `frag_depth` or unavailable dependencies. The author remains
+responsible for the raw coverage contract; missing/incompatible contracts and
+raw vertex programs remain non-occluders/fail-open.
 
-New CPU tests cover shear and translated skinned bounds with expansion;
-the GPU smoke adds a moving receiver and an opaque-to-hashed occluder
-transition, checking same-frame recovery and clean history in both
-standard and sectioned paths. Final compilation, new tests and GPU
-silhouette parity are not confirmed at the time of this update (Desktop
-Commander stopped responding). Stages 11–12 are not considered complete.
+The Two-Phase history MAX hierarchy is generated from conservative early/late
+depth, not from arbitrary final GBuffer/material depth. Legacy mode keeps its
+previous history behavior.
+
+### Stage 13 — MaterialPass visibility
+
+Geometry `MaterialPass` draws now share the camera Two-Phase GPU compactor
+with Surface/Forward/Glass draws. Their source object lists are compacted into
+independent early/final camera lists, final `instanceCount` is GPU-generated,
+and the final list includes same-frame recovered candidates. The original
+MaterialPass source lists remain intact for other consumers.
+
+`PreLighting`/`PostLighting` order, dependency ordering, custom targets and
+pass parameter pages are unchanged. `execution: fullscreen` remains
+visibility-independent and never consumes a camera visibility slot. Geometry
+passes with unproven custom vertex deformation keep the owning object
+fail-open rather than using an unsafe base-mesh bound.
+
+The camera compaction arena now reserves the combined
+`MAX_GRAPH_DRAWS + MAX_MATERIAL_PASS_DRAWS` capacity and has a unit regression
+checking that early/late indirect and list regions do not overlap.
+
+### Validation status
+
+The existing GPU smoke still covers standard and sectioned paths, list
+partition/uniqueness, same-frame recovery, reset and camera cuts. Its Alpha
+Hashed case now expects a fully opaque hashed wall to remain a stable
+conservative occluder. CPU/WGSL/Debug CI is run on every `master` push.
+
+A new physical GPU run is still required for the new dynamic-BLAS bounds,
+hashed silhouette and MaterialPass paths before claiming production validation.
+Unsupported deformation remains fail-open until such a path has an explicit
+shared-deformation/bounds contract.
