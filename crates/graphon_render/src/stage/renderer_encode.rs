@@ -525,7 +525,10 @@ impl Renderer {
         // Match Object.params2.z, info.z, params6.x and params4.y in WGSL.
         let slots = mesh_count * resources::CULL_LOD_MAX as usize;
         let mut counts = vec![0u32; slots * 3];
-        let gpu_lod = two_phase && snapshot.lod_enabled;
+        let gpu_lod = two_phase
+            && snapshot.lod_enabled
+            && !snapshot.planar.enabled
+            && self.resources.probe_capture_slot < 0;
         if gpu_lod {
             // Capacity planning only: GPU chooses the actual LOD. Reserve
             // this mesh/region membership upper bound for every valid LOD so
@@ -1012,6 +1015,11 @@ impl Renderer {
             // Уровень инстанса (49e): бакет ключуется им — дро рисует свой
             // диапазон (секция, уровень).
             let (lod, _) = self.frame_lods.get(i).copied().unwrap_or((0, false));
+            // Main-camera Two-Phase buckets contain every candidate and are
+            // expanded to all baked LOD draw slots below. GPU compaction picks
+            // exactly one slot using the selected LOD. Shadow/planar paths keep
+            // their camera-specific CPU LOD.
+            let camera_lod = if gpu_lod { 0 } else { lod };
             let is_sg = inst.material.shader != 0;
             // Обычные PBR без секций рисует indirect-путь cull'а, но
             // pass-list материала (если он есть) всё равно обязан получить
@@ -1124,7 +1132,13 @@ impl Renderer {
                         ));
                         continue;
                     }
-                    let bucket_key = (vi, inst.mesh.0, inst.section, p.params_key, lod);
+                    let bucket_key = (
+                        vi,
+                        inst.mesh.0,
+                        inst.section,
+                        p.params_key,
+                        camera_lod,
+                    );
                     let idx = match mp_bucket_of.get(&bucket_key) {
                         Some(&idx) => idx,
                         None => {
@@ -1133,7 +1147,7 @@ impl Renderer {
                                 inst.mesh.0,
                                 inst.section,
                                 p.params_key,
-                                lod,
+                                camera_lod,
                                 Vec::new(),
                             ));
                             mp_bucket_of.insert(bucket_key, mp_buckets.len() - 1);
@@ -1153,30 +1167,67 @@ impl Renderer {
                 (
                     &mut glass_buckets,
                     &mut glass_bucket_of,
-                    (vi, inst.mesh.0, inst.section, params_key, lod),
+                    (vi, inst.mesh.0, inst.section, params_key, camera_lod),
                 )
             } else if inst.material.forward {
                 (
                     &mut fwd_buckets,
                     &mut fwd_bucket_of,
-                    (vi, inst.mesh.0, inst.section, params_key, lod),
+                    (vi, inst.mesh.0, inst.section, params_key, camera_lod),
                 )
             } else {
                 (
                     &mut buckets,
                     &mut bucket_of,
-                    (vi, inst.mesh.0, inst.section, params_key, lod),
+                    (vi, inst.mesh.0, inst.section, params_key, camera_lod),
                 )
             };
             let idx = match index_of.get(&key) {
                 Some(&idx) => idx,
                 None => {
-                    list.push((vi, inst.mesh.0, inst.section, key.3, lod, Vec::new()));
+                    list.push((
+                        vi,
+                        inst.mesh.0,
+                        inst.section,
+                        key.3,
+                        camera_lod,
+                        Vec::new(),
+                    ));
                     index_of.insert(key, list.len() - 1);
                     list.len() - 1
                 }
             };
             list[idx].5.push(i as u32);
+        }
+        if gpu_lod {
+            // CPU only registers the material/section group. Duplicate its
+            // source membership for each baked LOD draw slot; the GPU camera
+            // compactor selects exactly one slot per visible instance.
+            let expand_gpu_lod_buckets =
+                |list: &mut Vec<(usize, u32, u32, u64, u8, Vec<u32>)>| {
+                    let source = std::mem::take(list);
+                    for (variant, mesh, section, key, _lod, indices) in source {
+                        let lod_count = snapshot
+                            .meshes
+                            .asset(MeshId(mesh))
+                            .lod_count()
+                            .min(resources::CULL_LOD_MAX as usize);
+                        for lod in 0..lod_count {
+                            list.push((
+                                variant,
+                                mesh,
+                                section,
+                                key,
+                                lod as u8,
+                                indices.clone(),
+                            ));
+                        }
+                    }
+                };
+            expand_gpu_lod_buckets(&mut buckets);
+            expand_gpu_lod_buckets(&mut glass_buckets);
+            expand_gpu_lod_buckets(&mut fwd_buckets);
+            expand_gpu_lod_buckets(&mut mp_buckets);
         }
         self.last_prep_breakdown.graph_bucket_ms = bucket_start.elapsed().as_secs_f32() * 1000.0;
         if buckets.len() + glass_buckets.len() + fwd_buckets.len() > resources::MAX_GRAPH_DRAWS {
