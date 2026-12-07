@@ -6,7 +6,7 @@ pub(crate) fn show(ctx: &egui::Context, world: &mut World, session: &mut EditorS
     if !session.dithering_open {
         return;
     }
-    let before = world.shadows;
+    let before = world.shadows.dithering;
     let mut open = session.dithering_open;
     egui::Window::new("Dithering Reconstruction")
         .id(egui::Id::new("dithering_reconstruction_window"))
@@ -20,9 +20,9 @@ pub(crate) fn show(ctx: &egui::Context, world: &mut World, session: &mut EditorS
                 .show(ui, |ui| body(ui, &mut world.shadows.dithering));
         });
     session.dithering_open = open;
-    if world.shadows != before {
+    if world.shadows.dithering != before {
         world.touch();
-        session.push_shadow(before, world.shadows);
+        session.push_dithering(before, world.shadows.dithering);
     }
 }
 

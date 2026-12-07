@@ -6,7 +6,9 @@ use super::*;
 use crate::scene::GesGrassPoint;
 use crate::world::{ReflectionProbeNode, SurfaceMat};
 use graphon_render::mesh::MeshId;
-use graphon_render::snapshot::{OcclusionSettings, SaoSettings, ShadowSettings, SsaoSettings};
+use graphon_render::snapshot::{
+    DitheringSettings, OcclusionSettings, SaoSettings, ShadowSettings, SsaoSettings,
+};
 
 /// Команда undo/redo. Хранит полные снимки [`WorldObject`] — копия дешёвая
 /// (строка + матрицы + материал), зато разворачивается любая правка
@@ -227,6 +229,10 @@ pub(crate) enum Command {
     Shadows {
         before: ShadowSettings,
         after: ShadowSettings,
+    },
+    Dithering {
+        before: DitheringSettings,
+        after: DitheringSettings,
     },
     /// Правка списка объёмов проб узла «Мир» (APV этап 2, мультивольюмы):
     /// снимки всего списка записей до/после — целиком, чтобы add/delete/
@@ -982,7 +988,15 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             ref before,
             ref after,
         } => {
+            let dithering = world.shadows.dithering;
             world.shadows = if undo { *before } else { *after };
+            world.shadows.dithering = dithering;
+        }
+        Command::Dithering {
+            ref before,
+            ref after,
+        } => {
+            world.shadows.dithering = if undo { *before } else { *after };
         }
         Command::ProbeVolume {
             ref before,
@@ -2350,6 +2364,21 @@ impl EditorSession {
         );
     }
 
+    pub(crate) fn push_dithering(&mut self, before: DitheringSettings, after: DitheringSettings) {
+        self.merge_push(
+            |c| matches!(c, Command::Dithering { .. }),
+            |c| {
+                if let Command::Dithering {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after;
+                }
+            },
+            || Command::Dithering { before, after },
+        );
+    }
+
     /// Правка окклюзионного куллинга узла «Мир» (как push_ssao).
     pub(crate) fn push_occlusion(&mut self, before: OcclusionSettings, after: OcclusionSettings) {
         self.merge_push(
@@ -2940,6 +2969,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         AudioSettings { .. } => "Звук: глобальные настройки".into(),
         Ssao { .. } => "Правка SSAO".into(),
         Shadows { .. } => "Правка теней".into(),
+        Dithering { .. } => "Правка Dithering".into(),
         Sao { .. } => "Правка SAO".into(),
         Occlusion { .. } => "Правка окклюзии".into(),
         ProbeVolume { .. } => "Правка объёма проб".into(),

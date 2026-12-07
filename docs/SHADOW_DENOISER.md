@@ -435,7 +435,7 @@ readback check. No performance gain is asserted without GPU measurements.
 
 ## Complementary alpha coverage, stages 1–2
 
-Opt in with `settings.shadows.denoiser.complementary_alpha: true` (defaults
+Opt in with `settings.shadows.dithering.complementary_alpha: true` (defaults
 false). This switch is independent of the VGSF history length; existing
 scenes retain their Wyman/IGN hashed-alpha and golden-ratio shadow patterns.
 The ordinary shadow transmission branch still uses strict complementary
@@ -470,7 +470,7 @@ alternating coverage, phase repeatability and depth-prepass parity.
 ## Camera coverage reconstruction, stages 3–4
 
 Set both `complementary_alpha: true` and `camera_two_frame: true` in
-`settings.shadows.denoiser`. The latter defaults false. The existing GBuffer
+`settings.shadows.dithering`. The latter defaults false. The existing GBuffer
 stage replays mesh/section/SG/forward geometry twice into lazy guide targets:
 nearest potential surface (before hashed discard) and opaque background
 (excluding partially hashed coverage). Both use the same material graph and
