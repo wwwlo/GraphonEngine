@@ -29,7 +29,7 @@ struct BgLocalJob {
     input: crate::input::InputState,
     events: Vec<crate::behavior_graph::BgEvent>,
     trace: bool,
-    snapshot: Option<std::sync::Arc<crate::behavior_graph::BgWorldSnapshot>>,
+    needs_snapshot: bool,
 }
 
 struct BgLocalJobResult {
@@ -40,7 +40,10 @@ struct BgLocalJobResult {
 }
 
 impl BgLocalJob {
-    fn run(self) -> BgLocalJobResult {
+    fn run(
+        self,
+        snapshot: Option<std::sync::Arc<crate::behavior_graph::BgWorldSnapshot>>,
+    ) -> BgLocalJobResult {
         let BgLocalJob {
             mut entry,
             entity,
@@ -49,7 +52,7 @@ impl BgLocalJob {
             input,
             events,
             trace,
-            snapshot,
+            needs_snapshot: _,
         } = self;
         let plan = std::sync::Arc::clone(&entry.plan);
         let frame = crate::behavior_graph::BgFrame {
