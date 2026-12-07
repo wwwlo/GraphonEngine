@@ -2,6 +2,7 @@
 struct ContactParams {
     trace: vec4f,
     tuning: vec4f,
+    source: vec4f,
 }
 @group(1) @binding(0) var queue_depth: texture_depth_2d;
 @group(1) @binding(1) var queue_normal: texture_2d<f32>;

@@ -1,9 +1,11 @@
 // Short sun ray in camera depth; no colour/ambient darkening.
 #import "common.wgsl"
+#import "contact_sampling.wgsl"
 
 struct ContactParams {
     trace: vec4f, // enabled, ray length, camera distance, thickness
     tuning: vec4f, // normal bias, strength, step budget, local count + Hi-Z bit 3
+    source: vec4f, // local emitter radius (m), VGSF enabled, reserved
 }
 @group(1) @binding(0) var contact_depth: texture_depth_2d;
 @group(1) @binding(1) var contact_normal: texture_2d<f32>;
@@ -70,12 +72,15 @@ fn can_cast_contact(pixel: vec2i) -> bool {
     return true;
 }
 
-// 0..255 = visibility, 256 = eligible unresolved ray (hybrid only).
+// Low 16 bits: visibility or hybrid miss sentinel. High 16 bits: FP16
+// receiver-to-hit distance in metres, zero means unavailable.
 fn contact_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, max_length: f32, strength: f32) -> u32 {
     if (contact_params.trace.x < 0.5 || strength <= 0.0 || -p.z >= contact_params.trace.z
         || dot(normal, light) <= 0.0 || max_length <= 0.001) { return 255u; }
     let screen = contact_screen_trace(receiver, p, normal, light, max_length, strength);
-    if (screen < 1.0) { return u32(round(clamp(screen, 0.0, 1.0) * 255.0)); }
+    if (screen.x < 1.0) {
+        return contact_pack_sample(screen.x, select(0.0, screen.y, contact_params.source.y > 0.5));
+    }
     let bias = max(contact_params.tuning.x, 0.001);
     if ((u32(contact_params.tuning.w) & 64u) != 0u && max_length - max(bias * 0.5, 0.001) > 0.0001) {
         return 256u;
@@ -83,7 +88,7 @@ fn contact_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, max_len
     return 255u;
 }
 
-fn contact_screen_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, max_length: f32, strength: f32) -> f32 {
+fn contact_screen_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, max_length: f32, strength: f32) -> vec2f {
     let params = contact_params.trace;
     let settings = contact_params.tuning;
     let size = vec2i(textureDimensions(contact_depth));
@@ -91,13 +96,13 @@ fn contact_screen_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, 
     let uv0 = (vec2f(receiver) + 0.5) / dims;
     let distance = -p.z;
     if (params.x < 0.5 || strength <= 0.0 || distance >= params.z || dot(normal, light) <= 0.0) {
-        return 1.0;
+        return vec2f(1.0, 0.0);
     }
     let start = p + normal * settings.x + light * max(settings.x * 0.5, 0.001);
     let near = frame.misc.x + 0.0001;
     let far = frame.misc.y - 0.0001;
     if (-start.z <= near || -start.z >= far) {
-        return 1.0;
+        return vec2f(1.0, 0.0);
     }
     // Clip the world ray to the camera depth interval before projecting.
     var ray_length = max_length;
@@ -107,7 +112,7 @@ fn contact_screen_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, 
         ray_length = min(ray_length, (far + start.z) / -light.z);
     }
     if (ray_length <= 0.001) {
-        return 1.0;
+        return vec2f(1.0, 0.0);
     }
     let end = start + light * ray_length;
     let a = contact_uv(start);
@@ -165,9 +170,9 @@ fn contact_screen_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, 
         let ray_fade = 1.0 - smoothstep(max_length * 0.75, max_length, hit_distance);
         let distance_fade = 1.0 - smoothstep(params.z * 0.8, params.z, distance);
         let edge = min(edge_fade(uv0, 20.0), edge_fade(uv, 20.0));
-        return 1.0 - strength * ray_fade * distance_fade * edge;
+        return vec2f(1.0 - strength * ray_fade * distance_fade * edge, hit_distance);
     }
-    return 1.0;
+    return vec2f(1.0, 0.0);
 }
 
 fn contact_step_budget(span: f32, distance: f32) -> f32 {
@@ -181,7 +186,7 @@ fn contact_step_budget(span: f32, distance: f32) -> f32 {
 // Traverse exact projected cell intervals. Only mip zero can report a hit.
 fn contact_hiz(receiver: vec2i, uv0: vec2f, start: vec3f, end: vec3f,
                origin: vec2f, delta: vec2f, k0: f32, k1: f32,
-               ray_length: f32, max_length: f32, strength: f32, bias: f32, thickness: f32) -> f32 {
+               ray_length: f32, max_length: f32, strength: f32, bias: f32, thickness: f32) -> vec2f {
     let dims = vec2f(textureDimensions(contact_depth));
     let span = max(abs(delta.x), abs(delta.y));
     let max_mip = min(textureNumLevels(contact_bounds) - 1u, 6u);
@@ -224,12 +229,12 @@ fn contact_hiz(receiver: vec2i, uv0: vec2f, start: vec3f, end: vec3f,
             let ray_fade = 1.0 - smoothstep(max_length * 0.75, max_length, hit * ray_length);
             let max_distance = contact_params.trace.z;
             let distance_fade = 1.0 - smoothstep(max_distance * 0.8, max_distance, -start.z);
-            return 1.0 - strength * ray_fade * distance_fade * min(edge_fade(uv0, 20.0), edge_fade(hit_uv, 20.0));
+            return vec2f(1.0 - strength * ray_fade * distance_fade * min(edge_fade(uv0, 20.0), edge_fade(hit_uv, 20.0)), hit * ray_length);
         }
         s = exit_s;
         mip = min(mip + 1u, max_mip);
     }
-    return 1.0;
+    return vec2f(1.0, 0.0);
 }
 
 @fragment
@@ -242,7 +247,10 @@ fn fs_contact_trace(in: VsOut) -> @location(0) u32 {
     let p = view_pos(uv, depth);
     let n = g1_normal_world(textureLoad(contact_normal, pix, 0));
     let normal = normalize((frame.view * vec4f(n, 0.0)).xyz);
-    let light = normalize((frame.view * vec4f(frame.sun_dir.xyz, 0.0)).xyz);
+    var light = normalize((frame.view * vec4f(frame.sun_dir.xyz, 0.0)).xyz);
+    if contact_params.source.y > 0.5 {
+        light = contact_sample_direction(light, pix, 0u, contact_sun_angle());
+    }
     return contact_trace(pix, p, normal, light, contact_params.trace.y, contact_params.tuning.y);
 }
 
@@ -296,7 +304,10 @@ fn fs_contact_local(in: VsOut) -> @location(0) vec4u {
         let pl = contact_lights[ids[i] - 1u];
         let to_light = pl.pos_radius.xyz - world;
         let dist = length(to_light);
-        let light = normalize((frame.view * vec4f(to_light / dist, 0.0)).xyz);
+        var light = normalize((frame.view * vec4f(to_light / dist, 0.0)).xyz);
+        if contact_params.source.y > 0.5 {
+            light = contact_sample_direction(light, pix, ids[i], contact_local_angle(contact_params.source.x, dist));
+        }
         let length_limit = min(contact_params.trace.y * pl.cone.w, max(dist - contact_params.tuning.x, 0.0));
         let vis = contact_trace(pix, p, normal, light, length_limit, contact_params.tuning.y * pl.color.w);
         // Bit 15 is unused by one-based IDs (1..32), and is stripped by resolve.

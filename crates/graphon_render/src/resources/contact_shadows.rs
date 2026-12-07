@@ -8,7 +8,7 @@ use crate::stage::{fullscreen_draw, ComputeEncoder, FrameContext};
 use wgpu::util::DeviceExt;
 
 const FORMAT: TextureFormat = TextureFormat::R8Unorm;
-const RAW_SUN_FORMAT: TextureFormat = TextureFormat::R16Uint;
+const RAW_SUN_FORMAT: TextureFormat = TextureFormat::R32Uint;
 
 pub(crate) struct ContactShadows {
     params: Buffer,
@@ -88,7 +88,7 @@ impl Targets {
         let (_, raw_local) = rt_texture_with_sharing(
             device,
             "contact raw local",
-            TextureFormat::Rgba16Uint,
+            TextureFormat::Rgba32Uint,
             raw_extent,
             TextureUsages::empty(),
             shared,
@@ -203,7 +203,7 @@ impl ContactShadows {
         let params = uniform_buffer_with_sharing(
             device,
             "contact shadow params",
-            32,
+            48,
             graphon_gfx::device_has_async_compute(device),
         );
         let excluded_casters = device.create_buffer(&BufferDescriptor {
@@ -223,7 +223,7 @@ impl ContactShadows {
                     ty: BindingType::Buffer {
                         ty: BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: BufferSize::new(32),
+                        min_binding_size: BufferSize::new(48),
                     },
                     count: None,
                 },
@@ -312,7 +312,7 @@ impl ContactShadows {
             "fs_contact_local",
             &trace_layout,
             None,
-            TextureFormat::Rgba16Uint,
+            TextureFormat::Rgba32Uint,
         );
         let hybrid = ContactRtQueue::new(device, frame_compute, native);
         let bounds_pipelines = BoundsPipelines::new(device);

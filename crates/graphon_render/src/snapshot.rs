@@ -451,6 +451,7 @@ pub struct ShadowDenoiserSettings {
     /// Local light emitter radius in metres, not its attenuation range.
     pub local_source_radius: f32,
     pub local_shadows: bool,
+    pub contact_shadows: bool,
 }
 
 impl Default for ShadowDenoiserSettings {
@@ -466,6 +467,7 @@ impl Default for ShadowDenoiserSettings {
             penumbra_aware: true,
             local_source_radius: 0.05,
             local_shadows: true,
+            contact_shadows: true,
         }
     }
 }

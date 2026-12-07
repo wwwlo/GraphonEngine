@@ -548,7 +548,16 @@ impl Renderer {
         let mut contact = snapshot
             .shadows
             .contact
-            .uniform_words(snapshot.shadows_enabled);
+            .uniform_words(snapshot.shadows_enabled)
+            .to_vec();
+        let denoiser = snapshot.shadows.denoiser.sanitized();
+        let guided = denoiser.enabled && denoiser.contact_shadows;
+        contact.extend_from_slice(&[
+            denoiser.local_source_radius,
+            if guided { 1.0 } else { 0.0 },
+            0.0,
+            0.0,
+        ]);
         if crate::stage::needs_contact_hybrid(snapshot) {
             contact[7] += 64.0; // bit 6: emit eligible screen misses for RT compaction
         }

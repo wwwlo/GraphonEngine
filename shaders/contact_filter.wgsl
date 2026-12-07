@@ -87,15 +87,17 @@ fn fs_contact_resolve(in: VsOut) -> ContactResolveOut {
         let w = exp(-dot(offset, offset) * 0.72 / (footprint * footprint) - dz / threshold * 2.0)
             * pow(max(agreement, 0.0), 8.0);
         let raw = textureLoad(raw_sun, q, 0).r;
-        var sun_byte = min(raw, 255u);
-        if (raw == 256u) { sun_byte = textureLoad(rt_visibility, q, 0, 0).r; }
+        var sun_byte = min(raw & 65535u, 255u);
+        if ((raw & 65535u) == 256u) { sun_byte = textureLoad(rt_visibility, q, 0, 0).r & 255u; }
         let sun = f32(sun_byte) / 255.0;
         weights[i] = w;
         var lights = textureLoad(raw_local, q, 0);
         for (var slot = 0u; slot < 4u; slot += 1u) {
             if ((lights[slot] & 0x8000u) != 0u) {
-                let vis = textureLoad(rt_visibility, q, i32(slot + 1u), 0).r;
+                let vis = textureLoad(rt_visibility, q, i32(slot + 1u), 0).r & 255u;
                 lights[slot] = (lights[slot] & 0x7f00u) | vis;
+            } else {
+                lights[slot] &= 65535u;
             }
         }
         local_samples[i] = lights;

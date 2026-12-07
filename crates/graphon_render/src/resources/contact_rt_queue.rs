@@ -102,7 +102,7 @@ impl ContactRtQueue {
             entries: &[
                 texture(0, TextureSampleType::Depth),
                 texture(1, TextureSampleType::Float { filterable: false }),
-                buffer(2, BufferBindingType::Uniform, 32),
+                buffer(2, BufferBindingType::Uniform, 48),
                 texture(3, TextureSampleType::Uint),
                 texture(4, TextureSampleType::Uint),
                 buffer(5, storage, RAY_BYTES),

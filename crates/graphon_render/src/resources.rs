@@ -101,6 +101,10 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
         include_str!("../../../shaders/csm_visibility.wgsl"),
     ),
     (
+        "contact_sampling.wgsl",
+        include_str!("../../../shaders/contact_sampling.wgsl"),
+    ),
+    (
         "alpha_hash.wgsl",
         include_str!("../../../shaders/alpha_hash.wgsl"),
     ),
