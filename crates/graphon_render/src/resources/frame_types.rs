@@ -247,6 +247,9 @@ pub(crate) struct MaterialPassDraw {
     pub index_count: u32,
     pub lod: u8,
     pub depth: f32,
+    /// Two-Phase compacted camera slot for geometry execution. Fullscreen
+    /// passes intentionally keep None and execute by their own conditions.
+    pub camera_slot: Option<u32>,
 }
 
 /// Material-local render target: текстура + view + метаданные для пересоздания.
