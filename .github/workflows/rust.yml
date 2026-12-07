@@ -32,13 +32,16 @@ jobs:
         run: rustc --edition=2021 --test crates/graphon_app/src/background.rs -o /tmp/graphon-background-tests
       - name: Exercise chunk-based scheduling
         run: /tmp/graphon-background-tests batch_
-      - name: Microbenchmark legacy vs chunk vs work stealing
+      - name: Microbenchmark legacy, chunk, adaptive and forced stealing
         run: |
           rustc --edition=2021 -O scripts/bench_behavior_batch.rs -o /tmp/graphon-batch-bench
           for jobs in 256 4096 16384; do
-            for mode in old chunk steal; do
-              /tmp/graphon-batch-bench "$mode" "$jobs" 4 16 25
+            for mode in old chunk auto steal; do
+              /tmp/graphon-batch-bench "$mode" "$jobs" 4 16 25 uniform
             done
+          done
+          for mode in old chunk auto steal; do
+            /tmp/graphon-batch-bench "$mode" 4096 4 128 25 skewed
           done
 
   build-and-test:
