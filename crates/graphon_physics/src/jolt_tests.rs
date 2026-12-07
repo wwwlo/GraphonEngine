@@ -207,6 +207,19 @@ fn jolt_character_push_impulse_replays_identically() {
     assert_eq!(crate::replay::replay(&restored).unwrap(), 1);
 }
 
+#[test]
+fn jolt_replay_v3_stream_stays_backward_readable() {
+    // v3 содержал те же первые 21 опкод, без sleep/wake. Формат v4
+    // должен декодировать старый заголовок и воспроизводить его.
+    let ops = vec![
+        crate::replay::Op::SetGravity(Vec3::new(0.0, -9.81, 0.0)),
+        crate::replay::Op::SetLayerMasks([0xFFFF; 16]),
+    ];
+    let mut previous = crate::replay::encode_replay(&ops);
+    previous[4..8].copy_from_slice(&3u32.to_le_bytes());
+    assert_eq!(crate::replay::decode_replay(&previous).unwrap(), ops);
+}
+
 /// raycast_hits_floor
 #[test]
 fn jolt_raycast_hits_floor() {
