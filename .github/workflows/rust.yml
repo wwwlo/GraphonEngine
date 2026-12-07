@@ -36,11 +36,11 @@ jobs:
         run: |
           rustc --edition=2021 -O scripts/bench_behavior_batch.rs -o /tmp/graphon-batch-bench
           for jobs in 256 4096 16384; do
-            for mode in old chunk auto steal; do
+            for mode in old chunk shared auto steal; do
               /tmp/graphon-batch-bench "$mode" "$jobs" 4 16 25 uniform
             done
           done
-          for mode in old chunk auto steal; do
+          for mode in old chunk shared auto steal; do
             /tmp/graphon-batch-bench "$mode" 4096 4 128 25 skewed
           done
 
