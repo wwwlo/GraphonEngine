@@ -3,13 +3,6 @@ use super::*;
 
 type MaterialPassInstance = (usize, u32, u32, u64, u8, u32, f32);
 
-/// Number of draw LOD slots visible to cull.wgsl. Tessellation owns slot 0
-/// and shifts baked levels by one, so a tessellated one-level mesh has two
-/// valid slots: tess + baked LOD0.
-fn effective_cull_lod_slots(asset_lods: usize, tessellated: bool) -> usize {
-    (asset_lods + usize::from(tessellated)).min(resources::CULL_LOD_MAX as usize)
-}
-
 fn sort_material_pass_instances<F>(items: &mut [MaterialPassInstance], order_dependent: F)
 where
     F: Fn(usize) -> bool,
@@ -564,11 +557,11 @@ impl Renderer {
             for region in 0..3 {
                 for mesh in 0..mesh_count {
                     let members = membership[region * mesh_count + mesh];
-                    let id = MeshId(mesh as u32);
-                    let lod_count = effective_cull_lod_slots(
-                        snapshot.meshes.asset(id).lod_count(),
-                        self.resources.tess_state(id).is_some(),
-                    );
+                    let lod_count = snapshot
+                        .meshes
+                        .asset(MeshId(mesh as u32))
+                        .lod_count()
+                        .min(resources::CULL_LOD_MAX as usize);
                     for lod in 0..lod_count {
                         counts[region * slots + mesh * resources::CULL_LOD_MAX as usize + lod] =
                             members;
@@ -623,15 +616,20 @@ impl Renderer {
         for m in 0..mesh_count {
             let asset = snapshot.meshes.asset(MeshId(m as u32));
             let tess = self.resources.tess_state(MeshId(m as u32));
+            let draw_lod_count = asset.lod_count().min(lod_max);
             for l in 0..lod_max {
                 let slot = resources::cull_args_slot(m as u64, l as u64) as usize;
-                let (first, count) = match (l, tess) {
-                    (0, Some(st)) => (
-                        0u32,
-                        (st.tris * 3 * st.effective_n2).min(u32::MAX as u64) as u32,
-                    ),
-                    (_, Some(_)) => asset.lod_absolute_range(l - 1).unwrap_or((0, 0)),
-                    _ => asset.lod_absolute_range(l).unwrap_or((0, 0)),
+                let (first, count) = if l >= draw_lod_count {
+                    (0, 0)
+                } else {
+                    match (l, tess) {
+                        (0, Some(st)) => (
+                            0u32,
+                            (st.tris * 3 * st.effective_n2).min(u32::MAX as u64) as u32,
+                        ),
+                        (_, Some(_)) => asset.lod_absolute_range(l - 1).unwrap_or((0, 0)),
+                        _ => asset.lod_absolute_range(l).unwrap_or((0, 0)),
+                    }
                 };
                 // Три региона аргументов — одна геометрия: opaque (gbuffer),
                 // прозрачные (стекло) и непрозрачный forward (forward_lit)
@@ -1200,11 +1198,11 @@ impl Renderer {
             let expand_gpu_lod_buckets = |list: &mut Vec<(usize, u32, u32, u64, u8, Vec<u32>)>| {
                 let source = std::mem::take(list);
                 for (variant, mesh, section, key, _lod, indices) in source {
-                    let id = MeshId(mesh);
-                    let lod_count = effective_cull_lod_slots(
-                        snapshot.meshes.asset(id).lod_count(),
-                        self.resources.tess_state(id).is_some(),
-                    );
+                    let lod_count = snapshot
+                        .meshes
+                        .asset(MeshId(mesh))
+                        .lod_count()
+                        .min(resources::CULL_LOD_MAX as usize);
                     for lod in 0..lod_count {
                         list.push((variant, mesh, section, key, lod as u8, indices.clone()));
                     }
@@ -2419,17 +2417,6 @@ impl Renderer {
 #[cfg(test)]
 mod material_pass_order_tests {
     use super::*;
-
-    #[test]
-    fn tessellation_adds_one_effective_gpu_lod_slot() {
-        assert_eq!(effective_cull_lod_slots(1, false), 1);
-        assert_eq!(effective_cull_lod_slots(1, true), 2);
-        assert_eq!(effective_cull_lod_slots(3, true), 4);
-        assert_eq!(
-            effective_cull_lod_slots(resources::CULL_LOD_MAX as usize, true),
-            resources::CULL_LOD_MAX as usize
-        );
-    }
 
     #[test]
     fn blended_material_pass_instances_are_global_back_to_front() {
