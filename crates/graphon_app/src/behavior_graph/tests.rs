@@ -2821,6 +2821,51 @@ fn world_with_floor_and_character() -> (World, u64) {
     (world, 4242)
 }
 
+/// Bridge test: Behavior sees the actual PhysicsWorld, not an interpolated
+/// render transform or worker snapshot. PrePhysics forces affect the next step.
+#[test]
+fn behavior_physics_bridge_force_at_point_and_masked_raycast() {
+    use crate::behavior_graph::BgHost;
+    use graphon_physics::{BodyKind, BodyParams, ColliderKind};
+
+    let (mut world, vehicle) = world_with_floor_and_character();
+    let physics = world.play_physics.as_mut().expect("Play physics");
+    physics.add_body(
+        vehicle,
+        &BodyParams {
+            kind: BodyKind::Dynamic,
+            collider: ColliderKind::Box,
+            ..Default::default()
+        },
+        glam::Mat4::from_translation(glam::vec3(0.0, 3.0, 0.0)),
+    );
+    let initial = BgHost::physics_body_state(&world, vehicle).unwrap();
+    assert!(initial.mass > 0.0);
+    assert_eq!(initial.linear_velocity, glam::Vec3::ZERO);
+    let point = initial.position + glam::Vec3::X;
+    assert_eq!(BgHost::physics_velocity_at_point(&world, vehicle, point), Some(glam::Vec3::ZERO));
+    assert!(!BgHost::physics_apply_force(&mut world, 100, glam::Vec3::Y));
+    assert!(!BgHost::physics_apply_force_at_point(&mut world, vehicle, glam::Vec3::NAN, point));
+    assert!(BgHost::physics_apply_force_at_point(
+        &mut world, vehicle, glam::Vec3::Y * 180.0, point,
+    ));
+    world.play_physics_step(1.0 / 60.0);
+    let after = BgHost::physics_body_state(&world, vehicle).unwrap();
+    assert!(after.linear_velocity.y > 0.0 && after.angular_velocity.z > 0.0);
+    assert!(BgHost::physics_velocity_at_point(&world, vehicle, point).unwrap().y
+        > after.linear_velocity.y);
+
+    let hit = BgHost::physics_raycast(
+        &mut world, glam::vec3(5.0, 4.0, 0.0), glam::Vec3::NEG_Y,
+        10.0, u16::MAX, vehicle,
+    ).expect("floor under vehicle");
+    assert_eq!(hit.target, 100, "exclude body and hit only ground");
+    assert!((hit.point.y - 0.0).abs() < 0.05);
+    assert!(BgHost::physics_raycast(
+        &mut world, glam::Vec3::ZERO, glam::Vec3::ZERO, 10.0, u16::MAX, vehicle,
+    ).is_none());
+}
+
 /// Regression: a pushing character transfers a horizontal impulse to a
 /// dynamic body; collision-only movement leaves its velocity unchanged.
 #[test]
