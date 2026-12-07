@@ -216,6 +216,36 @@ impl PhysicsWorldJolt {
             .iter()
             .map(|v| Vec3::new(v[0] * scale.x, v[1] * scale.y, v[2] * scale.z))
             .collect();
+        // Dynamic concave meshes с десятками тысяч треугольников
+        // непригодны для real-time narrow phase. Вместо построения
+        // дорогого движущегося BVH используем консервативный AABB
+        // compound: содержит исходную геометрию, но заполняет пустоты.
+        // Для точной формы автор должен использовать baked COLS.
+        const DYNAMIC_MESH_VERT_LIMIT: usize = 50_000;
+        const DYNAMIC_MESH_TRI_LIMIT: usize = 75_000;
+        if params.kind == BodyKind::Dynamic
+            && !scaled.is_empty()
+            && (scaled.len() > DYNAMIC_MESH_VERT_LIMIT
+                || indices.len() > DYNAMIC_MESH_TRI_LIMIT)
+        {
+            let mut bounds = graphon_jolt::Aabb::invalid();
+            for &p in &scaled {
+                bounds.include_point(p);
+            }
+            let child = CompoundChild {
+                rotation: Quat::IDENTITY,
+                translation: bounds.center(),
+                shape: Shape::Box {
+                    half: bounds.half_extents().max(Vec3::splat(1e-3)),
+                },
+            };
+            log::warn!(
+                "физика: dynamic trimesh {} вершин / {} треугольников превышает лимит;                  применён консервативный AABB collider (для точности используйте COLS)",
+                scaled.len(), indices.len()
+            );
+            self.insert(id, params, transform, Shape::Compound { children: vec![child] });
+            return;
+        }
         let tris: Vec<[u32; 3]> = indices.to_vec();
         let shape = Shape::Mesh {
             mesh: Arc::new(TriMesh::new(scaled, tris)),
