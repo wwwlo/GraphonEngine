@@ -1474,7 +1474,6 @@ pub struct World {
     pub(crate) nav_executor: crate::background::BackgroundExecutor,
     /// Поколение Play-сессии. Ответ старой сессии никогда не попадёт в новую.
     pub(crate) nav_epoch: u64,
-    pub(crate) nav_scratch: crate::nav::NavPathScratch,
     pub nav_path_budget: usize,
     /// Число A* задач, отправленных worker'ам в текущем render frame.
     pub nav_paths_processed: usize,
