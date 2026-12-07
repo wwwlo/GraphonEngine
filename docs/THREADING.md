@@ -157,9 +157,11 @@ Behavior больше не передаёт `&mut World` worker-потокам. 
   результат применяется только owner-thread. `nav_epoch` отбрасывает ответы
   прошлой Play-сессии, а TTL готового пути остаётся совместим с AI LOD.
 - `BgRuntime::perf` хранит ticks/last/avg/max CPU time и число шагов.
+  Behavior Debug показывает эти значения для выбранного runtime-инстанса.
   Настройки редактора → **Behavior Runtime** показывают worker count,
-  parallel/serial jobs, batches, nav queue/in-flight и позволяют A/B отключить
-  MT/async navigation. `GRAPHON_BEHAVIOR_MT=0` — serial fallback;
+  parallel/serial jobs, batches, parallel/serial wall-time и nav queue/in-flight,
+  а также позволяют A/B отключить MT/async navigation.
+  `GRAPHON_BEHAVIOR_MT=0` — serial fallback;
   `GRAPHON_BEHAVIOR_THREADS=N` задаёт worker count до 32.
 
 По умолчанию CPU-бюджет не oversubscribe-ит машину: один логический CPU
