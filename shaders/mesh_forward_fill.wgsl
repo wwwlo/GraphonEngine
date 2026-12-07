@@ -151,6 +151,21 @@ struct ForwardFillOut {
     @location(5) mask: vec4u,
 };
 
+// Stable conservative coverage for Two-Phase MAX Hi-Z. Hashed alpha
+// contributes only where coverage is fully opaque for every stochastic phase.
+fn occlusion_alpha_cut(object: Object, coverage: f32) {
+    if (object.params3.w <= 0.0) {
+        return;
+    }
+    if (object.params6.y > 0.5) {
+        if (coverage < 1.0) {
+            discard;
+        }
+    } else if (coverage < object.params3.w) {
+        discard;
+    }
+}
+
 @fragment
 fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> ForwardFillOut {
     let object = instances[in.obj];
