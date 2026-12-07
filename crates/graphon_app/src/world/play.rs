@@ -29,11 +29,13 @@ struct BgLocalJob {
     input: crate::input::InputState,
     events: Vec<crate::behavior_graph::BgEvent>,
     trace: bool,
+    snapshot: Option<std::sync::Arc<crate::behavior_graph::BgWorldSnapshot>>,
 }
 
 struct BgLocalJobResult {
     entry: PlayBg,
     violation: Option<&'static str>,
+    commands: Vec<crate::behavior_graph::BgCommand>,
     panicked: bool,
 }
 
@@ -47,8 +49,8 @@ impl BgLocalJob {
             input,
             events,
             trace,
+            snapshot,
         } = self;
-        let mut host = crate::behavior_graph::BgLocalHost::default();
         let plan = std::sync::Arc::clone(&entry.plan);
         let frame = crate::behavior_graph::BgFrame {
             dt,
@@ -60,13 +62,27 @@ impl BgLocalJob {
             // Breakpoints всегда оставляют граф на serial path.
             debug: None,
         };
-        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::behavior_graph::tick(&mut host, entity, &plan, &mut entry.rt, &frame);
-        }))
-        .is_err();
+        let (panicked, violation, commands) = if let Some(snapshot) = snapshot {
+            let mut host = crate::behavior_graph::BgSnapshotHost::new(snapshot);
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::behavior_graph::tick(&mut host, entity, &plan, &mut entry.rt, &frame);
+            }))
+            .is_err();
+            let violation = host.violation();
+            let commands = host.into_commands();
+            (panicked, violation, commands)
+        } else {
+            let mut host = crate::behavior_graph::BgLocalHost::default();
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::behavior_graph::tick(&mut host, entity, &plan, &mut entry.rt, &frame);
+            }))
+            .is_err();
+            (panicked, host.violation(), Vec::new())
+        };
         BgLocalJobResult {
             entry,
-            violation: host.violation(),
+            violation,
+            commands,
             panicked,
         }
     }
