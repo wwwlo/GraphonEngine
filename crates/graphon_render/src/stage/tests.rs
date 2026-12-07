@@ -1956,9 +1956,10 @@ mod skin_history_tests {
 
     fn skinned_snapshot() -> crate::snapshot::RenderSnapshot {
         let mut meshes = MeshLibrary::procedural();
+        let cpu = crate::mesh::cube();
         let skin = SkinAsset {
-            joints: Vec::new(),
-            weights: Vec::new(),
+            joints: vec![[0; 4]; cpu.vertices.len()],
+            weights: vec![[1.0, 0.0, 0.0, 0.0]; cpu.vertices.len()],
             skeleton: Arc::new(Skeleton {
                 name: "test".into(),
                 parents: vec![-1],
@@ -1972,10 +1973,41 @@ mod skin_history_tests {
             sections: Vec::new(),
             clip_tags: Vec::new(),
         };
-        let mesh = meshes.push_skinned("skinned".into(), crate::mesh::cube(), skin);
+        let mesh = meshes.push_skinned("skinned".into(), cpu, skin);
         let mut snapshot = snap_with(Arc::new(meshes), mesh, Mat4::IDENTITY);
         snapshot.instances[0].object_id = 77;
         snapshot
+    }
+
+    #[test]
+    fn current_skin_bounds_follow_pose_and_cover_morph_expansion() {
+        let mut snapshot = skinned_snapshot();
+        let pose = Mat4::from_translation(Vec3::new(8.0, 2.0, -3.0));
+        snapshot.skin_palette = vec![pose];
+        let inst = &snapshot.instances[0];
+        let asset = snapshot.meshes.asset(inst.mesh);
+        let b = super::super::frame_data::skinned_world_sphere(
+            asset,
+            inst,
+            &snapshot.skin_palette,
+            0.5,
+            0.25,
+        )
+        .expect("valid pose");
+        let center = Vec3::new(b[0], b[1], b[2]);
+        let lo = Vec3::from(asset.aabb_min) - Vec3::splat(0.5);
+        let hi = Vec3::from(asset.aabb_max) + Vec3::splat(0.5);
+        for corner in 0..8 {
+            let p = Vec3::new(
+                if corner & 1 == 0 { lo.x } else { hi.x },
+                if corner & 2 == 0 { lo.y } else { hi.y },
+                if corner & 4 == 0 { lo.z } else { hi.z },
+            );
+            assert!((pose.transform_point3(p) - center).length() + 0.25 <= b[3] + 1e-4);
+        }
+        assert!(
+            super::super::frame_data::skinned_world_sphere(asset, inst, &[], 0.0, 0.0).is_none()
+        );
     }
 
     #[test]
