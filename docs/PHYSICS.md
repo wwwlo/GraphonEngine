@@ -266,6 +266,9 @@ phase (от 32 пар) и солвер по островам. Результат
   нулевую толщину; используется и при sweep по mesh.
 - `shape_cast_dynamic` — такой же sweep, но только по динамическим
   телам, полезен для virtual-character pushing.
+- `QueryFilter` — общий фильтр: layer mask, исключённое тело, сенсоры,
+  типы движения (static/dynamic/kinematic), применяется в
+  `overlap_*_filtered` и `shape_cast_filtered`.
 - `move_capsule*` и `can_resize_capsule` — **чистые** запросы:
   они не изменяют физический мир.
 
@@ -534,9 +537,10 @@ cargo run -p graphon_jolt --example bench
 - Нет отдельного BVH внутри плоского Compound из сотен дочерних форм:
   итеративный обход обеспечивает корректность, а large compound
   scalability требует иерархической оптимизации.
-- `QueryFilter` пока представлен параметрами mask, exclude,
-  include_sensors и отдельным `shape_cast_dynamic`, а не единым
-  объектом фильтра всех типов запроса.
+- Единый `QueryFilter` задаёт mask/exclude/include_sensors и выбор
+  static/dynamic/kinematic в методах `overlap_aabb_filtered`,
+  `overlap_shape_filtered`, `shape_cast_filtered`; старые
+  сигнатуры оставлены совместимыми через default wrapper.
 
 ## Инварианты
 
