@@ -105636,13 +105636,13 @@ nodes:
     - 90.83539
     - -1.0129855
     - -39.53806
-    rot_x: 0.10769897
-    rot_y: 0.011538342
+    rot_x: 0.10769898
+    rot_y: 0.011538343
     rot_z: 0.21325335
     scale:
     - 1.0
     - 1.0
-    - 0.9999966
+    - 0.99999654
   mesh:
     source:
       path: procedural:cube
@@ -105693,3 +105693,15 @@ nodes:
     - 0.001214108
     - 0.001214108
     density: 0.605
+- id: 6738185732403685812
+  name: Проба отражений 1
+  kind: reflection_probe
+  transform:
+    pos:
+    - 100.14137
+    - 2.0097432
+    - -36.27645
+  reflection_probe:
+    radius: 200.0
+    mode: baked
+    baked_rel: probes/Тест_терраина__меш-тайлы___Проба_отражений_1.gecube

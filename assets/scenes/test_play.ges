@@ -783,7 +783,8 @@ nodes:
   physics:
     body: kinematic
     collider: capsule
-    mass: 0.01
+    mass: 25.1
+    friction: 0.0
   behavior_graph:
   - uid: 14818318930590016259
     path: behaviors/fps_controller.geb
