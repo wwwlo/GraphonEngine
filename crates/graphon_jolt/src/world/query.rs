@@ -300,6 +300,40 @@ fn cast_convex_against_support(
     None
 }
 
+/// Сфера против треугольника: точное расстояние до плоскости,
+/// рёбер и вершин. Стабильнее GJK для треугольника нулевой толщины.
+fn cast_sphere_triangle(
+    origin: Vec3,
+    radius: f32,
+    displacement: Vec3,
+    triangle: [Vec3; 3],
+) -> Option<(f32, Vec3, Vec3)> {
+    if radius <= 0.0 { return None; }
+    const SLOP: f32 = 1e-4;
+    let mut t = 0.0_f32;
+    for _ in 0..64 {
+        let center = origin + displacement * t;
+        let closest = crate::mesh::closest_point_triangle(
+            center, triangle[0], triangle[1], triangle[2],
+        );
+        let offset = closest - center;
+        let dist = offset.length();
+        let normal = if dist > 1e-8 {
+            offset / dist
+        } else {
+            displacement.normalize_or_zero()
+        };
+        if dist <= radius + SLOP {
+            return Some((t, normal, center + normal * radius));
+        }
+        let closing = displacement.dot(normal);
+        if closing <= 1e-8 { return None; }
+        t += ((dist - radius - SLOP) / closing).max(1e-6);
+        if t > 1.0 { return None; }
+    }
+    None
+}
+
 impl PhysicsSystem {
     /// Непрерывное перемещение одной выпуклой формы через физический
     /// мир. Возвращает первый контакт, в том числе с triangle mesh и
@@ -384,13 +418,13 @@ impl PhysicsSystem {
                                 }
                                 best
                             };
-                            consider(cast_convex_against_support(
-                                moving,
-                                from,
-                                rotation,
-                                displacement,
-                                &support,
-                            ));
+                            consider(if let Shape::Sphere { radius } = moving {
+                                cast_sphere_triangle(from, *radius, displacement, world_tri)
+                            } else {
+                                cast_convex_against_support(
+                                    moving, from, rotation, displacement, &support,
+                                )
+                            });
                             true
                         });
                     }
