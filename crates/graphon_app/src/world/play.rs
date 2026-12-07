@@ -2061,6 +2061,7 @@ impl World {
         let input = self.play_fixed_input_state.clone();
         let mut events = Vec::new();
         let mut bg_events = std::mem::take(&mut self.play_fixed_events);
+        self.behavior_fixed_active = true;
         let matched = self.play_bg_run_schedule(
             crate::behavior_graph::BgSchedule::Fixed,
             None,
@@ -2070,6 +2071,7 @@ impl World {
             &mut events,
             &mut bg_events,
         );
+        self.behavior_fixed_active = false;
         if matched {
             self.play_fixed_input_state.end_frame();
         }
@@ -2458,7 +2460,8 @@ impl World {
                         path_ready = true;
                     }
                 }
-                if entry.tick_accum + 1e-6 < tick_interval && !path_ready {
+                if entry.tick_accum + 1e-6 < tick_interval
+                    && !path_ready && !entry.rt.async_ready(play_time) {
                     // Шину кадра отдадим в конце прохода: события более
                     // поздних графов тоже должны попасть в очередь.
                     entry.skipped_frame = true;
@@ -2825,6 +2828,9 @@ impl World {
         // бесконечно: следующий реальный fixed-тик получит свежую шину.
         if self.play_physics.is_none() {
             self.play_fixed_events.clear();
+        }
+        if let Some(executor) = &self.behavior_async_executor {
+            let _ = executor.drain_ready();
         }
         self.process_nav_requests();
         self.play_time_s += dt;
