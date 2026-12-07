@@ -30,6 +30,30 @@ pub struct TriMesh {
     leaf_tris: Vec<u32>,
 }
 
+// В snapshot пишем только исходную геометрию: BVH должен
+// перестраиваться, иначе кэш может зависеть от версии алгоритма.
+impl serde::Serialize for TriMesh {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(&(&self.vertices, &self.triangles), serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for TriMesh {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (vertices, triangles): (Vec<Vec3>, Vec<[u32; 3]>) =
+            serde::Deserialize::deserialize(deserializer)?;
+        if vertices.len() > 2_000_000 || triangles.len() > 4_000_000 {
+            return Err(serde::de::Error::custom("snapshot mesh exceeds vertex/triangle limit"));
+        }
+        if vertices.iter().any(|v| !v.is_finite())
+            || triangles.iter().flatten().any(|&i| i as usize >= vertices.len())
+        {
+            return Err(serde::de::Error::custom("snapshot mesh has nonfinite vertices or invalid indices"));
+        }
+        Ok(Self::new(vertices, triangles))
+    }
+}
+
 impl TriMesh {
     /// Построить сетку и BVH. Пустая/невалидная сетка — пустое дерево
     /// (ни с чем не коллизится, не паникует — как болванка rapier-версии).
