@@ -147,7 +147,7 @@ impl PhysicsWorldJolt {
             },
             // Пустая оболочка-болванка (как у Mesh): данные — через
             // add_body_hull.
-            ColliderKind::Hull => Shape::Hull { points: Vec::new() },
+            ColliderKind::Hull => Shape::hull(Vec::new()),
         }
     }
 
@@ -247,7 +247,7 @@ impl PhysicsWorldJolt {
             .iter()
             .map(|v| Vec3::new(v[0] * scale.x, v[1] * scale.y, v[2] * scale.z))
             .collect();
-        let shape = Shape::Hull { points };
+        let shape = Shape::hull(points);
         self.insert(id, params, transform, shape);
     }
 
@@ -310,7 +310,7 @@ impl PhysicsWorldJolt {
                     children.push(CompoundChild {
                         rotation: Quat::IDENTITY,
                         translation: Vec3::ZERO,
-                        shape: Shape::Hull { points: scaled },
+                        shape: Shape::hull(scaled),
                     });
                 }
             }
