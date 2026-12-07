@@ -1451,8 +1451,16 @@ pub struct World {
     /// Параллельное исполнение только явно LOCAL-планов. Переключатель
     /// runtime: serial fallback всегда остаётся доступен.
     pub behavior_multithreading: bool,
+    /// 0 = Auto, иначе целевое число persistent Behavior workers.
+    pub behavior_worker_threads: usize,
     pub(crate) behavior_executor: crate::background::BatchExecutor,
-    /// Диагностика последнего behavior-прохода.
+    /// A* pathfinding через background pool; false оставляет диагностический
+    /// синхронный fallback с тем же per-frame budget.
+    pub behavior_async_navigation: bool,
+    /// Целевой бюджет фоновой AI/Behavior работы для будущего adaptive
+    /// scheduler; уже отображается/сохраняется в runtime UI.
+    pub behavior_background_budget_ms: f32,
+    /// Диагностика Play-сессии.
     pub behavior_parallel_jobs: usize,
     pub behavior_parallel_batches: usize,
     pub behavior_serial_jobs: usize,
