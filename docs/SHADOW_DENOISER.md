@@ -725,3 +725,16 @@ available for full spatial reconstruction only. The stable shader validates
 visible mask and depth before averaging and never feeds resolved output back.
 Use GRAPHON_DITHER_STABLE_SMOKE=1 for the stable regression, and
 GRAPHON_DITHER_PERF=1 GRAPHON_DITHER_FAST_PERF=1 for comparison.
+
+Stable resolve benchmark (224cb3a, RTX 4070 Ti Vulkan, 8 warmup + 16 samples):
+
+| Resolution | Full replay, 3 iterations | Stable resolve | Full / stable frame wall time |
+|---|---:|---:|---:|
+| 1280x720 | 0.5674 ms | 0.0469 ms | 15.1886 / 11.6512 ms |
+| 1920x1080 | 1.0654 ms | 0.1317 ms | 71.1658 / 70.2985 ms |
+
+Timed GPU pass sums are not equivalent to total frame time. Wall times are
+variable; these results do not guarantee the same FPS improvement in a
+production scene. Stable mode passed four static frames in both Forward and
+Deferred with zero mask changes, exact raw history copies and two-sample mean
+checks. Full coverage and complementary phase regressions also passed.
