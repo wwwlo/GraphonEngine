@@ -1,8 +1,6 @@
 //! impl PhysicsSystem: шаг физики (step_impl), параллельный солвер островов, CCD, события контактов, сон (этап R11: механический вынос из world.rs без изменения логики).
 use super::*;
 
-type WarmStartPoint = (u32, u32, Vec3, Vec3, Vec3, Vec3, f32, f32, f32);
-
 impl PhysicsSystem {
     pub fn new(gravity: Vec3) -> Self {
         Self {
@@ -1178,33 +1176,18 @@ impl PhysicsSystem {
         joint_idx: &[usize],
         dt: f32,
     ) {
-        // Warm start: применяем накопленные импульсы к скоростям.
+        // Warm start без Vec на каждый contact: входные данные лежат
+        // в &contacts, скорости меняются в отдельном срезе bodies.
         for &ci in contact_idx {
-            let points: Vec<WarmStartPoint> = contacts[ci]
-                .points
-                .iter()
-                .map(|p| {
-                    (
-                        contacts[ci].body_a,
-                        contacts[ci].body_b,
-                        p.r_a,
-                        p.r_b,
-                        p.normal,
-                        p.t1,
-                        p.acc_n,
-                        p.acc_t1,
-                        p.acc_t2,
-                    )
-                })
-                .collect();
-            for (ba, bb, r_a, r_b, n, t1, acc_n, acc_t1, acc_t2) in points {
-                let t2 = n.cross(t1).normalize_or_zero();
-                let (a, b) = two_mut(&mut self.bodies, ba, bb);
-                apply_impulse(a, -(n * acc_n), r_a);
-                apply_impulse(b, n * acc_n, r_b);
-                let jt = t1 * acc_t1 + t2 * acc_t2;
-                apply_impulse(a, -jt, r_a);
-                apply_impulse(b, jt, r_b);
+            let c = &contacts[ci];
+            for p in &c.points {
+                let t2 = p.normal.cross(p.t1).normalize_or_zero();
+                let (a, b) = two_mut(&mut self.bodies, c.body_a, c.body_b);
+                apply_impulse(a, -(p.normal * p.acc_n), p.r_a);
+                apply_impulse(b, p.normal * p.acc_n, p.r_b);
+                let jt = p.t1 * p.acc_t1 + t2 * p.acc_t2;
+                apply_impulse(a, -jt, p.r_a);
+                apply_impulse(b, jt, p.r_b);
             }
         }
         for &ji in joint_idx {
@@ -1231,26 +1214,17 @@ impl PhysicsSystem {
         joints: &mut [JointData],
         dt: f32,
     ) {
-        // Warm start: применяем накопленные импульсы к скоростям.
+        // Тот же порядок импульсов, что и последовательный солвер;
+        // heap allocation для временных копий контактных точек не нужен.
         for c in contacts.iter() {
-            let points: Vec<WarmStartPoint> = c
-                .points
-                .iter()
-                .map(|p| {
-                    (
-                        c.body_a, c.body_b, p.r_a, p.r_b, p.normal, p.t1, p.acc_n, p.acc_t1,
-                        p.acc_t2,
-                    )
-                })
-                .collect();
-            for (ba, bb, r_a, r_b, n, t1, acc_n, acc_t1, acc_t2) in points {
-                let t2 = n.cross(t1).normalize_or_zero();
-                let (a, b) = two_mut(bodies, ba, bb);
-                apply_impulse(a, -(n * acc_n), r_a);
-                apply_impulse(b, n * acc_n, r_b);
-                let jt = t1 * acc_t1 + t2 * acc_t2;
-                apply_impulse(a, -jt, r_a);
-                apply_impulse(b, jt, r_b);
+            for p in &c.points {
+                let t2 = p.normal.cross(p.t1).normalize_or_zero();
+                let (a, b) = two_mut(bodies, c.body_a, c.body_b);
+                apply_impulse(a, -(p.normal * p.acc_n), p.r_a);
+                apply_impulse(b, p.normal * p.acc_n, p.r_b);
+                let jt = p.t1 * p.acc_t1 + t2 * p.acc_t2;
+                apply_impulse(a, -jt, p.r_a);
+                apply_impulse(b, jt, p.r_b);
             }
         }
         for j in joints.iter() {
