@@ -257,7 +257,7 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
     // нет — принятое ограничение, SG вне скоупа фичи). Гейт has_fade: без
     // fade-материалов копия не снимается и полный проход не нужен (prepass
     // остаётся дешёвым GPU-region-only).
-    if !late && (early || ctx.snapshot.has_fade || shadow_depth_fade) {
+    if early || ctx.snapshot.has_fade || shadow_depth_fade {
         // Forward uses a separate fill template; only default sections have
         // a matching early pipeline. Unsupported variants stay in GBuffer.
         for (gd, is_forward) in ctx
@@ -326,17 +326,13 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
                 pass.set_bind_group(
                     1,
                     ctx.resources.geometry_sg(),
-                    &[gd.byte_offset, gd.params_offset],
+                    &[ctx.resources.camera_graph_offset(gd.byte_offset, late), gd.params_offset],
                 );
                 pass.set_bind_group(2, ctx.resources.fade_group(), &[]);
             } else {
-                pass.set_bind_group(1, geometry, &[gd.byte_offset]);
+                pass.set_bind_group(1, geometry, &[ctx.resources.camera_graph_offset(gd.byte_offset, late)]);
             }
-            pass.draw_indexed(
-                gd.first_index..gd.first_index + gd.index_count,
-                0,
-                0..gd.count,
-            );
+            ctx.resources.draw_camera_graph(&mut pass, gd, late);
         }
     }
     drop(pass);
@@ -691,21 +687,17 @@ fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
             pass.set_bind_group(
                 2,
                 ctx.resources.geometry_sg(),
-                &[gd.byte_offset, gd.params_offset],
+                &[ctx.resources.camera_graph_offset(gd.byte_offset, false), gd.params_offset],
             );
         } else {
-            pass.set_bind_group(1, geometry, &[gd.byte_offset]);
+            pass.set_bind_group(1, geometry, &[ctx.resources.camera_graph_offset(gd.byte_offset, false)]);
             // Дефолтный fill собран на [frame, geometry, fade] (fs_gbuffer
             // сэмплирует fade_depth): группу 2 биндим КАЖДУЮ дефолтную
             // итерацию — live_sg выше оставляет на группе 2 geometry_sg
             // (несовместимый лейаут, та же ловушка, что у группы 1).
             pass.set_bind_group(2, ctx.resources.fade_group(), &[]);
         }
-        pass.draw_indexed(
-            gd.first_index..gd.first_index + gd.index_count,
-            0,
-            0..gd.count,
-        );
+        ctx.resources.draw_camera_graph(&mut pass, gd, false);
     }
 
     // Шейдер-графы (SG2) и секции мешей (41c): инстансы, которые кулл
@@ -802,13 +794,13 @@ fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
             pass.set_bind_group(
                 1,
                 ctx.resources.geometry_sg(),
-                &[gd.byte_offset, gd.params_offset],
+                &[ctx.resources.camera_graph_offset(gd.byte_offset, false), gd.params_offset],
             );
             // SG gbuffer-пайплайн собран на [frame, geometry_sg, fade]:
             // шаблон mesh.wgsl сэмплирует fade_depth (mesh blend).
             pass.set_bind_group(2, ctx.resources.fade_group(), &[]);
         } else {
-            pass.set_bind_group(1, geometry, &[gd.byte_offset]);
+            pass.set_bind_group(1, geometry, &[ctx.resources.camera_graph_offset(gd.byte_offset, false)]);
             // Группа 2 (fade) — дефолтный gbuffer-пайплайн собран на
             // [frame, geometry, fade]; после live_sg forward-цикла выше на
             // группе 2 могла остаться geometry_sg — перебиваем каждый раз.
@@ -816,11 +808,7 @@ fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
         }
         // Диапазон (секция, уровень) посчитан в GraphDraw (49e) —
         // абсолютный по объединённому буферу уровней.
-        pass.draw_indexed(
-            gd.first_index..gd.first_index + gd.index_count,
-            0,
-            0..gd.count,
-        );
+        ctx.resources.draw_camera_graph(&mut pass, gd, false);
     }
 }
 

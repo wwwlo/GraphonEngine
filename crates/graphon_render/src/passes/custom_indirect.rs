@@ -132,14 +132,10 @@ pub fn run(ctx: &mut FrameContext) {
         pass.set_bind_group(
             1,
             ctx.resources.geometry_sg(),
-            &[gd.byte_offset, gd.params_offset],
+            &[ctx.resources.camera_graph_offset(gd.byte_offset, false), gd.params_offset],
         );
         pass.set_bind_group(2, ctx.resources.fade_group(), &[]);
         pass.set_bind_group(3, ctx.resources.sg_screen_indirect_group(parity), &[]);
-        pass.draw_indexed(
-            gd.first_index..gd.first_index + gd.index_count,
-            0,
-            0..gd.count,
-        );
+        ctx.resources.draw_camera_graph(&mut pass, gd, false);
     }
 }

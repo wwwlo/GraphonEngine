@@ -221,8 +221,8 @@ fn cs_cull_early(@builtin(global_invocation_id) gid: vec3u) {
     }
     begin_visibility(i, phase, capacity);
     let two_phase = atomicLoad(&cull[phase + 8u]) != 0u;
-    // CPU-only buckets must fail open until their late draw path exists.
-    let safe = !two_phase || instances[i].params2.z < 0.5;
+    var safe = true;
+    if (two_phase) { safe = atomicLoad(&cull[phase + PHASE_HEADER + 5u * capacity + i]) != 0u; }
     let bounds = instances[i].bounds;
     let center = bounds.xyz;
     let radius = bounds.w;
@@ -360,4 +360,43 @@ fn cs_cull_late(@builtin(global_invocation_id) gid: vec3u) {
     let forward = !transparent && instances[i].params6.x > 0.5;
     append_visible(i, mesh_count, mesh, transparent, forward, ARGS_BASE);
     append_visible(i, mesh_count, mesh, transparent, forward, atomicLoad(&cull[phase + 9u]));
+}
+
+ // One invocation per material bucket. Stable compaction preserves the
+ // order of transparent instances. Only camera lists are written.
+fn compact_graph(slot: u32, final_pass: bool) {
+    let phase = atomicLoad(&cull[3]);
+    let cap = atomicLoad(&cull[2]);
+    if (slot >= atomicLoad(&cull[phase + 12u])) { return; }
+    let at = atomicLoad(&cull[phase + 10u]) + slot * ARGS_STRIDE;
+    let late_at = atomicLoad(&cull[phase + 11u]) + slot * ARGS_STRIDE;
+    let source = atomicLoad(&cull[at + 5u]);
+    let n = atomicLoad(&cull[at + 6u]);
+    let dest = atomicLoad(&cull[at + 7u]);
+    let late_dest = atomicLoad(&cull[late_at + 7u]);
+    var count = 0u;
+    var late_count = 0u;
+    for (var j = 0u; j < n; j += 1u) {
+        let i = atomicLoad(&cull[source + j]);
+        if (i >= atomicLoad(&cull[1])) { continue; }
+        let state = atomicLoad(&cull[phase + PHASE_HEADER + 2u * cap + i]);
+        if (state == EARLY_VISIBLE || (final_pass && state == LATE_VISIBLE)) {
+            atomicStore(&cull[dest + count], i);
+            count += 1u;
+        }
+        if (final_pass && state == LATE_VISIBLE) {
+            atomicStore(&cull[late_dest + late_count], i);
+            late_count += 1u;
+        }
+    }
+    atomicStore(&cull[at + 1u], count);
+    atomicStore(&cull[late_at + 1u], late_count);
+}
+@compute @workgroup_size(64)
+fn cs_graph_early(@builtin(global_invocation_id) gid: vec3u) {
+    compact_graph(gid.x, false);
+}
+@compute @workgroup_size(64)
+fn cs_graph_final(@builtin(global_invocation_id) gid: vec3u) {
+    compact_graph(gid.x, true);
 }

@@ -17,6 +17,8 @@ pub(crate) struct TracePipelines {
     pub(crate) pt_post_pipeline: ComputePipeline,
     pub(crate) cull_pipeline: ComputePipeline,
     pub(crate) cull_late_pipeline: ComputePipeline,
+    pub(crate) graph_early_pipeline: ComputePipeline,
+    pub(crate) graph_final_pipeline: ComputePipeline,
     pub(crate) shadow_cull_pipeline: ComputePipeline,
 }
 
@@ -267,6 +269,16 @@ impl TracePipelines {
             cache: None,
         });
 
+        let make_graph = |entry| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(entry),
+            layout: Some(&pipeline_layout(device, &[Some(&bgl_frame_compute), Some(&bgl_cull_compute)])),
+            module: &cull_shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let graph_early_pipeline = make_graph("cs_graph_early");
+        let graph_final_pipeline = make_graph("cs_graph_final");
         // Отсев кастеров теней (38c): та же атомарная компакция, что cs_cull,
         // но по объёмам теней (каскады CSM, с 38d грани точечных) и с фильтром
         // cast_shadows (38a, params2.w).
@@ -294,6 +306,8 @@ impl TracePipelines {
             pt_post_pipeline,
             cull_pipeline,
             cull_late_pipeline,
+            graph_early_pipeline,
+            graph_final_pipeline,
             shadow_cull_pipeline,
         }
     }

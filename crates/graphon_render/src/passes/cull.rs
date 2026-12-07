@@ -142,8 +142,21 @@ pub fn run(ctx: &mut FrameContext) {
     c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
     c.set_bind_group(1, ctx.resources.cull_group(), &[]);
     c.dispatch_workgroups(instances.div_ceil(CULL_WORKGROUP), 1, 1);
+    drop(c);
+    if ctx.resources.frame_two_phase { compact_graph(ctx, false); }
 }
 
+fn compact_graph(ctx: &mut FrameContext, final_pass: bool) {
+    let stamp = ctx.gpu_stamp_compute(if final_pass { "graph final visibility" } else { "graph early visibility" });
+    let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        label: Some("camera graph compaction"),
+        timestamp_writes: stamp,
+    });
+    pass.set_pipeline(if final_pass { &ctx.resources.graph_final_pipeline } else { &ctx.resources.graph_early_pipeline });
+    pass.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
+    pass.set_bind_group(1, ctx.resources.cull_group(), &[]);
+    pass.dispatch_workgroups((crate::resources::MAX_GRAPH_DRAWS as u32).div_ceil(64), 1, 1);
+}
 pub fn run_late(ctx: &mut FrameContext) {
     if !ctx.resources.frame_two_phase || ctx.snapshot.instances.is_empty() {
         ctx.note_skip("two-phase disabled / empty scene");
@@ -160,6 +173,8 @@ pub fn run_late(ctx: &mut FrameContext) {
     pass.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
     pass.set_bind_group(1, ctx.resources.cull_group(), &[]);
     pass.dispatch_workgroups_indirect(&ctx.resources.late_dispatch_buffer, 0);
+    drop(pass);
+    compact_graph(ctx, true);
 }
 
 #[cfg(test)]
