@@ -2922,7 +2922,9 @@ fn behavior_prephysics_graph_applies_force_before_solver_step() {
         ),
     ];
     graph.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
-    let plan = graph.compile(&bg_registry()).expect("pre-physics graph compiles");
+    let plan = graph
+        .compile(&bg_registry())
+        .expect("pre-physics graph compiles");
     assert_eq!(plan.schedule, crate::behavior_graph::BgSchedule::FixedPre);
     world.play_bg.push_back(crate::world::PlayBg {
         entity: vehicle,
@@ -2933,11 +2935,20 @@ fn behavior_prephysics_graph_applies_force_before_solver_step() {
         pending_events: Vec::new(),
         skipped_frame: false,
     });
-    let y_before = BgHost::physics_body_state(&world, vehicle).unwrap().position.y;
+    let y_before = BgHost::physics_body_state(&world, vehicle)
+        .unwrap()
+        .position
+        .y;
     world.play_physics_step(1.0 / 60.0);
     let state = BgHost::physics_body_state(&world, vehicle).unwrap();
-    assert!(state.linear_velocity.y > 0.0, "PrePhysics force acts in this step");
-    assert!(state.position.y > y_before, "vehicle rises in this solver step");
+    assert!(
+        state.linear_velocity.y > 0.0,
+        "PrePhysics force acts in this step"
+    );
+    assert!(
+        state.position.y > y_before,
+        "vehicle rises in this solver step"
+    );
 }
 
 /// Regression: a pushing character transfers a horizontal impulse to a
