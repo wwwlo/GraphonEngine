@@ -147,6 +147,7 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             .on_hover_text(
                 "Параллельно исполняются только планы с доказанным LOCAL/Read-Only доступом; остальные автоматически остаются serial",
             );
+            ui.small("Deterministic barriers: включены");
 
             let mut worker_target = world.behavior_worker_threads;
             ui.add_enabled_ui(!world.playing, |ui| {
@@ -211,7 +212,6 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                 world.nav_inflight.len(),
                 world.nav_paths_processed
             ));
-            ui.small("Deterministic barriers: включены");
         });
     egui::CollapsingHeader::new("Вьюпорт")
         .id_salt("settings_viewport_section")
