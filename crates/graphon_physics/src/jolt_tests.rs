@@ -78,6 +78,62 @@ fn jolt_runtime_snapshot_replays_same_contact_sequence() {
     }
 }
 
+/// Полный GPSA-снимок на диск и обратно: joints, mesh BVH,
+/// actor-ID mapping, warm-start и contact persistence дают ту же
+/// покадровую траекторию после загрузки в НОВЫЙ мир.
+#[test]
+fn jolt_file_snapshot_roundtrip_restores_exact_trajectory() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(1, &BodyParams::default(), floor(10.0));
+    world.add_body(
+        2, &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+    );
+    world.add_body(
+        3, &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(0.6, 4.0, 0.0)),
+    );
+    world.add_body_mesh(
+        4, &BodyParams::default(),
+        Mat4::from_translation(Vec3::new(-3.0, 0.0, 0.0)),
+        &[
+            [-1.0, 0.0, -1.0], [1.0, 0.0, -1.0], [0.0, 0.0, 1.0],
+        ],
+        &[[0, 1, 2]],
+    );
+    for _ in 0..18 { world.step(DT); }
+    let bytes = world.snapshot().to_bytes().expect("serialize GPSA");
+    assert_eq!(&bytes[..4], b"GPSA");
+    let parsed = crate::jolt_world::PhysicsWorldSnapshot::from_bytes(&bytes)
+        .expect("deserialize GPSA");
+    let mut restored = PhysicsWorldJolt::new(Vec3::ZERO);
+    restored.restore_snapshot(&parsed);
+    assert_eq!(restored.state_hash(), world.state_hash(), "serialized core hash");
+
+    let filename = std::env::temp_dir().join(format!(
+        "graphon_physics_snapshot_{}.gpsa", std::process::id(),
+    ));
+    world.save_snapshot_to_file(&filename).expect("save file");
+    let mut from_file = PhysicsWorldJolt::new(Vec3::ZERO);
+    let load_result = from_file.load_snapshot_from_file(&filename);
+    std::fs::remove_file(&filename).ok();
+    load_result.expect("load snapshot file");
+    assert_eq!(from_file.state_hash(), world.state_hash());
+
+    for frame in 0..90 {
+        world.step(DT);
+        restored.step(DT);
+        from_file.step(DT);
+        let expected = world.state_hash();
+        assert_eq!(restored.state_hash(), expected, "buffer restore frame {frame}");
+        assert_eq!(from_file.state_hash(), expected, "file restore frame {frame}");
+    }
+
+    let mut corrupted = bytes;
+    corrupted[0] = b'X';
+    assert!(crate::jolt_world::PhysicsWorldSnapshot::from_bytes(&corrupted).is_err());
+}
+
 /// Принудительный сон/пробуждение изолированного тела записывается в replay.
 #[test]
 fn jolt_replay_sleep_wake_roundtrip() {
