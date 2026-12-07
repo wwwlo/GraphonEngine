@@ -43,6 +43,10 @@ jobs:
           for mode in old chunk shared auto steal; do
             /tmp/graphon-batch-bench "$mode" 4096 4 128 25 skewed
           done
+          for jobs in 256 4096 16384; do
+            /tmp/graphon-batch-bench paired "$jobs" 4 16 31 uniform
+          done
+          /tmp/graphon-batch-bench paired 4096 4 128 31 skewed
 
   build-and-test:
     runs-on: windows-latest
