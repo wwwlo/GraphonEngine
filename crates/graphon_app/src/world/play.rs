@@ -3686,6 +3686,22 @@ impl World {
         dt: f32,
         settings: &graphon_physics::CharacterSettings,
     ) -> Option<graphon_physics::CharacterMove> {
+        self.bg_move_character_push_ex(id, desired, radius, half_height, dt, settings, 0.0)
+    }
+
+    /// Extended capsule motion with optional impulses against dynamic bodies.
+    /// push_force = 0 preserves collision-only movement for existing callers.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn bg_move_character_push_ex(
+        &mut self,
+        id: u64,
+        desired: Vec3,
+        radius: f32,
+        half_height: f32,
+        dt: f32,
+        settings: &graphon_physics::CharacterSettings,
+        push_force: f32,
+    ) -> Option<graphon_physics::CharacterMove> {
         let pos = self.bg_self_pos(id)?;
         let was_grounded = self.bg_grounded.get(&id).copied().unwrap_or(false);
         let feet = Vec3::new(pos.x, pos.y - half_height - radius + 0.1, pos.z);
@@ -3728,7 +3744,14 @@ impl World {
         }
         let movement = {
             let phys = self.play_physics.as_mut()?;
-            phys.move_character_ex(id, pos, total_desired, radius, half_height, dt, settings)
+            if push_force.is_finite() && push_force > 0.0 {
+                phys.move_character_push_ex(
+                    id, pos, total_desired, radius, half_height, dt, settings, push_force,
+                )
+                .0
+            } else {
+                phys.move_character_ex(id, pos, total_desired, radius, half_height, dt, settings)
+            }
         };
         let ground_entity = self
             .play_physics
