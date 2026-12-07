@@ -123,7 +123,11 @@ fn fs_gi_sh_temporal(in: VsOut) -> TemporalOut {
     let uv = (vec2f(px) + 0.5) / vec2f(full);
     let velocity = textureLoad(g_velocity, px, 0).xy;
     if !all(abs(velocity) < vec2f(4.0)) { return fresh; }
-    let prev_uv = uv - velocity * vec2f(0.5, -0.5);
+    let motion_uv = velocity * vec2f(0.5, -0.5);
+    // Velocity includes the raster projection jitter in both clips. Apply it
+    // once to the SH lattice, not to the rounded full-resolution guide pixel.
+    // The guide pixel is still used for depth prediction below.
+    let prev_uv = (vec2f(p) + 0.5) / vec2f(dims) - motion_uv;
     if !all(prev_uv >= vec2f(0.0)) || !all(prev_uv < vec2f(1.0)) { return fresh; }
 
     // Compare against depth predicted in the PREVIOUS camera, not current
@@ -143,7 +147,9 @@ fn fs_gi_sh_temporal(in: VsOut) -> TemporalOut {
     // the nearest valid quarter-resolution texel makes the SH history jump
     // between unrelated Monte-Carlo estimates as the camera moves. Blend
     // compatible texels while rejecting disocclusions at every tap.
-    let sample_pos = prev_uv * vec2f(dims) - 0.5;
+    // Integer center at zero motion, including odd render dimensions. Avoid
+    // a UV round trip and its floating-point residual at stationary pixels.
+    let sample_pos = vec2f(p) - motion_uv * vec2f(dims);
     let base = vec2i(floor(sample_pos));
     let fraction = fract(sample_pos);
     var history_l00_sum = vec4f(0.0);
@@ -193,12 +199,17 @@ fn fs_gi_sh_temporal(in: VsOut) -> TemporalOut {
     let energy_scale = history_energy_scale(p, dims, full, depth, normal, mask, current, previous);
     // Adapt the effective history length to motion and radiance changes.
     // Small camera motion still accumulates; rapid motion forgets faster.
-    let speed = length(velocity * 0.5 * vec2f(dims));
+    let speed = length(motion_uv * vec2f(dims));
     // Per-pixel geometry rejection already guards disocclusions; retain more
     // validated history during forward/backward camera motion to avoid
     // collapsing a quarter-resolution 1-ray estimate to just a few samples.
     let motion_cap = max(fresh_count + 1.0, SH_HISTORY_MAX / (1.0 + 0.12 * speed));
-    let retained = min(previous.l00.a, motion_cap - fresh_count) * energy_scale;
+    // Repeated fractional resampling diffuses history. Bound its lifetime
+    // by the fractional footprint (zero for exact lattice translations).
+    let fractional = 4.0 * fraction * (1.0 - fraction);
+    let resample_cap = max(fresh_count + 1.0,
+        SH_HISTORY_MAX / (1.0 + 1.5 * max(fractional.x, fractional.y)));
+    let retained = min(previous.l00.a, min(motion_cap, resample_cap) - fresh_count) * energy_scale;
     let count = min(SH_HISTORY_MAX, fresh_count + retained);
     let weight = fresh_count / count;
     var history = gi_sh_unpack(previous);
