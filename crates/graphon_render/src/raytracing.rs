@@ -529,7 +529,7 @@ fn morph_source(
 
 /// A positive weighted skinning blend lies in the union of each joint's
 /// transformed source bounds (scaled by the actual weight sum).
-fn skin_bounds(
+pub(crate) fn skin_bounds(
     cpu: &CpuMesh,
     skin: &crate::mesh::SkinAsset,
     palette: &[glam::Mat4],
@@ -720,7 +720,7 @@ fn chosen_lod(asset: &crate::mesh::MeshAsset, inst: &crate::snapshot::InstanceSn
         .min(asset.lod_count() - 1)
 }
 
-fn world_bounds(model: glam::Mat4, lo: Vec3, hi: Vec3) -> Option<(Vec3, Vec3)> {
+pub(crate) fn world_bounds(model: glam::Mat4, lo: Vec3, hi: Vec3) -> Option<(Vec3, Vec3)> {
     let center = model.transform_point3((lo + hi) * 0.5);
     let extent = (hi - lo) * 0.5;
     let radius = model.x_axis.truncate().abs() * extent.x
