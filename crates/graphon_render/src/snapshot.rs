@@ -394,7 +394,10 @@ pub const SHADOW_CASCADE_MAX: u32 = 4096;
 /// метрах от камеры; каскад N≥1 заканчивается splits[N−1], последний —
 /// max_distance (как «Last Border» Unity).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "ShadowSettingsWire")]
 pub struct ShadowSettings {
+    #[serde(default, skip_serializing_if = "DitheringSettings::is_default")]
+    pub dithering: DitheringSettings,
     #[serde(default, skip_serializing_if = "ShadowDenoiserSettings::is_default")]
     pub denoiser: ShadowDenoiserSettings,
     /// Экранные контактные тени солнца; старые сцены сохраняют прежний вид.
@@ -435,6 +438,162 @@ pub struct ShadowSettings {
     pub blur_radius: f32,
 }
 
+/// Independent camera reconstruction quality settings.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct DitheringSettings {
+    pub complementary_alpha: bool,
+    pub camera_two_frame: bool,
+    pub temporal: bool,
+    pub max_history: u32,
+    pub spatial: bool,
+    pub atrous_iterations: u32,
+    pub variance_sensitivity: f32,
+    pub normal_sharpness: f32,
+    pub adaptive_tiles: bool,
+}
+
+impl Default for DitheringSettings {
+    fn default() -> Self {
+        Self {
+            complementary_alpha: false,
+            camera_two_frame: false,
+            temporal: true,
+            max_history: 2,
+            spatial: true,
+            atrous_iterations: 3,
+            variance_sensitivity: 2.0,
+            normal_sharpness: 32.0,
+            adaptive_tiles: true,
+        }
+    }
+}
+
+impl DitheringSettings {
+    pub fn strict_camera(self) -> bool {
+        self.complementary_alpha && self.camera_two_frame
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn sanitized(self) -> Self {
+        let defaults = Self::default();
+        Self {
+            max_history: self.max_history.clamp(1, 2),
+            atrous_iterations: self.atrous_iterations.min(5),
+            variance_sensitivity: if self.variance_sensitivity.is_finite() {
+                self.variance_sensitivity.clamp(0.1, 8.0)
+            } else {
+                defaults.variance_sensitivity
+            },
+            normal_sharpness: if self.normal_sharpness.is_finite() {
+                self.normal_sharpness.clamp(1.0, 128.0)
+            } else {
+                defaults.normal_sharpness
+            },
+            ..self
+        }
+    }
+}
+
+// Read legacy keys only at the scene boundary. Explicit new settings win.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct LegacyShadowDenoiser {
+    #[serde(flatten)]
+    shadow: ShadowDenoiserSettings,
+    complementary_alpha: Option<bool>,
+    camera_two_frame: Option<bool>,
+}
+
+impl LegacyShadowDenoiser {
+    fn dithering(&self) -> DitheringSettings {
+        if self.complementary_alpha.is_none() && self.camera_two_frame.is_none() {
+            return DitheringSettings::default();
+        }
+        let shadow = self.shadow;
+        DitheringSettings {
+            complementary_alpha: self.complementary_alpha.unwrap_or(false),
+            camera_two_frame: self.camera_two_frame.unwrap_or(false),
+            temporal: shadow.temporal,
+            max_history: shadow.max_history,
+            spatial: shadow.spatial,
+            atrous_iterations: shadow.atrous_iterations,
+            variance_sensitivity: shadow.variance_sensitivity,
+            normal_sharpness: shadow.normal_sharpness,
+            adaptive_tiles: shadow.adaptive_tiles,
+        }
+        .sanitized()
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ShadowSettingsWire {
+    #[serde(default)]
+    denoiser: LegacyShadowDenoiser,
+    #[serde(default)]
+    dithering: Option<DitheringSettings>,
+    /// Экранные контактные тени солнца; старые сцены сохраняют прежний вид.
+    #[serde(default)]
+    contact: ContactShadowSettings,
+    /// Дальность теней (view-дистанция последнего каскада), м; ≥ far
+    /// камеры — поведение прежнее, без фейда.
+    max_distance: f32,
+    /// Добавка к радиусу слайса в пэде каскадов к солнцу, м (аналог
+    /// pancake_size Godot): ловит кастеры выше/позади среза, которых
+    /// радиусного пэда не хватает. serde(default) у ПОЛЯ даёт 0.0 —
+    /// старые .ges без поля грузятся через default-функцию с дефолтом.
+    #[serde(default = "default_shadow_near_pad")]
+    near_pad: f32,
+    /// Число каскадов CSM 1..=4 (тайлы атласа 2×2).
+    cascades: u32,
+    /// Границы каскадов, м (используются первые cascades−1 значений).
+    splits: [f32; 3],
+    /// Разрешение карты на каскад, px (степень двойки 128..=4096) — как
+    /// «Shadow Resolution» Unity; атлас = 2×карта (тайлы 2×2). Бывшее
+    /// поле sun_atlas_size (атлас) читается алиасом, значение трактуется
+    /// как карта.
+    #[serde(alias = "sun_atlas_size")]
+    cascade_size: u32,
+    /// Slope-порог марша полутени в теневых текселях (аналог Depth Bias
+    /// Unity): больше — агрессивнее отсечка acne, толще контакт.
+    depth_bias: f32,
+    /// Normal-offset приёмника в теневых текселях (аналог Normal Bias
+    /// Unity): приподнимает точку шейдинга над поверхностью против
+    /// полос acne на наклонных гранях.
+    normal_bias: f32,
+    /// Мягкие тени (полутени PCSS-марша) вкл; выкл — один жёсткий
+    /// центральный тап (дешёвый хард-шэдоу без полутеней).
+    soft_shadows: bool,
+    /// Пространственный blur поля видимости теней (шум PCSS-марча).
+    blur_enabled: bool,
+    /// Радиус blur в пикселях экрана (1..8).
+    blur_radius: f32,
+}
+
+
+impl From<ShadowSettingsWire> for ShadowSettings {
+    fn from(wire: ShadowSettingsWire) -> Self {
+        Self {
+            dithering: wire.dithering.unwrap_or_else(|| wire.denoiser.dithering()).sanitized(),
+            denoiser: wire.denoiser.shadow,
+            contact: wire.contact,
+            max_distance: wire.max_distance,
+            near_pad: wire.near_pad,
+            cascades: wire.cascades,
+            splits: wire.splits,
+            cascade_size: wire.cascade_size,
+            depth_bias: wire.depth_bias,
+            normal_bias: wire.normal_bias,
+            soft_shadows: wire.soft_shadows,
+            blur_enabled: wire.blur_enabled,
+            blur_radius: wire.blur_radius,
+        }
+    }
+}
+
 /// Opt-in variance-guided CSM shadow filtering. Disabled keeps legacy blur/TAA.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -442,10 +601,6 @@ pub struct ShadowDenoiserSettings {
     pub enabled: bool,
     pub temporal: bool,
     pub max_history: u32,
-    /// Opt-in antithetic coverage for mesh, particle and triangle alpha tests.
-    pub complementary_alpha: bool,
-    /// Replace camera TAA with a nonrecursive two-frame coverage resolve.
-    pub camera_two_frame: bool,
     pub spatial: bool,
     pub atrous_iterations: u32,
     pub variance_sensitivity: f32,
@@ -470,8 +625,6 @@ impl Default for ShadowDenoiserSettings {
             enabled: false,
             temporal: true,
             max_history: 32,
-            complementary_alpha: false,
-            camera_two_frame: false,
             spatial: true,
             atrous_iterations: 3,
             variance_sensitivity: 2.0,
@@ -489,24 +642,6 @@ impl Default for ShadowDenoiserSettings {
 }
 
 impl ShadowDenoiserSettings {
-    /// Only the last camera resolve owns temporal samples in this mode.
-    /// Two nested two-frame averages would otherwise span three frames.
-    pub fn strict_camera(self) -> bool {
-        self.camera_two_frame && self.complementary_alpha
-    }
-
-    /// Keep all upstream shadow signals nonrecursive and current-frame only.
-    /// The user's stored quality and legacy history settings stay unchanged.
-    pub(crate) fn upstream(self) -> Self {
-        let mut settings = self.sanitized();
-        if settings.strict_camera() {
-            settings.temporal = false;
-            settings.max_history = 1;
-            settings.adaptive_rays = false;
-        }
-        settings
-    }
-
     /// Apply a quality preset without changing enable flags or emitter radius.
     pub fn apply_quality(&mut self, quality: u32) {
         let (iterations, history, divisor) =
@@ -796,6 +931,7 @@ impl Default for ShadowSettings {
     fn default() -> Self {
         Self {
             denoiser: ShadowDenoiserSettings::default(),
+            dithering: DitheringSettings::default(),
             contact: ContactShadowSettings::default(),
             max_distance: DEFAULT_SHADOW_MAX_DISTANCE,
             near_pad: DEFAULT_SHADOW_NEAR_PAD,
@@ -812,6 +948,17 @@ impl Default for ShadowSettings {
 }
 
 impl ShadowSettings {
+    /// Strict camera is the only temporal owner; saved VGSF values are unchanged.
+    pub(crate) fn upstream_denoiser(self) -> ShadowDenoiserSettings {
+        let mut settings = self.denoiser.sanitized();
+        if self.dithering.strict_camera() {
+            settings.temporal = false;
+            settings.max_history = 1;
+            settings.adaptive_rays = false;
+        }
+        settings
+    }
+
     /// Дефолт не пишется в .ges (канонический дамп стабилен).
     pub fn is_default(&self) -> bool {
         *self == Self::default()
@@ -823,6 +970,7 @@ impl ShadowSettings {
         let mut s = *self;
         s.contact = s.contact.sanitized();
         s.denoiser = s.denoiser.sanitized();
+        s.dithering = s.dithering.sanitized();
         // Мусор (NaN/≤0) → дефолт, как прежний render_prefs; сверху кламп.
         if !s.max_distance.is_finite() || s.max_distance < 1.0 {
             s.max_distance = DEFAULT_SHADOW_MAX_DISTANCE;
@@ -2043,24 +2191,43 @@ impl ParticleFrame {
 
 #[cfg(test)]
 mod strict_camera_policy_tests {
-    use super::ShadowDenoiserSettings;
+    use super::*;
 
     #[test]
     fn only_camera_owns_temporal_history() {
-        let legacy = ShadowDenoiserSettings::default();
-        assert_eq!(legacy.upstream(), legacy);
-        let strict = ShadowDenoiserSettings {
-            camera_two_frame: true,
-            complementary_alpha: true,
-            max_history: 2,
-            ..legacy
-        };
-        let upstream = strict.upstream();
-        assert!(strict.strict_camera() && strict.temporal);
+        let mut settings = ShadowSettings::default();
+        assert_eq!(settings.upstream_denoiser(), settings.denoiser);
+        settings.dithering.camera_two_frame = true;
+        settings.dithering.complementary_alpha = true;
+        settings.denoiser.max_history = 48;
+        let upstream = settings.upstream_denoiser();
         assert!(!upstream.temporal && !upstream.adaptive_rays);
         assert_eq!(upstream.max_history, 1);
-        assert_eq!(upstream.spatial, strict.spatial);
-        assert_eq!(upstream.atrous_iterations, strict.atrous_iterations);
-        assert_eq!(strict.max_history, 2);
+        assert_eq!(upstream.spatial, settings.denoiser.spatial);
+        assert_eq!(settings.denoiser.max_history, 48);
+        assert!(settings.dithering.temporal);
+        let camera = settings.dithering;
+        settings.denoiser.apply_quality(0);
+        assert_eq!(settings.dithering, camera);
+        settings.dithering.max_history = 100;
+        assert_eq!(settings.sanitized().dithering.max_history, 2);
+    }
+
+    #[test]
+    fn legacy_dithering_migrates_and_new_blocks_are_independent() {
+        let old = serde_yaml_ng::to_string(&ShadowSettings::default()).unwrap();
+        let old = format!("{old}denoiser:\n  enabled: true\n  complementary_alpha: true\n  camera_two_frame: true\n  max_history: 16\n  atrous_iterations: 5\n");
+        let mut settings: ShadowSettings = serde_yaml_ng::from_str(&old).unwrap();
+        assert!(settings.dithering.strict_camera());
+        assert_eq!(settings.dithering.max_history, 2);
+        assert_eq!(settings.dithering.atrous_iterations, 5);
+        assert_eq!(settings.denoiser.max_history, 16);
+        settings.denoiser.apply_quality(0);
+        assert_eq!(settings.dithering.atrous_iterations, 5);
+        let encoded = serde_yaml_ng::to_string(&settings).unwrap();
+        assert_eq!(serde_yaml_ng::from_str::<ShadowSettings>(&encoded).unwrap(), settings);
+        let explicit = format!("{old}dithering:\n  camera_two_frame: false\n");
+        let migrated: ShadowSettings = serde_yaml_ng::from_str(&explicit).unwrap();
+        assert_eq!(migrated.dithering, DitheringSettings::default());
     }
 }
