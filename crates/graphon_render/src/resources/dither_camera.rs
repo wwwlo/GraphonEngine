@@ -1,6 +1,7 @@
 //! Opt-in nonrecursive camera resolve and two-layer geometry replay.
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
 use super::*;
+use wgpu::{Color, LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, StoreOp};
 use crate::passes::gbuffer::{self, NormalsMode};
 
 type Target = (Texture, TextureView);
