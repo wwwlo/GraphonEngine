@@ -679,6 +679,52 @@ fn main() {
         assert_phase_partition(&warmed, scene.instances.len());
         assert_eq!(warmed[h + 2 * cap + red], 5);
 
+        // A bounded moving receiver remains eligible for same-frame culling.
+        scene.instances[red].model.w_axis.x += 0.01;
+        queue.submit([renderer.render(
+            &device,
+            &queue,
+            &scene,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
+        )]);
+        let moved = renderer.occlusion_phase_readback(&device, &queue).unwrap();
+        assert_phase_partition(&moved, scene.instances.len());
+        assert_eq!(moved[h + 2 * cap + red], 5, "bounded moving receiver");
+
+        // The old opaque wall can produce an early candidate, but changing
+        // it to Alpha Hashed must recover that candidate in the same frame.
+        // The new history must not be polluted by final material depth.
+        let saved_hash = scene.instances[wall].material.alpha_hashed;
+        let saved_cutoff = scene.instances[wall].material.alpha_cutoff;
+        scene.instances[wall].material.alpha_hashed = true;
+        scene.instances[wall].material.alpha_cutoff = 0.5;
+        queue.submit([renderer.render(
+            &device,
+            &queue,
+            &scene,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
+        )]);
+        let hashed = renderer.occlusion_phase_readback(&device, &queue).unwrap();
+        assert_phase_partition(&hashed, scene.instances.len());
+        assert_eq!(hashed[h + 2 * cap + red], 4, "hashed wall cannot occlude");
+        queue.submit([renderer.render(
+            &device,
+            &queue,
+            &scene,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
+        )]);
+        let history = renderer.occlusion_phase_readback(&device, &queue).unwrap();
+        assert_phase_partition(&history, scene.instances.len());
+        assert_eq!(history[h + 2 * cap + red], 1, "stable depth history only");
+        scene.instances[wall].material.alpha_hashed = saved_hash;
+        scene.instances[wall].material.alpha_cutoff = saved_cutoff;
+
         world.set_free_camera(Vec3::from(EYE_SIDE), Vec3::from(LOOK_SIDE));
         scene.camera = world
             .extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR)
