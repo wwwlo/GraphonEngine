@@ -981,11 +981,19 @@ pub trait BgHost {
 /// фиксируется как нарушение статического access-контракта.
 #[derive(Default)]
 pub struct BgLocalHost {
+    self_id: u64,
     violation: std::cell::Cell<Option<&'static str>>,
     commands: Vec<BgCommand>,
 }
 
 impl BgLocalHost {
+    pub fn new(self_id: u64) -> Self {
+        Self {
+            self_id,
+            ..Default::default()
+        }
+    }
+
     fn forbid(&self, op: &'static str) {
         if self.violation.get().is_none() {
             self.violation.set(Some(op));
@@ -1012,10 +1020,18 @@ impl BgHost for BgLocalHost {
     }
 
     fn translate(&mut self, id: u64, delta: glam::Vec3) {
+        if id != self.self_id {
+            self.forbid("translate-non-self");
+            return;
+        }
         self.commands.push(BgCommand::Translate { id, delta });
     }
 
     fn rotate_deg(&mut self, id: u64, delta_deg: glam::Vec3) {
+        if id != self.self_id {
+            self.forbid("rotate-non-self");
+            return;
+        }
         self.commands.push(BgCommand::RotateDeg { id, delta_deg });
     }
 
