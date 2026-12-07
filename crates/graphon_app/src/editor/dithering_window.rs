@@ -97,7 +97,8 @@ mod tests {
                     egui::Pos2::ZERO,
                     egui::vec2(size[0], size[1]),
                 ));
-                let full = ctx.run_ui(raw, |ctx| show(ctx, &mut world, &mut session));
+                let mut full = ctx.run_ui(raw, |ctx| show(ctx, &mut world, &mut session));
+                full.textures_delta.clear();
                 texts = full
                     .shapes
                     .iter()
