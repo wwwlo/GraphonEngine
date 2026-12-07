@@ -1,6 +1,6 @@
 //! Standalone (std-only) A/B microbenchmark for Behavior batch dispatch.
 //! Compile with: rustc --edition=2021 -O scripts/bench_behavior_batch.rs -o batch-bench
-//! Run: batch-bench old|chunk|auto|steal [jobs] [workers] [work] [samples] [uniform|skewed]
+//! Run: batch-bench old|chunk|shared|auto|steal [jobs] [workers] [work] [samples] [uniform|skewed]
 //!
 //! Measures run_batch wall-time only (job construction is outside the timer).
 //! Results are microbenchmark diagnostics, not representative frame-time wins.
@@ -173,10 +173,11 @@ fn run(mode: &str, count: usize, workers: usize, work: usize, samples: usize, sk
     let legacy = (mode == "old" || mode == "chunk").then(|| LegacyExecutor::new(workers));
     let executor = match mode {
         "auto" => Some(BatchExecutor::with_scheduling(workers, BatchScheduling::Auto)),
+        "shared" => Some(BatchExecutor::with_scheduling(workers, BatchScheduling::Shared)),
         "steal" => Some(BatchExecutor::with_scheduling(workers, BatchScheduling::Steal)),
         _ => None,
     };
-    assert!(legacy.is_some() || executor.is_some(), "mode must be old, chunk, auto or steal");
+    assert!(legacy.is_some() || executor.is_some(), "mode must be old, chunk, shared, auto or steal");
     let mut timings = Vec::with_capacity(samples);
     let mut checksum = 0u64;
     for iteration in 0..(samples + 3) {
@@ -185,7 +186,7 @@ fn run(mode: &str, count: usize, workers: usize, work: usize, samples: usize, sk
         let results: Vec<_> = match mode {
             "old" => legacy.as_ref().unwrap().run_batch(tasks),
             "chunk" => legacy.as_ref().unwrap().run_chunk_batch(tasks, workers),
-            "auto" | "steal" => executor
+            "shared" | "auto" | "steal" => executor
                 .as_ref()
                 .unwrap()
                 .run_batch(tasks)
