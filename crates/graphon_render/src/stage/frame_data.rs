@@ -1524,6 +1524,7 @@ pub(crate) fn skinned_world_sphere(
 #[cfg(test)]
 mod conservative_scale_tests {
     use super::*;
+    use glam::Vec4;
 
     #[test]
     fn shear_does_not_underestimate_radius() {
