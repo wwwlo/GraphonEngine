@@ -143,10 +143,20 @@ fn estimate(p: vec2i, dims: vec2i, allow_history: bool, reactive: bool) {
     var count = 1.0;
     var resolved = v;
     var confidence = 0.0;
-    if allow_history {
+    if allow_history && params.max_history > 1u {
         let velocity = textureLoad(velocity_tex, receiver, 0).xy;
         let old = reproject(p, dims, z, id, normal, velocity);
-        if old.confidence > 0.0 {
+        if old.confidence > 0.0 && params.max_history == 2u {
+            // In strict mode previous_moments.y is the previous RAW sample,
+            // not a second moment of any accumulated signal.
+            let previous_raw = old.moments.y;
+            let changed = reactive && local.high - local.low < 0.08 && abs(previous_raw - v) > 0.25;
+            if !changed {
+                count = 2.0;
+                resolved = 0.5 * (v + previous_raw);
+                confidence = 0.5 * old.confidence;
+            }
+        } else if old.confidence > 0.0 {
             let speed = length(velocity * vec2f(dims) * 0.5);
             let cap = f32(params.max_history);
             var effective_cap = min(cap, max(2.0, floor(cap / (1.0 + speed * 0.12))));
@@ -174,6 +184,12 @@ fn estimate(p: vec2i, dims: vec2i, allow_history: bool, reactive: bool) {
     var noise = variance(moments);
     if count < 4.0 {
         noise = max(noise, local_variance * (4.0 - count) / 3.0);
+    }
+    if params.max_history == 2u {
+        // Use the spatial raw variance / sample count as a conservative
+        // guide for the antithetic pair; never reuse old variance or resolve.
+        noise = local_variance / count;
+        moments = vec2f(resolved, v);
     }
     textureStore(output_moments, p, vec4f(moments, noise, count));
     textureStore(output_guide, p, vec4u(

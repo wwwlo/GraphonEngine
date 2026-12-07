@@ -400,3 +400,35 @@ The 6.25% frame-median advantage is fixture-specific and does not establish
 an isolated early-exit speedup. Local logs: logs/vgsf_forward_ab.log,
 logs/vgsf_join_smoke.log, logs/vgsf_join_hardware.log,
 logs/vgsf_early_exit_quality.log.
+
+## Strict two-frame dithering reconstruction
+
+Set the existing shadow denoiser to `enabled: true`, `temporal: true`,
+`max_history: 2`, `spatial: true`, `adaptive_tiles: true`, and initially
+`atrous_iterations: 2`. Other history caps retain the existing EMA.
+For the stochastic shadow alpha-cutoff/transmission branch (built-in and
+Shader Graph), two consecutive atlas frames use complementary R8 rank
+midpoints u and 1-u. Stable 50% coverage is exactly complementary at a
+fixed atlas texel; PCSS, multiple occluders, motion, and other coverage
+values do not guarantee exact visibility cancellation. World-space hashed
+alpha, final color dithering and the main camera TAA are unchanged.
+
+CSM, local atlas channels, and contact VGSF use exactly current and
+geometry-validated previous raw visibility. For max_history=2 the existing
+RGBA32Float layout is (resolved raw mean, **current raw visibility**,
+spatial variance estimate / valid sample count, count or contact stamp).
+The second lane is deliberately not M2 in this mode. Resolved visibility,
+old variance and spatial results never enter the next pair. A history reset
+or rejected reprojection uses current raw only. The contact blocker guide
+is current-only. The 8x8 adaptive classifier uses the variance estimate,
+not the legacy four-sample warmup rule. The estimate is a conservative
+heuristic for complementary noise, not an exact covariance measurement.
+Physical penumbra limits remain enabled by default; disable penumbra_aware
+for purely stochastic hard-shadow noise that needs spatial support.
+The ordinary camera TAA can still blend older shaded frames; disable it
+when testing the strict bound on final screen output.
+
+Validation: `blue_noise_complementary` (test name:
+`complementary_blue_noise_has_exact_half_coverage`) and the existing
+`GRAPHON_VGSF_SMOKE=1` point-shadow smoke now include a five-frame raw-pair
+readback check. No performance gain is asserted without GPU measurements.

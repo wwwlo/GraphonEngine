@@ -112,7 +112,7 @@ fn cs_contact_temporal(@builtin(global_invocation_id) gid: vec3u) {
     let stamp = u32(cv_frame.w);
     let old_stamp = select(stamp-1u,65535u,stamp==1u);
     var gap = contact_hit_distance(entry);
-    if cv_frame.y > 0.5 && cv_frame.z < 0.5 && id != 0u {
+    if cv_frame.y > 0.5 && cv_frame.z < 0.5 && id != 0u && cv_settings.x > 1u {
         let vel = textureLoad(cv_velocity,r,0).xy;
         let old_uv = uv-vel*vec2f(0.5,-0.5);
         let clip = frame.prev_view_proj * vec4f(world,1.0);
@@ -146,7 +146,15 @@ fn cs_contact_temporal(@builtin(global_invocation_id) gid: vec3u) {
             if best>0.0 {
                 let reactive=(u32(cv_frame.x)&4u)!=0u;
                 let old_v=cv_g_vis(old_g);
-                if !(reactive && high-low<0.08 && abs(old_v-v)>0.25) {
+                if cv_settings.x == 2u {
+                    // The second lane is the raw sample in strict mode.
+                    let previous_raw = old_m.y;
+                    if !(reactive && high-low<0.08 && abs(previous_raw-v)>0.25) {
+                        count = 2.0;
+                        resolved = 0.5 * (v + previous_raw);
+                    }
+                    // Do not carry a previously reconstructed blocker gap.
+                } else if !(reactive && high-low<0.08 && abs(old_v-v)>0.25) {
                     let speed=length(vel*vec2f(dims)*0.5);
                     let cap=min(f32(cv_settings.x),max(1.0,floor(f32(cv_settings.x)/(1.0+speed*0.12))));
                     count=min(f32(u32(old_m.w)%128u)+1.0,select(cap,min(cap,4.0),reactive));
@@ -162,7 +170,11 @@ fn cs_contact_temporal(@builtin(global_invocation_id) gid: vec3u) {
             }
         }
     }
-    let noise=max(cv_var(m),local_var*max(0.0,4.0-count)/3.0);
+    var noise=max(cv_var(m),local_var*max(0.0,4.0-count)/3.0);
+    if cv_settings.x == 2u {
+        noise = local_var / count;
+        m = vec2f(resolved, v);
+    }
     let packed=light|(u32(round(clamp(resolved,0.0,1.0)*1023.0))<<6u)|(pack2x16float(vec2f(gap,0.0))<<16u);
     textureStore(cv_m,p,i32(layer),vec4f(m,noise,f32(stamp*128u+u32(count))));
     textureStore(cv_g,p,i32(layer),vec4u(bitcast<u32>(z),pack2x16unorm(oct_encode(n)),id,packed));

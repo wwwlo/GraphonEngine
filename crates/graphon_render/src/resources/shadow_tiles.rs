@@ -65,6 +65,7 @@ impl ShadowTiles {
         iterations: u32,
         adaptive: bool,
         contact: bool,
+        strict_two_frame: bool,
         moments: &[TextureView; 2],
     ) -> Self {
         let extent = (size.0.div_ceil(WORKGROUP), size.1.div_ceil(WORKGROUP));
@@ -93,7 +94,12 @@ impl ShadowTiles {
         let budget_view = array_view(&budget);
         let config = params_buffer(
             device,
-            [iterations, u32::from(contact), layers, u32::from(adaptive)],
+            [
+                iterations,
+                u32::from(contact),
+                layers,
+                u32::from(adaptive) | (u32::from(strict_two_frame) << 1),
+            ],
         );
         let module = super::shader(
             device,

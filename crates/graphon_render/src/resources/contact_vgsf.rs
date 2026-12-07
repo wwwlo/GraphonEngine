@@ -185,6 +185,7 @@ impl ContactVgsf {
                 iterations as u32,
                 true,
                 true,
+                settings.max_history == 2,
                 &moments,
             )
         });

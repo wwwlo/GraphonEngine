@@ -909,7 +909,19 @@ impl Renderer {
         uploads.write_buffer(
             &self.resources.shadow_time_buffer,
             0,
-            frame_uniform_as_bytes(&[snapshot.time_s, (self.frame_index % 1024) as f32, 0.0, 0.0]),
+            frame_uniform_as_bytes(&[
+                snapshot.time_s,
+                (self.frame_index % 1024) as f32,
+                if snapshot.shadows.denoiser.enabled
+                    && snapshot.shadows.denoiser.temporal
+                    && snapshot.shadows.denoiser.max_history == 2
+                {
+                    1.0
+                } else {
+                    0.0
+                },
+                0.0,
+            ]),
         );
 
         let mut lights_uniform = vec![0.0f32; MAX_POINT_LIGHTS * LIGHT_UNIFORM_STRIDE_F32];

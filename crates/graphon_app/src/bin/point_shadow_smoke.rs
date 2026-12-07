@@ -578,6 +578,56 @@ fn vgsf_smoke(
         }
     }
     assert!(full_history > 100 && shadowed > 100);
+    // A strict two-frame history must forget the third-oldest raw sample,
+    // including after the history has reached its cap.
+    let mut previous_raw = Vec::new();
+    snapshot.shadows.denoiser.max_history = 2;
+    let mut paired = 0;
+    for frame in 0..5 {
+        snapshot.reset_history = frame == 0;
+        queue.submit([renderer.render(
+            device,
+            queue,
+            &snapshot,
+            target_view,
+            (WIDTH, HEIGHT),
+            false,
+        )]);
+        let raw = read_contact_mask(device, queue, renderer, "shadow vis", 1);
+        let moments = read_contact_mask(device, queue, renderer, "shadow_moments", 16);
+        for (i, pixel) in moments.chunks_exact(16).enumerate() {
+            let f = |lane: usize| {
+                f32::from_le_bytes(pixel[lane * 4..lane * 4 + 4].try_into().unwrap())
+            };
+            let current = f32::from(raw[i]) / 255.0;
+            let count = f(3);
+            assert!(count == 0.0 || count == 1.0 || count == 2.0);
+            assert!(f(2).is_finite() && (0.0..=0.25001).contains(&f(2)));
+            if count > 0.0 {
+                assert!((f(1) - current).abs() < 1e-5);
+            }
+            if count == 2.0 {
+                assert!(frame > 0);
+                let expected = 0.5 * (current + f32::from(previous_raw[i]) / 255.0);
+                assert!((f(0) - expected).abs() < 1e-5);
+                paired += 1;
+            }
+        }
+        previous_raw = raw;
+    }
+    assert!(paired > 100, "strict two-frame history never resolved");
+    println!("VGSF strict two-frame: {paired} validated raw pairs");
+    snapshot.shadows.denoiser.max_history = 4;
+    snapshot.reset_history = true;
+    queue.submit([renderer.render(
+        device,
+        queue,
+        &snapshot,
+        target_view,
+        (WIDTH, HEIGHT),
+        false,
+    )]);
+    snapshot.reset_history = false;
     if snapshot.shadows.denoiser.adaptive_tiles {
         let tiles = read_contact_mask(device, queue, renderer, "shadow_tiles", 4);
         let budgets: Vec<_> = tiles

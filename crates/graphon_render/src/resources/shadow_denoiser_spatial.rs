@@ -48,6 +48,7 @@ impl Atrous {
                 settings.atrous_iterations,
                 true,
                 false,
+                settings.max_history == 2,
                 moment_arrays,
             )
         });

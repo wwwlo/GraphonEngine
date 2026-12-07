@@ -1,7 +1,7 @@
 // Classify 8x8 tiles from raw temporal statistics. One workgroup per tile.
 @group(0) @binding(0) var moments: texture_2d_array<f32>;
 @group(0) @binding(1) var budgets: texture_storage_2d_array<r32uint, write>;
-@group(0) @binding(2) var<uniform> config: vec4u; // max iterations, contact stamp encoding, layers, adaptive
+@group(0) @binding(2) var<uniform> config: vec4u; // max iterations, contact stamp encoding, layers, flags: adaptive=1, strict=2
 @group(0) @binding(3) var budget_input: texture_2d_array<u32>;
 @group(0) @binding(4) var<storage, read_write> tiles: array<atomic<u32>>;
 @group(0) @binding(5) var<storage, read_write> indirect: array<u32>;
@@ -45,7 +45,15 @@ fn cs_classify(@builtin(global_invocation_id) gid: vec3u,
             // Stable all-lit/all-shadow tiles need no spatial work. Mixed
             // boundaries and fractional visibility retain at least one pass.
             let uniform_endpoint = high <= 256u || low >= 65279u;
-            if !uniform_endpoint || noise > 0.0005 {
+            if (config.w & 2u) != 0u {
+                // A two-frame window can never reach four samples; classify
+                // only the remaining spatial noise rather than its age.
+                if noise > 0.0005 { budget = 1u; }
+                if noise > 0.002 { budget = 2u; }
+                if noise > 0.015 { budget = 3u; }
+                if noise > 0.05 { budget = 4u; }
+                if noise > 0.12 { budget = 5u; }
+            } else if !uniform_endpoint || noise > 0.0005 {
                 budget = 1u;
                 if noise > 0.002 || history < 4u { budget = 2u; }
                 if noise > 0.015 { budget = 3u; }
@@ -53,7 +61,7 @@ fn cs_classify(@builtin(global_invocation_id) gid: vec3u,
                 if noise > 0.12 { budget = 5u; }
             }
         }
-        if config.w == 0u { budget = config.x; }
+        if (config.w & 1u) == 0u { budget = config.x; }
         textureStore(budgets, vec2i(tile.xy), i32(tile.z), vec4u(min(budget, config.x)));
     }
 }

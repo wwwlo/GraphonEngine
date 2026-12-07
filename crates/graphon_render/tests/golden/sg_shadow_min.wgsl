@@ -149,7 +149,11 @@ fn sg_shadow_cutout(in: VsOutSgShadow, ff: bool) {
                 // как у fs_shadow: высокочастотные остатки, низкочастотных
                 // пятен нет.
                 let bn = textureSampleLevel(blue_noise, material_sampler, in.pos.xy / 64.0, 0.0).r;
-                let r = fract(bn + fract(shadow_time.y * 0.61803398875));
+                // The strict two-frame mode uses exact antithetic thresholds.
+                // Midpoints avoid ties at alpha=0, 0.5 and 1 for R8 ranks.
+                let rank = (round(bn * 255.0) + 0.5) / 256.0;
+                let complementary = select(rank, 1.0 - rank, (u32(shadow_time.y) & 1u) != 0u);
+                let r = select(fract(bn + fract(shadow_time.y * 0.61803398875)), complementary, shadow_time.z > 0.5);
                 if (r > eff) {
                     discard;
                 }
