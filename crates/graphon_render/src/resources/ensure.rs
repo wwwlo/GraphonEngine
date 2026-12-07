@@ -2915,8 +2915,17 @@ impl FrameResources {
             graph.render_state,
         );
         if graph.kind == SgKind::Surface && variant.error.is_none() {
-            variant.early_depth =
-                self.build_early_surface_pipelines(device, &src, &label, graph.render_state, false);
+            let depth_src = Self::alpha_only_surface_graph(graph).and_then(|depth_graph| {
+                shader_graph::fragment_source_with(template, &depth_graph, statics, fns, custom)
+                    .ok()
+            });
+            variant.early_depth = self.build_early_surface_pipelines(
+                device,
+                depth_src.as_deref().unwrap_or(&src),
+                &label,
+                graph.render_state,
+                false,
+            );
         }
         if let Some(m) = late_module {
             let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -3454,7 +3463,13 @@ impl FrameResources {
         );
         match captured_validation_error(device, guard) {
             Some(e) => Self::error_variant(uid, static_key, e),
-            None => variant,
+            None => {
+                let mut variant = variant;
+                if kind == SgKind::Surface {
+                    variant.early_depth = self.build_raw_depth_pipelines(device, source, &label);
+                }
+                variant
+            }
         }
     }
 
@@ -3683,6 +3698,28 @@ impl FrameResources {
     /// шаблон mesh.wgsl (fs_gbuffer) сэмплирует fade_depth (mesh blend);
     /// SG-поверхности в prepass не попадают (CPU-бакеты), self-hit нет —
     /// fade для них работает как у deferred.
+    /// Keep the camera vertex graph intact, but cut fragment outputs that
+    /// cannot affect coverage. In particular late lighting resources must
+    /// not disqualify an otherwise compatible alpha/vertex graph.
+    fn alpha_only_surface_graph(graph: &ShaderGraph) -> Option<ShaderGraph> {
+        if graph.kind != SgKind::Surface {
+            return None;
+        }
+        let (_, finals) = crate::shader_graph::template_for(graph.kind).ok()?;
+        let alpha = finals.iter().position(|name| *name == "sg_alpha")?;
+        let mut depth = graph.clone();
+        let output = depth.nodes.iter_mut().find(|node| {
+            matches!(node.kind, crate::shader_graph::SgNodeKind::SurfaceOutput)
+        })?;
+        let alpha_name = output.kind.inputs().get(alpha)?.name.clone();
+        let output_id = output.id;
+        output.defaults.retain(|name, _| name == &alpha_name);
+        depth
+            .edges
+            .retain(|edge| edge.to_node != output_id || edge.to_port == alpha as u32);
+        Some(depth)
+    }
+
     /// Same generated vertex and alpha evaluation. Reflect actual entry-point
     /// dependencies: resources written later in the frame are forbidden.
     fn build_early_surface_pipelines(
@@ -3729,8 +3766,75 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
 "#
             )
         };
-        let resolved = resolve_imports(&source);
+        self.build_depth_contract_pipelines(device, &source, label, state, forward, false)
+    }
+
+    /// Optional raw WGSL contract: the author supplies the same stable
+    /// coverage predicate as fs_gbuffer. The engine owns the depth write and
+    /// excludes stochastic/fade materials even for explicit raw contracts.
+    fn build_raw_depth_pipelines(
+        &self,
+        device: &Device,
+        source: &str,
+        label: &str,
+    ) -> Option<(RenderPipeline, RenderPipeline)> {
+        if !source.contains("fn graphon_occlusion_coverage(") {
+            return None;
+        }
+        let source = format!(
+            "{source}\n{}",
+            r#"
+@fragment
+fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
+    let keep = graphon_occlusion_coverage(in, ff);
+    let object = instances[in.obj];
+    if (!keep || object.params6.z > 0.0 ||
+        (object.params6.y > 0.5 && object.params3.w > 0.0)) {
+        discard;
+    }
+}
+"#
+        );
+        self.build_depth_contract_pipelines(
+            device,
+            &source,
+            label,
+            crate::shader_graph::SgRenderState::default(),
+            false,
+            true,
+        )
+    }
+
+    fn build_depth_contract_pipelines(
+        &self,
+        device: &Device,
+        source: &str,
+        label: &str,
+        state: crate::shader_graph::SgRenderState,
+        forward: bool,
+        raw: bool,
+    ) -> Option<(RenderPipeline, RenderPipeline)> {
+        let resolved = try_resolve_imports(source).ok()?;
         let module_ir = naga::front::wgsl::parse_str(&resolved).ok()?;
+        if raw {
+            // Fixed-function depth cannot reproduce a custom frag_depth.
+            let entry = module_ir.entry_points.iter().find(|e| e.name == "fs_gbuffer")?;
+            if let Some(result) = &entry.function.result {
+                let is_depth = |binding: Option<&naga::Binding>| {
+                    matches!(binding, Some(naga::Binding::BuiltIn(naga::BuiltIn::FragDepth)))
+                };
+                if is_depth(result.binding.as_ref()) {
+                    return None;
+                }
+                if let naga::TypeInner::Struct { members, .. } =
+                    &module_ir.types[result.ty].inner
+                {
+                    if members.iter().any(|m| is_depth(m.binding.as_ref())) {
+                        return None;
+                    }
+                }
+            }
+        }
         let info = naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::all(),
@@ -4141,8 +4245,24 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             Some(_) => None,
             None => {
                 let mut pipes = pipes;
-                pipes.early_depth =
-                    self.build_early_surface_pipelines(device, &fill_src, label, state, true);
+                let depth_src = Self::alpha_only_surface_graph(graph).and_then(|depth_graph| {
+                    fragment_source_with_group(
+                        MESH_FORWARD_FILL_WGSL,
+                        &depth_graph,
+                        statics,
+                        fns,
+                        custom,
+                        2,
+                    )
+                    .ok()
+                });
+                pipes.early_depth = self.build_early_surface_pipelines(
+                    device,
+                    depth_src.as_deref().unwrap_or(&fill_src),
+                    label,
+                    state,
+                    true,
+                );
                 Some(pipes)
             }
         }
