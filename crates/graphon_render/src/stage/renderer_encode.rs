@@ -3,6 +3,29 @@ use super::*;
 
 type MaterialPassInstance = (usize, u32, u32, u64, u8, u32, f32);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CullSlotGeometry {
+    Tessellated,
+    Baked(usize),
+}
+
+fn cull_slot_geometry(
+    slot: usize,
+    asset_lods: usize,
+    tessellated: bool,
+) -> Option<CullSlotGeometry> {
+    let draw_lod_count = asset_lods.min(resources::CULL_LOD_MAX as usize);
+    if slot >= draw_lod_count {
+        None
+    } else if tessellated && slot == 0 {
+        Some(CullSlotGeometry::Tessellated)
+    } else {
+        Some(CullSlotGeometry::Baked(
+            slot.saturating_sub(usize::from(tessellated)),
+        ))
+    }
+}
+
 fn sort_material_pass_instances<F>(items: &mut [MaterialPassInstance], order_dependent: F)
 where
     F: Fn(usize) -> bool,
@@ -616,20 +639,18 @@ impl Renderer {
         for m in 0..mesh_count {
             let asset = snapshot.meshes.asset(MeshId(m as u32));
             let tess = self.resources.tess_state(MeshId(m as u32));
-            let draw_lod_count = asset.lod_count().min(lod_max);
             for l in 0..lod_max {
                 let slot = resources::cull_args_slot(m as u64, l as u64) as usize;
-                let (first, count) = if l >= draw_lod_count {
-                    (0, 0)
-                } else {
-                    match (l, tess) {
-                        (0, Some(st)) => (
-                            0u32,
-                            (st.tris * 3 * st.effective_n2).min(u32::MAX as u64) as u32,
-                        ),
-                        (_, Some(_)) => asset.lod_absolute_range(l - 1).unwrap_or((0, 0)),
-                        _ => asset.lod_absolute_range(l).unwrap_or((0, 0)),
+                let geometry = cull_slot_geometry(l, asset.lod_count(), tess.is_some());
+                let (first, count) = match (geometry, tess) {
+                    (Some(CullSlotGeometry::Tessellated), Some(st)) => (
+                        0u32,
+                        (st.tris * 3 * st.effective_n2).min(u32::MAX as u64) as u32,
+                    ),
+                    (Some(CullSlotGeometry::Baked(level)), _) => {
+                        asset.lod_absolute_range(level).unwrap_or((0, 0))
                     }
+                    _ => (0, 0),
                 };
                 // Три региона аргументов — одна геометрия: opaque (gbuffer),
                 // прозрачные (стекло) и непрозрачный forward (forward_lit)
@@ -2417,6 +2438,32 @@ impl Renderer {
 #[cfg(test)]
 mod material_pass_order_tests {
     use super::*;
+
+    #[test]
+    fn tessellated_cull_slots_match_draw_loop_contract() {
+        assert_eq!(
+            cull_slot_geometry(0, 1, true),
+            Some(CullSlotGeometry::Tessellated)
+        );
+        assert_eq!(cull_slot_geometry(1, 1, true), None);
+        assert_eq!(
+            cull_slot_geometry(0, 3, true),
+            Some(CullSlotGeometry::Tessellated)
+        );
+        assert_eq!(
+            cull_slot_geometry(1, 3, true),
+            Some(CullSlotGeometry::Baked(0))
+        );
+        assert_eq!(
+            cull_slot_geometry(2, 3, true),
+            Some(CullSlotGeometry::Baked(1))
+        );
+        assert_eq!(cull_slot_geometry(3, 3, true), None);
+        assert_eq!(
+            cull_slot_geometry(2, 3, false),
+            Some(CullSlotGeometry::Baked(2))
+        );
+    }
 
     #[test]
     fn blended_material_pass_instances_are_global_back_to_front() {
