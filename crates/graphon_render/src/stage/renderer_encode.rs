@@ -81,21 +81,20 @@ impl RangeEncoder<'_> {
             self.dither_async && self.stages.get(range.end).is_some_and(|s| s.name == "taa");
         let finish_dither =
             self.dither_async && range.start > 0 && self.stages[range.start - 1].name == "taa";
-        let first = range.start;
+        let last = range.end;
+        if finish_dither {
+            ctx.report.begin_stage(range.start - 1);
+            let started = Instant::now();
+            let resources = ctx.resources;
+            let output = resources.taa_out_view((ctx.frame_index % 2) as u32);
+            resources.rt.dither_camera.as_ref().expect("native dither camera")
+                .finish_native(&mut ctx, output);
+            crate::passes::taa::copy_history(&mut ctx);
+            ctx.report.end_stage(started.elapsed().as_secs_f32() * 1000.0);
+        }
         for stage_idx in range {
             let stage = &self.stages[stage_idx];
             ctx.report.begin_stage(stage_idx);
-            if finish_dither && stage_idx == first {
-                let resources = ctx.resources;
-                let output = resources.taa_out_view((ctx.frame_index % 2) as u32);
-                resources
-                    .rt
-                    .dither_camera
-                    .as_ref()
-                    .expect("native dither camera")
-                    .finish_native(&mut ctx, output);
-                crate::passes::taa::copy_history(&mut ctx);
-            }
             if let Some(reason) = plan.skips.get(stage_idx).copied().flatten() {
                 ctx.report.note_skip(reason);
                 continue;
@@ -131,12 +130,15 @@ impl RangeEncoder<'_> {
         }
 
         if prepare_dither {
+            ctx.report.begin_stage(last);
+            let started = Instant::now();
             self.resources
                 .rt
                 .dither_camera
                 .as_ref()
                 .expect("native dither camera")
                 .prepare_native(&mut ctx);
+            ctx.report.end_stage(started.elapsed().as_secs_f32() * 1000.0);
         }
 
         // Отчёт и сайд-эффекты — владельцу диапазона: отчёты сливаются по
@@ -1938,6 +1940,20 @@ impl Renderer {
         );
         for (range, encoded) in plan.ranges.iter().zip(encoded.iter()) {
             report.merge_range(encoded.report(), range.clone());
+        }
+        // The late TAA stage spans three physical command buffers. Reassemble
+        // its report in execution order; query keys already use its real index.
+        if dither_async {
+            let stage = plan.ranges[compute_range.expect("late compute segment")].start;
+            let mut merged = crate::render_graph::StageReport::default();
+            for part in &encoded {
+                let source = &part.report().stages[stage];
+                merged.ran |= source.ran;
+                merged.cpu_ms += source.cpu_ms;
+                merged.sub_passes.extend(source.sub_passes.iter().cloned());
+                merged.sub_pass_pairs.extend(source.sub_pass_pairs.iter().copied());
+            }
+            report.stages[stage] = merged;
         }
         // Эффекты диапазонов — в каноническом порядке (list concat + последний
         // одиночный писатель), применяются после join всех диапазонов.

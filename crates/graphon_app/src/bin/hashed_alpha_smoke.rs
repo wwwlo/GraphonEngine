@@ -262,7 +262,17 @@ fn strict_camera_smoke(
     let mut changed = 0usize;
     for frame in 0..3 {
         let parity = renderer.frame_index() & 1;
-        queue.submit([renderer.render(device, queue, snapshot, view, (WIDTH, HEIGHT), false)]);
+        if std::env::var("GRAPHON_DITHER_ASYNC").as_deref() == Ok("1") {
+            let compute = device.compute_queue().expect("physical compute queue");
+            let commands = renderer.render_batched_split_async(
+                device, queue, snapshot, view, (WIDTH, HEIGHT), false, Some(&compute),
+            );
+            assert!(commands.segments.iter().any(|segment| segment.label == "compute_dither"));
+            let submissions = commands.submit(queue, Some(&compute)).expect("native dither submit");
+            assert!(submissions.native && submissions.compute.is_some());
+        } else {
+            queue.submit([renderer.render(device, queue, snapshot, view, (WIDTH, HEIGHT), false)]);
+        }
         let read = |label| read_camera_target(device, queue, renderer, label, hdr, 8);
         assert_eq!(read("fogged"), read("dither raw history"));
         let input = read("dither resolved HDR");
@@ -796,17 +806,22 @@ fn main() {
                     continue;
                 }
                 let mut resolved = false;
+                let mut native_hdr = false;
+                let mut native_coverage = false;
                 for stage in &report.stages {
                     for (label, ms) in stage.sub_passes.iter().zip(&stage.pass_gpu_ms) {
                         if label.starts_with("dither ")
                             || label == "strict two-frame camera resolve"
                         {
                             resolved |= label == "strict two-frame camera resolve" && *ms > 0.0;
+                            native_hdr |= label == "dither native HDR atrous" && *ms > 0.0;
+                            native_coverage |= label == "dither native coverage atrous" && *ms > 0.0;
                             *sums.entry(label.clone()).or_default() += f64::from(*ms);
                         }
                     }
                 }
                 assert!(resolved, "missing resolve GPU timestamp");
+                assert!(!native || (native_hdr && native_coverage), "missing physical compute timestamps");
                 samples += 1;
                 wall += elapsed;
             }

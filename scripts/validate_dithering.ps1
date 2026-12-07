@@ -1,4 +1,4 @@
-param([switch]$Performance)
+param([switch]$Performance, [switch]$Native)
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 $dir = Join-Path (Get-Location) 'artifacts/dithering-validation'
@@ -12,7 +12,7 @@ function Run-Checked([string]$name, [string[]]$arguments) {
     $code = $LASTEXITCODE
     if ($code -ne 0) { throw "$name failed ($code)" }
 }
-$modes = @('GRAPHON_DITHER_CAMERA_SMOKE','GRAPHON_COMPLEMENTARY_ALPHA_SMOKE','GRAPHON_STRICT_GRAPH_SMOKE','GRAPHON_SIGNAL_ATROUS_SMOKE','GRAPHON_DITHER_DENSE_REFERENCE','GRAPHON_DITHER_PERF','GRAPHON_DITHER_SIZE')
+$modes = @('GRAPHON_DITHER_CAMERA_SMOKE','GRAPHON_COMPLEMENTARY_ALPHA_SMOKE','GRAPHON_STRICT_GRAPH_SMOKE','GRAPHON_SIGNAL_ATROUS_SMOKE','GRAPHON_DITHER_DENSE_REFERENCE','GRAPHON_DITHER_PERF','GRAPHON_DITHER_SIZE','GRAPHON_DITHER_ASYNC','GRAPHON_DITHER_NATIVE_SPARSE')
 $previous = @{}
 $previousPath = $env:PATH
 foreach ($mode in $modes) { $previous[$mode] = [Environment]::GetEnvironmentVariable($mode, 'Process') }
@@ -45,12 +45,30 @@ try {
     if ($sparse.Count -ne 6 -or $dense.Count -ne 6) { throw 'Expected six camera A/B fingerprints per run' }
     if (($sparse -join "`n") -ne ($dense -join "`n")) { throw 'Dense/sparse fingerprints differ; inspect logs for numerical or scene nondeterminism' }
     Write-Host "Dithering smoke checks and dense/sparse fingerprints passed: $dir"
+    if ($Native) {
+        Remove-Item Env:GRAPHON_DITHER_DENSE_REFERENCE -ErrorAction SilentlyContinue
+        $env:GRAPHON_DITHER_ASYNC = '1'
+        foreach ($variant in @('native','native-sparse')) {
+            if ($variant -eq 'native-sparse') { $env:GRAPHON_DITHER_NATIVE_SPARSE = '1' }
+            Run-Checked $variant @('run','-p','graphon_app','--bin','hashed_alpha_smoke')
+            $result = @(Fingerprints $variant)
+            if ($result.Count -ne 6 -or ($result -join "`n") -ne ($sparse -join "`n")) {
+                throw "$variant camera fingerprints differ from graphics sparse"
+            }
+        }
+        Remove-Item Env:GRAPHON_DITHER_ASYNC,Env:GRAPHON_DITHER_NATIVE_SPARSE -ErrorAction SilentlyContinue
+    }
     if ($Performance) {
         Remove-Item Env:GRAPHON_DITHER_CAMERA_SMOKE -ErrorAction SilentlyContinue
         $env:GRAPHON_DITHER_PERF = '1'
+        $variants = @('sparse','dense')
+        if ($Native) { $variants += @('native','native-sparse') }
         foreach ($size in @('1280x720','1920x1080','2560x1440','3840x2160')) {
             $env:GRAPHON_DITHER_SIZE = $size
-            foreach ($variant in @('sparse','dense')) {
+            foreach ($variant in $variants) {
+                Remove-Item Env:GRAPHON_DITHER_ASYNC,Env:GRAPHON_DITHER_NATIVE_SPARSE -ErrorAction SilentlyContinue
+                if ($variant.StartsWith('native')) { $env:GRAPHON_DITHER_ASYNC = '1' }
+                if ($variant -eq 'native-sparse') { $env:GRAPHON_DITHER_NATIVE_SPARSE = '1' }
                 if ($variant -eq 'dense') {
                     $env:GRAPHON_DITHER_DENSE_REFERENCE = '1'
                 } else {
