@@ -238,6 +238,25 @@ fn collide_shapes(a: &Instance, b: &Instance, _depth: u32, out: &mut Vec<Contact
 
 /// Узкая фаза для уже раскрытых листьев compound.
 fn collide_leaf_shapes(a: &Instance, b: &Instance, out: &mut Vec<ContactPoint>) {
+    // Сфера против настоящего цилиндра/конуса: аналитическая точка
+    // на поверхности (торец, образующая, кромка). 12-sided proxy здесь
+    // неточен, особенно у вершин и плоских крышек.
+    if let Shape::Sphere { radius } = a.shape {
+        if matches!(b.shape, Shape::Cylinder { .. } | Shape::Cone { .. }) {
+            if let Some(hit) = sphere_round(a.pos, *radius, b) { out.push(hit); }
+            return;
+        }
+    }
+    if let Shape::Sphere { radius } = b.shape {
+        if matches!(a.shape, Shape::Cylinder { .. } | Shape::Cone { .. }) {
+            if let Some(mut hit) = sphere_round(b.pos, *radius, a) {
+                hit.normal = -hit.normal;
+                std::mem::swap(&mut hit.point1, &mut hit.point2);
+                out.push(hit);
+            }
+            return;
+        }
+    }
     if let Shape::Mesh { mesh } = a.shape {
         collide_mesh_convex(mesh, a, b, true, out);
         return;
@@ -385,6 +404,70 @@ fn collide_leaf_shapes(a: &Instance, b: &Instance, out: &mut Vec<ContactPoint>) 
             }
         }
     }
+}
+
+/// Сфера A против точного solid Cylinder/Cone B, включая внутренний
+/// центр и все cap/side/edge области. У цилиндра ближайшая точка
+/// определяется радиально и по высоте. У конуса задача сводится к
+/// расстоянию в осевом 2D-сечении до образующей и основания.
+fn sphere_round(center: Vec3, sphere_radius: f32, round: &Instance) -> Option<ContactPoint> {
+    let local = round.rot.inverse() * (center - round.pos);
+    let radial = Vec3::new(local.x, 0.0, local.z);
+    let rho = radial.length();
+    let axis = if rho > 1e-8 { radial / rho } else { Vec3::X };
+    let (closest, inside) = match round.shape {
+        Shape::Cylinder { half_height: hh, radius: r } => {
+            let hh = hh.max(0.0);
+            let r = r.max(0.0);
+            let inside = rho <= r && local.y.abs() <= hh;
+            let closest = if inside {
+                let side_gap = r - rho;
+                let cap_gap = hh - local.y.abs();
+                if side_gap <= cap_gap {
+                    axis * r + Vec3::Y * local.y
+                } else {
+                    radial + Vec3::Y * if local.y >= 0.0 { hh } else { -hh }
+                }
+            } else {
+                axis * rho.min(r) + Vec3::Y * local.y.clamp(-hh, hh)
+            };
+            (closest, inside)
+        }
+        Shape::Cone { half_height: hh, radius: r } => {
+            let hh = hh.max(0.0);
+            let r = r.max(0.0);
+            let dr = r;
+            let dy = -2.0 * hh;
+            let t = ((rho * dr + (local.y - hh) * dy) /
+                (dr * dr + dy * dy).max(1e-12)).clamp(0.0, 1.0);
+            let side_rho = r * t;
+            let side_y = hh - 2.0 * hh * t;
+            let side = axis * side_rho + Vec3::Y * side_y;
+            let base = axis * rho.min(r) - Vec3::Y * hh;
+            let closest = if (side - local).length_squared() <= (base - local).length_squared() {
+                side
+            } else {
+                base
+            };
+            let inside = hh > 0.0 && local.y >= -hh && local.y <= hh &&
+                rho <= r * (hh - local.y) / (2.0 * hh);
+            (closest, inside)
+        }
+        _ => return None,
+    };
+    let offset = closest - local;
+    let dist = offset.length();
+    let exit_dir = if dist > 1e-8 { offset / dist } else { Vec3::Y };
+    let normal = round.rot * if inside { -exit_dir } else { exit_dir };
+    let penetration = if inside { sphere_radius + dist } else { sphere_radius - dist };
+    if penetration <= 0.0 { return None; }
+    Some(ContactPoint {
+        point1: center + normal * sphere_radius,
+        point2: round.to_world(closest),
+        normal,
+        penetration,
+        feature: 0,
+    })
 }
 
 /// Опорные точки капсулы как отрезок (мировые координаты концов).
