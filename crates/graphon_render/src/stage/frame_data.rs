@@ -377,8 +377,14 @@ pub fn default_stages() -> Vec<Stage> {
             name: "depth_prepass",
             run: crate::passes::gbuffer::run_depth_prepass,
         },
-        Stage { name: "gpu_cull_late", run: crate::passes::cull::run_late },
-        Stage { name: "depth_prepass_late", run: crate::passes::gbuffer::run_late_depth },
+        Stage {
+            name: "gpu_cull_late",
+            run: crate::passes::cull::run_late,
+        },
+        Stage {
+            name: "depth_prepass_late",
+            run: crate::passes::gbuffer::run_late_depth,
+        },
         Stage {
             name: "fade_depth_copy",
             run: crate::passes::fade_depth_copy::run,

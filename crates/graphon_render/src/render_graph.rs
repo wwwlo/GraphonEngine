@@ -959,10 +959,20 @@ fn build_topology() -> Topology {
     );
     w(&mut topo, "depth_prepass", "depth");
     w(&mut topo, "depth_prepass", "occlusion_hiz");
-    r(&mut topo, "gpu_cull_late", "occlusion_hiz", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "gpu_cull_late",
+        "occlusion_hiz",
+        EdgeKind::SameFrame,
+    );
     r(&mut topo, "gpu_cull_late", "cull_list", EdgeKind::SameFrame);
     w(&mut topo, "gpu_cull_late", "cull_list");
-    r(&mut topo, "depth_prepass_late", "cull_list", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "depth_prepass_late",
+        "cull_list",
+        EdgeKind::SameFrame,
+    );
     w(&mut topo, "depth_prepass_late", "depth");
     // Mesh blend: копия prepass-глубины (без fade-инстансов) → depth_fade;
     // gbuffer сэмплирует её как scene-z для depth-fade (см. fade_depth_copy).

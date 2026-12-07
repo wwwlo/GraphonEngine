@@ -286,8 +286,10 @@ pub fn cull_phase_words_base(mesh_count: u64) -> u64 {
     cull_material_pass_words_base(mesh_count) + MAX_MATERIAL_PASS_DRAWS as u64 * GRAPH_SLOT_ENTRIES
 }
 pub fn cull_late_args_base(mesh_count: u64) -> u64 {
-    (cull_phase_words_base(mesh_count) + CULL_PHASE_HEADER_WORDS
-        + CULL_PHASE_ARRAYS * MAX_INSTANCES as u64).next_multiple_of(64)
+    (cull_phase_words_base(mesh_count)
+        + CULL_PHASE_HEADER_WORDS
+        + CULL_PHASE_ARRAYS * MAX_INSTANCES as u64)
+        .next_multiple_of(64)
 }
 pub fn cull_late_list_base(mesh_count: u64) -> u64 {
     (cull_late_args_base(mesh_count) + 3 * cull_args_words(mesh_count)).next_multiple_of(64)
@@ -299,11 +301,14 @@ pub fn cull_camera_graph_args_base(mesh_count: u64, late: bool) -> u64 {
 }
 pub fn cull_camera_graph_list_base(mesh_count: u64, late: bool) -> u64 {
     (cull_camera_graph_args_base(mesh_count, true) + MAX_GRAPH_DRAWS as u64 * CULL_ARGS_STRIDE)
-        .next_multiple_of(64) + u64::from(late) * MAX_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES
+        .next_multiple_of(64)
+        + u64::from(late) * MAX_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES
 }
 pub fn cull_buffer_size(mesh_count: u64) -> u64 {
     (cull_camera_graph_list_base(mesh_count, true)
-        + MAX_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES + MAX_INSTANCES as u64) * 4
+        + MAX_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES
+        + MAX_INSTANCES as u64)
+        * 4
 }
 /// Слов в буфере до конца аргументов: заголовок + аргументы всех трёх
 /// регионов (opaque, trans, forward).

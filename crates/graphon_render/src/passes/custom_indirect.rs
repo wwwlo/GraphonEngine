@@ -132,7 +132,10 @@ pub fn run(ctx: &mut FrameContext) {
         pass.set_bind_group(
             1,
             ctx.resources.geometry_sg(),
-            &[ctx.resources.camera_graph_offset(gd.byte_offset, false), gd.params_offset],
+            &[
+                ctx.resources.camera_graph_offset(gd.byte_offset, false),
+                gd.params_offset,
+            ],
         );
         pass.set_bind_group(2, ctx.resources.fade_group(), &[]);
         pass.set_bind_group(3, ctx.resources.sg_screen_indirect_group(parity), &[]);

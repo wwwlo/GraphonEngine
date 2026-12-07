@@ -262,21 +262,29 @@ impl TracePipelines {
 
         let cull_late_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("cull late"),
-            layout: Some(&pipeline_layout(device, &[Some(&bgl_frame_compute), Some(&bgl_cull_compute)])),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame_compute), Some(&bgl_cull_compute)],
+            )),
             module: &cull_shader,
             entry_point: Some("cs_cull_late"),
             compilation_options: Default::default(),
             cache: None,
         });
 
-        let make_graph = |entry| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some(entry),
-            layout: Some(&pipeline_layout(device, &[Some(&bgl_frame_compute), Some(&bgl_cull_compute)])),
-            module: &cull_shader,
-            entry_point: Some(entry),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let make_graph = |entry| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame_compute), Some(&bgl_cull_compute)],
+                )),
+                module: &cull_shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
         let graph_early_pipeline = make_graph("cs_graph_early");
         let graph_final_pipeline = make_graph("cs_graph_final");
         // Отсев кастеров теней (38c): та же атомарная компакция, что cs_cull,

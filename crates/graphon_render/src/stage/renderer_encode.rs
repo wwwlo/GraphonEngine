@@ -598,7 +598,11 @@ impl Renderer {
             for record in late.chunks_exact_mut(resources::CULL_ARGS_STRIDE as usize) {
                 record[5] += delta as u32;
             }
-            uploads.write_buffer(self.resources.cull_buffer(), resources::cull_late_args_base(mesh_count as u64) * 4, cluster_bytes(&late));
+            uploads.write_buffer(
+                self.resources.cull_buffer(),
+                resources::cull_late_args_base(mesh_count as u64) * 4,
+                cluster_bytes(&late),
+            );
         }
         // Reset counts, including zero-work late dispatch; the GPU fills x.
         let phase_header = [
@@ -615,7 +619,9 @@ impl Renderer {
             resources::cull_camera_graph_args_base(mesh_count as u64, false) as u32,
             resources::cull_camera_graph_args_base(mesh_count as u64, true) as u32,
             resources::MAX_GRAPH_DRAWS as u32,
-            0, 0, 0,
+            0,
+            0,
+            0,
         ];
         uploads.write_buffer(
             self.resources.cull_buffer(),
@@ -641,7 +647,8 @@ impl Renderer {
             || self.prev_camera_fwd.is_some_and(|prev| prev.dot(fwd) < 0.5)
             || self.prev_cam_near != Some(snapshot.camera.near)
             || self.prev_cam_far != Some(snapshot.camera.far);
-        let occl_on = (!occl.two_phase || two_phase) && occl.active(snapshot.instances.len())
+        let occl_on = (!occl.two_phase || two_phase)
+            && occl.active(snapshot.instances.len())
             && self.pyramid_valid
             && self.prev_view_proj.is_some()
             && !camera_cut;
@@ -849,7 +856,8 @@ impl Renderer {
         // Camera-only frustum + far-plane cull на тех же bounds, что пишет
         // cs_cull. Тени уже собраны выше и не фильтруются. Planar и capture
         // проб читают эти же бакеты другими камерами — там отсев отключаем.
-        let camera_cull = !two_phase && std::env::var("GRAPHON_SCATTER_CULL").as_deref() != Ok("0")
+        let camera_cull = !two_phase
+            && std::env::var("GRAPHON_SCATTER_CULL").as_deref() != Ok("0")
             && !snapshot.planar.enabled
             && self.resources.probe_capture_slot < 0;
         let camera_frustum = camera_cull
@@ -869,22 +877,50 @@ impl Renderer {
             .collect();
         if two_phase {
             // Unknown vertex bounds and independent pass-chain geometry fail open.
-            let safe_graphs: std::collections::HashSet<_> = snapshot.surface_graphs.iter()
-                .filter(|g| g.code.is_none() && !g.graph.has_vertex_output()
-                    && matches!(g.graph.kind, crate::shader_graph::SgKind::Surface | crate::shader_graph::SgKind::Glass))
-                .map(|g| (g.uid, crate::shader_graph::ShaderGraph::static_hash_of(&g.statics)))
+            let safe_graphs: std::collections::HashSet<_> = snapshot
+                .surface_graphs
+                .iter()
+                .filter(|g| {
+                    g.code.is_none()
+                        && !g.graph.has_vertex_output()
+                        && matches!(
+                            g.graph.kind,
+                            crate::shader_graph::SgKind::Surface
+                                | crate::shader_graph::SgKind::Glass
+                        )
+                })
+                .map(|g| {
+                    (
+                        g.uid,
+                        crate::shader_graph::ShaderGraph::static_hash_of(&g.statics),
+                    )
+                })
                 .collect();
-            let eligibility: Vec<u32> = snapshot.instances.iter().take(MAX_INSTANCES).map(|inst| {
-                let safe = snapshot.meshes.skin_of(inst.mesh).is_none() && inst.material.base_pass
-                    && material_pipeline_of.get(&inst.material.material_asset).is_none_or(|&mpi| snapshot.material_pipelines[mpi].passes.is_empty())
-                    && (inst.material.shader == 0 || safe_graphs.contains(&(inst.material.shader, inst.material.sg_statics_key)));
-                u32::from(safe)
-            }).collect();
+            let eligibility: Vec<u32> = snapshot
+                .instances
+                .iter()
+                .take(MAX_INSTANCES)
+                .map(|inst| {
+                    let safe = snapshot.meshes.skin_of(inst.mesh).is_none()
+                        && inst.material.base_pass
+                        && material_pipeline_of
+                            .get(&inst.material.material_asset)
+                            .is_none_or(|&mpi| snapshot.material_pipelines[mpi].passes.is_empty())
+                        && (inst.material.shader == 0
+                            || safe_graphs
+                                .contains(&(inst.material.shader, inst.material.sg_statics_key)));
+                    u32::from(safe)
+                })
+                .collect();
             if !eligibility.is_empty() {
-                uploads.write_buffer(self.resources.cull_buffer(),
+                uploads.write_buffer(
+                    self.resources.cull_buffer(),
                     (resources::cull_phase_words_base(mesh_count as u64)
-                        + resources::CULL_PHASE_HEADER_WORDS + 5 * MAX_INSTANCES as u64) * 4,
-                    cluster_bytes(&eligibility));
+                        + resources::CULL_PHASE_HEADER_WORDS
+                        + 5 * MAX_INSTANCES as u64)
+                        * 4,
+                    cluster_bytes(&eligibility),
+                );
             }
         }
         let bucket_start = Instant::now();
@@ -1225,17 +1261,37 @@ impl Renderer {
         }
         if two_phase {
             for late in [false, true] {
-                let mut records = vec![0u32; resources::MAX_GRAPH_DRAWS * resources::CULL_ARGS_STRIDE as usize];
-                for gd in self.resources.graph_draws.iter().chain(&self.resources.forward_graph_draws).chain(&self.resources.glass_graph_draws) {
+                let mut records =
+                    vec![0u32; resources::MAX_GRAPH_DRAWS * resources::CULL_ARGS_STRIDE as usize];
+                for gd in self
+                    .resources
+                    .graph_draws
+                    .iter()
+                    .chain(&self.resources.forward_graph_draws)
+                    .chain(&self.resources.glass_graph_draws)
+                {
                     let source = u64::from(gd.byte_offset) / 4;
-                    let slot = (source - resources::cull_graph_words_base(mesh_count as u64)) / resources::GRAPH_SLOT_ENTRIES;
+                    let slot = (source - resources::cull_graph_words_base(mesh_count as u64))
+                        / resources::GRAPH_SLOT_ENTRIES;
                     let at = slot as usize * resources::CULL_ARGS_STRIDE as usize;
-                    let dest = resources::cull_camera_graph_list_base(mesh_count as u64, late) + slot * resources::GRAPH_SLOT_ENTRIES;
+                    let dest = resources::cull_camera_graph_list_base(mesh_count as u64, late)
+                        + slot * resources::GRAPH_SLOT_ENTRIES;
                     records[at..at + 8].copy_from_slice(&[
-                        gd.index_count, 0, gd.first_index, 0, 0, source as u32, gd.count, dest as u32,
+                        gd.index_count,
+                        0,
+                        gd.first_index,
+                        0,
+                        0,
+                        source as u32,
+                        gd.count,
+                        dest as u32,
                     ]);
                 }
-                uploads.write_buffer(self.resources.cull_buffer(), resources::cull_camera_graph_args_base(mesh_count as u64, late) * 4, cluster_bytes(&records));
+                uploads.write_buffer(
+                    self.resources.cull_buffer(),
+                    resources::cull_camera_graph_args_base(mesh_count as u64, late) * 4,
+                    cluster_bytes(&records),
+                );
             }
         }
         // Glass-depth: стекольные бакеты рисуются back-to-front (корректный

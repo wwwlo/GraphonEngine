@@ -216,10 +216,17 @@ pub fn run(ctx: &mut FrameContext) {
             pass.set_bind_group(
                 1,
                 ctx.resources.glass_sg(),
-                &[ctx.resources.camera_graph_offset(gd.byte_offset, false), gd.params_offset],
+                &[
+                    ctx.resources.camera_graph_offset(gd.byte_offset, false),
+                    gd.params_offset,
+                ],
             );
         } else {
-            pass.set_bind_group(1, ctx.resources.glass_group(), &[ctx.resources.camera_graph_offset(gd.byte_offset, false)]);
+            pass.set_bind_group(
+                1,
+                ctx.resources.glass_group(),
+                &[ctx.resources.camera_graph_offset(gd.byte_offset, false)],
+            );
         }
         // Диапазон (секция, уровень) посчитан в GraphDraw (49e).
         ctx.resources.draw_camera_graph(&mut pass, gd, false);

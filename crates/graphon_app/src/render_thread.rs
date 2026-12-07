@@ -1098,7 +1098,11 @@ fn run(
         // и поднимаем готовые тайминги прошлого кадра (этап 3).
         renderer.service_gpu_timer(&gfx.device);
         // Окклюзия: readback флагов (неблокирующий, паттерн таймера).
-        renderer.service_occlusion_flags(&gfx.device, &gfx.queue, snapshot.occlusion.enabled && !snapshot.occlusion.two_phase);
+        renderer.service_occlusion_flags(
+            &gfx.device,
+            &gfx.queue,
+            snapshot.occlusion.enabled && !snapshot.occlusion.two_phase,
+        );
         // Окклюзия: раз в секунду стартуем readback статистики, готовое
         // подбирают последующие кадры (неблокирующе — см.
         // service_occlusion_stats) и уходят в лог (окно «Консоль»).

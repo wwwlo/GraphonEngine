@@ -143,19 +143,35 @@ pub fn run(ctx: &mut FrameContext) {
     c.set_bind_group(1, ctx.resources.cull_group(), &[]);
     c.dispatch_workgroups(instances.div_ceil(CULL_WORKGROUP), 1, 1);
     drop(c);
-    if ctx.resources.frame_two_phase { compact_graph(ctx, false); }
+    if ctx.resources.frame_two_phase {
+        compact_graph(ctx, false);
+    }
 }
 
 fn compact_graph(ctx: &mut FrameContext, final_pass: bool) {
-    let stamp = ctx.gpu_stamp_compute(if final_pass { "graph final visibility" } else { "graph early visibility" });
-    let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-        label: Some("camera graph compaction"),
-        timestamp_writes: stamp,
+    let stamp = ctx.gpu_stamp_compute(if final_pass {
+        "graph final visibility"
+    } else {
+        "graph early visibility"
     });
-    pass.set_pipeline(if final_pass { &ctx.resources.graph_final_pipeline } else { &ctx.resources.graph_early_pipeline });
+    let mut pass = ctx
+        .encoder
+        .begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("camera graph compaction"),
+            timestamp_writes: stamp,
+        });
+    pass.set_pipeline(if final_pass {
+        &ctx.resources.graph_final_pipeline
+    } else {
+        &ctx.resources.graph_early_pipeline
+    });
     pass.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
     pass.set_bind_group(1, ctx.resources.cull_group(), &[]);
-    pass.dispatch_workgroups((crate::resources::MAX_GRAPH_DRAWS as u32).div_ceil(64), 1, 1);
+    pass.dispatch_workgroups(
+        (crate::resources::MAX_GRAPH_DRAWS as u32).div_ceil(64),
+        1,
+        1,
+    );
 }
 pub fn run_late(ctx: &mut FrameContext) {
     if !ctx.resources.frame_two_phase || ctx.snapshot.instances.is_empty() {
@@ -163,12 +179,20 @@ pub fn run_late(ctx: &mut FrameContext) {
         return;
     }
     // Avoid simultaneous INDIRECT and writable STORAGE use of one buffer.
-    ctx.encoder.copy_buffer_to_buffer(ctx.resources.cull_buffer(), ctx.resources.late_cull_dispatch_offset(),
-        &ctx.resources.late_dispatch_buffer, 0, 12);
+    ctx.encoder.copy_buffer_to_buffer(
+        ctx.resources.cull_buffer(),
+        ctx.resources.late_cull_dispatch_offset(),
+        &ctx.resources.late_dispatch_buffer,
+        0,
+        12,
+    );
     let stamp = ctx.gpu_stamp_compute("cull late");
-    let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-        label: Some("cull late"), timestamp_writes: stamp,
-    });
+    let mut pass = ctx
+        .encoder
+        .begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("cull late"),
+            timestamp_writes: stamp,
+        });
     pass.set_pipeline(&ctx.resources.cull_late_pipeline);
     pass.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
     pass.set_bind_group(1, ctx.resources.cull_group(), &[]);

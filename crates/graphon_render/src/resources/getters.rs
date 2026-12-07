@@ -279,26 +279,38 @@ impl FrameResources {
 
     pub(crate) fn late_geometry_offset(&self, mesh: usize, lod: usize, region: CullRegion) -> u32 {
         self.cull_geometry_offset(mesh, lod, region)
-            + ((cull_late_list_base(self.frame_mesh_count) - cull_list_base(self.frame_mesh_count)) * 4) as u32
+            + ((cull_late_list_base(self.frame_mesh_count) - cull_list_base(self.frame_mesh_count))
+                * 4) as u32
     }
 
     fn camera_graph_slot(&self, byte_offset: u32) -> u64 {
-        (u64::from(byte_offset) / 4 - cull_graph_words_base(self.frame_mesh_count)) / GRAPH_SLOT_ENTRIES
+        (u64::from(byte_offset) / 4 - cull_graph_words_base(self.frame_mesh_count))
+            / GRAPH_SLOT_ENTRIES
     }
     pub(crate) fn camera_graph_offset(&self, byte_offset: u32, late: bool) -> u32 {
-        if !self.frame_two_phase { return byte_offset; }
+        if !self.frame_two_phase {
+            return byte_offset;
+        }
         ((cull_camera_graph_list_base(self.frame_mesh_count, late)
-            + self.camera_graph_slot(byte_offset) * GRAPH_SLOT_ENTRIES) * 4) as u32
+            + self.camera_graph_slot(byte_offset) * GRAPH_SLOT_ENTRIES)
+            * 4) as u32
     }
     pub(crate) fn draw_camera_graph<'a>(
-        &'a self, pass: &mut wgpu::RenderPass<'a>, gd: &GraphDraw, late: bool,
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        gd: &GraphDraw,
+        late: bool,
     ) {
         if self.frame_two_phase {
             let at = cull_camera_graph_args_base(self.frame_mesh_count, late)
                 + self.camera_graph_slot(gd.byte_offset) * CULL_ARGS_STRIDE;
             pass.draw_indexed_indirect(&self.cull_buffer, at * 4);
         } else {
-            pass.draw_indexed(gd.first_index..gd.first_index + gd.index_count, 0, 0..gd.count);
+            pass.draw_indexed(
+                gd.first_index..gd.first_index + gd.index_count,
+                0,
+                0..gd.count,
+            );
         }
     }
 

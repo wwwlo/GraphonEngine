@@ -664,7 +664,8 @@ mod tests {
             resources::cull_buffer_size(mm),
             (resources::cull_camera_graph_list_base(mm, true)
                 + resources::MAX_GRAPH_DRAWS as u64 * resources::GRAPH_SLOT_ENTRIES
-                + crate::snapshot::MAX_INSTANCES as u64) * 4
+                + crate::snapshot::MAX_INSTANCES as u64)
+                * 4
         );
         assert_eq!(resources::cull_header_args_words(mm), 4 + 3 * mm * lod * 8);
         for n in [0u64, 1, 8, 17, 100, 103] {

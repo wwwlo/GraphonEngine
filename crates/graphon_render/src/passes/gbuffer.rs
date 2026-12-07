@@ -177,7 +177,11 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
         ctx.note_skip("выкл тогглом / нет opaque / shadow DepthFade не нужен");
         return;
     }
-    let stamp = ctx.gpu_stamp(if late { "depth_prepass_late" } else { "depth_prepass" });
+    let stamp = ctx.gpu_stamp(if late {
+        "depth_prepass_late"
+    } else {
+        "depth_prepass"
+    });
     let rt = &ctx.resources.rt;
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("depth_prepass"),
@@ -185,7 +189,11 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: &rt.depth,
             depth_ops: Some(wgpu::Operations {
-                load: if late { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(1.0) },
+                load: if late {
+                    wgpu::LoadOp::Load
+                } else {
+                    wgpu::LoadOp::Clear(1.0)
+                },
                 store: wgpu::StoreOp::Store,
             }),
             stencil_ops: None,
@@ -226,10 +234,22 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
                 .resources
                 .cull_bucket_populated(m, l, CullRegion::Opaque)
             {
-                pass.set_bind_group(1, geometry, &[if late { ctx.resources.late_geometry_offset(m,l,CullRegion::Opaque) } else {ctx.resources.geometry(m, l).1}]);
+                pass.set_bind_group(
+                    1,
+                    geometry,
+                    &[if late {
+                        ctx.resources.late_geometry_offset(m, l, CullRegion::Opaque)
+                    } else {
+                        ctx.resources.geometry(m, l).1
+                    }],
+                );
                 pass.draw_indexed_indirect(
                     ctx.resources.cull_buffer(),
-                    if late {ctx.resources.late_draw_args(m,l,CullRegion::Opaque)} else {ctx.resources.indirect_args_offset(m, l, CullRegion::Opaque)},
+                    if late {
+                        ctx.resources.late_draw_args(m, l, CullRegion::Opaque)
+                    } else {
+                        ctx.resources.indirect_args_offset(m, l, CullRegion::Opaque)
+                    },
                 );
             }
             if early
@@ -237,10 +257,24 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
                     .resources
                     .cull_bucket_populated(m, l, CullRegion::Forward)
             {
-                pass.set_bind_group(1, geometry, &[if late {ctx.resources.late_geometry_offset(m,l,CullRegion::Forward)} else {ctx.resources.forward_geometry_offset(m, l)}]);
+                pass.set_bind_group(
+                    1,
+                    geometry,
+                    &[if late {
+                        ctx.resources
+                            .late_geometry_offset(m, l, CullRegion::Forward)
+                    } else {
+                        ctx.resources.forward_geometry_offset(m, l)
+                    }],
+                );
                 pass.draw_indexed_indirect(
                     ctx.resources.cull_buffer(),
-                    if late {ctx.resources.late_draw_args(m,l,CullRegion::Forward)} else {ctx.resources.indirect_args_offset(m, l, CullRegion::Forward)},
+                    if late {
+                        ctx.resources.late_draw_args(m, l, CullRegion::Forward)
+                    } else {
+                        ctx.resources
+                            .indirect_args_offset(m, l, CullRegion::Forward)
+                    },
                 );
             }
         }
@@ -326,11 +360,18 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
                 pass.set_bind_group(
                     1,
                     ctx.resources.geometry_sg(),
-                    &[ctx.resources.camera_graph_offset(gd.byte_offset, late), gd.params_offset],
+                    &[
+                        ctx.resources.camera_graph_offset(gd.byte_offset, late),
+                        gd.params_offset,
+                    ],
                 );
                 pass.set_bind_group(2, ctx.resources.fade_group(), &[]);
             } else {
-                pass.set_bind_group(1, geometry, &[ctx.resources.camera_graph_offset(gd.byte_offset, late)]);
+                pass.set_bind_group(
+                    1,
+                    geometry,
+                    &[ctx.resources.camera_graph_offset(gd.byte_offset, late)],
+                );
             }
             ctx.resources.draw_camera_graph(&mut pass, gd, late);
         }
@@ -687,10 +728,17 @@ fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
             pass.set_bind_group(
                 2,
                 ctx.resources.geometry_sg(),
-                &[ctx.resources.camera_graph_offset(gd.byte_offset, false), gd.params_offset],
+                &[
+                    ctx.resources.camera_graph_offset(gd.byte_offset, false),
+                    gd.params_offset,
+                ],
             );
         } else {
-            pass.set_bind_group(1, geometry, &[ctx.resources.camera_graph_offset(gd.byte_offset, false)]);
+            pass.set_bind_group(
+                1,
+                geometry,
+                &[ctx.resources.camera_graph_offset(gd.byte_offset, false)],
+            );
             // Дефолтный fill собран на [frame, geometry, fade] (fs_gbuffer
             // сэмплирует fade_depth): группу 2 биндим КАЖДУЮ дефолтную
             // итерацию — live_sg выше оставляет на группе 2 geometry_sg
@@ -794,13 +842,20 @@ fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
             pass.set_bind_group(
                 1,
                 ctx.resources.geometry_sg(),
-                &[ctx.resources.camera_graph_offset(gd.byte_offset, false), gd.params_offset],
+                &[
+                    ctx.resources.camera_graph_offset(gd.byte_offset, false),
+                    gd.params_offset,
+                ],
             );
             // SG gbuffer-пайплайн собран на [frame, geometry_sg, fade]:
             // шаблон mesh.wgsl сэмплирует fade_depth (mesh blend).
             pass.set_bind_group(2, ctx.resources.fade_group(), &[]);
         } else {
-            pass.set_bind_group(1, geometry, &[ctx.resources.camera_graph_offset(gd.byte_offset, false)]);
+            pass.set_bind_group(
+                1,
+                geometry,
+                &[ctx.resources.camera_graph_offset(gd.byte_offset, false)],
+            );
             // Группа 2 (fade) — дефолтный gbuffer-пайплайн собран на
             // [frame, geometry, fade]; после live_sg forward-цикла выше на
             // группе 2 могла остаться geometry_sg — перебиваем каждый раз.
