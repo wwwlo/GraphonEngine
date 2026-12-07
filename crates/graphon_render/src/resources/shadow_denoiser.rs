@@ -491,6 +491,14 @@ impl ShadowDenoiser {
             .resolve(encoder, target, self.history.current, stamp);
     }
 
+    pub(super) fn screen_views(&self, parity: usize) -> [TextureView; 3] {
+        [
+            self.resources.moments[parity].create_view(&Default::default()),
+            self.resources.guides[parity].create_view(&Default::default()),
+            self.penumbra.as_ref().expect("directional channel").view().clone(),
+        ]
+    }
+
     pub(crate) fn draw_debug(&self, encoder: &mut CommandEncoder, frame: &BindGroup, target: &TextureView, stamp: Option<RenderPassTimestampWrites<'_>>) {
         if let Some(debug) = &self.debug {
             debug.draw(encoder, frame, target, self.history.current, stamp);

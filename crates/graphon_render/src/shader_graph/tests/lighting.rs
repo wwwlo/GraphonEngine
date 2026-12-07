@@ -1120,3 +1120,19 @@ fn contact_shadow_node_uses_phase_correct_bindings() {
     validate_wgsl(&forward).unwrap();
     assert!(forward.contains("@group(1) @binding(18) var sg_contact_sun"));
 }
+
+#[test]
+fn vgsf_nodes_use_current_late_bindings() {
+    for kind in [SgNodeKind::RawShadowAtten, SgNodeKind::ShadowVariance, SgNodeKind::ShadowPenumbra, SgNodeKind::ShadowHitDistance, SgNodeKind::ShadowHistoryConfidence] {
+        let mut g = ShaderGraph::new_surface("VGSF");
+        g.nodes = vec![n(1, 0.0, 0.0, kind), n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput)];
+        g.edges = vec![e(1, 0, 2, 3)];
+        assert!(graph_uses_screen_indirect(&g, &NoFnSource));
+        let early = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&early).unwrap();
+        assert!(!early.contains("var sg_vgsf_moments"));
+        let late = late_fragment_source_with(MESH_WGSL, &g, &BTreeMap::new(), &NoFnSource, &SgCustomParams::default()).unwrap();
+        validate_wgsl(&late).unwrap();
+        assert!(late.contains("@group(3) @binding(12) var sg_vgsf_moments"));
+    }
+}

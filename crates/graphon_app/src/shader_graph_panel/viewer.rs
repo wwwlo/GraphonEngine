@@ -287,6 +287,11 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::PointLightByIndex
         | SgNodeKind::ShadowAtten
         | SgNodeKind::ContactShadowAtten
+        | SgNodeKind::RawShadowAtten
+        | SgNodeKind::ShadowVariance
+        | SgNodeKind::ShadowPenumbra
+        | SgNodeKind::ShadowHitDistance
+        | SgNodeKind::ShadowHistoryConfidence
         | SgNodeKind::SpotAtten
         | SgNodeKind::PointShadowAtten
         | SgNodeKind::SampleIrradiance

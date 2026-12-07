@@ -566,6 +566,9 @@ pub(crate) fn strip_template(src0: &str) -> Result<(SgKind, String), SgImportErr
         if src.contains("fn sg_contact_shadow(") {
             screen_decls.push_str(shader_graph::SG_CONTACT_STUB);
         }
+        if src.contains("fn sg_vgsf_raw(") {
+            screen_decls.push_str(shader_graph::SG_VGSF_STUBS);
+        }
         let blocks = [
             SG_SHADOW_DECLS,
             shader_graph::SG_POINT_SHADOW_DECLS,

@@ -421,6 +421,11 @@ impl SgNodeKind {
             SgNodeKind::PointLightByIndex => "Точечный огонь",
             SgNodeKind::ShadowAtten => "Shadow Attenuation",
             SgNodeKind::ContactShadowAtten => "Contact Shadow Attenuation",
+            SgNodeKind::RawShadowAtten => "Raw Shadow Attenuation",
+            SgNodeKind::ShadowVariance => "Shadow Variance",
+            SgNodeKind::ShadowPenumbra => "Shadow Penumbra",
+            SgNodeKind::ShadowHitDistance => "Shadow Hit Distance",
+            SgNodeKind::ShadowHistoryConfidence => "Shadow History Confidence",
             SgNodeKind::SpotAtten => "Спот-затухание",
             SgNodeKind::PointShadowAtten => "Тень точечного (атлас)",
             SgNodeKind::SampleIrradiance => "Sample Irradiance / Baked GI",
@@ -785,6 +790,11 @@ impl SgNodeKind {
             SgNodeKind::PointLightByIndex => {
                 "Параметры точечного огня по индексу — для циклов по огням."
             }
+            SgNodeKind::RawShadowAtten => "Исходная CSM/PCSS видимость до фильтрации. Поздний deferred surface; недоступно — 1.0.",
+            SgNodeKind::ShadowVariance => "Дисперсия CSM, 0…0.25. Поздний deferred surface; недоступно — 0.0.",
+            SgNodeKind::ShadowPenumbra => "Радиус полутени в пикселях внутреннего разрешения. Поздний deferred surface; недоступно — 0.0.",
+            SgNodeKind::ShadowHitDistance => "Расстояние до блокера, м; -1 — нет оценки. Поздний deferred surface; недоступно — -1.0.",
+            SgNodeKind::ShadowHistoryConfidence => "Доверие к репроекции истории, 0…1. Поздний deferred surface; недоступно — 0.0.",
             SgNodeKind::ContactShadowAtten => "Контактная видимость: index < 0 — солнце, иначе индекс Point/Spot. Для custom lighting; ранний и теневой проходы возвращают 1.",
             SgNodeKind::ShadowAtten => "Полная аттенюация тени солнца: CSM, normal-offset, soft shadows, blend каскадов и fade дальности. 0 — полная тень, 1 — свет.",
             SgNodeKind::SpotAtten => {
@@ -2210,6 +2220,7 @@ impl SgNodeKind {
                 ty: SgType::Scalar,
                 default: "0.0",
             }],
+SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenumbra | SgNodeKind::ShadowHitDistance | SgNodeKind::ShadowHistoryConfidence => &[SgPort { name: "world", ty: SgType::Vec3, default: "in.world" }],
             SgNodeKind::ContactShadowAtten => &[
                 SgPort {
                     name: "world",
@@ -2894,6 +2905,11 @@ impl SgNodeKind {
             SgNodeKind::GiDirectionality | SgNodeKind::GiConfidence => &[SgType::Scalar],
             SgNodeKind::NumPointLights
             | SgNodeKind::ContactShadowAtten
+            | SgNodeKind::RawShadowAtten
+            | SgNodeKind::ShadowVariance
+            | SgNodeKind::ShadowPenumbra
+            | SgNodeKind::ShadowHitDistance
+            | SgNodeKind::ShadowHistoryConfidence
             | SgNodeKind::ShadowAtten
             | SgNodeKind::SpotAtten
             | SgNodeKind::PointShadowAtten => &[SgType::Scalar],
@@ -3358,6 +3374,11 @@ impl SgNodeKind {
         matches!(
             self,
             Self::ContactShadowAtten
+                | Self::RawShadowAtten
+                | Self::ShadowVariance
+                | Self::ShadowPenumbra
+                | Self::ShadowHitDistance
+                | Self::ShadowHistoryConfidence
                 | Self::SampleScreenGi
                 | Self::SampleSsr
                 | Self::SampleDirectionalGi
@@ -4320,6 +4341,11 @@ impl SgNodeKind {
             SgNodeKind::CameraAspect => "frame.misc.z".into(),
             SgNodeKind::NumPointLights => "frame.params.w".into(),
             SgNodeKind::ContactShadowAtten => format!("sg_contact_shadow({}, {})", ins[0], ins[1]),
+            SgNodeKind::RawShadowAtten => format!("sg_vgsf_raw({})", ins[0]),
+            SgNodeKind::ShadowVariance => format!("sg_vgsf_variance({})", ins[0]),
+            SgNodeKind::ShadowPenumbra => format!("sg_vgsf_penumbra({})", ins[0]),
+            SgNodeKind::ShadowHitDistance => format!("sg_vgsf_hit_distance({})", ins[0]),
+            SgNodeKind::ShadowHistoryConfidence => format!("sg_vgsf_confidence({})", ins[0]),
             SgNodeKind::ShadowAtten => format!("sg_custom_shadow({}, {})", ins[0], ins[1]),
             SgNodeKind::SpotAtten => {
                 let idx = format!("u32(max({}, 0.0))", ins[0]);
@@ -4727,6 +4753,11 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::PointLightByIndex,
             || SgNodeKind::ShadowAtten,
             || SgNodeKind::ContactShadowAtten,
+            || SgNodeKind::RawShadowAtten,
+            || SgNodeKind::ShadowVariance,
+            || SgNodeKind::ShadowPenumbra,
+            || SgNodeKind::ShadowHitDistance,
+            || SgNodeKind::ShadowHistoryConfidence,
             || SgNodeKind::SpotAtten,
             || SgNodeKind::PointShadowAtten,
             || SgNodeKind::SampleIrradiance,

@@ -1970,6 +1970,11 @@ pub(super) fn bgl_sg_screen_indirect_entries() -> Vec<BindGroupLayoutEntry> {
         color_tex_entry(9, false),  // final GBuffer normal
         color_tex_entry(10, false), // resolved sun contact
         uint_tex_entry(11),         // resolved local contact
+        color_tex_entry(12, false), // current VGSF moments
+        uint_tex_entry(13),         // current VGSF receiver guide
+        color_tex_entry(14, false), // penumbra / hit distance
+        color_tex_entry(15, false), // raw CSM visibility
+        color_tex_entry(16, false), // combined resolved visibility
     ]
 }
 /// `bgl ssr fallback` — входы лейаута (владелец: FrameResources::create_layouts).

@@ -1775,6 +1775,7 @@ impl Renderer {
             &self.resources.bgl_frame_compute,
             &self.resources.bgl_frame,
             &self.resources.bgl_shadow_march,
+            &self.resources.bgl_sg_screen_indirect,
             self.prev_view_proj.is_none(),
         );
         let point_shadow_active = self

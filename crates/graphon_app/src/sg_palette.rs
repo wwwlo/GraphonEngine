@@ -42,6 +42,11 @@ pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
                     k,
                     SgNodeKind::SampleIrradiance
                         | SgNodeKind::ContactShadowAtten
+                        | SgNodeKind::RawShadowAtten
+                        | SgNodeKind::ShadowVariance
+                        | SgNodeKind::ShadowPenumbra
+                        | SgNodeKind::ShadowHitDistance
+                        | SgNodeKind::ShadowHistoryConfidence
                         | SgNodeKind::SampleReflectionProbe
                         | SgNodeKind::SampleScreenGi
                         | SgNodeKind::SampleDirectionalGi

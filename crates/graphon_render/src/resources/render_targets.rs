@@ -144,6 +144,9 @@ pub struct RenderTargets {
     pub(crate) shadow_denoiser: Option<super::shadow_denoiser::ShadowDenoiser>,
     // Active parity groups are owned by this allocation and released with it.
     sg_directional_groups: Option<[BindGroup; 2]>,
+    sg_vgsf_groups: Option<[BindGroup; 2]>,
+    sg_vgsf_directional: bool,
+    vgsf_neutral: TextureView,
     /// Сцена с SSR + GI (вход тумана). Мип-цепочка — источник LOD-размытия
     /// отражённой графовой пробы по roughness (см. scene_color_mips).
     pub gi_applied: TextureView,
@@ -285,6 +288,7 @@ impl RenderTargets {
         frame_compute_layout: &BindGroupLayout,
         graphics_frame: &BindGroupLayout,
         march_layout: &BindGroupLayout,
+        screen_layout: &BindGroupLayout,
         reset: bool,
     ) {
         let settings = snapshot.shadows.denoiser.sanitized();
@@ -293,10 +297,12 @@ impl RenderTargets {
             || !snapshot.shadows_enabled
             || !snapshot.sun.is_some_and(|sun| sun.intensity > 0.0)
         {
+            self.sg_vgsf_groups = None;
             self.shadow_denoiser = None;
             return;
         }
         if self.shadow_denoiser.as_ref().map(|d| d.settings()) != Some(settings) {
+            self.sg_vgsf_groups = None;
             self.shadow_denoiser = Some(super::shadow_denoiser::ShadowDenoiser::new(
                 device,
                 self,
@@ -308,6 +314,11 @@ impl RenderTargets {
         }
         if let Some(denoiser) = &mut self.shadow_denoiser {
             denoiser.prepare(snapshot, frame, reset);
+        }
+        let directional = self.sg_directional_groups.is_some();
+        if self.sg_vgsf_groups.is_none() || self.sg_vgsf_directional != directional {
+            self.sg_vgsf_groups = Some(self.build_screen_indirect_pair_inner(device, screen_layout, directional, true));
+            self.sg_vgsf_directional = directional;
         }
     }
 
@@ -377,6 +388,10 @@ impl RenderTargets {
         layout: &BindGroupLayout,
         directional: bool,
     ) -> [BindGroup; 2] {
+        self.build_screen_indirect_pair_inner(device, layout, directional, false)
+    }
+
+    fn build_screen_indirect_pair_inner(&self, device: &Device, layout: &BindGroupLayout, directional: bool, vgsf: bool) -> [BindGroup; 2] {
         let sh = if directional {
             self.directional_sh.as_ref()
         } else {
@@ -390,7 +405,11 @@ impl RenderTargets {
         let geometry = sh
             .and_then(|s| s.temporal())
             .map(|t| t.geometry_history().create_view(&Default::default()));
-        [&self.ssr_delta_b, &self.ssr_delta_a].map(|delta| {
+        std::array::from_fn(|parity| {
+            let delta = if parity == 0 { &self.ssr_delta_b } else { &self.ssr_delta_a };
+            let history = if parity == 0 { &self.shadow_hist_a } else { &self.shadow_hist_b };
+            let shadow = if vgsf { self.shadow_denoiser.as_ref().map(|d| d.screen_views(parity)) } else { None };
+            let shadow_views = shadow.as_ref().map(|views| [&views[0], &views[1], &views[2]]).unwrap_or([&self.vgsf_neutral, &self.mask, &self.vgsf_neutral]);
             let coeffs = filtered.unwrap_or([&self.gi; 4]);
             let views = [
                 &self.gi,
@@ -405,8 +424,9 @@ impl RenderTargets {
                 &self.gbuffer1,
                 &self.contact_sun,
                 &self.contact_local,
+                shadow_views[0], shadow_views[1], shadow_views[2], &self.shadow_vis, history,
             ];
-            let entries: [_; 12] = std::array::from_fn(|i| BindGroupEntry {
+            let entries: [_; 17] = std::array::from_fn(|i| BindGroupEntry {
                 binding: i as u32,
                 resource: BindingResource::TextureView(views[i]),
             });
@@ -419,8 +439,7 @@ impl RenderTargets {
     }
 
     pub(crate) fn directional_screen_group(&self, parity: u32) -> Option<&BindGroup> {
-        self.sg_directional_groups
-            .as_ref()
+        self.sg_vgsf_groups.as_ref().or(self.sg_directional_groups.as_ref())
             .map(|g| &g[(parity % 2) as usize])
     }
 
@@ -755,6 +774,7 @@ impl RenderTargets {
         let sharpened = make("sharpened", ldr);
         let ssr_miss = make("ssr miss", TextureFormat::R8Unorm);
         let shadow_vis = make("shadow vis", TextureFormat::R8Unorm);
+        let (_, vgsf_neutral) = rt_texture(device, "VGSF neutral moments", TextureFormat::Rgba32Float, (1, 1), TextureUsages::empty());
         let shadow_hist_a = make("shadow hist a", TextureFormat::R8Unorm);
         let shadow_hist_b = make("shadow hist b", TextureFormat::R8Unorm);
         let csm_hist_a = make("csm hist a", TextureFormat::R8Unorm);
@@ -1074,6 +1094,9 @@ impl RenderTargets {
             directional_sh: None,
             shadow_denoiser: None,
             sg_directional_groups: None,
+            sg_vgsf_groups: None,
+            sg_vgsf_directional: false,
+            vgsf_neutral,
             gi_applied,
             gi_applied_mips,
             fogged,

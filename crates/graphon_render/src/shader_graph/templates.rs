@@ -638,3 +638,13 @@ fn sg_contact_shadow(world: vec3f, index: f32) -> f32 {
 }
 "#;
 pub const SG_CONTACT_READ: &str = include_str!("../../../../shaders/sg_contact_read.wgsl");
+
+/// No read of the current shadow history in early/forward/caster variants.
+pub const SG_VGSF_STUBS: &str = concat!(
+    "fn sg_vgsf_raw(_world: vec3f) -> f32 { return 1.0; }\n",
+    "fn sg_vgsf_variance(_world: vec3f) -> f32 { return 0.0; }\n",
+    "fn sg_vgsf_penumbra(_world: vec3f) -> f32 { return 0.0; }\n",
+    "fn sg_vgsf_hit_distance(_world: vec3f) -> f32 { return -1.0; }\n",
+    "fn sg_vgsf_confidence(_world: vec3f) -> f32 { return 0.0; }\n",
+);
+pub const SG_VGSF_LATE: &str = include_str!("../../../../shaders/sg_vgsf.wgsl");

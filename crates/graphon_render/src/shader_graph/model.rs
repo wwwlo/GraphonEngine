@@ -2109,6 +2109,11 @@ pub enum SgNodeKind {
     ShadowAtten,
     /// Current-frame contact visibility: negative index = sun, otherwise punctual light slot.
     ContactShadowAtten,
+    RawShadowAtten,
+    ShadowVariance,
+    ShadowPenumbra,
+    ShadowHitDistance,
+    ShadowHistoryConfidence,
     /// Угловое затухание прожектора по индексу огня — spot_factor()
     /// (smoothstep по cos конусов; у точечного огня = 1). Входы: index,
     /// l (направление на огонь). Только surface-фрагмент (SG12).

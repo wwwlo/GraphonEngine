@@ -1176,6 +1176,9 @@ fn generate_fragment(
     let contact_forward = !shadow && base == MESH_FORWARD_WGSL;
     let contact_live = !shadow && (contact_forward || screen_indirect_late);
     let contact_node = uses_call("sg_contact_shadow(");
+    let vgsf_calls = ["sg_vgsf_raw(", "sg_vgsf_variance(", "sg_vgsf_penumbra(", "sg_vgsf_hit_distance(", "sg_vgsf_confidence("].iter().any(|name| uses_call(name));
+    let vgsf_live = !shadow && screen_indirect_late;
+    let vgsf_decls = vgsf_calls || (has_shadow && vgsf_live);
     let contact_decls = contact_node || (has_shadow && contact_live);
     let has_directional_calls = [
         "sg_sample_directional_gi(",
@@ -1195,6 +1198,7 @@ fn generate_fragment(
         || has_planar
         || has_screen_indirect
         || contact_decls
+        || vgsf_decls
         || !fn_defs.is_empty()
         || !preset_decls.is_empty()
     {
@@ -1214,7 +1218,12 @@ fn generate_fragment(
         };
         if has_shadow {
             let decls = rebind(SG_SHADOW_DECLS);
-            if contact_live {
+            if vgsf_live {
+                insert.push_str(&decls.replace(
+                    "return mix(1.0, vis, strength);",
+                    "let filtered = sg_vgsf_final(world);\n    if filtered >= 0.0 { return mix(1.0, filtered, strength); }\n    return min(mix(1.0, vis, strength), sg_contact_shadow(world, -1.0));",
+                ));
+            } else if contact_live {
                 insert.push_str(&decls.replace(
                     "return mix(1.0, vis, strength);",
                     "return min(mix(1.0, vis, strength), sg_contact_shadow(world, -1.0));",
@@ -1278,6 +1287,9 @@ fn generate_fragment(
             } else {
                 insert.push_str(SG_CONTACT_STUB);
             }
+        }
+        if vgsf_decls {
+            insert.push_str(if vgsf_live { SG_VGSF_LATE } else { SG_VGSF_STUBS });
         }
         insert.push_str(&preset_decls);
         insert.push_str(&fn_defs);
@@ -5921,6 +5933,11 @@ fn sg_inherently_nonuniform(kind: &SgNodeKind) -> bool {
             | EdgeFade
             | ShadowAtten
             | ContactShadowAtten
+            | RawShadowAtten
+            | ShadowVariance
+            | ShadowPenumbra
+            | ShadowHitDistance
+            | ShadowHistoryConfidence
             | SpotAtten
             | PointShadowAtten
             | SampleIrradiance
