@@ -693,9 +693,9 @@ fn main() {
         assert_phase_partition(&moved, scene.instances.len());
         assert_eq!(moved[h + 2 * cap + red], 5, "bounded moving receiver");
 
-        // The old opaque wall can produce an early candidate, but changing
-        // it to Alpha Hashed must recover that candidate in the same frame.
-        // The new history must not be polluted by final material depth.
+        // Alpha Hashed now contributes only its phase-invariant opaque
+        // core. This smoke wall has alpha=1 everywhere, so it remains a valid
+        // stable occluder instead of being globally excluded by the mode bit.
         let saved_hash = scene.instances[wall].material.alpha_hashed;
         let saved_cutoff = scene.instances[wall].material.alpha_cutoff;
         scene.instances[wall].material.alpha_hashed = true;
@@ -710,7 +710,11 @@ fn main() {
         )]);
         let hashed = renderer.occlusion_phase_readback(&device, &queue).unwrap();
         assert_phase_partition(&hashed, scene.instances.len());
-        assert_eq!(hashed[h + 2 * cap + red], 4, "hashed wall cannot occlude");
+        assert_eq!(
+            hashed[h + 2 * cap + red],
+            5,
+            "fully opaque hashed core must remain a stable occluder"
+        );
         queue.submit([renderer.render(
             &device,
             &queue,
@@ -721,7 +725,11 @@ fn main() {
         )]);
         let history = renderer.occlusion_phase_readback(&device, &queue).unwrap();
         assert_phase_partition(&history, scene.instances.len());
-        assert_eq!(history[h + 2 * cap + red], 1, "stable depth history only");
+        assert_eq!(
+            history[h + 2 * cap + red],
+            5,
+            "conservative hashed depth must persist in history"
+        );
         scene.instances[wall].material.alpha_hashed = saved_hash;
         scene.instances[wall].material.alpha_cutoff = saved_cutoff;
 
