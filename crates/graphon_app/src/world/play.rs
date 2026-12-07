@@ -80,7 +80,9 @@ impl BgLocalJob {
                 crate::behavior_graph::tick(&mut host, entity, &plan, &mut entry.rt, &frame);
             }))
             .is_err();
-            (panicked, host.violation(), Vec::new())
+            let violation = host.violation();
+            let commands = host.into_commands();
+            (panicked, violation, commands)
         };
         BgLocalJobResult {
             entry,
@@ -2220,14 +2222,18 @@ impl World {
                         self.behavior_multithreading = false;
                     }
                     if !done.commands.is_empty() {
-                        // Read-only batches никогда не должны писать. Command
-                        // buffers уже типизированы, но их применение разрешит
-                        // отдельный dependency/barrier scheduler.
-                        log::error!(
-                            "behavior worker: read-only plan emitted {} deferred commands; MT disabled",
-                            done.commands.len()
-                        );
-                        self.behavior_multithreading = false;
+                        if done.entry.plan.worker_deferred_self_write() {
+                            // run_batch возвращает результаты в submission
+                            // order, поэтому применение команд повторяет
+                            // serial-порядок исходной PlayBg очереди.
+                            self.apply_behavior_commands(done.commands);
+                        } else {
+                            log::error!(
+                                "behavior worker: non-write plan emitted {} deferred commands; MT disabled",
+                                done.commands.len()
+                            );
+                            self.behavior_multithreading = false;
+                        }
                     }
                     if done.panicked {
                         self.behavior_multithreading = false;
@@ -2428,7 +2434,8 @@ impl World {
                 && (!is_camera || (self.camera_control_enabled && !self.sequence_owns_camera()));
             let worker_eligible = self.behavior_multithreading
                 && self.behavior_executor.worker_count() > 1
-                && entry.plan.worker_read_only()
+                && (entry.plan.worker_read_only()
+                    || entry.plan.worker_deferred_self_write())
                 && debug.is_none()
                 && entry.rt.suspend.is_none();
             if worker_eligible {
