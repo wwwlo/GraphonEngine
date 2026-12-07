@@ -502,6 +502,9 @@ fn vgsf_smoke(
     world.shadows.denoiser.spatial = true;
     world.shadows.denoiser.atrous_iterations = 3;
     world.shadows.denoiser.adaptive_tiles = std::env::var("GRAPHON_VGSF_DENSE").as_deref() != Ok("1");
+    if std::env::var("GRAPHON_VGSF_QUARTER").as_deref() == Ok("1") {
+        world.shadows.denoiser.local_resolution_divisor = 4;
+    }
     world.shadows.contact.enabled = true;
     world.shadows.contact.ray_length = 2.0;
     world.shadows.contact.max_local_lights = 4;
@@ -587,6 +590,9 @@ fn vgsf_smoke(
     let valid = local.chunks_exact(16).filter(|p| p[6] & 1 != 0).count();
     assert!(valid > 100, "local atlas mask did not resolve");
     let local_m = read_contact_mask(device, queue, renderer, "shadow_local_0_moments", 16);
+    let divisor = snapshot.shadows.denoiser.local_resolution_divisor;
+    let resolved = read_contact_mask(device, queue, renderer, "shadow_local_0_resolved", 1);
+    assert_eq!(resolved.len(), (WIDTH.div_ceil(divisor) * HEIGHT.div_ceil(divisor)) as usize);
     assert!(local_m
         .chunks_exact(16)
         .any(|p| { f32::from_le_bytes(p[12..16].try_into().unwrap()) > 1.0 }));

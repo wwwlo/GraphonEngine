@@ -67,7 +67,7 @@ fn cs_contact_rt_trace(@builtin(global_invocation_id) gid: vec3u) {
     }
     var packed = primary & 0x7fff00ffu;
     if miss { packed = contact_rt_miss(p, normal, direction, max_length, strength); }
-    if (primary & 0x80000000u) != 0u {
+    if (primary & 0x80000000u) != 0u && rt_enabled() {
         var sum = f32(packed & 255u) / 255.0;
         var gap = contact_hit_distance(packed);
         var hits = select(0.0, 1.0, gap > 0.0);
