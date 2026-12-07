@@ -649,6 +649,65 @@ fn main() {
     });
     let view = target.create_view(&Default::default());
 
+    if std::env::var("GRAPHON_SIGNAL_ATROUS_SMOKE").as_deref() == Ok("1") {
+        world.shadows.denoiser.complementary_alpha = true;
+        world.shadows.denoiser.camera_two_frame = true;
+        world.taa_enabled = false;
+        world.dlaa_enabled = false;
+        pose(&mut world);
+        set_leaf(&mut world, idx, leaf, true, cutoff, false);
+        let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        snapshot.render_scale = 1.0;
+        snapshot.gi_enabled = true;
+        snapshot.gi_accum_enabled = true;
+        snapshot.indirect_enabled = false;
+        snapshot.ssr_enabled = true;
+        snapshot.fog_enabled = true;
+        snapshot.fog.density = 0.02;
+        snapshot.ssao.enabled = true;
+        snapshot.directional_gi.spatial = true;
+        snapshot.shadows.denoiser.spatial = true;
+        snapshot.shadows.denoiser.adaptive_tiles = true;
+        let hdr = wgpu::TextureFormat::Rgba16Float;
+        for directional in [false, true] {
+            snapshot.directional_gi_enabled = directional;
+            renderer.set_directional_sh_enabled(directional);
+            for iterations in [1, 3, 5] {
+                snapshot.shadows.denoiser.atrous_iterations = iterations;
+                snapshot.reset_history = true;
+                queue.submit([renderer.render(
+                    &device, &queue, &snapshot, &view, (WIDTH, HEIGHT), false,
+                )]);
+                let report = renderer.take_frame_report().expect("frame report");
+                let passes: Vec<_> = report.stages.iter()
+                    .flat_map(|stage| stage.sub_passes.iter().map(String::as_str)).collect();
+                for label in ["GTAO variance-guided atrous", "SSR delta variance-guided atrous",
+                    "froxel variance-guided atrous", if directional {
+                        "SH GI variance-guided atrous"
+                    } else { "RGB GI variance-guided atrous" }] {
+                    assert!(passes.contains(&label), "missing pass {label}");
+                }
+                let coverage = read_camera_target(&device, &queue, &renderer, "dither coverage filtered", hdr, 8);
+                let mut valid = 0;
+                for pixel in coverage.chunks_exact(8) {
+                    let lane = |i: usize| half_value(u16::from_le_bytes(pixel[i*2..i*2+2].try_into().unwrap()));
+                    let value = lane(0);
+                    let variance = lane(2);
+                    assert!(value.is_finite() && (0.0..=1.0).contains(&value));
+                    assert!(variance.is_finite() && (0.0..=0.25).contains(&variance));
+                    valid += usize::from(lane(3)>0.0);
+                }
+                assert!(valid>100);
+                assert_eq!(
+                    read_camera_target(&device,&queue,&renderer,"fogged",hdr,8),
+                    read_camera_target(&device,&queue,&renderer,"dither raw history",hdr,8)
+                );
+                println!("Universal atrous directional={directional} iterations={iterations}: {valid} coverage pixels, all adapters executed");
+            }
+        }
+        return;
+    }
+
     if std::env::var("GRAPHON_DITHER_CAMERA_SMOKE").as_deref() == Ok("1") {
         world.shadows.denoiser.complementary_alpha = true;
         world.shadows.denoiser.camera_two_frame = true;
