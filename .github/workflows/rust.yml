@@ -41,6 +41,16 @@ jobs:
         run: |
           .\scripts\validate_rt.ps1 -Cases cpu
 
+      - name: Behavior runtime tests
+        run: |
+          cargo test --locked -p graphon_behavior --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib behavior_graph::tests::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib background::tests::batch_results_preserve_submission_order
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib behavior_runtime_section_visible_headless
+
       - name: VGSF unit, graph and editor tests
         run: |
           cargo test --locked -p graphon_render --lib vgsf
