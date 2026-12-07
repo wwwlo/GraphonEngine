@@ -525,27 +525,72 @@ impl Renderer {
         // Match Object.params2.z, info.z, params6.x and params4.y in WGSL.
         let slots = mesh_count * resources::CULL_LOD_MAX as usize;
         let mut counts = vec![0u32; slots * 3];
-        for (i, instance) in snapshot.instances.iter().take(MAX_INSTANCES).enumerate() {
-            if instance.material.shader != 0 || instance.sectioned || !instance.material.base_pass {
-                continue;
+        let gpu_lod = two_phase && snapshot.lod_enabled;
+        if gpu_lod {
+            // Capacity planning only: GPU chooses the actual LOD. Reserve
+            // this mesh/region membership upper bound for every valid LOD so
+            // a hysteresis transition can never overflow its target bucket.
+            let mut membership = vec![0u32; mesh_count * 3];
+            for instance in snapshot.instances.iter().take(MAX_INSTANCES) {
+                if instance.material.shader != 0
+                    || instance.sectioned
+                    || !instance.material.base_pass
+                {
+                    continue;
+                }
+                let mesh = instance.mesh.0 as usize;
+                if mesh >= mesh_count {
+                    continue;
+                }
+                let region = if instance.transparent {
+                    1
+                } else if instance.material.forward {
+                    2
+                } else {
+                    0
+                };
+                membership[region * mesh_count + mesh] += 1;
             }
-            let mesh = instance.mesh.0 as usize;
-            if mesh >= mesh_count {
-                continue;
+            for region in 0..3 {
+                for mesh in 0..mesh_count {
+                    let members = membership[region * mesh_count + mesh];
+                    let lod_count = snapshot
+                        .meshes
+                        .asset(MeshId(mesh as u32))
+                        .lod_count()
+                        .min(resources::CULL_LOD_MAX as usize);
+                    for lod in 0..lod_count {
+                        counts[region * slots + mesh * resources::CULL_LOD_MAX as usize + lod] =
+                            members;
+                    }
+                }
             }
-            let lod = self
-                .frame_lods
-                .get(i)
-                .map_or(0, |&(lod, _)| lod as usize)
-                .min(resources::CULL_LOD_MAX as usize - 1);
-            let region = if instance.transparent {
-                1
-            } else if instance.material.forward {
-                2
-            } else {
-                0
-            };
-            counts[region * slots + mesh * resources::CULL_LOD_MAX as usize + lod] += 1;
+        } else {
+            for (i, instance) in snapshot.instances.iter().take(MAX_INSTANCES).enumerate() {
+                if instance.material.shader != 0
+                    || instance.sectioned
+                    || !instance.material.base_pass
+                {
+                    continue;
+                }
+                let mesh = instance.mesh.0 as usize;
+                if mesh >= mesh_count {
+                    continue;
+                }
+                let lod = self
+                    .frame_lods
+                    .get(i)
+                    .map_or(0, |&(lod, _)| lod as usize)
+                    .min(resources::CULL_LOD_MAX as usize - 1);
+                let region = if instance.transparent {
+                    1
+                } else if instance.material.forward {
+                    2
+                } else {
+                    0
+                };
+                counts[region * slots + mesh * resources::CULL_LOD_MAX as usize + lod] += 1;
+            }
         }
         let offsets = resources::cull_compact_ranges(mesh_count as u64, &counts);
         for (slot, (&offset, &capacity)) in offsets.iter().zip(&counts).enumerate() {
@@ -660,6 +705,10 @@ impl Renderer {
                 prev_cam.y,
                 prev_cam.z,
                 occl.max_hiz_cells.clamp(1, 256) as f32,
+                if gpu_lod { 1.0 } else { 0.0 },
+                snapshot.lod_bias,
+                super::frame_data::LOD_HYSTERESIS,
+                0.0,
             ]),
         );
         uploads.write_buffer(self.resources.occl_stats_buffer(), 0, &[0u8; 24]);
