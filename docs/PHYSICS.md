@@ -445,12 +445,22 @@ surface из COLS/Compound недоступен; выбор submesh/vertex paint
   **полным оперативным** состоянием: тела, формы, связи, joint motors,
   warm-start cache, contact persistence, сон, скорости, шаг и слои.
 - `restore_snapshot()` восстанавливает solver state и пересоздаёт
-  broad phase из AABB тел. Состояние сохранено в памяти, не
-  сериализовано на диск.
-- `PhysicsWorldJolt` сохраняет вместе со снимком author ID mapping,
-  порядок вставки, исходные масштабы объектов и события. Тест
-  `jolt_runtime_snapshot_replays_same_contact_sequence` сверяет
-  хэш каждого шага после восстановления.
+  broad phase из AABB тел.
+- `PhysicsSnapshot::to_bytes/from_bytes` — **GPSN v1**: 4 байта magic,
+  LE-u32 версия 1, JSON solver-state со всеми телами, joint motors,
+  warm-start/cache, событиями и sleep islands. Runtime BVH triangle mesh
+  сохраняется как исходные вершины/треугольники и пересоздаётся.
+- `PhysicsWorldJolt` сохраняет author ID mapping, порядок вставки,
+  исходные масштабы и события. `PhysicsWorldSnapshot::to_bytes/from_bytes`
+  — **GPSA v1**, а `save_snapshot_to_file/load_snapshot_from_file`
+  позволяют сохранить и восстановить состояние на диск.
+- Размер снимка ограничен 256 MiB; при чтении проверяются версия,
+  допустимые индексы тела и геометрии, а также соответствие author IDs.
+- Регрессионные тесты `gpsn_core_snapshot_bytes_restore_joints_and_contact_cache`
+  и `jolt_file_snapshot_roundtrip_restores_exact_trajectory`
+  сравнивают покадровые state hashes после save/load.
+- Включение GPSA в стандартное сохранение проекта/Play UI остаётся
+  отдельной интеграционной задачей; вызов метода напрямую уже доступен.
 
 ## Тесты, бенчи и профилирование
 
@@ -511,9 +521,8 @@ cargo run --release -p graphon_jolt --example bench -- --stress --json
   Kinematic и Static Triangle Mesh не заменяются автоматически.
 - В API появились Overlap, непрерывные Sweep, sleep/wake тела и
   атомарные sleep/wake островов, ограничение числа worker threads <=16.
-- Доступны `PhysicsSystem::snapshot/restore_snapshot` и
-  `PhysicsWorldJolt::snapshot/restore_snapshot` — полные снимки
-  **в памяти**, включая runtime joints и warm-start/contact caches.
+- Доступны полные runtime-снимки в памяти и GPSN/GPSA v1 файловое
+  сохранение, включая runtime joints и warm-start/contact caches.
 - Убран лишний heap-аллокатор из warm-start, а constraints на
   остров индексируются один раз и переиспользуются в solver passes.
 
@@ -527,10 +536,10 @@ cargo run --release -p graphon_jolt --example bench -- --stress --json
 - Moving Triangle Mesh до лимита остаётся дорогим, а fallback больших
   движущихся сеток и 26-DOP меняет точность контактов: это должно быть
   понятно автору коллайдера.
-- Снимки `PhysicsSnapshot` пока **не являются файловым форматом**:
-  файловый save продолжает использовать pose/velocity и реконструкцию
-  joints из сцены; для долговременной диагностики используется `.grpl`
-  replay, но не полный бинарный save runtime solver.
+- GPSN/GPSA v1 представляют версионированный **JSON-файловый снимок**,
+  а не компактный компрессированный бинарный save; полнота интеграции
+  обычного сохранения редактора требует отдельного app-level шага.
+  GRPL replay остаётся отдельным диагностическим форматом.
 - Гарантия bit-exact детерминизма ограничена одной платформой и
   компилятором для `f32`; cross-platform lockstep требует отдельной
   политики floating point, тестов и подтверждения.
