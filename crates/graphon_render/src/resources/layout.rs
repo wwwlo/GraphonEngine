@@ -138,8 +138,7 @@ pub fn cull_compact_words(mesh_count: u64) -> u64 {
 pub fn cull_compact_ranges(mesh_count: u64, counts: &[u32]) -> Vec<u32> {
     assert_eq!(counts.len() as u64, mesh_count * CULL_LOD_MAX * 3);
     assert!(
-        counts.iter().map(|&n| u64::from(n)).sum::<u64>()
-            <= MAX_INSTANCES as u64 * CULL_LOD_MAX
+        counts.iter().map(|&n| u64::from(n)).sum::<u64>() <= MAX_INSTANCES as u64 * CULL_LOD_MAX
     );
     let base = cull_list_base(mesh_count);
     let mut next = base;
