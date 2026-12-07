@@ -50,6 +50,53 @@ fn broad_phase_detects_contact_at_tilted_box_extreme_corner() {
 }
 
 #[test]
+fn capsule_shape_cast_box_hits_flat_face_without_gjk_degeneracy() {
+    let mut world = PhysicsSystem::new(Vec3::ZERO);
+    let box_id = world.add_body(BodySettings {
+        position: Vec3::new(2.0, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        shape: Shape::Box {
+            half: Vec3::splat(0.5),
+        },
+        motion_type: MotionType::Dynamic,
+        friction: 0.5,
+        restitution: 0.0,
+        mass_override: Some(1.0),
+        user_id: 22,
+        collision_layer: 0,
+        layer_mask: 0xFFFF,
+        is_sensor: false,
+    });
+    let moving = Shape::Capsule {
+        half_height: 0.5,
+        radius: 0.3,
+    };
+    let hit = world
+        .shape_cast_dynamic(
+            &moving,
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Vec3::X * 3.0,
+            None,
+            0xFFFF,
+        )
+        .expect("capsule must hit moving box without GJK witness stalling");
+    assert_eq!(hit.body, box_id);
+    assert!((hit.toi - 0.4).abs() < 0.002, "toi={}", hit.toi);
+    assert!(hit.normal.dot(Vec3::X) > 0.99);
+    assert!(world
+        .shape_cast_dynamic(
+            &moving,
+            Vec3::new(0.0, 3.0, 0.0),
+            Quat::IDENTITY,
+            Vec3::X * 3.0,
+            None,
+            0xFFFF,
+        )
+        .is_none(), "offset capsule must miss the box");
+}
+
+#[test]
 fn gpsn_core_snapshot_bytes_restore_joints_and_contact_cache() {
     let mut world = crate::scenes::joint_chain(8);
     for _ in 0..15 {
