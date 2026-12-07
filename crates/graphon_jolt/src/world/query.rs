@@ -62,6 +62,616 @@ pub(crate) fn collide_pair_step(a: &Body, b: &Body, dt: f32) -> Option<ContactMa
     })
 }
 
+/// Единый фильтр для AABB/overlap/sweep запросов.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueryFilter {
+    pub mask: u16,
+    pub exclude: Option<BodyId>,
+    pub include_sensors: bool,
+    pub include_static: bool,
+    pub include_dynamic: bool,
+    pub include_kinematic: bool,
+}
+
+impl Default for QueryFilter {
+    fn default() -> Self {
+        Self {
+            mask: 0xFFFF,
+            exclude: None,
+            include_sensors: false,
+            include_static: true,
+            include_dynamic: true,
+            include_kinematic: true,
+        }
+    }
+}
+
+impl QueryFilter {
+    pub fn new(mask: u16, exclude: Option<BodyId>, include_sensors: bool) -> Self {
+        Self {
+            mask,
+            exclude,
+            include_sensors,
+            ..Self::default()
+        }
+    }
+
+    pub fn dynamic_only(mut self) -> Self {
+        self.include_static = false;
+        self.include_kinematic = false;
+        self.include_dynamic = true;
+        self
+    }
+
+    pub(super) fn accepts(&self, id: BodyId, b: &Body) -> bool {
+        b.alive
+            && self.exclude != Some(id)
+            && (self.mask & (1u16 << b.collision_layer)) != 0
+            && (self.include_sensors || !b.is_sensor)
+            && match b.motion_type {
+                MotionType::Static => self.include_static,
+                MotionType::Dynamic => self.include_dynamic,
+                MotionType::Kinematic => self.include_kinematic,
+            }
+    }
+}
+
+/// Пересечение query-shape с телом мира. Нормаль направлена
+/// от формы запроса к телу, depth > 0.
+#[derive(Clone, Copy, Debug)]
+pub struct OverlapHit {
+    pub body: BodyId,
+    pub normal: Vec3,
+    pub depth: f32,
+}
+
+impl PhysicsSystem {
+    /// Быстрый AABB-запрос: проверяет реальные bounds тела, а не только
+    /// расширенный broad-phase proxy. Результат отсортирован по BodyId.
+    pub fn overlap_aabb(
+        &self,
+        bounds: crate::math::Aabb,
+        exclude: Option<BodyId>,
+        mask: u16,
+        include_sensors: bool,
+    ) -> Vec<BodyId> {
+        self.overlap_aabb_filtered(bounds, QueryFilter::new(mask, exclude, include_sensors))
+    }
+
+    pub fn overlap_aabb_filtered(
+        &self,
+        bounds: crate::math::Aabb,
+        filter: QueryFilter,
+    ) -> Vec<BodyId> {
+        let mut hits = Vec::new();
+        self.tree.aabb_traverse(&bounds, |index| {
+            let id = BodyId(index);
+            let b = &self.bodies[index as usize];
+            if filter.accepts(id, b)
+                && b.shape
+                    .local_bounds()
+                    .transformed(b.rotation, b.position)
+                    .overlaps(&bounds)
+            {
+                hits.push(id);
+            }
+            true
+        });
+        hits.sort_unstable();
+        hits
+    }
+
+    /// Точное положительное пересечение формы с коллайдерами мира.
+    /// Использует BroadTree для кандидатов и narrow phase для проверки.
+    /// Для сенсоров физическое разрешение не выполняется, но их можно
+    /// включить в query через include_sensors.
+    pub fn overlap_shape(
+        &self,
+        shape: &Shape,
+        position: Vec3,
+        rotation: Quat,
+        exclude: Option<BodyId>,
+        mask: u16,
+        include_sensors: bool,
+    ) -> Vec<OverlapHit> {
+        self.overlap_shape_filtered(
+            shape,
+            position,
+            rotation,
+            QueryFilter::new(mask, exclude, include_sensors),
+        )
+    }
+
+    pub fn overlap_shape_filtered(
+        &self,
+        shape: &Shape,
+        position: Vec3,
+        rotation: Quat,
+        filter: QueryFilter,
+    ) -> Vec<OverlapHit> {
+        let bounds = shape.local_bounds().transformed(rotation, position);
+        let mut hits = Vec::new();
+        self.tree.aabb_traverse(&bounds, |index| {
+            let id = BodyId(index);
+            let b = &self.bodies[index as usize];
+            if !filter.accepts(id, b) {
+                return true;
+            }
+            if !b
+                .shape
+                .local_bounds()
+                .transformed(b.rotation, b.position)
+                .overlaps(&bounds)
+            {
+                return true;
+            }
+            if let Some(contact) = crate::narrow::collide_pose_with_pose(
+                shape,
+                position,
+                rotation,
+                u32::MAX,
+                0.5,
+                &b.shape,
+                b.position,
+                b.rotation,
+                index,
+                b.friction,
+            ) {
+                if let Some(p) = contact
+                    .points
+                    .iter()
+                    .max_by(|a, b| a.penetration.total_cmp(&b.penetration))
+                {
+                    hits.push(OverlapHit {
+                        body: id,
+                        normal: p.normal,
+                        depth: p.penetration,
+                    });
+                }
+            }
+            true
+        });
+        hits.sort_by_key(|h| h.body);
+        hits
+    }
+
+    pub fn overlap_sphere(
+        &self,
+        center: Vec3,
+        radius: f32,
+        exclude: Option<BodyId>,
+        mask: u16,
+        include_sensors: bool,
+    ) -> Vec<OverlapHit> {
+        if radius <= 0.0 {
+            return Vec::new();
+        }
+        self.overlap_shape(
+            &Shape::Sphere { radius },
+            center,
+            Quat::IDENTITY,
+            exclude,
+            mask,
+            include_sensors,
+        )
+    }
+
+    pub fn overlap_box(
+        &self,
+        center: Vec3,
+        half: Vec3,
+        rotation: Quat,
+        exclude: Option<BodyId>,
+        mask: u16,
+        include_sensors: bool,
+    ) -> Vec<OverlapHit> {
+        if half.min_element() <= 0.0 {
+            return Vec::new();
+        }
+        self.overlap_shape(
+            &Shape::Box { half },
+            center,
+            rotation,
+            exclude,
+            mask,
+            include_sensors,
+        )
+    }
+
+    pub fn overlap_capsule(
+        &self,
+        center: Vec3,
+        radius: f32,
+        half_height: f32,
+        rotation: Quat,
+        exclude: Option<BodyId>,
+        mask: u16,
+        include_sensors: bool,
+    ) -> Vec<OverlapHit> {
+        if radius <= 0.0 || half_height < 0.0 {
+            return Vec::new();
+        }
+        self.overlap_shape(
+            &Shape::Capsule {
+                half_height,
+                radius,
+            },
+            center,
+            rotation,
+            exclude,
+            mask,
+            include_sensors,
+        )
+    }
+}
+
+/// Результат непрерывного sweep: toi — доля смещения в интервале [0,1].
+/// normal направлена от движущейся формы к препятствию.
+#[derive(Clone, Copy, Debug)]
+pub struct ShapeCastHit {
+    pub body: BodyId,
+    pub toi: f32,
+    pub normal: Vec3,
+    pub point: Vec3,
+}
+
+/// Conservative advancement по GJK distance двух выпуклых форм.
+/// Приближается к первой точке касания с защитным зазором 0.1 мм.
+/// Функция target_support возвращает МИРОВУЮ опору статичной цели.
+/// В отличие от дискретных временных выборок не пропускает тонкие
+/// треугольники при длинном перемещении.
+fn cast_convex_against_support(
+    moving: &Shape,
+    from: Vec3,
+    rotation: Quat,
+    displacement: Vec3,
+    target_support: &dyn Fn(Vec3) -> Vec3,
+) -> Option<(f32, Vec3, Vec3)> {
+    const SLOP: f32 = 1e-4;
+    const ITERATIONS: usize = 64;
+    let inverse = rotation.inverse();
+    let mut t = 0.0_f32;
+    let mut last_n = displacement.normalize_or_zero();
+    for _ in 0..ITERATIONS {
+        let moving_support =
+            |d: Vec3| -> Vec3 { rotation * moving.support(inverse * d) + from + displacement * t };
+        match crate::gjk::gjk_closest(&moving_support, target_support) {
+            crate::gjk::GjkResult::Intersecting => {
+                let p = moving_support(last_n);
+                return Some((t, last_n, p));
+            }
+            crate::gjk::GjkResult::Separated {
+                point_a,
+                point_b,
+                distance,
+            } => {
+                if !distance.is_finite() {
+                    return None;
+                }
+                if distance <= SLOP {
+                    return Some((t, last_n, point_a));
+                }
+                let normal = (point_b - point_a) / distance;
+                last_n = normal;
+                let closing = displacement.dot(normal);
+                if closing <= 1e-8 {
+                    return None;
+                }
+                // Шагаем не дальше гарантированного дистанцией участка.
+                // Малый запас сглаживает ошибки свидетелей GJK.
+                let advance = ((distance - SLOP) / closing).max(1e-6);
+                t += advance;
+                if t > 1.0 {
+                    return None;
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Ближайшая пара точек между отрезком капсулы и локальным OBB.
+/// Квадрат расстояния от точки отрезка до AABB выпуклый по параметру,
+/// поэтому бинарный поиск по знаку производной находит минимум без GJK.
+fn closest_segment_box(p0: Vec3, p1: Vec3, half: Vec3) -> (Vec3, Vec3) {
+    let edge = p1 - p0;
+    let mut lo = 0.0_f32;
+    let mut hi = 1.0_f32;
+    for _ in 0..28 {
+        let t = (lo + hi) * 0.5;
+        let p = p0 + edge * t;
+        let q = p.clamp(-half, half);
+        if (p - q).dot(edge) > 0.0 {
+            hi = t;
+        } else {
+            lo = t;
+        }
+    }
+    let p = p0 + edge * ((lo + hi) * 0.5);
+    (p, p.clamp(-half, half))
+}
+
+/// Continuous capsule-vs-box: точная геометрия бокса/сегмента,
+/// в отличие от GJK distance, который может вырождаться при
+/// движении вдоль параллельных плоских граней. Sweep движет капсулу
+/// только поступательно, а ориентация может быть любой.
+#[allow(clippy::too_many_arguments)]
+fn cast_capsule_against_box(
+    from: Vec3,
+    rotation: Quat,
+    half_height: f32,
+    radius: f32,
+    displacement: Vec3,
+    box_pos: Vec3,
+    box_rot: Quat,
+    half: Vec3,
+) -> Option<(f32, Vec3, Vec3)> {
+    if radius <= 0.0 || half_height < 0.0 {
+        return None;
+    }
+    const SLOP: f32 = 1e-4;
+    let box_inv = box_rot.inverse();
+    let axis = box_inv * (rotation * Vec3::Y) * half_height;
+    let local_center = box_inv * (from - box_pos);
+    let motion = box_inv * displacement;
+    let mut toi = 0.0_f32;
+
+    for _ in 0..64 {
+        let center = local_center + motion * toi;
+        let (p, q) = closest_segment_box(center - axis, center + axis, half);
+        let separation = q - p;
+        let distance = separation.length();
+        let local_normal = if distance > 1e-8 {
+            separation / distance
+        } else {
+            motion.normalize_or_zero()
+        };
+        if distance <= radius + SLOP {
+            let normal = box_rot * local_normal;
+            let point = box_rot * (p + local_normal * radius) + box_pos;
+            return Some((toi, normal, point));
+        }
+        let closing = motion.dot(local_normal);
+        if closing <= 1e-8 {
+            return None;
+        }
+        let advance = ((distance - radius - SLOP) / closing).max(1e-6);
+        toi += advance;
+        if toi > 1.0 {
+            return None;
+        }
+    }
+    None
+}
+
+/// Сфера против треугольника: точное расстояние до плоскости,
+/// рёбер и вершин. Стабильнее GJK для треугольника нулевой толщины.
+fn cast_sphere_triangle(
+    origin: Vec3,
+    radius: f32,
+    displacement: Vec3,
+    triangle: [Vec3; 3],
+) -> Option<(f32, Vec3, Vec3)> {
+    if radius <= 0.0 {
+        return None;
+    }
+    const SLOP: f32 = 1e-4;
+    let mut t = 0.0_f32;
+    for _ in 0..64 {
+        let center = origin + displacement * t;
+        let closest =
+            crate::mesh::closest_point_triangle(center, triangle[0], triangle[1], triangle[2]);
+        let offset = closest - center;
+        let dist = offset.length();
+        let normal = if dist > 1e-8 {
+            offset / dist
+        } else {
+            displacement.normalize_or_zero()
+        };
+        if dist <= radius + SLOP {
+            return Some((t, normal, center + normal * radius));
+        }
+        let closing = displacement.dot(normal);
+        if closing <= 1e-8 {
+            return None;
+        }
+        t += ((dist - radius - SLOP) / closing).max(1e-6);
+        if t > 1.0 {
+            return None;
+        }
+    }
+    None
+}
+
+impl PhysicsSystem {
+    /// Непрерывное перемещение одной выпуклой формы через физический
+    /// мир. Возвращает первый контакт, в том числе с triangle mesh и
+    /// любыми вложенными Compound. Не меняет состояние мира.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shape_cast(
+        &self,
+        moving: &Shape,
+        from: Vec3,
+        rotation: Quat,
+        displacement: Vec3,
+        exclude: Option<BodyId>,
+        mask: u16,
+        include_sensors: bool,
+    ) -> Option<ShapeCastHit> {
+        self.shape_cast_filtered(
+            moving,
+            from,
+            rotation,
+            displacement,
+            QueryFilter::new(mask, exclude, include_sensors),
+        )
+    }
+
+    /// Отдельный sweep для взаимодействия персонажа с динамикой:
+    /// статический пол и kinematic-платформы не скрывают первое
+    /// столкновение с физическим телом, которое можно толкать.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shape_cast_dynamic(
+        &self,
+        moving: &Shape,
+        from: Vec3,
+        rotation: Quat,
+        displacement: Vec3,
+        exclude: Option<BodyId>,
+        mask: u16,
+    ) -> Option<ShapeCastHit> {
+        self.shape_cast_filtered(
+            moving,
+            from,
+            rotation,
+            displacement,
+            QueryFilter::new(mask, exclude, false).dynamic_only(),
+        )
+    }
+
+    /// Первое столкновение при sweep с единым фильтром слоёв,
+    /// сенсоров, исключённого тела и типов движения.
+    pub fn shape_cast_filtered(
+        &self,
+        moving: &Shape,
+        from: Vec3,
+        rotation: Quat,
+        displacement: Vec3,
+        filter: QueryFilter,
+    ) -> Option<ShapeCastHit> {
+        if !moving.is_convex() || !from.is_finite() || !displacement.is_finite() {
+            return None;
+        }
+        let start = moving.local_bounds().transformed(rotation, from);
+        let end = moving
+            .local_bounds()
+            .transformed(rotation, from + displacement);
+        let swept = crate::math::Aabb::union(&start, &end);
+        let mut closest: Option<ShapeCastHit> = None;
+        self.tree.aabb_traverse(&swept, |index| {
+            let body = &self.bodies[index as usize];
+            if !filter.accepts(BodyId(index), body) {
+                return true;
+            }
+            let mut candidates = vec![(&body.shape, body.position, body.rotation)];
+            while let Some((shape, pos, rot)) = candidates.pop() {
+                // Отсекаем невидимые для sweep дочерние формы до
+                // дорогостоящего GJK/BVH. Важно брать трансформированный
+                // локальный AABB: он консервативен при любом вращении.
+                if !shape.local_bounds().transformed(rot, pos).overlaps(&swept) {
+                    continue;
+                }
+                if let Shape::Compound { children } = shape {
+                    for child in children.iter().rev() {
+                        candidates.push((
+                            &child.shape,
+                            pos + rot * child.translation,
+                            rot * child.rotation,
+                        ));
+                    }
+                    continue;
+                }
+                let mut consider = |hit: Option<(f32, Vec3, Vec3)>| {
+                    let Some((toi, normal, point)) = hit else {
+                        return;
+                    };
+                    if closest.as_ref().is_none_or(|old| toi < old.toi) {
+                        closest = Some(ShapeCastHit {
+                            body: BodyId(index),
+                            toi,
+                            normal,
+                            point,
+                        });
+                    }
+                };
+                match shape {
+                    Shape::Mesh { mesh } => {
+                        // Тримеш не выпуклый: перебираем только
+                        // треугольники BVH, пересекающие swept AABB.
+                        let inv = rot.inverse();
+                        let mut local = crate::math::Aabb::invalid();
+                        for i in 0..8 {
+                            let p = Vec3::new(
+                                if i & 1 == 0 { swept.min.x } else { swept.max.x },
+                                if i & 2 == 0 { swept.min.y } else { swept.max.y },
+                                if i & 4 == 0 { swept.min.z } else { swept.max.z },
+                            );
+                            local.include_point(inv * (p - pos));
+                        }
+                        mesh.for_each_triangle_overlapping(&local, |_, tri| {
+                            let world_tri =
+                                [rot * tri[0] + pos, rot * tri[1] + pos, rot * tri[2] + pos];
+                            let support = |d: Vec3| -> Vec3 {
+                                let mut best = world_tri[0];
+                                for &p in &world_tri[1..] {
+                                    if p.dot(d) > best.dot(d) {
+                                        best = p;
+                                    }
+                                }
+                                best
+                            };
+                            consider(if let Shape::Sphere { radius } = moving {
+                                cast_sphere_triangle(from, *radius, displacement, world_tri)
+                            } else {
+                                cast_convex_against_support(
+                                    moving,
+                                    from,
+                                    rotation,
+                                    displacement,
+                                    &support,
+                                )
+                            });
+                            true
+                        });
+                    }
+                    Shape::Box { half } => {
+                        if let Shape::Capsule {
+                            half_height,
+                            radius,
+                        } = moving
+                        {
+                            consider(cast_capsule_against_box(
+                                from,
+                                rotation,
+                                *half_height,
+                                *radius,
+                                displacement,
+                                pos,
+                                rot,
+                                *half,
+                            ));
+                        } else {
+                            let inv = rot.inverse();
+                            let support = |d: Vec3| rot * shape.support(inv * d) + pos;
+                            consider(cast_convex_against_support(
+                                moving,
+                                from,
+                                rotation,
+                                displacement,
+                                &support,
+                            ));
+                        }
+                    }
+                    _ if shape.is_convex() => {
+                        let inv = rot.inverse();
+                        let support = |d: Vec3| rot * shape.support(inv * d) + pos;
+                        consider(cast_convex_against_support(
+                            moving,
+                            from,
+                            rotation,
+                            displacement,
+                            &support,
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            true
+        });
+        closest
+    }
+}
+
 /// Рейкаст по форме (локально): (t, локальная нормаль поверхности).
 pub(crate) fn ray_cast_shape(
     shape: &Shape,

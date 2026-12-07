@@ -1,6 +1,278 @@
 //! Тесты физики: debug_scenarios/v2_*/sensor/shape_stability (этап R11: механический вынос без изменения логики).
 use super::*;
 
+#[test]
+fn broad_phase_detects_contact_at_tilted_box_extreme_corner() {
+    // Старый AABB::transformed перебирал z-углы маской 3 вместо 4:
+    // внешний угол наклонного бокса не попадал в broad phase.
+    let mut world = PhysicsSystem::new(Vec3::ZERO);
+    let rotation = Quat::from_rotation_x(std::f32::consts::FRAC_PI_4);
+    let box_id = world.add_body(BodySettings {
+        position: Vec3::ZERO,
+        rotation,
+        shape: Shape::Box {
+            half: Vec3::new(0.5, 0.2, 2.0),
+        },
+        motion_type: MotionType::Static,
+        friction: 0.5,
+        restitution: 0.0,
+        mass_override: None,
+        user_id: 1,
+        collision_layer: 0,
+        layer_mask: 0xFFFF,
+        is_sensor: false,
+    });
+    let pos = rotation * Vec3::new(0.0, 0.12, -1.92);
+    let sphere_id = world.add_body(BodySettings {
+        position: pos,
+        rotation: Quat::IDENTITY,
+        shape: Shape::Sphere { radius: 0.1 },
+        motion_type: MotionType::Dynamic,
+        friction: 0.5,
+        restitution: 0.0,
+        mass_override: Some(1.0),
+        user_id: 2,
+        collision_layer: 0,
+        layer_mask: 0xFFFF,
+        is_sensor: false,
+    });
+    let a = world.body(box_id).unwrap().bounds;
+    let b = world.body(sphere_id).unwrap().bounds;
+    assert!(a.overlaps(&b), "broad phase must include tilted box corner");
+    world.step(1.0 / 60.0);
+    assert!(
+        world.debug_manifolds().iter().any(|m| {
+            (m.body_a == box_id.0 && m.body_b == sphere_id.0)
+                || (m.body_a == sphere_id.0 && m.body_b == box_id.0)
+        }),
+        "rotated static box and embedded dynamic sphere must collide",
+    );
+}
+
+#[test]
+fn virtual_capsule_wall_resolution_does_not_double_count_manifold_points() {
+    let mut world = PhysicsSystem::new(Vec3::ZERO);
+    let box_id = world.add_body(BodySettings {
+        position: Vec3::new(2.0, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        shape: Shape::Box {
+            half: Vec3::splat(0.5),
+        },
+        motion_type: MotionType::Dynamic,
+        friction: 0.5,
+        restitution: 0.0,
+        mass_override: Some(1.0),
+        user_id: 22,
+        collision_layer: 0,
+        layer_mask: 0xFFFF,
+        is_sensor: false,
+    });
+    let movement = world.move_capsule_ex(
+        None,
+        Vec3::ZERO,
+        Vec3::X * 3.0,
+        0.3,
+        0.5,
+        1.0 / 60.0,
+        &crate::CharacterSettings::default(),
+    );
+    // Стена бокса находится на x=1.5, край капсулы — на x+0.3.
+    // Два контакта на одной плоской грани не должны давать
+    // двукратную коррекцию и оставлять прежние 0.075 м зазора.
+    assert!(
+        (movement.delta.x - 1.2).abs() < 0.02,
+        "character moved {:?}, expected x≈1.2",
+        movement.delta
+    );
+    assert!(movement.delta.y.abs() < 1e-4);
+    assert_eq!(world.body(box_id).unwrap().linear_velocity, Vec3::ZERO);
+}
+
+#[test]
+fn compound_sweep_prunes_far_leaves_without_missing_nearest_contact() {
+    let mut world = PhysicsSystem::new(Vec3::ZERO);
+    let box_shape = Shape::Box {
+        half: Vec3::splat(0.5),
+    };
+    let child = |x: f32| crate::shapes::CompoundChild {
+        shape: box_shape.clone(),
+        translation: Vec3::new(x, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+    };
+    let body_id = world.add_body(BodySettings {
+        position: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        shape: Shape::Compound {
+            children: vec![child(-80.0), child(2.0), child(120.0)],
+        },
+        motion_type: MotionType::Dynamic,
+        friction: 0.5,
+        restitution: 0.0,
+        mass_override: Some(1.0),
+        user_id: 7,
+        collision_layer: 0,
+        layer_mask: 0xFFFF,
+        is_sensor: false,
+    });
+    let moving = Shape::Capsule {
+        half_height: 0.5,
+        radius: 0.3,
+    };
+    let hit = world
+        .shape_cast_dynamic(
+            &moving,
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Vec3::X * 3.0,
+            None,
+            0xFFFF,
+        )
+        .expect("near child is preserved when far compound leaves are culled");
+    assert_eq!(hit.body, body_id);
+    assert!((hit.toi - 0.4).abs() < 0.002, "toi={}", hit.toi);
+    assert!(hit.normal.dot(Vec3::X) > 0.99);
+    assert!(world
+        .shape_cast_dynamic(
+            &moving,
+            Vec3::new(0.0, 4.0, 0.0),
+            Quat::IDENTITY,
+            Vec3::X * 3.0,
+            None,
+            0xFFFF,
+        )
+        .is_none());
+}
+
+#[test]
+fn capsule_shape_cast_box_hits_flat_face_without_gjk_degeneracy() {
+    let mut world = PhysicsSystem::new(Vec3::ZERO);
+    let box_id = world.add_body(BodySettings {
+        position: Vec3::new(2.0, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        shape: Shape::Box {
+            half: Vec3::splat(0.5),
+        },
+        motion_type: MotionType::Dynamic,
+        friction: 0.5,
+        restitution: 0.0,
+        mass_override: Some(1.0),
+        user_id: 22,
+        collision_layer: 0,
+        layer_mask: 0xFFFF,
+        is_sensor: false,
+    });
+    let moving = Shape::Capsule {
+        half_height: 0.5,
+        radius: 0.3,
+    };
+    let hit = world
+        .shape_cast_dynamic(
+            &moving,
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Vec3::X * 3.0,
+            None,
+            0xFFFF,
+        )
+        .expect("capsule must hit moving box without GJK witness stalling");
+    assert_eq!(hit.body, box_id);
+    assert!((hit.toi - 0.4).abs() < 0.002, "toi={}", hit.toi);
+    assert!(hit.normal.dot(Vec3::X) > 0.99);
+    assert!(world
+        .shape_cast_dynamic(
+            &moving,
+            Vec3::new(0.0, 3.0, 0.0),
+            Quat::IDENTITY,
+            Vec3::X * 3.0,
+            None,
+            0xFFFF,
+        )
+        .is_none(), "offset capsule must miss the box");
+}
+
+#[test]
+fn gpsn_core_snapshot_bytes_restore_joints_and_contact_cache() {
+    let mut world = crate::scenes::joint_chain(8);
+    for _ in 0..15 {
+        world.step(crate::scenes::DT);
+    }
+    let bytes = world.snapshot().to_bytes().expect("serialize GPSN");
+    assert_eq!(&bytes[..4], b"GPSN");
+    let parsed = PhysicsSnapshot::from_bytes(&bytes).expect("deserialize GPSN");
+    let mut restored = PhysicsSystem::new(Vec3::ZERO);
+    restored.restore_snapshot(&parsed);
+    assert_eq!(restored.state_hash(), world.state_hash());
+    for frame in 0..60 {
+        world.step(crate::scenes::DT);
+        restored.step(crate::scenes::DT);
+        assert_eq!(restored.state_hash(), world.state_hash(), "frame {frame}");
+    }
+    let mut invalid = bytes;
+    invalid[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(PhysicsSnapshot::from_bytes(&invalid).is_err());
+}
+
+#[test]
+fn shared_query_filter_respects_motion_type_layers_and_sensors() {
+    let mut world = PhysicsSystem::new(Vec3::ZERO);
+    let add = |world: &mut PhysicsSystem, kind: MotionType, x: f32, sensor: bool, layer: u8| {
+        world.add_body(BodySettings {
+            position: Vec3::new(x, 0.0, 0.0),
+            rotation: Quat::IDENTITY,
+            shape: Shape::Box {
+                half: Vec3::splat(0.25),
+            },
+            motion_type: kind,
+            friction: 0.2,
+            restitution: 0.0,
+            mass_override: None,
+            user_id: (x * 10.0) as u64,
+            collision_layer: layer,
+            layer_mask: 0xFFFF,
+            is_sensor: sensor,
+        })
+    };
+    let static_id = add(&mut world, MotionType::Static, 0.0, false, 0);
+    let dynamic_id = add(&mut world, MotionType::Dynamic, 0.3, false, 3);
+    let kinematic_id = add(&mut world, MotionType::Kinematic, 0.6, false, 0);
+    let sensor_id = add(&mut world, MotionType::Static, 0.9, true, 0);
+    let shape = Shape::Sphere { radius: 1.0 };
+    let full =
+        world.overlap_shape_filtered(&shape, Vec3::ZERO, Quat::IDENTITY, QueryFilter::default());
+    let full_ids: Vec<_> = full.iter().map(|h| h.body).collect();
+    assert_eq!(full_ids, [static_id, dynamic_id, kinematic_id]);
+    let dyn_filter = QueryFilter::new(1 << 3, None, false).dynamic_only();
+    assert_eq!(
+        world
+            .overlap_shape_filtered(&shape, Vec3::ZERO, Quat::IDENTITY, dyn_filter)
+            .iter()
+            .map(|h| h.body)
+            .collect::<Vec<_>>(),
+        [dynamic_id]
+    );
+    assert_eq!(
+        world.overlap_aabb_filtered(
+            crate::math::Aabb::new(Vec3::splat(-1.0), Vec3::splat(1.0)),
+            QueryFilter {
+                include_sensors: true,
+                exclude: Some(dynamic_id),
+                ..QueryFilter::default()
+            },
+        ),
+        [static_id, kinematic_id, sensor_id]
+    );
+    let cast = world
+        .shape_cast_filtered(
+            &Shape::Sphere { radius: 0.1 },
+            Vec3::new(-2.0, 0.0, 0.0),
+            Quat::IDENTITY,
+            Vec3::X * 4.0,
+            dyn_filter,
+        )
+        .expect("dynamic body remains visible behind static obstacle");
+    assert_eq!(cast.body, dynamic_id);
+}
+
 mod debug_scenarios {
     use super::super::*;
     use crate::body::BodySettings;

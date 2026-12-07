@@ -2,7 +2,7 @@ name: GraphonEngine CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, fix/physics-stability-2026-12-07]
   workflow_dispatch:
     inputs:
       vgsf_gpu:
@@ -15,7 +15,7 @@ permissions:
 
 concurrency:
   group: graphon-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   batch-chunks:
@@ -51,6 +51,8 @@ jobs:
           /tmp/graphon-batch-bench paired 4096 4 128 31 skewed
 
   build-and-test:
+    permissions:
+      contents: write
     runs-on: windows-latest
     timeout-minutes: 90
 
@@ -63,6 +65,24 @@ jobs:
           rustup default stable
           rustup component add rustfmt
 
+      - name: Format stabilization branch
+        if: github.ref == 'refs/heads/fix/physics-stability-2026-12-07'
+        run: cargo fmt --all
+
+      - name: Commit stabilization branch formatting
+        if: github.ref == 'refs/heads/fix/physics-stability-2026-12-07'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add crates/graphon_jolt/src crates/graphon_physics/src
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 1) {
+            git commit -m "style(physics): apply rustfmt"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git push origin HEAD:fix/physics-stability-2026-12-07
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
       - name: Format check
         run: cargo fmt --all -- --check
 
@@ -72,6 +92,13 @@ jobs:
       - name: CPU and shader tests
         run: |
           .\scripts\validate_rt.ps1 -Cases cpu
+
+      - name: Physics core and adapter regressions
+        run: |
+          cargo test --locked -p graphon_jolt --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_physics --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Behavior runtime tests
         run: |

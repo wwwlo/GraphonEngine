@@ -119,6 +119,19 @@ pub enum Op {
         id: u64,
         impulse: Vec3,
     },
+    /// Принудительные sleep/wake: опкоды 21/22 (без изменения старых).
+    WakeBody {
+        id: u64,
+    },
+    SleepBody {
+        id: u64,
+    },
+    WakeIsland {
+        id: u64,
+    },
+    SleepIsland {
+        id: u64,
+    },
     /// Шаг: dt + хэш состояния ПОСЛЕ шага (сверка при проигрывании).
     Step {
         dt: f32,
@@ -406,6 +419,38 @@ impl ReplayWorld {
         ok
     }
 
+    pub fn wake_body(&mut self, id: u64) -> bool {
+        let ok = self.inner.wake_body(id);
+        if ok {
+            self.record(Op::WakeBody { id });
+        }
+        ok
+    }
+
+    pub fn sleep_body(&mut self, id: u64) -> bool {
+        let ok = self.inner.sleep_body(id);
+        if ok {
+            self.record(Op::SleepBody { id });
+        }
+        ok
+    }
+
+    pub fn wake_island(&mut self, id: u64) -> bool {
+        let ok = self.inner.wake_island(id);
+        if ok {
+            self.record(Op::WakeIsland { id });
+        }
+        ok
+    }
+
+    pub fn sleep_island(&mut self, id: u64) -> bool {
+        let ok = self.inner.sleep_island(id);
+        if ok {
+            self.record(Op::SleepIsland { id });
+        }
+        ok
+    }
+
     /// Буфер событий последнего шага — без записи в реплей: события
     /// детерминированный вывод шага и воспроизводятся им самим.
     pub fn take_collision_events(&mut self) -> Vec<CollisionEvent> {
@@ -469,6 +514,36 @@ impl ReplayWorld {
     ) -> crate::CharacterMove {
         self.inner
             .move_character_ex(id, pos, desired, radius, half_height, dt, settings)
+    }
+
+    /// Опциональное выталкивание динамических тел записывает фактически
+    /// применённый импульс в replay. Сам запрос движения остаётся чистым.
+    #[allow(clippy::too_many_arguments)]
+    pub fn move_character_push_ex(
+        &mut self,
+        id: u64,
+        pos: Vec3,
+        desired: Vec3,
+        radius: f32,
+        half_height: f32,
+        dt: f32,
+        settings: &crate::CharacterSettings,
+        push_force: f32,
+    ) -> (crate::CharacterMove, Option<(u64, Vec3)>) {
+        let (movement, pushed) = self.inner.move_character_push_ex(
+            id,
+            pos,
+            desired,
+            radius,
+            half_height,
+            dt,
+            settings,
+            push_force,
+        );
+        if let Some((id, impulse)) = pushed {
+            self.record(Op::ApplyImpulse { id, impulse });
+        }
+        (movement, pushed)
     }
 
     pub fn ground_delta(&mut self, id: u64, pos: Vec3) -> Option<Vec3> {
@@ -599,6 +674,18 @@ pub fn replay(ops: &[Op]) -> Result<usize, ReplayDivergence> {
             Op::ApplyAngularImpulse { id, impulse } => {
                 world.apply_angular_impulse(*id, *impulse);
             }
+            Op::WakeBody { id } => {
+                world.wake_body(*id);
+            }
+            Op::SleepBody { id } => {
+                world.sleep_body(*id);
+            }
+            Op::WakeIsland { id } => {
+                world.wake_island(*id);
+            }
+            Op::SleepIsland { id } => {
+                world.sleep_island(*id);
+            }
             Op::Step { dt, hash } => {
                 world.step(*dt);
                 step += 1;
@@ -623,7 +710,9 @@ pub fn replay(ops: &[Op]) -> Result<usize, ReplayDivergence> {
 // f32 пишутся побитово (to_bits) — round-trip значений точный.
 
 const MAGIC: &[u8; 4] = b"GRPL";
-const VERSION: u32 = 3;
+// v4 добавляет опкоды 21–24 для sleep/wake; v3 остается читаемым.
+const VERSION: u32 = 4;
+const OLDEST_READABLE_VERSION: u32 = 3;
 
 fn push_u8(buf: &mut Vec<u8>, v: u8) {
     buf.push(v);
@@ -951,6 +1040,22 @@ fn encode_op(buf: &mut Vec<u8>, op: &Op) {
             push_u64(buf, *id);
             push_vec3(buf, *impulse);
         }
+        Op::WakeBody { id } => {
+            push_u8(buf, 21);
+            push_u64(buf, *id);
+        }
+        Op::SleepBody { id } => {
+            push_u8(buf, 22);
+            push_u64(buf, *id);
+        }
+        Op::WakeIsland { id } => {
+            push_u8(buf, 23);
+            push_u64(buf, *id);
+        }
+        Op::SleepIsland { id } => {
+            push_u8(buf, 24);
+            push_u64(buf, *id);
+        }
         Op::Step { dt, hash } => {
             push_u8(buf, 16);
             push_f32(buf, *dt);
@@ -1146,10 +1251,12 @@ pub fn decode_replay(bytes: &[u8]) -> io::Result<Vec<Op>> {
         ));
     }
     let version = r.u32()?;
-    if version != VERSION {
+    if !(OLDEST_READABLE_VERSION..=VERSION).contains(&version) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("версия формата {version}, ожидалась {VERSION}"),
+            format!(
+                "версия формата {version}, поддерживаются {OLDEST_READABLE_VERSION}..={VERSION}"
+            ),
         ));
     }
     let count = r.u64()? as usize;
@@ -1292,6 +1399,10 @@ fn decode_op(r: &mut Reader) -> io::Result<Op> {
             id: r.u64()?,
             impulse: r.vec3()?,
         },
+        21 => Op::WakeBody { id: r.u64()? },
+        22 => Op::SleepBody { id: r.u64()? },
+        23 => Op::WakeIsland { id: r.u64()? },
+        24 => Op::SleepIsland { id: r.u64()? },
         17 => {
             let id = r.u64()?;
             let params = read_params(r)?;

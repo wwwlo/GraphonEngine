@@ -4,7 +4,7 @@
 //! (как rapier-версия: rapier масштаб не хранил). Порт по мотивам
 //! Jolt Shape/GetLocalBounds/Support/MassProperties.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use glam::{Quat, Vec3};
 
@@ -14,7 +14,7 @@ use crate::math::{
 use crate::mesh::TriMesh;
 
 /// Дочерняя форма compound (трансформ в локале родителя).
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct CompoundChild {
     pub rotation: Quat,
     pub translation: Vec3,
@@ -22,7 +22,7 @@ pub struct CompoundChild {
 }
 
 /// Форма коллайдера.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum Shape {
     Sphere {
         radius: f32,
@@ -49,6 +49,10 @@ pub enum Shape {
     /// Выпуклая оболочка точек (Jolt ConvexHullShape).
     Hull {
         points: Vec<Vec3>,
+        /// Ленивая геометрия граней для точного луча. Arc сохраняет кэш
+        /// между копиями Shape и гарантирует безопасную публикацию в MT.
+        #[serde(skip)]
+        faces: Arc<OnceLock<Option<Vec<[usize; 3]>>>>,
     },
     /// Набор форм с локальными трансформами (блок COLS .gem).
     Compound {
@@ -69,6 +73,173 @@ pub struct MassProperties {
 }
 
 impl Shape {
+    /// Построить Hull с удалением внутренних/повторяющихся точек.
+    /// Удаляются только вершины, не входящие в геометрическую оболочку:
+    /// shape остаётся консервативной по отношению к исходным точкам.
+    pub fn hull(mut points: Vec<Vec3>) -> Self {
+        points.retain(|p| p.is_finite());
+        if (4..=8192).contains(&points.len()) {
+            if let Some(faces) = convex_hull_faces(&points) {
+                let mut used = vec![false; points.len()];
+                for [a, b, c] in faces {
+                    used[a] = true;
+                    used[b] = true;
+                    used[c] = true;
+                }
+                let compact: Vec<Vec3> = points
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, p)| used[i].then_some(*p))
+                    .collect();
+                if compact.len() >= 4 {
+                    points = compact;
+                }
+            }
+        }
+        Self::Hull {
+            points,
+            faces: Arc::new(OnceLock::new()),
+        }
+    }
+
+    /// Консервативная Hull-аппроксимация с заданным бюджетом вершин.
+    /// При превышении лимита строит внешний k-DOP по 6/14/26
+    /// направлениям, а не отбрасывает экстремальные точки. Поэтому
+    /// НИ ОДНА исходная точка не оказывается снаружи коллайдера.
+    /// Требуется для сложной динамической геометрии, где support O(n)
+    /// тормозил GJK/EPA. Лимит >= 48 даёт не более 48 вершин.
+    pub fn hull_bounded(mut points: Vec<Vec3>, max_vertices: usize) -> Self {
+        points.retain(|p| p.is_finite());
+        let cap = max_vertices.max(8);
+        if points.len() <= cap {
+            return Self::hull(points);
+        }
+        let mut normals = vec![Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z];
+        if cap >= 24 {
+            for x in [-1.0, 1.0] {
+                for y in [-1.0, 1.0] {
+                    for z in [-1.0, 1.0] {
+                        normals.push(Vec3::new(x, y, z).normalize());
+                    }
+                }
+            }
+        }
+        if cap >= 48 {
+            for axis in 0..3 {
+                for a in [-1.0, 1.0] {
+                    for b in [-1.0, 1.0] {
+                        let n = match axis {
+                            0 => Vec3::new(0.0, a, b),
+                            1 => Vec3::new(a, 0.0, b),
+                            _ => Vec3::new(a, b, 0.0),
+                        };
+                        normals.push(n.normalize());
+                    }
+                }
+            }
+        }
+        if points.is_empty() {
+            return Self::hull(points);
+        }
+        let limits: Vec<f32> = normals
+            .iter()
+            .map(|&n| {
+                points
+                    .iter()
+                    .fold(f32::NEG_INFINITY, |m, p| m.max(n.dot(*p)))
+            })
+            .collect();
+        let size = points.iter().fold(Aabb::invalid(), |mut bounds, p| {
+            bounds.include_point(*p);
+            bounds
+        });
+        let eps = size.size().max_element().max(1.0) * 1e-5;
+        let mut outer = Vec::new();
+        for i in 0..normals.len() {
+            let n1 = normals[i];
+            for j in i + 1..normals.len() {
+                let n2 = normals[j];
+                for k in j + 1..normals.len() {
+                    let n3 = normals[k];
+                    let denominator = n1.dot(n2.cross(n3));
+                    if denominator.abs() < 1e-5 {
+                        continue;
+                    }
+                    let p = (n2.cross(n3) * limits[i]
+                        + n3.cross(n1) * limits[j]
+                        + n1.cross(n2) * limits[k])
+                        / denominator;
+                    if !p.is_finite() {
+                        continue;
+                    }
+                    if normals
+                        .iter()
+                        .zip(&limits)
+                        .any(|(&n, &limit)| n.dot(p) > limit + eps)
+                    {
+                        continue;
+                    }
+                    if !outer
+                        .iter()
+                        .any(|q: &Vec3| q.distance_squared(p) <= eps * eps)
+                    {
+                        outer.push(p);
+                    }
+                }
+            }
+        }
+        if outer.len() < 4 {
+            // Вырожденная плоская/линейная геометрия: гарантированная
+            // внешняя оболочка (положительная толщина для solver).
+            let min = size.min - Vec3::splat(eps);
+            let max = size.max + Vec3::splat(eps);
+            for x in [min.x, max.x] {
+                for y in [min.y, max.y] {
+                    for z in [min.z, max.z] {
+                        outer.push(Vec3::new(x, y, z));
+                    }
+                }
+            }
+        }
+        Self::hull(outer)
+    }
+
+    /// Убирает произвольную вложенность Compound один раз при
+    /// создании физического тела; локальные трансформы композиционно
+    /// переносятся в плоские листья. O(n), обход нерекурсивный.
+    pub fn flatten_compound(self) -> Self {
+        let children = match self {
+            Shape::Compound { children } => children,
+            other => return other,
+        };
+        let mut pending = Vec::with_capacity(children.len());
+        for child in children.into_iter().rev() {
+            pending.push((child.shape, child.translation, child.rotation));
+        }
+        let mut flattened = Vec::new();
+        while let Some((shape, pos, rot)) = pending.pop() {
+            match shape {
+                Shape::Compound { children } => {
+                    for child in children.into_iter().rev() {
+                        pending.push((
+                            child.shape,
+                            pos + rot * child.translation,
+                            rot * child.rotation,
+                        ));
+                    }
+                }
+                leaf => flattened.push(CompoundChild {
+                    shape: leaf,
+                    translation: pos,
+                    rotation: rot,
+                }),
+            }
+        }
+        Shape::Compound {
+            children: flattened,
+        }
+    }
+
     /// Форма выпуклая (поддерживает support-функцию для GJK).
     pub fn is_convex(&self) -> bool {
         matches!(
@@ -143,7 +314,7 @@ impl Shape {
                     Vec3::new(0.0, -*half_height, 0.0)
                 }
             }
-            Shape::Hull { points } => {
+            Shape::Hull { points, .. } => {
                 let mut best = Vec3::ZERO;
                 let mut best_dot = f32::NEG_INFINITY;
                 for &p in points {
@@ -184,7 +355,7 @@ impl Shape {
                 Vec3::new(-*radius, -*half_height, -*radius),
                 Vec3::new(*radius, *half_height, *radius),
             ),
-            Shape::Hull { points } => {
+            Shape::Hull { points, .. } => {
                 let mut b = Aabb::invalid();
                 for &p in points {
                     b.include_point(p);
@@ -206,7 +377,7 @@ impl Shape {
         }
     }
 
-    /// Масса и инерция при плотности density (hull — по облаку точек,
+    /// Масса и инерция при плотности density (hull — по локальному AABB,
     /// mesh — по локальному AABB: сетки почти всегда статичны).
     pub fn mass_properties(&self, density: f32) -> MassProperties {
         match self {
@@ -258,30 +429,21 @@ impl Shape {
                     inertia: cone_inertia(*half_height, *radius, m),
                 }
             }
-            Shape::Hull { points } => {
+            Shape::Hull { points, .. } => {
                 if points.is_empty() {
                     return MassProperties {
                         mass: 0.0,
                         inertia: Vec3::ONE,
                     };
                 }
-                // Приближение: масса поровну по точкам, инерция как у
-                // системы материальных точек (CoM — центроид).
-                let mut centroid = Vec3::ZERO;
-                for &p in points {
-                    centroid += p;
-                }
-                centroid /= points.len() as f32;
-                let m = points.len() as f32 * density;
-                let mut i = Vec3::ZERO;
-                for &p in points {
-                    let d = p - centroid;
-                    let l2 = d.length_squared();
-                    i += Vec3::new(l2 - d.x * d.x, l2 - d.y * d.y, l2 - d.z * d.z);
-                }
+                // Консервативная AABB-масса и инерция: стоимость формы
+                // не зависит от числа вершин импортированного меша.
+                let extents = self.local_bounds().half_extents() * 2.0;
+                let extents = extents.max(Vec3::splat(1e-3));
+                let mass = (extents.x * extents.y * extents.z * density).max(1e-3);
                 MassProperties {
-                    mass: m.max(1e-3),
-                    inertia: (i * density).max(Vec3::splat(1e-6)),
+                    mass,
+                    inertia: box_inertia(extents, mass).max(Vec3::splat(1e-6)),
                 }
             }
             Shape::Compound { children } => {
@@ -525,61 +687,141 @@ impl Shape {
     }
 }
 
-/// Точный рейкаст по выпуклой форме с support-функцией (В2-5, для
-/// Hull): консервативное продвижение — точка на луче против формы,
-/// шаг = GJK-расстояние. Возвращает (t, нормаль поверхности). Начало
-/// внутри формы: (0, −dir).
+/// Вычислить треугольные грани выпуклой оболочки из произвольного
+/// набора точек. Инкрементальное построение: каждая видимая грань
+/// удаляется, её граничные рёбра соединяются с новой вершиной.
+/// Центр исходного тетраэдра всегда остаётся внутри оболочки и задаёт
+/// правильную ориентацию нормалей даже при копланарных точках.
+fn convex_hull_faces(points: &[Vec3]) -> Option<Vec<[usize; 3]>> {
+    if points.len() < 4 || points.iter().any(|p| !p.is_finite()) {
+        return None;
+    }
+    let p0 = points[0];
+    let (i1, line2) = points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (i, p.distance_squared(p0)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    if line2 < 1e-16 {
+        return None;
+    }
+    let line = points[i1] - p0;
+    let (i2, cross2) = points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (i, line.cross(*p - p0).length_squared()))
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let eps = line2.sqrt().max(1.0) * 1e-6;
+    if cross2 <= line2 * eps * eps {
+        return None;
+    }
+    let axis = line.cross(points[i2] - p0).normalize();
+    let (i3, height) = points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (i, axis.dot(*p - p0).abs()))
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    if height <= eps {
+        return None;
+    }
+    let interior = (p0 + points[i1] + points[i2] + points[i3]) * 0.25;
+    let mut faces = vec![[0, i1, i2], [0, i3, i1], [0, i2, i3], [i1, i3, i2]];
+    for f in &mut faces {
+        let n = (points[f[1]] - points[f[0]]).cross(points[f[2]] - points[f[0]]);
+        if n.dot(interior - points[f[0]]) > 0.0 {
+            f.swap(1, 2);
+        }
+    }
+
+    for (i, p) in points.iter().enumerate() {
+        if i == 0 || i == i1 || i == i2 || i == i3 {
+            continue;
+        }
+        let mut horizon: Vec<(usize, usize)> = Vec::new();
+        let mut kept = Vec::with_capacity(faces.len());
+        for f in faces {
+            let a = points[f[0]];
+            let n = (points[f[1]] - a).cross(points[f[2]] - a);
+            if n.dot(*p - a) <= eps * n.length() {
+                kept.push(f);
+                continue;
+            }
+            // Внутренние рёбра двух видимых граней взаимно уничтожаются.
+            for (u, v) in [(f[0], f[1]), (f[1], f[2]), (f[2], f[0])] {
+                if let Some(k) = horizon.iter().position(|&(x, y)| x == v && y == u) {
+                    horizon.swap_remove(k);
+                } else {
+                    horizon.push((u, v));
+                }
+            }
+        }
+        for (u, v) in horizon {
+            let mut f = [u, v, i];
+            let n = (points[v] - points[u]).cross(*p - points[u]);
+            if n.length_squared() <= eps.powi(4) {
+                continue;
+            }
+            if n.dot(interior - points[u]) > 0.0 {
+                f.swap(0, 1);
+            }
+            kept.push(f);
+        }
+        faces = kept;
+    }
+    Some(faces)
+}
+
+/// Точный луч по convex hull: пересечение всех ориентированных
+/// полупространств оболочки (Cyrus–Beck). В отличие от conservative
+/// GJK advancement не залипает на вершинах simplex в центре плоской
+/// грани. t параметризован исходным dir, без скрытой нормализации.
 fn ray_cast_convex_support(
     shape: &Shape,
     origin: Vec3,
     dir: Vec3,
     max_t: f32,
 ) -> Option<(f32, Vec3)> {
-    const MAX_ITER: usize = 24;
-    const TOUCH: f32 = 1e-4;
-    let dir = dir.normalize_or_zero();
-    if dir.length_squared() < 1e-12 {
+    let Shape::Hull { points, faces } = shape else {
+        return None;
+    };
+    if dir.length_squared() < 1e-16 || max_t < 0.0 {
         return None;
     }
-    let shape_support = |d: Vec3| shape.support(d);
-    let mut traveled = 0.0f32;
-    // Направление подхода с прошлой итерации — в точном касании
-    // свидетельства GJK вырождаются (вершина/ребро), а направление
-    // сходится к нормали поверхности.
-    let mut last_dir: Option<Vec3> = None;
-    for _ in 0..MAX_ITER {
-        let p = origin + dir * traveled;
-        let point_support = move |_: Vec3| p;
-        match crate::gjk::gjk_closest(&shape_support, &point_support) {
-            crate::gjk::GjkResult::Separated {
-                point_a,
-                point_b,
-                distance,
-            } => {
-                if distance > 1e-6 {
-                    last_dir = Some((point_a - point_b) / distance);
-                }
-                if distance <= TOUCH {
-                    // Нормаль поверхности — от точки луча к форме
-                    // (против направления); фолбэк — против луча.
-                    let mut n = last_dir.unwrap_or(-dir);
-                    if n.dot(dir) > 0.0 {
-                        n = -n;
-                    }
-                    return Some((traveled, n));
-                }
-                if traveled + distance >= max_t {
-                    return None;
-                }
-                traveled += distance;
+    let faces = faces.get_or_init(|| convex_hull_faces(points)).as_ref()?;
+    let mut enter = 0.0_f32;
+    let mut exit = max_t;
+    let mut normal = -dir.normalize();
+    let eps = shape.local_bounds().half_extents().max_element().max(1.0) * 1e-5;
+    for face in faces {
+        let a = points[face[0]];
+        let raw_n = (points[face[1]] - a).cross(points[face[2]] - a);
+        let len2 = raw_n.length_squared();
+        if len2 < 1e-18 {
+            continue;
+        }
+        let n = raw_n / len2.sqrt();
+        let signed = n.dot(a - origin);
+        let speed = n.dot(dir);
+        if speed.abs() < 1e-10 {
+            if signed < -eps {
+                return None;
             }
-            crate::gjk::GjkResult::Intersecting => {
-                // Точка внутри формы (старт внутри или сбой).
-                return Some((traveled, -dir));
+            continue;
+        }
+        let t = signed / speed;
+        if speed < 0.0 {
+            if t > enter {
+                enter = t;
+                normal = n;
             }
+        } else {
+            exit = exit.min(t);
+        }
+        if enter > exit + eps {
+            return None;
         }
     }
-    None
+    (enter <= max_t && exit >= -eps).then_some((enter, normal))
 }
 
 /// Виджеты для ray_cast_shape: точная нормаль Hull.
@@ -619,14 +861,12 @@ mod tests {
         // Тетраэдр-оболочка: рейкаст бьёт в грань — t и нормаль точные
         // (v1 давал AABB-аппроксимацию). Грань против вершины
         // (1,−1,−1): плоскость −x+y+z=1, наружная нормаль (−1,1,1)/√3.
-        let hull = Shape::Hull {
-            points: vec![
-                Vec3::new(1.0, 1.0, 1.0),
-                Vec3::new(1.0, -1.0, -1.0),
-                Vec3::new(-1.0, 1.0, -1.0),
-                Vec3::new(-1.0, -1.0, 1.0),
-            ],
-        };
+        let hull = Shape::hull(vec![
+            Vec3::new(1.0, 1.0, 1.0),
+            Vec3::new(1.0, -1.0, -1.0),
+            Vec3::new(-1.0, 1.0, -1.0),
+            Vec3::new(-1.0, -1.0, 1.0),
+        ]);
         // Луч вдоль −Y в точку (0.3, 5, 0.1): пересекает СНАЧАЛА грань
         // x+y−z=1 → y = 1 − 0.3 + 0.1 = 0.8 → t = 4.2. Нормаль
         // грани (1,1,−1)/√3.
@@ -637,6 +877,100 @@ mod tests {
         let n = hit.1.normalize();
         let want = Vec3::new(1.0, 1.0, -1.0).normalize();
         assert!((n - want).length() < 0.05, "нормаль грани (не AABB): {n:?}");
+    }
+
+    #[test]
+    fn bounded_hull_is_conservative_and_respects_vertex_budget() {
+        let mut points = Vec::new();
+        for lat in 0..30 {
+            for lon in 0..30 {
+                let phi = std::f32::consts::PI * (lat as f32 + 0.5) / 30.0;
+                let theta = std::f32::consts::TAU * lon as f32 / 30.0;
+                points.push(Vec3::new(
+                    phi.sin() * theta.cos(),
+                    phi.cos(),
+                    phi.sin() * theta.sin(),
+                ));
+            }
+        }
+        let hull = Shape::hull_bounded(points.clone(), 64);
+        let Shape::Hull {
+            points: vertices, ..
+        } = hull
+        else {
+            panic!("hull expected");
+        };
+        assert!(vertices.len() <= 64, "hull budget: {}", vertices.len());
+        let faces = convex_hull_faces(&vertices).expect("3D outer hull");
+        for p in points {
+            for face in &faces {
+                let a = vertices[face[0]];
+                let n = (vertices[face[1]] - a).cross(vertices[face[2]] - a);
+                assert!(
+                    n.dot(p - a) <= 1e-4 * n.length().max(1.0),
+                    "original point {p:?} outside conservative hull"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nested_compound_flattens_without_losing_transform() {
+        let inner = Shape::Compound {
+            children: vec![CompoundChild {
+                shape: Shape::Sphere { radius: 0.5 },
+                translation: Vec3::X,
+                rotation: Quat::IDENTITY,
+            }],
+        };
+        let outer = Shape::Compound {
+            children: vec![CompoundChild {
+                shape: inner,
+                translation: Vec3::new(0.0, 3.0, 0.0),
+                rotation: Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+            }],
+        };
+        let flat = outer.flatten_compound();
+        let Shape::Compound { children } = flat else {
+            panic!("compound expected");
+        };
+        assert_eq!(children.len(), 1);
+        assert!(children[0].translation.distance(Vec3::new(0.0, 4.0, 0.0)) < 1e-5);
+        assert!(matches!(&children[0].shape, Shape::Sphere { .. }));
+    }
+
+    #[test]
+    fn hull_raycast_flat_face_center_edges_and_misses() {
+        let mut points = Vec::new();
+        for x in [-1.0, 1.0] {
+            for y in [-1.0, 1.0] {
+                for z in [-1.0, 1.0] {
+                    points.push(Vec3::new(x, y, z));
+                }
+            }
+        }
+        // Точки внутри не меняют геометрию оболочки.
+        points.extend([Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0)]);
+        let hull = Shape::hull(points);
+        for x in [0.0, 0.3, 0.99, 1.0] {
+            let (t, n) = hull
+                .ray_cast_local_exact(Vec3::new(x, 5.0, 0.0), Vec3::NEG_Y, 10.0)
+                .expect("плоская грань, включая ребро, пересекается");
+            assert!((t - 4.0).abs() < 1e-4, "x={x}: t={t}");
+            assert!(n.dot(Vec3::Y) > 0.99, "x={x}: n={n:?}");
+        }
+        assert!(hull
+            .ray_cast_local_exact(Vec3::new(1.1, 5.0, 0.0), Vec3::NEG_Y, 10.0)
+            .is_none());
+        assert_eq!(hull.ray_cast_local(Vec3::ZERO, Vec3::Y, 10.0), Some(0.0),);
+        assert_eq!(
+            hull.ray_cast_local(Vec3::new(0.0, 5.0, 0.0), -2.0 * Vec3::Y, 10.0),
+            Some(2.0),
+            "ненормализованный луч сохраняет t",
+        );
+        assert!(hull
+            .ray_cast_local(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 3.9)
+            .is_none());
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //!   bench --save-baseline  — обновить crates/graphon_jolt/benches/baseline.json
 //!                            (ключ scene/threads/host) + append history.jsonl
 //!   bench --check          — сравнить с базлайном; +25% к медиане → exit 1
+//!   bench --stress         — дополнительно 6 stress-сцен (может быть долго)
 //!
 //! Абсолютные допуски — только внутри одной машины (dev-профиль opt-level 1
 //! для своего кода; уровень цифр зависит от железа). Кросс-машинные
@@ -117,6 +118,26 @@ fn bench_parkour(threads: usize) -> Measurement {
     })
 }
 
+/// Дополнительные stress-сцены не включаются в обычный --check:
+/// у них отдельные baseline и большие бюджеты CPU.
+fn bench_world(name: &str, threads: usize, mut sys: PhysicsSystem) -> Measurement {
+    set_threads(&mut sys, threads);
+    let bodies = sys.body_count() as usize;
+    measure_scene(name, threads, bodies, move || sys.step_profile(DT))
+}
+
+fn bench_character_crowd(threads: usize) -> Measurement {
+    let mut crowd = scenes::character_crowd(64);
+    set_threads(&mut crowd.sys, threads);
+    let bodies = crowd.count();
+    let mut frame = 0u32;
+    measure_scene("character_crowd", threads, bodies, move || {
+        let result = crowd.tick(frame);
+        frame += 1;
+        result
+    })
+}
+
 fn print_table(m: &Measurement) {
     let a = &m.avg;
     println!(
@@ -144,6 +165,7 @@ fn main() {
     let json = args.iter().any(|a| a == "--json");
     let save = args.iter().any(|a| a == "--save-baseline");
     let check = args.iter().any(|a| a == "--check");
+    let stress = args.iter().any(|a| a == "--stress");
     let threads_max = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1)
@@ -159,6 +181,16 @@ fn main() {
         measured.push(bench_box_stack(threads));
         measured.push(bench_ragdoll(threads));
         measured.push(bench_parkour(threads));
+        if stress {
+            measured.push(bench_world("hull_stress", threads, scenes::hull_stress(64)));
+            measured.push(bench_world("compound_stress", threads, scenes::compound_stress(64)));
+            measured.push(bench_world(
+                "dynamic_mesh_stress", threads, scenes::dynamic_mesh_stress(16),
+            ));
+            measured.push(bench_world("joint_chain", threads, scenes::joint_chain(64)));
+            measured.push(bench_world("ragdoll_64", threads, scenes::ragdoll_64()));
+            measured.push(bench_character_crowd(threads));
+        }
     }
 
     if json {

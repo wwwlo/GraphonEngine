@@ -21,7 +21,7 @@ use crate::{BakedShape, BodyKind, BodyParams, ColliderKind, JointKind, FRICTION}
 pub use graphon_jolt::ContactEventKind;
 
 /// Событие контакта пары сущностей (author id, как во всём движке).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CollisionEvent {
     pub a: u64,
     pub b: u64,
@@ -30,6 +30,72 @@ pub struct CollisionEvent {
     pub impulse: f32,
     /// Средняя точка контакта (мир; Stopped — ноль).
     pub point: Vec3,
+}
+
+/// Полный оперативный снимок адаптера: core solver-state, сопоставление
+/// author ID, масштаб, слои и последние события. Не изменяет реплей и
+/// не предназначен для стабильного файлового формата.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct PhysicsWorldSnapshot {
+    core: graphon_jolt::PhysicsSnapshot,
+    ids: HashMap<u64, BodyId>,
+    order: Vec<u64>,
+    scale_of: HashMap<u64, Vec3>,
+    events: Vec<CollisionEvent>,
+    layer_masks: [u16; 16],
+}
+
+impl PhysicsWorldSnapshot {
+    /// Формат GPSA v1: author-id mapping + runtime GPSN solver state;
+    /// JSON сохраняет значения f32 без потерь, а коллизии и joints
+    /// продолжаются с того же шага после восстановления.
+    pub fn to_bytes(&self) -> std::io::Result<Vec<u8>> {
+        let json = serde_json::to_vec(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let mut bytes = Vec::with_capacity(json.len() + 8);
+        bytes.extend_from_slice(b"GPSA");
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&json);
+        Ok(bytes)
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> std::io::Result<Self> {
+        let invalid = |msg: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
+        if bytes.len() < 8 || &bytes[..4] != b"GPSA" {
+            return Err(invalid("invalid GPSA header"));
+        }
+        if u32::from_le_bytes(bytes[4..8].try_into().unwrap()) != 1 {
+            return Err(invalid("unsupported GPSA snapshot version"));
+        }
+        if bytes.len() > 256 * 1024 * 1024 {
+            return Err(invalid("GPSA snapshot exceeds 256 MiB"));
+        }
+        let mut snapshot: Self = serde_json::from_slice(&bytes[8..])
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        // Обязательно валидируем внутренние индексы/коллайдеры GPSN;
+        // JSON Deserialize сам по себе гарантирует лишь типы полей.
+        let core = graphon_jolt::PhysicsSnapshot::from_bytes(&snapshot.core.to_bytes()?)?;
+        snapshot.core = core;
+        let mut check = PhysicsSystem::new(Vec3::ZERO);
+        check.restore_snapshot(&snapshot.core);
+        if snapshot.ids.len() > 1_000_000
+            || snapshot
+                .order
+                .iter()
+                .any(|id| !snapshot.ids.contains_key(id))
+            || snapshot
+                .scale_of
+                .keys()
+                .any(|id| !snapshot.ids.contains_key(id))
+            || snapshot
+                .ids
+                .iter()
+                .any(|(&author_id, &body)| check.body(body).is_none_or(|b| b.user_id != author_id))
+        {
+            return Err(invalid("GPSA author ID mapping is inconsistent"));
+        }
+        Ok(snapshot)
+    }
 }
 
 /// Мир физики поверх graphon_jolt (дроп-ин замена rapier-обёртки).
@@ -58,6 +124,41 @@ impl PhysicsWorldJolt {
             events: Vec::new(),
             layer_masks: [0xFFFF; 16],
         }
+    }
+
+    pub fn snapshot(&self) -> PhysicsWorldSnapshot {
+        PhysicsWorldSnapshot {
+            core: self.sys.snapshot(),
+            ids: self.ids.clone(),
+            order: self.order.clone(),
+            scale_of: self.scale_of.clone(),
+            events: self.events.clone(),
+            layer_masks: self.layer_masks,
+        }
+    }
+
+    pub fn save_snapshot_to_file(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+        std::fs::write(path, self.snapshot().to_bytes()?)
+    }
+
+    pub fn load_snapshot_from_file(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+    ) -> std::io::Result<()> {
+        let data = std::fs::read(path)?;
+        let snapshot = PhysicsWorldSnapshot::from_bytes(&data)?;
+        self.restore_snapshot(&snapshot);
+        Ok(())
+    }
+
+    /// Откат симуляции вместе с author-id mapping без смены thread pool.
+    pub fn restore_snapshot(&mut self, snapshot: &PhysicsWorldSnapshot) {
+        self.sys.restore_snapshot(&snapshot.core);
+        self.ids.clone_from(&snapshot.ids);
+        self.order.clone_from(&snapshot.order);
+        self.scale_of.clone_from(&snapshot.scale_of);
+        self.events.clone_from(&snapshot.events);
+        self.layer_masks = snapshot.layer_masks;
     }
 
     /// Матрица коллизий слоёв (ПР3): строки-битмаски; живые тела ядра
@@ -147,7 +248,7 @@ impl PhysicsWorldJolt {
             },
             // Пустая оболочка-болванка (как у Mesh): данные — через
             // add_body_hull.
-            ColliderKind::Hull => Shape::Hull { points: Vec::new() },
+            ColliderKind::Hull => Shape::hull(Vec::new()),
         }
     }
 
@@ -216,6 +317,42 @@ impl PhysicsWorldJolt {
             .iter()
             .map(|v| Vec3::new(v[0] * scale.x, v[1] * scale.y, v[2] * scale.z))
             .collect();
+        // Dynamic concave meshes с десятками тысяч треугольников
+        // непригодны для real-time narrow phase. Вместо построения
+        // дорогого движущегося BVH используем консервативный AABB
+        // compound: содержит исходную геометрию, но заполняет пустоты.
+        // Для точной формы автор должен использовать baked COLS.
+        const DYNAMIC_MESH_VERT_LIMIT: usize = 50_000;
+        const DYNAMIC_MESH_TRI_LIMIT: usize = 75_000;
+        if params.kind == BodyKind::Dynamic
+            && !scaled.is_empty()
+            && (scaled.len() > DYNAMIC_MESH_VERT_LIMIT || indices.len() > DYNAMIC_MESH_TRI_LIMIT)
+        {
+            let mut bounds = graphon_jolt::Aabb::invalid();
+            for &p in &scaled {
+                bounds.include_point(p);
+            }
+            let child = CompoundChild {
+                rotation: Quat::IDENTITY,
+                translation: bounds.center(),
+                shape: Shape::Box {
+                    half: bounds.half_extents().max(Vec3::splat(1e-3)),
+                },
+            };
+            log::warn!(
+                "физика: dynamic trimesh {} вершин / {} треугольников превышает лимит;                  применён консервативный AABB collider (для точности используйте COLS)",
+                scaled.len(), indices.len()
+            );
+            self.insert(
+                id,
+                params,
+                transform,
+                Shape::Compound {
+                    children: vec![child],
+                },
+            );
+            return;
+        }
         let tris: Vec<[u32; 3]> = indices.to_vec();
         let shape = Shape::Mesh {
             mesh: Arc::new(TriMesh::new(scaled, tris)),
@@ -247,7 +384,15 @@ impl PhysicsWorldJolt {
             .iter()
             .map(|v| Vec3::new(v[0] * scale.x, v[1] * scale.y, v[2] * scale.z))
             .collect();
-        let shape = Shape::Hull { points };
+        let shape = if params.kind != BodyKind::Static && points.len() > 64 {
+            log::warn!(
+                "физика: moving Hull {} вершин — консервативный 26-DOP LOD с ≤64 вершинами;                  для точного контакта используйте baked COLS",
+                points.len()
+            );
+            Shape::hull_bounded(points, 64)
+        } else {
+            Shape::hull(points)
+        };
         self.insert(id, params, transform, shape);
     }
 
@@ -310,7 +455,11 @@ impl PhysicsWorldJolt {
                     children.push(CompoundChild {
                         rotation: Quat::IDENTITY,
                         translation: Vec3::ZERO,
-                        shape: Shape::Hull { points: scaled },
+                        shape: if params.kind != BodyKind::Static && scaled.len() > 64 {
+                            Shape::hull_bounded(scaled, 64)
+                        } else {
+                            Shape::hull(scaled)
+                        },
                     });
                 }
             }
@@ -401,6 +550,155 @@ impl PhysicsWorldJolt {
             return false;
         };
         self.sys.apply_angular_impulse(body, impulse)
+    }
+
+    /// Точные пересечения с формами в Play. Порядок результатов —
+    /// author entity ID; depth > 0 в метрах. Sensor определяется
+    /// явным флагом, exclude — author ID вызывающей сущности.
+    fn overlap_entities(&self, hits: Vec<graphon_jolt::OverlapHit>) -> Vec<(u64, f32)> {
+        let mut results: Vec<_> = hits
+            .into_iter()
+            .filter_map(|hit| {
+                self.sys
+                    .body(hit.body)
+                    .map(|body| (body.user_id, hit.depth))
+            })
+            .collect();
+        results.sort_by_key(|&(id, _)| id);
+        results
+    }
+
+    pub fn overlap_sphere(
+        &self,
+        center: Vec3,
+        radius: f32,
+        mask: u16,
+        include_sensors: bool,
+        exclude: Option<u64>,
+    ) -> Vec<(u64, f32)> {
+        let excluded = exclude.and_then(|id| self.ids.get(&id).copied());
+        self.overlap_entities(self.sys.overlap_sphere(
+            center,
+            radius,
+            excluded,
+            mask,
+            include_sensors,
+        ))
+    }
+
+    pub fn overlap_box(
+        &self,
+        center: Vec3,
+        half: Vec3,
+        rotation: Quat,
+        mask: u16,
+        include_sensors: bool,
+        exclude: Option<u64>,
+    ) -> Vec<(u64, f32)> {
+        let excluded = exclude.and_then(|id| self.ids.get(&id).copied());
+        self.overlap_entities(self.sys.overlap_box(
+            center,
+            half,
+            rotation,
+            excluded,
+            mask,
+            include_sensors,
+        ))
+    }
+
+    pub fn overlap_capsule(
+        &self,
+        center: Vec3,
+        radius: f32,
+        half_height: f32,
+        rotation: Quat,
+        mask: u16,
+        include_sensors: bool,
+        exclude: Option<u64>,
+    ) -> Vec<(u64, f32)> {
+        let excluded = exclude.and_then(|id| self.ids.get(&id).copied());
+        self.overlap_entities(self.sys.overlap_capsule(
+            center,
+            radius,
+            half_height,
+            rotation,
+            excluded,
+            mask,
+            include_sensors,
+        ))
+    }
+
+    pub fn overlap_aabb(
+        &self,
+        min: Vec3,
+        max: Vec3,
+        mask: u16,
+        include_sensors: bool,
+        exclude: Option<u64>,
+    ) -> Vec<u64> {
+        let excluded = exclude.and_then(|id| self.ids.get(&id).copied());
+        let mut ids: Vec<_> = self
+            .sys
+            .overlap_aabb(
+                graphon_jolt::Aabb::new(min, max),
+                excluded,
+                mask,
+                include_sensors,
+            )
+            .into_iter()
+            .filter_map(|id| self.sys.body(id).map(|b| b.user_id))
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Точный непрерывный sweep выпуклой формы. toi — доля смещения
+    /// displacement, normal — из query-shape в препятствие.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shape_cast(
+        &self,
+        moving: &Shape,
+        from: Vec3,
+        rotation: Quat,
+        displacement: Vec3,
+        mask: u16,
+        include_sensors: bool,
+        exclude: Option<u64>,
+    ) -> Option<(u64, f32, Vec3, Vec3)> {
+        let excluded = exclude.and_then(|id| self.ids.get(&id).copied());
+        let hit = self.sys.shape_cast(
+            moving,
+            from,
+            rotation,
+            displacement,
+            excluded,
+            mask,
+            include_sensors,
+        )?;
+        let author_id = self.sys.body(hit.body)?.user_id;
+        Some((author_id, hit.toi, hit.normal, hit.point))
+    }
+
+    pub fn shape_cast_sphere(
+        &self,
+        from: Vec3,
+        radius: f32,
+        displacement: Vec3,
+        mask: u16,
+        exclude: Option<u64>,
+    ) -> Option<(u64, f32, Vec3, Vec3)> {
+        if radius <= 0.0 {
+            return None;
+        }
+        self.shape_cast(
+            &Shape::Sphere { radius },
+            from,
+            Quat::IDENTITY,
+            displacement,
+            mask,
+            false,
+            exclude,
+        )
     }
 
     /// Дельта kinematic-носителя под точкой у ног (перенос платформами).
@@ -577,6 +875,79 @@ impl PhysicsWorldJolt {
             .move_capsule_ex(exclude, pos, desired, radius, half_height, dt, settings)
     }
 
+    /// Опциональное физическое взаимодействие виртуального персонажа:
+    /// контроллер вычисляет тот же ход, что и move_character_ex, но
+    /// перед ним continuous sweep ищет ТОЛЬКО динамические тела.
+    /// Статика и движущаяся платформа не прячут толкаемый объект.
+    /// push_force (Н) преобразуется в импульс за dt, ограниченный
+    /// положительной горизонтальной компонентой движения к контакту.
+    /// Возвращаем applied impulse для записи в replay на уровне обёртки.
+    #[allow(clippy::too_many_arguments)]
+    pub fn move_character_push_ex(
+        &mut self,
+        id: u64,
+        pos: Vec3,
+        desired: Vec3,
+        radius: f32,
+        half_height: f32,
+        dt: f32,
+        settings: &graphon_jolt::CharacterSettings,
+        push_force: f32,
+    ) -> (graphon_jolt::CharacterMove, Option<(u64, Vec3)>) {
+        let movement = self.move_character_ex(id, pos, desired, radius, half_height, dt, settings);
+        if !dt.is_finite()
+            || dt <= 0.0
+            || !push_force.is_finite()
+            || push_force <= 0.0
+            || !desired.is_finite()
+            || desired.length_squared() < 1e-10
+            || radius <= 0.0
+            || half_height < 0.0
+        {
+            return (movement, None);
+        }
+        let exclude = self.ids.get(&id).copied();
+        let mask = exclude
+            .and_then(|b| self.sys.body(b))
+            .map_or(0xFFFF, |b| self.layer_masks[b.collision_layer as usize]);
+        let shape = Shape::Capsule {
+            half_height,
+            radius,
+        };
+        let Some(hit) =
+            self.sys
+                .shape_cast_dynamic(&shape, pos, Quat::IDENTITY, desired, exclude, mask)
+        else {
+            return (movement, None);
+        };
+        // Нельзя прикладывать импульс к телу ЗА статической стеной:
+        // dynamic-only sweep сам по себе видит её насквозь. Сверяем
+        // точку динамического контакта с фактическим ходом капсулы,
+        // уже ограниченным всеми препятствиями (стенами, ступенями).
+        let motion = Vec3::new(desired.x, 0.0, desired.z).normalize_or_zero();
+        let travelled = Vec3::new(movement.delta.x, 0.0, movement.delta.z)
+            .dot(motion)
+            .max(0.0);
+        let target_distance = hit.toi * Vec3::new(desired.x, 0.0, desired.z).length();
+        let slop = (radius * 0.15).min(0.05);
+        if target_distance > travelled + slop {
+            return (movement, None);
+        }
+        let direction = Vec3::new(hit.normal.x, 0.0, hit.normal.z).normalize_or_zero();
+        let alignment = direction.dot(motion).max(0.0);
+        if alignment <= 1e-4 {
+            return (movement, None);
+        }
+        let impulse = direction * (push_force * dt * alignment);
+        let Some(author_id) = self.sys.body(hit.body).map(|body| body.user_id) else {
+            return (movement, None);
+        };
+        if !self.apply_impulse(author_id, impulse) {
+            return (movement, None);
+        }
+        (movement, Some((author_id, impulse)))
+    }
+
     /// Авторский id тела опоры из результата хода персонажа. Маппинг тот
     /// же, что в `cast_ray` (через `Body::user_id`); без опоры → None.
     pub fn character_ground_entity(&self, movement: &graphon_jolt::CharacterMove) -> Option<u64> {
@@ -751,6 +1122,38 @@ impl PhysicsWorldJolt {
             .copied()
             .filter(|&id| self.body_kind(id) == Some(BodyKind::Dynamic))
             .collect()
+    }
+
+    /// Будит динамическое тело вместе с записанным спящим островом.
+    pub fn wake_body(&mut self, id: u64) -> bool {
+        let Some(&body) = self.ids.get(&id) else {
+            return false;
+        };
+        self.sys.wake_body(body)
+    }
+
+    /// Принудительный сон только изолированной динамики. Для тел с
+    /// джойнтами или живыми контактами возвращает false, чтобы не
+    /// частично уснуть при работающем solver.
+    pub fn sleep_body(&mut self, id: u64) -> bool {
+        let Some(&body) = self.ids.get(&id) else {
+            return false;
+        };
+        self.sys.sleep_body(body)
+    }
+
+    pub fn sleep_island(&mut self, id: u64) -> bool {
+        let Some(&body) = self.ids.get(&id) else {
+            return false;
+        };
+        self.sys.sleep_island(body)
+    }
+
+    pub fn wake_island(&mut self, id: u64) -> bool {
+        let Some(&body) = self.ids.get(&id) else {
+            return false;
+        };
+        self.sys.wake_island(body)
     }
 
     /// Тело сущности спит (остров уснул). Нет тела — false.

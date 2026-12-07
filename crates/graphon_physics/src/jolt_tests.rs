@@ -45,6 +45,286 @@ fn jolt_dynamic_box_lands_on_static_floor() {
     assert!((world.body_position(1).unwrap().y + 0.1).abs() < 1e-5);
 }
 
+/// Полный оперативный снимок должен воспроизводить последующие
+/// шаги с теми же хэшами, включая начало контактов и warm starting.
+#[test]
+fn jolt_runtime_snapshot_replays_same_contact_sequence() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(1, &BodyParams::default(), floor(10.0));
+    world.add_body(
+        2,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0)),
+    );
+    for _ in 0..15 {
+        world.step(DT);
+    }
+    let snapshot = world.snapshot();
+    let hash_at_snapshot = world.state_hash();
+    let mut original = Vec::new();
+    for _ in 0..60 {
+        world.step(DT);
+        original.push(world.state_hash());
+    }
+    world.restore_snapshot(&snapshot);
+    assert_eq!(world.state_hash(), hash_at_snapshot, "restore exact state");
+    for expected in original {
+        world.step(DT);
+        assert_eq!(
+            world.state_hash(),
+            expected,
+            "identical contact/solver trajectory"
+        );
+    }
+}
+
+/// Полный GPSA-снимок на диск и обратно: joints, mesh BVH,
+/// actor-ID mapping, warm-start и contact persistence дают ту же
+/// покадровую траекторию после загрузки в НОВЫЙ мир.
+#[test]
+fn jolt_file_snapshot_roundtrip_restores_exact_trajectory() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(1, &BodyParams::default(), floor(10.0));
+    world.add_body(
+        2,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+    );
+    world.add_body(
+        3,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(0.6, 4.0, 0.0)),
+    );
+    world.add_body_mesh(
+        4,
+        &BodyParams::default(),
+        Mat4::from_translation(Vec3::new(-3.0, 0.0, 0.0)),
+        &[[-1.0, 0.0, -1.0], [1.0, 0.0, -1.0], [0.0, 0.0, 1.0]],
+        &[[0, 1, 2]],
+    );
+    for _ in 0..18 {
+        world.step(DT);
+    }
+    let bytes = world.snapshot().to_bytes().expect("serialize GPSA");
+    assert_eq!(&bytes[..4], b"GPSA");
+    let parsed =
+        crate::jolt_world::PhysicsWorldSnapshot::from_bytes(&bytes).expect("deserialize GPSA");
+    let mut restored = PhysicsWorldJolt::new(Vec3::ZERO);
+    restored.restore_snapshot(&parsed);
+    assert_eq!(
+        restored.state_hash(),
+        world.state_hash(),
+        "serialized core hash"
+    );
+
+    let filename = std::env::temp_dir().join(format!(
+        "graphon_physics_snapshot_{}.gpsa",
+        std::process::id(),
+    ));
+    world.save_snapshot_to_file(&filename).expect("save file");
+    let mut from_file = PhysicsWorldJolt::new(Vec3::ZERO);
+    let load_result = from_file.load_snapshot_from_file(&filename);
+    std::fs::remove_file(&filename).ok();
+    load_result.expect("load snapshot file");
+    assert_eq!(from_file.state_hash(), world.state_hash());
+
+    for frame in 0..90 {
+        world.step(DT);
+        restored.step(DT);
+        from_file.step(DT);
+        let expected = world.state_hash();
+        assert_eq!(
+            restored.state_hash(),
+            expected,
+            "buffer restore frame {frame}"
+        );
+        assert_eq!(
+            from_file.state_hash(),
+            expected,
+            "file restore frame {frame}"
+        );
+    }
+
+    let mut corrupted = bytes;
+    corrupted[0] = b'X';
+    assert!(crate::jolt_world::PhysicsWorldSnapshot::from_bytes(&corrupted).is_err());
+}
+
+/// Принудительный сон/пробуждение изолированного тела записывается в replay.
+#[test]
+fn jolt_replay_sleep_wake_roundtrip() {
+    let mut world = ReplayWorld::new(Vec3::ZERO);
+    let params = dyn_params(ColliderKind::Box);
+    world.add_body(
+        12,
+        &params,
+        Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+    );
+    assert!(world.sleep_body(12));
+    assert!(world.is_sleeping(12));
+    world.step(DT);
+    assert!(world.wake_body(12));
+    assert!(!world.is_sleeping(12));
+    world.step(DT);
+    let ops = crate::replay::decode_replay(&crate::replay::encode_replay(world.ops()))
+        .expect("encode-decode replay");
+    assert_eq!(ops, world.ops());
+    assert_eq!(
+        crate::replay::replay(&ops).expect("replay deterministic"),
+        2
+    );
+}
+
+#[test]
+fn jolt_shape_cast_sphere_hits_box_without_tunneling() {
+    let mut world = PhysicsWorldJolt::new(Vec3::ZERO);
+    world.add_body(
+        11,
+        &BodyParams::default(),
+        Mat4::from_translation(Vec3::new(3.0, 0.0, 0.0)),
+    );
+    let (id, toi, normal, _) = world
+        .shape_cast_sphere(Vec3::ZERO, 0.5, Vec3::X * 5.0, 0xFFFF, None)
+        .expect("sweep hits box along displacement");
+    assert_eq!(id, 11);
+    assert!((toi - 0.4).abs() < 0.01, "box contact at x=2: toi={toi}");
+    assert!(
+        normal.dot(Vec3::X) > 0.9,
+        "normal toward obstacle: {normal:?}"
+    );
+    assert!(world
+        .shape_cast_sphere(Vec3::ZERO, 0.5, -Vec3::X * 5.0, 0xFFFF, None,)
+        .is_none());
+    assert!(
+        world
+            .shape_cast_sphere(Vec3::ZERO, 0.5, Vec3::X * 5.0, 0xFFFF, Some(11),)
+            .is_none(),
+        "exclude own body"
+    );
+}
+
+#[test]
+fn jolt_shape_cast_sphere_hits_thin_triangle_mesh() {
+    let mut world = PhysicsWorldJolt::new(Vec3::ZERO);
+    world.add_body_mesh(
+        17,
+        &BodyParams::default(),
+        Mat4::IDENTITY,
+        &[[3.0, -2.0, -2.0], [3.0, 2.0, -2.0], [3.0, 0.0, 2.0]],
+        &[[0, 1, 2]],
+    );
+    let (id, toi, normal, _) = world
+        .shape_cast_sphere(Vec3::ZERO, 0.25, Vec3::X * 6.0, 0xFFFF, None)
+        .expect("continuous sweep hits zero-thickness mesh");
+    assert_eq!(id, 17);
+    assert!(
+        (toi - (2.75 / 6.0)).abs() < 0.015,
+        "thin triangle: toi={toi}"
+    );
+    assert!(normal.dot(Vec3::X) > 0.9, "normal: {normal:?}");
+}
+
+#[test]
+fn jolt_joint_island_can_sleep_and_wake_atomically() {
+    let mut world = ReplayWorld::new(Vec3::ZERO);
+    let params = dyn_params(ColliderKind::Box);
+    world.add_body(1, &params, Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)));
+    world.add_body(2, &params, Mat4::from_translation(Vec3::new(1.0, 3.0, 0.0)));
+    assert!(world.add_joint(1, 2, JointKind::Fixed, Vec3::X * 0.5, -Vec3::X * 0.5));
+    world.step(DT);
+    assert!(!world.sleep_body(1), "partial ragdoll sleep is forbidden");
+    assert!(world.sleep_island(1));
+    assert!(world.is_sleeping(1) && world.is_sleeping(2));
+    world.step(DT);
+    assert!(world.wake_island(2));
+    assert!(!world.is_sleeping(1) && !world.is_sleeping(2));
+    world.step(DT);
+    let bytes = crate::replay::encode_replay(world.ops());
+    let restored = crate::replay::decode_replay(&bytes).unwrap();
+    assert_eq!(restored, world.ops());
+    assert_eq!(crate::replay::replay(&restored).unwrap(), 3);
+}
+
+#[test]
+fn jolt_character_cannot_push_dynamic_body_through_a_wall() {
+    let mut world = PhysicsWorldJolt::new(Vec3::ZERO);
+    let params = dyn_params(ColliderKind::Box);
+    // Неподвижная стена вплотную перед персонажем, коробка за ней.
+    world.add_body(
+        71,
+        &BodyParams::default(),
+        Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0)),
+    );
+    world.add_body(
+        72,
+        &params,
+        Mat4::from_translation(Vec3::new(3.0, 0.0, 0.0)),
+    );
+    let (_, pushed) = world.move_character_push_ex(
+        999,
+        Vec3::ZERO,
+        Vec3::X * 4.0,
+        0.3,
+        0.5,
+        DT,
+        &crate::CharacterSettings::default(),
+        300.0,
+    );
+    assert!(
+        pushed.is_none(),
+        "blocked character cannot push hidden dynamic body"
+    );
+    let v = world.body_velocities(72).expect("body velocity").0;
+    assert_eq!(v, Vec3::ZERO);
+}
+
+#[test]
+fn jolt_character_push_impulse_replays_identically() {
+    let mut world = ReplayWorld::new(Vec3::ZERO);
+    let params = dyn_params(ColliderKind::Box);
+    world.add_body(
+        22,
+        &params,
+        Mat4::from_translation(Vec3::new(2.0, 0.0, 0.0)),
+    );
+    let (movement, applied) = world.move_character_push_ex(
+        999,
+        Vec3::ZERO,
+        Vec3::X * 3.0,
+        0.3,
+        0.5,
+        DT,
+        &crate::CharacterSettings::default(),
+        300.0,
+    );
+    let (id, impulse) = applied.unwrap_or_else(|| panic!("capsule sweep did not push dynamic body; character movement delta={:?}", movement.delta));
+    assert_eq!(id, 22);
+    assert!(
+        impulse.x > 4.0 && impulse.y.abs() < 1e-6,
+        "horizontal physical push: {impulse:?}"
+    );
+    let v = world.body_velocities(22).expect("body velocity").0;
+    assert!(v.x > 0.0, "pushed body gains velocity: {v:?}");
+    world.step(DT);
+    let encoded = crate::replay::encode_replay(world.ops());
+    let restored = crate::replay::decode_replay(&encoded).unwrap();
+    assert_eq!(world.ops(), &restored);
+    assert_eq!(crate::replay::replay(&restored).unwrap(), 1);
+}
+
+#[test]
+fn jolt_replay_v3_stream_stays_backward_readable() {
+    // v3 содержал те же первые 21 опкод, без sleep/wake. Формат v4
+    // должен декодировать старый заголовок и воспроизводить его.
+    let ops = vec![
+        crate::replay::Op::SetGravity(Vec3::new(0.0, -9.81, 0.0)),
+        crate::replay::Op::SetLayerMasks([0xFFFF; 16]),
+    ];
+    let mut previous = crate::replay::encode_replay(&ops);
+    previous[4..8].copy_from_slice(&3u32.to_le_bytes());
+    assert_eq!(crate::replay::decode_replay(&previous).unwrap(), ops);
+}
+
 /// raycast_hits_floor
 #[test]
 fn jolt_raycast_hits_floor() {
@@ -1139,23 +1419,99 @@ fn jolt_hull_from_vertices_collides() {
     let y = world.body_transform(2).expect("hull жив").w_axis[1];
     assert!((y - 0.5).abs() < 0.15, "hull осел на полу: y={y}");
     let y = world.body_transform(2).expect("hull жив").w_axis[1];
-    let (_id, t, _n) = world
+    let (id, t, n) = world
         .cast_ray(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 100.0)
         .expect("луч в hull");
+    assert_eq!(id, 2, "луч должен попасть в hull, а не в пол");
     let hit_y = 5.0 - t;
-    // Допуск широкий: GJK-рейкаст точки против Hull занижает t на подходе
-    // к ЦЕНТРУ грани (вырожденный симплекс, witness зависает на углах) —
-    // известное ограничение gjk_closest с В2-5, не этого этапа. Главное —
-    // хит есть и он по телу hull (не по полу под ним).
     assert!(
-        (hit_y - (y + 0.5)).abs() < 0.45,
-        "хит у верхней грани hull (центр {y}, верх {}): hit_y={hit_y}",
-        y + 0.5
+        (hit_y - (y + 0.5)).abs() < 0.15,
+        "хит близок к верхней грани осевшего hull: hit_y={hit_y}, y={y}"
     );
+    assert!(n.y > 0.85, "нормаль верхней грани hull: {n:?}");
+
+    // Отдельно проверяем точность на осевом кубе без влияния солвера.
+    let mut static_world = PhysicsWorldJolt::new(Vec3::ZERO);
+    let params = BodyParams {
+        collider: ColliderKind::Hull,
+        ..Default::default()
+    };
+    static_world.add_body_hull(
+        9,
+        &params,
+        Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+        &verts,
+    );
+    let (hit_id, t, n) = static_world
+        .cast_ray(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 10.0)
+        .expect("луч в центр плоской грани");
+    assert_eq!(hit_id, 9);
+    assert!((t - 1.5).abs() < 1e-4, "точное попадание: t={t}");
+    assert!(n.dot(Vec3::Y) > 0.999, "точная нормаль грани: {n:?}");
 }
 
 /// Сенсор end-to-end через публичный API: тело проваливается сквозь
 /// триггер, события Started/Stopped fire, луч триггер игнорирует.
+#[test]
+fn jolt_overlap_queries_filter_layers_sensors_and_excluded() {
+    let mut world = PhysicsWorldJolt::new(Vec3::ZERO);
+    let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
+    world.add_body(1, &BodyParams::default(), at(0.0));
+    world.add_body(
+        2,
+        &BodyParams {
+            sensor: true,
+            ..Default::default()
+        },
+        at(0.1),
+    );
+    world.add_body(
+        3,
+        &BodyParams {
+            collision_layer: 3,
+            ..Default::default()
+        },
+        at(0.2),
+    );
+    world.add_body(4, &BodyParams::default(), at(12.0));
+
+    let ids = |hits: Vec<(u64, f32)>| -> Vec<u64> {
+        assert!(hits.iter().all(|&(_, depth)| depth > 0.0));
+        hits.into_iter().map(|(id, _)| id).collect()
+    };
+    assert_eq!(
+        ids(world.overlap_sphere(Vec3::ZERO, 0.5, 0xFFFF, false, None)),
+        vec![1, 3],
+    );
+    assert_eq!(
+        ids(world.overlap_sphere(Vec3::ZERO, 0.5, 0xFFFF, true, None)),
+        vec![1, 2, 3],
+    );
+    assert_eq!(
+        ids(world.overlap_sphere(Vec3::ZERO, 0.5, 1 << 3, true, None)),
+        vec![3],
+    );
+    assert_eq!(
+        ids(world.overlap_sphere(Vec3::ZERO, 0.5, 0xFFFF, true, Some(1))),
+        vec![2, 3],
+    );
+    assert_eq!(
+        world.overlap_aabb(Vec3::splat(-0.2), Vec3::splat(0.2), 0xFFFF, false, None),
+        vec![1, 3],
+    );
+    assert_eq!(
+        ids(world.overlap_box(
+            Vec3::ZERO,
+            Vec3::splat(0.2),
+            Quat::IDENTITY,
+            0xFFFF,
+            false,
+            None,
+        )),
+        vec![1, 3],
+    );
+}
+
 #[test]
 fn jolt_sensor_trigger_falls_through_with_events() {
     let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));

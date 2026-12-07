@@ -26,7 +26,7 @@ use crate::shapes::Shape;
 const MAX_MANIFOLD_POINTS: usize = 8;
 
 /// Одна точка контакта (мировые координаты).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ContactPoint {
     /// Точка на поверхности тела A.
     pub point1: Vec3,
@@ -42,6 +42,7 @@ pub struct ContactPoint {
 }
 
 /// Manifold контактов пары тел.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct ContactManifold {
     pub body_a: u32,
     pub body_b: u32,
@@ -63,6 +64,7 @@ pub struct ContactManifold {
 }
 
 /// Тело-участник пары: форма + мировой трансформ.
+#[derive(Clone, Copy)]
 struct Instance<'a> {
     shape: &'a Shape,
     pos: Vec3,
@@ -75,6 +77,10 @@ impl<'a> Instance<'a> {
     }
     fn to_world_dir(&self, d: Vec3) -> Vec3 {
         self.rot * d
+    }
+    /// Консервативный мировой AABB (false negatives недопустимы).
+    fn world_bounds(&self) -> Aabb {
+        self.shape.local_bounds().transformed(self.rot, self.pos)
     }
 }
 
@@ -178,32 +184,75 @@ fn collide_pair(
     })
 }
 
-/// Рекурсивный диспетчер по формам (compound раскрывается здесь).
-fn collide_shapes(a: &Instance, b: &Instance, depth: u32, out: &mut Vec<ContactPoint>) {
-    if depth > 4 {
+/// Итеративный диспетчер Compound. Границы каждого узла вычисляются
+/// один раз при попадании в стек; ветви с непересекающимися AABB
+/// отсекаются до дорогостоящего GJK/EPA и mesh-convex narrow phase.
+/// Вложенные Compound сохраняют порядок обхода и трансформы детей.
+fn collide_shapes(a: &Instance, b: &Instance, _depth: u32, out: &mut Vec<ContactPoint>) {
+    if !matches!(a.shape, Shape::Compound { .. }) && !matches!(b.shape, Shape::Compound { .. }) {
+        collide_leaf_shapes(a, b, out);
         return;
     }
-    if let Shape::Compound { children } = a.shape {
-        for c in children {
-            let child = Instance {
-                shape: &c.shape,
-                pos: a.to_world(c.translation),
-                rot: a.rot * c.rotation,
-            };
-            collide_shapes(&child, b, depth + 1, out);
+    // AABB консервативен: даже при наклонной геометрии реальный контакт
+    // не может существовать, если мировые границы не пересекаются.
+    // Кэшируем границы неизменной стороны при раскрытии другой.
+    let mut pending = vec![(*a, a.world_bounds(), *b, b.world_bounds())];
+    while let Some((a, bounds_a, b, bounds_b)) = pending.pop() {
+        if !bounds_a.overlaps(&bounds_b) {
+            continue;
         }
-        return;
+        if let Shape::Compound { children } = a.shape {
+            for c in children.iter().rev() {
+                let child = Instance {
+                    shape: &c.shape,
+                    pos: a.to_world(c.translation),
+                    rot: a.rot * c.rotation,
+                };
+                let bounds_child = child.world_bounds();
+                if bounds_child.overlaps(&bounds_b) {
+                    pending.push((child, bounds_child, b, bounds_b));
+                }
+            }
+        } else if let Shape::Compound { children } = b.shape {
+            for c in children.iter().rev() {
+                let child = Instance {
+                    shape: &c.shape,
+                    pos: b.to_world(c.translation),
+                    rot: b.rot * c.rotation,
+                };
+                let bounds_child = child.world_bounds();
+                if bounds_a.overlaps(&bounds_child) {
+                    pending.push((a, bounds_a, child, bounds_child));
+                }
+            }
+        } else {
+            collide_leaf_shapes(&a, &b, out);
+        }
     }
-    if let Shape::Compound { children } = b.shape {
-        for c in children {
-            let child = Instance {
-                shape: &c.shape,
-                pos: b.to_world(c.translation),
-                rot: b.rot * c.rotation,
-            };
-            collide_shapes(a, &child, depth + 1, out);
+}
+
+/// Узкая фаза для уже раскрытых листьев compound.
+fn collide_leaf_shapes(a: &Instance, b: &Instance, out: &mut Vec<ContactPoint>) {
+    // Сфера против настоящего цилиндра/конуса: аналитическая точка
+    // на поверхности (торец, образующая, кромка). 12-sided proxy здесь
+    // неточен, особенно у вершин и плоских крышек.
+    if let Shape::Sphere { radius } = a.shape {
+        if matches!(b.shape, Shape::Cylinder { .. } | Shape::Cone { .. }) {
+            if let Some(hit) = sphere_round(a.pos, *radius, b) {
+                out.push(hit);
+            }
+            return;
         }
-        return;
+    }
+    if let Shape::Sphere { radius } = b.shape {
+        if matches!(a.shape, Shape::Cylinder { .. } | Shape::Cone { .. }) {
+            if let Some(mut hit) = sphere_round(b.pos, *radius, a) {
+                hit.normal = -hit.normal;
+                std::mem::swap(&mut hit.point1, &mut hit.point2);
+                out.push(hit);
+            }
+            return;
+        }
     }
     if let Shape::Mesh { mesh } = a.shape {
         collide_mesh_convex(mesh, a, b, true, out);
@@ -221,8 +270,7 @@ fn collide_shapes(a: &Instance, b: &Instance, depth: u32, out: &mut Vec<ContactP
     // отсекаются GJK-расстоянием). Остальные пары цилиндра/конуса — прокси
     // круглой формы (сфера/капсула имеют точные ветки по расстоянию,
     // hull без бокса — близкий масштаб).
-    // shortcut: прокси 12 граней строится на каждый вызов; если пар
-    // цилиндров десятки в горячей сцене — кэшировать прокси на теле.
+    // Proxy mesh и его BVH переиспользуются в thread-local кэше.
     if matches!(a.shape, Shape::Cylinder { .. } | Shape::Cone { .. })
         || matches!(b.shape, Shape::Cylinder { .. } | Shape::Cone { .. })
         || matches!(
@@ -353,6 +401,84 @@ fn collide_shapes(a: &Instance, b: &Instance, depth: u32, out: &mut Vec<ContactP
             }
         }
     }
+}
+
+/// Сфера A против точного solid Cylinder/Cone B, включая внутренний
+/// центр и все cap/side/edge области. У цилиндра ближайшая точка
+/// определяется радиально и по высоте. У конуса задача сводится к
+/// расстоянию в осевом 2D-сечении до образующей и основания.
+fn sphere_round(center: Vec3, sphere_radius: f32, round: &Instance) -> Option<ContactPoint> {
+    let local = round.rot.inverse() * (center - round.pos);
+    let radial = Vec3::new(local.x, 0.0, local.z);
+    let rho = radial.length();
+    let axis = if rho > 1e-8 { radial / rho } else { Vec3::X };
+    let (closest, inside) = match round.shape {
+        Shape::Cylinder {
+            half_height: hh,
+            radius: r,
+        } => {
+            let hh = hh.max(0.0);
+            let r = r.max(0.0);
+            let inside = rho <= r && local.y.abs() <= hh;
+            let closest = if inside {
+                let side_gap = r - rho;
+                let cap_gap = hh - local.y.abs();
+                if side_gap <= cap_gap {
+                    axis * r + Vec3::Y * local.y
+                } else {
+                    radial + Vec3::Y * if local.y >= 0.0 { hh } else { -hh }
+                }
+            } else {
+                axis * rho.min(r) + Vec3::Y * local.y.clamp(-hh, hh)
+            };
+            (closest, inside)
+        }
+        Shape::Cone {
+            half_height: hh,
+            radius: r,
+        } => {
+            let hh = hh.max(0.0);
+            let r = r.max(0.0);
+            let dr = r;
+            let dy = -2.0 * hh;
+            let t =
+                ((rho * dr + (local.y - hh) * dy) / (dr * dr + dy * dy).max(1e-12)).clamp(0.0, 1.0);
+            let side_rho = r * t;
+            let side_y = hh - 2.0 * hh * t;
+            let side = axis * side_rho + Vec3::Y * side_y;
+            let base = axis * rho.min(r) - Vec3::Y * hh;
+            let closest = if (side - local).length_squared() <= (base - local).length_squared() {
+                side
+            } else {
+                base
+            };
+            let inside = hh > 0.0
+                && local.y >= -hh
+                && local.y <= hh
+                && rho <= r * (hh - local.y) / (2.0 * hh);
+            (closest, inside)
+        }
+        _ => return None,
+    };
+    let offset = closest - local;
+    let dist = offset.length();
+    let exit_dir = if dist > 1e-8 { offset / dist } else { Vec3::Y };
+    let normal = round.rot * if inside { -exit_dir } else { exit_dir };
+    let penetration = if inside {
+        sphere_radius + dist
+    } else {
+        sphere_radius - dist
+    };
+    if penetration <= 0.0 {
+        return None;
+    }
+    Some(ContactPoint {
+        point1: center + normal * sphere_radius,
+        point2: round.to_world(closest),
+        normal,
+        penetration,
+        feature: 0,
+    })
 }
 
 /// Опорные точки капсулы как отрезок (мировые координаты концов).
@@ -846,9 +972,56 @@ fn box_edge(center: Vec3, axes: &[Vec3; 3], half: Vec3, axis: usize, toward: Vec
     (c - axes[axis] * half[axis], c + axes[axis] * half[axis])
 }
 
-/// Число граней прокси цилиндра/конуса: 12 даёт окружность с хордой
-/// ≈ 0.27·r — точность бокового контакта достаточна для тел движка.
+/// Число граней прокси цилиндра/конуса.
 const ROUND_PROXY_SIDES: u32 = 12;
+
+// Кэш неизменяемой proxy-геометрии на рабочий поток narrow phase.
+// В отличие от глобального mutex не сериализует параллельные острова;
+// идентичные размеры переиспользуют один и тот же BVH.
+thread_local! {
+    static PROXY_MESHES: std::cell::RefCell<std::collections::BTreeMap<(u8, u32, u32, u32), std::sync::Arc<crate::mesh::TriMesh>>> =
+        std::cell::RefCell::new(std::collections::BTreeMap::new());
+}
+
+fn collision_proxy(shape: &Shape) -> std::sync::Arc<crate::mesh::TriMesh> {
+    let key = match shape {
+        Shape::Box { half } => (0, half.x.to_bits(), half.y.to_bits(), half.z.to_bits()),
+        Shape::Cylinder {
+            half_height,
+            radius,
+        } => (1, half_height.to_bits(), radius.to_bits(), 0),
+        Shape::Cone {
+            half_height,
+            radius,
+        } => (2, half_height.to_bits(), radius.to_bits(), 0),
+        _ => unreachable!("proxy only for Box, Cylinder or Cone"),
+    };
+    PROXY_MESHES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(found) = cache.get(&key) {
+            return std::sync::Arc::clone(found);
+        }
+        // Ограничиваем память при потоковом импорте форм разных размеров.
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        let (verts, tris) = match shape {
+            Shape::Box { half } => crate::mesh::box_trimesh([0.0; 3], [half.x, half.y, half.z]),
+            Shape::Cylinder {
+                half_height,
+                radius,
+            } => crate::mesh::cylinder_trimesh(*half_height, *radius, ROUND_PROXY_SIDES),
+            Shape::Cone {
+                half_height,
+                radius,
+            } => crate::mesh::cone_trimesh(*half_height, *radius, ROUND_PROXY_SIDES),
+            _ => unreachable!(),
+        };
+        let proxy = std::sync::Arc::new(crate::mesh::TriMesh::new(verts, tris));
+        cache.insert(key, std::sync::Arc::clone(&proxy));
+        proxy
+    })
+}
 
 /// Формы с плоскими торцевыми гранями (цилиндр/конус/hull) в паре с
 /// любой формой. Бокс-участник проксируется СВОИМ тримешем: пер-плоскостная
@@ -859,20 +1032,16 @@ const ROUND_PROXY_SIDES: u32 = 12;
 /// круглая) — прокси круглой стороны. Масштабно большая hull-опора под
 /// цилиндром даст тот же мусор — COLS-прокси мелкие, не встречается.
 fn collide_round_pair(a: &Instance, b: &Instance, out: &mut Vec<ContactPoint>) {
-    let box_proxy = |half: Vec3| {
-        let (verts, tris) = crate::mesh::box_trimesh([0.0; 3], [half.x, half.y, half.z]);
-        crate::mesh::TriMesh::new(verts, tris)
-    };
     match (a.shape, b.shape) {
         // mesh=бокс(A), конвекс=круглая/hull(B): нормаль из A в B.
-        (Shape::Box { half }, Shape::Cylinder { .. } | Shape::Cone { .. } | Shape::Hull { .. }) => {
-            let proxy = box_proxy(*half);
+        (Shape::Box { .. }, Shape::Cylinder { .. } | Shape::Cone { .. } | Shape::Hull { .. }) => {
+            let proxy = collision_proxy(a.shape);
             collide_mesh_convex(&proxy, a, b, true, out);
         }
         // mesh=бокс(B), конвекс=круглая/hull(A): mesh_is_a=false разворачивает
         // нормаль в конвенцию «из A в B».
-        (Shape::Cylinder { .. } | Shape::Cone { .. } | Shape::Hull { .. }, Shape::Box { half }) => {
-            let proxy = box_proxy(*half);
+        (Shape::Cylinder { .. } | Shape::Cone { .. } | Shape::Hull { .. }, Shape::Box { .. }) => {
+            let proxy = collision_proxy(b.shape);
             collide_mesh_convex(&proxy, b, a, false, out);
         }
         (Shape::Cylinder { .. } | Shape::Cone { .. }, _) => collide_round_proxy(a, b, true, out),
@@ -889,18 +1058,7 @@ fn collide_round_proxy(
     round_is_a: bool,
     out: &mut Vec<ContactPoint>,
 ) {
-    let (verts, tris) = match round.shape {
-        Shape::Cylinder {
-            half_height,
-            radius,
-        } => crate::mesh::cylinder_trimesh(*half_height, *radius, ROUND_PROXY_SIDES),
-        Shape::Cone {
-            half_height,
-            radius,
-        } => crate::mesh::cone_trimesh(*half_height, *radius, ROUND_PROXY_SIDES),
-        _ => unreachable!("collide_round_proxy только для Cylinder/Cone"),
-    };
-    let proxy = crate::mesh::TriMesh::new(verts, tris);
+    let proxy = collision_proxy(round.shape);
     collide_mesh_convex(&proxy, round, other, round_is_a, out);
 }
 
@@ -1227,6 +1385,155 @@ mod tests {
             pos,
             rot: Quat::IDENTITY,
         }
+    }
+
+    #[test]
+    fn nested_compound_more_than_four_levels_collides() {
+        let mut nested = Shape::Sphere { radius: 0.5 };
+        for _ in 0..10 {
+            nested = Shape::Compound {
+                children: vec![crate::shapes::CompoundChild {
+                    rotation: Quat::IDENTITY,
+                    translation: Vec3::ZERO,
+                    shape: nested,
+                }],
+            };
+        }
+        let bx = Shape::Box {
+            half: Vec3::splat(1.0),
+        };
+        let mut contacts = Vec::new();
+        collide_shapes(
+            &inst(&nested, Vec3::new(0.0, 1.3, 0.0)),
+            &inst(&bx, Vec3::ZERO),
+            0,
+            &mut contacts,
+        );
+        assert!(!contacts.is_empty(), "вложенность 10 не отсекает касания");
+    }
+
+    #[test]
+    fn sparse_compound_pairs_preserve_exact_contact() {
+        use crate::shapes::CompoundChild;
+
+        let leaf = Shape::Box {
+            half: Vec3::splat(0.5),
+        };
+        let far = |pos: Vec3| CompoundChild {
+            shape: leaf.clone(),
+            translation: pos,
+            rotation: Quat::IDENTITY,
+        };
+        // Большая часть комбинаций не имеет общих AABB. Одна
+        // физическая пара должна дать те же контакты, что и 2 бокса.
+        let a = Shape::Compound {
+            children: vec![
+                far(Vec3::new(-100.0, 0.0, 0.0)),
+                far(Vec3::ZERO),
+                far(Vec3::new(100.0, 0.0, 0.0)),
+            ],
+        };
+        let b = Shape::Compound {
+            children: vec![
+                far(Vec3::new(-150.0, 0.0, 0.0)),
+                far(Vec3::new(0.0, 0.9, 0.0)),
+                far(Vec3::new(150.0, 0.0, 0.0)),
+            ],
+        };
+        let mut compound_contacts = Vec::new();
+        collide_shapes(
+            &inst(&a, Vec3::ZERO),
+            &inst(&b, Vec3::ZERO),
+            0,
+            &mut compound_contacts,
+        );
+        let single = box_box(
+            &inst(&leaf, Vec3::ZERO),
+            &inst(&leaf, Vec3::new(0.0, 0.9, 0.0)),
+        );
+        assert_eq!(compound_contacts.len(), single.len());
+        for (c, ref_c) in compound_contacts.iter().zip(single.iter()) {
+            assert!((c.penetration - ref_c.penetration).abs() < 1e-4);
+            assert!(c.normal.dot(ref_c.normal) > 0.999);
+        }
+    }
+
+    #[test]
+    fn rotated_nested_compound_keeps_contacts_after_bounds_pruning() {
+        use crate::shapes::CompoundChild;
+
+        let leaf = Shape::Box {
+            half: Vec3::new(0.8, 0.2, 0.3),
+        };
+        let child = Shape::Compound {
+            children: vec![CompoundChild {
+                shape: leaf.clone(),
+                translation: Vec3::ZERO,
+                rotation: Quat::from_rotation_x(0.6),
+            }],
+        };
+        let nested = Shape::Compound {
+            children: vec![CompoundChild {
+                shape: child,
+                translation: Vec3::new(0.0, 0.0, 0.0),
+                rotation: Quat::from_rotation_y(0.5),
+            }],
+        };
+        // Совпадающие вложенный и обычный бокс должны пересекаться
+        // после последовательной композиции вращений и AABB-отсечения.
+        let mut contacts = Vec::new();
+        let other = Shape::Box {
+            half: Vec3::new(0.8, 0.2, 0.3),
+        };
+        collide_shapes(
+            &inst(&nested, Vec3::ZERO),
+            &inst(&other, Vec3::ZERO),
+            0,
+            &mut contacts,
+        );
+        assert!(!contacts.is_empty());
+    }
+
+    #[test]
+    fn proxy_geometry_is_reused() {
+        let shape = Shape::Cylinder {
+            half_height: 0.5,
+            radius: 0.75,
+        };
+        let one = collision_proxy(&shape);
+        let two = collision_proxy(&shape);
+        assert!(std::sync::Arc::ptr_eq(&one, &two), "BVH прокси кешируется");
+    }
+
+    #[test]
+    fn exact_sphere_contacts_cylinder_and_cone_faces() {
+        let cylinder = Shape::Cylinder {
+            radius: 1.0,
+            half_height: 1.0,
+        };
+        let cy = inst(&cylinder, Vec3::ZERO);
+        let side = sphere_round(Vec3::new(1.2, 0.0, 0.0), 0.4, &cy).unwrap();
+        assert!((side.penetration - 0.2).abs() < 1e-4);
+        assert!(side.normal.dot(-Vec3::X) > 0.99);
+        let cap = sphere_round(Vec3::new(0.0, 1.3, 0.0), 0.5, &cy).unwrap();
+        assert!((cap.penetration - 0.2).abs() < 1e-4);
+        assert!(cap.normal.dot(-Vec3::Y) > 0.99);
+        let inside = sphere_round(Vec3::new(0.8, 0.0, 0.0), 0.4, &cy).unwrap();
+        assert!((inside.penetration - 0.6).abs() < 1e-4);
+        assert!(inside.normal.dot(-Vec3::X) > 0.99);
+        assert!(sphere_round(Vec3::new(5.0, 0.0, 0.0), 0.4, &cy).is_none());
+
+        let cone = Shape::Cone {
+            radius: 1.0,
+            half_height: 1.0,
+        };
+        let co = inst(&cone, Vec3::ZERO);
+        let base = sphere_round(Vec3::new(1.2, -1.0, 0.0), 0.4, &co).unwrap();
+        assert!((base.penetration - 0.2).abs() < 1e-4);
+        assert!(base.normal.dot(-Vec3::X) > 0.99);
+        let apex = sphere_round(Vec3::new(0.0, 1.2, 0.0), 0.3, &co).unwrap();
+        assert!((apex.penetration - 0.1).abs() < 1e-4);
+        assert!(apex.normal.dot(-Vec3::Y) > 0.99);
     }
 
     #[test]

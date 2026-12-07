@@ -249,19 +249,46 @@ phase (от 32 пар) и солвер по островам. Результат
 
 ## Запросы
 
-- `PhysicsSystem::cast_ray(origin, dir, max_toi, exclude, mask)` — ближайший хит,
-  обход дерева, сенсоры игнорируются; `(BodyId, t, normal)`
-  (`crates/graphon_jolt/src/world/step.rs:2067`). В адаптере — `cast_ray` (все слои)
-  и `cast_ray_masked` (строка матрицы)
-  (`crates/graphon_physics/src/jolt_world.rs:677`, `:683`).
-- `move_capsule*` и `can_resize_capsule` запросные — состояние мира не меняют.
-- Перенос носителем: `body_frame_delta`, `ground_delta`/`ground_motion_at` (каст
-  вниз 0.35 м, только kinematic-опора)
-  (`crates/graphon_jolt/src/world/step.rs:2109`, `crates/graphon_physics/src/jolt_world.rs:407`).
+Ядро (`graphon_jolt::PhysicsSystem`):
 
-Публичного overlap-запроса нет: `BroadTree::aabb_traverse` используется внутренне
-(капсула персонажа) (`crates/graphon_jolt/src/broad.rs:292`,
-`crates/graphon_jolt/src/character.rs:414`).
+- `cast_ray(origin, dir, max_toi, exclude, mask)` — ближайший лучевой
+  контакт (сенсоры исключаются).
+- `overlap_aabb`, `overlap_shape`, `overlap_sphere`,
+  `overlap_box`, `overlap_capsule` — фильтрация по collision layer,
+  исключение BodyId, опциональный учёт сенсоров. Для точных форм
+  используется narrow phase, а не только AABB; `OverlapHit`
+  содержит `body`, `normal`, `depth`.
+- `shape_cast` — непрерывное перемещение выпуклой формы (GJK
+  conservative advancement) по мировым коллайдерам, с обходом
+  triangle mesh BVH и Compound. `ShapeCastHit.toi` — доля
+  displacement от 0 до 1. Для Sphere vs triangle используется
+  специализированный расчёт расстояния до треугольника, включая
+  нулевую толщину; используется и при sweep по mesh.
+- `shape_cast_dynamic` — такой же sweep, но только по динамическим
+  телам, полезен для virtual-character pushing.
+- `QueryFilter` — общий фильтр: layer mask, исключённое тело, сенсоры,
+  типы движения (static/dynamic/kinematic), применяется в
+  `overlap_*_filtered` и `shape_cast_filtered`.
+- `move_capsule*` и `can_resize_capsule` — **чистые** запросы:
+  они не изменяют физический мир.
+
+Адаптер (`graphon_physics::PhysicsWorldJolt`):
+
+- `cast_ray*`, `overlap_sphere/box/capsule/aabb`,
+  `shape_cast` и `shape_cast_sphere` возвращают author entity IDs
+  вместо внутренних BodyId.
+- `move_character_push_ex(..., push_force)` — **опциональный
+  мутирующий** вариант virtual character: использует фильтр динамических
+  тел и применяет физический импульс при горизонтальном контакте.
+  Метод возвращает применённый импульс, а `ReplayWorld` записывает его
+  как `ApplyImpulse`. Стандартный `move_character_ex` не меняется.
+- Перенос носителем: `body_frame_delta`, `ground_delta` и
+  `ground_motion_at` поддерживают kinematic-опору.
+
+Поддержка отдельных наклонных/повёрнутых Convex Hull и тонких
+mesh-коллайдеров проверяется регрессионными тестами; широкая
+предварительная проверка с точным `ray_cast` или `shape_cast`
+не заменяет работу solver и требует оценки стоимости в сложных сценах.
 
 ## Фиксированный шаг
 
@@ -396,7 +423,8 @@ surface из COLS/Compound недоступен; выбор submesh/vertex paint
   реплей (`crates/graphon_physics/src/replay.rs:129`).
 - Записываются все мутации: `SetGravity`, `SetLayerMasks`, `AddBody*`,
   `RemoveBody`, `AddJoint`, моторы/пружины, `SetBodyKind`, `SetKinematicPose`,
-  `TeleportBody`, `SetBodyVelocities`, силы/моменты/импульсы и `Step { dt, hash }`
+  `TeleportBody`, `SetBodyVelocities`, силы/моменты/импульсы,
+  `WakeBody`/`SleepBody`/`WakeIsland`/`SleepIsland` и `Step { dt, hash }`
   (`crates/graphon_physics/src/replay.rs:28`). **Не записываются** чистые запросы
   (`move_character`, касты) и `set_threads` — исполнение не влияет на результат
   бит-в-бит (`:163`); неудачные мутации в лог не попадают (`:231`).
@@ -404,23 +432,50 @@ surface из COLS/Compound недоступен; выбор submesh/vertex paint
   каждого `Step` сравнивает `state_hash` и на первом расхождении возвращает
   `ReplayDivergence { op_index, step, expected, actual }`
   (`crates/graphon_physics/src/replay.rs:479`, `:493`).
-- **Формат** `.grpl`: `magic "GRPL"` + `u32` версия (3) + `u64` число опов + поток
+- **Формат** `.grpl`: `magic "GRPL"` + `u32` версия (4; чтение v3 поддержано) + `u64` число опов + поток
   опов, little-endian, f32 побитово, без зависимостей (`:607`, `:612`).
 - **Живой путь**: Play всегда пишет оп-лог; на `stop_play` дамп в
   `artifacts/replay/last.grpl` (`crates/graphon_app/src/world/play.rs:1770`).
   Проигрывание — `cargo run -p graphon_physics --example replay -- <файл>`
   (exit 1 при расхождении, `crates/graphon_physics/examples/replay.rs:1`).
 
+## Runtime snapshots
+
+- `PhysicsSystem::snapshot()` возвращает `PhysicsSnapshot` с
+  **полным оперативным** состоянием: тела, формы, связи, joint motors,
+  warm-start cache, contact persistence, сон, скорости, шаг и слои.
+- `restore_snapshot()` восстанавливает solver state и пересоздаёт
+  broad phase из AABB тел.
+- `PhysicsSnapshot::to_bytes/from_bytes` — **GPSN v1**: 4 байта magic,
+  LE-u32 версия 1, JSON solver-state со всеми телами, joint motors,
+  warm-start/cache, событиями и sleep islands. Runtime BVH triangle mesh
+  сохраняется как исходные вершины/треугольники и пересоздаётся.
+- `PhysicsWorldJolt` сохраняет author ID mapping, порядок вставки,
+  исходные масштабы и события. `PhysicsWorldSnapshot::to_bytes/from_bytes`
+  — **GPSA v1**, а `save_snapshot_to_file/load_snapshot_from_file`
+  позволяют сохранить и восстановить состояние на диск.
+- Размер снимка ограничен 256 MiB; при чтении проверяются версия,
+  допустимые индексы тела и геометрии, а также соответствие author IDs.
+- Регрессионные тесты `gpsn_core_snapshot_bytes_restore_joints_and_contact_cache`
+  и `jolt_file_snapshot_roundtrip_restores_exact_trajectory`
+  сравнивают покадровые state hashes после save/load.
+- Включение GPSA в стандартное сохранение проекта/Play UI остаётся
+  отдельной интеграционной задачей; вызов метода напрямую уже доступен.
+
 ## Тесты, бенчи и профилирование
 
-`#[test]`-ов: 111 в `graphon_jolt`, 36 в `graphon_physics` (по `grep -c`).
+Актуальное количество тестов и результатов см. в GitHub Actions `Physics fast CI` (`cargo test --locked -p graphon_jolt -p graphon_physics --lib`).
 Профиль шага — `step_profile(dt) -> StepStats` (тайминги 11 фаз + счётчики,
 `crates/graphon_jolt/src/world/step.rs:470`; горячий `step` их не читает,
 `crates/graphon_jolt/src/stats.rs:1`). `state_hash()` — FNV-1a по живым телам
 (`crates/graphon_jolt/src/world/step.rs:1141`). Детерминированные сцены без rand:
-`box_stack`, `ragdoll_row`, `parkour_track` (`crates/graphon_jolt/src/scenes.rs:60`,
-`:203`, `:308`); бенч — `cargo run -p graphon_jolt --example bench
-[--json|--save-baseline|--check]`, базлайн с ключом `scene/threads/host`
+`box_stack`, `ragdoll_row`, `parkour_track`; расширенная
+стресс-подборка `hull_stress`, `compound_stress`, `dynamic_mesh_stress`,
+`joint_chain`, `ragdoll_64`, `character_crowd` (включается `--stress`).
+В каждом тесте ST/MT состояние воспроизводится из одного
+`PhysicsSnapshot` и сравнивается по хэшу. Бенч —
+`cargo run -p graphon_jolt --example bench -- [--json|--save-baseline|--check|--stress]`,
+базлайн с ключом `scene/threads/host`
 (`crates/graphon_jolt/examples/bench.rs:1`).
 
 | Что покрыто | Где |
@@ -437,31 +492,69 @@ cargo test -p graphon_jolt --lib capsule      # фильтр по подстро
 cargo test -p graphon_physics --lib replay
 cargo run -p graphon_physics --example replay -- artifacts/replay/last.grpl
 cargo run -p graphon_jolt --example bench
+cargo run --release -p graphon_jolt --example bench -- --stress --json
 ```
 
 ## Ограничения и открытые места
 
-- **Не входит в ядро**: транспорт, soft body, ragdoll, double precision
-  (`crates/graphon_jolt/src/lib.rs:11`). Ragdoll — app-композиция тел и джойнтов.
-- **Hull без децимации** (support O(n); нужен кап/децимация LOD) и **дорогой
-  движущийся trimesh** (warn при >50k вершин; статика предпочтительна)
-  (`crates/graphon_physics/src/jolt_world.rs:226`, `:209`).
-- **Прокси цилиндра/конуса** строится на каждый вызов narrow phase; в коде это
-  помечено `shortcut` (`crates/graphon_jolt/src/narrow.rs:218`).
-- **Детерминизм только в пределах платформы/компилятора** — свойство f32
-  (`crates/graphon_jolt/src/lib.rs:14`, `crates/graphon_physics/src/replay.rs:7`).
-- **Нет публичного overlap-запроса** — только `cast_ray`, персонаж и внутренний
-  `aabb_traverse` (`crates/graphon_jolt/src/broad.rs:292`).
-- **Нет сериализации мира**: сейв хранит позы/скорости тел, джойнты пересоздаются
-  из сцены ([docs/SAVES.md](SAVES.md)).
-- **Сон только на уровне острова**: публичного `sleep(id)`/`wake(id)` нет — есть
-  `is_sleeping` и пробуждение импульсом/силой/контактом
-  (`crates/graphon_jolt/src/world/step.rs:306`, `:354`).
-- **`threads` в ядре не клампится** — app ограничивает 2..4
-  (`crates/graphon_app/src/world/play.rs:3560`).
-- Явных `TODO`/`FIXME` нет; в коде три пометки `shortcut:`
-  (`crates/graphon_jolt/src/narrow.rs:222`,
-  `crates/graphon_physics/src/jolt_world.rs:229`, `crates/graphon_jolt/src/world/tests.rs:1908`).
+**Устранено в ветке `fix/physics-stability-2026-12-07`:**
+
+- Hull raycast по плоской грани больше не использует вырожденный
+  conservative GJK advancement: вход/выход вычисляются по полупространствам
+  настоящей выпуклой оболочки, её грани кешируются и проходят тесты
+  попадания в центр грани и по ребру.
+- `Shape::hull` очищает внутренние точки и обеспечивает кеш граней;
+  для **движущихся** Hull с числом вершин >64 адаптер строит
+  **консервативный внешний 26-DOP**: бюджет до 64 вершин,
+  все входные точки внутри, возможна лишняя геометрия на выступах.
+  Для точной формы предпочтительны baked COLS и статическая оболочка.
+- Вложенные Compound раскрываются при создании `Body` с сохранением
+  child TRS, а narrow phase использует нерекурсивный обход и не
+  отбрасывает столкновения при `depth > 4`.
+- Cylinder/Cone/Box collision proxy meshes и их BVH кешируются в
+  thread-local кеше; Sphere vs Cylinder/Cone имеет аналитическую
+  проверку торцов, боковой поверхности и вершин. Для остальных
+  сложных пар ещё используется 12-гранная аппроксимация.
+- Слишком большие **Dynamic Triangle Mesh** (>50 000 вершин либо
+  >75 000 треугольников) получают консервативный AABB compound
+  collider с предупреждением; исходная форма может стать менее точной.
+  Kinematic и Static Triangle Mesh не заменяются автоматически.
+- В API появились Overlap, непрерывные Sweep, sleep/wake тела и
+  атомарные sleep/wake островов, ограничение числа worker threads <=16.
+- Доступны полные runtime-снимки в памяти и GPSN/GPSA v1 файловое
+  сохранение, включая runtime joints и warm-start/contact caches.
+- Убран лишний heap-аллокатор из warm-start, а constraints на
+  остров индексируются один раз и переиспользуются в solver passes.
+
+**Остаётся вне охвата или требует дополнительных измерений:**
+
+- Транспорт, soft body и double precision; native ragdoll subsystem
+  отсутствует — ragdoll собирается в приложении из тел и джойнтов.
+- 12-гранная proxy-аппроксимация для ряда Cylinder/Cone-пар: консервативная
+  диагностика и сравнение с точными аналитическими/manifold-решениями
+  всё ещё нужны.
+- Moving Triangle Mesh до лимита остаётся дорогим, а fallback больших
+  движущихся сеток и 26-DOP меняет точность контактов: это должно быть
+  понятно автору коллайдера.
+- GPSN/GPSA v1 представляют версионированный **JSON-файловый снимок**,
+  а не компактный компрессированный бинарный save; полнота интеграции
+  обычного сохранения редактора требует отдельного app-level шага.
+  GRPL replay остаётся отдельным диагностическим форматом.
+- Гарантия bit-exact детерминизма ограничена одной платформой и
+  компилятором для `f32`; cross-platform lockstep требует отдельной
+  политики floating point, тестов и подтверждения.
+- Возврат прежней производительности `ragdoll_row` с ~2.45 к ~0.92 мс
+  следует подтверждать на **той же машине, тем же профилем и сценой**.
+  GitHub-hosted CI измеряет собственные median/p95 в
+  `physics-perf.jsonl`, но абсолютные числа разных runner'ов напрямую
+  не сопоставимы; GPU-производительность физика не использует.
+- Нет отдельного BVH внутри плоского Compound из сотен дочерних форм:
+  итеративный обход обеспечивает корректность, а large compound
+  scalability требует иерархической оптимизации.
+- Единый `QueryFilter` задаёт mask/exclude/include_sensors и выбор
+  static/dynamic/kinematic в методах `overlap_aabb_filtered`,
+  `overlap_shape_filtered`, `shape_cast_filtered`; старые
+  сигнатуры оставлены совместимыми через default wrapper.
 
 ## Инварианты
 

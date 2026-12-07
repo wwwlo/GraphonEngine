@@ -1,8 +1,6 @@
 //! impl PhysicsSystem: шаг физики (step_impl), параллельный солвер островов, CCD, события контактов, сон (этап R11: механический вынос из world.rs без изменения логики).
 use super::*;
 
-type WarmStartPoint = (u32, u32, Vec3, Vec3, Vec3, Vec3, f32, f32, f32);
-
 impl PhysicsSystem {
     pub fn new(gravity: Vec3) -> Self {
         Self {
@@ -27,6 +25,61 @@ impl PhysicsSystem {
             debug_contacts: 0,
             #[cfg(test)]
             debug_acc_n: 0.0,
+        }
+    }
+
+    /// Снимок всей симуляции, пригодный для отката или временного
+    /// save-state в памяти. Не меняет состояние мира.
+    pub fn snapshot(&self) -> PhysicsSnapshot {
+        PhysicsSnapshot {
+            gravity: self.gravity,
+            bodies: self.bodies.clone(),
+            free: self.free.clone(),
+            manifolds: self.manifolds.clone(),
+            joints: self.joints.clone(),
+            cache: self.cache.clone(),
+            prev_contacts: self.prev_contacts.clone(),
+            events: self.events.clone(),
+            sleep_islands: self.sleep_islands.clone(),
+            contact_history: self.contact_history.clone(),
+            step_counter: self.step_counter,
+            broadphase_dirty: self.broadphase_dirty,
+            layer_masks: self.layer_masks,
+        }
+    }
+
+    /// Восстановление точного solver-state после снапшота. Для отличия
+    /// от сериализации на диск здесь формы разделяют Arc<Mesh> с копией
+    /// сцены, а broad-phase перестраивается из актуальных AABB.
+    pub fn restore_snapshot(&mut self, snapshot: &PhysicsSnapshot) {
+        self.gravity = snapshot.gravity;
+        self.bodies.clone_from(&snapshot.bodies);
+        self.free.clone_from(&snapshot.free);
+        self.manifolds.clone_from(&snapshot.manifolds);
+        self.joints.clone_from(&snapshot.joints);
+        self.cache.clone_from(&snapshot.cache);
+        self.prev_contacts.clone_from(&snapshot.prev_contacts);
+        self.events.clone_from(&snapshot.events);
+        self.sleep_islands.clone_from(&snapshot.sleep_islands);
+        self.contact_history.clone_from(&snapshot.contact_history);
+        self.step_counter = snapshot.step_counter;
+        self.layer_masks = snapshot.layer_masks;
+
+        self.tree = BroadTree::new();
+        self.leaves = vec![u32::MAX; self.bodies.len()];
+        for (index, body) in self.bodies.iter().enumerate() {
+            if body.alive {
+                let leaf = self.tree.insert(index as u32, body.bounds);
+                self.leaves[index] = leaf;
+            }
+        }
+        // При восстановлении topology дерева могла измениться, поэтому
+        // следующий шаг обновит moving bounds вне frozen-пути.
+        self.broadphase_dirty = true;
+        #[cfg(test)]
+        {
+            self.debug_contacts = 0;
+            self.debug_acc_n = 0.0;
         }
     }
 
@@ -353,6 +406,129 @@ impl PhysicsSystem {
         }
     }
 
+    /// Явное пробуждение динамического тела и его спящего острова.
+    /// Возвращает false для удалённых и нединамических тел.
+    pub fn wake_body(&mut self, id: BodyId) -> bool {
+        if self
+            .body(id)
+            .is_none_or(|b| b.motion_type != MotionType::Dynamic)
+        {
+            return false;
+        }
+        self.wake_island_of(id);
+        self.broadphase_dirty = true;
+        true
+    }
+
+    /// Принудительный сон отдельного (не соединённого constraints)
+    /// динамического тела. Для активных контактных островов возврат
+    /// false предотвращает частичное усыпление стопки или ragdoll.
+    pub fn sleep_body(&mut self, id: BodyId) -> bool {
+        if self
+            .body(id)
+            .is_none_or(|b| b.motion_type != MotionType::Dynamic)
+        {
+            return false;
+        }
+        if self
+            .joints
+            .iter()
+            .any(|j| j.body_a == id.0 || j.body_b == id.0)
+            || self
+                .manifolds
+                .iter()
+                .any(|m| !m.is_sensor && (m.body_a == id.0 || m.body_b == id.0))
+        {
+            return false;
+        }
+        let b = &mut self.bodies[id.0 as usize];
+        b.sleeping = true;
+        b.sleep_steps = SLEEP_STEPS;
+        b.linear_velocity = Vec3::ZERO;
+        b.angular_velocity = Vec3::ZERO;
+        b.force = Vec3::ZERO;
+        b.torque = Vec3::ZERO;
+        if !self
+            .sleep_islands
+            .iter()
+            .any(|members| members.contains(&id.0))
+        {
+            self.sleep_islands.push(vec![id.0]);
+        }
+        self.broadphase_dirty = true;
+        true
+    }
+
+    /// Усыпить весь сформированный динамический остров атомарно.
+    /// Возвращает false, если есть работающий мотор/пружина либо
+    /// контакт с другим бодрствующим динамическим островом.
+    pub fn sleep_island(&mut self, id: BodyId) -> bool {
+        let Some(body) = self.body(id) else {
+            return false;
+        };
+        if body.motion_type != MotionType::Dynamic {
+            return false;
+        }
+        let island = body.island;
+        let mut members: Vec<u32> = self
+            .bodies
+            .iter()
+            .filter(|b| {
+                b.alive
+                    && b.motion_type == MotionType::Dynamic
+                    && (b.index == id.0 || (island != u32::MAX && b.island == island))
+            })
+            .map(|b| b.index)
+            .collect();
+        members.sort_unstable();
+        if self.joints.iter().any(|j| {
+            (members.binary_search(&j.body_a).is_ok() || members.binary_search(&j.body_b).is_ok())
+                && (j.motor.is_some() || j.spring.is_some())
+        }) {
+            return false;
+        }
+        // Не создаём частично уснувших связанных островов, если
+        // topology устарела после добавления контакта/джойнта.
+        if self.joints.iter().any(|j| {
+            let a = members.binary_search(&j.body_a).is_ok();
+            let b = members.binary_search(&j.body_b).is_ok();
+            if a == b {
+                return false;
+            }
+            let other = if a { j.body_b } else { j.body_a };
+            self.bodies[other as usize].motion_type == MotionType::Dynamic
+        }) {
+            return false;
+        }
+        for &i in &members {
+            let b = &mut self.bodies[i as usize];
+            b.sleeping = true;
+            b.sleep_steps = SLEEP_STEPS;
+            b.linear_velocity = Vec3::ZERO;
+            b.angular_velocity = Vec3::ZERO;
+            b.force = Vec3::ZERO;
+            b.torque = Vec3::ZERO;
+        }
+        self.sleep_islands
+            .retain(|group| !group.iter().any(|i| members.binary_search(i).is_ok()));
+        self.sleep_islands.push(members);
+        self.broadphase_dirty = true;
+        true
+    }
+
+    /// Разбудить записанный спящий остров целиком, не только тело.
+    pub fn wake_island(&mut self, id: BodyId) -> bool {
+        if self
+            .body(id)
+            .is_none_or(|b| b.motion_type != MotionType::Dynamic)
+        {
+            return false;
+        }
+        self.wake_island_of(id);
+        self.broadphase_dirty = true;
+        true
+    }
+
     /// Тело спит (остров уснул). Удалённое/не-существующее — false.
     pub fn is_sleeping(&self, id: BodyId) -> bool {
         self.body(id).map(|b| b.sleeping).unwrap_or(false)
@@ -447,6 +623,12 @@ impl PhysicsSystem {
     /// с бит-в-бит тем же результатом (острова независимы; задачи
     /// пишут в раздельные слоты, слияние последовательное).
     pub fn set_threads(&mut self, threads: usize) {
+        // 0/1 — последовательный режим. Не позволяем публичному API
+        // создавать тысячи worker threads от ошибочного параметра.
+        let threads = threads.min(16);
+        if self.threads == threads {
+            return;
+        }
         self.threads = threads;
         self.pool = if threads > 1 {
             Some(JobPool::new(threads))
@@ -845,33 +1027,42 @@ impl PhysicsSystem {
                     && b.ccd_active
             })
             .collect();
+        // Индексы constraints по островам строятся ОДИН раз за шаг.
+        // Ранее каждый остров выделял bool[bodies.len()] и повторно
+        // сканировал все contacts/joints, затем position pass делал
+        // тот же полный перебор на каждой итерации.
+        let mut island_contacts: Vec<Vec<usize>> = vec![Vec::new(); islands.len()];
+        let mut island_joints: Vec<Vec<usize>> = vec![Vec::new(); islands.len()];
+        if !mt_step {
+            for (i, c) in contacts.iter().enumerate() {
+                let a = self.bodies[c.body_a as usize].island;
+                let b = self.bodies[c.body_b as usize].island;
+                if a != u32::MAX {
+                    island_contacts[a as usize].push(i);
+                }
+                if b != u32::MAX && b != a {
+                    island_contacts[b as usize].push(i);
+                }
+            }
+            for (i, j) in self.joints.iter().enumerate() {
+                let a = self.bodies[j.body_a as usize].island;
+                let b = self.bodies[j.body_b as usize].island;
+                if a != u32::MAX {
+                    island_joints[a as usize].push(i);
+                }
+                if b != u32::MAX && b != a {
+                    island_joints[b as usize].push(i);
+                }
+            }
+        }
         if mt_step {
             self.solve_islands_parallel(&islands, &mut contacts, &ccd_seq, dt);
         } else {
-            for island in &islands {
-                // Спящий остров решать нечего: manifold'ов у него нет (пары
-                // «спит+спит» не строились), джойнты держит кэш warm starting.
+            for (k, island) in islands.iter().enumerate() {
                 if island.iter().all(|&i| self.bodies[i as usize].sleeping) {
                     continue;
                 }
-                let n = self.bodies.len();
-                let mut in_island = vec![false; n];
-                for &i in island {
-                    in_island[i as usize] = true;
-                }
-                let contact_idx: Vec<usize> = (0..contacts.len())
-                    .filter(|&i| {
-                        in_island[contacts[i].body_a as usize]
-                            || in_island[contacts[i].body_b as usize]
-                    })
-                    .collect();
-                let joint_idx: Vec<usize> = (0..self.joints.len())
-                    .filter(|&i| {
-                        in_island[self.joints[i].body_a as usize]
-                            || in_island[self.joints[i].body_b as usize]
-                    })
-                    .collect();
-                self.solve_island(&mut contacts, &contact_idx, &joint_idx, dt);
+                self.solve_island(&mut contacts, &island_contacts[k], &island_joints[k], dt);
             }
         }
         if let (Some(t0), Some(s)) = (t0, stats.as_mut()) {
@@ -1016,27 +1207,17 @@ impl PhysicsSystem {
         // MT-путь сделал его в чанках (после интеграции каждого острова —
         // перестановка законна: шаги независимы по островам).
         if !mt_step {
-            for island in &islands {
+            for (k, island) in islands.iter().enumerate() {
                 if island.iter().all(|&i| self.bodies[i as usize].sleeping) {
                     continue;
                 }
-                let n = self.bodies.len();
-                let mut in_island = vec![false; n];
-                for &i in island {
-                    in_island[i as usize] = true;
-                }
-                let island_joints: Vec<&JointData> = self
-                    .joints
-                    .iter()
-                    .filter(|j| in_island[j.body_a as usize] || in_island[j.body_b as usize])
-                    .collect();
+                let joints: Vec<&JointData> =
+                    island_joints[k].iter().map(|&i| &self.joints[i]).collect();
                 for _ in 0..POSITION_ITERATIONS {
-                    for c in contacts.iter_mut() {
-                        if in_island[c.body_a as usize] || in_island[c.body_b as usize] {
-                            solve_position_contacts(&mut self.bodies, c);
-                        }
+                    for &ci in &island_contacts[k] {
+                        solve_position_contacts(&mut self.bodies, &mut contacts[ci]);
                     }
-                    solve_position_joints(&mut self.bodies, &island_joints);
+                    solve_position_joints(&mut self.bodies, &joints);
                 }
             }
         }
@@ -1178,33 +1359,18 @@ impl PhysicsSystem {
         joint_idx: &[usize],
         dt: f32,
     ) {
-        // Warm start: применяем накопленные импульсы к скоростям.
+        // Warm start без Vec на каждый contact: входные данные лежат
+        // в &contacts, скорости меняются в отдельном срезе bodies.
         for &ci in contact_idx {
-            let points: Vec<WarmStartPoint> = contacts[ci]
-                .points
-                .iter()
-                .map(|p| {
-                    (
-                        contacts[ci].body_a,
-                        contacts[ci].body_b,
-                        p.r_a,
-                        p.r_b,
-                        p.normal,
-                        p.t1,
-                        p.acc_n,
-                        p.acc_t1,
-                        p.acc_t2,
-                    )
-                })
-                .collect();
-            for (ba, bb, r_a, r_b, n, t1, acc_n, acc_t1, acc_t2) in points {
-                let t2 = n.cross(t1).normalize_or_zero();
-                let (a, b) = two_mut(&mut self.bodies, ba, bb);
-                apply_impulse(a, -(n * acc_n), r_a);
-                apply_impulse(b, n * acc_n, r_b);
-                let jt = t1 * acc_t1 + t2 * acc_t2;
-                apply_impulse(a, -jt, r_a);
-                apply_impulse(b, jt, r_b);
+            let c = &contacts[ci];
+            for p in &c.points {
+                let t2 = p.normal.cross(p.t1).normalize_or_zero();
+                let (a, b) = two_mut(&mut self.bodies, c.body_a, c.body_b);
+                apply_impulse(a, -(p.normal * p.acc_n), p.r_a);
+                apply_impulse(b, p.normal * p.acc_n, p.r_b);
+                let jt = p.t1 * p.acc_t1 + t2 * p.acc_t2;
+                apply_impulse(a, -jt, p.r_a);
+                apply_impulse(b, jt, p.r_b);
             }
         }
         for &ji in joint_idx {
@@ -1231,26 +1397,17 @@ impl PhysicsSystem {
         joints: &mut [JointData],
         dt: f32,
     ) {
-        // Warm start: применяем накопленные импульсы к скоростям.
+        // Тот же порядок импульсов, что и последовательный солвер;
+        // heap allocation для временных копий контактных точек не нужен.
         for c in contacts.iter() {
-            let points: Vec<WarmStartPoint> = c
-                .points
-                .iter()
-                .map(|p| {
-                    (
-                        c.body_a, c.body_b, p.r_a, p.r_b, p.normal, p.t1, p.acc_n, p.acc_t1,
-                        p.acc_t2,
-                    )
-                })
-                .collect();
-            for (ba, bb, r_a, r_b, n, t1, acc_n, acc_t1, acc_t2) in points {
-                let t2 = n.cross(t1).normalize_or_zero();
-                let (a, b) = two_mut(bodies, ba, bb);
-                apply_impulse(a, -(n * acc_n), r_a);
-                apply_impulse(b, n * acc_n, r_b);
-                let jt = t1 * acc_t1 + t2 * acc_t2;
-                apply_impulse(a, -jt, r_a);
-                apply_impulse(b, jt, r_b);
+            for p in &c.points {
+                let t2 = p.normal.cross(p.t1).normalize_or_zero();
+                let (a, b) = two_mut(bodies, c.body_a, c.body_b);
+                apply_impulse(a, -(p.normal * p.acc_n), p.r_a);
+                apply_impulse(b, p.normal * p.acc_n, p.r_b);
+                let jt = p.t1 * p.acc_t1 + t2 * p.acc_t2;
+                apply_impulse(a, -jt, p.r_a);
+                apply_impulse(b, jt, p.r_b);
             }
         }
         for j in joints.iter() {
@@ -2069,23 +2226,32 @@ impl PhysicsSystem {
         exclude: Option<BodyId>,
         mask: u16,
     ) -> Option<(BodyId, f32, Vec3)> {
+        self.cast_ray_filtered(
+            origin, dir, max_toi, QueryFilter::new(mask, exclude, false),
+        )
+    }
+
+    /// Обобщённый raycast с фильтром motion type, сенсоров, слоёв и
+    /// исключённого тела; старый API по умолчанию игнорирует сенсоры.
+    pub fn cast_ray_filtered(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max_toi: f32,
+        filter: QueryFilter,
+    ) -> Option<(BodyId, f32, Vec3)> {
+        if max_toi < 0.0 || !max_toi.is_finite()
+            || !origin.is_finite() || !dir.is_finite()
+            || dir.length_squared() < 1e-16
+        {
+            return None;
+        }
         let mut best: Option<(u32, f32, Vec3)> = None;
         let mut limit = max_toi;
         let dir_n = dir.normalize_or_zero();
         self.tree.ray_traverse(origin, dir_n, limit, |idx| {
-            if Some(BodyId(idx)) == exclude {
-                return true;
-            }
             let body = &self.bodies[idx as usize];
-            if !body.alive {
-                return true;
-            }
-            if (1u16 << body.collision_layer) & mask == 0 {
-                return true;
-            }
-            // Сенсоры невидимы для лучей (как в Jolt: trigger-объёмы не
-            // блокируют хитскан и клики геймплея).
-            if body.is_sensor {
+            if !filter.accepts(BodyId(idx), body) {
                 return true;
             }
             let inv = body.rotation.inverse();

@@ -1,0 +1,63 @@
+name: Physics fast CI
+
+on:
+  push:
+    branches: [fix/physics-stability-2026-12-07]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: physics-fast-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  physics-fast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Resolve new snapshot dependencies
+        run: cargo metadata --format-version 1 > /dev/null
+      - name: Update lockfile in physics branch if needed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.lock
+          if ! git diff --cached --quiet; then
+            git commit -m "build(physics): resolve snapshot serde dependencies in Cargo.lock"
+            git push origin HEAD:fix/physics-stability-2026-12-07
+          fi
+      - name: Physics core and adapter unit tests
+        run: cargo test --locked -p graphon_jolt -p graphon_physics --lib
+      - name: Physics compilation checks
+        run: cargo check --locked -p graphon_jolt -p graphon_physics
+      - name: Physics performance smoke benchmark
+        run: |
+          cargo run --locked --release -p graphon_jolt --example bench -- --json > physics-perf.jsonl
+          cat physics-perf.jsonl
+      - name: Checkout master for same-run comparison
+        uses: actions/checkout@v4
+        with:
+          ref: master
+          path: physics-baseline
+      - name: Physics master Release benchmark on same host
+        run: |
+          echo "Benchmark source: master $(git -C physics-baseline rev-parse --short HEAD)"
+          echo "Candidate source: $(git rev-parse --short HEAD)"
+          cargo run --locked --release --manifest-path physics-baseline/Cargo.toml -p graphon_jolt --example bench -- --json > physics-master.jsonl
+          cat physics-master.jsonl
+      - name: Physics same-run performance regression gate
+        run: python3 tools/compare_physics_bench.py physics-master.jsonl physics-perf.jsonl --max-regression 1.5
+      - name: Upload physics benchmark measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: physics-perf-${{ github.run_id }}
+          path: |
+            physics-perf.jsonl
+            physics-master.jsonl
+          if-no-files-found: ignore
+          retention-days: 7

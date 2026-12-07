@@ -10,7 +10,7 @@ use crate::math::{world_inverse_inertia, Aabb};
 use crate::shapes::{MassProperties, Shape};
 
 /// Вид движения тела (Jolt EMotionType).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub enum MotionType {
     /// Не двигается (пол, стены).
     #[default]
@@ -53,7 +53,7 @@ pub struct BodySettings {
 }
 
 /// Тело в мире (порт Jolt Body/BodyMotionProperties, упрощённо).
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Body {
     pub position: Vec3,
     pub rotation: Quat,
@@ -111,7 +111,8 @@ pub struct Body {
 }
 
 impl Body {
-    pub fn new(settings: BodySettings) -> Self {
+    pub fn new(mut settings: BodySettings) -> Self {
+        settings.shape = settings.shape.flatten_compound();
         let (inverse_mass, local_inverse_inertia) = match settings.motion_type {
             MotionType::Dynamic => {
                 let MassProperties { mass, inertia } = settings.shape.mass_properties(1.0);
