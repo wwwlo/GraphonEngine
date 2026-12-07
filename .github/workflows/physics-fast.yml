@@ -27,11 +27,24 @@ jobs:
         run: |
           cargo run --locked --release -p graphon_jolt --example bench -- --json > physics-perf.jsonl
           cat physics-perf.jsonl
+      - name: Checkout master for same-run comparison
+        uses: actions/checkout@v4
+        with:
+          ref: master
+          path: physics-baseline
+      - name: Physics master Release benchmark on same host
+        run: |
+          cargo run --locked --release --manifest-path physics-baseline/Cargo.toml -p graphon_jolt --example bench -- --json > physics-master.jsonl
+          cat physics-master.jsonl
+      - name: Physics same-run performance regression gate
+        run: python3 tools/compare_physics_bench.py physics-master.jsonl physics-perf.jsonl --max-regression 1.5
       - name: Upload physics benchmark measurements
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: physics-perf-${{ github.run_id }}
-          path: physics-perf.jsonl
+          path: |
+            physics-perf.jsonl
+            physics-master.jsonl
           if-no-files-found: ignore
           retention-days: 7
