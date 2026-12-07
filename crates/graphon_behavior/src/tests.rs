@@ -125,7 +125,7 @@ fn access_metadata_is_conservative_and_composable() {
     assert!(!read_write.worker_deferred_write());
     for kind in ["get-health", "get-entity-var"] {
         let mut graph = BehaviorGraph::new("live runtime read");
-        graph.nodes.push(n(1, kind, 0.0, 0.0, &[]));
+        graph.nodes.push(n(1, kind, 0.0, 0.0, &[("var", BgParamValue::Str("hp".into()))]));
         let plan = graph.compile(&crate::core_registry()).unwrap();
         assert!(!plan.worker_read_only());
     }
