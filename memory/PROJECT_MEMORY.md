@@ -151,3 +151,5 @@
 - [MT/async в движках](gamedev-mt-async-research.md) — job graphs/fibers/schedulers и точки роста GE.
 - [Упаковка X-Ray](xray-packaging-reference.md) — SoC: `gamedata.db*` + loose `gamedata/` + `fsgame.ltx`; моды без перепаковки, но нет манифеста/апдейтера.
 - [Тестовые сцены растительности](vegetation-test-scenes.md) — San Miguel, CC0-паки Poly Haven/Quaternius, Bistro-зеркала и лицензии; Draco/meshopt/KTX2 не проверены.
+
+- [VGSF](../docs/SHADOW_DENOISER.md) — этапы 9–10: настройки, пресеты, 9 CSM debug modes, 5 поздних SG nodes, GPU timing и тестовый сценарий validate_vgsf.ps1; результаты проверять по логам.

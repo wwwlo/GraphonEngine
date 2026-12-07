@@ -2679,6 +2679,21 @@ mod tests {
     ];
 
     #[test]
+    fn vgsf_late_layout_has_unique_bindings() {
+        let entries = bgl_sg_screen_indirect_entries();
+        assert_eq!(entries.len(), 17);
+        for binding in 12..=16 {
+            let entry = entries.iter().find(|e| e.binding == binding).unwrap();
+            assert_eq!(entry.visibility, wgpu::ShaderStages::FRAGMENT);
+            assert!(matches!(entry.ty, BindingType::Texture { .. }));
+        }
+        let mut bindings: Vec<_> = entries.iter().map(|e| e.binding).collect();
+        bindings.sort_unstable();
+        bindings.dedup();
+        assert_eq!(bindings.len(), entries.len());
+    }
+
+    #[test]
     fn bgl_counts_match_snapshot() {
         for (name, expected) in EXPECTED_COUNTS {
             let got = entries(name);

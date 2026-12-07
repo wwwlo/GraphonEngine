@@ -222,3 +222,56 @@ samples (including GPU completion) gave median graphics/async times of
 per-pass timestamps or proof of overlap; async was slower on this fixture.
 Measurements precede the local scratch sharing and extra-ray feedback changes.
 Quarter-resolution local testing: `GRAPHON_VGSF_QUARTER=1`.
+
+## Stage 9: editor and shader graphs
+
+World → Shadows exposes the opt-in VGSF settings, Low/Medium/High/Ultra
+presets (1/2/3/5 iterations, 8/16/32/64 history, local divisor 4/2/2/2),
+individual temporal/spatial/geometry/penumbra/adaptive/async controls, and
+local/contact options. The normal scene settings round-trip applies.
+Debug modes 69–77 are append-only and show directional raw visibility,
+variance (sqrt(4v)), history/max_history, confidence, reset pixels,
+penumbra/32, active tiles, executed iteration count/5, and hit distance
+mapped as d/(1+d). The reset view includes explicit resets and initial
+history, not only disocclusion. Existing ShadowVis is the combined final mask.
+
+Five new Shader Graph nodes take world position: Raw Shadow Attenuation,
+Shadow Variance, Shadow Penumbra (pixels), Shadow Hit Distance (world units,
+-1 for no hit), Shadow History Confidence. They read the current directional
+CSM history in the late deferred surface pass, depth-validated at the
+receiver. Other variants return neutral defaults; early/caster and forward
+variants do not bind current-history resources. Existing Shadow Attenuation
+keeps its atlas path in early/forward variants, and reads the combined mask
+in compatible late graphs with VGSF enabled. No additional full-size copies.
+
+## Stage 10: validation and profiling
+
+Run on Windows from the repository root:
+
+```powershell
+.\scripts\validate_vgsf.ps1 -Hardware
+```
+
+Without -Hardware the script runs screen, quarter/dense, software hybrid,
+physical async software, and quality tests. Hardware mode additionally
+requires ray queries and a dedicated Vulkan compute family. It saves logs
+in artifacts/vgsf-validation and fails on a nonzero exit or missing marker.
+CI has CPU/WGSL/scene/editor checks and a manual vgsf_gpu job for a configured
+self-hosted Windows runner labelled vgsf-gpu. No hosted GPU is assumed.
+
+Quality mode (GRAPHON_VGSF_QUALITY=1) compares raw, dense temporal-spatial,
+and adaptive temporal-spatial modes against the average of 64 raw PCSS
+frames on a static scene, with valid receiver pixels only. Reports RMSE,
+8x8 window SSIM, edge-gradient MAE (reference gradients > .05), consecutive
+frame temporal RMS, wall frame p50/p95, and available VGSF pass medians.
+The reference is a sampled PCSS estimator, not a path-traced ground truth.
+The smoke also exercises light movement, thin caster, camera disocclusion,
+odd resize, debug modes, enable/disable, and local/contact producers.
+
+Profiling adds tile compaction, indirect arguments, copy and per-iteration
+filter timestamps. Native Vulkan C0 passes use disjoint query slots when
+TIMESTAMP_QUERY and both queue families' 64-bit counters are supported;
+D2 resolves after the semaphore join. Unsupported devices keep CPU timing
+only for C0. Queue overlap and semaphore stall time are not directly measured.
+Dedicated alpha-hash/displacement and multi-light/CSM seam quality fixtures
+remain outside this validation matrix.

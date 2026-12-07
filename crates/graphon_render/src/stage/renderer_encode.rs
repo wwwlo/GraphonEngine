@@ -163,8 +163,8 @@ impl RangeEncoder<'_> {
     /// `ComputeCommandEncoder`. Пасс тот же, что в sync-пути
     /// ([`crate::passes::sg_compute::run`]), поэтому GTAO/фиксированный стек SG
     /// не дублируются. Query-set graphics-очереди сюда не ставится (v1):
-    /// `gpu_timer = None`, пассы отчёта остаются без GPU-мс, прямые замеры
-    /// стадии (CPU) не меняются; абсолютный индекс стадии сохраняется.
+    /// GPU-мс доступны на поддерживаемой физической compute-очереди;
+    /// на остальных устройствах остаются CPU-замеры стадий.
     #[allow(clippy::too_many_arguments)]
     fn encode_compute_range(
         &self,
