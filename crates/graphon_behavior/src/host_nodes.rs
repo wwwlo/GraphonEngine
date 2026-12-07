@@ -10,7 +10,7 @@ use crate::model::{
     data_in, data_out, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType, BgPort,
     BgType, BgValue, EXEC_IN, EXEC_NEXT, NEXT_OUT,
 };
-use crate::registry::{BgNodeCategory, BgNodeDef};
+use crate::registry::{BgNodeAccess, BgNodeCategory, BgNodeDef};
 
 // ─── Таблицы портов (паритет ports.rs graphon_app) ───────────────────────
 
@@ -76,6 +76,9 @@ const SPAWN_LIGHT_OUT: &[BgPort] = &[EXEC_NEXT_PORT, data_out("свет", BgType
 pub struct Translate;
 
 impl BgNodeDef for Translate {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::SELF_WRITE
+    }
     fn kind_id(&self) -> &'static str {
         "translate"
     }
@@ -102,6 +105,9 @@ impl BgNodeDef for Translate {
 pub struct Rotate;
 
 impl BgNodeDef for Rotate {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::SELF_WRITE
+    }
     fn kind_id(&self) -> &'static str {
         "rotate"
     }
