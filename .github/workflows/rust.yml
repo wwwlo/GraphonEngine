@@ -26,11 +26,19 @@ jobs:
         with:
           sparse-checkout: |
             crates/graphon_app/src/background.rs
+            scripts/bench_behavior_batch.rs
           sparse-checkout-cone-mode: false
       - name: Compile std-only BatchExecutor tests
         run: rustc --edition=2021 --test crates/graphon_app/src/background.rs -o /tmp/graphon-background-tests
       - name: Exercise chunk-based scheduling
         run: /tmp/graphon-background-tests batch_
+      - name: Microbenchmark previous vs chunk scheduling
+        run: |
+          rustc --edition=2021 -O scripts/bench_behavior_batch.rs -o /tmp/graphon-batch-bench
+          for jobs in 256 4096 16384; do
+            /tmp/graphon-batch-bench old "$jobs" 4 16 25
+            /tmp/graphon-batch-bench chunk "$jobs" 4 16 25
+          done
 
   build-and-test:
     runs-on: windows-latest
