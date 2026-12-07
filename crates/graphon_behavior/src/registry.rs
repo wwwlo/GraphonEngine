@@ -66,6 +66,76 @@ pub enum BgNodeCategory {
     Math,
 }
 
+
+/// Декларация доступа ноды для планировщика. Дефолт намеренно
+/// консервативный: сторонняя/неаудированная нода остаётся на main thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BgNodeAccess {
+    pub reads_world: bool,
+    pub writes_world: bool,
+    pub publishes_events: bool,
+    pub main_thread_only: bool,
+    pub barrier: bool,
+    pub async_task: bool,
+}
+
+impl BgNodeAccess {
+    /// Нода работает только с BgRuntime/BgFrame и не вызывает BgHost.
+    pub const LOCAL: Self = Self {
+        reads_world: false,
+        writes_world: false,
+        publishes_events: false,
+        main_thread_only: false,
+        barrier: false,
+        async_task: false,
+    };
+
+    /// Нода только читает immutable snapshot мира.
+    pub const WORLD_READ: Self = Self {
+        reads_world: true,
+        ..Self::LOCAL
+    };
+
+    /// Неаудированная или привязанная к владельцу подсистемы нода.
+    pub const MAIN_THREAD: Self = Self {
+        main_thread_only: true,
+        barrier: true,
+        ..Self::LOCAL
+    };
+
+    /// Публикация события меняет наблюдаемый порядок того же прохода.
+    pub const EVENT_WRITE: Self = Self {
+        publishes_events: true,
+        barrier: true,
+        ..Self::LOCAL
+    };
+
+    pub const fn merge(self, other: Self) -> Self {
+        Self {
+            reads_world: self.reads_world || other.reads_world,
+            writes_world: self.writes_world || other.writes_world,
+            publishes_events: self.publishes_events || other.publishes_events,
+            main_thread_only: self.main_thread_only || other.main_thread_only,
+            barrier: self.barrier || other.barrier,
+            async_task: self.async_task || other.async_task,
+        }
+    }
+
+    pub const fn worker_local_only(self) -> bool {
+        !self.reads_world
+            && !self.writes_world
+            && !self.publishes_events
+            && !self.main_thread_only
+            && !self.barrier
+    }
+}
+
+impl Default for BgNodeAccess {
+    fn default() -> Self {
+        Self::MAIN_THREAD
+    }
+}
+
 impl BgNodeCategory {
     /// Отображаемое имя категории (палитра).
     pub fn label(self) -> &'static str {
@@ -114,6 +184,12 @@ pub trait BgNodeDef: Send + Sync {
     }
     /// Категория палитры.
     fn category(&self) -> BgNodeCategory;
+
+    /// Доступ к миру/потокам для статического планировщика. Новые ноды
+    /// обязаны явно ослабить консервативный main-thread default после аудита.
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::MAIN_THREAD
+    }
 
     /// Событийная ли нода (источник активации, exec-входа не имеет).
     fn is_event(&self) -> bool {
