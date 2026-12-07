@@ -209,3 +209,16 @@ GPU smoke: `GRAPHON_VGSF_SMOKE=1` (optionally `GRAPHON_VGSF_DENSE=1`).
 For physical queue parity, use `GRAPHON_CONTACT_ASYNC_SMOKE=1`,
 `GRAPHON_VGSF_ASYNC_SMOKE=1`, `GRAPHON_CONTACT_HYBRID=1`, and optionally
 `GRAPHON_CONTACT_HARDWARE=1`. Run point_shadow_smoke on Vulkan.
+
+### Stage 7–8 initial validation
+
+RTX 4070 Ti / Vulkan, 1280x720, commit `57ee992`: 14,052 of 14,400 CSM tiles
+were classified as stable before halo expansion. Native C0 contact VGSF
+was verified in the frame report; software and hardware triangle paths
+produced byte-identical contact masks on graphics and compute queues for
+trace divisors 1/2/4/2. Hardware TLAS was populated. Eight wall-time frame
+samples (including GPU completion) gave median graphics/async times of
+39.59/42.63 ms (software) and 25.35/28.23 ms (hardware). These are not
+per-pass timestamps or proof of overlap; async was slower on this fixture.
+Measurements precede the local scratch sharing and extra-ray feedback changes.
+Quarter-resolution local testing: `GRAPHON_VGSF_QUARTER=1`.
