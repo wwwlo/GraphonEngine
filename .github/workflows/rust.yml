@@ -47,7 +47,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p graphon_app --lib behavior_graph::tests::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p graphon_app --lib background::tests::batch_results_preserve_submission_order
+          cargo test --locked -p graphon_app --lib background::tests::batch_
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p graphon_app --lib behavior_runtime_section_visible_headless
 
