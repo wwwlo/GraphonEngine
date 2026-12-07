@@ -143,14 +143,14 @@ nodes:
   - 940.0
   kind: constant-scalar
   params:
-    value: 0
+    value: 0.0
 - id: 25
   pos:
   - 450.0
   - 940.0
   kind: constant-scalar
   params:
-    value: 8
+    value: 8.0
 edges:
 - from_node: 1
   from_port: 0
