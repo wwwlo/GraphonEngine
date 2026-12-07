@@ -113,14 +113,20 @@ Keep the opt-in and minimum-instance threshold. No claim of universal speedup.
 
 ### Remaining limitations
 
-- CPU material/LOD assignment and fixed maximum instance/bucket capacities.
-- Independent MaterialPass chains, arbitrary raw WGSL, unknown vertex
-  deformation bounds and skinned meshes remain conservative fail-open cases.
-  The generated SG depth path was compiled with the library; this benchmark
-  is not a dedicated Forward/Free SG visual compatibility test.
-- No physical async compute queue or automatic GPU-time mode selector.
-- No dedicated color-coded occlusion debug overlay; console counters and
-  GPU stage timings are available.
+- Material membership/bucket construction is still CPU-side and maximum
+  instance/camera-bucket capacities remain fixed. Main-camera Two-Phase LOD
+  selection itself is GPU-side for supported standard, graph and MaterialPass
+  geometry.
+- Arbitrary raw WGSL, unsupported Free/custom vertex deformation and
+  independent geometry without a shared deformation/bounds contract remain
+  conservative fail-open cases. Supported skin/morph/generated VertexOutput
+  and tessellation use current GPU bounds from the shared RT refit arena.
+- No physical async compute queue or automatic GPU-time mode selector. The
+  early and late cull passes sit on depth-dependent critical paths, so moving
+  them to a dedicated queue is not treated as a completion requirement without
+  a measured overlap win.
+- No dedicated color-coded occlusion debug overlay; console counters and GPU
+  stage timings are available.
 - No complete production-scene, multi-adapter, resize, camera-cut, animated
   material, reflection and worst-case stress benchmark matrix.
 
@@ -132,8 +138,9 @@ compaction pass or camera indirect-record upload is issued when there are
 no live camera graph slots. Phase header word 12 holds the exact live slot
 count, so the existing shader guard rejects the padded lanes of the last
 workgroup, including when the slot count shrinks. Original planar and shadow
-lists remain independent. Maximum capacities and CPU bucket/LOD assignment
-are unchanged.
+lists remain independent. Maximum capacities and CPU material-bucket
+assignment are unchanged; supported main-camera Two-Phase LOD choice is now
+performed by the GPU.
 
 The extended Vulkan smoke asserts the actual camera graph slot count on the
 standard and sectioned paths, partition/uniqueness, same-frame recovery,
@@ -236,6 +243,28 @@ fail-open rather than using an unsafe base-mesh bound.
 The camera compaction arena now reserves the combined
 `MAX_GRAPH_DRAWS + MAX_MATERIAL_PASS_DRAWS` capacity and has a unit regression
 checking that early/late indirect and list regions do not overlap.
+
+### Stage 14 — GPU LOD selection and cull-history ABI
+
+Supported main-camera Two-Phase draws select LOD in `cull.wgsl` from the
+current conservative world bound and camera projection. The selected level is
+persistent beside the occlusion history and uses the same 1.15 return
+hysteresis as the CPU fallback. Forced LOD and skin/morph geometry keep their
+existing conservative CPU-selected level. Planar/probe capture paths remain
+independent from the main-camera GPU choice.
+
+The persistent history ABI is five `u32` words per instance: object hash,
+occlusion hysteresis, final visibility state, frame epoch and selected GPU
+LOD. Rust allocates this through `OCCLUSION_HISTORY_WORDS` /
+`OCCLUSION_HISTORY_SIZE`; a regression test checks the WGSL five-word stride.
+
+Tessellated meshes keep the established draw-slot contract: slot 0 replaces
+the first baked slot with tessellated geometry, following slots address baked
+levels shifted by one, and the total number of drawable slots remains
+`asset.lod_count()` (clamped by `CULL_LOD_MAX`). Indirect argument generation
+now writes zero counts outside that drawable range so shader-side LOD discovery
+cannot select a slot that no render pass submits. Camera graph and MaterialPass
+bucket expansion use the same drawable slot count.
 
 ### Validation status
 
