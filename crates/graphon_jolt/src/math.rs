@@ -6,7 +6,7 @@ use glam::{Mat3, Quat, Vec3};
 pub type Real = f32;
 
 /// Ось-выровненный бокс (Jolt Aabb): min/max по осям.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Aabb {
     pub min: Vec3,
     pub max: Vec3,
