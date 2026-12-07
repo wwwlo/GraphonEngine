@@ -2821,24 +2821,33 @@ fn world_with_floor_and_character() -> (World, u64) {
     (world, 4242)
 }
 
+/// Set up a dynamic vehicle using the scene API, without reaching into
+/// World::play_physics (which deliberately remains private).
+fn dynamic_body_for_behavior_test(world: &mut World, id: u64) {
+    use graphon_physics::{BodyKind, BodyParams, ColliderKind};
+
+    world.stop_play();
+    world
+        .instances
+        .iter_mut()
+        .find(|o| o.id == id)
+        .expect("test entity")
+        .physics = Some(BodyParams {
+        kind: BodyKind::Dynamic,
+        collider: ColliderKind::Box,
+        ..Default::default()
+    });
+    world.start_play();
+}
+
 /// Bridge test: Behavior sees the actual PhysicsWorld, not an interpolated
 /// render transform or worker snapshot. PrePhysics forces affect the next step.
 #[test]
 fn behavior_physics_bridge_force_at_point_and_masked_raycast() {
     use crate::behavior_graph::BgHost;
-    use graphon_physics::{BodyKind, BodyParams, ColliderKind};
 
     let (mut world, vehicle) = world_with_floor_and_character();
-    let physics = world.play_physics.as_mut().expect("Play physics");
-    physics.add_body(
-        vehicle,
-        &BodyParams {
-            kind: BodyKind::Dynamic,
-            collider: ColliderKind::Box,
-            ..Default::default()
-        },
-        glam::Mat4::from_translation(glam::vec3(0.0, 3.0, 0.0)),
-    );
+    dynamic_body_for_behavior_test(&mut world, vehicle);
     let initial = BgHost::physics_body_state(&world, vehicle).unwrap();
     assert!(initial.mass > 0.0);
     assert_eq!(initial.linear_velocity, glam::Vec3::ZERO);
@@ -2896,18 +2905,10 @@ fn behavior_physics_bridge_force_at_point_and_masked_raycast() {
 /// the SAME solver step, rather than being delayed until the next frame.
 #[test]
 fn behavior_prephysics_graph_applies_force_before_solver_step() {
-    use graphon_physics::{BodyKind, BodyParams, ColliderKind};
+    use crate::behavior_graph::BgHost;
 
     let (mut world, vehicle) = world_with_floor_and_character();
-    world.play_physics.as_mut().unwrap().add_body(
-        vehicle,
-        &BodyParams {
-            kind: BodyKind::Dynamic,
-            collider: ColliderKind::Box,
-            ..Default::default()
-        },
-        glam::Mat4::from_translation(glam::vec3(0.0, 3.0, 0.0)),
-    );
+    dynamic_body_for_behavior_test(&mut world, vehicle);
     let mut graph = BehaviorGraph::new("pre-physics-force");
     graph.nodes = vec![
         raw(1, 0.0, 0.0, "on-pre-physics"),
@@ -2932,13 +2933,11 @@ fn behavior_prephysics_graph_applies_force_before_solver_step() {
         pending_events: Vec::new(),
         skipped_frame: false,
     });
-    let y_before = world.play_physics.as_ref().unwrap().body_position(vehicle).unwrap().y;
+    let y_before = BgHost::physics_body_state(&world, vehicle).unwrap().position.y;
     world.play_physics_step(1.0 / 60.0);
-    let phy = world.play_physics.as_ref().unwrap();
-    let (v, _) = phy.body_velocities(vehicle).unwrap();
-    let y_after = phy.body_position(vehicle).unwrap().y;
-    assert!(v.y > 0.0, "the PrePhysics force must act during this solver step");
-    assert!(y_after > y_before, "the vehicle must start rising on this step");
+    let state = BgHost::physics_body_state(&world, vehicle).unwrap();
+    assert!(state.linear_velocity.y > 0.0, "PrePhysics force acts in this step");
+    assert!(state.position.y > y_before, "vehicle rises in this solver step");
 }
 
 /// Regression: a pushing character transfers a horizontal impulse to a
