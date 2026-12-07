@@ -165,17 +165,28 @@ fn read_hashed_coverage(
     queue: &wgpu::Queue,
     renderer: &Renderer,
 ) -> Vec<bool> {
-    read_camera_target(device, queue, renderer, "material mask", wgpu::TextureFormat::R32Uint, 4)
-        .chunks_exact(4)
-        .map(|pixel| u32::from_le_bytes(pixel.try_into().unwrap()) & 0x4000_0000 != 0)
-        .collect()
+    read_camera_target(
+        device,
+        queue,
+        renderer,
+        "material mask",
+        wgpu::TextureFormat::R32Uint,
+        4,
+    )
+    .chunks_exact(4)
+    .map(|pixel| u32::from_le_bytes(pixel.try_into().unwrap()) & 0x4000_0000 != 0)
+    .collect()
 }
 
 fn half_value(bits: u16) -> f32 {
     let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
     let exp = i32::from((bits >> 10) & 31);
     let frac = f32::from(bits & 1023) / 1024.0;
-    sign * if exp == 0 { frac * 2.0f32.powi(-14) } else { (1.0 + frac) * 2.0f32.powi(exp - 15) }
+    sign * if exp == 0 {
+        frac * 2.0f32.powi(-14)
+    } else {
+        (1.0 + frac) * 2.0f32.powi(exp - 15)
+    }
 }
 
 fn strict_camera_smoke(
@@ -192,7 +203,9 @@ fn strict_camera_smoke(
         snapshot.reset_history = frame == 0 || frame == 4;
         let parity = renderer.frame_index() & 1;
         queue.submit([renderer.render(device, queue, snapshot, view, (WIDTH, HEIGHT), false)]);
-        let read = |label, format, bytes| read_camera_target(device, queue, renderer, label, format, bytes);
+        let read = |label, format, bytes| {
+            read_camera_target(device, queue, renderer, label, format, bytes)
+        };
         let cur = read("fogged", hdr, 8);
         let raw = read("dither raw history", hdr, 8);
         assert_eq!(cur, raw, "history must be the current raw input");
@@ -215,20 +228,31 @@ fn strict_camera_smoke(
                 paired_holes += usize::from(hole);
                 for channel in 0..3 {
                     let lane = i * 8 + channel * 2;
-                    let value = |data: &[u8]| half_value(u16::from_le_bytes(data[lane..lane + 2].try_into().unwrap()));
+                    let value = |data: &[u8]| {
+                        half_value(u16::from_le_bytes(data[lane..lane + 2].try_into().unwrap()))
+                    };
                     let expected = 0.5 * (value(&cur) + value(&previous));
                     assert!((value(&out) - expected).abs() <= 0.002 * expected.abs().max(1.0));
                 }
             }
         }
-        assert!(holes > 100, "foreground guides must retain discarded fragments");
+        assert!(
+            holes > 100,
+            "foreground guides must retain discarded fragments"
+        );
         if !snapshot.reset_history {
-            assert!(pairs > 100, "strict camera history must accept static samples");
+            assert!(
+                pairs > 100,
+                "strict camera history must accept static samples"
+            );
         }
         println!("Strict camera frame {frame}: {holes} foreground holes, {pairs} raw pairs");
         previous = cur;
     }
-    assert!(paired_holes > 100, "strict camera must resolve discarded foreground");
+    assert!(
+        paired_holes > 100,
+        "strict camera must resolve discarded foreground"
+    );
     println!("Strict camera: {paired_holes} paired foreground holes; raw copy, reset and two-frame mean OK");
 }
 

@@ -1753,10 +1753,18 @@ impl Renderer {
         }
         let dither_active = snapshot.shadows.denoiser.camera_two_frame
             && snapshot.shadows.denoiser.complementary_alpha
-            && self.stages.iter().enumerate().filter(|(_, s)| matches!(s.name, "gbuffer" | "taa"))
+            && self
+                .stages
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| matches!(s.name, "gbuffer" | "taa"))
                 .all(|(i, _)| plan.skips[i].is_none());
         crate::resources::dither_camera::DitherCamera::prepare(
-            &mut self.resources, device, snapshot.normals_mode, dither_active, self.frame_index,
+            &mut self.resources,
+            device,
+            snapshot.normals_mode,
+            dither_active,
+            self.frame_index,
             self.prev_view_proj.is_none()
                 || self.prev_cam_near != Some(snapshot.camera.near)
                 || self.prev_cam_far != Some(snapshot.camera.far),
@@ -1773,7 +1781,9 @@ impl Renderer {
             photo,
         );
         crate::resources::dither_camera::DitherCamera::bind(
-            &mut self.resources, device, self.frame_index,
+            &mut self.resources,
+            device,
+            self.frame_index,
         );
         let shadow_denoise_active = self
             .stages

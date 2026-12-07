@@ -11,7 +11,11 @@ pub fn run(ctx: &mut FrameContext) {
     if ctx.resources.rt.dither_camera.is_some() {
         ctx.note_pass("strict two-frame camera resolve");
         let out = ctx.resources.taa_out_view(parity);
-        ctx.resources.rt.dither_camera.as_ref().unwrap().resolve(ctx.encoder, &ctx.resources.rt, out);
+        ctx.resources.rt.dither_camera.as_ref().unwrap().resolve(
+            ctx.encoder,
+            &ctx.resources.rt,
+            out,
+        );
     } else {
         let stamp = ctx.gpu_stamp("taa");
         let out = ctx.resources.taa_out_view(parity);

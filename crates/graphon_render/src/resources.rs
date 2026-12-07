@@ -47,11 +47,11 @@ use bgl_specs::*;
 
 pub(crate) mod decal_graph;
 mod depth_bounds;
-pub(crate) mod dither_camera;
 pub mod directional_sh;
 mod directional_sh_apply;
 pub mod directional_sh_spatial;
 mod directional_sh_temporal;
+pub(crate) mod dither_camera;
 mod ensure;
 mod frame_init;
 mod frame_types;

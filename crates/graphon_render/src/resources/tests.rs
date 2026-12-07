@@ -494,7 +494,7 @@ fn forward_fill_writes_gbuffer1_normals() {
         "fs_forward_fill обязан выводить gbuffer1 (нормаль листвы для экранных эффектов)"
     );
     assert!(
-        src.contains("out.gbuffer1 = pack_gbuffer1(n_view, rough, in.pos.xy);"),
+        src.contains("out.gbuffer1 = pack_gbuffer1(dither_guide_normal(n_view), rough, in.pos.xy);"),
         "gbuffer1: общий хелпер кодировки+дизера, бит-в-бит формат mesh.wgsl fs_gbuffer"
     );
     // Режим RGBA8 (явно: дефолт с 11-18 — RG16, см. второй блок): gbuffer1

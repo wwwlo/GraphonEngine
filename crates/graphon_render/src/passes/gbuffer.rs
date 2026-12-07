@@ -325,10 +325,18 @@ pub fn run(ctx: &mut FrameContext) {
 }
 
 fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
-    let stamp = if guide.is_none() { ctx.gpu_stamp("gbuffer") } else { None };
+    let stamp = if guide.is_none() {
+        ctx.gpu_stamp("gbuffer")
+    } else {
+        None
+    };
     let rt = &ctx.resources.rt;
     let camera = rt.dither_camera.as_ref();
-    let replay = guide.map(|layer| camera.expect("guide allocation").replay(ctx.frame_index, layer));
+    let replay = guide.map(|layer| {
+        camera
+            .expect("guide allocation")
+            .replay(ctx.frame_index, layer)
+    });
     let overriding = override_mode(ctx.snapshot.debug_view.mode());
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("gbuffer"),
@@ -417,7 +425,13 @@ fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
     });
 
     pass.set_pipeline(&ctx.resources.gbuffer_pipeline);
-    pass.set_bind_group(0, replay.as_ref().map_or(ctx.resources.frame_group(), |r| r.frame), &[]);
+    pass.set_bind_group(
+        0,
+        replay
+            .as_ref()
+            .map_or(ctx.resources.frame_group(), |r| r.frame),
+        &[],
+    );
     // Mesh blend: копия prepass-глубины (группа 2 gbuffer-пайплайнов) —
     // scene-z для depth-fade в fs_gbuffer. Лишняя привязанная группа для
     // 2-групповых пайплайнов (debug override, fill) легальна.
