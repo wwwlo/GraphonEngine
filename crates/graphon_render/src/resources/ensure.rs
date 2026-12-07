@@ -3735,23 +3735,33 @@ impl FrameResources {
             return None;
         }
         let source = if forward {
+            // Replace stochastic hashed coverage by its phase-invariant opaque
+            // core before extracting the real material alpha path.
+            let conservative = source.replace(
+                "if (!guide_alpha_keep(sg_alpha, in.world))",
+                "if (sg_alpha < 1.0)",
+            );
             let signature = "@fragment\nfn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> ForwardFillOut {";
-            let (prefix, body) = source.split_once(signature)?;
+            let (prefix, body) = conservative.split_once(signature)?;
             let (alpha, _) = body.split_once("// gbuffer1 (Э2 v2): нормаль листвы")?;
             format!("{prefix}@fragment\nfn fs_early_depth(in: VsOutForward, @builtin(front_facing) ff: bool) {{\n{alpha}\n{}", r#"
-    if (object.params6.z > 0.0 ||
-        (object.params6.y > 0.5 && object.params3.w > 0.0)) {
+    if (object.params6.z > 0.0) {
         discard;
     }
 }
 "#)
         } else {
-            // Exclude fade surfaces; remove only the built-in fade lookup.
-            // Graph-authored late resource reads still fail reflection.
-            let source = source.replace(
-                "let coverage = sg_alpha * mesh_blend_fade(object, in.pos);",
-                "let coverage = sg_alpha;",
-            );
+            // Exclude fade surfaces and make hashed coverage stable. Graph-
+            // authored late resource reads still fail reflection.
+            let source = source
+                .replace(
+                    "let coverage = sg_alpha * mesh_blend_fade(object, in.pos);",
+                    "let coverage = sg_alpha;",
+                )
+                .replace(
+                    "alpha_cut(object, coverage, in.world);",
+                    "occlusion_alpha_cut(object, coverage);",
+                );
             format!(
                 "{source}\n{}",
                 r#"
@@ -3759,8 +3769,7 @@ impl FrameResources {
 fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
     let surface = sg_surface(in, ff);
     let object = instances[in.obj];
-    if (object.params6.z > 0.0 ||
-        (object.params6.y > 0.5 && object.params3.w > 0.0)) {
+    if (object.params6.z > 0.0) {
         discard;
     }
 }
@@ -3771,8 +3780,9 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
     }
 
     /// Optional raw WGSL contract: the author supplies the same stable
-    /// coverage predicate as fs_gbuffer. The engine owns the depth write and
-    /// excludes stochastic/fade materials even for explicit raw contracts.
+    /// coverage predicate as fs_gbuffer. The engine owns the depth write.
+    /// Fade remains excluded; an explicit raw coverage contract is trusted to
+    /// describe a stable silhouette, including any hashed-alpha policy.
     fn build_raw_depth_pipelines(
         &self,
         device: &Device,
@@ -3789,8 +3799,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
 fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
     let keep = graphon_occlusion_coverage(in, ff);
     let object = instances[in.obj];
-    if (!keep || object.params6.z > 0.0 ||
-        (object.params6.y > 0.5 && object.params3.w > 0.0)) {
+    if (!keep || object.params6.z > 0.0) {
         discard;
     }
 }
