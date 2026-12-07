@@ -17,6 +17,61 @@ enum BgCamPose<'a> {
 /// кадр вместо линейного поиска по instances/lights/groups/cameras для
 /// каждого графа). Это снимок начала прохода: `SetEnabled` другой сущности
 /// из графа применится к её тику со следующего прохода.
+
+
+/// Owned local-only behavior job. Никаких ссылок на World: это жёсткий
+/// контракт worker-пути, проверяемый access metadata плана.
+struct BgLocalJob {
+    entry: PlayBg,
+    entity: u64,
+    dt: f32,
+    play_time: f32,
+    input: crate::input::InputState,
+    events: Vec<crate::behavior_graph::BgEvent>,
+    trace: bool,
+}
+
+struct BgLocalJobResult {
+    entry: PlayBg,
+    violation: Option<&'static str>,
+    panicked: bool,
+}
+
+impl BgLocalJob {
+    fn run(self) -> BgLocalJobResult {
+        let BgLocalJob {
+            mut entry,
+            entity,
+            dt,
+            play_time,
+            input,
+            events,
+            trace,
+        } = self;
+        let mut host = crate::behavior_graph::BgLocalHost::default();
+        let plan = std::sync::Arc::clone(&entry.plan);
+        let frame = crate::behavior_graph::BgFrame {
+            dt,
+            play_time,
+            root_plan_uid: plan.plan_uid,
+            input: &input,
+            events: &events,
+            trace,
+            // Breakpoints всегда оставляют граф на serial path.
+            debug: None,
+        };
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::behavior_graph::tick(&mut host, entity, &plan, &mut entry.rt, &frame);
+        }))
+        .is_err();
+        BgLocalJobResult {
+            entry,
+            violation: host.violation(),
+            panicked,
+        }
+    }
+}
+
 struct BgEntityMeta {
     is_camera: bool,
     is_light: bool,
