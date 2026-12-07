@@ -126,6 +126,12 @@ pub enum Op {
     SleepBody {
         id: u64,
     },
+    WakeIsland {
+        id: u64,
+    },
+    SleepIsland {
+        id: u64,
+    },
     /// Шаг: dt + хэш состояния ПОСЛЕ шага (сверка при проигрывании).
     Step {
         dt: f32,
@@ -429,6 +435,18 @@ impl ReplayWorld {
         ok
     }
 
+    pub fn wake_island(&mut self, id: u64) -> bool {
+        let ok = self.inner.wake_island(id);
+        if ok { self.record(Op::WakeIsland { id }); }
+        ok
+    }
+
+    pub fn sleep_island(&mut self, id: u64) -> bool {
+        let ok = self.inner.sleep_island(id);
+        if ok { self.record(Op::SleepIsland { id }); }
+        ok
+    }
+
     /// Буфер событий последнего шага — без записи в реплей: события
     /// детерминированный вывод шага и воспроизводятся им самим.
     pub fn take_collision_events(&mut self) -> Vec<CollisionEvent> {
@@ -628,6 +646,8 @@ pub fn replay(ops: &[Op]) -> Result<usize, ReplayDivergence> {
             Op::SleepBody { id } => {
                 world.sleep_body(*id);
             }
+            Op::WakeIsland { id } => { world.wake_island(*id); }
+            Op::SleepIsland { id } => { world.sleep_island(*id); }
             Op::Step { dt, hash } => {
                 world.step(*dt);
                 step += 1;
@@ -988,6 +1008,8 @@ fn encode_op(buf: &mut Vec<u8>, op: &Op) {
             push_u8(buf, 22);
             push_u64(buf, *id);
         }
+        Op::WakeIsland { id } => { push_u8(buf, 23); push_u64(buf, *id); }
+        Op::SleepIsland { id } => { push_u8(buf, 24); push_u64(buf, *id); }
         Op::Step { dt, hash } => {
             push_u8(buf, 16);
             push_f32(buf, *dt);
@@ -1331,6 +1353,8 @@ fn decode_op(r: &mut Reader) -> io::Result<Op> {
         },
         21 => Op::WakeBody { id: r.u64()? },
         22 => Op::SleepBody { id: r.u64()? },
+        23 => Op::WakeIsland { id: r.u64()? },
+        24 => Op::SleepIsland { id: r.u64()? },
         17 => {
             let id = r.u64()?;
             let params = read_params(r)?;
