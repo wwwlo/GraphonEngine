@@ -287,7 +287,7 @@ fn jolt_character_push_impulse_replays_identically() {
         &params,
         Mat4::from_translation(Vec3::new(2.0, 0.0, 0.0)),
     );
-    let (_, applied) = world.move_character_push_ex(
+    let (movement, applied) = world.move_character_push_ex(
         999,
         Vec3::ZERO,
         Vec3::X * 3.0,
@@ -297,7 +297,7 @@ fn jolt_character_push_impulse_replays_identically() {
         &crate::CharacterSettings::default(),
         300.0,
     );
-    let (id, impulse) = applied.expect("capsule sweeps into dynamic body");
+    let (id, impulse) = applied.unwrap_or_else(|| panic!("capsule sweep did not push dynamic body; character movement delta={:?}", movement.delta));
     assert_eq!(id, 22);
     assert!(
         impulse.x > 4.0 && impulse.y.abs() < 1e-6,
