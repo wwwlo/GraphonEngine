@@ -173,6 +173,30 @@ fn jolt_joint_island_can_sleep_and_wake_atomically() {
     assert_eq!(crate::replay::replay(&restored).unwrap(), 3);
 }
 
+#[test]
+fn jolt_character_push_impulse_replays_identically() {
+    let mut world = ReplayWorld::new(Vec3::ZERO);
+    let params = dyn_params(ColliderKind::Box);
+    world.add_body(
+        22, &params, Mat4::from_translation(Vec3::new(2.0, 0.0, 0.0)),
+    );
+    let (_, applied) = world.move_character_push_ex(
+        999, Vec3::ZERO, Vec3::X * 3.0, 0.3, 0.5, DT,
+        &crate::CharacterSettings::default(), 300.0,
+    );
+    let (id, impulse) = applied.expect("capsule sweeps into dynamic body");
+    assert_eq!(id, 22);
+    assert!(impulse.x > 4.0 && impulse.y.abs() < 1e-6,
+        "horizontal physical push: {impulse:?}");
+    let v = world.body_velocities(22).expect("body velocity").0;
+    assert!(v.x > 0.0, "pushed body gains velocity: {v:?}");
+    world.step(DT);
+    let encoded = crate::replay::encode_replay(world.ops());
+    let restored = crate::replay::decode_replay(&encoded).unwrap();
+    assert_eq!(world.ops(), &restored);
+    assert_eq!(crate::replay::replay(&restored).unwrap(), 1);
+}
+
 /// raycast_hits_floor
 #[test]
 fn jolt_raycast_hits_floor() {
