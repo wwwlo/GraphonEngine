@@ -38,6 +38,8 @@ vars:
   value: 0.0
 - name: horizontal_speed
   value: 0.0
+- name: push_force
+  value: 120.0
 nodes:
 - id: 1
   pos:
@@ -720,6 +722,13 @@ nodes:
   - 220.0
   - 2300.0
   kind: vec3-scale
+- id: 194
+  pos:
+  - 440.0
+  - 1440.0
+  kind: get-var
+  params:
+    var: push_force
 edges:
 - from_node: 150
   from_port: 0
@@ -1361,3 +1370,8 @@ edges:
   from_port: 0
   to_node: 193
   to_port: 1
+
+- from_node: 194
+  from_port: 0
+  to_node: 8
+  to_port: 8
