@@ -818,11 +818,12 @@ pub(crate) fn build_frame_uniform(
     let scale_x = internal_size.0 as f32 / output_size.0.max(1) as f32;
     let scale_y = internal_size.1 as f32 / output_size.1.max(1) as f32;
     let strict = snapshot.shadows.denoiser.strict_camera();
-    let shadow_alpha = if !strict && snapshot.taa_enabled && shadow_history && snapshot.shadow_taa_enabled {
-        0.15
-    } else {
-        1.0
-    };
+    let shadow_alpha =
+        if !strict && snapshot.taa_enabled && shadow_history && snapshot.shadow_taa_enabled {
+            0.15
+        } else {
+            1.0
+        };
     v4(&mut u, taa_alpha, scale_x, scale_y, shadow_alpha);
     // fog: плотность, высотный спад, вертикальный полуразмер вида, render_scale.
     // Полуразмер — tan(fov/2) перспективы / ortho_size ортокамеры: для ortho
@@ -1113,7 +1114,13 @@ pub(crate) fn build_frame_uniform(
     v4(
         &mut u,
         (frame_index & 1) as f32,
-        if strict { 2.0 } else if complementary_alpha { 1.0 } else { 0.0 },
+        if strict {
+            2.0
+        } else if complementary_alpha {
+            1.0
+        } else {
+            0.0
+        },
         0.0,
         0.0,
     );

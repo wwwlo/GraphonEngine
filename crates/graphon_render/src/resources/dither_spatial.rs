@@ -358,7 +358,11 @@ impl DitherSpatial {
 
     pub(super) fn coverage_view(&self) -> &TextureView {
         let n = self.coverage_params.len() - 1;
-        if n == 0 { &self.coverage_seed.1 } else { &self.coverage_scratch[(n - 1) % 2].1 }
+        if n == 0 {
+            &self.coverage_seed.1
+        } else {
+            &self.coverage_scratch[(n - 1) % 2].1
+        }
     }
 
     pub(super) fn readback_source(

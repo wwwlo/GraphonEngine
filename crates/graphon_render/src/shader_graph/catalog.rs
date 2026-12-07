@@ -2923,7 +2923,9 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
                 &[SgType::Vec4]
             }
             SgNodeKind::Hue | SgNodeKind::Saturation => &[SgType::Vec3],
-            SgNodeKind::ColorMask | SgNodeKind::BlueNoiseScreen | SgNodeKind::BlueNoisePosition => &[SgType::Scalar],
+            SgNodeKind::ColorMask | SgNodeKind::BlueNoiseScreen | SgNodeKind::BlueNoisePosition => {
+                &[SgType::Scalar]
+            }
             SgNodeKind::DitherCoverage => &[SgType::Vec4],
             // Процедурные формы (SG45): маски — скаляр, шахматка — цвет.
             SgNodeKind::Ellipse | SgNodeKind::RoundedRect | SgNodeKind::Polygon => {

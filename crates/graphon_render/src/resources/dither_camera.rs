@@ -209,7 +209,11 @@ impl DitherCamera {
             return;
         }
         let settings = settings.sanitized();
-        let rebind_post = resources.rt.dither_camera.as_ref().is_none_or(|state| state.settings != settings);
+        let rebind_post = resources
+            .rt
+            .dither_camera
+            .as_ref()
+            .is_none_or(|state| state.settings != settings);
         let mut state = resources
             .rt
             .dither_camera

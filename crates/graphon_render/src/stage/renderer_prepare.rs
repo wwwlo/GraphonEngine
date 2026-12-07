@@ -418,15 +418,16 @@ impl Renderer {
         // Только при включённом TAA: без накопления дрожание некому
         // сглаживать — сырой кадр микроплавает по 8-фазному циклу.
         let strict = snapshot.shadows.denoiser.strict_camera();
-        let (jx, jy) = if !strict && snapshot.taa_enabled && self.resources.rt.dither_camera.is_none() {
-            let jitter_index = (self.frame_index % TAA_JITTER_PHASES) as u32 + 1;
-            (
-                (halton(jitter_index, 2) - 0.5) * 2.0 / internal_size.0.max(1) as f32,
-                (halton(jitter_index, 3) - 0.5) * 2.0 / internal_size.1.max(1) as f32,
-            )
-        } else {
-            (0.0, 0.0)
-        };
+        let (jx, jy) =
+            if !strict && snapshot.taa_enabled && self.resources.rt.dither_camera.is_none() {
+                let jitter_index = (self.frame_index % TAA_JITTER_PHASES) as u32 + 1;
+                (
+                    (halton(jitter_index, 2) - 0.5) * 2.0 / internal_size.0.max(1) as f32,
+                    (halton(jitter_index, 3) - 0.5) * 2.0 / internal_size.1.max(1) as f32,
+                )
+            } else {
+                (0.0, 0.0)
+            };
         // Сдвиг NDC после перспективного деления: c3.x += jx * c3.w.
         let mut proj_cols = cam.proj.to_cols_array();
         proj_cols[12] += jx * proj_cols[15];
@@ -471,7 +472,8 @@ impl Renderer {
                 .prev_camera_pos
                 .is_some_and(|p| p.distance(cam.position) > 5.0)
                 || self.prev_camera_fwd.is_some_and(|prev| prev.dot(fwd) < 0.5);
-            let reset = strict || self.gi_sh_prev_key != Some(key)
+            let reset = strict
+                || self.gi_sh_prev_key != Some(key)
                 || self.prev_view_proj.is_none()
                 || snapshot.reset_history
                 || cut;

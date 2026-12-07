@@ -1281,8 +1281,8 @@ pub(super) fn bgl_blit_entries() -> Vec<BindGroupLayoutEntry> {
 pub(super) fn bgl_sg_post_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
         color_tex_entry(6, false), // resolved alpha coverage
-        color_tex_entry(0, true), // scene_color
-        depth_tex_entry(1),       // g_depth
+        color_tex_entry(0, true),  // scene_color
+        depth_tex_entry(1),        // g_depth
         BindGroupLayoutEntry {
             binding: 2,
             visibility: wgpu::ShaderStages::FRAGMENT,

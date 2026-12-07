@@ -3431,7 +3431,11 @@ impl<'g> Codegen<'g> {
                 }
             } else if matches!(kind, SgNodeKind::DitherCoverage) && class != SgKind::Post {
                 Some("Dither Coverage доступен только в Post после TAA".into())
-            } else if matches!(kind, SgNodeKind::BlueNoiseScreen | SgNodeKind::BlueNoisePosition) && class == SgKind::Free {
+            } else if matches!(
+                kind,
+                SgNodeKind::BlueNoiseScreen | SgNodeKind::BlueNoisePosition
+            ) && class == SgKind::Free
+            {
                 Some("Blue Noise требует кадровый uniform движка".into())
             } else if class == SgKind::Decal && !kind.decal_allowed() {
                 Some("node not supported by the Decal host".to_string())
@@ -4360,7 +4364,10 @@ impl<'g> Codegen<'g> {
     fn input_default(&self, id: u64, port: &SgPortVal) -> String {
         match self.node(id).defaults.get(port.name.as_str()) {
             Some(expr) => expr.clone(),
-            None if self.shadow && matches!(self.node(id).kind, SgNodeKind::BlueNoiseScreen) && port.name == "uv" => {
+            None if self.shadow
+                && matches!(self.node(id).kind, SgNodeKind::BlueNoiseScreen)
+                && port.name == "uv" =>
+            {
                 format!("shadow_camera_uv({})", self.shadow_camera_pos)
             }
             None => port.default.clone(),
@@ -4872,7 +4879,12 @@ impl<'g> Codegen<'g> {
         };
         Ok(if matches!(node.kind, SgNodeKind::SampleReflectionProbe) {
             expr.replace("object.params6.w", self.object_params6w)
-        } else if self.post && matches!(node.kind, SgNodeKind::BlueNoiseScreen | SgNodeKind::BlueNoisePosition) {
+        } else if self.post
+            && matches!(
+                node.kind,
+                SgNodeKind::BlueNoiseScreen | SgNodeKind::BlueNoisePosition
+            )
+        {
             expr.replace("sg_blue_noise_", "sg_post_blue_noise_")
         } else {
             expr

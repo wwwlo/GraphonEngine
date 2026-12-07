@@ -19,8 +19,10 @@ pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
     if matches!(k, SgNodeKind::DitherCoverage) {
         return panel_kind == SgKind::Post;
     }
-    if matches!(k, SgNodeKind::BlueNoiseScreen | SgNodeKind::BlueNoisePosition)
-        && panel_kind == SgKind::Free
+    if matches!(
+        k,
+        SgNodeKind::BlueNoiseScreen | SgNodeKind::BlueNoisePosition
+    ) && panel_kind == SgKind::Free
     {
         return false;
     }
@@ -765,9 +767,19 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn dither_coverage_palette_is_post_only() {
-    for class in [SgKind::Surface,SgKind::Glass,SgKind::Volume,SgKind::Compute,SgKind::Decal,SgKind::Post] {
-        let nodes=spawnable_categories(class,&[],&[],&[],&[]);
-        let visible=nodes.iter().flat_map(|(_,k)|k).any(|k|matches!(k,SgNodeKind::DitherCoverage));
-        assert_eq!(visible,class==SgKind::Post);
+    for class in [
+        SgKind::Surface,
+        SgKind::Glass,
+        SgKind::Volume,
+        SgKind::Compute,
+        SgKind::Decal,
+        SgKind::Post,
+    ] {
+        let nodes = spawnable_categories(class, &[], &[], &[], &[]);
+        let visible = nodes
+            .iter()
+            .flat_map(|(_, k)| k)
+            .any(|k| matches!(k, SgNodeKind::DitherCoverage));
+        assert_eq!(visible, class == SgKind::Post);
     }
 }

@@ -544,7 +544,8 @@ fn dither_coverage_post_host_and_serialization() {
     g.kind = SgKind::Post;
     g.nodes[0].kind = SgNodeKind::PostOutput;
     g.nodes.push(n(2, 0.0, 0.0, SgNodeKind::DitherCoverage));
-    g.nodes.push(n(3, 0.0, 0.0, SgNodeKind::Swizzle { mask: "xyz".into() }));
+    g.nodes
+        .push(n(3, 0.0, 0.0, SgNodeKind::Swizzle { mask: "xyz".into() }));
     g.edges.extend([e(2, 0, 3, 0), e(3, 0, 1, 0)]);
     let g = ShaderGraph::from_gsg_str(&g.to_gsg_string().unwrap()).unwrap();
     let src = fragment_source(POST_WGSL, Some(&g)).unwrap();
@@ -552,9 +553,14 @@ fn dither_coverage_post_host_and_serialization() {
     validate_wgsl(&src).unwrap();
 
     let mut surface = ShaderGraph::new_surface("invalid feedback");
-    surface.nodes.push(n(2, 0.0, 0.0, SgNodeKind::DitherCoverage));
+    surface
+        .nodes
+        .push(n(2, 0.0, 0.0, SgNodeKind::DitherCoverage));
     surface.edges.push(e(2, 0, 1, 0));
-    assert!(matches!(fragment_source(MESH_WGSL, Some(&surface)), Err(SgError::NodeKindForbidden { .. })));
+    assert!(matches!(
+        fragment_source(MESH_WGSL, Some(&surface)),
+        Err(SgError::NodeKindForbidden { .. })
+    ));
 }
 
 #[test]
@@ -567,9 +573,14 @@ fn blue_noise_nodes_surface_and_volume() {
         validate_wgsl(&src).unwrap();
         let mut volume = ShaderGraph::new_volume("noise");
         volume.nodes.push(n(3, 0.0, 0.0, kind));
-        volume.edges.retain(|edge| edge.to_node != 2 || edge.to_port != 0);
+        volume
+            .edges
+            .retain(|edge| edge.to_node != 2 || edge.to_port != 0);
         volume.edges.push(e(3, 0, 2, 0));
-        validate_wgsl(&fragment_source(template_for(SgKind::Volume).unwrap().0, Some(&volume)).unwrap()).unwrap();
+        validate_wgsl(
+            &fragment_source(template_for(SgKind::Volume).unwrap().0, Some(&volume)).unwrap(),
+        )
+        .unwrap();
         let mut post = ShaderGraph::new_surface("post noise");
         post.kind = SgKind::Post;
         post.nodes[0].kind = SgNodeKind::PostOutput;
