@@ -2993,3 +2993,34 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         AnimClipRemove { .. } => "Удаление клипа анимации".into(),
     }
 }
+
+#[cfg(test)]
+mod dithering_undo_tests {
+    use super::*;
+
+    #[test]
+    fn dithering_undo_is_independent_of_shadow_undo() {
+        let mut world = World::new();
+        let mut session = crate::editor::test_session();
+        let before = world.shadows;
+        world.shadows.dithering.complementary_alpha = true;
+        world.shadows.dithering.camera_two_frame = true;
+        let dithering = world.shadows.dithering;
+        session.push_dithering(before.dithering, dithering);
+        let before_shadow = world.shadows;
+        world.shadows.denoiser.enabled = true;
+        world.shadows.denoiser.apply_quality(3);
+        let after_shadow = world.shadows;
+        session.push_shadow(before_shadow, after_shadow);
+        session.undo(&mut world);
+        assert_eq!(world.shadows.dithering, dithering);
+        assert_eq!(world.shadows.denoiser, before.denoiser);
+        session.undo(&mut world);
+        assert_eq!(world.shadows, before);
+        session.redo(&mut world);
+        assert_eq!(world.shadows.dithering, dithering);
+        assert_eq!(world.shadows.denoiser, before.denoiser);
+        session.redo(&mut world);
+        assert_eq!(world.shadows, after_shadow);
+    }
+}
