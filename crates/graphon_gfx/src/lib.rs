@@ -268,6 +268,21 @@ impl VSync {
 /// - `max_sampled_textures_per_shader_stage = 32`: композит (этап 34b)
 ///   сэмплит 17 текстур во фрагменте, дефолт 16. Десктопные DX12/Vulkan
 ///   держат сотни; для WebGPU-портов лимит придётся пересматривать.
+pub fn native_compute_timestamps(device: &Device) -> bool {
+    if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+        return false;
+    }
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        // SAFETY: read-only Vulkan physical-device capability; no raw resource
+        // access, destruction or queue submission.
+        unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }
+            .is_some_and(|hal| hal.compute_timestamps_full_width())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    { false }
+}
+
 pub fn desktop_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
     let mut limits = adapter.limits();
     limits.max_color_attachment_bytes_per_sample = 64;

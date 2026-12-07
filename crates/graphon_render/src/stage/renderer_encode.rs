@@ -32,6 +32,7 @@ pub(crate) struct RangeEncoder<'a> {
     /// Query-set и атомарный курсор пар кадра (None — тайминги выключены).
     gpu_timer: Option<crate::gpu_timer::GpuTimerFrame<'a>>,
     contact_async: bool,
+    compute_timestamps: bool,
 }
 
 impl RangeEncoder<'_> {
@@ -205,9 +206,8 @@ impl RangeEncoder<'_> {
                 render_scale,
                 self.stages.len(),
             ),
-            // v1: без graphics query set/timestamps на compute-очереди —
-            // query-set принадлежит graphics-семье.
-            gpu_timer: None,
+            // Disjoint query slots, resolved on D2 after the GPU semaphore join.
+            gpu_timer: if self.compute_timestamps { self.gpu_timer } else { None },
         };
         for stage_idx in range {
             let stage = &self.stages[stage_idx];
@@ -1616,6 +1616,7 @@ impl Renderer {
             shadow_point_faces: self.shadow_point_faces,
             shadow_cascade_count: self.shadow_cascade_count,
             contact_async: false,
+            compute_timestamps: false,
             gpu_timer: if gpu_active {
                 self.gpu_timer.as_ref().map(|t| t.frame_view())
             } else {
@@ -1762,6 +1763,7 @@ impl Renderer {
                 if Some(i) == compute_range {
                     let mut renderer = self.range_encoder(gpu_active);
                     renderer.contact_async = contact_async;
+                    renderer.compute_timestamps = gpu_active && graphon_gfx::native_compute_timestamps(device);
                     let (cb, report, effects) = renderer.encode_compute_range(
                         plan,
                         range.clone(),
@@ -1774,8 +1776,9 @@ impl Renderer {
                         scene_changed,
                         &format!("graphon frame compute range {i}"),
                     );
-                    // v1: у compute-пассов нет graphics query-пар, поэтому в
-                    // pair_keys ничего не добавляем.
+                    if gpu_active {
+                        pair_keys.extend(report.pair_keys());
+                    }
                     encoded.push(EncodedRange::Compute(cb, report, effects));
                     continue;
                 }

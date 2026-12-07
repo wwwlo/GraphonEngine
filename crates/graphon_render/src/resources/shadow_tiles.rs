@@ -240,13 +240,13 @@ impl ShadowTiles {
         pass.dispatch_workgroups(self.extent.0, self.extent.1, self.layers);
     }
 
-    pub(super) fn compact<E: ComputeEncoder>(&self, encoder: &mut E, iteration: usize) {
+    pub(super) fn compact<E: ComputeEncoder>(&self, encoder: &mut E, iteration: usize, compact_stamp: Option<ComputePassTimestampWrites<'_>>, args_stamp: Option<ComputePassTimestampWrites<'_>>) {
         let i = &self.iterations[iteration];
         encoder.clear_buffer(&self.list, 0, Some(4));
         {
             let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
                 label: Some("VGSF tile compact"),
-                timestamp_writes: None,
+                timestamp_writes: compact_stamp,
             });
             pass.set_pipeline(&self.compact);
             pass.set_bind_group(0, &i.compact, &[]);
@@ -258,7 +258,7 @@ impl ShadowTiles {
         }
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
             label: Some("VGSF tile indirect args"),
-            timestamp_writes: None,
+            timestamp_writes: args_stamp,
         });
         pass.set_pipeline(&self.finalize);
         pass.set_bind_group(0, &self.finalize_group, &[]);

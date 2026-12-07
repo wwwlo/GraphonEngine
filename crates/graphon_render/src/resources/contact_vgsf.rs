@@ -349,7 +349,9 @@ impl ContactVgsf {
         }
         for (iteration, group) in self.spatial_groups[i].iter().enumerate() {
             if let Some(tiles) = &self.tiles {
-                tiles.compact(ctx.encoder, iteration);
+                let compact_stamp = ctx.gpu_stamp_compute("contact VGSF tile compact");
+                let args_stamp = ctx.gpu_stamp_compute("contact VGSF tile indirect args");
+                tiles.compact(ctx.encoder, iteration, compact_stamp, args_stamp);
                 dispatch(
                     ctx,
                     "contact VGSF copy inactive tiles",

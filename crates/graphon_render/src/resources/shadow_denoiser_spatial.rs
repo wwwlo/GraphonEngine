@@ -272,15 +272,17 @@ impl ShadowSpatial {
         parity: usize,
         iteration: usize,
         stamp: Option<ComputePassTimestampWrites<'_>>,
+        overhead: [Option<ComputePassTimestampWrites<'_>>; 3],
     ) {
         let Some(atrous) = &self.atrous else {
             return;
         };
         if let Some(tiles) = &atrous.tiles {
-            tiles.compact(encoder, iteration);
+            let [compact_stamp, args_stamp, copy_stamp] = overhead;
+            tiles.compact(encoder, iteration, compact_stamp, args_stamp);
             let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
                 label: Some("shadow VGSF copy inactive tiles"),
-                timestamp_writes: None,
+                timestamp_writes: copy_stamp,
             });
             pass.set_pipeline(&atrous.copy);
             pass.set_bind_group(0, frame, &[]);

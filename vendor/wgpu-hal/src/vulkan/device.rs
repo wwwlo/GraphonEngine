@@ -839,6 +839,20 @@ impl super::Device {
         self.shared.family_index
     }
 
+    /// Both queues must expose the same full-width timestamp counter before
+    /// timestamps can be resolved together on graphics after the GPU join.
+    pub fn compute_timestamps_full_width(&self) -> bool {
+        let Some(compute_family) = self.shared.compute_family_index else {
+            return false;
+        };
+        // SAFETY: immutable physical-device properties, device/instance alive.
+        let families = unsafe {
+            self.shared.instance.raw.get_physical_device_queue_family_properties(self.shared.physical_device)
+        };
+        [self.shared.family_index, compute_family].into_iter().all(|index|
+            families.get(index as usize).is_some_and(|p| p.timestamp_valid_bits == 64))
+    }
+
     pub fn queue_index(&self) -> u32 {
         self.shared.queue_index
     }

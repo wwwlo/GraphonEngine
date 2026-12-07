@@ -474,10 +474,11 @@ impl ShadowDenoiser {
         frame: &BindGroup,
         iteration: usize,
         stamp: Option<ComputePassTimestampWrites<'_>>,
+        overhead: [Option<ComputePassTimestampWrites<'_>>; 3],
     ) {
         self.resources
             .spatial
-            .filter(encoder, frame, self.history.current, iteration, stamp);
+            .filter(encoder, frame, self.history.current, iteration, stamp, overhead);
     }
 
     pub(crate) fn resolve(
