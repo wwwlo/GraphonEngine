@@ -11,6 +11,8 @@ pub(crate) struct GeometryPipelines {
     /// Пишут rt.depth перед gbuffer; глубина чистая — Less.
     pub(crate) prepass_pipeline: RenderPipeline,
     pub(crate) prepass_skinned_pipeline: RenderPipeline,
+    pub(crate) occlusion_prepass_pipeline: RenderPipeline,
+    pub(crate) occlusion_prepass_skinned_pipeline: RenderPipeline,
     /// Masked-заливка непрозрачного forward (регион Forward): та же
     /// mesh.wgsl, пишутся depth/velocity/mask + gbuffer1 (нормаль листвы
     /// для GTAO/normal-offset марша/TAA, Э2 v2; см.
@@ -388,6 +390,66 @@ impl GeometryPipelines {
             fragment: Some(FragmentState {
                 module: &mesh_shader,
                 entry_point: Some("fs_prepass"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let occlusion_prepass_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("conservative occlusion depth"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_geometry)],
+            )),
+            vertex: VertexState {
+                module: &mesh_shader,
+                entry_point: Some("vs_mesh"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &mesh_shader,
+                entry_point: Some("fs_occlusion_depth"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let occlusion_prepass_skinned_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("conservative occlusion depth skinned"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_geometry)],
+            )),
+            vertex: VertexState {
+                module: &mesh_shader,
+                entry_point: Some("vs_mesh_skinned"),
+                buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &mesh_shader,
+                entry_point: Some("fs_occlusion_depth"),
                 targets: &[],
                 compilation_options: Default::default(),
             }),
@@ -1038,6 +1100,8 @@ impl GeometryPipelines {
             gbuffer_skinned_pipeline,
             prepass_pipeline,
             prepass_skinned_pipeline,
+            occlusion_prepass_pipeline,
+            occlusion_prepass_skinned_pipeline,
             gbuffer_fill_pipeline,
             gbuffer_fill_skinned_pipeline,
             forward_lit_pipeline,
