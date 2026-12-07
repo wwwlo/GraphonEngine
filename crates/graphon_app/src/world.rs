@@ -1455,6 +1455,11 @@ pub struct World {
     pub behavior_worker_threads: usize,
     pub(crate) behavior_executor: crate::background::BatchExecutor,
     pub(crate) behavior_snapshot_cache: crate::behavior_graph::BgWorldSnapshot,
+    pub(crate) behavior_meta_cache: std::collections::HashMap<u64, play::BgEntityMeta>,
+    pub(crate) behavior_batch_cache: play::BgLocalBatch,
+    pub(crate) behavior_results_cache:
+        Vec<Result<play::BgLocalJobResult, crate::background::BatchError>>,
+    pub(crate) behavior_command_pool: Vec<Vec<crate::behavior_graph::BgCommand>>,
     pub(crate) behavior_async_executor: Option<crate::background::BackgroundExecutor>,
     pub(crate) behavior_async_sequence: u64,
     pub(crate) behavior_fixed_active: bool,

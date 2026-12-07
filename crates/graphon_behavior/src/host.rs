@@ -996,8 +996,15 @@ pub struct BgLocalHost {
 
 impl BgLocalHost {
     pub fn new(self_id: u64) -> Self {
+        Self::with_commands(self_id, Vec::new())
+    }
+
+    /// Borrow an owner-provided command allocation for this worker transaction.
+    pub fn with_commands(self_id: u64, mut commands: Vec<BgCommand>) -> Self {
+        commands.clear();
         Self {
             self_id,
+            commands,
             ..Default::default()
         }
     }
@@ -1413,9 +1420,16 @@ pub struct BgSnapshotHost {
 
 impl BgSnapshotHost {
     pub fn new(snapshot: Arc<BgWorldSnapshot>) -> Self {
+        Self::with_commands(snapshot, Vec::new())
+    }
+
+    /// Each worker owns its command vector; commands are replayed only at the
+    /// owner barrier and the cleared vector can be returned to the next tick.
+    pub fn with_commands(snapshot: Arc<BgWorldSnapshot>, mut commands: Vec<BgCommand>) -> Self {
+        commands.clear();
         Self {
             snapshot,
-            commands: Vec::new(),
+            commands,
             violation: std::cell::Cell::new(None),
         }
     }

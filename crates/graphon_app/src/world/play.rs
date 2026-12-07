@@ -21,7 +21,7 @@ enum BgCamPose<'a> {
 
 /// Owned local-only behavior job. Никаких ссылок на World: это жёсткий
 /// контракт worker-пути, проверяемый access metadata плана.
-struct BgLocalJob {
+pub(super) struct BgLocalJob {
     entry: PlayBg,
     entity: u64,
     dt: f32,
@@ -30,10 +30,11 @@ struct BgLocalJob {
     events: Arc<[crate::behavior_graph::BgEvent]>,
     trace: bool,
     needs_snapshot: bool,
+    commands: Vec<crate::behavior_graph::BgCommand>,
 }
 
 #[derive(Default)]
-struct BgLocalBatch {
+pub(super) struct BgLocalBatch {
     jobs: Vec<BgLocalJob>,
     read_fields: BgWorldFields,
     write_fields: BgWorldFields,
@@ -48,7 +49,7 @@ impl BgLocalBatch {
     }
 }
 
-struct BgLocalJobResult {
+pub(super) struct BgLocalJobResult {
     entry: PlayBg,
     violation: Option<&'static str>,
     commands: Vec<crate::behavior_graph::BgCommand>,
@@ -69,6 +70,7 @@ impl BgLocalJob {
             events,
             trace,
             needs_snapshot: _,
+            commands: command_storage,
         } = self;
         let plan = std::sync::Arc::clone(&entry.plan);
         let frame = crate::behavior_graph::BgFrame {
@@ -82,7 +84,7 @@ impl BgLocalJob {
             debug: None,
         };
         let (panicked, violation, commands) = if let Some(snapshot) = snapshot {
-            let mut host = crate::behavior_graph::BgSnapshotHost::new(snapshot);
+            let mut host = crate::behavior_graph::BgSnapshotHost::with_commands(snapshot, command_storage);
             let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::behavior_graph::tick(&mut host, entity, &plan, &mut entry.rt, &frame);
             }))
@@ -91,7 +93,7 @@ impl BgLocalJob {
             let commands = host.into_commands();
             (panicked, violation, commands)
         } else {
-            let mut host = crate::behavior_graph::BgLocalHost::new(entity);
+            let mut host = crate::behavior_graph::BgLocalHost::with_commands(entity, command_storage);
             let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::behavior_graph::tick(&mut host, entity, &plan, &mut entry.rt, &frame);
             }))
@@ -109,7 +111,7 @@ impl BgLocalJob {
     }
 }
 
-struct BgEntityMeta {
+pub(super) struct BgEntityMeta {
     is_camera: bool,
     is_light: bool,
     is_group: bool,
@@ -2184,15 +2186,6 @@ impl World {
         fields: BgWorldFields,
         mut snapshot: crate::behavior_graph::BgWorldSnapshot,
     ) -> Arc<crate::behavior_graph::BgWorldSnapshot> {
-        snapshot.entity_order.clear();
-        snapshot.positions.clear();
-        snapshot.transforms.clear();
-        snapshot.parents.clear();
-        snapshot.camera_fov.clear();
-        snapshot.tags.clear();
-        snapshot.entity_vars.clear();
-        snapshot.group_vars.clear();
-        snapshot.machine_params.clear();
         snapshot.active_camera = self.play_source_camera_id().unwrap_or(0);
         snapshot.camera_yaw = self.play_cam.yaw;
         snapshot.gravity_y = self.physics_gravity.y;
@@ -2206,59 +2199,93 @@ impl World {
             .union(BgWorldFields::PARENT)
             .union(BgWorldFields::TAGS);
         if fields.intersects(entity_fields) {
-            snapshot
-                .entity_order
-                .extend(self.instances.iter().map(|e| e.id));
-            snapshot
-                .entity_order
-                .extend(self.lights.iter().map(|e| e.id));
-            snapshot
-                .entity_order
-                .extend(self.cameras.iter().map(|e| e.id));
-            snapshot
-                .entity_order
-                .extend(self.groups.iter().map(|e| e.id));
-            snapshot
-                .entity_order
-                .extend(self.emitters.iter().map(|e| e.id));
-            snapshot
-                .entity_order
-                .extend(self.particles.iter().map(|e| e.id));
-            snapshot
-                .entity_order
-                .extend(self.decals.iter().map(|e| e.id));
-            snapshot
-                .entity_order
-                .extend(self.post_volumes.iter().map(|e| e.id));
+            // Order is stable in the common case; rebuild and prune only when
+            // membership/order actually changes (spawn/despawn/reorder).
+            let ids = || {
+                self.instances
+                    .iter()
+                    .map(|e| e.id)
+                    .chain(self.lights.iter().map(|e| e.id))
+                    .chain(self.cameras.iter().map(|e| e.id))
+                    .chain(self.groups.iter().map(|e| e.id))
+                    .chain(self.emitters.iter().map(|e| e.id))
+                    .chain(self.particles.iter().map(|e| e.id))
+                    .chain(self.decals.iter().map(|e| e.id))
+                    .chain(self.post_volumes.iter().map(|e| e.id))
+            };
+            if !ids().eq(snapshot.entity_order.iter().copied()) {
+                snapshot.entity_order.clear();
+                snapshot.entity_order.extend(ids());
+                let present: std::collections::HashSet<_> =
+                    snapshot.entity_order.iter().copied().collect();
+                snapshot.positions.retain(|id, _| present.contains(id));
+                snapshot.transforms.retain(|id, _| present.contains(id));
+                snapshot.parents.retain(|id, _| present.contains(id));
+                snapshot.tags.retain(|id, _| present.contains(id));
+            }
             for &id in &snapshot.entity_order {
                 if fields.intersects(BgWorldFields::POSITION) {
                     if let Some(position) = self.bg_self_pos(id) {
                         snapshot.positions.insert(id, position);
+                    } else {
+                        snapshot.positions.remove(&id);
                     }
                 }
                 if fields.intersects(BgWorldFields::TRANSFORM) {
                     if let Some(transform) = self.world_transform_of(id) {
                         snapshot.transforms.insert(id, transform);
+                    } else {
+                        snapshot.transforms.remove(&id);
                     }
                 }
                 if fields.intersects(BgWorldFields::PARENT) {
                     if let Some(parent) = self.parent_of_id(id) {
                         snapshot.parents.insert(id, parent);
+                    } else {
+                        snapshot.parents.remove(&id);
                     }
                 }
                 if fields.intersects(BgWorldFields::TAGS) {
                     if let Some(tags) = self.tags_of(id) {
-                        snapshot.tags.insert(id, tags.to_vec());
+                        let cached = snapshot.tags.entry(id).or_default();
+                        if cached.as_slice() != tags {
+                            cached.clear();
+                            cached.extend(tags.iter().cloned());
+                        }
+                    } else {
+                        snapshot.tags.remove(&id);
                     }
                 }
             }
+        } else {
+            snapshot.entity_order.clear();
+        }
+        if !fields.intersects(BgWorldFields::POSITION) {
+            snapshot.positions.clear();
+        }
+        if !fields.intersects(BgWorldFields::TRANSFORM) {
+            snapshot.transforms.clear();
+        }
+        if !fields.intersects(BgWorldFields::PARENT) {
+            snapshot.parents.clear();
+        }
+        if !fields.intersects(BgWorldFields::TAGS) {
+            snapshot.tags.clear();
         }
         if fields.intersects(BgWorldFields::FOV) {
             snapshot
                 .camera_fov
+                .retain(|id, _| self.cameras.iter().any(|c| c.id == *id));
+            snapshot
+                .camera_fov
                 .extend(self.cameras.iter().map(|c| (c.id, c.fov)));
+        } else {
+            snapshot.camera_fov.clear();
         }
-
+        // These maps are not populated by the current world-read contract.
+        snapshot.entity_vars.clear();
+        snapshot.group_vars.clear();
+        snapshot.machine_params.clear();
         Arc::new(snapshot)
     }
 
@@ -2268,6 +2295,25 @@ impl World {
         }
         let wall_started = std::time::Instant::now();
         let count = batch.jobs.len();
+        // Runtime CPU history is more representative than graph size alone.
+        // Unknown graphs are sampled on the inline path before going parallel.
+        // Avoid queue wakeups for batches whose predicted work is < 120 us.
+        let estimated_ns: u64 = batch
+            .jobs
+            .iter()
+            .map(|job| {
+                let perf = job.entry.rt.perf;
+                if perf.ticks == 0 {
+                    25_000
+                } else {
+                    perf.total_cpu_ns / perf.ticks
+                }
+            })
+            .fold(0u64, u64::saturating_add);
+        let parallel = self.behavior_multithreading
+            && self.behavior_executor.worker_count() > 1
+            && count > 1
+            && estimated_ns >= 120_000;
         let shared_snapshot = if batch.read_fields.is_empty() {
             None
         } else {
@@ -2276,25 +2322,46 @@ impl World {
         };
         batch.read_fields = BgWorldFields::NONE;
         batch.write_fields = BgWorldFields::NONE;
-        let jobs: Vec<Box<dyn FnOnce() -> BgLocalJobResult + Send + 'static>> = batch
-            .jobs
-            .drain(..)
-            .map(|job| {
+
+        let mut results = std::mem::take(&mut self.behavior_results_cache);
+        results.clear();
+        if parallel {
+            let snapshot_for_jobs = shared_snapshot.clone();
+            self.behavior_executor.run_jobs_into(
+                &mut batch.jobs,
+                move |job: BgLocalJob| {
+                    let snapshot = job.needs_snapshot.then(|| {
+                        Arc::clone(
+                            snapshot_for_jobs
+                                .as_ref()
+                                .expect("snapshot создан для read-only batch"),
+                        )
+                    });
+                    job.run(snapshot)
+                },
+                &mut results,
+            );
+            self.behavior_parallel_batches = self.behavior_parallel_batches.saturating_add(1);
+            self.behavior_parallel_jobs = self.behavior_parallel_jobs.saturating_add(count);
+        } else {
+            for job in batch.jobs.drain(..) {
                 let snapshot = job.needs_snapshot.then(|| {
-                    std::sync::Arc::clone(
+                    Arc::clone(
                         shared_snapshot
                             .as_ref()
                             .expect("snapshot создан для read-only batch"),
                     )
                 });
-                Box::new(move || job.run(snapshot)) as Box<dyn FnOnce() -> BgLocalJobResult + Send>
-            })
-            .collect();
-        self.behavior_parallel_batches = self.behavior_parallel_batches.saturating_add(1);
-        self.behavior_parallel_jobs = self.behavior_parallel_jobs.saturating_add(count);
-        for result in self.behavior_executor.run_batch(jobs) {
+                results.push(
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run(snapshot)))
+                        .map_err(|_| crate::background::BatchError::Panic),
+                );
+            }
+            self.behavior_serial_jobs = self.behavior_serial_jobs.saturating_add(count);
+        }
+        for result in results.drain(..) {
             match result {
-                Ok(done) => {
+                Ok(mut done) => {
                     if done.panicked {
                         log::error!(
                             "behavior worker: panic в LOCAL-плане entity={} plan={}",
@@ -2312,13 +2379,11 @@ impl World {
                     }
                     if !done.commands.is_empty() {
                         if done.panicked || done.violation.is_some() {
-                            // Never replay a partial or invalid worker transaction.
                             self.behavior_multithreading = false;
                         } else if done.entry.plan.worker_deferred_write() {
-                            // run_batch возвращает результаты в submission
-                            // order, поэтому применение команд повторяет
-                            // serial-порядок исходной PlayBg очереди.
-                            self.apply_behavior_commands(done.commands);
+                            // Each command vector is private to its graph; drain
+                            // and replay in stable submission order after join.
+                            self.apply_behavior_commands(done.commands.drain(..));
                         } else {
                             log::error!(
                                 "behavior worker: non-write plan emitted {} deferred commands; MT disabled",
@@ -2327,25 +2392,31 @@ impl World {
                             self.behavior_multithreading = false;
                         }
                     }
+                    done.commands.clear();
+                    self.behavior_command_pool.push(done.commands);
                     if done.panicked {
                         self.behavior_multithreading = false;
                     }
                     self.play_bg.push_back(done.entry);
                 }
                 Err(err) => {
-                    // run_batch ловит panic каждой задачи; сюда попадает лишь
-                    // авария самого batch executor. Не продолжаем молча.
                     log::error!("behavior worker batch failed: {err:?}");
                     self.behavior_multithreading = false;
                 }
             }
         }
+        self.behavior_results_cache = results;
         if let Some(snapshot) = shared_snapshot {
             if let Ok(storage) = Arc::try_unwrap(snapshot) {
                 self.behavior_snapshot_cache = storage;
             }
         }
-        self.behavior_parallel_wall_ms += wall_started.elapsed().as_secs_f32() * 1000.0;
+        let elapsed_ms = wall_started.elapsed().as_secs_f32() * 1000.0;
+        if parallel {
+            self.behavior_parallel_wall_ms += elapsed_ms;
+        } else {
+            self.behavior_serial_wall_ms += elapsed_ms;
+        }
     }
 
     /// Общий проход графов одного расписания. Сущности и порядок исполнения
@@ -2373,10 +2444,11 @@ impl World {
         } else {
             None
         };
-        let mut meta: std::collections::HashMap<u64, BgEntityMeta> =
-            std::collections::HashMap::with_capacity(
-                self.instances.len() + self.lights.len() + self.groups.len() + self.cameras.len(),
-            );
+        let mut meta = std::mem::take(&mut self.behavior_meta_cache);
+        meta.clear();
+        meta.reserve(
+            self.instances.len() + self.lights.len() + self.groups.len() + self.cameras.len(),
+        );
         for o in &self.instances {
             meta.insert(
                 o.id,
@@ -2435,7 +2507,7 @@ impl World {
         blocked_input.release_all();
         let count = self.play_bg.len();
         let mut matched = false;
-        let mut local_batch = BgLocalBatch::default();
+        let mut local_batch = std::mem::take(&mut self.behavior_batch_cache);
         let mut shared_input = None;
         let mut shared_blocked_input = None;
         let mut shared_events: Option<Arc<[crate::behavior_graph::BgEvent]>> = None;
@@ -2581,6 +2653,7 @@ impl World {
                     events: job_events,
                     trace: self.bg_trace,
                     needs_snapshot,
+                    commands: self.behavior_command_pool.pop().unwrap_or_default(),
                 });
                 continue;
             }
@@ -2635,6 +2708,8 @@ impl World {
             }
         }
         self.play_bg_flush_local_batch(&mut local_batch);
+        self.behavior_batch_cache = local_batch;
+        self.behavior_meta_cache = meta;
         // Пропустившие кадр графы получают всю шину прохода, включая
         // события, опубликованные графами ПОЗЖЕ их слота.
         for entry in &mut self.play_bg {
