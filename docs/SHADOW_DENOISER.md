@@ -494,3 +494,25 @@ camera input may already contain older lighting/volumetric history (stage 7);
 the two-frame guarantee applies to this resolve, not every upstream effect.
 The guide replay intentionally prioritizes correctness over bandwidth; no
 performance claim until measured. Variance is preliminary (stage 5).
+
+## Coverage statistics and adaptive spatial reconstruction (stages 5–6)
+
+The camera stores reprojected raw luminance and binary coverage decisions
+in a transient pair target. A geometry-gated 3x3 estimator measures first,
+second and cross moments; the pair variance includes covariance. The
+analytic antithetic Bernoulli formula is used when observed coverage pairs
+support it; a quantization-aware balanced-pair check handles 50% coverage.
+The foreground/background luminance contrast maps coverage variance to HDR
+variance. Rejected history uses current-frame samples only. The estimator
+is local and approximate, not an exact noise/lighting decomposition.
+The statistics target stores (HDR variance, coverage variance, normalized
+variance, valid count). The existing VGSF 8x8 classifier consumes normalized
+variance. Camera spatial filtering uses the same B-spline, normal and
+variance weighting helpers as scalar shadow filtering, with geometry and
+coverage checks for both layers and a per-pixel early out. Zero to five
+iterations use existing settings; only the raw HDR input is copied to
+history. Debug readbacks: dither resolved HDR, dither paired raw luminance,
+dither variance stats, dither tile budget. No GI, SSR, AO or froxel producer
+adapter is implied by the shared math. HDR variance is scalar luminance,
+not full RGB covariance. Spatial filtering runs in fullscreen render passes;
+indirect compaction for camera filtering is a later optimization.

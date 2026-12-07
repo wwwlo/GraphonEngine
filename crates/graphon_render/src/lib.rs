@@ -382,6 +382,10 @@ mod tests {
                 "dither_camera.wgsl",
                 include_str!("../../../shaders/dither_camera.wgsl"),
             ),
+            (
+                "dither_spatial.wgsl",
+                include_str!("../../../shaders/dither_spatial.wgsl"),
+            ),
             ("ssr.wgsl", include_str!("../../../shaders/ssr.wgsl")),
             (
                 "ssr_accumulate.wgsl",

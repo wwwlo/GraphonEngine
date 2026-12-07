@@ -47,6 +47,7 @@ use bgl_specs::*;
 
 pub(crate) mod decal_graph;
 mod depth_bounds;
+mod dither_spatial;
 pub mod directional_sh;
 mod directional_sh_apply;
 pub mod directional_sh_spatial;
@@ -165,6 +166,10 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
     (
         "gi_sh_sampling.wgsl",
         include_str!("../../../shaders/gi_sh_sampling.wgsl"),
+    ),
+    (
+        "denoise_common.wgsl",
+        include_str!("../../../shaders/denoise_common.wgsl"),
     ),
     (
         "shading.wgsl",

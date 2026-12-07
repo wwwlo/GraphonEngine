@@ -1,5 +1,6 @@
 // Camera coverage resolve. History is always the previous raw HDR frame.
 #import "common.wgsl"
+#import "denoise_common.wgsl"
 @group(1) @binding(0) var current_hdr: texture_2d<f32>;
 @group(1) @binding(1) var previous_raw: texture_2d<f32>;
 @group(1) @binding(2) var current_mask: texture_2d<u32>;
@@ -43,7 +44,8 @@ fn inside(uv: vec2f) -> bool {
 }
 struct ResolveOut {
     @location(0) color: vec4f,
-    @location(1) diagnostics: vec4f, // variance, confidence, reactive, coverage
+    @location(1) diagnostics: vec4f, // coverage variance, confidence, reactive, coverage
+    @location(2) pair: vec4f, // current/previous raw luminance, binary decisions
 }
 
 @fragment
@@ -57,7 +59,10 @@ fn fs_dither_camera(in: VsOut) -> ResolveOut {
     let a = coverage(f);
     var out: ResolveOut;
     out.color = cur;
-    out.diagnostics = vec4f(a * (1.0-a), 0.0, 1.0, a);
+    let luma = clamp(denoise_luma(cur.rgb),0.0,65504.0);
+    let covered = f32(visible_front(f));
+    out.pair = vec4f(luma,luma,covered,covered);
+    out.diagnostics = vec4f(denoise_coverage_variance(a,false), 0.0, 1.0, a);
     if frame.dither.w < 0.5 { return out; }
     let fd = textureLoad(front_depth, p, 0);
     let fc = previous_clip(uv, fd);
@@ -104,6 +109,7 @@ fn fs_dither_camera(in: VsOut) -> ResolveOut {
     let luminance = max(dot(max(cur.rgb,old.rgb),vec3f(0.2126,0.7152,0.0722)),0.01);
     if !flipped && abs(delta) > max(0.05,0.35*luminance) { return out; }
     out.color = vec4f((cur.rgb+old.rgb)*0.5,cur.a);
-    out.diagnostics = vec4f(min(delta*delta*0.25,65504.0),1.0,0.0,a);
+    out.pair = vec4f(luma,clamp(denoise_luma(old.rgb),0.0,65504.0),covered,f32(prev_take_front));
+    out.diagnostics = vec4f(denoise_coverage_variance(a,true),1.0,0.0,a);
     return out;
 }

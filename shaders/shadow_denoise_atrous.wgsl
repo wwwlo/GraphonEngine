@@ -1,5 +1,6 @@
 // 5x5 à-trous B-spline, increasing stride; separate variance propagation.
 #import "common.wgsl"
+#import "denoise_common.wgsl"
 
 struct FilterParams {
     stride: u32,
@@ -16,8 +17,6 @@ struct FilterParams {
 @group(1) @binding(5) var tile_budgets: texture_2d<u32>;
 
 var<workgroup> filter_tile: bool;
-
-const KERNEL: array<f32, 5> = array<f32, 5>(1.0, 4.0, 6.0, 4.0, 1.0);
 
 fn signal(p: vec2i, g: vec4u) -> vec2f {
     let value = textureLoad(source, p, 0);
@@ -83,12 +82,10 @@ fn filter_pixel(gid: vec3u) {
                     * exp(-0.5 * tap_distance * tap_distance / max(radius * radius, 0.25));
             }
             let value = signal(q, other);
-            let sigma = sqrt(max(center.y + value.y, 0.0));
-            let phi = 0.015 + params.phi_visibility * sigma;
-            let w_visibility = exp(-abs(center.x - value.x) / phi);
+            let w_visibility = denoise_signal_weight(center.x - value.x, center.y + value.y, params.phi_visibility, 0.015);
             let w_depth = exp(-plane_distance / depth_scale);
-            let w_normal = pow(clamp(agreement, 0.0, 1.0), params.normal_power);
-            let w = KERNEL[u32(x + 2)] * KERNEL[u32(y + 2)] * w_visibility * w_depth * w_normal * penumbra_weight;
+            let w_normal = denoise_normal_weight(agreement, params.normal_power);
+            let w = denoise_kernel(x,y) * w_visibility * w_depth * w_normal * penumbra_weight;
             sum += w * value.x;
             sum_variance += w * w * max(value.y, 0.0);
             weight_sum += w;

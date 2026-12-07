@@ -2,6 +2,7 @@
 // temporal statistics and variance/penumbra-guided a-trous filtering.
 #import "common.wgsl"
 #import "contact_sampling.wgsl"
+#import "denoise_common.wgsl"
 
 @group(0) @binding(1) var<uniform> cv_lights: array<PointLight, 32>;
 @group(1) @binding(0) var cv_depth: texture_depth_2d;
@@ -216,7 +217,6 @@ fn cv_filter_pixel(gid: vec3u) {
     let n=oct_decode(unpack2x16unorm(g.y));
     let z=bitcast<f32>(g.x);
     let world=world_pos(uv,z);
-    let kernel=array<f32,5>(1.0,4.0,6.0,4.0,1.0);
     var sum=center.x*36.0;
     var variance=center.y*36.0*36.0;
     var weight=36.0;
@@ -239,7 +239,7 @@ fn cv_filter_pixel(gid: vec3u) {
                 if guided && length(vec2f(delta))>min(radius,cv_penumbra(ng,quv,dims))+0.5 { continue; }
                 let s=cv_signal(q,i32(k),ng);
                 let sigma=max(0.02,sqrt(max(center.y+s.y,0.0))*bitcast<f32>(cv_iteration.z));
-                var w=kernel[u32(x+2)]*kernel[u32(y+2)]*pow(max(angle,0.0),bitcast<f32>(cv_iteration.w))*exp(-plane/tolerance-abs(s.x-center.x)/sigma);
+                var w=denoise_kernel(x,y)*denoise_normal_weight(angle,bitcast<f32>(cv_iteration.w))*exp(-plane/tolerance-abs(s.x-center.x)/sigma);
                 if guided { w*=exp(-abs(contact_hit_distance(g.w)-contact_hit_distance(ng.w))/max(0.02,contact_hit_distance(g.w)*0.25)); }
                 sum+=s.x*w; variance+=s.y*w*w; weight+=w;
                 break;

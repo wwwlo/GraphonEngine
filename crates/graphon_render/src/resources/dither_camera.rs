@@ -1,6 +1,8 @@
 //! Opt-in nonrecursive camera resolve and two-layer geometry replay.
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
 use super::*;
+use super::dither_spatial::DitherSpatial;
+use crate::snapshot::ShadowDenoiserSettings;
 use crate::passes::gbuffer::{self, NormalsMode};
 use wgpu::{Color, LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, StoreOp};
 
@@ -38,6 +40,8 @@ pub(crate) struct DitherCamera {
     scratch: [Target; 4],
     raw: Target,
     diagnostics: Target,
+    spatial: DitherSpatial,
+    settings: ShadowDenoiserSettings,
     pub guide_uniforms: [Buffer; 2],
     guide_groups: Option<[BindGroup; 2]>,
     resolve_layout: BindGroupLayout,
@@ -49,7 +53,7 @@ pub(crate) struct DitherCamera {
 }
 
 impl DitherCamera {
-    fn new(device: &Device, resources: &FrameResources, normals: NormalsMode) -> Self {
+    fn new(device: &Device, resources: &FrameResources, normals: NormalsMode, settings: ShadowDenoiserSettings) -> Self {
         let size = resources.rt.size;
         let formats = gbuffer::gbuffer_formats(normals);
         let hdr = gbuffer::light_buffer_format();
@@ -151,7 +155,7 @@ impl DitherCamera {
             fragment: Some(FragmentState {
                 module: &module,
                 entry_point: Some("fs_dither_camera"),
-                targets: &[target(hdr), target(TextureFormat::Rgba16Float)],
+                targets: &[target(hdr), target(TextureFormat::Rgba16Float), target(TextureFormat::Rgba16Float)],
                 compilation_options: Default::default(),
             }),
             primitive: PrimitiveState::default(),
@@ -160,12 +164,15 @@ impl DitherCamera {
             multiview_mask: None,
             cache: None,
         });
+        let spatial = DitherSpatial::new(device, &frame_layout, size, hdr, settings);
         Self {
             size,
             layers,
             scratch,
             raw,
             diagnostics,
+            spatial,
+            settings,
             guide_uniforms,
             guide_groups: None,
             resolve_layout,
@@ -182,6 +189,7 @@ impl DitherCamera {
         device: &Device,
         normals: NormalsMode,
         active: bool,
+        settings: ShadowDenoiserSettings,
         frame: u64,
         reset: bool,
     ) {
@@ -189,11 +197,13 @@ impl DitherCamera {
             resources.rt.dither_camera = None;
             return;
         }
+        let settings = settings.sanitized();
         let mut state = resources
             .rt
             .dither_camera
             .take()
-            .unwrap_or_else(|| Self::new(device, resources, normals));
+            .filter(|state| state.settings == settings)
+            .unwrap_or_else(|| Self::new(device, resources, normals, settings));
         state.history_valid = !reset
             && state
                 .last_frame
@@ -255,6 +265,9 @@ impl DitherCamera {
             layout: &state.resolve_layout,
             entries: &entries,
         }));
+        state.spatial.bind(device, &state.diagnostics.1,
+            [&front.mask.1,&front.depth.1,&front.normal.1,&back.mask.1,&back.depth.1],
+            &rt.mask);
         resources.rt.dither_camera = Some(state);
     }
 
@@ -295,7 +308,7 @@ impl DitherCamera {
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("strict two-frame camera resolve"),
-                color_attachments: &[attachment(out), attachment(&self.diagnostics.1)],
+                color_attachments: &[attachment(&self.spatial.resolved.1), attachment(&self.diagnostics.1), attachment(&self.spatial.pair.1)],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
@@ -310,6 +323,7 @@ impl DitherCamera {
             );
             pass.draw(0..3, 0..1);
         }
+        self.spatial.run(encoder, &self.frame_group, out);
         // Crucially, copy the input, never the resolved TAA output.
         let (source, _, _) = rt.readback_source("fogged").expect("raw HDR source");
         encoder.copy_texture_to_texture(
@@ -337,7 +351,7 @@ impl DitherCamera {
             "dither background depth" => &back.depth,
             "dither raw history" => &self.raw,
             "dither diagnostics" => &self.diagnostics,
-            _ => return None,
+            _ => return self.spatial.readback_source(label),
         };
         Some((target.0.clone(), target.0.format(), self.size))
     }

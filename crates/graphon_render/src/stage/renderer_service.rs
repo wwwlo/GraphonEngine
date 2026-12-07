@@ -1764,6 +1764,7 @@ impl Renderer {
             device,
             snapshot.normals_mode,
             dither_active,
+            snapshot.shadows.denoiser,
             self.frame_index,
             self.prev_view_proj.is_none()
                 || self.prev_cam_near != Some(snapshot.camera.near)

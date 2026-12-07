@@ -1160,3 +1160,8 @@ GBuffer draw; within `taa`, the strict camera resolve reads raw HDR history,
 layer geometry and current color, writes the existing TAA target, and copies
 raw HDR for the next frame. The stage ordering is unchanged. See
 [SHADOW_DENOISER.md](SHADOW_DENOISER.md) for mode semantics.
+
+The camera strict resolve now emits transient paired luminance/coverage and
+HDR. A geometry-gated variance estimator, shared VGSF tile classifier and
+0–5 adaptive HDR a-trous passes run inside the TAA stage. The previous raw
+HDR copy remains independent of the filtered output.

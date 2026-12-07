@@ -197,6 +197,7 @@ fn strict_camera_smoke(
     snapshot: &mut graphon_render::snapshot::RenderSnapshot,
 ) {
     let hdr = wgpu::TextureFormat::Rgba16Float;
+    snapshot.shadows.denoiser.spatial = false;
     let mut previous = Vec::new();
     let mut paired_holes = 0usize;
     for frame in 0..5 {
@@ -254,6 +255,31 @@ fn strict_camera_smoke(
         "strict camera must resolve discarded foreground"
     );
     println!("Strict camera: {paired_holes} paired foreground holes; raw copy, reset and two-frame mean OK");
+    snapshot.shadows.denoiser.spatial = true;
+    snapshot.shadows.denoiser.atrous_iterations = 2;
+    snapshot.shadows.denoiser.adaptive_tiles = true;
+    snapshot.reset_history = true;
+    let mut changed = 0usize;
+    for _ in 0..3 {
+        let parity = renderer.frame_index() & 1;
+        queue.submit([renderer.render(device, queue, snapshot, view, (WIDTH, HEIGHT), false)]);
+        let read = |label| read_camera_target(device, queue, renderer, label, hdr, 8);
+        assert_eq!(read("fogged"), read("dither raw history"));
+        let input = read("dither resolved HDR");
+        let filtered = read(if parity == 0 { "taa b" } else { "taa a" });
+        let stats = read("dither variance stats");
+        for (i, stat) in stats.chunks_exact(8).enumerate() {
+            let variance = half_value(u16::from_le_bytes(stat[..2].try_into().unwrap()));
+            assert!(variance.is_finite() && variance >= 0.0);
+            let start = i*8;
+            let differs = input[start..start+6] != filtered[start..start+6];
+            if stat[6..8] == [0,0] { assert!(!differs, "opaque or invalid guide modified"); }
+            changed += usize::from(differs);
+        }
+        snapshot.reset_history = false;
+    }
+    assert!(changed > 100, "spatial filter never changed coverage pixels");
+    println!("Dither spatial: {changed} filtered pixels; raw history and non-coverage isolation OK");
 }
 
 fn save_png(path: &Path, rgba: &[u8]) {
