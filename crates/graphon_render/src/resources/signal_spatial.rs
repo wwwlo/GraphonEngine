@@ -5,9 +5,12 @@ use super::shadow_denoiser::{params_buffer, sampled, storage, uniform};
 use super::*;
 use crate::snapshot::{RenderSnapshot, ShadowDenoiserSettings};
 use crate::stage::ComputeEncoder;
-use wgpu::{Color, LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, StoreOp};
+use wgpu::{CommandEncoder, ComputePassDescriptor, Color, LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, StoreOp};
 
 type Target = (Texture, TextureView);
+fn binding(binding: u32, resource: BindingResource<'_>) -> BindGroupEntry<'_> {
+    BindGroupEntry { binding, resource }
+}
 const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 const AO: u32 = 0;
 const GI: u32 = 1;
@@ -75,7 +78,7 @@ impl SignalSpatial {
         filter_entries.push(sampled(8,uint));
         let filter_layout=layout("signal filter", &filter_entries);
         let classify_layout=layout("signal classify", &[sampled(0,float),uniform(5),storage(7,TextureFormat::R32Uint)]);
-        let make_compute = |entry, layout: &BindGroupLayout, uses_frame| device.create_compute_pipeline(
+        let make_compute = |entry, layout: &BindGroupLayout, uses_frame: bool| device.create_compute_pipeline(
             &ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&pipeline_layout(device, &[uses_frame.then_some(&resources.bgl_frame_compute),Some(layout)])),
@@ -85,7 +88,6 @@ impl SignalSpatial {
             &BindGroupDescriptor {label: Some("signal atrous group"),layout,entries});
         let params=|stride|params_buffer(device,[stride | if settings.adaptive_tiles {256} else {0},
             mode,settings.variance_sensitivity.to_bits(),settings.normal_sharpness.to_bits()]);
-        let binding=|binding,resource|BindGroupEntry{binding,resource};
         let guide_group=|layout:&BindGroupLayout,input:&TextureView,dest:&TextureView,stride:u32,filter:bool| {
             let params=params(stride);
             let mut entries=vec![
@@ -93,7 +95,7 @@ impl SignalSpatial {
                 binding(1,BindingResource::TextureView(if mode==AO {&rt.depth_merged} else {&rt.depth})),
                 binding(2,BindingResource::TextureView(&rt.gbuffer1)),
                 binding(3,BindingResource::TextureView(&rt.mask)),
-                binding(4,BindingResource::TextureView(&rt.gbuffer0)),
+                binding(4,BindingResource::TextureView(if mode==AO {&rt.gbuffer1} else {&rt.gbuffer0})),
                 binding(5,params.as_entire_binding()),
                 binding(6,BindingResource::TextureView(dest)),
             ];
