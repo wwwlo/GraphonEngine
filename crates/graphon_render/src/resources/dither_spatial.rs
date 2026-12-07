@@ -1,7 +1,7 @@
 //! Camera adapter for the shared variance-guided spatial filter.
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
-use super::shadow_denoiser::{params_buffer, sampled, uniform};
-use super::shadow_tiles::{array_view, ShadowTiles};
+use super::shadow_denoiser::{params_buffer, sampled, storage, uniform};
+use super::shadow_tiles::{array_view, list_entry, ShadowTiles};
 use super::*;
 use crate::snapshot::ShadowDenoiserSettings;
 use wgpu::{Color, LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, StoreOp};
@@ -28,6 +28,14 @@ pub(super) struct DitherSpatial {
     output_pipeline: RenderPipeline,
     params: Vec<Buffer>,
     groups: Vec<BindGroup>,
+    sparse: Option<SparseFilters>,
+}
+
+struct SparseFilters {
+    hdr: ComputePipeline,
+    coverage: ComputePipeline,
+    hdr_groups: Vec<BindGroup>,
+    coverage_groups: Vec<BindGroup>,
 }
 
 impl DitherSpatial {
@@ -48,12 +56,24 @@ impl DitherSpatial {
         } else {
             0
         };
-        let scratch = (0..iterations.min(2))
-            .map(|_| target("dither atrous scratch", FORMAT))
+        let use_sparse = settings.adaptive_tiles
+            && iterations > 0
+            && std::env::var("GRAPHON_DITHER_DENSE_REFERENCE").as_deref() != Ok("1");
+        let scratch_target = |label| {
+            rt_texture(
+                device,
+                label,
+                FORMAT,
+                size,
+                TextureUsages::COPY_SRC | TextureUsages::COPY_DST | TextureUsages::STORAGE_BINDING,
+            )
+        };
+        let scratch: Vec<_> = (0..iterations.min(2))
+            .map(|_| scratch_target("dither atrous scratch"))
             .collect();
         let coverage_seed = target("dither coverage resolved", FORMAT);
-        let coverage_scratch = (0..iterations.min(2))
-            .map(|_| target("dither coverage scratch", FORMAT))
+        let coverage_scratch: Vec<_> = (0..iterations.min(2))
+            .map(|_| scratch_target("dither coverage scratch"))
             .collect();
         let coverage_arrays = [array_view(&coverage_seed.0), array_view(&coverage_seed.0)];
         let coverage_tiles = ShadowTiles::new(
@@ -87,16 +107,16 @@ impl DitherSpatial {
             .into_iter()
             .enumerate()
             .map(|(i, ty)| BindGroupLayoutEntry {
-                visibility: ShaderStages::FRAGMENT,
+                visibility: ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
                 ..sampled(i as u32, ty)
             })
             .collect();
         entries.push(BindGroupLayoutEntry {
-            visibility: ShaderStages::FRAGMENT,
+            visibility: ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
             ..uniform(10)
         });
         entries.push(BindGroupLayoutEntry {
-            visibility: ShaderStages::FRAGMENT,
+            visibility: ShaderStages::FRAGMENT | ShaderStages::COMPUTE,
             ..sampled(11, uint)
         });
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -135,6 +155,49 @@ impl DitherSpatial {
         let output_pipeline = make_pipeline("fs_output", hdr);
         let coverage_seed_pipeline = make_pipeline("fs_coverage_seed", FORMAT);
         let coverage_filter_pipeline = make_pipeline("fs_coverage_atrous", FORMAT);
+        let sparse = use_sparse.then(|| {
+            let sparse_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("dither sparse outputs"),
+                entries: &[storage(0, FORMAT), list_entry(1, true)],
+            });
+            let pipeline = |entry| {
+                device.create_compute_pipeline(&ComputePipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&pipeline_layout(
+                        device,
+                        &[Some(frame), Some(&layout), Some(&sparse_layout)],
+                    )),
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            };
+            let groups = |targets: &[Target], tiles: &ShadowTiles| {
+                targets.iter().map(|target| {
+                    device.create_bind_group(&BindGroupDescriptor {
+                        label: Some("dither sparse output"),
+                        layout: &sparse_layout,
+                        entries: &[
+                            BindGroupEntry {
+                                binding: 0,
+                                resource: BindingResource::TextureView(&target.1),
+                            },
+                            BindGroupEntry {
+                                binding: 1,
+                                resource: tiles.list(0).as_entire_binding(),
+                            },
+                        ],
+                    })
+                }).collect()
+            };
+            SparseFilters {
+                hdr: pipeline("cs_hdr_sparse"),
+                coverage: pipeline("cs_coverage_sparse"),
+                hdr_groups: groups(&scratch, &tiles),
+                coverage_groups: groups(&coverage_scratch, &coverage_tiles),
+            }
+        });
         let coverage_params = (0..=iterations)
             .map(|i| {
                 params_buffer(
@@ -154,7 +217,8 @@ impl DitherSpatial {
                 params_buffer(
                     device,
                     [
-                        1u32 << i.saturating_sub(1),
+                        (1u32 << i.saturating_sub(1))
+                            | if settings.adaptive_tiles { 256 } else { 0 },
                         u32::from(i == 1),
                         settings.variance_sensitivity.to_bits(),
                         settings.normal_sharpness.to_bits(),
@@ -181,6 +245,7 @@ impl DitherSpatial {
             output_pipeline,
             params,
             groups: Vec::new(),
+            sparse,
         }
     }
 
@@ -285,13 +350,23 @@ impl DitherSpatial {
         if iterations > 0 {
             self.tiles.classify(encoder, 0, None);
             for i in 0..iterations {
-                self.draw(
-                    encoder,
-                    frame,
-                    i + 1,
-                    &self.filter_pipeline,
-                    &self.scratch[i % 2].1,
-                );
+                // The first pass initializes the HDR variance lane even
+                // for inactive tiles. Later passes can copy that lane intact.
+                if let Some(sparse) = self.sparse.as_ref().filter(|_| i > 0) {
+                    Self::dispatch_sparse(
+                        encoder, frame, &self.groups[i + 1], &sparse.hdr,
+                        &sparse.hdr_groups[i % 2], &self.tiles, i,
+                        &self.scratch[(i - 1) % 2].0, &self.scratch[i % 2].0,
+                    );
+                } else {
+                    self.draw(
+                        encoder,
+                        frame,
+                        i + 1,
+                        &self.filter_pipeline,
+                        &self.scratch[i % 2].1,
+                    );
+                }
             }
         }
         self.draw(encoder, frame, iterations + 1, &self.output_pipeline, out);
@@ -305,15 +380,58 @@ impl DitherSpatial {
         if iterations > 0 {
             self.coverage_tiles.classify(encoder, 0, None);
             for i in 0..iterations {
-                Self::draw_group(
-                    encoder,
-                    frame,
-                    &self.coverage_groups[i + 1],
-                    &self.coverage_filter_pipeline,
-                    &self.coverage_scratch[i % 2].1,
-                );
+                if let Some(sparse) = &self.sparse {
+                    let source = if i == 0 {
+                        &self.coverage_seed.0
+                    } else {
+                        &self.coverage_scratch[(i - 1) % 2].0
+                    };
+                    Self::dispatch_sparse(
+                        encoder, frame, &self.coverage_groups[i + 1], &sparse.coverage,
+                        &sparse.coverage_groups[i % 2], &self.coverage_tiles, i,
+                        source, &self.coverage_scratch[i % 2].0,
+                    );
+                } else {
+                    Self::draw_group(
+                        encoder,
+                        frame,
+                        &self.coverage_groups[i + 1],
+                        &self.coverage_filter_pipeline,
+                        &self.coverage_scratch[i % 2].1,
+                    );
+                }
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_sparse(
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &BindGroup,
+        inputs: &BindGroup,
+        pipeline: &ComputePipeline,
+        output: &BindGroup,
+        tiles: &ShadowTiles,
+        iteration: usize,
+        source: &Texture,
+        destination: &Texture,
+    ) {
+        tiles.compact(encoder, iteration, None, None);
+        // Preserve every inactive pixel, including partially filled edge tiles.
+        encoder.copy_texture_to_texture(
+            source.as_image_copy(),
+            destination.as_image_copy(),
+            source.size(),
+        );
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("dither sparse atrous"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, frame, &[]);
+        pass.set_bind_group(1, inputs, &[]);
+        pass.set_bind_group(2, output, &[]);
+        pass.dispatch_workgroups_indirect(tiles.args(iteration), 0);
     }
 
     fn draw(

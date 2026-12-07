@@ -260,7 +260,7 @@ fn strict_camera_smoke(
     snapshot.shadows.denoiser.adaptive_tiles = true;
     snapshot.reset_history = true;
     let mut changed = 0usize;
-    for _ in 0..3 {
+    for frame in 0..3 {
         let parity = renderer.frame_index() & 1;
         queue.submit([renderer.render(device, queue, snapshot, view, (WIDTH, HEIGHT), false)]);
         let read = |label| read_camera_target(device, queue, renderer, label, hdr, 8);
@@ -268,6 +268,25 @@ fn strict_camera_smoke(
         let input = read("dither resolved HDR");
         let filtered = read(if parity == 0 { "taa b" } else { "taa a" });
         let stats = read("dither variance stats");
+        let coverage = read("dither coverage filtered");
+        let fingerprint = |bytes: &[u8]| {
+            bytes.iter().fold(0xcbf29ce484222325u64, |hash, byte| {
+                (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+            })
+        };
+        println!(
+            "DITHER_AB frame={frame} hdr={:016x} coverage={:016x}",
+            fingerprint(&filtered),
+            fingerprint(&coverage)
+        );
+        for pixel in coverage.chunks_exact(8) {
+            let lane = |i: usize| {
+                half_value(u16::from_le_bytes(pixel[i * 2..i * 2 + 2].try_into().unwrap()))
+            };
+            assert!((0.0..=1.0).contains(&lane(0)));
+            assert!((0.0..=0.25).contains(&lane(2)));
+            assert!((0.0..=2.0).contains(&lane(3)));
+        }
         for (i, stat) in stats.chunks_exact(8).enumerate() {
             let variance = half_value(u16::from_le_bytes(stat[..2].try_into().unwrap()));
             assert!(variance.is_finite() && variance >= 0.0);

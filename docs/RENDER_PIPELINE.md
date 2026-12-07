@@ -1170,3 +1170,10 @@ Stage 7: strict camera mode assigns temporal ownership to the camera resolve.
 Upstream built-in shadow, GI, SSR, fog and PT color histories are bypassed;
 spatial denoising remains available. Auto exposure uses the current resolved
 image. The legacy policies return when strict mode is disabled.
+
+Stage 9: adaptive camera coverage and subsequent HDR spatial iterations use
+GPU compacted tile lists with indirect compute dispatch. The first HDR pass
+initializes the variance lane fullscreen. Each sparse destination starts
+as a copy of the preceding spatial result, so inactive pixels are defined.
+All passes remain on the existing graphics encoder; raw history ownership
+and stage ordering are unchanged.

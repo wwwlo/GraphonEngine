@@ -15,6 +15,8 @@
 @group(1) @binding(9) var tile_budget: texture_2d<u32>;
 @group(1) @binding(10) var<uniform> config: vec4u; // stride, first, sensitivity bits, normal power bits
 @group(1) @binding(11) var actual_mask: texture_2d<u32>;
+@group(2) @binding(0) var sparse_output: texture_storage_2d<rgba16float, write>;
+@group(2) @binding(1) var<storage, read> active_tiles: array<u32>;
 
 const GUIDE_MASK: u32=0xc1fffffeu;
 fn valid_pixel(p: vec2i,dims: vec2i) -> bool {
@@ -136,26 +138,31 @@ fn filter_sample(p: vec2i) -> vec4f {
 }
 @fragment
 fn fs_atrous(in: VsOut) -> @location(0) vec4f {
-    let p=vec2i(in.pos.xy);
+    return filter_hdr(vec2i(in.pos.xy), false);
+}
+fn filter_hdr(p: vec2i, compacted: bool) -> vec4f {
     let dims=vec2i(textureDimensions(source));
     let center=filter_sample(p);
     let g=load_guide(p,dims);
     if !guide_valid(p,g) {return center;}
     let tile=p/8;
-    let stride=i32(config.x);
+    let stride=i32(config.x&255u);
+    let adaptive=(config.x&256u)!=0u;
     // Include the support halo, as in the scalar VGSF classifier.
     let halo=(2*stride+7)/8;
     let td=vec2i(textureDimensions(tile_budget));
-    var filter_needed=false;
+    var filter_needed=!adaptive || compacted;
+    if adaptive && !compacted {
     for(var y=-halo;y<=halo;y++){
         for(var x=-halo;x<=halo;x++){
             let q=tile+vec2i(x,y);
-            if valid_pixel(q,td) && (1u<<textureLoad(tile_budget,q,0).x)>config.x {filter_needed=true;break;}
+            if valid_pixel(q,td) && (1u<<textureLoad(tile_budget,q,0).x)>u32(stride) {filter_needed=true;break;}
         }
         if filter_needed {break;}
     }
+    }
     let level=max(abs(denoise_luma(center.rgb)),0.05);
-    if !filter_needed || denoise_budget(center.a/(level*level))==0u {return center;}
+    if adaptive && (!filter_needed || denoise_budget(center.a/(level*level))==0u) {return center;}
     var total=36.0;
     var rgb=center.rgb*total;
     var variance=center.a*total*total;
@@ -201,7 +208,9 @@ fn fs_coverage_seed(in:VsOut)->@location(0) vec4f {
 }
 @fragment
 fn fs_coverage_atrous(in:VsOut)->@location(0) vec4f {
-    let p=vec2i(in.pos.xy);
+    return filter_coverage(vec2i(in.pos.xy));
+}
+fn filter_coverage(p: vec2i) -> vec4f {
     let dims=vec2i(textureDimensions(source));
     let center=textureLoad(source,p,0);
     let g=load_guide(p,dims);
@@ -226,4 +235,27 @@ fn fs_coverage_atrous(in:VsOut)->@location(0) vec4f {
         }
     }
     return vec4f(clamp(value/total,0.0,1.0),center.y,clamp(variance/(total*total),0.0,0.25),center.w);
+}
+
+ // The shared ShadowTiles list has a four-word header and four words per
+ // active tile. The indirect grid is at most 256 groups wide.
+fn sparse_pixel(group: vec3u, local: vec3u) -> vec2i {
+    let index=group.x+256u*group.y;
+    if index>=active_tiles[0] {return vec2i(-1);}
+    let offset=4u+4u*index;
+    return vec2i(vec2u(active_tiles[offset],active_tiles[offset+1u])*8u+local.xy);
+}
+@compute @workgroup_size(8,8)
+fn cs_hdr_sparse(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) local: vec3u) {
+    let p=sparse_pixel(group,local);
+    if valid_pixel(p,vec2i(textureDimensions(source))) {
+        textureStore(sparse_output,p,filter_hdr(p,true));
+    }
+}
+@compute @workgroup_size(8,8)
+fn cs_coverage_sparse(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) local: vec3u) {
+    let p=sparse_pixel(group,local);
+    if valid_pixel(p,vec2i(textureDimensions(source))) {
+        textureStore(sparse_output,p,filter_coverage(p));
+    }
 }

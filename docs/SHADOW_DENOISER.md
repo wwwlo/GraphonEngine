@@ -514,8 +514,9 @@ iterations use existing settings; only the raw HDR input is copied to
 history. Debug readbacks: dither resolved HDR, dither paired raw luminance,
 dither variance stats, dither tile budget. The producer adapters described below extend this shared math to GI, SSR,
 GTAO and froxel fog. HDR variance is scalar luminance,
-not full RGB covariance. Spatial filtering runs in fullscreen render passes;
-indirect compaction for camera filtering is a later optimization.
+not full RGB covariance. Camera HDR first-pass variance initialization remains fullscreen; later HDR
+and all coverage iterations can use GPU compacted 8x8 tiles and indirect
+compute dispatch. Adaptive-off uses the dense path without variance early-out.
 
 Strict CSM/local and contact visibility now also estimate covariance from
 geometry-validated raw pairs; fewer than four valid taps fall back to the
@@ -582,3 +583,24 @@ the late buffer. The original additive Dither node stays unchanged.
 Post noise uses a fixed phase because it runs after camera reconstruction.
 Volume graphs can use both noise nodes; independent denoising of arbitrary
 Shader Graph Volume radiance and extinction is not provided.
+
+## Stages 9–10 — adaptive GPU dispatch and validation
+
+The camera uses the shared VGSF compact tile list and indirect grid for
+coverage and HDR iterations after the first HDR pass. Inactive pixels are
+copied from the previous spatial source, not from temporal history. The HDR
+first pass initializes variance for every pixel. Compact lists include the
+kernel halo, and partial edge workgroups are bounds-checked. Dense mode
+remains available via Adaptive Tiles off; GRAPHON_DITHER_DENSE_REFERENCE=1
+keeps adaptive classification but uses the original fullscreen passes for
+A/B comparisons. Intermediate storage remains RGBA16F; calculations are
+FP32. No physical async camera queue or performance improvement is implied.
+
+World shadow settings expose Complementary Blue Noise, Strict Two-Frame
+Resolve and the shared filter controls even if VGSF itself is off. Camera
+history never exceeds two samples even if VGSF uses a larger history.
+
+Run scripts/validate_dithering.ps1 from the repository root for shader tests
+and camera/Shader Graph/signal/coverage GPU smoke checks, including adaptive
+dense vs sparse fingerprints. These fixtures run at their existing 720p
+resolution, not a full scene/resolution/performance matrix.

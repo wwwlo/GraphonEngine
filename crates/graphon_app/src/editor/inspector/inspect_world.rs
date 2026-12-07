@@ -618,6 +618,13 @@ fn vgsf_settings_ui(
     ui.separator();
     ui.checkbox(&mut settings.enabled, "Variance-guided Shadow Filtering")
         .on_hover_text("Заменяет legacy blur/TAA солнца; отдельная история для каждого света.");
+    ui.checkbox(&mut settings.complementary_alpha, "Complementary Blue Noise")
+        .on_hover_text("Чередует комплементарные ранги для hashed alpha.");
+    ui.add_enabled_ui(settings.complementary_alpha, |ui| {
+        ui.checkbox(&mut settings.camera_two_frame, "Strict Two-Frame Resolve")
+            .on_hover_text("Камера использует только текущий и предыдущий raw HDR; без рекурсивной истории.");
+    });
+    let camera_active = settings.complementary_alpha && settings.camera_two_frame;
     if settings.enabled {
         ui.label("Качество VGSF");
         ui.horizontal_wrapped(|ui| {
@@ -627,10 +634,16 @@ fn vgsf_settings_ui(
                 }
             }
         });
+    }
+    if settings.enabled || camera_active {
         ui.checkbox(&mut settings.temporal, "Временная репроекция");
         ui.add_enabled_ui(settings.temporal, |ui| {
-            ui.label("Длина истории VGSF");
-            ui.add(egui::Slider::new(&mut settings.max_history, 1..=64));
+            ui.label(if settings.enabled { "Длина истории VGSF" } else { "Кадры реконструкции" });
+            let max_history = if settings.enabled { 64 } else { 2 };
+            ui.add(egui::Slider::new(&mut settings.max_history, 1..=max_history));
+            if camera_active {
+                ui.small("Камера: не более двух raw-кадров независимо от VGSF.");
+            }
         });
         ui.checkbox(&mut settings.spatial, "À-trous фильтрация");
         ui.add_enabled_ui(settings.spatial, |ui| {
@@ -646,9 +659,13 @@ fn vgsf_settings_ui(
                 &mut settings.normal_sharpness,
                 1.0..=128.0,
             ));
-            ui.checkbox(&mut settings.penumbra_aware, "Учитывать полутень");
+            if settings.enabled {
+                ui.checkbox(&mut settings.penumbra_aware, "Учитывать полутень");
+            }
             ui.checkbox(&mut settings.adaptive_tiles, "Адаптивные тайлы");
         });
+    }
+    if settings.enabled {
         ui.checkbox(&mut settings.local_shadows, "Point / Spot VGSF");
         ui.add_enabled_ui(settings.local_shadows, |ui| {
             ui.label("Разрешение локальных теней");
