@@ -50,7 +50,8 @@ pub use model::{
 };
 pub use nodes::core_registry;
 pub use registry::{
-    BgNodeCategory, BgNodeDef, BgNodeRegistry, BgSchedule, BgSignatureResolver, NoSignatures,
+    BgNodeAccess, BgNodeCategory, BgNodeDef, BgNodeRegistry, BgSchedule, BgSignatureResolver,
+    NoSignatures,
 };
 pub use runtime::{
     format_bg_value, BgBreakpoint, BgDebugSnapshot, BgDebugger, BgFiredInfo, BgHalt,
