@@ -857,9 +857,10 @@ impl Renderer {
             && self.resources.probe_capture_slot < 0;
         let camera_frustum = camera_cull
             .then(|| crate::passes::cull::Frustum::from_view_proj(snapshot.camera.view_proj));
-        // Unknown graph displacement, raw WGSL and independent pass-chain
-        // geometry cannot be safely bounded by the base mesh. Apply the
-        // same eligibility to legacy and two-phase culling.
+        // Static generated graphs can use the base-mesh sphere. Vertex
+        // deformation becomes eligible only when the RT deformation arena
+        // produced a current-frame GPU bound for this exact instance. Raw WGSL
+        // and independent pass-chain geometry remain conservative fail-open.
         let safe_graphs: std::collections::HashSet<_> = snapshot
             .surface_graphs
             .iter()
@@ -878,22 +879,31 @@ impl Renderer {
                 )
             })
             .collect();
+        let gpu_bounds = if two_phase {
+            self.ray_scene.occlusion_gpu_bounds_mask(snapshot)
+        } else {
+            Vec::new()
+        };
         let eligibility: Vec<u32> = snapshot
             .instances
             .iter()
             .take(MAX_INSTANCES)
             .enumerate()
             .map(|(i, inst)| {
-                let safe =
-                    self.frame_bounds.get(i).is_some_and(|bounds| {
-                        bounds.iter().all(|v| v.is_finite()) && bounds[3] >= 0.0
-                    }) && inst.material.base_pass
-                        && material_pipeline_of
-                            .get(&inst.material.material_asset)
-                            .is_none_or(|&mpi| snapshot.material_pipelines[mpi].passes.is_empty())
-                        && (inst.material.shader == 0
-                            || safe_graphs
-                                .contains(&(inst.material.shader, inst.material.sg_statics_key)));
+                let gpu_bound = gpu_bounds.get(i).copied().unwrap_or(false);
+                let cpu_bound = self.frame_bounds.get(i).is_some_and(|bounds| {
+                    bounds.iter().all(|v| v.is_finite()) && bounds[3] >= 0.0
+                });
+                let graph_bound = inst.material.shader == 0
+                    || safe_graphs
+                        .contains(&(inst.material.shader, inst.material.sg_statics_key))
+                    || gpu_bound;
+                let safe = (cpu_bound || gpu_bound)
+                    && inst.material.base_pass
+                    && material_pipeline_of
+                        .get(&inst.material.material_asset)
+                        .is_none_or(|&mpi| snapshot.material_pipelines[mpi].passes.is_empty())
+                    && graph_bound;
                 u32::from(safe)
             })
             .collect();
