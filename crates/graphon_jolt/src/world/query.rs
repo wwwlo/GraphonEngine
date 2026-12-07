@@ -355,7 +355,14 @@ impl PhysicsSystem {
         include_sensors: bool,
     ) -> Option<ShapeCastHit> {
         self.shape_cast_filter(
-            moving, from, rotation, displacement, exclude, mask, include_sensors, None,
+            moving,
+            from,
+            rotation,
+            displacement,
+            exclude,
+            mask,
+            include_sensors,
+            None,
         )
     }
 
@@ -373,7 +380,13 @@ impl PhysicsSystem {
         mask: u16,
     ) -> Option<ShapeCastHit> {
         self.shape_cast_filter(
-            moving, from, rotation, displacement, exclude, mask, false,
+            moving,
+            from,
+            rotation,
+            displacement,
+            exclude,
+            mask,
+            false,
             Some(MotionType::Dynamic),
         )
     }

@@ -827,12 +827,15 @@ impl PhysicsWorldJolt {
         settings: &graphon_jolt::CharacterSettings,
         push_force: f32,
     ) -> (graphon_jolt::CharacterMove, Option<(u64, Vec3)>) {
-        let movement = self.move_character_ex(
-            id, pos, desired, radius, half_height, dt, settings,
-        );
-        if !dt.is_finite() || dt <= 0.0 || !push_force.is_finite()
-            || push_force <= 0.0 || !desired.is_finite() || desired.length_squared() < 1e-10
-            || radius <= 0.0 || half_height < 0.0
+        let movement = self.move_character_ex(id, pos, desired, radius, half_height, dt, settings);
+        if !dt.is_finite()
+            || dt <= 0.0
+            || !push_force.is_finite()
+            || push_force <= 0.0
+            || !desired.is_finite()
+            || desired.length_squared() < 1e-10
+            || radius <= 0.0
+            || half_height < 0.0
         {
             return (movement, None);
         }
@@ -840,10 +843,14 @@ impl PhysicsWorldJolt {
         let mask = exclude
             .and_then(|b| self.sys.body(b))
             .map_or(0xFFFF, |b| self.layer_masks[b.collision_layer as usize]);
-        let shape = Shape::Capsule { half_height, radius };
-        let Some(hit) = self.sys.shape_cast_dynamic(
-            &shape, pos, Quat::IDENTITY, desired, exclude, mask,
-        ) else {
+        let shape = Shape::Capsule {
+            half_height,
+            radius,
+        };
+        let Some(hit) =
+            self.sys
+                .shape_cast_dynamic(&shape, pos, Quat::IDENTITY, desired, exclude, mask)
+        else {
             return (movement, None);
         };
         let direction = Vec3::new(hit.normal.x, 0.0, hit.normal.z).normalize_or_zero();

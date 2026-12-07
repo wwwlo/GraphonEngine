@@ -531,7 +531,14 @@ impl ReplayWorld {
         push_force: f32,
     ) -> (crate::CharacterMove, Option<(u64, Vec3)>) {
         let (movement, pushed) = self.inner.move_character_push_ex(
-            id, pos, desired, radius, half_height, dt, settings, push_force,
+            id,
+            pos,
+            desired,
+            radius,
+            half_height,
+            dt,
+            settings,
+            push_force,
         );
         if let Some((id, impulse)) = pushed {
             self.record(Op::ApplyImpulse { id, impulse });
