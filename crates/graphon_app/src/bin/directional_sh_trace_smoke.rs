@@ -1032,9 +1032,14 @@ fn main() {
     let base = read_indirect(&renderer);
     assert!(lit_count(&base) > 1000);
     quality.directional_gi.intensity = 2.0;
-    draw(&mut renderer, &quality);
+    // The STBN atlas cycles through 64 different sample layers. Advance
+    // exactly one complete period, then compare the same per-pixel directions
+    // instead of treating adjacent frames as identical (the old hash sampler).
+    for _ in 0..64 {
+        draw(&mut renderer, &quality);
+    }
     let doubled = read_indirect(&renderer);
-    // Same time/geometry, temporal disabled, exact deterministic rays.
+    // Same time/geometry, temporal off, identical STBN phase after 64 frames.
     let error = base
         .iter()
         .zip(&doubled)
