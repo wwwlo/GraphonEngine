@@ -496,8 +496,16 @@ fn main() {
         let mut scene = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
         scene.reset_history = false;
         scene.occlusion_flags = None;
+        // Isolate visibility: procedural checker seams and SSR temporal
+        // samples can change between otherwise identical frame renders.
+        scene.ssr_enabled = false;
+        scene.ssr_temporal_enabled = false;
+        scene.fog_enabled = false;
+        scene.post.auto_exposure = 0.0;
+        scene.post.grain_intensity = 0.0;
         for inst in &mut scene.instances {
             inst.sectioned = sectioned;
+            inst.material.checker = false;
         }
         let wall = scene
             .instances
@@ -555,29 +563,58 @@ fn main() {
         // This isolates recovery from unrelated Z-prepass/legacy differences.
         scene.occlusion.frames = 10;
         queue.submit([renderer.render(
-            &device, &queue, &scene, &target_view, (WIDTH, HEIGHT), false,
+            &device,
+            &queue,
+            &scene,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
         )]);
         let all_early = capture(&device, &queue, &target, &buf);
         let reference_phase = renderer.occlusion_phase_readback(&device, &queue).unwrap();
         assert_eq!(reference_phase[1], 0);
         scene.occlusion.enabled = false;
         queue.submit([renderer.render(
-            &device, &queue, &scene, &target_view, (WIDTH, HEIGHT), false,
+            &device,
+            &queue,
+            &scene,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
         )]);
         let reference = capture(&device, &queue, &target, &buf);
         let diff = |a: &[u8], b: &[u8]| {
-            a.chunks_exact(4).zip(b.chunks_exact(4))
-                .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 2)).count()
+            a.chunks_exact(4)
+                .zip(b.chunks_exact(4))
+                .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 2))
+                .count()
         };
         let recovery_diff = diff(&recovered, &all_early);
         let off_diff = diff(&recovered, &reference);
         let prepass_diff = diff(&all_early, &reference);
-        let max_delta = recovered.iter().zip(&all_early).map(|(a,b)| a.abs_diff(*b)).max().unwrap_or(0);
+        let max_delta = recovered
+            .iter()
+            .zip(&all_early)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
         println!("two-phase sectioned={sectioned}: candidates={}, recovered={}, recovery_diff={recovery_diff}, off_diff={off_diff}, prepass_diff={prepass_diff}, max_delta={max_delta}", phase[1], phase[2]);
-        write_png(&out.join(format!("occlusion_recovered_{sectioned}.png")), &recovered);
-        write_png(&out.join(format!("occlusion_all_early_{sectioned}.png")), &all_early);
-        write_png(&out.join(format!("occlusion_reference_{sectioned}.png")), &reference);
-        assert_eq!(recovery_diff, 0, "same-frame image parity with identical prepass");
+        write_png(
+            &out.join(format!("occlusion_recovered_{sectioned}.png")),
+            &recovered,
+        );
+        write_png(
+            &out.join(format!("occlusion_all_early_{sectioned}.png")),
+            &all_early,
+        );
+        write_png(
+            &out.join(format!("occlusion_reference_{sectioned}.png")),
+            &reference,
+        );
+        assert_eq!(
+            recovery_diff, 0,
+            "same-frame image parity with identical prepass"
+        );
     }
     println!("TWO PHASE SMOKE OK");
     std::process::exit(0);
