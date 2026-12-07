@@ -567,7 +567,6 @@ impl World {
                 4096,
             ),
             nav_epoch: 1,
-            nav_scratch: Default::default(),
             nav_path_budget: 4,
             nav_paths_processed: 0,
             bg_spatial: Default::default(),
