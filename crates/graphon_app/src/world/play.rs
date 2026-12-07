@@ -2396,7 +2396,7 @@ impl World {
                 && (!is_camera || (self.camera_control_enabled && !self.sequence_owns_camera()));
             let worker_eligible = self.behavior_multithreading
                 && self.behavior_executor.worker_count() > 1
-                && entry.plan.worker_local_only()
+                && entry.plan.worker_read_only()
                 && debug.is_none()
                 && entry.rt.suspend.is_none();
             if worker_eligible {
@@ -2412,6 +2412,7 @@ impl World {
                     },
                     events: tick_events.to_vec(),
                     trace: self.bg_trace,
+                    needs_snapshot: entry.plan.access.reads_world,
                 });
                 continue;
             }
