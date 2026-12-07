@@ -13,7 +13,9 @@ struct FilterParams {
 @group(1) @binding(2) var output: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(3) var<uniform> params: FilterParams;
 @group(1) @binding(4) var penumbra_guide: texture_2d<f32>;
-@group(1) @binding(5) var<storage, read> active_tiles: array<vec4u>;
+@group(1) @binding(5) var tile_budgets: texture_2d<u32>;
+
+var<workgroup> filter_tile: bool;
 
 const KERNEL: array<f32, 5> = array<f32, 5>(1.0, 4.0, 6.0, 4.0, 1.0);
 
@@ -105,16 +107,35 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3u) {
     filter_pixel(gid);
 }
 
-@compute @workgroup_size(8, 8)
-fn cs_copy(@builtin(global_invocation_id) gid: vec3u) {
+fn copy_pixel(gid: vec3u) {
     if any(gid.xy >= textureDimensions(guides)) { return; }
     let p = vec2i(gid.xy);
     textureStore(output, p, vec4f(signal(p, textureLoad(guides, p, 0)), 0.0, 0.0));
 }
 
+// Match the compact path's kernel halo, but write each output pixel once.
 @compute @workgroup_size(8, 8)
-fn cs_sparse(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lane: vec3u) {
-    let index = group.x + group.y * 256u;
-    if index >= active_tiles[0].x { return; }
-    filter_pixel(active_tiles[index + 1u].xyz * vec3u(8u, 8u, 1u) + lane);
+fn cs_adaptive(@builtin(workgroup_id) group: vec3u,
+               @builtin(global_invocation_id) gid: vec3u,
+               @builtin(local_invocation_index) lane: u32) {
+    if lane == 0u {
+        let dims = vec2i(textureDimensions(tile_budgets));
+        let halo = i32((2u * params.stride + 7u) / 8u);
+        var budget = 0u;
+        for (var y = -halo; y <= halo; y++) {
+            for (var x = -halo; x <= halo; x++) {
+                let q = vec2i(group.xy) + vec2i(x, y);
+                if any(q < vec2i(0)) || any(q >= dims) { continue; }
+                budget = max(budget, textureLoad(tile_budgets, q, 0).r);
+            }
+        }
+        // stride = 2^iteration; budget > iteration iff 2^budget > stride.
+        filter_tile = (1u << budget) > params.stride;
+    }
+    workgroupBarrier();
+    if filter_tile {
+        filter_pixel(gid);
+    } else {
+        copy_pixel(gid);
+    }
 }

@@ -351,13 +351,6 @@ impl LocalShadows {
                 channel.denoiser.classify(ctx.encoder, stamp);
             }
             for iteration in 0..channel.denoiser.iterations() {
-                let overhead = if channel.denoiser.settings().adaptive_tiles {
-                    ["compact", "indirect args", "copy"].map(|part| {
-                        ctx.gpu_stamp_compute(format!("local VGSF {part} {slot}/{}", iteration + 1))
-                    })
-                } else {
-                    [None, None, None]
-                };
                 let stamp =
                     ctx.gpu_stamp_compute(format!("local VGSF atrous {slot}/{}", iteration + 1));
                 channel.denoiser.filter(
@@ -365,7 +358,6 @@ impl LocalShadows {
                     r.frame_group_compute(),
                     iteration,
                     stamp,
-                    overhead,
                 );
             }
             let stamp = ctx.gpu_stamp(format!("local VGSF resolve {slot}"));

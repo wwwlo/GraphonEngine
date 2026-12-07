@@ -483,7 +483,6 @@ impl ShadowDenoiser {
         frame: &BindGroup,
         iteration: usize,
         stamp: Option<ComputePassTimestampWrites<'_>>,
-        overhead: [Option<ComputePassTimestampWrites<'_>>; 3],
     ) {
         self.resources.spatial.filter(
             encoder,
@@ -491,7 +490,6 @@ impl ShadowDenoiser {
             self.history.current,
             iteration,
             stamp,
-            overhead,
         );
     }
 
