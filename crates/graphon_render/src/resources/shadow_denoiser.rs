@@ -161,6 +161,7 @@ pub(super) struct ShadowDenoiserInput<'a> {
     pub(super) normal: &'a TextureView,
     pub(super) velocity: &'a TextureView,
     pub(super) penumbra: &'a TextureView,
+    pub(super) shared_scratch: Option<&'a [Texture; 2]>,
     pub(super) size: (u32, u32),
 }
 
@@ -223,6 +224,7 @@ impl ShadowDenoiserResources {
             &moments.each_ref().map(super::shadow_tiles::array_view),
             &guide_views,
             input.penumbra,
+            input.shared_scratch,
         );
         Self {
             moments,
@@ -359,6 +361,7 @@ impl ShadowDenoiser {
                 normal: &rt.gbuffer1,
                 velocity: &rt.velocity,
                 penumbra: penumbra.view(),
+                shared_scratch: None,
                 size: rt.size,
             },
             settings,

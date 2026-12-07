@@ -16,10 +16,13 @@ fn byte_at(tex: texture_2d<f32>, p: vec2i) -> u32 {
 @fragment
 fn fs_local_pack(in: VsOut) -> @location(0) vec4u {
     let dims = vec2i(textureDimensions(full_depth));
-    let receiver = min(vec2i(in.uv * vec2f(dims)), dims - vec2i(1));
+    let work = vec2i(textureDimensions(light0));
+    let p = clamp(vec2i(in.uv * vec2f(work)), vec2i(0), work - vec2i(1));
+    // Use the source texel's actual receiver (also when quarter-resolution
+    // is packed into the fixed half-resolution lighting mask).
+    let receiver = min(vec2i((vec2f(p) + 0.5) * vec2f(dims) / vec2f(work)), dims - vec2i(1));
     let d = textureLoad(full_depth, receiver, 0);
     if d >= 1.0 { return vec4u(0); }
-    let p = vec2i(in.pos.xy);
     let a = byte_at(light0, p) | (byte_at(light1, p) << 8u)
         | (byte_at(light2, p) << 16u) | (byte_at(light3, p) << 24u);
     let b = byte_at(light4, p) | (byte_at(light5, p) << 8u)

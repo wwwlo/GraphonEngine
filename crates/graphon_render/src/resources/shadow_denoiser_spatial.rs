@@ -10,6 +10,12 @@ use wgpu::*;
 
 const FILTER_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
+pub(super) fn scratch_pair(device: &Device, size: (u32, u32), iterations: u32) -> [Texture; 2] {
+    let ping = texture(device, "shadow filter ping", FILTER_FORMAT, size);
+    let pong = if iterations > 1 { texture(device, "shadow filter pong", FILTER_FORMAT, size) } else { ping.clone() };
+    [ping, pong]
+}
+
 struct Atrous {
     pipeline: ComputePipeline,
     copy: ComputePipeline,
@@ -29,6 +35,7 @@ impl Atrous {
         moment_arrays: &[TextureView; 2],
         guides: &[TextureView; 2],
         penumbra: &TextureView,
+        shared_scratch: Option<&[Texture; 2]>,
     ) -> Self {
         let tiles = settings.adaptive_tiles.then(|| {
             ShadowTiles::new(
@@ -77,8 +84,7 @@ impl Atrous {
         let pipeline = make_pipeline("cs_atrous");
         let copy = make_pipeline("cs_copy");
         let sparse = make_pipeline("cs_sparse");
-        let scratch = ["shadow filter ping", "shadow filter pong"]
-            .map(|label| texture(device, label, FILTER_FORMAT, size));
+        let scratch = shared_scratch.cloned().unwrap_or_else(|| scratch_pair(device, size, settings.atrous_iterations));
         let views = scratch
             .each_ref()
             .map(|t| t.create_view(&Default::default()));
@@ -141,6 +147,7 @@ impl Atrous {
 
 pub(super) struct ShadowSpatial {
     atrous: Option<Atrous>,
+    shared_scratch: bool,
     resolve: RenderPipeline,
     groups: [BindGroup; 2],
     size: (u32, u32),
@@ -156,6 +163,7 @@ impl ShadowSpatial {
         moment_arrays: &[TextureView; 2],
         guides: &[TextureView; 2],
         penumbra: &TextureView,
+        shared_scratch: Option<&[Texture; 2]>,
     ) -> Self {
         let atrous = (settings.spatial && settings.atrous_iterations > 0).then(|| {
             Atrous::new(
@@ -167,6 +175,7 @@ impl ShadowSpatial {
                 moment_arrays,
                 guides,
                 penumbra,
+                shared_scratch,
             )
         });
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -224,6 +233,7 @@ impl ShadowSpatial {
         });
         Self {
             atrous,
+            shared_scratch: shared_scratch.is_some(),
             resolve,
             groups,
             size,
@@ -321,6 +331,7 @@ impl ShadowSpatial {
     }
 
     pub(super) fn readback_source(&self) -> Option<(Texture, TextureFormat, (u32, u32))> {
+        if self.shared_scratch { return None; }
         Some((
             self.atrous.as_ref()?.output().clone(),
             FILTER_FORMAT,

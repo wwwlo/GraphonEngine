@@ -76,6 +76,7 @@ struct LocalChannel {
     penumbra: TextureView,
     penumbra_tex: Texture,
     output: TextureView,
+    output_tex: Texture,
     producer: BindGroup,
 }
 
@@ -87,15 +88,11 @@ impl LocalChannel {
         settings: ShadowDenoiserSettings,
         size: (u32, u32),
         index: usize,
+        shared_raw: &TextureView,
+        shared_scratch: Option<&[Texture; 2]>,
     ) -> Self {
         let rt = &resources.rt;
-        let (_, raw) = super::rt_texture(
-            device,
-            "local shadow raw",
-            TextureFormat::R8Unorm,
-            size,
-            TextureUsages::empty(),
-        );
+        let raw = shared_raw.clone();
         let (penumbra_tex, penumbra) = super::rt_texture(
             device,
             "local shadow penumbra",
@@ -103,12 +100,12 @@ impl LocalChannel {
             size,
             TextureUsages::COPY_SRC,
         );
-        let (_, output) = super::rt_texture(
+        let (output_tex, output) = super::rt_texture(
             device,
             "local shadow resolved",
             TextureFormat::R8Unorm,
             size,
-            TextureUsages::empty(),
+            TextureUsages::COPY_SRC,
         );
         let params = params_buffer(
             device,
@@ -154,6 +151,7 @@ impl LocalChannel {
                 normal: &rt.gbuffer1,
                 velocity: &rt.velocity,
                 penumbra: &penumbra,
+                shared_scratch,
                 size,
             },
             settings,
@@ -165,6 +163,7 @@ impl LocalChannel {
             penumbra,
             penumbra_tex,
             output,
+            output_tex,
             producer,
         }
     }
@@ -191,7 +190,10 @@ impl LocalShadows {
     ) -> Self {
         assert!(!selection.is_empty() && selection.len() <= MAX_LIGHTS);
         assert_eq!(MAX_LIGHTS, 6);
-        let size = (r.rt.size.0.div_ceil(2), r.rt.size.1.div_ceil(2));
+        let divisor = settings.local_resolution_divisor;
+        let size = (r.rt.size.0.div_ceil(divisor), r.rt.size.1.div_ceil(divisor));
+        let (_, raw) = super::rt_texture(device, "shared local shadow raw", TextureFormat::R8Unorm, size, TextureUsages::empty());
+        let scratch = (settings.spatial && settings.atrous_iterations > 0).then(|| super::shadow_denoiser_spatial::scratch_pair(device, size, settings.atrous_iterations));
         let float = TextureSampleType::Float { filterable: false };
         let march_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("local shadow march layout"),
@@ -221,7 +223,7 @@ impl LocalShadows {
         );
         let channels: Vec<_> = selection
             .iter()
-            .map(|&(index, _)| LocalChannel::new(device, r, &march_layout, settings, size, index))
+            .map(|&(index, _)| LocalChannel::new(device, r, &march_layout, settings, size, index, &raw, scratch.as_ref()))
             .collect();
 
         let mut pack_entries: Vec<_> = (0..MAX_LIGHTS as u32)
@@ -360,6 +362,9 @@ impl LocalShadows {
     ) -> Option<(Texture, TextureFormat, (u32, u32))> {
         let (slot, field) = label.strip_prefix("shadow_local_")?.split_once('_')?;
         let channel = self.channels.get(slot.parse::<usize>().ok()?)?;
+        if field == "resolved" {
+            return Some((channel.output_tex.clone(), TextureFormat::R8Unorm, self.size));
+        }
         if field == "penumbra" {
             return Some((channel.penumbra_tex.clone(), GUIDE_FORMAT, self.size));
         }

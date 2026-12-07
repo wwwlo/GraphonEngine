@@ -17,6 +17,7 @@ denoiser:
   contact_shadows: true
   adaptive_tiles: true
   async_compute: true
+  local_resolution_divisor: 2
 ```
 
 The existing ShadowSettings -> World -> RenderSnapshot contract carries
@@ -174,7 +175,13 @@ RGBA32U sets saves 50 bytes per internal pixel, approximately 98.9 MiB
 at 1920x1080, and removes two full-resolution texture copies per frame.
 Tile list/args are reused rather than allocated per iteration. FP32
 statistical moments are preserved; contact trace retains 1/2/4 divisors
-and local atlas channels remain half resolution.
+and local atlas channels use half (default) or quarter resolution.
+Local atlas producers also share one raw R8 texture and one spatial
+ping-pong pair across their sequential light passes; per-light moments,
+geometry guides, penumbra and resolved R8 remain independent. Six half-
+resolution lights save another 42.0 MiB at 1080p (five redundant 17-byte
+scratch sets removed). `shadow_local_0_resolved` replaces per-light
+filtered scratch readback; shared scratch cannot represent every light.
 
 With native Vulkan async compute and `GRAPHON_CONTACT_ASYNC=1`, hybrid
 contact filtering runs after the RT queue in C0, overlapping D1 CSM and
