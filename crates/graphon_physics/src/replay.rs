@@ -710,7 +710,9 @@ pub fn replay(ops: &[Op]) -> Result<usize, ReplayDivergence> {
 // f32 пишутся побитово (to_bits) — round-trip значений точный.
 
 const MAGIC: &[u8; 4] = b"GRPL";
-const VERSION: u32 = 3;
+// v4 добавляет опкоды 21–24 для sleep/wake; v3 остается читаемым.
+const VERSION: u32 = 4;
+const OLDEST_READABLE_VERSION: u32 = 3;
 
 fn push_u8(buf: &mut Vec<u8>, v: u8) {
     buf.push(v);
@@ -1249,10 +1251,12 @@ pub fn decode_replay(bytes: &[u8]) -> io::Result<Vec<Op>> {
         ));
     }
     let version = r.u32()?;
-    if version != VERSION {
+    if !(OLDEST_READABLE_VERSION..=VERSION).contains(&version) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("версия формата {version}, ожидалась {VERSION}"),
+            format!(
+                "версия формата {version}, поддерживаются {OLDEST_READABLE_VERSION}..={VERSION}"
+            ),
         ));
     }
     let count = r.u64()? as usize;
