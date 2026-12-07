@@ -2176,74 +2176,103 @@ pub(crate) fn point_shadow_selection(snapshot: &RenderSnapshot) -> Vec<usize> {
         .collect()
 }
 
-/// Сетка кластеров света (фаза 3, приём Bevy): на кластер слово-счётчик и
-/// до [`crate::resources::CLUSTER_LIST_CAP`] индексов огней (38b —
-/// индексированные списки вместо битовых масок: шейдер перебирает только
-/// свои огни). Консервативно: AABB проекции светящейся сферы × слайсы по
-/// дистанции. Переполнение капится ёмкостью списка.
-pub(crate) fn build_light_clusters(
-    snapshot: &RenderSnapshot,
-    aspect: f32,
-    tan_half_fov: f32,
-) -> Vec<u32> {
+/// Сетка кластеров света (фаза 3, приём Bevy): счётчик + до
+/// [`crate::resources::CLUSTER_LIST_CAP`] индексов на кластер.
+///
+/// ВАЖНО: экранная граница — проекция всей СФЕРЫ, а не центра с
+/// радиусом r/depth. Для близкого к камере источника такая линейная
+/// оценка обрезала свет горизонтальной/вертикальной полосой; ошибка
+/// видна даже в debug Light Complexity, до расчёта теней и GI.
+/// Для перспективы берём настоящие касательные к сфере в XZ/YZ:
+/// (d²-r²)·q² - 2·c·d·q + (c²-r²) = 0, q = coord / depth.
+/// Это консервативный AABB всей видимой сферы в экранных координатах.
+/// Если d<=r, экстремальные углы не ограничены: используем весь экран.
+/// Ортографическая камера проецирует радиус линейно.
+pub(crate) fn build_light_clusters(snapshot: &RenderSnapshot) -> Vec<u32> {
     let mut clusters =
         vec![0u32; (CLUSTER_TILES * CLUSTER_TILES * CLUSTER_SLICES * CLUSTER_STRIDE) as usize];
     let cam = &snapshot.camera;
     let near = cam.near;
     let far = cam.far;
+    let proj = cam.proj;
 
     for (i, light) in snapshot.lights.iter().enumerate().take(MAX_POINT_LIGHTS) {
         let view = cam.view.transform_point3(light.position);
         let d = -view.z;
         let r = light.radius;
-        // Огонь вне дальнего/ближнего диапазона целиком.
+        if !d.is_finite() || !r.is_finite() || r <= 0.0 {
+            continue;
+        }
+        // Сфера полностью вне near/far камеры.
         if d + r < near || d - r > far {
             continue;
         }
 
-        // Экранный AABB сферы (консервативно, через проекцию радиуса).
-        // Сфера, пересекающая near-плоскость (центр — возможно, за камерой),
-        // проецируется окружностью пересечения: все её точки лежат на глубине
-        // near, поэтому w = near > 0 при любом центре — иначе огонь за спиной
-        // исчезал бы, не досветив в кадр.
-        let crosses_near = d - r < near;
-        let (depth, r_plane) = if crosses_near {
-            (near, (r * r - (d - near) * (d - near)).sqrt())
+        // NDC AABB; оставляем запас точности за счёт floor/ceil по тайлам.
+        let (ndc_lo, ndc_hi) = if proj.w_axis.w.abs() > 0.5 {
+            // Ортографическая проекция: центр ± мировой радиус в каждой оси.
+            let center = proj * view.extend(1.0);
+            let xy = center.truncate().truncate() / center.w;
+            let extent = glam::Vec2::new(proj.x_axis.x.abs(), proj.y_axis.y.abs()) * r;
+            (xy - extent, xy + extent)
         } else {
-            (d, r)
+            let den = d * d - r * r;
+            if d <= r || den <= 1e-6 * (d * d).max(1.0) {
+                // Сфера пересекает плоскость камеры: нельзя обрезать
+                // её проекцию по центру или сечению на near-плоскости.
+                (glam::Vec2::splat(-1.0), glam::Vec2::ONE)
+            } else {
+                let sx = (d * d + view.x * view.x - r * r).sqrt();
+                let sy = (d * d + view.y * view.y - r * r).sqrt();
+                let slope_x = ((view.x * d - r * sx) / den, (view.x * d + r * sx) / den);
+                let slope_y = ((view.y * d - r * sy) / den, (view.y * d + r * sy) / den);
+                // proj.z_axis.xy = сдвиг проекционного центра (lens shift).
+                let x0 = proj.x_axis.x * slope_x.0 - proj.z_axis.x;
+                let x1 = proj.x_axis.x * slope_x.1 - proj.z_axis.x;
+                let y0 = proj.y_axis.y * slope_y.0 - proj.z_axis.y;
+                let y1 = proj.y_axis.y * slope_y.1 - proj.z_axis.y;
+                (
+                    glam::Vec2::new(x0.min(x1), y0.min(y1)),
+                    glam::Vec2::new(x0.max(x1), y0.max(y1)),
+                )
+            }
         };
-        let clip = if crosses_near {
-            cam.proj * vec4(view.x, view.y, -depth, 1.0)
-        } else {
-            cam.view_proj * vec4(light.position.x, light.position.y, light.position.z, 1.0)
-        };
-        let ndc = clip.truncate() / clip.w;
-        let radius_ndc_y = r_plane / (depth * tan_half_fov);
-        let radius_ndc_x = radius_ndc_y / aspect.max(0.1);
-        let cu = ndc.x * 0.5 + 0.5;
-        let cv = 0.5 - ndc.y * 0.5;
-        let x0 = ((cu - radius_ndc_x * 0.5) * CLUSTER_TILES as f32)
-            .floor()
-            .clamp(0.0, 15.0) as u32;
-        let x1 = ((cu + radius_ndc_x * 0.5) * CLUSTER_TILES as f32)
-            .ceil()
-            .clamp(0.0, 15.0) as u32;
-        let y0 = ((cv - radius_ndc_y * 0.5) * CLUSTER_TILES as f32)
-            .floor()
-            .clamp(0.0, 15.0) as u32;
-        let y1 = ((cv + radius_ndc_y * 0.5) * CLUSTER_TILES as f32)
-            .ceil()
-            .clamp(0.0, 15.0) as u32;
+        // NDC Y направлена вверх, текстурная V — вниз.
+        let uv_lo = glam::Vec2::new(0.5 + 0.5 * ndc_lo.x, 0.5 - 0.5 * ndc_hi.y);
+        let uv_hi = glam::Vec2::new(0.5 + 0.5 * ndc_hi.x, 0.5 - 0.5 * ndc_lo.y);
+        if !uv_lo.is_finite()
+            || !uv_hi.is_finite()
+            || uv_lo.x > 1.0
+            || uv_lo.y > 1.0
+            || uv_hi.x < 0.0
+            || uv_hi.y < 0.0
+        {
+            continue;
+        }
 
-        // Слайсы по глубине: пересечение [d−r, d+r] с сеткой [near, far].
+        let x0 = (uv_lo.x * CLUSTER_TILES as f32)
+            .floor()
+            .clamp(0.0, (CLUSTER_TILES - 1) as f32) as u32;
+        let x1 = (uv_hi.x * CLUSTER_TILES as f32)
+            .ceil()
+            .clamp(0.0, (CLUSTER_TILES - 1) as f32) as u32;
+        let y0 = (uv_lo.y * CLUSTER_TILES as f32)
+            .floor()
+            .clamp(0.0, (CLUSTER_TILES - 1) as f32) as u32;
+        let y1 = (uv_hi.y * CLUSTER_TILES as f32)
+            .ceil()
+            .clamp(0.0, (CLUSTER_TILES - 1) as f32) as u32;
+
+        // Слайсы линейной view-глубины совпадают с выборкой в
+        // shading.wgsl, contact_lighting.wgsl и debug Light Complexity.
         let nd = (d - near) / (far - near);
         let nd_r = r / (far - near);
         let s0 = ((nd - nd_r) * CLUSTER_SLICES as f32)
             .floor()
-            .clamp(0.0, 15.0) as u32;
+            .clamp(0.0, (CLUSTER_SLICES - 1) as f32) as u32;
         let s1 = ((nd + nd_r) * CLUSTER_SLICES as f32)
             .ceil()
-            .clamp(0.0, 15.0) as u32;
+            .clamp(0.0, (CLUSTER_SLICES - 1) as f32) as u32;
 
         for s in s0..=s1 {
             for y in y0..=y1 {

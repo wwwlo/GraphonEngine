@@ -42,6 +42,9 @@ pub(super) fn fixture(device: &Device, queue: &Queue) {
     // resources are needed: the caller passes linear depth and world normal.
     let source = [
         include_str!("../../../../../shaders/common.wgsl"),
+        // common.wgsl imports these helpers; this fixture strips #import lines,
+        // so include the dependency explicitly to match the production module.
+        include_str!("../../../../../shaders/alpha_hash.wgsl"),
         include_str!("../../../../../shaders/spherical_harmonics.wgsl"),
         include_str!("../../../../../shaders/gi_sh_mrt.wgsl"),
         include_str!("../../../../../shaders/gi_sh_gather.wgsl"),

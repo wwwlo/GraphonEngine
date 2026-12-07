@@ -1193,8 +1193,8 @@ impl Renderer {
             snapshot.fog_heightmap.as_ref(),
         );
 
-        // Кластерные битмаски света (фаза 3, приём Bevy).
-        let clusters = build_light_clusters(snapshot, aspect, 1.0 / cam.proj.to_cols_array()[5]);
+        // Индексированные списки: консервативная проекция всей сферы света.
+        let clusters = build_light_clusters(snapshot);
         uploads.write_buffer(&self.resources.cluster_buffer, 0, cluster_bytes(&clusters));
 
         // Сцена для GI-фолбэка: прокси + BVH (фаза 5). Содержимое нужно
