@@ -4,7 +4,7 @@
 //! (как rapier-версия: rapier масштаб не хранил). Порт по мотивам
 //! Jolt Shape/GetLocalBounds/Support/MassProperties.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use glam::{Quat, Vec3};
 
@@ -49,6 +49,9 @@ pub enum Shape {
     /// Выпуклая оболочка точек (Jolt ConvexHullShape).
     Hull {
         points: Vec<Vec3>,
+        /// Ленивая геометрия граней для точного луча. Arc сохраняет кэш
+        /// между копиями Shape и гарантирует безопасную публикацию в MT.
+        faces: Arc<OnceLock<Option<Vec<[usize; 3]>>>>,
     },
     /// Набор форм с локальными трансформами (блок COLS .gem).
     Compound {
@@ -69,6 +72,30 @@ pub struct MassProperties {
 }
 
 impl Shape {
+    /// Построить Hull с удалением внутренних/повторяющихся точек.
+    /// Удаляются только вершины, не входящие в геометрическую оболочку:
+    /// shape остаётся консервативной по отношению к исходным точкам.
+    pub fn hull(mut points: Vec<Vec3>) -> Self {
+        points.retain(|p| p.is_finite());
+        if (4..=8192).contains(&points.len()) {
+            if let Some(faces) = convex_hull_faces(&points) {
+                let mut used = vec![false; points.len()];
+                for [a, b, c] in faces {
+                    used[a] = true;
+                    used[b] = true;
+                    used[c] = true;
+                }
+                let compact: Vec<Vec3> = points.iter().enumerate()
+                    .filter_map(|(i, p)| used[i].then_some(*p))
+                    .collect();
+                if compact.len() >= 4 {
+                    points = compact;
+                }
+            }
+        }
+        Self::Hull { points, faces: Arc::new(OnceLock::new()) }
+    }
+
     /// Форма выпуклая (поддерживает support-функцию для GJK).
     pub fn is_convex(&self) -> bool {
         matches!(
@@ -143,7 +170,7 @@ impl Shape {
                     Vec3::new(0.0, -*half_height, 0.0)
                 }
             }
-            Shape::Hull { points } => {
+            Shape::Hull { points, .. } => {
                 let mut best = Vec3::ZERO;
                 let mut best_dot = f32::NEG_INFINITY;
                 for &p in points {
@@ -184,7 +211,7 @@ impl Shape {
                 Vec3::new(-*radius, -*half_height, -*radius),
                 Vec3::new(*radius, *half_height, *radius),
             ),
-            Shape::Hull { points } => {
+            Shape::Hull { points, .. } => {
                 let mut b = Aabb::invalid();
                 for &p in points {
                     b.include_point(p);
@@ -206,7 +233,7 @@ impl Shape {
         }
     }
 
-    /// Масса и инерция при плотности density (hull — по облаку точек,
+    /// Масса и инерция при плотности density (hull — по локальному AABB,
     /// mesh — по локальному AABB: сетки почти всегда статичны).
     pub fn mass_properties(&self, density: f32) -> MassProperties {
         match self {
@@ -258,30 +285,21 @@ impl Shape {
                     inertia: cone_inertia(*half_height, *radius, m),
                 }
             }
-            Shape::Hull { points } => {
+            Shape::Hull { points, .. } => {
                 if points.is_empty() {
                     return MassProperties {
                         mass: 0.0,
                         inertia: Vec3::ONE,
                     };
                 }
-                // Приближение: масса поровну по точкам, инерция как у
-                // системы материальных точек (CoM — центроид).
-                let mut centroid = Vec3::ZERO;
-                for &p in points {
-                    centroid += p;
-                }
-                centroid /= points.len() as f32;
-                let m = points.len() as f32 * density;
-                let mut i = Vec3::ZERO;
-                for &p in points {
-                    let d = p - centroid;
-                    let l2 = d.length_squared();
-                    i += Vec3::new(l2 - d.x * d.x, l2 - d.y * d.y, l2 - d.z * d.z);
-                }
+                // Консервативная AABB-масса и инерция: стоимость формы
+                // не зависит от числа вершин импортированного меша.
+                let extents = self.local_bounds().half_extents() * 2.0;
+                let extents = extents.max(Vec3::splat(1e-3));
+                let mass = (extents.x * extents.y * extents.z * density).max(1e-3);
                 MassProperties {
-                    mass: m.max(1e-3),
-                    inertia: (i * density).max(Vec3::splat(1e-6)),
+                    mass,
+                    inertia: box_inertia(extents, mass).max(Vec3::splat(1e-6)),
                 }
             }
             Shape::Compound { children } => {
@@ -615,13 +633,13 @@ fn ray_cast_convex_support(
     dir: Vec3,
     max_t: f32,
 ) -> Option<(f32, Vec3)> {
-    let Shape::Hull { points } = shape else {
+    let Shape::Hull { points, faces } = shape else {
         return None;
     };
     if dir.length_squared() < 1e-16 || max_t < 0.0 {
         return None;
     }
-    let faces = convex_hull_faces(points)?;
+    let faces = faces.get_or_init(|| convex_hull_faces(points)).as_ref()?;
     let mut enter = 0.0_f32;
     let mut exit = max_t;
     let mut normal = -dir.normalize();
@@ -695,14 +713,12 @@ mod tests {
         // Тетраэдр-оболочка: рейкаст бьёт в грань — t и нормаль точные
         // (v1 давал AABB-аппроксимацию). Грань против вершины
         // (1,−1,−1): плоскость −x+y+z=1, наружная нормаль (−1,1,1)/√3.
-        let hull = Shape::Hull {
-            points: vec![
+        let hull = Shape::hull(vec![
                 Vec3::new(1.0, 1.0, 1.0),
                 Vec3::new(1.0, -1.0, -1.0),
                 Vec3::new(-1.0, 1.0, -1.0),
                 Vec3::new(-1.0, -1.0, 1.0),
-            ],
-        };
+            ]);
         // Луч вдоль −Y в точку (0.3, 5, 0.1): пересекает СНАЧАЛА грань
         // x+y−z=1 → y = 1 − 0.3 + 0.1 = 0.8 → t = 4.2. Нормаль
         // грани (1,1,−1)/√3.
@@ -727,7 +743,7 @@ mod tests {
         }
         // Точки внутри не меняют геометрию оболочки.
         points.extend([Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0)]);
-        let hull = Shape::Hull { points };
+        let hull = Shape::Hull { points, .. };
         for x in [0.0, 0.3, 0.99, 1.0] {
             let (t, n) = hull
                 .ray_cast_local_exact(Vec3::new(x, 5.0, 0.0), Vec3::NEG_Y, 10.0)
