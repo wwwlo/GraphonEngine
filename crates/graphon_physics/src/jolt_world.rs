@@ -920,8 +920,20 @@ impl PhysicsWorldJolt {
         else {
             return (movement, None);
         };
-        let direction = Vec3::new(hit.normal.x, 0.0, hit.normal.z).normalize_or_zero();
+        // Нельзя прикладывать импульс к телу ЗА статической стеной:
+        // dynamic-only sweep сам по себе видит её насквозь. Сверяем
+        // точку динамического контакта с фактическим ходом капсулы,
+        // уже ограниченным всеми препятствиями (стенами, ступенями).
         let motion = Vec3::new(desired.x, 0.0, desired.z).normalize_or_zero();
+        let travelled = Vec3::new(movement.delta.x, 0.0, movement.delta.z)
+            .dot(motion)
+            .max(0.0);
+        let target_distance = hit.toi * Vec3::new(desired.x, 0.0, desired.z).length();
+        let slop = (radius * 0.15).min(0.05);
+        if target_distance > travelled + slop {
+            return (movement, None);
+        }
+        let direction = Vec3::new(hit.normal.x, 0.0, hit.normal.z).normalize_or_zero();
         let alignment = direction.dot(motion).max(0.0);
         if alignment <= 1e-4 {
             return (movement, None);
