@@ -1165,6 +1165,47 @@ fn jolt_hull_from_vertices_collides() {
 /// Сенсор end-to-end через публичный API: тело проваливается сквозь
 /// триггер, события Started/Stopped fire, луч триггер игнорирует.
 #[test]
+fn jolt_overlap_queries_filter_layers_sensors_and_excluded() {
+    let mut world = PhysicsWorldJolt::new(Vec3::ZERO);
+    let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
+    world.add_body(1, &BodyParams::default(), at(0.0));
+    world.add_body(2, &BodyParams { sensor: true, ..Default::default() }, at(0.1));
+    world.add_body(3, &BodyParams { collision_layer: 3, ..Default::default() }, at(0.2));
+    world.add_body(4, &BodyParams::default(), at(12.0));
+
+    let ids = |hits: Vec<(u64, f32)>| -> Vec<u64> {
+        assert!(hits.iter().all(|&(_, depth)| depth > 0.0));
+        hits.into_iter().map(|(id, _)| id).collect()
+    };
+    assert_eq!(
+        ids(world.overlap_sphere(Vec3::ZERO, 0.5, 0xFFFF, false, None)),
+        vec![1, 3],
+    );
+    assert_eq!(
+        ids(world.overlap_sphere(Vec3::ZERO, 0.5, 0xFFFF, true, None)),
+        vec![1, 2, 3],
+    );
+    assert_eq!(
+        ids(world.overlap_sphere(Vec3::ZERO, 0.5, 1 << 3, true, None)),
+        vec![3],
+    );
+    assert_eq!(
+        ids(world.overlap_sphere(Vec3::ZERO, 0.5, 0xFFFF, true, Some(1))),
+        vec![2, 3],
+    );
+    assert_eq!(
+        world.overlap_aabb(Vec3::splat(-0.2), Vec3::splat(0.2), 0xFFFF, false, None),
+        vec![1, 3],
+    );
+    assert_eq!(
+        ids(world.overlap_box(
+            Vec3::ZERO, Vec3::splat(0.2), Quat::IDENTITY, 0xFFFF, false, None,
+        )),
+        vec![1, 3],
+    );
+}
+
+#[test]
 fn jolt_sensor_trigger_falls_through_with_events() {
     let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
     let trigger = BodyParams {
