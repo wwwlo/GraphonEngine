@@ -54,7 +54,8 @@ pub use registry::{
 };
 pub use runtime::{
     format_bg_value, BgBreakpoint, BgDebugSnapshot, BgDebugger, BgFiredInfo, BgHalt,
-    BgInstanceSnapshot, BgRayHit, BgResume, BgResumeMode, BgRuntime, BgStackFrame, BgSuspend,
-    BgTrace, BgTraceEvent, BgTraceEventKind, BgWatchEntry, BG_STEP_LIMIT, BG_TRACE_EVENTS,
+    BgInstanceSnapshot, BgPerfStats, BgRayHit, BgResume, BgResumeMode, BgRuntime, BgStackFrame,
+    BgSuspend, BgTrace, BgTraceEvent, BgTraceEventKind, BgWatchEntry, BG_STEP_LIMIT,
+    BG_TRACE_EVENTS,
 };
 pub use save::{apply_runtime_save, save_runtime, BgLocalSave, BgRuntimeSave};
