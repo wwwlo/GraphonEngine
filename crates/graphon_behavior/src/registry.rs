@@ -128,6 +128,15 @@ impl BgNodeAccess {
             && !self.main_thread_only
             && !self.barrier
     }
+
+    /// Разрешён immutable snapshot мира, но запрещены любые записи,
+    /// публикация событий и main-thread-only операции.
+    pub const fn worker_read_only(self) -> bool {
+        !self.writes_world
+            && !self.publishes_events
+            && !self.main_thread_only
+            && !self.barrier
+    }
 }
 
 impl Default for BgNodeAccess {
