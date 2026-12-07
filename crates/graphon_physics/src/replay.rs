@@ -119,6 +119,9 @@ pub enum Op {
         id: u64,
         impulse: Vec3,
     },
+    /// Принудительные sleep/wake: опкоды 21/22 (без изменения старых).
+    WakeBody { id: u64 },
+    SleepBody { id: u64 },
     /// Шаг: dt + хэш состояния ПОСЛЕ шага (сверка при проигрывании).
     Step {
         dt: f32,
@@ -406,6 +409,18 @@ impl ReplayWorld {
         ok
     }
 
+    pub fn wake_body(&mut self, id: u64) -> bool {
+        let ok = self.inner.wake_body(id);
+        if ok { self.record(Op::WakeBody { id }); }
+        ok
+    }
+
+    pub fn sleep_body(&mut self, id: u64) -> bool {
+        let ok = self.inner.sleep_body(id);
+        if ok { self.record(Op::SleepBody { id }); }
+        ok
+    }
+
     /// Буфер событий последнего шага — без записи в реплей: события
     /// детерминированный вывод шага и воспроизводятся им самим.
     pub fn take_collision_events(&mut self) -> Vec<CollisionEvent> {
@@ -599,6 +614,8 @@ pub fn replay(ops: &[Op]) -> Result<usize, ReplayDivergence> {
             Op::ApplyAngularImpulse { id, impulse } => {
                 world.apply_angular_impulse(*id, *impulse);
             }
+            Op::WakeBody { id } => { world.wake_body(*id); }
+            Op::SleepBody { id } => { world.sleep_body(*id); }
             Op::Step { dt, hash } => {
                 world.step(*dt);
                 step += 1;
@@ -951,6 +968,8 @@ fn encode_op(buf: &mut Vec<u8>, op: &Op) {
             push_u64(buf, *id);
             push_vec3(buf, *impulse);
         }
+        Op::WakeBody { id } => { push_u8(buf, 21); push_u64(buf, *id); }
+        Op::SleepBody { id } => { push_u8(buf, 22); push_u64(buf, *id); }
         Op::Step { dt, hash } => {
             push_u8(buf, 16);
             push_f32(buf, *dt);
@@ -1292,6 +1311,8 @@ fn decode_op(r: &mut Reader) -> io::Result<Op> {
             id: r.u64()?,
             impulse: r.vec3()?,
         },
+        21 => Op::WakeBody { id: r.u64()? },
+        22 => Op::SleepBody { id: r.u64()? },
         17 => {
             let id = r.u64()?;
             let params = read_params(r)?;
