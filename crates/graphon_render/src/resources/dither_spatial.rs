@@ -36,6 +36,12 @@ pub(super) struct DitherSpatial {
 }
 
 struct NativeFilters {
+    variance: ComputePipeline,
+    seed: ComputePipeline,
+    copy: ComputePipeline,
+    variance_group: BindGroup,
+    seed_group: BindGroup,
+    use_sparse: bool,
     hdr: ComputePipeline,
     coverage: ComputePipeline,
     hdr_groups: Vec<BindGroup>,
@@ -64,7 +70,13 @@ impl DitherSpatial {
         };
         let resolved = target("dither resolved HDR", hdr);
         let pair = target("dither paired raw luminance", FORMAT);
-        let stats = target("dither variance stats", FORMAT);
+        let shared_output = |label| {
+            rt_texture_with_sharing(
+                device, label, FORMAT, size,
+                TextureUsages::COPY_SRC | TextureUsages::STORAGE_BINDING, shared,
+            )
+        };
+        let stats = shared_output("dither variance stats");
         let iterations = if settings.spatial {
             settings.atrous_iterations
         } else {
@@ -86,7 +98,7 @@ impl DitherSpatial {
         let scratch: Vec<_> = (0..iterations.min(2))
             .map(|_| scratch_target("dither atrous scratch"))
             .collect();
-        let coverage_seed = target("dither coverage resolved", FORMAT);
+        let coverage_seed = shared_output("dither coverage resolved");
         let coverage_scratch: Vec<_> = (0..iterations.min(2))
             .map(|_| scratch_target("dither coverage scratch"))
             .collect();
@@ -236,22 +248,24 @@ impl DitherSpatial {
                     cache: None,
                 })
             };
-            let groups = |targets: &[Target]| {
-                targets
-                    .iter()
-                    .map(|target| {
-                        device.create_bind_group(&BindGroupDescriptor {
-                            label: Some("native dither destination"),
-                            layout: &outputs,
-                            entries: &[BindGroupEntry {
-                                binding: 0,
-                                resource: BindingResource::TextureView(&target.1),
-                            }],
-                        })
-                    })
-                    .collect()
+            let group = |target: &Target| {
+                device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("native dither destination"),
+                    layout: &outputs,
+                    entries: &[BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::TextureView(&target.1),
+                    }],
+                })
             };
+            let groups = |targets: &[Target]| targets.iter().map(group).collect();
             NativeFilters {
+                variance: pipeline("cs_variance"),
+                seed: pipeline("cs_coverage_seed"),
+                copy: pipeline("cs_copy"),
+                variance_group: group(&stats),
+                seed_group: group(&coverage_seed),
+                use_sparse: use_sparse && std::env::var("GRAPHON_DITHER_NATIVE_SPARSE").as_deref() == Ok("1"),
                 hdr: pipeline("cs_hdr_dense"),
                 coverage: pipeline("cs_coverage_dense"),
                 hdr_groups: groups(&scratch),
@@ -422,29 +436,6 @@ impl DitherSpatial {
         );
     }
 
-    pub(super) fn prepare_native(&self, ctx: &mut crate::stage::FrameContext, frame: &BindGroup) {
-        Self::draw_group(
-            ctx,
-            frame,
-            &self.groups[0],
-            &self.variance_pipeline,
-            &self.stats.1,
-            "dither variance",
-        );
-        let stamp = ctx.gpu_stamp_compute("dither HDR classify");
-        self.tiles.classify(ctx.encoder, 0, stamp);
-        Self::draw_group(
-            ctx,
-            frame,
-            &self.coverage_groups[0],
-            &self.coverage_seed_pipeline,
-            &self.coverage_seed.1,
-            "dither coverage seed",
-        );
-        let stamp = ctx.gpu_stamp_compute("dither coverage classify");
-        self.coverage_tiles.classify(ctx.encoder, 0, stamp);
-    }
-
     pub(super) fn run_native(
         &self,
         ctx: &mut crate::stage::FrameContext<wgpu::ComputeCommandEncoder>,
@@ -453,33 +444,64 @@ impl DitherSpatial {
         let native = self.native.as_ref().expect("native dither resources");
         let iterations = self.params.len() - 2;
         let size = self.resolved.0.size();
-        for (label, pipeline, inputs, outputs) in [
-            (
-                "dither native HDR atrous",
-                &native.hdr,
-                &self.groups,
-                &native.hdr_groups,
-            ),
-            (
-                "dither native coverage atrous",
-                &native.coverage,
-                &self.coverage_groups,
-                &native.coverage_groups,
-            ),
+        let grid = (size.width.div_ceil(8), size.height.div_ceil(8));
+        Self::dispatch_native(ctx, frame, &native.variance, &self.groups[0],
+            &native.variance_group, grid, "dither native variance");
+        let stamp = ctx.gpu_stamp_compute("dither HDR classify");
+        self.tiles.classify(ctx.encoder, 0, stamp);
+        Self::dispatch_native(ctx, frame, &native.seed, &self.coverage_groups[0],
+            &native.seed_group, grid, "dither native coverage seed");
+        let stamp = ctx.gpu_stamp_compute("dither coverage classify");
+        self.coverage_tiles.classify(ctx.encoder, 0, stamp);
+        for (is_hdr, pipeline, inputs, outputs, tiles) in [
+            (true, &native.hdr, &self.groups, &native.hdr_groups, &self.tiles),
+            (false, &native.coverage, &self.coverage_groups, &native.coverage_groups, &self.coverage_tiles),
         ] {
+            let label = if is_hdr { "dither native HDR atrous" } else { "dither native coverage atrous" };
             for i in 0..iterations {
-                let stamp = ctx.gpu_stamp_compute(label);
-                let mut pass = ctx.encoder.begin_compute_pass(&ComputePassDescriptor {
-                    label: Some(label),
-                    timestamp_writes: stamp,
-                });
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, frame, &[]);
-                pass.set_bind_group(1, &inputs[i + 1], &[]);
-                pass.set_bind_group(2, &outputs[i % 2], &[]);
-                pass.dispatch_workgroups(size.width.div_ceil(8), size.height.div_ceil(8), 1);
+                let input = &inputs[i + 1];
+                let output = &outputs[i % 2];
+                if let Some(sparse) = self.sparse.as_ref().filter(|_| native.use_sparse && (!is_hdr || i > 0)) {
+                    let (pipeline, groups) = if is_hdr { (&sparse.hdr, &sparse.hdr_groups) } else { (&sparse.coverage, &sparse.coverage_groups) };
+                    let compact = ctx.gpu_stamp_compute(format!("{label} compact"));
+                    let args = ctx.gpu_stamp_compute(format!("{label} args"));
+                    tiles.compact(ctx.encoder, i, compact, args);
+                    Self::dispatch_native(ctx, frame, &native.copy, input, output, grid, "dither native copy");
+                    let stamp = ctx.gpu_stamp_compute(label);
+                    let mut pass = ctx.encoder.begin_compute_pass(&ComputePassDescriptor {
+                        label: Some(label), timestamp_writes: stamp,
+                    });
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, frame, &[]);
+                    pass.set_bind_group(1, input, &[]);
+                    pass.set_bind_group(2, &groups[i % 2], &[]);
+                    pass.dispatch_workgroups_indirect(tiles.args(i), 0);
+                } else {
+                    Self::dispatch_native(ctx, frame, pipeline, input, output, grid, label);
+                }
             }
         }
+    }
+
+    fn dispatch_native(
+        ctx: &mut crate::stage::FrameContext<wgpu::ComputeCommandEncoder>,
+        frame: &BindGroup,
+        pipeline: &ComputePipeline,
+        inputs: &BindGroup,
+        output: &BindGroup,
+        grid: (u32, u32),
+        label: &'static str,
+    ) {
+        let stamp = ctx.gpu_stamp_compute(label);
+        let mut pass = ctx.encoder.begin_compute_pass(&ComputePassDescriptor {
+            label: Some(label),
+            timestamp_writes: stamp,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, frame, &[]);
+        pass.set_bind_group(1, inputs, &[]);
+        pass.set_bind_group(2, output, &[]);
+        pass.dispatch_workgroups(grid.0, grid.1, 1);
     }
 
     pub(super) fn finish_native(

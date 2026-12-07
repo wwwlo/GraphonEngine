@@ -697,6 +697,9 @@ fn main() {
     .expect("нет устройства");
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
     if benchmark {
+        if native {
+            assert!(graphon_gfx::native_compute_timestamps(&device), "native GPU timestamps unavailable");
+        }
         graphon_render::gpu_timer::set_gpu_timing(true);
         world.shadows.denoiser.complementary_alpha = true;
         world.shadows.denoiser.camera_two_frame = true;
@@ -739,7 +742,9 @@ fn main() {
         snapshot.shadows.denoiser.max_history = 2;
         snapshot.shadows.denoiser.spatial = true;
         snapshot.shadows.denoiser.adaptive_tiles = true;
-        let mode = if native {
+        let mode = if native && std::env::var("GRAPHON_DITHER_NATIVE_SPARSE").as_deref() == Ok("1") {
+            "native_sparse"
+        } else if native {
             "native"
         } else if std::env::var("GRAPHON_DITHER_DENSE_REFERENCE").as_deref() == Ok("1") {
             "dense"

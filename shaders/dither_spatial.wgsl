@@ -73,7 +73,9 @@ fn pair_variance(m: Moments) -> f32 {
 }
 @fragment
 fn fs_variance(in: VsOut) -> @location(0) vec4f {
-    let p=vec2i(in.pos.xy);
+    return variance_at(vec2i(in.pos.xy));
+}
+fn variance_at(p: vec2i) -> vec4f {
     let dims=vec2i(textureDimensions(source));
     let center=load_guide(p,dims);
     if !guide_valid(p,center) {return vec4f(0.0);}
@@ -196,7 +198,9 @@ fn fs_output(in: VsOut) -> @location(0) vec4f {
 // and tile budgets remain useful even if foreground and background colors match.
 @fragment
 fn fs_coverage_seed(in:VsOut)->@location(0) vec4f {
-    let p=vec2i(in.pos.xy);
+    return coverage_seed_at(vec2i(in.pos.xy));
+}
+fn coverage_seed_at(p: vec2i) -> vec4f {
     let dims=vec2i(textureDimensions(source));
     let g=load_guide(p,dims);
     let diag=textureLoad(diagnostics,p,0);
@@ -273,5 +277,27 @@ fn cs_coverage_dense(@builtin(global_invocation_id) id: vec3u) {
     let p=vec2i(id.xy);
     if valid_pixel(p,vec2i(textureDimensions(source))) {
         textureStore(sparse_output,p,filter_coverage(p));
+    }
+}
+
+@compute @workgroup_size(8,8)
+fn cs_variance(@builtin(global_invocation_id) id: vec3u) {
+    let p=vec2i(id.xy);
+    if valid_pixel(p,vec2i(textureDimensions(source))) {
+        textureStore(sparse_output,p,variance_at(p));
+    }
+}
+@compute @workgroup_size(8,8)
+fn cs_coverage_seed(@builtin(global_invocation_id) id: vec3u) {
+    let p=vec2i(id.xy);
+    if valid_pixel(p,vec2i(textureDimensions(source))) {
+        textureStore(sparse_output,p,coverage_seed_at(p));
+    }
+}
+@compute @workgroup_size(8,8)
+fn cs_copy(@builtin(global_invocation_id) id: vec3u) {
+    let p=vec2i(id.xy);
+    if valid_pixel(p,vec2i(textureDimensions(source))) {
+        textureStore(sparse_output,p,textureLoad(source,p,0));
     }
 }

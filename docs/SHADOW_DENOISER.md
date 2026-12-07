@@ -657,10 +657,11 @@ The reference is the quantized alpha guide, not a multisample HDR render.
 
 Experimental physical queue: GRAPHON_ASYNC_COMPUTE=1 GRAPHON_DITHER_ASYNC=1.
 The initial implementation moves all HDR/coverage spatial iterations onto
-the real compute queue; raw resolve, guides, variance and classification
-remain on graphics. Graphics output and raw history are performed after
-the shared-resource join. The native variant uses the same dense adaptive
-filter functions; native sparse compaction and simultaneous early+late
-compute segments are not yet implemented. Use GRAPHON_DITHER_PERF=1 in
+the real compute queue, including variance, coverage seed and classification;
+raw resolve and guide rasterization remain on graphics. Graphics output and raw
+history are performed after the shared-resource join. The native variant uses
+the same dense adaptive filter functions; optional GRAPHON_DITHER_NATIVE_SPARSE=1
+enables indirect compaction. Simultaneous early+late compute segments are not
+yet implemented. Use GRAPHON_DITHER_PERF=1 in
 hashed_alpha_smoke to request and verify a physical queue, then compare to
 the default sparse and adaptive dense reference modes.

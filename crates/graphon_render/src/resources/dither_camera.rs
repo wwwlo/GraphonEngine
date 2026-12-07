@@ -391,7 +391,6 @@ impl DitherCamera {
 
     pub(crate) fn prepare_native(&self, ctx: &mut crate::stage::FrameContext) {
         self.resolve_raw(ctx);
-        self.spatial.prepare_native(ctx, &self.frame_group);
     }
 
     pub(crate) fn run_native(

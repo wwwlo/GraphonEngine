@@ -323,13 +323,15 @@ backend-переключателя нет.
 
 With GRAPHON_ASYNC_COMPUTE=1 and GRAPHON_DITHER_ASYNC=1, a strict camera with
 nonzero spatial iterations uses the dedicated Vulkan compute queue for HDR
-and coverage À-Trous iterations. Graphics prefix records resolve, variance,
-coverage seed and tile classification; native compute consumes shared inputs
-and writes shared ping-pong textures; graphics tail reads the final texture,
+and coverage À-Trous iterations. Graphics prefix records the raw resolve; native compute performs variance,
+coverage seed, tile classification and spatial filtering on shared inputs
+and ping-pong textures; graphics tail reads the final texture,
 writes TAA, copies raw history and continues post processing. Explicit
 graphics-to-compute wait and the existing shared-resource tracker provide
 the two GPU dependencies; no CPU wait is inserted per frame.
 This initial late schedule replaces the early native SSAO/contact segment;
-those effects run on graphics in this mode. It uses full-grid compute with
-the same adaptive per-pixel and tile rejection, not indirect compaction.
+those effects run on graphics in this mode. Default native filtering uses
+full-grid compute with adaptive rejection; GRAPHON_DITHER_NATIVE_SPARSE=1
+additionally enables GPU tile compaction and indirect dispatch. The sparse
+native variant preserves inactive pixels using a compute copy pass.
 It is opt-in because the late dependency chain has little overlap.
