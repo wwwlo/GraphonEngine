@@ -990,6 +990,16 @@ impl PhysicsWorldJolt {
         self.sys.sleep_body(body)
     }
 
+    pub fn sleep_island(&mut self, id: u64) -> bool {
+        let Some(&body) = self.ids.get(&id) else { return false; };
+        self.sys.sleep_island(body)
+    }
+
+    pub fn wake_island(&mut self, id: u64) -> bool {
+        let Some(&body) = self.ids.get(&id) else { return false; };
+        self.sys.wake_island(body)
+    }
+
     /// Тело сущности спит (остров уснул). Нет тела — false.
     pub fn is_sleeping(&self, id: u64) -> bool {
         let Some(&body) = self.ids.get(&id) else {
