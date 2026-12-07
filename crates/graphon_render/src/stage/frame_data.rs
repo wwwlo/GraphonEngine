@@ -1703,7 +1703,8 @@ pub(crate) fn write_instance_record(
     // params5: x — флаг moved для окклюзионного куллинга (трекинг рендерера
     // по object_id; мир-side prev_model не используем — см. upload в stage);
     // y — материал просит тесселяцию (default-PBR): debug-вью 44 красит
-    // такие инстанцы; z — стадия 2 цепной активна (debug-вью 45);
+    // такие инстанцы; z > 0 — стадия 2 цепной активна (debug-вью 45),
+    // z < 0 — skin/morph: GPU LOD обязан оставаться на уровне 0;
     // w — флаг «материал — шейдер-граф» (SG2): cs_shadow_cull отсекает такие
     // от теневых списков (их тень рисуют CPU-бакеты shadow_graph_draws), НЕ
     // путая с params2.z — тот взводится и у секционированных не-SG (41c),
@@ -1713,10 +1714,20 @@ pub(crate) fn write_instance_record(
     } else {
         0.0
     };
+    // params5.z keeps the existing positive tess-stage2 debug flag.
+    // Negative marks skin/morph geometry whose baked LOD levels do not carry
+    // equivalent deformation data; GPU LOD must keep those instances at LOD0.
+    let dynamic_lod0 = asset.skin.is_some() || asset.morphs.is_some();
     push!(&[
         if moved { 1.0 } else { 0.0 },
         tess_flag,
-        if tess_stage2 { 1.0 } else { 0.0 },
+        if tess_stage2 {
+            1.0
+        } else if dynamic_lod0 {
+            -1.0
+        } else {
+            0.0
+        },
         if instance.material.shader != 0 {
             1.0
         } else {
