@@ -42,6 +42,7 @@ pub struct ContactPoint {
 }
 
 /// Manifold контактов пары тел.
+#[derive(Clone)]
 pub struct ContactManifold {
     pub body_a: u32,
     pub body_b: u32,
