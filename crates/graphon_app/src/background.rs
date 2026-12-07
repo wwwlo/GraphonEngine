@@ -15,14 +15,28 @@ pub type TaskId = u64;
 
 /// Единый дефолт CPU-бюджета Behavior. Оставляет одно логическое ядро
 /// владельцу World/render thread; override нужен для A/B тестов.
+pub fn default_nav_worker_count() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| if n.get() >= 8 { 2 } else { 1 })
+        .unwrap_or(1)
+}
+
 pub fn default_behavior_worker_count() -> usize {
     if let Ok(value) = std::env::var("GRAPHON_BEHAVIOR_THREADS") {
         if let Ok(count) = value.parse::<usize>() {
             return count.clamp(1, 32);
         }
     }
+    let nav = default_nav_worker_count();
     std::thread::available_parallelism()
-        .map(|n| n.get().saturating_sub(1).clamp(1, 16))
+        .map(|n| {
+            // Один логический CPU оставляем owner/render thread, ещё nav
+            // workers резервируются отдельно. Явный env/UI override может
+            // сознательно выбрать oversubscription.
+            n.get()
+                .saturating_sub(1 + nav)
+                .clamp(1, 8)
+        })
         .unwrap_or(1)
 }
 
