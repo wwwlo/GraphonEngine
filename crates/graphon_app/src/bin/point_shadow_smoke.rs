@@ -824,6 +824,7 @@ fn contact_async_smoke(
         );
         let mut samples = Vec::new();
         let mut native_temporal_ms = Vec::new();
+        let mut join_gap_ms = Vec::new();
         for (case, divisor) in [1, 2, 4, 2].into_iter().enumerate() {
             world.shadows.contact.trace_divisor = divisor;
             let frames = if vgsf {
@@ -899,6 +900,9 @@ fn contact_async_smoke(
                     }
                     if frame >= 16 {
                         samples.push(start.elapsed().as_secs_f64() * 1000.0);
+                        if let Some(ms) = report.async_graphics_join_gap_ms {
+                            join_gap_ms.push(ms);
+                        }
                         if native && timestamp_supported {
                             for (label, &ms) in report.stages[compute_stage]
                                 .sub_passes
@@ -943,6 +947,13 @@ fn contact_async_smoke(
             );
         } else if native && vgsf {
             println!("VGSF native timestamps unsupported (requires 64-bit counters on both queue families)");
+        }
+        if vgsf && device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            assert!(!join_gap_ms.is_empty(), "missing graphics join gap timestamps");
+            join_gap_ms.sort_by(f32::total_cmp);
+            let p50 = join_gap_ms[join_gap_ms.len() / 2];
+            let p95 = join_gap_ms[(join_gap_ms.len() * 95).div_ceil(100) - 1];
+            println!("VGSF GRAPHICS JOIN GAP physical_rt={native} samples={} p50_ms={p50:.4} p95_ms={p95:.4}", join_gap_ms.len());
         }
         samples.sort_by(f64::total_cmp);
         let p50 = samples[samples.len() / 2];

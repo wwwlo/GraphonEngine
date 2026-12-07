@@ -1762,6 +1762,20 @@ impl Renderer {
             }
         } else {
             let mut pair_keys = prep_pairs;
+            let join_pair = if gpu_active && compute_range.is_some_and(|c| c + 1 < last) {
+                self.gpu_timer.as_ref().and_then(|timer| {
+                    let view = timer.frame_view();
+                    let pair = crate::gpu_timer::alloc_pair(view.cursor, view.capacity)?;
+                    pair_keys.push((pair, crate::render_graph::PassKey {
+                        stage: crate::gpu_timer::PREP_STAGE,
+                        label: crate::gpu_timer::ASYNC_GRAPHICS_JOIN_GAP.to_owned(),
+                        occurrence: 0,
+                    }));
+                    Some(pair)
+                })
+            } else {
+                None
+            };
             for (i, range) in plan.ranges.iter().enumerate() {
                 // Native compute-сегмент: отдельный ComputeCommandEncoder.
                 if Some(i) == compute_range {
@@ -1793,6 +1807,11 @@ impl Renderer {
                 });
                 self.last_encode_breakdown.encoder_create_ms +=
                     encoder_create_start.elapsed().as_secs_f32() * 1000.0;
+                if i == last {
+                    if let (Some(pair), Some(timer)) = (join_pair, self.gpu_timer.as_ref()) {
+                        crate::gpu_timer::write_join_stamp(timer.frame_view(), &mut encoder, pair, true);
+                    }
+                }
                 let stage_loop_start = Instant::now();
                 let mut renderer = self.range_encoder(gpu_active);
                 renderer.contact_async = contact_async;
@@ -1813,6 +1832,11 @@ impl Renderer {
                 // их в тот же RESOURCE, что выставит C0 — до fan-out.
                 if compute_range.is_some() && i == 0 {
                     stabilize_shared_read_layouts(&mut encoder, &self.resources.rt);
+                }
+                if i + 1 == last {
+                    if let (Some(pair), Some(timer)) = (join_pair, self.gpu_timer.as_ref()) {
+                        crate::gpu_timer::write_join_stamp(timer.frame_view(), &mut encoder, pair, false);
+                    }
                 }
                 if gpu_active {
                     pair_keys.extend(report.pair_keys());
@@ -1880,6 +1904,16 @@ impl Renderer {
         let gpu_assign_start = Instant::now();
         if gpu_active && !last_pass_ms.is_empty() {
             report.assign_gpu_ms_by_key(last_pass_ms, last_keys);
+            if compute_range.is_some() {
+                report.async_graphics_join_gap_ms = last_keys
+                    .iter()
+                    .zip(last_pass_ms)
+                    .find(|(key, _)| {
+                        key.stage == crate::gpu_timer::PREP_STAGE
+                            && key.label == crate::gpu_timer::ASYNC_GRAPHICS_JOIN_GAP
+                    })
+                    .map(|(_, ms)| *ms);
+            }
             use crate::gpu_timer::{
                 prep_region_ms, RT_BLAS_BUILD, RT_BLAS_REFIT, RT_DEFORM, RT_TLAS_BUILD,
             };

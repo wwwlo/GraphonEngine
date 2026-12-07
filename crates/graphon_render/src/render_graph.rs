@@ -1709,6 +1709,10 @@ pub struct FrameReport {
     /// Тот же источник, что использует scatter_perf_smoke.
     pub prep_parts: crate::stage::PrepBreakdown,
     pub encode_parts: crate::stage::EncodeBreakdown,
+    /// GPU gap from end of D1 to start of D2, including semaphore dependency,
+    /// queue scheduling and barriers. Previous readback; None when unavailable.
+    /// Not an isolated semaphore duration and not included in pass totals.
+    pub async_graphics_join_gap_ms: Option<f32>,
     /// Записи renderer_prepare, отправленные через StagingBelt.
     pub upload_belt_writes: u32,
     pub upload_belt_bytes: u64,
@@ -1751,6 +1755,7 @@ impl FrameReport {
             prep_ms: 0.0,
             prep_parts: crate::stage::PrepBreakdown::default(),
             encode_parts: crate::stage::EncodeBreakdown::default(),
+            async_graphics_join_gap_ms: None,
             upload_belt_writes: 0,
             upload_belt_bytes: 0,
             upload_direct_writes: 0,

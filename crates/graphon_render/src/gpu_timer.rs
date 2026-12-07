@@ -78,6 +78,25 @@ pub(crate) const RT_DEFORM: &str = "rt_deform";
 pub(crate) const RT_BLAS_BUILD: &str = "rt_blas_build";
 pub(crate) const RT_BLAS_REFIT: &str = "rt_blas_refit";
 pub(crate) const RT_TLAS_BUILD: &str = "rt_tlas_build";
+pub(crate) const ASYNC_GRAPHICS_JOIN_GAP: &str = "async_graphics_join_gap";
+
+/// Record one endpoint of the graphics-queue gap between D1 and D2.
+/// Empty passes require only TIMESTAMP_QUERY, not encoder timestamp support.
+pub(crate) fn write_join_stamp(
+    timer: GpuTimerFrame<'_>,
+    encoder: &mut CommandEncoder,
+    pair: u32,
+    end: bool,
+) {
+    let _pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        label: Some(ASYNC_GRAPHICS_JOIN_GAP),
+        timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+            query_set: timer.query_set,
+            beginning_of_pass_write_index: end.then_some(pair * 2 + 1),
+            end_of_pass_write_index: (!end).then_some(pair * 2),
+        }),
+    });
+}
 
 /// Measure a GPU command region across multiple compute passes. Timestamp
 /// writes at empty pass boundaries require only TIMESTAMP_QUERY, unlike

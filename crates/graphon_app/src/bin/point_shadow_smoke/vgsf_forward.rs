@@ -170,8 +170,14 @@ pub(super) fn run(
             };
             for lane in 0..3 {
                 let v = expected[lane];
-                // Ignore near-zero channels; they cannot distinguish a stub.
-                if v.abs() < 0.005 {
+                // Count only non-neutral values so even a mostly lit scene
+                // cannot pass with the fallback implementation.
+                let informative = match names[lane] {
+                    "raw" => (v - 1.0).abs() > 0.005,
+                    "hit_distance" => v > 0.005,
+                    _ => v.abs() > 0.005,
+                };
+                if !informative {
                     continue;
                 }
                 signal[lane] += 1;

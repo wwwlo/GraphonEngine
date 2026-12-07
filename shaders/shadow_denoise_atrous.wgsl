@@ -113,24 +113,34 @@ fn copy_pixel(gid: vec3u) {
     textureStore(output, p, vec4f(signal(p, textureLoad(guides, p, 0)), 0.0, 0.0));
 }
 
+// Test the center first, then stop at the first qualifying halo tile.
+// The predicate is identical to comparing the maximum budget with stride.
+fn needs_filter(tile: vec2i) -> bool {
+    if (1u << textureLoad(tile_budgets, tile, 0).r) > params.stride {
+        return true;
+    }
+    let dims = vec2i(textureDimensions(tile_budgets));
+    let halo = i32((2u * params.stride + 7u) / 8u);
+    for (var y = -halo; y <= halo; y++) {
+        for (var x = -halo; x <= halo; x++) {
+            if x == 0 && y == 0 { continue; }
+            let q = tile + vec2i(x, y);
+            if any(q < vec2i(0)) || any(q >= dims) { continue; }
+            if (1u << textureLoad(tile_budgets, q, 0).r) > params.stride {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // Match the compact path's kernel halo, but write each output pixel once.
 @compute @workgroup_size(8, 8)
 fn cs_adaptive(@builtin(workgroup_id) group: vec3u,
                @builtin(global_invocation_id) gid: vec3u,
                @builtin(local_invocation_index) lane: u32) {
     if lane == 0u {
-        let dims = vec2i(textureDimensions(tile_budgets));
-        let halo = i32((2u * params.stride + 7u) / 8u);
-        var budget = 0u;
-        for (var y = -halo; y <= halo; y++) {
-            for (var x = -halo; x <= halo; x++) {
-                let q = vec2i(group.xy) + vec2i(x, y);
-                if any(q < vec2i(0)) || any(q >= dims) { continue; }
-                budget = max(budget, textureLoad(tile_budgets, q, 0).r);
-            }
-        }
-        // stride = 2^iteration; budget > iteration iff 2^budget > stride.
-        filter_tile = (1u << budget) > params.stride;
+        filter_tile = needs_filter(vec2i(group.xy));
     }
     workgroupBarrier();
     if filter_tile {
