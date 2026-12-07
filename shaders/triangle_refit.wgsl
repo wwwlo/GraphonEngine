@@ -108,3 +108,59 @@ fn skin_vertices(@builtin(workgroup_id) group:vec3u,
         arena[dst+2u]=t;
     }
 }
+
+
+// Current-frame conservative bounds for Two-Phase occlusion.
+// The job is [arena base, BLAS root, raster instance index, reserved].
+// BLAS root bounds already include GPU morph/skin/vertex-displacement/tessellation.
+struct OcclusionObject {
+    model: mat4x4f,
+    normal_mat: mat4x4f,
+    prev_model: mat4x4f,
+    albedo: vec4f,
+    params: vec4f,
+    params2: vec4f,
+    bounds: vec4f,
+    info: vec4f,
+    params3: vec4f,
+    params4: vec4f,
+    params5: vec4f,
+    params6: vec4f,
+}
+@group(0) @binding(3) var<storage, read_write> occlusion_instances: array<OcclusionObject>;
+
+fn valid_bound3(v: vec3f) -> bool {
+    return all(v == v) && all(abs(v) < vec3f(1.0e30));
+}
+
+@compute @workgroup_size(64)
+fn write_occlusion_bounds(@builtin(global_invocation_id) gid: vec3u) {
+    if (gid.x >= arrayLength(&jobs)) { return; }
+    let job = jobs[gid.x];
+    if (job.z >= arrayLength(&occlusion_instances)) { return; }
+
+    let lo = arena[job.x + job.y].xyz;
+    let hi = arena[job.x + job.y + 1u].xyz;
+    if (!valid_bound3(lo) || !valid_bound3(hi) || any(lo > hi)) {
+        // Finite huge sphere = fail open in both frustum and Hi-Z tests.
+        occlusion_instances[job.z].bounds = vec4f(0.0, 0.0, 0.0, 1.0e20);
+        return;
+    }
+
+    let object = occlusion_instances[job.z];
+    let local_center = (lo + hi) * 0.5;
+    let local_extent = (hi - lo) * 0.5;
+    let world_center = (object.model * vec4f(local_center, 1.0)).xyz;
+    let world_extent =
+        abs(object.model[0].xyz) * local_extent.x +
+        abs(object.model[1].xyz) * local_extent.y +
+        abs(object.model[2].xyz) * local_extent.z;
+    // Sphere encloses the exact affine world AABB. Small pad covers FP drift.
+    let radius = length(world_extent) * 1.0001;
+    if (!valid_bound3(world_center) || !valid_bound3(world_extent) ||
+        radius != radius || radius < 0.0 || radius >= 1.0e30) {
+        occlusion_instances[job.z].bounds = vec4f(0.0, 0.0, 0.0, 1.0e20);
+        return;
+    }
+    occlusion_instances[job.z].bounds = vec4f(world_center, radius);
+}
