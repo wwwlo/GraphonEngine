@@ -824,7 +824,7 @@ mod tests {
     fn batch_auto_balanced_uses_shared_queue() {
         let executor = BatchExecutor::new(4);
         for _ in 0..4 {
-            let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0..256)
+            let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0usize..256)
                 .map(|i| Box::new(move || i) as Box<dyn FnOnce() -> usize + Send>)
                 .collect();
             for (i, result) in executor.run_batch(jobs).into_iter().enumerate() {
@@ -839,7 +839,7 @@ mod tests {
     #[test]
     fn batch_auto_detects_skew_then_returns_to_fast_path() {
         let executor = BatchExecutor::new(4);
-        let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0..256)
+        let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0usize..256)
             .map(|i| {
                 Box::new(move || {
                     if i < 16 {
@@ -851,7 +851,7 @@ mod tests {
             .collect();
         assert_eq!(executor.run_batch(jobs).len(), 256);
         assert!(executor.shared.prefer_stealing.load(Ordering::Relaxed));
-        let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0..256)
+        let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0usize..256)
             .map(|i| Box::new(move || i) as Box<dyn FnOnce() -> usize + Send>)
             .collect();
         for (i, result) in executor.run_batch(jobs).into_iter().enumerate() {
@@ -864,7 +864,7 @@ mod tests {
     fn batch_forced_modes_preserve_order_and_panic_isolation() {
         for mode in [BatchScheduling::Shared, BatchScheduling::Steal] {
             let executor = BatchExecutor::with_scheduling(4, mode);
-            let tasks: Vec<Box<dyn FnOnce() -> usize + Send>> = (0..1025)
+            let tasks: Vec<Box<dyn FnOnce() -> usize + Send>> = (0usize..1025)
                 .map(|i| {
                     Box::new(move || {
                         if i % 101 == 0 {
