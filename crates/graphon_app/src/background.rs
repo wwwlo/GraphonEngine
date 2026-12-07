@@ -551,12 +551,13 @@ impl BatchExecutor {
                 .collect();
         }
         let count = jobs.len();
+        let enough_work = count > self.worker_count().saturating_mul(BATCH_SMALL_JOBS_PER_WORKER);
         let use_stealing = match self.scheduling {
             BatchScheduling::Shared => false,
             BatchScheduling::Steal => true,
             BatchScheduling::Auto => {
                 self.worker_count() > 1
-                    && count > self.worker_count().saturating_mul(BATCH_SMALL_JOBS_PER_WORKER)
+                    && enough_work
                     && self.shared.prefer_stealing.load(Ordering::Relaxed)
             }
         };
@@ -572,8 +573,7 @@ impl BatchExecutor {
         let chunk_count = count.div_ceil(chunk_size);
         // Short/even batches are dominated by dispatch overhead: do not
         // sample every chunk or switch to stealing for them.
-        let measure = self.scheduling == BatchScheduling::Auto
-            && count > self.worker_count().saturating_mul(BATCH_SMALL_JOBS_PER_WORKER);
+        let measure = self.scheduling == BatchScheduling::Auto && enough_work;
         let (tx, rx) = mpsc::channel::<(usize, Vec<Result<T, BatchError>>, u128)>();
         let mut queued = VecDeque::with_capacity(chunk_count);
         let mut remaining = jobs.into_iter();
@@ -881,7 +881,10 @@ mod tests {
         let size = batch_chunk_size(4096, workers).min(BATCH_STEAL_MAX_CHUNK_JOBS);
         assert_eq!(size, 64);
         assert_eq!(4096usize.div_ceil(size), 64);
-        assert_eq!(batch_chunk_size(16, workers).min(BATCH_STEAL_MAX_CHUNK_JOBS), 1);
+        assert_eq!(
+            batch_chunk_size(16, workers).min(BATCH_STEAL_MAX_CHUNK_JOBS),
+            1
+        );
     }
 
     #[test]
