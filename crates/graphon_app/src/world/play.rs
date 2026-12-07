@@ -2423,7 +2423,9 @@ impl World {
         // No worker holds the Arc after run_jobs_into returns. Keep the same
         // allocation for the next snapshot; Arc::make_mut will copy only if
         // an unexpected external owner is still alive.
-        self.behavior_snapshot_cache = shared_snapshot;
+        if let Some(snapshot) = shared_snapshot {
+            self.behavior_snapshot_cache = Some(snapshot);
+        }
         let elapsed_ms = wall_started.elapsed().as_secs_f32() * 1000.0;
         if parallel {
             self.behavior_parallel_wall_ms += elapsed_ms;
