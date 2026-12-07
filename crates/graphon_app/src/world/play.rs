@@ -2164,6 +2164,7 @@ impl World {
         blocked_input.release_all();
         let count = self.play_bg.len();
         let mut matched = false;
+        let mut local_batch = Vec::<BgLocalJob>::new();
         for _ in 0..count {
             let mut entry = self.play_bg.pop_front().expect("count зафиксирован");
             let entity = entry.entity;
@@ -2172,6 +2173,7 @@ impl World {
             if entry.plan.schedule != schedule
                 || camera_filter.is_some_and(|wanted| is_camera != wanted)
             {
+                self.play_bg_flush_local_batch(&mut local_batch);
                 self.play_bg.push_back(entry);
                 continue;
             }
@@ -2181,9 +2183,11 @@ impl World {
             let is_group = ent.is_some_and(|m| m.is_group);
             if ent.is_none() {
                 // Сущность уничтожена чужим скриптом — хвост не нужен.
+                self.play_bg_flush_local_batch(&mut local_batch);
                 continue;
             }
             if !is_camera && !is_light && !is_group && !ent.is_some_and(|m| m.enabled) {
+                self.play_bg_flush_local_batch(&mut local_batch);
                 self.play_bg.push_back(entry);
                 continue;
             }
@@ -2219,6 +2223,7 @@ impl World {
                     // Шину кадра отдадим в конце прохода: события более
                     // поздних графов тоже должны попасть в очередь.
                     entry.skipped_frame = true;
+                    self.play_bg_flush_local_batch(&mut local_batch);
                     self.play_bg.push_back(entry);
                     continue;
                 }
@@ -2255,6 +2260,33 @@ impl World {
             let input_allowed = self.player_control_enabled
                 && input_epoch == self.player_control_epoch
                 && (!is_camera || (self.camera_control_enabled && !self.sequence_owns_camera()));
+            let worker_eligible = self.behavior_multithreading
+                && self.behavior_executor.worker_count() > 1
+                && entry.plan.worker_local_only()
+                && debug.is_none()
+                && entry.rt.suspend.is_none();
+            if worker_eligible {
+                local_batch.push(BgLocalJob {
+                    entry,
+                    entity,
+                    dt: tick_dt,
+                    play_time,
+                    input: if input_allowed {
+                        input.clone()
+                    } else {
+                        blocked_input.clone()
+                    },
+                    events: tick_events.to_vec(),
+                    trace: self.bg_trace,
+                });
+                continue;
+            }
+
+            // Любой serial/barrier граф обязан видеть завершившиеся LOCAL
+            // графы в исходном порядке очереди. LOCAL не меняет World/events,
+            // но flush также сохраняет стабильный порядок PlayBg.
+            self.play_bg_flush_local_batch(&mut local_batch);
+            self.behavior_serial_jobs = self.behavior_serial_jobs.saturating_add(1);
             let frame = crate::behavior_graph::BgFrame {
                 dt: tick_dt,
                 play_time,
@@ -2297,6 +2329,7 @@ impl World {
                 self.play_bg.push_back(entry);
             }
         }
+        self.play_bg_flush_local_batch(&mut local_batch);
         // Пропустившие кадр графы получают всю шину прохода, включая
         // события, опубликованные графами ПОЗЖЕ их слота.
         for entry in &mut self.play_bg {
