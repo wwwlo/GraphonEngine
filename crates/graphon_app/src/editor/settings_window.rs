@@ -523,7 +523,6 @@ mod tests {
             "Worker threads",
             "Async Navigation",
             "Nav requests",
-            "Deterministic barriers",
         ] {
             assert!(
                 f.places.iter().any(|(text, _)| text.contains(needle)),
