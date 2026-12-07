@@ -344,16 +344,15 @@ fn draw_one<'a>(
     pass.set_bind_group(
         1,
         resources.geometry_sg(),
-        &[gd.byte_offset, gd.params_offset],
+        &[
+            resources.material_pass_camera_offset(gd),
+            gd.params_offset,
+        ],
     );
     if let Some(group) = read_group {
         pass.set_bind_group(2, group, &[]);
     }
-    pass.draw_indexed(
-        gd.first_index..gd.first_index + gd.index_count,
-        0,
-        0..gd.count,
-    );
+    resources.draw_material_pass(pass, gd);
 }
 
 fn draw_fullscreen<'a>(
@@ -406,6 +405,7 @@ mod tests {
             index_count: 3,
             lod: 0,
             depth: 0.0,
+            camera_slot: None,
         }
     }
 
