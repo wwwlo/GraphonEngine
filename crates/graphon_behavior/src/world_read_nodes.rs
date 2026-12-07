@@ -278,7 +278,8 @@ pub struct GetMachineParam;
 
 impl BgNodeDef for GetMachineParam {
     fn access(&self) -> BgNodeAccess {
-        BgNodeAccess::WORLD_READ
+        // Machine runtime пока не входит в immutable behavior snapshot.
+        BgNodeAccess::MAIN_THREAD
     }
     fn kind_id(&self) -> &'static str {
         "get-machine-param"
