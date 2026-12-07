@@ -3,7 +3,7 @@ use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
 use super::shadow_denoiser::{params_buffer, sampled, storage, uniform};
 use super::shadow_tiles::{array_view, list_entry, ShadowTiles};
 use super::*;
-use crate::snapshot::ShadowDenoiserSettings;
+use crate::snapshot::DitheringSettings;
 use wgpu::{
     Color, ComputePassDescriptor, LoadOp, Operations, RenderPassColorAttachment,
     RenderPassDescriptor, StoreOp,
@@ -61,7 +61,7 @@ impl DitherSpatial {
         frame: &BindGroupLayout,
         size: (u32, u32),
         hdr: TextureFormat,
-        settings: ShadowDenoiserSettings,
+        settings: DitheringSettings,
     ) -> Self {
         let shared = graphon_gfx::device_has_async_compute(device)
             && std::env::var("GRAPHON_DITHER_ASYNC").as_deref() == Ok("1");

@@ -3,7 +3,7 @@
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
 use super::shadow_denoiser::{params_buffer, sampled, storage, uniform};
 use super::*;
-use crate::snapshot::{RenderSnapshot, ShadowDenoiserSettings};
+use crate::snapshot::{RenderSnapshot, DitheringSettings};
 use crate::stage::ComputeEncoder;
 use wgpu::{
     Color, CommandEncoder, ComputePassDescriptor, LoadOp, Operations, RenderPassColorAttachment,
@@ -61,7 +61,7 @@ impl SignalSpatial {
         output: &TextureView,
         size: (u32, u32),
         mode: u32,
-        settings: ShadowDenoiserSettings,
+        settings: DitheringSettings,
     ) -> Self {
         let rt = &resources.rt;
         let shared = mode == AO && graphon_gfx::device_has_async_compute(device);
@@ -349,7 +349,7 @@ pub(crate) struct SignalFilters {
     pub(crate) fog: Option<super::fog_spatial::FogSpatial>,
     pub(crate) sh: Option<super::sh_adaptive::ShAdaptive>,
     key: (
-        ShadowDenoiserSettings,
+        DitheringSettings,
         bool,
         bool,
         bool,
@@ -364,7 +364,7 @@ impl SignalFilters {
         device: &Device,
         snapshot: &RenderSnapshot,
     ) {
-        let settings = snapshot.shadows.denoiser.sanitized();
+        let settings = snapshot.shadows.dithering.sanitized();
         if !settings.strict_camera() || !settings.spatial || settings.atrous_iterations == 0 {
             resources.rt.signal_filters = None;
             return;

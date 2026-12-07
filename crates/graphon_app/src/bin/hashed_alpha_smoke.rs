@@ -197,7 +197,7 @@ fn strict_camera_smoke(
     snapshot: &mut graphon_render::snapshot::RenderSnapshot,
 ) {
     let hdr = wgpu::TextureFormat::Rgba16Float;
-    snapshot.shadows.denoiser.spatial = false;
+    snapshot.shadows.dithering.spatial = false;
     let mut previous = Vec::new();
     let mut paired_holes = 0usize;
     for frame in 0..5 {
@@ -255,9 +255,9 @@ fn strict_camera_smoke(
         "strict camera must resolve discarded foreground"
     );
     println!("Strict camera: {paired_holes} paired foreground holes; raw copy, reset and two-frame mean OK");
-    snapshot.shadows.denoiser.spatial = true;
-    snapshot.shadows.denoiser.atrous_iterations = 2;
-    snapshot.shadows.denoiser.adaptive_tiles = true;
+    snapshot.shadows.dithering.spatial = true;
+    snapshot.shadows.dithering.atrous_iterations = 2;
+    snapshot.shadows.dithering.adaptive_tiles = true;
     snapshot.reset_history = true;
     let mut changed = 0usize;
     for frame in 0..3 {
@@ -725,8 +725,8 @@ fn main() {
             );
         }
         graphon_render::gpu_timer::set_gpu_timing(true);
-        world.shadows.denoiser.complementary_alpha = true;
-        world.shadows.denoiser.camera_two_frame = true;
+        world.shadows.dithering.complementary_alpha = true;
+        world.shadows.dithering.camera_two_frame = true;
         world.taa_enabled = false;
         world.dlaa_enabled = false;
         pose(&mut world);
@@ -762,10 +762,10 @@ fn main() {
         let mut renderer = Renderer::new(&device, format, size, 1.0);
         let mut snapshot = world.extract(size.0 as f32 / size.1 as f32, FOV_DEG, NEAR, FAR);
         snapshot.render_scale = 1.0;
-        snapshot.shadows.denoiser.temporal = true;
-        snapshot.shadows.denoiser.max_history = 2;
-        snapshot.shadows.denoiser.spatial = true;
-        snapshot.shadows.denoiser.adaptive_tiles = true;
+        snapshot.shadows.dithering.temporal = true;
+        snapshot.shadows.dithering.max_history = 2;
+        snapshot.shadows.dithering.spatial = true;
+        snapshot.shadows.dithering.adaptive_tiles = true;
         let mode = if native && std::env::var("GRAPHON_DITHER_NATIVE_SPARSE").as_deref() == Ok("1")
         {
             "native_sparse"
@@ -777,7 +777,7 @@ fn main() {
             "sparse"
         };
         for iterations in [1, 3, 5] {
-            snapshot.shadows.denoiser.atrous_iterations = iterations;
+            snapshot.shadows.dithering.atrous_iterations = iterations;
             let mut sums = std::collections::BTreeMap::<String, f64>::new();
             let mut wall = 0.0;
             let mut samples = 0;
@@ -894,8 +894,8 @@ fn main() {
         use graphon_render::shader_graph::{
             SgEdge, SgKind, SgNode, SgNodeKind, ShaderGraph, SG_PARAMS_PAGE_FLOATS,
         };
-        world.shadows.denoiser.complementary_alpha = true;
-        world.shadows.denoiser.camera_two_frame = true;
+        world.shadows.dithering.complementary_alpha = true;
+        world.shadows.dithering.camera_two_frame = true;
         world.taa_enabled = true;
         world.dlaa_enabled = false;
         pose(&mut world);
@@ -909,10 +909,10 @@ fn main() {
         snapshot.ssr_temporal_enabled = true;
         snapshot.fog_enabled = true;
         snapshot.fog.density = 0.02;
-        snapshot.shadows.denoiser.temporal = true;
-        snapshot.shadows.denoiser.max_history = 2;
-        snapshot.shadows.denoiser.spatial = true;
-        snapshot.shadows.denoiser.atrous_iterations = 2;
+        snapshot.shadows.dithering.temporal = true;
+        snapshot.shadows.dithering.max_history = 2;
+        snapshot.shadows.dithering.spatial = true;
+        snapshot.shadows.dithering.atrous_iterations = 2;
         let mut graph = ShaderGraph::new_surface("coverage smoke");
         graph.kind = SgKind::Post;
         graph.nodes[0].kind = SgNodeKind::PostOutput;
@@ -952,8 +952,8 @@ fn main() {
         let hdr = wgpu::TextureFormat::Rgba16Float;
         for frame in 0..5 {
             snapshot.reset_history = frame == 0;
-            snapshot.shadows.denoiser.camera_two_frame = frame != 3;
-            snapshot.shadows.denoiser.max_history = if frame == 4 { 1 } else { 2 };
+            snapshot.shadows.dithering.camera_two_frame = frame != 3;
+            snapshot.shadows.dithering.max_history = if frame == 4 { 1 } else { 2 };
             let parity = renderer.frame_index() & 1;
             queue.submit([renderer.render(
                 &device,
@@ -1001,8 +1001,8 @@ fn main() {
     }
 
     if std::env::var("GRAPHON_SIGNAL_ATROUS_SMOKE").as_deref() == Ok("1") {
-        world.shadows.denoiser.complementary_alpha = true;
-        world.shadows.denoiser.camera_two_frame = true;
+        world.shadows.dithering.complementary_alpha = true;
+        world.shadows.dithering.camera_two_frame = true;
         world.taa_enabled = false;
         world.dlaa_enabled = false;
         pose(&mut world);
@@ -1017,14 +1017,14 @@ fn main() {
         snapshot.fog.density = 0.02;
         snapshot.ssao.enabled = true;
         snapshot.directional_gi.spatial = true;
-        snapshot.shadows.denoiser.spatial = true;
-        snapshot.shadows.denoiser.adaptive_tiles = true;
+        snapshot.shadows.dithering.spatial = true;
+        snapshot.shadows.dithering.adaptive_tiles = true;
         let hdr = wgpu::TextureFormat::Rgba16Float;
         for directional in [false, true] {
             snapshot.directional_gi_enabled = directional;
             renderer.set_directional_sh_enabled(directional);
             for iterations in [1, 3, 5] {
-                snapshot.shadows.denoiser.atrous_iterations = iterations;
+                snapshot.shadows.dithering.atrous_iterations = iterations;
                 snapshot.reset_history = true;
                 queue.submit([renderer.render(
                     &device,
@@ -1085,8 +1085,8 @@ fn main() {
     }
 
     if std::env::var("GRAPHON_DITHER_CAMERA_SMOKE").as_deref() == Ok("1") {
-        world.shadows.denoiser.complementary_alpha = true;
-        world.shadows.denoiser.camera_two_frame = true;
+        world.shadows.dithering.complementary_alpha = true;
+        world.shadows.dithering.camera_two_frame = true;
         world.taa_enabled = false;
         world.dlaa_enabled = false;
         pose(&mut world);
@@ -1100,7 +1100,7 @@ fn main() {
     }
 
     if std::env::var("GRAPHON_COMPLEMENTARY_ALPHA_SMOKE").as_deref() == Ok("1") {
-        world.shadows.denoiser.complementary_alpha = true;
+        world.shadows.dithering.complementary_alpha = true;
         world.taa_enabled = false;
         world.dlaa_enabled = false;
         pose(&mut world);

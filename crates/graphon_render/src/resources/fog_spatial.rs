@@ -2,7 +2,7 @@
 use super::frame_init::pipeline_layout;
 use super::shadow_denoiser::{params_buffer, sampled, storage, uniform};
 use super::*;
-use crate::snapshot::ShadowDenoiserSettings;
+use crate::snapshot::DitheringSettings;
 use wgpu::{CommandEncoder, ComputePassDescriptor};
 
 type Target = (Texture, TextureView);
@@ -57,7 +57,7 @@ impl FogSpatial {
     pub(crate) fn new(
         device: &Device,
         r: &FrameResources,
-        settings: ShadowDenoiserSettings,
+        settings: DitheringSettings,
     ) -> Self {
         let grid = r.fog_grid;
         let signal = std::array::from_fn(|_| {

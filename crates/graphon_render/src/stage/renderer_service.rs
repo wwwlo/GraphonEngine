@@ -1510,7 +1510,7 @@ impl Renderer {
                 photo,
             ));
         };
-        let settings = snapshot.shadows.denoiser.sanitized();
+        let settings = snapshot.shadows.dithering.sanitized();
         if settings.strict_camera()
             && settings.spatial
             && settings.atrous_iterations > 0
@@ -1761,7 +1761,7 @@ impl Renderer {
         if self.resources.rt.shadow_denoiser.is_some() && !snapshot.shadows.denoiser.enabled {
             self.prev_csm = None;
         }
-        let dither_active = snapshot.shadows.denoiser.strict_camera()
+        let dither_active = snapshot.shadows.dithering.strict_camera()
             && self
                 .stages
                 .iter()
@@ -1779,7 +1779,7 @@ impl Renderer {
             device,
             snapshot.normals_mode,
             dither_active,
-            snapshot.shadows.denoiser,
+            snapshot.shadows.dithering,
             self.frame_index,
             self.prev_view_proj.is_none()
                 || self.prev_cam_near != Some(snapshot.camera.near)

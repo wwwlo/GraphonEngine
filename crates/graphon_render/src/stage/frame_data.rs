@@ -854,7 +854,7 @@ pub(crate) fn build_frame_uniform(
     // = вес 1.0 — resolve пишет сырой марч без смешивания, тени обновляются.
     let scale_x = internal_size.0 as f32 / output_size.0.max(1) as f32;
     let scale_y = internal_size.1 as f32 / output_size.1.max(1) as f32;
-    let strict = snapshot.shadows.denoiser.strict_camera();
+    let strict = snapshot.shadows.dithering.strict_camera();
     let shadow_alpha =
         if !strict && snapshot.taa_enabled && shadow_history && snapshot.shadow_taa_enabled {
             0.15
@@ -1147,7 +1147,7 @@ pub(crate) fn build_frame_uniform(
         u.len() * 4,
         crate::resources::FRAME_BASE_UNIFORM_SIZE as usize
     );
-    let complementary_alpha = snapshot.shadows.denoiser.complementary_alpha;
+    let complementary_alpha = snapshot.shadows.dithering.complementary_alpha;
     v4(
         &mut u,
         (frame_index & 1) as f32,

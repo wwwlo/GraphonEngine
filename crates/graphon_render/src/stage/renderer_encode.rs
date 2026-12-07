@@ -613,7 +613,7 @@ impl Renderer {
             .contact
             .uniform_words(snapshot.shadows_enabled)
             .to_vec();
-        let denoiser = snapshot.shadows.denoiser.upstream();
+        let denoiser = snapshot.shadows.upstream_denoiser();
         let guided = denoiser.enabled && denoiser.contact_shadows;
         contact.extend_from_slice(&[
             denoiser.local_source_radius,

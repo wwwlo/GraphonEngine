@@ -5,7 +5,7 @@ use super::directional_sh::{
 use super::frame_init::pipeline_layout;
 use super::shadow_denoiser::{params_buffer, sampled, storage, uniform};
 use super::*;
-use crate::snapshot::ShadowDenoiserSettings;
+use crate::snapshot::DitheringSettings;
 use wgpu::{
     Color, CommandEncoder, ComputePassDescriptor, LoadOp, Operations, RenderPassColorAttachment,
     RenderPassDescriptor, StoreOp,
@@ -31,7 +31,7 @@ impl ShAdaptive {
     pub(crate) fn new(
         device: &Device,
         sh: &DirectionalShResources,
-        settings: ShadowDenoiserSettings,
+        settings: DitheringSettings,
     ) -> Self {
         let size = sh.size();
         let geometry = sh

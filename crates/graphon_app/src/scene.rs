@@ -2181,6 +2181,12 @@ nodes:
             soft_shadows: false,
             blur_enabled: true,
             blur_radius: 4.0,
+            dithering: graphon_render::snapshot::DitheringSettings {
+                complementary_alpha: true,
+                camera_two_frame: true,
+                atrous_iterations: 5,
+                ..Default::default()
+            },
             denoiser: graphon_render::snapshot::ShadowDenoiserSettings {
                 enabled: true,
                 max_history: 16,
@@ -2233,6 +2239,7 @@ nodes:
             blur_enabled: true,
             blur_radius: f32::NAN,
             denoiser: Default::default(),
+            dithering: Default::default(),
             contact: Default::default(),
         };
         let v = garbage.validated();

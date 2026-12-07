@@ -417,7 +417,7 @@ impl Renderer {
         // --- Джиттер TAA (Гальтон 2/3, 8 фаз) -----------------------------
         // Только при включённом TAA: без накопления дрожание некому
         // сглаживать — сырой кадр микроплавает по 8-фазному циклу.
-        let strict = snapshot.shadows.denoiser.strict_camera();
+        let strict = snapshot.shadows.dithering.strict_camera();
         let (jx, jy) =
             if !strict && snapshot.taa_enabled && self.resources.rt.dither_camera.is_none() {
                 let jitter_index = (self.frame_index % TAA_JITTER_PHASES) as u32 + 1;
@@ -942,7 +942,7 @@ impl Renderer {
                 } else {
                     0.0
                 },
-                if snapshot.shadows.denoiser.complementary_alpha {
+                if snapshot.shadows.dithering.complementary_alpha {
                     1.0
                 } else {
                     0.0

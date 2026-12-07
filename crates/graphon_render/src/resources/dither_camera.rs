@@ -3,7 +3,7 @@ use super::dither_spatial::DitherSpatial;
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
 use super::*;
 use crate::passes::gbuffer::{self, NormalsMode};
-use crate::snapshot::ShadowDenoiserSettings;
+use crate::snapshot::DitheringSettings;
 use wgpu::{Color, LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, StoreOp};
 
 type Target = (Texture, TextureView);
@@ -44,7 +44,7 @@ pub(crate) struct DitherCamera {
     raw: Target,
     diagnostics: Target,
     spatial: DitherSpatial,
-    settings: ShadowDenoiserSettings,
+    settings: DitheringSettings,
     pub guide_uniforms: [Buffer; 2],
     guide_groups: Option<[BindGroup; 2]>,
     resolve_layout: BindGroupLayout,
@@ -61,7 +61,7 @@ impl DitherCamera {
         device: &Device,
         resources: &FrameResources,
         normals: NormalsMode,
-        settings: ShadowDenoiserSettings,
+        settings: DitheringSettings,
     ) -> Self {
         let size = resources.rt.size;
         let formats = gbuffer::gbuffer_formats(normals);
@@ -205,7 +205,7 @@ impl DitherCamera {
         device: &Device,
         normals: NormalsMode,
         active: bool,
-        settings: ShadowDenoiserSettings,
+        settings: DitheringSettings,
         frame: u64,
         reset: bool,
     ) {
