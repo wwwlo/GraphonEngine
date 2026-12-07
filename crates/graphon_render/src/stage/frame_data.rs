@@ -2240,8 +2240,12 @@ pub(crate) fn build_light_clusters(snapshot: &RenderSnapshot) -> Vec<u32> {
         // NDC Y направлена вверх, текстурная V — вниз.
         let uv_lo = glam::Vec2::new(0.5 + 0.5 * ndc_lo.x, 0.5 - 0.5 * ndc_hi.y);
         let uv_hi = glam::Vec2::new(0.5 + 0.5 * ndc_hi.x, 0.5 - 0.5 * ndc_lo.y);
-        if !uv_lo.is_finite() || !uv_hi.is_finite()
-            || uv_lo.x > 1.0 || uv_lo.y > 1.0 || uv_hi.x < 0.0 || uv_hi.y < 0.0
+        if !uv_lo.is_finite()
+            || !uv_hi.is_finite()
+            || uv_lo.x > 1.0
+            || uv_lo.y > 1.0
+            || uv_hi.x < 0.0
+            || uv_hi.y < 0.0
         {
             continue;
         }
