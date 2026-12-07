@@ -526,6 +526,8 @@ pub struct FrameResources {
     /// Z-prepass (depth_prepass): depth-only силуэт gbuffer (fs_prepass).
     pub prepass_pipeline: RenderPipeline,
     pub prepass_skinned_pipeline: RenderPipeline,
+    pub(crate) occlusion_prepass_pipeline: RenderPipeline,
+    pub(crate) occlusion_prepass_skinned_pipeline: RenderPipeline,
     /// Masked-заливка непрозрачного forward: depth/velocity/mask только.
     pub gbuffer_fill_pipeline: RenderPipeline,
     pub gbuffer_fill_skinned_pipeline: RenderPipeline,
@@ -1317,6 +1319,8 @@ pub(crate) struct FramePipelines {
     /// Z-prepass (depth_prepass): depth-only силуэт gbuffer (fs_prepass).
     pub(crate) prepass_pipeline: RenderPipeline,
     pub(crate) prepass_skinned_pipeline: RenderPipeline,
+    pub(crate) occlusion_prepass_pipeline: RenderPipeline,
+    pub(crate) occlusion_prepass_skinned_pipeline: RenderPipeline,
     pub(crate) gbuffer_fill_pipeline: RenderPipeline,
     pub(crate) gbuffer_fill_skinned_pipeline: RenderPipeline,
     pub(crate) forward_lit_pipeline: RenderPipeline,
