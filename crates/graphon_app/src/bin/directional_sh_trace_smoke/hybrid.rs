@@ -129,6 +129,9 @@ pub(super) fn fixture(device: &Device, queue: &Queue) {
         usage: wgpu::BufferUsages::STORAGE,
     });
     let source = [
+        // The fixture manually strips #import lines, so include common's
+        // pure alpha-dither helpers explicitly before dependent definitions.
+        include_str!("../../../../../shaders/alpha_hash.wgsl"),
         include_str!("../../../../../shaders/common.wgsl"),
         include_str!("../../../../../shaders/spherical_harmonics.wgsl"),
         include_str!("../../../../../shaders/gi_sh_mrt.wgsl"),
