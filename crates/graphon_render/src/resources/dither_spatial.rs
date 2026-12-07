@@ -4,7 +4,7 @@ use super::shadow_denoiser::{params_buffer, sampled, storage, uniform};
 use super::shadow_tiles::{array_view, list_entry, ShadowTiles};
 use super::*;
 use crate::snapshot::ShadowDenoiserSettings;
-use wgpu::{Color, LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, StoreOp};
+use wgpu::{Color, ComputePassDescriptor, LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, StoreOp};
 
 type Target = (Texture, TextureView);
 const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
