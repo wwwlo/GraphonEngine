@@ -352,7 +352,11 @@ impl DitherSpatial {
         out: &TextureView,
     ) {
         Self::draw_group(
-            ctx, frame, &self.groups[0], &self.variance_pipeline, &self.stats.1,
+            ctx,
+            frame,
+            &self.groups[0],
+            &self.variance_pipeline,
+            &self.stats.1,
             "dither variance",
         );
         let iterations = self.params.len() - 2;
@@ -387,7 +391,11 @@ impl DitherSpatial {
             }
         }
         Self::draw_group(
-            ctx, frame, &self.groups[iterations + 1], &self.output_pipeline, out,
+            ctx,
+            frame,
+            &self.groups[iterations + 1],
+            &self.output_pipeline,
+            out,
             "dither HDR output",
         );
         Self::draw_group(

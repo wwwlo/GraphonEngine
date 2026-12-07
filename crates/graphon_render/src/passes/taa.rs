@@ -11,7 +11,12 @@ pub fn run(ctx: &mut FrameContext) {
     if ctx.resources.rt.dither_camera.is_some() {
         let resources = ctx.resources;
         let out = resources.taa_out_view(parity);
-        resources.rt.dither_camera.as_ref().unwrap().resolve(ctx, out);
+        resources
+            .rt
+            .dither_camera
+            .as_ref()
+            .unwrap()
+            .resolve(ctx, out);
     } else {
         let stamp = ctx.gpu_stamp("taa");
         let out = ctx.resources.taa_out_view(parity);

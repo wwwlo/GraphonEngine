@@ -322,11 +322,7 @@ impl DitherCamera {
         }
     }
 
-    pub(crate) fn resolve(
-        &self,
-        ctx: &mut crate::stage::FrameContext,
-        out: &TextureView,
-    ) {
+    pub(crate) fn resolve(&self, ctx: &mut crate::stage::FrameContext, out: &TextureView) {
         let attachment = |view| {
             Some(RenderPassColorAttachment {
                 view,

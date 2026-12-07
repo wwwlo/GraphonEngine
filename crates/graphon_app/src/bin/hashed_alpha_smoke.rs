@@ -675,7 +675,10 @@ fn main() {
             .ok()
             .map(|value| {
                 let (w, h) = value.split_once('x').expect("WIDTHxHEIGHT");
-                (w.parse::<u32>().expect("width"), h.parse::<u32>().expect("height"))
+                (
+                    w.parse::<u32>().expect("width"),
+                    h.parse::<u32>().expect("height"),
+                )
             })
             .unwrap_or((WIDTH, HEIGHT));
         assert!(size.0 > 0 && size.1 > 0);
@@ -716,7 +719,9 @@ fn main() {
                 let start = std::time::Instant::now();
                 queue.submit([renderer.render(&device, &queue, &snapshot, &view, size, false)]);
                 renderer.service_gpu_timer(&device);
-                device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU completion");
+                device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .expect("GPU completion");
                 renderer.service_gpu_timer(&device);
                 let elapsed = start.elapsed().as_secs_f64() * 1000.0;
                 let report = renderer.take_frame_report().expect("frame report");
@@ -726,7 +731,9 @@ fn main() {
                 let mut resolved = false;
                 for stage in &report.stages {
                     for (label, ms) in stage.sub_passes.iter().zip(&stage.pass_gpu_ms) {
-                        if label.starts_with("dither ") || label == "strict two-frame camera resolve" {
+                        if label.starts_with("dither ")
+                            || label == "strict two-frame camera resolve"
+                        {
                             resolved |= label == "strict two-frame camera resolve" && *ms > 0.0;
                             *sums.entry(label.clone()).or_default() += f64::from(*ms);
                         }
