@@ -1,6 +1,47 @@
 //! Тесты физики: debug_scenarios/v2_*/sensor/shape_stability (этап R11: механический вынос без изменения логики).
 use super::*;
 
+#[test]
+fn shared_query_filter_respects_motion_type_layers_and_sensors() {
+    let mut world = PhysicsSystem::new(Vec3::ZERO);
+    let add = |world: &mut PhysicsSystem, kind: MotionType, x: f32, sensor: bool, layer: u8| {
+        world.add_body(BodySettings {
+            position: Vec3::new(x, 0.0, 0.0),
+            rotation: Quat::IDENTITY,
+            shape: Shape::Box { half: Vec3::splat(0.25) },
+            motion_type: kind,
+            friction: 0.2,
+            restitution: 0.0,
+            mass_override: None,
+            user_id: (x * 10.0) as u64,
+            collision_layer: layer,
+            layer_mask: 0xFFFF,
+            is_sensor: sensor,
+        })
+    };
+    let static_id = add(&mut world, MotionType::Static, 0.0, false, 0);
+    let dynamic_id = add(&mut world, MotionType::Dynamic, 0.3, false, 3);
+    let kinematic_id = add(&mut world, MotionType::Kinematic, 0.6, false, 0);
+    let sensor_id = add(&mut world, MotionType::Static, 0.9, true, 0);
+    let shape = Shape::Sphere { radius: 1.0 };
+    let full = world.overlap_shape_filtered(&shape, Vec3::ZERO, Quat::IDENTITY, QueryFilter::default());
+    let full_ids: Vec<_> = full.iter().map(|h| h.body).collect();
+    assert_eq!(full_ids, [static_id, dynamic_id, kinematic_id]);
+    let dyn_filter = QueryFilter::new(1 << 3, None, false).dynamic_only();
+    assert_eq!(world.overlap_shape_filtered(&shape, Vec3::ZERO, Quat::IDENTITY, dyn_filter)
+        .iter().map(|h| h.body).collect::<Vec<_>>(), [dynamic_id]);
+    assert_eq!(world.overlap_aabb_filtered(
+        crate::math::Aabb::new(Vec3::splat(-1.0), Vec3::splat(1.0)),
+        QueryFilter { include_sensors: true, exclude: Some(dynamic_id), ..QueryFilter::default() },
+    ), [static_id, kinematic_id, sensor_id]);
+    let cast = world.shape_cast_filtered(
+        &Shape::Sphere { radius: 0.1 },
+        Vec3::new(-2.0, 0.0, 0.0), Quat::IDENTITY, Vec3::X * 4.0,
+        dyn_filter,
+    ).expect("dynamic body remains visible behind static obstacle");
+    assert_eq!(cast.body, dynamic_id);
+}
+
 mod debug_scenarios {
     use super::super::*;
     use crate::body::BodySettings;
