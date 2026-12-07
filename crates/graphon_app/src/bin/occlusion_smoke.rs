@@ -250,13 +250,20 @@ fn main() {
         ..Default::default()
     }))
     .expect("нет GPU-адаптера");
+    let perf = std::env::var("GRAPHON_OCCLUSION_PERF").as_deref() == Ok("1");
+    if perf {
+        assert!(adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY));
+        println!("adapter: {:?}", adapter.get_info());
+    }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("occlusion smoke"),
+        required_features: if perf { wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() },
         required_limits: graphon_gfx::desktop_limits(&adapter),
         ..Default::default()
     }))
     .expect("нет устройства");
 
+    graphon_render::gpu_timer::set_gpu_timing(perf);
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
@@ -617,5 +624,78 @@ fn main() {
         );
     }
     println!("TWO PHASE SMOKE OK");
+    if perf {
+        let mut scene = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        scene.reset_history = false;
+        scene.occlusion_flags = None;
+        scene.camera_visibility.clear();
+        scene.ssr_enabled = false;
+        scene.ssr_temporal_enabled = false;
+        scene.fog_enabled = false;
+        scene.post.auto_exposure = 0.0;
+        scene.post.grain_intensity = 0.0;
+        scene.z_prepass_enabled = false;
+        for inst in &mut scene.instances {
+            inst.sectioned = false;
+            inst.material.checker = false;
+        }
+        let template = scene.instances.iter().find(|i| (i.model.w_axis.z + 3.0).abs() < 0.01).unwrap().clone();
+        let base_len = scene.instances.len();
+        let wall = scene.instances.iter().position(|i| (i.model.w_axis.y - 1.2).abs() < 0.01 && i.model.w_axis.z.abs() < 0.01).unwrap();
+        let wall_model = scene.instances[wall].model;
+        let stage_names = graphon_render::default_stages();
+        for count in [1024_usize, 4096] {
+            scene.instances.truncate(base_len);
+            for i in 0..count {
+                let mut inst = template.clone();
+                inst.object_id = 1_000_000 + i as u64;
+                let x = (i % 32) as f32 * 0.10 - 1.55;
+                let y = ((i / 32) % 12) as f32 * 0.10 + 0.30;
+                let z = -3.0 - (i / 384) as f32 * 0.14;
+                inst.model = glam::Mat4::from_scale_rotation_translation(Vec3::splat(0.09), glam::Quat::IDENTITY, Vec3::new(x,y,z));
+                inst.prev_model = inst.model;
+                scene.instances.push(inst);
+            }
+            for open in [false, true] {
+                scene.instances[wall].model = wall_model;
+                if open { scene.instances[wall].model.w_axis.x += 20.0; }
+                scene.instances[wall].prev_model = scene.instances[wall].model;
+                for (mode, enabled, two_phase) in [("off",false,false),("legacy",true,false),("two_phase",true,true)] {
+                    scene.occlusion = OcclusionSettings { enabled, two_phase, early_prepass: two_phase, frames: 1, diagnostics: false, ..Default::default() };
+                    let mut gpu = Vec::new();
+                    let mut serial = Vec::new();
+                    let mut stages = vec![0.0f32; stage_names.len()];
+                    for frame in 0..24 {
+                        let start = std::time::Instant::now();
+                        queue.submit([renderer.render(&device,&queue,&scene,&target_view,(WIDTH,HEIGHT),false)]);
+                        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                        let elapsed = start.elapsed().as_secs_f64()*1000.0;
+                        renderer.service_gpu_timer(&device);
+                        if let Some(r) = renderer.take_frame_report() {
+                            let total: f32 = r.stages.iter().map(|s|s.gpu_ms).sum();
+                            if frame >= 8 && total > 0.0 {
+                                gpu.push(total as f64);
+                                serial.push(elapsed);
+                                for (sum, s) in stages.iter_mut().zip(r.stages.iter()) { *sum += s.gpu_ms; }
+                            }
+                        }
+                    }
+                    assert!(!gpu.is_empty(),"no timestamp data");
+                    let samples = gpu.len();
+                    let p50 = |values: &mut Vec<f64>| { values.sort_by(f64::total_cmp); values[values.len()/2] };
+                    let gpu_p50 = p50(&mut gpu);
+                    let gpu_p95 = gpu[((gpu.len() as f64 * 0.95).ceil() as usize).saturating_sub(1)];
+                    let serial_p50 = p50(&mut serial);
+                    let phase = renderer.occlusion_phase_readback(&device,&queue).unwrap();
+                    println!("PERF count={count} open={open} mode={mode} samples={samples} GPU_p50={gpu_p50:.3} GPU_p95={gpu_p95:.3} serial_p50={serial_p50:.3} candidates={} recovered={}",phase[1],phase[2]);
+                    for (stage, sum) in stage_names.iter().zip(stages.iter()) {
+                        if stage.name.contains("cull") || stage.name.contains("depth") || stage.name == "gbuffer" {
+                            println!("  {} {:.3} ms",stage.name,sum / samples as f32);
+                        }
+                    }
+                }
+            }
+        }
+    }
     std::process::exit(0);
 }
