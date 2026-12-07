@@ -4,6 +4,7 @@ use super::frame_init::pipeline_layout;
 use super::shadow_denoiser::{
     params_buffer, sampled, storage, texture, uniform, GUIDE_FORMAT, MOMENTS_FORMAT, WORKGROUP,
 };
+use super::shadow_tiles::{self, ShadowTiles};
 use super::{shader, RenderTargets};
 use crate::{snapshot::ShadowDenoiserSettings, stage::FrameContext};
 use wgpu::*;
@@ -66,6 +67,9 @@ pub(super) struct ContactVgsf {
     temporal: ComputePipeline,
     temporal_groups: [BindGroup; 2],
     spatial: ComputePipeline,
+    copy: ComputePipeline,
+    sparse: ComputePipeline,
+    tiles: Option<ShadowTiles>,
     spatial_groups: [Vec<BindGroup>; 2],
     pack: ComputePipeline,
     pack_groups: [BindGroup; 2],
@@ -138,6 +142,7 @@ impl ContactVgsf {
             array_entry(sampled(14, uint)),
             array_entry(storage(15, FILTER)),
             uniform(16),
+            shadow_tiles::list_entry(19, true),
         ]);
         let pack_layout = layout(&[
             uniform(12),
@@ -149,6 +154,8 @@ impl ContactVgsf {
         ]);
         let temporal = pipeline("cs_contact_temporal", &temporal_layout);
         let spatial = pipeline("cs_contact_atrous", &spatial_layout);
+        let copy = pipeline("cs_contact_copy", &spatial_layout);
+        let sparse = pipeline("cs_contact_sparse", &spatial_layout);
         let pack = pipeline("cs_contact_pack", &pack_layout);
         let moments: [TextureView; 2] =
             std::array::from_fn(|_| array_view(device, size, layers, MOMENTS_FORMAT));
@@ -159,6 +166,8 @@ impl ContactVgsf {
         } else {
             0
         };
+        let tiles = (settings.adaptive_tiles && iterations > 0).then(|| ShadowTiles::new(device, size, layers, iterations as u32, true, true, &moments));
+        let dummy = device.create_buffer(&BufferDescriptor { label: Some("contact VGSF dense dummy list"), size: 16, usage: BufferUsages::STORAGE, mapped_at_creation: false });
         let filtered: Vec<_> = (0..iterations.min(2))
             .map(|_| array_view(device, size, layers, FILTER))
             .collect();
@@ -230,6 +239,7 @@ impl ContactVgsf {
                             view(14, &guides[i]),
                             view(15, &filtered[k % 2]),
                             buffer(16, &params),
+                            buffer(19, tiles.as_ref().map_or(&dummy, |t| t.list(k))),
                         ],
                     )
                 })
@@ -260,6 +270,9 @@ impl ContactVgsf {
             temporal,
             temporal_groups,
             spatial,
+            copy,
+            sparse,
+            tiles,
             spatial_groups,
             pack,
             pack_groups,
@@ -296,14 +309,23 @@ impl ContactVgsf {
             &self.temporal_groups[i],
             self.layers,
         );
-        for group in &self.spatial_groups[i] {
-            dispatch(
-                ctx,
-                "contact VGSF atrous",
-                &self.spatial,
-                group,
-                self.layers,
-            );
+        if let Some(tiles) = &self.tiles {
+            let stamp = ctx.gpu_stamp_compute("contact VGSF tile classify");
+            tiles.classify(ctx.encoder, i, stamp);
+        }
+        for (iteration, group) in self.spatial_groups[i].iter().enumerate() {
+            if let Some(tiles) = &self.tiles {
+                tiles.compact(ctx.encoder, iteration);
+                dispatch(ctx, "contact VGSF copy inactive tiles", &self.copy, group, self.layers);
+                let stamp = ctx.gpu_stamp_compute("contact VGSF sparse atrous");
+                let mut pass = ctx.encoder.begin_compute_pass(&ComputePassDescriptor { label: Some("contact VGSF sparse atrous"), timestamp_writes: stamp });
+                pass.set_pipeline(&self.sparse);
+                pass.set_bind_group(0, frame, &[]);
+                pass.set_bind_group(1, group, &[]);
+                pass.dispatch_workgroups_indirect(tiles.args(iteration), 0);
+            } else {
+                dispatch(ctx, "contact VGSF atrous", &self.spatial, group, self.layers);
+            }
         }
         dispatch(
             ctx,

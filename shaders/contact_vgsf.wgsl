@@ -23,6 +23,7 @@
 @group(1) @binding(16) var<uniform> cv_iteration: vec4u; // stride, first, variance, normal
 @group(1) @binding(17) var cv_out_sun: texture_storage_2d<r32uint, write>;
 @group(1) @binding(18) var cv_out_local: texture_storage_2d<rgba32uint, write>;
+@group(1) @binding(19) var<storage, read> cv_tiles: array<vec4u>;
 
 fn cv_inside(p: vec2i, dims: vec2i) -> bool {
     return all(p >= vec2i(0)) && all(p < dims);
@@ -185,8 +186,7 @@ fn cv_penumbra(g: vec4u, uv: vec2f, dims: vec2i) -> f32 {
     let half_height=frame.fog.z*select(linear_depth(z),1.0,frame.gi_accum.w>0.5);
     return clamp(radius*f32(dims.y)/max(2.0*half_height,0.0001),0.0,32.0);
 }
-@compute @workgroup_size(8,8)
-fn cs_contact_atrous(@builtin(global_invocation_id) gid: vec3u) {
+fn cv_filter_pixel(gid: vec3u) {
     let dims=vec2i(textureDimensions(cv_guide));
     let p=vec2i(gid.xy);
     let layer=i32(gid.z);
@@ -235,6 +235,24 @@ fn cs_contact_atrous(@builtin(global_invocation_id) gid: vec3u) {
         }
     }
     textureStore(cv_filtered,p,layer,vec4f(sum/weight,variance/(weight*weight),0.0,0.0));
+}
+@compute @workgroup_size(8,8)
+fn cs_contact_atrous(@builtin(global_invocation_id) gid: vec3u) {
+    cv_filter_pixel(gid);
+}
+@compute @workgroup_size(8,8)
+fn cs_contact_copy(@builtin(global_invocation_id) gid: vec3u) {
+    if any(gid.xy >= textureDimensions(cv_guide)) || gid.z >= cv_settings.y { return; }
+    let p = vec2i(gid.xy);
+    let layer = i32(gid.z);
+    let g = textureLoad(cv_guide, p, layer, 0);
+    textureStore(cv_filtered, p, layer, vec4f(cv_signal(p, layer, g), 0.0, 0.0));
+}
+@compute @workgroup_size(8,8)
+fn cs_contact_sparse(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lane: vec3u) {
+    let index = group.x + group.y * 256u;
+    if index >= cv_tiles[0].x { return; }
+    cv_filter_pixel(cv_tiles[index + 1u].xyz * vec3u(8u, 8u, 1u) + lane);
 }
 @compute @workgroup_size(8,8)
 fn cs_contact_pack(@builtin(global_invocation_id) gid: vec3u) {
