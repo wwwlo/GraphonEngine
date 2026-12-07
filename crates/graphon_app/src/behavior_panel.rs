@@ -1562,6 +1562,18 @@ fn debug_bar_ui(
                     .small()
                     .weak(),
             );
+            ui.label(
+                egui::RichText::new(format!(
+                    "CPU last {:.3} ms · avg {:.3} ms · max {:.3} ms · steps {}",
+                    inst.perf.last_ms(),
+                    inst.perf.avg_ms(),
+                    inst.perf.max_ms(),
+                    inst.perf.last_steps
+                ))
+                .small()
+                .weak(),
+            )
+            .on_hover_text("CPU-время интерпретатора выбранного Behavior runtime за Play-сессию");
         }
     });
 }
