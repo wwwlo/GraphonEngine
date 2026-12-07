@@ -516,6 +516,29 @@ impl ReplayWorld {
             .move_character_ex(id, pos, desired, radius, half_height, dt, settings)
     }
 
+    /// Опциональное выталкивание динамических тел записывает фактически
+    /// применённый импульс в replay. Сам запрос движения остаётся чистым.
+    #[allow(clippy::too_many_arguments)]
+    pub fn move_character_push_ex(
+        &mut self,
+        id: u64,
+        pos: Vec3,
+        desired: Vec3,
+        radius: f32,
+        half_height: f32,
+        dt: f32,
+        settings: &crate::CharacterSettings,
+        push_force: f32,
+    ) -> (crate::CharacterMove, Option<(u64, Vec3)>) {
+        let (movement, pushed) = self.inner.move_character_push_ex(
+            id, pos, desired, radius, half_height, dt, settings, push_force,
+        );
+        if let Some((id, impulse)) = pushed {
+            self.record(Op::ApplyImpulse { id, impulse });
+        }
+        (movement, pushed)
+    }
+
     pub fn ground_delta(&mut self, id: u64, pos: Vec3) -> Option<Vec3> {
         self.inner.ground_delta(id, pos)
     }
