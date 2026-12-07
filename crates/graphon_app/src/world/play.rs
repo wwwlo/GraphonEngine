@@ -2400,6 +2400,7 @@ impl World {
                 && debug.is_none()
                 && entry.rt.suspend.is_none();
             if worker_eligible {
+                let needs_snapshot = entry.plan.access.reads_world;
                 local_batch.push(BgLocalJob {
                     entry,
                     entity,
@@ -2412,7 +2413,7 @@ impl World {
                     },
                     events: tick_events.to_vec(),
                     trace: self.bg_trace,
-                    needs_snapshot: entry.plan.access.reads_world,
+                    needs_snapshot,
                 });
                 continue;
             }
