@@ -346,48 +346,110 @@ struct BatchQueueState {
     next_queue: usize,
 }
 
-/// Persistent work-stealing pool: every worker owns a FIFO deque and idle
-/// workers steal from the opposite end of another worker's deque. Only the
-/// short deque operations are locked; a chunk executes without holding locks.
+#[derive(Default)]
+struct WorkerDeque {
+    tasks: Mutex<VecDeque<BatchWork>>,
+    queued: AtomicUsize,
+}
+
+/// Shared injector is the low-contention fast path for short/balanced batches.
+/// Per-worker deques remain available for skewed batches. Counts are changed
+/// while holding the relevant queue mutex, so no task can be claimed before
+/// the count is published (or counted twice).
 struct BatchShared {
-    queues: Vec<Mutex<VecDeque<BatchWork>>>,
+    injector: Mutex<VecDeque<BatchWork>>,
+    injected: AtomicUsize,
+    queues: Vec<WorkerDeque>,
     state: Mutex<BatchQueueState>,
     pending: AtomicUsize,
+    prefer_stealing: AtomicBool,
     wake: Condvar,
 }
 
 impl BatchShared {
     fn new(worker_count: usize) -> Self {
         Self {
-            queues: (0..worker_count)
-                .map(|_| Mutex::new(VecDeque::new()))
-                .collect(),
+            injector: Mutex::new(VecDeque::new()),
+            injected: AtomicUsize::new(0),
+            queues: (0..worker_count).map(|_| WorkerDeque::default()).collect(),
             state: Mutex::new(BatchQueueState::default()),
             pending: AtomicUsize::new(0),
+            prefer_stealing: AtomicBool::new(false),
             wake: Condvar::new(),
         }
     }
 
-    /// The local owner pops from the front; thieves pop from the back.
-    /// Each chunk is removed atomically from exactly one deque.
     fn pop_task(&self, worker: usize) -> Option<BatchWork> {
-        {
-            let mut queue = self.queues[worker].lock().unwrap();
+        // Avoid locking an empty injector or empty victim deques.
+        if self.injected.load(Ordering::Acquire) != 0 {
+            let mut queue = self.injector.lock().unwrap();
             if let Some(task) = queue.pop_front() {
-                self.pending.fetch_sub(1, Ordering::AcqRel);
+                self.injected.fetch_sub(1, Ordering::Release);
+                self.pending.fetch_sub(1, Ordering::Release);
                 return Some(task);
             }
         }
-        // Rotate the victim scan by worker ID to avoid identical first victims.
+        let own = &self.queues[worker];
+        if own.queued.load(Ordering::Acquire) != 0 {
+            let mut queue = own.tasks.lock().unwrap();
+            if let Some(task) = queue.pop_front() {
+                own.queued.fetch_sub(1, Ordering::Release);
+                self.pending.fetch_sub(1, Ordering::Release);
+                return Some(task);
+            }
+        }
+        // Owner: FIFO from front. Thief: LIFO from the victim's back.
         for offset in 1..self.queues.len() {
-            let victim = (worker + offset) % self.queues.len();
-            let mut queue = self.queues[victim].lock().unwrap();
+            let victim = &self.queues[(worker + offset) % self.queues.len()];
+            if victim.queued.load(Ordering::Acquire) == 0 {
+                continue;
+            }
+            let mut queue = victim.tasks.lock().unwrap();
             if let Some(task) = queue.pop_back() {
-                self.pending.fetch_sub(1, Ordering::AcqRel);
+                victim.queued.fetch_sub(1, Ordering::Release);
+                self.pending.fetch_sub(1, Ordering::Release);
                 return Some(task);
             }
         }
         None
+    }
+
+    fn enqueue(&self, jobs: VecDeque<BatchWork>, use_stealing: bool) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.shutdown {
+            return false;
+        }
+        if use_stealing {
+            // Group chunks by target worker first: at most one lock per deque
+            // instead of one mutex acquisition for every submitted chunk.
+            let count = self.queues.len();
+            let mut groups: Vec<VecDeque<BatchWork>> =
+                (0..count).map(|_| VecDeque::new()).collect();
+            for job in jobs {
+                groups[state.next_queue].push_back(job);
+                state.next_queue = (state.next_queue + 1) % count;
+            }
+            for (queue, group) in self.queues.iter().zip(groups) {
+                if group.is_empty() {
+                    continue;
+                }
+                let size = group.len();
+                let mut tasks = queue.tasks.lock().unwrap();
+                tasks.extend(group);
+                queue.queued.fetch_add(size, Ordering::Release);
+                self.pending.fetch_add(size, Ordering::Release);
+            }
+        } else {
+            // Single lock for the entire batch, matching the prior global
+            // chunk queue's cheap submission path.
+            let size = jobs.len();
+            let mut queue = self.injector.lock().unwrap();
+            queue.extend(jobs);
+            self.injected.fetch_add(size, Ordering::Release);
+            self.pending.fetch_add(size, Ordering::Release);
+        }
+        self.wake.notify_all();
+        true
     }
 }
 
@@ -397,14 +459,24 @@ pub enum BatchError {
     Shutdown,
 }
 
+/// Auto selects the shared FIFO for low-cost/even work and enables stealing
+/// after detecting a strongly skewed batch. Forced variants are useful for
+/// repeatable A/B performance testing and diagnosing scheduler regressions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BatchScheduling {
+    Auto,
+    Shared,
+    Steal,
+}
+
 pub struct BatchExecutor {
     shared: Arc<BatchShared>,
     workers: Vec<JoinHandle<()>>,
+    scheduling: BatchScheduling,
 }
 
-// Oversubscribe the work queue (not the OS threads) to mitigate stragglers
-// without per-graph mutex acquisitions or channel sends.
 const BATCH_CHUNKS_PER_WORKER: usize = 4;
+const BATCH_IMBALANCE_MIN_NS: u128 = 250_000;
 
 fn batch_chunk_size(job_count: usize, workers: usize) -> usize {
     let target_chunks = workers.saturating_mul(BATCH_CHUNKS_PER_WORKER).max(1);
@@ -413,6 +485,10 @@ fn batch_chunk_size(job_count: usize, workers: usize) -> usize {
 
 impl BatchExecutor {
     pub fn new(worker_count: usize) -> Self {
+        Self::with_scheduling(worker_count, BatchScheduling::Auto)
+    }
+
+    pub fn with_scheduling(worker_count: usize, scheduling: BatchScheduling) -> Self {
         let count = worker_count.max(1);
         let shared = Arc::new(BatchShared::new(count));
         let mut workers = Vec::with_capacity(count);
@@ -425,16 +501,19 @@ impl BatchExecutor {
                     .expect("запуск behavior worker"),
             );
         }
-        Self { shared, workers }
+        Self {
+            shared,
+            workers,
+            scheduling,
+        }
     }
 
     pub fn worker_count(&self) -> usize {
         self.workers.len()
     }
 
-    /// Исполнить независимые owned-задачи параллельно и вернуть результаты
-    /// в исходном порядке. Main thread ждёт только эту текущую batch-группу;
-    /// потоки переиспользуются между кадрами.
+    /// Execute owned jobs concurrently; the caller replays deferred writes in
+    /// submission order regardless of the chunk's actual worker or queue.
     pub fn run_batch<T>(
         &self,
         jobs: Vec<Box<dyn FnOnce() -> T + Send + 'static>>,
@@ -445,15 +524,19 @@ impl BatchExecutor {
         if jobs.is_empty() {
             return Vec::new();
         }
-
-        // Divide a batch into more chunks than workers so that the persistent
-        // pool can dynamically balance uneven graph costs. The shared queue is
-        // locked once per chunk, not once per graph, and results cross the
-        // channel once per chunk. A panic affects only its own graph.
         let count = jobs.len();
         let chunk_size = batch_chunk_size(count, self.worker_count());
         let chunk_count = count.div_ceil(chunk_size);
-        let (tx, rx) = mpsc::channel::<Vec<(usize, Result<T, BatchError>)>>();
+        let use_stealing = match self.scheduling {
+            BatchScheduling::Shared => false,
+            BatchScheduling::Steal => true,
+            BatchScheduling::Auto => {
+                count >= self.worker_count().saturating_mul(16)
+                    && self.shared.prefer_stealing.load(Ordering::Relaxed)
+            }
+        };
+        let measure = self.scheduling == BatchScheduling::Auto;
+        let (tx, rx) = mpsc::channel::<(Vec<(usize, Result<T, BatchError>)>, u128)>();
         let mut queued = VecDeque::with_capacity(chunk_count);
         let mut remaining = jobs.into_iter().enumerate();
         loop {
@@ -463,49 +546,49 @@ impl BatchExecutor {
             }
             let tx = tx.clone();
             queued.push_back(Box::new(move || {
+                let started = measure.then(std::time::Instant::now);
                 let mut completed = Vec::with_capacity(chunk.len());
                 for (index, job) in chunk {
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
                         .map_err(|_| BatchError::Panic);
                     completed.push((index, result));
                 }
-                let _ = tx.send(completed);
+                let ns = started.map_or(0, |time| time.elapsed().as_nanos());
+                let _ = tx.send((completed, ns));
             }) as BatchWork);
         }
         drop(tx);
 
-        {
-            // Serialized submission publishes each chunk into a per-worker
-            // queue. The pending counter is updated while holding the deque
-            // lock, so thieves cannot remove an uncounted task.
-            let mut state = self.shared.state.lock().unwrap();
-            if state.shutdown {
-                return (0..count).map(|_| Err(BatchError::Shutdown)).collect();
-            }
-            for task in queued {
-                let worker = state.next_queue;
-                state.next_queue = (worker + 1) % self.worker_count();
-                let mut queue = self.shared.queues[worker].lock().unwrap();
-                queue.push_back(task);
-                self.shared.pending.fetch_add(1, Ordering::Release);
-            }
-            // All workers must be able to steal newly published work.
-            self.shared.wake.notify_all();
+        if !self.shared.enqueue(queued, use_stealing) {
+            return (0..count).map(|_| Err(BatchError::Shutdown)).collect();
         }
 
-        // Workers may finish chunks in any order. Merge strictly by original
-        // job index, preserving command-buffer and runtime update semantics.
         let mut ordered: Vec<Option<Result<T, BatchError>>> =
             std::iter::repeat_with(|| None).take(count).collect();
+        let mut total_ns = 0u128;
+        let mut max_ns = 0u128;
         for _ in 0..chunk_count {
             match rx.recv() {
-                Ok(completed) => {
+                Ok((completed, ns)) => {
                     for (index, result) in completed {
                         ordered[index] = Some(result);
                     }
+                    total_ns = total_ns.saturating_add(ns);
+                    max_ns = max_ns.max(ns);
                 }
                 Err(_) => break,
             }
+        }
+        if measure && chunk_count >= 4 && count >= self.worker_count().saturating_mul(16) {
+            // No scheduler changes during a batch. For the next batch, switch
+            // only when one chunk is >3x mean AND >250 us. The absolute gate
+            // avoids reacting to timer noise for tiny/otherwise even work.
+            let strongly_skewed = max_ns > BATCH_IMBALANCE_MIN_NS
+                && max_ns.saturating_mul(chunk_count as u128)
+                    > total_ns.saturating_mul(3);
+            self.shared
+                .prefer_stealing
+                .store(strongly_skewed, Ordering::Relaxed);
         }
         ordered
             .into_iter()
@@ -519,10 +602,11 @@ impl Drop for BatchExecutor {
         {
             let mut state = self.shared.state.lock().unwrap();
             state.shutdown = true;
-            // Do not execute tasks that have not yet been claimed, preserving
-            // the old executor's drop contract. In-flight chunks may finish.
+            self.shared.injector.lock().unwrap().clear();
+            self.shared.injected.store(0, Ordering::Release);
             for queue in &self.shared.queues {
-                queue.lock().unwrap().clear();
+                queue.tasks.lock().unwrap().clear();
+                queue.queued.store(0, Ordering::Release);
             }
             self.shared.pending.store(0, Ordering::Release);
             self.shared.wake.notify_all();
@@ -539,9 +623,8 @@ fn batch_worker_loop(shared: Arc<BatchShared>, index: usize) {
             task();
             continue;
         }
-        // The condition is checked under the same mutex used by submit to
-        // signal new chunks. This prevents a lost wake-up between checking
-        // pending and sleeping on the condvar.
+        // Submission holds state while publishing and notifying; the wait
+        // predicate cannot miss a concurrent wake-up.
         let mut state = shared.state.lock().unwrap();
         while !state.shutdown && shared.pending.load(Ordering::Acquire) == 0 {
             state = shared.wake.wait(state).unwrap();
@@ -549,7 +632,6 @@ fn batch_worker_loop(shared: Arc<BatchShared>, index: usize) {
         if state.shutdown {
             return;
         }
-        // Pending work may be in any queue; retry own queue and all victims.
     }
 }
 
@@ -716,10 +798,11 @@ mod tests {
         let shared = BatchShared::new(3);
         let (tx, rx) = mpsc::channel();
         {
-            let mut victim = shared.queues[0].lock().unwrap();
+            let mut victim = shared.queues[0].tasks.lock().unwrap();
             for index in 0..5 {
                 let tx = tx.clone();
                 victim.push_back(Box::new(move || tx.send(index).unwrap()));
+                shared.queues[0].queued.fetch_add(1, Ordering::Release);
                 shared.pending.fetch_add(1, Ordering::Release);
             }
         }
@@ -735,6 +818,69 @@ mod tests {
         }
         assert_eq!(shared.pending.load(Ordering::Acquire), 0);
         assert!(shared.pop_task(1).is_none());
+    }
+
+    #[test]
+    fn batch_auto_balanced_uses_shared_queue() {
+        let executor = BatchExecutor::new(4);
+        for _ in 0..4 {
+            let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0..256)
+                .map(|i| Box::new(move || i) as Box<dyn FnOnce() -> usize + Send>)
+                .collect();
+            for (i, result) in executor.run_batch(jobs).into_iter().enumerate() {
+                assert_eq!(result, Ok(i));
+            }
+        }
+        assert!(!executor.shared.prefer_stealing.load(Ordering::Relaxed));
+        assert_eq!(executor.shared.pending.load(Ordering::Acquire), 0);
+        assert_eq!(executor.shared.injected.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn batch_auto_detects_skew_then_returns_to_fast_path() {
+        let executor = BatchExecutor::new(4);
+        let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0..256)
+            .map(|i| {
+                Box::new(move || {
+                    if i < 16 {
+                        std::thread::sleep(std::time::Duration::from_millis(8));
+                    }
+                    i
+                }) as Box<dyn FnOnce() -> usize + Send>
+            })
+            .collect();
+        assert_eq!(executor.run_batch(jobs).len(), 256);
+        assert!(executor.shared.prefer_stealing.load(Ordering::Relaxed));
+        let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0..256)
+            .map(|i| Box::new(move || i) as Box<dyn FnOnce() -> usize + Send>)
+            .collect();
+        for (i, result) in executor.run_batch(jobs).into_iter().enumerate() {
+            assert_eq!(result, Ok(i));
+        }
+        assert!(!executor.shared.prefer_stealing.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn batch_forced_modes_preserve_order_and_panic_isolation() {
+        for mode in [BatchScheduling::Shared, BatchScheduling::Steal] {
+            let executor = BatchExecutor::with_scheduling(4, mode);
+            let tasks: Vec<Box<dyn FnOnce() -> usize + Send>> = (0..1025)
+                .map(|i| {
+                    Box::new(move || {
+                        if i % 101 == 0 {
+                            panic!("intentional graph failure");
+                        }
+                        i
+                    }) as Box<dyn FnOnce() -> usize + Send>
+                })
+                .collect();
+            for (i, result) in executor.run_batch(tasks).into_iter().enumerate() {
+                assert_eq!(
+                    result,
+                    if i % 101 == 0 { Err(BatchError::Panic) } else { Ok(i) }
+                );
+            }
+        }
     }
 
     #[test]
