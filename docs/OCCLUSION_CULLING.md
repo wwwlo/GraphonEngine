@@ -52,3 +52,16 @@ standard draw buckets skip prepass calls. GPU profiler labels identify current
 and history MAX mips. Optional async console stats report early, candidates,
 frustum and overflow. No native async queue or GPU-time adaptive switching
 is enabled before late integration and measured A/B validation.
+
+## Stages 6–8: opt-in two-phase resolve
+
+Two-Phase uses separate GPU-generated dispatch arguments (copied to an
+INDIRECT-only buffer), current MAX Hi-Z retest, recovered-only draw lists
+and late depth before fade/shadows/GBuffer. Final standard lists append
+recovered indices once. Camera graph buckets compact on GPU into independent
+early/final and late lists; original lists remain for planar/probe cameras.
+Graph classification fails open for unknown vertex bounds, raw/free graphs,
+skinning and independent material pass chains. CPU material membership and LOD
+remain; legacy mode retains its old readback. Two-Phase does not use it.
+GPU diagnostics distinguish candidates, recovered and final occluded.
+The smoke includes a moving occluder and static receiver in both draw paths.

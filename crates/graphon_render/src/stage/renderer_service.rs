@@ -760,7 +760,7 @@ impl Renderer {
         device: &Device,
         queue: &Queue,
         start: bool,
-    ) -> Option<[u32; 4]> {
+    ) -> Option<[u32; 6]> {
         let _ = device.poll(wgpu::PollType::Poll);
         if let Some((_, done)) = &self.occl_stats_inflight {
             let state = done.load(std::sync::atomic::Ordering::Acquire);
@@ -779,12 +779,12 @@ impl Renderer {
         if start && self.occl_stats_inflight.is_none() {
             let staging = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("occlusion stats readback"),
-                size: 16,
+                size: 24,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
             let mut encoder = device.create_command_encoder(&Default::default());
-            encoder.copy_buffer_to_buffer(self.resources.occl_stats_buffer(), 0, &staging, 0, 16);
+            encoder.copy_buffer_to_buffer(self.resources.occl_stats_buffer(), 0, &staging, 0, 24);
             queue.submit([encoder.finish()]);
             let done = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
             let done_cb = std::sync::Arc::clone(&done);

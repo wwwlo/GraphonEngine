@@ -1098,7 +1098,7 @@ fn run(
         // и поднимаем готовые тайминги прошлого кадра (этап 3).
         renderer.service_gpu_timer(&gfx.device);
         // Окклюзия: readback флагов (неблокирующий, паттерн таймера).
-        renderer.service_occlusion_flags(&gfx.device, &gfx.queue, snapshot.occlusion.enabled);
+        renderer.service_occlusion_flags(&gfx.device, &gfx.queue, snapshot.occlusion.enabled && !snapshot.occlusion.two_phase);
         // Окклюзия: раз в секунду стартуем readback статистики, готовое
         // подбирают последующие кадры (неблокирующе — см.
         // service_occlusion_stats) и уходят в лог (окно «Консоль»).
@@ -1108,10 +1108,10 @@ fn run(
         if occl_due {
             occl_log = Instant::now();
         }
-        if let Some([candidates, overflow, early, outside]) =
+        if let Some([occluded, overflow, early, outside, recovered, candidates]) =
             renderer.service_occlusion_stats(&gfx.device, &gfx.queue, occl_due)
         {
-            log::info!("GPU occlusion: early={early}, candidates={candidates}, frustum={outside}, overflow={overflow}");
+            log::info!("GPU occlusion: early={early}, candidates={candidates}, recovered={recovered}, final_occluded={occluded}, frustum={outside}, overflow={overflow}");
         }
         // Миниатюра ресурса для панели «Конвейер» (RG-d): copy ставится сразу,
         // map/decode подбираются следующими кадрами без блокировки. На

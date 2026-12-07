@@ -198,6 +198,7 @@ fn record_visibility(i: u32, phase: u32, capacity: u32, state: u32) {
             atomicStore(&cull[phase + PHASE_HEADER + slot], i);
         }
     } else if (state == OCCLUSION_CANDIDATE) {
+        atomicAdd(&occl_stats[5], 1u);
         let slot = atomicAdd(&cull[phase + 1u], 1u);
         if (slot < capacity) {
             atomicStore(&cull[phase + PHASE_HEADER + capacity + slot], i);
@@ -346,6 +347,7 @@ fn cs_cull_late(@builtin(global_invocation_id) gid: vec3u) {
     }
     atomicStore(&occl_flags[i], 0u);
     atomicSub(&occl_stats[0], 1u);
+    atomicAdd(&occl_stats[4], 1u);
     occlusion_reset(i);
     atomicStore(&occl_counters[i * 4u + 2u], LATE_VISIBLE);
     atomicStore(&cull[phase + PHASE_HEADER + 2u * capacity + i], LATE_VISIBLE);

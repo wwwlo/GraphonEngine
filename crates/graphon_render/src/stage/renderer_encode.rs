@@ -660,7 +660,7 @@ impl Renderer {
                 occl.max_hiz_cells.clamp(1, 256) as f32,
             ]),
         );
-        uploads.write_buffer(self.resources.occl_stats_buffer(), 0, &[0u8; 16]);
+        uploads.write_buffer(self.resources.occl_stats_buffer(), 0, &[0u8; 24]);
 
         // Шейдер-графы (SG2): компиляция вариантов + CPU-списки граф-
         // инстансов в хвосте cull-буфера (кулл их пропустил, gbuffer-пасс

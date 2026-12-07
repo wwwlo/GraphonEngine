@@ -362,7 +362,8 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
                 "GPU-диагностика в консоли",
             )
             .changed();
-        ui.label("Режим: Early / temporal. Late Resolve — этапы 6–7.");
+        dirty |= ui.checkbox(&mut world.occlusion.two_phase, "Two-Phase (same-frame recovery)").on_hover_text("Проверяет кандидатов по текущей глубине и восстанавливает видимость в этом же кадре.").changed();
+        ui.label(if world.occlusion.two_phase { "Early + Late GPU" } else { "Legacy temporal / frustum only" });
         if ui.button("Сбросить настройки").clicked() {
             world.occlusion = Default::default();
             dirty = true;

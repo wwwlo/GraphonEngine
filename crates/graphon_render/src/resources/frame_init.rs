@@ -2555,7 +2555,7 @@ impl FrameResources {
         });
         let occl_stats_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("occlusion stats"),
-            size: 16,
+            size: 24,
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });

@@ -167,6 +167,51 @@ fn write_png(path: &std::path::Path, bgra: &[u8]) {
     writer.write_image_data(&flat).expect("png data");
 }
 
+fn capture(
+    device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture, buf: &wgpu::Buffer,
+) -> Vec<u8> {
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo { texture: target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        wgpu::TexelCopyBufferInfo { buffer: buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(WIDTH * 4), rows_per_image: None } },
+        wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+    );
+    queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    buf.slice(..).map_async(wgpu::MapMode::Read, move |result| { tx.send(result).unwrap(); });
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    rx.recv().unwrap().unwrap();
+    let result = buf.slice(..).get_mapped_range().unwrap().to_vec();
+    buf.unmap();
+    result
+}
+
+fn assert_phase_partition(phase: &[u32], live: usize) {
+    let cap = graphon_render::snapshot::MAX_INSTANCES;
+    let h = graphon_render::resources::CULL_PHASE_HEADER_WORDS as usize;
+    let (early, candidates, recovered, outside) = (phase[0] as usize, phase[1] as usize, phase[2] as usize, phase[3] as usize);
+    assert_eq!(early + candidates + outside, live);
+    assert_eq!(phase[4], (candidates as u32).div_ceil(64));
+    let state = &phase[h + 2 * cap..h + 2 * cap + live];
+    let mut seen = std::collections::HashSet::new();
+    for &i in &phase[h..h + early] {
+        assert!(seen.insert(i));
+        assert_eq!(state[i as usize], 1);
+    }
+    for &i in &phase[h + cap..h + cap + candidates] {
+        assert!(seen.insert(i));
+        assert!(matches!(state[i as usize], 4 | 5));
+    }
+    let mut late = std::collections::HashSet::new();
+    for &i in &phase[h + 4 * cap..h + 4 * cap + recovered] {
+        assert!(late.insert(i));
+        assert_eq!(state[i as usize], 4);
+    }
+    assert_eq!(state.iter().filter(|&&s| s == 4).count(), recovered);
+    assert_eq!(state.iter().filter(|&&s| s == 5).count(), candidates - recovered);
+    assert_eq!(state.iter().filter(|&&s| s == 3).count(), outside);
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
@@ -411,5 +456,45 @@ fn main() {
             "СМОК ПРОВАЛЕН: окклюзия не работает как ожидалось"
         }
     );
-    std::process::exit(if ok { 0 } else { 1 });
+    assert!(ok, "legacy smoke regression");
+    // Run both the CPU-assigned material bucket and standard indirect paths.
+    // Move only the wall: the red object is static, so its early test sees
+    // the old occluder. Its late test must recover it in the SAME frame.
+    for sectioned in [true, false] {
+        world.occlusion.enabled = true;
+        world.occlusion.two_phase = true;
+        world.occlusion.frames = 1;
+        let mut scene = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        scene.reset_history = false;
+        scene.occlusion_flags = None;
+        for inst in &mut scene.instances {
+            inst.sectioned = sectioned;
+        }
+        let wall = scene.instances.iter().position(|i| (i.model.w_axis.y - 1.2).abs() < 0.01 && i.model.w_axis.z.abs() < 0.01).expect("wall");
+        let red = scene.instances.iter().position(|i| (i.model.w_axis.z + 3.0).abs() < 0.01).expect("red");
+        for _ in 0..3 {
+            queue.submit([renderer.render(&device, &queue, &scene, &target_view, (WIDTH, HEIGHT), false)]);
+        }
+        let phase = renderer.occlusion_phase_readback(&device, &queue).expect("hidden phase");
+        assert_phase_partition(&phase, scene.instances.len());
+        let h = graphon_render::resources::CULL_PHASE_HEADER_WORDS as usize;
+        let cap = graphon_render::snapshot::MAX_INSTANCES;
+        assert_eq!(phase[h + 2 * cap + red], 5, "red must be finally occluded, sectioned={sectioned}");
+        assert_eq!(renderer.occlusion_skipped(), 0);
+        scene.instances[wall].model.w_axis.x += 20.0;
+        queue.submit([renderer.render(&device, &queue, &scene, &target_view, (WIDTH, HEIGHT), false)]);
+        let phase = renderer.occlusion_phase_readback(&device, &queue).expect("recovery phase");
+        assert_phase_partition(&phase, scene.instances.len());
+        assert_eq!(phase[h + 2 * cap + red], 4, "red must recover in same frame, sectioned={sectioned}");
+        assert_eq!(renderer.occlusion_skipped(), 0);
+        let recovered = capture(&device, &queue, &target, &buf);
+        scene.occlusion.enabled = false;
+        queue.submit([renderer.render(&device, &queue, &scene, &target_view, (WIDTH, HEIGHT), false)]);
+        let reference = capture(&device, &queue, &target, &buf);
+        let diff = recovered.chunks_exact(4).zip(reference.chunks_exact(4)).filter(|(a,b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 2)).count();
+        println!("two-phase sectioned={sectioned}: candidates={}, recovered={}, diff_pixels={diff}", phase[1], phase[2]);
+        assert_eq!(diff, 0, "same-frame image parity");
+    }
+    println!("TWO PHASE SMOKE OK");
+    std::process::exit(0);
 }
