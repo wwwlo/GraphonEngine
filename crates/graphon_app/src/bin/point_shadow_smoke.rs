@@ -487,6 +487,8 @@ fn read_contact_mask(
     pixels
 }
 
+#[path = "point_shadow_smoke/vgsf_forward.rs"]
+mod vgsf_forward;
 #[path = "point_shadow_smoke/vgsf_quality.rs"]
 mod vgsf_quality;
 
@@ -1049,6 +1051,10 @@ fn main() {
     world.sun.intensity = 0.0;
     world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
 
+    if std::env::var("GRAPHON_VGSF_FORWARD").as_deref() == Ok("1") {
+        vgsf_forward::run(&mut world, &device, &queue, &target_view);
+        return;
+    }
     if quality {
         vgsf_quality::run(&mut world, &device, &queue, &target_view);
         return;

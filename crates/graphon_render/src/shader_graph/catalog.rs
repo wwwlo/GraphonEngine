@@ -790,11 +790,11 @@ impl SgNodeKind {
             SgNodeKind::PointLightByIndex => {
                 "Параметры точечного огня по индексу — для циклов по огням."
             }
-            SgNodeKind::RawShadowAtten => "Исходная CSM/PCSS видимость до фильтрации. Поздний deferred surface; недоступно — 1.0.",
-            SgNodeKind::ShadowVariance => "Дисперсия CSM, 0…0.25. Поздний deferred surface; недоступно — 0.0.",
-            SgNodeKind::ShadowPenumbra => "Радиус полутени в пикселях внутреннего разрешения. Поздний deferred surface; недоступно — 0.0.",
-            SgNodeKind::ShadowHitDistance => "Расстояние до блокера, м; -1 — нет оценки. Поздний deferred surface; недоступно — -1.0.",
-            SgNodeKind::ShadowHistoryConfidence => "Доверие к репроекции истории, 0…1. Поздний deferred surface; недоступно — 0.0.",
+            SgNodeKind::RawShadowAtten => "Исходная CSM/PCSS видимость до фильтрации. Поздний deferred и непрозрачный Forward; недоступно — 1.0.",
+            SgNodeKind::ShadowVariance => "Дисперсия CSM, 0…0.25. Поздний deferred и непрозрачный Forward; недоступно — 0.0.",
+            SgNodeKind::ShadowPenumbra => "Радиус полутени в пикселях внутреннего разрешения. Поздний deferred и непрозрачный Forward; недоступно — 0.0.",
+            SgNodeKind::ShadowHitDistance => "Расстояние до блокера, м; -1 — нет оценки. Поздний deferred и непрозрачный Forward; недоступно — -1.0.",
+            SgNodeKind::ShadowHistoryConfidence => "Доверие к репроекции истории, 0…1. Поздний deferred и непрозрачный Forward; недоступно — 0.0.",
             SgNodeKind::ContactShadowAtten => "Контактная видимость: index < 0 — солнце, иначе индекс Point/Spot. Для custom lighting; ранний и теневой проходы возвращают 1.",
             SgNodeKind::ShadowAtten => "Полная аттенюация тени солнца: CSM, normal-offset, soft shadows, blend каскадов и fade дальности. 0 — полная тень, 1 — свет.",
             SgNodeKind::SpotAtten => {
