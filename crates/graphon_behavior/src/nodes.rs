@@ -2602,6 +2602,7 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
     ];
     // Мир-чтения и теги поверх BgHost (декомпозиция доменных видов)
     defs.extend(crate::world_read_nodes::world_read_defs());
+    defs.extend(crate::physics_nodes::physics_defs());
     // Звук и анимация поверх BgHost (декомпозиция доменных видов)
     defs.extend(crate::audio_nodes::audio_defs());
     defs.extend(crate::anim_nodes::anim_defs());

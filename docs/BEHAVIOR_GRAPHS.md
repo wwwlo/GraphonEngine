@@ -19,9 +19,9 @@
   `nav.rs`, восприятие `perception.rs`, мост v1→v2 `migrate.rs`).
 - Типы портов: `exec / f32 / bool / vec3 / entity / str`. Строгая
   типизация (без сплатов), проверка — на компиляции и в коннектах панели.
-- Реестр: `core_registry()` = 116 яровых дефов (события/поток/переменные/
+- Реестр: `core_registry()` = 123 яровых дефа (события/поток/переменные/
   данные/математика, мир-операции и чтения поверх `BgHost`, звук 4,
-  анимация 21, связь графов) + домен app 53 = 169;
+  анимация 21, связь графов, физика 7) + домен app 53 = 176;
   состав фиксирует `combat_tests::registry_core_plus_domain_count`.
 - Файл `.geb` — YAML (`serde_yaml_ng`), канонический писатель (узлы по
   id, рёбра по назначению) — byte-stable диффы. v2: узел несёт карту
@@ -96,6 +96,14 @@
   идут до physics, camera Frame-графы — после него как LateUpdate. Созданные
   fixed/physics события видны камере сразу, а объектным Frame-графам — один
   раз на следующем render frame; UI-события доходят до обеих фаз.
+- **Физические узлы:** `physics-body-state` (позиция, скорость,
+  угловая скорость, масса), `physics-point-velocity` (скорость точки
+  с учётом вращения), `physics-apply-force`, `physics-apply-torque`,
+  `physics-apply-impulse`, `physics-force-at-point` (сила в мировой
+  точке и момент от плеча), `physics-raycast` (маска слоёв, исключение
+  кузова, точка/нормаль/дистанция). `0` в Entity-входе = текущая
+  сущность. Все физические узлы работают на главном потоке, не читают
+  устаревшие worker-snapshots. Отсутствие тела = false/нулевые значения.
 - **FPS-ноды:** `get-parent`, `can-stand`, `clamp-vec3-length`,
   `vec3-length`, `move-toward-vec3`, `get/set-camera-fov`. `is-grounded`
   принимает необязательного `who`. `move-character` сохраняет входы 0–3,

@@ -25,6 +25,7 @@ pub mod host_nodes;
 pub mod model;
 pub mod nav_nodes;
 pub mod nodes;
+pub mod physics_nodes;
 pub mod registry;
 pub mod runtime;
 pub mod save;
@@ -37,7 +38,7 @@ mod tests;
 pub use compile::{BgError, BgPlan};
 pub use cx::{EvalCx, ExecCx};
 pub use host::{
-    BgCharacterMove, BgCharacterSettings, BgCommand, BgDetailedNavPath, BgDetailedNavPathResult,
+    BgCharacterMove, BgCharacterSettings, BgPhysicsBodyState, BgCommand, BgDetailedNavPath, BgDetailedNavPathResult,
     BgEvent, BgFrame, BgHost, BgInput, BgLocalHost, BgNavPathResult, BgOffMeshTraversal,
     BgSlotClaim, BgSnapshotHost, BgWorldSnapshot, EV_ANIM, EV_COLLISION_START, EV_COLLISION_STOP,
     EV_DAMAGE, EV_DEATH, EV_MACHINE_ANIM_EVENT, EV_MACHINE_FINISHED, EV_MACHINE_MARKER,
