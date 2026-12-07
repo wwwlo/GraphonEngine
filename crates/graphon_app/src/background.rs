@@ -306,6 +306,139 @@ fn worker_loop(shared: Arc<Shared>, result_tx: mpsc::Sender<(TaskId, TaskKey, Ta
     }
 }
 
+
+// ─── Синхронный batch поверх persistent workers ─────────────────────────
+//
+// Behavior scheduler использует этот пул иначе, чем BackgroundExecutor:
+// кадр должен дождаться группы независимых графов, но сами графы считаются
+// одновременно. Результаты возвращаются строго в порядке submission.
+
+type BatchWork = Box<dyn FnOnce() + Send + 'static>;
+
+#[derive(Default)]
+struct BatchQueueState {
+    tasks: VecDeque<BatchWork>,
+    shutdown: bool,
+}
+
+#[derive(Default)]
+struct BatchShared {
+    state: Mutex<BatchQueueState>,
+    wake: Condvar,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BatchError {
+    Panic,
+    Shutdown,
+}
+
+pub struct BatchExecutor {
+    shared: Arc<BatchShared>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl BatchExecutor {
+    pub fn new(worker_count: usize) -> Self {
+        let count = worker_count.max(1);
+        let shared = Arc::new(BatchShared::default());
+        let mut workers = Vec::with_capacity(count);
+        for index in 0..count {
+            let shared = Arc::clone(&shared);
+            workers.push(
+                std::thread::Builder::new()
+                    .name(format!("graphon-behavior-{index}"))
+                    .spawn(move || batch_worker_loop(shared))
+                    .expect("запуск behavior worker"),
+            );
+        }
+        Self { shared, workers }
+    }
+
+    pub fn worker_count(&self) -> usize {
+        self.workers.len()
+    }
+
+    /// Исполнить независимые owned-задачи параллельно и вернуть результаты
+    /// в исходном порядке. Main thread ждёт только эту текущую batch-группу;
+    /// потоки переиспользуются между кадрами.
+    pub fn run_batch<T>(
+        &self,
+        jobs: Vec<Box<dyn FnOnce() -> T + Send + 'static>>,
+    ) -> Vec<Result<T, BatchError>>
+    where
+        T: Send + 'static,
+    {
+        if jobs.is_empty() {
+            return Vec::new();
+        }
+        let count = jobs.len();
+        let (tx, rx) = mpsc::channel::<(usize, Result<T, BatchError>)>();
+        {
+            let mut state = self.shared.state.lock().unwrap();
+            if state.shutdown {
+                return (0..count).map(|_| Err(BatchError::Shutdown)).collect();
+            }
+            for (index, job) in jobs.into_iter().enumerate() {
+                let tx = tx.clone();
+                state.tasks.push_back(Box::new(move || {
+                    let result =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+                            .map_err(|_| BatchError::Panic);
+                    let _ = tx.send((index, result));
+                }));
+            }
+            self.shared.wake.notify_all();
+        }
+        drop(tx);
+
+        let mut ordered: Vec<Option<Result<T, BatchError>>> =
+            std::iter::repeat_with(|| None).take(count).collect();
+        for _ in 0..count {
+            match rx.recv() {
+                Ok((index, result)) => ordered[index] = Some(result),
+                Err(_) => break,
+            }
+        }
+        ordered
+            .into_iter()
+            .map(|slot| slot.unwrap_or(Err(BatchError::Shutdown)))
+            .collect()
+    }
+}
+
+impl Drop for BatchExecutor {
+    fn drop(&mut self) {
+        {
+            let mut state = self.shared.state.lock().unwrap();
+            state.shutdown = true;
+            state.tasks.clear();
+            self.shared.wake.notify_all();
+        }
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn batch_worker_loop(shared: Arc<BatchShared>) {
+    loop {
+        let task = {
+            let mut state = shared.state.lock().unwrap();
+            loop {
+                if let Some(task) = state.tasks.pop_front() {
+                    break task;
+                }
+                if state.shutdown {
+                    return;
+                }
+                state = shared.wake.wait(state).unwrap();
+            }
+        };
+        task();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,6 +517,26 @@ mod tests {
         let ready = wait_ready_n(&executor, 2);
         assert!(ready.iter().any(|c| c.id == old && !c.is_current()));
         assert!(ready.iter().any(|c| c.id == new && c.is_current()));
+    }
+
+    #[test]
+    fn batch_results_preserve_submission_order() {
+        let executor = BatchExecutor::new(4);
+        let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0..32)
+            .map(|i| {
+                Box::new(move || {
+                    if i % 3 == 0 {
+                        std::thread::yield_now();
+                    }
+                    i
+                }) as Box<dyn FnOnce() -> usize + Send>
+            })
+            .collect();
+        let result = executor.run_batch(jobs);
+        assert_eq!(result.len(), 32);
+        for (i, value) in result.into_iter().enumerate() {
+            assert_eq!(value, Ok(i));
+        }
     }
 
     #[test]
