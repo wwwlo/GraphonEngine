@@ -17,8 +17,11 @@ struct Layer {
 
 impl Layer {
     fn new(device: &Device, size: (u32, u32), normal: TextureFormat) -> Self {
-        let target =
-            |label, format| rt_texture(device, label, format, size, TextureUsages::COPY_SRC);
+        let shared = graphon_gfx::device_has_async_compute(device)
+            && std::env::var("GRAPHON_DITHER_ASYNC").as_deref() == Ok("1");
+        let target = |label, format| {
+            rt_texture_with_sharing(device, label, format, size, TextureUsages::COPY_SRC, shared)
+        };
         Self {
             normal: target("dither world normal", normal),
             velocity: target("dither motion", gbuffer::VELOCITY_FORMAT),
@@ -50,6 +53,7 @@ pub(crate) struct DitherCamera {
     pipeline: RenderPipeline,
     last_frame: Option<u64>,
     pub history_valid: bool,
+    native_initialized: bool,
 }
 
 impl DitherCamera {
@@ -80,12 +84,14 @@ impl DitherCamera {
             size,
             TextureUsages::COPY_DST | TextureUsages::COPY_SRC,
         );
-        let diagnostics = rt_texture(
+        let diagnostics = rt_texture_with_sharing(
             device,
             "dither diagnostics",
             TextureFormat::Rgba16Float,
             size,
             TextureUsages::COPY_SRC,
+            graphon_gfx::device_has_async_compute(device)
+                && std::env::var("GRAPHON_DITHER_ASYNC").as_deref() == Ok("1"),
         );
         let guide_uniforms = std::array::from_fn(|_| {
             uniform_buffer(device, "dither guide Frame", FRAME_UNIFORM_SIZE)
@@ -190,6 +196,7 @@ impl DitherCamera {
             pipeline,
             last_frame: None,
             history_valid: false,
+            native_initialized: false,
         }
     }
 
@@ -322,7 +329,22 @@ impl DitherCamera {
         }
     }
 
-    pub(crate) fn resolve(&self, ctx: &mut crate::stage::FrameContext, out: &TextureView) {
+    pub(crate) fn init_native(&mut self, device: &Device, queue: &Queue) {
+        if self.native_initialized { return; }
+        let mut encoder = device.create_command_encoder(&Default::default());
+        for layer in self.layers.iter().flatten() {
+            for target in [&layer.normal, &layer.velocity, &layer.mask] {
+                clear_shared_attachment(&mut encoder, &target.1, false);
+            }
+            clear_shared_attachment(&mut encoder, &layer.depth.1, true);
+        }
+        clear_shared_attachment(&mut encoder, &self.diagnostics.1, false);
+        self.spatial.init_native(device, &mut encoder);
+        queue.submit([encoder.finish()]);
+        self.native_initialized = true;
+    }
+
+    fn resolve_raw(&self, ctx: &mut crate::stage::FrameContext) {
         let attachment = |view| {
             Some(RenderPassColorAttachment {
                 view,
@@ -357,7 +379,29 @@ impl DitherCamera {
             );
             pass.draw(0..3, 0..1);
         }
+    }
+
+    pub(crate) fn resolve(&self, ctx: &mut crate::stage::FrameContext, out: &TextureView) {
+        self.resolve_raw(ctx);
         self.spatial.run(ctx, &self.frame_group, out);
+        self.copy_raw_history(ctx);
+    }
+
+    pub(crate) fn prepare_native(&self, ctx: &mut crate::stage::FrameContext) {
+        self.resolve_raw(ctx);
+        self.spatial.prepare_native(ctx, &self.frame_group);
+    }
+
+    pub(crate) fn run_native(&self, ctx: &mut crate::stage::FrameContext<wgpu::ComputeCommandEncoder>) {
+        self.spatial.run_native(ctx, &self.frame_group);
+    }
+
+    pub(crate) fn finish_native(&self, ctx: &mut crate::stage::FrameContext, out: &TextureView) {
+        self.spatial.finish_native(ctx, &self.frame_group, out);
+        self.copy_raw_history(ctx);
+    }
+
+    fn copy_raw_history(&self, ctx: &mut crate::stage::FrameContext) {
         let rt = &ctx.resources.rt;
         // Crucially, copy the input, never the resolved TAA output.
         let (source, _, _) = rt.readback_source("fogged").expect("raw HDR source");
@@ -392,4 +436,25 @@ impl DitherCamera {
         };
         Some((target.0.clone(), target.0.format(), self.size))
     }
+}
+
+pub(super) fn clear_shared_attachment(encoder: &mut CommandEncoder, view: &TextureView, depth: bool) {
+    let color = Some(RenderPassColorAttachment {
+        view,
+        resolve_target: None,
+        ops: Operations { load: LoadOp::Clear(Color::TRANSPARENT), store: StoreOp::Store },
+        depth_slice: None,
+    });
+    let _pass = encoder.begin_render_pass(&RenderPassDescriptor {
+        label: Some("dither shared init"),
+        color_attachments: if depth { &[] } else { std::slice::from_ref(&color) },
+        depth_stencil_attachment: depth.then_some(wgpu::RenderPassDepthStencilAttachment {
+            view,
+            depth_ops: Some(Operations { load: LoadOp::Clear(1.0), store: StoreOp::Store }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
 }

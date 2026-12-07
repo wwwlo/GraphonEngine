@@ -259,3 +259,19 @@ fn cs_coverage_sparse(@builtin(workgroup_id) group: vec3u, @builtin(local_invoca
         textureStore(sparse_output,p,filter_coverage(p));
     }
 }
+
+ // Full-grid compute variant shares the adaptive filter with the fragment reference.
+@compute @workgroup_size(8,8)
+fn cs_hdr_dense(@builtin(global_invocation_id) id: vec3u) {
+    let p=vec2i(id.xy);
+    if valid_pixel(p,vec2i(textureDimensions(source))) {
+        textureStore(sparse_output,p,filter_hdr(p,false));
+    }
+}
+@compute @workgroup_size(8,8)
+fn cs_coverage_dense(@builtin(global_invocation_id) id: vec3u) {
+    let p=vec2i(id.xy);
+    if valid_pixel(p,vec2i(textureDimensions(source))) {
+        textureStore(sparse_output,p,filter_coverage(p));
+    }
+}

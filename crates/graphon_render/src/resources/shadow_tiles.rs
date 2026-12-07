@@ -68,8 +68,17 @@ impl ShadowTiles {
         strict_two_frame: bool,
         moments: &[TextureView; 2],
     ) -> Self {
+        Self::new_with_sharing(device, size, layers, iterations, adaptive, contact,
+            strict_two_frame, moments, contact && graphon_gfx::device_has_async_compute(device))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new_with_sharing(
+        device: &Device, size: (u32, u32), layers: u32, iterations: u32,
+        adaptive: bool, contact: bool, strict_two_frame: bool,
+        moments: &[TextureView; 2], shared: bool,
+    ) -> Self {
         let extent = (size.0.div_ceil(WORKGROUP), size.1.div_ceil(WORKGROUP));
-        let shared = contact && graphon_gfx::device_has_async_compute(device);
         let budget = graphon_gfx::create_texture_with_sharing(
             device,
             &TextureDescriptor {
