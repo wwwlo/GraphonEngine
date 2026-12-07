@@ -1830,8 +1830,47 @@ impl Renderer {
                 self.last_prep_breakdown.gi_proxy_count = proxy_count;
                 self.last_prep_breakdown.gi_proxy_bytes = gi_bytes;
                 self.last_prep_breakdown.gi_proxy_rebuilt = true;
-            } else if let Some((offset, header)) = self.ray_scene.clear_shared_history_header() {
-                uploads.write_buffer(&self.resources.gi_proxy_buffer, offset, f32_bytes(&header));
+            } else {
+                // A cache hit keeps the already deformed/refitted BLAS roots,
+                // but the instance upload above rewrites Object.bounds every
+                // frame. Re-emit only dynamic bounds; no skin/refit/build work.
+                if occlusion_gpu_bounds {
+                    if let Some(arena_base) = self.ray_scene.uploaded_arena_base() {
+                        let bounds = self.ray_scene.occlusion_bounds_jobs(snapshot, arena_base);
+                        if !bounds.is_empty() {
+                            let timer = self
+                                .gpu_timer
+                                .as_ref()
+                                .filter(|_| crate::gpu_timer::gpu_timing_enabled())
+                                .map(|timer| timer.frame_view());
+                            let resources = &self.resources;
+                            let arena = &resources.gi_proxy_buffer;
+                            let instances = resources.instances_buffer();
+                            let ray_scene = &mut self.ray_scene;
+                            let keys = &mut self.gpu_prep_pairs;
+                            uploads.encode_after_upload(device, |encoder| {
+                                crate::gpu_timer::measure_prep(
+                                    timer,
+                                    keys,
+                                    encoder,
+                                    crate::gpu_timer::RT_DEFORM,
+                                    |encoder| {
+                                        ray_scene.encode_occlusion_bounds_only(
+                                            device,
+                                            encoder,
+                                            arena,
+                                            instances,
+                                            &bounds,
+                                        );
+                                    },
+                                );
+                            });
+                        }
+                    }
+                }
+                if let Some((offset, header)) = self.ray_scene.clear_shared_history_header() {
+                    uploads.write_buffer(&self.resources.gi_proxy_buffer, offset, f32_bytes(&header));
+                }
             }
             if triangle_enabled {
                 self.last_prep_breakdown.ray_scene = self.ray_scene.stats();
