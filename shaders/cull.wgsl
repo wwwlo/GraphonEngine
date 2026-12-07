@@ -470,14 +470,18 @@ fn compact_graph(slot: u32, final_pass: bool) {
     let at = atomicLoad(&cull[phase + 10u]) + slot * ARGS_STRIDE;
     let late_at = atomicLoad(&cull[phase + 11u]) + slot * ARGS_STRIDE;
     let source = atomicLoad(&cull[at + 5u]);
-    let n = atomicLoad(&cull[at + 6u]);
+    let packed = atomicLoad(&cull[at + 6u]);
+    let n = packed & 0x00ffffffu;
+    let required_lod = packed >> 24u;
     let dest = atomicLoad(&cull[at + 7u]);
     let late_dest = atomicLoad(&cull[late_at + 7u]);
     var count = 0u;
     var late_count = 0u;
     for (var j = 0u; j < n; j += 1u) {
         let i = atomicLoad(&cull[source + j]);
-        if (i >= atomicLoad(&cull[1])) { continue; }
+        if (i >= atomicLoad(&cull[1]) || selected_lod(i) != required_lod) {
+            continue;
+        }
         let state = atomicLoad(&cull[phase + PHASE_HEADER + 2u * cap + i]);
         if (state == EARLY_VISIBLE || (final_pass && state == LATE_VISIBLE)) {
             atomicStore(&cull[dest + count], i);
