@@ -1,0 +1,32 @@
+version: 1
+actions:
+- name: jump
+  bindings: [Space]
+- name: sprint
+  bindings: [ShiftLeft, ShiftRight]
+- name: crouch
+  bindings: [ControlLeft, ControlRight]
+- name: interact
+  bindings: [KeyE]
+- name: fire
+  bindings: [MouseLeft]
+- name: reload
+  bindings: [KeyR]
+- name: pause
+  bindings: [Escape]
+axes:
+- name: move_forward
+  positive: [KeyW]
+  negative: [KeyS]
+- name: move_strafe
+  positive: [KeyD]
+  negative: [KeyA]
+- name: move_up
+  positive: [Space]
+  negative: [ControlLeft, ControlRight]
+- name: vehicle_throttle
+  positive: [ArrowUp]
+  negative: [ArrowDown]
+- name: vehicle_steer
+  positive: [ArrowRight]
+  negative: [ArrowLeft]

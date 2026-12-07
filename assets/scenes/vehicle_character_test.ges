@@ -1,0 +1,1223 @@
+scene:
+  version: 1
+  name: 'Тест: автомобиль, персонаж и трасса'
+settings:
+  camera:
+    orbit_radius: 46.0
+    height: 23.0
+    target: [-3.0, 0.8, 0.0]
+  sun:
+    dir: [0.42, 0.70, 0.58]
+    color: [1.0, 0.96, 0.91]
+    intensity: 7.0
+  ambient:
+    sky: [0.20, 0.30, 0.44]
+    sky_gain: 0.24
+    ground: [0.19, 0.17, 0.15]
+    ground_gain: 0.17
+nodes:
+- id: 1
+  name: 'Земля — фон и физическая опора'
+  kind: mesh
+  transform:
+    pos: [0.000, 0.000, 0.000]
+    scale: [100.000, 1.000, 100.000]
+  mesh:
+    source:
+      path: procedural:plane
+    material:
+      albedo: [0.25, 0.35, 0.27]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: true
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 2
+  name: 'Западная прямая — старт автомобиля'
+  kind: mesh
+  transform:
+    pos: [-10.000, 0.060, 0.000]
+    scale: [8.000, 0.140, 60.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.18, 0.20, 0.23]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.87
+- id: 3
+  name: 'Северный поворот'
+  kind: mesh
+  transform:
+    pos: [0.000, 0.060, -27.000]
+    scale: [28.000, 0.140, 8.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.18, 0.20, 0.23]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.87
+- id: 4
+  name: 'Восточная прямая — возврат'
+  kind: mesh
+  transform:
+    pos: [10.000, 0.060, 0.000]
+    scale: [8.000, 0.140, 60.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.18, 0.20, 0.23]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.87
+- id: 5
+  name: 'Южный поворот — финиш'
+  kind: mesh
+  transform:
+    pos: [0.000, 0.060, 27.000]
+    scale: [28.000, 0.140, 8.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.18, 0.20, 0.23]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.87
+- id: 100
+  name: 'Разметка запад 1'
+  kind: mesh
+  transform:
+    pos: [-10.000, 0.145, 23.000]
+    scale: [0.140, 0.017, 2.400]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.96, 0.89, 0.54]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0.16
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 101
+  name: 'Разметка запад 2'
+  kind: mesh
+  transform:
+    pos: [-10.000, 0.145, 16.900]
+    scale: [0.140, 0.017, 2.400]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.96, 0.89, 0.54]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0.16
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 102
+  name: 'Разметка запад 3'
+  kind: mesh
+  transform:
+    pos: [-10.000, 0.145, 10.800]
+    scale: [0.140, 0.017, 2.400]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.96, 0.89, 0.54]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0.16
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 103
+  name: 'Разметка запад 4'
+  kind: mesh
+  transform:
+    pos: [-10.000, 0.145, 4.700]
+    scale: [0.140, 0.017, 2.400]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.96, 0.89, 0.54]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0.16
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 104
+  name: 'Разметка запад 5'
+  kind: mesh
+  transform:
+    pos: [-10.000, 0.145, -1.400]
+    scale: [0.140, 0.017, 2.400]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.96, 0.89, 0.54]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0.16
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 105
+  name: 'Разметка запад 6'
+  kind: mesh
+  transform:
+    pos: [-10.000, 0.145, -7.500]
+    scale: [0.140, 0.017, 2.400]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.96, 0.89, 0.54]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0.16
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 106
+  name: 'Разметка запад 7'
+  kind: mesh
+  transform:
+    pos: [-10.000, 0.145, -13.600]
+    scale: [0.140, 0.017, 2.400]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.96, 0.89, 0.54]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0.16
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 107
+  name: 'Разметка запад 8'
+  kind: mesh
+  transform:
+    pos: [-10.000, 0.145, -19.700]
+    scale: [0.140, 0.017, 2.400]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.96, 0.89, 0.54]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0.16
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 108
+  name: 'Разметка восток 1'
+  kind: mesh
+  transform:
+    pos: [10.000, 0.145, -22.000]
+    scale: [0.140, 0.017, 2.400]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.96, 0.89, 0.54]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0.16
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 109
+  name: 'Разметка восток 2'
+  kind: mesh
+  transform:
+    pos: [10.000, 0.145, -15.500]
+    scale: [0.140, 0.017, 2.400]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.96, 0.89, 0.54]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0.16
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 110
+  name: 'Разметка восток 3'
+  kind: mesh
+  transform:
+    pos: [10.000, 0.145, -9.000]
+    scale: [0.140, 0.017, 2.400]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.96, 0.89, 0.54]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0.16
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 111
+  name: 'Разметка восток 4'
+  kind: mesh
+  transform:
+    pos: [10.000, 0.145, -2.500]
+    scale: [0.140, 0.017, 2.400]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.96, 0.89, 0.54]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0.16
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 112
+  name: 'Разметка восток 5'
+  kind: mesh
+  transform:
+    pos: [10.000, 0.145, 4.000]
+    scale: [0.140, 0.017, 2.400]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.96, 0.89, 0.54]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0.16
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 113
+  name: 'Разметка восток 6'
+  kind: mesh
+  transform:
+    pos: [10.000, 0.145, 10.500]
+    scale: [0.140, 0.017, 2.400]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.96, 0.89, 0.54]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0.16
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 114
+  name: 'Разметка восток 7'
+  kind: mesh
+  transform:
+    pos: [10.000, 0.145, 17.000]
+    scale: [0.140, 0.017, 2.400]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.96, 0.89, 0.54]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0.16
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 115
+  name: 'Слалом 1'
+  kind: mesh
+  transform:
+    pos: [-7.550, 0.650, 14.000]
+    scale: [0.600, 1.150, 0.600]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.95, 0.35, 0.08]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 116
+  name: 'Слалом 2'
+  kind: mesh
+  transform:
+    pos: [-12.450, 0.650, 8.600]
+    scale: [0.600, 1.150, 0.600]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.95, 0.35, 0.08]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 117
+  name: 'Слалом 3'
+  kind: mesh
+  transform:
+    pos: [-7.550, 0.650, 3.200]
+    scale: [0.600, 1.150, 0.600]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.95, 0.35, 0.08]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 118
+  name: 'Слалом 4'
+  kind: mesh
+  transform:
+    pos: [-12.450, 0.650, -2.200]
+    scale: [0.600, 1.150, 0.600]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.95, 0.35, 0.08]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 119
+  name: 'Слалом 5'
+  kind: mesh
+  transform:
+    pos: [-7.550, 0.650, -7.600]
+    scale: [0.600, 1.150, 0.600]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.95, 0.35, 0.08]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 120
+  name: 'Слалом 6'
+  kind: mesh
+  transform:
+    pos: [-12.450, 0.650, -13.000]
+    scale: [0.600, 1.150, 0.600]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.95, 0.35, 0.08]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 121
+  name: 'Слалом 7'
+  kind: mesh
+  transform:
+    pos: [-7.550, 0.650, -18.400]
+    scale: [0.600, 1.150, 0.600]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.95, 0.35, 0.08]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 122
+  name: 'Лежачий полицейский 1'
+  kind: mesh
+  transform:
+    pos: [-10.000, 0.280, 10.000]
+    scale: [7.200, 0.350, 0.480]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.91, 0.73, 0.11]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 123
+  name: 'Лежачий полицейский 2'
+  kind: mesh
+  transform:
+    pos: [-10.000, 0.240, -10.000]
+    scale: [7.200, 0.260, 0.480]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.91, 0.73, 0.11]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 124
+  name: 'Пандус автомобильный'
+  kind: mesh
+  transform:
+    pos: [-10.000, 0.420, -21.000]
+    scale: [7.100, 0.420, 5.000]
+    rot_x: -0.1
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.45, 0.52, 0.57]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 125
+  name: 'Блок для столкновений 1'
+  kind: mesh
+  transform:
+    pos: [9.000, 0.650, -14.000]
+    scale: [1.100, 1.100, 1.100]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.34, 0.66, 0.82]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: dynamic
+    collider: box
+    mass: 3
+    friction: 0.8
+- id: 126
+  name: 'Блок для столкновений 2'
+  kind: mesh
+  transform:
+    pos: [11.000, 0.650, -17.000]
+    scale: [1.100, 1.100, 1.100]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.88, 0.55, 0.18]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: dynamic
+    collider: box
+    mass: 4.5
+    friction: 0.8
+- id: 127
+  name: 'Финишная балка'
+  kind: mesh
+  transform:
+    pos: [-10.000, 3.800, -28.000]
+    scale: [8.000, 0.400, 0.450]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.94, 0.96, 0.96]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0.1
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 128
+  name: 'Финишный пилон левый'
+  kind: mesh
+  transform:
+    pos: [-14.000, 1.800, -28.000]
+    scale: [0.400, 3.500, 0.400]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.91, 0.26, 0.23]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 129
+  name: 'Финишный пилон правый'
+  kind: mesh
+  transform:
+    pos: [-6.000, 1.800, -28.000]
+    scale: [0.400, 3.500, 0.400]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.91, 0.26, 0.23]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 130
+  name: 'Ограждение 1'
+  kind: mesh
+  transform:
+    pos: [-15.000, 0.480, 19.000]
+    scale: [0.350, 0.860, 6.600]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.73, 0.80, 0.85]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 131
+  name: 'Ограждение 2'
+  kind: mesh
+  transform:
+    pos: [-15.000, 0.480, 11.000]
+    scale: [0.350, 0.860, 6.600]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.73, 0.80, 0.85]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 132
+  name: 'Ограждение 3'
+  kind: mesh
+  transform:
+    pos: [-15.000, 0.480, 3.000]
+    scale: [0.350, 0.860, 6.600]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.73, 0.80, 0.85]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 133
+  name: 'Ограждение 4'
+  kind: mesh
+  transform:
+    pos: [-15.000, 0.480, -5.000]
+    scale: [0.350, 0.860, 6.600]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.73, 0.80, 0.85]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 134
+  name: 'Ограждение 5'
+  kind: mesh
+  transform:
+    pos: [-15.000, 0.480, -13.000]
+    scale: [0.350, 0.860, 6.600]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.73, 0.80, 0.85]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 135
+  name: 'Ограждение 6'
+  kind: mesh
+  transform:
+    pos: [-15.000, 0.480, -21.000]
+    scale: [0.350, 0.860, 6.600]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.73, 0.80, 0.85]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 136
+  name: 'Пешеходная зона — старт'
+  kind: mesh
+  transform:
+    pos: [19.000, 0.120, 24.000]
+    scale: [8.000, 0.220, 10.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.43, 0.45, 0.48]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 137
+  name: 'Ступень платформера 1'
+  kind: mesh
+  transform:
+    pos: [19.000, 0.170, 15.000]
+    scale: [3.000, 0.320, 2.600]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.33, 0.66, 0.50]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 138
+  name: 'Ступень платформера 2'
+  kind: mesh
+  transform:
+    pos: [19.000, 0.380, 10.500]
+    scale: [3.000, 0.320, 2.600]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.39, 0.60, 0.54]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 139
+  name: 'Ступень платформера 3'
+  kind: mesh
+  transform:
+    pos: [19.000, 0.590, 6.000]
+    scale: [3.000, 0.320, 2.600]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.44, 0.55, 0.57]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 140
+  name: 'Ступень платформера 4'
+  kind: mesh
+  transform:
+    pos: [19.000, 0.800, 1.500]
+    scale: [3.000, 0.320, 2.600]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.49, 0.49, 0.60]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 141
+  name: 'Ступень платформера 5'
+  kind: mesh
+  transform:
+    pos: [19.000, 1.010, -3.000]
+    scale: [3.000, 0.320, 2.600]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.55, 0.44, 0.64]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 142
+  name: 'Узкий мост'
+  kind: mesh
+  transform:
+    pos: [19.000, 1.200, -11.000]
+    scale: [1.450, 0.240, 7.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.32, 0.56, 0.67]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 143
+  name: 'Сход с моста'
+  kind: mesh
+  transform:
+    pos: [19.000, 0.850, -16.300]
+    scale: [2.000, 0.320, 2.700]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.46, 0.65, 0.49]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 144
+  name: 'Стена для проверки коллизий'
+  kind: mesh
+  transform:
+    pos: [19.000, 1.600, -21.000]
+    scale: [4.000, 3.000, 0.480]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.83, 0.24, 0.28]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 145
+  name: 'Арка - потолок для приседания'
+  kind: mesh
+  transform:
+    pos: [23.000, 1.480, -4.000]
+    scale: [3.000, 0.380, 4.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.70, 0.47, 0.23]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 146
+  name: 'Ящик для толкания 1'
+  kind: mesh
+  transform:
+    pos: [19.000, 1.100, 10.000]
+    scale: [1.000, 1.000, 1.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.87, 0.59, 0.22]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: dynamic
+    collider: box
+    mass: 2
+    friction: 0.65
+- id: 147
+  name: 'Ящик для толкания 2'
+  kind: mesh
+  transform:
+    pos: [21.000, 1.100, 7.000]
+    scale: [1.300, 1.300, 1.300]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.25, 0.55, 0.91]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: dynamic
+    collider: box
+    mass: 3.5
+    friction: 0.65
+- id: 40
+  name: 'Автомобиль — Behavior Rigidbody'
+  kind: mesh
+  transform:
+    pos: [-10.000, 1.050, 24.000]
+    scale: [1.720, 0.560, 3.250]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.12, 0.39, 0.82]
+      roughness: 0.35
+      metalness: 0.18
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: dynamic
+    collider: box
+    mass: 25
+    friction: 0.86
+  behavior_graph:
+  - uid: 8100465171032472
+    path: behaviors/vehicle_test_drive.geb
+  tags:
+  - vehicle
+  children:
+  - id: 900
+    name: 'Колесо Л зад'
+    kind: mesh
+    transform:
+      pos: [-0.830, -0.400, -1.050]
+      scale: [0.450, 0.450, 0.450]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.92
+        metalness: 0
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 901
+    name: 'Колесо Л перед'
+    kind: mesh
+    transform:
+      pos: [-0.830, -0.400, 1.050]
+      scale: [0.450, 0.450, 0.450]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.92
+        metalness: 0
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 902
+    name: 'Колесо П зад'
+    kind: mesh
+    transform:
+      pos: [0.830, -0.400, -1.050]
+      scale: [0.450, 0.450, 0.450]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.92
+        metalness: 0
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 903
+    name: 'Колесо П перед'
+    kind: mesh
+    transform:
+      pos: [0.830, -0.400, 1.050]
+      scale: [0.450, 0.450, 0.450]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.92
+        metalness: 0
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 10
+  name: Игрок — полоса препятствий
+  kind: mesh
+  transform:
+    pos:
+    - 14.0
+    - 1.2
+    - 25.0
+    scale:
+    - 0.8
+    - 1.0
+    - 0.8
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.3
+      - 0.5
+      - 0.8
+      roughness: 0.6
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.3
+        - 0.5
+        - 0.8
+        roughness: 0.6
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: kinematic
+    collider: capsule
+    friction: 0.0
+  behavior_graph:
+  - uid: 14818318930590016259
+    path: behaviors/fps_controller.geb
+  script_params:
+    acceleration: 30.0
+    air_acceleration: 8.0
+    jump_speed: 6.0
+    speed: 4.0
+  tags:
+  - player
+  children:
+  - id: 11
+    name: Глаза FPS
+    kind: camera
+    transform:
+      pos:
+      - 0.0
+      - 0.85
+      - 0.0
+    camera:
+      fov: 60.0
+      near: 0.08
+      far: 150.0
+      fly: true
+      active: true
+      speed: 6.0
+      sensitivity: 2.2
+    behavior_graph:
+    - uid: 4924243521040039159
+      path: behaviors/first_person.geb
+    - uid: 8530201927465011397
+      path: behaviors/fps_camera_polish.geb
+- id: 1000
+  name: 'Камера общего плана — выбрать в редакторе'
+  kind: camera
+  transform:
+    pos: [-4.0, 25.0, 35.0]
+    rot_x: -0.5
+  camera:
+    fov: 63.0
+    near: 0.1
+    far: 180.0
+    active: false
+    speed: 9.0
+    sensitivity: 2.2

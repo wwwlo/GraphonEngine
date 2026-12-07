@@ -2840,6 +2840,38 @@ fn dynamic_body_for_behavior_test(world: &mut World, id: u64) {
     world.start_play();
 }
 
+/// Load the real test-course assets, verify independent controllers, axis map,
+/// a dynamic car, and compile the vehicle PrePhysics graph.
+#[test]
+fn vehicle_character_test_scene_loads_and_compiles() {
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let ges = std::fs::read_to_string(assets.join("scenes/vehicle_character_test.ges")).unwrap();
+    let scene: crate::scene::GesDocument = serde_yaml_ng::from_str(&ges).unwrap();
+    let player = scene.nodes.iter().find(|n| n.id == 10).expect("FPS character");
+    assert!(player.behavior_graph.iter().any(|b| b.path == "behaviors/fps_controller.geb"));
+    assert!(player.children.iter().any(|c| c.camera.as_ref().is_some_and(|cam| cam.active)));
+    let car = scene.nodes.iter().find(|n| n.id == 40).expect("vehicle");
+    assert!(car.physics.is_some() && car.behavior_graph.iter().any(|b| b.path == "behaviors/vehicle_test_drive.geb"));
+    assert!(car.children.len() == 4, "four visual wheels");
+    assert!(scene.nodes.iter().filter(|n| n.physics.is_some()).count() >= 20);
+
+    let input = std::fs::read_to_string(assets.join("input/vehicle_test.geim")).unwrap();
+    let map = crate::input_map::InputMapAsset::from_geim_str(&input).unwrap();
+    assert!(map.axis("vehicle_throttle").is_some());
+    assert!(map.axis("vehicle_steer").is_some());
+    assert!(map.axis("move_forward").is_some());
+    assert!(map.action("jump").is_some());
+
+    let geb = std::fs::read_to_string(assets.join("behaviors/vehicle_test_drive.geb")).unwrap();
+    let graph = BehaviorGraph::from_geb_str(&geb).unwrap();
+    let plan = graph.compile(&bg_registry()).unwrap();
+    assert_eq!(plan.schedule, crate::behavior_graph::BgSchedule::FixedPre);
+    assert!(graph.nodes.iter().any(|n| n.kind.as_str() == "physics-raycast"));
+    assert!(graph.nodes.iter().any(|n| n.kind.as_str() == "physics-body-state"));
+    assert!(graph.nodes.iter().any(|n| n.kind.as_str() == "physics-apply-force"));
+    assert!(graph.nodes.iter().any(|n| n.kind.as_str() == "physics-apply-torque"));
+}
+
 /// Bridge test: Behavior sees the actual PhysicsWorld, not an interpolated
 /// render transform or worker snapshot. PrePhysics forces affect the next step.
 #[test]
