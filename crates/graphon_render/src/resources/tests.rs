@@ -1127,6 +1127,8 @@ fn forward_fill_rebinds_fwd_light_per_draw() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/passes/gbuffer.rs"),
     )
     .expect("gbuffer.rs рядом с крейтом");
+    // The early depth pass now has its own independent per-draw bindings.
+    let src = &src[src.find("fn draw_gbuffer(").expect("draw_gbuffer")..];
     let loop_at = src
         .find("for gd in ctx.resources.forward_graph_draws()")
         .expect("цикл forward_graph_draws в gbuffer.rs");
