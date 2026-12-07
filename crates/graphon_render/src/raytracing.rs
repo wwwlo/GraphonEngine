@@ -1217,6 +1217,7 @@ impl RaySceneCache {
         enabled: bool,
         max_bytes: u64,
         proxy_bytes: u64,
+        bounds_only: bool,
     ) -> bool {
         let previous_header = self.header;
         self.wide_bytes = 0;
@@ -1247,6 +1248,15 @@ impl RaySceneCache {
             .filter(|(_, i)| i.material.base_pass)
         {
             if let Some(asset) = snapshot.meshes.try_asset(inst.mesh) {
+                if bounds_only {
+                    let dynamic = asset.skin.is_some()
+                        || asset.morphs.is_some()
+                        || self.displacement.active.contains_key(&index)
+                        || self.tess_specs.contains_key(&inst.mesh);
+                    if !dynamic {
+                        continue;
+                    }
+                }
                 let key = self.instance_blas_key(asset, inst, index);
                 let generation = if key.2.is_some() {
                     poses.insert(key, inst);
@@ -1289,6 +1299,17 @@ impl RaySceneCache {
                 return false;
             }
             self.keys = keys;
+        }
+        if bounds_only {
+            // Occlusion needs the deformed BLAS root AABBs, not ray traversal.
+            // Keep only dynamic BLAS allocations and omit instance/material
+            // tails and TLAS construction entirely.
+            self.tail.clear();
+            self.tlas.clear();
+            self.topology.clear();
+            self.material_programs.clear();
+            self.header = words(MAGIC, END, self.geometry.len() as u32, 0);
+            return true;
         }
         let mut leaves = Vec::new();
         let mut topology = Vec::new();
