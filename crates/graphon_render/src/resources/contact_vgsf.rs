@@ -2,11 +2,11 @@
 //! ID matching, not rank matching, protects temporal and spatial samples.
 use super::frame_init::pipeline_layout;
 use super::shadow_denoiser::{
-    params_buffer, sampled, storage, texture, uniform, GUIDE_FORMAT, MOMENTS_FORMAT, WORKGROUP,
+    params_buffer, sampled, storage, uniform, GUIDE_FORMAT, MOMENTS_FORMAT, WORKGROUP,
 };
 use super::shadow_tiles::{self, ShadowTiles};
 use super::{shader, RenderTargets};
-use crate::{snapshot::ShadowDenoiserSettings, stage::FrameContext};
+use crate::{snapshot::ShadowDenoiserSettings, stage::{ComputeEncoder, FrameContext}};
 use wgpu::*;
 
 pub(super) type Config = (ShadowDenoiserSettings, u32);
@@ -22,14 +22,13 @@ fn array_entry(mut e: BindGroupLayoutEntry) -> BindGroupLayoutEntry {
     }
     e
 }
-fn array_view(
+fn make_texture(
     device: &Device,
     size: (u32, u32),
     layers: u32,
     format: TextureFormat,
-) -> TextureView {
-    device
-        .create_texture(&TextureDescriptor {
+) -> Texture {
+    graphon_gfx::create_texture_with_sharing(device, &TextureDescriptor {
             label: Some("contact VGSF array"),
             size: Extent3d {
                 width: size.0,
@@ -40,13 +39,9 @@ fn array_view(
             sample_count: 1,
             dimension: TextureDimension::D2,
             format,
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING | TextureUsages::COPY_DST,
             view_formats: &[],
-        })
-        .create_view(&TextureViewDescriptor {
-            dimension: Some(TextureViewDimension::D2Array),
-            ..Default::default()
-        })
+        }, graphon_gfx::device_has_async_compute(device))
 }
 fn view(binding: u32, v: &TextureView) -> BindGroupEntry<'_> {
     BindGroupEntry {
@@ -75,6 +70,7 @@ pub(super) struct ContactVgsf {
     pack_groups: [BindGroup; 2],
     size: (u32, u32),
     layers: u32,
+    textures: Vec<Texture>,
 }
 
 impl ContactVgsf {
@@ -157,10 +153,15 @@ impl ContactVgsf {
         let copy = pipeline("cs_contact_copy", &spatial_layout);
         let sparse = pipeline("cs_contact_sparse", &spatial_layout);
         let pack = pipeline("cs_contact_pack", &pack_layout);
-        let moments: [TextureView; 2] =
-            std::array::from_fn(|_| array_view(device, size, layers, MOMENTS_FORMAT));
-        let guides: [TextureView; 2] =
-            std::array::from_fn(|_| array_view(device, size, layers, GUIDE_FORMAT));
+        let mut textures = Vec::new();
+        let mut allocate = |format, layers, array| {
+            let texture = make_texture(device, size, layers, format);
+            let view = if array { shadow_tiles::array_view(&texture) } else { texture.create_view(&Default::default()) };
+            textures.push(texture);
+            view
+        };
+        let moments: [TextureView; 2] = std::array::from_fn(|_| allocate(MOMENTS_FORMAT, layers, true));
+        let guides: [TextureView; 2] = std::array::from_fn(|_| allocate(GUIDE_FORMAT, layers, true));
         let iterations = if settings.spatial {
             settings.atrous_iterations as usize
         } else {
@@ -177,29 +178,16 @@ impl ContactVgsf {
                 &moments,
             )
         });
-        let dummy = device.create_buffer(&BufferDescriptor {
-            label: Some("contact VGSF dense dummy list"),
-            size: 16,
-            usage: BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
+        let dummy = graphon_gfx::create_buffer_with_sharing(device, &BufferDescriptor {
+            label: Some("contact VGSF dense dummy list"), size: 16,
+            usage: BufferUsages::STORAGE, mapped_at_creation: true,
+        }, graphon_gfx::device_has_async_compute(device));
+        dummy.unmap();
         let filtered: Vec<_> = (0..iterations.min(2))
-            .map(|_| array_view(device, size, layers, FILTER))
+            .map(|_| allocate(FILTER, layers, true))
             .collect();
-        let sun = texture(
-            device,
-            "contact VGSF resolved sun",
-            TextureFormat::R32Uint,
-            size,
-        )
-        .create_view(&Default::default());
-        let local = texture(
-            device,
-            "contact VGSF resolved local",
-            TextureFormat::Rgba32Uint,
-            size,
-        )
-        .create_view(&Default::default());
+        let sun = allocate(TextureFormat::R32Uint, 1, false);
+        let local = allocate(TextureFormat::Rgba32Uint, 1, false);
         let config = params_buffer(
             device,
             [
@@ -293,12 +281,20 @@ impl ContactVgsf {
             pack_groups,
             size,
             layers,
+            textures,
         }
     }
-    pub(super) fn run(&self, ctx: &mut FrameContext) {
+    // Native compute may not encode lazy texture initialization. Seed all
+    // subresources on graphics before the first C0 submission.
+    pub(super) fn init_shared(&self, device: &Device, encoder: &mut CommandEncoder) {
+        let textures = self.textures.iter().chain(self.tiles.iter().map(|t| t.budget_texture()));
+        super::shadow_tiles::zero_textures(device, encoder, textures);
+    }
+
+    pub(super) fn run<E: ComputeEncoder>(&self, ctx: &mut FrameContext<E>) {
         let i = (ctx.frame_index % 2) as usize;
         let frame = ctx.resources.frame_group_compute();
-        let mut dispatch = |ctx: &mut FrameContext,
+        let dispatch = |ctx: &mut FrameContext<E>,
                             label: &str,
                             pipeline: &ComputePipeline,
                             group: &BindGroup,

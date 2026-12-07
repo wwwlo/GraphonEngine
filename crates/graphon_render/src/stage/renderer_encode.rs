@@ -89,7 +89,7 @@ impl RangeEncoder<'_> {
                 if self.contact_async && stage.name == "deferred_light" {
                     // Join on the shared per-ray visibility before filtering.
                     // Keep CSM and other independent mid passes off this CB.
-                    crate::resources::ContactShadows::resolve(&mut ctx);
+                    crate::resources::ContactShadows::resolve_after_async(&mut ctx, self.resources.contact_shadows.vgsf_async_ready());
                     crate::resources::ContactShadows::combine(&mut ctx);
                 }
                 (stage.run)(&mut ctx);
@@ -226,6 +226,9 @@ impl RangeEncoder<'_> {
             }
             if self.contact_async {
                 crate::resources::ContactShadows::trace_rt(&mut ctx);
+                if self.resources.contact_shadows.vgsf_async_ready() {
+                    crate::resources::ContactShadows::filter_async(&mut ctx);
+                }
                 log::trace!("contact RT recorded on native compute queue");
             }
             let stage_ms = started.elapsed().as_secs_f32() * 1000.0;
@@ -320,6 +323,8 @@ pub(crate) fn init_shared_targets(
     });
     for view in [
         &rt.gbuffer1,
+        &rt.velocity,
+        &rt.mask,
         &rt.ssao,
         &rt.ao_raw,
         &rt.ao_hist,
@@ -416,6 +421,8 @@ fn stabilize_shared_read_layouts<E: ComputeEncoder>(
         &rt.gbuffer1_tex,
         &rt.depth_pyramid_tex,
         &rt.depth_tex,
+        &rt.velocity_tex,
+        &rt.mask_tex,
     ];
     encoder.transition_resources(
         std::iter::empty::<wgpu::BufferTransition<&wgpu::Buffer>>(),

@@ -31,7 +31,7 @@ pub(super) struct FilterTargets {
     pub(super) raw_local: TextureView,
     pub(super) history: [History; 2],
     groups: [BindGroup; 2],
-    vgsf: Option<ContactVgsf>,
+    pub(super) vgsf: Option<ContactVgsf>,
 }
 
 pub(super) struct History {
@@ -61,7 +61,7 @@ impl ContactFilter {
         frame: &BindGroupLayout,
         frame_compute: &BindGroupLayout,
     ) -> Self {
-        let params = uniform_buffer(device, "contact resolve params", 16);
+        let params = uniform_buffer_with_sharing(device, "contact resolve params", 16, graphon_gfx::device_has_async_compute(device));
         let float = TextureSampleType::Float { filterable: false };
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("contact resolve layout"),
@@ -304,9 +304,9 @@ impl ContactFilter {
         });
     }
 
-    pub(super) fn run(&self, ctx: &mut FrameContext, targets: &FilterTargets) {
+    pub(super) fn run(&self, ctx: &mut FrameContext, targets: &FilterTargets, computed_async: bool) {
         if let Some(vgsf) = &targets.vgsf {
-            vgsf.run(ctx);
+            if !computed_async { vgsf.run(ctx); }
             self.resolve_guided(ctx, targets);
             return;
         }

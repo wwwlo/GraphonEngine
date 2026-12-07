@@ -453,6 +453,7 @@ pub struct ShadowDenoiserSettings {
     pub local_shadows: bool,
     pub contact_shadows: bool,
     pub adaptive_tiles: bool,
+    pub async_compute: bool,
 }
 
 impl Default for ShadowDenoiserSettings {
@@ -470,6 +471,7 @@ impl Default for ShadowDenoiserSettings {
             local_shadows: true,
             contact_shadows: true,
             adaptive_tiles: true,
+            async_compute: true,
         }
     }
 }

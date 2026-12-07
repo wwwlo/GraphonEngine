@@ -702,12 +702,13 @@ impl RenderTargets {
         });
         defer_keep.extend(sg_chain_tex.iter().cloned());
         let sg_chain = std::array::from_fn(|i| sg_chain_tex[i].create_view(&Default::default()));
-        let (velocity_tex, velocity) = rt_texture(
+        let (velocity_tex, velocity) = rt_texture_with_sharing(
             device,
             "velocity",
             gbuffer_spec::VELOCITY_FORMAT,
             internal,
             TextureUsages::COPY_SRC,
+            async_shared,
         );
         readback_cell.borrow_mut().push((
             "velocity".into(),
@@ -717,12 +718,13 @@ impl RenderTargets {
         ));
         // Material-маска напрямую: ручка текстуры — источник копии истории id
         // (pt_id_hist, passes/pathtrace.rs).
-        let (mask_tex, mask) = rt_texture(
+        let (mask_tex, mask) = rt_texture_with_sharing(
             device,
             "material mask",
             TextureFormat::R32Uint,
             internal,
             TextureUsages::COPY_SRC,
+            async_shared,
         );
         readback_cell.borrow_mut().push((
             "material mask".into(),

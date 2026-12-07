@@ -6,7 +6,6 @@ use super::shadow_denoiser_spatial::ShadowSpatial;
 use super::shadow_penumbra::ShadowPenumbra;
 use super::RenderTargets;
 use crate::snapshot::{RenderSnapshot, ShadowDenoiserSettings, ShadowSettings};
-use wgpu::util::DeviceExt;
 use wgpu::*;
 
 pub(super) const MOMENTS_FORMAT: TextureFormat = TextureFormat::Rgba32Float;
@@ -81,11 +80,13 @@ pub(super) fn params_buffer(device: &Device, words: [u32; 4]) -> Buffer {
     for (chunk, word) in bytes.chunks_exact_mut(4).zip(words) {
         chunk.copy_from_slice(&word.to_le_bytes());
     }
-    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("shadow denoiser params"),
-        contents: &bytes,
-        usage: BufferUsages::UNIFORM,
-    })
+    let buffer = graphon_gfx::create_buffer_with_sharing(device, &BufferDescriptor {
+        label: Some("shadow denoiser params"), size: 16,
+        usage: BufferUsages::UNIFORM, mapped_at_creation: true,
+    }, graphon_gfx::device_has_async_compute(device));
+    buffer.slice(..).get_mapped_range_mut().expect("mapped VGSF params").copy_from_slice(&bytes);
+    buffer.unmap();
+    buffer
 }
 
 pub(super) fn entries<'a>(views: &[&'a TextureView]) -> Vec<BindGroupEntry<'a>> {

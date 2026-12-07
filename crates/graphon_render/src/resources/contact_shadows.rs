@@ -499,6 +499,7 @@ impl ContactShadows {
                 multiview_mask: None,
             });
         }
+        if let Some(vgsf) = &targets.filter.vgsf { vgsf.init_shared(device, &mut encoder); }
         queue.submit([encoder.finish()]);
         targets.async_ready = true;
     }
@@ -605,10 +606,25 @@ impl ContactShadows {
         }
     }
 
-    pub(crate) fn resolve(ctx: &mut FrameContext) {
+    pub(crate) fn vgsf_async_ready(&self) -> bool {
+        self.targets.as_ref().is_some_and(|t| t.async_ready && t.vgsf.is_some_and(|(settings, _)| settings.async_compute))
+    }
+
+    pub(crate) fn filter_async<E: ComputeEncoder>(ctx: &mut FrameContext<E>) {
+        let contact = &ctx.resources.contact_shadows;
+        if let Some(vgsf) = contact.targets.as_ref().and_then(|t| t.filter.vgsf.as_ref()) { vgsf.run(ctx); }
+    }
+
+    pub(crate) fn resolve(ctx: &mut FrameContext) { Self::resolve_inner(ctx, false); }
+
+    pub(crate) fn resolve_after_async(ctx: &mut FrameContext, computed_async: bool) {
+        Self::resolve_inner(ctx, computed_async);
+    }
+
+    fn resolve_inner(ctx: &mut FrameContext, computed_async: bool) {
         let contact = &ctx.resources.contact_shadows;
         if let Some(targets) = contact.targets.as_ref() {
-            contact.filter.run(ctx, &targets.filter);
+            contact.filter.run(ctx, &targets.filter, computed_async);
         } else {
             ContactFilter::clear(ctx);
         }
