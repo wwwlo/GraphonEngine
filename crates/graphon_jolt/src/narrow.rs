@@ -880,9 +880,9 @@ fn box_edge(center: Vec3, axes: &[Vec3; 3], half: Vec3, axis: usize, toward: Vec
 /// Число граней прокси цилиндра/конуса.
 const ROUND_PROXY_SIDES: u32 = 12;
 
-/// Кэш неизменяемой proxy-геометрии на рабочий поток narrow phase.
-/// В отличие от глобального mutex не сериализует параллельные острова;
-/// идентичные размеры переиспользуют один и тот же BVH.
+// Кэш неизменяемой proxy-геометрии на рабочий поток narrow phase.
+// В отличие от глобального mutex не сериализует параллельные острова;
+// идентичные размеры переиспользуют один и тот же BVH.
 thread_local! {
     static PROXY_MESHES: std::cell::RefCell<std::collections::BTreeMap<(u8, u32, u32, u32), std::sync::Arc<crate::mesh::TriMesh>>> =
         std::cell::RefCell::new(std::collections::BTreeMap::new());
