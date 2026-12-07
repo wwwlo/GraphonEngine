@@ -1413,6 +1413,31 @@ mod tests {
     }
 
     #[test]
+    fn exact_sphere_contacts_cylinder_and_cone_faces() {
+        let cylinder = Shape::Cylinder { radius: 1.0, half_height: 1.0 };
+        let cy = inst(&cylinder, Vec3::ZERO);
+        let side = sphere_round(Vec3::new(1.2, 0.0, 0.0), 0.4, &cy).unwrap();
+        assert!((side.penetration - 0.2).abs() < 1e-4);
+        assert!(side.normal.dot(-Vec3::X) > 0.99);
+        let cap = sphere_round(Vec3::new(0.0, 1.3, 0.0), 0.5, &cy).unwrap();
+        assert!((cap.penetration - 0.2).abs() < 1e-4);
+        assert!(cap.normal.dot(-Vec3::Y) > 0.99);
+        let inside = sphere_round(Vec3::new(0.8, 0.0, 0.0), 0.4, &cy).unwrap();
+        assert!((inside.penetration - 0.6).abs() < 1e-4);
+        assert!(inside.normal.dot(-Vec3::X) > 0.99);
+        assert!(sphere_round(Vec3::new(5.0, 0.0, 0.0), 0.4, &cy).is_none());
+
+        let cone = Shape::Cone { radius: 1.0, half_height: 1.0 };
+        let co = inst(&cone, Vec3::ZERO);
+        let base = sphere_round(Vec3::new(1.2, -1.0, 0.0), 0.4, &co).unwrap();
+        assert!((base.penetration - 0.2).abs() < 1e-4);
+        assert!(base.normal.dot(-Vec3::X) > 0.99);
+        let apex = sphere_round(Vec3::new(0.0, 1.2, 0.0), 0.3, &co).unwrap();
+        assert!((apex.penetration - 0.1).abs() < 1e-4);
+        assert!(apex.normal.dot(-Vec3::Y) > 0.99);
+    }
+
+    #[test]
     fn sphere_box_outside_and_inside() {
         let b = Shape::Box {
             half: Vec3::splat(0.5),
