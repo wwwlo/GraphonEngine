@@ -1,6 +1,6 @@
 //! Standalone (std-only) A/B microbenchmark for Behavior batch dispatch.
 //! Compile with: rustc --edition=2021 -O scripts/bench_behavior_batch.rs -o batch-bench
-//! Run: batch-bench old|chunk|steal [jobs] [workers] [work] [samples]
+//! Run: batch-bench old|chunk|auto|steal [jobs] [workers] [work] [samples] [uniform|skewed]
 //!
 //! Measures run_batch wall-time only (job construction is outside the timer).
 //! Results are microbenchmark diagnostics, not representative frame-time wins.
@@ -8,7 +8,7 @@
 #[path = "../crates/graphon_app/src/background.rs"]
 mod background;
 
-use background::BatchExecutor;
+use background::{BatchExecutor, BatchScheduling};
 use std::collections::VecDeque;
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -147,12 +147,18 @@ impl Drop for LegacyExecutor {
     }
 }
 
-fn jobs(count: usize, work: usize) -> Vec<Job> {
+fn jobs(count: usize, work: usize, skewed: bool) -> Vec<Job> {
     (0..count)
         .map(|i| {
             Box::new(move || {
                 let mut value = (i as u64).wrapping_add(1);
-                for _ in 0..work {
+                // A contiguous hot range models uneven graph costs.
+                let steps = if skewed && i < count / 16 {
+                    work.saturating_mul(64)
+                } else {
+                    work
+                };
+                for _ in 0..steps {
                     value = value
                         .wrapping_mul(6364136223846793005)
                         .wrapping_add(1442695040888963407);
@@ -163,19 +169,23 @@ fn jobs(count: usize, work: usize) -> Vec<Job> {
         .collect()
 }
 
-fn run(mode: &str, count: usize, workers: usize, work: usize, samples: usize) {
+fn run(mode: &str, count: usize, workers: usize, work: usize, samples: usize, skewed: bool) {
     let legacy = (mode == "old" || mode == "chunk").then(|| LegacyExecutor::new(workers));
-    let steal = (mode == "steal").then(|| BatchExecutor::new(workers));
-    assert!(legacy.is_some() || steal.is_some(), "mode must be old, chunk or steal");
+    let executor = match mode {
+        "auto" => Some(BatchExecutor::with_scheduling(workers, BatchScheduling::Auto)),
+        "steal" => Some(BatchExecutor::with_scheduling(workers, BatchScheduling::Steal)),
+        _ => None,
+    };
+    assert!(legacy.is_some() || executor.is_some(), "mode must be old, chunk, auto or steal");
     let mut timings = Vec::with_capacity(samples);
     let mut checksum = 0u64;
     for iteration in 0..(samples + 3) {
-        let tasks = jobs(count, work);
+        let tasks = jobs(count, work, skewed);
         let started = Instant::now();
         let results: Vec<_> = match mode {
             "old" => legacy.as_ref().unwrap().run_batch(tasks),
             "chunk" => legacy.as_ref().unwrap().run_chunk_batch(tasks, workers),
-            "steal" => steal
+            "auto" | "steal" => executor
                 .as_ref()
                 .unwrap()
                 .run_batch(tasks)
@@ -206,8 +216,9 @@ fn run(mode: &str, count: usize, workers: usize, work: usize, samples: usize) {
             .unwrap_or("unavailable")
             .to_owned()
     };
+    let workload = if skewed { "skewed" } else { "uniform" };
     println!(
-        "mode={mode} jobs={count} workers={workers} work={work} samples={samples} p50_ms={p50:.4} p95_ms={p95:.4} VmRSS={} VmHWM={} checksum={checksum}",
+        "mode={mode} workload={workload} jobs={count} workers={workers} work={work} samples={samples} p50_ms={p50:.4} p95_ms={p95:.4} VmRSS={} VmHWM={} checksum={checksum}",
         mem("VmRSS:"),
         mem("VmHWM:")
     );
@@ -227,5 +238,6 @@ fn main() {
         parse(3, 4),
         parse(4, 16),
         parse(5, 25),
+        args.get(6).map(String::as_str) == Some("skewed"),
     );
 }
