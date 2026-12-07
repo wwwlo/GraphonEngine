@@ -120,12 +120,25 @@ impl Targets {
         let tiles = classifier.targets(device, &rt.depth, raw_extent);
         let dummy_budget = device.create_texture(&TextureDescriptor {
             label: Some("contact neutral tile budget"),
-            size: Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-            mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2,
-            format: TextureFormat::R32Uint, usage: TextureUsages::TEXTURE_BINDING,
+            size: Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::R32Uint,
+            usage: TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let budget = super::shadow_tiles::array_view(filter.vgsf.as_ref().and_then(|v| v.tile_budget()).unwrap_or(&dummy_budget));
+        let budget = super::shadow_tiles::array_view(
+            filter
+                .vgsf
+                .as_ref()
+                .and_then(|v| v.tile_budget())
+                .unwrap_or(&dummy_budget),
+        );
         let trace = device.create_bind_group(&BindGroupDescriptor {
             label: Some("contact shadow trace inputs"),
             layout: trace,
@@ -162,7 +175,10 @@ impl Targets {
                     binding: 10,
                     resource: tiles.coords.as_entire_binding(),
                 },
-                BindGroupEntry { binding: 11, resource: BindingResource::TextureView(&budget) },
+                BindGroupEntry {
+                    binding: 11,
+                    resource: BindingResource::TextureView(&budget),
+                },
             ],
         });
         Self {
@@ -251,7 +267,11 @@ impl ContactShadows {
                 texture_entry(6, TextureSampleType::Float { filterable: false }),
                 texture_entry(7, TextureSampleType::Uint),
                 BindGroupLayoutEntry {
-                    ty: BindingType::Texture { sample_type: TextureSampleType::Uint, view_dimension: TextureViewDimension::D2Array, multisampled: false },
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Uint,
+                        view_dimension: TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
                     ..texture_entry(11, TextureSampleType::Uint)
                 },
                 BindGroupLayoutEntry {
@@ -512,7 +532,9 @@ impl ContactShadows {
                 multiview_mask: None,
             });
         }
-        if let Some(vgsf) = &targets.filter.vgsf { vgsf.init_shared(device, &mut encoder); }
+        if let Some(vgsf) = &targets.filter.vgsf {
+            vgsf.init_shared(device, &mut encoder);
+        }
         queue.submit([encoder.finish()]);
         targets.async_ready = true;
     }
@@ -620,15 +642,25 @@ impl ContactShadows {
     }
 
     pub(crate) fn vgsf_async_ready(&self) -> bool {
-        self.targets.as_ref().is_some_and(|t| t.async_ready && t.vgsf.is_some_and(|(settings, _)| settings.async_compute))
+        self.targets.as_ref().is_some_and(|t| {
+            t.async_ready && t.vgsf.is_some_and(|(settings, _)| settings.async_compute)
+        })
     }
 
     pub(crate) fn filter_async<E: ComputeEncoder>(ctx: &mut FrameContext<E>) {
         let contact = &ctx.resources.contact_shadows;
-        if let Some(vgsf) = contact.targets.as_ref().and_then(|t| t.filter.vgsf.as_ref()) { vgsf.run(ctx); }
+        if let Some(vgsf) = contact
+            .targets
+            .as_ref()
+            .and_then(|t| t.filter.vgsf.as_ref())
+        {
+            vgsf.run(ctx);
+        }
     }
 
-    pub(crate) fn resolve(ctx: &mut FrameContext) { Self::resolve_inner(ctx, false); }
+    pub(crate) fn resolve(ctx: &mut FrameContext) {
+        Self::resolve_inner(ctx, false);
+    }
 
     pub(crate) fn resolve_after_async(ctx: &mut FrameContext, computed_async: bool) {
         Self::resolve_inner(ctx, computed_async);

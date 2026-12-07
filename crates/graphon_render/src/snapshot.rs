@@ -490,7 +490,11 @@ impl ShadowDenoiserSettings {
     pub fn sanitized(self) -> Self {
         Self {
             max_history: self.max_history.clamp(1, 64),
-            local_resolution_divisor: if self.local_resolution_divisor == 4 { 4 } else { 2 },
+            local_resolution_divisor: if self.local_resolution_divisor == 4 {
+                4
+            } else {
+                2
+            },
             atrous_iterations: self.atrous_iterations.min(5),
             variance_sensitivity: if self.variance_sensitivity.is_finite() {
                 self.variance_sensitivity.clamp(0.1, 8.0)

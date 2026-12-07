@@ -501,7 +501,8 @@ fn vgsf_smoke(
     world.shadows.denoiser.max_history = 4;
     world.shadows.denoiser.spatial = true;
     world.shadows.denoiser.atrous_iterations = 3;
-    world.shadows.denoiser.adaptive_tiles = std::env::var("GRAPHON_VGSF_DENSE").as_deref() != Ok("1");
+    world.shadows.denoiser.adaptive_tiles =
+        std::env::var("GRAPHON_VGSF_DENSE").as_deref() != Ok("1");
     if std::env::var("GRAPHON_VGSF_QUARTER").as_deref() == Ok("1") {
         world.shadows.denoiser.local_resolution_divisor = 4;
     }
@@ -574,11 +575,19 @@ fn vgsf_smoke(
     assert!(full_history > 100 && shadowed > 100);
     if snapshot.shadows.denoiser.adaptive_tiles {
         let tiles = read_contact_mask(device, queue, renderer, "shadow_tiles", 4);
-        let budgets: Vec<_> = tiles.chunks_exact(4).map(|p| u32::from_le_bytes(p.try_into().unwrap())).collect();
-        assert!(budgets.iter().all(|&b| b <= snapshot.shadows.denoiser.atrous_iterations));
+        let budgets: Vec<_> = tiles
+            .chunks_exact(4)
+            .map(|p| u32::from_le_bytes(p.try_into().unwrap()))
+            .collect();
+        assert!(budgets
+            .iter()
+            .all(|&b| b <= snapshot.shadows.denoiser.atrous_iterations));
         let skipped = budgets.iter().filter(|&&b| b == 0).count();
         let active = budgets.len() - skipped;
-        assert!(skipped > 0 && active > 0, "classifier must distinguish stable and noisy tiles");
+        assert!(
+            skipped > 0 && active > 0,
+            "classifier must distinguish stable and noisy tiles"
+        );
         println!("VGSF tiles: {skipped} stable, {active} active before halo");
     }
     let penumbra = read_contact_mask(device, queue, renderer, "shadow_penumbra", 4);
@@ -592,7 +601,10 @@ fn vgsf_smoke(
     let local_m = read_contact_mask(device, queue, renderer, "shadow_local_0_moments", 16);
     let divisor = snapshot.shadows.denoiser.local_resolution_divisor;
     let resolved = read_contact_mask(device, queue, renderer, "shadow_local_0_resolved", 1);
-    assert_eq!(resolved.len(), (WIDTH.div_ceil(divisor) * HEIGHT.div_ceil(divisor)) as usize);
+    assert_eq!(
+        resolved.len(),
+        (WIDTH.div_ceil(divisor) * HEIGHT.div_ceil(divisor)) as usize
+    );
     assert!(local_m
         .chunks_exact(16)
         .any(|p| { f32::from_le_bytes(p[12..16].try_into().unwrap()) > 1.0 }));
@@ -754,7 +766,17 @@ fn contact_async_smoke(
         let mut samples = Vec::new();
         for (case, divisor) in [1, 2, 4, 2].into_iter().enumerate() {
             world.shadows.contact.trace_divisor = divisor;
-            let frames = if vgsf { if case == 3 { 24 } else { 4 } } else if case == 3 { 76 } else { 8 };
+            let frames = if vgsf {
+                if case == 3 {
+                    24
+                } else {
+                    4
+                }
+            } else if case == 3 {
+                76
+            } else {
+                8
+            };
             for frame in 0..frames {
                 let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
                 // Repeated transform changes force the native TLAS to update.
@@ -789,8 +811,15 @@ fn contact_async_smoke(
                     .iter()
                     .any(|pass| pass == "contact RT indirect trace");
                 assert_eq!(actual, native, "RT pass must execute on the selected queue");
-                let filtered_native = report.stages[compute_stage].sub_passes.iter().any(|pass| pass == "contact VGSF temporal");
-                assert_eq!(filtered_native, native && vgsf, "VGSF must execute exactly on the selected queue");
+                let filtered_native = report.stages[compute_stage]
+                    .sub_passes
+                    .iter()
+                    .any(|pass| pass == "contact VGSF temporal");
+                assert_eq!(
+                    filtered_native,
+                    native && vgsf,
+                    "VGSF must execute exactly on the selected queue"
+                );
                 let submitted = commands
                     .submit(queue, Some(&compute))
                     .expect("contact async submit");

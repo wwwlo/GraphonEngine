@@ -69,22 +69,27 @@ impl ShadowTiles {
     ) -> Self {
         let extent = (size.0.div_ceil(WORKGROUP), size.1.div_ceil(WORKGROUP));
         let shared = contact && graphon_gfx::device_has_async_compute(device);
-        let budget = graphon_gfx::create_texture_with_sharing(device, &TextureDescriptor {
-            label: Some("VGSF tile iteration budget"),
-            size: Extent3d {
-                width: extent.0,
-                height: extent.1,
-                depth_or_array_layers: layers,
+        let budget = graphon_gfx::create_texture_with_sharing(
+            device,
+            &TextureDescriptor {
+                label: Some("VGSF tile iteration budget"),
+                size: Extent3d {
+                    width: extent.0,
+                    height: extent.1,
+                    depth_or_array_layers: layers,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::R32Uint,
+                usage: TextureUsages::STORAGE_BINDING
+                    | TextureUsages::TEXTURE_BINDING
+                    | TextureUsages::COPY_SRC
+                    | TextureUsages::COPY_DST,
+                view_formats: &[],
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: TextureFormat::R32Uint,
-            usage: TextureUsages::STORAGE_BINDING
-                | TextureUsages::TEXTURE_BINDING
-                | TextureUsages::COPY_SRC | TextureUsages::COPY_DST,
-            view_formats: &[],
-        }, shared);
+            shared,
+        );
         let budget_view = array_view(&budget);
         let config = params_buffer(
             device,
@@ -145,23 +150,35 @@ impl ShadowTiles {
         });
         let capacity = u64::from(extent.0) * u64::from(extent.1) * u64::from(layers);
         // Iterations execute serially; reuse the same list and indirect args.
-        let list = graphon_gfx::create_buffer_with_sharing(device, &BufferDescriptor {
-            label: Some("VGSF compact tile list"),
-            size: (capacity + 1) * 16,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: true,
-        }, shared);
+        let list = graphon_gfx::create_buffer_with_sharing(
+            device,
+            &BufferDescriptor {
+                label: Some("VGSF compact tile list"),
+                size: (capacity + 1) * 16,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: true,
+            },
+            shared,
+        );
         list.unmap();
-        let args = graphon_gfx::create_buffer_with_sharing(device, &BufferDescriptor {
-            label: Some("VGSF indirect tile args"),
-            size: 16,
-            usage: BufferUsages::STORAGE | BufferUsages::INDIRECT,
-            mapped_at_creation: true,
-        }, shared);
+        let args = graphon_gfx::create_buffer_with_sharing(
+            device,
+            &BufferDescriptor {
+                label: Some("VGSF indirect tile args"),
+                size: 16,
+                usage: BufferUsages::STORAGE | BufferUsages::INDIRECT,
+                mapped_at_creation: true,
+            },
+            shared,
+        );
         args.unmap();
-        let finalize_group = group(&finalize_layout, &[
-            binding(4, list.as_entire_binding()), binding(5, args.as_entire_binding()),
-        ]);
+        let finalize_group = group(
+            &finalize_layout,
+            &[
+                binding(4, list.as_entire_binding()),
+                binding(5, args.as_entire_binding()),
+            ],
+        );
         let iterations = (0..iterations)
             .map(|i| {
                 let params = params_buffer(device, [i, u32::from(contact), 0, 0]);
@@ -200,7 +217,9 @@ impl ShadowTiles {
         &self.args
     }
 
-    pub(super) fn budget_texture(&self) -> &Texture { &self.budget }
+    pub(super) fn budget_texture(&self) -> &Texture {
+        &self.budget
+    }
 
     pub(super) fn readback_source(&self) -> (Texture, TextureFormat, (u32, u32)) {
         (self.budget.clone(), TextureFormat::R32Uint, self.extent)
@@ -253,24 +272,47 @@ pub(super) fn zero_textures<'a>(
     textures: impl Iterator<Item = &'a Texture> + Clone,
 ) {
     let row = |t: &Texture| {
-        let bytes = u64::from(t.width()) * u64::from(t.format().block_copy_size(None).expect("VGSF color format"));
+        let bytes = u64::from(t.width())
+            * u64::from(t.format().block_copy_size(None).expect("VGSF color format"));
         bytes.div_ceil(256) * 256
     };
-    let max_size = textures.clone().map(|t| row(t) * u64::from(t.height())).max().unwrap_or(4);
+    let max_size = textures
+        .clone()
+        .map(|t| row(t) * u64::from(t.height()))
+        .max()
+        .unwrap_or(4);
     let zero = device.create_buffer(&BufferDescriptor {
         label: Some("VGSF shared init zero"),
-        size: max_size, usage: BufferUsages::COPY_SRC, mapped_at_creation: false,
+        size: max_size,
+        usage: BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
     });
     for texture in textures {
         for layer in 0..texture.depth_or_array_layers() {
             encoder.copy_buffer_to_texture(
-                TexelCopyBufferInfo { buffer: &zero, layout: TexelCopyBufferLayout {
-                    offset: 0, bytes_per_row: Some(row(texture) as u32), rows_per_image: None,
-                }},
-                TexelCopyTextureInfo { texture, mip_level: 0,
-                    origin: Origin3d { x: 0, y: 0, z: layer }, aspect: TextureAspect::All,
+                TexelCopyBufferInfo {
+                    buffer: &zero,
+                    layout: TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row(texture) as u32),
+                        rows_per_image: None,
+                    },
                 },
-                Extent3d { width: texture.width(), height: texture.height(), depth_or_array_layers: 1 },
+                TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: layer,
+                    },
+                    aspect: TextureAspect::All,
+                },
+                Extent3d {
+                    width: texture.width(),
+                    height: texture.height(),
+                    depth_or_array_layers: 1,
+                },
             );
         }
     }

@@ -61,7 +61,12 @@ impl ContactFilter {
         frame: &BindGroupLayout,
         frame_compute: &BindGroupLayout,
     ) -> Self {
-        let params = uniform_buffer_with_sharing(device, "contact resolve params", 16, graphon_gfx::device_has_async_compute(device));
+        let params = uniform_buffer_with_sharing(
+            device,
+            "contact resolve params",
+            16,
+            graphon_gfx::device_has_async_compute(device),
+        );
         let float = TextureSampleType::Float { filterable: false };
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("contact resolve layout"),
@@ -108,22 +113,24 @@ impl ContactFilter {
                 write_mask: ColorWrites::ALL,
             })
         });
-        let make_pipeline = |entry, targets: &[Option<ColorTargetState>]| device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some(entry),
-            layout: Some(&pipeline_layout(device, &[Some(frame), Some(&layout)])),
-            vertex: fullscreen_vertex_state(&module),
-            fragment: Some(FragmentState {
-                module: &module,
-                entry_point: Some(entry),
-                targets,
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let make_pipeline = |entry, targets: &[Option<ColorTargetState>]| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout(device, &[Some(frame), Some(&layout)])),
+                vertex: fullscreen_vertex_state(&module),
+                fragment: Some(FragmentState {
+                    module: &module,
+                    entry_point: Some(entry),
+                    targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let pipeline = make_pipeline("fs_contact_resolve", &targets);
         let guided_pipeline = make_pipeline("fs_contact_guided_resolve", &targets[..2]);
         Self {
@@ -304,9 +311,16 @@ impl ContactFilter {
         });
     }
 
-    pub(super) fn run(&self, ctx: &mut FrameContext, targets: &FilterTargets, computed_async: bool) {
+    pub(super) fn run(
+        &self,
+        ctx: &mut FrameContext,
+        targets: &FilterTargets,
+        computed_async: bool,
+    ) {
         if let Some(vgsf) = &targets.vgsf {
-            if !computed_async { vgsf.run(ctx); }
+            if !computed_async {
+                vgsf.run(ctx);
+            }
             self.resolve_guided(ctx, targets);
             return;
         }

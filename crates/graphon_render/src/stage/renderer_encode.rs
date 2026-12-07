@@ -89,7 +89,10 @@ impl RangeEncoder<'_> {
                 if self.contact_async && stage.name == "deferred_light" {
                     // Join on the shared per-ray visibility before filtering.
                     // Keep CSM and other independent mid passes off this CB.
-                    crate::resources::ContactShadows::resolve_after_async(&mut ctx, self.resources.contact_shadows.vgsf_async_ready());
+                    crate::resources::ContactShadows::resolve_after_async(
+                        &mut ctx,
+                        self.resources.contact_shadows.vgsf_async_ready(),
+                    );
                     crate::resources::ContactShadows::combine(&mut ctx);
                 }
                 (stage.run)(&mut ctx);
@@ -562,7 +565,16 @@ impl Renderer {
         contact.extend_from_slice(&[
             denoiser.local_source_radius,
             if guided { 1.0 } else { 0.0 },
-            if guided && denoiser.adaptive_tiles && denoiser.adaptive_rays && denoiser.spatial && denoiser.atrous_iterations >= 3 { 3.0 } else { 1.0 },
+            if guided
+                && denoiser.adaptive_tiles
+                && denoiser.adaptive_rays
+                && denoiser.spatial
+                && denoiser.atrous_iterations >= 3
+            {
+                3.0
+            } else {
+                1.0
+            },
             0.0,
         ]);
         if crate::stage::needs_contact_hybrid(snapshot) {

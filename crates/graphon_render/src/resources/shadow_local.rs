@@ -192,8 +192,16 @@ impl LocalShadows {
         assert_eq!(MAX_LIGHTS, 6);
         let divisor = settings.local_resolution_divisor;
         let size = (r.rt.size.0.div_ceil(divisor), r.rt.size.1.div_ceil(divisor));
-        let (_, raw) = super::rt_texture(device, "shared local shadow raw", TextureFormat::R8Unorm, size, TextureUsages::empty());
-        let scratch = (settings.spatial && settings.atrous_iterations > 0).then(|| super::shadow_denoiser_spatial::scratch_pair(device, size, settings.atrous_iterations));
+        let (_, raw) = super::rt_texture(
+            device,
+            "shared local shadow raw",
+            TextureFormat::R8Unorm,
+            size,
+            TextureUsages::empty(),
+        );
+        let scratch = (settings.spatial && settings.atrous_iterations > 0).then(|| {
+            super::shadow_denoiser_spatial::scratch_pair(device, size, settings.atrous_iterations)
+        });
         let float = TextureSampleType::Float { filterable: false };
         let march_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("local shadow march layout"),
@@ -223,7 +231,18 @@ impl LocalShadows {
         );
         let channels: Vec<_> = selection
             .iter()
-            .map(|&(index, _)| LocalChannel::new(device, r, &march_layout, settings, size, index, &raw, scratch.as_ref()))
+            .map(|&(index, _)| {
+                LocalChannel::new(
+                    device,
+                    r,
+                    &march_layout,
+                    settings,
+                    size,
+                    index,
+                    &raw,
+                    scratch.as_ref(),
+                )
+            })
             .collect();
 
         let mut pack_entries: Vec<_> = (0..MAX_LIGHTS as u32)
@@ -363,7 +382,11 @@ impl LocalShadows {
         let (slot, field) = label.strip_prefix("shadow_local_")?.split_once('_')?;
         let channel = self.channels.get(slot.parse::<usize>().ok()?)?;
         if field == "resolved" {
-            return Some((channel.output_tex.clone(), TextureFormat::R8Unorm, self.size));
+            return Some((
+                channel.output_tex.clone(),
+                TextureFormat::R8Unorm,
+                self.size,
+            ));
         }
         if field == "penumbra" {
             return Some((channel.penumbra_tex.clone(), GUIDE_FORMAT, self.size));

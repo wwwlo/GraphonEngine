@@ -12,7 +12,11 @@ const FILTER_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 pub(super) fn scratch_pair(device: &Device, size: (u32, u32), iterations: u32) -> [Texture; 2] {
     let ping = texture(device, "shadow filter ping", FILTER_FORMAT, size);
-    let pong = if iterations > 1 { texture(device, "shadow filter pong", FILTER_FORMAT, size) } else { ping.clone() };
+    let pong = if iterations > 1 {
+        texture(device, "shadow filter pong", FILTER_FORMAT, size)
+    } else {
+        ping.clone()
+    };
     [ping, pong]
 }
 
@@ -84,7 +88,9 @@ impl Atrous {
         let pipeline = make_pipeline("cs_atrous");
         let copy = make_pipeline("cs_copy");
         let sparse = make_pipeline("cs_sparse");
-        let scratch = shared_scratch.cloned().unwrap_or_else(|| scratch_pair(device, size, settings.atrous_iterations));
+        let scratch = shared_scratch
+            .cloned()
+            .unwrap_or_else(|| scratch_pair(device, size, settings.atrous_iterations));
         let views = scratch
             .each_ref()
             .map(|t| t.create_view(&Default::default()));
@@ -331,7 +337,9 @@ impl ShadowSpatial {
     }
 
     pub(super) fn readback_source(&self) -> Option<(Texture, TextureFormat, (u32, u32))> {
-        if self.shared_scratch { return None; }
+        if self.shared_scratch {
+            return None;
+        }
         Some((
             self.atrous.as_ref()?.output().clone(),
             FILTER_FORMAT,
