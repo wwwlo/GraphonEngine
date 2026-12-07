@@ -241,11 +241,11 @@ history, not only disocclusion. Existing ShadowVis is the combined final mask.
 Five new Shader Graph nodes take world position: Raw Shadow Attenuation,
 Shadow Variance, Shadow Penumbra (pixels), Shadow Hit Distance (world units,
 -1 for no hit), Shadow History Confidence. They read the current directional
-CSM history in the late deferred surface pass, depth-validated at the
-receiver. Other variants return neutral defaults; early/caster and forward
-variants do not bind current-history resources. Existing Shadow Attenuation
-keeps its atlas path in early/forward variants, and reads the combined mask
-in compatible late graphs with VGSF enabled. No additional full-size copies.
+CSM history in the late deferred and main-camera opaque Forward passes,
+depth-validated at the receiver. Early/caster variants use neutral defaults.
+Existing Shadow Attenuation keeps its atlas path when history is unavailable,
+and reads the combined mask in compatible late and opaque Forward graphs
+with VGSF enabled. No additional full-size copies.
 
 ## Stage 10: validation and profiling
 
@@ -347,5 +347,26 @@ fill before VGSF. The same receiver depth rejection as late deferred applies.
 Disabled VGSF and reflection-probe captures bind neutral inputs; planar and
 fill/caster variants keep stubs. Glass and other multi-layer transparent
 surfaces do not own a VGSF history; independent transparent receiver history
-and diagnostic-driven opacity/displacement are not implemented. No claim
-of GPU parity until a separate readback test runs.
+and diagnostic-driven opacity/displacement are not implemented.
+
+GPU A/B on RTX 4070 Ti / Vulkan 581.80, 1280x720, 131beab: all five
+nodes matched direct HDR readback against their input textures within the
+configured tolerance. Raw 577879/577879, variance 467/467, confidence
+579995/579995, penumbra 26316/26316, hit distance 579973/579973.
+Run `GRAPHON_VGSF_FORWARD=1` or the validation script. The fixture now
+requires non-neutral raw and hit-distance signals to reject fallback stubs;
+alpha hash, displacement, multi-light, and CSM seam fixtures remain separate
+open work.
+
+### Graphics join gap and adaptive tile early exit
+
+`FrameReport::async_graphics_join_gap_ms` uses two graphics queue timestamps
+at the end of D1 and beginning of D2, with no CPU wait or new submission.
+It is an optional previous-readback interval, not a pure semaphore wait or
+compute execution time: barriers, scheduling and submission latency can
+contribute. It is not included in per-pass GPU totals. The native async smoke
+prints p50/p95 for both RT queue selections. The adaptive CSM/local filter
+checks the center budget first and short-circuits the halo scan as soon as
+any tile requires the current iteration; the original maximum-budget
+predicate and filter kernel are preserved. No new speedup is claimed without
+GPU measurements.
