@@ -2872,6 +2872,49 @@ fn vehicle_character_test_scene_loads_and_compiles() {
     assert!(graph.nodes.iter().any(|n| n.kind.as_str() == "physics-apply-torque"));
 }
 
+/// Full Play smoke: the vehicle asset is attached to a simulated Rigidbody,
+/// reads ArrowUp through an input map and moves along its forward axis.
+#[test]
+fn vehicle_character_test_drive_moves_chassis_in_play() {
+    use crate::behavior_graph::BgHost;
+    use crate::input_map::{InputManager, InputMapAsset};
+    use winit::keyboard::KeyCode;
+
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let ges = std::fs::read_to_string(assets.join("scenes/vehicle_character_test.ges")).unwrap();
+    let scene = crate::scene::SceneData::from_ges_str(
+        &ges, &crate::asset_ids::AssetRegistry::empty()
+    ).expect("convert test-course scene");
+    let graph_src = std::fs::read_to_string(assets.join("behaviors/vehicle_test_drive.geb")).unwrap();
+    let graph = BehaviorGraph::from_geb_str(&graph_src).unwrap();
+    let map_src = std::fs::read_to_string(assets.join("input/vehicle_test.geim")).unwrap();
+    let map = InputMapAsset::from_geim_str(&map_src).unwrap();
+    let mut world = World::from_scene(&scene);
+    let vehicle_id = 40;
+    let graph_uid = 8100465171032472;
+    world.behavior_graphs.insert(graph_uid, graph);
+    let vehicle = world.instances.iter_mut().find(|o| o.id == vehicle_id).unwrap();
+    vehicle.behavior_graph.clear();
+    vehicle.behavior_graph.push(graph_uid);
+    world.start_play();
+    assert!(world.play_bg.iter().any(|b| b.entity == vehicle_id
+        && b.plan.schedule == crate::behavior_graph::BgSchedule::FixedPre));
+    let before = BgHost::physics_body_state(&world, vehicle_id).unwrap().position;
+
+    let mut input = InputManager::new(map);
+    input.set_key(KeyCode::ArrowUp, true);
+    for _ in 0..90 {
+        world.play_update(input.state(), 1.0 / 60.0);
+        world.update(1.0 / 60.0);
+        input.end_frame();
+    }
+    let after = BgHost::physics_body_state(&world, vehicle_id).unwrap();
+    assert!(after.position.is_finite() && after.linear_velocity.is_finite());
+    assert!(after.position.z < before.z - 0.3,
+        "vehicle did not accelerate toward -Z; before={before:?}, after={:?}", after.position);
+    world.stop_play();
+}
+
 /// Bridge test: Behavior sees the actual PhysicsWorld, not an interpolated
 /// render transform or worker snapshot. PrePhysics forces affect the next step.
 #[test]
