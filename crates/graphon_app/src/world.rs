@@ -1291,6 +1291,15 @@ pub(crate) struct NavRequest {
 /// протухал раньше тика и граф не просыпался. 30 с — 3× запас над максимумом.
 pub(crate) const NAV_READY_TTL: f32 = 30.0;
 
+/// Owned result produced by the navigation worker pool. It deliberately
+/// contains no references to World: applying the result is a main-thread
+/// operation in `process_nav_requests`.
+pub(crate) struct NavTaskResult {
+    pub key: NavRequestKey,
+    pub to: Vec3,
+    pub path: Option<crate::nav::NavDetailedPath>,
+}
+
 pub(crate) struct NavReady {
     pub to: Vec3,
     pub path: Option<crate::nav::NavDetailedPath>,
@@ -1454,13 +1463,20 @@ pub struct World {
     /// (агент, индекс кольца, срок жизни). TTL — игровое время Play;
     /// переживают сейв/загрузку вместе с групповым blackboard.
     pub(crate) bg_slots: std::collections::HashMap<u64, Vec<graphon_behavior::BgSlotClaim>>,
-    /// Очередь синхронных запросов путей с бюджетом на render frame.
-    /// Результаты живут один кадр и забираются соответствующей нодой.
+    /// Очередь запросов путей. A* исполняется на выделенном persistent
+    /// worker pool; World только ставит owned-задачи и применяет готовые
+    /// результаты на main thread.
     pub(crate) nav_requests: std::collections::HashMap<NavRequestKey, NavRequest>,
     pub(crate) nav_queue: std::collections::VecDeque<NavRequestKey>,
     pub(crate) nav_ready: std::collections::HashMap<NavRequestKey, NavReady>,
+    pub(crate) nav_inflight:
+        std::collections::HashMap<NavRequestKey, crate::background::TaskKey>,
+    pub(crate) nav_executor: crate::background::BackgroundExecutor,
+    /// Поколение Play-сессии. Ответ старой сессии никогда не попадёт в новую.
+    pub(crate) nav_epoch: u64,
     pub(crate) nav_scratch: crate::nav::NavPathScratch,
     pub nav_path_budget: usize,
+    /// Число A* задач, отправленных worker'ам в текущем render frame.
     pub nav_paths_processed: usize,
     /// Пространственная сетка позиционированных инстансов для AI separation;
     /// перестраивается лениво один раз на игровое время.
@@ -2844,6 +2860,12 @@ impl crate::behavior_graph::BgHost for World {
                 ready.path.map(|path| (path.points, path.complete)),
             );
         }
+        // Пока A* уже выполняется, не создаём новый запрос каждый тик.
+        // Сдвиг цели будет обработан существующей логикой реплана после
+        // одноразового потребления ответа.
+        if self.nav_inflight.contains_key(&key) {
+            return crate::behavior_graph::BgNavPathResult::Pending;
+        }
         if !self.nav_requests.contains_key(&key) {
             self.nav_queue.push_back(key);
         }
@@ -2892,6 +2914,9 @@ impl crate::behavior_graph::BgHost for World {
                         .collect(),
                 }
             }));
+        }
+        if self.nav_inflight.contains_key(&key) {
+            return crate::behavior_graph::BgDetailedNavPathResult::Pending;
         }
         if !self.nav_requests.contains_key(&key) {
             self.nav_queue.push_back(key);
