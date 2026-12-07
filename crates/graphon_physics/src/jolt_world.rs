@@ -573,6 +573,42 @@ impl PhysicsWorldJolt {
         ids
     }
 
+    /// Точный непрерывный sweep выпуклой формы. toi — доля смещения
+    /// displacement, normal — из query-shape в препятствие.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shape_cast(
+        &self,
+        moving: &Shape,
+        from: Vec3,
+        rotation: Quat,
+        displacement: Vec3,
+        mask: u16,
+        include_sensors: bool,
+        exclude: Option<u64>,
+    ) -> Option<(u64, f32, Vec3, Vec3)> {
+        let excluded = exclude.and_then(|id| self.ids.get(&id).copied());
+        let hit = self.sys.shape_cast(
+            moving, from, rotation, displacement, excluded, mask, include_sensors
+        )?;
+        let author_id = self.sys.body(hit.body)?.user_id;
+        Some((author_id, hit.toi, hit.normal, hit.point))
+    }
+
+    pub fn shape_cast_sphere(
+        &self,
+        from: Vec3,
+        radius: f32,
+        displacement: Vec3,
+        mask: u16,
+        exclude: Option<u64>,
+    ) -> Option<(u64, f32, Vec3, Vec3)> {
+        if radius <= 0.0 { return None; }
+        self.shape_cast(
+            &Shape::Sphere { radius }, from, Quat::IDENTITY,
+            displacement, mask, false, exclude,
+        )
+    }
+
     /// Дельта kinematic-носителя под точкой у ног (перенос платформами).
     pub fn ground_delta(&mut self, id: u64, pos: Vec3) -> Option<Vec3> {
         let body_id = self.kinematic_ground(id, pos)?;
