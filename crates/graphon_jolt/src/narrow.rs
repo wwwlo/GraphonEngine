@@ -26,7 +26,7 @@ use crate::shapes::Shape;
 const MAX_MANIFOLD_POINTS: usize = 8;
 
 /// Одна точка контакта (мировые координаты).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ContactPoint {
     /// Точка на поверхности тела A.
     pub point1: Vec3,
@@ -42,7 +42,7 @@ pub struct ContactPoint {
 }
 
 /// Manifold контактов пары тел.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct ContactManifold {
     pub body_a: u32,
     pub body_b: u32,
