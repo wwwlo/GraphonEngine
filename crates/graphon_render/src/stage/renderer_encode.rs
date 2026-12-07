@@ -848,6 +848,37 @@ impl Renderer {
             .enumerate()
             .map(|(i, m)| (m.uid, i))
             .collect();
+        // Geometry MaterialPass entries participate in the same object
+        // visibility state. A fullscreen entry is independent of object
+        // visibility. Any geometry pass whose vertex program cannot be
+        // conservatively bounded keeps the whole object fail-open.
+        let material_pass_visibility: HashMap<u64, (bool, bool)> = snapshot
+            .material_pipelines
+            .iter()
+            .map(|pipeline| {
+                let mut has_geometry = false;
+                let mut safe_geometry = true;
+                for pass in pipeline
+                    .passes
+                    .iter()
+                    .filter(|pass| pass.error.is_none())
+                    .filter(|pass| {
+                        pass.layout.execution
+                            == crate::material_pass::PassExecution::Geometry
+                    })
+                {
+                    has_geometry = true;
+                    let safe = snapshot.surface_graphs.iter().any(|entry| {
+                        entry.uid == pass.shader
+                            && entry.identity_hash == pass.identity_hash
+                            && entry.code.is_none()
+                            && !entry.graph.has_vertex_output()
+                    });
+                    safe_geometry &= safe;
+                }
+                (pipeline.uid, (has_geometry, safe_geometry))
+            })
+            .collect();
         // Camera-only frustum + far-plane cull на тех же bounds, что пишет
         // cs_cull. Тени уже собраны выше и не фильтруются. Planar и capture
         // проб читают эти же бакеты другими камерами — там отсев отключаем.
@@ -898,16 +929,20 @@ impl Renderer {
                 let cpu_bound = self.frame_bounds.get(i).is_some_and(|bounds| {
                     bounds.iter().all(|v| v.is_finite()) && bounds[3] >= 0.0
                 });
-                let graph_bound = inst.material.shader == 0
+                let base_graph_bound = inst.material.shader == 0
                     || safe_graphs
                         .contains(&(inst.material.shader, inst.material.sg_statics_key))
                     || gpu_vertex_bounds.get(i).copied().unwrap_or(false);
+                let (has_geometry_pass, material_pass_safe) = material_pass_visibility
+                    .get(&inst.material.material_asset)
+                    .copied()
+                    .unwrap_or((false, true));
+                let base_safe = !inst.material.base_pass || base_graph_bound;
+                let drawable_geometry = inst.material.base_pass || has_geometry_pass;
                 let safe = (cpu_bound || gpu_bound)
-                    && inst.material.base_pass
-                    && material_pipeline_of
-                        .get(&inst.material.material_asset)
-                        .is_none_or(|&mpi| snapshot.material_pipelines[mpi].passes.is_empty())
-                    && graph_bound;
+                    && drawable_geometry
+                    && base_safe
+                    && material_pass_safe;
                 u32::from(safe)
             })
             .collect();
