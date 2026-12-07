@@ -8207,6 +8207,74 @@ fn local_behavior_instances_run_on_persistent_worker_batch() {
 }
 
 #[test]
+fn deferred_write_then_world_read_has_raw_barrier() {
+    let (mut world, id) = world_with_object();
+    assert!(world.set_behavior_worker_threads(2));
+    world.behavior_multithreading = true;
+    world.playing = true;
+
+    let mut writer = BehaviorGraph::new("writer");
+    writer.nodes = vec![
+        n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+        n(2, 200.0, 0.0, BgNodeKind::Translate),
+        n(
+            3,
+            400.0,
+            0.0,
+            BgNodeKind::ConstantVec3 {
+                value: [2.0, 0.0, 0.0],
+            },
+        ),
+    ];
+    writer.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+
+    let mut reader = BehaviorGraph::new("reader");
+    reader.vars = vec![BgVar {
+        name: "seen".into(),
+        value: BgValue::Vec3([0.0; 3]),
+    }];
+    reader.nodes = vec![
+        n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+        n(
+            2,
+            200.0,
+            0.0,
+            BgNodeKind::SetVarVec3 {
+                var: "seen".into(),
+            },
+        ),
+        n(3, 400.0, 0.0, BgNodeKind::GetPosition),
+    ];
+    reader.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+
+    attach_graph(&mut world, id, &writer);
+    attach_graph(&mut world, id, &reader);
+    world.play_bg_tick(1.0 / 60.0);
+
+    let reader = world
+        .play_bg
+        .iter()
+        .find(|entry| entry.plan.graph.name == "reader")
+        .expect("reader runtime");
+    let slot = reader
+        .plan
+        .graph
+        .combined_var_names()
+        .iter()
+        .position(|name| name == "seen")
+        .expect("seen slot");
+    assert_eq!(
+        reader.rt.vars[slot],
+        BgValue::Vec3([2.0, 0.0, 0.0]),
+        "world-read после deferred write обязан видеть запись того же прохода"
+    );
+    assert!(
+        world.behavior_parallel_batches >= 2,
+        "RAW dependency должна разделить worker batch барьером"
+    );
+}
+
+#[test]
 fn deferred_self_write_matches_serial_transform() {
     fn graph() -> BehaviorGraph {
         let mut g = BehaviorGraph::new("deferred-self-write");
