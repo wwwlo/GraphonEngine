@@ -2197,16 +2197,12 @@ pub(crate) fn occlusion_gpu_bounds_needed(snapshot: &RenderSnapshot) -> bool {
             )
         })
         .collect();
-    snapshot
-        .instances
-        .iter()
-        .take(MAX_INSTANCES)
-        .any(|inst| {
-            let asset = snapshot.meshes.try_asset(inst.mesh);
-            asset.is_some_and(|asset| asset.skin.is_some() || asset.morphs.is_some())
-                || (inst.material.shader == 0 && inst.material.tess.is_some())
-                || vertex_graphs.contains(&(inst.material.shader, inst.material.sg_statics_key))
-        })
+    snapshot.instances.iter().take(MAX_INSTANCES).any(|inst| {
+        let asset = snapshot.meshes.try_asset(inst.mesh);
+        asset.is_some_and(|asset| asset.skin.is_some() || asset.morphs.is_some())
+            || (inst.material.shader == 0 && inst.material.tess.is_some())
+            || vertex_graphs.contains(&(inst.material.shader, inst.material.sg_statics_key))
+    })
 }
 
 /// Opt-in while the shared raster/RT path is awaiting on-device validation.
