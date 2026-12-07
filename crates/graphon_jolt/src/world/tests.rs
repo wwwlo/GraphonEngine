@@ -2,6 +2,54 @@
 use super::*;
 
 #[test]
+fn broad_phase_detects_contact_at_tilted_box_extreme_corner() {
+    // Старый AABB::transformed перебирал z-углы маской 3 вместо 4:
+    // внешний угол наклонного бокса не попадал в broad phase.
+    let mut world = PhysicsSystem::new(Vec3::ZERO);
+    let rotation = Quat::from_rotation_x(std::f32::consts::FRAC_PI_4);
+    let box_id = world.add_body(BodySettings {
+        position: Vec3::ZERO,
+        rotation,
+        shape: Shape::Box {
+            half: Vec3::new(0.5, 0.2, 2.0),
+        },
+        motion_type: MotionType::Static,
+        friction: 0.5,
+        restitution: 0.0,
+        mass_override: None,
+        user_id: 1,
+        collision_layer: 0,
+        layer_mask: 0xFFFF,
+        is_sensor: false,
+    });
+    let pos = rotation * Vec3::new(0.0, 0.12, -1.92);
+    let sphere_id = world.add_body(BodySettings {
+        position: pos,
+        rotation: Quat::IDENTITY,
+        shape: Shape::Sphere { radius: 0.1 },
+        motion_type: MotionType::Dynamic,
+        friction: 0.5,
+        restitution: 0.0,
+        mass_override: Some(1.0),
+        user_id: 2,
+        collision_layer: 0,
+        layer_mask: 0xFFFF,
+        is_sensor: false,
+    });
+    let a = world.body(box_id).unwrap().bounds;
+    let b = world.body(sphere_id).unwrap().bounds;
+    assert!(a.overlaps(&b), "broad phase must include tilted box corner");
+    world.step(1.0 / 60.0);
+    assert!(
+        world.debug_manifolds().iter().any(|m| {
+            (m.body_a == box_id.0 && m.body_b == sphere_id.0)
+                || (m.body_a == sphere_id.0 && m.body_b == box_id.0)
+        }),
+        "rotated static box and embedded dynamic sphere must collide",
+    );
+}
+
+#[test]
 fn gpsn_core_snapshot_bytes_restore_joints_and_contact_cache() {
     let mut world = crate::scenes::joint_chain(8);
     for _ in 0..15 {
