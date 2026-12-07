@@ -43,7 +43,7 @@ mod pt_scene_tests {
         second.model = Mat4::from_translation(Vec3::new(4.0, 0.0, 0.0));
         snapshot.instances.push(second);
         let mut cache = crate::raytracing::RaySceneCache::default();
-        assert!(cache.prepare(&snapshot, true, 16 * 1024 * 1024, 16));
+        assert!(cache.prepare(&snapshot, true, 16 * 1024 * 1024, 16, false));
         assert_eq!(cache.header[3].to_bits(), 2);
         let geometry_len = cache.geometry().len();
         let geometry = cache
@@ -60,7 +60,7 @@ mod pt_scene_tests {
         );
         assert!(cache.geometry_upload_ranges(32, 16384).is_empty());
         snapshot.instances[1].model = Mat4::from_translation(Vec3::new(4.1, 0.0, 0.0));
-        assert!(cache.prepare(&snapshot, true, 16 * 1024 * 1024, 16));
+        assert!(cache.prepare(&snapshot, true, 16 * 1024 * 1024, 16, false));
         assert_eq!(geometry_len, cache.geometry().len());
         assert_eq!(
             geometry,
@@ -79,7 +79,7 @@ mod pt_scene_tests {
             "proxy prefix relocation invalidates upload"
         );
         snapshot.instances.clear();
-        assert!(cache.prepare(&snapshot, true, 16 * 1024 * 1024, 16));
+        assert!(cache.prepare(&snapshot, true, 16 * 1024 * 1024, 16, false));
         assert_eq!(cache.header[1].to_bits(), u32::MAX);
         assert_eq!(cache.header[3].to_bits(), 0);
         assert!(cache.tail.is_empty());
@@ -95,7 +95,7 @@ mod pt_scene_tests {
         snapshot.instances.push(second);
         let mut cache = crate::raytracing::RaySceneCache::default();
         const LIMIT: u64 = 16 * 1024 * 1024;
-        assert!(cache.prepare(&snapshot, true, LIMIT, 16));
+        assert!(cache.prepare(&snapshot, true, LIMIT, 16, false));
         let geometry_len = cache.geometry().len();
         let plane_root = cache.tail[14][0].to_bits();
         let cube_root = cache.tail[4][0].to_bits();
@@ -110,7 +110,7 @@ mod pt_scene_tests {
             v[0] += 0.125;
         }
         assert!(std::sync::Arc::make_mut(&mut snapshot.meshes).replace(MeshId::CUBE, cube, None));
-        assert!(cache.prepare(&snapshot, true, LIMIT, 16));
+        assert!(cache.prepare(&snapshot, true, LIMIT, 16, false));
         assert_eq!(cache.geometry().len(), geometry_len);
         assert_eq!(cache.tail[14][0].to_bits(), plane_root);
         assert_eq!(cache.tail[4][0].to_bits(), cube_root);
@@ -130,7 +130,7 @@ mod pt_scene_tests {
             mesh::sphere(16, 8),
             None
         ));
-        assert!(cache.prepare(&snapshot, true, LIMIT, 16));
+        assert!(cache.prepare(&snapshot, true, LIMIT, 16, false));
         assert_eq!(cache.tail[14][0].to_bits(), plane_root);
         assert_ne!(cache.tail[4][0].to_bits(), cube_root);
         let ranges = cache.geometry_upload_ranges(32, LIMIT);
@@ -138,7 +138,7 @@ mod pt_scene_tests {
         assert!(ranges[0].start > plane_root as usize);
         // Remove the large BLAS; adding it back reuses available space.
         snapshot.instances.remove(0);
-        assert!(cache.prepare(&snapshot, true, LIMIT, 16));
+        assert!(cache.prepare(&snapshot, true, LIMIT, 16, false));
         assert_eq!(cache.tail[4][0].to_bits(), plane_root);
         assert!(cache.geometry_upload_ranges(32, LIMIT).is_empty());
     }
@@ -154,7 +154,7 @@ mod pt_scene_tests {
         snapshot.instances.push(second);
         let mut cache = crate::raytracing::RaySceneCache::default();
         cache.set_gpu_build(true);
-        assert!(cache.prepare(&snapshot, true, LIMIT, 16));
+        assert!(cache.prepare(&snapshot, true, LIMIT, 16, false));
         let ranges = cache.geometry_upload_ranges(32, LIMIT);
         let jobs = cache.build_jobs(1, &ranges, false);
         assert_eq!(jobs.len(), 2);
@@ -175,7 +175,7 @@ mod pt_scene_tests {
             .flatten()
             .all(|v| v.to_bits() == 0));
         snapshot.instances[1].model = Mat4::from_translation(Vec3::X * 2.0);
-        assert!(cache.prepare(&snapshot, true, LIMIT, 16));
+        assert!(cache.prepare(&snapshot, true, LIMIT, 16, false));
         let ranges = cache.geometry_upload_ranges(32, LIMIT);
         assert!(ranges.is_empty());
         assert!(cache.build_jobs(1, &ranges, false).is_empty());
@@ -189,7 +189,7 @@ mod pt_scene_tests {
             v[0] += 0.125;
         }
         assert!(std::sync::Arc::make_mut(&mut snapshot.meshes).replace(MeshId::CUBE, cube, None));
-        assert!(cache.prepare(&snapshot, true, LIMIT, 16));
+        assert!(cache.prepare(&snapshot, true, LIMIT, 16, false));
         let ranges = cache.geometry_upload_ranges(32, LIMIT);
         let jobs = cache.build_jobs(1, &ranges, false);
         assert_eq!(jobs.len(), 1);
@@ -206,7 +206,7 @@ mod pt_scene_tests {
             .all(|job| job.force_rebuild));
         // Switching the topology owner must not expose stale CPU/GPU nodes.
         cache.set_gpu_build(false);
-        assert!(cache.prepare(&snapshot, true, LIMIT, 16));
+        assert!(cache.prepare(&snapshot, true, LIMIT, 16, false));
         assert!(cache.tlas_build_job(1).is_none());
     }
 
@@ -214,10 +214,10 @@ mod pt_scene_tests {
     fn triangle_scene_limit_disables_backend_without_partial_header() {
         let snapshot = snap_with_cube(Mat4::IDENTITY);
         let mut cache = crate::raytracing::RaySceneCache::default();
-        assert!(!cache.prepare(&snapshot, true, 32, 16));
+        assert!(!cache.prepare(&snapshot, true, 32, 16, false));
         assert_eq!(cache.header, [0.0; 4]);
-        assert!(cache.prepare(&snapshot, true, 16 * 1024 * 1024, 16));
-        assert!(!cache.prepare(&snapshot, false, 16 * 1024 * 1024, 16));
+        assert!(cache.prepare(&snapshot, true, 16 * 1024 * 1024, 16, false));
+        assert!(!cache.prepare(&snapshot, false, 16 * 1024 * 1024, 16, false));
         assert_eq!(cache.header, [0.0; 4]);
     }
 
