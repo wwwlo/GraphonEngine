@@ -101,6 +101,93 @@ impl Shape {
         }
     }
 
+    /// Консервативная Hull-аппроксимация с заданным бюджетом вершин.
+    /// При превышении лимита строит внешний k-DOP по 6/14/26
+    /// направлениям, а не отбрасывает экстремальные точки. Поэтому
+    /// НИ ОДНА исходная точка не оказывается снаружи коллайдера.
+    /// Требуется для сложной динамической геометрии, где support O(n)
+    /// тормозил GJK/EPA. Лимит >= 48 даёт не более 48 вершин.
+    pub fn hull_bounded(mut points: Vec<Vec3>, max_vertices: usize) -> Self {
+        points.retain(|p| p.is_finite());
+        let cap = max_vertices.max(8);
+        if points.len() <= cap {
+            return Self::hull(points);
+        }
+        let mut normals = vec![
+            Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z,
+        ];
+        if cap >= 24 {
+            for x in [-1.0, 1.0] {
+                for y in [-1.0, 1.0] {
+                    for z in [-1.0, 1.0] {
+                        normals.push(Vec3::new(x, y, z).normalize());
+                    }
+                }
+            }
+        }
+        if cap >= 48 {
+            for axis in 0..3 {
+                for a in [-1.0, 1.0] {
+                    for b in [-1.0, 1.0] {
+                        let n = match axis {
+                            0 => Vec3::new(0.0, a, b),
+                            1 => Vec3::new(a, 0.0, b),
+                            _ => Vec3::new(a, b, 0.0),
+                        };
+                        normals.push(n.normalize());
+                    }
+                }
+            }
+        }
+        if points.is_empty() {
+            return Self::hull(points);
+        }
+        let limits: Vec<f32> = normals.iter()
+            .map(|&n| points.iter().fold(f32::NEG_INFINITY, |m, p| m.max(n.dot(*p))))
+            .collect();
+        let size = points.iter().fold(Aabb::invalid(), |mut bounds, p| {
+            bounds.include_point(*p);
+            bounds
+        });
+        let eps = size.size().max_element().max(1.0) * 1e-5;
+        let mut outer = Vec::new();
+        for i in 0..normals.len() {
+            let n1 = normals[i];
+            for j in i + 1..normals.len() {
+                let n2 = normals[j];
+                for k in j + 1..normals.len() {
+                    let n3 = normals[k];
+                    let denominator = n1.dot(n2.cross(n3));
+                    if denominator.abs() < 1e-5 { continue; }
+                    let p = (n2.cross(n3) * limits[i]
+                        + n3.cross(n1) * limits[j]
+                        + n1.cross(n2) * limits[k]) / denominator;
+                    if !p.is_finite() { continue; }
+                    if normals.iter().zip(&limits).any(|(&n, &limit)| n.dot(p) > limit + eps) {
+                        continue;
+                    }
+                    if !outer.iter().any(|q: &Vec3| q.distance_squared(p) <= eps * eps) {
+                        outer.push(p);
+                    }
+                }
+            }
+        }
+        if outer.len() < 4 {
+            // Вырожденная плоская/линейная геометрия: гарантированная
+            // внешняя оболочка (положительная толщина для solver).
+            let min = size.min - Vec3::splat(eps);
+            let max = size.max + Vec3::splat(eps);
+            for x in [min.x, max.x] {
+                for y in [min.y, max.y] {
+                    for z in [min.z, max.z] {
+                        outer.push(Vec3::new(x, y, z));
+                    }
+                }
+            }
+        }
+        Self::hull(outer)
+    }
+
     /// Убирает произвольную вложенность Compound один раз при
     /// создании физического тела; локальные трансформы композиционно
     /// переносятся в плоские листья. O(n), обход нерекурсивный.
@@ -772,6 +859,34 @@ mod tests {
         let n = hit.1.normalize();
         let want = Vec3::new(1.0, 1.0, -1.0).normalize();
         assert!((n - want).length() < 0.05, "нормаль грани (не AABB): {n:?}");
+    }
+
+    #[test]
+    fn bounded_hull_is_conservative_and_respects_vertex_budget() {
+        let mut points = Vec::new();
+        for lat in 0..30 {
+            for lon in 0..30 {
+                let phi = std::f32::consts::PI * (lat as f32 + 0.5) / 30.0;
+                let theta = std::f32::consts::TAU * lon as f32 / 30.0;
+                points.push(Vec3::new(
+                    phi.sin() * theta.cos(),
+                    phi.cos(),
+                    phi.sin() * theta.sin(),
+                ));
+            }
+        }
+        let hull = Shape::hull_bounded(points.clone(), 64);
+        let Shape::Hull { points: vertices, .. } = hull else { panic!("hull expected"); };
+        assert!(vertices.len() <= 64, "hull budget: {}", vertices.len());
+        let faces = convex_hull_faces(&vertices).expect("3D outer hull");
+        for p in points {
+            for face in &faces {
+                let a = vertices[face[0]];
+                let n = (vertices[face[1]] - a).cross(vertices[face[2]] - a);
+                assert!(n.dot(p - a) <= 1e-4 * n.length().max(1.0),
+                    "original point {p:?} outside conservative hull");
+            }
+        }
     }
 
     #[test]
