@@ -1439,11 +1439,7 @@ pub(crate) fn select_frame_lods(
             } else {
                 // Центр/радиус — те же границы, что в записи инстанса.
                 let m = &instance.model;
-                let scale = m
-                    .x_axis
-                    .length()
-                    .max(m.y_axis.length())
-                    .max(m.z_axis.length());
+                let scale = conservative_model_scale(*m);
                 let center = (*m * Vec3::from(asset.bounds_center).extend(1.0)).truncate();
                 let radius = asset.bounds_radius * scale * 1.05;
                 let dist = (center - snapshot.camera.position).length();
@@ -1485,6 +1481,65 @@ pub(crate) fn select_lod_level(r_screen: f32, count: usize, bias: f32, prev: usi
         }
     }
     level
+}
+
+/// Upper bound on the largest singular value of the linear transform.
+/// Maximum column length alone underestimates sheared transforms.
+pub(crate) fn conservative_model_scale(model: Mat4) -> f32 {
+    let x = model.x_axis.truncate();
+    let y = model.y_axis.truncate();
+    let z = model.z_axis.truncate();
+    let xy = x.dot(y).abs();
+    let xz = x.dot(z).abs();
+    let yz = y.dot(z).abs();
+    (x.length_squared() + xy + xz)
+        .max(y.length_squared() + xy + yz)
+        .max(z.length_squared() + xz + yz)
+        .sqrt()
+}
+
+/// World sphere containing the current skinned pose, including raster morph
+/// expansion. Invalid palettes/weights must not become an occlusion reject.
+pub(crate) fn skinned_world_sphere(
+    asset: &crate::mesh::MeshAsset,
+    instance: &InstanceSnapshot,
+    palette: &[Mat4],
+    morph_inflate: f32,
+    tess_inflate: f32,
+) -> Option<[f32; 4]> {
+    let skin = asset.skin.as_ref()?;
+    let start = instance.skin_base as usize;
+    let joints = palette.get(start..start.checked_add(skin.skeleton.num_joints())?)?;
+    let expand = Vec3::splat(morph_inflate);
+    let lo = Vec3::from(asset.aabb_min) - expand;
+    let hi = Vec3::from(asset.aabb_max) + expand;
+    let (lo, hi) = crate::raytracing::skin_bounds(&asset.cpu, skin, joints, (lo, hi))?;
+    let (lo, hi) = crate::raytracing::world_bounds(instance.model, lo, hi)?;
+    let center = (lo + hi) * 0.5;
+    let radius = (hi - lo).length() * 0.5 * 1.05 + tess_inflate;
+    (center.is_finite() && radius.is_finite() && radius >= 0.0)
+        .then_some([center.x, center.y, center.z, radius])
+}
+
+#[cfg(test)]
+mod conservative_scale_tests {
+    use super::*;
+
+    #[test]
+    fn shear_does_not_underestimate_radius() {
+        let model = Mat4::from_cols(
+            Vec4::new(1.0, 0.0, 0.0, 0.0),
+            Vec4::new(1.0, 1.0, 0.0, 0.0),
+            Vec4::Z,
+            Vec4::W,
+        );
+        let direction = Vec3::new(1.0, 1.0, 0.0).normalize();
+        assert!(conservative_model_scale(model) >= model.transform_vector3(direction).length());
+        assert_eq!(
+            conservative_model_scale(Mat4::from_scale(Vec3::new(1.0, 2.0, 3.0))),
+            3.0
+        );
+    }
 }
 
 /// Все покадровые решения для записи инстанса вычислены заранее на потоке-
@@ -1567,11 +1622,7 @@ pub(crate) fn write_instance_record(
         normal = Mat4::IDENTITY;
     }
     let m = &instance.model;
-    let scale = m
-        .x_axis
-        .length()
-        .max(m.y_axis.length())
-        .max(m.z_axis.length());
+    let scale = conservative_model_scale(*m);
     let asset = library.asset(instance.mesh);
     let local_center = Vec3::from(asset.bounds_center);
     let center4 = *m * local_center.extend(1.0);
