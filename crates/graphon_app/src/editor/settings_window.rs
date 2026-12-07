@@ -207,6 +207,11 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                 world.behavior_serial_jobs
             ));
             ui.small(format!(
+                "Behavior wall: parallel {:.3} ms · serial {:.3} ms",
+                world.behavior_parallel_wall_ms,
+                world.behavior_serial_wall_ms
+            ));
+            ui.small(format!(
                 "Nav: queued {} · in-flight {} · dispatched this frame {}",
                 world.nav_queue.len(),
                 world.nav_inflight.len(),
