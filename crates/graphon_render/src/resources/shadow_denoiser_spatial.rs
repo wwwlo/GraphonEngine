@@ -30,8 +30,23 @@ impl Atrous {
         guides: &[TextureView; 2],
         penumbra: &TextureView,
     ) -> Self {
-        let tiles = settings.adaptive_tiles.then(|| ShadowTiles::new(device, size, 1, settings.atrous_iterations, true, false, moment_arrays));
-        let dummy = device.create_buffer(&BufferDescriptor { label: Some("VGSF dense dummy list"), size: 16, usage: BufferUsages::STORAGE, mapped_at_creation: false });
+        let tiles = settings.adaptive_tiles.then(|| {
+            ShadowTiles::new(
+                device,
+                size,
+                1,
+                settings.atrous_iterations,
+                true,
+                false,
+                moment_arrays,
+            )
+        });
+        let dummy = device.create_buffer(&BufferDescriptor {
+            label: Some("VGSF dense dummy list"),
+            size: 16,
+            usage: BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         let float = TextureSampleType::Float { filterable: false };
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("shadow VGSF atrous layout"),
@@ -49,14 +64,16 @@ impl Atrous {
             "shadow VGSF atrous",
             include_str!("../../../../shaders/shadow_denoise_atrous.wgsl"),
         );
-        let make_pipeline = |entry| device.create_compute_pipeline(&ComputePipelineDescriptor {
-            label: Some(entry),
-            layout: Some(&pipeline_layout(device, &[Some(frame), Some(&layout)])),
-            module: &module,
-            entry_point: Some(entry),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let make_pipeline = |entry| {
+            device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout(device, &[Some(frame), Some(&layout)])),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
         let pipeline = make_pipeline("cs_atrous");
         let copy = make_pipeline("cs_copy");
         let sparse = make_pipeline("cs_sparse");
@@ -92,7 +109,13 @@ impl Atrous {
                         binding: 4,
                         resource: BindingResource::TextureView(penumbra),
                     });
-                    entries.push(BindGroupEntry { binding: 5, resource: tiles.as_ref().map_or(&dummy, |t| t.list(i)).as_entire_binding() });
+                    entries.push(BindGroupEntry {
+                        binding: 5,
+                        resource: tiles
+                            .as_ref()
+                            .map_or(&dummy, |t| t.list(i))
+                            .as_entire_binding(),
+                    });
                     device.create_bind_group(&BindGroupDescriptor {
                         label: Some("shadow VGSF atrous iteration"),
                         layout: &layout,
@@ -134,8 +157,18 @@ impl ShadowSpatial {
         guides: &[TextureView; 2],
         penumbra: &TextureView,
     ) -> Self {
-        let atrous = (settings.spatial && settings.atrous_iterations > 0)
-            .then(|| Atrous::new(device, frame, size, settings, moments, moment_arrays, guides, penumbra));
+        let atrous = (settings.spatial && settings.atrous_iterations > 0).then(|| {
+            Atrous::new(
+                device,
+                frame,
+                size,
+                settings,
+                moments,
+                moment_arrays,
+                guides,
+                penumbra,
+            )
+        });
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("shadow VGSF resolve layout"),
             entries: &[
@@ -197,8 +230,15 @@ impl ShadowSpatial {
         }
     }
 
-    pub(super) fn classify(&self, encoder: &mut CommandEncoder, parity: usize, stamp: Option<ComputePassTimestampWrites<'_>>) {
-        if let Some(tiles) = self.atrous.as_ref().and_then(|a| a.tiles.as_ref()) { tiles.classify(encoder, parity, stamp); }
+    pub(super) fn classify(
+        &self,
+        encoder: &mut CommandEncoder,
+        parity: usize,
+        stamp: Option<ComputePassTimestampWrites<'_>>,
+    ) {
+        if let Some(tiles) = self.atrous.as_ref().and_then(|a| a.tiles.as_ref()) {
+            tiles.classify(encoder, parity, stamp);
+        }
     }
 
     pub(super) fn tile_source(&self) -> Option<(Texture, TextureFormat, (u32, u32))> {
@@ -222,11 +262,18 @@ impl ShadowSpatial {
         };
         if let Some(tiles) = &atrous.tiles {
             tiles.compact(encoder, iteration);
-            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some("shadow VGSF copy inactive tiles"), timestamp_writes: None });
+            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+                label: Some("shadow VGSF copy inactive tiles"),
+                timestamp_writes: None,
+            });
             pass.set_pipeline(&atrous.copy);
             pass.set_bind_group(0, frame, &[]);
             pass.set_bind_group(1, &atrous.groups[parity][iteration], &[]);
-            pass.dispatch_workgroups(self.size.0.div_ceil(WORKGROUP), self.size.1.div_ceil(WORKGROUP), 1);
+            pass.dispatch_workgroups(
+                self.size.0.div_ceil(WORKGROUP),
+                self.size.1.div_ceil(WORKGROUP),
+                1,
+            );
         }
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
             label: Some("shadow VGSF atrous"),
@@ -239,7 +286,11 @@ impl ShadowSpatial {
             pass.dispatch_workgroups_indirect(tiles.args(iteration), 0);
         } else {
             pass.set_pipeline(&atrous.pipeline);
-            pass.dispatch_workgroups(self.size.0.div_ceil(WORKGROUP), self.size.1.div_ceil(WORKGROUP), 1);
+            pass.dispatch_workgroups(
+                self.size.0.div_ceil(WORKGROUP),
+                self.size.1.div_ceil(WORKGROUP),
+                1,
+            );
         }
     }
 

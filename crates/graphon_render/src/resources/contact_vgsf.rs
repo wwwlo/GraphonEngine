@@ -166,8 +166,23 @@ impl ContactVgsf {
         } else {
             0
         };
-        let tiles = (settings.adaptive_tiles && iterations > 0).then(|| ShadowTiles::new(device, size, layers, iterations as u32, true, true, &moments));
-        let dummy = device.create_buffer(&BufferDescriptor { label: Some("contact VGSF dense dummy list"), size: 16, usage: BufferUsages::STORAGE, mapped_at_creation: false });
+        let tiles = (settings.adaptive_tiles && iterations > 0).then(|| {
+            ShadowTiles::new(
+                device,
+                size,
+                layers,
+                iterations as u32,
+                true,
+                true,
+                &moments,
+            )
+        });
+        let dummy = device.create_buffer(&BufferDescriptor {
+            label: Some("contact VGSF dense dummy list"),
+            size: 16,
+            usage: BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         let filtered: Vec<_> = (0..iterations.min(2))
             .map(|_| array_view(device, size, layers, FILTER))
             .collect();
@@ -316,15 +331,30 @@ impl ContactVgsf {
         for (iteration, group) in self.spatial_groups[i].iter().enumerate() {
             if let Some(tiles) = &self.tiles {
                 tiles.compact(ctx.encoder, iteration);
-                dispatch(ctx, "contact VGSF copy inactive tiles", &self.copy, group, self.layers);
+                dispatch(
+                    ctx,
+                    "contact VGSF copy inactive tiles",
+                    &self.copy,
+                    group,
+                    self.layers,
+                );
                 let stamp = ctx.gpu_stamp_compute("contact VGSF sparse atrous");
-                let mut pass = ctx.encoder.begin_compute_pass(&ComputePassDescriptor { label: Some("contact VGSF sparse atrous"), timestamp_writes: stamp });
+                let mut pass = ctx.encoder.begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("contact VGSF sparse atrous"),
+                    timestamp_writes: stamp,
+                });
                 pass.set_pipeline(&self.sparse);
                 pass.set_bind_group(0, frame, &[]);
                 pass.set_bind_group(1, group, &[]);
                 pass.dispatch_workgroups_indirect(tiles.args(iteration), 0);
             } else {
-                dispatch(ctx, "contact VGSF atrous", &self.spatial, group, self.layers);
+                dispatch(
+                    ctx,
+                    "contact VGSF atrous",
+                    &self.spatial,
+                    group,
+                    self.layers,
+                );
             }
         }
         dispatch(

@@ -433,8 +433,14 @@ impl ShadowDenoiser {
         pass.dispatch_workgroups(width.div_ceil(WORKGROUP), height.div_ceil(WORKGROUP), 1);
     }
 
-    pub(crate) fn classify(&self, encoder: &mut CommandEncoder, stamp: Option<ComputePassTimestampWrites<'_>>) {
-        self.resources.spatial.classify(encoder, self.history.current, stamp);
+    pub(crate) fn classify(
+        &self,
+        encoder: &mut CommandEncoder,
+        stamp: Option<ComputePassTimestampWrites<'_>>,
+    ) {
+        self.resources
+            .spatial
+            .classify(encoder, self.history.current, stamp);
     }
 
     pub(crate) fn iterations(&self) -> usize {

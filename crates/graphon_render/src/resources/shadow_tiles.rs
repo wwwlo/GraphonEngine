@@ -79,11 +79,16 @@ impl ShadowTiles {
             sample_count: 1,
             dimension: TextureDimension::D2,
             format: TextureFormat::R32Uint,
-            usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC,
+            usage: TextureUsages::STORAGE_BINDING
+                | TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let budget_view = array_view(&budget);
-        let config = params_buffer(device, [iterations, u32::from(contact), layers, u32::from(adaptive)]);
+        let config = params_buffer(
+            device,
+            [iterations, u32::from(contact), layers, u32::from(adaptive)],
+        );
         let module = super::shader(
             device,
             "VGSF tile classification",
@@ -127,39 +132,66 @@ impl ShadowTiles {
         let classify = pipeline("cs_classify", &classify_layout);
         let compact = pipeline("cs_compact", &compact_layout);
         let finalize = pipeline("cs_args", &finalize_layout);
-        let classify_groups = std::array::from_fn(|i| group(&classify_layout, &[
-            binding(0, BindingResource::TextureView(&moments[i])),
-            binding(1, BindingResource::TextureView(&budget_view)),
-            binding(2, config.as_entire_binding()),
-        ]));
+        let classify_groups = std::array::from_fn(|i| {
+            group(
+                &classify_layout,
+                &[
+                    binding(0, BindingResource::TextureView(&moments[i])),
+                    binding(1, BindingResource::TextureView(&budget_view)),
+                    binding(2, config.as_entire_binding()),
+                ],
+            )
+        });
         let capacity = u64::from(extent.0) * u64::from(extent.1) * u64::from(layers);
-        let iterations = (0..iterations).map(|i| {
-            let list = device.create_buffer(&BufferDescriptor {
-                label: Some("VGSF compact tile list"),
-                size: (capacity + 1) * 16,
-                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let args = device.create_buffer(&BufferDescriptor {
-                label: Some("VGSF indirect tile args"),
-                size: 16,
-                usage: BufferUsages::STORAGE | BufferUsages::INDIRECT,
-                mapped_at_creation: false,
-            });
-            let params = params_buffer(device, [i, u32::from(contact), 0, 0]);
-            let compact = group(&compact_layout, &[
-                binding(2, config.as_entire_binding()),
-                binding(3, BindingResource::TextureView(&budget_view)),
-                binding(4, list.as_entire_binding()),
-                binding(6, params.as_entire_binding()),
-            ]);
-            let finalize = group(&finalize_layout, &[
-                binding(4, list.as_entire_binding()),
-                binding(5, args.as_entire_binding()),
-            ]);
-            Iteration { list, args, compact, finalize }
-        }).collect();
-        Self { budget, classify, compact, finalize, classify_groups, iterations, extent, layers }
+        let iterations = (0..iterations)
+            .map(|i| {
+                let list = device.create_buffer(&BufferDescriptor {
+                    label: Some("VGSF compact tile list"),
+                    size: (capacity + 1) * 16,
+                    usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let args = device.create_buffer(&BufferDescriptor {
+                    label: Some("VGSF indirect tile args"),
+                    size: 16,
+                    usage: BufferUsages::STORAGE | BufferUsages::INDIRECT,
+                    mapped_at_creation: false,
+                });
+                let params = params_buffer(device, [i, u32::from(contact), 0, 0]);
+                let compact = group(
+                    &compact_layout,
+                    &[
+                        binding(2, config.as_entire_binding()),
+                        binding(3, BindingResource::TextureView(&budget_view)),
+                        binding(4, list.as_entire_binding()),
+                        binding(6, params.as_entire_binding()),
+                    ],
+                );
+                let finalize = group(
+                    &finalize_layout,
+                    &[
+                        binding(4, list.as_entire_binding()),
+                        binding(5, args.as_entire_binding()),
+                    ],
+                );
+                Iteration {
+                    list,
+                    args,
+                    compact,
+                    finalize,
+                }
+            })
+            .collect();
+        Self {
+            budget,
+            classify,
+            compact,
+            finalize,
+            classify_groups,
+            iterations,
+            extent,
+            layers,
+        }
     }
 
     pub(super) fn list(&self, iteration: usize) -> &Buffer {
@@ -199,7 +231,11 @@ impl ShadowTiles {
             });
             pass.set_pipeline(&self.compact);
             pass.set_bind_group(0, &i.compact, &[]);
-            pass.dispatch_workgroups(self.extent.0.div_ceil(8), self.extent.1.div_ceil(8), self.layers);
+            pass.dispatch_workgroups(
+                self.extent.0.div_ceil(8),
+                self.extent.1.div_ceil(8),
+                self.layers,
+            );
         }
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
             label: Some("VGSF tile indirect args"),
