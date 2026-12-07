@@ -31,7 +31,7 @@ pub use graphon_behavior::{
     core_registry, data_in, data_out, exec_port, format_bg_value, BehaviorGraph, BgBreakpoint,
     BgCharacterMove, BgCharacterSettings, BgDebugSnapshot, BgDebugger, BgDetailedNavPath,
     BgDetailedNavPathResult, BgEdge, BgError, BgEvent, BgFiredInfo, BgFrame, BgHalt, BgHost,
-    BgInput, BgInstanceSnapshot, BgNavPathResult, BgNode, BgNodeCategory, BgNodeDef,
+    BgInput, BgInstanceSnapshot, BgNavPathResult, BgNode, BgNodeAccess, BgNodeCategory, BgNodeDef,
     BgNodeRegistry, BgOffMeshTraversal, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType,
     BgParamValue, BgPerfStats, BgPlan, BgPort, BgRayHit, BgResume, BgResumeMode, BgRuntime,
     BgSchedule,
