@@ -453,6 +453,8 @@ pub struct ShadowDenoiserSettings {
     pub local_shadows: bool,
     pub contact_shadows: bool,
     pub adaptive_tiles: bool,
+    /// Request extra independent RT rays for noisy previous-frame tiles.
+    pub adaptive_rays: bool,
     pub async_compute: bool,
     /// Local atlas VGSF working resolution (half or quarter).
     pub local_resolution_divisor: u32,
@@ -473,6 +475,7 @@ impl Default for ShadowDenoiserSettings {
             local_shadows: true,
             contact_shadows: true,
             adaptive_tiles: true,
+            adaptive_rays: true,
             async_compute: true,
             local_resolution_divisor: 2,
         }

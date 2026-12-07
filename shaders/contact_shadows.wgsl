@@ -17,6 +17,7 @@ struct ContactParams {
 @group(1) @binding(7) var caster_mask: texture_2d<u32>;
 @group(1) @binding(8) var<storage, read> excluded_casters: array<u32>;
 @group(1) @binding(10) var<storage, read> contact_tiles: array<vec2u>;
+@group(1) @binding(11) var previous_tile_budget: texture_2d_array<u32>;
 
 @vertex
 fn vs_contact_tile(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VsOut {
@@ -74,16 +75,36 @@ fn can_cast_contact(pixel: vec2i) -> bool {
 
 // Low 16 bits: visibility or hybrid miss sentinel. High 16 bits: FP16
 // receiver-to-hit distance in metres, zero means unavailable.
-fn contact_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, max_length: f32, strength: f32) -> u32 {
+// Prior budget can only increase the ray count; never skip a current sample.
+// Rank swaps are conservative: use the maximum of the local rank budgets.
+fn extra_rays(pixel: vec2i, sun: bool, angle: f32) -> u32 {
+    if contact_params.source.z < 3.0 || angle <= 0.0 || (u32(contact_params.tuning.w) & 64u) == 0u { return 0u; }
+    let tile = pixel / 8;
+    if any(tile >= vec2i(textureDimensions(previous_tile_budget))) { return 0u; }
+    var budget = 0u;
+    if sun {
+        budget = textureLoad(previous_tile_budget, tile, 0, 0).r;
+    } else {
+        for (var k = 1u; k < textureNumLayers(previous_tile_budget); k++) {
+            budget = max(budget, textureLoad(previous_tile_budget, tile, i32(k), 0).r);
+        }
+    }
+    return select(0u, 0x80000000u, budget >= 3u);
+}
+
+fn contact_trace(receiver: vec2i, p: vec3f, normal: vec3f, light: vec3f, max_length: f32, strength: f32, extra: u32) -> u32 {
     if (contact_params.trace.x < 0.5 || strength <= 0.0 || -p.z >= contact_params.trace.z
         || dot(normal, light) <= 0.0 || max_length <= 0.001) { return 255u; }
     let screen = contact_screen_trace(receiver, p, normal, light, max_length, strength);
     if (screen.x < 1.0) {
-        return contact_pack_sample(screen.x, select(0.0, screen.y, contact_params.source.y > 0.5));
+        let packed = contact_pack_sample(screen.x, select(0.0, screen.y, contact_params.source.y > 0.5));
+        // Quantized 255 is a screen hit too: the extra request must retain
+        // the primary sample rather than reinterpret it as a screen miss.
+        return packed | extra;
     }
     let bias = max(contact_params.tuning.x, 0.001);
     if ((u32(contact_params.tuning.w) & 64u) != 0u && max_length - max(bias * 0.5, 0.001) > 0.0001) {
-        return 256u;
+        return 256u | extra;
     }
     return 255u;
 }
@@ -251,7 +272,8 @@ fn fs_contact_trace(in: VsOut) -> @location(0) u32 {
     if contact_params.source.y > 0.5 {
         light = contact_sample_direction(light, pix, 0u, contact_sun_angle());
     }
-    return contact_trace(pix, p, normal, light, contact_params.trace.y, contact_params.tuning.y);
+    let extra = extra_rays(vec2i(in.pos.xy), true, contact_sun_angle());
+    return contact_trace(pix, p, normal, light, contact_params.trace.y, contact_params.tuning.y, extra);
 }
 
 // Four ranked local lights per pixel. Each 16-bit channel stores a one-based
@@ -309,9 +331,10 @@ fn fs_contact_local(in: VsOut) -> @location(0) vec4u {
             light = contact_sample_direction(light, pix, ids[i], contact_local_angle(contact_params.source.x, dist));
         }
         let length_limit = min(contact_params.trace.y * pl.cone.w, max(dist - contact_params.tuning.x, 0.0));
-        let vis = contact_trace(pix, p, normal, light, length_limit, contact_params.tuning.y * pl.color.w);
-        // Bit 15 is unused by one-based IDs (1..32), and is stripped by resolve.
-        result[i] = (ids[i] << 8u) | select(vis, 0x80ffu, vis == 256u);
+        let extra = extra_rays(vec2i(in.pos.xy), false, contact_local_angle(contact_params.source.x, dist));
+        let vis = contact_trace(pix, p, normal, light, length_limit, contact_params.tuning.y * pl.color.w, extra);
+        // Bit 15 marks a screen miss; bit 31 requests extra rays even on hits.
+        result[i] = (ids[i] << 8u) | select(vis, (vis & 0xffff0000u) | 0x80ffu, (vis & 65535u) == 256u);
     }
     return result;
 }

@@ -16,6 +16,7 @@ denoiser:
   local_shadows: true
   contact_shadows: true
   adaptive_tiles: true
+  adaptive_rays: true
   async_compute: true
   local_resolution_divisor: 2
 ```
@@ -164,7 +165,15 @@ signal before sparse filtering so downstream taps never read stale data.
 The list and indirect args are reused across iterations, with GPU
 counter clear and no CPU readback. `adaptive_tiles: false` keeps the dense
 path for A/B comparison. `shadow_tiles` and `shadow_local_0_tiles` expose
-pre-halo budgets. This adapts spatial work, not RT ray count.
+pre-halo budgets. Hybrid contact tracing also reads the previous budget: noisy tiles with
+budget >= 3 request two extra independent RT samples (three samples total)
+for finite emitters. A raw-only flag enqueues both primary screen hits and
+misses, retaining the primary hybrid sample and averaging two additional RT
+queries. The hit guide averages only valid hit distances. Stable tiles keep
+one sample, never skip the current trace. The flag is stripped before
+filtering; existing queue capacity remains one entry per pixel/light. Set
+`adaptive_rays: false` for one sample everywhere. Screen-only contact and
+atlas PCSS tap counts are unchanged.
 
 ## Stage 8: memory and physical async compute
 

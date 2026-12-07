@@ -286,6 +286,10 @@ impl ContactVgsf {
     }
     // Native compute may not encode lazy texture initialization. Seed all
     // subresources on graphics before the first C0 submission.
+    pub(super) fn tile_budget(&self) -> Option<&Texture> {
+        self.tiles.as_ref().map(|t| t.budget_texture())
+    }
+
     pub(super) fn init_shared(&self, device: &Device, encoder: &mut CommandEncoder) {
         let textures = self.textures.iter().chain(self.tiles.iter().map(|t| t.budget_texture()));
         super::shadow_tiles::zero_textures(device, encoder, textures);

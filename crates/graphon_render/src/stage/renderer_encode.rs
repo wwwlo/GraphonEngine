@@ -562,7 +562,7 @@ impl Renderer {
         contact.extend_from_slice(&[
             denoiser.local_source_radius,
             if guided { 1.0 } else { 0.0 },
-            0.0,
+            if guided && denoiser.adaptive_tiles && denoiser.adaptive_rays && denoiser.spatial && denoiser.atrous_iterations >= 3 { 3.0 } else { 1.0 },
             0.0,
         ]);
         if crate::stage::needs_contact_hybrid(snapshot) {

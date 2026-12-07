@@ -46,8 +46,12 @@ fn cs_contact_rt_trace(@builtin(global_invocation_id) gid: vec3u) {
     var strength = contact_params.tuning.y;
     var light_id = 0u;
     var angular_radius = contact_sun_angle();
+    var primary = textureLoad(queue_sun, vec2i(pixel), 0).r;
+    var miss = (primary & 65535u) == 256u;
     if (slot != 0u) {
         let packed = textureLoad(queue_local, vec2i(pixel), 0)[slot - 1u];
+        primary = packed;
+        miss = (packed & 32768u) != 0u;
         light_id = (packed & 0x7f00u) >> 8u;
         let pl = point_lights[light_id - 1u];
         let to_light = pl.pos_radius.xyz - world_pos(uv, depth);
@@ -57,9 +61,25 @@ fn cs_contact_rt_trace(@builtin(global_invocation_id) gid: vec3u) {
         strength *= pl.color.w;
         angular_radius = contact_local_angle(contact_params.source.x, dist);
     }
+    let center = direction;
     if contact_params.source.y > 0.5 {
-        direction = contact_sample_direction(direction, vec2i(receiver), light_id, angular_radius);
+        direction = contact_sample_direction(center, vec2i(receiver), light_id, angular_radius);
     }
-    let packed = contact_rt_miss(p, normal, direction, max_length, strength);
+    var packed = primary & 0x7fff00ffu;
+    if miss { packed = contact_rt_miss(p, normal, direction, max_length, strength); }
+    if (primary & 0x80000000u) != 0u {
+        var sum = f32(packed & 255u) / 255.0;
+        var gap = contact_hit_distance(packed);
+        var hits = select(0.0, 1.0, gap > 0.0);
+        for (var sample_index = 1u; sample_index < 3u; sample_index++) {
+            let ray = contact_sample_direction(center, vec2i(receiver), light_id + sample_index * 64u, angular_radius);
+            let value = contact_rt_miss(p, normal, ray, max_length, strength);
+            let distance = contact_hit_distance(value);
+            sum += f32(value & 255u) / 255.0;
+            gap += distance;
+            hits += select(0.0, 1.0, distance > 0.0);
+        }
+        packed = contact_pack_sample(sum / 3.0, gap / max(hits, 1.0));
+    }
     textureStore(queue_visibility, vec2i(pixel), i32(slot), vec4u(packed));
 }

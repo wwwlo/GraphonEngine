@@ -38,11 +38,11 @@ fn cv_uv(p: vec2i, dims: vec2i) -> vec2f {
 fn cv_entry(p: vec2i, layer: u32) -> u32 {
     if layer == 0u {
         let v = textureLoad(cv_sun, p, 0).r;
-        if (v & 65535u) == 256u { return textureLoad(cv_rt, p, 0, 0).r; }
+        if (v & 65535u) == 256u || (v & 0x80000000u) != 0u { return textureLoad(cv_rt, p, 0, 0).r; }
         return v;
     }
     let v = textureLoad(cv_local, p, 0)[layer - 1u];
-    if (v & 32768u) != 0u {
+    if (v & 0x80008000u) != 0u {
         return (v & 32512u) | (textureLoad(cv_rt, p, i32(layer), 0).r & 0xffff00ffu);
     }
     return v;

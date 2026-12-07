@@ -7,7 +7,8 @@ fn contact_pack_sample(visibility: f32, distance: f32) -> u32 {
 }
 
 fn contact_hit_distance(entry: u32) -> f32 {
-    return unpack2x16float(entry >> 16u).x;
+    // Bit 31 is a raw producer-only extra-ray request; distances are positive.
+    return unpack2x16float((entry >> 16u) & 32767u).x;
 }
 
 fn contact_sun_angle() -> f32 {
