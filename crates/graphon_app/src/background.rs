@@ -477,6 +477,7 @@ pub struct BatchExecutor {
 
 const BATCH_CHUNKS_PER_WORKER: usize = 4;
 const BATCH_SHARED_CHUNKS_PER_WORKER: usize = 2;
+const BATCH_SMALL_JOBS_PER_WORKER: usize = 64;
 const BATCH_IMBALANCE_MIN_NS: u128 = 250_000;
 
 fn batch_chunk_size(job_count: usize, workers: usize) -> usize {
@@ -549,7 +550,7 @@ impl BatchExecutor {
             BatchScheduling::Steal => true,
             BatchScheduling::Auto => {
                 self.worker_count() > 1
-                    && count >= self.worker_count().saturating_mul(16)
+                    && count > self.worker_count().saturating_mul(BATCH_SMALL_JOBS_PER_WORKER)
                     && self.shared.prefer_stealing.load(Ordering::Relaxed)
             }
         };
@@ -561,7 +562,10 @@ impl BatchExecutor {
             batch_shared_chunk_size(count, self.worker_count())
         };
         let chunk_count = count.div_ceil(chunk_size);
-        let measure = self.scheduling == BatchScheduling::Auto;
+        // Short/even batches are dominated by dispatch overhead: do not
+        // sample every chunk or switch to stealing for them.
+        let measure = self.scheduling == BatchScheduling::Auto
+            && count > self.worker_count().saturating_mul(BATCH_SMALL_JOBS_PER_WORKER);
         let (tx, rx) = mpsc::channel::<(usize, Vec<Result<T, BatchError>>, u128)>();
         let mut queued = VecDeque::with_capacity(chunk_count);
         let mut remaining = jobs.into_iter();
@@ -611,7 +615,7 @@ impl BatchExecutor {
                 Err(_) => break,
             }
         }
-        if measure && chunk_count >= 4 && count >= self.worker_count().saturating_mul(16) {
+        if measure && chunk_count >= 4 {
             // No scheduler changes during a batch. For the next batch, switch
             // only when one chunk is >3x mean AND >250 us. The absolute gate
             // avoids reacting to timer noise for tiny/otherwise even work.
@@ -890,7 +894,7 @@ mod tests {
     #[test]
     fn batch_auto_detects_skew_then_returns_to_fast_path() {
         let executor = BatchExecutor::new(4);
-        let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0usize..256)
+        let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0usize..320)
             .map(|i| {
                 Box::new(move || {
                     if i < 16 {
@@ -900,9 +904,9 @@ mod tests {
                 }) as Box<dyn FnOnce() -> usize + Send>
             })
             .collect();
-        assert_eq!(executor.run_batch(jobs).len(), 256);
+        assert_eq!(executor.run_batch(jobs).len(), 320);
         assert!(executor.shared.prefer_stealing.load(Ordering::Relaxed));
-        let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0usize..256)
+        let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0usize..320)
             .map(|i| Box::new(move || i) as Box<dyn FnOnce() -> usize + Send>)
             .collect();
         for (i, result) in executor.run_batch(jobs).into_iter().enumerate() {
