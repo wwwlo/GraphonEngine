@@ -596,13 +596,18 @@ fn vgsf_smoke(
     let matches = |mask: &[u8]| {
         mask.len() == expected.len() && mask.iter().zip(&expected).all(|(a, b)| a.abs_diff(*b) <= 1)
     };
-    assert!(matches(&a) || matches(&b), "VGSF resolve did not reach CSM history");
+    assert!(
+        matches(&a) || matches(&b),
+        "VGSF resolve did not reach CSM history"
+    );
     assert!(guides.chunks_exact(16).any(|p| p[14] != 0 || p[15] != 0));
 
     // Real camera movement must preserve compatible history and reject newly
     // exposed receiver pixels, rather than resetting every pixel on CPU.
     world.set_free_camera(Vec3::from(EYE) + Vec3::X * 0.35, Vec3::from(LOOK));
-    snapshot.camera = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR).camera;
+    snapshot.camera = world
+        .extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR)
+        .camera;
     snapshot.reset_history = false;
     queue.submit([renderer.render(
         device,
