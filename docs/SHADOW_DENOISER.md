@@ -489,9 +489,9 @@ normal/motion, dither background mask/depth, dither raw history, dither diagnost
 This is a two-layer mesh reconstruction, not multilayer OIT. Unrepresented
 visible hashed layers are rejected, but fully hidden layers are not detected.
 Particle/transparent guides and exact background object motion are not yet
-available. Background color is sampled only when actually visible. The raw
-camera input may already contain older lighting/volumetric history (stage 7);
-the two-frame guarantee applies to this resolve, not every upstream effect.
+available. Background color is sampled only when actually visible. Before stage 7, the raw camera input could contain older lighting or
+volumetric history. The strict upstream policy described below now bypasses
+those built-in recursive histories.
 The guide replay intentionally prioritizes correctness over bandwidth; no
 performance claim until measured. Variance is preliminary (stage 5).
 
@@ -512,8 +512,8 @@ variance weighting helpers as scalar shadow filtering, with geometry and
 coverage checks for both layers and a per-pixel early out. Zero to five
 iterations use existing settings; only the raw HDR input is copied to
 history. Debug readbacks: dither resolved HDR, dither paired raw luminance,
-dither variance stats, dither tile budget. No GI, SSR, AO or froxel producer
-adapter is implied by the shared math. HDR variance is scalar luminance,
+dither variance stats, dither tile budget. The producer adapters described below extend this shared math to GI, SSR,
+GTAO and froxel fog. HDR variance is scalar luminance,
 not full RGB covariance. Spatial filtering runs in fullscreen render passes;
 indirect compaction for camera filtering is a later optimization.
 
@@ -528,7 +528,7 @@ adapter for GTAO, RGB GI and SSR delta. It estimates local RGB-channel
 variance, classifies 8x8 tiles and executes 1–5 ping-pong passes. GI copies
 its original irradiance before spatial filtering; SSR filters its delta
 into the consumer composite without rewriting its history. GTAO writes
-its ordinary visibility target. The legacy temporal policies are unchanged.
+its ordinary visibility target. The legacy temporal policies are unchanged outside the strict camera mode.
 
 Froxel fog now filters scattering RGB and extinction independently in a
 3D ping-pong allocation (XY a-trous at each Z slice), with a 4x4x4
@@ -579,3 +579,6 @@ Dither Coverage is a Post-only Vec4 read of the reconstructed coverage:
 Unavailable guides return (1,1,0,0). Post bind groups refresh on camera
 allocation/configuration changes, and earlier material hosts cannot read
 the late buffer. The original additive Dither node stays unchanged.
+Post noise uses a fixed phase because it runs after camera reconstruction.
+Volume graphs can use both noise nodes; independent denoising of arbitrary
+Shader Graph Volume radiance and extinction is not provided.

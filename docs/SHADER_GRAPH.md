@@ -783,3 +783,19 @@ Custom Lighting=2. Для обычного PBR hybrid уже применяет�
 
 ### Contact Shadow Attenuation
 Surface custom lighting: world position and light index (-1 sun, nonnegative Point/Spot slot), output 0..1. Deferred uses late custom-indirect redraw, forward uses current frame. Early G-buffer, shadow caster and capture fallback = 1. Use for custom lighting/emissive, not alpha, depth or vertex displacement. `Shadow Attenuation` includes contact visibility in late and forward variants.
+
+
+## Complementary Blue Noise and coverage reconstruction
+
+The `BlueNoiseScreen` node takes screen UV and channel. `BlueNoisePosition`
+takes position, scale and channel (connect World Position or Local Position).
+Both use the engine's complementary blue-noise rank tile when enabled, and a
+stable hash otherwise. Post graphs use a fixed phase, after reconstruction.
+For built-in hashed transparency, pass continuous alpha to the material rather
+than thresholding it a second time.
+
+`DitherCoverage` is available only in Post graphs: use Swizzle x/y/z/w to
+read reconstructed coverage, current binary coverage, variance, and accepted
+sample count respectively. A missing guide or disabled camera reconstruction
+returns (1, 1, 0, 0). Surface and Volume graphs cannot read this later-stage
+texture. See [SHADOW_DENOISER.md](SHADOW_DENOISER.md) for mode semantics.
