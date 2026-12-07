@@ -1766,11 +1766,14 @@ impl Renderer {
                 self.gpu_timer.as_ref().and_then(|timer| {
                     let view = timer.frame_view();
                     let pair = crate::gpu_timer::alloc_pair(view.cursor, view.capacity)?;
-                    pair_keys.push((pair, crate::render_graph::PassKey {
-                        stage: crate::gpu_timer::PREP_STAGE,
-                        label: crate::gpu_timer::ASYNC_GRAPHICS_JOIN_GAP.to_owned(),
-                        occurrence: 0,
-                    }));
+                    pair_keys.push((
+                        pair,
+                        crate::render_graph::PassKey {
+                            stage: crate::gpu_timer::PREP_STAGE,
+                            label: crate::gpu_timer::ASYNC_GRAPHICS_JOIN_GAP.to_owned(),
+                            occurrence: 0,
+                        },
+                    ));
                     Some(pair)
                 })
             } else {
@@ -1809,7 +1812,12 @@ impl Renderer {
                     encoder_create_start.elapsed().as_secs_f32() * 1000.0;
                 if i == last {
                     if let (Some(pair), Some(timer)) = (join_pair, self.gpu_timer.as_ref()) {
-                        crate::gpu_timer::write_join_stamp(timer.frame_view(), &mut encoder, pair, true);
+                        crate::gpu_timer::write_join_stamp(
+                            timer.frame_view(),
+                            &mut encoder,
+                            pair,
+                            true,
+                        );
                     }
                 }
                 let stage_loop_start = Instant::now();
@@ -1835,7 +1843,12 @@ impl Renderer {
                 }
                 if i + 1 == last {
                     if let (Some(pair), Some(timer)) = (join_pair, self.gpu_timer.as_ref()) {
-                        crate::gpu_timer::write_join_stamp(timer.frame_view(), &mut encoder, pair, false);
+                        crate::gpu_timer::write_join_stamp(
+                            timer.frame_view(),
+                            &mut encoder,
+                            pair,
+                            false,
+                        );
                     }
                 }
                 if gpu_active {

@@ -949,7 +949,10 @@ fn contact_async_smoke(
             println!("VGSF native timestamps unsupported (requires 64-bit counters on both queue families)");
         }
         if vgsf && device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
-            assert!(!join_gap_ms.is_empty(), "missing graphics join gap timestamps");
+            assert!(
+                !join_gap_ms.is_empty(),
+                "missing graphics join gap timestamps"
+            );
             join_gap_ms.sort_by(f32::total_cmp);
             let p50 = join_gap_ms[join_gap_ms.len() / 2];
             let p95 = join_gap_ms[(join_gap_ms.len() * 95).div_ceil(100) - 1];

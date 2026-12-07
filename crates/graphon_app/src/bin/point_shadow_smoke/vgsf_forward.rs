@@ -136,8 +136,13 @@ pub(super) fn run(
             [K::ShadowPenumbra, K::ShadowHitDistance, K::RawShadowAtten],
         ),
     ] {
-        let (renderer, image) =
-            render(&mut snapshot, device, queue, target, graph(kinds, 77002 + case));
+        let (renderer, image) = render(
+            &mut snapshot,
+            device,
+            queue,
+            target,
+            graph(kinds, 77002 + case),
+        );
         let mask = read_contact_mask(device, queue, &renderer, "material mask", 4);
         let raw = read_contact_mask(device, queue, &renderer, "shadow vis", 1);
         let moments = read_contact_mask(device, queue, &renderer, "shadow_moments", 16);
