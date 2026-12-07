@@ -441,6 +441,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn two_phase_camera_compaction_regions_do_not_overlap() {
+        let meshes = 7;
+        let early_args = cull_camera_graph_args_base(meshes, false);
+        let late_args = cull_camera_graph_args_base(meshes, true);
+        assert_eq!(
+            late_args - early_args,
+            MAX_CAMERA_CULL_DRAWS as u64 * CULL_ARGS_STRIDE
+        );
+
+        let early_lists = cull_camera_graph_list_base(meshes, false);
+        let late_lists = cull_camera_graph_list_base(meshes, true);
+        assert!(
+            early_lists
+                >= late_args + MAX_CAMERA_CULL_DRAWS as u64 * CULL_ARGS_STRIDE
+        );
+        assert_eq!(
+            late_lists - early_lists,
+            MAX_CAMERA_CULL_DRAWS as u64 * GRAPH_SLOT_ENTRIES
+        );
+        assert!(
+            cull_buffer_size(meshes)
+                >= (late_lists
+                    + MAX_CAMERA_CULL_DRAWS as u64 * GRAPH_SLOT_ENTRIES
+                    + MAX_INSTANCES as u64)
+                    * 4
+        );
+    }
+
+    #[test]
     fn planar_target_size_scales_and_clamps() {
         // Дефолт: половина кадра.
         assert_eq!(
