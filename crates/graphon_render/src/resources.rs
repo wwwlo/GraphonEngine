@@ -47,7 +47,6 @@ use bgl_specs::*;
 
 pub(crate) mod decal_graph;
 mod depth_bounds;
-mod occlusion_hiz;
 pub mod directional_sh;
 mod directional_sh_apply;
 pub mod directional_sh_spatial;
@@ -65,6 +64,7 @@ mod groups;
 /// shadows + pt_temporal + sky + gi_accum + shadow_params + gtao + viewport.
 // === этап R2: механический вынос без изменения логики ===
 mod layout;
+mod occlusion_hiz;
 mod ray_cache;
 mod ray_pipeline;
 mod render_targets;

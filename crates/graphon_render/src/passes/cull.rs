@@ -85,8 +85,7 @@ fn projected_bounds(center: Vec3, radius: f32, vp: Mat4) -> Option<(OcclRect, f3
     let c = vp * center.extend(1.0);
     Some((
         OcclRect {
-            valid: min_uv.cmpge(glam::Vec2::ZERO).all()
-                && max_uv.cmple(glam::Vec2::ONE).all(),
+            valid: min_uv.cmpge(glam::Vec2::ZERO).all() && max_uv.cmple(glam::Vec2::ONE).all(),
             min_uv: min_uv.to_array(),
             max_uv: max_uv.to_array(),
             z_center: c.z / c.w,
