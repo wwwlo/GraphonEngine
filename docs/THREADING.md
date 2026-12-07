@@ -141,8 +141,12 @@ Behavior больше не передаёт `&mut World` worker-потокам. 
   persistent `BatchExecutor` workers.
 - `WORLD_READ`-планы получают owned immutable `BgWorldSnapshot`. Snapshot
   строится owner-thread на batch-барьере; ссылок на `World` в worker нет.
-- `SELF_WRITE` (сейчас `Translate/Rotate`) пишет только через
-  `BgCommand`; команды применяются owner-thread строго в submission order.
+- `SELF_WRITE` (`Translate/Rotate`) и `DEFERRED_WRITE` (`SetPosition`,
+  `SetEnabled`, `CameraLookAt`, `AddTag`, `RemoveTag`) возвращают `BgCommand`;
+  команды применяются owner-thread строго в submission order. План с world-read
+  и write остаётся serial; чтение runtime-переменных (`GetHealth`,
+  `GetEntityVar`) также serial для сохранения same-pass видимости.
+  Команды аварийного worker job не воспроизводятся.
 - Переход deferred-write → world-read автоматически завершает batch и строит
   новый snapshot (RAW barrier). Перед любым serial/main-thread планом batch
   также полностью merge-ится. Публикация событий остаётся serial, поэтому

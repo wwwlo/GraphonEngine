@@ -2222,7 +2222,10 @@ impl World {
                         self.behavior_multithreading = false;
                     }
                     if !done.commands.is_empty() {
-                        if done.entry.plan.worker_deferred_self_write() {
+                        if done.panicked || done.violation.is_some() {
+                            // Never replay a partial or invalid worker transaction.
+                            self.behavior_multithreading = false;
+                        } else if done.entry.plan.worker_deferred_write() {
                             // run_batch возвращает результаты в submission
                             // order, поэтому применение команд повторяет
                             // serial-порядок исходной PlayBg очереди.
@@ -2244,6 +2247,7 @@ impl World {
                     // run_batch ловит panic каждой задачи; сюда попадает лишь
                     // авария самого batch executor. Не продолжаем молча.
                     log::error!("behavior worker batch failed: {err:?}");
+                    self.behavior_multithreading = false;
                 }
             }
         }
@@ -2435,7 +2439,7 @@ impl World {
             let worker_eligible = self.behavior_multithreading
                 && self.behavior_executor.worker_count() > 1
                 && (entry.plan.worker_read_only()
-                    || entry.plan.worker_deferred_self_write())
+                    || entry.plan.worker_deferred_write())
                 && debug.is_none()
                 && entry.rt.suspend.is_none();
             if worker_eligible {
@@ -2446,7 +2450,7 @@ impl World {
                 if needs_snapshot
                     && local_batch
                         .iter()
-                        .any(|job| job.entry.plan.worker_deferred_self_write())
+                        .any(|job| job.entry.plan.worker_deferred_write())
                 {
                     self.play_bg_flush_local_batch(&mut local_batch);
                 }

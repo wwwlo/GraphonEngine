@@ -113,7 +113,22 @@ fn access_metadata_is_conservative_and_composable() {
     let dynamic_write_plan = dynamic_write.compile(&crate::core_registry()).unwrap();
     assert!(!dynamic_write_plan.worker_read_only());
     assert!(!dynamic_write_plan.worker_deferred_self_write());
-    assert!(dynamic_write_plan.access.main_thread_only);
+    assert!(dynamic_write_plan.worker_deferred_write());
+    assert!(!dynamic_write_plan.access.main_thread_only);
+    assert!(!dynamic_write_plan.access.writes_self);
+    dynamic_write.nodes.push(n(2, "translate", 0.0, 0.0, &[]));
+    let mixed = dynamic_write.compile(&crate::core_registry()).unwrap();
+    assert!(mixed.worker_deferred_write());
+    assert!(!mixed.worker_deferred_self_write());
+    dynamic_write.nodes.push(n(3, "get-position", 0.0, 0.0, &[]));
+    let read_write = dynamic_write.compile(&crate::core_registry()).unwrap();
+    assert!(!read_write.worker_deferred_write());
+    for kind in ["get-health", "get-entity-var"] {
+        let mut graph = BehaviorGraph::new("live runtime read");
+        graph.nodes.push(n(1, kind, 0.0, 0.0, &[]));
+        let plan = graph.compile(&crate::core_registry()).unwrap();
+        assert!(!plan.worker_read_only());
+    }
 }
 
 #[test]
@@ -2497,4 +2512,23 @@ fn load_game_node_slot_pin_overrides_param() {
         vec!["параметр".to_string()],
         "пустой пин — параметр"
     );
+}
+
+#[test]
+fn local_host_buffers_ordered_dynamic_commands() {
+    use crate::host::{BgCommand, BgHost, BgLocalHost};
+    let mut host = BgLocalHost::new(1);
+    host.set_position(2, glam::Vec3::X);
+    host.set_enabled(2, false);
+    host.add_tag(2, "test");
+    host.remove_tag(2, "test");
+    host.camera_look_at(glam::Vec3::Y, glam::Vec3::ZERO);
+    assert_eq!(host.violation(), None);
+    assert_eq!(host.into_commands(), vec![
+        BgCommand::SetPosition { id: 2, pos: glam::Vec3::X },
+        BgCommand::SetEnabled { id: 2, on: false },
+        BgCommand::AddTag { id: 2, tag: "test".into() },
+        BgCommand::RemoveTag { id: 2, tag: "test".into() },
+        BgCommand::CameraLookAt { eye: glam::Vec3::Y, at: glam::Vec3::ZERO },
+    ]);
 }
