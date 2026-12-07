@@ -37,7 +37,8 @@ pub use compile::{BgError, BgPlan};
 pub use cx::{EvalCx, ExecCx};
 pub use host::{
     BgCharacterMove, BgCharacterSettings, BgDetailedNavPath, BgDetailedNavPathResult, BgEvent,
-    BgFrame, BgHost, BgInput, BgNavPathResult, BgOffMeshTraversal, BgSlotClaim, EV_ANIM,
+    BgFrame, BgHost, BgInput, BgLocalHost, BgNavPathResult, BgOffMeshTraversal, BgSlotClaim,
+    EV_ANIM,
     EV_COLLISION_START, EV_COLLISION_STOP, EV_DAMAGE, EV_DEATH, EV_MACHINE_ANIM_EVENT,
     EV_MACHINE_FINISHED, EV_MACHINE_MARKER, EV_UI_ANIM_EVENT, EV_UI_CHANGE, EV_UI_CLICK,
     EV_UI_HOVER,
