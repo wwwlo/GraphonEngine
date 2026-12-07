@@ -35,7 +35,13 @@ pub fn run<E: ComputeEncoder>(ctx: &mut FrameContext<'_, E>) {
         }
         pass.dispatch_workgroups(gw, gh, 1);
     }
-    if let Some(filter) = ctx.resources.rt.signal_filters.as_ref().and_then(|f| f.ao.as_ref()) {
+    if let Some(filter) = ctx
+        .resources
+        .rt
+        .signal_filters
+        .as_ref()
+        .and_then(|f| f.ao.as_ref())
+    {
         ctx.note_pass("GTAO variance-guided atrous");
         filter.run_ao(ctx.encoder, ctx.resources.frame_group_compute());
         return;

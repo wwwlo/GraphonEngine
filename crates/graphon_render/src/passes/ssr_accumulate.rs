@@ -58,8 +58,14 @@ pub fn run(ctx: &mut FrameContext) {
     pass.set_bind_group(1, ctx.resources.ssr_acc_group(parity), &[]);
     pass.draw(0..3, 0..1);
     drop(pass);
-    if let Some(filter) = ctx.resources.rt.signal_filters.as_ref().and_then(|f| f.ssr[parity as usize].as_ref()) {
+    if let Some(filter) = ctx
+        .resources
+        .rt
+        .signal_filters
+        .as_ref()
+        .and_then(|f| f.ssr[parity as usize].as_ref())
+    {
         ctx.note_pass("SSR delta variance-guided atrous");
-        filter.run_rgb(ctx.encoder,ctx.resources.frame_group_compute(),color_out);
+        filter.run_rgb(ctx.encoder, ctx.resources.frame_group_compute(), color_out);
     }
 }

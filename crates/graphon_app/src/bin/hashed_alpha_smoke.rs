@@ -676,31 +676,56 @@ fn main() {
                 snapshot.shadows.denoiser.atrous_iterations = iterations;
                 snapshot.reset_history = true;
                 queue.submit([renderer.render(
-                    &device, &queue, &snapshot, &view, (WIDTH, HEIGHT), false,
+                    &device,
+                    &queue,
+                    &snapshot,
+                    &view,
+                    (WIDTH, HEIGHT),
+                    false,
                 )]);
                 let report = renderer.take_frame_report().expect("frame report");
-                let passes: Vec<_> = report.stages.iter()
-                    .flat_map(|stage| stage.sub_passes.iter().map(String::as_str)).collect();
-                for label in ["GTAO variance-guided atrous", "SSR delta variance-guided atrous",
-                    "froxel variance-guided atrous", if directional {
+                let passes: Vec<_> = report
+                    .stages
+                    .iter()
+                    .flat_map(|stage| stage.sub_passes.iter().map(String::as_str))
+                    .collect();
+                for label in [
+                    "GTAO variance-guided atrous",
+                    "SSR delta variance-guided atrous",
+                    "froxel variance-guided atrous",
+                    if directional {
                         "SH GI variance-guided atrous"
-                    } else { "RGB GI variance-guided atrous" }] {
+                    } else {
+                        "RGB GI variance-guided atrous"
+                    },
+                ] {
                     assert!(passes.contains(&label), "missing pass {label}");
                 }
-                let coverage = read_camera_target(&device, &queue, &renderer, "dither coverage filtered", hdr, 8);
+                let coverage = read_camera_target(
+                    &device,
+                    &queue,
+                    &renderer,
+                    "dither coverage filtered",
+                    hdr,
+                    8,
+                );
                 let mut valid = 0;
                 for pixel in coverage.chunks_exact(8) {
-                    let lane = |i: usize| half_value(u16::from_le_bytes(pixel[i*2..i*2+2].try_into().unwrap()));
+                    let lane = |i: usize| {
+                        half_value(u16::from_le_bytes(
+                            pixel[i * 2..i * 2 + 2].try_into().unwrap(),
+                        ))
+                    };
                     let value = lane(0);
                     let variance = lane(2);
                     assert!(value.is_finite() && (0.0..=1.0).contains(&value));
                     assert!(variance.is_finite() && (0.0..=0.25).contains(&variance));
-                    valid += usize::from(lane(3)>0.0);
+                    valid += usize::from(lane(3) > 0.0);
                 }
-                assert!(valid>100);
+                assert!(valid > 100);
                 assert_eq!(
-                    read_camera_target(&device,&queue,&renderer,"fogged",hdr,8),
-                    read_camera_target(&device,&queue,&renderer,"dither raw history",hdr,8)
+                    read_camera_target(&device, &queue, &renderer, "fogged", hdr, 8),
+                    read_camera_target(&device, &queue, &renderer, "dither raw history", hdr, 8)
                 );
                 println!("Universal atrous directional={directional} iterations={iterations}: {valid} coverage pixels, all adapters executed");
             }

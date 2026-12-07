@@ -66,7 +66,7 @@ pub fn run_trace(ctx: &mut FrameContext) {
             if ctx.snapshot.directional_gi.spatial {
                 if let Some(filter) = rt.signal_filters.as_ref().and_then(|f| f.sh.as_ref()) {
                     ctx.note_pass("SH GI variance-guided atrous");
-                    filter.run(ctx.encoder,sh);
+                    filter.run(ctx.encoder, sh);
                 } else {
                     let stamp = ctx.gpu_stamp("gi SH spatial");
                     temporal.spatial.resolve(ctx.encoder, sh, stamp);
@@ -123,7 +123,11 @@ pub fn run_trace(ctx: &mut FrameContext) {
     );
     if filter_rgb {
         ctx.note_pass("RGB GI variance-guided atrous");
-        filter.unwrap().run_rgb(ctx.encoder,ctx.resources.frame_group_compute(),&ctx.resources.rt.gi);
+        filter.unwrap().run_rgb(
+            ctx.encoder,
+            ctx.resources.frame_group_compute(),
+            &ctx.resources.rt.gi,
+        );
     }
 }
 

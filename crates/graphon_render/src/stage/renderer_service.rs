@@ -1770,7 +1770,11 @@ impl Renderer {
                 || self.prev_cam_near != Some(snapshot.camera.near)
                 || self.prev_cam_far != Some(snapshot.camera.far),
         );
-        crate::resources::signal_spatial::SignalFilters::prepare(&mut self.resources, device, snapshot);
+        crate::resources::signal_spatial::SignalFilters::prepare(
+            &mut self.resources,
+            device,
+            snapshot,
+        );
         let prepare_start = Instant::now();
         let view_proj = self.prepare_frame_uniforms(
             device,
