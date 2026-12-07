@@ -542,6 +542,11 @@ fn main() {
             .occlusion_phase_readback(&device, &queue)
             .expect("hidden phase");
         assert_phase_partition(&phase, scene.instances.len());
+        assert_eq!(
+            phase[12] != 0,
+            sectioned,
+            "camera graph slot count must match the draw path"
+        );
         let h = graphon_render::resources::CULL_PHASE_HEADER_WORDS as usize;
         let cap = graphon_render::snapshot::MAX_INSTANCES;
         assert_eq!(
