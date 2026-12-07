@@ -111,7 +111,8 @@ pub struct Body {
 }
 
 impl Body {
-    pub fn new(settings: BodySettings) -> Self {
+    pub fn new(mut settings: BodySettings) -> Self {
+        settings.shape = settings.shape.flatten_compound();
         let (inverse_mass, local_inverse_inertia) = match settings.motion_type {
             MotionType::Dynamic => {
                 let MassProperties { mass, inertia } = settings.shape.mass_properties(1.0);
