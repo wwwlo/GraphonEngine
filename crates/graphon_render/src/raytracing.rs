@@ -2253,23 +2253,54 @@ pub(crate) fn occlusion_gpu_bounds_needed(snapshot: &RenderSnapshot) -> bool {
     if !snapshot.occlusion.two_phase || !snapshot.occlusion.active(snapshot.instances.len()) {
         return false;
     }
-    let vertex_graphs: std::collections::HashSet<_> = snapshot
+    let graphs: HashMap<_, _> = snapshot
         .surface_graphs
         .iter()
-        .filter(|entry| entry.graph.has_vertex_output())
         .map(|entry| {
             (
-                entry.uid,
-                crate::shader_graph::ShaderGraph::static_hash_of(&entry.statics),
+                (
+                    entry.uid,
+                    crate::shader_graph::ShaderGraph::static_hash_of(&entry.statics),
+                ),
+                entry,
             )
         })
         .collect();
-    snapshot.instances.iter().take(MAX_INSTANCES).any(|inst| {
-        let asset = snapshot.meshes.try_asset(inst.mesh);
-        asset.is_some_and(|asset| asset.skin.is_some() || asset.morphs.is_some())
-            || (inst.material.shader == 0 && inst.material.tess.is_some())
-            || vertex_graphs.contains(&(inst.material.shader, inst.material.sg_statics_key))
-    })
+    snapshot
+        .instances
+        .iter()
+        .take(MAX_INSTANCES)
+        .filter(|inst| inst.material.base_pass)
+        .any(|inst| {
+            let graph = graphs.get(&(inst.material.shader, inst.material.sg_statics_key));
+            let graph_bound_known = inst.material.shader == 0
+                || graph.is_some_and(|entry| {
+                    entry.code.is_none()
+                        && (matches!(
+                            entry.graph.kind,
+                            crate::shader_graph::SgKind::Surface
+                                | crate::shader_graph::SgKind::Glass
+                        ) || (entry.graph.kind == crate::shader_graph::SgKind::Free
+                            && crate::shader_graph_universal::is_free_surface(&entry.graph)))
+                });
+            if !graph_bound_known {
+                return false;
+            }
+            let asset_dynamic = snapshot.meshes.try_asset(inst.mesh).is_some_and(|asset| {
+                asset.skin.is_some() || asset.morphs.is_some()
+            });
+            let supported_vertex_graph = graph.is_some_and(|entry| {
+                entry.code.is_none()
+                    && entry.graph.has_vertex_output()
+                    && matches!(
+                        entry.graph.kind,
+                        crate::shader_graph::SgKind::Surface | crate::shader_graph::SgKind::Glass
+                    )
+            });
+            asset_dynamic
+                || (inst.material.shader == 0 && inst.material.tess.is_some())
+                || supported_vertex_graph
+        })
 }
 
 /// Opt-in while the shared raster/RT path is awaiting on-device validation.
