@@ -649,6 +649,75 @@ fn main() {
     });
     let view = target.create_view(&Default::default());
 
+    if std::env::var("GRAPHON_STRICT_GRAPH_SMOKE").as_deref() == Ok("1") {
+        use graphon_render::shader_graph::{ShaderGraph, SgKind, SgNodeKind, SgNode, SgEdge, SG_PARAMS_PAGE_FLOATS};
+        world.shadows.denoiser.complementary_alpha = true;
+        world.shadows.denoiser.camera_two_frame = true;
+        world.taa_enabled = true;
+        world.dlaa_enabled = false;
+        pose(&mut world);
+        set_leaf(&mut world, idx, leaf, true, cutoff, false);
+        let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        snapshot.render_scale = 1.0;
+        snapshot.gi_enabled = true;
+        snapshot.gi_accum_enabled = true;
+        snapshot.indirect_enabled = false;
+        snapshot.ssr_enabled = true;
+        snapshot.ssr_temporal_enabled = true;
+        snapshot.fog_enabled = true;
+        snapshot.fog.density = 0.02;
+        snapshot.shadows.denoiser.temporal = true;
+        snapshot.shadows.denoiser.max_history = 2;
+        snapshot.shadows.denoiser.spatial = true;
+        snapshot.shadows.denoiser.atrous_iterations = 2;
+        let mut graph = ShaderGraph::new_surface("coverage smoke");
+        graph.kind = SgKind::Post;
+        graph.nodes[0].kind = SgNodeKind::PostOutput;
+        graph.nodes.push(SgNode::new(2, [0.0, 0.0], SgNodeKind::DitherCoverage));
+        graph.nodes.push(SgNode::new(3, [0.0, 0.0], SgNodeKind::Swizzle { mask: "xyz".into() }));
+        graph.edges.extend([
+            SgEdge { from_node: 2, from_port: 0, to_node: 3, to_port: 0 },
+            SgEdge { from_node: 3, from_port: 0, to_node: 1, to_port: 0 },
+        ]);
+        snapshot.post_graphs.push(graphon_render::snapshot::SgFrameGraph {
+            uid: 900001, graph, params_key: 0, params_page: [0.0; SG_PARAMS_PAGE_FLOATS],
+            statics: Default::default(), identity_hash: 900001, code: None,
+        });
+        let hdr = wgpu::TextureFormat::Rgba16Float;
+        for frame in 0..5 {
+            snapshot.reset_history = frame == 0;
+            snapshot.shadows.denoiser.camera_two_frame = frame != 3;
+            snapshot.shadows.denoiser.max_history = if frame == 4 { 1 } else { 2 };
+            let parity = renderer.frame_index() & 1;
+            queue.submit([renderer.render(&device, &queue, &snapshot, &view, (WIDTH, HEIGHT), false)]);
+            let read = |label| read_camera_target(&device, &queue, &renderer, label, hdr, 8);
+            let out = read(if parity == 0 { "taa b" } else { "taa a" });
+            if frame == 3 {
+                assert!(out.chunks_exact(8).all(|p| p[..6] == [0,60,0,60,0,0]), "disabled coverage fallback");
+                continue;
+            }
+            assert_eq!(read("fogged"), read("dither raw history"));
+            let coverage = read("dither coverage filtered");
+            let mut valid = 0;
+            let mut paired = 0;
+            for (p, q) in coverage.chunks_exact(8).zip(out.chunks_exact(8)) {
+                let count = half_value(u16::from_le_bytes(p[6..8].try_into().unwrap()));
+                assert!(count <= if frame == 0 || frame == 4 { 1.0 } else { 2.0 });
+                if count > 0.0 {
+                    assert_eq!(p[..6], q[..6], "Post graph must sample reconstructed coverage");
+                    valid += 1;
+                    paired += usize::from(count > 1.0);
+                } else {
+                    assert_eq!(q[..6], [0,60,0,60,0,0]);
+                }
+            }
+            assert!(valid > 100);
+            if frame == 1 || frame == 2 { assert!(paired > 100); }
+            println!("Strict graph frame {frame}: {valid} valid, {paired} paired, raw history and Post coverage OK");
+        }
+        return;
+    }
+
     if std::env::var("GRAPHON_SIGNAL_ATROUS_SMOKE").as_deref() == Ok("1") {
         world.shadows.denoiser.complementary_alpha = true;
         world.shadows.denoiser.camera_two_frame = true;

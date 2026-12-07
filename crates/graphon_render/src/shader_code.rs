@@ -322,6 +322,7 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
             (1, 4, params),
             // Линейный data-массив (44b): ParamTexture по знаку слоя.
             (1, 5, Slot::Tex2dArray),
+            (1, 6, Slot::Tex2d), // reconstructed dither coverage
         ],
         // bgl_sg_compute
         SgKind::Compute => vec![

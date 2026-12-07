@@ -544,7 +544,7 @@ fn dither_coverage_post_host_and_serialization() {
     g.kind = SgKind::Post;
     g.nodes[0].kind = SgNodeKind::PostOutput;
     g.nodes.push(n(2, 0.0, 0.0, SgNodeKind::DitherCoverage));
-    g.nodes.push(n(3, 0.0, 0.0, SgNodeKind::Swizzle { mask: "rgb".into() }));
+    g.nodes.push(n(3, 0.0, 0.0, SgNodeKind::Swizzle { mask: "xyz".into() }));
     g.edges.extend([e(2, 0, 3, 0), e(3, 0, 1, 0)]);
     let g = ShaderGraph::from_gsg_str(&g.to_gsg_string().unwrap()).unwrap();
     let src = fragment_source(POST_WGSL, Some(&g)).unwrap();
