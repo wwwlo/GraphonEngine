@@ -1448,6 +1448,14 @@ pub struct World {
     /// Визуальные скрипты Play (этап 23b): скомпилированные планы + их
     /// состояние, по одной записи на сущность с назначенным .geb.
     pub(crate) play_bg: std::collections::VecDeque<PlayBg>,
+    /// Параллельное исполнение только явно LOCAL-планов. Переключатель
+    /// runtime: serial fallback всегда остаётся доступен.
+    pub behavior_multithreading: bool,
+    pub(crate) behavior_executor: crate::background::BatchExecutor,
+    /// Диагностика последнего behavior-прохода.
+    pub behavior_parallel_jobs: usize,
+    pub behavior_parallel_batches: usize,
+    pub behavior_serial_jobs: usize,
     /// grounded последнего шага персонажа (bg_move_character пишет,
     /// character_grounded отвечает IsGrounded-нода behavior-графа).
     pub(crate) bg_grounded: std::collections::HashMap<u64, bool>,
