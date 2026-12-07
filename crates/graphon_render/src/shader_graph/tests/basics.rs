@@ -9,7 +9,9 @@ use super::*;
 #[test]
 fn gbuffer_normal_write_is_dithered() {
     assert!(
-        MESH_WGSL.contains("out.gbuffer1 = pack_gbuffer1(dither_guide_normal(surface.n_view), rough, in.pos.xy);"),
+        MESH_WGSL.contains(
+            "out.gbuffer1 = pack_gbuffer1(dither_guide_normal(surface.n_view), rough, in.pos.xy);"
+        ),
         "запись gbuffer1 вне pack_gbuffer1 (кодировка+дизер квантования)"
     );
     assert!(
