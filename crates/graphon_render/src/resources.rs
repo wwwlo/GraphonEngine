@@ -53,6 +53,7 @@ pub mod directional_sh_spatial;
 mod directional_sh_temporal;
 pub(crate) mod dither_camera;
 mod dither_spatial;
+pub(crate) mod signal_spatial;
 mod ensure;
 mod frame_init;
 mod frame_types;

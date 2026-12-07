@@ -101,7 +101,9 @@ pub fn run_trace(ctx: &mut FrameContext) {
     // No consumer can read RGB history while accumulation is disabled.
     // The scene key includes both flags, so re-enable always starts fresh.
     // Directional SH's separate history/guide is still committed above.
-    if !ctx.snapshot.gi_accum_enabled || !ctx.snapshot.gi_enabled {
+    let filter = rt.signal_filters.as_ref().and_then(|f| f.gi.as_ref());
+    let filter_rgb = filter.is_some() && rt.directional_sh().is_none() && ctx.snapshot.gi_enabled;
+    if (!ctx.snapshot.gi_accum_enabled || !ctx.snapshot.gi_enabled) && !filter_rgb {
         return;
     }
     let size = (rt.gi_tex.width(), rt.gi_tex.height());
@@ -114,6 +116,10 @@ pub fn run_trace(ctx: &mut FrameContext) {
             depth_or_array_layers: 1,
         },
     );
+    if filter_rgb {
+        ctx.note_pass("RGB GI variance-guided atrous");
+        filter.unwrap().run_rgb(ctx.encoder,ctx.resources.frame_group_compute(),&ctx.resources.rt.gi);
+    }
 }
 
 pub fn run_apply(ctx: &mut FrameContext) {

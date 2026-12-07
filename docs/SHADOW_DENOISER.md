@@ -522,3 +522,10 @@ geometry-validated raw pairs; fewer than four valid taps fall back to the
 single-frame local variance divided by the valid sample count. Contact
 matches the previous light rank and frame stamp. This does not assume
 antithetic binary samples for PCSS or RT visibility.
+
+Opt-in camera reconstruction also enables the shared screen-signal spatial
+adapter for GTAO, RGB GI and SSR delta. It estimates local RGB-channel
+variance, classifies 8x8 tiles and executes 1–5 ping-pong passes. GI copies
+its original irradiance before spatial filtering; SSR filters its delta
+into the consumer composite without rewriting its history. GTAO writes
+its ordinary visibility target. The legacy temporal policies are unchanged.

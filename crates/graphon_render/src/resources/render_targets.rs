@@ -143,6 +143,7 @@ pub struct RenderTargets {
     directional_sh: Option<DirectionalShResources>,
     pub(crate) shadow_denoiser: Option<super::shadow_denoiser::ShadowDenoiser>,
     pub(crate) dither_camera: Option<super::dither_camera::DitherCamera>,
+    pub(crate) signal_filters: Option<super::signal_spatial::SignalFilters>,
     // Active parity groups are owned by this allocation and released with it.
     sg_directional_groups: Option<[BindGroup; 2]>,
     sg_vgsf_groups: Option<[BindGroup; 2]>,
@@ -1188,6 +1189,7 @@ impl RenderTargets {
             directional_sh: None,
             shadow_denoiser: None,
             dither_camera: None,
+            signal_filters: None,
             sg_directional_groups: None,
             sg_vgsf_groups: None,
             sg_forward_vgsf_groups: None,

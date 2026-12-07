@@ -35,6 +35,11 @@ pub fn run<E: ComputeEncoder>(ctx: &mut FrameContext<'_, E>) {
         }
         pass.dispatch_workgroups(gw, gh, 1);
     }
+    if let Some(filter) = ctx.resources.rt.signal_filters.as_ref().and_then(|f| f.ao.as_ref()) {
+        ctx.note_pass("GTAO variance-guided atrous");
+        filter.run_ao(ctx.encoder, ctx.resources.frame_group_compute());
+        return;
+    }
     // Денойз 1 (промежуточный beta): ao_raw → ao_hist.
     {
         let stamp = ctx.gpu_stamp_compute("gtao denoise");

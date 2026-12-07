@@ -386,6 +386,10 @@ mod tests {
                 "dither_spatial.wgsl",
                 include_str!("../../../shaders/dither_spatial.wgsl"),
             ),
+            (
+                "signal_atrous.wgsl",
+                include_str!("../../../shaders/signal_atrous.wgsl"),
+            ),
             ("ssr.wgsl", include_str!("../../../shaders/ssr.wgsl")),
             (
                 "ssr_accumulate.wgsl",
