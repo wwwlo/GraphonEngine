@@ -1025,8 +1025,8 @@ impl BgHost for BgLocalHost {
         &mut self,
         _id: u64,
         _delta: glam::Vec3,
-        _settings: BgCharacterSettings,
-        _jump_speed: f32,
+        _radius: f32,
+        _half_height: f32,
         _dt: f32,
     ) -> Option<bool> {
         self.forbid("move_character");
@@ -1037,7 +1037,8 @@ impl BgHost for BgLocalHost {
         &mut self,
         _mesh: &str,
         _pos: glam::Vec3,
-        _script: &str,
+        _collider: bool,
+        _script: Option<&str>,
         _params: &BTreeMap<String, BgValue>,
     ) -> u64 {
         self.forbid("spawn_script_object");
