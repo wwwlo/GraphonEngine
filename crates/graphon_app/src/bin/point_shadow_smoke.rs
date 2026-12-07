@@ -577,13 +577,19 @@ fn vgsf_smoke(
     let valid = local.chunks_exact(16).filter(|p| p[6] & 1 != 0).count();
     assert!(valid > 100, "local atlas mask did not resolve");
     let local_m = read_contact_mask(device, queue, renderer, "shadow_local_0_moments", 16);
-    assert!(local_m.chunks_exact(16).any(|p| {
-        f32::from_le_bytes(p[12..16].try_into().unwrap()) > 1.0
-    }));
+    assert!(local_m
+        .chunks_exact(16)
+        .any(|p| { f32::from_le_bytes(p[12..16].try_into().unwrap()) > 1.0 }));
     let contact = read_contact_mask(device, queue, renderer, "contact sun visibility", 1);
     let occluded = contact.iter().filter(|&&v| v < 255).count();
-    let report = renderer.take_frame_report().expect("VGSF contact frame report");
-    assert!(report.stages.iter().flat_map(|s| &s.sub_passes).any(|p| p == "contact VGSF temporal"));
+    let report = renderer
+        .take_frame_report()
+        .expect("VGSF contact frame report");
+    assert!(report
+        .stages
+        .iter()
+        .flat_map(|s| &s.sub_passes)
+        .any(|p| p == "contact VGSF temporal"));
     println!("VGSF producers: {valid} local mask pixels, {occluded} contact shadow pixels");
     let moments = read_contact_mask(device, queue, renderer, "shadow_moments", 16);
     let filtered = read_contact_mask(device, queue, renderer, "shadow_filtered", 8);

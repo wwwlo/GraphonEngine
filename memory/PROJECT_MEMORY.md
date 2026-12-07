@@ -88,7 +88,7 @@
 - [GI/PT](gi-pt-topic.md) — APV реализован; proxy fallback теперь BVH+NEE без screen reprojection; открыт дефект RNG `[0,0.5)` в CPU pathtrace.
 - [Материалы](materials-topic.md) — активны `.gmat + .gsg/.wgsl`, `.gsm` legacy; MaterialPass `.gmat` v2 `a3f7305` опубликован, base_pass/reorder/ноды/version исправлены и проверены.
 - [Контактные тени](../docs/CONTACT_SHADOWS.md) — этапы 1–6: DDA/Hi-Z, sun/point/spot deferred/forward/SSS, независимая история и bilateral resolve; GPU-проверка не подтверждена.
-- [VGSF](../docs/SHADOW_DENOISER.md) — этапы 1–4: opt-in CSM motion reprojection, FP32 moments, à-trous, R8 resolve вместо legacy blur/TAA; отдельная история контактов сохранена, penumbra guidance и per-light интеграция далее.
+- [VGSF](../docs/SHADOW_DENOISER.md) — stages 1–6: opt-in CSM motion reprojection, FP32 moments, à-trous, R8 resolve вместо legacy blur/TAA; отдельная история контактов сохранена, penumbra guidance и per-light интеграция далее.; добавлены физическая полутень, PCSS/VGSF для point/spot и независимые contact VGSF истории screen/RT.
 - [Тени](shadows-topic.md) — аудит 2026-12-02: OOB слотов, point depth/clipping, SG split/planar/fog/alpha дефекты; near_pad и free SG codegen.
 - [Туман/небо](fog-sky-topic.md) — R8 mask, local tint/8Z, center reprojection/no speed-reset; точный headless A/B зелёный, нужен живой.
 - [Отражения](reflections-topic.md) — SSR denoise/temporal/threshold; live/perf и MIN vs MAX Hi-Z pyramid.
