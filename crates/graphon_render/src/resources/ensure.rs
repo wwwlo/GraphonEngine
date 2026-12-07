@@ -3708,9 +3708,10 @@ impl FrameResources {
         let (_, finals) = crate::shader_graph::template_for(graph.kind).ok()?;
         let alpha = finals.iter().position(|name| *name == "sg_alpha")?;
         let mut depth = graph.clone();
-        let output = depth.nodes.iter_mut().find(|node| {
-            matches!(node.kind, crate::shader_graph::SgNodeKind::SurfaceOutput)
-        })?;
+        let output = depth
+            .nodes
+            .iter_mut()
+            .find(|node| matches!(node.kind, crate::shader_graph::SgNodeKind::SurfaceOutput))?;
         let alpha_name = output.kind.inputs().get(alpha)?.name.clone();
         let output_id = output.id;
         output.defaults.retain(|name, _| name == &alpha_name);
@@ -3818,17 +3819,21 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         let module_ir = naga::front::wgsl::parse_str(&resolved).ok()?;
         if raw {
             // Fixed-function depth cannot reproduce a custom frag_depth.
-            let entry = module_ir.entry_points.iter().find(|e| e.name == "fs_gbuffer")?;
+            let entry = module_ir
+                .entry_points
+                .iter()
+                .find(|e| e.name == "fs_gbuffer")?;
             if let Some(result) = &entry.function.result {
                 let is_depth = |binding: Option<&naga::Binding>| {
-                    matches!(binding, Some(naga::Binding::BuiltIn(naga::BuiltIn::FragDepth)))
+                    matches!(
+                        binding,
+                        Some(naga::Binding::BuiltIn(naga::BuiltIn::FragDepth))
+                    )
                 };
                 if is_depth(result.binding.as_ref()) {
                     return None;
                 }
-                if let naga::TypeInner::Struct { members, .. } =
-                    &module_ir.types[result.ty].inner
-                {
+                if let naga::TypeInner::Struct { members, .. } = &module_ir.types[result.ty].inner {
                     if members.iter().any(|m| is_depth(m.binding.as_ref())) {
                         return None;
                     }
