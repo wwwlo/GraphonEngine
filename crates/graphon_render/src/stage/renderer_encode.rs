@@ -1132,13 +1132,7 @@ impl Renderer {
                         ));
                         continue;
                     }
-                    let bucket_key = (
-                        vi,
-                        inst.mesh.0,
-                        inst.section,
-                        p.params_key,
-                        camera_lod,
-                    );
+                    let bucket_key = (vi, inst.mesh.0, inst.section, p.params_key, camera_lod);
                     let idx = match mp_bucket_of.get(&bucket_key) {
                         Some(&idx) => idx,
                         None => {
@@ -1185,14 +1179,7 @@ impl Renderer {
             let idx = match index_of.get(&key) {
                 Some(&idx) => idx,
                 None => {
-                    list.push((
-                        vi,
-                        inst.mesh.0,
-                        inst.section,
-                        key.3,
-                        camera_lod,
-                        Vec::new(),
-                    ));
+                    list.push((vi, inst.mesh.0, inst.section, key.3, camera_lod, Vec::new()));
                     index_of.insert(key, list.len() - 1);
                     list.len() - 1
                 }
@@ -1203,27 +1190,19 @@ impl Renderer {
             // CPU only registers the material/section group. Duplicate its
             // source membership for each baked LOD draw slot; the GPU camera
             // compactor selects exactly one slot per visible instance.
-            let expand_gpu_lod_buckets =
-                |list: &mut Vec<(usize, u32, u32, u64, u8, Vec<u32>)>| {
-                    let source = std::mem::take(list);
-                    for (variant, mesh, section, key, _lod, indices) in source {
-                        let lod_count = snapshot
-                            .meshes
-                            .asset(MeshId(mesh))
-                            .lod_count()
-                            .min(resources::CULL_LOD_MAX as usize);
-                        for lod in 0..lod_count {
-                            list.push((
-                                variant,
-                                mesh,
-                                section,
-                                key,
-                                lod as u8,
-                                indices.clone(),
-                            ));
-                        }
+            let expand_gpu_lod_buckets = |list: &mut Vec<(usize, u32, u32, u64, u8, Vec<u32>)>| {
+                let source = std::mem::take(list);
+                for (variant, mesh, section, key, _lod, indices) in source {
+                    let lod_count = snapshot
+                        .meshes
+                        .asset(MeshId(mesh))
+                        .lod_count()
+                        .min(resources::CULL_LOD_MAX as usize);
+                    for lod in 0..lod_count {
+                        list.push((variant, mesh, section, key, lod as u8, indices.clone()));
                     }
-                };
+                }
+            };
             expand_gpu_lod_buckets(&mut buckets);
             expand_gpu_lod_buckets(&mut glass_buckets);
             expand_gpu_lod_buckets(&mut fwd_buckets);
