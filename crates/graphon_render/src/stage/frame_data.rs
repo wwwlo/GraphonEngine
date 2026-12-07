@@ -1150,7 +1150,11 @@ pub(crate) fn build_frame_uniform(
     let complementary_alpha = snapshot.shadows.dithering.complementary_alpha;
     v4(
         &mut u,
-        (frame_index & 1) as f32,
+        if snapshot.shadows.dithering.alternates_alpha() {
+            (frame_index & 1) as f32
+        } else {
+            0.0
+        },
         if strict {
             2.0
         } else if complementary_alpha {

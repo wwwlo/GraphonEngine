@@ -701,3 +701,13 @@ inside denoiser migrate the old temporal/spatial values into dithering (history
 clamped to 1–2). Explicit new dithering values take precedence. Strict camera
 still disables upstream recursive temporal history for correctness; saved
 VGSF quality values are not modified. Both windows use scene undo.
+
+### Stable single-frame blue noise
+
+Complementary Blue Noise without Strict Two-Frame Resolve, with temporal
+reprojection off, or with a one-frame history now uses phase zero. The
+main camera also freezes the phase when its resolve stage is skipped.
+The shadow uniform uses the same policy for hashed coverage while retaining
+the independent transmission sampling frame index. Two-frame reconstruction
+continues alternating ranks. The complementary smoke tests both alternating
+and stable coverage with and without prepass, for deferred and forward.

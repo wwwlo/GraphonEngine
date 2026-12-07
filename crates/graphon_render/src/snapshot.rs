@@ -474,6 +474,12 @@ impl DitheringSettings {
         self.complementary_alpha && self.camera_two_frame
     }
 
+    /// Alternate ranks only when the camera can combine two raw samples.
+    /// A single-frame blue-noise mask must stay stable in world space.
+    pub fn alternates_alpha(self) -> bool {
+        self.strict_camera() && self.temporal && self.max_history >= 2
+    }
+
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -2213,6 +2219,26 @@ mod strict_camera_policy_tests {
         assert_eq!(settings.dithering, camera);
         settings.dithering.max_history = 100;
         assert_eq!(settings.sanitized().dithering.max_history, 2);
+    }
+
+    #[test]
+    fn alpha_alternates_only_with_two_frame_reprojection() {
+        let mut settings = DitheringSettings {
+            complementary_alpha: true,
+            ..Default::default()
+        };
+        assert!(!settings.alternates_alpha());
+        settings.camera_two_frame = true;
+        assert!(settings.alternates_alpha());
+        settings.temporal = false;
+        assert!(!settings.alternates_alpha());
+        settings.temporal = true;
+        settings.max_history = 1;
+        assert!(!settings.alternates_alpha());
+        settings.max_history = 2;
+        assert!(settings.alternates_alpha());
+        settings.complementary_alpha = false;
+        assert!(!settings.alternates_alpha());
     }
 
     #[test]

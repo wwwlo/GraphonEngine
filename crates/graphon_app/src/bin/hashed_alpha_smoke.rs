@@ -1101,6 +1101,7 @@ fn main() {
 
     if std::env::var("GRAPHON_COMPLEMENTARY_ALPHA_SMOKE").as_deref() == Ok("1") {
         world.shadows.dithering.complementary_alpha = true;
+        world.shadows.dithering.camera_two_frame = true;
         world.taa_enabled = false;
         world.dlaa_enabled = false;
         pose(&mut world);
@@ -1140,6 +1141,26 @@ fn main() {
             println!(
                 "Complementary alpha forward={forward}: {changed} phase flips, {covered_a}/{covered_b} covered; repeat/prepass parity OK"
             );
+            for (strict, temporal, history) in [(false, true, 2), (true, false, 2), (true, true, 1)] {
+                snapshot.shadows.dithering.camera_two_frame = strict;
+                snapshot.shadows.dithering.temporal = temporal;
+                snapshot.shadows.dithering.max_history = history;
+                snapshot.z_prepass_enabled = true;
+                let mut stable = Vec::new();
+                for frame in 0..4 {
+                    if frame == 2 {
+                        snapshot.z_prepass_enabled = false;
+                    }
+                    queue.submit([renderer.render(
+                        &device, &queue, &snapshot, &view, (WIDTH, HEIGHT), false,
+                    )]);
+                    stable.push(read_hashed_coverage(&device, &queue, &renderer));
+                }
+                assert!(stable[0].iter().filter(|&&v| v).count() > 100);
+                assert!(stable.iter().all(|mask| mask == &stable[0]),
+                    "static coverage flickers: forward={forward} strict={strict} temporal={temporal} history={history}");
+                println!("Static blue noise forward={forward} strict={strict} temporal={temporal} history={history}: zero phase flips");
+            }
         }
         return;
     }

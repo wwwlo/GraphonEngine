@@ -551,6 +551,13 @@ impl Renderer {
             photo,
             None,
         );
+        // A debug/partial frame may skip the camera resolve despite the
+        // saved strict setting. Keep raster/RT alpha stable in that case.
+        let alternate_alpha = self.resources.rt.dither_camera.is_some()
+            && snapshot.shadows.dithering.alternates_alpha();
+        if !alternate_alpha {
+            frame_uniform[(crate::resources::FRAME_BASE_UNIFORM_SIZE / 4) as usize] = 0.0;
+        }
         // output.w is set only for the main camera, after successful allocation.
         // Auxiliary probe/mirror uniforms keep the builder's zero default.
         if self
@@ -942,7 +949,11 @@ impl Renderer {
                 } else {
                     0.0
                 },
-                if snapshot.shadows.dithering.complementary_alpha {
+                // w: 0 legacy, 1 static blue noise, 2 alternating.
+                // Preserve y for independent transmission-shadow sampling.
+                if alternate_alpha {
+                    2.0
+                } else if snapshot.shadows.dithering.complementary_alpha {
                     1.0
                 } else {
                     0.0

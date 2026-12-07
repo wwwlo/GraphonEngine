@@ -31,12 +31,12 @@ fn body(ui: &mut egui::Ui, settings: &mut DitheringSettings) {
         &mut settings.complementary_alpha,
         "Complementary Blue Noise",
     )
-    .on_hover_text("Комплементарные ранги для hashed alpha.");
+    .on_hover_text("Стабильный синий шум; чередование фаз только при двухкадровой репроекции.");
     ui.add_enabled_ui(settings.complementary_alpha, |ui| {
         ui.checkbox(&mut settings.camera_two_frame, "Strict Two-Frame Resolve");
     });
     if !settings.strict_camera() {
-        ui.small("Для реконструкции включите оба параметра.");
+        ui.small("Без реконструкции фаза синего шума фиксирована.");
     }
     ui.separator();
     ui.heading("Временное сглаживание");
@@ -47,7 +47,7 @@ fn body(ui: &mut egui::Ui, settings: &mut DitheringSettings) {
             ui.add(egui::Slider::new(&mut settings.max_history, 1..=2));
         });
         ui.small(
-            "Не более двух исходных кадров. Рекурсивное накопление остальных эффектов отключается.",
+            "Чередование фаз — только при репроекции двух кадров. Иначе маска статична. Рекурсивная история остальных эффектов отключается.",
         );
         ui.separator();
         ui.heading("Пространственное сглаживание");
