@@ -2821,6 +2821,75 @@ fn world_with_floor_and_character() -> (World, u64) {
     (world, 4242)
 }
 
+/// Regression: a pushing character transfers a horizontal impulse to a
+/// dynamic body; collision-only movement leaves its velocity unchanged.
+#[test]
+fn move_character_push_force_reaches_dynamic_body_in_play() {
+    use graphon_physics::{BodyKind, BodyParams, CharacterSettings, ColliderKind};
+
+    fn impulse_velocity_x(push_force: f32) -> f32 {
+        let (mut world, id) = world_with_floor_and_character();
+        world.stop_play();
+
+        // Start the capsule on the floor, just outside a dynamic 1 m box.
+        let character_pose = crate::world::trs(
+            glam::vec3(0.0, 0.9, 0.0),
+            glam::Vec3::ZERO,
+            glam::Vec3::ONE,
+        );
+        let character = world.instances.iter_mut().find(|o| o.id == id).unwrap();
+        character.local = character_pose;
+        character.instance.transform = character_pose;
+        character.instance.prev_transform = character_pose;
+
+        let mut target = world.instances[0].clone();
+        target.id = 800;
+        target.name = "толкаемый ящик".into();
+        target.physics = Some(BodyParams {
+            kind: BodyKind::Dynamic,
+            collider: ColliderKind::Box,
+            ..Default::default()
+        });
+        let box_pose = crate::world::trs(
+            glam::vec3(1.0, 0.5, 0.0),
+            glam::Vec3::ZERO,
+            glam::Vec3::ONE,
+        );
+        target.local = box_pose;
+        target.instance.transform = box_pose;
+        target.instance.prev_transform = box_pose;
+        world.instances.push(target);
+        world.start_play();
+
+        let _ = world.bg_move_character_push_ex(
+            id,
+            glam::vec3(0.2, 0.0, 0.0),
+            0.4,
+            0.5,
+            1.0 / 60.0,
+            &CharacterSettings::default(),
+            push_force,
+        );
+        world
+            .play_physics
+            .as_ref()
+            .expect("physics running")
+            .body_velocities(800)
+            .expect("dynamic body")
+            .0
+            .x
+    }
+
+    assert!(
+        impulse_velocity_x(120.0) > 0.01,
+        "moving character must push the dynamic box"
+    );
+    assert!(
+        impulse_velocity_x(0.0).abs() < 1e-6,
+        "zero force must preserve collision-only behavior"
+    );
+}
+
 /// Контроллер нодами (34c): падение → посадка (vel_y копится из
 /// GetGravityY, IsGrounded сбрасывает), ходьба, прыжок по OnKey.
 #[test]
