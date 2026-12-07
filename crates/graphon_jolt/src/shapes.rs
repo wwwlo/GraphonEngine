@@ -752,7 +752,7 @@ mod tests {
         }
         // Точки внутри не меняют геометрию оболочки.
         points.extend([Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0)]);
-        let hull = Shape::Hull { points, .. };
+        let hull = Shape::hull(points);
         for x in [0.0, 0.3, 0.99, 1.0] {
             let (t, n) = hull
                 .ray_cast_local_exact(Vec3::new(x, 5.0, 0.0), Vec3::NEG_Y, 10.0)
