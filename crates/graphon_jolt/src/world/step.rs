@@ -351,6 +351,43 @@ impl PhysicsSystem {
         }
     }
 
+    /// Явное пробуждение динамического тела и его спящего острова.
+    /// Возвращает false для удалённых и нединамических тел.
+    pub fn wake_body(&mut self, id: BodyId) -> bool {
+        if self.body(id).is_none_or(|b| b.motion_type != MotionType::Dynamic) {
+            return false;
+        }
+        self.wake_island_of(id);
+        self.broadphase_dirty = true;
+        true
+    }
+
+    /// Принудительный сон отдельного (не соединённого constraints)
+    /// динамического тела. Для активных контактных островов возврат
+    /// false предотвращает частичное усыпление стопки или ragdoll.
+    pub fn sleep_body(&mut self, id: BodyId) -> bool {
+        if self.body(id).is_none_or(|b| b.motion_type != MotionType::Dynamic) {
+            return false;
+        }
+        if self.joints.iter().any(|j| j.body_a == id.0 || j.body_b == id.0)
+            || self.manifolds.iter().any(|m| !m.is_sensor && (m.body_a == id.0 || m.body_b == id.0))
+        {
+            return false;
+        }
+        let b = &mut self.bodies[id.0 as usize];
+        b.sleeping = true;
+        b.sleep_steps = SLEEP_STEPS;
+        b.linear_velocity = Vec3::ZERO;
+        b.angular_velocity = Vec3::ZERO;
+        b.force = Vec3::ZERO;
+        b.torque = Vec3::ZERO;
+        if !self.sleep_islands.iter().any(|members| members.contains(&id.0)) {
+            self.sleep_islands.push(vec![id.0]);
+        }
+        self.broadphase_dirty = true;
+        true
+    }
+
     /// Тело спит (остров уснул). Удалённое/не-существующее — false.
     pub fn is_sleeping(&self, id: BodyId) -> bool {
         self.body(id).map(|b| b.sleeping).unwrap_or(false)
@@ -445,6 +482,12 @@ impl PhysicsSystem {
     /// с бит-в-бит тем же результатом (острова независимы; задачи
     /// пишут в раздельные слоты, слияние последовательное).
     pub fn set_threads(&mut self, threads: usize) {
+        // 0/1 — последовательный режим. Не позволяем публичному API
+        // создавать тысячи worker threads от ошибочного параметра.
+        let threads = threads.min(16);
+        if self.threads == threads {
+            return;
+        }
         self.threads = threads;
         self.pool = if threads > 1 {
             Some(JobPool::new(threads))
