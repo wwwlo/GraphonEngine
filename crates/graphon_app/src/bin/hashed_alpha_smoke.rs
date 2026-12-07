@@ -301,11 +301,7 @@ fn strict_camera_smoke(
                 };
                 // Analytic coverage from the five-bit guide, not an HDR reference.
                 let reference = read_lane(&diagnostics, 3);
-                let samples = [
-                    f64::from(lane(1)),
-                    read_lane(&seed, 0),
-                    f64::from(lane(0)),
-                ];
+                let samples = [f64::from(lane(1)), read_lane(&seed, 0), f64::from(lane(0))];
                 for (error, sample) in squared_error.iter_mut().zip(samples) {
                     *error += (sample - reference).powi(2);
                 }
