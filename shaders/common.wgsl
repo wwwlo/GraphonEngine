@@ -582,6 +582,22 @@ fn frame_dither_position_threshold(position: vec3f, cells_per_unit: f32, channel
     return frame_dither_threshold(dither_position_cell(position, cells_per_unit, channel));
 }
 
+// Graph nodes use the existing packed rank tile and explicit coordinates.
+// Legacy mode keeps a stable spatial hash rather than reading a zero tile.
+fn sg_blue_noise_cell(cell: vec2u) -> f32 {
+    if frame.dither.y > 0.5 {
+        return frame_dither_threshold(cell);
+    }
+    return alpha_ign(vec2f(cell));
+}
+fn sg_blue_noise_screen(uv: vec2f, channel: f32) -> f32 {
+    let pixel = vec2i(floor(clamp(uv,vec2f(-32768.0),vec2f(32768.0)) * frame.viewport.xy));
+    return sg_blue_noise_cell(dither_screen_cell(pixel,u32(clamp(channel,0.0,65535.0))));
+}
+fn sg_blue_noise_position(position: vec3f, scale: f32, channel: f32) -> f32 {
+    return sg_blue_noise_cell(dither_position_cell(position,clamp(scale,0.001,65536.0),u32(clamp(channel,0.0,65535.0))));
+}
+
 // Guide replay uses the same material alpha and geometry, but writes the
 // nearest potential foreground (1) or opaque background (2).
 fn guide_alpha_keep(alpha: f32, world: vec3f) -> bool {

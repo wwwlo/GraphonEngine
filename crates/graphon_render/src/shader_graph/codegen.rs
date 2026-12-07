@@ -479,7 +479,7 @@ fn plan_functions(root: &ShaderGraph, fns: &dyn SgFnSource) -> Result<FnPlan, Sg
                 changed |= object_params6w.insert(fname.clone());
             }
             let needs_shadow_camera = fg.nodes.iter().any(|n| {
-                matches!(n.kind, SgNodeKind::ScreenPosition | SgNodeKind::DepthFade)
+                matches!(n.kind, SgNodeKind::ScreenPosition | SgNodeKind::DepthFade | SgNodeKind::BlueNoiseScreen)
                     || matches!(&n.kind, SgNodeKind::FunctionCall { uid, path, .. }
                         if names.get(&(*uid, path.clone())).is_some_and(|child| shadow_camera_pos.contains(child)))
             });
@@ -3427,6 +3427,10 @@ impl<'g> Codegen<'g> {
                 } else {
                     Some("нода недоступна в vertex-стадии (текстуры — только с мип-режимом LOD, освещение/экран — только фрагмент)".to_string())
                 }
+            } else if matches!(kind, SgNodeKind::DitherCoverage) && class != SgKind::Post {
+                Some("Dither Coverage доступен только в Post после TAA".into())
+            } else if matches!(kind, SgNodeKind::BlueNoiseScreen | SgNodeKind::BlueNoisePosition) && class == SgKind::Free {
+                Some("Blue Noise требует кадровый uniform движка".into())
             } else if class == SgKind::Decal && !kind.decal_allowed() {
                 Some("node not supported by the Decal host".to_string())
             } else if class != SgKind::Decal && matches!(kind, SgNodeKind::DecalOutput) {
@@ -4354,6 +4358,9 @@ impl<'g> Codegen<'g> {
     fn input_default(&self, id: u64, port: &SgPortVal) -> String {
         match self.node(id).defaults.get(port.name.as_str()) {
             Some(expr) => expr.clone(),
+            None if self.shadow && matches!(self.node(id).kind, SgNodeKind::BlueNoiseScreen) && port.name == "uv" => {
+                format!("shadow_camera_uv({})", self.shadow_camera_pos)
+            }
             None => port.default.clone(),
         }
     }
@@ -5919,6 +5926,9 @@ fn sg_inherently_nonuniform(kind: &SgNodeKind) -> bool {
             | Polygon
             // Экранная геометрия и пробы.
             | ScreenPosition
+            | BlueNoiseScreen
+            | BlueNoisePosition
+            | DitherCoverage
             | ViewDirection
             | BitangentWorld
             | ScreenProbe { .. }

@@ -421,6 +421,9 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::InvertColors
         | SgNodeKind::ColorMask
         | SgNodeKind::Dither
+        | SgNodeKind::BlueNoiseScreen
+        | SgNodeKind::BlueNoisePosition
+        | SgNodeKind::DitherCoverage
         | SgNodeKind::Ellipse
         | SgNodeKind::RoundedRect
         | SgNodeKind::Polygon

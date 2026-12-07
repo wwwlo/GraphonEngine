@@ -3849,6 +3849,12 @@ impl FrameResources {
                         binding: 5,
                         resource: BindingResource::TextureView(data_view),
                     },
+                    BindGroupEntry {
+                        binding: 6,
+                        resource: BindingResource::TextureView(
+                            rt.dither_camera.as_ref().map_or(&rt.gbuffer0, |camera| camera.coverage_view()),
+                        ),
+                    },
                 ],
             })
         })

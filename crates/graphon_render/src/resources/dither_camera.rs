@@ -203,10 +203,13 @@ impl DitherCamera {
         reset: bool,
     ) {
         if !active {
-            resources.rt.dither_camera = None;
+            if resources.rt.dither_camera.take().is_some() {
+                resources.rebuild_post_groups(device);
+            }
             return;
         }
         let settings = settings.sanitized();
+        let rebind_post = resources.rt.dither_camera.as_ref().is_none_or(|state| state.settings != settings);
         let mut state = resources
             .rt
             .dither_camera
@@ -221,6 +224,13 @@ impl DitherCamera {
                 .is_some_and(|last| last.checked_add(1) == Some(frame));
         state.last_frame = Some(frame);
         resources.rt.dither_camera = Some(state);
+        if rebind_post {
+            resources.rebuild_post_groups(device);
+        }
+    }
+
+    pub(crate) fn coverage_view(&self) -> &TextureView {
+        self.spatial.coverage_view()
     }
 
     pub(crate) fn bind(resources: &mut FrameResources, device: &Device, frame: u64) {

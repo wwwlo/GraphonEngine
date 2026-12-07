@@ -2008,6 +2008,12 @@ pub enum SgNodeKind {
     /// (движковый hash12 вместо Байера 4×4 — структура паттерна против
     /// бандинга не критична); amount — амплитуда в долях 1.
     Dither,
+    /// Shared complementary screen-space threshold [0,1).
+    BlueNoiseScreen,
+    /// Shared complementary position-space threshold [0,1).
+    BlueNoisePosition,
+    /// Post-TAA reconstructed coverage, raw decision, variance, sample count.
+    DitherCoverage,
 
     // ── Процедурные формы (SG45) ──
     /// Маска эллипса (Ellipse Unity SG): нормированное расстояние,

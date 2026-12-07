@@ -1280,6 +1280,7 @@ pub(super) fn bgl_blit_entries() -> Vec<BindGroupLayoutEntry> {
 /// `bgl sg post` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_sg_post_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
+        color_tex_entry(6, false), // resolved alpha coverage
         color_tex_entry(0, true), // scene_color
         depth_tex_entry(1),       // g_depth
         BindGroupLayoutEntry {
@@ -2636,7 +2637,7 @@ mod tests {
         ("bgl_depth_pyramid_down", 2),
         ("bgl_blit", 4),
         ("bgl_ui", 2),
-        ("bgl_sg_post", 6),
+        ("bgl_sg_post", 7),
         ("bgl_gtao_main", 5),
         ("bgl_sao", 1),
         ("bgl_sao_blur", 3),

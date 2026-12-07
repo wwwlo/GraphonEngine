@@ -16,6 +16,14 @@ pub const PALETTE_WIDTH: f32 = 190.0;
 /// free-only — только свободный граф. Glass не показывает ноды отсутствующих
 /// атрибутов (tangent/color в VsIn стекла нет) и glass-only ноды — его прерогатива.
 pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
+    if matches!(k, SgNodeKind::DitherCoverage) {
+        return panel_kind == SgKind::Post;
+    }
+    if matches!(k, SgNodeKind::BlueNoiseScreen | SgNodeKind::BlueNoisePosition)
+        && panel_kind == SgKind::Free
+    {
+        return false;
+    }
     if panel_kind == SgKind::Decal {
         return k.decal_allowed();
     }
@@ -751,5 +759,15 @@ mod tests {
         }
         .description()
         .is_none());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn dither_coverage_palette_is_post_only() {
+    for class in [SgKind::Surface,SgKind::Glass,SgKind::Volume,SgKind::Compute,SgKind::Decal,SgKind::Post] {
+        let nodes=spawnable_categories(class,&[],&[],&[],&[]);
+        let visible=nodes.iter().flat_map(|(_,k)|k).any(|k|matches!(k,SgNodeKind::DitherCoverage));
+        assert_eq!(visible,class==SgKind::Post);
     }
 }

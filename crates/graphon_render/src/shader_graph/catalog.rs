@@ -400,6 +400,9 @@ impl SgNodeKind {
             SgNodeKind::InvertColors => "Инверсия цвета",
             SgNodeKind::ColorMask => "Маска цвета",
             SgNodeKind::Dither => "Дизеринг",
+            SgNodeKind::BlueNoiseScreen => "Blue Noise (экран)",
+            SgNodeKind::BlueNoisePosition => "Blue Noise (позиция)",
+            SgNodeKind::DitherCoverage => "Dither Coverage",
             // Процедурные формы (SG45).
             SgNodeKind::Ellipse => "Эллипс",
             SgNodeKind::RoundedRect => "Скруглённый прямоугольник",
@@ -678,6 +681,9 @@ impl SgNodeKind {
                 "Обнуляет цвет вне диапазона от mask_color; fuzziness смягчает край."
             }
             SgNodeKind::Dither => "Дизеринг: шум против бандинга градиентов.",
+            SgNodeKind::BlueNoiseScreen => "Порог синего шума 0…1 по экранным UV; фазы взаимодополняющие при включённом complementary alpha. После TAA используется стабильная фаза.",
+            SgNodeKind::BlueNoisePosition => "Порог 0…1 по явной мировой или локальной позиции, масштабу и каналу. Для стандартного hashed alpha подавайте непрерывную альфу, а не бинарный порог.",
+            SgNodeKind::DitherCoverage => "Только Post: RGBA = восстановленное покрытие, сырой бинарный сэмпл, дисперсия, число принятых кадров (0 — нет guide).",
             // ── Процедуры ──
             SgNodeKind::Ellipse => "Маска эллипса по UV с антиалиасингом fwidth.",
             SgNodeKind::RoundedRect => "Маска прямоугольника со скруглёнными углами (SDF).",
@@ -2094,6 +2100,40 @@ impl SgNodeKind {
                     default: "0.1",
                 },
             ],
+            SgNodeKind::DitherCoverage => &[SgPort {
+                name: "uv",
+                ty: SgType::Vec2,
+                default: "(in.pos.xy * frame.viewport.zw)",
+            }],
+            SgNodeKind::BlueNoiseScreen => &[
+                SgPort {
+                    name: "uv",
+                    ty: SgType::Vec2,
+                    default: "(in.pos.xy * frame.viewport.zw)",
+                },
+                SgPort {
+                    name: "channel",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+            ],
+            SgNodeKind::BlueNoisePosition => &[
+                SgPort {
+                    name: "position",
+                    ty: SgType::Vec3,
+                    default: "vec3f(0.0)",
+                },
+                SgPort {
+                    name: "scale",
+                    ty: SgType::Scalar,
+                    default: "32.0",
+                },
+                SgPort {
+                    name: "channel",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+            ],
             SgNodeKind::Dither => &[
                 SgPort {
                     name: "in",
@@ -2883,7 +2923,8 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
                 &[SgType::Vec4]
             }
             SgNodeKind::Hue | SgNodeKind::Saturation => &[SgType::Vec3],
-            SgNodeKind::ColorMask => &[SgType::Scalar],
+            SgNodeKind::ColorMask | SgNodeKind::BlueNoiseScreen | SgNodeKind::BlueNoisePosition => &[SgType::Scalar],
+            SgNodeKind::DitherCoverage => &[SgType::Vec4],
             // Процедурные формы (SG45): маски — скаляр, шахматка — цвет.
             SgNodeKind::Ellipse | SgNodeKind::RoundedRect | SgNodeKind::Polygon => {
                 &[SgType::Scalar]
@@ -3069,6 +3110,9 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
                 | SgNodeKind::RoundedRect
                 | SgNodeKind::Polygon
                 | SgNodeKind::Dither
+                | SgNodeKind::BlueNoiseScreen
+                | SgNodeKind::BlueNoisePosition
+                | SgNodeKind::DitherCoverage
                 | SgNodeKind::VolumePosition
                 | SgNodeKind::VolumeUVW
                 | SgNodeKind::VolumeTexture
@@ -3084,6 +3128,8 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
                 | SgNodeKind::ParticleFlow
                 | SgNodeKind::ParticleWorldNormal
                 | SgNodeKind::ParticleOutput
+                | SgNodeKind::BlueNoiseScreen
+                | SgNodeKind::BlueNoisePosition
                 | SgNodeKind::SkyDir
                 // Кастомные параметры (42a/42b): читают буферы блоков по obj —
                 // varying живёт только в фрагменте.
@@ -3177,6 +3223,8 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
                 | FunctionOutput { .. }
                 | FunctionCall { .. }
                 | CustomExpr { .. }
+                | BlueNoiseScreen
+                | BlueNoisePosition
         ) {
             return true;
         }
@@ -4163,6 +4211,9 @@ SgNodeKind::RawShadowAtten | SgNodeKind::ShadowVariance | SgNodeKind::ShadowPenu
             }
             // Дизеринг: hash-шум по экранным пикселям (uv [0,1] × размер
             // вьюпорта), ± amount/2 к каналу.
+            SgNodeKind::BlueNoiseScreen => format!("sg_blue_noise_screen({}, {})", ins[0], ins[1]),
+            SgNodeKind::BlueNoisePosition => format!("sg_blue_noise_position({}, {}, {})", ins[0], ins[1], ins[2]),
+            SgNodeKind::DitherCoverage => format!("sg_dither_coverage({})", ins[0]),
             SgNodeKind::Dither => format!(
                 "(({} + (hash12(({}) * frame.viewport.zw) - 0.5) * {}))",
                 ins[0], ins[1], ins[2]
@@ -4586,6 +4637,9 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::InvertColors,
             || SgNodeKind::ColorMask,
             || SgNodeKind::Dither,
+            || SgNodeKind::BlueNoiseScreen,
+            || SgNodeKind::BlueNoisePosition,
+            || SgNodeKind::DitherCoverage,
         ],
     ),
     // Процедуры (SG45): маски-формы по UV.

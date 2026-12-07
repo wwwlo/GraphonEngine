@@ -565,3 +565,17 @@ camera's second sample. Switching back to legacy TAA invalidates its history;
 GI/SSR/fog/PT scene keys are cleared throughout strict mode. The strict mode
 does not bound simulation history, baked/cached scene assets, or user-authored
 feedback graphs. No claim is made about arbitrary custom temporal producers.
+
+## Stage 8 — Shader Graph
+
+Blue Noise (screen) and Blue Noise (position) share the rank tile and frame
+phase with hashed coverage, with an explicit scale/channel for position
+noise. Legacy mode uses a stable hash. Position defaults to zero: connect
+World Position or Local Position. Screen uses screen UV, and the shadow
+variant uses the main camera coordinates. Do not binary-threshold alpha a
+second time before the built-in hashed-alpha material epilogue.
+Dither Coverage is a Post-only Vec4 read of the reconstructed coverage:
+(R coverage, G raw current decision, B residual variance, A sample count).
+Unavailable guides return (1,1,0,0). Post bind groups refresh on camera
+allocation/configuration changes, and earlier material hosts cannot read
+the late buffer. The original additive Dither node stays unchanged.
