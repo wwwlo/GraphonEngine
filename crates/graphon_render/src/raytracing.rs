@@ -1827,6 +1827,28 @@ impl RaySceneCache {
             .collect()
     }
 
+    /// Exact generated VertexOutput coverage. This is intentionally narrower
+    /// than occlusion_gpu_bounds_mask: skin/morph bounds do not prove an
+    /// arbitrary raw/free vertex program conservative.
+    pub(crate) fn occlusion_gpu_vertex_mask(&self, snapshot: &RenderSnapshot) -> Vec<bool> {
+        snapshot
+            .instances
+            .iter()
+            .take(MAX_INSTANCES)
+            .enumerate()
+            .map(|(index, inst)| {
+                if !self.displacement.active.contains_key(&index) {
+                    return false;
+                }
+                let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else {
+                    return false;
+                };
+                self.blases
+                    .contains_key(&self.instance_blas_key(asset, inst, index))
+            })
+            .collect()
+    }
+
     /// Re-emit only Object.bounds from persistent BLAS roots. Used on a
     /// warm RT cache because the per-frame instance upload overwrites the
     /// previous GPU-written sphere even when deformation vertices are unchanged.
