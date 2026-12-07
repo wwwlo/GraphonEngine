@@ -97,11 +97,23 @@ fn access_metadata_is_conservative_and_composable() {
     assert!(read_plan.worker_read_only());
     assert!(read_plan.access.reads_world);
 
-    let mut write = BehaviorGraph::new("write");
-    write.nodes.push(n(1, "translate", 0.0, 0.0, &[]));
-    let write_plan = write.compile(&crate::core_registry()).unwrap();
-    assert!(!write_plan.worker_read_only());
-    assert!(write_plan.access.main_thread_only);
+    let mut self_write = BehaviorGraph::new("self-write");
+    self_write
+        .nodes
+        .push(n(1, "translate", 0.0, 0.0, &[]));
+    let self_write_plan = self_write.compile(&crate::core_registry()).unwrap();
+    assert!(!self_write_plan.worker_read_only());
+    assert!(self_write_plan.worker_deferred_self_write());
+    assert!(self_write_plan.access.writes_self);
+
+    let mut dynamic_write = BehaviorGraph::new("dynamic-write");
+    dynamic_write
+        .nodes
+        .push(n(1, "set-position", 0.0, 0.0, &[]));
+    let dynamic_write_plan = dynamic_write.compile(&crate::core_registry()).unwrap();
+    assert!(!dynamic_write_plan.worker_read_only());
+    assert!(!dynamic_write_plan.worker_deferred_self_write());
+    assert!(dynamic_write_plan.access.main_thread_only);
 }
 
 #[test]
