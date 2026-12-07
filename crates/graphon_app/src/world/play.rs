@@ -75,7 +75,7 @@ impl BgLocalJob {
             let commands = host.into_commands();
             (panicked, violation, commands)
         } else {
-            let mut host = crate::behavior_graph::BgLocalHost::default();
+            let mut host = crate::behavior_graph::BgLocalHost::new(entity);
             let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::behavior_graph::tick(&mut host, entity, &plan, &mut entry.rt, &frame);
             }))
