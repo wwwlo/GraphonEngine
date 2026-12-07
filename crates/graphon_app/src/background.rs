@@ -543,7 +543,9 @@ impl BatchExecutor {
                 .collect();
         }
         let count = jobs.len();
-        let small_limit = self.worker_count().saturating_mul(BATCH_SMALL_JOBS_PER_WORKER);
+        let small_limit = self
+            .worker_count()
+            .saturating_mul(BATCH_SMALL_JOBS_PER_WORKER);
         let enough_work = count > small_limit;
         let use_stealing = match self.scheduling {
             BatchScheduling::Shared => false,
