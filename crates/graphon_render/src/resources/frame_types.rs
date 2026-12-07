@@ -164,6 +164,7 @@ pub(crate) struct RtLayouts<'a> {
 /// скин. None у варианта — дро падает на дефолтные forward-пайплайны кадра
 /// (объект остаётся видим).
 pub(crate) struct SurfaceForwardPipes {
+    pub(crate) early_depth: Option<(RenderPipeline, RenderPipeline)>,
     pub(crate) fill: RenderPipeline,
     pub(crate) fill_skinned: RenderPipeline,
     pub(crate) lit: RenderPipeline,

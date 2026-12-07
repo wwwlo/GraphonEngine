@@ -2789,7 +2789,11 @@ impl FrameResources {
                 // forward-пасса, free_source_surface — та же инжекция).
                 // Ошибка той сборки не портит deferred-вариант: дро уходит
                 // в дефолтные forward-пайплайны.
-                None => variant,
+                None => {
+                    let mut variant = variant;
+                    variant.early_depth = self.build_early_surface_pipelines(device, &src, &label, graph.render_state, false);
+                    variant
+                },
             };
         }
         let (template, _) = match template_for(graph.kind) {
@@ -2906,7 +2910,7 @@ impl FrameResources {
         );
         if graph.kind == SgKind::Surface && variant.error.is_none() {
             variant.early_depth =
-                self.build_early_surface_pipelines(device, &src, &label, graph.render_state);
+                self.build_early_surface_pipelines(device, &src, &label, graph.render_state, false);
         }
         if let Some(m) = late_module {
             let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -3673,30 +3677,38 @@ impl FrameResources {
     /// шаблон mesh.wgsl (fs_gbuffer) сэмплирует fade_depth (mesh blend);
     /// SG-поверхности в prepass не попадают (CPU-бакеты), self-hit нет —
     /// fade для них работает как у deferred.
-    // Only generated surface shaders with no late-frame inputs qualify.
-    // Unknown/raw/free/forward shaders fail open (main pass owns depth).
+    /// Same generated vertex and alpha evaluation. Reflect actual entry-point
+    /// dependencies: resources written later in the frame are forbidden.
     fn build_early_surface_pipelines(
         &self,
         device: &Device,
         source: &str,
         label: &str,
         state: crate::shader_graph::SgRenderState,
+        forward: bool,
     ) -> Option<(RenderPipeline, RenderPipeline)> {
-        if !state.zwrite
-            || source.contains("#import \"csm_visibility.wgsl\"")
-            || source.contains("@group(1) @binding(5)")
-            || source.contains("@group(1) @binding(6)")
-            || source.contains("@group(1) @binding(24)")
-            || source.contains("@group(3)")
-            || source.matches("textureLoad(fade_depth").count() > 1
-        {
+        if !state.zwrite {
             return None;
         }
-        // Same VS, same alpha evaluation. Fade and stochastic surfaces are
-        // not stable occluders for this optional depth-only path.
-        let source = format!(
-            "{source}\n{}",
-            r#"
+        let source = if forward {
+            let signature = "@fragment\nfn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> ForwardFillOut {";
+            let (prefix, body) = source.split_once(signature)?;
+            let (alpha, _) = body.split_once("// gbuffer1 (Э2 v2): нормаль листвы")?;
+            format!("{prefix}@fragment\nfn fs_early_depth(in: VsOutForward, @builtin(front_facing) ff: bool) {{\n{alpha}\n{}", r#"
+    if (object.params6.z > 0.0 ||
+        (object.params6.y > 0.5 && object.params3.w > 0.0)) {
+        discard;
+    }
+}
+"#)
+        } else {
+            // Exclude fade surfaces; remove only the built-in fade lookup.
+            // Graph-authored late resource reads still fail reflection.
+            let source = source.replace(
+                "let coverage = sg_alpha * mesh_blend_fade(object, in.pos);",
+                "let coverage = sg_alpha;",
+            );
+            format!("{source}\n{}", r#"
 @fragment
 fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
     let surface = sg_surface(in, ff);
@@ -3706,24 +3718,40 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         discard;
     }
 }
-"#
-        );
-        if crate::shader_graph::validate_wgsl(&source).is_err() {
-            return None;
+"#)
+        };
+        let resolved = resolve_imports(&source);
+        let module_ir = naga::front::wgsl::parse_str(&resolved).ok()?;
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        ).validate(&module_ir).ok()?;
+        let geometry_group = if forward { 2 } else { 1 };
+        for (index, entry) in module_ir.entry_points.iter().enumerate() {
+            if !matches!(entry.name.as_str(), "vs_mesh" | "vs_mesh_skinned" | "fs_early_depth") {
+                continue;
+            }
+            let used = info.get_entry_point(index);
+            for (handle, global) in module_ir.global_variables.iter() {
+                if used[handle].is_empty() { continue; }
+                let Some(binding) = global.binding.as_ref() else { continue; };
+                let safe = (binding.group == 0 && binding.binding <= 7)
+                    || (binding.group == geometry_group
+                        && matches!(binding.binding, 0..=3 | 8..=23 | 25 | 30));
+                if !safe { return None; }
+            }
         }
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some(label),
-            source: ShaderSource::Wgsl(resolve_imports(&source).into()),
+            source: ShaderSource::Wgsl(resolved.into()),
         });
-        let layout = pipeline_layout(
-            device,
-            &[
-                Some(&self.bgl_frame),
-                Some(&self.bgl_geometry_sg),
-                Some(&self.bgl_fade),
-            ],
-        );
+        let groups = if forward {
+            [Some(&self.bgl_frame), Some(&self.bgl_forward_light), Some(&self.bgl_geometry_sg)]
+        } else {
+            [Some(&self.bgl_frame), Some(&self.bgl_geometry_sg), Some(&self.bgl_fade)]
+        };
+        let layout = pipeline_layout(device, &groups);
         let static_buffers = [Some(vertex_layout())];
         let skinned_buffers = [Some(vertex_layout()), Some(skin_layout())];
         let make = |entry: &str, skinned: bool| {
@@ -4005,6 +4033,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             bias: Default::default(),
         };
         crate::resources::SurfaceForwardPipes {
+            early_depth: None,
             fill: mk(
                 fill_module,
                 &fill_layout,
@@ -4082,7 +4111,11 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         let pipes = self.build_forward_sg_pipes(device, &lit_module, &fill_module, label, state);
         match captured_validation_error(device, guard) {
             Some(_) => None,
-            None => Some(pipes),
+            None => {
+                let mut pipes = pipes;
+                pipes.early_depth = self.build_early_surface_pipelines(device, &fill_src, label, state, true);
+                Some(pipes)
+            },
         }
     }
 
@@ -4132,7 +4165,11 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         );
         match captured_validation_error(device, guard) {
             Some(_) => None,
-            None => Some(pipes),
+            None => {
+                let mut pipes = pipes;
+                pipes.early_depth = self.build_early_surface_pipelines(device, &fill_src, label, graph.render_state, true);
+                Some(pipes)
+            },
         }
     }
 

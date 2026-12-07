@@ -308,11 +308,13 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
             )
         {
             let default_section = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
-            let sg_depth = if !default_section && early && !is_forward {
-                ctx.resources
-                    .surface_variant(gd.variant)
-                    .early_depth
-                    .as_ref()
+            let sg_depth = if !default_section && early {
+                let variant = ctx.resources.surface_variant(gd.variant);
+                if is_forward {
+                    variant.forward.as_ref().and_then(|p| p.early_depth.as_ref())
+                } else {
+                    variant.early_depth.as_ref()
+                }
             } else {
                 None
             };
@@ -357,15 +359,14 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
                 }
             }
             if sg_depth.is_some() {
-                pass.set_bind_group(
-                    1,
-                    ctx.resources.geometry_sg(),
-                    &[
-                        ctx.resources.camera_graph_offset(gd.byte_offset, late),
-                        gd.params_offset,
-                    ],
-                );
-                pass.set_bind_group(2, ctx.resources.fade_group(), &[]);
+                let offsets = [ctx.resources.camera_graph_offset(gd.byte_offset, late), gd.params_offset];
+                if is_forward {
+                    pass.set_bind_group(1, ctx.resources.fwd_light_group((ctx.frame_index % 2) as u32), &[]);
+                    pass.set_bind_group(2, ctx.resources.geometry_sg(), &offsets);
+                } else {
+                    pass.set_bind_group(1, ctx.resources.geometry_sg(), &offsets);
+                    pass.set_bind_group(2, ctx.resources.fade_group(), &[]);
+                }
             } else {
                 pass.set_bind_group(
                     1,
