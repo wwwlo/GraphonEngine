@@ -11,8 +11,8 @@ pub fn run(ctx: &mut FrameContext) {
     let (w, h) = ctx.target_size;
 
     // Graphics prefix: read the opaque depth, not the merged glass depth.
-    if ctx.snapshot.occlusion.enabled {
-        ctx.resources.rt.occlusion_hiz.run(ctx.encoder);
+    if ctx.snapshot.occlusion.active(ctx.snapshot.instances.len()) {
+        build_occlusion_hiz(ctx, "history MAX Hi-Z");
     }
 
     // Сид: главная глубина (texture_depth_2d) → уровень 0.
@@ -48,4 +48,13 @@ pub fn run(ctx: &mut FrameContext) {
         );
         pass.dispatch_workgroups(lw.div_ceil(8), lh.div_ceil(8), 1);
     }
+}
+
+/// Reuse the hierarchy in place after early classification has consumed history.
+pub(crate) fn build_occlusion_hiz(ctx: &mut FrameContext, label: &str) {
+    let levels = ctx.resources.rt.occlusion_hiz.levels();
+    let stamps = (0..levels)
+        .map(|level| ctx.gpu_stamp_compute(format!("{label} mip {level}")))
+        .collect();
+    ctx.resources.rt.occlusion_hiz.run(ctx.encoder, stamps);
 }

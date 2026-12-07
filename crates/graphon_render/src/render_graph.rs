@@ -956,6 +956,7 @@ fn build_topology() -> Topology {
         EdgeKind::SameFrame,
     );
     w(&mut topo, "depth_prepass", "depth");
+    w(&mut topo, "depth_prepass", "occlusion_hiz");
     // Mesh blend: копия prepass-глубины (без fade-инстансов) → depth_fade;
     // gbuffer сэмплирует её как scene-z для depth-fade (см. fade_depth_copy).
     r(&mut topo, "fade_depth_copy", "depth", EdgeKind::SameFrame);

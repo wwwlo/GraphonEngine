@@ -336,6 +336,7 @@ impl SaoSettings {
 /// в точности как до фичи (как SSAO: default = прежнее поведение).
 /// Сериализуется в .ges напрямую (как SsaoSettings).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct OcclusionSettings {
     pub enabled: bool,
     /// Сколько кадров подряд инстанс должен быть в окклюзии, чтобы его
@@ -347,6 +348,14 @@ pub struct OcclusionSettings {
     /// Сдвиг выбора mip пирамиды (−2..2): плюс — крупнее мип, дальше
     /// смотрим (консервативнее), минус — мельче (агрессивнее).
     pub mip_bias: f32,
+    /// Opt-in current-frame depth and MAX hierarchy, ready for late recovery.
+    pub early_prepass: bool,
+    /// Maximum covered Hi-Z cells per candidate; coarsen conservatively.
+    pub max_hiz_cells: u32,
+    /// Bypass history on small scenes to avoid unnecessary Hi-Z work.
+    pub min_instances: u32,
+    /// Periodic asynchronous classification/overflow counters.
+    pub diagnostics: bool,
 }
 
 impl Default for OcclusionSettings {
@@ -356,11 +365,19 @@ impl Default for OcclusionSettings {
             frames: 2,
             margin: 0.002,
             mip_bias: 0.0,
+            early_prepass: false,
+            max_hiz_cells: 64,
+            min_instances: 0,
+            diagnostics: true,
         }
     }
 }
 
 impl OcclusionSettings {
+    pub fn active(&self, instances: usize) -> bool {
+        self.enabled && instances >= self.min_instances as usize
+    }
+
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }

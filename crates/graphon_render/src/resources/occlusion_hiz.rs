@@ -118,14 +118,23 @@ impl OcclusionHiZ {
         }
     }
 
-    pub(crate) fn run(&self, encoder: &mut wgpu::CommandEncoder) {
+    pub(crate) fn levels(&self) -> usize {
+        self.down_groups.len() + 1
+    }
+
+    pub(crate) fn run(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        stamps: Vec<Option<wgpu::ComputePassTimestampWrites<'_>>>,
+    ) {
+        let mut stamps = stamps.into_iter();
         for (level, group) in std::iter::once(&self.seed_group)
             .chain(self.down_groups.iter())
             .enumerate()
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("occlusion MAX Hi-Z mip"),
-                timestamp_writes: None,
+                timestamp_writes: stamps.next().flatten(),
             });
             pass.set_pipeline(if level == 0 { &self.seed } else { &self.down });
             pass.set_bind_group(0, group, &[]);

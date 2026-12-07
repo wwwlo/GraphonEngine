@@ -33,3 +33,22 @@ Camera cuts reuse the directional SH thresholds (5 m or 60 degrees) and
 clip-plane changes invalidate temporal testing. Skinned instances bypass the
 previous-depth test. The smoke test reads actual GPU phase lists to check
 partitioning, uniqueness and indirect dispatch size.
+
+## Stages 5 and 9 (incremental)
+
+Opt-in Early Depth + Current Hi-Z extends the existing depth prepass to
+standard forward opaque and default sectioned draws. Compatible generated
+Deferred Surface graphs use their own vertex and alpha evaluation in a
+separate depth-only pipeline. Raw/free, forward SG, non-depth-writing and
+late-resource-dependent graphs are deliberately excluded; stochastic SG and
+fade coverage do not write early depth. Graph draws still use CPU buckets.
+The MAX hierarchy is rebuilt in place after history is consumed, then again
+from final depth for next frame. The late consumer is not enabled yet.
+
+World GPU Occlusion Culling settings preserve existing scene defaults;
+new settings are serde-defaulted. GPU cell budget coarsens the conservative
+MAX test; minimum instance threshold skips history on small scenes. Empty
+standard draw buckets skip prepass calls. GPU profiler labels identify current
+and history MAX mips. Optional async console stats report early, candidates,
+frustum and overflow. No native async queue or GPU-time adaptive switching
+is enabled before late integration and measured A/B validation.

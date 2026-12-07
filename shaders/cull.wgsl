@@ -102,16 +102,26 @@ fn occlusion_culled(center: vec3f, radius: f32) -> bool {
     let dims0 = textureDimensions(hi_z, 0);
     let extent = (rect.max_uv - rect.min_uv) * vec2f(dims0);
     let size_px = max(max(extent.x, extent.y), 1.0);
-    let mip = u32(clamp(
+    var mip = u32(clamp(
         floor(log2(size_px)) + clamp(occl_params.settings.w, -2.0, 2.0),
         0.0, f32(textureNumLevels(hi_z) - 1u),
     ));
     // Expand by a pixel to cover rasterization/rounding at rectangle edges.
     let p0 = vec2u(max(floor(rect.min_uv * vec2f(dims0)) - vec2f(1.0), vec2f(0.0)));
     let p1 = vec2u(min(ceil(rect.max_uv * vec2f(dims0)) + vec2f(1.0), vec2f(dims0 - vec2u(1u))));
-    let dims = textureDimensions(hi_z, mip);
-    let t0 = min(p0 >> vec2u(mip), dims - vec2u(1u));
-    let t1 = min(p1 >> vec2u(mip), dims - vec2u(1u));
+    var dims = textureDimensions(hi_z, mip);
+    var t0 = min(p0 >> vec2u(mip), dims - vec2u(1u));
+    var t1 = min(p1 >> vec2u(mip), dims - vec2u(1u));
+    let budget = u32(clamp(occl_params.prev_cam_pos.w, 1.0, 256.0));
+    // Coarser MAX cells can only make the test less aggressive.
+    loop {
+        let span = t1 - t0 + vec2u(1u);
+        if (span.x * span.y <= budget || mip + 1u >= textureNumLevels(hi_z)) { break; }
+        mip += 1u;
+        dims = textureDimensions(hi_z, mip);
+        t0 = min(p0 >> vec2u(mip), dims - vec2u(1u));
+        t1 = min(p1 >> vec2u(mip), dims - vec2u(1u));
+    }
     let zt = rect.z_front - max(occl_params.settings.z, 0.0);
     for (var y = t0.y; y <= t1.y; y += 1u) {
         for (var x = t0.x; x <= t1.x; x += 1u) {
@@ -180,6 +190,7 @@ fn record_visibility(i: u32, phase: u32, capacity: u32, state: u32) {
     atomicStore(&cull[phase + PHASE_HEADER + 2u * capacity + i], state);
     atomicStore(&occl_counters[i * 4u + 2u], state);
     if (state == EARLY_VISIBLE) {
+        atomicAdd(&occl_stats[2], 1u);
         let slot = atomicAdd(&cull[phase], 1u);
         if (slot < capacity) {
             atomicStore(&cull[phase + PHASE_HEADER + slot], i);
@@ -191,6 +202,7 @@ fn record_visibility(i: u32, phase: u32, capacity: u32, state: u32) {
             atomicMax(&cull[phase + 4u], slot / 64u + 1u);
         }
     } else {
+        atomicAdd(&occl_stats[3], 1u);
         atomicAdd(&cull[phase + 3u], 1u);
     }
 }

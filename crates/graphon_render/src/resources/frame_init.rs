@@ -1383,6 +1383,7 @@ impl FrameResources {
             shadow_sg_default_point_skinned_pipeline,
             frame_mesh_count: 0,
             frame_cull_offsets: Vec::new(),
+            frame_cull_counts: Vec::new(),
             frame_shadow_slots: Vec::new(),
             frame_shadow_total: 0,
             surface_variants: Vec::new(),

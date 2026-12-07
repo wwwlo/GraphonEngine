@@ -228,6 +228,7 @@ fn main() {
     world.occlusion = OcclusionSettings {
         enabled: true,
         frames: 1,
+        early_prepass: true,
         ..OcclusionSettings::default()
     };
     let mut stats_0 = Vec::new();

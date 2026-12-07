@@ -2904,6 +2904,9 @@ impl FrameResources {
             shadow_module.as_ref(),
             graph.render_state,
         );
+        if graph.kind == SgKind::Surface && variant.error.is_none() {
+            variant.early_depth = self.build_early_surface_pipelines(device, &src, &label, graph.render_state);
+        }
         if let Some(m) = late_module {
             let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let pipes = self.build_late_sg_pipelines(device, &m, &label, graph.render_state);
@@ -3454,6 +3457,7 @@ impl FrameResources {
             error: Some(error),
             gbuffer: None,
             gbuffer_skinned: None,
+            early_depth: None,
             shadow: None,
             shadow_skinned: None,
             shadow_point: None,
@@ -3540,6 +3544,7 @@ impl FrameResources {
                     error: None,
                     gbuffer: Some(gbuffer),
                     gbuffer_skinned: Some(gbuffer_skinned),
+                    early_depth: None,
                     shadow: shadow_quad.0,
                     shadow_skinned: shadow_quad.1,
                     shadow_point: shadow_quad.2,
@@ -3567,6 +3572,7 @@ impl FrameResources {
                     error: None,
                     gbuffer: None,
                     gbuffer_skinned: None,
+                    early_depth: None,
                     shadow: None,
                     shadow_skinned: None,
                     shadow_point: None,
@@ -3591,6 +3597,7 @@ impl FrameResources {
                     error: None,
                     gbuffer: None,
                     gbuffer_skinned: None,
+                    early_depth: None,
                     shadow: None,
                     shadow_skinned: None,
                     shadow_point: None,
@@ -3615,6 +3622,7 @@ impl FrameResources {
                     error: None,
                     gbuffer: None,
                     gbuffer_skinned: None,
+                    early_depth: None,
                     shadow: None,
                     shadow_skinned: None,
                     shadow_point: None,
@@ -3639,6 +3647,7 @@ impl FrameResources {
                     error: None,
                     gbuffer: None,
                     gbuffer_skinned: None,
+                    early_depth: None,
                     shadow: None,
                     shadow_skinned: None,
                     shadow_point: None,
@@ -3663,6 +3672,90 @@ impl FrameResources {
     /// шаблон mesh.wgsl (fs_gbuffer) сэмплирует fade_depth (mesh blend);
     /// SG-поверхности в prepass не попадают (CPU-бакеты), self-hit нет —
     /// fade для них работает как у deferred.
+    // Only generated surface shaders with no late-frame inputs qualify.
+    // Unknown/raw/free/forward shaders fail open (main pass owns depth).
+    fn build_early_surface_pipelines(
+        &self,
+        device: &Device,
+        source: &str,
+        label: &str,
+        state: crate::shader_graph::SgRenderState,
+    ) -> Option<(RenderPipeline, RenderPipeline)> {
+        if !state.zwrite
+            || source.contains("#import \"csm_visibility.wgsl\"")
+            || source.contains("@group(1) @binding(5)")
+            || source.contains("@group(1) @binding(6)")
+            || source.contains("@group(1) @binding(24)")
+            || source.contains("@group(3)")
+            || source.matches("textureLoad(fade_depth").count() > 1
+        {
+            return None;
+        }
+        // Same VS, same alpha evaluation. Fade and stochastic surfaces are
+        // not stable occluders for this optional depth-only path.
+        let source = format!("{source}\n{}", r#"
+@fragment
+fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
+    let surface = sg_surface(in, ff);
+    let object = instances[in.obj];
+    if (object.params6.z > 0.0 ||
+        (object.params6.y > 0.5 && object.params3.w > 0.0)) {
+        discard;
+    }
+}
+"#);
+        if crate::shader_graph::validate_wgsl(&source).is_err() {
+            return None;
+        }
+        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some(label),
+            source: ShaderSource::Wgsl(resolve_imports(&source).into()),
+        });
+        let layout = pipeline_layout(device, &[
+            Some(&self.bgl_frame), Some(&self.bgl_geometry_sg), Some(&self.bgl_fade)
+        ]);
+        let static_buffers = [Some(vertex_layout())];
+        let skinned_buffers = [Some(vertex_layout()), Some(skin_layout())];
+        let make = |entry: &str, skinned: bool| device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("Shader Graph early depth"),
+            layout: Some(&layout),
+            vertex: VertexState {
+                module: &module,
+                entry_point: Some(entry),
+                buffers: if skinned { &skinned_buffers[..] } else { &static_buffers[..] },
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &module,
+                entry_point: Some("fs_early_depth"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState {
+                cull_mode: sg_cull_mode(state.cull),
+                ..Default::default()
+            },
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let pair = (make("vs_mesh", false), make("vs_mesh_skinned", true));
+        if let Some(error) = captured_validation_error(device, guard) {
+            log::warn!("early depth {label}: {error}");
+            None
+        } else {
+            Some(pair)
+        }
+    }
+
     pub(crate) fn build_surface_pipelines(
         &self,
         device: &Device,

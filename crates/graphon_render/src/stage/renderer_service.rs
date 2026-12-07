@@ -760,7 +760,7 @@ impl Renderer {
         device: &Device,
         queue: &Queue,
         start: bool,
-    ) -> Option<u32> {
+    ) -> Option<[u32; 4]> {
         let _ = device.poll(wgpu::PollType::Poll);
         if let Some((_, done)) = &self.occl_stats_inflight {
             let state = done.load(std::sync::atomic::Ordering::Acquire);
@@ -768,7 +768,9 @@ impl Renderer {
                 let (staging, _) = self.occl_stats_inflight.take().expect("inflight");
                 if state == 1 {
                     let data = staging.slice(..).get_mapped_range().ok()?;
-                    return Some(u32::from_le_bytes([data[0], data[1], data[2], data[3]]));
+                    return Some(std::array::from_fn(|i| {
+                        u32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().expect("stat word"))
+                    }));
                 }
                 log::warn!("readback статистики окклюзии отменён после ошибки map");
                 return None;
@@ -777,12 +779,12 @@ impl Renderer {
         if start && self.occl_stats_inflight.is_none() {
             let staging = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("occlusion stats readback"),
-                size: 4,
+                size: 16,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
             let mut encoder = device.create_command_encoder(&Default::default());
-            encoder.copy_buffer_to_buffer(self.resources.occl_stats_buffer(), 0, &staging, 0, 4);
+            encoder.copy_buffer_to_buffer(self.resources.occl_stats_buffer(), 0, &staging, 0, 16);
             queue.submit([encoder.finish()]);
             let done = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
             let done_cb = std::sync::Arc::clone(&done);
@@ -2009,7 +2011,7 @@ impl Renderer {
         self.prev_camera_fwd = Some((-snapshot.camera.view.z_axis.truncate()).normalize());
         // Стадия depth_pyramid в этом кадре обновит пирамиду —
         // со следующего кадра окклюзионный тест cs_cull ей может пользоваться.
-        self.pyramid_valid = snapshot.occlusion.enabled;
+        self.pyramid_valid = snapshot.occlusion.active(snapshot.instances.len());
         if !csm.is_empty() {
             // Хвост под текущий максимум (4): тайлы сверх числа каскадов не
             // рисуются, репроекция туда не попадает (cascade_index клампит).

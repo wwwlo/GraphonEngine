@@ -131,9 +131,16 @@ pub fn gbuffer_formats(mode: NormalsMode) -> [TextureFormat; 3] {
 pub(crate) fn prepass_active(ctx: &FrameContext) -> bool {
     let shadow_depth = crate::passes::particles::shadow_depth_fade_required(ctx);
     shadow_depth
-        || ((ctx.snapshot.z_prepass_enabled || ctx.snapshot.has_fade)
+        || ((ctx.snapshot.z_prepass_enabled || ctx.snapshot.has_fade || early_prepass_active(ctx))
             && ctx.snapshot.has_opaque
             && !override_mode(ctx.snapshot.debug_view.mode()))
+}
+
+fn early_prepass_active(ctx: &FrameContext) -> bool {
+    ctx.snapshot.occlusion.early_prepass
+        && ctx.snapshot.occlusion.active(ctx.snapshot.instances.len())
+        && ctx.snapshot.has_opaque
+        && !override_mode(ctx.snapshot.debug_view.mode())
 }
 
 /// Нужна ли копия main-camera depth в rt.depth_fade. Помимо mesh fade её
@@ -153,6 +160,7 @@ pub(crate) fn fade_copy_active(ctx: &FrameContext) -> bool {
 /// gbuffer-пасса.
 pub fn run_depth_prepass(ctx: &mut FrameContext) {
     let shadow_depth_fade = crate::passes::particles::shadow_depth_fade_required(ctx);
+    let early = early_prepass_active(ctx);
     if !prepass_active(ctx) {
         ctx.note_skip("выкл тогглом / нет opaque / shadow DepthFade не нужен");
         return;
@@ -202,11 +210,20 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
             } else {
                 set_mesh_buffers(&mut pass, gpu, tess, l);
             }
-            pass.set_bind_group(1, geometry, &[ctx.resources.geometry(m, l).1]);
-            pass.draw_indexed_indirect(
-                ctx.resources.cull_buffer(),
-                ctx.resources.indirect_args_offset(m, l, CullRegion::Opaque),
-            );
+            if ctx.resources.cull_bucket_populated(m, l, CullRegion::Opaque) {
+                pass.set_bind_group(1, geometry, &[ctx.resources.geometry(m, l).1]);
+                pass.draw_indexed_indirect(
+                    ctx.resources.cull_buffer(),
+                    ctx.resources.indirect_args_offset(m, l, CullRegion::Opaque),
+                );
+            }
+            if early && ctx.resources.cull_bucket_populated(m, l, CullRegion::Forward) {
+                pass.set_bind_group(1, geometry, &[ctx.resources.forward_geometry_offset(m, l)]);
+                pass.draw_indexed_indirect(
+                    ctx.resources.cull_buffer(),
+                    ctx.resources.indirect_args_offset(m, l, CullRegion::Forward),
+                );
+            }
         }
     }
 
@@ -221,9 +238,19 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
     // нет — принятое ограничение, SG вне скоупа фичи). Гейт has_fade: без
     // fade-материалов копия не снимается и полный проход не нужен (prepass
     // остаётся дешёвым GPU-region-only).
-    if ctx.snapshot.has_fade || shadow_depth_fade {
-        for gd in ctx.resources.graph_draws() {
-            if gd.variant != resources::DEFAULT_PIPELINE_VARIANT {
+    if early || ctx.snapshot.has_fade || shadow_depth_fade {
+        // Forward uses a separate fill template; only default sections have
+        // a matching early pipeline. Unsupported variants stay in GBuffer.
+        for (gd, is_forward) in ctx.resources.graph_draws().iter().map(|gd| (gd, false)).chain(
+            ctx.resources.forward_graph_draws().iter().filter(|_| early).map(|gd| (gd, true)),
+        ) {
+            let default_section = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
+            let sg_depth = if !default_section && early && !is_forward {
+                ctx.resources.surface_variant(gd.variant).early_depth.as_ref()
+            } else {
+                None
+            };
+            if !default_section && sg_depth.is_none() {
                 continue;
             }
             let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
@@ -233,13 +260,13 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
                 .flatten();
             match (&gpu.skin_buffer, tess) {
                 (Some(skin), _) => {
-                    pass.set_pipeline(&ctx.resources.prepass_skinned_pipeline);
+                    pass.set_pipeline(sg_depth.map_or(&ctx.resources.prepass_skinned_pipeline, |p| &p.1));
                     pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
                     pass.set_vertex_buffer(1, skin.slice(..));
                     pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 }
                 (None, Some(st)) => {
-                    pass.set_pipeline(&ctx.resources.prepass_pipeline);
+                    pass.set_pipeline(sg_depth.map_or(&ctx.resources.prepass_pipeline, |p| &p.0));
                     let (vb, ib) = if st.stage2_active {
                         (
                             st.vertex_buffer2
@@ -256,18 +283,27 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
                     pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 }
                 (None, None) => {
-                    pass.set_pipeline(&ctx.resources.prepass_pipeline);
+                    pass.set_pipeline(sg_depth.map_or(&ctx.resources.prepass_pipeline, |p| &p.0));
                     pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
                     pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 }
             }
-            pass.set_bind_group(1, geometry, &[gd.byte_offset]);
+            if sg_depth.is_some() {
+                pass.set_bind_group(1, ctx.resources.geometry_sg(), &[gd.byte_offset, gd.params_offset]);
+                pass.set_bind_group(2, ctx.resources.fade_group(), &[]);
+            } else {
+                pass.set_bind_group(1, geometry, &[gd.byte_offset]);
+            }
             pass.draw_indexed(
                 gd.first_index..gd.first_index + gd.index_count,
                 0,
                 0..gd.count,
             );
         }
+    }
+    drop(pass);
+    if early {
+        super::depth_pyramid::build_occlusion_hiz(ctx, "current MAX Hi-Z");
     }
 }
 
