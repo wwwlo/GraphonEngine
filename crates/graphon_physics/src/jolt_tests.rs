@@ -152,6 +152,27 @@ fn jolt_shape_cast_sphere_hits_thin_triangle_mesh() {
     assert!(normal.dot(Vec3::X) > 0.9, "normal: {normal:?}");
 }
 
+#[test]
+fn jolt_joint_island_can_sleep_and_wake_atomically() {
+    let mut world = ReplayWorld::new(Vec3::ZERO);
+    let params = dyn_params(ColliderKind::Box);
+    world.add_body(1, &params, Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)));
+    world.add_body(2, &params, Mat4::from_translation(Vec3::new(1.0, 3.0, 0.0)));
+    assert!(world.add_joint(1, 2, JointKind::Fixed, Vec3::X * 0.5, -Vec3::X * 0.5));
+    world.step(DT);
+    assert!(!world.sleep_body(1), "partial ragdoll sleep is forbidden");
+    assert!(world.sleep_island(1));
+    assert!(world.is_sleeping(1) && world.is_sleeping(2));
+    world.step(DT);
+    assert!(world.wake_island(2));
+    assert!(!world.is_sleeping(1) && !world.is_sleeping(2));
+    world.step(DT);
+    let bytes = crate::replay::encode_replay(world.ops());
+    let restored = crate::replay::decode_replay(&bytes).unwrap();
+    assert_eq!(restored, world.ops());
+    assert_eq!(crate::replay::replay(&restored).unwrap(), 3);
+}
+
 /// raycast_hits_floor
 #[test]
 fn jolt_raycast_hits_floor() {
