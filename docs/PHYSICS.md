@@ -459,9 +459,13 @@ surface из COLS/Compound недоступен; выбор submesh/vertex paint
 `crates/graphon_jolt/src/world/step.rs:470`; горячий `step` их не читает,
 `crates/graphon_jolt/src/stats.rs:1`). `state_hash()` — FNV-1a по живым телам
 (`crates/graphon_jolt/src/world/step.rs:1141`). Детерминированные сцены без rand:
-`box_stack`, `ragdoll_row`, `parkour_track` (`crates/graphon_jolt/src/scenes.rs:60`,
-`:203`, `:308`); бенч — `cargo run -p graphon_jolt --example bench
-[--json|--save-baseline|--check]`, базлайн с ключом `scene/threads/host`
+`box_stack`, `ragdoll_row`, `parkour_track`; расширенная
+стресс-подборка `hull_stress`, `compound_stress`, `dynamic_mesh_stress`,
+`joint_chain`, `ragdoll_64`, `character_crowd` (включается `--stress`).
+В каждом тесте ST/MT состояние воспроизводится из одного
+`PhysicsSnapshot` и сравнивается по хэшу. Бенч —
+`cargo run -p graphon_jolt --example bench -- [--json|--save-baseline|--check|--stress]`,
+базлайн с ключом `scene/threads/host`
 (`crates/graphon_jolt/examples/bench.rs:1`).
 
 | Что покрыто | Где |
@@ -478,6 +482,7 @@ cargo test -p graphon_jolt --lib capsule      # фильтр по подстро
 cargo test -p graphon_physics --lib replay
 cargo run -p graphon_physics --example replay -- artifacts/replay/last.grpl
 cargo run -p graphon_jolt --example bench
+cargo run --release -p graphon_jolt --example bench -- --stress --json
 ```
 
 ## Ограничения и открытые места
