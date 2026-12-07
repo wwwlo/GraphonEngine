@@ -7,10 +7,18 @@ use crate::registry::{BgNodeAccess, BgNodeCategory, BgNodeDef};
 use glam::Vec3;
 use std::sync::Arc;
 
-const READ: BgNodeAccess = BgNodeAccess { reads_world: true, ..BgNodeAccess::MAIN_THREAD };
-const WRITE: BgNodeAccess = BgNodeAccess { writes_world: true, ..BgNodeAccess::MAIN_THREAD };
+const READ: BgNodeAccess = BgNodeAccess {
+    reads_world: true,
+    ..BgNodeAccess::MAIN_THREAD
+};
+const WRITE: BgNodeAccess = BgNodeAccess {
+    writes_world: true,
+    ..BgNodeAccess::MAIN_THREAD
+};
 
-fn vector(v: [f32; 3]) -> Vec3 { Vec3::from_array(v) }
+fn vector(v: [f32; 3]) -> Vec3 {
+    Vec3::from_array(v)
+}
 
 const STATE_IN: &[BgPort] = &[data_in("тело (0 = себя)", BgValue::Entity(0))];
 const STATE_OUT: &[BgPort] = &[
@@ -23,12 +31,24 @@ const STATE_OUT: &[BgPort] = &[
 
 pub struct PhysicsBodyState;
 impl BgNodeDef for PhysicsBodyState {
-    fn kind_id(&self) -> &'static str { "physics-body-state" }
-    fn title(&self) -> &'static str { "Физика: состояние тела" }
-    fn category(&self) -> BgNodeCategory { BgNodeCategory::Data }
-    fn access(&self) -> BgNodeAccess { READ }
-    fn inputs(&self) -> &'static [BgPort] { STATE_IN }
-    fn outputs(&self) -> &'static [BgPort] { STATE_OUT }
+    fn kind_id(&self) -> &'static str {
+        "physics-body-state"
+    }
+    fn title(&self) -> &'static str {
+        "Физика: состояние тела"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn access(&self) -> BgNodeAccess {
+        READ
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        STATE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        STATE_OUT
+    }
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         let target = own_or(cx.self_id, cx.eval_in_entity(0));
         let state = cx.host.physics_body_state(target);
@@ -53,18 +73,32 @@ const POINT_OUT: &[BgPort] = &[
 ];
 pub struct PhysicsPointVelocity;
 impl BgNodeDef for PhysicsPointVelocity {
-    fn kind_id(&self) -> &'static str { "physics-point-velocity" }
-    fn title(&self) -> &'static str { "Физика: скорость в точке" }
-    fn category(&self) -> BgNodeCategory { BgNodeCategory::Data }
-    fn access(&self) -> BgNodeAccess { READ }
-    fn inputs(&self) -> &'static [BgPort] { POINT_IN }
-    fn outputs(&self) -> &'static [BgPort] { POINT_OUT }
+    fn kind_id(&self) -> &'static str {
+        "physics-point-velocity"
+    }
+    fn title(&self) -> &'static str {
+        "Физика: скорость в точке"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn access(&self) -> BgNodeAccess {
+        READ
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        POINT_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        POINT_OUT
+    }
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         let target = own_or(cx.self_id, cx.eval_in_entity(0));
         let point = vector(cx.eval_in_vec3(1));
         let velocity = if point.is_finite() {
             cx.host.physics_velocity_at_point(target, point)
-        } else { None };
+        } else {
+            None
+        };
         Some(match port {
             0 => BgValue::Vec3(velocity.unwrap_or(Vec3::ZERO).to_array()),
             1 => BgValue::Bool(velocity.is_some()),
@@ -83,12 +117,24 @@ macro_rules! vector_action {
     ($name:ident, $kind:literal, $title:literal, $method:ident) => {
         pub struct $name;
         impl BgNodeDef for $name {
-            fn kind_id(&self) -> &'static str { $kind }
-            fn title(&self) -> &'static str { $title }
-            fn category(&self) -> BgNodeCategory { BgNodeCategory::Actions }
-            fn access(&self) -> BgNodeAccess { WRITE }
-            fn inputs(&self) -> &'static [BgPort] { VECTOR_IN }
-            fn outputs(&self) -> &'static [BgPort] { WRITE_OUT }
+            fn kind_id(&self) -> &'static str {
+                $kind
+            }
+            fn title(&self) -> &'static str {
+                $title
+            }
+            fn category(&self) -> BgNodeCategory {
+                BgNodeCategory::Actions
+            }
+            fn access(&self) -> BgNodeAccess {
+                WRITE
+            }
+            fn inputs(&self) -> &'static [BgPort] {
+                VECTOR_IN
+            }
+            fn outputs(&self) -> &'static [BgPort] {
+                WRITE_OUT
+            }
             fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
                 let v = vector(cx.eval_in_vec3(1));
                 let target = own_or(cx.self_id, cx.eval_in_entity(2));
@@ -102,9 +148,24 @@ macro_rules! vector_action {
         }
     };
 }
-vector_action!(PhysicsApplyForce, "physics-apply-force", "Физика: сила", physics_apply_force);
-vector_action!(PhysicsApplyTorque, "physics-apply-torque", "Физика: момент", physics_apply_torque);
-vector_action!(PhysicsApplyImpulse, "physics-apply-impulse", "Физика: импульс", physics_apply_impulse);
+vector_action!(
+    PhysicsApplyForce,
+    "physics-apply-force",
+    "Физика: сила",
+    physics_apply_force
+);
+vector_action!(
+    PhysicsApplyTorque,
+    "physics-apply-torque",
+    "Физика: момент",
+    physics_apply_torque
+);
+vector_action!(
+    PhysicsApplyImpulse,
+    "physics-apply-impulse",
+    "Физика: импульс",
+    physics_apply_impulse
+);
 
 const FORCE_POINT_IN: &[BgPort] = &[
     EXEC_IN,
@@ -114,17 +175,30 @@ const FORCE_POINT_IN: &[BgPort] = &[
 ];
 pub struct PhysicsForceAtPoint;
 impl BgNodeDef for PhysicsForceAtPoint {
-    fn kind_id(&self) -> &'static str { "physics-force-at-point" }
-    fn title(&self) -> &'static str { "Физика: сила в точке" }
-    fn category(&self) -> BgNodeCategory { BgNodeCategory::Actions }
-    fn access(&self) -> BgNodeAccess { WRITE }
-    fn inputs(&self) -> &'static [BgPort] { FORCE_POINT_IN }
-    fn outputs(&self) -> &'static [BgPort] { WRITE_OUT }
+    fn kind_id(&self) -> &'static str {
+        "physics-force-at-point"
+    }
+    fn title(&self) -> &'static str {
+        "Физика: сила в точке"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Actions
+    }
+    fn access(&self) -> BgNodeAccess {
+        WRITE
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        FORCE_POINT_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        WRITE_OUT
+    }
     fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
         let force = vector(cx.eval_in_vec3(1));
         let point = vector(cx.eval_in_vec3(2));
         let target = own_or(cx.self_id, cx.eval_in_entity(3));
-        let applied = force.is_finite() && point.is_finite()
+        let applied = force.is_finite()
+            && point.is_finite()
             && cx.host.physics_apply_force_at_point(target, force, point);
         cx.set_payload(applied);
         cx.next();
@@ -152,23 +226,46 @@ const RAY_OUT: &[BgPort] = &[
 ];
 pub struct PhysicsRaycast;
 impl BgNodeDef for PhysicsRaycast {
-    fn kind_id(&self) -> &'static str { "physics-raycast" }
-    fn title(&self) -> &'static str { "Физика: луч по слоям" }
-    fn category(&self) -> BgNodeCategory { BgNodeCategory::Actions }
-    fn access(&self) -> BgNodeAccess { READ }
-    fn inputs(&self) -> &'static [BgPort] { RAY_IN }
-    fn outputs(&self) -> &'static [BgPort] { RAY_OUT }
+    fn kind_id(&self) -> &'static str {
+        "physics-raycast"
+    }
+    fn title(&self) -> &'static str {
+        "Физика: луч по слоям"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Actions
+    }
+    fn access(&self) -> BgNodeAccess {
+        READ
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        RAY_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        RAY_OUT
+    }
     fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
         let origin = vector(cx.eval_in_vec3(1));
         let dir = vector(cx.eval_in_vec3(2));
         let max_dist = cx.eval_in_f32(3);
         let mask = cx.eval_in_f32(4);
         let exclude = own_or(cx.self_id, cx.eval_in_entity(5));
-        let hit = if origin.is_finite() && dir.is_finite()
-            && max_dist.is_finite() && max_dist > 0.0 && mask.is_finite() {
-            cx.host.physics_raycast(origin, dir, max_dist,
-                mask.clamp(0.0, 65535.0) as u16, exclude)
-        } else { None };
+        let hit = if origin.is_finite()
+            && dir.is_finite()
+            && max_dist.is_finite()
+            && max_dist > 0.0
+            && mask.is_finite()
+        {
+            cx.host.physics_raycast(
+                origin,
+                dir,
+                max_dist,
+                mask.clamp(0.0, 65535.0) as u16,
+                exclude,
+            )
+        } else {
+            None
+        };
         cx.set_payload::<Option<BgRayHit>>(hit);
         cx.next();
     }

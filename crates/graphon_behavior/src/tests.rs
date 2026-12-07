@@ -1307,7 +1307,9 @@ fn move_character_without_push_pin_preserves_zero_force() {
     let mut rt = BgRuntime::from_graph(&plan.graph);
     tick_fake(&mut host, 0.0, &IDLE, &plan, &mut rt);
     assert_eq!(
-        host.last_character_settings.expect("character settings").push_force,
+        host.last_character_settings
+            .expect("character settings")
+            .push_force,
         0.0,
     );
 }
@@ -1402,19 +1404,29 @@ fn prephysics_is_fixed_and_physics_nodes_are_serial() {
     assert_eq!(pre.schedule, BgSchedule::FixedPre);
     let registry = crate::core_registry();
     for kind in [
-        "physics-body-state", "physics-point-velocity", "physics-apply-force",
-        "physics-apply-torque", "physics-apply-impulse",
-        "physics-force-at-point", "physics-raycast"
+        "physics-body-state",
+        "physics-point-velocity",
+        "physics-apply-force",
+        "physics-apply-torque",
+        "physics-apply-impulse",
+        "physics-force-at-point",
+        "physics-raycast",
     ] {
         let def = registry.get(kind).expect("physics def registered");
-        assert!(def.access().main_thread_only, "{kind} must not use a worker snapshot");
+        assert!(
+            def.access().main_thread_only,
+            "{kind} must not use a worker snapshot"
+        );
     }
     let mut mixed = BehaviorGraph::new("смешанный fixed");
     mixed.nodes = vec![
         n(1, "on-pre-physics", 0.0, 0.0, &[]),
         n(2, "on-fixed-update", 200.0, 0.0, &[]),
     ];
-    assert!(matches!(compile_core(&mixed), Err(BgError::MixedUpdateSchedule { .. })));
+    assert!(matches!(
+        compile_core(&mixed),
+        Err(BgError::MixedUpdateSchedule { .. })
+    ));
 }
 
 #[test]

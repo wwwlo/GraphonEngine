@@ -38,11 +38,11 @@ mod tests;
 pub use compile::{BgError, BgPlan};
 pub use cx::{EvalCx, ExecCx};
 pub use host::{
-    BgCharacterMove, BgCharacterSettings, BgPhysicsBodyState, BgCommand, BgDetailedNavPath, BgDetailedNavPathResult,
+    BgCharacterMove, BgCharacterSettings, BgCommand, BgDetailedNavPath, BgDetailedNavPathResult,
     BgEvent, BgFrame, BgHost, BgInput, BgLocalHost, BgNavPathResult, BgOffMeshTraversal,
-    BgSlotClaim, BgSnapshotHost, BgWorldSnapshot, EV_ANIM, EV_COLLISION_START, EV_COLLISION_STOP,
-    EV_DAMAGE, EV_DEATH, EV_MACHINE_ANIM_EVENT, EV_MACHINE_FINISHED, EV_MACHINE_MARKER,
-    EV_UI_ANIM_EVENT, EV_UI_CHANGE, EV_UI_CLICK, EV_UI_HOVER,
+    BgPhysicsBodyState, BgSlotClaim, BgSnapshotHost, BgWorldSnapshot, EV_ANIM, EV_COLLISION_START,
+    EV_COLLISION_STOP, EV_DAMAGE, EV_DEATH, EV_MACHINE_ANIM_EVENT, EV_MACHINE_FINISHED,
+    EV_MACHINE_MARKER, EV_UI_ANIM_EVENT, EV_UI_CHANGE, EV_UI_CLICK, EV_UI_HOVER,
 };
 pub use model::{
     data_in, data_out, effective_tick_interval, exec_port, normalize_tick_interval, BehaviorGraph,
