@@ -555,6 +555,12 @@ impl PhysicsSystem {
             }
             let mut candidates = vec![(&body.shape, body.position, body.rotation)];
             while let Some((shape, pos, rot)) = candidates.pop() {
+                // Отсекаем невидимые для sweep дочерние формы до
+                // дорогостоящего GJK/BVH. Важно брать трансформированный
+                // локальный AABB: он консервативен при любом вращении.
+                if !shape.local_bounds().transformed(rot, pos).overlaps(&swept) {
+                    continue;
+                }
                 if let Shape::Compound { children } = shape {
                     for child in children.iter().rev() {
                         candidates.push((
