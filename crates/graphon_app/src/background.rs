@@ -12,6 +12,20 @@ use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 pub type TaskId = u64;
+
+/// Единый дефолт CPU-бюджета Behavior. Оставляет одно логическое ядро
+/// владельцу World/render thread; override нужен для A/B тестов.
+pub fn default_behavior_worker_count() -> usize {
+    if let Ok(value) = std::env::var("GRAPHON_BEHAVIOR_THREADS") {
+        if let Ok(count) = value.parse::<usize>() {
+            return count.clamp(1, 32);
+        }
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get().saturating_sub(1).clamp(1, 16))
+        .unwrap_or(1)
+}
+
 type TaskResult = Result<Box<dyn Any + Send>, TaskError>;
 type Work = Box<dyn FnOnce(CancelToken) -> Box<dyn Any + Send> + Send + 'static>;
 
