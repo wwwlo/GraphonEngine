@@ -587,7 +587,7 @@ pub(super) fn bgl_cull_compute_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Uniform,
                 has_dynamic_offset: false,
-                min_binding_size: BufferSize::new(32),
+                min_binding_size: BufferSize::new(48),
             },
             count: None,
         },
@@ -603,10 +603,9 @@ pub(super) fn bgl_cull_compute_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
-        // Гистерезис: 2 слова на инстанс — [id объекта, счётчик кадров в
-        // окклюзии]. Персистентен между кадрами; привязка счётчика к id не
-        // даёт протухшему счётчику ронять свежий объект в переиспользованном
-        // слоте пула.
+        // Persistent per-instance state:
+        // [object id, occlusion hysteresis, visibility, epoch, selected LOD].
+        // Object id prevents slot reuse from inheriting stale state.
         BindGroupLayoutEntry {
             binding: 4,
             visibility: wgpu::ShaderStages::COMPUTE,
