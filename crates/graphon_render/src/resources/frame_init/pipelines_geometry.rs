@@ -435,36 +435,37 @@ impl GeometryPipelines {
             multiview_mask: None,
             cache: None,
         });
-        let occlusion_prepass_skinned_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("conservative occlusion depth skinned"),
-            layout: Some(&pipeline_layout(
-                device,
-                &[Some(&bgl_frame), Some(&bgl_geometry)],
-            )),
-            vertex: VertexState {
-                module: &mesh_shader,
-                entry_point: Some("vs_mesh_skinned"),
-                buffers: &[Some(vertex_layout()), Some(skin_layout())],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(FragmentState {
-                module: &mesh_shader,
-                entry_point: Some("fs_occlusion_depth"),
-                targets: &[],
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: Some(DepthStencilState {
-                format: gbuffer_spec::DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let occlusion_prepass_skinned_pipeline =
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("conservative occlusion depth skinned"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_geometry)],
+                )),
+                vertex: VertexState {
+                    module: &mesh_shader,
+                    entry_point: Some("vs_mesh_skinned"),
+                    buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &mesh_shader,
+                    entry_point: Some("fs_occlusion_depth"),
+                    targets: &[],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
         // инстансы render_path=Forward рисуются здесь вторым проходом того же
         // gbuffer-пасса — глубина/velocity/mask обязаны лечь ДО shadow_march/
         // GTAO/TAA. Форматы таргетов те же (подпись пасса), write_mask пустой
