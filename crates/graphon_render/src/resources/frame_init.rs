@@ -2555,11 +2555,11 @@ impl FrameResources {
             mapped_at_creation: false,
         });
         // Окклюзионный куллинг (Hi-Z против пирамиды глубины кадра N−1).
-        // Persistent per-slot history: object hash, hysteresis, state, epoch.
-        // The shader rejects stale slots after reuse or skipped frames.
+        // Persistent per-slot history: object hash, hysteresis, state, epoch
+        // and the GPU-selected LOD. Keep this stride in sync with cull.wgsl.
         let occl_counters = device.create_buffer(&BufferDescriptor {
             label: Some("occlusion counters"),
-            size: MAX_INSTANCES as u64 * 4 * 4,
+            size: MAX_INSTANCES as u64 * 5 * 4,
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
