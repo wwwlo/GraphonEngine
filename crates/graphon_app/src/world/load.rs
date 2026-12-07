@@ -559,6 +559,14 @@ impl World {
             nav_requests: Default::default(),
             nav_queue: Default::default(),
             nav_ready: Default::default(),
+            nav_inflight: Default::default(),
+            nav_executor: crate::background::BackgroundExecutor::new(
+                std::thread::available_parallelism()
+                    .map(|n| n.get().saturating_sub(1).clamp(1, 8))
+                    .unwrap_or(1),
+                4096,
+            ),
+            nav_epoch: 1,
             nav_scratch: Default::default(),
             nav_path_budget: 4,
             nav_paths_processed: 0,
