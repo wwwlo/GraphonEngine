@@ -2520,6 +2520,36 @@ impl World {
         self.play_camera_render_models.clear();
     }
 
+    pub fn behavior_worker_count(&self) -> usize {
+        self.behavior_executor.worker_count()
+    }
+
+    /// Менять число persistent workers безопасно только вне Play: тогда
+    /// нет активной batch-группы и Drop старого executor не задерживает кадр.
+    pub fn set_behavior_worker_threads(&mut self, requested: usize) -> bool {
+        if self.playing {
+            return false;
+        }
+        let requested = if requested == 0 {
+            0
+        } else {
+            requested.clamp(1, 32)
+        };
+        let actual = if requested == 0 {
+            crate::background::default_behavior_worker_count()
+        } else {
+            requested
+        };
+        if self.behavior_worker_threads == requested
+            && self.behavior_executor.worker_count() == actual
+        {
+            return true;
+        }
+        self.behavior_executor = crate::background::BatchExecutor::new(actual);
+        self.behavior_worker_threads = requested;
+        true
+    }
+
     fn drain_nav_completions(&mut self) {
         // Применение готовых owned-результатов всегда выполняет поток-владелец
         // World. Старое поколение Play не имеет права менять новую сессию.
@@ -2563,6 +2593,44 @@ impl World {
         self.nav_ready
             .retain(|_, ready| ready.expires_at >= self.play_time_s);
         self.drain_nav_completions();
+
+        if !self.behavior_async_navigation {
+            let mut processed = 0usize;
+            while processed < self.nav_path_budget {
+                let Some(key) = self.nav_queue.pop_front() else {
+                    break;
+                };
+                let Some(request) = self.nav_requests.remove(&key) else {
+                    continue;
+                };
+                // Если запрос уже был отправлен до переключения режима,
+                // его async-ответ будет принят drain_nav_completions.
+                if self.nav_inflight.contains_key(&key) {
+                    continue;
+                }
+                let path = self.navmesh.clone().and_then(|nav| {
+                    let mut scratch = crate::nav::NavPathScratch::default();
+                    crate::nav::find_path_partial_detailed(
+                        &nav,
+                        request.from,
+                        request.to,
+                        &mut scratch,
+                    )
+                });
+                self.nav_ready.insert(
+                    key,
+                    crate::world::NavReady {
+                        to: request.to,
+                        path,
+                        expires_at: self.play_time_s + crate::world::NAV_READY_TTL,
+                        woke: false,
+                    },
+                );
+                processed += 1;
+                self.nav_paths_processed += 1;
+            }
+            return;
+        }
 
         let mut submitted = 0usize;
         while submitted < self.nav_path_budget {
