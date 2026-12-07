@@ -975,6 +975,62 @@ pub trait BgHost {
     fn quit_app_request(&mut self) {}
 }
 
+/// Host для явно LOCAL-планов на worker thread. Он не содержит ссылок на
+/// игровой World. Любой неожиданный вызов обязательной host-операции
+/// фиксируется как нарушение статического access-контракта.
+#[derive(Default)]
+pub struct BgLocalHost {
+    violation: std::cell::Cell<Option<&'static str>>,
+}
+
+impl BgLocalHost {
+    fn forbid(&self, op: &'static str) {
+        if self.violation.get().is_none() {
+            self.violation.set(Some(op));
+        }
+    }
+
+    pub fn violation(&self) -> Option<&'static str> {
+        self.violation.get()
+    }
+}
+
+impl BgHost for BgLocalHost {
+    fn post_event(&mut self, _ev: BgEvent) {
+        self.forbid("post_event");
+    }
+
+    fn entity_position(&self, _id: u64) -> Option<glam::Vec3> {
+        self.forbid("entity_position");
+        None
+    }
+
+    fn translate(&mut self, _id: u64, _delta: glam::Vec3) {
+        self.forbid("translate");
+    }
+
+    fn rotate_deg(&mut self, _id: u64, _delta_deg: glam::Vec3) {
+        self.forbid("rotate_deg");
+    }
+
+    fn set_enabled(&mut self, _id: u64, _on: bool) {
+        self.forbid("set_enabled");
+    }
+
+    fn set_position(&mut self, _id: u64, _pos: glam::Vec3) {
+        self.forbid("set_position");
+    }
+
+    fn camera_look_at(&mut self, _eye: glam::Vec3, _at: glam::Vec3) {
+        self.forbid("camera_look_at");
+    }
+
+    fn destroy_entity(&mut self, _id: u64) {
+        self.forbid("destroy_entity");
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
