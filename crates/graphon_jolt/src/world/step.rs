@@ -843,33 +843,42 @@ impl PhysicsSystem {
                     && b.ccd_active
             })
             .collect();
+        // Индексы constraints по островам строятся ОДИН раз за шаг.
+        // Ранее каждый остров выделял bool[bodies.len()] и повторно
+        // сканировал все contacts/joints, затем position pass делал
+        // тот же полный перебор на каждой итерации.
+        let mut island_contacts: Vec<Vec<usize>> = vec![Vec::new(); islands.len()];
+        let mut island_joints: Vec<Vec<usize>> = vec![Vec::new(); islands.len()];
+        if !mt_step {
+            for (i, c) in contacts.iter().enumerate() {
+                let a = self.bodies[c.body_a as usize].island;
+                let b = self.bodies[c.body_b as usize].island;
+                if a != u32::MAX {
+                    island_contacts[a as usize].push(i);
+                }
+                if b != u32::MAX && b != a {
+                    island_contacts[b as usize].push(i);
+                }
+            }
+            for (i, j) in self.joints.iter().enumerate() {
+                let a = self.bodies[j.body_a as usize].island;
+                let b = self.bodies[j.body_b as usize].island;
+                if a != u32::MAX {
+                    island_joints[a as usize].push(i);
+                }
+                if b != u32::MAX && b != a {
+                    island_joints[b as usize].push(i);
+                }
+            }
+        }
         if mt_step {
             self.solve_islands_parallel(&islands, &mut contacts, &ccd_seq, dt);
         } else {
-            for island in &islands {
-                // Спящий остров решать нечего: manifold'ов у него нет (пары
-                // «спит+спит» не строились), джойнты держит кэш warm starting.
+            for (k, island) in islands.iter().enumerate() {
                 if island.iter().all(|&i| self.bodies[i as usize].sleeping) {
                     continue;
                 }
-                let n = self.bodies.len();
-                let mut in_island = vec![false; n];
-                for &i in island {
-                    in_island[i as usize] = true;
-                }
-                let contact_idx: Vec<usize> = (0..contacts.len())
-                    .filter(|&i| {
-                        in_island[contacts[i].body_a as usize]
-                            || in_island[contacts[i].body_b as usize]
-                    })
-                    .collect();
-                let joint_idx: Vec<usize> = (0..self.joints.len())
-                    .filter(|&i| {
-                        in_island[self.joints[i].body_a as usize]
-                            || in_island[self.joints[i].body_b as usize]
-                    })
-                    .collect();
-                self.solve_island(&mut contacts, &contact_idx, &joint_idx, dt);
+                self.solve_island(&mut contacts, &island_contacts[k], &island_joints[k], dt);
             }
         }
         if let (Some(t0), Some(s)) = (t0, stats.as_mut()) {
@@ -1014,27 +1023,17 @@ impl PhysicsSystem {
         // MT-путь сделал его в чанках (после интеграции каждого острова —
         // перестановка законна: шаги независимы по островам).
         if !mt_step {
-            for island in &islands {
+            for (k, island) in islands.iter().enumerate() {
                 if island.iter().all(|&i| self.bodies[i as usize].sleeping) {
                     continue;
                 }
-                let n = self.bodies.len();
-                let mut in_island = vec![false; n];
-                for &i in island {
-                    in_island[i as usize] = true;
-                }
-                let island_joints: Vec<&JointData> = self
-                    .joints
-                    .iter()
-                    .filter(|j| in_island[j.body_a as usize] || in_island[j.body_b as usize])
-                    .collect();
+                let joints: Vec<&JointData> =
+                    island_joints[k].iter().map(|&i| &self.joints[i]).collect();
                 for _ in 0..POSITION_ITERATIONS {
-                    for c in contacts.iter_mut() {
-                        if in_island[c.body_a as usize] || in_island[c.body_b as usize] {
-                            solve_position_contacts(&mut self.bodies, c);
-                        }
+                    for &ci in &island_contacts[k] {
+                        solve_position_contacts(&mut self.bodies, &mut contacts[ci]);
                     }
-                    solve_position_joints(&mut self.bodies, &island_joints);
+                    solve_position_joints(&mut self.bodies, &joints);
                 }
             }
         }
