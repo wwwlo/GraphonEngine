@@ -147,7 +147,10 @@ fn read_hashed_coverage(
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("coverage poll");
     rx.recv().expect("map callback").expect("coverage map");
-    let mapped = readback.slice(..).get_mapped_range().expect("coverage data");
+    let mapped = readback
+        .slice(..)
+        .get_mapped_range()
+        .expect("coverage data");
     mapped
         .chunks_exact(row as usize)
         .flat_map(|line| line[..(width * 4) as usize].chunks_exact(4))
