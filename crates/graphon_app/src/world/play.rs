@@ -4,6 +4,7 @@
 //! (этап R4: механический вынос из world.rs без изменения логики)
 
 use super::*;
+use graphon_behavior::registry::BgWorldFields;
 
 /// Куда пишется поза камеры-сущности из скрипта (35b): активная камера
 /// Play живёт в play_cam (её пишет и fly-полёт, и camera-look-at) —
@@ -25,10 +26,26 @@ struct BgLocalJob {
     entity: u64,
     dt: f32,
     play_time: f32,
-    input: crate::input::InputState,
-    events: Vec<crate::behavior_graph::BgEvent>,
+    input: Arc<crate::input::InputState>,
+    events: Arc<[crate::behavior_graph::BgEvent]>,
     trace: bool,
     needs_snapshot: bool,
+}
+
+#[derive(Default)]
+struct BgLocalBatch {
+    jobs: Vec<BgLocalJob>,
+    read_fields: BgWorldFields,
+    write_fields: BgWorldFields,
+}
+
+impl BgLocalBatch {
+    fn push(&mut self, job: BgLocalJob) {
+        let access = job.entry.plan.access;
+        self.read_fields = self.read_fields.union(access.reads());
+        self.write_fields = self.write_fields.union(access.writes());
+        self.jobs.push(job);
+    }
 }
 
 struct BgLocalJobResult {
@@ -58,8 +75,8 @@ impl BgLocalJob {
             dt,
             play_time,
             root_plan_uid: plan.plan_uid,
-            input: &input,
-            events: &events,
+            input: input.as_ref(),
+            events: events.as_ref(),
             trace,
             // Breakpoints всегда оставляют граф на serial path.
             debug: None,
@@ -2084,109 +2101,148 @@ impl World {
                 BgCommand::AddTag { id, tag } => BgHost::add_tag(self, id, &tag),
                 BgCommand::RemoveTag { id, tag } => BgHost::remove_tag(self, id, &tag),
                 BgCommand::DestroyEntity { id } => BgHost::destroy_entity(self, id),
+                BgCommand::PlayAnim { id, clip, layer, fade } => {
+                    BgHost::play_anim(self, id, &clip, layer, fade);
+                }
+                BgCommand::StopAnim { id, clip, fade } => {
+                    BgHost::stop_anim(self, id, &clip, fade);
+                }
+                BgCommand::PlayMachineAnim { id, entry } => {
+                    BgHost::play_machine_anim(self, id, &entry);
+                }
+                BgCommand::StopMachineAnim { id, entry } => {
+                    BgHost::stop_machine_anim(self, id, &entry);
+                }
+                BgCommand::SetMachineFade { scale } => {
+                    BgHost::set_machine_fade(self, scale);
+                }
+                BgCommand::SetMachineParamF32 { id, name, value } => {
+                    BgHost::set_machine_param_f32(self, id, &name, value);
+                }
+                BgCommand::SetMachineParamBool { id, name, value } => {
+                    BgHost::set_machine_param_bool(self, id, &name, value);
+                }
+                BgCommand::StopNla { id } => {
+                    BgHost::stop_nla(self, id);
+                }
+                BgCommand::PlaySection { id, section, layer, fade } => {
+                    BgHost::play_section(self, id, section, layer, fade);
+                }
+                BgCommand::JumpSection { id, section, layer } => {
+                    BgHost::jump_section(self, id, section, layer);
+                }
+                BgCommand::PlayBlendSpace { id, space, layer, fade } => {
+                    BgHost::play_blend_space(self, id, space, layer, fade);
+                }
+                BgCommand::StopBlendSpace { id, space, fade } => {
+                    BgHost::stop_blend_space(self, id, space, fade);
+                }
+                BgCommand::SetAnimParam { id, axis, value } => {
+                    BgHost::set_anim_param(self, id, axis, value);
+                }
+                BgCommand::SetLayerWeight { id, layer, weight } => {
+                    BgHost::set_layer_weight(self, id, layer, weight);
+                }
+                BgCommand::SetRootMotion { id, on } => {
+                    BgHost::set_root_motion(self, id, on);
+                }
+                BgCommand::SetAimTarget { id, target } => {
+                    BgHost::set_aim_target(self, id, target);
+                }
+                BgCommand::SetLookTarget { id, target } => {
+                    BgHost::set_look_target(self, id, target);
+                }
+                BgCommand::SetIkTarget { id, target } => {
+                    BgHost::set_ik_target(self, id, target);
+                }
+                BgCommand::SetNlaIkTarget { id, strip, target } => {
+                    BgHost::set_nla_ik_target(self, id, &strip, target);
+                }
             }
         }
     }
 
     fn behavior_world_snapshot(
         &self,
-        batch: &[BgLocalJob],
-    ) -> std::sync::Arc<crate::behavior_graph::BgWorldSnapshot> {
-        let mut snapshot = crate::behavior_graph::BgWorldSnapshot {
-            active_camera: self.play_source_camera_id().unwrap_or(0),
-            camera_yaw: self.play_cam.yaw,
-            gravity_y: self.physics_gravity.y,
-            camera_ray: Some((
-                self.play_cam.pos,
-                camera_dir(self.play_cam.yaw, self.play_cam.pitch),
-            )),
-            group_vars: self.bg_group_vars.clone(),
-            ..Default::default()
-        };
+        fields: BgWorldFields,
+        mut snapshot: crate::behavior_graph::BgWorldSnapshot,
+    ) -> Arc<crate::behavior_graph::BgWorldSnapshot> {
+        snapshot.entity_order.clear();
+        snapshot.positions.clear();
+        snapshot.transforms.clear();
+        snapshot.parents.clear();
+        snapshot.camera_fov.clear();
+        snapshot.tags.clear();
+        snapshot.entity_vars.clear();
+        snapshot.group_vars.clear();
+        snapshot.machine_params.clear();
+        snapshot.active_camera = self.play_source_camera_id().unwrap_or(0);
+        snapshot.camera_yaw = self.play_cam.yaw;
+        snapshot.gravity_y = self.physics_gravity.y;
+        snapshot.camera_ray = Some((
+            self.play_cam.pos,
+            camera_dir(self.play_cam.yaw, self.play_cam.pitch),
+        ));
 
-        // Порядок совпадает с World::find_by_tag, поэтому read-only worker
-        // возвращает тот же первый результат и не зависит от HashMap order.
-        snapshot
-            .entity_order
-            .extend(self.instances.iter().map(|entity| entity.id));
-        snapshot
-            .entity_order
-            .extend(self.lights.iter().map(|entity| entity.id));
-        snapshot
-            .entity_order
-            .extend(self.cameras.iter().map(|entity| entity.id));
-        snapshot
-            .entity_order
-            .extend(self.groups.iter().map(|entity| entity.id));
-        snapshot
-            .entity_order
-            .extend(self.emitters.iter().map(|entity| entity.id));
-        snapshot
-            .entity_order
-            .extend(self.particles.iter().map(|entity| entity.id));
-        snapshot
-            .entity_order
-            .extend(self.decals.iter().map(|entity| entity.id));
-        snapshot
-            .entity_order
-            .extend(self.post_volumes.iter().map(|entity| entity.id));
-
-        for &id in &snapshot.entity_order {
-            if let Some(position) = self.bg_self_pos(id) {
-                snapshot.positions.insert(id, position);
-            }
-            if let Some(transform) = self.world_transform_of(id) {
-                snapshot.transforms.insert(id, transform);
-            }
-            if let Some(parent) = self.parent_of_id(id) {
-                snapshot.parents.insert(id, parent);
-            }
-            if let Some(tags) = self.tags_of(id) {
-                snapshot.tags.insert(id, tags.to_vec());
-            }
-            if let Some(fov) = crate::behavior_graph::BgHost::camera_fov(self, id) {
-                snapshot.camera_fov.insert(id, fov);
+        let entity_fields = BgWorldFields::POSITION
+            .union(BgWorldFields::TRANSFORM)
+            .union(BgWorldFields::PARENT)
+            .union(BgWorldFields::TAGS);
+        if fields.intersects(entity_fields) {
+            snapshot.entity_order.extend(self.instances.iter().map(|e| e.id));
+            snapshot.entity_order.extend(self.lights.iter().map(|e| e.id));
+            snapshot.entity_order.extend(self.cameras.iter().map(|e| e.id));
+            snapshot.entity_order.extend(self.groups.iter().map(|e| e.id));
+            snapshot.entity_order.extend(self.emitters.iter().map(|e| e.id));
+            snapshot.entity_order.extend(self.particles.iter().map(|e| e.id));
+            snapshot.entity_order.extend(self.decals.iter().map(|e| e.id));
+            snapshot.entity_order.extend(self.post_volumes.iter().map(|e| e.id));
+            for &id in &snapshot.entity_order {
+                if fields.intersects(BgWorldFields::POSITION) {
+                    if let Some(position) = self.bg_self_pos(id) {
+                        snapshot.positions.insert(id, position);
+                    }
+                }
+                if fields.intersects(BgWorldFields::TRANSFORM) {
+                    if let Some(transform) = self.world_transform_of(id) {
+                        snapshot.transforms.insert(id, transform);
+                    }
+                }
+                if fields.intersects(BgWorldFields::PARENT) {
+                    if let Some(parent) = self.parent_of_id(id) {
+                        snapshot.parents.insert(id, parent);
+                    }
+                }
+                if fields.intersects(BgWorldFields::TAGS) {
+                    if let Some(tags) = self.tags_of(id) {
+                        snapshot.tags.insert(id, tags.to_vec());
+                    }
+                }
             }
         }
-
-        // Полная копия runtime-переменных нужна, потому что Entity-пин data
-        // может вычисляться динамически и заранее неизвестно, какую сущность
-        // прочитает граф.
-        let mut copy_vars = |entry: &PlayBg| {
-            for (name, value) in entry
-                .plan
-                .graph
-                .combined_var_names()
-                .iter()
-                .cloned()
-                .zip(entry.rt.vars.iter().cloned())
-            {
-                snapshot.entity_vars.insert((entry.entity, name), value);
-            }
-        };
-        for entry in &self.play_bg {
-            copy_vars(entry);
-        }
-        // Эти записи уже вынуты из VecDeque, но ещё не запущены. Snapshot
-        // обязан видеть их исходное состояние того же барьера.
-        for job in batch {
-            copy_vars(&job.entry);
+        if fields.intersects(BgWorldFields::FOV) {
+            snapshot.camera_fov.extend(self.cameras.iter().map(|c| (c.id, c.fov)));
         }
 
-        std::sync::Arc::new(snapshot)
+        Arc::new(snapshot)
     }
 
-    fn play_bg_flush_local_batch(&mut self, batch: &mut Vec<BgLocalJob>) {
-        if batch.is_empty() {
+    fn play_bg_flush_local_batch(&mut self, batch: &mut BgLocalBatch) {
+        if batch.jobs.is_empty() {
             return;
         }
         let wall_started = std::time::Instant::now();
-        let count = batch.len();
-        let shared_snapshot = batch
-            .iter()
-            .any(|job| job.needs_snapshot)
-            .then(|| self.behavior_world_snapshot(batch));
+        let count = batch.jobs.len();
+        let shared_snapshot = if batch.read_fields.is_empty() {
+            None
+        } else {
+            let storage = std::mem::take(&mut self.behavior_snapshot_cache);
+            Some(self.behavior_world_snapshot(batch.read_fields, storage))
+        };
+        batch.read_fields = BgWorldFields::NONE;
+        batch.write_fields = BgWorldFields::NONE;
         let jobs: Vec<Box<dyn FnOnce() -> BgLocalJobResult + Send + 'static>> = batch
+            .jobs
             .drain(..)
             .map(|job| {
                 let snapshot = job.needs_snapshot.then(|| {
@@ -2247,6 +2303,11 @@ impl World {
                     log::error!("behavior worker batch failed: {err:?}");
                     self.behavior_multithreading = false;
                 }
+            }
+        }
+        if let Some(snapshot) = shared_snapshot {
+            if let Ok(storage) = Arc::try_unwrap(snapshot) {
+                self.behavior_snapshot_cache = storage;
             }
         }
         self.behavior_parallel_wall_ms += wall_started.elapsed().as_secs_f32() * 1000.0;
@@ -2339,7 +2400,10 @@ impl World {
         blocked_input.release_all();
         let count = self.play_bg.len();
         let mut matched = false;
-        let mut local_batch = Vec::<BgLocalJob>::new();
+        let mut local_batch = BgLocalBatch::default();
+        let mut shared_input = None;
+        let mut shared_blocked_input = None;
+        let mut shared_events: Option<Arc<[crate::behavior_graph::BgEvent]>> = None;
         for _ in 0..count {
             let mut entry = self.play_bg.pop_front().expect("count зафиксирован");
             let entity = entry.entity;
@@ -2442,27 +2506,33 @@ impl World {
                 && entry.rt.suspend.is_none();
             if worker_eligible {
                 let needs_snapshot = entry.plan.access.reads_world;
-                // RAW barrier: serial semantics требует, чтобы world-read
-                // после deferred self-write увидел уже применённую запись.
-                // Обратный порядок (read -> write) безопасно делит snapshot.
-                if needs_snapshot
-                    && local_batch
-                        .iter()
-                        .any(|job| job.entry.plan.worker_deferred_write())
-                {
+                // RAW: preceding overlapping writes must be visible.
+                // WAR uses the pre-batch snapshot; WAW uses ordered replay.
+                if entry.plan.access.reads().intersects(local_batch.write_fields) {
                     self.play_bg_flush_local_batch(&mut local_batch);
                 }
+                let job_input = if input_allowed {
+                    Arc::clone(shared_input.get_or_insert_with(|| Arc::new(input.clone())))
+                } else {
+                    Arc::clone(
+                        shared_blocked_input.get_or_insert_with(|| Arc::new(blocked_input.clone())),
+                    )
+                };
+                let job_events = if let Some(merged) = owned_events {
+                    Arc::from(merged)
+                } else {
+                    if shared_events.as_ref().map_or(true, |v| v.len() != bg_events.len()) {
+                        shared_events = Some(Arc::from(bg_events.as_slice()));
+                    }
+                    Arc::clone(shared_events.as_ref().expect("shared event bus"))
+                };
                 local_batch.push(BgLocalJob {
                     entry,
                     entity,
                     dt: tick_dt,
                     play_time,
-                    input: if input_allowed {
-                        input.clone()
-                    } else {
-                        blocked_input.clone()
-                    },
-                    events: tick_events.to_vec(),
+                    input: job_input,
+                    events: job_events,
                     trace: self.bg_trace,
                     needs_snapshot,
                 });

@@ -1454,6 +1454,7 @@ pub struct World {
     /// 0 = Auto, иначе целевое число persistent Behavior workers.
     pub behavior_worker_threads: usize,
     pub(crate) behavior_executor: crate::background::BatchExecutor,
+    pub(crate) behavior_snapshot_cache: crate::behavior_graph::BgWorldSnapshot,
     /// A* pathfinding через background pool; false оставляет диагностический
     /// синхронный fallback с тем же per-frame budget.
     pub behavior_async_navigation: bool,

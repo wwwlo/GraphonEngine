@@ -464,6 +464,7 @@ impl World {
             behavior_executor: crate::background::BatchExecutor::new(
                 crate::background::default_behavior_worker_count(),
             ),
+            behavior_snapshot_cache: Default::default(),
             behavior_async_navigation: true,
             behavior_parallel_jobs: 0,
             behavior_parallel_batches: 0,

@@ -8,7 +8,7 @@ use crate::model::{
     data_in, data_out, exec_port, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType,
     BgPort, BgType, BgValue, BOOL_VAL, ENTITY_VAL, F32_VAL, NEXT_OUT, VEC3_VAL,
 };
-use crate::registry::{BgNodeAccess, BgNodeCategory, BgNodeDef};
+use crate::registry::{BgNodeAccess, BgNodeCategory, BgNodeDef, BgWorldFields};
 
 // ─── Таблицы портов (паритет ports.rs graphon_app) ───────────────────────
 
@@ -45,7 +45,7 @@ pub struct GetPosition;
 
 impl BgNodeDef for GetPosition {
     fn access(&self) -> BgNodeAccess {
-        BgNodeAccess::WORLD_READ
+        BgNodeAccess::world_read(BgWorldFields::POSITION)
     }
     fn kind_id(&self) -> &'static str {
         "get-position"
@@ -82,7 +82,7 @@ pub struct GetParent;
 
 impl BgNodeDef for GetParent {
     fn access(&self) -> BgNodeAccess {
-        BgNodeAccess::WORLD_READ
+        BgNodeAccess::world_read(BgWorldFields::PARENT)
     }
     fn kind_id(&self) -> &'static str {
         "get-parent"
@@ -115,7 +115,7 @@ pub struct GetCameraYaw;
 
 impl BgNodeDef for GetCameraYaw {
     fn access(&self) -> BgNodeAccess {
-        BgNodeAccess::WORLD_READ
+        BgNodeAccess::world_read(BgWorldFields::CAMERA)
     }
     fn kind_id(&self) -> &'static str {
         "get-camera-yaw"
@@ -142,7 +142,7 @@ pub struct GetCameraFov;
 
 impl BgNodeDef for GetCameraFov {
     fn access(&self) -> BgNodeAccess {
-        BgNodeAccess::WORLD_READ
+        BgNodeAccess::world_read(BgWorldFields::FOV)
     }
     fn kind_id(&self) -> &'static str {
         "get-camera-fov"
@@ -170,7 +170,7 @@ pub struct GetGravityY;
 
 impl BgNodeDef for GetGravityY {
     fn access(&self) -> BgNodeAccess {
-        BgNodeAccess::WORLD_READ
+        BgNodeAccess::world_read(BgWorldFields::GRAVITY)
     }
     fn kind_id(&self) -> &'static str {
         "get-gravity-y"
@@ -323,7 +323,7 @@ pub struct HasTag;
 
 impl BgNodeDef for HasTag {
     fn access(&self) -> BgNodeAccess {
-        BgNodeAccess::WORLD_READ
+        BgNodeAccess::world_read(BgWorldFields::TAGS)
     }
     fn kind_id(&self) -> &'static str {
         "has-tag"
@@ -368,7 +368,7 @@ pub struct FindByTag;
 
 impl BgNodeDef for FindByTag {
     fn access(&self) -> BgNodeAccess {
-        BgNodeAccess::WORLD_READ
+        BgNodeAccess::world_read(BgWorldFields::TAGS)
     }
     fn kind_id(&self) -> &'static str {
         "find-by-tag"
@@ -417,7 +417,7 @@ pub struct CameraRay;
 
 impl BgNodeDef for CameraRay {
     fn access(&self) -> BgNodeAccess {
-        BgNodeAccess::WORLD_READ
+        BgNodeAccess::world_read(BgWorldFields::CAMERA)
     }
     fn kind_id(&self) -> &'static str {
         "camera-ray"
@@ -466,7 +466,7 @@ pub struct AddTag;
 
 impl BgNodeDef for AddTag {
     fn access(&self) -> BgNodeAccess {
-        BgNodeAccess::DEFERRED_WRITE
+        BgNodeAccess::deferred_write(BgWorldFields::TAGS)
     }
     fn kind_id(&self) -> &'static str {
         "add-tag"
@@ -504,7 +504,7 @@ pub struct RemoveTag;
 
 impl BgNodeDef for RemoveTag {
     fn access(&self) -> BgNodeAccess {
-        BgNodeAccess::DEFERRED_WRITE
+        BgNodeAccess::deferred_write(BgWorldFields::TAGS)
     }
     fn kind_id(&self) -> &'static str {
         "remove-tag"

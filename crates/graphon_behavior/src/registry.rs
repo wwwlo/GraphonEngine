@@ -66,6 +66,39 @@ pub enum BgNodeCategory {
     Math,
 }
 
+/// Resource domains. Unknown accesses conservatively use ALL.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BgWorldFields(u16);
+
+impl BgWorldFields {
+    pub const NONE: Self = Self(0);
+    pub const POSITION: Self = Self(1 << 0);
+    pub const TRANSFORM: Self = Self(1 << 1);
+    pub const PARENT: Self = Self(1 << 2);
+    pub const TAGS: Self = Self(1 << 3);
+    pub const FOV: Self = Self(1 << 4);
+    pub const CAMERA: Self = Self(1 << 5);
+    pub const GRAVITY: Self = Self(1 << 6);
+    pub const RUNTIME: Self = Self(1 << 7);
+    pub const GROUP: Self = Self(1 << 8);
+    pub const MACHINE: Self = Self(1 << 9);
+    pub const ALL: Self = Self(u16::MAX);
+    pub const POSE: Self = Self::POSITION.union(Self::TRANSFORM).union(Self::CAMERA);
+    pub const SERIAL_READS: Self = Self::RUNTIME.union(Self::GROUP).union(Self::MACHINE);
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
 /// Декларация доступа ноды для планировщика. Дефолт намеренно
 /// консервативный: сторонняя/неаудированная нода остаётся на main thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +112,8 @@ pub struct BgNodeAccess {
     pub main_thread_only: bool,
     pub barrier: bool,
     pub async_task: bool,
+    pub read_fields: BgWorldFields,
+    pub write_fields: BgWorldFields,
 }
 
 impl BgNodeAccess {
@@ -91,11 +126,14 @@ impl BgNodeAccess {
         main_thread_only: false,
         barrier: false,
         async_task: false,
+        read_fields: BgWorldFields::NONE,
+        write_fields: BgWorldFields::NONE,
     };
 
     /// Нода только читает immutable snapshot мира.
     pub const WORLD_READ: Self = Self {
         reads_world: true,
+        read_fields: BgWorldFields::ALL,
         ..Self::LOCAL
     };
 
@@ -103,6 +141,7 @@ impl BgNodeAccess {
     pub const SELF_WRITE: Self = Self {
         writes_world: true,
         writes_self: true,
+        write_fields: BgWorldFields::ALL,
         ..Self::LOCAL
     };
 
@@ -110,6 +149,7 @@ impl BgNodeAccess {
     /// No immediate world result may be consumed by the graph.
     pub const DEFERRED_WRITE: Self = Self {
         writes_world: true,
+        write_fields: BgWorldFields::ALL,
         ..Self::LOCAL
     };
 
@@ -127,6 +167,34 @@ impl BgNodeAccess {
         ..Self::LOCAL
     };
 
+    pub const fn world_read(fields: BgWorldFields) -> Self {
+        Self { read_fields: fields, ..Self::WORLD_READ }
+    }
+
+    pub const fn deferred_write(fields: BgWorldFields) -> Self {
+        Self { write_fields: fields, ..Self::DEFERRED_WRITE }
+    }
+
+    pub const fn self_write(fields: BgWorldFields) -> Self {
+        Self { write_fields: fields, ..Self::SELF_WRITE }
+    }
+
+    pub const fn reads(self) -> BgWorldFields {
+        if self.reads_world && self.read_fields.is_empty() {
+            BgWorldFields::ALL
+        } else {
+            self.read_fields
+        }
+    }
+
+    pub const fn writes(self) -> BgWorldFields {
+        if self.writes_world && self.write_fields.is_empty() {
+            BgWorldFields::ALL
+        } else {
+            self.write_fields
+        }
+    }
+
     pub const fn merge(self, other: Self) -> Self {
         Self {
             reads_world: self.reads_world || other.reads_world,
@@ -138,6 +206,8 @@ impl BgNodeAccess {
             main_thread_only: self.main_thread_only || other.main_thread_only,
             barrier: self.barrier || other.barrier,
             async_task: self.async_task || other.async_task,
+            read_fields: self.reads().union(other.reads()),
+            write_fields: self.writes().union(other.writes()),
         }
     }
 
@@ -153,7 +223,8 @@ impl BgNodeAccess {
     /// Разрешён immutable snapshot мира, но запрещены любые записи,
     /// публикация событий и main-thread-only операции.
     pub const fn worker_read_only(self) -> bool {
-        !self.writes_world
+        !self.reads().intersects(BgWorldFields::SERIAL_READS)
+            && !self.writes_world
             && !self.publishes_events
             && !self.main_thread_only
             && !self.barrier
