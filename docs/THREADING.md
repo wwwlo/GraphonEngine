@@ -131,6 +131,37 @@ headless GPU-timestamp не заменяет наблюдение за сост�
 конверсия и запись `.meta` остаются на main; `invalidate_asset` увеличивает
 поколение и отсекает поздний результат.
 
+## Behavior Runtime
+
+Behavior больше не передаёт `&mut World` worker-потокам. Компиляция `.geb`
+собирает консервативный `BgNodeAccess` для всего плана; неизвестная или
+неаудированная нода по умолчанию остаётся `MainThreadOnly`.
+
+- `LOCAL`-планы работают только с `BgRuntime/BgFrame` и исполняются
+  persistent `BatchExecutor` workers.
+- `WORLD_READ`-планы получают owned immutable `BgWorldSnapshot`. Snapshot
+  строится owner-thread на batch-барьере; ссылок на `World` в worker нет.
+- `SELF_WRITE` (сейчас `Translate/Rotate`) пишет только через
+  `BgCommand`; команды применяются owner-thread строго в submission order.
+- Переход deferred-write → world-read автоматически завершает batch и строит
+  новый snapshot (RAW barrier). Перед любым serial/main-thread планом batch
+  также полностью merge-ится. Публикация событий остаётся serial, поэтому
+  прежняя same-pass видимость событий не меняется.
+- Нарушение access-контракта или panic worker'а fail-closed отключает Behavior
+  MT для текущего мира вместо продолжения с потенциально неверной семантикой.
+- A* `MoveTo/Chase` выполняется отдельным bounded `BackgroundExecutor`;
+  результат применяется только owner-thread. `nav_epoch` отбрасывает ответы
+  прошлой Play-сессии, а TTL готового пути остаётся совместим с AI LOD.
+- `BgRuntime::perf` хранит ticks/last/avg/max CPU time и число шагов.
+  Настройки редактора → **Behavior Runtime** показывают worker count,
+  parallel/serial jobs, batches, nav queue/in-flight и позволяют A/B отключить
+  MT/async navigation. `GRAPHON_BEHAVIOR_MT=0` — serial fallback;
+  `GRAPHON_BEHAVIOR_THREADS=N` задаёт worker count до 32.
+
+По умолчанию CPU-бюджет не oversubscribe-ит машину: один логический CPU
+резервируется owner/render thread, 1–2 — async navigation, Behavior получает
+остаток (не более 8). Ручной override может сознательно выбрать больше.
+
 ## CPU workers
 
 - `GRAPHON_PHYS_THREADS=1` — прежняя однопоточная физика (default). Значения
