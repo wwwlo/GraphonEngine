@@ -324,8 +324,7 @@ impl DitherCamera {
 
     pub(crate) fn resolve(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
-        rt: &RenderTargets,
+        ctx: &mut crate::stage::FrameContext,
         out: &TextureView,
     ) {
         let attachment = |view| {
@@ -340,7 +339,8 @@ impl DitherCamera {
             })
         };
         {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            let stamp = ctx.gpu_stamp("strict two-frame camera resolve");
+            let mut pass = ctx.encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("strict two-frame camera resolve"),
                 color_attachments: &[
                     attachment(&self.spatial.resolved.1),
@@ -348,7 +348,7 @@ impl DitherCamera {
                     attachment(&self.spatial.pair.1),
                 ],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: stamp,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -361,10 +361,12 @@ impl DitherCamera {
             );
             pass.draw(0..3, 0..1);
         }
-        self.spatial.run(encoder, &self.frame_group, out);
+        self.spatial.run(ctx, &self.frame_group, out);
+        ctx.note_pass("dither raw history copy");
+        let rt = &ctx.resources.rt;
         // Crucially, copy the input, never the resolved TAA output.
         let (source, _, _) = rt.readback_source("fogged").expect("raw HDR source");
-        encoder.copy_texture_to_texture(
+        ctx.encoder.copy_texture_to_texture(
             source.as_image_copy(),
             self.raw.0.as_image_copy(),
             Extent3d {

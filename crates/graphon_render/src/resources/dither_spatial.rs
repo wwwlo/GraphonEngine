@@ -347,20 +347,23 @@ impl DitherSpatial {
 
     pub(super) fn run(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
+        ctx: &mut crate::stage::FrameContext,
         frame: &BindGroup,
         out: &TextureView,
     ) {
-        self.draw(encoder, frame, 0, &self.variance_pipeline, &self.stats.1);
+        Self::draw_group(
+            ctx, frame, &self.groups[0], &self.variance_pipeline, &self.stats.1,
+            "dither variance",
+        );
         let iterations = self.params.len() - 2;
         if iterations > 0 {
-            self.tiles.classify(encoder, 0, None);
+            let stamp = ctx.gpu_stamp_compute("dither HDR classify");
+            self.tiles.classify(ctx.encoder, 0, stamp);
             for i in 0..iterations {
-                // The first pass initializes the HDR variance lane even
-                // for inactive tiles. Later passes can copy that lane intact.
+                // The first pass initializes variance even for inactive tiles.
                 if let Some(sparse) = self.sparse.as_ref().filter(|_| i > 0) {
                     Self::dispatch_sparse(
-                        encoder,
+                        ctx,
                         frame,
                         &self.groups[i + 1],
                         &sparse.hdr,
@@ -369,28 +372,35 @@ impl DitherSpatial {
                         i,
                         &self.scratch[(i - 1) % 2].0,
                         &self.scratch[i % 2].0,
+                        "dither HDR sparse",
                     );
                 } else {
-                    self.draw(
-                        encoder,
+                    Self::draw_group(
+                        ctx,
                         frame,
-                        i + 1,
+                        &self.groups[i + 1],
                         &self.filter_pipeline,
                         &self.scratch[i % 2].1,
+                        "dither HDR dense",
                     );
                 }
             }
         }
-        self.draw(encoder, frame, iterations + 1, &self.output_pipeline, out);
         Self::draw_group(
-            encoder,
+            ctx, frame, &self.groups[iterations + 1], &self.output_pipeline, out,
+            "dither HDR output",
+        );
+        Self::draw_group(
+            ctx,
             frame,
             &self.coverage_groups[0],
             &self.coverage_seed_pipeline,
             &self.coverage_seed.1,
+            "dither coverage seed",
         );
         if iterations > 0 {
-            self.coverage_tiles.classify(encoder, 0, None);
+            let stamp = ctx.gpu_stamp_compute("dither coverage classify");
+            self.coverage_tiles.classify(ctx.encoder, 0, stamp);
             for i in 0..iterations {
                 if let Some(sparse) = &self.sparse {
                     let source = if i == 0 {
@@ -399,7 +409,7 @@ impl DitherSpatial {
                         &self.coverage_scratch[(i - 1) % 2].0
                     };
                     Self::dispatch_sparse(
-                        encoder,
+                        ctx,
                         frame,
                         &self.coverage_groups[i + 1],
                         &sparse.coverage,
@@ -408,14 +418,16 @@ impl DitherSpatial {
                         i,
                         source,
                         &self.coverage_scratch[i % 2].0,
+                        "dither coverage sparse",
                     );
                 } else {
                     Self::draw_group(
-                        encoder,
+                        ctx,
                         frame,
                         &self.coverage_groups[i + 1],
                         &self.coverage_filter_pipeline,
                         &self.coverage_scratch[i % 2].1,
+                        "dither coverage dense",
                     );
                 }
             }
@@ -424,7 +436,7 @@ impl DitherSpatial {
 
     #[allow(clippy::too_many_arguments)]
     fn dispatch_sparse(
-        encoder: &mut wgpu::CommandEncoder,
+        ctx: &mut crate::stage::FrameContext,
         frame: &BindGroup,
         inputs: &BindGroup,
         pipeline: &ComputePipeline,
@@ -433,17 +445,22 @@ impl DitherSpatial {
         iteration: usize,
         source: &Texture,
         destination: &Texture,
+        label: &'static str,
     ) {
-        tiles.compact(encoder, iteration, None, None);
+        let compact_stamp = ctx.gpu_stamp_compute(format!("{label} compact"));
+        let args_stamp = ctx.gpu_stamp_compute(format!("{label} args"));
+        tiles.compact(ctx.encoder, iteration, compact_stamp, args_stamp);
         // Preserve every inactive pixel, including partially filled edge tiles.
-        encoder.copy_texture_to_texture(
+        ctx.note_pass(format!("{label} copy"));
+        ctx.encoder.copy_texture_to_texture(
             source.as_image_copy(),
             destination.as_image_copy(),
             source.size(),
         );
-        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
-            label: Some("dither sparse atrous"),
-            timestamp_writes: None,
+        let stamp = ctx.gpu_stamp_compute(label);
+        let mut pass = ctx.encoder.begin_compute_pass(&ComputePassDescriptor {
+            label: Some(label),
+            timestamp_writes: stamp,
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, frame, &[]);
@@ -452,26 +469,17 @@ impl DitherSpatial {
         pass.dispatch_workgroups_indirect(tiles.args(iteration), 0);
     }
 
-    fn draw(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        frame: &BindGroup,
-        group: usize,
-        pipeline: &RenderPipeline,
-        target: &TextureView,
-    ) {
-        Self::draw_group(encoder, frame, &self.groups[group], pipeline, target);
-    }
-
     fn draw_group(
-        encoder: &mut wgpu::CommandEncoder,
+        ctx: &mut crate::stage::FrameContext,
         frame: &BindGroup,
         group: &BindGroup,
         pipeline: &RenderPipeline,
         target: &TextureView,
+        label: &'static str,
     ) {
-        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some("dither spatial pass"),
+        let stamp = ctx.gpu_stamp(label);
+        let mut pass = ctx.encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some(label),
             color_attachments: &[Some(RenderPassColorAttachment {
                 view: target,
                 resolve_target: None,
@@ -482,7 +490,7 @@ impl DitherSpatial {
                 depth_slice: None,
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: stamp,
             occlusion_query_set: None,
             multiview_mask: None,
         });

@@ -646,13 +646,103 @@ fn main() {
         ..Default::default()
     }))
     .expect("нет GPU-адаптера");
+    let benchmark = std::env::var("GRAPHON_DITHER_PERF").as_deref() == Ok("1");
+    let features = if benchmark {
+        assert!(adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY));
+        wgpu::Features::TIMESTAMP_QUERY
+    } else {
+        wgpu::Features::empty()
+    };
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("hashed_alpha device"),
+        required_features: features,
         required_limits: graphon_gfx::desktop_limits(&adapter),
         ..Default::default()
     }))
     .expect("нет устройства");
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    if benchmark {
+        graphon_render::gpu_timer::set_gpu_timing(true);
+        world.shadows.denoiser.complementary_alpha = true;
+        world.shadows.denoiser.camera_two_frame = true;
+        world.taa_enabled = false;
+        world.dlaa_enabled = false;
+        pose(&mut world);
+        set_leaf(&mut world, idx, leaf, true, cutoff, false);
+        let info = adapter.get_info();
+        println!("DITHER_GPU {} {:?}", info.name, info.backend);
+        let size = std::env::var("GRAPHON_DITHER_SIZE")
+            .ok()
+            .map(|value| {
+                let (w, h) = value.split_once('x').expect("WIDTHxHEIGHT");
+                (w.parse::<u32>().expect("width"), h.parse::<u32>().expect("height"))
+            })
+            .unwrap_or((WIDTH, HEIGHT));
+        assert!(size.0 > 0 && size.1 > 0);
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("dither benchmark target"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let mut renderer = Renderer::new(&device, format, size, 1.0);
+        let mut snapshot = world.extract(size.0 as f32 / size.1 as f32, FOV_DEG, NEAR, FAR);
+        snapshot.render_scale = 1.0;
+        snapshot.shadows.denoiser.temporal = true;
+        snapshot.shadows.denoiser.max_history = 2;
+        snapshot.shadows.denoiser.spatial = true;
+        snapshot.shadows.denoiser.adaptive_tiles = true;
+        let mode = if std::env::var("GRAPHON_DITHER_DENSE_REFERENCE").as_deref() == Ok("1") {
+            "dense"
+        } else {
+            "sparse"
+        };
+        for iterations in [1, 3, 5] {
+            snapshot.shadows.denoiser.atrous_iterations = iterations;
+            let mut sums = std::collections::BTreeMap::<String, f64>::new();
+            let mut wall = 0.0;
+            let mut samples = 0;
+            for frame in 0..24 {
+                snapshot.reset_history = frame == 0;
+                let start = std::time::Instant::now();
+                queue.submit([renderer.render(&device, &queue, &snapshot, &view, size, false)]);
+                renderer.service_gpu_timer(&device);
+                device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU completion");
+                renderer.service_gpu_timer(&device);
+                let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+                let report = renderer.take_frame_report().expect("frame report");
+                if frame < 8 {
+                    continue;
+                }
+                let mut resolved = false;
+                for stage in &report.stages {
+                    for (label, ms) in stage.sub_passes.iter().zip(&stage.pass_gpu_ms) {
+                        if label.starts_with("dither ") || label == "strict two-frame camera resolve" {
+                            resolved |= label == "strict two-frame camera resolve" && *ms > 0.0;
+                            *sums.entry(label.clone()).or_default() += f64::from(*ms);
+                        }
+                    }
+                }
+                assert!(resolved, "missing resolve GPU timestamp");
+                samples += 1;
+                wall += elapsed;
+            }
+            println!("DITHER_PERF mode={mode} size={}x{} iterations={iterations} samples={samples} timed_ms={:.4} wall_ms={:.4}",size.0,size.1,sums.values().sum::<f64>() / f64::from(samples),wall / f64::from(samples));
+            for (label, total) in sums {
+                println!("DITHER_PASS {label}: {:.4} ms", total / f64::from(samples));
+            }
+        }
+        return;
+    }
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("hashed_alpha target"),

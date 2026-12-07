@@ -9,13 +9,9 @@ use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 pub fn run(ctx: &mut FrameContext) {
     let parity = (ctx.frame_index % 2) as u32;
     if ctx.resources.rt.dither_camera.is_some() {
-        ctx.note_pass("strict two-frame camera resolve");
-        let out = ctx.resources.taa_out_view(parity);
-        ctx.resources.rt.dither_camera.as_ref().unwrap().resolve(
-            ctx.encoder,
-            &ctx.resources.rt,
-            out,
-        );
+        let resources = ctx.resources;
+        let out = resources.taa_out_view(parity);
+        resources.rt.dither_camera.as_ref().unwrap().resolve(ctx, out);
     } else {
         let stamp = ctx.gpu_stamp("taa");
         let out = ctx.resources.taa_out_view(parity);
