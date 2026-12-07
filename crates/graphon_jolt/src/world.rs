@@ -70,6 +70,28 @@ const CONTACT_HISTORY_WINDOW: u32 = 15;
 /// точек в ContactConstraintManager Jolt.
 const CONTACT_RETAIN_STEPS: u8 = 4;
 
+/// Полный оперативный снимок состояния симуляции (в памяти).
+/// Содержит тела/формы, связи, накопленные импульсы, контакты, сон,
+/// кэш narrow phase и тайминг. При восстановлении BVH пересоздаётся
+/// из сохранённых world AABB. Конфигурация worker pool не входит в
+/// состояние симуляции.
+#[derive(Clone)]
+pub struct PhysicsSnapshot {
+    gravity: Vec3,
+    bodies: Vec<Body>,
+    free: Vec<u32>,
+    manifolds: Vec<ContactManifold>,
+    joints: Vec<JointData>,
+    cache: HashMap<CollisionPair, Vec<CachedContactPoint>>,
+    prev_contacts: Vec<CollisionPair>,
+    events: Vec<ContactEvent>,
+    sleep_islands: Vec<Vec<u32>>,
+    contact_history: Vec<(u32, u32, u32)>,
+    step_counter: u32,
+    broadphase_dirty: bool,
+    layer_masks: [u16; 16],
+}
+
 /// Физический мир.
 pub struct PhysicsSystem {
     gravity: Vec3,
