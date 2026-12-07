@@ -484,13 +484,9 @@ impl ShadowDenoiser {
         iteration: usize,
         stamp: Option<ComputePassTimestampWrites<'_>>,
     ) {
-        self.resources.spatial.filter(
-            encoder,
-            frame,
-            self.history.current,
-            iteration,
-            stamp,
-        );
+        self.resources
+            .spatial
+            .filter(encoder, frame, self.history.current, iteration, stamp);
     }
 
     pub(crate) fn resolve(

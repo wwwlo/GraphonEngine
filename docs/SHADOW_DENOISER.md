@@ -157,8 +157,11 @@ performance claim until measured.
 8x8 workgroups classify temporal moments into iteration budgets 0..5.
 All-lit/all-shadow stable tiles (near endpoints, low variance) are zero;
 mixed or fractional tiles get at least one, short history/high variance
-increase the budget. A per-iteration compact list expands the budget by
-the current kernel halo, conservatively across contact ranks. Indirect
+increase the budget. CSM and point/spot use a fused adaptive dispatch:
+one lane per workgroup reads the halo-expanded budget, then all lanes
+either filter or copy their pixels. Each output is written once. Contact
+retains a per-iteration compact list expanding the budget by the current
+kernel halo, conservatively across contact ranks. Indirect
 dispatch uses a two-dimensional grid of up to 256 groups in X to avoid
 the 65535 group limit at 4K. Inactive texels are copied from the preceding
 signal before sparse filtering so downstream taps never read stale data.
@@ -270,8 +273,8 @@ The reference is a sampled PCSS estimator, not a path-traced ground truth.
 The smoke also exercises light movement, thin caster, camera disocclusion,
 odd resize, debug modes, enable/disable, and local/contact producers.
 
-Profiling adds tile compaction, indirect arguments, copy and per-iteration
-filter timestamps. Native Vulkan C0 passes use disjoint query slots when
+Profiling reports classification and per-iteration filter timestamps.
+Contact also reports tile compaction, indirect arguments and copy. Native Vulkan C0 passes use disjoint query slots when
 TIMESTAMP_QUERY and both queue families' 64-bit counters are supported;
 D2 resolves after the semaphore join. Unsupported devices keep CPU timing
 only for C0. Queue overlap and semaphore stall time are not directly measured.
@@ -304,3 +307,11 @@ costs offset reduced filter work; wall-time speedup was not demonstrated.
 GPU late Shader Graph node output was not separately A/B-tested; WGSL
 and binding contract tests passed. CI physical GPU workflow requires a
 configured self-hosted runner; its execution has not been verified.
+
+### Fused adaptive spatial filtering
+
+CSM and local-light filtering now fuse inactive copying and active filtering
+into one compute dispatch per iteration (same tile budget and kernel halo).
+Contact VGSF retains its independent sparse path. The earlier quality and
+performance table predates this change; rerun the GPU quality test before
+claiming a speedup or quality parity.
