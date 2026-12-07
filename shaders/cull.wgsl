@@ -221,9 +221,7 @@ fn cs_cull_early(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
     begin_visibility(i, phase, capacity);
-    let two_phase = atomicLoad(&cull[phase + 8u]) != 0u;
-    var safe = true;
-    if (two_phase) { safe = atomicLoad(&cull[phase + PHASE_HEADER + 5u * capacity + i]) != 0u; }
+    let safe = atomicLoad(&cull[phase + PHASE_HEADER + 5u * capacity + i]) != 0u;
     let bounds = instances[i].bounds;
     let center = bounds.xyz;
     let radius = bounds.w;
