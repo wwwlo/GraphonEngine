@@ -1259,10 +1259,14 @@ impl Renderer {
                 }
             }
         }
-        if two_phase {
+        if two_phase && slot != 0 {
+            // Match the rounded dispatch in compact_graph. Zero the padded
+            // lanes of its last workgroup so they cannot read stale records
+            // when the number of camera buckets shrinks between frames.
+            let record_count = (slot.div_ceil(64) * 64).min(resources::MAX_GRAPH_DRAWS);
             for late in [false, true] {
                 let mut records =
-                    vec![0u32; resources::MAX_GRAPH_DRAWS * resources::CULL_ARGS_STRIDE as usize];
+                    vec![0u32; record_count * resources::CULL_ARGS_STRIDE as usize];
                 for gd in self
                     .resources
                     .graph_draws
