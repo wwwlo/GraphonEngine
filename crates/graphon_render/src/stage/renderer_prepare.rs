@@ -1575,6 +1575,7 @@ impl Renderer {
         if gi_needed {
             let key_start = Instant::now();
             let triangle_requested = snapshot.ray_backend.uses_triangles();
+            let bounds_only = occlusion_gpu_bounds && !triangle_requested;
             let triangle_enabled = triangle_requested || occlusion_gpu_bounds;
             self.ray_scene.configure_displacement(
                 device,
@@ -1622,9 +1623,13 @@ impl Renderer {
                     self.ray_scene.has_displacement()
                         || std::env::var_os("GRAPHON_GPU_BVH").is_some_and(|v| v == "1"),
                 );
-                let triangle_ready =
-                    self.ray_scene
-                        .prepare(snapshot, triangle_enabled, max_bytes, proxy_bytes);
+                let triangle_ready = self.ray_scene.prepare(
+                    snapshot,
+                    triangle_enabled,
+                    max_bytes,
+                    proxy_bytes,
+                    bounds_only,
+                );
                 gi_scene.extend(self.ray_scene.header);
                 self.last_prep_breakdown.gi_build_ms = build_start.elapsed().as_secs_f32() * 1000.0;
                 let prefix_bytes = (gi_scene.len() * 4) as u64;
@@ -1642,7 +1647,7 @@ impl Renderer {
                     0
                 };
                 let binary_end = prefix_bytes + geometry_bytes + tail_bytes;
-                let wide_plan = triangle_ready
+                let wide_plan = (triangle_ready && !bounds_only)
                     .then(|| {
                         self.ray_scene
                             .wide_plan(max_bytes.saturating_sub(binary_end).saturating_sub(16) / 16)
