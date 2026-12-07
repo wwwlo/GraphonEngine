@@ -4,7 +4,8 @@
 
 use crate::model::BgValue;
 use crate::runtime::BgDebugger;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 /// Имена событий шины мира (graphon_app маппит GameEvent ↔ BgEvent).
 pub const EV_COLLISION_START: &str = "collision-start";
@@ -1062,6 +1063,296 @@ impl BgHost for BgLocalHost {
 
     fn destroy_entity(&mut self, _id: u64) {
         self.forbid("destroy_entity");
+    }
+}
+
+
+/// Immutable world view copied on the owner thread before a read-only
+/// behavior batch. Keys are deliberately owned: workers never borrow World.
+#[derive(Clone, Debug, Default)]
+pub struct BgWorldSnapshot {
+    /// Stable entity order; also preserves deterministic FindByTag order.
+    pub entity_order: Vec<u64>,
+    pub positions: HashMap<u64, glam::Vec3>,
+    pub transforms: HashMap<u64, glam::Mat4>,
+    pub parents: HashMap<u64, u64>,
+    pub camera_fov: HashMap<u64, f32>,
+    pub entity_vars: HashMap<(u64, String), BgValue>,
+    pub machine_params: HashMap<(u64, String), f32>,
+    pub tags: HashMap<u64, Vec<String>>,
+    pub group_vars: BTreeMap<(String, String), BgValue>,
+    pub active_camera: u64,
+    pub camera_yaw: f32,
+    pub gravity_y: f32,
+    pub camera_ray: Option<(glam::Vec3, glam::Vec3)>,
+}
+
+impl BgWorldSnapshot {
+    pub fn contains_entity(&self, id: u64) -> bool {
+        self.entity_order.contains(&id)
+    }
+}
+
+/// Deferred world mutations produced by a worker host. The app applies
+/// command buffers only at an explicit deterministic barrier.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BgCommand {
+    PostEvent(BgEvent),
+    Translate { id: u64, delta: glam::Vec3 },
+    RotateDeg { id: u64, delta_deg: glam::Vec3 },
+    SetEnabled { id: u64, on: bool },
+    SetPosition { id: u64, pos: glam::Vec3 },
+    CameraLookAt { eye: glam::Vec3, at: glam::Vec3 },
+    SetCameraFov { id: u64, fov: f32 },
+    SetEntityVar { id: u64, name: String, value: BgValue },
+    SetGroupVar { tag: String, key: String, value: BgValue },
+    AddTag { id: u64, tag: String },
+    RemoveTag { id: u64, tag: String },
+    DestroyEntity { id: u64 },
+}
+
+fn snapshot_tag_matches(query: &str, tag: &str, include_children: bool) -> bool {
+    if query == tag {
+        return true;
+    }
+    include_children
+        && tag
+            .strip_prefix(query)
+            .is_some_and(|suffix| suffix.starts_with('.'))
+}
+
+/// Read snapshot + deferred command buffer used by future write-safe worker
+/// phases. Current scheduler uses it for immutable read-only plans; any
+/// unsupported immediate operation records a contract violation.
+pub struct BgSnapshotHost {
+    snapshot: Arc<BgWorldSnapshot>,
+    commands: Vec<BgCommand>,
+    violation: std::cell::Cell<Option<&'static str>>,
+}
+
+impl BgSnapshotHost {
+    pub fn new(snapshot: Arc<BgWorldSnapshot>) -> Self {
+        Self {
+            snapshot,
+            commands: Vec::new(),
+            violation: std::cell::Cell::new(None),
+        }
+    }
+
+    fn forbid(&self, op: &'static str) {
+        if self.violation.get().is_none() {
+            self.violation.set(Some(op));
+        }
+    }
+
+    pub fn violation(&self) -> Option<&'static str> {
+        self.violation.get()
+    }
+
+    pub fn commands(&self) -> &[BgCommand] {
+        &self.commands
+    }
+
+    pub fn into_commands(self) -> Vec<BgCommand> {
+        self.commands
+    }
+}
+
+impl BgHost for BgSnapshotHost {
+    fn post_event(&mut self, ev: BgEvent) {
+        self.commands.push(BgCommand::PostEvent(ev));
+    }
+
+    fn active_camera(&self) -> u64 {
+        self.snapshot.active_camera
+    }
+
+    fn entity_position(&self, id: u64) -> Option<glam::Vec3> {
+        self.snapshot.positions.get(&id).copied()
+    }
+
+    fn entity_transform(&self, id: u64) -> Option<glam::Mat4> {
+        self.snapshot.transforms.get(&id).copied()
+    }
+
+    fn entity_parent(&self, id: u64) -> Option<u64> {
+        self.snapshot.parents.get(&id).copied()
+    }
+
+    fn translate(&mut self, id: u64, delta: glam::Vec3) {
+        self.commands.push(BgCommand::Translate { id, delta });
+    }
+
+    fn rotate_deg(&mut self, id: u64, delta_deg: glam::Vec3) {
+        self.commands.push(BgCommand::RotateDeg { id, delta_deg });
+    }
+
+    fn set_enabled(&mut self, id: u64, on: bool) {
+        self.commands.push(BgCommand::SetEnabled { id, on });
+    }
+
+    fn set_position(&mut self, id: u64, pos: glam::Vec3) {
+        self.commands.push(BgCommand::SetPosition { id, pos });
+    }
+
+    fn camera_look_at(&mut self, eye: glam::Vec3, at: glam::Vec3) {
+        self.commands.push(BgCommand::CameraLookAt { eye, at });
+    }
+
+    fn camera_fov(&self, id: u64) -> Option<f32> {
+        self.snapshot.camera_fov.get(&id).copied()
+    }
+
+    fn set_camera_fov(&mut self, id: u64, fov: f32) -> bool {
+        if self.snapshot.contains_entity(id) {
+            self.commands.push(BgCommand::SetCameraFov { id, fov });
+            true
+        } else {
+            false
+        }
+    }
+
+    fn move_character(
+        &mut self,
+        _id: u64,
+        _delta: glam::Vec3,
+        _radius: f32,
+        _half_height: f32,
+        _dt: f32,
+    ) -> Option<bool> {
+        // Grounded is an immediate return value; deferred execution cannot
+        // reproduce it without a physics query snapshot.
+        self.forbid("move_character");
+        None
+    }
+
+    fn spawn_script_object(
+        &mut self,
+        _mesh: &str,
+        _pos: glam::Vec3,
+        _collider: bool,
+        _script: Option<&str>,
+        _params: &BTreeMap<String, BgValue>,
+    ) -> u64 {
+        // Spawn needs an id visible to the same graph tick. Virtual ids are
+        // intentionally not invented here.
+        self.forbid("spawn_script_object");
+        0
+    }
+
+    fn spawn_light(
+        &mut self,
+        _pos: glam::Vec3,
+        _color: glam::Vec3,
+        _intensity: f32,
+        _radius: f32,
+    ) -> u64 {
+        self.forbid("spawn_light");
+        0
+    }
+
+    fn destroy_entity(&mut self, id: u64) {
+        self.commands.push(BgCommand::DestroyEntity { id });
+    }
+
+    fn camera_yaw(&self) -> f32 {
+        self.snapshot.camera_yaw
+    }
+
+    fn gravity_y(&self) -> f32 {
+        self.snapshot.gravity_y
+    }
+
+    fn machine_param_f32(&self, id: u64, name: &str) -> Option<f32> {
+        self.snapshot
+            .machine_params
+            .get(&(id, name.to_string()))
+            .copied()
+    }
+
+    fn camera_ray(&self) -> Option<(glam::Vec3, glam::Vec3)> {
+        self.snapshot.camera_ray
+    }
+
+    fn has_tag(&self, id: u64, tag: &str, include_children: bool) -> bool {
+        self.snapshot.tags.get(&id).is_some_and(|tags| {
+            tags.iter()
+                .any(|value| snapshot_tag_matches(tag, value, include_children))
+        })
+    }
+
+    fn find_by_tag(&self, tag: &str, include_children: bool) -> Vec<u64> {
+        self.snapshot
+            .entity_order
+            .iter()
+            .copied()
+            .filter(|id| self.has_tag(*id, tag, include_children))
+            .collect()
+    }
+
+    fn add_tag(&mut self, id: u64, tag: &str) {
+        self.commands.push(BgCommand::AddTag {
+            id,
+            tag: tag.to_string(),
+        });
+    }
+
+    fn remove_tag(&mut self, id: u64, tag: &str) {
+        self.commands.push(BgCommand::RemoveTag {
+            id,
+            tag: tag.to_string(),
+        });
+    }
+
+    fn entity_var_f32(&self, id: u64, name: &str) -> Option<f32> {
+        match self.snapshot.entity_vars.get(&(id, name.to_string())) {
+            Some(BgValue::F32(value)) => Some(*value),
+            _ => None,
+        }
+    }
+
+    fn entity_var(&self, id: u64, name: &str) -> Option<BgValue> {
+        self.snapshot
+            .entity_vars
+            .get(&(id, name.to_string()))
+            .cloned()
+    }
+
+    fn set_entity_var(&mut self, id: u64, name: &str, value: BgValue) -> bool {
+        if self
+            .snapshot
+            .entity_vars
+            .contains_key(&(id, name.to_string()))
+        {
+            self.commands.push(BgCommand::SetEntityVar {
+                id,
+                name: name.to_string(),
+                value,
+            });
+            true
+        } else {
+            false
+        }
+    }
+
+    fn set_entity_var_f32(&mut self, id: u64, name: &str, value: f32) -> bool {
+        self.set_entity_var(id, name, BgValue::F32(value))
+    }
+
+    fn group_var(&self, tag: &str, key: &str) -> Option<BgValue> {
+        self.snapshot
+            .group_vars
+            .get(&(tag.to_string(), key.to_string()))
+            .cloned()
+    }
+
+    fn set_group_var(&mut self, tag: &str, key: &str, value: BgValue) -> bool {
+        self.commands.push(BgCommand::SetGroupVar {
+            tag: tag.to_string(),
+            key: key.to_string(),
+            value,
+        });
+        true
     }
 }
 
