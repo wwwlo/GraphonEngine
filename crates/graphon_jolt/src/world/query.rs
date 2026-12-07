@@ -370,6 +370,80 @@ fn cast_convex_against_support(
     None
 }
 
+/// Ближайшая пара точек между отрезком капсулы и локальным OBB.
+/// Квадрат расстояния от точки отрезка до AABB выпуклый по параметру,
+/// поэтому бинарный поиск по знаку производной находит минимум без GJK.
+fn closest_segment_box(p0: Vec3, p1: Vec3, half: Vec3) -> (Vec3, Vec3) {
+    let edge = p1 - p0;
+    let mut lo = 0.0_f32;
+    let mut hi = 1.0_f32;
+    for _ in 0..28 {
+        let t = (lo + hi) * 0.5;
+        let p = p0 + edge * t;
+        let q = p.clamp(-half, half);
+        if (p - q).dot(edge) > 0.0 {
+            hi = t;
+        } else {
+            lo = t;
+        }
+    }
+    let p = p0 + edge * ((lo + hi) * 0.5);
+    (p, p.clamp(-half, half))
+}
+
+/// Continuous capsule-vs-box: точная геометрия бокса/сегмента,
+/// в отличие от GJK distance, который может вырождаться при
+/// движении вдоль параллельных плоских граней. Sweep движет капсулу
+/// только поступательно, а ориентация может быть любой.
+#[allow(clippy::too_many_arguments)]
+fn cast_capsule_against_box(
+    from: Vec3,
+    rotation: Quat,
+    half_height: f32,
+    radius: f32,
+    displacement: Vec3,
+    box_pos: Vec3,
+    box_rot: Quat,
+    half: Vec3,
+) -> Option<(f32, Vec3, Vec3)> {
+    if radius <= 0.0 || half_height < 0.0 {
+        return None;
+    }
+    const SLOP: f32 = 1e-4;
+    let box_inv = box_rot.inverse();
+    let axis = box_inv * (rotation * Vec3::Y) * half_height;
+    let local_center = box_inv * (from - box_pos);
+    let motion = box_inv * displacement;
+    let mut toi = 0.0_f32;
+
+    for _ in 0..64 {
+        let center = local_center + motion * toi;
+        let (p, q) = closest_segment_box(center - axis, center + axis, half);
+        let separation = q - p;
+        let distance = separation.length();
+        let local_normal = if distance > 1e-8 {
+            separation / distance
+        } else {
+            motion.normalize_or_zero()
+        };
+        if distance <= radius + SLOP {
+            let normal = box_rot * local_normal;
+            let point = box_rot * (p + local_normal * radius) + box_pos;
+            return Some((toi, normal, point));
+        }
+        let closing = motion.dot(local_normal);
+        if closing <= 1e-8 {
+            return None;
+        }
+        let advance = ((distance - radius - SLOP) / closing).max(1e-6);
+        toi += advance;
+        if toi > 1.0 {
+            return None;
+        }
+    }
+    None
+}
+
 /// Сфера против треугольника: точное расстояние до плоскости,
 /// рёбер и вершин. Стабильнее GJK для треугольника нулевой толщины.
 fn cast_sphere_triangle(
@@ -543,6 +617,34 @@ impl PhysicsSystem {
                             });
                             true
                         });
+                    }
+                    Shape::Box { half } => {
+                        if let Shape::Capsule {
+                            half_height,
+                            radius,
+                        } = moving
+                        {
+                            consider(cast_capsule_against_box(
+                                from,
+                                rotation,
+                                *half_height,
+                                *radius,
+                                displacement,
+                                pos,
+                                rot,
+                                *half,
+                            ));
+                        } else {
+                            let inv = rot.inverse();
+                            let support = |d: Vec3| rot * shape.support(inv * d) + pos;
+                            consider(cast_convex_against_support(
+                                moving,
+                                from,
+                                rotation,
+                                displacement,
+                                &support,
+                            ));
+                        }
                     }
                     _ if shape.is_convex() => {
                         let inv = rot.inverse();
