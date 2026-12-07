@@ -1,9 +1,9 @@
 //! Opt-in nonrecursive camera resolve and two-layer geometry replay.
+use super::dither_spatial::DitherSpatial;
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
 use super::*;
-use super::dither_spatial::DitherSpatial;
-use crate::snapshot::ShadowDenoiserSettings;
 use crate::passes::gbuffer::{self, NormalsMode};
+use crate::snapshot::ShadowDenoiserSettings;
 use wgpu::{Color, LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, StoreOp};
 
 type Target = (Texture, TextureView);
@@ -53,7 +53,12 @@ pub(crate) struct DitherCamera {
 }
 
 impl DitherCamera {
-    fn new(device: &Device, resources: &FrameResources, normals: NormalsMode, settings: ShadowDenoiserSettings) -> Self {
+    fn new(
+        device: &Device,
+        resources: &FrameResources,
+        normals: NormalsMode,
+        settings: ShadowDenoiserSettings,
+    ) -> Self {
         let size = resources.rt.size;
         let formats = gbuffer::gbuffer_formats(normals);
         let hdr = gbuffer::light_buffer_format();
@@ -155,7 +160,11 @@ impl DitherCamera {
             fragment: Some(FragmentState {
                 module: &module,
                 entry_point: Some("fs_dither_camera"),
-                targets: &[target(hdr), target(TextureFormat::Rgba16Float), target(TextureFormat::Rgba16Float)],
+                targets: &[
+                    target(hdr),
+                    target(TextureFormat::Rgba16Float),
+                    target(TextureFormat::Rgba16Float),
+                ],
                 compilation_options: Default::default(),
             }),
             primitive: PrimitiveState::default(),
@@ -265,9 +274,18 @@ impl DitherCamera {
             layout: &state.resolve_layout,
             entries: &entries,
         }));
-        state.spatial.bind(device, &state.diagnostics.1,
-            [&front.mask.1,&front.depth.1,&front.normal.1,&back.mask.1,&back.depth.1],
-            &rt.mask);
+        state.spatial.bind(
+            device,
+            &state.diagnostics.1,
+            [
+                &front.mask.1,
+                &front.depth.1,
+                &front.normal.1,
+                &back.mask.1,
+                &back.depth.1,
+            ],
+            &rt.mask,
+        );
         resources.rt.dither_camera = Some(state);
     }
 
@@ -308,7 +326,11 @@ impl DitherCamera {
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("strict two-frame camera resolve"),
-                color_attachments: &[attachment(&self.spatial.resolved.1), attachment(&self.diagnostics.1), attachment(&self.spatial.pair.1)],
+                color_attachments: &[
+                    attachment(&self.spatial.resolved.1),
+                    attachment(&self.diagnostics.1),
+                    attachment(&self.spatial.pair.1),
+                ],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,

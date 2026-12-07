@@ -146,16 +146,16 @@ fn fs_atrous(in: VsOut) -> @location(0) vec4f {
     // Include the support halo, as in the scalar VGSF classifier.
     let halo=(2*stride+7)/8;
     let td=vec2i(textureDimensions(tile_budget));
-    var active=false;
+    var filter_needed=false;
     for(var y=-halo;y<=halo;y++){
         for(var x=-halo;x<=halo;x++){
             let q=tile+vec2i(x,y);
-            if valid_pixel(q,td) && (1u<<textureLoad(tile_budget,q,0).x)>config.x {active=true;break;}
+            if valid_pixel(q,td) && (1u<<textureLoad(tile_budget,q,0).x)>config.x {filter_needed=true;break;}
         }
-        if active {break;}
+        if filter_needed {break;}
     }
     let level=max(abs(denoise_luma(center.rgb)),0.05);
-    if !active || denoise_budget(center.a/(level*level))==0u {return center;}
+    if !filter_needed || denoise_budget(center.a/(level*level))==0u {return center;}
     var total=36.0;
     var rgb=center.rgb*total;
     var variance=center.a*total*total;

@@ -271,15 +271,22 @@ fn strict_camera_smoke(
         for (i, stat) in stats.chunks_exact(8).enumerate() {
             let variance = half_value(u16::from_le_bytes(stat[..2].try_into().unwrap()));
             assert!(variance.is_finite() && variance >= 0.0);
-            let start = i*8;
-            let differs = input[start..start+6] != filtered[start..start+6];
-            if stat[6..8] == [0,0] { assert!(!differs, "opaque or invalid guide modified"); }
+            let start = i * 8;
+            let differs = input[start..start + 6] != filtered[start..start + 6];
+            if stat[6..8] == [0, 0] {
+                assert!(!differs, "opaque or invalid guide modified");
+            }
             changed += usize::from(differs);
         }
         snapshot.reset_history = false;
     }
-    assert!(changed > 100, "spatial filter never changed coverage pixels");
-    println!("Dither spatial: {changed} filtered pixels; raw history and non-coverage isolation OK");
+    assert!(
+        changed > 100,
+        "spatial filter never changed coverage pixels"
+    );
+    println!(
+        "Dither spatial: {changed} filtered pixels; raw history and non-coverage isolation OK"
+    );
 }
 
 fn save_png(path: &Path, rgba: &[u8]) {
