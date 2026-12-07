@@ -442,6 +442,8 @@ pub struct ShadowDenoiserSettings {
     pub enabled: bool,
     pub temporal: bool,
     pub max_history: u32,
+    /// Opt-in antithetic coverage for mesh, particle and triangle alpha tests.
+    pub complementary_alpha: bool,
     pub spatial: bool,
     pub atrous_iterations: u32,
     pub variance_sensitivity: f32,
@@ -466,6 +468,7 @@ impl Default for ShadowDenoiserSettings {
             enabled: false,
             temporal: true,
             max_history: 32,
+            complementary_alpha: false,
             spatial: true,
             atrous_iterations: 3,
             variance_sensitivity: 2.0,

@@ -67,6 +67,14 @@ struct ShadowVsOut {
 // main-view (mesh.wgsl: alpha = tex.a * in.color.a); белый — no-op, как у вида.
 // textureSampleLevel — явный LOD: после discard производные невалидны.
 // Слоя нет (info.w = 0) — фрагмент живёт.
+fn shadow_hashed_alpha_keep(alpha: f32, world: vec3f) -> bool {
+    if shadow_time.w > 0.5 {
+        let cell = dither_position_cell(world, DITHER_ALPHA_CELLS_PER_METRE, 0u);
+        return alpha >= dither_texture_threshold(blue_noise, cell, u32(shadow_time.y));
+    }
+    return hashed_alpha_keep(alpha, world);
+}
+
 fn shadow_cutout(in: ShadowVsOut) {
     let object = instances[in.obj];
     let cutoff = object.params3.w;
@@ -89,9 +97,9 @@ fn shadow_cutout(in: ShadowVsOut) {
     }
     let tex_a = textureSampleLevel(material_tex, material_sampler, in.uv, layer_c, lod_f).a;
     let a = select(1.0, tex_a, cutoff > 0.0 && layer > 0) * in.color.a;
-    if (cutoff > 0.0 && layer > 0) {
+    if (cutoff > 0.0 && (layer > 0 || (shadow_time.w > 0.5 && object.params6.y > 0.5))) {
         if (object.params6.y > 0.5) {
-            if (!hashed_alpha_keep(a, in.world)) {
+            if (!shadow_hashed_alpha_keep(a, in.world)) {
                 discard;
             }
         } else {
@@ -102,11 +110,11 @@ fn shadow_cutout(in: ShadowVsOut) {
                 // пространству + золотая фаза по кадрам (shadow_time.y) —
                 // высокочастотные остатки, низкочастотных пятен нет.
                 let bn = textureSampleLevel(blue_noise, material_sampler, in.pos.xy / 64.0, 0.0).r;
-                // The strict two-frame mode uses exact antithetic thresholds.
-                // Midpoints avoid ties at alpha=0, 0.5 and 1 for R8 ranks.
-                let rank = (round(bn * 255.0) + 0.5) / 256.0;
-                let complementary = select(rank, 1.0 - rank, (u32(shadow_time.y) & 1u) != 0u);
-                let r = select(fract(bn + fract(shadow_time.y * 0.61803398875)), complementary, shadow_time.z > 0.5);
+                var r = fract(bn + fract(shadow_time.y * 0.61803398875));
+                if shadow_time.z > 0.5 {
+                    let cell = dither_screen_cell(vec2i(in.pos.xy), 0u);
+                    r = dither_texture_threshold(blue_noise, cell, u32(shadow_time.y));
+                }
                 if (r > eff) {
                     discard;
                 }

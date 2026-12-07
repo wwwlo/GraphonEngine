@@ -715,7 +715,7 @@ pub(super) fn fixture(
     });
     let frame_uniform = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("ray graph fixture frame"),
-        size: 1024,
+        size: graphon_render::resources::FRAME_UNIFORM_SIZE,
         usage: wgpu::BufferUsages::UNIFORM,
         mapped_at_creation: false,
     });

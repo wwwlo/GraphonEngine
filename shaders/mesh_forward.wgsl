@@ -282,7 +282,7 @@ fn fs_forward_impl(in: VsOutForward, ff: bool, fade: f32) -> vec4f {
     // множитель ровно 1.0 — бит-паритет); гейт взводится и по params6.z.
     if (object.params3.w > 0.0 || object.params6.z > 0.0) {
         if (object.params6.y > 0.5) {
-            if (!hashed_alpha_keep(sg_alpha * fade, in.world)) {
+            if (!frame_hashed_alpha_keep(sg_alpha * fade, in.world)) {
                 discard;
             }
         } else if (sg_alpha * fade < object.params3.w) {

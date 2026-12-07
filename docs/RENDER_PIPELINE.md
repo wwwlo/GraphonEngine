@@ -1144,3 +1144,11 @@ When enabled, `shadow_taa` runs CSM march → temporal moments and motion
 reprojection → optional à-trous iterations → R8 CSM resolve → contact combine.
 `shadow_moments` carries independent history and `shadow_filtered` is transient;
 legacy blur/TAA is bypassed. See [SHADOW_DENOISER.md](SHADOW_DENOISER.md).
+
+### Complementary alpha coverage (opt-in, stages 1–2)
+
+`settings.shadows.denoiser.complementary_alpha` selects the shared
+complementary 64x64 rank tile for existing hashed-alpha raster and triangle
+RT tests; phase comes from the same frame index for all camera/shadow passes.
+The Frame uniform has an appended packed rank tile and phase configuration.
+See [SHADOW_DENOISER.md](SHADOW_DENOISER.md) for mode semantics and limitations.

@@ -432,3 +432,32 @@ Validation: `blue_noise_complementary` (test name:
 `complementary_blue_noise_has_exact_half_coverage`) and the existing
 `GRAPHON_VGSF_SMOKE=1` point-shadow smoke now include a five-frame raw-pair
 readback check. No performance gain is asserted without GPU measurements.
+
+## Complementary alpha coverage, stages 1–2
+
+Opt in with `settings.shadows.denoiser.complementary_alpha: true` (defaults
+false). This switch is independent of the VGSF history length; existing
+scenes retain their Wyman/IGN hashed-alpha and golden-ratio shadow patterns.
+The ordinary shadow transmission branch still uses strict complementary
+atlas texels when VGSF history is two. Both paths use the shared pure
+`alpha_hash.wgsl` rank/phase functions. The atlas and packed Frame uniform
+are supplied from the same cached 64x64 R8 tile. No extra texture binding
+is required. The Frame ABI appends 16 bytes of dither configuration and
+4096 bytes of packed ranks; existing offsets remain unchanged.
+
+The position API accepts world or object-space coordinates and a scale;
+the screen API accepts integer pixels; stable channel offsets allow separate
+patterns (shifted tiles, not statistically independent 3D noise). Current
+hashed-alpha call sites use the same fixed world grid (32 cells/metre),
+channel zero and exact parity from the renderer, including mirror/probe
+frames. Shadow texture and camera/RT uniform read the identical rank.
+Raster derivatives remain in the legacy mode and in the alpha texture
+LOD floor; RT uses explicit ray-footprint LOD. Exact agreement is defined
+for equal world positions and alpha values, not different raster/ray
+samples, different LODs, camera-depth fade, or different particle coverage
+inputs. Native hardware RT candidates share rt_shade_candidate with software.
+
+This stage only changes binary coverage generation. Object-space motion
+locking, layered coverage buffers, camera resolve and strict final-frame
+history are not implemented here. The opt-in mode can flicker without
+subsequent reconstruction. Final output quantization dithering is unchanged.

@@ -16,6 +16,40 @@
 // биндингов — безопасен для импорта в ЛЮБОЙ шейдер (common.wgsl не подходит
 // теневым: его frame/post занимают g0b0/g0b5, у shadow.wgsl там свои слоты).
 
+// Complementary dithering: the same 64x64 R8 rank tile is used by atlas,
+// camera and ray queries. Channel offsets must be fixed across both phases.
+// These functions have no bindings; callers can use a texture or packed ranks.
+const DITHER_TILE_MASK: u32 = 63u;
+const DITHER_ALPHA_CELLS_PER_METRE: f32 = 32.0;
+
+fn dither_channel_offset(channel: u32) -> vec2u {
+    return vec2u(channel * 17u, channel * 29u) & vec2u(DITHER_TILE_MASK);
+}
+
+fn dither_screen_cell(pixel: vec2i, channel: u32) -> vec2u {
+    return (bitcast<vec2u>(pixel) + dither_channel_offset(channel)) & vec2u(DITHER_TILE_MASK);
+}
+
+// Works for both world and object space. Wrapping before conversion also
+// handles negative coordinates. The Z slices are shifted, not independent
+// 3D blue-noise volumes. A fixed scale gives raster and RT the same threshold.
+fn dither_position_cell(position: vec3f, cells_per_unit: f32, channel: u32) -> vec2u {
+    let grid = floor(position * cells_per_unit);
+    let cell = vec3u(fract(grid / 64.0) * 64.0);
+    return (cell.xy + vec2u(cell.z * 13u, cell.z * 23u)
+        + dither_channel_offset(channel)) & vec2u(DITHER_TILE_MASK);
+}
+
+fn dither_complementary_threshold(rank: u32, phase: u32) -> f32 {
+    let midpoint = (f32(rank & 255u) + 0.5) / 256.0;
+    return select(midpoint, 1.0 - midpoint, (phase & 1u) != 0u);
+}
+
+fn dither_texture_threshold(tile: texture_2d<f32>, cell: vec2u, phase: u32) -> f32 {
+    let rank = u32(round(textureLoad(tile, vec2i(cell), 0).r * 255.0));
+    return dither_complementary_threshold(rank, phase);
+}
+
 // Interleaved gradient noise (Jimenez'14): пороговое поле со спектром,
 // ближе к blue-noise, чем у белого PCG3D. Зерно мирового хэша СТАТИЧНО
 // (паттерн прибит к миру), темпорально оно не усредняется — поэтому решает

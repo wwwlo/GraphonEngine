@@ -554,7 +554,7 @@ impl Renderer {
             .and_then(|sh| sh.apply())
             .is_some()
         {
-            *frame_uniform.last_mut().expect("Frame.output.w") = 1.0;
+            frame_uniform[(crate::resources::FRAME_BASE_UNIFORM_SIZE / 4 - 1) as usize] = 1.0;
         }
         if self.frame_index == 0 {
             log::info!(
@@ -651,7 +651,7 @@ impl Renderer {
                 size,
                 false,
                 false,
-                0,
+                self.frame_index,
                 true,
                 false,
                 false,
@@ -817,7 +817,7 @@ impl Renderer {
                         ),
                         false,
                         false,
-                        0,
+                        self.frame_index,
                         false,
                         false,
                         false,
@@ -885,10 +885,10 @@ impl Renderer {
         // Blue-noise тайл дизера теней (Э2): создался в new без заливки
         // (там нет queue) — первый prepare генерирует и заливает.
         if !self.resources.blue_noise_uploaded {
-            let tile = crate::resources::blue_noise::blue_noise_tile();
+            let tile = crate::resources::blue_noise::cached_blue_noise_tile();
             queue.write_texture(
                 self.resources.blue_noise_tex.as_image_copy(),
-                &tile,
+                tile,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(crate::resources::blue_noise::BLUE_NOISE_TILE as u32),
@@ -920,7 +920,11 @@ impl Renderer {
                 } else {
                     0.0
                 },
-                0.0,
+                if snapshot.shadows.denoiser.complementary_alpha {
+                    1.0
+                } else {
+                    0.0
+                },
             ]),
         );
 

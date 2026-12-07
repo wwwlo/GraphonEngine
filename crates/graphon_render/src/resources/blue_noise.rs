@@ -78,6 +78,24 @@ pub(crate) fn blue_noise_tile() -> Vec<u8> {
         .collect()
 }
 
+/// The atlas upload and packed frame data use the same immutable rank tile.
+pub(crate) fn cached_blue_noise_tile() -> &'static [u8] {
+    static TILE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    TILE.get_or_init(blue_noise_tile)
+}
+
+/// Pack R8 ranks into uniform-compatible 32-bit words. Frame uploads copy
+/// the f32 bit patterns without arithmetic; WGSL reads them as vec4u.
+pub(crate) fn packed_blue_noise_words() -> &'static [f32] {
+    static WORDS: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    WORDS.get_or_init(|| {
+        cached_blue_noise_tile()
+            .chunks_exact(4)
+            .map(|bytes| f32::from_bits(u32::from_le_bytes(bytes.try_into().unwrap())))
+            .collect()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +116,17 @@ mod tests {
             let b = 1.0 - a;
             assert_eq!(u32::from(a <= 0.5) + u32::from(b <= 0.5), 1);
             assert!(a > 0.0 && a < 1.0 && b > 0.0 && b < 1.0);
+        }
+    }
+
+    #[test]
+    fn packed_dither_ranks_match_the_texture() {
+        let tile = cached_blue_noise_tile();
+        let words = packed_blue_noise_words();
+        assert_eq!(words.len() * 4, tile.len());
+        for (index, &rank) in tile.iter().enumerate() {
+            let word = words[index / 4].to_bits();
+            assert_eq!(((word >> ((index % 4) * 8)) & 255) as u8, rank);
         }
     }
 

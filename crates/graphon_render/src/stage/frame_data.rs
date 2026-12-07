@@ -701,7 +701,7 @@ pub(crate) const DBG_UNIFORM_RANGE: std::ops::Range<usize> = 72..80;
 pub(crate) const DBG_UNIFORM_SUN_RANGE: std::ops::Range<usize> = 76..80;
 
 /// Собирает Frame-uniform в f32-массив (побайтно зеркалит Frame в shaders/*.wgsl;
-/// 220 × f32 = 880 байт — см. resources::FRAME_UNIFORM_SIZE).
+/// Размер — см. resources::FRAME_UNIFORM_SIZE).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_frame_uniform(
     snapshot: &RenderSnapshot,
@@ -1104,6 +1104,23 @@ pub(crate) fn build_frame_uniform(
         ssr_roughness_threshold,
         0.0,
     );
+    debug_assert_eq!(
+        u.len() * 4,
+        crate::resources::FRAME_BASE_UNIFORM_SIZE as usize
+    );
+    let complementary_alpha = snapshot.shadows.denoiser.complementary_alpha;
+    v4(
+        &mut u,
+        (frame_index & 1) as f32,
+        if complementary_alpha { 1.0 } else { 0.0 },
+        0.0,
+        0.0,
+    );
+    if complementary_alpha {
+        u.extend_from_slice(crate::resources::blue_noise::packed_blue_noise_words());
+    } else {
+        u.resize((crate::resources::FRAME_UNIFORM_SIZE / 4) as usize, 0.0);
+    }
     debug_assert_eq!(u.len() * 4, crate::resources::FRAME_UNIFORM_SIZE as usize);
     u
 }

@@ -225,7 +225,7 @@ fn mesh_blend_fade(object: Object, frag_pos: vec4f) -> f32 {
 fn alpha_cut(object: Object, sg_alpha: f32, world: vec3f) {
     if (object.params3.w > 0.0 || object.params6.z > 0.0) {
         if (object.params6.y > 0.5) {
-            if (!hashed_alpha_keep(sg_alpha, world)) {
+            if (!frame_hashed_alpha_keep(sg_alpha, world)) {
                 discard;
             }
         } else if (sg_alpha < object.params3.w) {

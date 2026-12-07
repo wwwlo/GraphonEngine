@@ -368,7 +368,7 @@ fn particle_fragment_color(in: ParticleVsOut, cutout: bool) -> vec4f {
     let color = vec4f(shade.color.rgb * shade.lighting, shade.color.a);
     let alpha = soft_coverage(in.pos, color.a, system.layers.y) * shade.coverage;
     if (system.hashing.x > 0.5) {
-        if (!hashed_alpha_keep(alpha, in.world)) {
+        if (!frame_hashed_alpha_keep(alpha, in.world)) {
             discard;
         }
         // Вероятность выживания уже несёт исходную альфу: повторное

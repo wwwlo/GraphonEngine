@@ -336,6 +336,9 @@ fn rt_shade_candidate(base:u32,length_slots:u32,instance:u32,ray:Ray,
             alpha = textureSampleLevel(rt_color_tex,rt_material_sampler,uv,i32(layers.x),max(color_lod,ALPHA_CUT_MIP_FLOOR)).a;
         }
         cutoff = max(1e-6,hashed_alpha_hash(floor((ro+rd*tuv.x)*32.0)));
+        if frame.dither.y > 0.5 {
+            cutoff = frame_dither_position_threshold(ro+rd*tuv.x, DITHER_ALPHA_CELLS_PER_METRE, 0u);
+        }
     }
     alpha *= color.a;
     if (alpha_test && graph_extra.x == 0u && alpha < cutoff) { return hit; }

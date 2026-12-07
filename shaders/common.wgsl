@@ -87,6 +87,8 @@ struct Frame {
                           // y = кадр фототеста (финальный блит без оверлея UI);
                           // z = порог roughness трассировки SSR/BVH
                           // (выше — только env/probes), w = directional SH resolve главной камеры
+    dither: vec4f,        // x = exact phase (0/1), y = complementary hashed alpha
+    dither_ranks: array<vec4u, 256>, // 64x64 R8, four ranks per u32
 }
 
 struct PointLight {
@@ -562,6 +564,30 @@ fn hash12(p: vec2f) -> f32 {
 // без биндингов): common импортировать в теневые шейдеры нельзя — его
 // frame/post занимают g0b0/g0b5, там у shadow.wgsl свои слоты.
 #import "alpha_hash.wgsl"
+
+// Packed copy of the atlas rank tile: no extra sampled-texture binding
+// in the already full Forward/RT layouts.
+fn frame_dither_threshold(cell: vec2u) -> f32 {
+    let index = cell.y * 64u + cell.x;
+    let word = frame.dither_ranks[index >> 4u][(index >> 2u) & 3u];
+    let rank = (word >> ((index & 3u) * 8u)) & 255u;
+    return dither_complementary_threshold(rank, u32(frame.dither.x));
+}
+
+fn frame_dither_screen_threshold(pixel: vec2i, channel: u32) -> f32 {
+    return frame_dither_threshold(dither_screen_cell(pixel, channel));
+}
+
+fn frame_dither_position_threshold(position: vec3f, cells_per_unit: f32, channel: u32) -> f32 {
+    return frame_dither_threshold(dither_position_cell(position, cells_per_unit, channel));
+}
+
+fn frame_hashed_alpha_keep(alpha: f32, world: vec3f) -> bool {
+    if frame.dither.y > 0.5 {
+        return alpha >= frame_dither_position_threshold(world, DITHER_ALPHA_CELLS_PER_METRE, 0u);
+    }
+    return hashed_alpha_keep(alpha, world);
+}
 
 // === SDF-формы (SG45) =======================================================
 

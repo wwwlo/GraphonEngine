@@ -977,7 +977,8 @@ mod pt_scene_tests {
                 false,
                 None,
             );
-            assert_eq!(u[u.len() - 2], expected, "output.z для {raw}");
+            let output_z = (crate::resources::FRAME_BASE_UNIFORM_SIZE / 4 - 2) as usize;
+            assert_eq!(u[output_z], expected, "output.z для {raw}");
         }
     }
 

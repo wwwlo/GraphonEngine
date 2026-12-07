@@ -241,7 +241,7 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
     // Срез альфы — как mesh_forward.wgsl (cutoff | hashed по params6).
     if (object.params3.w > 0.0) {
         if (object.params6.y > 0.5) {
-            if (!hashed_alpha_keep(sg_alpha, in.world)) {
+            if (!frame_hashed_alpha_keep(sg_alpha, in.world)) {
                 discard;
             }
         } else if (sg_alpha < object.params3.w) {

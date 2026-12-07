@@ -344,7 +344,7 @@ fn particle_shadow_cutout(in: ParticleShadowVsOut) {
     // depth-энтри particles.wgsl, но без soft-depth и coverage.
     let alpha = particle_shadow_alpha(in);
     if (system.hashing.x > 0.5) {
-        if (!hashed_alpha_keep(alpha, in.world)) {
+        if (!frame_hashed_alpha_keep(alpha, in.world)) {
             discard;
         }
     } else if (alpha < system.variants.w) {
