@@ -63,23 +63,23 @@ fn body(ui: &mut egui::Ui, settings: &mut DitheringSettings) {
         ui.separator();
         ui.heading("Пространственное сглаживание");
         ui.add_enabled_ui(settings.full_coverage, |ui| {
-        ui.checkbox(&mut settings.spatial, "À-Trous фильтрация");
-        ui.add_enabled_ui(settings.spatial, |ui| {
-            ui.label("Итерации À-Trous");
-            ui.add(egui::Slider::new(&mut settings.atrous_iterations, 0..=5));
-            ui.label("Чувствительность к дисперсии");
-            ui.add(egui::Slider::new(
-                &mut settings.variance_sensitivity,
-                0.1..=8.0,
-            ));
-            ui.label("Резкость границ нормалей");
-            ui.add(egui::Slider::new(
-                &mut settings.normal_sharpness,
-                1.0..=128.0,
-            ));
-            ui.checkbox(&mut settings.adaptive_tiles, "Адаптивные тайлы");
-        });
-        ui.small("Параметры также применяются к нерекурсивным фильтрам AO, GI, SSR и тумана.");
+            ui.checkbox(&mut settings.spatial, "À-Trous фильтрация");
+            ui.add_enabled_ui(settings.spatial, |ui| {
+                ui.label("Итерации À-Trous");
+                ui.add(egui::Slider::new(&mut settings.atrous_iterations, 0..=5));
+                ui.label("Чувствительность к дисперсии");
+                ui.add(egui::Slider::new(
+                    &mut settings.variance_sensitivity,
+                    0.1..=8.0,
+                ));
+                ui.label("Резкость границ нормалей");
+                ui.add(egui::Slider::new(
+                    &mut settings.normal_sharpness,
+                    1.0..=128.0,
+                ));
+                ui.checkbox(&mut settings.adaptive_tiles, "Адаптивные тайлы");
+            });
+            ui.small("Параметры также применяются к нерекурсивным фильтрам AO, GI, SSR и тумана.");
         });
     });
     ui.separator();
