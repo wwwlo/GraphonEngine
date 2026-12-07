@@ -1566,7 +1566,8 @@ impl Renderer {
         // even when no ray effect is active. This keeps raster occlusion bounds
         // on the GPU and identical to the supported RT vertex deformation.
         let occlusion_gpu_bounds = crate::raytracing::occlusion_gpu_bounds_needed(snapshot);
-        let gi_needed = needs_gi_proxies(snapshot) || occlusion_gpu_bounds;
+        let ray_consumers = needs_gi_proxies(snapshot);
+        let gi_needed = ray_consumers || occlusion_gpu_bounds;
         let mut native_update: Option<Option<u32>> = None;
         self.last_prep_breakdown.gi_proxy_needed = gi_needed;
         self.last_prep_breakdown.gi_proxy_count = self.gi_proxy_cache.proxy_count;
@@ -1589,8 +1590,13 @@ impl Renderer {
                     && (occlusion_gpu_bounds
                         || std::env::var_os("GRAPHON_RT_TESS").is_some_and(|v| v == "1")),
             );
+            let proxy_key = if ray_consumers {
+                gi_proxy_key(snapshot)
+            } else {
+                0
+            };
             let base_key =
-                crate::raytracing::scene_key(snapshot, gi_proxy_key(snapshot), triangle_enabled);
+                crate::raytracing::scene_key(snapshot, proxy_key, triangle_enabled);
             let key = self
                 .ray_scene
                 .tess_scene_key(base_key, &self.resources, self.frame_index);
@@ -1599,7 +1605,14 @@ impl Renderer {
                 && self.gi_proxy_cache.capacity == self.resources.gi_proxy_capacity;
             if !cache_valid {
                 let build_start = Instant::now();
-                let mut gi_scene = build_gi_scene(snapshot);
+                // Bounds-only Two-Phase does not need analytical GI proxies.
+                // Keep the canonical empty proxy header so triangle arena
+                // offsets and all existing shader ABI remain unchanged.
+                let mut gi_scene = if ray_consumers {
+                    build_gi_scene(snapshot)
+                } else {
+                    vec![0.0, 0.0, 0.0, 1.0]
+                };
                 let limits = device.limits();
                 let max_bytes = (limits.max_storage_buffer_binding_size as u64)
                     .min(limits.max_buffer_size)
