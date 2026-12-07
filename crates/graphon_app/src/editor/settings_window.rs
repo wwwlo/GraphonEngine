@@ -178,15 +178,6 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                 ui.small("Число worker'ов меняется вне Play");
             }
 
-            ui.add(
-                egui::Slider::new(&mut world.behavior_background_budget_ms, 0.5..=16.0)
-                    .step_by(0.5)
-                    .text("Background AI budget, ms"),
-            )
-            .on_hover_text(
-                "Целевой бюджет adaptive scheduler; текущие read-only batches сохраняют полную семантику и не пропускают тики",
-            );
-
             ui.add_enabled_ui(!world.playing, |ui| {
                 ui.checkbox(
                     &mut world.behavior_async_navigation,
