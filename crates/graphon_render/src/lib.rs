@@ -663,7 +663,7 @@ mod tests {
         assert_eq!(
             resources::cull_buffer_size(mm),
             (resources::cull_camera_graph_list_base(mm, true)
-                + resources::MAX_GRAPH_DRAWS as u64 * resources::GRAPH_SLOT_ENTRIES
+                + resources::MAX_CAMERA_CULL_DRAWS as u64 * resources::GRAPH_SLOT_ENTRIES
                 + crate::snapshot::MAX_INSTANCES as u64)
                 * 4
         );
