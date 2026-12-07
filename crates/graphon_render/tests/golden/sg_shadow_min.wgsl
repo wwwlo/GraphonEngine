@@ -107,7 +107,8 @@ fn sg_skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
 fn shadow_hashed_alpha_keep(alpha: f32, world: vec3f) -> bool {
     if shadow_time.w > 0.5 {
         let cell = dither_position_cell(world, DITHER_ALPHA_CELLS_PER_METRE, 0u);
-        return alpha >= dither_texture_threshold(blue_noise, cell, u32(shadow_time.y));
+        let phase = select(0u, u32(shadow_time.y), shadow_time.w > 1.5);
+        return alpha >= dither_texture_threshold(blue_noise, cell, phase);
     }
     return hashed_alpha_keep(alpha, world);
 }
