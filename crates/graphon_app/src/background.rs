@@ -573,12 +573,28 @@ impl BatchExecutor {
         T: Send + 'static,
         F: Fn(J) -> T + Send + Sync + 'static,
     {
+        self.run_jobs_into_mode(jobs, run, output, false);
+    }
+
+    /// Use force_workers only when explicitly testing/benchmarking the
+    /// worker path. Adaptive singleton batches otherwise execute inline.
+    pub fn run_jobs_into_mode<J, T, F>(
+        &self,
+        jobs: &mut Vec<J>,
+        run: F,
+        output: &mut Vec<Result<T, BatchError>>,
+        force_workers: bool,
+    ) where
+        J: Send + 'static,
+        T: Send + 'static,
+        F: Fn(J) -> T + Send + Sync + 'static,
+    {
         output.clear();
         let count = jobs.len();
         if count == 0 {
             return;
         }
-        if count == 1 && self.scheduling == BatchScheduling::Auto {
+        if count == 1 && self.scheduling == BatchScheduling::Auto && !force_workers {
             for job in jobs.drain(..) {
                 output.push(
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(job)))
@@ -791,6 +807,23 @@ mod tests {
         let ready = wait_ready_n(&executor, 2);
         assert!(ready.iter().any(|c| c.id == old && !c.is_current()));
         assert!(ready.iter().any(|c| c.id == new && c.is_current()));
+    }
+
+    #[test]
+    fn typed_forced_singleton_runs_on_worker() {
+        let executor = BatchExecutor::new(2);
+        let owner = std::thread::current().id();
+        let mut jobs = vec![1usize];
+        let mut output = Vec::new();
+        executor.run_jobs_into_mode(
+            &mut jobs,
+            |_| std::thread::current().id(),
+            &mut output,
+            true,
+        );
+        assert_eq!(output.len(), 1);
+        assert!(jobs.is_empty());
+        assert_ne!(output[0], Ok(owner));
     }
 
     #[test]

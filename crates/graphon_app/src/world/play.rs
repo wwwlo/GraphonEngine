@@ -2321,10 +2321,10 @@ impl World {
                 }
             })
             .fold(0u64, u64::saturating_add);
+        let force_workers = self.behavior_force_parallel;
         let parallel = self.behavior_multithreading
             && self.behavior_executor.worker_count() > 1
-            && count > 1
-            && estimated_ns >= 120_000;
+            && (force_workers || (count > 1 && estimated_ns >= 120_000));
         let shared_snapshot = if batch.read_fields.is_empty() {
             None
         } else {
@@ -2341,7 +2341,7 @@ impl World {
         results.clear();
         if parallel {
             let snapshot_for_jobs = shared_snapshot.clone();
-            self.behavior_executor.run_jobs_into(
+            self.behavior_executor.run_jobs_into_mode(
                 &mut batch.jobs,
                 move |job: BgLocalJob| {
                     let snapshot = job.needs_snapshot.then(|| {
@@ -2354,6 +2354,7 @@ impl World {
                     job.run(snapshot)
                 },
                 &mut results,
+                force_workers,
             );
             self.behavior_parallel_batches = self.behavior_parallel_batches.saturating_add(1);
             self.behavior_parallel_jobs = self.behavior_parallel_jobs.saturating_add(count);

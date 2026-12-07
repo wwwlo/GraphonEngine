@@ -8178,6 +8178,26 @@ fn graph_tick_interval_zero_ticks_every_frame() {
 }
 
 #[test]
+fn adaptive_small_local_batch_stays_inline() {
+    let (mut world, first) = world_with_object();
+    let mut second_object = world.instances[0].clone();
+    let second = first + 1;
+    second_object.id = second;
+    world.instances.push(second_object);
+    assert!(world.set_behavior_worker_threads(2));
+    world.behavior_multithreading = true;
+    assert!(!world.behavior_force_parallel);
+    world.playing = true;
+    attach_graph(&mut world, first, &interval_graph(0.0));
+    attach_graph(&mut world, second, &interval_graph(0.0));
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(world.bg_var_f32(first, "n"), Some(1.0));
+    assert_eq!(world.bg_var_f32(second, "n"), Some(1.0));
+    assert_eq!(world.behavior_parallel_jobs, 0);
+    assert!(world.behavior_serial_jobs >= 2);
+}
+
+#[test]
 fn local_behavior_instances_run_on_persistent_worker_batch() {
     let (mut world, first) = world_with_object();
     let mut second_object = world.instances[0].clone();
@@ -8188,6 +8208,7 @@ fn local_behavior_instances_run_on_persistent_worker_batch() {
 
     assert!(world.set_behavior_worker_threads(2));
     world.behavior_multithreading = true;
+    world.behavior_force_parallel = true;
     world.playing = true;
     attach_graph(&mut world, first, &interval_graph(0.0));
     attach_graph(&mut world, second, &interval_graph(0.0));
@@ -8211,6 +8232,7 @@ fn deferred_write_then_world_read_has_raw_barrier() {
     let (mut world, id) = world_with_object();
     assert!(world.set_behavior_worker_threads(2));
     world.behavior_multithreading = true;
+    world.behavior_force_parallel = true;
     world.playing = true;
 
     let mut writer = BehaviorGraph::new("writer");
@@ -8279,6 +8301,7 @@ fn deferred_dynamic_write_then_read_preserves_submission_order() {
 
     assert!(world.set_behavior_worker_threads(2));
     world.behavior_multithreading = true;
+    world.behavior_force_parallel = true;
     world.playing = true;
 
     let mut writer = BehaviorGraph::new("dynamic-writer");
@@ -8368,6 +8391,7 @@ fn deferred_self_write_matches_serial_transform() {
     let (mut parallel, id) = world_with_object();
     assert!(parallel.set_behavior_worker_threads(2));
     parallel.behavior_multithreading = true;
+    parallel.behavior_force_parallel = true;
     parallel.playing = true;
     attach_graph(&mut parallel, id, &graph());
 
@@ -9056,6 +9080,7 @@ fn fixed_behavior_worker_matches_serial() {
         assert!(world.set_behavior_worker_threads(2));
         world.start_play();
         world.behavior_multithreading = parallel;
+        world.behavior_force_parallel = parallel;
         attach_graph(&mut world, id, &fixed_interval_graph(0.0));
         let mut jobs = 0;
         for _ in 0..16 {

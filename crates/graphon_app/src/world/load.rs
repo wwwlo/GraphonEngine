@@ -460,6 +460,9 @@ impl World {
             behavior_multithreading: std::env::var("GRAPHON_BEHAVIOR_MT")
                 .map(|v| !matches!(v.as_str(), "0" | "false" | "off"))
                 .unwrap_or(true),
+            behavior_force_parallel: std::env::var("GRAPHON_BEHAVIOR_FORCE_PARALLEL")
+                .map(|v| matches!(v.as_str(), "1" | "true" | "on"))
+                .unwrap_or(false),
             behavior_worker_threads: 0,
             behavior_executor: crate::background::BatchExecutor::new(
                 crate::background::default_behavior_worker_count(),

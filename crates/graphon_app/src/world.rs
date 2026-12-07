@@ -1451,6 +1451,9 @@ pub struct World {
     /// Параллельное исполнение только явно LOCAL-планов. Переключатель
     /// runtime: serial fallback всегда остаётся доступен.
     pub behavior_multithreading: bool,
+    /// Diagnostic/A-B override: dispatch eligible graphs to workers even
+    /// for singleton or inexpensive batches (default false = adaptive).
+    pub behavior_force_parallel: bool,
     /// 0 = Auto, иначе целевое число persistent Behavior workers.
     pub behavior_worker_threads: usize,
     pub(crate) behavior_executor: crate::background::BatchExecutor,
