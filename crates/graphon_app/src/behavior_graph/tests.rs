@@ -8416,14 +8416,12 @@ fn graph_tick_interval_2s_ready_nav_path_survives_until_tick() {
         crate::behavior_graph::BgNavPathResult::Pending
     ));
     // Async A* не блокирует main thread: worker может закончить не в тот
-    // же вызов tick. Нулевой dt не двигает игровое время, но позволяет
-    // дренировать completion в ближайшем owner-thread кадре.
-    for _ in 0..1024 {
+    // же вызов tick. Нулевой dt не двигает игровое время. Ждём только
+    // wall-clock scheduling worker'а, а не LOD-интервал игрового времени.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while world.bg_var_f32(id, "n") != Some(1.0) && std::time::Instant::now() < deadline {
         world.play_bg_tick(0.0);
-        if world.bg_var_f32(id, "n") == Some(1.0) {
-            break;
-        }
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     assert_eq!(
         world.bg_var_f32(id, "n"),
