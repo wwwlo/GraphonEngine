@@ -8,7 +8,7 @@ use crate::model::{
     data_in, data_out, exec_port, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType,
     BgPort, BgType, BgValue, BOOL_VAL, ENTITY_VAL, F32_VAL, NEXT_OUT, VEC3_VAL,
 };
-use crate::registry::{BgNodeCategory, BgNodeDef};
+use crate::registry::{BgNodeAccess, BgNodeCategory, BgNodeDef};
 
 // ─── Таблицы портов (паритет ports.rs graphon_app) ───────────────────────
 
@@ -44,6 +44,9 @@ const fn tag_specs() -> &'static [BgParamSpec] {
 pub struct GetPosition;
 
 impl BgNodeDef for GetPosition {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::WORLD_READ
+    }
     fn kind_id(&self) -> &'static str {
         "get-position"
     }
@@ -78,6 +81,9 @@ impl BgNodeDef for GetPosition {
 pub struct GetParent;
 
 impl BgNodeDef for GetParent {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::WORLD_READ
+    }
     fn kind_id(&self) -> &'static str {
         "get-parent"
     }
@@ -108,6 +114,9 @@ impl BgNodeDef for GetParent {
 pub struct GetCameraYaw;
 
 impl BgNodeDef for GetCameraYaw {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::WORLD_READ
+    }
     fn kind_id(&self) -> &'static str {
         "get-camera-yaw"
     }
@@ -132,6 +141,9 @@ impl BgNodeDef for GetCameraYaw {
 pub struct GetCameraFov;
 
 impl BgNodeDef for GetCameraFov {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::WORLD_READ
+    }
     fn kind_id(&self) -> &'static str {
         "get-camera-fov"
     }
@@ -157,6 +169,9 @@ impl BgNodeDef for GetCameraFov {
 pub struct GetGravityY;
 
 impl BgNodeDef for GetGravityY {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::WORLD_READ
+    }
     fn kind_id(&self) -> &'static str {
         "get-gravity-y"
     }
@@ -183,6 +198,9 @@ impl BgNodeDef for GetGravityY {
 pub struct GetHealth;
 
 impl BgNodeDef for GetHealth {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::WORLD_READ
+    }
     fn kind_id(&self) -> &'static str {
         "get-health"
     }
@@ -223,6 +241,9 @@ impl BgNodeDef for GetHealth {
 pub struct GetEntityVar;
 
 impl BgNodeDef for GetEntityVar {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::WORLD_READ
+    }
     fn kind_id(&self) -> &'static str {
         "get-entity-var"
     }
@@ -256,6 +277,9 @@ impl BgNodeDef for GetEntityVar {
 pub struct GetMachineParam;
 
 impl BgNodeDef for GetMachineParam {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::WORLD_READ
+    }
     fn kind_id(&self) -> &'static str {
         "get-machine-param"
     }
@@ -293,6 +317,9 @@ impl BgNodeDef for GetMachineParam {
 pub struct HasTag;
 
 impl BgNodeDef for HasTag {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::WORLD_READ
+    }
     fn kind_id(&self) -> &'static str {
         "has-tag"
     }
@@ -335,6 +362,9 @@ impl BgNodeDef for HasTag {
 pub struct FindByTag;
 
 impl BgNodeDef for FindByTag {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::WORLD_READ
+    }
     fn kind_id(&self) -> &'static str {
         "find-by-tag"
     }
@@ -381,6 +411,9 @@ impl BgNodeDef for FindByTag {
 pub struct CameraRay;
 
 impl BgNodeDef for CameraRay {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::WORLD_READ
+    }
     fn kind_id(&self) -> &'static str {
         "camera-ray"
     }
