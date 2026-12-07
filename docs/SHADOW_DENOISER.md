@@ -370,3 +370,33 @@ checks the center budget first and short-circuits the halo scan as soon as
 any tile requires the current iteration; the original maximum-budget
 predicate and filter kernel are preserved. No new speedup is claimed without
 GPU measurements.
+
+Validation on df1221b (RTX 4070 Ti / Vulkan 581.80, 1280x720): debug
+build passed; fmt passed on abe9373. Strengthened Forward A/B passed with
+raw 10544/10544 and hit distance 26294/26294 non-neutral pixels; variance,
+confidence and penumbra counts unchanged. Native async byte parity passed
+for all four divisor/transform cases on both software and hardware RT;
+hardware TLAS was populated.
+
+| RT mode | Physical RT queue | Graphics join p50 ms | Join p95 ms | Frame p50 ms | Frame p95 ms |
+|---|---|---:|---:|---:|---:|
+| Software | Graphics | 0.0051 | 0.0051 | 27.2416 | 27.4678 |
+| Software | Compute | 1.2288 | 1.2319 | 28.4660 | 28.5931 |
+| Hardware | Graphics | 0.0051 | 0.0061 | 16.7844 | 17.2546 |
+| Hardware | Compute | 0.7926 | 0.7956 | 16.0547 | 16.2390 |
+
+Eight samples per mode. Quality run: 64 PCSS reference frames, 32 timing
+samples per mode. Quality metrics equal the previous run to printed precision.
+
+| Mode | RMSE | SSIM | Edge MAE | Temporal RMS | Frame p50 ms | Frame p95 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Raw | 0.006950 | 0.995785 | 0.049046 | 0.009696 | 5.5123 | 5.7098 |
+| Dense | 0.002900 | 0.999118 | 0.024946 | 0.000208 | 5.8650 | 7.3266 |
+| Adaptive | 0.002568 | 0.999368 | 0.022338 | 0.000209 | 5.4986 | 5.6807 |
+
+Adaptive spatial pass median sum 0.1012 ms plus classification 0.0174 ms,
+versus 0.1169 ms dense (sums of medians, not combined per-frame measurements).
+The 6.25% frame-median advantage is fixture-specific and does not establish
+an isolated early-exit speedup. Local logs: logs/vgsf_forward_ab.log,
+logs/vgsf_join_smoke.log, logs/vgsf_join_hardware.log,
+logs/vgsf_early_exit_quality.log.
