@@ -139,16 +139,25 @@ fn fs_gi_sh_temporal(in: VsOut) -> TemporalOut {
     let expected_depth = linear_depth(prev_z);
     let tolerance = max(SH_HISTORY_DEPTH_ABS, expected_depth * SH_HISTORY_DEPTH_REL);
 
-    // Select the best validated member of the four adjacent low-res
-    // texels, not a bilinear blend across a disocclusion boundary.
+    // Reproject with a geometry-validated bilinear footprint. Selecting only
+    // the nearest valid quarter-resolution texel makes the SH history jump
+    // between unrelated Monte-Carlo estimates as the camera moves. Blend
+    // compatible texels while rejecting disocclusions at every tap.
     let sample_pos = prev_uv * vec2f(dims) - 0.5;
     let base = vec2i(floor(sample_pos));
-    var best_score = 1e20;
-    var best = vec2i(-1);
+    let fraction = fract(sample_pos);
+    var history_l00_sum = vec4f(0.0);
+    var history_y_sum = vec4f(0.0);
+    var history_z_sum = vec4f(0.0);
+    var history_x_sum = vec4f(0.0);
+    var history_weight = 0.0;
     for (var y = 0; y < 2; y++) {
         for (var x = 0; x < 2; x++) {
             let q = base + vec2i(x, y);
             if !inside(q, dims) { continue; }
+            let bilinear = select(1.0 - fraction.x, fraction.x, x == 1)
+                * select(1.0 - fraction.y, fraction.y, y == 1);
+            if bilinear <= 0.0 { continue; }
             let previous_surface = textureLoad(previous_geometry, q, 0);
             if previous_surface.w == 0u || previous_surface.z != mask { continue; }
             let prev_depth = bitcast<f32>(previous_surface.x);
@@ -156,21 +165,39 @@ fn fs_gi_sh_temporal(in: VsOut) -> TemporalOut {
             if !(prev_depth > 0.0 && delta <= tolerance) { continue; }
             let agreement = dot(normal, oct_decode(unpack2x16unorm(previous_surface.y)));
             if !(agreement >= SH_HISTORY_NORMAL_MIN) { continue; }
-            let count = textureLoad(history_l00, q, 0).a;
-            if !(count >= 1.0 && count <= SH_HISTORY_MAX) { continue; }
-            let offset = vec2f(q) - sample_pos;
-            let score = dot(offset, offset) + delta / tolerance + (1.0 - agreement);
-            if score < best_score { best_score = score; best = q; }
+            let tap = load_history(q);
+            if !gi_sh_valid(tap) { continue; }
+            // Softly prefer the depth/normal-matched tap within the accepted
+            // surface, without destroying bilinear continuity on flat areas.
+            let depth_weight = 1.0 - 0.5 * clamp(delta / tolerance, 0.0, 1.0);
+            let normal_weight = 0.5 + 0.5 * clamp(
+                (agreement - SH_HISTORY_NORMAL_MIN) / (1.0 - SH_HISTORY_NORMAL_MIN),
+                0.0, 1.0);
+            let weight = bilinear * depth_weight * normal_weight;
+            history_l00_sum += tap.l00 * weight;
+            history_y_sum += tap.l1_y * weight;
+            history_z_sum += tap.l1_z * weight;
+            history_x_sum += tap.l1_x * weight;
+            history_weight += weight;
         }
     }
-    if best.x < 0 { return fresh; }
-    let previous = load_history(best);
+    if history_weight <= 1e-6 { return fresh; }
+    let inv_weight = 1.0 / history_weight;
+    let previous = GiShMrt(
+        history_l00_sum * inv_weight,
+        history_y_sum * inv_weight,
+        history_z_sum * inv_weight,
+        history_x_sum * inv_weight,
+    );
     if !gi_sh_valid(previous) { return fresh; }
     let energy_scale = history_energy_scale(p, dims, full, depth, normal, mask, current, previous);
     // Adapt the effective history length to motion and radiance changes.
     // Small camera motion still accumulates; rapid motion forgets faster.
     let speed = length(velocity * 0.5 * vec2f(dims));
-    let motion_cap = max(fresh_count + 1.0, SH_HISTORY_MAX / (1.0 + 0.35 * speed));
+    // Per-pixel geometry rejection already guards disocclusions; retain more
+    // validated history during forward/backward camera motion to avoid
+    // collapsing a quarter-resolution 1-ray estimate to just a few samples.
+    let motion_cap = max(fresh_count + 1.0, SH_HISTORY_MAX / (1.0 + 0.12 * speed));
     let retained = min(previous.l00.a, motion_cap - fresh_count) * energy_scale;
     let count = min(SH_HISTORY_MAX, fresh_count + retained);
     let weight = fresh_count / count;
