@@ -452,10 +452,7 @@ mod tests {
 
         let early_lists = cull_camera_graph_list_base(meshes, false);
         let late_lists = cull_camera_graph_list_base(meshes, true);
-        assert!(
-            early_lists
-                >= late_args + MAX_CAMERA_CULL_DRAWS as u64 * CULL_ARGS_STRIDE
-        );
+        assert!(early_lists >= late_args + MAX_CAMERA_CULL_DRAWS as u64 * CULL_ARGS_STRIDE);
         assert_eq!(
             late_lists - early_lists,
             MAX_CAMERA_CULL_DRAWS as u64 * GRAPH_SLOT_ENTRIES
