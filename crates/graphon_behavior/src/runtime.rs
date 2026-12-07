@@ -20,6 +20,46 @@ pub const BG_TRACE_EVENTS: usize = 256;
 /// для совместимости прежних импортов.
 pub use crate::host::BgRayHit;
 
+/// Низкоуровневые CPU-метрики одного runtime-инстанса. Они не входят в
+/// save-файл: это диагностическое состояние текущей Play-сессии.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BgPerfStats {
+    pub ticks: u64,
+    pub total_cpu_ns: u64,
+    pub last_cpu_ns: u64,
+    pub max_cpu_ns: u64,
+    pub last_steps: u32,
+    pub max_steps: u32,
+}
+
+impl BgPerfStats {
+    fn record(&mut self, elapsed: std::time::Duration, steps: u32) {
+        let ns = elapsed.as_nanos().min(u64::MAX as u128) as u64;
+        self.ticks = self.ticks.saturating_add(1);
+        self.total_cpu_ns = self.total_cpu_ns.saturating_add(ns);
+        self.last_cpu_ns = ns;
+        self.max_cpu_ns = self.max_cpu_ns.max(ns);
+        self.last_steps = steps;
+        self.max_steps = self.max_steps.max(steps);
+    }
+
+    pub fn last_ms(self) -> f64 {
+        self.last_cpu_ns as f64 / 1_000_000.0
+    }
+
+    pub fn avg_ms(self) -> f64 {
+        if self.ticks == 0 {
+            0.0
+        } else {
+            self.total_cpu_ns as f64 / self.ticks as f64 / 1_000_000.0
+        }
+    }
+
+    pub fn max_ms(self) -> f64 {
+        self.max_cpu_ns as f64 / 1_000_000.0
+    }
+}
+
 // ─── Отладчик графов ─────────────────────────────────────────────────────
 
 /// Точка остановки: стоит перед исполнением ноды и отдаёт управление
@@ -170,6 +210,8 @@ pub struct BgRuntime {
     pub local: HashMap<u64, Box<dyn Any + Send>>,
     /// Шаги текущего тика (лимит [`BG_STEP_LIMIT`]).
     pub steps: u32,
+    /// CPU-профиль этого инстанса за Play-сессию.
+    pub perf: BgPerfStats,
     /// Раз предупреждённые сообщения (лимит шагов, нет переменной).
     warned: HashSet<&'static str>,
     /// Трассировка отладчика графов: пишется при BgFrame::trace.
@@ -510,6 +552,19 @@ pub struct BgDebugSnapshot {
 /// активации — по возрастанию id нод (детерминизм от раскладки файла не
 /// зависит).
 pub fn tick(
+    host: &mut dyn BgHost,
+    self_id: u64,
+    plan: &BgPlan,
+    rt: &mut BgRuntime,
+    frame: &BgFrame,
+) {
+    let started = std::time::Instant::now();
+    tick_inner(host, self_id, plan, rt, frame);
+    let steps = rt.steps;
+    rt.perf.record(started.elapsed(), steps);
+}
+
+fn tick_inner(
     host: &mut dyn BgHost,
     self_id: u64,
     plan: &BgPlan,
