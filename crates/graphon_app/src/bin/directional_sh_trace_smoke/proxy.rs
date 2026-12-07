@@ -69,6 +69,9 @@ pub(super) fn fixture(device: &Device, queue: &Queue) {
         usage: wgpu::BufferUsages::STORAGE,
     });
     let source = [
+        // The fixture manually strips #import lines; common requires
+        // these pure functions for its packed blue-noise helpers.
+        include_str!("../../../../../shaders/alpha_hash.wgsl"),
         include_str!("../../../../../shaders/common.wgsl"),
         include_str!("../../../../../shaders/proxies.wgsl"),
         include_str!("../../../../../shaders/proxy_shading.wgsl"),
