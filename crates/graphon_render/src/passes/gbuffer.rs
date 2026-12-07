@@ -183,6 +183,17 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
         "depth_prepass"
     });
     let rt = &ctx.resources.rt;
+    let (prepass, prepass_skinned) = if ctx.resources.frame_two_phase {
+        (
+            &ctx.resources.occlusion_prepass_pipeline,
+            &ctx.resources.occlusion_prepass_skinned_pipeline,
+        )
+    } else {
+        (
+            &ctx.resources.prepass_pipeline,
+            &ctx.resources.prepass_skinned_pipeline,
+        )
+    };
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("depth_prepass"),
         color_attachments: &[],
@@ -213,8 +224,8 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
         let tess = ctx.resources.tess_state(mesh_id);
         let (geometry, _) = ctx.resources.geometry(m, 0);
         match &gpu.skin_buffer {
-            Some(_) => pass.set_pipeline(&ctx.resources.prepass_skinned_pipeline),
-            None => pass.set_pipeline(&ctx.resources.prepass_pipeline),
+            Some(_) => pass.set_pipeline(prepass_skinned),
+            None => pass.set_pipeline(prepass),
         }
         // Слоты (меш, уровень): уровни сверх lod_count пустые — как у gbuffer.
         let lod_count = ctx
@@ -332,14 +343,14 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
             match (&gpu.skin_buffer, tess) {
                 (Some(skin), _) => {
                     pass.set_pipeline(
-                        sg_depth.map_or(&ctx.resources.prepass_skinned_pipeline, |p| &p.1),
+                        sg_depth.map_or(prepass_skinned, |p| &p.1),
                     );
                     pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
                     pass.set_vertex_buffer(1, skin.slice(..));
                     pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 }
                 (None, Some(st)) => {
-                    pass.set_pipeline(sg_depth.map_or(&ctx.resources.prepass_pipeline, |p| &p.0));
+                    pass.set_pipeline(sg_depth.map_or(prepass, |p| &p.0));
                     let (vb, ib) = if st.stage2_active {
                         (
                             st.vertex_buffer2
@@ -356,7 +367,7 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
                     pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 }
                 (None, None) => {
-                    pass.set_pipeline(sg_depth.map_or(&ctx.resources.prepass_pipeline, |p| &p.0));
+                    pass.set_pipeline(sg_depth.map_or(prepass, |p| &p.0));
                     pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
                     pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 }
@@ -390,6 +401,10 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
     drop(pass);
     if early && !late {
         super::depth_pyramid::build_occlusion_hiz(ctx, "current MAX Hi-Z");
+    } else if late {
+        // Only the stable early/late depth contract contributes to history.
+        // Final shading may add hashed, fade or unsupported raw surfaces.
+        super::depth_pyramid::build_occlusion_hiz(ctx, "history MAX Hi-Z");
     }
 }
 
