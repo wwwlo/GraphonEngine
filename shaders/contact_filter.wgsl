@@ -114,13 +114,13 @@ fn fs_contact_resolve(in: VsOut) -> ContactResolveOut {
     // Thin geometry without a matching raw sample stays neutral; never borrow
     // a shadow from the foreground/background or a different object.
     if (best < 0 || weight_sum <= 1e-6) { return out; }
-    out.sun = select(sun_center, sun_sum / weight_sum, filter_params.x > 0.5);
+    out.sun = select(sun_center, sun_sum / weight_sum, (u32(filter_params.x) & 1u) != 0u);
     let selected = local_samples[best];
     var history_valid = false;
     var hist_sun = 1.0;
     var hist_local = vec4u(0);
     var alpha = 1.0;
-    if (filter_params.y > 0.5 && filter_params.z < 0.5) {
+    if ((u32(filter_params.x) & 2u) == 0u && filter_params.y > 0.5 && filter_params.z < 0.5) {
         let velocity = textureLoad(resolve_velocity, p, 0).xy;
         let prev_uv = uv - velocity * vec2f(0.5, -0.5);
         if (all(abs(velocity) < vec2f(4.0)) && all(prev_uv >= vec2f(0.0)) && all(prev_uv < vec2f(1.0))) {
@@ -178,7 +178,7 @@ fn fs_contact_resolve(in: VsOut) -> ContactResolveOut {
             high = max(high, v);
         }
         var v = visibility(selected[i]);
-        if (filter_params.x > 0.5 && count > 1e-6) { v = sum / count; }
+        if ((u32(filter_params.x) & 1u) != 0u && count > 1e-6) { v = sum / count; }
         if (history_valid) {
             let old = packed_light(hist_local, light_id);
             if (old != 0u) { v = mix(clamp(visibility(old), low, high), v, alpha); }

@@ -34,6 +34,7 @@ use crate::snapshot::{
 mod bgl_specs;
 pub(crate) mod blue_noise;
 mod contact_filter;
+mod contact_vgsf;
 mod contact_rt_queue;
 mod contact_shadows;
 pub(crate) mod shadow_denoiser;

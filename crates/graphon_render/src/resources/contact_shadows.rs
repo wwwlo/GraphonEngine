@@ -36,6 +36,7 @@ struct Targets {
     divisor: u32,
     hierarchical: bool,
     filter: FilterTargets,
+    vgsf: Option<super::contact_vgsf::Config>,
     tiles: TileList,
     hybrid: Option<QueueTargets>,
     async_ready: bool,
@@ -70,6 +71,7 @@ impl Targets {
         hierarchical: bool,
         filter: &ContactFilter,
         blue_noise: &TextureView,
+        vgsf: Option<super::contact_vgsf::Config>,
     ) -> Self {
         let bounds_texture = super::depth_bounds::DepthBounds::new(
             device,
@@ -106,7 +108,7 @@ impl Targets {
                 raw_extent,
             )
         });
-        let filter = filter.targets(device, rt, &mask, raw_local, &rt_visibility);
+        let filter = filter.targets(device, rt, &mask, raw_local, &rt_visibility, raw_extent, vgsf);
         let tiles = classifier.targets(device, &rt.depth, raw_extent);
         let trace = device.create_bind_group(&BindGroupDescriptor {
             label: Some("contact shadow trace inputs"),
@@ -155,6 +157,7 @@ impl Targets {
             divisor,
             hierarchical,
             filter,
+            vgsf,
             tiles,
             hybrid: queue_targets,
             async_ready: false,
@@ -317,7 +320,7 @@ impl ContactShadows {
         let hybrid = ContactRtQueue::new(device, frame_compute, native);
         let bounds_pipelines = BoundsPipelines::new(device);
         let classifier = TileClassifier::new(device);
-        let filter = ContactFilter::new(device, frame);
+        let filter = ContactFilter::new(device, frame, frame_compute);
         let combine = combine_groups(device, rt, &combine_layout);
         let ssr_bounds = bounds_pipelines.groups(device, &rt.ssr_bounds, &rt.depth_merged);
         Self {
@@ -422,6 +425,8 @@ impl ContactShadows {
         let settings = snapshot.shadows.contact.sanitized();
         let active = settings.active(snapshot);
         let use_hybrid = crate::stage::needs_contact_hybrid(snapshot);
+        let d = snapshot.shadows.denoiser.sanitized();
+        let vgsf = (d.enabled && d.contact_shadows).then_some((d, settings.max_local_lights));
         if !active {
             if self.targets.take().is_some() {
                 self.filter.invalidate();
@@ -432,6 +437,7 @@ impl ContactShadows {
             t.divisor == settings.trace_divisor
                 && t.hierarchical == settings.hierarchical
                 && t.hybrid.is_some() == use_hybrid
+                && t.vgsf == vgsf
         }) {
             return;
         }
@@ -451,6 +457,7 @@ impl ContactShadows {
             settings.hierarchical,
             &self.filter,
             blue_noise,
+            vgsf,
         ));
     }
 

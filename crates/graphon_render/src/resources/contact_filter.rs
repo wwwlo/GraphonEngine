@@ -1,4 +1,5 @@
 //! Half-resolution trace resolve with independent sun/local temporal history.
+use super::contact_vgsf::{Config, ContactVgsf};
 use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
 use super::*;
 use crate::snapshot::RenderSnapshot;
@@ -22,12 +23,14 @@ pub(super) struct ContactFilter {
     layout: BindGroupLayout,
     pipeline: RenderPipeline,
     previous_key: Option<u64>,
+    frame_compute: BindGroupLayout,
 }
 
 pub(super) struct FilterTargets {
     pub(super) raw_local: TextureView,
     pub(super) history: [History; 2],
     groups: [BindGroup; 2],
+    vgsf: Option<ContactVgsf>,
 }
 
 pub(super) struct History {
@@ -52,7 +55,7 @@ fn sampled(binding: u32, sample_type: TextureSampleType) -> BindGroupLayoutEntry
 }
 
 impl ContactFilter {
-    pub(super) fn new(device: &Device, frame: &BindGroupLayout) -> Self {
+    pub(super) fn new(device: &Device, frame: &BindGroupLayout, frame_compute: &BindGroupLayout) -> Self {
         let params = uniform_buffer(device, "contact resolve params", 16);
         let float = TextureSampleType::Float { filterable: false };
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -121,6 +124,7 @@ impl ContactFilter {
             layout,
             pipeline,
             previous_key: None,
+            frame_compute: frame_compute.clone(),
         }
     }
 
@@ -143,9 +147,13 @@ impl ContactFilter {
         let key = history_key(snapshot, exclusions);
         let reset = reset || self.previous_key != Some(key);
         self.previous_key = Some(key);
+        let d = snapshot.shadows.denoiser.sanitized();
+        let guided = d.enabled && d.contact_shadows;
+        let reactive = guided && super::shadow_denoiser::reactive_casters(snapshot);
+        let flags = u32::from(settings.spatial) | (u32::from(guided) << 1) | (u32::from(reactive) << 2);
         [
-            if settings.spatial { 1.0 } else { 0.0 },
-            if settings.temporal { 1.0 } else { 0.0 },
+            flags as f32,
+            if settings.temporal && (!guided || d.temporal) { 1.0 } else { 0.0 },
             if reset { 1.0 } else { 0.0 },
             frame_stamp(frame) as f32,
         ]
@@ -158,7 +166,10 @@ impl ContactFilter {
         raw_sun: &TextureView,
         raw_local: TextureView,
         rt_visibility: &TextureView,
+        raw_extent: (u32, u32),
+        config: Option<Config>,
     ) -> FilterTargets {
+        let vgsf = config.map(|c| ContactVgsf::new(device, &self.frame_compute, rt, raw_sun, &raw_local, rt_visibility, &self.params, raw_extent, c));
         let history: [History; 2] = std::array::from_fn(|_| {
             let (sun_tex, sun) = rt_texture(
                 device,
@@ -196,8 +207,8 @@ impl ContactFilter {
                 &rt.gbuffer1,
                 &rt.mask,
                 &rt.velocity,
-                raw_sun,
-                &raw_local,
+                vgsf.as_ref().map_or(raw_sun, |v| &v.sun),
+                vgsf.as_ref().map_or(&raw_local, |v| &v.local),
                 &prev.sun,
                 &prev.local,
                 &prev.geometry,
@@ -228,6 +239,7 @@ impl ContactFilter {
             raw_local,
             history,
             groups,
+            vgsf,
         }
     }
 
@@ -247,6 +259,7 @@ impl ContactFilter {
     }
 
     pub(super) fn run(&self, ctx: &mut FrameContext, targets: &FilterTargets) {
+        if let Some(vgsf) = &targets.vgsf { vgsf.run(ctx); }
         let parity = (ctx.frame_index % 2) as usize;
         let current = &targets.history[parity];
         let rt = &ctx.resources.rt;
@@ -320,6 +333,14 @@ fn history_key(snapshot: &RenderSnapshot, exclusions: &[u32]) -> u64 {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     let settings = snapshot.shadows.contact.sanitized();
     snapshot.scene_serial.hash(&mut hash);
+    snapshot.scene_version.hash(&mut hash);
+    format!("{:?}", snapshot.ray_backend).hash(&mut hash);
+    let d = snapshot.shadows.denoiser.sanitized();
+    d.enabled.hash(&mut hash);
+    d.contact_shadows.hash(&mut hash);
+    d.temporal.hash(&mut hash);
+    d.max_history.hash(&mut hash);
+    d.local_source_radius.to_bits().hash(&mut hash);
     exclusions.hash(&mut hash);
     snapshot.shadows_enabled.hash(&mut hash);
     settings.spatial.hash(&mut hash);
@@ -344,6 +365,7 @@ fn history_key(snapshot: &RenderSnapshot, exclusions: &[u32]) -> u64 {
             .map(f32::to_bits)
             .hash(&mut hash);
         sun.intensity.to_bits().hash(&mut hash);
+        sun.sun_size.to_bits().hash(&mut hash);
     }
     // Packed indices are frame-local: invalidate on slot remaps and moving lights.
     for light in snapshot

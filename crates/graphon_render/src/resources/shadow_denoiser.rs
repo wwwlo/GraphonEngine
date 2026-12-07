@@ -282,7 +282,7 @@ impl HistoryKey {
 
 /// Receiver motion is handled per pixel; moving casters elsewhere on screen
 /// still affect a static receiver, so their presence shortens history globally.
-fn reactive_casters(snapshot: &RenderSnapshot) -> bool {
+pub(super) fn reactive_casters(snapshot: &RenderSnapshot) -> bool {
     snapshot.instances.iter().any(|instance| {
         instance.cast_shadows
             && (instance.model != instance.prev_model
