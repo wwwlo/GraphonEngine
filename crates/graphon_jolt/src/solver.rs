@@ -37,7 +37,7 @@ const POSITION_BETA: f32 = 0.8;
 const POSITION_MAX_CORRECTION: f32 = 0.08;
 
 /// Вид джойнта.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum JointKind {
     /// Жёсткая связь: 3 линейных + 3 угловых уравнения.
     Fixed,
@@ -63,7 +63,7 @@ pub enum JointKind {
 }
 
 /// Мотор шарнирного джойнта (В2-6): привод вокруг оси Revolute.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct JointMotor {
     /// Целевая угловая скорость вокруг оси (рад/с).
     pub target_velocity: f32,
@@ -79,7 +79,7 @@ pub struct JointMotor {
 /// Угловая пружина-амортизатор (В2-6): мягко тянет относительную
 /// ориентацию джойнта к его q0. Для Spherical (мягкая шаровая связка)
 /// и Fixed (упругая жёсткая связь) — то, что нужно ragdoll (В2-7).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct JointSpring {
     /// Собственная частота (Гц): жёсткость k = (2π·frequency)²·I_red.
     pub frequency: f32,
@@ -91,7 +91,7 @@ pub struct JointSpring {
 }
 
 /// Джойнт между телами (якоря/ось — в локалях тел).
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct JointData {
     pub body_a: u32,
     pub body_b: u32,
@@ -182,7 +182,7 @@ pub struct ContactConstraint {
 /// согласию нормали — В2-5). Цель отдачи не кэшируется: считается
 /// свежей каждый шаг (иначе «вечный отскок» от протухшего target на
 /// сохранённом контакте).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct CachedContactPoint {
     pub position: Vec3,
     pub normal: Vec3,
