@@ -476,10 +476,16 @@ pub struct BatchExecutor {
 }
 
 const BATCH_CHUNKS_PER_WORKER: usize = 4;
+const BATCH_SHARED_CHUNKS_PER_WORKER: usize = 2;
 const BATCH_IMBALANCE_MIN_NS: u128 = 250_000;
 
 fn batch_chunk_size(job_count: usize, workers: usize) -> usize {
     let target_chunks = workers.saturating_mul(BATCH_CHUNKS_PER_WORKER).max(1);
+    job_count.div_ceil(target_chunks).max(1)
+}
+
+fn batch_shared_chunk_size(job_count: usize, workers: usize) -> usize {
+    let target_chunks = workers.saturating_mul(BATCH_SHARED_CHUNKS_PER_WORKER).max(1);
     job_count.div_ceil(target_chunks).max(1)
 }
 
@@ -524,17 +530,35 @@ impl BatchExecutor {
         if jobs.is_empty() {
             return Vec::new();
         }
+        if jobs.len() == 1 && self.scheduling == BatchScheduling::Auto {
+            // A single owned graph cannot run in parallel. Avoid queue
+            // publication, wakeup, a result channel and an OS context switch.
+            return jobs
+                .into_iter()
+                .map(|job| {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+                        .map_err(|_| BatchError::Panic)
+                })
+                .collect();
+        }
         let count = jobs.len();
-        let chunk_size = batch_chunk_size(count, self.worker_count());
-        let chunk_count = count.div_ceil(chunk_size);
         let use_stealing = match self.scheduling {
             BatchScheduling::Shared => false,
             BatchScheduling::Steal => true,
             BatchScheduling::Auto => {
-                count >= self.worker_count().saturating_mul(16)
+                self.worker_count() > 1
+                    && count >= self.worker_count().saturating_mul(16)
                     && self.shared.prefer_stealing.load(Ordering::Relaxed)
             }
         };
+        // Balanced batches use fewer, coarser chunks to lower queue/channel
+        // traffic; the stealing path keeps finer grains for load balancing.
+        let chunk_size = if use_stealing {
+            batch_chunk_size(count, self.worker_count())
+        } else {
+            batch_shared_chunk_size(count, self.worker_count())
+        };
+        let chunk_count = count.div_ceil(chunk_size);
         let measure = self.scheduling == BatchScheduling::Auto;
         let (tx, rx) = mpsc::channel::<(usize, Vec<Result<T, BatchError>>, u128)>();
         let mut queued = VecDeque::with_capacity(chunk_count);
@@ -824,6 +848,26 @@ mod tests {
         }
         assert_eq!(shared.pending.load(Ordering::Acquire), 0);
         assert!(shared.pop_task(1).is_none());
+    }
+
+    #[test]
+    fn batch_auto_singleton_executes_without_worker_wakeup() {
+        let executor = BatchExecutor::new(4);
+        let same_thread = std::thread::current().id();
+        let jobs: Vec<Box<dyn FnOnce() -> std::thread::ThreadId + Send>> =
+            vec![Box::new(|| std::thread::current().id())];
+        assert_eq!(executor.run_batch(jobs), vec![Ok(same_thread)]);
+        assert_eq!(executor.shared.pending.load(Ordering::Acquire), 0);
+        let panics: Vec<Box<dyn FnOnce() -> usize + Send>> = vec![Box::new(|| panic!("expected"))];
+        assert_eq!(executor.run_batch(panics), vec![Err(BatchError::Panic)]);
+    }
+
+    #[test]
+    fn batch_shared_chunk_size_halves_queue_pressure() {
+        assert_eq!(batch_shared_chunk_size(1, 4), 1);
+        assert_eq!(batch_shared_chunk_size(16, 4), 2);
+        assert_eq!(batch_shared_chunk_size(1000, 4), 125);
+        assert_eq!(batch_shared_chunk_size(1000, 1), 500);
     }
 
     #[test]
