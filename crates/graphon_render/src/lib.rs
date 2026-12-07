@@ -637,6 +637,16 @@ mod tests {
         // alpha_mode forward-пасса) = 84 f.
         assert_eq!(84 * 4, resources::INSTANCE_RECORD_SIZE as usize);
         assert_eq!(resources::CULL_ARGS_STRIDE, 8);
+        assert_eq!(resources::OCCLUSION_HISTORY_WORDS, 5);
+        assert_eq!(
+            resources::OCCLUSION_HISTORY_SIZE,
+            crate::snapshot::MAX_INSTANCES as u64 * 5 * 4
+        );
+        let cull_src = include_str!("../../../shaders/cull.wgsl");
+        assert!(
+            cull_src.contains("i * 5u"),
+            "cull.wgsl history stride must match OCCLUSION_HISTORY_WORDS"
+        );
         // Раскладка 49d при 8 мешах: слоты (меш, уровень), LOD_MAX = 4 —
         // аргументы тремя регионами (opaque/trans/forward) по 260 слов,
         // списки с 832 (конец аргументов 772 → вверх до кратного 64 слов).

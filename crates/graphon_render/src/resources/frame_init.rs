@@ -2559,7 +2559,7 @@ impl FrameResources {
         // and the GPU-selected LOD. Keep this stride in sync with cull.wgsl.
         let occl_counters = device.create_buffer(&BufferDescriptor {
             label: Some("occlusion counters"),
-            size: MAX_INSTANCES as u64 * 5 * 4,
+            size: OCCLUSION_HISTORY_SIZE,
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

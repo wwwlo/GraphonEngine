@@ -95,6 +95,12 @@ pub enum CullRegion {
     Forward,
 }
 
+/// Число u32 на persistent history одного инстанса в cull.wgsl:
+/// object id, occlusion hysteresis, visibility, frame epoch, selected GPU LOD.
+pub const OCCLUSION_HISTORY_WORDS: u64 = 5;
+pub const OCCLUSION_HISTORY_SIZE: u64 =
+    MAX_INSTANCES as u64 * OCCLUSION_HISTORY_WORDS * std::mem::size_of::<u32>() as u64;
+
 /// Начальная ёмкость cull-буфера и слотов теней в мешах (растёт с библиотекой).
 pub const INITIAL_MESH_CAPACITY: u64 = 8;
 /// Начальное число слоёв текстурного массива материалов (растёт с библиотекой).
