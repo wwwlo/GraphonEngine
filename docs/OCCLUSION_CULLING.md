@@ -123,3 +123,38 @@ Keep the opt-in and minimum-instance threshold. No claim of universal speedup.
   GPU stage timings are available.
 - No complete production-scene, multi-adapter, resize, camera-cut, animated
   material, reflection and worst-case stress benchmark matrix.
+
+## Follow-up: live camera bucket dispatch and history regression (2026-12-07)
+
+Camera graph compaction uses the actual number of opaque, forward and
+glass graph slots, not the fixed MAX_GRAPH_DRAWS capacity. No graph
+compaction pass or camera indirect-record upload is issued when there are
+no live camera graph slots. Phase header word 12 holds the exact live slot
+count, so the existing shader guard rejects the padded lanes of the last
+workgroup, including when the slot count shrinks. Original planar and shadow
+lists remain independent. Maximum capacities and CPU bucket/LOD assignment
+are unchanged.
+
+The extended Vulkan smoke asserts the actual camera graph slot count on the
+standard and sectioned paths, partition/uniqueness, same-frame recovery,
+explicit history reset and large camera cuts. On RTX 4070 Ti / driver 581.80
+both paths passed; the isolated recovery image matched the reference
+(maximum channel delta 0). Formatting passed; render library tests:
+885 passed, 4 ignored, 0 failed. Tested code revision:
+`f53400b0fb07e021b26a6ce9f64b9cb09679da4c`.
+
+Repeat of the standard-draw timestamp benchmark under the same smoke
+configuration (1280x720, 8 warmup + 16 measured frames, ms):
+
+| Added cubes | Wall | Off p50 | Legacy p50 | Two-phase p50 | Two-phase p95 |
+|---:|---|---:|---:|---:|---:|
+| 1024 | in view | 0.887 | 0.784 | 0.838 | 0.841 |
+| 1024 | moved away | 0.885 | 0.915 | 0.982 | 0.987 |
+| 4096 | in view | 2.054 | 0.762 | 0.809 | 0.816 |
+| 4096 | moved away | 2.047 | 2.099 | 2.204 | 2.590 |
+
+These measurements compare modes in the new revision, not a controlled
+old/new A/B of graph compaction. Open scenes still regress against Off;
+a universal speedup, adaptive mode selection and physical async compute
+are not established. The production/resize/multi-adapter matrix remains
+incomplete.
