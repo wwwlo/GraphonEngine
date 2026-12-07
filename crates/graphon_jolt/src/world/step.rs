@@ -463,18 +463,27 @@ impl PhysicsSystem {
     /// Возвращает false, если есть работающий мотор/пружина либо
     /// контакт с другим бодрствующим динамическим островом.
     pub fn sleep_island(&mut self, id: BodyId) -> bool {
-        let Some(body) = self.body(id) else { return false; };
-        if body.motion_type != MotionType::Dynamic { return false; }
+        let Some(body) = self.body(id) else {
+            return false;
+        };
+        if body.motion_type != MotionType::Dynamic {
+            return false;
+        }
         let island = body.island;
-        let mut members: Vec<u32> = self.bodies.iter()
-            .filter(|b| b.alive && b.motion_type == MotionType::Dynamic
-                && (b.index == id.0 || (island != u32::MAX && b.island == island)))
-            .map(|b| b.index).collect();
+        let mut members: Vec<u32> = self
+            .bodies
+            .iter()
+            .filter(|b| {
+                b.alive
+                    && b.motion_type == MotionType::Dynamic
+                    && (b.index == id.0 || (island != u32::MAX && b.island == island))
+            })
+            .map(|b| b.index)
+            .collect();
         members.sort_unstable();
         if self.joints.iter().any(|j| {
-            (members.binary_search(&j.body_a).is_ok()
-                || members.binary_search(&j.body_b).is_ok())
-            && (j.motor.is_some() || j.spring.is_some())
+            (members.binary_search(&j.body_a).is_ok() || members.binary_search(&j.body_b).is_ok())
+                && (j.motor.is_some() || j.spring.is_some())
         }) {
             return false;
         }
@@ -483,7 +492,9 @@ impl PhysicsSystem {
         if self.joints.iter().any(|j| {
             let a = members.binary_search(&j.body_a).is_ok();
             let b = members.binary_search(&j.body_b).is_ok();
-            if a == b { return false; }
+            if a == b {
+                return false;
+            }
             let other = if a { j.body_b } else { j.body_a };
             self.bodies[other as usize].motion_type == MotionType::Dynamic
         }) {
@@ -498,7 +509,8 @@ impl PhysicsSystem {
             b.force = Vec3::ZERO;
             b.torque = Vec3::ZERO;
         }
-        self.sleep_islands.retain(|group| !group.iter().any(|i| members.binary_search(i).is_ok()));
+        self.sleep_islands
+            .retain(|group| !group.iter().any(|i| members.binary_search(i).is_ok()));
         self.sleep_islands.push(members);
         self.broadphase_dirty = true;
         true
@@ -506,7 +518,10 @@ impl PhysicsSystem {
 
     /// Разбудить записанный спящий остров целиком, не только тело.
     pub fn wake_island(&mut self, id: BodyId) -> bool {
-        if self.body(id).is_none_or(|b| b.motion_type != MotionType::Dynamic) {
+        if self
+            .body(id)
+            .is_none_or(|b| b.motion_type != MotionType::Dynamic)
+        {
             return false;
         }
         self.wake_island_of(id);

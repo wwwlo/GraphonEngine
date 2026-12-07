@@ -113,9 +113,7 @@ impl Shape {
         if points.len() <= cap {
             return Self::hull(points);
         }
-        let mut normals = vec![
-            Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z,
-        ];
+        let mut normals = vec![Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z];
         if cap >= 24 {
             for x in [-1.0, 1.0] {
                 for y in [-1.0, 1.0] {
@@ -142,8 +140,13 @@ impl Shape {
         if points.is_empty() {
             return Self::hull(points);
         }
-        let limits: Vec<f32> = normals.iter()
-            .map(|&n| points.iter().fold(f32::NEG_INFINITY, |m, p| m.max(n.dot(*p))))
+        let limits: Vec<f32> = normals
+            .iter()
+            .map(|&n| {
+                points
+                    .iter()
+                    .fold(f32::NEG_INFINITY, |m, p| m.max(n.dot(*p)))
+            })
             .collect();
         let size = points.iter().fold(Aabb::invalid(), |mut bounds, p| {
             bounds.include_point(*p);
@@ -158,15 +161,27 @@ impl Shape {
                 for k in j + 1..normals.len() {
                     let n3 = normals[k];
                     let denominator = n1.dot(n2.cross(n3));
-                    if denominator.abs() < 1e-5 { continue; }
-                    let p = (n2.cross(n3) * limits[i]
-                        + n3.cross(n1) * limits[j]
-                        + n1.cross(n2) * limits[k]) / denominator;
-                    if !p.is_finite() { continue; }
-                    if normals.iter().zip(&limits).any(|(&n, &limit)| n.dot(p) > limit + eps) {
+                    if denominator.abs() < 1e-5 {
                         continue;
                     }
-                    if !outer.iter().any(|q: &Vec3| q.distance_squared(p) <= eps * eps) {
+                    let p = (n2.cross(n3) * limits[i]
+                        + n3.cross(n1) * limits[j]
+                        + n1.cross(n2) * limits[k])
+                        / denominator;
+                    if !p.is_finite() {
+                        continue;
+                    }
+                    if normals
+                        .iter()
+                        .zip(&limits)
+                        .any(|(&n, &limit)| n.dot(p) > limit + eps)
+                    {
+                        continue;
+                    }
+                    if !outer
+                        .iter()
+                        .any(|q: &Vec3| q.distance_squared(p) <= eps * eps)
+                    {
                         outer.push(p);
                     }
                 }
@@ -219,7 +234,9 @@ impl Shape {
                 }),
             }
         }
-        Shape::Compound { children: flattened }
+        Shape::Compound {
+            children: flattened,
+        }
     }
 
     /// Форма выпуклая (поддерживает support-функцию для GJK).
@@ -876,15 +893,22 @@ mod tests {
             }
         }
         let hull = Shape::hull_bounded(points.clone(), 64);
-        let Shape::Hull { points: vertices, .. } = hull else { panic!("hull expected"); };
+        let Shape::Hull {
+            points: vertices, ..
+        } = hull
+        else {
+            panic!("hull expected");
+        };
         assert!(vertices.len() <= 64, "hull budget: {}", vertices.len());
         let faces = convex_hull_faces(&vertices).expect("3D outer hull");
         for p in points {
             for face in &faces {
                 let a = vertices[face[0]];
                 let n = (vertices[face[1]] - a).cross(vertices[face[2]] - a);
-                assert!(n.dot(p - a) <= 1e-4 * n.length().max(1.0),
-                    "original point {p:?} outside conservative hull");
+                assert!(
+                    n.dot(p - a) <= 1e-4 * n.length().max(1.0),
+                    "original point {p:?} outside conservative hull"
+                );
             }
         }
     }
@@ -906,7 +930,9 @@ mod tests {
             }],
         };
         let flat = outer.flatten_compound();
-        let Shape::Compound { children } = flat else { panic!("compound expected"); };
+        let Shape::Compound { children } = flat else {
+            panic!("compound expected");
+        };
         assert_eq!(children.len(), 1);
         assert!(children[0].translation.distance(Vec3::new(0.0, 4.0, 0.0)) < 1e-5);
         assert!(matches!(&children[0].shape, Shape::Sphere { .. }));

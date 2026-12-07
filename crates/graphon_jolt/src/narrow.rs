@@ -243,7 +243,9 @@ fn collide_leaf_shapes(a: &Instance, b: &Instance, out: &mut Vec<ContactPoint>) 
     // неточен, особенно у вершин и плоских крышек.
     if let Shape::Sphere { radius } = a.shape {
         if matches!(b.shape, Shape::Cylinder { .. } | Shape::Cone { .. }) {
-            if let Some(hit) = sphere_round(a.pos, *radius, b) { out.push(hit); }
+            if let Some(hit) = sphere_round(a.pos, *radius, b) {
+                out.push(hit);
+            }
             return;
         }
     }
@@ -416,7 +418,10 @@ fn sphere_round(center: Vec3, sphere_radius: f32, round: &Instance) -> Option<Co
     let rho = radial.length();
     let axis = if rho > 1e-8 { radial / rho } else { Vec3::X };
     let (closest, inside) = match round.shape {
-        Shape::Cylinder { half_height: hh, radius: r } => {
+        Shape::Cylinder {
+            half_height: hh,
+            radius: r,
+        } => {
             let hh = hh.max(0.0);
             let r = r.max(0.0);
             let inside = rho <= r && local.y.abs() <= hh;
@@ -433,13 +438,16 @@ fn sphere_round(center: Vec3, sphere_radius: f32, round: &Instance) -> Option<Co
             };
             (closest, inside)
         }
-        Shape::Cone { half_height: hh, radius: r } => {
+        Shape::Cone {
+            half_height: hh,
+            radius: r,
+        } => {
             let hh = hh.max(0.0);
             let r = r.max(0.0);
             let dr = r;
             let dy = -2.0 * hh;
-            let t = ((rho * dr + (local.y - hh) * dy) /
-                (dr * dr + dy * dy).max(1e-12)).clamp(0.0, 1.0);
+            let t =
+                ((rho * dr + (local.y - hh) * dy) / (dr * dr + dy * dy).max(1e-12)).clamp(0.0, 1.0);
             let side_rho = r * t;
             let side_y = hh - 2.0 * hh * t;
             let side = axis * side_rho + Vec3::Y * side_y;
@@ -449,8 +457,10 @@ fn sphere_round(center: Vec3, sphere_radius: f32, round: &Instance) -> Option<Co
             } else {
                 base
             };
-            let inside = hh > 0.0 && local.y >= -hh && local.y <= hh &&
-                rho <= r * (hh - local.y) / (2.0 * hh);
+            let inside = hh > 0.0
+                && local.y >= -hh
+                && local.y <= hh
+                && rho <= r * (hh - local.y) / (2.0 * hh);
             (closest, inside)
         }
         _ => return None,
@@ -459,8 +469,14 @@ fn sphere_round(center: Vec3, sphere_radius: f32, round: &Instance) -> Option<Co
     let dist = offset.length();
     let exit_dir = if dist > 1e-8 { offset / dist } else { Vec3::Y };
     let normal = round.rot * if inside { -exit_dir } else { exit_dir };
-    let penetration = if inside { sphere_radius + dist } else { sphere_radius - dist };
-    if penetration <= 0.0 { return None; }
+    let penetration = if inside {
+        sphere_radius + dist
+    } else {
+        sphere_radius - dist
+    };
+    if penetration <= 0.0 {
+        return None;
+    }
     Some(ContactPoint {
         point1: center + normal * sphere_radius,
         point2: round.to_world(closest),
@@ -1414,7 +1430,10 @@ mod tests {
 
     #[test]
     fn exact_sphere_contacts_cylinder_and_cone_faces() {
-        let cylinder = Shape::Cylinder { radius: 1.0, half_height: 1.0 };
+        let cylinder = Shape::Cylinder {
+            radius: 1.0,
+            half_height: 1.0,
+        };
         let cy = inst(&cylinder, Vec3::ZERO);
         let side = sphere_round(Vec3::new(1.2, 0.0, 0.0), 0.4, &cy).unwrap();
         assert!((side.penetration - 0.2).abs() < 1e-4);
@@ -1427,7 +1446,10 @@ mod tests {
         assert!(inside.normal.dot(-Vec3::X) > 0.99);
         assert!(sphere_round(Vec3::new(5.0, 0.0, 0.0), 0.4, &cy).is_none());
 
-        let cone = Shape::Cone { radius: 1.0, half_height: 1.0 };
+        let cone = Shape::Cone {
+            radius: 1.0,
+            half_height: 1.0,
+        };
         let co = inst(&cone, Vec3::ZERO);
         let base = sphere_round(Vec3::new(1.2, -1.0, 0.0), 0.4, &co).unwrap();
         assert!((base.penetration - 0.2).abs() < 1e-4);

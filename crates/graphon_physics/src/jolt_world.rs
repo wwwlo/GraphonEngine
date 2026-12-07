@@ -1003,12 +1003,16 @@ impl PhysicsWorldJolt {
     }
 
     pub fn sleep_island(&mut self, id: u64) -> bool {
-        let Some(&body) = self.ids.get(&id) else { return false; };
+        let Some(&body) = self.ids.get(&id) else {
+            return false;
+        };
         self.sys.sleep_island(body)
     }
 
     pub fn wake_island(&mut self, id: u64) -> bool {
-        let Some(&body) = self.ids.get(&id) else { return false; };
+        let Some(&body) = self.ids.get(&id) else {
+            return false;
+        };
         self.sys.wake_island(body)
     }
 

@@ -437,13 +437,17 @@ impl ReplayWorld {
 
     pub fn wake_island(&mut self, id: u64) -> bool {
         let ok = self.inner.wake_island(id);
-        if ok { self.record(Op::WakeIsland { id }); }
+        if ok {
+            self.record(Op::WakeIsland { id });
+        }
         ok
     }
 
     pub fn sleep_island(&mut self, id: u64) -> bool {
         let ok = self.inner.sleep_island(id);
-        if ok { self.record(Op::SleepIsland { id }); }
+        if ok {
+            self.record(Op::SleepIsland { id });
+        }
         ok
     }
 
@@ -646,8 +650,12 @@ pub fn replay(ops: &[Op]) -> Result<usize, ReplayDivergence> {
             Op::SleepBody { id } => {
                 world.sleep_body(*id);
             }
-            Op::WakeIsland { id } => { world.wake_island(*id); }
-            Op::SleepIsland { id } => { world.sleep_island(*id); }
+            Op::WakeIsland { id } => {
+                world.wake_island(*id);
+            }
+            Op::SleepIsland { id } => {
+                world.sleep_island(*id);
+            }
             Op::Step { dt, hash } => {
                 world.step(*dt);
                 step += 1;
@@ -1008,8 +1016,14 @@ fn encode_op(buf: &mut Vec<u8>, op: &Op) {
             push_u8(buf, 22);
             push_u64(buf, *id);
         }
-        Op::WakeIsland { id } => { push_u8(buf, 23); push_u64(buf, *id); }
-        Op::SleepIsland { id } => { push_u8(buf, 24); push_u64(buf, *id); }
+        Op::WakeIsland { id } => {
+            push_u8(buf, 23);
+            push_u64(buf, *id);
+        }
+        Op::SleepIsland { id } => {
+            push_u8(buf, 24);
+            push_u64(buf, *id);
+        }
         Op::Step { dt, hash } => {
             push_u8(buf, 16);
             push_f32(buf, *dt);
