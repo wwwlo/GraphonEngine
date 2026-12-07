@@ -31,15 +31,18 @@
 @group(1) @binding(1) var<storage, read_write> cull: array<atomic<u32>>;
 // Окклюзионный куллинг: settings = x вкл (0/1), y порог кадров в окклюзии,
 // z глубинный запас (NDC z ∈ [0,1]), w сдвиг выбора mip (−2..2);
-// prev_cam_pos — позиция камеры кадра N−1 (глубина передней точки сферы).
+// prev_cam_pos — позиция камеры кадра N−1 (w = MAX Hi-Z cell budget).
+// lod = enabled, bias, hysteresis, reserved.
 struct OcclParams {
     settings: vec4f,
     prev_cam_pos: vec4f,
+    lod: vec4f,
 }
 @group(1) @binding(2) var<uniform> occl_params: OcclParams;
 // Отдельная MAX-пирамида непрозрачной глубины кадра N−1.
 @group(1) @binding(3) var hi_z: texture_2d<f32>;
-// Persistent history: object hash, hysteresis, last visibility, frame epoch.
+// Persistent history: object hash, occlusion hysteresis, last visibility,
+ // frame epoch, selected GPU LOD.
 @group(1) @binding(4) var<storage, read_write> occl_counters: array<atomic<u32>>;
 // Статистика: [0] = число отсечённых окклюзией (readback; CPU обнуляет).
 @group(1) @binding(5) var<storage, read_write> occl_stats: array<atomic<u32>>;
@@ -139,7 +142,7 @@ fn occlusion_culled(center: vec3f, radius: f32, vp: mat4x4f) -> bool {
 // (occluded_now && накоплено ≥ порога).
 fn occlusion_hysteresis(i: u32, occluded_now: bool) -> bool {
     let id = bitcast<u32>(instances[i].params4.w);
-    let base = i * 4u;
+    let base = i * 5u;
     if (atomicLoad(&occl_counters[base]) != id) {
         atomicStore(&occl_counters[base], id);
         atomicStore(&occl_counters[base + 1u], 0u);
@@ -156,7 +159,7 @@ fn occlusion_hysteresis(i: u32, occluded_now: bool) -> bool {
 // остановки начинается с нуля.
 fn occlusion_reset(i: u32) {
     let id = bitcast<u32>(instances[i].params4.w);
-    let base = i * 4u;
+    let base = i * 5u;
     if (atomicLoad(&occl_counters[base]) != id) {
         atomicStore(&occl_counters[base], id);
     }
@@ -172,7 +175,7 @@ const OCCLUSION_CANDIDATE: u32 = 2u;
 const OUTSIDE: u32 = 3u;
 
 fn begin_visibility(i: u32, phase: u32, capacity: u32) {
-    let base = i * 4u;
+    let base = i * 5u;
     let id = bitcast<u32>(instances[i].params4.w);
     let epoch = atomicLoad(&cull[phase + 7u]);
     var previous = 0u;
@@ -183,14 +186,90 @@ fn begin_visibility(i: u32, phase: u32, capacity: u32) {
     } else {
         atomicStore(&occl_counters[base], id);
         atomicStore(&occl_counters[base + 1u], 0u);
+        atomicStore(
+            &occl_counters[base + 4u],
+            min(u32(instances[i].params4.y + 0.5), LOD_MAX - 1u),
+        );
     }
     atomicStore(&cull[phase + PHASE_HEADER + 3u * capacity + i], previous);
     atomicStore(&occl_counters[base + 3u], epoch);
 }
 
+fn lod_threshold(level: u32) -> f32 {
+    switch level {
+        case 1u: { return 0.35; }
+        case 2u: { return 0.15; }
+        case 3u: { return 0.06; }
+        default: { return 1e30; }
+    }
+}
+
+fn mesh_lod_count(mesh_count: u32, mesh: u32) -> u32 {
+    var count = 1u;
+    for (var lod = 1u; lod < LOD_MAX; lod += 1u) {
+        let at = ARGS_BASE + (mesh * LOD_MAX + lod) * ARGS_STRIDE;
+        if (atomicLoad(&cull[at]) == 0u) {
+            break;
+        }
+        count = lod + 1u;
+    }
+    return count;
+}
+
+// Mirrors frame_data::select_lod_level. Positive bias keeps detail longer;
+// returning to a more detailed level requires crossing the threshold by the
+// same 1.15 hysteresis used by the CPU fallback.
+fn select_gpu_lod(i: u32, mesh_count: u32, mesh: u32) -> u32 {
+    let base = i * 5u;
+    let cpu_lod = min(u32(instances[i].params4.y + 0.5), LOD_MAX - 1u);
+    if (occl_params.lod.x < 0.5 ||
+        instances[i].params4.z > 0.5 ||
+        instances[i].params5.z < -0.5) {
+        atomicStore(&occl_counters[base + 4u], cpu_lod);
+        return cpu_lod;
+    }
+    let count = mesh_lod_count(mesh_count, mesh);
+    if (count <= 1u) {
+        atomicStore(&occl_counters[base + 4u], 0u);
+        return 0u;
+    }
+
+    let radius = max(instances[i].bounds.w, 0.0);
+    var screen_radius = 1e30;
+    if (frame.gi_accum.w > 0.5) {
+        screen_radius = radius / max(frame.fog.z, 1e-6);
+    } else {
+        let dist = length(instances[i].bounds.xyz - frame.camera_pos.xyz);
+        screen_radius = radius / (dist * max(frame.fog.z, 1e-6) + 1e-6);
+    }
+    let threshold_scale = exp2(-occl_params.lod.y);
+    var level = 0u;
+    for (var lod = 1u; lod < count; lod += 1u) {
+        if (screen_radius < lod_threshold(lod) * threshold_scale) {
+            level = lod;
+        } else {
+            break;
+        }
+    }
+
+    let previous = min(atomicLoad(&occl_counters[base + 4u]), count - 1u);
+    if (level < previous) {
+        let threshold = lod_threshold(previous) * threshold_scale;
+        if (screen_radius < threshold * max(occl_params.lod.z, 1.0)) {
+            level = previous;
+        }
+    }
+    atomicStore(&occl_counters[base + 4u], level);
+    return level;
+}
+
+fn selected_lod(i: u32) -> u32 {
+    return min(atomicLoad(&occl_counters[i * 5u + 4u]), LOD_MAX - 1u);
+}
+
 fn record_visibility(i: u32, phase: u32, capacity: u32, state: u32) {
     atomicStore(&cull[phase + PHASE_HEADER + 2u * capacity + i], state);
-    atomicStore(&occl_counters[i * 4u + 2u], state);
+    atomicStore(&occl_counters[i * 5u + 2u], state);
     if (state == EARLY_VISIBLE) {
         atomicAdd(&occl_stats[2], 1u);
         let slot = atomicAdd(&cull[phase], 1u);
@@ -258,6 +337,7 @@ fn cs_cull_early(@builtin(global_invocation_id) gid: vec3u) {
         record_visibility(i, phase, capacity, OUTSIDE);
         return; // инстанс ссылается на меш вне библиотеки кадра
     }
+    let gpu_lod = select_gpu_lod(i, mesh_count, mesh);
     let transparent = instances[i].info.z > 0.5;
     // Непрозрачный forward (пасс forward_lit, 2026-11-11): материал помечен
     // render_path = Forward — компактим в третий регион; gbuffer его не
@@ -301,13 +381,20 @@ fn cs_cull_early(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
 
-    append_visible(i, mesh_count, mesh, transparent, forward, ARGS_BASE);
+    append_visible(i, mesh_count, mesh, transparent, forward, gpu_lod, ARGS_BASE);
 }
-fn append_visible(i: u32, mesh_count: u32, mesh: u32, transparent: bool, forward: bool, base: u32) {
+fn append_visible(
+    i: u32,
+    mesh_count: u32,
+    mesh: u32,
+    transparent: bool,
+    forward: bool,
+    lod: u32,
+    base: u32,
+) {
     let trans_args = base + mesh_count * LOD_MAX * ARGS_STRIDE;
     let fwd_args = trans_args + mesh_count * LOD_MAX * ARGS_STRIDE;
-    let lod = min(u32(instances[i].params4.y + 0.5), LOD_MAX - 1u);
-    let slot_idx = mesh * LOD_MAX + lod;
+    let slot_idx = mesh * LOD_MAX + min(lod, LOD_MAX - 1u);
     var args_base = base;
     if (transparent) {
         args_base = trans_args;
@@ -343,14 +430,14 @@ fn cs_cull_late(@builtin(global_invocation_id) gid: vec3u) {
     let bounds = instances[i].bounds;
     if (occlusion_culled(bounds.xyz, bounds.w, frame.view_proj)) {
         atomicStore(&cull[phase + PHASE_HEADER + 2u * capacity + i], FINAL_OCCLUDED);
-        atomicStore(&occl_counters[i * 4u + 2u], FINAL_OCCLUDED);
+        atomicStore(&occl_counters[i * 5u + 2u], FINAL_OCCLUDED);
         return;
     }
     atomicStore(&occl_flags[i], 0u);
     atomicSub(&occl_stats[0], 1u);
     atomicAdd(&occl_stats[4], 1u);
     occlusion_reset(i);
-    atomicStore(&occl_counters[i * 4u + 2u], LATE_VISIBLE);
+    atomicStore(&occl_counters[i * 5u + 2u], LATE_VISIBLE);
     atomicStore(&cull[phase + PHASE_HEADER + 2u * capacity + i], LATE_VISIBLE);
     let slot = atomicAdd(&cull[phase + 2u], 1u);
     if (slot < capacity) {
@@ -361,8 +448,17 @@ fn cs_cull_late(@builtin(global_invocation_id) gid: vec3u) {
     let mesh = u32(instances[i].info.x);
     let transparent = instances[i].info.z > 0.5;
     let forward = !transparent && instances[i].params6.x > 0.5;
-    append_visible(i, mesh_count, mesh, transparent, forward, ARGS_BASE);
-    append_visible(i, mesh_count, mesh, transparent, forward, atomicLoad(&cull[phase + 9u]));
+    let lod = selected_lod(i);
+    append_visible(i, mesh_count, mesh, transparent, forward, lod, ARGS_BASE);
+    append_visible(
+        i,
+        mesh_count,
+        mesh,
+        transparent,
+        forward,
+        lod,
+        atomicLoad(&cull[phase + 9u]),
+    );
 }
 
  // One invocation per material bucket. Stable compaction preserves the
