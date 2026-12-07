@@ -1246,6 +1246,13 @@ fn move_character_ex_forwards_settings_and_exposes_result() {
                 500.0,
                 &[("value", BgParamValue::F32(0.45))],
             ),
+            n(
+                7,
+                "constant-scalar",
+                0.0,
+                600.0,
+                &[("value", BgParamValue::F32(120.0))],
+            ),
         ],
         vec![
             e(1, 0, 2, 0),
@@ -1253,6 +1260,7 @@ fn move_character_ex_forwards_settings_and_exposes_result() {
             e(4, 0, 2, 5),
             e(5, 0, 2, 6),
             e(6, 0, 2, 7),
+            e(7, 0, 2, 8),
         ],
     );
     let mut host = FakeHost::default();
@@ -1271,6 +1279,7 @@ fn move_character_ex_forwards_settings_and_exposes_result() {
     assert_eq!(settings.max_step_height, 0.3);
     assert!(settings.stick_to_floor);
     assert_eq!(settings.stick_distance, 0.45);
+    assert_eq!(settings.push_force, 120.0);
     assert_eq!(out_of(&plan, &mut rt, &host, 2, 1), BgValue::Bool(true));
     assert_eq!(out_of(&plan, &mut rt, &host, 2, 2), BgValue::Bool(true));
     assert_eq!(out_of(&plan, &mut rt, &host, 2, 3), BgValue::Bool(true));
@@ -1282,6 +1291,24 @@ fn move_character_ex_forwards_settings_and_exposes_result() {
     assert_eq!(
         out_of(&plan, &mut rt, &host, 2, 6),
         BgValue::Vec3([0.1, 0.2, 0.3])
+    );
+}
+
+#[test]
+fn move_character_without_push_pin_preserves_zero_force() {
+    let plan = plan_of(
+        vec![
+            n(1, "on-start", 0.0, 0.0, &[]),
+            n(2, "move-character", 200.0, 0.0, &[]),
+        ],
+        vec![e(1, 0, 2, 0)],
+    );
+    let mut host = FakeHost::default();
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    tick_fake(&mut host, 0.0, &IDLE, &plan, &mut rt);
+    assert_eq!(
+        host.last_character_settings.expect("character settings").push_force,
+        0.0,
     );
 }
 
