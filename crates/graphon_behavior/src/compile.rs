@@ -7,7 +7,9 @@ use crate::model::{
     BehaviorGraph, BgEdge, BgNode, BgParamOptions, BgParamType, BgParamValue, BgType,
     GraphSignature,
 };
-use crate::registry::{BgNodeDef, BgNodeRegistry, BgSchedule, BgSignatureResolver, NoSignatures};
+use crate::registry::{
+    BgNodeAccess, BgNodeDef, BgNodeRegistry, BgSchedule, BgSignatureResolver, NoSignatures,
+};
 use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;
@@ -41,6 +43,7 @@ impl BehaviorGraph {
         let mut persistent: Vec<u64> = Vec::new();
         let mut dyn_ports: HashMap<u64, GraphSignature> = HashMap::new();
         let mut schedule = BgSchedule::Frame;
+        let mut access = BgNodeAccess::LOCAL;
         for (node_index_in_graph, n) in self.nodes.iter().enumerate() {
             let Some(def) = registry.get(&n.kind) else {
                 return Err(BgError::UnknownKind {
@@ -48,6 +51,7 @@ impl BehaviorGraph {
                     kind: n.kind.clone(),
                 });
             };
+            access = access.merge(def.access());
             validate_params(n, &*def)?;
             if let Some(node_schedule) = def.update_schedule() {
                 if schedule != BgSchedule::Frame && schedule != node_schedule {
@@ -265,6 +269,7 @@ impl BehaviorGraph {
                 })
                 .collect(),
             data_order: order,
+            access,
             plan_uid: 0,
         })
     }
@@ -517,6 +522,9 @@ pub struct BgPlan {
     pub exec_outs: HashMap<(u64, u32), Vec<BgEdge>>,
     /// Узлы в порядке вычисления data-подграфа (зависимости раньше).
     pub data_order: Vec<u64>,
+    /// Сводная декларация доступа всех нод. Используется scheduler'ом:
+    /// только явно LOCAL-планы могут исполняться без World на worker.
+    pub access: BgNodeAccess,
     /// Идентификатор ассета .geb (uid из asset_db). 0 — план собран вне
     /// мира (тесты, внутренняя компиляция): отладчик адресуется по
     /// экземпляру, watch-закладка без ключа не строится. Мир ставит поле
@@ -541,6 +549,11 @@ impl BgPlan {
             .get(&id)
             .and_then(|index| self.graph.nodes.get(*index))
     }
+
+    /// План не вызывает BgHost и безопасен для параллельного локального тика.
+    pub fn worker_local_only(&self) -> bool {
+        self.access.worker_local_only()
+    }
 }
 
 impl Clone for BgPlan {
@@ -558,6 +571,7 @@ impl Clone for BgPlan {
             incoming_data: self.incoming_data.clone(),
             exec_outs: self.exec_outs.clone(),
             data_order: self.data_order.clone(),
+            access: self.access,
             plan_uid: self.plan_uid,
         }
     }
@@ -576,6 +590,7 @@ impl fmt::Debug for BgPlan {
             .field("incoming_data", &self.incoming_data.len())
             .field("exec_outs", &self.exec_outs.len())
             .field("data_order", &self.data_order)
+            .field("access", &self.access)
             .finish()
     }
 }
