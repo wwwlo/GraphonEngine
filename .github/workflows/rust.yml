@@ -28,6 +28,8 @@ jobs:
             crates/graphon_app/src/background.rs
             scripts/bench_behavior_batch.rs
           sparse-checkout-cone-mode: false
+      - name: BatchExecutor rustfmt guard
+        run: rustfmt --edition=2021 --check crates/graphon_app/src/background.rs
       - name: Compile std-only BatchExecutor tests
         run: rustc --edition=2021 --test crates/graphon_app/src/background.rs -o /tmp/graphon-background-tests
       - name: Exercise chunk-based scheduling
