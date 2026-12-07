@@ -105,7 +105,7 @@ pub(crate) fn prepare(
                 let high = (hi - glam::Vec3::from(asset.aabb_max)).max(glam::Vec3::ZERO);
                 low.max(high).length()
             })
-            .unwrap_or(0.0);
+            .unwrap_or(f32::INFINITY);
         let block = (base as u32, inflate);
         cache.insert(key, block);
         frame.blocks[i] = block;
