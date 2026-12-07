@@ -68,3 +68,19 @@ GPU smoke: set `GRAPHON_VGSF_SMOKE=1` and run
 `cargo run -p graphon_app --bin point_shadow_smoke`.
 Checks FP32 moments against raw samples, confidence, actual R8 CSM
 resolve, camera movement/disocclusion, odd resize and lazy release.
+
+### Stage 3–4 validation
+
+2026-12-07, RTX 4070 Ti / Vulkan, NVIDIA 581.80, 1280x720 smoke:
+- Debug build of point_shadow_smoke and GPU smoke passed (exit 0).
+- 608,801 pixels reached four samples; 20,937 of those were shadowed.
+  312,799 sky pixels stayed neutral. FP32 moments and variance were
+  checked against CPU accumulation of raw R8 visibility.
+- Small camera translation: 616,074 retained history; 2,581 receiver
+  pixels rejected history. Filtered FP16 values and actual R8 CSM output
+  matched to one quantization unit. Confidence, odd resize, spatial-off
+  and disabled resource-release checks passed.
+- Render graph: 12 passed. VGSF unit tests: 2 passed. WGSL parse/validation
+  passed for temporal, atrous and resolve. Final rustfmt check passed.
+
+These are functional checks, not a measured performance/quality comparison.
