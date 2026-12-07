@@ -2038,6 +2038,45 @@ impl World {
         }
     }
 
+    fn play_bg_flush_local_batch(&mut self, batch: &mut Vec<BgLocalJob>) {
+        if batch.is_empty() {
+            return;
+        }
+        let count = batch.len();
+        let jobs: Vec<Box<dyn FnOnce() -> BgLocalJobResult + Send + 'static>> = batch
+            .drain(..)
+            .map(|job| Box::new(move || job.run()) as Box<dyn FnOnce() -> BgLocalJobResult + Send>)
+            .collect();
+        self.behavior_parallel_batches = self.behavior_parallel_batches.saturating_add(1);
+        self.behavior_parallel_jobs = self.behavior_parallel_jobs.saturating_add(count);
+        for result in self.behavior_executor.run_batch(jobs) {
+            match result {
+                Ok(done) => {
+                    if done.panicked {
+                        log::error!(
+                            "behavior worker: panic в LOCAL-плане entity={} plan={}",
+                            done.entry.entity,
+                            done.entry.plan.plan_uid
+                        );
+                    }
+                    if let Some(op) = done.violation {
+                        log::error!(
+                            "behavior worker: LOCAL access contract violated: entity={} plan={} op={op}",
+                            done.entry.entity,
+                            done.entry.plan.plan_uid
+                        );
+                    }
+                    self.play_bg.push_back(done.entry);
+                }
+                Err(err) => {
+                    // run_batch ловит panic каждой задачи; сюда попадает лишь
+                    // авария самого batch executor. Не продолжаем молча.
+                    log::error!("behavior worker batch failed: {err:?}");
+                }
+            }
+        }
+    }
+
     /// Общий проход графов одного расписания. Сущности и порядок исполнения
     /// совпадают со старым покадровым путём; меняются только dt/ввод/шина.
     fn play_bg_run_schedule(
