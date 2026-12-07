@@ -33,9 +33,7 @@ pub fn default_behavior_worker_count() -> usize {
             // Один логический CPU оставляем owner/render thread, ещё nav
             // workers резервируются отдельно. Явный env/UI override может
             // сознательно выбрать oversubscription.
-            n.get()
-                .saturating_sub(1 + nav)
-                .clamp(1, 8)
+            n.get().saturating_sub(1 + nav).clamp(1, 8)
         })
         .unwrap_or(1)
 }
@@ -334,7 +332,6 @@ fn worker_loop(shared: Arc<Shared>, result_tx: mpsc::Sender<(TaskId, TaskKey, Ta
     }
 }
 
-
 // ─── Синхронный batch поверх persistent workers ─────────────────────────
 //
 // Behavior scheduler использует этот пул иначе, чем BackgroundExecutor:
@@ -410,9 +407,8 @@ impl BatchExecutor {
             for (index, job) in jobs.into_iter().enumerate() {
                 let tx = tx.clone();
                 state.tasks.push_back(Box::new(move || {
-                    let result =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
-                            .map_err(|_| BatchError::Panic);
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+                        .map_err(|_| BatchError::Panic);
                     let _ = tx.send((index, result));
                 }));
             }

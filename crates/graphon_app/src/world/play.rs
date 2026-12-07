@@ -18,7 +18,6 @@ enum BgCamPose<'a> {
 /// каждого графа). Это снимок начала прохода: `SetEnabled` другой сущности
 /// из графа применится к её тику со следующего прохода.
 
-
 /// Owned local-only behavior job. Никаких ссылок на World: это жёсткий
 /// контракт worker-пути, проверяемый access metadata плана.
 struct BgLocalJob {
@@ -2069,9 +2068,7 @@ impl World {
             match command {
                 BgCommand::PostEvent(event) => BgHost::post_event(self, event),
                 BgCommand::Translate { id, delta } => BgHost::translate(self, id, delta),
-                BgCommand::RotateDeg { id, delta_deg } => {
-                    BgHost::rotate_deg(self, id, delta_deg)
-                }
+                BgCommand::RotateDeg { id, delta_deg } => BgHost::rotate_deg(self, id, delta_deg),
                 BgCommand::SetEnabled { id, on } => BgHost::set_enabled(self, id, on),
                 BgCommand::SetPosition { id, pos } => BgHost::set_position(self, id, pos),
                 BgCommand::CameraLookAt { eye, at } => BgHost::camera_look_at(self, eye, at),
@@ -2440,8 +2437,7 @@ impl World {
                 && (!is_camera || (self.camera_control_enabled && !self.sequence_owns_camera()));
             let worker_eligible = self.behavior_multithreading
                 && self.behavior_executor.worker_count() > 1
-                && (entry.plan.worker_read_only()
-                    || entry.plan.worker_deferred_write())
+                && (entry.plan.worker_read_only() || entry.plan.worker_deferred_write())
                 && debug.is_none()
                 && entry.rt.suspend.is_none();
             if worker_eligible {
@@ -2686,27 +2682,29 @@ impl World {
                 self.nav_epoch,
             );
             let owned_task_key = task_key.clone();
-            let submit = self.nav_executor.try_submit(task_key.clone(), move |cancel| {
-                if cancel.is_cancelled() {
-                    return crate::world::NavTaskResult {
+            let submit = self
+                .nav_executor
+                .try_submit(task_key.clone(), move |cancel| {
+                    if cancel.is_cancelled() {
+                        return crate::world::NavTaskResult {
+                            key,
+                            to: request.to,
+                            path: None,
+                        };
+                    }
+                    let mut scratch = crate::nav::NavPathScratch::default();
+                    let path = crate::nav::find_path_partial_detailed(
+                        &nav,
+                        request.from,
+                        request.to,
+                        &mut scratch,
+                    );
+                    crate::world::NavTaskResult {
                         key,
                         to: request.to,
-                        path: None,
-                    };
-                }
-                let mut scratch = crate::nav::NavPathScratch::default();
-                let path = crate::nav::find_path_partial_detailed(
-                    &nav,
-                    request.from,
-                    request.to,
-                    &mut scratch,
-                );
-                crate::world::NavTaskResult {
-                    key,
-                    to: request.to,
-                    path,
-                }
-            });
+                        path,
+                    }
+                });
             match submit {
                 Ok(_) => {
                     self.nav_inflight.insert(key, owned_task_key);

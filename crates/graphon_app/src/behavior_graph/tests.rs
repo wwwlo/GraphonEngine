@@ -8235,14 +8235,7 @@ fn deferred_write_then_world_read_has_raw_barrier() {
     }];
     reader.nodes = vec![
         n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
-        n(
-            2,
-            200.0,
-            0.0,
-            BgNodeKind::SetVarVec3 {
-                var: "seen".into(),
-            },
-        ),
+        n(2, 200.0, 0.0, BgNodeKind::SetVarVec3 { var: "seen".into() }),
         n(3, 400.0, 0.0, BgNodeKind::GetPosition),
     ];
     reader.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];

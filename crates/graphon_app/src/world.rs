@@ -1484,8 +1484,7 @@ pub struct World {
     pub(crate) nav_requests: std::collections::HashMap<NavRequestKey, NavRequest>,
     pub(crate) nav_queue: std::collections::VecDeque<NavRequestKey>,
     pub(crate) nav_ready: std::collections::HashMap<NavRequestKey, NavReady>,
-    pub(crate) nav_inflight:
-        std::collections::HashMap<NavRequestKey, crate::background::TaskKey>,
+    pub(crate) nav_inflight: std::collections::HashMap<NavRequestKey, crate::background::TaskKey>,
     pub(crate) nav_executor: crate::background::BackgroundExecutor,
     /// Поколение Play-сессии. Ответ старой сессии никогда не попадёт в новую.
     pub(crate) nav_epoch: u64,

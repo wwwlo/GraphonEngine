@@ -1044,11 +1044,17 @@ impl BgHost for BgLocalHost {
     }
 
     fn add_tag(&mut self, id: u64, tag: &str) {
-        self.commands.push(BgCommand::AddTag { id, tag: tag.to_string() });
+        self.commands.push(BgCommand::AddTag {
+            id,
+            tag: tag.to_string(),
+        });
     }
 
     fn remove_tag(&mut self, id: u64, tag: &str) {
-        self.commands.push(BgCommand::RemoveTag { id, tag: tag.to_string() });
+        self.commands.push(BgCommand::RemoveTag {
+            id,
+            tag: tag.to_string(),
+        });
     }
 
     fn move_character(
@@ -1095,7 +1101,6 @@ impl BgHost for BgLocalHost {
     }
 }
 
-
 /// Immutable world view copied on the owner thread before a read-only
 /// behavior batch. Keys are deliberately owned: workers never borrow World.
 #[derive(Clone, Debug, Default)]
@@ -1127,17 +1132,51 @@ impl BgWorldSnapshot {
 #[derive(Clone, Debug, PartialEq)]
 pub enum BgCommand {
     PostEvent(BgEvent),
-    Translate { id: u64, delta: glam::Vec3 },
-    RotateDeg { id: u64, delta_deg: glam::Vec3 },
-    SetEnabled { id: u64, on: bool },
-    SetPosition { id: u64, pos: glam::Vec3 },
-    CameraLookAt { eye: glam::Vec3, at: glam::Vec3 },
-    SetCameraFov { id: u64, fov: f32 },
-    SetEntityVar { id: u64, name: String, value: BgValue },
-    SetGroupVar { tag: String, key: String, value: BgValue },
-    AddTag { id: u64, tag: String },
-    RemoveTag { id: u64, tag: String },
-    DestroyEntity { id: u64 },
+    Translate {
+        id: u64,
+        delta: glam::Vec3,
+    },
+    RotateDeg {
+        id: u64,
+        delta_deg: glam::Vec3,
+    },
+    SetEnabled {
+        id: u64,
+        on: bool,
+    },
+    SetPosition {
+        id: u64,
+        pos: glam::Vec3,
+    },
+    CameraLookAt {
+        eye: glam::Vec3,
+        at: glam::Vec3,
+    },
+    SetCameraFov {
+        id: u64,
+        fov: f32,
+    },
+    SetEntityVar {
+        id: u64,
+        name: String,
+        value: BgValue,
+    },
+    SetGroupVar {
+        tag: String,
+        key: String,
+        value: BgValue,
+    },
+    AddTag {
+        id: u64,
+        tag: String,
+    },
+    RemoveTag {
+        id: u64,
+        tag: String,
+    },
+    DestroyEntity {
+        id: u64,
+    },
 }
 
 fn snapshot_tag_matches(query: &str, tag: &str, include_children: bool) -> bool {
@@ -1384,7 +1423,6 @@ impl BgHost for BgSnapshotHost {
         true
     }
 }
-
 
 #[cfg(test)]
 mod tests {

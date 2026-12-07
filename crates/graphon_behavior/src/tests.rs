@@ -98,9 +98,7 @@ fn access_metadata_is_conservative_and_composable() {
     assert!(read_plan.access.reads_world);
 
     let mut self_write = BehaviorGraph::new("self-write");
-    self_write
-        .nodes
-        .push(n(1, "translate", 0.0, 0.0, &[]));
+    self_write.nodes.push(n(1, "translate", 0.0, 0.0, &[]));
     let self_write_plan = self_write.compile(&crate::core_registry()).unwrap();
     assert!(!self_write_plan.worker_read_only());
     assert!(self_write_plan.worker_deferred_self_write());
@@ -120,7 +118,9 @@ fn access_metadata_is_conservative_and_composable() {
     let mixed = dynamic_write.compile(&crate::core_registry()).unwrap();
     assert!(mixed.worker_deferred_write());
     assert!(!mixed.worker_deferred_self_write());
-    dynamic_write.nodes.push(n(3, "get-position", 0.0, 0.0, &[]));
+    dynamic_write
+        .nodes
+        .push(n(3, "get-position", 0.0, 0.0, &[]));
     let read_write = dynamic_write.compile(&crate::core_registry()).unwrap();
     assert!(!read_write.worker_deferred_write());
     for kind in ["get-health", "get-entity-var"] {
@@ -2524,11 +2524,26 @@ fn local_host_buffers_ordered_dynamic_commands() {
     host.remove_tag(2, "test");
     host.camera_look_at(glam::Vec3::Y, glam::Vec3::ZERO);
     assert_eq!(host.violation(), None);
-    assert_eq!(host.into_commands(), vec![
-        BgCommand::SetPosition { id: 2, pos: glam::Vec3::X },
-        BgCommand::SetEnabled { id: 2, on: false },
-        BgCommand::AddTag { id: 2, tag: "test".into() },
-        BgCommand::RemoveTag { id: 2, tag: "test".into() },
-        BgCommand::CameraLookAt { eye: glam::Vec3::Y, at: glam::Vec3::ZERO },
-    ]);
+    assert_eq!(
+        host.into_commands(),
+        vec![
+            BgCommand::SetPosition {
+                id: 2,
+                pos: glam::Vec3::X
+            },
+            BgCommand::SetEnabled { id: 2, on: false },
+            BgCommand::AddTag {
+                id: 2,
+                tag: "test".into()
+            },
+            BgCommand::RemoveTag {
+                id: 2,
+                tag: "test".into()
+            },
+            BgCommand::CameraLookAt {
+                eye: glam::Vec3::Y,
+                at: glam::Vec3::ZERO
+            },
+        ]
+    );
 }

@@ -66,7 +66,6 @@ pub enum BgNodeCategory {
     Math,
 }
 
-
 /// Декларация доступа ноды для планировщика. Дефолт намеренно
 /// консервативный: сторонняя/неаудированная нода остаётся на main thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
