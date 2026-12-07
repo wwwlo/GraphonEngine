@@ -131,7 +131,8 @@ pub fn gbuffer_formats(mode: NormalsMode) -> [TextureFormat; 3] {
 pub(crate) fn prepass_active(ctx: &FrameContext) -> bool {
     let shadow_depth = crate::passes::particles::shadow_depth_fade_required(ctx);
     shadow_depth
-        || ((ctx.snapshot.z_prepass_enabled || ctx.snapshot.has_fade || early_prepass_active(ctx))
+        || early_prepass_active(ctx)
+        || ((ctx.snapshot.z_prepass_enabled || ctx.snapshot.has_fade)
             && ctx.snapshot.has_opaque
             && !override_mode(ctx.snapshot.debug_view.mode()))
 }
@@ -139,7 +140,6 @@ pub(crate) fn prepass_active(ctx: &FrameContext) -> bool {
 fn early_prepass_active(ctx: &FrameContext) -> bool {
     ctx.snapshot.occlusion.early_prepass
         && ctx.snapshot.occlusion.active(ctx.snapshot.instances.len())
-        && ctx.snapshot.has_opaque
         && !override_mode(ctx.snapshot.debug_view.mode())
 }
 
