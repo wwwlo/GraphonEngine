@@ -1,4 +1,4 @@
-# Variance-guided Shadow Filtering — stages 1–4
+# Variance-guided Shadow Filtering — stages 1–6
 
 Opt-in in an existing scene's settings.shadows (keep other fields):
 
@@ -11,6 +11,10 @@ denoiser:
   atrous_iterations: 3
   variance_sensitivity: 2.0
   normal_sharpness: 32.0
+  penumbra_aware: true
+  local_source_radius: 0.05
+  local_shadows: true
+  contact_shadows: true
 ```
 
 The existing ShadowSettings -> World -> RenderSnapshot contract carries
@@ -59,8 +63,7 @@ Full-resolution working set: 64 bytes/pixel temporal + 16 spatial, about
 158.2 MiB at 1920x1080 with spatial enabled. No CPU readback or new waits
 in the normal render path. CSM stays on graphics queue in native async RT.
 
-Remaining stages: physical penumbra/hit-distance guidance, local/contact
-producers, adaptive tiles, compact storage, lower-resolution reconstruction,
+Remaining stages: adaptive tiles, compact storage, lower-resolution reconstruction,
 async compute, editor controls and performance validation. No performance
 gain is claimed until measured on target hardware.
 
@@ -123,3 +126,24 @@ RGBA32Uint allocation (7.91 MiB at 1080p); independent channel resources are
 lazy. `shadow_local_0_moments`, `shadow_local_0_penumbra` and
 `local shadow mask` are available for readback. Local penumbra is an
 approximate PCSS estimate, not a path-traced finite-emitter integral.
+
+## Stage 6: screen/RT contacts
+
+With contact shadows and VGSF enabled, screen rays and RT fallback use the
+same deterministic finite emitter sample per receiver/light/frame. Raw R32U
+sun and RGBA32U local entries carry FP16 receiver-to-hit distance in the high
+word; the low word retains the existing visibility/ID/miss encoding. The RT
+fallback uses closest-hit queries in VGSF mode (legacy mode remains any-hit).
+After merging screen and RT results, a lazy texture-array pipeline accumulates
+FP32 moments and reprojects by depth, normal, mask and light ID, not rank. CPU
+history resets on light reorder, transform changes, scene/backend/settings
+changes; frame stamps reject stale samples. A-trous runs at contact trace
+resolution (1/1, 1/2 or 1/4) using the physical penumbra, variance and matching
+light IDs. Missing blocker distances do not invent spatial support. The final
+pack feeds existing bilateral reconstruction, with legacy temporal blending
+bypassed to avoid double accumulation. Screen-only and software/hardware RT
+share this filter; existing lighting consumer ABI stays unchanged. Native
+async RT joins before this graphics-queue filter. At half resolution and five
+layers, history + spatial scratch may require roughly 198 MiB at 1080p,
+excluding packed outputs. Area-light transport is not implemented. No
+performance claim until measured.

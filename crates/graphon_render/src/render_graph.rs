@@ -457,6 +457,13 @@ fn build_topology() -> Topology {
             internal: true,
         },
         ResourceNode {
+            id: "contact_vgsf_hist",
+            title: "VGSF: contact per-light moments and guides",
+            format: "RGBA32F + RGBA32U",
+            size_hint: "contact trace extent × 1..5",
+            internal: true,
+        },
+        ResourceNode {
             id: "local_shadow_mask",
             title: "VGSF: local shadow atlas visibility",
             format: "RGBA32U",
@@ -1044,6 +1051,13 @@ fn build_topology() -> Topology {
         EdgeKind::SameFrame,
     );
     r(&mut topo, "shadow_taa", "contact_hist", EdgeKind::PrevFrame);
+    r(
+        &mut topo,
+        "shadow_taa",
+        "contact_vgsf_hist",
+        EdgeKind::PrevFrame,
+    );
+    w(&mut topo, "shadow_taa", "contact_vgsf_hist");
     w(&mut topo, "shadow_taa", "shadow_vis");
     w(&mut topo, "shadow_taa", "csm_hist");
     w(&mut topo, "shadow_taa", "contact_hist");
@@ -1350,6 +1364,12 @@ fn build_topology() -> Topology {
     r(&mut topo, "forward_lit", "cull_list", EdgeKind::SameFrame);
     r(&mut topo, "forward_lit", "depth", EdgeKind::SameFrame);
     r(&mut topo, "forward_lit", "shadow_hist", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "forward_lit",
+        "local_shadow_mask",
+        EdgeKind::SameFrame,
+    );
     r(
         &mut topo,
         "forward_lit",

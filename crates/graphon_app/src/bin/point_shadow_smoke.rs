@@ -501,6 +501,13 @@ fn vgsf_smoke(
     world.shadows.denoiser.max_history = 4;
     world.shadows.denoiser.spatial = true;
     world.shadows.denoiser.atrous_iterations = 3;
+    world.shadows.contact.enabled = true;
+    world.shadows.contact.ray_length = 2.0;
+    world.shadows.contact.max_local_lights = 4;
+    world.shadows.contact.hybrid = std::env::var("GRAPHON_CONTACT_HYBRID").as_deref() == Ok("1");
+    if world.shadows.contact.hybrid {
+        world.ray_backend = graphon_render::raytracing::RayTracingBackend::SoftwareTriangles;
+    }
     world.taa_enabled = false;
     world.debug_view = graphon_render::DebugView::Final;
     let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
@@ -561,6 +568,23 @@ fn vgsf_smoke(
         }
     }
     assert!(full_history > 100 && shadowed > 100);
+    let penumbra = read_contact_mask(device, queue, renderer, "shadow_penumbra", 4);
+    assert!(penumbra.chunks_exact(4).any(|p| {
+        let gap = u16::from_le_bytes([p[0], p[1]]);
+        gap > 0 && gap < 0x7c00
+    }));
+    let local = read_contact_mask(device, queue, renderer, "local shadow mask", 16);
+    let valid = local.chunks_exact(16).filter(|p| p[6] & 1 != 0).count();
+    assert!(valid > 100, "local atlas mask did not resolve");
+    let local_m = read_contact_mask(device, queue, renderer, "shadow_local_0_moments", 16);
+    assert!(local_m.chunks_exact(16).any(|p| {
+        f32::from_le_bytes(p[12..16].try_into().unwrap()) > 1.0
+    }));
+    let contact = read_contact_mask(device, queue, renderer, "contact sun visibility", 1);
+    let occluded = contact.iter().filter(|&&v| v < 255).count();
+    let report = renderer.take_frame_report().expect("VGSF contact frame report");
+    assert!(report.stages.iter().flat_map(|s| &s.sub_passes).any(|p| p == "contact VGSF temporal"));
+    println!("VGSF producers: {valid} local mask pixels, {occluded} contact shadow pixels");
     let moments = read_contact_mask(device, queue, renderer, "shadow_moments", 16);
     let filtered = read_contact_mask(device, queue, renderer, "shadow_filtered", 8);
     let guides = read_contact_mask(device, queue, renderer, "shadow_guide", 16);
