@@ -339,7 +339,7 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
                 &mut world.occlusion.early_prepass,
                 "Early Depth + Current Hi-Z",
             )
-            .on_hover_text("Дополнительная глубина текущего кадра. Late Culling пока не подключён.")
+            .on_hover_text("Дополнительная глубина текущего кадра. В режиме Two-Phase включается автоматически.")
             .changed();
         ui.horizontal(|ui| {
             ui.label("Лимит ячеек Hi-Z");

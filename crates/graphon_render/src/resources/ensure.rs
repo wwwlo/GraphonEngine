@@ -2791,9 +2791,15 @@ impl FrameResources {
                 // в дефолтные forward-пайплайны.
                 None => {
                     let mut variant = variant;
-                    variant.early_depth = self.build_early_surface_pipelines(device, &src, &label, graph.render_state, false);
+                    variant.early_depth = self.build_early_surface_pipelines(
+                        device,
+                        &src,
+                        &label,
+                        graph.render_state,
+                        false,
+                    );
                     variant
-                },
+                }
             };
         }
         let (template, _) = match template_for(graph.kind) {
@@ -3708,7 +3714,9 @@ impl FrameResources {
                 "let coverage = sg_alpha * mesh_blend_fade(object, in.pos);",
                 "let coverage = sg_alpha;",
             );
-            format!("{source}\n{}", r#"
+            format!(
+                "{source}\n{}",
+                r#"
 @fragment
 fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
     let surface = sg_surface(in, ff);
@@ -3718,27 +3726,39 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         discard;
     }
 }
-"#)
+"#
+            )
         };
         let resolved = resolve_imports(&source);
         let module_ir = naga::front::wgsl::parse_str(&resolved).ok()?;
         let info = naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::all(),
-        ).validate(&module_ir).ok()?;
+        )
+        .validate(&module_ir)
+        .ok()?;
         let geometry_group = if forward { 2 } else { 1 };
         for (index, entry) in module_ir.entry_points.iter().enumerate() {
-            if !matches!(entry.name.as_str(), "vs_mesh" | "vs_mesh_skinned" | "fs_early_depth") {
+            if !matches!(
+                entry.name.as_str(),
+                "vs_mesh" | "vs_mesh_skinned" | "fs_early_depth"
+            ) {
                 continue;
             }
             let used = info.get_entry_point(index);
             for (handle, global) in module_ir.global_variables.iter() {
-                if used[handle].is_empty() { continue; }
-                let Some(binding) = global.binding.as_ref() else { continue; };
+                if used[handle].is_empty() {
+                    continue;
+                }
+                let Some(binding) = global.binding.as_ref() else {
+                    continue;
+                };
                 let safe = (binding.group == 0 && binding.binding <= 7)
                     || (binding.group == geometry_group
                         && matches!(binding.binding, 0..=3 | 8..=23 | 25 | 30));
-                if !safe { return None; }
+                if !safe {
+                    return None;
+                }
             }
         }
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -3747,9 +3767,17 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             source: ShaderSource::Wgsl(resolved.into()),
         });
         let groups = if forward {
-            [Some(&self.bgl_frame), Some(&self.bgl_forward_light), Some(&self.bgl_geometry_sg)]
+            [
+                Some(&self.bgl_frame),
+                Some(&self.bgl_forward_light),
+                Some(&self.bgl_geometry_sg),
+            ]
         } else {
-            [Some(&self.bgl_frame), Some(&self.bgl_geometry_sg), Some(&self.bgl_fade)]
+            [
+                Some(&self.bgl_frame),
+                Some(&self.bgl_geometry_sg),
+                Some(&self.bgl_fade),
+            ]
         };
         let layout = pipeline_layout(device, &groups);
         let static_buffers = [Some(vertex_layout())];
@@ -4113,9 +4141,10 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             Some(_) => None,
             None => {
                 let mut pipes = pipes;
-                pipes.early_depth = self.build_early_surface_pipelines(device, &fill_src, label, state, true);
+                pipes.early_depth =
+                    self.build_early_surface_pipelines(device, &fill_src, label, state, true);
                 Some(pipes)
-            },
+            }
         }
     }
 
@@ -4167,9 +4196,15 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             Some(_) => None,
             None => {
                 let mut pipes = pipes;
-                pipes.early_depth = self.build_early_surface_pipelines(device, &fill_src, label, graph.render_state, true);
+                pipes.early_depth = self.build_early_surface_pipelines(
+                    device,
+                    &fill_src,
+                    label,
+                    graph.render_state,
+                    true,
+                );
                 Some(pipes)
-            },
+            }
         }
     }
 

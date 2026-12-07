@@ -311,7 +311,10 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
             let sg_depth = if !default_section && early {
                 let variant = ctx.resources.surface_variant(gd.variant);
                 if is_forward {
-                    variant.forward.as_ref().and_then(|p| p.early_depth.as_ref())
+                    variant
+                        .forward
+                        .as_ref()
+                        .and_then(|p| p.early_depth.as_ref())
                 } else {
                     variant.early_depth.as_ref()
                 }
@@ -359,9 +362,16 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
                 }
             }
             if sg_depth.is_some() {
-                let offsets = [ctx.resources.camera_graph_offset(gd.byte_offset, late), gd.params_offset];
+                let offsets = [
+                    ctx.resources.camera_graph_offset(gd.byte_offset, late),
+                    gd.params_offset,
+                ];
                 if is_forward {
-                    pass.set_bind_group(1, ctx.resources.fwd_light_group((ctx.frame_index % 2) as u32), &[]);
+                    pass.set_bind_group(
+                        1,
+                        ctx.resources.fwd_light_group((ctx.frame_index % 2) as u32),
+                        &[],
+                    );
                     pass.set_bind_group(2, ctx.resources.geometry_sg(), &offsets);
                 } else {
                     pass.set_bind_group(1, ctx.resources.geometry_sg(), &offsets);
