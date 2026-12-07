@@ -2054,6 +2054,85 @@ impl World {
         }
     }
 
+    fn behavior_world_snapshot(
+        &self,
+    ) -> std::sync::Arc<crate::behavior_graph::BgWorldSnapshot> {
+        let mut snapshot = crate::behavior_graph::BgWorldSnapshot {
+            active_camera: self.play_source_camera_id().unwrap_or(0),
+            camera_yaw: self.play_cam.yaw,
+            gravity_y: self.physics_gravity.y,
+            camera_ray: Some((
+                self.play_cam.pos,
+                camera_dir(self.play_cam.yaw, self.play_cam.pitch),
+            )),
+            group_vars: self.bg_group_vars.clone(),
+            ..Default::default()
+        };
+
+        // Порядок совпадает с World::find_by_tag, поэтому read-only worker
+        // возвращает тот же первый результат и не зависит от HashMap order.
+        snapshot
+            .entity_order
+            .extend(self.instances.iter().map(|entity| entity.id));
+        snapshot
+            .entity_order
+            .extend(self.lights.iter().map(|entity| entity.id));
+        snapshot
+            .entity_order
+            .extend(self.cameras.iter().map(|entity| entity.id));
+        snapshot
+            .entity_order
+            .extend(self.groups.iter().map(|entity| entity.id));
+        snapshot
+            .entity_order
+            .extend(self.emitters.iter().map(|entity| entity.id));
+        snapshot
+            .entity_order
+            .extend(self.particles.iter().map(|entity| entity.id));
+        snapshot
+            .entity_order
+            .extend(self.decals.iter().map(|entity| entity.id));
+        snapshot
+            .entity_order
+            .extend(self.post_volumes.iter().map(|entity| entity.id));
+
+        for &id in &snapshot.entity_order {
+            if let Some(position) = self.bg_self_pos(id) {
+                snapshot.positions.insert(id, position);
+            }
+            if let Some(transform) = self.world_transform_of(id) {
+                snapshot.transforms.insert(id, transform);
+            }
+            if let Some(parent) = self.parent_of_id(id) {
+                snapshot.parents.insert(id, parent);
+            }
+            if let Some(tags) = self.tags_of(id) {
+                snapshot.tags.insert(id, tags.to_vec());
+            }
+            if let Some(fov) = crate::behavior_graph::BgHost::camera_fov(self, id) {
+                snapshot.camera_fov.insert(id, fov);
+            }
+        }
+
+        // Полная копия runtime-переменных нужна, потому что Entity-пин data
+        // может вычисляться динамически и заранее неизвестно, какую сущность
+        // прочитает граф.
+        for entry in &self.play_bg {
+            for (name, value) in entry
+                .plan
+                .graph
+                .combined_var_names()
+                .iter()
+                .cloned()
+                .zip(entry.rt.vars.iter().cloned())
+            {
+                snapshot.entity_vars.insert((entry.entity, name), value);
+            }
+        }
+
+        std::sync::Arc::new(snapshot)
+    }
+
     fn play_bg_flush_local_batch(&mut self, batch: &mut Vec<BgLocalJob>) {
         if batch.is_empty() {
             return;
