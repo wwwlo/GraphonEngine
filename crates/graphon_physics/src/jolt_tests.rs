@@ -103,6 +103,50 @@ fn jolt_replay_sleep_wake_roundtrip() {
     );
 }
 
+#[test]
+fn jolt_shape_cast_sphere_hits_box_without_tunneling() {
+    let mut world = PhysicsWorldJolt::new(Vec3::ZERO);
+    world.add_body(
+        11,
+        &BodyParams::default(),
+        Mat4::from_translation(Vec3::new(3.0, 0.0, 0.0)),
+    );
+    let (id, toi, normal, _) = world.shape_cast_sphere(
+        Vec3::ZERO, 0.5, Vec3::X * 5.0, 0xFFFF, None,
+    ).expect("sweep hits box along displacement");
+    assert_eq!(id, 11);
+    assert!((toi - 0.4).abs() < 0.01, "box contact at x=2: toi={toi}");
+    assert!(normal.dot(Vec3::X) > 0.9, "normal toward obstacle: {normal:?}");
+    assert!(world.shape_cast_sphere(
+        Vec3::ZERO, 0.5, -Vec3::X * 5.0, 0xFFFF, None,
+    ).is_none());
+    assert!(world.shape_cast_sphere(
+        Vec3::ZERO, 0.5, Vec3::X * 5.0, 0xFFFF, Some(11),
+    ).is_none(), "exclude own body");
+}
+
+#[test]
+fn jolt_shape_cast_sphere_hits_thin_triangle_mesh() {
+    let mut world = PhysicsWorldJolt::new(Vec3::ZERO);
+    world.add_body_mesh(
+        17,
+        &BodyParams::default(),
+        Mat4::IDENTITY,
+        &[
+            [3.0, -2.0, -2.0],
+            [3.0, 2.0, -2.0],
+            [3.0, 0.0, 2.0],
+        ],
+        &[[0, 1, 2]],
+    );
+    let (id, toi, normal, _) = world.shape_cast_sphere(
+        Vec3::ZERO, 0.25, Vec3::X * 6.0, 0xFFFF, None,
+    ).expect("continuous sweep hits zero-thickness mesh");
+    assert_eq!(id, 17);
+    assert!((toi - (2.75 / 6.0)).abs() < 0.015, "thin triangle: toi={toi}");
+    assert!(normal.dot(Vec3::X) > 0.9, "normal: {normal:?}");
+}
+
 /// raycast_hits_floor
 #[test]
 fn jolt_raycast_hits_floor() {
