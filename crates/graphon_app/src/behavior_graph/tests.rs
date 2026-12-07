@@ -2983,13 +2983,9 @@ fn move_character_push_force_reaches_dynamic_body_in_play() {
             &CharacterSettings::default(),
             push_force,
         );
-        world
-            .play_physics
-            .as_ref()
-            .expect("physics running")
-            .body_velocities(800)
+        crate::behavior_graph::BgHost::physics_body_state(&world, 800)
             .expect("dynamic body")
-            .0
+            .linear_velocity
             .x
     }
 
