@@ -316,9 +316,11 @@ impl FrameResources {
 
     pub(crate) fn material_pass_camera_offset(&self, draw: &MaterialPassDraw) -> u32 {
         match (self.frame_two_phase, draw.camera_slot) {
-            (true, Some(slot)) => ((cull_camera_graph_list_base(self.frame_mesh_count, false)
-                + u64::from(slot) * GRAPH_SLOT_ENTRIES)
-                * 4) as u32,
+            (true, Some(slot)) => {
+                ((cull_camera_graph_list_base(self.frame_mesh_count, false)
+                    + u64::from(slot) * GRAPH_SLOT_ENTRIES)
+                    * 4) as u32
+            }
             _ => draw.byte_offset,
         }
     }
