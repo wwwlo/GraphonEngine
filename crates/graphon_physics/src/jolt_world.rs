@@ -21,7 +21,7 @@ use crate::{BakedShape, BodyKind, BodyParams, ColliderKind, JointKind, FRICTION}
 pub use graphon_jolt::ContactEventKind;
 
 /// Событие контакта пары сущностей (author id, как во всём движке).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CollisionEvent {
     pub a: u64,
     pub b: u64,
@@ -35,7 +35,7 @@ pub struct CollisionEvent {
 /// Полный оперативный снимок адаптера: core solver-state, сопоставление
 /// author ID, масштаб, слои и последние события. Не изменяет реплей и
 /// не предназначен для стабильного файлового формата.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PhysicsWorldSnapshot {
     core: graphon_jolt::PhysicsSnapshot,
     ids: HashMap<u64, BodyId>,
@@ -43,6 +43,52 @@ pub struct PhysicsWorldSnapshot {
     scale_of: HashMap<u64, Vec3>,
     events: Vec<CollisionEvent>,
     layer_masks: [u16; 16],
+}
+
+impl PhysicsWorldSnapshot {
+    /// Формат GPSA v1: author-id mapping + runtime GPSN solver state;
+    /// JSON сохраняет значения f32 без потерь, а коллизии и joints
+    /// продолжаются с того же шага после восстановления.
+    pub fn to_bytes(&self) -> std::io::Result<Vec<u8>> {
+        let json = serde_json::to_vec(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let mut bytes = Vec::with_capacity(json.len() + 8);
+        bytes.extend_from_slice(b"GPSA");
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&json);
+        Ok(bytes)
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> std::io::Result<Self> {
+        let invalid = |msg: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
+        if bytes.len() < 8 || &bytes[..4] != b"GPSA" {
+            return Err(invalid("invalid GPSA header"));
+        }
+        if u32::from_le_bytes(bytes[4..8].try_into().unwrap()) != 1 {
+            return Err(invalid("unsupported GPSA snapshot version"));
+        }
+        if bytes.len() > 256 * 1024 * 1024 {
+            return Err(invalid("GPSA snapshot exceeds 256 MiB"));
+        }
+        let mut snapshot: Self = serde_json::from_slice(&bytes[8..])
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        // Обязательно валидируем внутренние индексы/коллайдеры GPSN;
+        // JSON Deserialize сам по себе гарантирует лишь типы полей.
+        let core = graphon_jolt::PhysicsSnapshot::from_bytes(&snapshot.core.to_bytes()?)?;
+        snapshot.core = core;
+        let mut check = PhysicsSystem::new(Vec3::ZERO);
+        check.restore_snapshot(&snapshot.core);
+        if snapshot.ids.len() > 1_000_000
+            || snapshot.order.iter().any(|id| !snapshot.ids.contains_key(id))
+            || snapshot.scale_of.keys().any(|id| !snapshot.ids.contains_key(id))
+            || snapshot.ids.iter().any(|(&author_id, &body)| {
+                check.body(body).is_none_or(|b| b.user_id != author_id)
+            })
+        {
+            return Err(invalid("GPSA author ID mapping is inconsistent"));
+        }
+        Ok(snapshot)
+    }
 }
 
 /// Мир физики поверх graphon_jolt (дроп-ин замена rapier-обёртки).
@@ -82,6 +128,21 @@ impl PhysicsWorldJolt {
             events: self.events.clone(),
             layer_masks: self.layer_masks,
         }
+    }
+
+    pub fn save_snapshot_to_file(
+        &self, path: impl AsRef<std::path::Path>,
+    ) -> std::io::Result<()> {
+        std::fs::write(path, self.snapshot().to_bytes()?)
+    }
+
+    pub fn load_snapshot_from_file(
+        &mut self, path: impl AsRef<std::path::Path>,
+    ) -> std::io::Result<()> {
+        let data = std::fs::read(path)?;
+        let snapshot = PhysicsWorldSnapshot::from_bytes(&data)?;
+        self.restore_snapshot(&snapshot);
+        Ok(())
     }
 
     /// Откат симуляции вместе с author-id mapping без смены thread pool.
