@@ -2057,6 +2057,38 @@ impl World {
         }
     }
 
+    #[allow(dead_code)]
+    fn apply_behavior_commands(
+        &mut self,
+        commands: impl IntoIterator<Item = crate::behavior_graph::BgCommand>,
+    ) {
+        use crate::behavior_graph::{BgCommand, BgHost};
+        for command in commands {
+            match command {
+                BgCommand::PostEvent(event) => BgHost::post_event(self, event),
+                BgCommand::Translate { id, delta } => BgHost::translate(self, id, delta),
+                BgCommand::RotateDeg { id, delta_deg } => {
+                    BgHost::rotate_deg(self, id, delta_deg)
+                }
+                BgCommand::SetEnabled { id, on } => BgHost::set_enabled(self, id, on),
+                BgCommand::SetPosition { id, pos } => BgHost::set_position(self, id, pos),
+                BgCommand::CameraLookAt { eye, at } => BgHost::camera_look_at(self, eye, at),
+                BgCommand::SetCameraFov { id, fov } => {
+                    let _ = BgHost::set_camera_fov(self, id, fov);
+                }
+                BgCommand::SetEntityVar { id, name, value } => {
+                    let _ = BgHost::set_entity_var(self, id, &name, value);
+                }
+                BgCommand::SetGroupVar { tag, key, value } => {
+                    let _ = BgHost::set_group_var(self, &tag, &key, value);
+                }
+                BgCommand::AddTag { id, tag } => BgHost::add_tag(self, id, &tag),
+                BgCommand::RemoveTag { id, tag } => BgHost::remove_tag(self, id, &tag),
+                BgCommand::DestroyEntity { id } => BgHost::destroy_entity(self, id),
+            }
+        }
+    }
+
     fn behavior_world_snapshot(
         &self,
         batch: &[BgLocalJob],
