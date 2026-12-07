@@ -1454,7 +1454,8 @@ pub struct World {
     /// 0 = Auto, иначе целевое число persistent Behavior workers.
     pub behavior_worker_threads: usize,
     pub(crate) behavior_executor: crate::background::BatchExecutor,
-    pub(crate) behavior_snapshot_cache: Option<std::sync::Arc<crate::behavior_graph::BgWorldSnapshot>>,
+    pub(crate) behavior_snapshot_cache:
+        Option<std::sync::Arc<crate::behavior_graph::BgWorldSnapshot>>,
     pub(crate) behavior_meta_cache: std::collections::HashMap<u64, play::BgEntityMeta>,
     pub(crate) behavior_batch_cache: play::BgLocalBatch,
     pub(crate) behavior_results_cache:

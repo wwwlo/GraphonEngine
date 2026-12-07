@@ -1757,7 +1757,10 @@ mod tests {
         BgHost::set_position(&mut worker, 12, Vec3::X);
         assert_eq!(
             worker.into_commands(),
-            vec![BgCommand::SetPosition { id: 12, pos: Vec3::X }]
+            vec![BgCommand::SetPosition {
+                id: 12,
+                pos: Vec3::X
+            }]
         );
     }
 
