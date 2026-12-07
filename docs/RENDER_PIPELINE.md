@@ -1177,3 +1177,8 @@ initializes the variance lane fullscreen. Each sparse destination starts
 as a copy of the preceding spatial result, so inactive pixels are defined.
 All passes remain on the existing graphics encoder; raw history ownership
 and stage ordering are unchanged.
+
+Camera dithering and its nonrecursive signal filters use the independent
+`ShadowSettings::dithering` block; shadow VGSF uses `denoiser`.
+The strict-camera upstream temporal restriction is computed without editing
+stored shadow settings.

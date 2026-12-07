@@ -489,6 +489,16 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
             session.push_shadow(before, world.shadows);
         }
     });
+    section_ui(ui, "world_dithering", "Dithering Reconstruction", |ui| {
+        ui.small(if world.shadows.dithering.strict_camera() {
+            "Строгая реконструкция включена"
+        } else {
+            "Строгая реконструкция выключена"
+        });
+        if ui.button("Настройки Dithering…").clicked() {
+            session.dithering_open = true;
+        }
+    });
     // Заполняющий свет неба/земли.
     section_ui(
         ui,
@@ -618,18 +628,6 @@ fn vgsf_settings_ui(
     ui.separator();
     ui.checkbox(&mut settings.enabled, "Variance-guided Shadow Filtering")
         .on_hover_text("Заменяет legacy blur/TAA солнца; отдельная история для каждого света.");
-    ui.checkbox(
-        &mut settings.complementary_alpha,
-        "Complementary Blue Noise",
-    )
-    .on_hover_text("Чередует комплементарные ранги для hashed alpha.");
-    ui.add_enabled_ui(settings.complementary_alpha, |ui| {
-        ui.checkbox(&mut settings.camera_two_frame, "Strict Two-Frame Resolve")
-            .on_hover_text(
-                "Камера использует только текущий и предыдущий raw HDR; без рекурсивной истории.",
-            );
-    });
-    let camera_active = settings.complementary_alpha && settings.camera_two_frame;
     if settings.enabled {
         ui.label("Качество VGSF");
         ui.horizontal_wrapped(|ui| {
@@ -640,25 +638,11 @@ fn vgsf_settings_ui(
             }
         });
     }
-    if settings.enabled || camera_active {
+    if settings.enabled {
         ui.checkbox(&mut settings.temporal, "Временная репроекция");
         ui.add_enabled_ui(settings.temporal, |ui| {
-            if settings.enabled {
-                ui.label("Длина истории VGSF");
-                ui.add(egui::Slider::new(&mut settings.max_history, 1..=64));
-            } else {
-                ui.label("Кадры реконструкции");
-                let mut camera_frames = settings.max_history.min(2);
-                if ui
-                    .add(egui::Slider::new(&mut camera_frames, 1..=2))
-                    .changed()
-                {
-                    settings.max_history = camera_frames;
-                }
-            }
-            if camera_active {
-                ui.small("Камера: не более двух raw-кадров независимо от VGSF.");
-            }
+            ui.label("Длина истории VGSF");
+            ui.add(egui::Slider::new(&mut settings.max_history, 1..=64));
         });
         ui.checkbox(&mut settings.spatial, "À-trous фильтрация");
         ui.add_enabled_ui(settings.spatial, |ui| {
@@ -818,8 +802,8 @@ mod tests {
         let mut world = crate::world::World::new();
         world.shadows.contact.enabled = true;
         world.shadows.denoiser.enabled = true;
-        world.shadows.denoiser.complementary_alpha = true;
-        world.shadows.denoiser.camera_two_frame = true;
+        world.shadows.dithering.complementary_alpha = true;
+        world.shadows.dithering.camera_two_frame = true;
 
         // Док-вариант, высокий экран — секции без скролла (4000: список
         // секций мира длиннее «Тумана» из стража тумана — «Интерфейс» в
@@ -846,8 +830,7 @@ mod tests {
             "Контактные тени",
             "Максимум шагов",
             "Variance-guided Shadow Filtering",
-            "Complementary Blue Noise",
-            "Strict Two-Frame Resolve",
+            "Настройки Dithering",
             "Длина истории VGSF",
             "Async Compute VGSF",
             "Интерфейс",
@@ -889,8 +872,7 @@ mod tests {
             "Контактные тени",
             "Максимум шагов",
             "Variance-guided Shadow Filtering",
-            "Complementary Blue Noise",
-            "Strict Two-Frame Resolve",
+            "Настройки Dithering",
             "Длина истории VGSF",
             "Async Compute VGSF",
             "Интерфейс",

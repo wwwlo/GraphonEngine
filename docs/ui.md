@@ -978,3 +978,10 @@ CPU median внутрь/наружу/край), app +3 (GFNT round-trip, вып�
   раньше, в prepare через FrameUploads.
 - egui overlay и ui overlay — ОБА Bgra8UnormSrgb, premultiplied, ручной
   sRGB-EOTF в blit для 10-битного свопчейна.
+
+### Dithering Reconstruction
+
+Мир → Dithering Reconstruction → Настройки Dithering… открывает отдельное
+плавающее окно. Настройки сцены независимы от VGSF, применяются сразу и
+поддерживают Undo. Временная история ограничена 1–2 кадрами. Сброс Dithering
+не меняет настройки теней; сброс VGSF не меняет Dithering.

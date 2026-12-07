@@ -169,6 +169,7 @@ impl EditorUi {
                 console_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("console"),
                 anim_open: true,
                 settings_open: false,
+                dithering_open: false,
                 project_open: false,
                 project_docked: false,
                 surface_delete_pending: None,
@@ -941,6 +942,7 @@ impl EditorUi {
             // Окно «Настройки» (предпочтения редактора): плавающий диалог
             // из ленты «Файл» — рядом с прочими окнами, до грипсов кэпшена.
             crate::editor::settings_window::settings_window_ui(ctx, world, session);
+            crate::editor::dithering_window::show(ctx, world, session);
             // Грипсы ресайза рамлесс-окна (caption.rs): после всех панелей
             // и плавающих окон (Area между панелями ломает следующую панель
             // — egui-layout-guard, ловушка 4), до попапов.

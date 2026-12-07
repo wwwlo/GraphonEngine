@@ -691,3 +691,13 @@ later lower wall samples as a proven FPS gain. The late dependency chain
 has no guaranteed overlap and does not measure isolated semaphore cost.
 Keep async opt-in. The full A/B harness can be repeated with
 `scripts/validate_dithering.ps1 -Native -Performance`.
+
+### Independent scene settings
+
+The World inspector opens a separate Dithering Reconstruction window. Camera
+and nonrecursive AO/GI/SSR/fog filters use `shadows.dithering`; shadow VGSF
+uses `shadows.denoiser`. Old scenes with complementary_alpha/camera_two_frame
+inside denoiser migrate the old temporal/spatial values into dithering (history
+clamped to 1–2). Explicit new dithering values take precedence. Strict camera
+still disables upstream recursive temporal history for correctness; saved
+VGSF quality values are not modified. Both windows use scene undo.

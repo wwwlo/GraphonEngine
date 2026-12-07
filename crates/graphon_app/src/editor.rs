@@ -53,6 +53,7 @@ mod scenes;
 mod selection;
 mod session;
 mod settings_window;
+mod dithering_window;
 pub(crate) mod spawn;
 pub(crate) mod undo;
 mod widgets;
@@ -252,6 +253,7 @@ pub fn test_session() -> EditorSession {
         console_open: false,
         anim_open: true,
         settings_open: false,
+        dithering_open: false,
         window_prefs: Default::default(),
         audio_output_device: None,
         audio_output_devices: None,
