@@ -867,10 +867,11 @@ impl Renderer {
             .filter(|g| {
                 g.code.is_none()
                     && !g.graph.has_vertex_output()
-                    && matches!(
+                    && (matches!(
                         g.graph.kind,
                         crate::shader_graph::SgKind::Surface | crate::shader_graph::SgKind::Glass
-                    )
+                    ) || (g.graph.kind == crate::shader_graph::SgKind::Free
+                        && crate::shader_graph_universal::is_free_surface(&g.graph)))
             })
             .map(|g| {
                 (
