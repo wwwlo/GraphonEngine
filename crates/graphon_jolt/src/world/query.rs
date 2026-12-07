@@ -62,6 +62,55 @@ pub(crate) fn collide_pair_step(a: &Body, b: &Body, dt: f32) -> Option<ContactMa
     })
 }
 
+/// Единый фильтр для AABB/overlap/sweep запросов.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueryFilter {
+    pub mask: u16,
+    pub exclude: Option<BodyId>,
+    pub include_sensors: bool,
+    pub include_static: bool,
+    pub include_dynamic: bool,
+    pub include_kinematic: bool,
+}
+
+impl Default for QueryFilter {
+    fn default() -> Self {
+        Self {
+            mask: 0xFFFF,
+            exclude: None,
+            include_sensors: false,
+            include_static: true,
+            include_dynamic: true,
+            include_kinematic: true,
+        }
+    }
+}
+
+impl QueryFilter {
+    pub fn new(mask: u16, exclude: Option<BodyId>, include_sensors: bool) -> Self {
+        Self { mask, exclude, include_sensors, ..Self::default() }
+    }
+
+    pub fn dynamic_only(mut self) -> Self {
+        self.include_static = false;
+        self.include_kinematic = false;
+        self.include_dynamic = true;
+        self
+    }
+
+    fn accepts(&self, id: BodyId, b: &Body) -> bool {
+        b.alive
+            && self.exclude != Some(id)
+            && (self.mask & (1u16 << b.collision_layer)) != 0
+            && (self.include_sensors || !b.is_sensor)
+            && match b.motion_type {
+                MotionType::Static => self.include_static,
+                MotionType::Dynamic => self.include_dynamic,
+                MotionType::Kinematic => self.include_kinematic,
+            }
+    }
+}
+
 /// Пересечение query-shape с телом мира. Нормаль направлена
 /// от формы запроса к телу, depth > 0.
 #[derive(Clone, Copy, Debug)]
@@ -81,14 +130,19 @@ impl PhysicsSystem {
         mask: u16,
         include_sensors: bool,
     ) -> Vec<BodyId> {
+        self.overlap_aabb_filtered(bounds, QueryFilter::new(mask, exclude, include_sensors))
+    }
+
+    pub fn overlap_aabb_filtered(
+        &self,
+        bounds: crate::math::Aabb,
+        filter: QueryFilter,
+    ) -> Vec<BodyId> {
         let mut hits = Vec::new();
         self.tree.aabb_traverse(&bounds, |index| {
             let id = BodyId(index);
             let b = &self.bodies[index as usize];
-            if Some(id) != exclude
-                && b.alive
-                && (mask & (1u16 << b.collision_layer)) != 0
-                && (include_sensors || !b.is_sensor)
+            if filter.accepts(id, b)
                 && b.shape
                     .local_bounds()
                     .transformed(b.rotation, b.position)
@@ -115,16 +169,24 @@ impl PhysicsSystem {
         mask: u16,
         include_sensors: bool,
     ) -> Vec<OverlapHit> {
+        self.overlap_shape_filtered(
+            shape, position, rotation, QueryFilter::new(mask, exclude, include_sensors),
+        )
+    }
+
+    pub fn overlap_shape_filtered(
+        &self,
+        shape: &Shape,
+        position: Vec3,
+        rotation: Quat,
+        filter: QueryFilter,
+    ) -> Vec<OverlapHit> {
         let bounds = shape.local_bounds().transformed(rotation, position);
         let mut hits = Vec::new();
         self.tree.aabb_traverse(&bounds, |index| {
             let id = BodyId(index);
             let b = &self.bodies[index as usize];
-            if Some(id) == exclude
-                || !b.alive
-                || mask & (1u16 << b.collision_layer) == 0
-                || (!include_sensors && b.is_sensor)
-            {
+            if !filter.accepts(id, b) {
                 return true;
             }
             if !b
@@ -354,15 +416,9 @@ impl PhysicsSystem {
         mask: u16,
         include_sensors: bool,
     ) -> Option<ShapeCastHit> {
-        self.shape_cast_filter(
-            moving,
-            from,
-            rotation,
-            displacement,
-            exclude,
-            mask,
-            include_sensors,
-            None,
+        self.shape_cast_filtered(
+            moving, from, rotation, displacement,
+            QueryFilter::new(mask, exclude, include_sensors),
         )
     }
 
@@ -379,29 +435,21 @@ impl PhysicsSystem {
         exclude: Option<BodyId>,
         mask: u16,
     ) -> Option<ShapeCastHit> {
-        self.shape_cast_filter(
-            moving,
-            from,
-            rotation,
-            displacement,
-            exclude,
-            mask,
-            false,
-            Some(MotionType::Dynamic),
+        self.shape_cast_filtered(
+            moving, from, rotation, displacement,
+            QueryFilter::new(mask, exclude, false).dynamic_only(),
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn shape_cast_filter(
+    /// Первое столкновение при sweep с единым фильтром слоёв,
+    /// сенсоров, исключённого тела и типов движения.
+    pub fn shape_cast_filtered(
         &self,
         moving: &Shape,
         from: Vec3,
         rotation: Quat,
         displacement: Vec3,
-        exclude: Option<BodyId>,
-        mask: u16,
-        include_sensors: bool,
-        motion_type: Option<MotionType>,
+        filter: QueryFilter,
     ) -> Option<ShapeCastHit> {
         if !moving.is_convex() || !from.is_finite() || !displacement.is_finite() {
             return None;
@@ -414,12 +462,7 @@ impl PhysicsSystem {
         let mut closest: Option<ShapeCastHit> = None;
         self.tree.aabb_traverse(&swept, |index| {
             let body = &self.bodies[index as usize];
-            if !body.alive
-                || Some(BodyId(index)) == exclude
-                || mask & (1u16 << body.collision_layer) == 0
-                || (!include_sensors && body.is_sensor)
-                || motion_type.is_some_and(|kind| body.motion_type != kind)
-            {
+            if !filter.accepts(BodyId(index), body) {
                 return true;
             }
             let mut candidates = vec![(&body.shape, body.position, body.rotation)];
