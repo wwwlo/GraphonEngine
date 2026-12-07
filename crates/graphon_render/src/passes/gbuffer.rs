@@ -316,7 +316,13 @@ fn set_mesh_buffers<'a>(
 /// Заполнение GBuffer списком `Opaque`.
 pub fn run(ctx: &mut FrameContext) {
     draw_gbuffer(ctx, None);
-    if ctx.resources.rt.dither_camera.as_ref().is_some_and(|camera| camera.full_coverage()) {
+    if ctx
+        .resources
+        .rt
+        .dither_camera
+        .as_ref()
+        .is_some_and(|camera| camera.full_coverage())
+    {
         draw_gbuffer(ctx, Some(0));
         draw_gbuffer(ctx, Some(1));
     }

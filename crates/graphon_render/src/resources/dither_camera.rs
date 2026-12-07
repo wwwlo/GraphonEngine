@@ -184,8 +184,14 @@ impl DitherCamera {
             cache: None,
         });
         let spatial = DitherSpatial::new(
-            device, &frame_layout, size, hdr,
-            DitheringSettings { spatial: settings.spatial && settings.full_coverage, ..settings },
+            device,
+            &frame_layout,
+            size,
+            hdr,
+            DitheringSettings {
+                spatial: settings.spatial && settings.full_coverage,
+                ..settings
+            },
         );
         Self {
             size,
@@ -259,49 +265,65 @@ impl DitherCamera {
         let Some(mut state) = resources.rt.dither_camera.take() else {
             return;
         };
-        state.guide_groups = state.full_coverage().then(|| std::array::from_fn(|i| {
-            FrameResources::build_frame_group(
-                device,
-                &resources.bgl_frame,
-                &state.guide_uniforms[i],
-                &resources.lights_buffer,
-                &resources.cluster_buffer,
-                &resources.material_tex_view,
-                &resources.material_sampler,
-                &resources.post_params_buffer,
-                &resources.material_data_tex_view,
-                &resources.material_sampler_clamp,
-            )
-        }));
+        state.guide_groups = state.full_coverage().then(|| {
+            std::array::from_fn(|i| {
+                FrameResources::build_frame_group(
+                    device,
+                    &resources.bgl_frame,
+                    &state.guide_uniforms[i],
+                    &resources.lights_buffer,
+                    &resources.cluster_buffer,
+                    &resources.material_tex_view,
+                    &resources.material_sampler,
+                    &resources.post_params_buffer,
+                    &resources.material_data_tex_view,
+                    &resources.material_sampler_clamp,
+                )
+            })
+        });
         let i = (frame & 1) as usize;
         let [front, back] = &state.layers[i];
         let [old_front, old_back] = &state.layers[1 - i];
         let rt = &resources.rt;
-        let views = if state.full_coverage() { [
-            &rt.fogged,
-            &state.raw.1,
-            &rt.mask,
-            &rt.taa_id_hist,
-            &front.mask.1,
-            &old_front.mask.1,
-            &front.depth.1,
-            &old_front.depth.1,
-            &front.normal.1,
-            &old_front.normal.1,
-            &front.velocity.1,
-            &back.mask.1,
-            &old_back.mask.1,
-            &back.depth.1,
-            &old_back.depth.1,
-            &rt.depth,
-        ] } else {
+        let views = if state.full_coverage() {
+            [
+                &rt.fogged,
+                &state.raw.1,
+                &rt.mask,
+                &rt.taa_id_hist,
+                &front.mask.1,
+                &old_front.mask.1,
+                &front.depth.1,
+                &old_front.depth.1,
+                &front.normal.1,
+                &old_front.normal.1,
+                &front.velocity.1,
+                &back.mask.1,
+                &old_back.mask.1,
+                &back.depth.1,
+                &old_back.depth.1,
+                &rt.depth,
+            ]
+        } else {
             // Fast path reads only already-rasterized visible surfaces.
             // Fill unused bindings with existing compatible views.
             [
-                &rt.fogged, &state.raw.1, &rt.mask, &rt.taa_id_hist,
-                &rt.mask, &rt.taa_id_hist, &rt.depth, &rt.taa_depth_hist,
-                &rt.gbuffer1, &rt.gbuffer1, &rt.velocity, &rt.mask,
-                &rt.taa_id_hist, &rt.depth, &rt.taa_depth_hist, &rt.depth,
+                &rt.fogged,
+                &state.raw.1,
+                &rt.mask,
+                &rt.taa_id_hist,
+                &rt.mask,
+                &rt.taa_id_hist,
+                &rt.depth,
+                &rt.taa_depth_hist,
+                &rt.gbuffer1,
+                &rt.gbuffer1,
+                &rt.velocity,
+                &rt.mask,
+                &rt.taa_id_hist,
+                &rt.depth,
+                &rt.taa_depth_hist,
+                &rt.depth,
             ]
         };
         let entries: Vec<_> = views
@@ -319,16 +341,16 @@ impl DitherCamera {
         }));
         if state.full_coverage() {
             state.spatial.bind(
-            device,
-            &state.diagnostics.1,
-            [
-                &front.mask.1,
-                &front.depth.1,
-                &front.normal.1,
-                &back.mask.1,
-                &back.depth.1,
-            ],
-            &rt.mask,
+                device,
+                &state.diagnostics.1,
+                [
+                    &front.mask.1,
+                    &front.depth.1,
+                    &front.normal.1,
+                    &back.mask.1,
+                    &back.depth.1,
+                ],
+                &rt.mask,
             );
         }
         resources.rt.dither_camera = Some(state);
@@ -387,7 +409,11 @@ impl DitherCamera {
                 color_attachments: &[
                     attachment(output.unwrap_or(&self.spatial.resolved.1)),
                     attachment(&self.diagnostics.1),
-                    attachment(if self.full_coverage() { &self.spatial.pair.1 } else { &self.spatial.coverage_seed.1 }),
+                    attachment(if self.full_coverage() {
+                        &self.spatial.pair.1
+                    } else {
+                        &self.spatial.coverage_seed.1
+                    }),
                 ],
                 depth_stencil_attachment: None,
                 timestamp_writes: stamp,

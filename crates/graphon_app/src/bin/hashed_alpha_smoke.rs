@@ -775,8 +775,7 @@ fn main() {
         }
         let mode = if fast {
             "stable"
-        } else if native && std::env::var("GRAPHON_DITHER_NATIVE_SPARSE").as_deref() == Ok("1")
-        {
+        } else if native && std::env::var("GRAPHON_DITHER_NATIVE_SPARSE").as_deref() == Ok("1") {
             "native_sparse"
         } else if native {
             "native"
@@ -1129,33 +1128,63 @@ fn main() {
             for frame in 0..4 {
                 snapshot.reset_history = frame == 0;
                 let parity = renderer.frame_index() & 1;
-                queue.submit([renderer.render(&device, &queue, &snapshot, &view, (WIDTH, HEIGHT), false)]);
+                queue.submit([renderer.render(
+                    &device,
+                    &queue,
+                    &snapshot,
+                    &view,
+                    (WIDTH, HEIGHT),
+                    false,
+                )]);
                 let mask = read_hashed_coverage(&device, &queue, &renderer);
                 assert!(mask.iter().filter(|&&v| v).count() > 100);
                 if let Some(old) = &previous_mask {
                     assert_eq!(&mask, old, "stable strict alpha mask flickers");
                 }
                 previous_mask = Some(mask);
-                let read = |label| read_camera_target(&device, &queue, &renderer, label, wgpu::TextureFormat::Rgba16Float, 8);
+                let read = |label| {
+                    read_camera_target(
+                        &device,
+                        &queue,
+                        &renderer,
+                        label,
+                        wgpu::TextureFormat::Rgba16Float,
+                        8,
+                    )
+                };
                 let raw = read("fogged");
                 assert_eq!(raw, read("dither raw history"));
                 let output = read(if parity == 0 { "taa b" } else { "taa a" });
                 let diag = read("dither diagnostics");
                 let mut paired = 0;
-                for (i,d) in diag.chunks_exact(8).enumerate() {
-                    if u16::from_le_bytes(d[2..4].try_into().unwrap()) != 0x3c00 { continue; }
+                for (i, d) in diag.chunks_exact(8).enumerate() {
+                    if u16::from_le_bytes(d[2..4].try_into().unwrap()) != 0x3c00 {
+                        continue;
+                    }
                     paired += 1;
                     let old = previous_raw.as_ref().expect("previous raw");
                     for channel in 0..3 {
-                        let offset = i*8+channel*2;
-                        let lane = |bytes: &[u8]| half_value(u16::from_le_bytes(bytes[offset..offset+2].try_into().unwrap()));
-                        let expected = 0.5*(lane(&raw)+lane(old));
-                        assert!((lane(&output)-expected).abs() <= 0.002*expected.abs().max(1.0));
+                        let offset = i * 8 + channel * 2;
+                        let lane = |bytes: &[u8]| {
+                            half_value(u16::from_le_bytes(
+                                bytes[offset..offset + 2].try_into().unwrap(),
+                            ))
+                        };
+                        let expected = 0.5 * (lane(&raw) + lane(old));
+                        assert!(
+                            (lane(&output) - expected).abs() <= 0.002 * expected.abs().max(1.0)
+                        );
                     }
                 }
-                if frame == 0 { assert_eq!(paired,0); } else { assert!(paired > 100); }
+                if frame == 0 {
+                    assert_eq!(paired, 0);
+                } else {
+                    assert!(paired > 100);
+                }
                 previous_raw = Some(raw);
-                println!("Stable strict forward={forward} frame={frame} pairs={paired} zero phase flips");
+                println!(
+                    "Stable strict forward={forward} frame={frame} pairs={paired} zero phase flips"
+                );
             }
         }
         return;
@@ -1205,7 +1234,8 @@ fn main() {
             println!(
                 "Complementary alpha forward={forward}: {changed} phase flips, {covered_a}/{covered_b} covered; repeat/prepass parity OK"
             );
-            for (strict, temporal, history) in [(false, true, 2), (true, false, 2), (true, true, 1)] {
+            for (strict, temporal, history) in [(false, true, 2), (true, false, 2), (true, true, 1)]
+            {
                 snapshot.shadows.dithering.camera_two_frame = strict;
                 snapshot.shadows.dithering.temporal = temporal;
                 snapshot.shadows.dithering.max_history = history;
@@ -1216,7 +1246,12 @@ fn main() {
                         snapshot.z_prepass_enabled = false;
                     }
                     queue.submit([renderer.render(
-                        &device, &queue, &snapshot, &view, (WIDTH, HEIGHT), false,
+                        &device,
+                        &queue,
+                        &snapshot,
+                        &view,
+                        (WIDTH, HEIGHT),
+                        false,
                     )]);
                     stable.push(read_hashed_coverage(&device, &queue, &renderer));
                 }
