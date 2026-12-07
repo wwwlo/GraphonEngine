@@ -128,12 +128,11 @@ pub(crate) fn cached_gi_stbn_atlas() -> &'static [u8] {
                     } else {
                         (sx, sy)
                     };
-                    let r = spatial[((ry + quadrant * 11) & 63) * 64
-                        + ((rx + quadrant * 17) & 63)];
+                    let r = spatial[((ry + quadrant * 11) & 63) * 64 + ((rx + quadrant * 17) & 63)];
                     // A distinct spatial phase and axis swap decorrelate
                     // azimuth from radial samples without a world-space hash.
-                    let g = spatial[((rx + 29 + quadrant * 7) & 63) * 64
-                        + ((ry + 13 + quadrant * 19) & 63)];
+                    let g = spatial
+                        [((rx + 29 + quadrant * 7) & 63) * 64 + ((ry + 13 + quadrant * 19) & 63)];
                     let i = ((frame * GI_STBN_SIZE + y) * GI_STBN_SIZE + x) * 2;
                     pixels[i] = r.wrapping_add(temporal_r * 4);
                     pixels[i + 1] = g.wrapping_add(temporal_g * 4);
@@ -151,7 +150,10 @@ mod tests {
     #[test]
     fn gi_stbn_has_independent_spatial_and_temporal_samples() {
         let atlas = cached_gi_stbn_atlas();
-        assert_eq!(atlas.len(), GI_STBN_SIZE * GI_STBN_SIZE * GI_STBN_FRAMES * 2);
+        assert_eq!(
+            atlas.len(),
+            GI_STBN_SIZE * GI_STBN_SIZE * GI_STBN_FRAMES * 2
+        );
         // Every pixel visits 64 distinct temporal strata in each channel.
         for &(x, y) in &[(0, 0), (12, 31), (63, 63), (64, 64), (127, 127)] {
             for channel in 0..2 {
