@@ -1595,8 +1595,7 @@ impl Renderer {
             } else {
                 0
             };
-            let base_key =
-                crate::raytracing::scene_key(snapshot, proxy_key, triangle_enabled);
+            let base_key = crate::raytracing::scene_key(snapshot, proxy_key, triangle_enabled);
             let key = self
                 .ray_scene
                 .tess_scene_key(base_key, &self.resources, self.frame_index);
@@ -1762,10 +1761,7 @@ impl Renderer {
                             f32_bytes(self.ray_scene.tail[range].as_flattened()),
                         );
                     }
-                    if !jobs.is_empty()
-                        || !build.is_empty()
-                        || !occlusion_bound_jobs.is_empty()
-                    {
+                    if !jobs.is_empty() || !build.is_empty() || !occlusion_bound_jobs.is_empty() {
                         let timer = self
                             .gpu_timer
                             .as_ref()
@@ -1869,11 +1865,7 @@ impl Renderer {
                                     crate::gpu_timer::RT_DEFORM,
                                     |encoder| {
                                         ray_scene.encode_occlusion_bounds_only(
-                                            device,
-                                            encoder,
-                                            arena,
-                                            instances,
-                                            &bounds,
+                                            device, encoder, arena, instances, &bounds,
                                         );
                                     },
                                 );
@@ -1882,7 +1874,11 @@ impl Renderer {
                     }
                 }
                 if let Some((offset, header)) = self.ray_scene.clear_shared_history_header() {
-                    uploads.write_buffer(&self.resources.gi_proxy_buffer, offset, f32_bytes(&header));
+                    uploads.write_buffer(
+                        &self.resources.gi_proxy_buffer,
+                        offset,
+                        f32_bytes(&header),
+                    );
                 }
             }
             if triangle_enabled {
