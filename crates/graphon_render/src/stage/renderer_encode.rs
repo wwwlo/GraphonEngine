@@ -1260,8 +1260,10 @@ impl Renderer {
             }
         }
         // The shader guards rounded workgroups using the live slot count.
-        // Upload the phase header once, after the camera buckets are known.
-        phase_header[12] = if two_phase { slot as u32 } else { 0 };
+        // MaterialPass geometry appends more camera slots later; remember the
+        // surface prefix and patch the header once those draws are known.
+        let surface_camera_slots = slot;
+        phase_header[12] = if two_phase { surface_camera_slots as u32 } else { 0 };
         uploads.write_buffer(
             self.resources.cull_buffer(),
             resources::cull_phase_words_base(mesh_count as u64) * 4,
@@ -1435,6 +1437,7 @@ impl Renderer {
         });
 
         let mut mp_slot = 0usize;
+        let mut mp_camera_slots = 0usize;
         let mut mp_page_of: HashMap<(usize, u64), usize> = HashMap::new();
         let mut mp_page_next = 0usize;
         let mut cursor = 0usize;
@@ -1514,7 +1517,12 @@ impl Renderer {
                     index_count,
                     lod,
                     depth,
+                    camera_slot: two_phase
+                        .then_some((surface_camera_slots + mp_camera_slots) as u32),
                 });
+            if two_phase {
+                mp_camera_slots += 1;
+            }
             if let Some(src) = page_src {
                 if page < resources::SG_PARAMS_PAGES {
                     pages[page * page_floats..page * page_floats + page_floats]
@@ -1568,6 +1576,7 @@ impl Renderer {
                     index_count: 0,
                     lod,
                     depth: 0.0,
+                    camera_slot: None,
                 });
             if let Some(src) = page_src {
                 if page < resources::SG_PARAMS_PAGES {
@@ -1576,6 +1585,52 @@ impl Renderer {
                 }
             }
             mp_slot += 1;
+        }
+
+        // Append geometry MaterialPass records to the same camera compactor.
+        // Fullscreen passes have camera_slot=None and intentionally stay
+        // independent of object visibility.
+        if two_phase && mp_camera_slots != 0 {
+            phase_header[12] = (surface_camera_slots + mp_camera_slots) as u32;
+            uploads.write_buffer(
+                self.resources.cull_buffer(),
+                resources::cull_phase_words_base(mesh_count as u64) * 4,
+                cluster_bytes(&phase_header),
+            );
+            for late in [false, true] {
+                let mut records =
+                    vec![0u32; mp_camera_slots * resources::CULL_ARGS_STRIDE as usize];
+                for gd in self
+                    .resources
+                    .material_pass_draws
+                    .iter()
+                    .filter(|draw| draw.camera_slot.is_some())
+                {
+                    let camera_slot = gd.camera_slot.expect("filtered material pass camera slot");
+                    let local = camera_slot as usize - surface_camera_slots;
+                    let at = local * resources::CULL_ARGS_STRIDE as usize;
+                    let source = u64::from(gd.byte_offset) / 4;
+                    let dest = resources::cull_camera_graph_list_base(mesh_count as u64, late)
+                        + u64::from(camera_slot) * resources::GRAPH_SLOT_ENTRIES;
+                    records[at..at + 8].copy_from_slice(&[
+                        gd.index_count,
+                        0,
+                        gd.first_index,
+                        0,
+                        0,
+                        source as u32,
+                        gd.count,
+                        dest as u32,
+                    ]);
+                }
+                uploads.write_buffer(
+                    self.resources.cull_buffer(),
+                    (resources::cull_camera_graph_args_base(mesh_count as u64, late)
+                        + surface_camera_slots as u64 * resources::CULL_ARGS_STRIDE)
+                        * 4,
+                    cluster_bytes(&records),
+                );
+            }
         }
 
         // Reads собираются только после draw-list: так внешний custom target,
