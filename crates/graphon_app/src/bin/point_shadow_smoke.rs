@@ -487,6 +487,9 @@ fn read_contact_mask(
     pixels
 }
 
+#[path = "point_shadow_smoke/vgsf_quality.rs"]
+mod vgsf_quality;
+
 fn vgsf_smoke(
     world: &mut World,
     device: &wgpu::Device,
@@ -690,6 +693,25 @@ fn vgsf_smoke(
     assert!(rejected > 0, "disocclusion did not reject any receiver");
     println!("VGSF camera motion: {retained} retained, {rejected} rejected");
 
+    // Moving the directional light invalidates the old visibility history.
+    snapshot.sun.as_mut().expect("sun").dir_to_light = Vec3::new(-0.4, 0.9, 0.2).normalize();
+    queue.submit([renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false)]);
+    let changed = read_contact_mask(device, queue, renderer, "shadow_moments", 16);
+    assert!(changed.chunks_exact(16).all(|p| f32::from_le_bytes(p[12..16].try_into().unwrap()) <= 1.0));
+    println!("VGSF moving light reset OK");
+    use graphon_render::DebugView;
+    for view in [DebugView::VgsfRaw, DebugView::VgsfVariance, DebugView::VgsfHistory,
+        DebugView::VgsfConfidence, DebugView::VgsfDisocclusion, DebugView::VgsfPenumbra,
+        DebugView::VgsfActiveTiles, DebugView::VgsfIterations, DebugView::VgsfHitDistance] {
+        snapshot.debug_view = view;
+        queue.submit([renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false)]);
+        let report = renderer.take_frame_report().expect("debug report");
+        assert!(report.stages.iter().flat_map(|s| &s.sub_passes).any(|p| p == "shadow VGSF debug"), "missing debug draw {view:?}");
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("debug view validation");
+    }
+    snapshot.debug_view = DebugView::Final;
+    println!("VGSF debug views OK: 9 modes");
+
     // Reallocation at an odd internal extent must restart history.
     snapshot.render_scale = 0.751;
     snapshot.reset_history = false;
@@ -878,6 +900,7 @@ fn main() {
     let hybrid = std::env::var("GRAPHON_CONTACT_HYBRID").as_deref() == Ok("1");
     let hardware = hybrid && std::env::var("GRAPHON_CONTACT_HARDWARE").as_deref() == Ok("1");
     let benchmark = std::env::var("GRAPHON_CONTACT_BENCH").as_deref() == Ok("1");
+    let quality = std::env::var("GRAPHON_VGSF_QUALITY").as_deref() == Ok("1");
     let async_smoke = std::env::var("GRAPHON_CONTACT_ASYNC_SMOKE").as_deref() == Ok("1");
     assert!(
         !async_smoke || hybrid,
@@ -900,7 +923,7 @@ fn main() {
     } else {
         wgpu::Features::empty()
     };
-    if benchmark {
+    if benchmark || quality || (async_smoke && std::env::var("GRAPHON_VGSF_ASYNC_SMOKE").as_deref() == Ok("1")) {
         assert!(adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY));
         features |= wgpu::Features::TIMESTAMP_QUERY;
     }
@@ -960,6 +983,10 @@ fn main() {
     world.sun.intensity = 0.0;
     world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
 
+    if quality {
+        vgsf_quality::run(&mut world, &device, &queue, &target_view);
+        return;
+    }
     if std::env::var("GRAPHON_VGSF_SMOKE").as_deref() == Ok("1") {
         vgsf_smoke(&mut world, &device, &queue, &mut renderer, &target_view);
         return;

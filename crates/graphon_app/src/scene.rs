@@ -2181,6 +2181,11 @@ nodes:
             soft_shadows: false,
             blur_enabled: true,
             blur_radius: 4.0,
+            denoiser: graphon_render::snapshot::ShadowDenoiserSettings {
+                enabled: true,
+                max_history: 16,
+                ..Default::default()
+            },
             contact: graphon_render::snapshot::ContactShadowSettings {
                 enabled: true,
                 ray_length: 0.75,
@@ -2227,6 +2232,7 @@ nodes:
             soft_shadows: true,
             blur_enabled: true,
             blur_radius: f32::NAN,
+            denoiser: Default::default(),
             contact: Default::default(),
         };
         let v = garbage.validated();
