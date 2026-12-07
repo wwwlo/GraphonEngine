@@ -1430,7 +1430,7 @@ impl Renderer {
                         0,
                         0,
                         source as u32,
-                        gd.count,
+                        gd.count | (u32::from(gd.lod) << 24),
                         dest as u32,
                     ]);
                 }
@@ -1757,7 +1757,7 @@ impl Renderer {
                         0,
                         0,
                         source as u32,
-                        gd.count,
+                        gd.count | (u32::from(gd.lod) << 24),
                         dest as u32,
                     ]);
                 }
