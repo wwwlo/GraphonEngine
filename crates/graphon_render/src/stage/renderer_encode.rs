@@ -884,15 +884,16 @@ impl Renderer {
             .take(MAX_INSTANCES)
             .enumerate()
             .map(|(i, inst)| {
-                let safe = self.frame_bounds.get(i).is_some_and(|bounds| {
-                    bounds.iter().all(|v| v.is_finite()) && bounds[3] >= 0.0
-                }) && inst.material.base_pass
-                    && material_pipeline_of
-                        .get(&inst.material.material_asset)
-                        .is_none_or(|&mpi| snapshot.material_pipelines[mpi].passes.is_empty())
-                    && (inst.material.shader == 0
-                        || safe_graphs
-                            .contains(&(inst.material.shader, inst.material.sg_statics_key)));
+                let safe =
+                    self.frame_bounds.get(i).is_some_and(|bounds| {
+                        bounds.iter().all(|v| v.is_finite()) && bounds[3] >= 0.0
+                    }) && inst.material.base_pass
+                        && material_pipeline_of
+                            .get(&inst.material.material_asset)
+                            .is_none_or(|&mpi| snapshot.material_pipelines[mpi].passes.is_empty())
+                        && (inst.material.shader == 0
+                            || safe_graphs
+                                .contains(&(inst.material.shader, inst.material.sg_statics_key)));
                 u32::from(safe)
             })
             .collect();
@@ -909,8 +910,8 @@ impl Renderer {
         let bucket_start = Instant::now();
         for (i, inst) in snapshot.instances.iter().enumerate().take(MAX_INSTANCES) {
             let safe_bounds = eligibility.get(i).copied() == Some(1);
-            let dynamic_mesh = snapshot.meshes.skin_of(inst.mesh).is_some()
-                || !inst.morph_weights.is_empty();
+            let dynamic_mesh =
+                snapshot.meshes.skin_of(inst.mesh).is_some() || !inst.morph_weights.is_empty();
             // Уровень инстанса (49e): бакет ключуется им — дро рисует свой
             // диапазон (секция, уровень).
             let (lod, _) = self.frame_lods.get(i).copied().unwrap_or((0, false));
