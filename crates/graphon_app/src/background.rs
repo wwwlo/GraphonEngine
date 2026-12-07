@@ -371,16 +371,18 @@ impl BatchShared {
     /// The local owner pops from the front; thieves pop from the back.
     /// Each chunk is removed atomically from exactly one deque.
     fn pop_task(&self, worker: usize) -> Option<BatchWork> {
-        let local = self.queues[worker].lock().unwrap().pop_front();
-        if let Some(task) = local {
-            self.pending.fetch_sub(1, Ordering::AcqRel);
-            return Some(task);
+        {
+            let mut queue = self.queues[worker].lock().unwrap();
+            if let Some(task) = queue.pop_front() {
+                self.pending.fetch_sub(1, Ordering::AcqRel);
+                return Some(task);
+            }
         }
         // Rotate the victim scan by worker ID to avoid identical first victims.
         for offset in 1..self.queues.len() {
             let victim = (worker + offset) % self.queues.len();
-            let stolen = self.queues[victim].lock().unwrap().pop_back();
-            if let Some(task) = stolen {
+            let mut queue = self.queues[victim].lock().unwrap();
+            if let Some(task) = queue.pop_back() {
                 self.pending.fetch_sub(1, Ordering::AcqRel);
                 return Some(task);
             }
