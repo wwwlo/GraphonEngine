@@ -1454,6 +1454,10 @@ pub struct World {
     /// 0 = Auto, иначе целевое число persistent Behavior workers.
     pub behavior_worker_threads: usize,
     pub(crate) behavior_executor: crate::background::BatchExecutor,
+    pub(crate) behavior_snapshot_cache: crate::behavior_graph::BgWorldSnapshot,
+    pub(crate) behavior_async_executor: Option<crate::background::BackgroundExecutor>,
+    pub(crate) behavior_async_sequence: u64,
+    pub(crate) behavior_fixed_active: bool,
     /// A* pathfinding через background pool; false оставляет диагностический
     /// синхронный fallback с тем же per-frame budget.
     pub behavior_async_navigation: bool,
@@ -2238,6 +2242,46 @@ pub(crate) fn bg_event_of(ev: &GameEvent) -> crate::behavior_graph::BgEvent {
 // только через trait; World — конкретная реализация, downcast'а нет.
 
 impl crate::behavior_graph::BgHost for World {
+    fn submit_async(
+        &mut self,
+        work: graphon_behavior::async_task::BgAsyncWork,
+    ) -> Result<
+        graphon_behavior::async_task::BgAsyncHandle,
+        graphon_behavior::async_task::BgAsyncError,
+    > {
+        use crate::background::{BackgroundExecutor, SubmitError, TaskKey};
+        use graphon_behavior::async_task::{BgAsyncError, BgAsyncHandle};
+        if self.behavior_fixed_active {
+            return Err(BgAsyncError::Unavailable);
+        }
+        self.behavior_async_sequence = self.behavior_async_sequence.wrapping_add(1);
+        let key = TaskKey::new(
+            "behavior-async",
+            self.behavior_async_sequence.to_string(),
+            self.nav_epoch,
+        );
+        let (handle, sender) = BgAsyncHandle::channel();
+        let executor = self
+            .behavior_async_executor
+            .get_or_insert_with(|| BackgroundExecutor::new(1, 256));
+        executor
+            .try_submit(key, move |cancel| {
+                let token = sender.token();
+                let result = if cancel.is_cancelled() || token.is_cancelled() {
+                    Err(BgAsyncError::Cancelled)
+                } else {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(token)))
+                        .unwrap_or(Err(BgAsyncError::Panicked))
+                };
+                sender.finish(result);
+            })
+            .map_err(|error| match error {
+                SubmitError::Shutdown => BgAsyncError::Unavailable,
+                _ => BgAsyncError::QueueFull,
+            })?;
+        Ok(handle)
+    }
+
     fn active_camera(&self) -> u64 {
         self.play_source_camera_id().unwrap_or(0)
     }

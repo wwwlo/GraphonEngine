@@ -10,7 +10,7 @@ use crate::model::{
     data_in, data_out, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType, BgPort,
     BgType, BgValue, EXEC_IN, EXEC_NEXT, NEXT_OUT,
 };
-use crate::registry::{BgNodeAccess, BgNodeCategory, BgNodeDef};
+use crate::registry::{BgNodeAccess, BgNodeCategory, BgNodeDef, BgWorldFields};
 
 // ─── Таблицы портов (паритет ports.rs graphon_app) ───────────────────────
 
@@ -77,7 +77,7 @@ pub struct Translate;
 
 impl BgNodeDef for Translate {
     fn access(&self) -> BgNodeAccess {
-        BgNodeAccess::SELF_WRITE
+        BgNodeAccess::self_write(BgWorldFields::POSE)
     }
     fn kind_id(&self) -> &'static str {
         "translate"
@@ -106,7 +106,7 @@ pub struct Rotate;
 
 impl BgNodeDef for Rotate {
     fn access(&self) -> BgNodeAccess {
-        BgNodeAccess::SELF_WRITE
+        BgNodeAccess::self_write(BgWorldFields::POSE)
     }
     fn kind_id(&self) -> &'static str {
         "rotate"
@@ -165,7 +165,7 @@ pub struct SetPosition;
 
 impl BgNodeDef for SetPosition {
     fn access(&self) -> BgNodeAccess {
-        BgNodeAccess::DEFERRED_WRITE
+        BgNodeAccess::deferred_write(BgWorldFields::POSE)
     }
     fn kind_id(&self) -> &'static str {
         "set-position"
@@ -199,7 +199,7 @@ pub struct CameraLookAt;
 
 impl BgNodeDef for CameraLookAt {
     fn access(&self) -> BgNodeAccess {
-        BgNodeAccess::DEFERRED_WRITE
+        BgNodeAccess::deferred_write(BgWorldFields::POSE)
     }
     fn kind_id(&self) -> &'static str {
         "camera-look-at"
@@ -460,6 +460,10 @@ impl BgNodeDef for SpawnLight {
 pub struct Destroy;
 
 impl BgNodeDef for Destroy {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
+
     fn kind_id(&self) -> &'static str {
         "destroy"
     }

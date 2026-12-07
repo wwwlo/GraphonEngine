@@ -2532,6 +2532,8 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         Arc::new(Sequence),
         Arc::new(While),
         Arc::new(Delay),
+        Arc::new(crate::async_task::AsyncHash),
+        Arc::new(crate::async_task::CancelAsync),
         Arc::new(Log),
         // Действия мир-независимые
         Arc::new(SetVar),

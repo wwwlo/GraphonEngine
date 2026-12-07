@@ -295,6 +295,14 @@ pub enum BgDetailedNavPathResult {
 }
 
 pub trait BgHost {
+    /// Schedule owned work; workers must never borrow the world.
+    fn submit_async(
+        &mut self,
+        _work: crate::async_task::BgAsyncWork,
+    ) -> Result<crate::async_task::BgAsyncHandle, crate::async_task::BgAsyncError> {
+        Err(crate::async_task::BgAsyncError::Unavailable)
+    }
+
     /// Публиковать событие в шину кадра (нода «Отправить событие», урон,
     /// смерть). Реализация решает, видно ли событие в текущий кадр.
     fn post_event(&mut self, ev: BgEvent);
@@ -1096,8 +1104,125 @@ impl BgHost for BgLocalHost {
         self.commands.push(BgCommand::CameraLookAt { eye, at });
     }
 
-    fn destroy_entity(&mut self, _id: u64) {
-        self.forbid("destroy_entity");
+    fn destroy_entity(&mut self, id: u64) {
+        self.commands.push(BgCommand::DestroyEntity { id });
+    }
+
+    fn play_anim(&mut self, id: u64, clip: &str, layer: usize, fade: f32) {
+        self.commands.push(BgCommand::PlayAnim {
+            id,
+            clip: clip.to_owned(),
+            layer,
+            fade,
+        });
+    }
+
+    fn stop_anim(&mut self, id: u64, clip: &str, fade: f32) {
+        self.commands.push(BgCommand::StopAnim {
+            id,
+            clip: clip.to_owned(),
+            fade,
+        });
+    }
+
+    fn play_machine_anim(&mut self, id: u64, entry: &str) {
+        self.commands.push(BgCommand::PlayMachineAnim {
+            id,
+            entry: entry.to_owned(),
+        });
+    }
+
+    fn stop_machine_anim(&mut self, id: u64, entry: &str) {
+        self.commands.push(BgCommand::StopMachineAnim {
+            id,
+            entry: entry.to_owned(),
+        });
+    }
+
+    fn set_machine_fade(&mut self, scale: f32) {
+        self.commands.push(BgCommand::SetMachineFade { scale });
+    }
+
+    fn set_machine_param_f32(&mut self, id: u64, name: &str, value: f32) {
+        self.commands.push(BgCommand::SetMachineParamF32 {
+            id,
+            name: name.to_owned(),
+            value,
+        });
+    }
+
+    fn set_machine_param_bool(&mut self, id: u64, name: &str, value: bool) {
+        self.commands.push(BgCommand::SetMachineParamBool {
+            id,
+            name: name.to_owned(),
+            value,
+        });
+    }
+
+    fn stop_nla(&mut self, id: u64) {
+        self.commands.push(BgCommand::StopNla { id });
+    }
+
+    fn play_section(&mut self, id: u64, section: usize, layer: usize, fade: f32) {
+        self.commands.push(BgCommand::PlaySection {
+            id,
+            section,
+            layer,
+            fade,
+        });
+    }
+
+    fn jump_section(&mut self, id: u64, section: usize, layer: usize) {
+        self.commands
+            .push(BgCommand::JumpSection { id, section, layer });
+    }
+
+    fn play_blend_space(&mut self, id: u64, space: usize, layer: usize, fade: f32) {
+        self.commands.push(BgCommand::PlayBlendSpace {
+            id,
+            space,
+            layer,
+            fade,
+        });
+    }
+
+    fn stop_blend_space(&mut self, id: u64, space: usize, fade: f32) {
+        self.commands
+            .push(BgCommand::StopBlendSpace { id, space, fade });
+    }
+
+    fn set_anim_param(&mut self, id: u64, axis: usize, value: f32) {
+        self.commands
+            .push(BgCommand::SetAnimParam { id, axis, value });
+    }
+
+    fn set_layer_weight(&mut self, id: u64, layer: usize, weight: f32) {
+        self.commands
+            .push(BgCommand::SetLayerWeight { id, layer, weight });
+    }
+
+    fn set_root_motion(&mut self, id: u64, on: bool) {
+        self.commands.push(BgCommand::SetRootMotion { id, on });
+    }
+
+    fn set_aim_target(&mut self, id: u64, target: Option<u64>) {
+        self.commands.push(BgCommand::SetAimTarget { id, target });
+    }
+
+    fn set_look_target(&mut self, id: u64, target: Option<u64>) {
+        self.commands.push(BgCommand::SetLookTarget { id, target });
+    }
+
+    fn set_ik_target(&mut self, id: u64, target: Option<u64>) {
+        self.commands.push(BgCommand::SetIkTarget { id, target });
+    }
+
+    fn set_nla_ik_target(&mut self, id: u64, strip: &str, target: Option<u64>) {
+        self.commands.push(BgCommand::SetNlaIkTarget {
+            id,
+            strip: strip.to_owned(),
+            target,
+        });
     }
 }
 
@@ -1176,6 +1301,94 @@ pub enum BgCommand {
     },
     DestroyEntity {
         id: u64,
+    },
+    PlayAnim {
+        id: u64,
+        clip: String,
+        layer: usize,
+        fade: f32,
+    },
+    StopAnim {
+        id: u64,
+        clip: String,
+        fade: f32,
+    },
+    PlayMachineAnim {
+        id: u64,
+        entry: String,
+    },
+    StopMachineAnim {
+        id: u64,
+        entry: String,
+    },
+    SetMachineFade {
+        scale: f32,
+    },
+    SetMachineParamF32 {
+        id: u64,
+        name: String,
+        value: f32,
+    },
+    SetMachineParamBool {
+        id: u64,
+        name: String,
+        value: bool,
+    },
+    StopNla {
+        id: u64,
+    },
+    PlaySection {
+        id: u64,
+        section: usize,
+        layer: usize,
+        fade: f32,
+    },
+    JumpSection {
+        id: u64,
+        section: usize,
+        layer: usize,
+    },
+    PlayBlendSpace {
+        id: u64,
+        space: usize,
+        layer: usize,
+        fade: f32,
+    },
+    StopBlendSpace {
+        id: u64,
+        space: usize,
+        fade: f32,
+    },
+    SetAnimParam {
+        id: u64,
+        axis: usize,
+        value: f32,
+    },
+    SetLayerWeight {
+        id: u64,
+        layer: usize,
+        weight: f32,
+    },
+    SetRootMotion {
+        id: u64,
+        on: bool,
+    },
+    SetAimTarget {
+        id: u64,
+        target: Option<u64>,
+    },
+    SetLookTarget {
+        id: u64,
+        target: Option<u64>,
+    },
+    SetIkTarget {
+        id: u64,
+        target: Option<u64>,
+    },
+    SetNlaIkTarget {
+        id: u64,
+        strip: String,
+        target: Option<u64>,
     },
 }
 
@@ -1421,6 +1634,82 @@ impl BgHost for BgSnapshotHost {
             value,
         });
         true
+    }
+
+    fn play_anim(&mut self, _id: u64, _clip: &str, _layer: usize, _fade: f32) {
+        self.forbid("play_anim");
+    }
+
+    fn stop_anim(&mut self, _id: u64, _clip: &str, _fade: f32) {
+        self.forbid("stop_anim");
+    }
+
+    fn play_machine_anim(&mut self, _id: u64, _entry: &str) {
+        self.forbid("play_machine_anim");
+    }
+
+    fn stop_machine_anim(&mut self, _id: u64, _entry: &str) {
+        self.forbid("stop_machine_anim");
+    }
+
+    fn set_machine_fade(&mut self, _scale: f32) {
+        self.forbid("set_machine_fade");
+    }
+
+    fn set_machine_param_f32(&mut self, _id: u64, _name: &str, _value: f32) {
+        self.forbid("set_machine_param_f32");
+    }
+
+    fn set_machine_param_bool(&mut self, _id: u64, _name: &str, _value: bool) {
+        self.forbid("set_machine_param_bool");
+    }
+
+    fn stop_nla(&mut self, _id: u64) {
+        self.forbid("stop_nla");
+    }
+
+    fn play_section(&mut self, _id: u64, _section: usize, _layer: usize, _fade: f32) {
+        self.forbid("play_section");
+    }
+
+    fn jump_section(&mut self, _id: u64, _section: usize, _layer: usize) {
+        self.forbid("jump_section");
+    }
+
+    fn play_blend_space(&mut self, _id: u64, _space: usize, _layer: usize, _fade: f32) {
+        self.forbid("play_blend_space");
+    }
+
+    fn stop_blend_space(&mut self, _id: u64, _space: usize, _fade: f32) {
+        self.forbid("stop_blend_space");
+    }
+
+    fn set_anim_param(&mut self, _id: u64, _axis: usize, _value: f32) {
+        self.forbid("set_anim_param");
+    }
+
+    fn set_layer_weight(&mut self, _id: u64, _layer: usize, _weight: f32) {
+        self.forbid("set_layer_weight");
+    }
+
+    fn set_root_motion(&mut self, _id: u64, _on: bool) {
+        self.forbid("set_root_motion");
+    }
+
+    fn set_aim_target(&mut self, _id: u64, _target: Option<u64>) {
+        self.forbid("set_aim_target");
+    }
+
+    fn set_look_target(&mut self, _id: u64, _target: Option<u64>) {
+        self.forbid("set_look_target");
+    }
+
+    fn set_ik_target(&mut self, _id: u64, _target: Option<u64>) {
+        self.forbid("set_ik_target");
+    }
+
+    fn set_nla_ik_target(&mut self, _id: u64, _strip: &str, _target: Option<u64>) {
+        self.forbid("set_nla_ik_target");
     }
 }
 
