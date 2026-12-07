@@ -84,7 +84,8 @@ impl BgLocalJob {
             debug: None,
         };
         let (panicked, violation, commands) = if let Some(snapshot) = snapshot {
-            let mut host = crate::behavior_graph::BgSnapshotHost::with_commands(snapshot, command_storage);
+            let mut host =
+                crate::behavior_graph::BgSnapshotHost::with_commands(snapshot, command_storage);
             let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::behavior_graph::tick(&mut host, entity, &plan, &mut entry.rt, &frame);
             }))
@@ -93,7 +94,8 @@ impl BgLocalJob {
             let commands = host.into_commands();
             (panicked, violation, commands)
         } else {
-            let mut host = crate::behavior_graph::BgLocalHost::with_commands(entity, command_storage);
+            let mut host =
+                crate::behavior_graph::BgLocalHost::with_commands(entity, command_storage);
             let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::behavior_graph::tick(&mut host, entity, &plan, &mut entry.rt, &frame);
             }))

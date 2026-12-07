@@ -568,8 +568,7 @@ impl BatchExecutor {
         jobs: &mut Vec<J>,
         run: F,
         output: &mut Vec<Result<T, BatchError>>,
-    )
-    where
+    ) where
         J: Send + 'static,
         T: Send + 'static,
         F: Fn(J) -> T + Send + Sync + 'static,
@@ -820,13 +819,23 @@ mod tests {
         let mut results = Vec::new();
         executor.run_jobs_into(
             &mut jobs,
-            |i| { assert_ne!(i % 79, 0); i },
+            |i| {
+                assert_ne!(i % 79, 0);
+                i
+            },
             &mut results,
         );
         assert_eq!(results.len(), 1003);
         assert!(jobs.is_empty());
         for (i, result) in results.into_iter().enumerate() {
-            assert_eq!(result, if i % 79 == 0 { Err(BatchError::Panic) } else { Ok(i) });
+            assert_eq!(
+                result,
+                if i % 79 == 0 {
+                    Err(BatchError::Panic)
+                } else {
+                    Ok(i)
+                }
+            );
         }
     }
 
