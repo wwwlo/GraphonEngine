@@ -9053,8 +9053,8 @@ fn fixed_behavior_worker_matches_serial() {
     fn run(parallel: bool) -> (f32, usize) {
         let (mut world, id) = world_with_object();
         world.instances.push(physics_floor(600));
-        world.start_play();
         assert!(world.set_behavior_worker_threads(2));
+        world.start_play();
         world.behavior_multithreading = parallel;
         attach_graph(&mut world, id, &fixed_interval_graph(0.0));
         let mut jobs = 0;
@@ -9117,8 +9117,8 @@ fn behavior_serial_parallel_stress() {
             .unwrap()
             .clone();
         world.instances.clear();
-        world.playing = true;
         assert!(world.set_behavior_worker_threads(4));
+        world.playing = true;
         world.behavior_multithreading = parallel;
         let graph = interval_graph(0.0);
         let plan = std::sync::Arc::new(graph.compile(&bg_registry()).unwrap());
