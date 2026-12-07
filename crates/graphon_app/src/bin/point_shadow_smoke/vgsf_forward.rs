@@ -50,13 +50,12 @@ fn graph(kinds: [K; 3], uid: u64) -> SgFrameGraph {
 }
 
 fn render(
-    snapshot: &RenderSnapshot,
+    snapshot: &mut RenderSnapshot,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     target: &wgpu::TextureView,
     graph: SgFrameGraph,
 ) -> (Renderer, Vec<u8>) {
-    let mut snapshot = snapshot.clone();
     let uid = graph.uid;
     let statics_key = ShaderGraph::static_hash_of(&graph.statics);
     let mut receiver = 0;
@@ -81,14 +80,7 @@ fn render(
     for frame in 0..8 {
         snapshot.reset_history = frame == 0;
         snapshot.time_s = frame as f32 / 60.0;
-        queue.submit([renderer.render(
-            device,
-            queue,
-            &snapshot,
-            target,
-            (WIDTH, HEIGHT),
-            false,
-        )]);
+        queue.submit([renderer.render(device, queue, snapshot, target, (WIDTH, HEIGHT), false)]);
     }
     assert_eq!(
         renderer.readback_source("gi applied").unwrap().1,
@@ -120,7 +112,7 @@ pub(super) fn run(
     }
     let zero = || K::ConstantScalar { value: 0.0 };
     let (baseline_renderer, baseline) = render(
-        &snapshot,
+        &mut snapshot,
         device,
         queue,
         target,
@@ -132,7 +124,11 @@ pub(super) fn run(
         (
             0,
             ["raw", "variance", "confidence"],
-            [K::RawShadowAtten, K::ShadowVariance, K::ShadowHistoryConfidence],
+            [
+                K::RawShadowAtten,
+                K::ShadowVariance,
+                K::ShadowHistoryConfidence,
+            ],
         ),
         (
             1,
@@ -140,13 +136,8 @@ pub(super) fn run(
             [K::ShadowPenumbra, K::ShadowHitDistance, K::RawShadowAtten],
         ),
     ] {
-        let (renderer, image) = render(
-            &snapshot,
-            device,
-            queue,
-            target,
-            graph(kinds, 77002 + case),
-        );
+        let (renderer, image) =
+            render(&mut snapshot, device, queue, target, graph(kinds, 77002 + case));
         let mask = read_contact_mask(device, queue, &renderer, "material mask", 4);
         let raw = read_contact_mask(device, queue, &renderer, "shadow vis", 1);
         let moments = read_contact_mask(device, queue, &renderer, "shadow_moments", 16);
@@ -184,8 +175,8 @@ pub(super) fn run(
                     continue;
                 }
                 signal[lane] += 1;
-                let measured = half(&image[i * 8..i * 8 + 8], lane)
-                    - half(&baseline[i * 8..i * 8 + 8], lane);
+                let measured =
+                    half(&image[i * 8..i * 8 + 8], lane) - half(&baseline[i * 8..i * 8 + 8], lane);
                 if (measured - v).abs() <= 0.003 + 0.01 * v.abs() {
                     matched[lane] += 1;
                 }
