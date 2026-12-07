@@ -2225,16 +2225,9 @@ impl World {
         self.play_camera_render_models.clear();
     }
 
-    /// Отправить ограниченное число A* запросов persistent worker pool и
-    /// забрать готовые owned-результаты. Ни NavMesh, ни scratch не блокируют
-    /// main thread; применение результата остаётся строго на владельце World.
-    fn process_nav_requests(&mut self) {
-        self.nav_paths_processed = 0;
-        self.nav_ready
-            .retain(|_, ready| ready.expires_at >= self.play_time_s);
-
-        // Сначала применяем результаты предыдущих кадров. В случае stop/start
-        // поколение Play-сессии не даст старой задаче загрязнить новый мир.
+    fn drain_nav_completions(&mut self) {
+        // Применение готовых owned-результатов всегда выполняет поток-владелец
+        // World. Старое поколение Play не имеет права менять новую сессию.
         for completion in self.nav_executor.drain_ready() {
             let current = completion.is_current();
             let generation = completion.key.generation;
@@ -2253,21 +2246,28 @@ impl World {
                         crate::world::NavReady {
                             to: done.to,
                             path: done.path,
-                            // Ответ должен пережить редкий AI-LOD тик.
                             expires_at: self.play_time_s + crate::world::NAV_READY_TTL,
                             woke: false,
                         },
                     );
                 }
-                Ok(_) => {
-                    // superseded/stale Play generation — намеренно игнорируем.
-                }
+                Ok(_) => {}
                 Err(crate::background::TaskError::Cancelled) => {}
                 Err(crate::background::TaskError::Panic) => {
                     log::error!("behavior-nav: worker panic");
                 }
             }
         }
+    }
+
+    /// Отправить ограниченное число A* запросов persistent worker pool и
+    /// забрать готовые owned-результаты. Ни NavMesh, ни scratch не блокируют
+    /// main thread; применение результата остаётся строго на владельце World.
+    fn process_nav_requests(&mut self) {
+        self.nav_paths_processed = 0;
+        self.nav_ready
+            .retain(|_, ready| ready.expires_at >= self.play_time_s);
+        self.drain_nav_completions();
 
         let mut submitted = 0usize;
         while submitted < self.nav_path_budget {
@@ -2349,6 +2349,11 @@ impl World {
                 }
             }
         }
+
+        // Fast-path: очень короткий A* может завершиться уже во время dispatch.
+        // Drain неблокирующий; если worker ещё занят, ответ придёт на следующем
+        // кадре без ожидания main thread.
+        self.drain_nav_completions();
     }
 
     fn play_bg_before_physics(&mut self, dt: f32) {
