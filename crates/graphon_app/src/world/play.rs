@@ -1716,6 +1716,13 @@ impl World {
         self.nav_requests.clear();
         self.nav_queue.clear();
         self.nav_ready.clear();
+        // Фоновый A* из другой Play-сессии не должен попасть в текущий мир.
+        for key in self.nav_inflight.values() {
+            self.nav_executor.cancel(key);
+        }
+        self.nav_inflight.clear();
+        self.nav_epoch = self.nav_epoch.wrapping_add(1).max(1);
+        let _ = self.nav_executor.drain_ready();
         self.nav_paths_processed = 0;
         self.bg_spatial.clear();
         self.bg_spatial_stamp = f32::NEG_INFINITY;
@@ -1923,6 +1930,13 @@ impl World {
         self.nav_requests.clear();
         self.nav_queue.clear();
         self.nav_ready.clear();
+        // Фоновый A* из другой Play-сессии не должен попасть в текущий мир.
+        for key in self.nav_inflight.values() {
+            self.nav_executor.cancel(key);
+        }
+        self.nav_inflight.clear();
+        self.nav_epoch = self.nav_epoch.wrapping_add(1).max(1);
+        let _ = self.nav_executor.drain_ready();
         self.nav_paths_processed = 0;
         self.bg_spatial.clear();
         self.bg_spatial_stamp = f32::NEG_INFINITY;
@@ -2210,41 +2224,129 @@ impl World {
         self.play_camera_render_models.clear();
     }
 
-    /// Выполнить ограниченное число запросов путей в FIFO. Поиск остаётся
-    /// синхронным, но бюджет не даёт толпе агентов устроить пик A* в одном кадре.
-    /// Готовый ответ живёт до потребления нодой; осиротевший ответ из
-    /// сменившейся ветки удаляется по короткому TTL.
+    /// Отправить ограниченное число A* запросов persistent worker pool и
+    /// забрать готовые owned-результаты. Ни NavMesh, ни scratch не блокируют
+    /// main thread; применение результата остаётся строго на владельце World.
     fn process_nav_requests(&mut self) {
         self.nav_paths_processed = 0;
         self.nav_ready
             .retain(|_, ready| ready.expires_at >= self.play_time_s);
-        while self.nav_paths_processed < self.nav_path_budget {
+
+        // Сначала применяем результаты предыдущих кадров. В случае stop/start
+        // поколение Play-сессии не даст старой задаче загрязнить новый мир.
+        for completion in self.nav_executor.drain_ready() {
+            let current = completion.is_current();
+            let generation = completion.key.generation;
+            let completion_key = completion.key.clone();
+            let request_key = self
+                .nav_inflight
+                .iter()
+                .find_map(|(key, task)| (*task == completion_key).then_some(*key));
+            if let Some(key) = request_key {
+                self.nav_inflight.remove(&key);
+            }
+            match completion.downcast::<crate::world::NavTaskResult>() {
+                Ok(done) if current && generation == self.nav_epoch => {
+                    self.nav_ready.insert(
+                        done.key,
+                        crate::world::NavReady {
+                            to: done.to,
+                            path: done.path,
+                            // Ответ должен пережить редкий AI-LOD тик.
+                            expires_at: self.play_time_s + crate::world::NAV_READY_TTL,
+                            woke: false,
+                        },
+                    );
+                }
+                Ok(_) => {
+                    // superseded/stale Play generation — намеренно игнорируем.
+                }
+                Err(crate::background::TaskError::Cancelled) => {}
+                Err(crate::background::TaskError::Panic) => {
+                    log::error!("behavior-nav: worker panic");
+                }
+            }
+        }
+
+        let mut submitted = 0usize;
+        while submitted < self.nav_path_budget {
             let Some(key) = self.nav_queue.pop_front() else {
                 break;
             };
             let Some(request) = self.nav_requests.remove(&key) else {
                 continue;
             };
-            let path = self.navmesh.clone().and_then(|nav| {
-                crate::nav::find_path_partial_detailed(
+            if self.nav_inflight.contains_key(&key) {
+                continue;
+            }
+            let Some(nav) = self.navmesh.clone() else {
+                self.nav_ready.insert(
+                    key,
+                    crate::world::NavReady {
+                        to: request.to,
+                        path: None,
+                        expires_at: self.play_time_s + crate::world::NAV_READY_TTL,
+                        woke: false,
+                    },
+                );
+                continue;
+            };
+            let task_key = crate::background::TaskKey::new(
+                "behavior-nav",
+                format!("{}:{}:{}", key.0, key.1, key.2),
+                self.nav_epoch,
+            );
+            let owned_task_key = task_key.clone();
+            let submit = self.nav_executor.try_submit(task_key.clone(), move |cancel| {
+                if cancel.is_cancelled() {
+                    return crate::world::NavTaskResult {
+                        key,
+                        to: request.to,
+                        path: None,
+                    };
+                }
+                let mut scratch = crate::nav::NavPathScratch::default();
+                let path = crate::nav::find_path_partial_detailed(
                     &nav,
                     request.from,
                     request.to,
-                    &mut self.nav_scratch,
-                )
-            });
-            self.nav_ready.insert(
-                key,
-                crate::world::NavReady {
+                    &mut scratch,
+                );
+                crate::world::NavTaskResult {
+                    key,
                     to: request.to,
                     path,
-                    // Не 0.1: готовый путь должен доживать до LOD-тика графа
-                    // (до BG_MAX_TICK_INTERVAL) и будить его.
-                    expires_at: self.play_time_s + crate::world::NAV_READY_TTL,
-                    woke: false,
-                },
-            );
-            self.nav_paths_processed += 1;
+                }
+            });
+            match submit {
+                Ok(_) => {
+                    self.nav_inflight.insert(key, owned_task_key);
+                    self.nav_paths_processed += 1;
+                    submitted += 1;
+                }
+                Err(crate::background::SubmitError::AlreadyPending(_)) => {
+                    // Защитный путь: executor уже знает тот же ключ.
+                    self.nav_inflight.insert(key, owned_task_key);
+                }
+                Err(crate::background::SubmitError::QueueFull) => {
+                    // Сохраняем FIFO и попробуем в следующем кадре.
+                    self.nav_requests.insert(key, request);
+                    self.nav_queue.push_front(key);
+                    break;
+                }
+                Err(crate::background::SubmitError::Shutdown) => {
+                    log::error!("behavior-nav: executor shutdown");
+                    self.nav_ready.insert(
+                        key,
+                        crate::world::NavReady {
+                            to: request.to,
+                            path: None,
+                            expires_at: self.play_time_s + crate::world::NAV_READY_TTL,
+                            woke: false,
+                        },
+                    );
+                }
+            }
         }
     }
 
