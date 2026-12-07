@@ -344,10 +344,7 @@ fn draw_one<'a>(
     pass.set_bind_group(
         1,
         resources.geometry_sg(),
-        &[
-            resources.material_pass_camera_offset(gd),
-            gd.params_offset,
-        ],
+        &[resources.material_pass_camera_offset(gd), gd.params_offset],
     );
     if let Some(group) = read_group {
         pass.set_bind_group(2, group, &[]);
