@@ -13,7 +13,7 @@ pub(crate) fn show(ctx: &egui::Context, world: &mut World, session: &mut EditorS
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
-        .default_size([370.0, 510.0])
+        .default_size([440.0, 650.0])
         .show(ctx, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -38,6 +38,17 @@ fn body(ui: &mut egui::Ui, settings: &mut DitheringSettings) {
     if !settings.strict_camera() {
         ui.small("Без реконструкции фаза синего шума фиксирована.");
     }
+    ui.add_enabled_ui(settings.strict_camera(), |ui| {
+        ui.checkbox(&mut settings.full_coverage, "Полная реконструкция покрытия")
+            .on_hover_text("Два дополнительных прохода геометрии и À-Trous. Выключено: быстрый строгий resolve видимых поверхностей.");
+        ui.add_enabled_ui(settings.full_coverage, |ui| {
+            ui.checkbox(&mut settings.alternate_phases, "Чередование фаз (экспериментально)")
+                .on_hover_text("Может мерцать при отклонении истории. Без этого переключателя маска статична.");
+        });
+        if !settings.full_coverage {
+            ui.small("Быстрый режим: два raw-кадра, без повторного GBuffer и восстановления скрытых слоёв.");
+        }
+    });
     ui.separator();
     ui.heading("Временное сглаживание");
     ui.add_enabled_ui(settings.strict_camera(), |ui| {
@@ -51,6 +62,7 @@ fn body(ui: &mut egui::Ui, settings: &mut DitheringSettings) {
         );
         ui.separator();
         ui.heading("Пространственное сглаживание");
+        ui.add_enabled_ui(settings.full_coverage, |ui| {
         ui.checkbox(&mut settings.spatial, "À-Trous фильтрация");
         ui.add_enabled_ui(settings.spatial, |ui| {
             ui.label("Итерации À-Trous");
@@ -68,6 +80,7 @@ fn body(ui: &mut egui::Ui, settings: &mut DitheringSettings) {
             ui.checkbox(&mut settings.adaptive_tiles, "Адаптивные тайлы");
         });
         ui.small("Параметры также применяются к нерекурсивным фильтрам AO, GI, SSR и тумана.");
+        });
     });
     ui.separator();
     if ui.button("Сброс Dithering").clicked() {
@@ -89,6 +102,7 @@ mod tests {
             session.dithering_open = true;
             world.shadows.dithering.complementary_alpha = true;
             world.shadows.dithering.camera_two_frame = true;
+            world.shadows.dithering.full_coverage = true;
             let before = world.shadows;
             let mut texts = Vec::new();
             for _ in 0..2 {

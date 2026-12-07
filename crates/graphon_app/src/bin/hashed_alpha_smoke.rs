@@ -727,6 +727,8 @@ fn main() {
         graphon_render::gpu_timer::set_gpu_timing(true);
         world.shadows.dithering.complementary_alpha = true;
         world.shadows.dithering.camera_two_frame = true;
+        world.shadows.dithering.full_coverage = true;
+        world.shadows.dithering.alternate_phases = true;
         world.taa_enabled = false;
         world.dlaa_enabled = false;
         pose(&mut world);
@@ -766,7 +768,14 @@ fn main() {
         snapshot.shadows.dithering.max_history = 2;
         snapshot.shadows.dithering.spatial = true;
         snapshot.shadows.dithering.adaptive_tiles = true;
-        let mode = if native && std::env::var("GRAPHON_DITHER_NATIVE_SPARSE").as_deref() == Ok("1")
+        let fast = std::env::var("GRAPHON_DITHER_FAST_PERF").as_deref() == Ok("1");
+        if fast {
+            assert!(!native, "stable resolve runs on graphics");
+            snapshot.shadows.dithering.full_coverage = false;
+        }
+        let mode = if fast {
+            "stable"
+        } else if native && std::env::var("GRAPHON_DITHER_NATIVE_SPARSE").as_deref() == Ok("1")
         {
             "native_sparse"
         } else if native {
@@ -896,6 +905,8 @@ fn main() {
         };
         world.shadows.dithering.complementary_alpha = true;
         world.shadows.dithering.camera_two_frame = true;
+        world.shadows.dithering.full_coverage = true;
+        world.shadows.dithering.alternate_phases = true;
         world.taa_enabled = true;
         world.dlaa_enabled = false;
         pose(&mut world);
@@ -1003,6 +1014,8 @@ fn main() {
     if std::env::var("GRAPHON_SIGNAL_ATROUS_SMOKE").as_deref() == Ok("1") {
         world.shadows.dithering.complementary_alpha = true;
         world.shadows.dithering.camera_two_frame = true;
+        world.shadows.dithering.full_coverage = true;
+        world.shadows.dithering.alternate_phases = true;
         world.taa_enabled = false;
         world.dlaa_enabled = false;
         pose(&mut world);
@@ -1087,6 +1100,8 @@ fn main() {
     if std::env::var("GRAPHON_DITHER_CAMERA_SMOKE").as_deref() == Ok("1") {
         world.shadows.dithering.complementary_alpha = true;
         world.shadows.dithering.camera_two_frame = true;
+        world.shadows.dithering.full_coverage = true;
+        world.shadows.dithering.alternate_phases = true;
         world.taa_enabled = false;
         world.dlaa_enabled = false;
         pose(&mut world);
@@ -1099,9 +1114,58 @@ fn main() {
         return;
     }
 
+    if std::env::var("GRAPHON_DITHER_STABLE_SMOKE").as_deref() == Ok("1") {
+        world.shadows.dithering.complementary_alpha = true;
+        world.shadows.dithering.camera_two_frame = true;
+        world.taa_enabled = false;
+        world.dlaa_enabled = false;
+        pose(&mut world);
+        for forward in [false, true] {
+            set_leaf(&mut world, idx, leaf, true, cutoff, forward);
+            let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+            snapshot.render_scale = 1.0;
+            let mut previous_mask = None;
+            let mut previous_raw: Option<Vec<u8>> = None;
+            for frame in 0..4 {
+                snapshot.reset_history = frame == 0;
+                let parity = renderer.frame_index() & 1;
+                queue.submit([renderer.render(&device, &queue, &snapshot, &view, (WIDTH, HEIGHT), false)]);
+                let mask = read_hashed_coverage(&device, &queue, &renderer);
+                assert!(mask.iter().filter(|&&v| v).count() > 100);
+                if let Some(old) = &previous_mask {
+                    assert_eq!(&mask, old, "stable strict alpha mask flickers");
+                }
+                previous_mask = Some(mask);
+                let read = |label| read_camera_target(&device, &queue, &renderer, label, wgpu::TextureFormat::Rgba16Float, 8);
+                let raw = read("fogged");
+                assert_eq!(raw, read("dither raw history"));
+                let output = read(if parity == 0 { "taa b" } else { "taa a" });
+                let diag = read("dither diagnostics");
+                let mut paired = 0;
+                for (i,d) in diag.chunks_exact(8).enumerate() {
+                    if u16::from_le_bytes(d[2..4].try_into().unwrap()) != 0x3c00 { continue; }
+                    paired += 1;
+                    let old = previous_raw.as_ref().expect("previous raw");
+                    for channel in 0..3 {
+                        let offset = i*8+channel*2;
+                        let lane = |bytes: &[u8]| half_value(u16::from_le_bytes(bytes[offset..offset+2].try_into().unwrap()));
+                        let expected = 0.5*(lane(&raw)+lane(old));
+                        assert!((lane(&output)-expected).abs() <= 0.002*expected.abs().max(1.0));
+                    }
+                }
+                if frame == 0 { assert_eq!(paired,0); } else { assert!(paired > 100); }
+                previous_raw = Some(raw);
+                println!("Stable strict forward={forward} frame={frame} pairs={paired} zero phase flips");
+            }
+        }
+        return;
+    }
+
     if std::env::var("GRAPHON_COMPLEMENTARY_ALPHA_SMOKE").as_deref() == Ok("1") {
         world.shadows.dithering.complementary_alpha = true;
         world.shadows.dithering.camera_two_frame = true;
+        world.shadows.dithering.full_coverage = true;
+        world.shadows.dithering.alternate_phases = true;
         world.taa_enabled = false;
         world.dlaa_enabled = false;
         pose(&mut world);

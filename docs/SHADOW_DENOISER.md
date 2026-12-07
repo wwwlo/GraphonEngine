@@ -711,3 +711,17 @@ The shadow uniform uses the same policy for hashed coverage while retaining
 the independent transmission sampling frame index. Two-frame reconstruction
 continues alternating ranks. The complementary smoke tests both alternating
 and stable coverage with and without prepass, for deferred and forward.
+
+### Stable strict resolve (default)
+
+Strict Two-Frame Resolve now defaults to fixed blue-noise ranks and an
+actual-surface-only raw HDR pair. This avoids two full GBuffer guide replays,
+variance/coverage/À-Trous and signal adapters; it does not reconstruct hidden
+layers or fractional coverage. The strict upstream history restriction still
+applies. Full coverage replay is opt-in via `full_coverage: true`, with
+antithetic phase switching separately opt-in via `alternate_phases: true`.
+Old scenes without these new fields use the stable path. Native async is
+available for full spatial reconstruction only. The stable shader validates
+visible mask and depth before averaging and never feeds resolved output back.
+Use GRAPHON_DITHER_STABLE_SMOKE=1 for the stable regression, and
+GRAPHON_DITHER_PERF=1 GRAPHON_DITHER_FAST_PERF=1 for comparison.
