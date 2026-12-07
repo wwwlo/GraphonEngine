@@ -358,19 +358,20 @@ impl DitherCamera {
             pass.draw(0..3, 0..1);
         }
         self.spatial.run(ctx, &self.frame_group, out);
-        ctx.note_pass("dither raw history copy");
         let rt = &ctx.resources.rt;
         // Crucially, copy the input, never the resolved TAA output.
         let (source, _, _) = rt.readback_source("fogged").expect("raw HDR source");
-        ctx.encoder.copy_texture_to_texture(
-            source.as_image_copy(),
-            self.raw.0.as_image_copy(),
-            Extent3d {
-                width: self.size.0,
-                height: self.size.1,
-                depth_or_array_layers: 1,
-            },
-        );
+        ctx.gpu_region("dither raw history copy", |encoder| {
+            encoder.copy_texture_to_texture(
+                source.as_image_copy(),
+                self.raw.0.as_image_copy(),
+                Extent3d {
+                    width: self.size.0,
+                    height: self.size.1,
+                    depth_or_array_layers: 1,
+                },
+            );
+        });
     }
 
     pub(crate) fn readback_source(

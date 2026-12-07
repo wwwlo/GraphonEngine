@@ -272,6 +272,43 @@ impl<'a, E> FrameContext<'a, E> {
     }
 }
 
+impl FrameContext<'_> {
+    /// Measure a command region using empty pass boundaries, without requiring
+    /// the optional encoder timestamp feature. Do not nest timed passes here.
+    pub(crate) fn gpu_region(
+        &mut self,
+        label: &str,
+        encode: impl FnOnce(&mut CommandEncoder),
+    ) {
+        let stamp = self.gpu_stamp_compute(label);
+        let Some(stamp) = stamp else {
+            encode(self.encoder);
+            return;
+        };
+        {
+            let _pass = self.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some(label),
+                timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                    query_set: stamp.query_set,
+                    beginning_of_pass_write_index: stamp.beginning_of_pass_write_index,
+                    end_of_pass_write_index: None,
+                }),
+            });
+        }
+        encode(self.encoder);
+        {
+            let _pass = self.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some(label),
+                timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                    query_set: stamp.query_set,
+                    beginning_of_pass_write_index: None,
+                    end_of_pass_write_index: stamp.end_of_pass_write_index,
+                }),
+            });
+        }
+    }
+}
+
 /// Прозрачный чёрный Clear фуллскрин-пассов (пасс пишет каждый пиксель).
 pub(crate) const CLEAR_BLACK: wgpu::LoadOp<wgpu::Color> = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
 

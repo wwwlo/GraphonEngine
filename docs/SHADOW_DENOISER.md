@@ -606,13 +606,15 @@ dense vs sparse fingerprints. These fixtures run at their existing 720p
 resolution, not a full scene/resolution/performance matrix.
 
 GPU timing: the TAA report now exposes resolve, variance, HDR/coverage
-classification, compact/args, dense/sparse filters and output passes. Copy
-commands are reported but not independently timestamped. Set
+classification, compact/args, dense/sparse filters and output passes.
+Both GBuffer guide replays and raw/spatial copy regions are timed separately.
+Copy regions use empty pass boundaries and may include synchronization overhead. Set
 `GRAPHON_DITHER_PERF=1` and optionally `GRAPHON_DITHER_SIZE=1920x1080`, then
 run `cargo run -p graphon_app --bin hashed_alpha_smoke` with and without
 `GRAPHON_DITHER_DENSE_REFERENCE=1`. The fixture warms up eight frames and
 reports 16 synchronized samples for 1, 3 and 5 iterations; timed GPU sums
-exclude copies and barriers, whereas wall time includes CPU and GPU wait.
+include guide replays and copy regions but not arbitrary gaps between passes.
+Wall time includes CPU and GPU wait.
 
 The camera smoke also reports raw, two-frame seed and filtered coverage RMSE
 against the quantized (5-bit) foreground alpha guide, excluding invalid guide

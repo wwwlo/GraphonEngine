@@ -459,12 +459,13 @@ impl DitherSpatial {
         let args_stamp = ctx.gpu_stamp_compute(format!("{label} args"));
         tiles.compact(ctx.encoder, iteration, compact_stamp, args_stamp);
         // Preserve every inactive pixel, including partially filled edge tiles.
-        ctx.note_pass(format!("{label} copy"));
-        ctx.encoder.copy_texture_to_texture(
-            source.as_image_copy(),
-            destination.as_image_copy(),
-            source.size(),
-        );
+        ctx.gpu_region(&format!("{label} copy"), |encoder| {
+            encoder.copy_texture_to_texture(
+                source.as_image_copy(),
+                destination.as_image_copy(),
+                source.size(),
+            );
+        });
         let stamp = ctx.gpu_stamp_compute(label);
         let mut pass = ctx.encoder.begin_compute_pass(&ComputePassDescriptor {
             label: Some(label),

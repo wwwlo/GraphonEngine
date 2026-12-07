@@ -317,19 +317,18 @@ fn set_mesh_buffers<'a>(
 pub fn run(ctx: &mut FrameContext) {
     draw_gbuffer(ctx, None);
     if ctx.resources.rt.dither_camera.is_some() {
-        ctx.note_pass("dither foreground guide");
         draw_gbuffer(ctx, Some(0));
-        ctx.note_pass("dither background guide");
         draw_gbuffer(ctx, Some(1));
     }
 }
 
 fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
-    let stamp = if guide.is_none() {
-        ctx.gpu_stamp("gbuffer")
-    } else {
-        None
+    let label = match guide {
+        None => "gbuffer",
+        Some(0) => "dither foreground guide",
+        Some(_) => "dither background guide",
     };
+    let stamp = ctx.gpu_stamp(label);
     let rt = &ctx.resources.rt;
     let camera = rt.dither_camera.as_ref();
     let replay = guide.map(|layer| {
