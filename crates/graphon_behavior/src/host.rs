@@ -957,26 +957,41 @@ pub trait BgHost {
     }
 
     /// Сила в Н на следующий physics step; накопитель тратится за шаг.
-    fn physics_apply_force(&mut self, _id: u64, _force: glam::Vec3) -> bool { false }
+    fn physics_apply_force(&mut self, _id: u64, _force: glam::Vec3) -> bool {
+        false
+    }
 
     /// Момент в Н·м на следующий physics step.
-    fn physics_apply_torque(&mut self, _id: u64, _torque: glam::Vec3) -> bool { false }
+    fn physics_apply_torque(&mut self, _id: u64, _torque: glam::Vec3) -> bool {
+        false
+    }
 
     /// Мгновенный импульс в Н·с.
-    fn physics_apply_impulse(&mut self, _id: u64, _impulse: glam::Vec3) -> bool { false }
+    fn physics_apply_impulse(&mut self, _id: u64, _impulse: glam::Vec3) -> bool {
+        false
+    }
 
     /// Сила в мировой точке = F + (point-center) × F.
     fn physics_apply_force_at_point(
-        &mut self, _id: u64, _force: glam::Vec3, _point: glam::Vec3
-    ) -> bool { false }
+        &mut self,
+        _id: u64,
+        _force: glam::Vec3,
+        _point: glam::Vec3,
+    ) -> bool {
+        false
+    }
 
     /// Луч по произвольной маске слоёв с исключением собственного тела.
     fn physics_raycast(
-        &mut self, _origin: glam::Vec3, _dir: glam::Vec3, _max_dist: f32,
-        _mask: u16, _exclude: u64
-    ) -> Option<BgRayHit> { None }
-
-
+        &mut self,
+        _origin: glam::Vec3,
+        _dir: glam::Vec3,
+        _max_dist: f32,
+        _mask: u16,
+        _exclude: u64,
+    ) -> Option<BgRayHit> {
+        None
+    }
 
     /// Включить/выключить физ-куклу сущности (ragdoll). Возвращает число
     /// активированных/деактивированных тел (0 — куклы нет).

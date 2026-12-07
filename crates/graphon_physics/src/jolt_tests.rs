@@ -34,7 +34,10 @@ fn jolt_replay_force_at_point_generates_rotation() {
     assert!(!world.apply_force_at_point(999, Vec3::Y, Vec3::X));
     assert!(!world.apply_force_at_point(7, Vec3::NAN, Vec3::X));
     assert!(world.apply_force_at_point(7, Vec3::Y * 90.0, Vec3::X));
-    assert!(matches!(world.ops().last(), Some(crate::replay::Op::ApplyTorque { id: 7, .. })));
+    assert!(matches!(
+        world.ops().last(),
+        Some(crate::replay::Op::ApplyTorque { id: 7, .. })
+    ));
     world.step(DT);
     let (lin, ang) = world.body_velocities(7).unwrap();
     assert!(lin.y > 0.0 && ang.z > 0.0);
