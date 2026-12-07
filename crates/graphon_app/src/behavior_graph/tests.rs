@@ -2843,27 +2843,53 @@ fn behavior_physics_bridge_force_at_point_and_masked_raycast() {
     assert!(initial.mass > 0.0);
     assert_eq!(initial.linear_velocity, glam::Vec3::ZERO);
     let point = initial.position + glam::Vec3::X;
-    assert_eq!(BgHost::physics_velocity_at_point(&world, vehicle, point), Some(glam::Vec3::ZERO));
+    assert_eq!(
+        BgHost::physics_velocity_at_point(&world, vehicle, point),
+        Some(glam::Vec3::ZERO)
+    );
     assert!(!BgHost::physics_apply_force(&mut world, 100, glam::Vec3::Y));
-    assert!(!BgHost::physics_apply_force_at_point(&mut world, vehicle, glam::Vec3::NAN, point));
+    assert!(!BgHost::physics_apply_force_at_point(
+        &mut world,
+        vehicle,
+        glam::Vec3::NAN,
+        point
+    ));
     assert!(BgHost::physics_apply_force_at_point(
-        &mut world, vehicle, glam::Vec3::Y * 180.0, point,
+        &mut world,
+        vehicle,
+        glam::Vec3::Y * 180.0,
+        point,
     ));
     world.play_physics_step(1.0 / 60.0);
     let after = BgHost::physics_body_state(&world, vehicle).unwrap();
     assert!(after.linear_velocity.y > 0.0 && after.angular_velocity.z > 0.0);
-    assert!(BgHost::physics_velocity_at_point(&world, vehicle, point).unwrap().y
-        > after.linear_velocity.y);
+    assert!(
+        BgHost::physics_velocity_at_point(&world, vehicle, point)
+            .unwrap()
+            .y
+            > after.linear_velocity.y
+    );
 
     let hit = BgHost::physics_raycast(
-        &mut world, glam::vec3(5.0, 4.0, 0.0), glam::Vec3::NEG_Y,
-        10.0, u16::MAX, vehicle,
-    ).expect("floor under vehicle");
+        &mut world,
+        glam::vec3(5.0, 4.0, 0.0),
+        glam::Vec3::NEG_Y,
+        10.0,
+        u16::MAX,
+        vehicle,
+    )
+    .expect("floor under vehicle");
     assert_eq!(hit.target, 100, "exclude body and hit only ground");
     assert!((hit.point.y - 0.0).abs() < 0.05);
     assert!(BgHost::physics_raycast(
-        &mut world, glam::Vec3::ZERO, glam::Vec3::ZERO, 10.0, u16::MAX, vehicle,
-    ).is_none());
+        &mut world,
+        glam::Vec3::ZERO,
+        glam::Vec3::ZERO,
+        10.0,
+        u16::MAX,
+        vehicle,
+    )
+    .is_none());
 }
 
 /// Regression: a pushing character transfers a horizontal impulse to a
@@ -2877,11 +2903,8 @@ fn move_character_push_force_reaches_dynamic_body_in_play() {
         world.stop_play();
 
         // Start the capsule on the floor, just outside a dynamic 1 m box.
-        let character_pose = crate::world::trs(
-            glam::vec3(0.0, 0.9, 0.0),
-            glam::Vec3::ZERO,
-            glam::Vec3::ONE,
-        );
+        let character_pose =
+            crate::world::trs(glam::vec3(0.0, 0.9, 0.0), glam::Vec3::ZERO, glam::Vec3::ONE);
         let character = world.instances.iter_mut().find(|o| o.id == id).unwrap();
         character.local = character_pose;
         character.instance.transform = character_pose;
@@ -2895,11 +2918,8 @@ fn move_character_push_force_reaches_dynamic_body_in_play() {
             collider: ColliderKind::Box,
             ..Default::default()
         });
-        let box_pose = crate::world::trs(
-            glam::vec3(1.0, 0.5, 0.0),
-            glam::Vec3::ZERO,
-            glam::Vec3::ONE,
-        );
+        let box_pose =
+            crate::world::trs(glam::vec3(1.0, 0.5, 0.0), glam::Vec3::ZERO, glam::Vec3::ONE);
         target.local = box_pose;
         target.instance.transform = box_pose;
         target.instance.prev_transform = box_pose;

@@ -171,7 +171,13 @@ impl World {
             ids.extend(
                 self.play_bg
                     .iter()
-                    .filter(|p| matches!(p.plan.schedule, crate::behavior_graph::BgSchedule::Fixed | crate::behavior_graph::BgSchedule::FixedPre))
+                    .filter(|p| {
+                        matches!(
+                            p.plan.schedule,
+                            crate::behavior_graph::BgSchedule::Fixed
+                                | crate::behavior_graph::BgSchedule::FixedPre
+                        )
+                    })
                     .map(|p| p.entity),
             );
             ids.sort_unstable();
@@ -217,10 +223,14 @@ impl World {
         let Some((local, parent)) = self.entity_local_parent_of(id) else {
             return None;
         };
-        let fixed = self
-            .play_bg
-            .iter()
-            .any(|p| p.entity == id && matches!(p.plan.schedule, crate::behavior_graph::BgSchedule::Fixed | crate::behavior_graph::BgSchedule::FixedPre));
+        let fixed = self.play_bg.iter().any(|p| {
+            p.entity == id
+                && matches!(
+                    p.plan.schedule,
+                    crate::behavior_graph::BgSchedule::Fixed
+                        | crate::behavior_graph::BgSchedule::FixedPre
+                )
+        });
         let phys = self.play_physics.as_ref();
         let kind = phys.and_then(|p| p.body_kind(id));
         // Dynamic всегда принадлежит solver'у, даже если на нём есть fixed-граф.

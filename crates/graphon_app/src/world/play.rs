@@ -554,11 +554,13 @@ impl World {
                 }
             }
         }
-        if self
-            .play_bg
-            .iter()
-            .any(|p| matches!(p.plan.schedule, crate::behavior_graph::BgSchedule::Fixed | crate::behavior_graph::BgSchedule::FixedPre))
-        {
+        if self.play_bg.iter().any(|p| {
+            matches!(
+                p.plan.schedule,
+                crate::behavior_graph::BgSchedule::Fixed
+                    | crate::behavior_graph::BgSchedule::FixedPre
+            )
+        }) {
             let fixed = self.play_events[play_event_base..]
                 .iter()
                 .map(bg_event_of)
@@ -690,10 +692,13 @@ impl World {
         }
         const FIXED: f32 = PLAY_FIXED_DT;
         self.physics_accum = (self.physics_accum + dt).min(FIXED * 4.0);
-        let has_fixed = self
-            .play_bg
-            .iter()
-            .any(|p| matches!(p.plan.schedule, crate::behavior_graph::BgSchedule::Fixed | crate::behavior_graph::BgSchedule::FixedPre));
+        let has_fixed = self.play_bg.iter().any(|p| {
+            matches!(
+                p.plan.schedule,
+                crate::behavior_graph::BgSchedule::Fixed
+                    | crate::behavior_graph::BgSchedule::FixedPre
+            )
+        });
         while self.physics_accum >= FIXED {
             if has_fixed {
                 // Один id→local по инстансам за fixed-проход вместо
@@ -704,7 +709,13 @@ impl World {
                 let previous: Vec<(u64, Mat4)> = self
                     .play_bg
                     .iter()
-                    .filter(|p| matches!(p.plan.schedule, crate::behavior_graph::BgSchedule::Fixed | crate::behavior_graph::BgSchedule::FixedPre))
+                    .filter(|p| {
+                        matches!(
+                            p.plan.schedule,
+                            crate::behavior_graph::BgSchedule::Fixed
+                                | crate::behavior_graph::BgSchedule::FixedPre
+                        )
+                    })
                     .filter_map(|p| {
                         locals
                             .get(&p.entity)
@@ -722,7 +733,9 @@ impl World {
             let fixed_time = self.play_time_s - (self.physics_accum - FIXED);
             let pre = self.play_fixed_bg_tick(
                 crate::behavior_graph::BgSchedule::FixedPre,
-                FIXED, fixed_time, &mut fixed_events,
+                FIXED,
+                fixed_time,
+                &mut fixed_events,
             );
             if self.paused {
                 self.play_fixed_events.extend(fixed_events);
@@ -734,7 +747,9 @@ impl World {
             self.physics_accum -= FIXED;
             let post = self.play_fixed_bg_tick(
                 crate::behavior_graph::BgSchedule::Fixed,
-                FIXED, fixed_time, &mut fixed_events,
+                FIXED,
+                fixed_time,
+                &mut fixed_events,
             );
             if pre || post {
                 self.play_fixed_input_state.end_frame();
@@ -963,11 +978,13 @@ impl World {
     }
 
     fn queue_fixed_bg_event(&mut self, event: crate::behavior_graph::BgEvent) {
-        if self
-            .play_bg
-            .iter()
-            .any(|p| matches!(p.plan.schedule, crate::behavior_graph::BgSchedule::Fixed | crate::behavior_graph::BgSchedule::FixedPre))
-        {
+        if self.play_bg.iter().any(|p| {
+            matches!(
+                p.plan.schedule,
+                crate::behavior_graph::BgSchedule::Fixed
+                    | crate::behavior_graph::BgSchedule::FixedPre
+            )
+        }) {
             self.play_fixed_events.push(event);
         }
     }
@@ -1962,7 +1979,13 @@ impl World {
         self.play_fixed_previous = self
             .play_bg
             .iter()
-            .filter(|p| matches!(p.plan.schedule, crate::behavior_graph::BgSchedule::Fixed | crate::behavior_graph::BgSchedule::FixedPre))
+            .filter(|p| {
+                matches!(
+                    p.plan.schedule,
+                    crate::behavior_graph::BgSchedule::Fixed
+                        | crate::behavior_graph::BgSchedule::FixedPre
+                )
+            })
             .filter_map(|p| {
                 self.instances
                     .iter()
@@ -2082,12 +2105,20 @@ impl World {
         play_time: f32,
         bg_events: &mut Vec<crate::behavior_graph::BgEvent>,
     ) -> bool {
-        if !self.playing { return false; }
+        if !self.playing {
+            return false;
+        }
         let input = self.play_fixed_input_state.clone();
         let mut events = Vec::new();
         self.behavior_fixed_active = true;
         let matched = self.play_bg_run_schedule(
-            schedule, None, dt, play_time, &input, &mut events, bg_events,
+            schedule,
+            None,
+            dt,
+            play_time,
+            &input,
+            &mut events,
+            bg_events,
         );
         self.behavior_fixed_active = false;
         matched
@@ -2719,7 +2750,8 @@ impl World {
                         events.extend(fresh);
                     }
                 }
-                crate::behavior_graph::BgSchedule::Fixed | crate::behavior_graph::BgSchedule::FixedPre => {
+                crate::behavior_graph::BgSchedule::Fixed
+                | crate::behavior_graph::BgSchedule::FixedPre => {
                     // fixed-шина дренируется здесь; play_events намеренно
                     // остаются до следующего frame-тика.
                     if !self.play_fixed_events.is_empty() {
@@ -3758,7 +3790,14 @@ impl World {
             let phys = self.play_physics.as_mut()?;
             if push_force.is_finite() && push_force > 0.0 {
                 phys.move_character_push_ex(
-                    id, pos, total_desired, radius, half_height, dt, settings, push_force,
+                    id,
+                    pos,
+                    total_desired,
+                    radius,
+                    half_height,
+                    dt,
+                    settings,
+                    push_force,
                 )
                 .0
             } else {
