@@ -317,7 +317,15 @@ impl PhysicsWorldJolt {
             .iter()
             .map(|v| Vec3::new(v[0] * scale.x, v[1] * scale.y, v[2] * scale.z))
             .collect();
-        let shape = Shape::hull(points);
+        let shape = if params.kind != BodyKind::Static && points.len() > 64 {
+            log::warn!(
+                "физика: moving Hull {} вершин — консервативный 26-DOP LOD с ≤64 вершинами;                  для точного контакта используйте baked COLS",
+                points.len()
+            );
+            Shape::hull_bounded(points, 64)
+        } else {
+            Shape::hull(points)
+        };
         self.insert(id, params, transform, shape);
     }
 
@@ -380,7 +388,11 @@ impl PhysicsWorldJolt {
                     children.push(CompoundChild {
                         rotation: Quat::IDENTITY,
                         translation: Vec3::ZERO,
-                        shape: Shape::hull(scaled),
+                        shape: if params.kind != BodyKind::Static && scaled.len() > 64 {
+                            Shape::hull_bounded(scaled, 64)
+                        } else {
+                            Shape::hull(scaled)
+                        },
                     });
                 }
             }
