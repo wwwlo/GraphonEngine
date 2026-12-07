@@ -342,9 +342,7 @@ fn depth_prepass(ctx: &mut FrameContext, late: bool) {
                 .flatten();
             match (&gpu.skin_buffer, tess) {
                 (Some(skin), _) => {
-                    pass.set_pipeline(
-                        sg_depth.map_or(prepass_skinned, |p| &p.1),
-                    );
+                    pass.set_pipeline(sg_depth.map_or(prepass_skinned, |p| &p.1));
                     pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
                     pass.set_vertex_buffer(1, skin.slice(..));
                     pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
