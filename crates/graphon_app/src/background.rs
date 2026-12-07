@@ -485,7 +485,9 @@ fn batch_chunk_size(job_count: usize, workers: usize) -> usize {
 }
 
 fn batch_shared_chunk_size(job_count: usize, workers: usize) -> usize {
-    let target_chunks = workers.saturating_mul(BATCH_SHARED_CHUNKS_PER_WORKER).max(1);
+    let target_chunks = workers
+        .saturating_mul(BATCH_SHARED_CHUNKS_PER_WORKER)
+        .max(1);
     job_count.div_ceil(target_chunks).max(1)
 }
 
@@ -614,8 +616,7 @@ impl BatchExecutor {
             // only when one chunk is >3x mean AND >250 us. The absolute gate
             // avoids reacting to timer noise for tiny/otherwise even work.
             let strongly_skewed = max_ns > BATCH_IMBALANCE_MIN_NS
-                && max_ns.saturating_mul(chunk_count as u128)
-                    > total_ns.saturating_mul(3);
+                && max_ns.saturating_mul(chunk_count as u128) > total_ns.saturating_mul(3);
             self.shared
                 .prefer_stealing
                 .store(strongly_skewed, Ordering::Relaxed);
@@ -927,7 +928,11 @@ mod tests {
             for (i, result) in executor.run_batch(tasks).into_iter().enumerate() {
                 assert_eq!(
                     result,
-                    if i % 101 == 0 { Err(BatchError::Panic) } else { Ok(i) }
+                    if i % 101 == 0 {
+                        Err(BatchError::Panic)
+                    } else {
+                        Ok(i)
+                    }
                 );
             }
         }
