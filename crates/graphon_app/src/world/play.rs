@@ -2440,6 +2440,16 @@ impl World {
                 && entry.rt.suspend.is_none();
             if worker_eligible {
                 let needs_snapshot = entry.plan.access.reads_world;
+                // RAW barrier: serial semantics требует, чтобы world-read
+                // после deferred self-write увидел уже применённую запись.
+                // Обратный порядок (read -> write) безопасно делит snapshot.
+                if needs_snapshot
+                    && local_batch
+                        .iter()
+                        .any(|job| job.entry.plan.worker_deferred_self_write())
+                {
+                    self.play_bg_flush_local_batch(&mut local_batch);
+                }
                 local_batch.push(BgLocalJob {
                     entry,
                     entity,
