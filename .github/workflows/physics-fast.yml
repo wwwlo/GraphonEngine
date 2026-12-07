@@ -23,3 +23,15 @@ jobs:
         run: cargo test --locked -p graphon_jolt -p graphon_physics --lib
       - name: Physics compilation checks
         run: cargo check --locked -p graphon_jolt -p graphon_physics
+      - name: Physics performance smoke benchmark
+        run: |
+          cargo run --locked --release -p graphon_jolt --example bench -- --json > physics-perf.jsonl
+          cat physics-perf.jsonl
+      - name: Upload physics benchmark measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: physics-perf-${{ github.run_id }}
+          path: physics-perf.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
