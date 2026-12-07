@@ -41,6 +41,7 @@ pub(crate) mod shadow_denoiser;
 mod shadow_denoiser_spatial;
 mod shadow_local;
 mod shadow_penumbra;
+mod shadow_tiles;
 use bgl_specs::*;
 
 pub(crate) mod decal_graph;

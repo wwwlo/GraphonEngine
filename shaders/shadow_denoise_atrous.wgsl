@@ -13,6 +13,7 @@ struct FilterParams {
 @group(1) @binding(2) var output: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(3) var<uniform> params: FilterParams;
 @group(1) @binding(4) var penumbra_guide: texture_2d<f32>;
+@group(1) @binding(5) var<storage, read> active_tiles: array<vec4u>;
 
 const KERNEL: array<f32, 5> = array<f32, 5>(1.0, 4.0, 6.0, 4.0, 1.0);
 
@@ -30,8 +31,7 @@ fn uv(p: vec2i, dims: vec2i) -> vec2f {
     return (receiver + 0.5) / full;
 }
 
-@compute @workgroup_size(8, 8)
-fn cs_atrous(@builtin(global_invocation_id) gid: vec3u) {
+fn filter_pixel(gid: vec3u) {
     let dims = vec2i(textureDimensions(guides));
     if any(gid.xy >= vec2u(dims)) { return; }
     let p = vec2i(gid.xy);
@@ -98,4 +98,23 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3u) {
         max(sum_variance / (total * total), 0.0),
         0.0, 0.0,
     ));
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_atrous(@builtin(global_invocation_id) gid: vec3u) {
+    filter_pixel(gid);
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_copy(@builtin(global_invocation_id) gid: vec3u) {
+    if any(gid.xy >= textureDimensions(guides)) { return; }
+    let p = vec2i(gid.xy);
+    textureStore(output, p, vec4f(signal(p, textureLoad(guides, p, 0)), 0.0, 0.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_sparse(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) lane: vec3u) {
+    let index = group.x + group.y * 256u;
+    if index >= active_tiles[0].x { return; }
+    filter_pixel(active_tiles[index + 1u].xyz * vec3u(8u, 8u, 1u) + lane);
 }

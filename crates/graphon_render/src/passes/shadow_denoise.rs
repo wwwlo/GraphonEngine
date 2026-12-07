@@ -9,6 +9,10 @@ pub(crate) fn run(ctx: &mut FrameContext) -> bool {
     let frame = ctx.resources.frame_group_compute();
     let stamp = ctx.gpu_stamp_compute("shadow VGSF temporal / variance");
     denoiser.encode(ctx.encoder, frame, stamp);
+    if denoiser.iterations() > 0 && denoiser.settings().adaptive_tiles {
+        let stamp = ctx.gpu_stamp_compute("shadow VGSF tile classify");
+        denoiser.classify(ctx.encoder, stamp);
+    }
     for iteration in 0..denoiser.iterations() {
         let stamp = ctx.gpu_stamp_compute(format!("shadow VGSF atrous {}", iteration + 1));
         denoiser.filter(ctx.encoder, frame, iteration, stamp);

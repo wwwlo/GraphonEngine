@@ -219,6 +219,7 @@ impl ShadowDenoiserResources {
             input.size,
             settings,
             &moment_views,
+            &moments.each_ref().map(super::shadow_tiles::array_view),
             &guide_views,
             input.penumbra,
         );
@@ -432,6 +433,10 @@ impl ShadowDenoiser {
         pass.dispatch_workgroups(width.div_ceil(WORKGROUP), height.div_ceil(WORKGROUP), 1);
     }
 
+    pub(crate) fn classify(&self, encoder: &mut CommandEncoder, stamp: Option<ComputePassTimestampWrites<'_>>) {
+        self.resources.spatial.classify(encoder, self.history.current, stamp);
+    }
+
     pub(crate) fn iterations(&self) -> usize {
         self.resources.spatial.iterations()
     }
@@ -470,6 +475,7 @@ impl ShadowDenoiser {
             ),
             "shadow_guide" => (&self.resources.guides[self.history.current], GUIDE_FORMAT),
             "shadow_filtered" => return self.resources.spatial.readback_source(),
+            "shadow_tiles" => return self.resources.spatial.tile_source(),
             "shadow_penumbra" => return Some(self.penumbra.as_ref()?.readback_source()),
             _ => return None,
         };

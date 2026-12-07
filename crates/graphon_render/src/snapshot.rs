@@ -452,6 +452,7 @@ pub struct ShadowDenoiserSettings {
     pub local_source_radius: f32,
     pub local_shadows: bool,
     pub contact_shadows: bool,
+    pub adaptive_tiles: bool,
 }
 
 impl Default for ShadowDenoiserSettings {
@@ -468,6 +469,7 @@ impl Default for ShadowDenoiserSettings {
             local_source_radius: 0.05,
             local_shadows: true,
             contact_shadows: true,
+            adaptive_tiles: true,
         }
     }
 }

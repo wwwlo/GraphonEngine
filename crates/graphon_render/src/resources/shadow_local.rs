@@ -325,6 +325,10 @@ impl LocalShadows {
             channel
                 .denoiser
                 .encode(ctx.encoder, r.frame_group_compute(), stamp);
+            if channel.denoiser.iterations() > 0 && channel.denoiser.settings().adaptive_tiles {
+                let stamp = ctx.gpu_stamp_compute(format!("local VGSF tile classify {slot}"));
+                channel.denoiser.classify(ctx.encoder, stamp);
+            }
             for iteration in 0..channel.denoiser.iterations() {
                 let stamp =
                     ctx.gpu_stamp_compute(format!("local VGSF atrous {slot}/{}", iteration + 1));
