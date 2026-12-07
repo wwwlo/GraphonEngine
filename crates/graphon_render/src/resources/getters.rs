@@ -314,6 +314,35 @@ impl FrameResources {
         }
     }
 
+    pub(crate) fn material_pass_camera_offset(&self, draw: &MaterialPassDraw) -> u32 {
+        match (self.frame_two_phase, draw.camera_slot) {
+            (true, Some(slot)) => ((cull_camera_graph_list_base(self.frame_mesh_count, false)
+                + u64::from(slot) * GRAPH_SLOT_ENTRIES)
+                * 4) as u32,
+            _ => draw.byte_offset,
+        }
+    }
+
+    pub(crate) fn draw_material_pass<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        draw: &MaterialPassDraw,
+    ) {
+        if self.frame_two_phase {
+            if let Some(slot) = draw.camera_slot {
+                let at = cull_camera_graph_args_base(self.frame_mesh_count, false)
+                    + u64::from(slot) * CULL_ARGS_STRIDE;
+                pass.draw_indexed_indirect(&self.cull_buffer, at * 4);
+                return;
+            }
+        }
+        pass.draw_indexed(
+            draw.first_index..draw.first_index + draw.index_count,
+            0,
+            0..draw.count,
+        );
+    }
+
     /// Byte offset of GPU-generated late dispatch (x,y,z).
     pub fn late_cull_dispatch_offset(&self) -> u64 {
         (cull_phase_words_base(self.frame_mesh_count) + 4) * 4
