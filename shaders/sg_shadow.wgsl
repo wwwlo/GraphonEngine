@@ -170,11 +170,13 @@ fn sg_shadow_cutout(in: VsOutSgShadow, ff: bool) {
                 // пространству + золотая фаза по кадрам (shadow_time.y) —
                 // как у fs_shadow: высокочастотные остатки, низкочастотных
                 // пятен нет.
-                let bn = textureSampleLevel(blue_noise, material_sampler, in.pos.xy / 64.0, 0.0).r;
-                var r = fract(bn + fract(shadow_time.y * 0.61803398875));
+                var r: f32;
                 if shadow_time.z > 0.5 {
                     let cell = dither_screen_cell(vec2i(in.pos.xy), 0u);
                     r = dither_texture_threshold(blue_noise, cell, u32(shadow_time.y));
+                } else {
+                    let bn = textureSampleLevel(blue_noise, material_sampler, in.pos.xy / 64.0, 0.0).r;
+                    r = fract(bn + fract(shadow_time.y * 0.61803398875));
                 }
                 if (r > eff) {
                     discard;

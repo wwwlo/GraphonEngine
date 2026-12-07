@@ -461,3 +461,8 @@ This stage only changes binary coverage generation. Object-space motion
 locking, layered coverage buffers, camera resolve and strict final-frame
 history are not implemented here. The opt-in mode can flicker without
 subsequent reconstruction. Final output quantization dithering is unchanged.
+
+GPU coverage smoke: set `GRAPHON_COMPLEMENTARY_ALPHA_SMOKE=1` and run
+`cargo run -p graphon_app --bin hashed_alpha_smoke`. It reads the raw
+hashed material mask for six static frames per render path, checking
+alternating coverage, phase repeatability and depth-prepass parity.

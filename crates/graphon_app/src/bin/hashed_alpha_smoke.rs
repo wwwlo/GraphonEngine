@@ -104,6 +104,57 @@ fn snapshot_rgba(
     out
 }
 
+fn read_hashed_coverage(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &Renderer,
+) -> Vec<bool> {
+    let (texture, format, (width, height)) = renderer
+        .readback_source("material mask")
+        .expect("hashed coverage source");
+    assert_eq!(format, wgpu::TextureFormat::R32Uint);
+    assert_eq!((width, height), (WIDTH, HEIGHT));
+    let row = (width * 4).div_ceil(256) * 256;
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("complementary coverage readback"),
+        size: u64::from(row) * u64::from(height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        tx.send(r).expect("coverage receiver");
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("coverage poll");
+    rx.recv().expect("map callback").expect("coverage map");
+    let mapped = readback.slice(..).get_mapped_range().expect("coverage data");
+    mapped
+        .chunks_exact(row as usize)
+        .flat_map(|line| line[..(width * 4) as usize].chunks_exact(4))
+        .map(|pixel| u32::from_le_bytes(pixel.try_into().unwrap()) & 0x4000_0000 != 0)
+        .collect()
+}
+
 fn save_png(path: &Path, rgba: &[u8]) {
     use png::Encoder;
     let file = std::fs::File::create(path).expect("png create");
@@ -463,6 +514,51 @@ fn main() {
         view_formats: &[],
     });
     let view = target.create_view(&Default::default());
+
+    if std::env::var("GRAPHON_COMPLEMENTARY_ALPHA_SMOKE").as_deref() == Ok("1") {
+        world.shadows.denoiser.complementary_alpha = true;
+        world.taa_enabled = false;
+        world.dlaa_enabled = false;
+        pose(&mut world);
+        for forward in [false, true] {
+            set_leaf(&mut world, idx, leaf, true, cutoff, forward);
+            let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+            snapshot.render_scale = 1.0;
+            snapshot.reset_history = true;
+            snapshot.z_prepass_enabled = true;
+            let mut masks = Vec::new();
+            for frame in 0..6 {
+                if frame == 4 {
+                    snapshot.z_prepass_enabled = false;
+                }
+                queue.submit([renderer.render(
+                    &device,
+                    &queue,
+                    &snapshot,
+                    &view,
+                    (WIDTH, HEIGHT),
+                    false,
+                )]);
+                masks.push(read_hashed_coverage(&device, &queue, &renderer));
+            }
+            assert_eq!(masks[0], masks[2], "phase A repeats");
+            assert_eq!(masks[1], masks[3], "phase B repeats");
+            assert_eq!(masks[0], masks[4], "phase A prepass parity");
+            assert_eq!(masks[1], masks[5], "phase B prepass parity");
+            let changed = masks[0]
+                .iter()
+                .zip(&masks[1])
+                .filter(|(a, b)| a != b)
+                .count();
+            let covered_a = masks[0].iter().filter(|&&v| v).count();
+            let covered_b = masks[1].iter().filter(|&&v| v).count();
+            assert!(changed > 100 && covered_a > 100 && covered_b > 100);
+            println!(
+                "Complementary alpha forward={forward}: {changed} phase flips, {covered_a}/{covered_b} covered; repeat/prepass parity OK"
+            );
+        }
+        return;
+    }
 
     // (а) серия с неподвижной камерой: прогрев TAA (холодная история не
     // мерцание сцены — пропускаем первые кадры), затем межкадровая дельта.

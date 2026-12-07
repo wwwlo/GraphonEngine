@@ -638,7 +638,7 @@ impl Renderer {
                 } else {
                     &[]
                 };
-            let mirror_uniform = super::frame_data::build_frame_uniform(
+            let mut mirror_uniform = super::frame_data::build_frame_uniform(
                 snapshot,
                 mirror_csm,
                 num_lights,
@@ -651,7 +651,7 @@ impl Renderer {
                 size,
                 false,
                 false,
-                self.frame_index,
+                0,
                 true,
                 false,
                 false,
@@ -661,6 +661,10 @@ impl Renderer {
                 false,
                 Some(&mcam),
             );
+            // Only coverage follows the main frame; capture RNG keeps its
+            // original fixed seed for the legacy and opt-in modes.
+            mirror_uniform[(crate::resources::FRAME_BASE_UNIFORM_SIZE / 4) as usize] =
+                (self.frame_index & 1) as f32;
             uploads.write_buffer(
                 &self.resources.planar_frame_buffer,
                 0,
@@ -798,7 +802,7 @@ impl Renderer {
                 let far = snapshot.camera.far.max(10.0);
                 for face in 0..6 {
                     let cam = super::frame_data::probe_face_camera(probe.position, face, far);
-                    let u = super::frame_data::build_frame_uniform(
+                    let mut u = super::frame_data::build_frame_uniform(
                         snapshot,
                         &[],
                         num_lights,
@@ -817,7 +821,7 @@ impl Renderer {
                         ),
                         false,
                         false,
-                        self.frame_index,
+                        0,
                         false,
                         false,
                         false,
@@ -827,6 +831,8 @@ impl Renderer {
                         false,
                         Some(&cam),
                     );
+                    u[(crate::resources::FRAME_BASE_UNIFORM_SIZE / 4) as usize] =
+                        (self.frame_index & 1) as f32;
                     uploads.write_buffer(
                         &self.resources.probe_frame_buffers[face],
                         0,
