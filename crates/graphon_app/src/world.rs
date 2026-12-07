@@ -1464,6 +1464,8 @@ pub struct World {
     pub behavior_parallel_jobs: usize,
     pub behavior_parallel_batches: usize,
     pub behavior_serial_jobs: usize,
+    pub behavior_parallel_wall_ms: f32,
+    pub behavior_serial_wall_ms: f32,
     /// grounded последнего шага персонажа (bg_move_character пишет,
     /// character_grounded отвечает IsGrounded-нода behavior-графа).
     pub(crate) bg_grounded: std::collections::HashMap<u64, bool>,
