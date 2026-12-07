@@ -125,7 +125,10 @@ pub fn cull_list_base(mesh_count: u64) -> u64 {
 /// Upper bound for all three regions together. Each live instance belongs
 /// to at most one bucket; only nonempty buckets consume alignment padding.
 pub fn cull_compact_words(mesh_count: u64) -> u64 {
-    let count = MAX_INSTANCES as u64;
+    // Two-Phase GPU LOD may move any live instance to any baked LOD of its
+    // mesh. Capacity planning therefore reserves the per-mesh membership
+    // upper bound for every LOD; a live instance still occupies only one list.
+    let count = MAX_INSTANCES as u64 * CULL_LOD_MAX;
     let buckets = (mesh_count * CULL_LOD_MAX * 3).min(count);
     (count + buckets * (UNIFORM_SLOT_BYTES / 4 - 1)).next_multiple_of(UNIFORM_SLOT_BYTES / 4)
 }
@@ -134,7 +137,10 @@ pub fn cull_compact_words(mesh_count: u64) -> u64 {
 /// harmless zero-count offset. Offsets are words, counts are instances.
 pub fn cull_compact_ranges(mesh_count: u64, counts: &[u32]) -> Vec<u32> {
     assert_eq!(counts.len() as u64, mesh_count * CULL_LOD_MAX * 3);
-    assert!(counts.iter().map(|&n| u64::from(n)).sum::<u64>() <= MAX_INSTANCES as u64);
+    assert!(
+        counts.iter().map(|&n| u64::from(n)).sum::<u64>()
+            <= MAX_INSTANCES as u64 * CULL_LOD_MAX
+    );
     let base = cull_list_base(mesh_count);
     let mut next = base;
     let offsets = counts
