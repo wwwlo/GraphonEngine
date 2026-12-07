@@ -487,9 +487,14 @@ fn batch_chunk_size(job_count: usize, workers: usize) -> usize {
 }
 
 fn batch_shared_chunk_size(job_count: usize, workers: usize) -> usize {
-    let target_chunks = workers
-        .saturating_mul(BATCH_SHARED_CHUNKS_PER_WORKER)
-        .max(1);
+    // Large balanced batches benefit from more opportunities to rebalance
+    // worker timings; shorter batches minimize synchronization overhead.
+    let per_worker = if job_count > 8192 {
+        BATCH_CHUNKS_PER_WORKER
+    } else {
+        BATCH_SHARED_CHUNKS_PER_WORKER
+    };
+    let target_chunks = workers.saturating_mul(per_worker).max(1);
     job_count.div_ceil(target_chunks).max(1)
 }
 
@@ -885,6 +890,7 @@ mod tests {
         assert_eq!(batch_shared_chunk_size(16, 4), 2);
         assert_eq!(batch_shared_chunk_size(1000, 4), 125);
         assert_eq!(batch_shared_chunk_size(1000, 1), 500);
+        assert_eq!(batch_shared_chunk_size(16_384, 4), 1024);
     }
 
     #[test]
