@@ -342,6 +342,9 @@ type BatchWork = Box<dyn FnOnce() + Send + 'static>;
 
 #[derive(Default)]
 struct BatchQueueState {
+    // Shared FIFO is protected by the same mutex used for wake/sleep.
+    // The balanced fast path needs just one lock and no atomic RMW.
+    injector: VecDeque<BatchWork>,
     shutdown: bool,
     next_queue: usize,
 }
@@ -357,8 +360,6 @@ struct WorkerDeque {
 /// while holding the relevant queue mutex, so no task can be claimed before
 /// the count is published (or counted twice).
 struct BatchShared {
-    injector: Mutex<VecDeque<BatchWork>>,
-    injected: AtomicUsize,
     queues: Vec<WorkerDeque>,
     state: Mutex<BatchQueueState>,
     pending: AtomicUsize,
@@ -369,8 +370,6 @@ struct BatchShared {
 impl BatchShared {
     fn new(worker_count: usize) -> Self {
         Self {
-            injector: Mutex::new(VecDeque::new()),
-            injected: AtomicUsize::new(0),
             queues: (0..worker_count).map(|_| WorkerDeque::default()).collect(),
             state: Mutex::new(BatchQueueState::default()),
             pending: AtomicUsize::new(0),
@@ -380,14 +379,11 @@ impl BatchShared {
     }
 
     fn pop_task(&self, worker: usize) -> Option<BatchWork> {
-        // Avoid locking an empty injector or empty victim deques.
-        if self.injected.load(Ordering::Acquire) != 0 {
-            let mut queue = self.injector.lock().unwrap();
-            if let Some(task) = queue.pop_front() {
-                self.injected.fetch_sub(1, Ordering::Release);
-                self.pending.fetch_sub(1, Ordering::Release);
-                return Some(task);
-            }
+        // Same pop path as the original central chunk executor: one mutex
+        // covers the FIFO and its condition variable. No atomic counters
+        // needed for shared batches.
+        if let Some(task) = self.state.lock().unwrap().injector.pop_front() {
+            return Some(task);
         }
         let own = &self.queues[worker];
         if own.queued.load(Ordering::Acquire) != 0 {
@@ -440,13 +436,9 @@ impl BatchShared {
                 self.pending.fetch_add(size, Ordering::Release);
             }
         } else {
-            // Single lock for the entire batch, matching the prior global
-            // chunk queue's cheap submission path.
-            let size = jobs.len();
-            let mut queue = self.injector.lock().unwrap();
-            queue.extend(jobs);
-            self.injected.fetch_add(size, Ordering::Release);
-            self.pending.fetch_add(size, Ordering::Release);
+            // Already holding state: append the entire batch without another
+            // lock or per-chunk atomic bookkeeping.
+            state.injector.extend(jobs);
         }
         self.wake.notify_all();
         true
@@ -645,8 +637,7 @@ impl Drop for BatchExecutor {
         {
             let mut state = self.shared.state.lock().unwrap();
             state.shutdown = true;
-            self.shared.injector.lock().unwrap().clear();
-            self.shared.injected.store(0, Ordering::Release);
+            state.injector.clear();
             for queue in &self.shared.queues {
                 queue.tasks.lock().unwrap().clear();
                 queue.queued.store(0, Ordering::Release);
@@ -669,7 +660,10 @@ fn batch_worker_loop(shared: Arc<BatchShared>, index: usize) {
         // Submission holds state while publishing and notifying; the wait
         // predicate cannot miss a concurrent wake-up.
         let mut state = shared.state.lock().unwrap();
-        while !state.shutdown && shared.pending.load(Ordering::Acquire) == 0 {
+        while !state.shutdown
+            && state.injector.is_empty()
+            && shared.pending.load(Ordering::Acquire) == 0
+        {
             state = shared.wake.wait(state).unwrap();
         }
         if state.shutdown {
@@ -909,7 +903,7 @@ mod tests {
         }
         assert!(!executor.shared.prefer_stealing.load(Ordering::Relaxed));
         assert_eq!(executor.shared.pending.load(Ordering::Acquire), 0);
-        assert_eq!(executor.shared.injected.load(Ordering::Acquire), 0);
+        assert!(executor.shared.state.lock().unwrap().injector.is_empty());
     }
 
     #[test]
