@@ -1579,6 +1579,52 @@ impl RaySceneCache {
         }
     }
 
+    /// Minimal cache key for the bounds-only arena. World transforms are
+    /// intentionally excluded: the bounds kernel applies the current Object.model
+    /// every frame without rebuilding local BLAS data.
+    pub(crate) fn occlusion_bounds_scene_key(
+        &self,
+        snapshot: &RenderSnapshot,
+        proxy_key: u64,
+    ) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        proxy_key.hash(&mut h);
+        std::env::var_os("GRAPHON_GPU_BVH").hash(&mut h);
+        snapshot.custom_params.layout.layout_hash().hash(&mut h);
+        for (index, inst) in snapshot
+            .instances
+            .iter()
+            .take(MAX_INSTANCES)
+            .enumerate()
+            .filter(|(_, inst)| inst.material.base_pass)
+        {
+            let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else {
+                continue;
+            };
+            let dynamic = asset.skin.is_some()
+                || asset.morphs.is_some()
+                || self.displacement.active.contains_key(&index)
+                || self.tess_specs.contains_key(&inst.mesh);
+            if !dynamic {
+                continue;
+            }
+            inst.mesh.hash(&mut h);
+            inst.object_id.hash(&mut h);
+            inst.lod_override.hash(&mut h);
+            asset.generation.hash(&mut h);
+            let key = self.instance_blas_key(asset, inst, index);
+            key.hash(&mut h);
+            if key.2.is_some() {
+                pose_generation(asset, inst, snapshot).hash(&mut h);
+            }
+            if let Some(active) = self.displacement.active.get(&index) {
+                active.generation.hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
     pub(crate) fn tess_scene_key(
         &self,
         base_key: u64,
