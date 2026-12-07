@@ -17,6 +17,7 @@ impl FrameResources {
         env_spec: &TextureView,
         brdf_lut: &TextureView,
         blue_noise: &TextureView,
+        gi_stbn: &TextureView,
         sg_env: &TextureView,
         // Planar reflections (Etap 5): belaya 1x1 dlya ssao/sao/shadow_vis
         // zerkalnogo svetovogo nabora.
@@ -1241,6 +1242,7 @@ impl FrameResources {
             linear,
             probe_meta,
             probe_sh,
+            gi_stbn,
         );
         let gi_trace_b = Self::build_gi_trace_group(
             device,
@@ -1251,6 +1253,7 @@ impl FrameResources {
             linear,
             probe_meta,
             probe_sh,
+            gi_stbn,
         );
         fn gi_apply_entries<'a>(
             radiance: &'a TextureView,
@@ -2410,6 +2413,7 @@ impl FrameResources {
         linear: &Sampler,
         probe_meta: &Buffer,
         probe_sh: &Buffer,
+        gi_stbn: &TextureView,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("gi trace group"),
@@ -2448,6 +2452,10 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 11,
                     resource: probe_sh.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 12,
+                    resource: BindingResource::TextureView(gi_stbn),
                 },
             ],
         })

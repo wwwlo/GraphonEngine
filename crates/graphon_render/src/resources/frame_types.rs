@@ -895,6 +895,10 @@ pub struct FrameResources {
     pub(crate) blue_noise_view: TextureView,
     /// Ленивая заливка тайла (у new нет queue — грузится первым prepare).
     pub(crate) blue_noise_uploaded: bool,
+    /// Dedicated per-GI-texel RG8 spatiotemporal sequence, 128x128x64.
+    pub(crate) gi_stbn_tex: Texture,
+    pub(crate) gi_stbn_view: TextureView,
+    pub(crate) gi_stbn_uploaded: bool,
     pub(crate) sg_env_keys: [u64; crate::textures::SG_ENV_LAYERS],
     /// Ленивое зануление массива при первом ensure_sg_envs (new() без queue,
     /// а неинициализированная память GPU — мусор в незапечённых слоях).

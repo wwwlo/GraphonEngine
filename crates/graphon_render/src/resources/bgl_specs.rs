@@ -1948,6 +1948,16 @@ pub(super) fn bgl_gi_trace_entries() -> Vec<BindGroupLayoutEntry> {
         // gi_trace сэмплит объём по world-позиции (см. probes.wgsl).
         uniform_ro_entry(10),
         storage_ro_entry(11),
+        BindGroupLayoutEntry {
+            binding: 12, // GI-only spatiotemporal RG8 blue-noise array
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        },
     ]
 }
 /// `bgl sg screen indirect` — поздний custom-indirect проход (стадия

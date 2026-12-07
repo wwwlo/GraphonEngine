@@ -355,6 +355,7 @@ impl FrameResources {
             &self.linear_sampler,
             &self.probe_meta_buffer,
             &self.probe_sh_buffer,
+            &self.gi_stbn_view,
         );
         self.groups.gi_trace_b = Self::build_gi_trace_group(
             device,
@@ -365,6 +366,7 @@ impl FrameResources {
             &self.linear_sampler,
             &self.probe_meta_buffer,
             &self.probe_sh_buffer,
+            &self.gi_stbn_view,
         );
         let (light_a, light_b) = Self::build_light_pair(
             device,
@@ -1162,6 +1164,7 @@ impl FrameResources {
             &self.env_spec_view,
             &self.brdf_lut_view,
             &self.blue_noise_view,
+            &self.gi_stbn_view,
             &self.fog_noise_view,
             &self.fog_heightmap_view,
             &self.planar_reflect_view,

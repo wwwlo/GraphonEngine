@@ -930,6 +930,25 @@ impl Renderer {
             );
             self.resources.blue_noise_uploaded = true;
         }
+        // GI STBN is separate from complementary alpha dithering.
+        // 128 texels * 2 bytes = 256 bytes/row (wgpu copy pitch aligned).
+        if !self.resources.gi_stbn_uploaded {
+            queue.write_texture(
+                self.resources.gi_stbn_tex.as_image_copy(),
+                crate::resources::blue_noise::cached_gi_stbn_atlas(),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some((crate::resources::blue_noise::GI_STBN_SIZE * 2) as u32),
+                    rows_per_image: Some(crate::resources::blue_noise::GI_STBN_SIZE as u32),
+                },
+                wgpu::Extent3d {
+                    width: crate::resources::blue_noise::GI_STBN_SIZE as u32,
+                    height: crate::resources::blue_noise::GI_STBN_SIZE as u32,
+                    depth_or_array_layers: crate::resources::blue_noise::GI_STBN_FRAMES as u32,
+                },
+            );
+            self.resources.gi_stbn_uploaded = true;
+        }
         // Время для дизера среза альфы fs_shadow/fs_sg_shadow: y — индекс
         // кадра (& 1023, точность f32 в золотой фазе не деградирует), фаза
         // золотого сечения сдвигает blue-noise маску покадрово — теневой

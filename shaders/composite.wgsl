@@ -381,9 +381,14 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
     } else if (mode == 11) {
         // gi (GI): SSRTGI-иррадианс (¼-res HDR) через ACES.
         color = tonemap_aces(textureSampleLevel(gi_tex, linear_sampler, in.uv, 0).rgb * exposure);
-    } else if (mode == 12 || mode == 13 || mode == 14 || mode == 43 || (mode >=62 && mode<=66)) {
-        // gi_hits / gi_rays / gi_scene / gi_proxy (GI): готовые viz-цвета из
-        // gi_trace (пишутся прямо в ¼-буфер).
+    } else if (mode == 13) {
+        // gi_rays: preserve one ray direction per GI texel. Linear filtering
+        // invents interpolated directions and exaggerates colored streaks.
+        let dims = vec2i(textureDimensions(gi_tex));
+        let pixel = clamp(vec2i(in.uv * vec2f(dims)), vec2i(0), dims - vec2i(1));
+        color = textureLoad(gi_tex, pixel, 0).rgb;
+    } else if (mode == 12 || mode == 14 || mode == 43 || (mode >=62 && mode<=66)) {
+        // gi_hits / gi_scene / gi_proxy: diagnostic colors from GI trace.
         color = textureSampleLevel(gi_tex, linear_sampler, in.uv, 0).rgb;
     } else if (mode == 15 || mode == 16 || (mode >= 52 && mode <= 61)) {
         // gi_indirect / gi_raw (GI): вклад GI из gi_apply (полное разрешение).

@@ -96,9 +96,76 @@ pub(crate) fn packed_blue_noise_words() -> &'static [f32] {
     })
 }
 
+/// Independent GI sampling atlas. The spatial ranks come from the engine's
+/// void-and-cluster blue-noise tile; the temporal ranks follow a 64-step
+/// bit-reversed (farthest-point) schedule. This separable construction preserves
+/// blue-noise spatial slices and low-discrepancy temporal tracks without
+/// introducing the world-space float-hash bands of the legacy GI sampler.
+/// RG8: r = radial variate, g = azimuth variate; the atlas is independent
+/// of the alpha-dither mode or whether post-process dithering is enabled.
+pub(crate) const GI_STBN_SIZE: usize = 128;
+pub(crate) const GI_STBN_FRAMES: usize = 64;
+
+pub(crate) fn cached_gi_stbn_atlas() -> &'static [u8] {
+    static ATLAS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    ATLAS.get_or_init(|| {
+        let spatial = cached_blue_noise_tile();
+        let mut pixels = vec![0u8; GI_STBN_SIZE * GI_STBN_SIZE * GI_STBN_FRAMES * 2];
+        for frame in 0..GI_STBN_FRAMES {
+            // 6-bit reversal distributes consecutive frames across the
+            // sampling interval before revisiting nearby temporal strata.
+            let temporal_r = (frame as u8).reverse_bits() >> 2;
+            let temporal_g = (((frame * 37) & 63) as u8).reverse_bits() >> 2;
+            for y in 0..GI_STBN_SIZE {
+                for x in 0..GI_STBN_SIZE {
+                    // Scramble the four 64x64 quadrants through isometries,
+                    // retaining the original void-and-cluster rank spectrum.
+                    let quadrant = (x / BLUE_NOISE_TILE) + 2 * (y / BLUE_NOISE_TILE);
+                    let sx = x % BLUE_NOISE_TILE;
+                    let sy = y % BLUE_NOISE_TILE;
+                    let (rx, ry) = if (quadrant & 1) != 0 {
+                        (sy, BLUE_NOISE_TILE - 1 - sx)
+                    } else {
+                        (sx, sy)
+                    };
+                    let r = spatial[((ry + quadrant * 11) & 63) * 64
+                        + ((rx + quadrant * 17) & 63)];
+                    // A distinct spatial phase and axis swap decorrelate
+                    // azimuth from radial samples without a world-space hash.
+                    let g = spatial[((rx + 29 + quadrant * 7) & 63) * 64
+                        + ((ry + 13 + quadrant * 19) & 63)];
+                    let i = ((frame * GI_STBN_SIZE + y) * GI_STBN_SIZE + x) * 2;
+                    pixels[i] = r.wrapping_add(temporal_r * 4);
+                    pixels[i + 1] = g.wrapping_add(temporal_g * 4);
+                }
+            }
+        }
+        pixels
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gi_stbn_has_independent_spatial_and_temporal_samples() {
+        let atlas = cached_gi_stbn_atlas();
+        assert_eq!(atlas.len(), GI_STBN_SIZE * GI_STBN_SIZE * GI_STBN_FRAMES * 2);
+        // Every pixel visits 64 distinct temporal strata in each channel.
+        for &(x, y) in &[(0, 0), (12, 31), (63, 63), (64, 64), (127, 127)] {
+            for channel in 0..2 {
+                let mut unique = [false; 256];
+                for frame in 0..GI_STBN_FRAMES {
+                    let i = ((frame * GI_STBN_SIZE + y) * GI_STBN_SIZE + x) * 2 + channel;
+                    unique[atlas[i] as usize] = true;
+                }
+                assert_eq!(unique.iter().filter(|&&v| v).count(), GI_STBN_FRAMES);
+            }
+        }
+        // Both components must be genuinely different rather than RG copies.
+        assert!((0..256).any(|p| atlas[2 * p] != atlas[2 * p + 1]));
+    }
 
     /// Детерминизм: два прогона дают байт-в-байт один тайл (генерация на
     /// старте кадра обязана быть воспроизводимой — иначе тени «плывут»

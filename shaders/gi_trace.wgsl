@@ -10,8 +10,9 @@
 // далее процедурное небо в полную силу градиента (без диска солнца: 24×-пик
 // даёт светлячки при 1 сэмпле; диск солнца в GI не нужен — прямое солнце
 // уже в LightBuffer).
-// Зерно шума привязано к МИРУ (экранный pix заставлял шум ползти по
-// поверхности при движении камеры), фаза вращается золотым углом — дожимает TAA.
+// Направления GI выбираются из отдельного spatiotemporal blue-noise
+// атласа RG8 128x128x64 по GI-текселю и frame index; TAA/SH temporal
+// усредняют выборки без пространственных полос float-хэша.
 //
 // Расширенный дебаг (mode 12–14 пишут визуализацию прямо в ¼-таргет, composite
 // показывает как есть; 15/16 пишет gi_apply на полном кадре):
@@ -42,6 +43,7 @@
 // Временнóй накопитель SSRTGI: копия gi прошлого кадра (после пасса её
 // обновляет copy gi → gi_hist), rgb = среднее, w = счётчик кадров.
 @group(1) @binding(4) var gi_hist: texture_2d<f32>;
+@group(1) @binding(12) var gi_stbn: texture_2d_array<f32>;
 // proxies (storage, read) объявлен в proxies.wgsl на group(1) binding(9).
 
 // === Настройка марша и радианса =============================================
@@ -175,26 +177,22 @@ fn march_screen(p_view: vec3f, dir_view: vec3f, max_distance: f32) -> TraceHit {
     return hit;
 }
 
-// Косинус-семплинг полусферы вокруг нормали. Зерно — от МИРОВОЙ позиции
-// (те же плоскости, что в SSAO), фаза вращается золотым углом со временем —
-// TAA усредняет.
-fn hemisphere_random(p_view: vec3f) -> vec2f {
-    let world = (frame.inv_view * vec4f(p_view, 1.0)).xyz;
-    let u1 = hash12(vec2f(
-        dot(world, vec3f(0.9873, 0.1618, 0.5492)),
-        dot(world, vec3f(0.3998, 0.8341, 0.2743)),
-    ) + vec2f(frame.params.x * 7.0, -frame.params.x * 13.0));
-    let u2 = hash12(vec2f(
-        dot(world, vec3f(0.3998, 0.8341, 0.2743)),
-        dot(world, vec3f(0.9873, 0.1618, 0.5492)),
-    ) + vec2f(frame.params.x * 3.0, frame.params.x * 5.0));
-    return vec2f(u1, u2);
+// GI spatiotemporal blue-noise samples: integer GI texel, 64-frame
+// sequence. Sampling the atlas directly avoids world-space float hash
+// gradients and the extra time-based phase rotation (which were correlated).
+fn hemisphere_random(pixel: vec2u) -> vec2f {
+    let cell = vec2i(pixel & vec2u(127u));
+    let layer = i32(u32(frame.shadows.y) & 63u);
+    let encoded = textureLoad(gi_stbn, cell, layer, 0).rg;
+    // UNORM8 represents k/255. Sample bin centers (k+0.5)/256 so
+    // neither endpoint is reached, keeping cosine/PDF evaluations finite.
+    return (round(encoded * 255.0) + vec2f(0.5)) / 256.0;
 }
 
-fn hemisphere_direction(n_world: vec3f, p_view: vec3f) -> vec3f {
-    let u = hemisphere_random(p_view);
+fn hemisphere_direction(n_world: vec3f, pixel: vec2u) -> vec3f {
+    let u = hemisphere_random(pixel);
     let r = sqrt(u.x);
-    let phi = 6.2831853 * u.y + 2.399963 * frame.params.x;
+    let phi = 6.2831853 * u.y;
     let up = select(vec3f(0.0, 0.0, 1.0), vec3f(1.0, 0.0, 0.0), abs(n_world.z) > 0.9);
     let tangent = normalize(cross(up, n_world));
     let bitangent = cross(n_world, tangent);
@@ -217,8 +215,7 @@ fn knee(color: vec3f) -> vec3f {
 }
 
 // Временнóе накопление (frame.gi_accum): инкрементальное среднее свежего
-// сэмпла с историей прошлых кадров. Направление луча вращается золотым
-// углом (hemisphere_direction) — каждый кадр даёт независимый 1-spp, и
+// сэмпла с историей прошлых кадров. STBN выбирает новый луч каждый кадр, и
 // среднее по статичной сцене сходится к чистому GI, разгружая TAA.
 // Ключ сброса на CPU (gi_accum.y): камера, сцена, режим GI, дебаг-вью.
 fn accumulate_gi(uv: vec2f, fresh: vec3f) -> vec4f {
@@ -389,7 +386,7 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
         return accumulate_gi(full_uv, out_probe);
     }
 
-    let dir = hemisphere_direction(n_world, p_view);
+    let dir = hemisphere_direction(n_world, vec2u(in.pos.xy));
     if mode == 13 { return vec4f(0.5 + 0.5 * dir, 0.0); }
     let ray = trace_gi_ray(p_view, n_world, dir);
     let hit = ray.hit;
@@ -491,7 +488,7 @@ fn fs_gi_trace_directional(in: VsOut) -> GiDirectionalTraceOut {
         return result;
     }
     let geometric = gi_geometric_normal(pixel, p_view, dims, shading);
-    let u = hemisphere_random(p_view);
+    let u = hemisphere_random(vec2u(in.pos.xy));
     let rays = u32(clamp(frame.normals.y, 1.0, 8.0));
     var sum: ShL1Irradiance;
     var rgb_sum = vec3f(0.0);
@@ -500,7 +497,7 @@ fn fs_gi_trace_directional(in: VsOut) -> GiDirectionalTraceOut {
         // Cranley-Patterson offsets: ray zero preserves the old sample,
         // other rays cover distinct points of the same mixture PDF.
         let random = fract(u + f32(ray) * vec2f(0.754877666, 0.569840296));
-        let sample = gi_sh_hemisphere(geometric, random.x, 6.2831853 * random.y + 2.399963 * frame.params.x);
+        let sample = gi_sh_hemisphere(geometric, random.x, 6.2831853 * random.y);
         if !(sample.pdf > 0.0 && all(abs(sample.direction) <= vec3f(1.01))) { continue; }
         let traced = trace_gi_ray(p_view, geometric, sample.direction);
         if !all(abs(traced.radiance) < vec3f(1.0e30)) { continue; }

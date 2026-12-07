@@ -195,6 +195,27 @@ impl FrameResources {
             view_formats: &[],
         });
         let blue_noise_view = blue_noise_tex.create_view(&TextureViewDescriptor::default());
+        // Dedicated RG8 2D-array for GI ray selection. Uploaded on first
+        // prepare, not tied to the alpha-dither setting or shadow sampler.
+        let gi_stbn_tex = device.create_texture(&TextureDescriptor {
+            label: Some("GI spatiotemporal blue noise RG8"),
+            size: Extent3d {
+                width: blue_noise::GI_STBN_SIZE as u32,
+                height: blue_noise::GI_STBN_SIZE as u32,
+                depth_or_array_layers: blue_noise::GI_STBN_FRAMES as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rg8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let gi_stbn_view = gi_stbn_tex.create_view(&TextureViewDescriptor {
+            label: Some("GI STBN array view"),
+            dimension: Some(TextureViewDimension::D2Array),
+            ..Default::default()
+        });
         // Спекулярный IBL (Этап 1 плана отражений): префильтрованная
         // кубмапа окружения (полная мип-цепочка; вью на каждый уровень —
         // storage-биндинг пасса бейка) + BRDF LUT. Содержимое — бейк
@@ -593,6 +614,7 @@ impl FrameResources {
             &env_spec_view,
             &brdf_lut_view,
             &blue_noise_view,
+            &gi_stbn_view,
             &sg_env_view,
             &planar_white_view,
             &planar_params_buffer,
@@ -1307,6 +1329,9 @@ impl FrameResources {
             blue_noise_tex,
             blue_noise_view,
             blue_noise_uploaded: false,
+            gi_stbn_tex,
+            gi_stbn_view,
+            gi_stbn_uploaded: false,
             sg_env_keys: [0; crate::textures::SG_ENV_LAYERS],
             sg_env_zeroed: false,
             sky_bake_tex: None,
