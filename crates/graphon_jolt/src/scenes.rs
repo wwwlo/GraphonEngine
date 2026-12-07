@@ -297,7 +297,12 @@ pub fn hull_stress(count: u32) -> PhysicsSystem {
     for i in 0..count {
         let x = (i % 16) as f32 * 1.15 - 8.0;
         let z = (i / 16) as f32 * 1.15 - 2.0;
-        dynamic(&mut sys, hull.clone(), Vec3::new(x, 2.0, z), 1000 + i as u64);
+        dynamic(
+            &mut sys,
+            hull.clone(),
+            Vec3::new(x, 2.0, z),
+            1000 + i as u64,
+        );
     }
     sys
 }
@@ -313,7 +318,9 @@ pub fn compound_stress(count: u32) -> PhysicsSystem {
         let mut leaves = Vec::new();
         for j in 0..4 {
             leaves.push(CompoundChild {
-                shape: Shape::Box { half: Vec3::splat(0.15) },
+                shape: Shape::Box {
+                    half: Vec3::splat(0.15),
+                },
                 rotation: Quat::IDENTITY,
                 translation: Vec3::new(j as f32 * 0.3 - 0.45, i as f32 * 0.01, 0.0),
             });
@@ -329,7 +336,9 @@ pub fn compound_stress(count: u32) -> PhysicsSystem {
         let z = (i / 12) as f32 * 2.0 - 2.0;
         dynamic(
             &mut sys,
-            Shape::Compound { children: children.clone() },
+            Shape::Compound {
+                children: children.clone(),
+            },
             Vec3::new(x, 2.0, z),
             2000 + i as u64,
         );
@@ -365,8 +374,10 @@ pub fn dynamic_mesh_stress(count: u32) -> PhysicsSystem {
         let x = (i % 8) as f32 * 2.0 - 7.0;
         let z = (i / 8) as f32 * 2.0 - 2.0;
         dynamic(
-            &mut sys, Shape::Mesh { mesh: mesh.clone() },
-            Vec3::new(x, 1.0, z), 3000 + i as u64,
+            &mut sys,
+            Shape::Mesh { mesh: mesh.clone() },
+            Vec3::new(x, 1.0, z),
+            3000 + i as u64,
         );
     }
     sys
@@ -379,7 +390,9 @@ pub fn joint_chain(links: u32) -> PhysicsSystem {
     let anchor = sys.add_body(BodySettings {
         position: Vec3::new(0.0, 5.0, 0.0),
         rotation: Quat::IDENTITY,
-        shape: Shape::Box { half: Vec3::splat(0.2) },
+        shape: Shape::Box {
+            half: Vec3::splat(0.2),
+        },
         motion_type: MotionType::Static,
         friction: 0.5,
         restitution: 0.0,
@@ -394,7 +407,9 @@ pub fn joint_chain(links: u32) -> PhysicsSystem {
         let pos = Vec3::new(0.0, 4.5 - i as f32 * 0.5, 0.0);
         let id = dynamic(
             &mut sys,
-            Shape::Box { half: Vec3::splat(0.2) },
+            Shape::Box {
+                half: Vec3::splat(0.2),
+            },
             pos,
             4001 + i as u64,
         );
@@ -424,9 +439,9 @@ impl CharacterCrowd {
         let dir = if (step / 360) % 2 == 0 { 1.0 } else { -1.0 };
         for pos in &mut self.positions {
             let desired = Vec3::new(dir * 0.06, -0.04, 0.0);
-            let result = self.sys.move_capsule_ex(
-                None, *pos, desired, 0.3, 0.6, DT, &self.settings,
-            );
+            let result =
+                self.sys
+                    .move_capsule_ex(None, *pos, desired, 0.3, 0.6, DT, &self.settings);
             *pos += result.delta;
         }
         self.sys.step_profile(DT)
@@ -443,7 +458,8 @@ pub fn character_crowd(count: u32) -> CharacterCrowd {
     let mut positions = Vec::new();
     for i in 0..count {
         positions.push(Vec3::new(
-            -9.0 - (i / 16) as f32 * 1.5, 0.9,
+            -9.0 - (i / 16) as f32 * 1.5,
+            0.9,
             (i % 16) as f32 * 0.65 - 4.8,
         ));
     }
@@ -589,8 +605,11 @@ mod stress_tests {
         for frame in 0..steps {
             source.step(DT);
             parallel.step(DT);
-            assert_eq!(source.state_hash(), parallel.state_hash(),
-                "stress ST/MT diverged at frame {frame}");
+            assert_eq!(
+                source.state_hash(),
+                parallel.state_hash(),
+                "stress ST/MT diverged at frame {frame}"
+            );
             assert!(source.body_count() > 0);
         }
     }

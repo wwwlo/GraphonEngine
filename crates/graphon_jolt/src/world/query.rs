@@ -88,7 +88,12 @@ impl Default for QueryFilter {
 
 impl QueryFilter {
     pub fn new(mask: u16, exclude: Option<BodyId>, include_sensors: bool) -> Self {
-        Self { mask, exclude, include_sensors, ..Self::default() }
+        Self {
+            mask,
+            exclude,
+            include_sensors,
+            ..Self::default()
+        }
     }
 
     pub fn dynamic_only(mut self) -> Self {
@@ -170,7 +175,10 @@ impl PhysicsSystem {
         include_sensors: bool,
     ) -> Vec<OverlapHit> {
         self.overlap_shape_filtered(
-            shape, position, rotation, QueryFilter::new(mask, exclude, include_sensors),
+            shape,
+            position,
+            rotation,
+            QueryFilter::new(mask, exclude, include_sensors),
         )
     }
 
@@ -417,7 +425,10 @@ impl PhysicsSystem {
         include_sensors: bool,
     ) -> Option<ShapeCastHit> {
         self.shape_cast_filtered(
-            moving, from, rotation, displacement,
+            moving,
+            from,
+            rotation,
+            displacement,
             QueryFilter::new(mask, exclude, include_sensors),
         )
     }
@@ -436,7 +447,10 @@ impl PhysicsSystem {
         mask: u16,
     ) -> Option<ShapeCastHit> {
         self.shape_cast_filtered(
-            moving, from, rotation, displacement,
+            moving,
+            from,
+            rotation,
+            displacement,
             QueryFilter::new(mask, exclude, false).dynamic_only(),
         )
     }
