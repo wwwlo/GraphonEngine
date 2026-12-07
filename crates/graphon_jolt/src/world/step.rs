@@ -2226,23 +2226,32 @@ impl PhysicsSystem {
         exclude: Option<BodyId>,
         mask: u16,
     ) -> Option<(BodyId, f32, Vec3)> {
+        self.cast_ray_filtered(
+            origin, dir, max_toi, QueryFilter::new(mask, exclude, false),
+        )
+    }
+
+    /// Обобщённый raycast с фильтром motion type, сенсоров, слоёв и
+    /// исключённого тела; старый API по умолчанию игнорирует сенсоры.
+    pub fn cast_ray_filtered(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max_toi: f32,
+        filter: QueryFilter,
+    ) -> Option<(BodyId, f32, Vec3)> {
+        if max_toi < 0.0 || !max_toi.is_finite()
+            || !origin.is_finite() || !dir.is_finite()
+            || dir.length_squared() < 1e-16
+        {
+            return None;
+        }
         let mut best: Option<(u32, f32, Vec3)> = None;
         let mut limit = max_toi;
         let dir_n = dir.normalize_or_zero();
         self.tree.ray_traverse(origin, dir_n, limit, |idx| {
-            if Some(BodyId(idx)) == exclude {
-                return true;
-            }
             let body = &self.bodies[idx as usize];
-            if !body.alive {
-                return true;
-            }
-            if (1u16 << body.collision_layer) & mask == 0 {
-                return true;
-            }
-            // Сенсоры невидимы для лучей (как в Jolt: trigger-объёмы не
-            // блокируют хитскан и клики геймплея).
-            if body.is_sensor {
+            if !filter.accepts(BodyId(idx), body) {
                 return true;
             }
             let inv = body.rotation.inverse();
