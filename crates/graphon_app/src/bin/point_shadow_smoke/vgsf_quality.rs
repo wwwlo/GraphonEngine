@@ -97,7 +97,7 @@ pub(super) fn run(world: &mut World, device: &wgpu::Device, queue: &wgpu::Queue,
             if i>=WARMUP {
                 times.push(start.elapsed().as_secs_f64()*1000.0);
                 for stage in &report.stages {
-                    for (label,ms) in &stage.pass_gpu_ms {
+                    for (label,ms) in stage.sub_passes.iter().zip(&stage.pass_gpu_ms) {
                         if label.contains("VGSF") && *ms>0.0 {
                             passes.entry(label.clone()).or_default().push(f64::from(*ms));
                         }

@@ -4,6 +4,11 @@ on:
   push:
     branches: [master]
   workflow_dispatch:
+    inputs:
+      vgsf_gpu:
+        description: Run VGSF on a configured physical Vulkan GPU runner
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,6 +41,16 @@ jobs:
         run: |
           .\scripts\validate_rt.ps1 -Cases cpu
 
+      - name: VGSF unit, graph and editor tests
+        run: |
+          cargo test --locked -p graphon_render --lib vgsf
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_render --lib shadow_denoiser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib ui_lang_section_visible_headless_both_variants
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib shadows_round_trip
+
       - name: Upload test logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -43,3 +58,17 @@ jobs:
           name: validation-logs
           path: artifacts/rt-validation/
           retention-days: 7
+
+  vgsf-gpu:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.vgsf_gpu }}
+    runs-on: [self-hosted, Windows, vgsf-gpu]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Physical GPU validation
+        run: .\scripts\validate_vgsf.ps1 -Hardware
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vgsf-gpu-logs
+          path: artifacts/vgsf-validation/
