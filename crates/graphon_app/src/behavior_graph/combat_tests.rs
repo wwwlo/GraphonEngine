@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 #[test]
 fn registry_core_plus_domain_count() {
-    // Ядро 123 (включая 7 physics) + домен app 53.
-    assert_eq!(bg_registry().all().count(), 176, "состав реестра app");
+    // Ядро 124 (включая 7 physics + PrePhysics) + домен app 53.
+    assert_eq!(bg_registry().all().count(), 177, "состав реестра app");
 }
 
 /// Компиляция на ПОЛНОМ реестре app (ядро + домен): боевые/навигационные

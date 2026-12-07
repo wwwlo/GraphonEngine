@@ -557,7 +557,7 @@ impl World {
         if self
             .play_bg
             .iter()
-            .any(|p| p.plan.schedule == crate::behavior_graph::BgSchedule::Fixed)
+            .any(|p| matches!(p.plan.schedule, crate::behavior_graph::BgSchedule::Fixed | crate::behavior_graph::BgSchedule::FixedPre))
         {
             let fixed = self.play_events[play_event_base..]
                 .iter()
@@ -693,7 +693,7 @@ impl World {
         let has_fixed = self
             .play_bg
             .iter()
-            .any(|p| p.plan.schedule == crate::behavior_graph::BgSchedule::Fixed);
+            .any(|p| matches!(p.plan.schedule, crate::behavior_graph::BgSchedule::Fixed | crate::behavior_graph::BgSchedule::FixedPre));
         while self.physics_accum >= FIXED {
             if has_fixed {
                 // Один id→local по инстансам за fixed-проход вместо
@@ -704,7 +704,7 @@ impl World {
                 let previous: Vec<(u64, Mat4)> = self
                     .play_bg
                     .iter()
-                    .filter(|p| p.plan.schedule == crate::behavior_graph::BgSchedule::Fixed)
+                    .filter(|p| matches!(p.plan.schedule, crate::behavior_graph::BgSchedule::Fixed | crate::behavior_graph::BgSchedule::FixedPre))
                     .filter_map(|p| {
                         locals
                             .get(&p.entity)
@@ -716,12 +716,29 @@ impl World {
                     .collect();
                 self.play_fixed_previous.extend(previous);
             }
+            // Один latched ввод и одна шина событий для обеих фаз.
+            // PrePhysics кладёт силы до solver, PostPhysics видит шаг после него.
+            let mut fixed_events = std::mem::take(&mut self.play_fixed_events);
+            let fixed_time = self.play_time_s - (self.physics_accum - FIXED);
+            let pre = self.play_fixed_bg_tick(
+                crate::behavior_graph::BgSchedule::FixedPre,
+                FIXED, fixed_time, &mut fixed_events,
+            );
+            if self.paused {
+                self.play_fixed_events.extend(fixed_events);
+                break;
+            }
             if let Some(phys) = self.play_physics.as_mut() {
                 phys.step(FIXED);
             }
             self.physics_accum -= FIXED;
-            let fixed_time = self.play_time_s - self.physics_accum;
-            self.play_fixed_bg_tick(FIXED, fixed_time);
+            let post = self.play_fixed_bg_tick(
+                crate::behavior_graph::BgSchedule::Fixed,
+                FIXED, fixed_time, &mut fixed_events,
+            );
+            if pre || post {
+                self.play_fixed_input_state.end_frame();
+            }
             if self.paused {
                 break;
             }
@@ -949,7 +966,7 @@ impl World {
         if self
             .play_bg
             .iter()
-            .any(|p| p.plan.schedule == crate::behavior_graph::BgSchedule::Fixed)
+            .any(|p| matches!(p.plan.schedule, crate::behavior_graph::BgSchedule::Fixed | crate::behavior_graph::BgSchedule::FixedPre))
         {
             self.play_fixed_events.push(event);
         }
@@ -1945,7 +1962,7 @@ impl World {
         self.play_fixed_previous = self
             .play_bg
             .iter()
-            .filter(|p| p.plan.schedule == crate::behavior_graph::BgSchedule::Fixed)
+            .filter(|p| matches!(p.plan.schedule, crate::behavior_graph::BgSchedule::Fixed | crate::behavior_graph::BgSchedule::FixedPre))
             .filter_map(|p| {
                 self.instances
                     .iter()
@@ -2058,27 +2075,22 @@ impl World {
 
     /// Один fixed-проход behavior-графов. Transient-ввод очищается только
     /// после фактического исполнения fixed-графа, а не в конце render frame.
-    fn play_fixed_bg_tick(&mut self, dt: f32, play_time: f32) {
-        if !self.playing {
-            return;
-        }
+    fn play_fixed_bg_tick(
+        &mut self,
+        schedule: crate::behavior_graph::BgSchedule,
+        dt: f32,
+        play_time: f32,
+        bg_events: &mut Vec<crate::behavior_graph::BgEvent>,
+    ) -> bool {
+        if !self.playing { return false; }
         let input = self.play_fixed_input_state.clone();
         let mut events = Vec::new();
-        let mut bg_events = std::mem::take(&mut self.play_fixed_events);
         self.behavior_fixed_active = true;
         let matched = self.play_bg_run_schedule(
-            crate::behavior_graph::BgSchedule::Fixed,
-            None,
-            dt,
-            play_time,
-            &input,
-            &mut events,
-            &mut bg_events,
+            schedule, None, dt, play_time, &input, &mut events, bg_events,
         );
         self.behavior_fixed_active = false;
-        if matched {
-            self.play_fixed_input_state.end_frame();
-        }
+        matched
     }
 
     #[allow(dead_code)]
@@ -2707,7 +2719,7 @@ impl World {
                         events.extend(fresh);
                     }
                 }
-                crate::behavior_graph::BgSchedule::Fixed => {
+                crate::behavior_graph::BgSchedule::Fixed | crate::behavior_graph::BgSchedule::FixedPre => {
                     // fixed-шина дренируется здесь; play_events намеренно
                     // остаются до следующего frame-тика.
                     if !self.play_fixed_events.is_empty() {

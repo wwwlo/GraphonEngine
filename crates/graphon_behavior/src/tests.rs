@@ -1397,6 +1397,27 @@ fn move_toward_vec3_limits_step_without_overshoot() {
 }
 
 #[test]
+fn prephysics_is_fixed_and_physics_nodes_are_serial() {
+    let pre = plan_of(vec![n(1, "on-pre-physics", 0.0, 0.0, &[])], vec![]);
+    assert_eq!(pre.schedule, BgSchedule::FixedPre);
+    let registry = crate::core_registry();
+    for kind in [
+        "physics-body-state", "physics-point-velocity", "physics-apply-force",
+        "physics-apply-torque", "physics-apply-impulse",
+        "physics-force-at-point", "physics-raycast"
+    ] {
+        let def = registry.get(kind).expect("physics def registered");
+        assert!(def.access().main_thread_only, "{kind} must not use a worker snapshot");
+    }
+    let mut mixed = BehaviorGraph::new("смешанный fixed");
+    mixed.nodes = vec![
+        n(1, "on-pre-physics", 0.0, 0.0, &[]),
+        n(2, "on-fixed-update", 200.0, 0.0, &[]),
+    ];
+    assert!(matches!(compile_core(&mixed), Err(BgError::MixedUpdateSchedule { .. })));
+}
+
+#[test]
 fn fixed_update_selects_schedule_and_rejects_mixed_updates() {
     let fixed = plan_of(vec![n(1, "on-fixed-update", 0.0, 0.0, &[])], vec![]);
     assert_eq!(fixed.schedule, BgSchedule::Fixed);

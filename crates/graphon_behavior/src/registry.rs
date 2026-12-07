@@ -39,6 +39,8 @@ pub enum BgSchedule {
     #[default]
     Frame,
     Fixed,
+    /// Поведение ДО интеграции фиксированного physics step.
+    FixedPre,
 }
 
 /// Категория вида узла (палитра редактора).

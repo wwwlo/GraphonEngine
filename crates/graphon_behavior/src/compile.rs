@@ -58,7 +58,7 @@ impl BehaviorGraph {
                     return Err(BgError::MixedUpdateSchedule { node: n.id });
                 }
                 if schedule == BgSchedule::Frame
-                    && node_schedule == BgSchedule::Fixed
+                    && node_schedule != BgSchedule::Frame
                     && self.nodes.iter().any(|other| {
                         other.id != n.id
                             && registry.get(&other.kind).and_then(|d| d.update_schedule())
@@ -87,7 +87,7 @@ impl BehaviorGraph {
             }
             node_defs.insert(n.id, def);
         }
-        if schedule == BgSchedule::Fixed && access.async_task {
+        if schedule != BgSchedule::Frame && access.async_task {
             let node = self
                 .nodes
                 .iter()

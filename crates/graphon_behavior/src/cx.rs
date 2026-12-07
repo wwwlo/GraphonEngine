@@ -56,7 +56,7 @@ impl<'a> ExecCx<'a> {
         {
             return;
         }
-        let submitted = if self.plan.schedule == crate::registry::BgSchedule::Fixed {
+        let submitted = if self.plan.schedule != crate::registry::BgSchedule::Frame {
             Err(BgAsyncError::Unavailable)
         } else {
             self.host.submit_async(work)

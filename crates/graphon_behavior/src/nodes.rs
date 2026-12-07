@@ -229,6 +229,23 @@ impl BgNodeDef for OnFixedUpdate {
     }
 }
 
+/// Контроллеры физических сил/колёс: Fixed до phys.step, без лагов шага.
+pub struct OnPrePhysics;
+impl BgNodeDef for OnPrePhysics {
+    fn access(&self) -> BgNodeAccess { BgNodeAccess::LOCAL }
+    fn kind_id(&self) -> &'static str { "on-pre-physics" }
+    fn title(&self) -> &'static str { "Перед шагом физики" }
+    fn category(&self) -> BgNodeCategory { BgNodeCategory::Events }
+    fn is_event(&self) -> bool { true }
+    fn update_schedule(&self) -> Option<crate::registry::BgSchedule> {
+        Some(crate::registry::BgSchedule::FixedPre)
+    }
+    fn activates_frame(&self, _node: &BgNode, _frame: &crate::host::BgFrame,
+                       _self_id: u64, _rt: &mut BgRuntime) -> bool { true }
+    fn inputs(&self) -> &'static [BgPort] { NONE_IN }
+    fn outputs(&self) -> &'static [BgPort] { NEXT_OUT }
+}
+
 /// Нажатие действия (грань «не зажато → зажато»; авто-повтор не тикает).
 pub struct OnKey;
 
@@ -2518,6 +2535,7 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         Arc::new(OnStart),
         Arc::new(OnUpdate),
         Arc::new(OnFixedUpdate),
+        Arc::new(OnPrePhysics),
         Arc::new(OnKey),
         Arc::new(OnCollision),
         Arc::new(OnDeath),
