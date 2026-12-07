@@ -354,6 +354,42 @@ impl PhysicsSystem {
         mask: u16,
         include_sensors: bool,
     ) -> Option<ShapeCastHit> {
+        self.shape_cast_filter(
+            moving, from, rotation, displacement, exclude, mask, include_sensors, None,
+        )
+    }
+
+    /// Отдельный sweep для взаимодействия персонажа с динамикой:
+    /// статический пол и kinematic-платформы не скрывают первое
+    /// столкновение с физическим телом, которое можно толкать.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shape_cast_dynamic(
+        &self,
+        moving: &Shape,
+        from: Vec3,
+        rotation: Quat,
+        displacement: Vec3,
+        exclude: Option<BodyId>,
+        mask: u16,
+    ) -> Option<ShapeCastHit> {
+        self.shape_cast_filter(
+            moving, from, rotation, displacement, exclude, mask, false,
+            Some(MotionType::Dynamic),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn shape_cast_filter(
+        &self,
+        moving: &Shape,
+        from: Vec3,
+        rotation: Quat,
+        displacement: Vec3,
+        exclude: Option<BodyId>,
+        mask: u16,
+        include_sensors: bool,
+        motion_type: Option<MotionType>,
+    ) -> Option<ShapeCastHit> {
         if !moving.is_convex() || !from.is_finite() || !displacement.is_finite() {
             return None;
         }
@@ -369,6 +405,7 @@ impl PhysicsSystem {
                 || Some(BodyId(index)) == exclude
                 || mask & (1u16 << body.collision_layer) == 0
                 || (!include_sensors && body.is_sensor)
+                || motion_type.is_some_and(|kind| body.motion_type != kind)
             {
                 return true;
             }
