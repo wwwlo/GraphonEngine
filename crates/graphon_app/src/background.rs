@@ -363,6 +363,15 @@ pub struct BatchExecutor {
     workers: Vec<JoinHandle<()>>,
 }
 
+// Oversubscribe the work queue (not the OS threads) to mitigate stragglers
+// without per-graph mutex acquisitions or channel sends.
+const BATCH_CHUNKS_PER_WORKER: usize = 4;
+
+fn batch_chunk_size(job_count: usize, workers: usize) -> usize {
+    let target_chunks = workers.saturating_mul(BATCH_CHUNKS_PER_WORKER).max(1);
+    job_count.div_ceil(target_chunks).max(1)
+}
+
 impl BatchExecutor {
     pub fn new(worker_count: usize) -> Self {
         let count = worker_count.max(1);
@@ -397,30 +406,55 @@ impl BatchExecutor {
         if jobs.is_empty() {
             return Vec::new();
         }
+
+        // Divide a batch into more chunks than workers so that the persistent
+        // pool can dynamically balance uneven graph costs. The shared queue is
+        // locked once per chunk, not once per graph, and results cross the
+        // channel once per chunk. A panic affects only its own graph.
         let count = jobs.len();
-        let (tx, rx) = mpsc::channel::<(usize, Result<T, BatchError>)>();
+        let chunk_size = batch_chunk_size(count, self.worker_count());
+        let chunk_count = count.div_ceil(chunk_size);
+        let (tx, rx) = mpsc::channel::<Vec<(usize, Result<T, BatchError>)>>();
+        let mut queued = VecDeque::with_capacity(chunk_count);
+        let mut remaining = jobs.into_iter().enumerate();
+        loop {
+            let chunk: Vec<_> = remaining.by_ref().take(chunk_size).collect();
+            if chunk.is_empty() {
+                break;
+            }
+            let tx = tx.clone();
+            queued.push_back(Box::new(move || {
+                let mut completed = Vec::with_capacity(chunk.len());
+                for (index, job) in chunk {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+                        .map_err(|_| BatchError::Panic);
+                    completed.push((index, result));
+                }
+                let _ = tx.send(completed);
+            }) as BatchWork);
+        }
+        drop(tx);
+
         {
             let mut state = self.shared.state.lock().unwrap();
             if state.shutdown {
                 return (0..count).map(|_| Err(BatchError::Shutdown)).collect();
             }
-            for (index, job) in jobs.into_iter().enumerate() {
-                let tx = tx.clone();
-                state.tasks.push_back(Box::new(move || {
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
-                        .map_err(|_| BatchError::Panic);
-                    let _ = tx.send((index, result));
-                }));
-            }
+            state.tasks.extend(queued);
             self.shared.wake.notify_all();
         }
-        drop(tx);
 
+        // Workers may finish chunks in any order. Merge strictly by original
+        // job index, preserving command-buffer and runtime update semantics.
         let mut ordered: Vec<Option<Result<T, BatchError>>> =
             std::iter::repeat_with(|| None).take(count).collect();
-        for _ in 0..count {
+        for _ in 0..chunk_count {
             match rx.recv() {
-                Ok((index, result)) => ordered[index] = Some(result),
+                Ok(completed) => {
+                    for (index, result) in completed {
+                        ordered[index] = Some(result);
+                    }
+                }
                 Err(_) => break,
             }
         }
@@ -560,6 +594,64 @@ mod tests {
         assert_eq!(result.len(), 32);
         for (i, value) in result.into_iter().enumerate() {
             assert_eq!(value, Ok(i));
+        }
+    }
+
+    #[test]
+    fn batch_chunk_size_limits_queue_pressure() {
+        assert_eq!(batch_chunk_size(1, 4), 1);
+        assert_eq!(batch_chunk_size(16, 4), 1);
+        assert_eq!(batch_chunk_size(1000, 4), 63);
+        assert_eq!(batch_chunk_size(1000, 1), 250);
+        assert_eq!(batch_chunk_size(1000, usize::MAX), 1);
+    }
+
+    #[test]
+    fn batch_chunked_stress_preserves_order_and_isolates_panics() {
+        let executor = BatchExecutor::new(4);
+        let executed = Arc::new(
+            (0..4099)
+                .map(|_| std::sync::atomic::AtomicUsize::new(0))
+                .collect::<Vec<_>>(),
+        );
+        let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0..4099)
+            .map(|i| {
+                let executed = Arc::clone(&executed);
+                Box::new(move || {
+                    executed[i].fetch_add(1, Ordering::Relaxed);
+                    if i % 23 == 0 {
+                        std::thread::yield_now();
+                    }
+                    assert_ne!(i % 257, 0, "intentional job panic");
+                    i * 3
+                }) as Box<dyn FnOnce() -> usize + Send>
+            })
+            .collect();
+        let results = executor.run_batch(jobs);
+        assert_eq!(results.len(), 4099);
+        for (i, result) in results.into_iter().enumerate() {
+            assert_eq!(executed[i].load(Ordering::Relaxed), 1);
+            if i % 257 == 0 {
+                assert_eq!(result, Err(BatchError::Panic));
+            } else {
+                assert_eq!(result, Ok(i * 3));
+            }
+        }
+    }
+
+    #[test]
+    fn batch_workers_are_reused_across_frames() {
+        let executor = BatchExecutor::new(3);
+        assert!(executor.run_batch::<usize>(Vec::new()).is_empty());
+        for frame in 0..24 {
+            let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0..97)
+                .map(|i| Box::new(move || frame * 97 + i) as Box<dyn FnOnce() -> usize + Send>)
+                .collect();
+            let results = executor.run_batch(jobs);
+            assert_eq!(results.len(), 97);
+            for (i, result) in results.into_iter().enumerate() {
+                assert_eq!(result, Ok(frame * 97 + i));
+            }
         }
     }
 
