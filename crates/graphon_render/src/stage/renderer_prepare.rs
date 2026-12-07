@@ -1596,7 +1596,12 @@ impl Renderer {
             } else {
                 0
             };
-            let base_key = crate::raytracing::scene_key(snapshot, proxy_key, triangle_enabled);
+            let base_key = if bounds_only {
+                self.ray_scene
+                    .occlusion_bounds_scene_key(snapshot, proxy_key)
+            } else {
+                crate::raytracing::scene_key(snapshot, proxy_key, triangle_enabled)
+            };
             let key = self
                 .ray_scene
                 .tess_scene_key(base_key, &self.resources, self.frame_index);
