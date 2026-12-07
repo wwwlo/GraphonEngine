@@ -1827,6 +1827,32 @@ impl RaySceneCache {
             .collect()
     }
 
+    /// Re-emit only Object.bounds from persistent BLAS roots. Used on a
+    /// warm RT cache because the per-frame instance upload overwrites the
+    /// previous GPU-written sphere even when deformation vertices are unchanged.
+    pub(crate) fn encode_occlusion_bounds_only(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        arena: &wgpu::Buffer,
+        instances: &wgpu::Buffer,
+        jobs: &[[u32; 4]],
+    ) {
+        if jobs.is_empty() {
+            return;
+        }
+        self.refit_pipeline
+            .get_or_insert_with(|| GpuBlasRefit::new(device))
+            .encode_occlusion_bounds(device, encoder, arena, instances, jobs);
+    }
+
+    /// Base slot used by BLAS pointers in the uploaded shared arena.
+    pub(crate) fn uploaded_arena_base(&self) -> Option<u32> {
+        self.uploaded_geometry
+            .and_then(|(offset, _)| u32::try_from(offset / 16).ok())
+            .and_then(|slot| slot.checked_sub(1))
+    }
+
     pub(crate) fn dirty_refit_jobs(
         &self,
         base: u32,
