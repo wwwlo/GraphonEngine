@@ -103,7 +103,7 @@ impl QueryFilter {
         self
     }
 
-    fn accepts(&self, id: BodyId, b: &Body) -> bool {
+    pub(super) fn accepts(&self, id: BodyId, b: &Body) -> bool {
         b.alive
             && self.exclude != Some(id)
             && (self.mask & (1u16 << b.collision_layer)) != 0
