@@ -269,6 +269,10 @@ fn strict_camera_smoke(
         let filtered = read(if parity == 0 { "taa b" } else { "taa a" });
         let stats = read("dither variance stats");
         let coverage = read("dither coverage filtered");
+        let seed = read("dither coverage resolved");
+        let diagnostics = read("dither diagnostics");
+        let mut squared_error = [0.0f64; 3];
+        let mut valid = 0u32;
         let fingerprint = |bytes: &[u8]| {
             bytes.iter().fold(0xcbf29ce484222325u64, |hash, byte| {
                 (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
@@ -279,7 +283,7 @@ fn strict_camera_smoke(
             fingerprint(&filtered),
             fingerprint(&coverage)
         );
-        for pixel in coverage.chunks_exact(8) {
+        for (index, pixel) in coverage.chunks_exact(8).enumerate() {
             let lane = |i: usize| {
                 half_value(u16::from_le_bytes(
                     pixel[i * 2..i * 2 + 2].try_into().unwrap(),
@@ -288,7 +292,32 @@ fn strict_camera_smoke(
             assert!((0.0..=1.0).contains(&lane(0)));
             assert!((0.0..=0.25).contains(&lane(2)));
             assert!((0.0..=2.0).contains(&lane(3)));
+            if lane(3) > 0.0 {
+                let read_lane = |bytes: &[u8], channel: usize| {
+                    let offset = index * 8 + channel * 2;
+                    f64::from(half_value(u16::from_le_bytes(
+                        bytes[offset..offset + 2].try_into().unwrap(),
+                    )))
+                };
+                // Analytic coverage from the five-bit guide, not an HDR reference.
+                let reference = read_lane(&diagnostics, 3);
+                let samples = [
+                    f64::from(lane(1)),
+                    read_lane(&seed, 0),
+                    f64::from(lane(0)),
+                ];
+                for (error, sample) in squared_error.iter_mut().zip(samples) {
+                    *error += (sample - reference).powi(2);
+                }
+                valid += 1;
+            }
         }
+        assert!(valid > 100, "coverage metric requires a hashed foreground");
+        let rmse = squared_error.map(|sum| (sum / f64::from(valid)).sqrt());
+        println!(
+            "DITHER_COVERAGE_QUALITY frame={frame} pixels={valid} raw_rmse={:.6} pair_rmse={:.6} filtered_rmse={:.6}",
+            rmse[0], rmse[1], rmse[2]
+        );
         for (i, stat) in stats.chunks_exact(8).enumerate() {
             let variance = half_value(u16::from_le_bytes(stat[..2].try_into().unwrap()));
             assert!(variance.is_finite() && variance >= 0.0);

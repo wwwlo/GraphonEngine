@@ -613,3 +613,9 @@ run `cargo run -p graphon_app --bin hashed_alpha_smoke` with and without
 `GRAPHON_DITHER_DENSE_REFERENCE=1`. The fixture warms up eight frames and
 reports 16 synchronized samples for 1, 3 and 5 iterations; timed GPU sums
 exclude copies and barriers, whereas wall time includes CPU and GPU wait.
+
+The camera smoke also reports raw, two-frame seed and filtered coverage RMSE
+against the quantized (5-bit) foreground alpha guide, excluding invalid guide
+pixels. This is a coverage-only analytic reference, not a high-sample HDR
+reference or perceptual image metric. Use `scripts/validate_dithering.ps1
+-Performance` for the additional four-resolution dense/sparse matrix.
