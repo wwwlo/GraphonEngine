@@ -1778,6 +1778,9 @@ impl Renderer {
             &self.resources.bgl_sg_screen_indirect,
             self.prev_view_proj.is_none(),
         );
+        self.resources
+            .rt
+            .prepare_forward_vgsf(device, &self.resources.bgl_sg_forward_vgsf);
         let point_shadow_active = self
             .stages
             .iter()

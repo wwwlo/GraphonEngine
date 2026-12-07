@@ -223,6 +223,28 @@ pub fn fragment_source_with_group(
     )
 }
 
+/// Main-camera Forward surface diagnostics read current VGSF history only.
+/// Screen GI/SSR retain their existing Forward stubs.
+pub fn forward_fragment_source_with(
+    graph: &ShaderGraph,
+    statics: &BTreeMap<String, SgParamValue>,
+    fns: &dyn SgFnSource,
+    custom: &SgCustomParams,
+) -> Result<String, SgError> {
+    generate_fragment(
+        MESH_FORWARD_WGSL,
+        graph,
+        statics,
+        false,
+        fns,
+        custom,
+        false,
+        2,
+        true,
+        None,
+    )
+}
+
 /// Исходник прохода многопроходного материала: шаблон material_pass.wgsl,
 /// динамический fragment output по color targets и group(2) для чтения
 /// целей pass-list'а.
@@ -905,6 +927,8 @@ fn generate_fragment(
     // (тела fn_defs эмитятся все), а принудительный custom direct и late-
     // вариант — только по достижимым от выхода (болтающаяся нода материал
     // не меняет). Ранний deferred-вариант — direct-only (ноды = 0).
+    let forward_vgsf = !shadow && screen_indirect_late && base == MESH_FORWARD_WGSL;
+    let screen_indirect_late = screen_indirect_late && !forward_vgsf;
     let has_screen_indirect = graph_has_screen_indirect_decls(graph, fns);
     let early_screen_indirect = graph_uses_screen_indirect(graph, fns) && !screen_indirect_late;
     let block = if shadow {
@@ -1185,7 +1209,7 @@ fn generate_fragment(
     ]
     .iter()
     .any(|name| uses_call(name));
-    let vgsf_live = !shadow && screen_indirect_late;
+    let vgsf_live = !shadow && (screen_indirect_late || forward_vgsf);
     let vgsf_decls = vgsf_calls || (has_shadow && vgsf_live);
     let contact_decls = contact_node || (has_shadow && contact_live);
     let has_directional_calls = [

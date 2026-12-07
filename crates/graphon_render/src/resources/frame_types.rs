@@ -490,6 +490,7 @@ pub struct FrameResources {
     pub(crate) bgl_gi_trace: BindGroupLayout,
     pub(crate) bgl_gi_apply: BindGroupLayout,
     pub(crate) bgl_sg_screen_indirect: BindGroupLayout,
+    pub(crate) bgl_sg_forward_vgsf: BindGroupLayout,
     pub(crate) bgl_cas: BindGroupLayout,
     pub(crate) bgl_dlaa: BindGroupLayout,
     pub(crate) bgl_smaa_weights: BindGroupLayout,

@@ -1040,6 +1040,11 @@ impl FrameResources {
             }],
         });
 
+        let bgl_sg_forward_vgsf = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl SG forward VGSF"),
+            entries: &bgl_sg_screen_indirect_entries()[12..],
+        });
+
         Self {
             bgl_frame,
             bgl_geometry,
@@ -1076,6 +1081,7 @@ impl FrameResources {
             bgl_gi_trace,
             bgl_gi_apply,
             bgl_sg_screen_indirect,
+            bgl_sg_forward_vgsf,
             bgl_cas,
             bgl_dlaa,
             bgl_smaa_weights,

@@ -60,7 +60,7 @@ pub fn run(ctx: &mut FrameContext) {
     pass.set_bind_group(1, ctx.resources.fwd_light_group(parity), &[]);
     // Mesh blend: копия prepass-глубины (группа 3 дефолтных forward_lit-
     // пайплайнов, fs_forward сэмплирует её для depth-fade). SG-варианты
-    // собраны 3-групповыми (без fade) — лишняя привязанная группа легальна.
+    // переключают группу 3 на текущие диагностические ресурсы VGSF.
     pass.set_bind_group(3, ctx.resources.fade_group(), &[]);
     // GPU-driven: тот же цикл (меш, LOD), что у gbuffer, но регион Forward и
     // пайплайны forward-шейдинга. Пустые списки — дешёвые пустые дро.
@@ -154,12 +154,14 @@ pub fn run(ctx: &mut FrameContext) {
         // (bgl_geometry ≡ bgl_geometry_sg на биндингах 0..2).
         let live_sg = !default_section && pipes.is_some();
         if live_sg {
+            pass.set_bind_group(3, rt.forward_vgsf_group(parity, true), &[]);
             pass.set_bind_group(
                 2,
                 ctx.resources.geometry_sg(),
                 &[gd.byte_offset, gd.params_offset],
             );
         } else {
+            pass.set_bind_group(3, ctx.resources.fade_group(), &[]);
             pass.set_bind_group(2, geometry, &[gd.byte_offset]);
         }
         pass.draw_indexed(

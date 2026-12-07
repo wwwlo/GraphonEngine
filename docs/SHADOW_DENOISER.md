@@ -337,3 +337,15 @@ improvement is not evidence of a stable end-to-end speedup. Separate
 forward-node, alpha-hash, displacement, multi-light, CSM seam and native
 semaphore-wait tests remain open. Local logs: logs/vgsf_fused_quality.log
 and logs/vgsf_fused_smoke.log.
+
+### Main-camera opaque Forward VGSF
+
+The main `forward_lit` Shader Graph pipeline binds a narrow group 3 (b12–16)
+with current directional VGSF moments, guide, penumbra, raw and combined
+visibility. Opaque Forward receivers already participate in the depth/normal
+fill before VGSF. The same receiver depth rejection as late deferred applies.
+Disabled VGSF and reflection-probe captures bind neutral inputs; planar and
+fill/caster variants keep stubs. Glass and other multi-layer transparent
+surfaces do not own a VGSF history; independent transparent receiver history
+and diagnostic-driven opacity/displacement are not implemented. No claim
+of GPU parity until a separate readback test runs.

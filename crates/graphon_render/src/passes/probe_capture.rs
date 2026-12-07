@@ -61,8 +61,8 @@ pub fn run(ctx: &mut FrameContext) {
             // Mesh blend (depth fade, e93b970): дефолтные forward_lit-
             // пайплайны ждут fade-группу на 3 (fs_forward сэмплирует копию
             // prepass-глубины; в пробе она не задана — fade-геометрии в
-            // capture-бакетах быть не должно). SG-варианты 3-групповые —
-            // лишняя привязанная группа легальна (как в forward_lit).
+            // capture-бакетах быть не должно). SG-варианты используют
+            // нейтральную VGSF-группу вместо истории основной камеры.
             pass.set_bind_group(3, ctx.resources.fade_group(), &[]);
             // Те же CPU-бакеты, что main-кадр рисует в gbuffer и forward_lit
             // (спайк-решение planar: без перекулла — лишний овердроу принят).
@@ -124,6 +124,7 @@ pub fn run(ctx: &mut FrameContext) {
                 }
                 let live_sg = !default_section && pipes.is_some();
                 if live_sg {
+                    pass.set_bind_group(3, ctx.resources.rt.forward_vgsf_group(0, false), &[]);
                     // Capture-safe geometry_sg: planar отключён, а ручная
                     // reflection-нода читает dummy cube + нулевые params —
                     // иначе sampled cube-array конфликтует с записываемой гранью.
@@ -133,6 +134,7 @@ pub fn run(ctx: &mut FrameContext) {
                         &[gd.byte_offset, gd.params_offset],
                     );
                 } else {
+                    pass.set_bind_group(3, ctx.resources.fade_group(), &[]);
                     pass.set_bind_group(2, geometry, &[gd.byte_offset]);
                 }
                 pass.draw_indexed(

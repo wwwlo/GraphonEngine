@@ -1150,5 +1150,27 @@ fn vgsf_nodes_use_current_late_bindings() {
         .unwrap();
         validate_wgsl(&late).unwrap();
         assert!(late.contains("@group(3) @binding(12) var sg_vgsf_moments"));
+        let forward = forward_fragment_source_with(
+            &g,
+            &BTreeMap::new(),
+            &NoFnSource,
+            &SgCustomParams::default(),
+        )
+        .unwrap();
+        validate_wgsl(&forward).unwrap();
+        assert!(forward.contains("@group(3) @binding(12) var sg_vgsf_moments"));
+        for base in [MESH_FORWARD_FILL_WGSL, MESH_FORWARD_WGSL] {
+            let capture_or_fill = fragment_source_with_group(
+                base,
+                &g,
+                &BTreeMap::new(),
+                &NoFnSource,
+                &SgCustomParams::default(),
+                2,
+            )
+            .unwrap();
+            validate_wgsl(&capture_or_fill).unwrap();
+            assert!(!capture_or_fill.contains("var sg_vgsf_moments"));
+        }
     }
 }

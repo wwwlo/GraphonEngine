@@ -145,6 +145,8 @@ pub struct RenderTargets {
     // Active parity groups are owned by this allocation and released with it.
     sg_directional_groups: Option<[BindGroup; 2]>,
     sg_vgsf_groups: Option<[BindGroup; 2]>,
+    sg_forward_vgsf_groups: Option<[BindGroup; 2]>,
+    sg_forward_vgsf_neutral: Option<BindGroup>,
     sg_vgsf_directional: bool,
     vgsf_neutral: TextureView,
     /// Сцена с SSR + GI (вход тумана). Мип-цепочка — источник LOD-размытия
@@ -298,11 +300,13 @@ impl RenderTargets {
             || !snapshot.sun.is_some_and(|sun| sun.intensity > 0.0)
         {
             self.sg_vgsf_groups = None;
+            self.sg_forward_vgsf_groups = None;
             self.shadow_denoiser = None;
             return;
         }
         if self.shadow_denoiser.as_ref().map(|d| d.settings()) != Some(settings) {
             self.sg_vgsf_groups = None;
+            self.sg_forward_vgsf_groups = None;
             self.shadow_denoiser = Some(super::shadow_denoiser::ShadowDenoiser::new(
                 device,
                 self,
@@ -325,6 +329,54 @@ impl RenderTargets {
             ));
             self.sg_vgsf_directional = directional;
         }
+    }
+
+    /// Small Forward-only group: do not bind unrelated GI/depth inputs.
+    pub(crate) fn prepare_forward_vgsf(&mut self, device: &Device, layout: &BindGroupLayout) {
+        let make_group = |views: [&TextureView; 5]| {
+            let entries: [_; 5] = std::array::from_fn(|i| BindGroupEntry {
+                binding: 12 + i as u32,
+                resource: BindingResource::TextureView(views[i]),
+            });
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("SG forward VGSF"),
+                layout,
+                entries: &entries,
+            })
+        };
+        if self.sg_forward_vgsf_neutral.is_none() {
+            self.sg_forward_vgsf_neutral = Some(make_group([
+                &self.vgsf_neutral,
+                &self.mask,
+                &self.vgsf_neutral,
+                &self.vgsf_neutral,
+                &self.vgsf_neutral,
+            ]));
+        }
+        if self.sg_forward_vgsf_groups.is_none() {
+            if let Some(denoiser) = &self.shadow_denoiser {
+                self.sg_forward_vgsf_groups = Some(std::array::from_fn(|parity| {
+                    let views = denoiser.screen_views(parity);
+                    let history = if parity == 0 {
+                        &self.shadow_hist_a
+                    } else {
+                        &self.shadow_hist_b
+                    };
+                    make_group([&views[0], &views[1], &views[2], &self.shadow_vis, history])
+                }));
+            }
+        }
+    }
+
+    pub(crate) fn forward_vgsf_group(&self, parity: u32, main_camera: bool) -> &BindGroup {
+        if main_camera {
+            if let Some(groups) = &self.sg_forward_vgsf_groups {
+                return &groups[(parity % 2) as usize];
+            }
+        }
+        self.sg_forward_vgsf_neutral
+            .as_ref()
+            .expect("forward VGSF group prepared before rendering")
     }
 
     /// Allocates all SH sets on first use; subsequent calls reuse them.
@@ -1135,6 +1187,8 @@ impl RenderTargets {
             shadow_denoiser: None,
             sg_directional_groups: None,
             sg_vgsf_groups: None,
+            sg_forward_vgsf_groups: None,
+            sg_forward_vgsf_neutral: None,
             sg_vgsf_directional: false,
             vgsf_neutral,
             gi_applied,

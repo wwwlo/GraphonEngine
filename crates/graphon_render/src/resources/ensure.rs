@@ -3832,6 +3832,7 @@ impl FrameResources {
                 Some(&self.bgl_frame),
                 Some(&self.bgl_forward_light),
                 Some(&self.bgl_geometry_sg),
+                Some(&self.bgl_sg_forward_vgsf),
             ],
             immediate_size: 0,
         });
@@ -3953,10 +3954,9 @@ impl FrameResources {
         label: &str,
     ) -> Option<crate::resources::SurfaceForwardPipes> {
         use crate::shader_graph::{
-            fragment_source_with_group, MESH_FORWARD_FILL_WGSL, MESH_FORWARD_WGSL,
+            forward_fragment_source_with, fragment_source_with_group, MESH_FORWARD_FILL_WGSL,
         };
-        let lit_src =
-            fragment_source_with_group(MESH_FORWARD_WGSL, graph, statics, fns, custom, 2).ok()?;
+        let lit_src = forward_fragment_source_with(graph, statics, fns, custom).ok()?;
         crate::shader_graph::validate_wgsl(&lit_src).ok()?;
         let fill_src =
             fragment_source_with_group(MESH_FORWARD_FILL_WGSL, graph, statics, fns, custom, 2)

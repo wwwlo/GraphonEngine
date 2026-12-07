@@ -1,4 +1,4 @@
-// Late opaque receivers only. Direct views of the current CSM channel.
+// Late deferred and main-camera opaque Forward receivers. Current CSM channel.
 @group(3) @binding(12) var sg_vgsf_moments: texture_2d<f32>;
 @group(3) @binding(13) var sg_vgsf_guide: texture_2d<u32>;
 @group(3) @binding(14) var sg_vgsf_penumbra_tex: texture_2d<f32>;
@@ -14,7 +14,7 @@ fn sg_vgsf_pixel(world: vec3f) -> vec2i {
     let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
     if !all(uv >= vec2f(0.0)) || !all(uv < vec2f(1.0)) || !(ndc.z >= 0.0 && ndc.z < 1.0) { return vec2i(-1); }
     let dims = textureDimensions(sg_vgsf_moments);
-    if any(dims != textureDimensions(sg_screen_depth)) { return vec2i(-1); }
+    if any(dims != vec2u(frame.viewport.xy)) { return vec2i(-1); }
     let p = vec2i(uv * vec2f(dims));
     let m = textureLoad(sg_vgsf_moments, p, 0);
     if m.w < 1.0 { return vec2i(-1); }
