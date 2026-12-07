@@ -214,7 +214,6 @@ impl GpuBlasRefit {
         );
     }
 
-
     /// Apply skin only to freshly uploaded source vertices, before refit.
     /// Split into bounded per-mesh buffers to respect storage binding limits.
     pub fn encode_skin(
