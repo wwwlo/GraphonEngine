@@ -857,12 +857,20 @@ impl Renderer {
             && self.resources.probe_capture_slot < 0;
         let camera_frustum = camera_cull
             .then(|| crate::passes::cull::Frustum::from_view_proj(snapshot.camera.view_proj));
-        // VertexOutput can move geometry outside the original source sphere.
-        // Static CPU/scatter/Hi-Z visibility is not conservative in this case.
-        let displaced: std::collections::HashSet<_> = snapshot
+        // Unknown graph displacement, raw WGSL and independent pass-chain
+        // geometry cannot be safely bounded by the base mesh. Apply the
+        // same eligibility to legacy and two-phase culling.
+        let safe_graphs: std::collections::HashSet<_> = snapshot
             .surface_graphs
             .iter()
-            .filter(|g| g.graph.has_vertex_output())
+            .filter(|g| {
+                g.code.is_none()
+                    && !g.graph.has_vertex_output()
+                    && matches!(
+                        g.graph.kind,
+                        crate::shader_graph::SgKind::Surface | crate::shader_graph::SgKind::Glass
+                    )
+            })
             .map(|g| {
                 (
                     g.uid,
@@ -870,58 +878,39 @@ impl Renderer {
                 )
             })
             .collect();
-        if two_phase {
-            // Unknown vertex bounds and independent pass-chain geometry fail open.
-            let safe_graphs: std::collections::HashSet<_> = snapshot
-                .surface_graphs
-                .iter()
-                .filter(|g| {
-                    g.code.is_none()
-                        && !g.graph.has_vertex_output()
-                        && matches!(
-                            g.graph.kind,
-                            crate::shader_graph::SgKind::Surface
-                                | crate::shader_graph::SgKind::Glass
-                        )
-                })
-                .map(|g| {
-                    (
-                        g.uid,
-                        crate::shader_graph::ShaderGraph::static_hash_of(&g.statics),
-                    )
-                })
-                .collect();
-            let eligibility: Vec<u32> = snapshot
-                .instances
-                .iter()
-                .take(MAX_INSTANCES)
-                .map(|inst| {
-                    let safe = snapshot.meshes.skin_of(inst.mesh).is_none()
-                        && inst.material.base_pass
-                        && material_pipeline_of
-                            .get(&inst.material.material_asset)
-                            .is_none_or(|&mpi| snapshot.material_pipelines[mpi].passes.is_empty())
-                        && (inst.material.shader == 0
-                            || safe_graphs
-                                .contains(&(inst.material.shader, inst.material.sg_statics_key)));
-                    u32::from(safe)
-                })
-                .collect();
-            if !eligibility.is_empty() {
-                uploads.write_buffer(
-                    self.resources.cull_buffer(),
-                    (resources::cull_phase_words_base(mesh_count as u64)
-                        + resources::CULL_PHASE_HEADER_WORDS
-                        + 5 * MAX_INSTANCES as u64)
-                        * 4,
-                    cluster_bytes(&eligibility),
-                );
-            }
+        let eligibility: Vec<u32> = snapshot
+            .instances
+            .iter()
+            .take(MAX_INSTANCES)
+            .enumerate()
+            .map(|(i, inst)| {
+                let safe = self.frame_bounds.get(i).is_some_and(|bounds| {
+                    bounds.iter().all(|v| v.is_finite()) && bounds[3] >= 0.0
+                }) && inst.material.base_pass
+                    && material_pipeline_of
+                        .get(&inst.material.material_asset)
+                        .is_none_or(|&mpi| snapshot.material_pipelines[mpi].passes.is_empty())
+                    && (inst.material.shader == 0
+                        || safe_graphs
+                            .contains(&(inst.material.shader, inst.material.sg_statics_key)));
+                u32::from(safe)
+            })
+            .collect();
+        if !eligibility.is_empty() {
+            uploads.write_buffer(
+                self.resources.cull_buffer(),
+                (resources::cull_phase_words_base(mesh_count as u64)
+                    + resources::CULL_PHASE_HEADER_WORDS
+                    + 5 * MAX_INSTANCES as u64)
+                    * 4,
+                cluster_bytes(&eligibility),
+            );
         }
         let bucket_start = Instant::now();
         for (i, inst) in snapshot.instances.iter().enumerate().take(MAX_INSTANCES) {
-            let has_displacement =
-                displaced.contains(&(inst.material.shader, inst.material.sg_statics_key));
+            let safe_bounds = eligibility.get(i).copied() == Some(1);
+            let dynamic_mesh = snapshot.meshes.skin_of(inst.mesh).is_some()
+                || !inst.morph_weights.is_empty();
             // Уровень инстанса (49e): бакет ключуется им — дро рисует свой
             // диапазон (секция, уровень).
             let (lod, _) = self.frame_lods.get(i).copied().unwrap_or((0, false));
@@ -969,9 +958,10 @@ impl Renderer {
                 };
                 shadow_buckets[idx].5.push(i as u32);
             }
-            if camera_cull && !has_displacement {
+            if camera_cull && safe_bounds {
                 let scatter_visibility = snapshot.camera_visibility.get(i).copied();
                 let outside = if inst.material.shader != 0
+                    && !dynamic_mesh
                     && scatter_visibility.is_some_and(|visibility| visibility != u8::MAX)
                 {
                     scatter_visibility == Some(0)
@@ -990,7 +980,7 @@ impl Renderer {
                     continue;
                 }
             }
-            if !has_displacement && occluded_ids.contains(&inst.object_id) {
+            if safe_bounds && !dynamic_mesh && occluded_ids.contains(&inst.object_id) {
                 self.occl_skipped += 1;
                 continue; // окклюзирован — бакет не собираем, дро нет
             }
