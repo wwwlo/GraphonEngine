@@ -618,11 +618,16 @@ fn vgsf_settings_ui(
     ui.separator();
     ui.checkbox(&mut settings.enabled, "Variance-guided Shadow Filtering")
         .on_hover_text("Заменяет legacy blur/TAA солнца; отдельная история для каждого света.");
-    ui.checkbox(&mut settings.complementary_alpha, "Complementary Blue Noise")
-        .on_hover_text("Чередует комплементарные ранги для hashed alpha.");
+    ui.checkbox(
+        &mut settings.complementary_alpha,
+        "Complementary Blue Noise",
+    )
+    .on_hover_text("Чередует комплементарные ранги для hashed alpha.");
     ui.add_enabled_ui(settings.complementary_alpha, |ui| {
         ui.checkbox(&mut settings.camera_two_frame, "Strict Two-Frame Resolve")
-            .on_hover_text("Камера использует только текущий и предыдущий raw HDR; без рекурсивной истории.");
+            .on_hover_text(
+                "Камера использует только текущий и предыдущий raw HDR; без рекурсивной истории.",
+            );
     });
     let camera_active = settings.complementary_alpha && settings.camera_two_frame;
     if settings.enabled {
@@ -644,7 +649,10 @@ fn vgsf_settings_ui(
             } else {
                 ui.label("Кадры реконструкции");
                 let mut camera_frames = settings.max_history.min(2);
-                if ui.add(egui::Slider::new(&mut camera_frames, 1..=2)).changed() {
+                if ui
+                    .add(egui::Slider::new(&mut camera_frames, 1..=2))
+                    .changed()
+                {
                     settings.max_history = camera_frames;
                 }
             }

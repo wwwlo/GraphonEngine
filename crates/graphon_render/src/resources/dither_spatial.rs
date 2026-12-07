@@ -4,7 +4,10 @@ use super::shadow_denoiser::{params_buffer, sampled, storage, uniform};
 use super::shadow_tiles::{array_view, list_entry, ShadowTiles};
 use super::*;
 use crate::snapshot::ShadowDenoiserSettings;
-use wgpu::{Color, ComputePassDescriptor, LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, StoreOp};
+use wgpu::{
+    Color, ComputePassDescriptor, LoadOp, Operations, RenderPassColorAttachment,
+    RenderPassDescriptor, StoreOp,
+};
 
 type Target = (Texture, TextureView);
 const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
@@ -174,22 +177,25 @@ impl DitherSpatial {
                 })
             };
             let groups = |targets: &[Target], tiles: &ShadowTiles| {
-                targets.iter().map(|target| {
-                    device.create_bind_group(&BindGroupDescriptor {
-                        label: Some("dither sparse output"),
-                        layout: &sparse_layout,
-                        entries: &[
-                            BindGroupEntry {
-                                binding: 0,
-                                resource: BindingResource::TextureView(&target.1),
-                            },
-                            BindGroupEntry {
-                                binding: 1,
-                                resource: tiles.list(0).as_entire_binding(),
-                            },
-                        ],
+                targets
+                    .iter()
+                    .map(|target| {
+                        device.create_bind_group(&BindGroupDescriptor {
+                            label: Some("dither sparse output"),
+                            layout: &sparse_layout,
+                            entries: &[
+                                BindGroupEntry {
+                                    binding: 0,
+                                    resource: BindingResource::TextureView(&target.1),
+                                },
+                                BindGroupEntry {
+                                    binding: 1,
+                                    resource: tiles.list(0).as_entire_binding(),
+                                },
+                            ],
+                        })
                     })
-                }).collect()
+                    .collect()
             };
             SparseFilters {
                 hdr: pipeline("cs_hdr_sparse"),
@@ -354,9 +360,15 @@ impl DitherSpatial {
                 // for inactive tiles. Later passes can copy that lane intact.
                 if let Some(sparse) = self.sparse.as_ref().filter(|_| i > 0) {
                     Self::dispatch_sparse(
-                        encoder, frame, &self.groups[i + 1], &sparse.hdr,
-                        &sparse.hdr_groups[i % 2], &self.tiles, i,
-                        &self.scratch[(i - 1) % 2].0, &self.scratch[i % 2].0,
+                        encoder,
+                        frame,
+                        &self.groups[i + 1],
+                        &sparse.hdr,
+                        &sparse.hdr_groups[i % 2],
+                        &self.tiles,
+                        i,
+                        &self.scratch[(i - 1) % 2].0,
+                        &self.scratch[i % 2].0,
                     );
                 } else {
                     self.draw(
@@ -387,9 +399,15 @@ impl DitherSpatial {
                         &self.coverage_scratch[(i - 1) % 2].0
                     };
                     Self::dispatch_sparse(
-                        encoder, frame, &self.coverage_groups[i + 1], &sparse.coverage,
-                        &sparse.coverage_groups[i % 2], &self.coverage_tiles, i,
-                        source, &self.coverage_scratch[i % 2].0,
+                        encoder,
+                        frame,
+                        &self.coverage_groups[i + 1],
+                        &sparse.coverage,
+                        &sparse.coverage_groups[i % 2],
+                        &self.coverage_tiles,
+                        i,
+                        source,
+                        &self.coverage_scratch[i % 2].0,
                     );
                 } else {
                     Self::draw_group(

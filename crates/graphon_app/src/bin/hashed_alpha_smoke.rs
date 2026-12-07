@@ -281,7 +281,9 @@ fn strict_camera_smoke(
         );
         for pixel in coverage.chunks_exact(8) {
             let lane = |i: usize| {
-                half_value(u16::from_le_bytes(pixel[i * 2..i * 2 + 2].try_into().unwrap()))
+                half_value(u16::from_le_bytes(
+                    pixel[i * 2..i * 2 + 2].try_into().unwrap(),
+                ))
             };
             assert!((0.0..=1.0).contains(&lane(0)));
             assert!((0.0..=0.25).contains(&lane(2)));
