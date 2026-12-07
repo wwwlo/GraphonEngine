@@ -153,7 +153,12 @@ fn compact_graph(ctx: &mut FrameContext, final_pass: bool) {
     // shadow lists are separate and must not extend camera compaction.
     let slots = ctx.resources.graph_draws.len()
         + ctx.resources.forward_graph_draws.len()
-        + ctx.resources.glass_graph_draws.len();
+        + ctx.resources.glass_graph_draws.len()
+        + ctx.resources
+            .material_pass_draws
+            .iter()
+            .filter(|draw| draw.camera_slot.is_some())
+            .count();
     if slots == 0 {
         return;
     }
