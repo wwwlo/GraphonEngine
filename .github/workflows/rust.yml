@@ -19,6 +19,8 @@ concurrency:
 
 jobs:
   build-and-test:
+    permissions:
+      contents: write
     runs-on: windows-latest
     timeout-minutes: 90
 
@@ -30,6 +32,24 @@ jobs:
           rustup update stable
           rustup default stable
           rustup component add rustfmt
+
+      - name: Format stabilization branch
+        if: github.ref == 'refs/heads/fix/physics-stability-2026-12-07'
+        run: cargo fmt --all
+
+      - name: Commit stabilization branch formatting
+        if: github.ref == 'refs/heads/fix/physics-stability-2026-12-07'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add crates/graphon_jolt/src crates/graphon_physics/src
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 1) {
+            git commit -m "style(physics): apply rustfmt"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git push origin HEAD:fix/physics-stability-2026-12-07
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Format check
         run: cargo fmt --all -- --check
