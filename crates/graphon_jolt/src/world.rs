@@ -145,4 +145,4 @@ mod tests;
 mod v2_bench_tests;
 
 pub(crate) use query::*;
-pub use query::{OverlapHit, ShapeCastHit};
+pub use query::{OverlapHit, QueryFilter, ShapeCastHit};
