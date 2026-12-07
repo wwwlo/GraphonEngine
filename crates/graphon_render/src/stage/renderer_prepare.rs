@@ -1317,12 +1317,7 @@ impl Renderer {
                 None => (0.0, false),
             };
             let (morph_base, morph_inflate) = raster_morphs.blocks[record_inputs.len()];
-            let scale = instance
-                .model
-                .x_axis
-                .length()
-                .max(instance.model.y_axis.length())
-                .max(instance.model.z_axis.length());
+            let scale = conservative_model_scale(instance.model);
             record_inputs.push(InstanceRecordInput {
                 lod,
                 forced,
@@ -1338,8 +1333,33 @@ impl Renderer {
             &mut instance_data,
             &mut self.frame_bounds,
         );
-        // params6.w packs the 5-bit reflection probe code plus morph palette base.
         let stride = crate::resources::INSTANCE_RECORD_SIZE as usize / 4;
+        // Object.bounds follows 3 matrices and 3 vec4 material fields.
+        // Keep the CPU and GPU copies identical. A missing pose is fail-open.
+        const BOUNDS_OFFSET: usize = 60;
+        for (i, instance) in snapshot.instances.iter().take(instance_count).enumerate() {
+            let asset = snapshot.meshes.asset(instance.mesh);
+            if asset.skin.is_none() {
+                continue;
+            }
+            let (_, morph_inflate) = raster_morphs.blocks[i];
+            let tess_inflate = self
+                .tess_plan
+                .get(&instance.mesh)
+                .map_or(0.0, |entry| entry.inflate);
+            let bounds = skinned_world_sphere(
+                asset,
+                instance,
+                &snapshot.skin_palette,
+                morph_inflate,
+                tess_inflate,
+            )
+            .unwrap_or([0.0, 0.0, 0.0, f32::INFINITY]);
+            self.frame_bounds[i] = bounds;
+            let at = i * stride + BOUNDS_OFFSET;
+            instance_data[at..at + 4].copy_from_slice(&bounds);
+        }
+        // params6.w packs the 5-bit reflection probe code plus morph palette base.
         for (record, (base, _)) in instance_data
             .chunks_exact_mut(stride)
             .zip(&raster_morphs.blocks)
