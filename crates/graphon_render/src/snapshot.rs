@@ -444,6 +444,10 @@ pub struct ShadowSettings {
 pub struct DitheringSettings {
     pub complementary_alpha: bool,
     pub camera_two_frame: bool,
+    /// Full foreground/background coverage replay and spatial reconstruction.
+    pub full_coverage: bool,
+    /// Experimental antithetic phases; stable ranks are the default.
+    pub alternate_phases: bool,
     pub temporal: bool,
     pub max_history: u32,
     pub spatial: bool,
@@ -458,6 +462,8 @@ impl Default for DitheringSettings {
         Self {
             complementary_alpha: false,
             camera_two_frame: false,
+            full_coverage: false,
+            alternate_phases: false,
             temporal: true,
             max_history: 2,
             spatial: true,
@@ -477,7 +483,11 @@ impl DitheringSettings {
     /// Alternate ranks only when the camera can combine two raw samples.
     /// A single-frame blue-noise mask must stay stable in world space.
     pub fn alternates_alpha(self) -> bool {
-        self.strict_camera() && self.temporal && self.max_history >= 2
+        self.strict_camera()
+            && self.full_coverage
+            && self.alternate_phases
+            && self.temporal
+            && self.max_history >= 2
     }
 
     pub fn is_default(&self) -> bool {
@@ -523,6 +533,8 @@ impl LegacyShadowDenoiser {
         DitheringSettings {
             complementary_alpha: self.complementary_alpha.unwrap_or(false),
             camera_two_frame: self.camera_two_frame.unwrap_or(false),
+            full_coverage: false,
+            alternate_phases: false,
             temporal: shadow.temporal,
             max_history: shadow.max_history,
             spatial: shadow.spatial,
@@ -2229,6 +2241,10 @@ mod strict_camera_policy_tests {
         };
         assert!(!settings.alternates_alpha());
         settings.camera_two_frame = true;
+        assert!(!settings.alternates_alpha());
+        settings.full_coverage = true;
+        assert!(!settings.alternates_alpha());
+        settings.alternate_phases = true;
         assert!(settings.alternates_alpha());
         settings.temporal = false;
         assert!(!settings.alternates_alpha());

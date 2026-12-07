@@ -165,7 +165,11 @@ impl DitherCamera {
             vertex: fullscreen_vertex_state(&module),
             fragment: Some(FragmentState {
                 module: &module,
-                entry_point: Some("fs_dither_camera"),
+                entry_point: Some(if settings.full_coverage {
+                    "fs_dither_camera"
+                } else {
+                    "fs_dither_stable"
+                }),
                 targets: &[
                     target(hdr),
                     target(TextureFormat::Rgba16Float),
@@ -179,7 +183,10 @@ impl DitherCamera {
             multiview_mask: None,
             cache: None,
         });
-        let spatial = DitherSpatial::new(device, &frame_layout, size, hdr, settings);
+        let spatial = DitherSpatial::new(
+            device, &frame_layout, size, hdr,
+            DitheringSettings { spatial: settings.spatial && settings.full_coverage, ..settings },
+        );
         Self {
             size,
             layers,
@@ -240,6 +247,10 @@ impl DitherCamera {
         }
     }
 
+    pub(crate) fn full_coverage(&self) -> bool {
+        self.settings.full_coverage
+    }
+
     pub(crate) fn coverage_view(&self) -> &TextureView {
         self.spatial.coverage_view()
     }
@@ -248,7 +259,7 @@ impl DitherCamera {
         let Some(mut state) = resources.rt.dither_camera.take() else {
             return;
         };
-        state.guide_groups = Some(std::array::from_fn(|i| {
+        state.guide_groups = state.full_coverage().then(|| std::array::from_fn(|i| {
             FrameResources::build_frame_group(
                 device,
                 &resources.bgl_frame,
@@ -266,7 +277,7 @@ impl DitherCamera {
         let [front, back] = &state.layers[i];
         let [old_front, old_back] = &state.layers[1 - i];
         let rt = &resources.rt;
-        let views = [
+        let views = if state.full_coverage() { [
             &rt.fogged,
             &state.raw.1,
             &rt.mask,
@@ -283,7 +294,16 @@ impl DitherCamera {
             &back.depth.1,
             &old_back.depth.1,
             &rt.depth,
-        ];
+        ] } else {
+            // Fast path reads only already-rasterized visible surfaces.
+            // Fill unused bindings with existing compatible views.
+            [
+                &rt.fogged, &state.raw.1, &rt.mask, &rt.taa_id_hist,
+                &rt.mask, &rt.taa_id_hist, &rt.depth, &rt.taa_depth_hist,
+                &rt.gbuffer1, &rt.gbuffer1, &rt.velocity, &rt.mask,
+                &rt.taa_id_hist, &rt.depth, &rt.taa_depth_hist, &rt.depth,
+            ]
+        };
         let entries: Vec<_> = views
             .iter()
             .enumerate()
@@ -297,7 +317,8 @@ impl DitherCamera {
             layout: &state.resolve_layout,
             entries: &entries,
         }));
-        state.spatial.bind(
+        if state.full_coverage() {
+            state.spatial.bind(
             device,
             &state.diagnostics.1,
             [
@@ -308,7 +329,8 @@ impl DitherCamera {
                 &back.depth.1,
             ],
             &rt.mask,
-        );
+            );
+        }
         resources.rt.dither_camera = Some(state);
     }
 
@@ -346,7 +368,7 @@ impl DitherCamera {
         self.native_initialized = true;
     }
 
-    fn resolve_raw(&self, ctx: &mut crate::stage::FrameContext) {
+    fn resolve_raw(&self, ctx: &mut crate::stage::FrameContext, output: Option<&TextureView>) {
         let attachment = |view| {
             Some(RenderPassColorAttachment {
                 view,
@@ -363,9 +385,9 @@ impl DitherCamera {
             let mut pass = ctx.encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("strict two-frame camera resolve"),
                 color_attachments: &[
-                    attachment(&self.spatial.resolved.1),
+                    attachment(output.unwrap_or(&self.spatial.resolved.1)),
                     attachment(&self.diagnostics.1),
-                    attachment(&self.spatial.pair.1),
+                    attachment(if self.full_coverage() { &self.spatial.pair.1 } else { &self.spatial.coverage_seed.1 }),
                 ],
                 depth_stencil_attachment: None,
                 timestamp_writes: stamp,
@@ -384,13 +406,17 @@ impl DitherCamera {
     }
 
     pub(crate) fn resolve(&self, ctx: &mut crate::stage::FrameContext, out: &TextureView) {
-        self.resolve_raw(ctx);
-        self.spatial.run(ctx, &self.frame_group, out);
+        if self.full_coverage() {
+            self.resolve_raw(ctx, None);
+            self.spatial.run(ctx, &self.frame_group, out);
+        } else {
+            self.resolve_raw(ctx, Some(out));
+        }
         self.copy_raw_history(ctx);
     }
 
     pub(crate) fn prepare_native(&self, ctx: &mut crate::stage::FrameContext) {
-        self.resolve_raw(ctx);
+        self.resolve_raw(ctx, None);
     }
 
     pub(crate) fn run_native(

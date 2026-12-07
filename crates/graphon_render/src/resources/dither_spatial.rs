@@ -17,7 +17,7 @@ pub(super) struct DitherSpatial {
     pub pair: Target,
     stats: Target,
     scratch: Vec<Target>,
-    coverage_seed: Target,
+    pub(super) coverage_seed: Target,
     coverage_scratch: Vec<Target>,
     coverage_tiles: ShadowTiles,
     coverage_seed_pipeline: RenderPipeline,

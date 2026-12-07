@@ -113,3 +113,40 @@ fn fs_dither_camera(in: VsOut) -> ResolveOut {
     out.diagnostics = vec4f(denoise_coverage_variance(a,true),1.0,0.0,a);
     return out;
 }
+
+
+// Stable strict resolve: the alpha rank is fixed and only the visible surface
+// is reprojected. No hidden-layer reconstruction is claimed. The third MRT
+// is the coverage fallback (invalid/zero sample count), not paired luminance.
+@fragment
+fn fs_dither_stable(in: VsOut) -> ResolveOut {
+    let dims = vec2f(textureDimensions(current_hdr));
+    let p = vec2i(in.pos.xy);
+    let uv = (vec2f(p) + 0.5) / dims;
+    let cur = textureLoad(current_hdr, p, 0);
+    var out: ResolveOut;
+    out.color = cur;
+    out.diagnostics = vec4f(0.0, 0.0, 1.0, 1.0);
+    out.pair = vec4f(1.0, 1.0, 0.0, 0.0);
+    if frame.dither.w < 2.5 { return out; }
+    let depth = textureLoad(actual_depth, p, 0);
+    let clip = previous_clip(uv, depth);
+    if clip.w <= 1e-6 { return out; }
+    let velocity = textureLoad(front_motion, p, 0).xy;
+    let prev_uv = select(clip_uv(clip), uv - velocity * vec2f(0.5,-0.5), depth < 1.0);
+    if !inside(prev_uv) { return out; }
+    let q = vec2i(prev_uv * dims);
+    if textureLoad(current_mask, p, 0).x != textureLoad(previous_mask, q, 0).x {
+        return out;
+    }
+    if !depth_matches(clip.z/clip.w, textureLoad(old_front_depth,q,0)) {
+        return out;
+    }
+    let old = textureLoad(previous_raw, q, 0);
+    let delta = abs(dot(cur.rgb-old.rgb,vec3f(0.2126,0.7152,0.0722)));
+    let luminance = max(dot(max(cur.rgb,old.rgb),vec3f(0.2126,0.7152,0.0722)),0.01);
+    if delta > max(0.05,0.35*luminance) { return out; }
+    out.color = vec4f((cur.rgb+old.rgb)*0.5,cur.a);
+    out.diagnostics = vec4f(0.0,1.0,0.0,1.0);
+    return out;
+}

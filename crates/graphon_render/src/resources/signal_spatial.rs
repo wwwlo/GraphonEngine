@@ -358,7 +358,7 @@ impl SignalFilters {
         snapshot: &RenderSnapshot,
     ) {
         let settings = snapshot.shadows.dithering.sanitized();
-        if !settings.strict_camera() || !settings.spatial || settings.atrous_iterations == 0 {
+        if !settings.strict_camera() || !settings.full_coverage || !settings.spatial || settings.atrous_iterations == 0 {
             resources.rt.signal_filters = None;
             return;
         }

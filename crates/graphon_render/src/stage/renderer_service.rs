@@ -1512,6 +1512,7 @@ impl Renderer {
         };
         let settings = snapshot.shadows.dithering.sanitized();
         if settings.strict_camera()
+            && settings.full_coverage
             && settings.spatial
             && settings.atrous_iterations > 0
             && std::env::var("GRAPHON_DITHER_ASYNC").as_deref() == Ok("1")
