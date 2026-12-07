@@ -14,7 +14,7 @@ use crate::model::{
     data_in, data_out, exec_port, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType,
     BgPort, BgType, BgValue, BOOL_VAL, ENTITY_VAL, EXEC_NEXT, F32_VAL, NEXT_OUT, VEC3_VAL,
 };
-use crate::registry::{BgNodeCategory, BgNodeDef, BgNodeRegistry};
+use crate::registry::{BgNodeAccess, BgNodeCategory, BgNodeDef, BgNodeRegistry};
 use crate::runtime::{BgRuntime, BgTraceEventKind, BG_STEP_LIMIT};
 use std::any::Any;
 use std::sync::Arc;
@@ -125,6 +125,9 @@ const EVENT_OUT: &[BgPort] = &[
 pub struct OnStart;
 
 impl BgNodeDef for OnStart {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "on-start"
     }
@@ -152,6 +155,9 @@ impl BgNodeDef for OnStart {
 pub struct OnUpdate;
 
 impl BgNodeDef for OnUpdate {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "on-update"
     }
@@ -188,6 +194,9 @@ impl BgNodeDef for OnUpdate {
 pub struct OnFixedUpdate;
 
 impl BgNodeDef for OnFixedUpdate {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "on-fixed-update"
     }
@@ -224,6 +233,9 @@ impl BgNodeDef for OnFixedUpdate {
 pub struct OnKey;
 
 impl BgNodeDef for OnKey {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "on-key"
     }
@@ -267,6 +279,9 @@ impl BgNodeDef for OnKey {
 pub struct OnCollision;
 
 impl BgNodeDef for OnCollision {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "on-collision"
     }
@@ -305,6 +320,9 @@ impl BgNodeDef for OnCollision {
 pub struct OnDeath;
 
 impl BgNodeDef for OnDeath {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "on-death"
     }
@@ -342,6 +360,9 @@ impl BgNodeDef for OnDeath {
 pub struct OnDamageTaken;
 
 impl BgNodeDef for OnDamageTaken {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "on-damage-taken"
     }
@@ -396,6 +417,9 @@ impl BgNodeDef for OnDamageTaken {
 pub struct OnEvent;
 
 impl BgNodeDef for OnEvent {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "on-event"
     }
@@ -471,6 +495,9 @@ impl BgNodeDef for OnEvent {
 pub struct OnAnimEvent;
 
 impl BgNodeDef for OnAnimEvent {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "on-anim-event"
     }
@@ -517,6 +544,9 @@ impl BgNodeDef for OnAnimEvent {
 pub struct OnMachineEvent;
 
 impl BgNodeDef for OnMachineEvent {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "on-machine-event"
     }
@@ -564,6 +594,9 @@ impl BgNodeDef for OnMachineEvent {
 pub struct OnMachineAnimEvent;
 
 impl BgNodeDef for OnMachineAnimEvent {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "on-machine-anim-event"
     }
@@ -615,6 +648,9 @@ impl BgNodeDef for OnMachineAnimEvent {
 pub struct OnMachineMarker;
 
 impl BgNodeDef for OnMachineMarker {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "on-machine-marker"
     }
@@ -664,6 +700,9 @@ impl BgNodeDef for OnMachineMarker {
 pub struct Branch;
 
 impl BgNodeDef for Branch {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "branch"
     }
@@ -689,6 +728,9 @@ impl BgNodeDef for Branch {
 pub struct Sequence;
 
 impl BgNodeDef for Sequence {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "sequence"
     }
@@ -717,6 +759,9 @@ impl BgNodeDef for Sequence {
 pub struct While;
 
 impl BgNodeDef for While {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "while"
     }
@@ -761,6 +806,9 @@ impl BgNodeDef for While {
 pub struct Delay;
 
 impl BgNodeDef for Delay {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "delay"
     }
@@ -832,6 +880,9 @@ impl BgNodeDef for Log {
 pub struct SetVar;
 
 impl BgNodeDef for SetVar {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "set-var"
     }
@@ -867,6 +918,9 @@ impl BgNodeDef for SetVar {
 pub struct SetVarVec3;
 
 impl BgNodeDef for SetVarVec3 {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "set-var-vec3"
     }
@@ -1154,6 +1208,9 @@ impl BgNodeDef for QuitApp {
 pub struct ConstantScalar;
 
 impl BgNodeDef for ConstantScalar {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "constant-scalar"
     }
@@ -1182,6 +1239,9 @@ impl BgNodeDef for ConstantScalar {
 pub struct ConstantStr;
 
 impl BgNodeDef for ConstantStr {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "constant-str"
     }
@@ -1211,6 +1271,9 @@ impl BgNodeDef for ConstantStr {
 pub struct ConstantBool;
 
 impl BgNodeDef for ConstantBool {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "constant-bool"
     }
@@ -1239,6 +1302,9 @@ impl BgNodeDef for ConstantBool {
 pub struct ConstantVec3;
 
 impl BgNodeDef for ConstantVec3 {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "constant-vec3"
     }
@@ -1268,6 +1334,9 @@ impl BgNodeDef for ConstantVec3 {
 pub struct ConstantEntity;
 
 impl BgNodeDef for ConstantEntity {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "constant-entity"
     }
@@ -1296,6 +1365,9 @@ impl BgNodeDef for ConstantEntity {
 pub struct GetVar;
 
 impl BgNodeDef for GetVar {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "get-var"
     }
@@ -1328,6 +1400,9 @@ impl BgNodeDef for GetVar {
 pub struct GetVarVec3;
 
 impl BgNodeDef for GetVarVec3 {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "get-var-vec3"
     }
@@ -1362,6 +1437,9 @@ impl BgNodeDef for GetVarVec3 {
 pub struct SelfEntity;
 
 impl BgNodeDef for SelfEntity {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "self-entity"
     }
@@ -1386,6 +1464,9 @@ impl BgNodeDef for SelfEntity {
 pub struct OtherEntity;
 
 impl BgNodeDef for OtherEntity {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "other-entity"
     }
@@ -1426,6 +1507,9 @@ impl BgNodeDef for OtherEntity {
 pub struct CollisionImpulse;
 
 impl BgNodeDef for CollisionImpulse {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "collision-impulse"
     }
@@ -1459,6 +1543,9 @@ impl BgNodeDef for CollisionImpulse {
 pub struct DeltaTime;
 
 impl BgNodeDef for DeltaTime {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "delta-time"
     }
@@ -1483,6 +1570,9 @@ impl BgNodeDef for DeltaTime {
 pub struct Time;
 
 impl BgNodeDef for Time {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "time"
     }
@@ -1566,6 +1656,9 @@ impl BgNodeDef for CanStand {
 pub struct IsAction;
 
 impl BgNodeDef for IsAction {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "is-action"
     }
@@ -1602,6 +1695,9 @@ impl BgNodeDef for IsAction {
 pub struct ActionPressed;
 
 impl BgNodeDef for ActionPressed {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "action-pressed"
     }
@@ -1638,6 +1734,9 @@ impl BgNodeDef for ActionPressed {
 pub struct AxisInput;
 
 impl BgNodeDef for AxisInput {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "axis-input"
     }
@@ -1673,6 +1772,9 @@ impl BgNodeDef for AxisInput {
 pub struct Add;
 
 impl BgNodeDef for Add {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "add"
     }
@@ -1698,6 +1800,9 @@ impl BgNodeDef for Add {
 pub struct Subtract;
 
 impl BgNodeDef for Subtract {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "subtract"
     }
@@ -1723,6 +1828,9 @@ impl BgNodeDef for Subtract {
 pub struct Multiply;
 
 impl BgNodeDef for Multiply {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "multiply"
     }
@@ -1748,6 +1856,9 @@ impl BgNodeDef for Multiply {
 pub struct Divide;
 
 impl BgNodeDef for Divide {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "divide"
     }
@@ -1773,6 +1884,9 @@ impl BgNodeDef for Divide {
 pub struct Lerp;
 
 impl BgNodeDef for Lerp {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "lerp"
     }
@@ -1805,6 +1919,9 @@ struct CompareOp {
 pub struct Compare;
 
 impl BgNodeDef for Compare {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "compare"
     }
@@ -1868,6 +1985,9 @@ impl BgNodeDef for Compare {
 pub struct Not;
 
 impl BgNodeDef for Not {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "not"
     }
@@ -1892,6 +2012,9 @@ impl BgNodeDef for Not {
 pub struct And;
 
 impl BgNodeDef for And {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "and"
     }
@@ -1916,6 +2039,9 @@ impl BgNodeDef for And {
 pub struct MakeVec3;
 
 impl BgNodeDef for MakeVec3 {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "make-vec3"
     }
@@ -1944,6 +2070,9 @@ impl BgNodeDef for MakeVec3 {
 pub struct BreakVec3;
 
 impl BgNodeDef for BreakVec3 {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "break-vec3"
     }
@@ -1973,6 +2102,9 @@ impl BgNodeDef for BreakVec3 {
 pub struct Vec3Add;
 
 impl BgNodeDef for Vec3Add {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "vec3-add"
     }
@@ -1998,6 +2130,9 @@ impl BgNodeDef for Vec3Add {
 pub struct Vec3Sub;
 
 impl BgNodeDef for Vec3Sub {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "vec3-sub"
     }
@@ -2023,6 +2158,9 @@ impl BgNodeDef for Vec3Sub {
 pub struct Vec3Scale;
 
 impl BgNodeDef for Vec3Scale {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "vec3-scale"
     }
@@ -2048,6 +2186,9 @@ impl BgNodeDef for Vec3Scale {
 pub struct NormalizeVec3;
 
 impl BgNodeDef for NormalizeVec3 {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "normalize-vec3"
     }
@@ -2073,6 +2214,9 @@ impl BgNodeDef for NormalizeVec3 {
 pub struct ClampVec3Length;
 
 impl BgNodeDef for ClampVec3Length {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "clamp-vec3-length"
     }
@@ -2099,6 +2243,9 @@ impl BgNodeDef for ClampVec3Length {
 pub struct Vec3Length;
 
 impl BgNodeDef for Vec3Length {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "vec3-length"
     }
@@ -2124,6 +2271,9 @@ impl BgNodeDef for Vec3Length {
 pub struct MoveTowardVec3;
 
 impl BgNodeDef for MoveTowardVec3 {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "move-toward-vec3"
     }
@@ -2158,6 +2308,9 @@ impl BgNodeDef for MoveTowardVec3 {
 pub struct Sin;
 
 impl BgNodeDef for Sin {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "sin"
     }
@@ -2182,6 +2335,9 @@ impl BgNodeDef for Sin {
 pub struct Cos;
 
 impl BgNodeDef for Cos {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "cos"
     }
@@ -2206,6 +2362,9 @@ impl BgNodeDef for Cos {
 pub struct Clamp;
 
 impl BgNodeDef for Clamp {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "clamp"
     }
@@ -2231,6 +2390,9 @@ impl BgNodeDef for Clamp {
 pub struct Abs;
 
 impl BgNodeDef for Abs {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "abs"
     }
@@ -2257,6 +2419,9 @@ impl BgNodeDef for Abs {
 pub struct LookInput;
 
 impl BgNodeDef for LookInput {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "look-input"
     }
@@ -2320,6 +2485,9 @@ impl BgNodeDef for PadRumble {
 pub struct MoveInput;
 
 impl BgNodeDef for MoveInput {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::LOCAL
+    }
     fn kind_id(&self) -> &'static str {
         "move-input"
     }
