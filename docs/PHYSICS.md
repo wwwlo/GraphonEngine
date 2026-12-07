@@ -429,7 +429,7 @@ surface из COLS/Compound недоступен; выбор submesh/vertex paint
   каждого `Step` сравнивает `state_hash` и на первом расхождении возвращает
   `ReplayDivergence { op_index, step, expected, actual }`
   (`crates/graphon_physics/src/replay.rs:479`, `:493`).
-- **Формат** `.grpl`: `magic "GRPL"` + `u32` версия (3) + `u64` число опов + поток
+- **Формат** `.grpl`: `magic "GRPL"` + `u32` версия (4; чтение v3 поддержано) + `u64` число опов + поток
   опов, little-endian, f32 побитово, без зависимостей (`:607`, `:612`).
 - **Живой путь**: Play всегда пишет оп-лог; на `stop_play` дамп в
   `artifacts/replay/last.grpl` (`crates/graphon_app/src/world/play.rs:1770`).
