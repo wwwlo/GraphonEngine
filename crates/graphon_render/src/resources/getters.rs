@@ -272,6 +272,16 @@ impl FrameResources {
             * 4
     }
 
+    pub(crate) fn late_draw_args(&self, mesh: usize, lod: usize, region: CullRegion) -> u64 {
+        (cull_late_args_base(self.frame_mesh_count) - CULL_ARGS_BASE) * 4
+            + self.indirect_args_offset(mesh, lod, region)
+    }
+
+    pub(crate) fn late_geometry_offset(&self, mesh: usize, lod: usize, region: CullRegion) -> u32 {
+        self.cull_geometry_offset(mesh, lod, region)
+            + ((cull_late_list_base(self.frame_mesh_count) - cull_list_base(self.frame_mesh_count)) * 4) as u32
+    }
+
     /// Byte offset of GPU-generated late dispatch (x,y,z).
     pub fn late_cull_dispatch_offset(&self) -> u64 {
         (cull_phase_words_base(self.frame_mesh_count) + 4) * 4

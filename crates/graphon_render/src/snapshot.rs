@@ -350,6 +350,8 @@ pub struct OcclusionSettings {
     pub mip_bias: f32,
     /// Opt-in current-frame depth and MAX hierarchy, ready for late recovery.
     pub early_prepass: bool,
+    /// Resolve history candidates against current depth before shading.
+    pub two_phase: bool,
     /// Maximum covered Hi-Z cells per candidate; coarsen conservatively.
     pub max_hiz_cells: u32,
     /// Bypass history on small scenes to avoid unnecessary Hi-Z work.
@@ -366,6 +368,7 @@ impl Default for OcclusionSettings {
             margin: 0.002,
             mip_bias: 0.0,
             early_prepass: false,
+            two_phase: false,
             max_hiz_cells: 64,
             min_instances: 0,
             diagnostics: true,

@@ -134,6 +134,8 @@ mod tests {
                 "gpu_cull",
                 "tessellate",
                 "depth_prepass",
+                "gpu_cull_late",
+                "depth_prepass_late",
                 "fade_depth_copy",
                 "shadow_cull",
                 "shadow_csm",
@@ -660,10 +662,8 @@ mod tests {
         }
         assert_eq!(
             resources::cull_buffer_size(mm),
-            (resources::cull_phase_words_base(mm)
-                + resources::CULL_PHASE_HEADER_WORDS
-                + resources::CULL_PHASE_ARRAYS * crate::snapshot::MAX_INSTANCES as u64)
-                * 4
+            (resources::cull_late_list_base(mm) + resources::cull_compact_words(mm)
+                + crate::snapshot::MAX_INSTANCES as u64) * 4
         );
         assert_eq!(resources::cull_header_args_words(mm), 4 + 3 * mm * lod * 8);
         for n in [0u64, 1, 8, 17, 100, 103] {

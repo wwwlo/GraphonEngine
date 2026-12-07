@@ -138,7 +138,7 @@ pub(crate) fn prepass_active(ctx: &FrameContext) -> bool {
 }
 
 fn early_prepass_active(ctx: &FrameContext) -> bool {
-    ctx.snapshot.occlusion.early_prepass
+    (ctx.snapshot.occlusion.early_prepass || ctx.resources.frame_two_phase)
         && ctx.snapshot.occlusion.active(ctx.snapshot.instances.len())
         && !override_mode(ctx.snapshot.debug_view.mode())
 }
@@ -159,13 +159,25 @@ pub(crate) fn fade_copy_active(ctx: &FrameContext) -> bool {
 /// исключает кастомные поверхности) — их глубину кладут вариантные дро
 /// gbuffer-пасса.
 pub fn run_depth_prepass(ctx: &mut FrameContext) {
+    depth_prepass(ctx, false);
+}
+
+pub fn run_late_depth(ctx: &mut FrameContext) {
+    if !ctx.resources.frame_two_phase || ctx.snapshot.instances.is_empty() {
+        ctx.note_skip("two-phase disabled / empty scene");
+        return;
+    }
+    depth_prepass(ctx, true);
+}
+
+fn depth_prepass(ctx: &mut FrameContext, late: bool) {
     let shadow_depth_fade = crate::passes::particles::shadow_depth_fade_required(ctx);
     let early = early_prepass_active(ctx);
     if !prepass_active(ctx) {
         ctx.note_skip("выкл тогглом / нет opaque / shadow DepthFade не нужен");
         return;
     }
-    let stamp = ctx.gpu_stamp("depth_prepass");
+    let stamp = ctx.gpu_stamp(if late { "depth_prepass_late" } else { "depth_prepass" });
     let rt = &ctx.resources.rt;
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("depth_prepass"),
@@ -173,7 +185,7 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: &rt.depth,
             depth_ops: Some(wgpu::Operations {
-                load: wgpu::LoadOp::Clear(1.0),
+                load: if late { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(1.0) },
                 store: wgpu::StoreOp::Store,
             }),
             stencil_ops: None,
@@ -214,10 +226,10 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
                 .resources
                 .cull_bucket_populated(m, l, CullRegion::Opaque)
             {
-                pass.set_bind_group(1, geometry, &[ctx.resources.geometry(m, l).1]);
+                pass.set_bind_group(1, geometry, &[if late { ctx.resources.late_geometry_offset(m,l,CullRegion::Opaque) } else {ctx.resources.geometry(m, l).1}]);
                 pass.draw_indexed_indirect(
                     ctx.resources.cull_buffer(),
-                    ctx.resources.indirect_args_offset(m, l, CullRegion::Opaque),
+                    if late {ctx.resources.late_draw_args(m,l,CullRegion::Opaque)} else {ctx.resources.indirect_args_offset(m, l, CullRegion::Opaque)},
                 );
             }
             if early
@@ -225,11 +237,10 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
                     .resources
                     .cull_bucket_populated(m, l, CullRegion::Forward)
             {
-                pass.set_bind_group(1, geometry, &[ctx.resources.forward_geometry_offset(m, l)]);
+                pass.set_bind_group(1, geometry, &[if late {ctx.resources.late_geometry_offset(m,l,CullRegion::Forward)} else {ctx.resources.forward_geometry_offset(m, l)}]);
                 pass.draw_indexed_indirect(
                     ctx.resources.cull_buffer(),
-                    ctx.resources
-                        .indirect_args_offset(m, l, CullRegion::Forward),
+                    if late {ctx.resources.late_draw_args(m,l,CullRegion::Forward)} else {ctx.resources.indirect_args_offset(m, l, CullRegion::Forward)},
                 );
             }
         }
@@ -246,7 +257,7 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
     // нет — принятое ограничение, SG вне скоупа фичи). Гейт has_fade: без
     // fade-материалов копия не снимается и полный проход не нужен (prepass
     // остаётся дешёвым GPU-region-only).
-    if early || ctx.snapshot.has_fade || shadow_depth_fade {
+    if !late && (early || ctx.snapshot.has_fade || shadow_depth_fade) {
         // Forward uses a separate fill template; only default sections have
         // a matching early pipeline. Unsupported variants stay in GBuffer.
         for (gd, is_forward) in ctx
@@ -329,7 +340,7 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
         }
     }
     drop(pass);
-    if early {
+    if early && !late {
         super::depth_pyramid::build_occlusion_hiz(ctx, "current MAX Hi-Z");
     }
 }

@@ -278,18 +278,23 @@ pub fn cull_material_pass_slot_bytes(mesh_count: u64, slot: usize) -> u32 {
     ((cull_material_pass_words_base(mesh_count) + slot as u64 * GRAPH_SLOT_ENTRIES) * 4) as u32
 }
 /// Phase header: early, candidates, late, outside, dispatch x/y/z, epoch.
-pub const CULL_PHASE_HEADER_WORDS: u64 = 8;
+pub const CULL_PHASE_HEADER_WORDS: u64 = 16;
 /// Dense arrays: early indices, candidates, current state, previous state,
 /// late indices. Final visible is the early list until late recovery exists.
 pub const CULL_PHASE_ARRAYS: u64 = 5;
 pub fn cull_phase_words_base(mesh_count: u64) -> u64 {
     cull_material_pass_words_base(mesh_count) + MAX_MATERIAL_PASS_DRAWS as u64 * GRAPH_SLOT_ENTRIES
 }
+pub fn cull_late_args_base(mesh_count: u64) -> u64 {
+    (cull_phase_words_base(mesh_count) + CULL_PHASE_HEADER_WORDS
+        + CULL_PHASE_ARRAYS * MAX_INSTANCES as u64).next_multiple_of(64)
+}
+pub fn cull_late_list_base(mesh_count: u64) -> u64 {
+    (cull_late_args_base(mesh_count) + 3 * cull_args_words(mesh_count)).next_multiple_of(64)
+}
 pub fn cull_buffer_size(mesh_count: u64) -> u64 {
-    (cull_phase_words_base(mesh_count)
-        + CULL_PHASE_HEADER_WORDS
-        + CULL_PHASE_ARRAYS * MAX_INSTANCES as u64)
-        * 4
+    // Dynamic storage windows must fit even at the last packed bucket.
+    (cull_late_list_base(mesh_count) + cull_compact_words(mesh_count) + MAX_INSTANCES as u64) * 4
 }
 /// Слов в буфере до конца аргументов: заголовок + аргументы всех трёх
 /// регионов (opaque, trans, forward).

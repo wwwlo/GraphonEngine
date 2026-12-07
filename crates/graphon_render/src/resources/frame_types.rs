@@ -639,6 +639,9 @@ pub struct FrameResources {
     pub cas_pipeline: RenderPipeline,
     /// Куллинг фазы 5: обнуление счётчиков и фрустум-компакция.
     pub cull_pipeline: wgpu::ComputePipeline,
+    pub(crate) cull_late_pipeline: ComputePipeline,
+    pub(crate) late_dispatch_buffer: Buffer,
+    pub(crate) frame_two_phase: bool,
     /// Отсев кастеров теней (38c): компакция в per-(объём, меш) списки.
     pub shadow_cull_pipeline: wgpu::ComputePipeline,
     /// FSR 1.0 (фаза 5): апскейл EASU и шарпенинг RCAS.
@@ -1391,6 +1394,7 @@ pub(crate) struct FramePipelines {
     pub(crate) gi_directional_trace_pipeline: RayPipeline<RenderPipeline>,
     pub(crate) gi_apply_pipeline: RenderPipeline,
     pub(crate) cull_pipeline: ComputePipeline,
+    pub(crate) cull_late_pipeline: ComputePipeline,
     pub(crate) shadow_cull_pipeline: ComputePipeline,
     pub(crate) exposure_pipeline: ComputePipeline,
     pub(crate) depth_pyramid_seed_pipeline: ComputePipeline,

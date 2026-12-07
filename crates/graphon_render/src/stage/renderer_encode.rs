@@ -510,6 +510,10 @@ impl Renderer {
         self.resources
             .ensure_cull_capacity(device, mesh_count as u64);
         self.resources.set_frame_mesh_count(mesh_count);
+        let two_phase = snapshot.occlusion.two_phase
+            && snapshot.occlusion.active(snapshot.instances.len())
+            && !crate::passes::gbuffer::override_mode(snapshot.debug_view.mode());
+        self.resources.frame_two_phase = two_phase;
         let mut args = vec![0u32; cull_header_args_words(mesh_count as u64) as usize];
         args[0] = mesh_count as u32;
         // Слово 1 — живое число инстансов: cs_cull охраняется им, а не
@@ -587,6 +591,15 @@ impl Renderer {
             }
         }
         uploads.write_buffer(self.resources.cull_buffer(), 0, cluster_bytes(&args));
+        if two_phase {
+            let mut late = args[CULL_ARGS_BASE as usize..].to_vec();
+            let delta = resources::cull_late_list_base(mesh_count as u64)
+                - resources::cull_list_base(mesh_count as u64);
+            for record in late.chunks_exact_mut(resources::CULL_ARGS_STRIDE as usize) {
+                record[5] += delta as u32;
+            }
+            uploads.write_buffer(self.resources.cull_buffer(), resources::cull_late_args_base(mesh_count as u64) * 4, cluster_bytes(&late));
+        }
         // Reset counts, including zero-work late dispatch; the GPU fills x.
         let phase_header = [
             0u32,
@@ -597,6 +610,9 @@ impl Renderer {
             1,
             1,
             (self.frame_index as u32).wrapping_add(1),
+            u32::from(two_phase),
+            resources::cull_late_args_base(mesh_count as u64) as u32,
+            0, 0, 0, 0, 0, 0,
         ];
         uploads.write_buffer(
             self.resources.cull_buffer(),
@@ -622,7 +638,7 @@ impl Renderer {
             || self.prev_camera_fwd.is_some_and(|prev| prev.dot(fwd) < 0.5)
             || self.prev_cam_near != Some(snapshot.camera.near)
             || self.prev_cam_far != Some(snapshot.camera.far);
-        let occl_on = occl.active(snapshot.instances.len())
+        let occl_on = (!occl.two_phase || two_phase) && occl.active(snapshot.instances.len())
             && self.pyramid_valid
             && self.prev_view_proj.is_some()
             && !camera_cut;
@@ -786,7 +802,7 @@ impl Renderer {
         // Окклюзия (Hi-Z): флаги readback'а — окклюдированные инстансы
         // просто не попадают в бакеты (не рисуются), но в снапшоте
         // остаются — флаги продолжают обновляться, без дребезга.
-        let occluded_ids: std::collections::HashSet<u64> = if occl_on {
+        let occluded_ids: std::collections::HashSet<u64> = if occl_on && !two_phase {
             snapshot
                 .occlusion_flags
                 .as_ref()

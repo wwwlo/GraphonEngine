@@ -96,8 +96,8 @@ fn occlusion_rect(center: vec3f, radius: f32, vp: mat4x4f) -> OcclRect {
 // MAX хранит самую дальнюю глубину каждого блока, включая небо (1).
 // Проверяем ВСЕ перекрытые ячейки; выбор mip меняет стоимость, но не
 // корректность. Нечётный хвост каждого уровня свёрнут в последний тексел.
-fn occlusion_culled(center: vec3f, radius: f32) -> bool {
-    let rect = occlusion_rect(center, radius, frame.prev_view_proj);
+fn occlusion_culled(center: vec3f, radius: f32, vp: mat4x4f) -> bool {
+    let rect = occlusion_rect(center, radius, vp);
     if (!rect.valid) { return false; }
     let dims0 = textureDimensions(hi_z, 0);
     let extent = (rect.max_uv - rect.min_uv) * vec2f(dims0);
@@ -164,7 +164,9 @@ fn occlusion_reset(i: u32) {
 }
 
 // Visibility: 0 unknown, 1 early, 2 candidate, 3 frustum/invalid.
-const PHASE_HEADER: u32 = 8u;
+const PHASE_HEADER: u32 = 16u;
+const LATE_VISIBLE: u32 = 4u;
+const FINAL_OCCLUDED: u32 = 5u;
 const EARLY_VISIBLE: u32 = 1u;
 const OCCLUSION_CANDIDATE: u32 = 2u;
 const OUTSIDE: u32 = 3u;
@@ -218,6 +220,9 @@ fn cs_cull_early(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
     begin_visibility(i, phase, capacity);
+    let two_phase = atomicLoad(&cull[phase + 8u]) != 0u;
+    // CPU-only buckets must fail open until their late draw path exists.
+    let safe = !two_phase || instances[i].params2.z < 0.5;
     let bounds = instances[i].bounds;
     let center = bounds.xyz;
     let radius = bounds.w;
@@ -236,7 +241,7 @@ fn cs_cull_early(@builtin(global_invocation_id) gid: vec3u) {
     planes[4] = row(m, 2);
     planes[5] = row(m, 3) - row(m, 2);
     for (var p = 0; p < 6; p++) {
-        if (dot(planes[p].xyz, center) + planes[p].w < -radius * length(planes[p].xyz)) {
+        if (safe && dot(planes[p].xyz, center) + planes[p].w < -radius * length(planes[p].xyz)) {
             occlusion_reset(i);
             record_visibility(i, phase, capacity, OUTSIDE);
             return; // сфера целиком вне плоскости
@@ -266,10 +271,10 @@ fn cs_cull_early(@builtin(global_invocation_id) gid: vec3u) {
     // консультируется флагом (readback → бакетирование). Тестируются все —
     // включая прозрачных (полностью окклюдированное стекло невидимо).
     var occluded = false;
-    if (occl_params.settings.x > 0.5) {
+    if (occl_params.settings.x > 0.5 && safe) {
         if (instances[i].params5.x > 0.5) {
             occlusion_reset(i);
-        } else if (occlusion_hysteresis(i, occlusion_culled(center, radius))) {
+        } else if (occlusion_hysteresis(i, occlusion_culled(center, radius, frame.prev_view_proj))) {
             atomicStore(&occl_flags[i], 1u);
             atomicAdd(&occl_stats[0], 1u);
             occluded = true;
@@ -294,11 +299,14 @@ fn cs_cull_early(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
 
-    let trans_args = ARGS_BASE + mesh_count * LOD_MAX * ARGS_STRIDE;
+    append_visible(i, mesh_count, mesh, transparent, forward, ARGS_BASE);
+}
+fn append_visible(i: u32, mesh_count: u32, mesh: u32, transparent: bool, forward: bool, base: u32) {
+    let trans_args = base + mesh_count * LOD_MAX * ARGS_STRIDE;
     let fwd_args = trans_args + mesh_count * LOD_MAX * ARGS_STRIDE;
     let lod = min(u32(instances[i].params4.y + 0.5), LOD_MAX - 1u);
     let slot_idx = mesh * LOD_MAX + lod;
-    var args_base = ARGS_BASE;
+    var args_base = base;
     if (transparent) {
         args_base = trans_args;
     } else if (forward) {
@@ -321,4 +329,35 @@ fn cs_cull_early(@builtin(global_invocation_id) gid: vec3u) {
             break;
         }
     }
+}
+
+@compute @workgroup_size(64)
+fn cs_cull_late(@builtin(global_invocation_id) gid: vec3u) {
+    let capacity = atomicLoad(&cull[2]);
+    let phase = atomicLoad(&cull[3]);
+    if (gid.x >= min(atomicLoad(&cull[phase + 1u]), capacity)) { return; }
+    let i = atomicLoad(&cull[phase + PHASE_HEADER + capacity + gid.x]);
+    if (i >= atomicLoad(&cull[1])) { return; }
+    let bounds = instances[i].bounds;
+    if (occlusion_culled(bounds.xyz, bounds.w, frame.view_proj)) {
+        atomicStore(&cull[phase + PHASE_HEADER + 2u * capacity + i], FINAL_OCCLUDED);
+        atomicStore(&occl_counters[i * 4u + 2u], FINAL_OCCLUDED);
+        return;
+    }
+    atomicStore(&occl_flags[i], 0u);
+    atomicSub(&occl_stats[0], 1u);
+    occlusion_reset(i);
+    atomicStore(&occl_counters[i * 4u + 2u], LATE_VISIBLE);
+    atomicStore(&cull[phase + PHASE_HEADER + 2u * capacity + i], LATE_VISIBLE);
+    let slot = atomicAdd(&cull[phase + 2u], 1u);
+    if (slot < capacity) {
+        atomicStore(&cull[phase + PHASE_HEADER + 4u * capacity + slot], i);
+    }
+    if (instances[i].params2.z > 0.5) { return; }
+    let mesh_count = atomicLoad(&cull[0]);
+    let mesh = u32(instances[i].info.x);
+    let transparent = instances[i].info.z > 0.5;
+    let forward = !transparent && instances[i].params6.x > 0.5;
+    append_visible(i, mesh_count, mesh, transparent, forward, ARGS_BASE);
+    append_visible(i, mesh_count, mesh, transparent, forward, atomicLoad(&cull[phase + 9u]));
 }

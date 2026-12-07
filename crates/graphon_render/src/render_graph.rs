@@ -180,7 +180,9 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "planar_shadow" => ("Тени в зеркале (мини-CSM)", PassCategory::Shadows),
         "planar_mips" => ("Мипы зеркала (даунсэмпл)", PassCategory::Reflection),
         "point_shadow" => ("Тени точечных (атлас)", PassCategory::Shadows),
-        "depth_prepass" => ("Depth prepass", PassCategory::Geometry),
+        "depth_prepass" => ("Early depth prepass", PassCategory::Geometry),
+        "gpu_cull_late" => ("Late GPU culling", PassCategory::Geometry),
+        "depth_prepass_late" => ("Late depth prepass", PassCategory::Geometry),
         "fade_depth_copy" => ("Копия глубины (fade/shadow)", PassCategory::Geometry),
         "tessellate" => ("Тесселяция", PassCategory::Geometry),
         "gbuffer" => ("GBuffer", PassCategory::Geometry),
@@ -957,6 +959,11 @@ fn build_topology() -> Topology {
     );
     w(&mut topo, "depth_prepass", "depth");
     w(&mut topo, "depth_prepass", "occlusion_hiz");
+    r(&mut topo, "gpu_cull_late", "occlusion_hiz", EdgeKind::SameFrame);
+    r(&mut topo, "gpu_cull_late", "cull_list", EdgeKind::SameFrame);
+    w(&mut topo, "gpu_cull_late", "cull_list");
+    r(&mut topo, "depth_prepass_late", "cull_list", EdgeKind::SameFrame);
+    w(&mut topo, "depth_prepass_late", "depth");
     // Mesh blend: копия prepass-глубины (без fade-инстансов) → depth_fade;
     // gbuffer сэмплирует её как scene-z для depth-fade (см. fade_depth_copy).
     r(&mut topo, "fade_depth_copy", "depth", EdgeKind::SameFrame);

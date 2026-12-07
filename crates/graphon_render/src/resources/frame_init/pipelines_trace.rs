@@ -16,6 +16,7 @@ pub(crate) struct TracePipelines {
     pub(crate) pt_filter_pipeline: ComputePipeline,
     pub(crate) pt_post_pipeline: ComputePipeline,
     pub(crate) cull_pipeline: ComputePipeline,
+    pub(crate) cull_late_pipeline: ComputePipeline,
     pub(crate) shadow_cull_pipeline: ComputePipeline,
 }
 
@@ -257,6 +258,15 @@ impl TracePipelines {
             cache: None,
         });
 
+        let cull_late_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("cull late"),
+            layout: Some(&pipeline_layout(device, &[Some(&bgl_frame_compute), Some(&bgl_cull_compute)])),
+            module: &cull_shader,
+            entry_point: Some("cs_cull_late"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
         // Отсев кастеров теней (38c): та же атомарная компакция, что cs_cull,
         // но по объёмам теней (каскады CSM, с 38d грани точечных) и с фильтром
         // cast_shadows (38a, params2.w).
@@ -283,6 +293,7 @@ impl TracePipelines {
             pt_filter_pipeline,
             pt_post_pipeline,
             cull_pipeline,
+            cull_late_pipeline,
             shadow_cull_pipeline,
         }
     }

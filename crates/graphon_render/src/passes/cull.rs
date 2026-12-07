@@ -144,6 +144,24 @@ pub fn run(ctx: &mut FrameContext) {
     c.dispatch_workgroups(instances.div_ceil(CULL_WORKGROUP), 1, 1);
 }
 
+pub fn run_late(ctx: &mut FrameContext) {
+    if !ctx.resources.frame_two_phase || ctx.snapshot.instances.is_empty() {
+        ctx.note_skip("two-phase disabled / empty scene");
+        return;
+    }
+    // Avoid simultaneous INDIRECT and writable STORAGE use of one buffer.
+    ctx.encoder.copy_buffer_to_buffer(ctx.resources.cull_buffer(), ctx.resources.late_cull_dispatch_offset(),
+        &ctx.resources.late_dispatch_buffer, 0, 12);
+    let stamp = ctx.gpu_stamp_compute("cull late");
+    let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        label: Some("cull late"), timestamp_writes: stamp,
+    });
+    pass.set_pipeline(&ctx.resources.cull_late_pipeline);
+    pass.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
+    pass.set_bind_group(1, ctx.resources.cull_group(), &[]);
+    pass.dispatch_workgroups_indirect(&ctx.resources.late_dispatch_buffer, 0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
