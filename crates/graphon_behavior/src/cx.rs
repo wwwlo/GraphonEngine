@@ -48,7 +48,12 @@ impl<'a> ExecCx<'a> {
     ) {
         use crate::async_task::{BgAsyncError, BgAsyncResult, BgPendingTask};
         let node = self.node;
-        if self.rt.async_pending.as_ref().is_some_and(|tasks| tasks.contains_key(&node)) {
+        if self
+            .rt
+            .async_pending
+            .as_ref()
+            .is_some_and(|tasks| tasks.contains_key(&node))
+        {
             return;
         }
         let submitted = if self.plan.schedule == crate::registry::BgSchedule::Fixed {
@@ -58,10 +63,13 @@ impl<'a> ExecCx<'a> {
         };
         match submitted {
             Ok(handle) => {
-                self.rt.async_pending.get_or_insert_with(Default::default).insert(
-                    node,
-                    BgPendingTask::new(handle, self.frame.play_time, timeout, success, failure),
-                );
+                self.rt
+                    .async_pending
+                    .get_or_insert_with(Default::default)
+                    .insert(
+                        node,
+                        BgPendingTask::new(handle, self.frame.play_time, timeout, success, failure),
+                    );
             }
             Err(error) => {
                 self.rt.payload_set::<BgAsyncResult>(node, Err(error));

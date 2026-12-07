@@ -2245,29 +2245,40 @@ impl crate::behavior_graph::BgHost for World {
     fn submit_async(
         &mut self,
         work: graphon_behavior::async_task::BgAsyncWork,
-    ) -> Result<graphon_behavior::async_task::BgAsyncHandle, graphon_behavior::async_task::BgAsyncError> {
-        use graphon_behavior::async_task::{BgAsyncError, BgAsyncHandle};
+    ) -> Result<
+        graphon_behavior::async_task::BgAsyncHandle,
+        graphon_behavior::async_task::BgAsyncError,
+    > {
         use crate::background::{BackgroundExecutor, SubmitError, TaskKey};
+        use graphon_behavior::async_task::{BgAsyncError, BgAsyncHandle};
         if self.behavior_fixed_active {
             return Err(BgAsyncError::Unavailable);
         }
         self.behavior_async_sequence = self.behavior_async_sequence.wrapping_add(1);
-        let key = TaskKey::new("behavior-async", self.behavior_async_sequence.to_string(), self.nav_epoch);
+        let key = TaskKey::new(
+            "behavior-async",
+            self.behavior_async_sequence.to_string(),
+            self.nav_epoch,
+        );
         let (handle, sender) = BgAsyncHandle::channel();
-        let executor = self.behavior_async_executor.get_or_insert_with(|| BackgroundExecutor::new(1, 256));
-        executor.try_submit(key, move |cancel| {
-            let token = sender.token();
-            let result = if cancel.is_cancelled() || token.is_cancelled() {
-                Err(BgAsyncError::Cancelled)
-            } else {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(token)))
-                    .unwrap_or(Err(BgAsyncError::Panicked))
-            };
-            sender.finish(result);
-        }).map_err(|error| match error {
-            SubmitError::Shutdown => BgAsyncError::Unavailable,
-            _ => BgAsyncError::QueueFull,
-        })?;
+        let executor = self
+            .behavior_async_executor
+            .get_or_insert_with(|| BackgroundExecutor::new(1, 256));
+        executor
+            .try_submit(key, move |cancel| {
+                let token = sender.token();
+                let result = if cancel.is_cancelled() || token.is_cancelled() {
+                    Err(BgAsyncError::Cancelled)
+                } else {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(token)))
+                        .unwrap_or(Err(BgAsyncError::Panicked))
+                };
+                sender.finish(result);
+            })
+            .map_err(|error| match error {
+                SubmitError::Shutdown => BgAsyncError::Unavailable,
+                _ => BgAsyncError::QueueFull,
+            })?;
         Ok(handle)
     }
 

@@ -232,9 +232,9 @@ pub struct BgRuntime {
 
 impl BgRuntime {
     pub fn async_ready(&self, play_time: f32) -> bool {
-        self.async_pending.as_ref().is_some_and(|tasks| {
-            tasks.values().any(|task| task.is_ready(play_time))
-        })
+        self.async_pending
+            .as_ref()
+            .is_some_and(|tasks| tasks.values().any(|task| task.is_ready(play_time)))
     }
 
     pub fn async_pending_count(&self) -> usize {
@@ -242,7 +242,11 @@ impl BgRuntime {
     }
 
     pub fn cancel_async(&mut self, node: u64) -> bool {
-        if let Some(task) = self.async_pending.as_mut().and_then(|tasks| tasks.get_mut(&node)) {
+        if let Some(task) = self
+            .async_pending
+            .as_mut()
+            .and_then(|tasks| tasks.get_mut(&node))
+        {
             task.cancel();
             true
         } else {
@@ -777,12 +781,23 @@ fn tick_inner(
         }
     }
     // Poll in node-id order. Work runs off-thread; continuation runs here.
-    let ready: Vec<u64> = cx.rt.async_pending.as_ref().map(|tasks| {
-        tasks.iter().filter(|(_, task)| task.is_ready(frame.play_time))
-            .map(|(&id, _)| id).collect()
-    }).unwrap_or_default();
+    let ready: Vec<u64> = cx
+        .rt
+        .async_pending
+        .as_ref()
+        .map(|tasks| {
+            tasks
+                .iter()
+                .filter(|(_, task)| task.is_ready(frame.play_time))
+                .map(|(&id, _)| id)
+                .collect()
+        })
+        .unwrap_or_default();
     for node in ready {
-        let completed = cx.rt.async_pending.as_mut()
+        let completed = cx
+            .rt
+            .async_pending
+            .as_mut()
             .and_then(|tasks| tasks.get_mut(&node))
             .and_then(|task| task.poll(frame.play_time));
         if let Some((port, result)) = completed {

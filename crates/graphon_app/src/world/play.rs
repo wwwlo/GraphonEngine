@@ -2103,7 +2103,12 @@ impl World {
                 BgCommand::AddTag { id, tag } => BgHost::add_tag(self, id, &tag),
                 BgCommand::RemoveTag { id, tag } => BgHost::remove_tag(self, id, &tag),
                 BgCommand::DestroyEntity { id } => BgHost::destroy_entity(self, id),
-                BgCommand::PlayAnim { id, clip, layer, fade } => {
+                BgCommand::PlayAnim {
+                    id,
+                    clip,
+                    layer,
+                    fade,
+                } => {
                     BgHost::play_anim(self, id, &clip, layer, fade);
                 }
                 BgCommand::StopAnim { id, clip, fade } => {
@@ -2127,13 +2132,23 @@ impl World {
                 BgCommand::StopNla { id } => {
                     BgHost::stop_nla(self, id);
                 }
-                BgCommand::PlaySection { id, section, layer, fade } => {
+                BgCommand::PlaySection {
+                    id,
+                    section,
+                    layer,
+                    fade,
+                } => {
                     BgHost::play_section(self, id, section, layer, fade);
                 }
                 BgCommand::JumpSection { id, section, layer } => {
                     BgHost::jump_section(self, id, section, layer);
                 }
-                BgCommand::PlayBlendSpace { id, space, layer, fade } => {
+                BgCommand::PlayBlendSpace {
+                    id,
+                    space,
+                    layer,
+                    fade,
+                } => {
                     BgHost::play_blend_space(self, id, space, layer, fade);
                 }
                 BgCommand::StopBlendSpace { id, space, fade } => {
@@ -2191,14 +2206,30 @@ impl World {
             .union(BgWorldFields::PARENT)
             .union(BgWorldFields::TAGS);
         if fields.intersects(entity_fields) {
-            snapshot.entity_order.extend(self.instances.iter().map(|e| e.id));
-            snapshot.entity_order.extend(self.lights.iter().map(|e| e.id));
-            snapshot.entity_order.extend(self.cameras.iter().map(|e| e.id));
-            snapshot.entity_order.extend(self.groups.iter().map(|e| e.id));
-            snapshot.entity_order.extend(self.emitters.iter().map(|e| e.id));
-            snapshot.entity_order.extend(self.particles.iter().map(|e| e.id));
-            snapshot.entity_order.extend(self.decals.iter().map(|e| e.id));
-            snapshot.entity_order.extend(self.post_volumes.iter().map(|e| e.id));
+            snapshot
+                .entity_order
+                .extend(self.instances.iter().map(|e| e.id));
+            snapshot
+                .entity_order
+                .extend(self.lights.iter().map(|e| e.id));
+            snapshot
+                .entity_order
+                .extend(self.cameras.iter().map(|e| e.id));
+            snapshot
+                .entity_order
+                .extend(self.groups.iter().map(|e| e.id));
+            snapshot
+                .entity_order
+                .extend(self.emitters.iter().map(|e| e.id));
+            snapshot
+                .entity_order
+                .extend(self.particles.iter().map(|e| e.id));
+            snapshot
+                .entity_order
+                .extend(self.decals.iter().map(|e| e.id));
+            snapshot
+                .entity_order
+                .extend(self.post_volumes.iter().map(|e| e.id));
             for &id in &snapshot.entity_order {
                 if fields.intersects(BgWorldFields::POSITION) {
                     if let Some(position) = self.bg_self_pos(id) {
@@ -2223,7 +2254,9 @@ impl World {
             }
         }
         if fields.intersects(BgWorldFields::FOV) {
-            snapshot.camera_fov.extend(self.cameras.iter().map(|c| (c.id, c.fov)));
+            snapshot
+                .camera_fov
+                .extend(self.cameras.iter().map(|c| (c.id, c.fov)));
         }
 
         Arc::new(snapshot)
@@ -2461,7 +2494,9 @@ impl World {
                     }
                 }
                 if entry.tick_accum + 1e-6 < tick_interval
-                    && !path_ready && !entry.rt.async_ready(play_time) {
+                    && !path_ready
+                    && !entry.rt.async_ready(play_time)
+                {
                     // Шину кадра отдадим в конце прохода: события более
                     // поздних графов тоже должны попасть в очередь.
                     entry.skipped_frame = true;
@@ -2511,7 +2546,12 @@ impl World {
                 let needs_snapshot = entry.plan.access.reads_world;
                 // RAW: preceding overlapping writes must be visible.
                 // WAR uses the pre-batch snapshot; WAW uses ordered replay.
-                if entry.plan.access.reads().intersects(local_batch.write_fields) {
+                if entry
+                    .plan
+                    .access
+                    .reads()
+                    .intersects(local_batch.write_fields)
+                {
                     self.play_bg_flush_local_batch(&mut local_batch);
                 }
                 let job_input = if input_allowed {
@@ -2524,7 +2564,10 @@ impl World {
                 let job_events = if let Some(merged) = owned_events {
                     Arc::from(merged)
                 } else {
-                    if shared_events.as_ref().map_or(true, |v| v.len() != bg_events.len()) {
+                    if shared_events
+                        .as_ref()
+                        .map_or(true, |v| v.len() != bg_events.len())
+                    {
                         shared_events = Some(Arc::from(bg_events.as_slice()));
                     }
                     Arc::clone(shared_events.as_ref().expect("shared event bus"))

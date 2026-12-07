@@ -173,15 +173,24 @@ impl BgNodeAccess {
     };
 
     pub const fn world_read(fields: BgWorldFields) -> Self {
-        Self { read_fields: fields, ..Self::WORLD_READ }
+        Self {
+            read_fields: fields,
+            ..Self::WORLD_READ
+        }
     }
 
     pub const fn deferred_write(fields: BgWorldFields) -> Self {
-        Self { write_fields: fields, ..Self::DEFERRED_WRITE }
+        Self {
+            write_fields: fields,
+            ..Self::DEFERRED_WRITE
+        }
     }
 
     pub const fn self_write(fields: BgWorldFields) -> Self {
-        Self { write_fields: fields, ..Self::SELF_WRITE }
+        Self {
+            write_fields: fields,
+            ..Self::SELF_WRITE
+        }
     }
 
     pub const fn reads(self) -> BgWorldFields {

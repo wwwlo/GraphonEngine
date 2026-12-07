@@ -1140,9 +1140,7 @@ impl BgHost for BgLocalHost {
     }
 
     fn set_machine_fade(&mut self, scale: f32) {
-        self.commands.push(BgCommand::SetMachineFade {
-            scale,
-        });
+        self.commands.push(BgCommand::SetMachineFade { scale });
     }
 
     fn set_machine_param_f32(&mut self, id: u64, name: &str, value: f32) {
@@ -1162,9 +1160,7 @@ impl BgHost for BgLocalHost {
     }
 
     fn stop_nla(&mut self, id: u64) {
-        self.commands.push(BgCommand::StopNla {
-            id,
-        });
+        self.commands.push(BgCommand::StopNla { id });
     }
 
     fn play_section(&mut self, id: u64, section: usize, layer: usize, fade: f32) {
@@ -1177,11 +1173,8 @@ impl BgHost for BgLocalHost {
     }
 
     fn jump_section(&mut self, id: u64, section: usize, layer: usize) {
-        self.commands.push(BgCommand::JumpSection {
-            id,
-            section,
-            layer,
-        });
+        self.commands
+            .push(BgCommand::JumpSection { id, section, layer });
     }
 
     fn play_blend_space(&mut self, id: u64, space: usize, layer: usize, fade: f32) {
@@ -1194,55 +1187,34 @@ impl BgHost for BgLocalHost {
     }
 
     fn stop_blend_space(&mut self, id: u64, space: usize, fade: f32) {
-        self.commands.push(BgCommand::StopBlendSpace {
-            id,
-            space,
-            fade,
-        });
+        self.commands
+            .push(BgCommand::StopBlendSpace { id, space, fade });
     }
 
     fn set_anim_param(&mut self, id: u64, axis: usize, value: f32) {
-        self.commands.push(BgCommand::SetAnimParam {
-            id,
-            axis,
-            value,
-        });
+        self.commands
+            .push(BgCommand::SetAnimParam { id, axis, value });
     }
 
     fn set_layer_weight(&mut self, id: u64, layer: usize, weight: f32) {
-        self.commands.push(BgCommand::SetLayerWeight {
-            id,
-            layer,
-            weight,
-        });
+        self.commands
+            .push(BgCommand::SetLayerWeight { id, layer, weight });
     }
 
     fn set_root_motion(&mut self, id: u64, on: bool) {
-        self.commands.push(BgCommand::SetRootMotion {
-            id,
-            on,
-        });
+        self.commands.push(BgCommand::SetRootMotion { id, on });
     }
 
     fn set_aim_target(&mut self, id: u64, target: Option<u64>) {
-        self.commands.push(BgCommand::SetAimTarget {
-            id,
-            target,
-        });
+        self.commands.push(BgCommand::SetAimTarget { id, target });
     }
 
     fn set_look_target(&mut self, id: u64, target: Option<u64>) {
-        self.commands.push(BgCommand::SetLookTarget {
-            id,
-            target,
-        });
+        self.commands.push(BgCommand::SetLookTarget { id, target });
     }
 
     fn set_ik_target(&mut self, id: u64, target: Option<u64>) {
-        self.commands.push(BgCommand::SetIkTarget {
-            id,
-            target,
-        });
+        self.commands.push(BgCommand::SetIkTarget { id, target });
     }
 
     fn set_nla_ik_target(&mut self, id: u64, strip: &str, target: Option<u64>) {

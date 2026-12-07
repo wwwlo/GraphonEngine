@@ -9010,7 +9010,6 @@ fn actor_marker_filters_actor_and_name() {
     assert!(!world.player_control_enabled());
 }
 
-
 #[test]
 fn behavior_async_hash_resumes_on_game_thread() {
     use graphon_behavior::async_task::BgAsyncResult;
@@ -9030,7 +9029,10 @@ fn behavior_async_hash_resumes_on_game_thread() {
             assert_eq!(rt.async_pending_count(), 0);
             break;
         }
-        assert!(std::time::Instant::now() < deadline, "async completion missing");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "async completion missing"
+        );
         std::thread::yield_now();
     }
 }
@@ -9038,7 +9040,10 @@ fn behavior_async_hash_resumes_on_game_thread() {
 #[test]
 fn behavior_async_fixed_schedule_rejected() {
     let mut g = BehaviorGraph::new("fixed-async");
-    g.nodes = vec![raw(1, 0.0, 0.0, "on-fixed-update"), raw(2, 0.0, 0.0, "async-hash")];
+    g.nodes = vec![
+        raw(1, 0.0, 0.0, "on-fixed-update"),
+        raw(2, 0.0, 0.0, "async-hash"),
+    ];
     g.edges = vec![e(1, 0, 2, 0)];
     assert!(g.compile(&bg_registry()).is_err());
 }
@@ -9070,8 +9075,13 @@ fn fixed_behavior_worker_matches_serial() {
 #[cfg(target_os = "linux")]
 fn behavior_rss_bytes() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let kb = status.lines().find(|line| line.starts_with("VmRSS:"))?
-        .split_whitespace().nth(1)?.parse::<u64>().ok()?;
+    let kb = status
+        .lines()
+        .find(|line| line.starts_with("VmRSS:"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse::<u64>()
+        .ok()?;
     Some(kb * 1024)
 }
 
@@ -9079,7 +9089,9 @@ fn behavior_rss_bytes() -> Option<u64> {
 fn behavior_rss_bytes() -> Option<u64> {
     let command = format!("(Get-Process -Id {}).WorkingSet64", std::process::id());
     let output = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-Command", &command]).output().ok()?;
+        .args(["-NoProfile", "-Command", &command])
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -9098,7 +9110,12 @@ fn behavior_rss_bytes() -> Option<u64> {
 fn behavior_serial_parallel_stress() {
     fn run(count: usize, parallel: bool) -> (u64, f64) {
         let (mut world, first) = world_with_object();
-        let template = world.instances.iter().find(|x| x.id == first).unwrap().clone();
+        let template = world
+            .instances
+            .iter()
+            .find(|x| x.id == first)
+            .unwrap()
+            .clone();
         world.instances.clear();
         world.playing = true;
         assert!(world.set_behavior_worker_threads(4));
