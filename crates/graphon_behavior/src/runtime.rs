@@ -515,6 +515,8 @@ pub struct BgInstanceSnapshot {
     pub name: String,
     /// Счётчик тиков инстанса.
     pub tick: u64,
+    /// CPU-профиль инстанса за Play-сессию.
+    pub perf: BgPerfStats,
     /// id ноды → когда исполнялась в последний раз и сколько раз всего.
     pub fired: HashMap<u64, BgFiredInfo>,
     /// Последние вычисленные значения пинов: (нода, is_input, порт).
