@@ -786,6 +786,10 @@ edges:
   from_port: 0
   to_node: 8
   to_port: 7
+- from_node: 194
+  from_port: 0
+  to_node: 8
+  to_port: 8
 - from_node: 160
   from_port: 0
   to_node: 9
@@ -1370,8 +1374,3 @@ edges:
   from_port: 0
   to_node: 193
   to_port: 1
-
-- from_node: 194
-  from_port: 0
-  to_node: 8
-  to_port: 8
