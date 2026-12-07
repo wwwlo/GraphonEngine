@@ -14,10 +14,10 @@ use std::sync::Arc;
 
 #[test]
 fn registry_core_plus_domain_count() {
-    // Ядро 124 (7 physics + PrePhysics), домен app 55.
+    // Ядро 126 (7 physics + PrePhysics), домен app 53.
     assert_eq!(
         graphon_behavior::core_registry().all().count(),
-        124,
+        126,
         "состав реестра ядра"
     );
     assert_eq!(bg_registry().all().count(), 179, "состав реестра app");
