@@ -1831,13 +1831,27 @@ impl RaySceneCache {
     /// than occlusion_gpu_bounds_mask: skin/morph bounds do not prove an
     /// arbitrary raw/free vertex program conservative.
     pub(crate) fn occlusion_gpu_vertex_mask(&self, snapshot: &RenderSnapshot) -> Vec<bool> {
+        let generated_vertex_graphs: std::collections::HashSet<_> = snapshot
+            .surface_graphs
+            .iter()
+            .filter(|entry| entry.code.is_none() && entry.graph.has_vertex_output())
+            .map(|entry| {
+                (
+                    entry.uid,
+                    crate::shader_graph::ShaderGraph::static_hash_of(&entry.statics),
+                )
+            })
+            .collect();
         snapshot
             .instances
             .iter()
             .take(MAX_INSTANCES)
             .enumerate()
             .map(|(index, inst)| {
-                if !self.displacement.active.contains_key(&index) {
+                if !generated_vertex_graphs
+                    .contains(&(inst.material.shader, inst.material.sg_statics_key))
+                    || !self.displacement.active.contains_key(&index)
+                {
                     return false;
                 }
                 let Some(asset) = snapshot.meshes.try_asset(inst.mesh) else {
