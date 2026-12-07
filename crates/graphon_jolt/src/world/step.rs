@@ -354,7 +354,10 @@ impl PhysicsSystem {
     /// Явное пробуждение динамического тела и его спящего острова.
     /// Возвращает false для удалённых и нединамических тел.
     pub fn wake_body(&mut self, id: BodyId) -> bool {
-        if self.body(id).is_none_or(|b| b.motion_type != MotionType::Dynamic) {
+        if self
+            .body(id)
+            .is_none_or(|b| b.motion_type != MotionType::Dynamic)
+        {
             return false;
         }
         self.wake_island_of(id);
@@ -366,11 +369,20 @@ impl PhysicsSystem {
     /// динамического тела. Для активных контактных островов возврат
     /// false предотвращает частичное усыпление стопки или ragdoll.
     pub fn sleep_body(&mut self, id: BodyId) -> bool {
-        if self.body(id).is_none_or(|b| b.motion_type != MotionType::Dynamic) {
+        if self
+            .body(id)
+            .is_none_or(|b| b.motion_type != MotionType::Dynamic)
+        {
             return false;
         }
-        if self.joints.iter().any(|j| j.body_a == id.0 || j.body_b == id.0)
-            || self.manifolds.iter().any(|m| !m.is_sensor && (m.body_a == id.0 || m.body_b == id.0))
+        if self
+            .joints
+            .iter()
+            .any(|j| j.body_a == id.0 || j.body_b == id.0)
+            || self
+                .manifolds
+                .iter()
+                .any(|m| !m.is_sensor && (m.body_a == id.0 || m.body_b == id.0))
         {
             return false;
         }
@@ -381,7 +393,11 @@ impl PhysicsSystem {
         b.angular_velocity = Vec3::ZERO;
         b.force = Vec3::ZERO;
         b.torque = Vec3::ZERO;
-        if !self.sleep_islands.iter().any(|members| members.contains(&id.0)) {
+        if !self
+            .sleep_islands
+            .iter()
+            .any(|members| members.contains(&id.0))
+        {
             self.sleep_islands.push(vec![id.0]);
         }
         self.broadphase_dirty = true;

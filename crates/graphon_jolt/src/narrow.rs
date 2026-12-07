@@ -180,31 +180,53 @@ fn collide_pair(
 
 /// Рекурсивный диспетчер по формам (compound раскрывается здесь).
 fn collide_shapes(a: &Instance, b: &Instance, _depth: u32, out: &mut Vec<ContactPoint>) {
-    if !matches!(a.shape, Shape::Compound { .. })
-        && !matches!(b.shape, Shape::Compound { .. })
-    {
+    if !matches!(a.shape, Shape::Compound { .. }) && !matches!(b.shape, Shape::Compound { .. }) {
         collide_leaf_shapes(a, b, out);
         return;
     }
     // Неограниченный обход compound без рекурсии: глубина иерархии
     // не должна молча удалять контакты (прежде depth > 4).
     let mut pending = vec![(
-        Instance { shape: a.shape, pos: a.pos, rot: a.rot },
-        Instance { shape: b.shape, pos: b.pos, rot: b.rot },
+        Instance {
+            shape: a.shape,
+            pos: a.pos,
+            rot: a.rot,
+        },
+        Instance {
+            shape: b.shape,
+            pos: b.pos,
+            rot: b.rot,
+        },
     )];
     while let Some((a, b)) = pending.pop() {
         if let Shape::Compound { children } = a.shape {
             for c in children.iter().rev() {
                 pending.push((
-                    Instance { shape: &c.shape, pos: a.to_world(c.translation), rot: a.rot * c.rotation },
-                    Instance { shape: b.shape, pos: b.pos, rot: b.rot },
+                    Instance {
+                        shape: &c.shape,
+                        pos: a.to_world(c.translation),
+                        rot: a.rot * c.rotation,
+                    },
+                    Instance {
+                        shape: b.shape,
+                        pos: b.pos,
+                        rot: b.rot,
+                    },
                 ));
             }
         } else if let Shape::Compound { children } = b.shape {
             for c in children.iter().rev() {
                 pending.push((
-                    Instance { shape: a.shape, pos: a.pos, rot: a.rot },
-                    Instance { shape: &c.shape, pos: b.to_world(c.translation), rot: b.rot * c.rotation },
+                    Instance {
+                        shape: a.shape,
+                        pos: a.pos,
+                        rot: a.rot,
+                    },
+                    Instance {
+                        shape: &c.shape,
+                        pos: b.to_world(c.translation),
+                        rot: b.rot * c.rotation,
+                    },
                 ));
             }
         } else {
@@ -869,10 +891,14 @@ thread_local! {
 fn collision_proxy(shape: &Shape) -> std::sync::Arc<crate::mesh::TriMesh> {
     let key = match shape {
         Shape::Box { half } => (0, half.x.to_bits(), half.y.to_bits(), half.z.to_bits()),
-        Shape::Cylinder { half_height, radius } =>
-            (1, half_height.to_bits(), radius.to_bits(), 0),
-        Shape::Cone { half_height, radius } =>
-            (2, half_height.to_bits(), radius.to_bits(), 0),
+        Shape::Cylinder {
+            half_height,
+            radius,
+        } => (1, half_height.to_bits(), radius.to_bits(), 0),
+        Shape::Cone {
+            half_height,
+            radius,
+        } => (2, half_height.to_bits(), radius.to_bits(), 0),
         _ => unreachable!("proxy only for Box, Cylinder or Cone"),
     };
     PROXY_MESHES.with(|cache| {
@@ -885,12 +911,15 @@ fn collision_proxy(shape: &Shape) -> std::sync::Arc<crate::mesh::TriMesh> {
             cache.clear();
         }
         let (verts, tris) = match shape {
-            Shape::Box { half } =>
-                crate::mesh::box_trimesh([0.0; 3], [half.x, half.y, half.z]),
-            Shape::Cylinder { half_height, radius } =>
-                crate::mesh::cylinder_trimesh(*half_height, *radius, ROUND_PROXY_SIDES),
-            Shape::Cone { half_height, radius } =>
-                crate::mesh::cone_trimesh(*half_height, *radius, ROUND_PROXY_SIDES),
+            Shape::Box { half } => crate::mesh::box_trimesh([0.0; 3], [half.x, half.y, half.z]),
+            Shape::Cylinder {
+                half_height,
+                radius,
+            } => crate::mesh::cylinder_trimesh(*half_height, *radius, ROUND_PROXY_SIDES),
+            Shape::Cone {
+                half_height,
+                radius,
+            } => crate::mesh::cone_trimesh(*half_height, *radius, ROUND_PROXY_SIDES),
             _ => unreachable!(),
         };
         let proxy = std::sync::Arc::new(crate::mesh::TriMesh::new(verts, tris));
@@ -1275,15 +1304,25 @@ mod tests {
                 }],
             };
         }
-        let bx = Shape::Box { half: Vec3::splat(1.0) };
+        let bx = Shape::Box {
+            half: Vec3::splat(1.0),
+        };
         let mut contacts = Vec::new();
-        collide_shapes(&inst(&nested, Vec3::new(0.0, 1.3, 0.0)), &inst(&bx, Vec3::ZERO), 0, &mut contacts);
+        collide_shapes(
+            &inst(&nested, Vec3::new(0.0, 1.3, 0.0)),
+            &inst(&bx, Vec3::ZERO),
+            0,
+            &mut contacts,
+        );
         assert!(!contacts.is_empty(), "вложенность 10 не отсекает касания");
     }
 
     #[test]
     fn proxy_geometry_is_reused() {
-        let shape = Shape::Cylinder { half_height: 0.5, radius: 0.75 };
+        let shape = Shape::Cylinder {
+            half_height: 0.5,
+            radius: 0.75,
+        };
         let one = collision_proxy(&shape);
         let two = collision_proxy(&shape);
         assert!(std::sync::Arc::ptr_eq(&one, &two), "BVH прокси кешируется");

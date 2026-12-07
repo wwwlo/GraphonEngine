@@ -85,10 +85,14 @@ impl PhysicsSystem {
         self.tree.aabb_traverse(&bounds, |index| {
             let id = BodyId(index);
             let b = &self.bodies[index as usize];
-            if Some(id) != exclude && b.alive
+            if Some(id) != exclude
+                && b.alive
                 && (mask & (1u16 << b.collision_layer)) != 0
                 && (include_sensors || !b.is_sensor)
-                && b.shape.local_bounds().transformed(b.rotation, b.position).overlaps(&bounds)
+                && b.shape
+                    .local_bounds()
+                    .transformed(b.rotation, b.position)
+                    .overlaps(&bounds)
             {
                 hits.push(id);
             }
@@ -116,23 +120,43 @@ impl PhysicsSystem {
         self.tree.aabb_traverse(&bounds, |index| {
             let id = BodyId(index);
             let b = &self.bodies[index as usize];
-            if Some(id) == exclude || !b.alive
+            if Some(id) == exclude
+                || !b.alive
                 || mask & (1u16 << b.collision_layer) == 0
                 || (!include_sensors && b.is_sensor)
             {
                 return true;
             }
-            if !b.shape.local_bounds().transformed(b.rotation, b.position).overlaps(&bounds) {
+            if !b
+                .shape
+                .local_bounds()
+                .transformed(b.rotation, b.position)
+                .overlaps(&bounds)
+            {
                 return true;
             }
             if let Some(contact) = crate::narrow::collide_pose_with_pose(
-                shape, position, rotation, u32::MAX, 0.5,
-                &b.shape, b.position, b.rotation, index, b.friction,
+                shape,
+                position,
+                rotation,
+                u32::MAX,
+                0.5,
+                &b.shape,
+                b.position,
+                b.rotation,
+                index,
+                b.friction,
             ) {
-                if let Some(p) = contact.points.iter().max_by(|a, b| {
-                    a.penetration.total_cmp(&b.penetration)
-                }) {
-                    hits.push(OverlapHit { body: id, normal: p.normal, depth: p.penetration });
+                if let Some(p) = contact
+                    .points
+                    .iter()
+                    .max_by(|a, b| a.penetration.total_cmp(&b.penetration))
+                {
+                    hits.push(OverlapHit {
+                        body: id,
+                        normal: p.normal,
+                        depth: p.penetration,
+                    });
                 }
             }
             true
@@ -142,34 +166,71 @@ impl PhysicsSystem {
     }
 
     pub fn overlap_sphere(
-        &self, center: Vec3, radius: f32, exclude: Option<BodyId>,
-        mask: u16, include_sensors: bool,
+        &self,
+        center: Vec3,
+        radius: f32,
+        exclude: Option<BodyId>,
+        mask: u16,
+        include_sensors: bool,
     ) -> Vec<OverlapHit> {
-        if radius <= 0.0 { return Vec::new(); }
+        if radius <= 0.0 {
+            return Vec::new();
+        }
         self.overlap_shape(
-            &Shape::Sphere { radius }, center, Quat::IDENTITY,
-            exclude, mask, include_sensors,
+            &Shape::Sphere { radius },
+            center,
+            Quat::IDENTITY,
+            exclude,
+            mask,
+            include_sensors,
         )
     }
 
     pub fn overlap_box(
-        &self, center: Vec3, half: Vec3, rotation: Quat,
-        exclude: Option<BodyId>, mask: u16, include_sensors: bool,
+        &self,
+        center: Vec3,
+        half: Vec3,
+        rotation: Quat,
+        exclude: Option<BodyId>,
+        mask: u16,
+        include_sensors: bool,
     ) -> Vec<OverlapHit> {
-        if half.min_element() <= 0.0 { return Vec::new(); }
+        if half.min_element() <= 0.0 {
+            return Vec::new();
+        }
         self.overlap_shape(
-            &Shape::Box { half }, center, rotation, exclude, mask, include_sensors,
+            &Shape::Box { half },
+            center,
+            rotation,
+            exclude,
+            mask,
+            include_sensors,
         )
     }
 
     pub fn overlap_capsule(
-        &self, center: Vec3, radius: f32, half_height: f32, rotation: Quat,
-        exclude: Option<BodyId>, mask: u16, include_sensors: bool,
+        &self,
+        center: Vec3,
+        radius: f32,
+        half_height: f32,
+        rotation: Quat,
+        exclude: Option<BodyId>,
+        mask: u16,
+        include_sensors: bool,
     ) -> Vec<OverlapHit> {
-        if radius <= 0.0 || half_height < 0.0 { return Vec::new(); }
+        if radius <= 0.0 || half_height < 0.0 {
+            return Vec::new();
+        }
         self.overlap_shape(
-            &Shape::Capsule { half_height, radius },
-            center, rotation, exclude, mask, include_sensors,
+            &Shape::Capsule {
+                half_height,
+                radius,
+            },
+            center,
+            rotation,
+            exclude,
+            mask,
+            include_sensors,
         )
     }
 }

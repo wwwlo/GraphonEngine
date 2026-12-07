@@ -85,7 +85,9 @@ impl Shape {
                     used[b] = true;
                     used[c] = true;
                 }
-                let compact: Vec<Vec3> = points.iter().enumerate()
+                let compact: Vec<Vec3> = points
+                    .iter()
+                    .enumerate()
                     .filter_map(|(i, p)| used[i].then_some(*p))
                     .collect();
                 if compact.len() >= 4 {
@@ -93,7 +95,10 @@ impl Shape {
                 }
             }
         }
-        Self::Hull { points, faces: Arc::new(OnceLock::new()) }
+        Self::Hull {
+            points,
+            faces: Arc::new(OnceLock::new()),
+        }
     }
 
     /// Форма выпуклая (поддерживает support-функцию для GJK).
@@ -553,14 +558,18 @@ fn convex_hull_faces(points: &[Vec3]) -> Option<Vec<[usize; 3]>> {
         return None;
     }
     let p0 = points[0];
-    let (i1, line2) = points.iter().enumerate()
+    let (i1, line2) = points
+        .iter()
+        .enumerate()
         .map(|(i, p)| (i, p.distance_squared(p0)))
         .max_by(|a, b| a.1.total_cmp(&b.1))?;
     if line2 < 1e-16 {
         return None;
     }
     let line = points[i1] - p0;
-    let (i2, cross2) = points.iter().enumerate()
+    let (i2, cross2) = points
+        .iter()
+        .enumerate()
         .map(|(i, p)| (i, line.cross(*p - p0).length_squared()))
         .max_by(|a, b| a.1.total_cmp(&b.1))?;
     let eps = line2.sqrt().max(1.0) * 1e-6;
@@ -568,16 +577,16 @@ fn convex_hull_faces(points: &[Vec3]) -> Option<Vec<[usize; 3]>> {
         return None;
     }
     let axis = line.cross(points[i2] - p0).normalize();
-    let (i3, height) = points.iter().enumerate()
+    let (i3, height) = points
+        .iter()
+        .enumerate()
         .map(|(i, p)| (i, axis.dot(*p - p0).abs()))
         .max_by(|a, b| a.1.total_cmp(&b.1))?;
     if height <= eps {
         return None;
     }
     let interior = (p0 + points[i1] + points[i2] + points[i3]) * 0.25;
-    let mut faces = vec![
-        [0, i1, i2], [0, i3, i1], [0, i2, i3], [i1, i3, i2],
-    ];
+    let mut faces = vec![[0, i1, i2], [0, i3, i1], [0, i2, i3], [i1, i3, i2]];
     for f in &mut faces {
         let n = (points[f[1]] - points[f[0]]).cross(points[f[2]] - points[f[0]]);
         if n.dot(interior - points[f[0]]) > 0.0 {
@@ -714,11 +723,11 @@ mod tests {
         // (v1 давал AABB-аппроксимацию). Грань против вершины
         // (1,−1,−1): плоскость −x+y+z=1, наружная нормаль (−1,1,1)/√3.
         let hull = Shape::hull(vec![
-                Vec3::new(1.0, 1.0, 1.0),
-                Vec3::new(1.0, -1.0, -1.0),
-                Vec3::new(-1.0, 1.0, -1.0),
-                Vec3::new(-1.0, -1.0, 1.0),
-            ]);
+            Vec3::new(1.0, 1.0, 1.0),
+            Vec3::new(1.0, -1.0, -1.0),
+            Vec3::new(-1.0, 1.0, -1.0),
+            Vec3::new(-1.0, -1.0, 1.0),
+        ]);
         // Луч вдоль −Y в точку (0.3, 5, 0.1): пересекает СНАЧАЛА грань
         // x+y−z=1 → y = 1 − 0.3 + 0.1 = 0.8 → t = 4.2. Нормаль
         // грани (1,1,−1)/√3.
@@ -754,16 +763,15 @@ mod tests {
         assert!(hull
             .ray_cast_local_exact(Vec3::new(1.1, 5.0, 0.0), Vec3::NEG_Y, 10.0)
             .is_none());
-        assert_eq!(
-            hull.ray_cast_local(Vec3::ZERO, Vec3::Y, 10.0),
-            Some(0.0),
-        );
+        assert_eq!(hull.ray_cast_local(Vec3::ZERO, Vec3::Y, 10.0), Some(0.0),);
         assert_eq!(
             hull.ray_cast_local(Vec3::new(0.0, 5.0, 0.0), -2.0 * Vec3::Y, 10.0),
             Some(2.0),
             "ненормализованный луч сохраняет t",
         );
-        assert!(hull.ray_cast_local(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 3.9).is_none());
+        assert!(hull
+            .ray_cast_local(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 3.9)
+            .is_none());
     }
 
     #[test]

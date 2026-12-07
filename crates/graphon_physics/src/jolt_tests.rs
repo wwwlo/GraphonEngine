@@ -1152,14 +1152,22 @@ fn jolt_hull_from_vertices_collides() {
 
     // Отдельно проверяем точность на осевом кубе без влияния солвера.
     let mut static_world = PhysicsWorldJolt::new(Vec3::ZERO);
-    let params = BodyParams { collider: ColliderKind::Hull, ..Default::default() };
-    static_world.add_body_hull(9, &params, Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)), &verts);
-    let (hit_id, t, n) = static_world.cast_ray(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 10.0)
+    let params = BodyParams {
+        collider: ColliderKind::Hull,
+        ..Default::default()
+    };
+    static_world.add_body_hull(
+        9,
+        &params,
+        Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+        &verts,
+    );
+    let (hit_id, t, n) = static_world
+        .cast_ray(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 10.0)
         .expect("луч в центр плоской грани");
     assert_eq!(hit_id, 9);
     assert!((t - 1.5).abs() < 1e-4, "точное попадание: t={t}");
     assert!(n.dot(Vec3::Y) > 0.999, "точная нормаль грани: {n:?}");
-
 }
 
 /// Сенсор end-to-end через публичный API: тело проваливается сквозь
@@ -1169,8 +1177,22 @@ fn jolt_overlap_queries_filter_layers_sensors_and_excluded() {
     let mut world = PhysicsWorldJolt::new(Vec3::ZERO);
     let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
     world.add_body(1, &BodyParams::default(), at(0.0));
-    world.add_body(2, &BodyParams { sensor: true, ..Default::default() }, at(0.1));
-    world.add_body(3, &BodyParams { collision_layer: 3, ..Default::default() }, at(0.2));
+    world.add_body(
+        2,
+        &BodyParams {
+            sensor: true,
+            ..Default::default()
+        },
+        at(0.1),
+    );
+    world.add_body(
+        3,
+        &BodyParams {
+            collision_layer: 3,
+            ..Default::default()
+        },
+        at(0.2),
+    );
     world.add_body(4, &BodyParams::default(), at(12.0));
 
     let ids = |hits: Vec<(u64, f32)>| -> Vec<u64> {
@@ -1199,7 +1221,12 @@ fn jolt_overlap_queries_filter_layers_sensors_and_excluded() {
     );
     assert_eq!(
         ids(world.overlap_box(
-            Vec3::ZERO, Vec3::splat(0.2), Quat::IDENTITY, 0xFFFF, false, None,
+            Vec3::ZERO,
+            Vec3::splat(0.2),
+            Quat::IDENTITY,
+            0xFFFF,
+            false,
+            None,
         )),
         vec![1, 3],
     );

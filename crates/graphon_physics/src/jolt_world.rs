@@ -225,8 +225,7 @@ impl PhysicsWorldJolt {
         const DYNAMIC_MESH_TRI_LIMIT: usize = 75_000;
         if params.kind == BodyKind::Dynamic
             && !scaled.is_empty()
-            && (scaled.len() > DYNAMIC_MESH_VERT_LIMIT
-                || indices.len() > DYNAMIC_MESH_TRI_LIMIT)
+            && (scaled.len() > DYNAMIC_MESH_VERT_LIMIT || indices.len() > DYNAMIC_MESH_TRI_LIMIT)
         {
             let mut bounds = graphon_jolt::Aabb::invalid();
             for &p in &scaled {
@@ -243,7 +242,14 @@ impl PhysicsWorldJolt {
                 "физика: dynamic trimesh {} вершин / {} треугольников превышает лимит;                  применён консервативный AABB collider (для точности используйте COLS)",
                 scaled.len(), indices.len()
             );
-            self.insert(id, params, transform, Shape::Compound { children: vec![child] });
+            self.insert(
+                id,
+                params,
+                transform,
+                Shape::Compound {
+                    children: vec![child],
+                },
+            );
             return;
         }
         let tris: Vec<[u32; 3]> = indices.to_vec();
@@ -437,9 +443,12 @@ impl PhysicsWorldJolt {
     /// author entity ID; depth > 0 в метрах. Sensor определяется
     /// явным флагом, exclude — author ID вызывающей сущности.
     fn overlap_entities(&self, hits: Vec<graphon_jolt::OverlapHit>) -> Vec<(u64, f32)> {
-        let mut results: Vec<_> = hits.into_iter()
+        let mut results: Vec<_> = hits
+            .into_iter()
             .filter_map(|hit| {
-                self.sys.body(hit.body).map(|body| (body.user_id, hit.depth))
+                self.sys
+                    .body(hit.body)
+                    .map(|body| (body.user_id, hit.depth))
             })
             .collect();
         results.sort_by_key(|&(id, _)| id);
@@ -447,41 +456,85 @@ impl PhysicsWorldJolt {
     }
 
     pub fn overlap_sphere(
-        &self, center: Vec3, radius: f32, mask: u16,
-        include_sensors: bool, exclude: Option<u64>,
+        &self,
+        center: Vec3,
+        radius: f32,
+        mask: u16,
+        include_sensors: bool,
+        exclude: Option<u64>,
     ) -> Vec<(u64, f32)> {
         let excluded = exclude.and_then(|id| self.ids.get(&id).copied());
-        self.overlap_entities(self.sys.overlap_sphere(center, radius, excluded, mask, include_sensors))
+        self.overlap_entities(self.sys.overlap_sphere(
+            center,
+            radius,
+            excluded,
+            mask,
+            include_sensors,
+        ))
     }
 
     pub fn overlap_box(
-        &self, center: Vec3, half: Vec3, rotation: Quat, mask: u16,
-        include_sensors: bool, exclude: Option<u64>,
+        &self,
+        center: Vec3,
+        half: Vec3,
+        rotation: Quat,
+        mask: u16,
+        include_sensors: bool,
+        exclude: Option<u64>,
     ) -> Vec<(u64, f32)> {
         let excluded = exclude.and_then(|id| self.ids.get(&id).copied());
         self.overlap_entities(self.sys.overlap_box(
-            center, half, rotation, excluded, mask, include_sensors,
+            center,
+            half,
+            rotation,
+            excluded,
+            mask,
+            include_sensors,
         ))
     }
 
     pub fn overlap_capsule(
-        &self, center: Vec3, radius: f32, half_height: f32,
-        rotation: Quat, mask: u16, include_sensors: bool, exclude: Option<u64>,
+        &self,
+        center: Vec3,
+        radius: f32,
+        half_height: f32,
+        rotation: Quat,
+        mask: u16,
+        include_sensors: bool,
+        exclude: Option<u64>,
     ) -> Vec<(u64, f32)> {
         let excluded = exclude.and_then(|id| self.ids.get(&id).copied());
         self.overlap_entities(self.sys.overlap_capsule(
-            center, radius, half_height, rotation, excluded, mask, include_sensors,
+            center,
+            radius,
+            half_height,
+            rotation,
+            excluded,
+            mask,
+            include_sensors,
         ))
     }
 
     pub fn overlap_aabb(
-        &self, min: Vec3, max: Vec3, mask: u16,
-        include_sensors: bool, exclude: Option<u64>,
+        &self,
+        min: Vec3,
+        max: Vec3,
+        mask: u16,
+        include_sensors: bool,
+        exclude: Option<u64>,
     ) -> Vec<u64> {
         let excluded = exclude.and_then(|id| self.ids.get(&id).copied());
-        let mut ids: Vec<_> = self.sys.overlap_aabb(
-            graphon_jolt::Aabb::new(min, max), excluded, mask, include_sensors,
-        ).into_iter().filter_map(|id| self.sys.body(id).map(|b| b.user_id)).collect();
+        let mut ids: Vec<_> = self
+            .sys
+            .overlap_aabb(
+                graphon_jolt::Aabb::new(min, max),
+                excluded,
+                mask,
+                include_sensors,
+            )
+            .into_iter()
+            .filter_map(|id| self.sys.body(id).map(|b| b.user_id))
+            .collect();
         ids.sort_unstable();
         ids
     }
@@ -838,7 +891,9 @@ impl PhysicsWorldJolt {
 
     /// Будит динамическое тело вместе с записанным спящим островом.
     pub fn wake_body(&mut self, id: u64) -> bool {
-        let Some(&body) = self.ids.get(&id) else { return false; };
+        let Some(&body) = self.ids.get(&id) else {
+            return false;
+        };
         self.sys.wake_body(body)
     }
 
@@ -846,7 +901,9 @@ impl PhysicsWorldJolt {
     /// джойнтами или живыми контактами возвращает false, чтобы не
     /// частично уснуть при работающем solver.
     pub fn sleep_body(&mut self, id: u64) -> bool {
-        let Some(&body) = self.ids.get(&id) else { return false; };
+        let Some(&body) = self.ids.get(&id) else {
+            return false;
+        };
         self.sys.sleep_body(body)
     }
 
