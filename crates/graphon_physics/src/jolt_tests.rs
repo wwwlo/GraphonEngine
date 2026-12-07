@@ -56,7 +56,9 @@ fn jolt_runtime_snapshot_replays_same_contact_sequence() {
         &dyn_params(ColliderKind::Box),
         Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0)),
     );
-    for _ in 0..15 { world.step(DT); }
+    for _ in 0..15 {
+        world.step(DT);
+    }
     let snapshot = world.snapshot();
     let hash_at_snapshot = world.state_hash();
     let mut original = Vec::new();
@@ -68,7 +70,11 @@ fn jolt_runtime_snapshot_replays_same_contact_sequence() {
     assert_eq!(world.state_hash(), hash_at_snapshot, "restore exact state");
     for expected in original {
         world.step(DT);
-        assert_eq!(world.state_hash(), expected, "identical contact/solver trajectory");
+        assert_eq!(
+            world.state_hash(),
+            expected,
+            "identical contact/solver trajectory"
+        );
     }
 }
 
@@ -77,7 +83,11 @@ fn jolt_runtime_snapshot_replays_same_contact_sequence() {
 fn jolt_replay_sleep_wake_roundtrip() {
     let mut world = ReplayWorld::new(Vec3::ZERO);
     let params = dyn_params(ColliderKind::Box);
-    world.add_body(12, &params, Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)));
+    world.add_body(
+        12,
+        &params,
+        Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+    );
     assert!(world.sleep_body(12));
     assert!(world.is_sleeping(12));
     world.step(DT);
@@ -87,7 +97,10 @@ fn jolt_replay_sleep_wake_roundtrip() {
     let ops = crate::replay::decode_replay(&crate::replay::encode_replay(world.ops()))
         .expect("encode-decode replay");
     assert_eq!(ops, world.ops());
-    assert_eq!(crate::replay::replay(&ops).expect("replay deterministic"), 2);
+    assert_eq!(
+        crate::replay::replay(&ops).expect("replay deterministic"),
+        2
+    );
 }
 
 /// raycast_hits_floor
