@@ -50,6 +50,45 @@ fn broad_phase_detects_contact_at_tilted_box_extreme_corner() {
 }
 
 #[test]
+fn virtual_capsule_wall_resolution_does_not_double_count_manifold_points() {
+    let mut world = PhysicsSystem::new(Vec3::ZERO);
+    let box_id = world.add_body(BodySettings {
+        position: Vec3::new(2.0, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        shape: Shape::Box {
+            half: Vec3::splat(0.5),
+        },
+        motion_type: MotionType::Dynamic,
+        friction: 0.5,
+        restitution: 0.0,
+        mass_override: Some(1.0),
+        user_id: 22,
+        collision_layer: 0,
+        layer_mask: 0xFFFF,
+        is_sensor: false,
+    });
+    let movement = world.move_capsule_ex(
+        None,
+        Vec3::ZERO,
+        Vec3::X * 3.0,
+        0.3,
+        0.5,
+        1.0 / 60.0,
+        &crate::CharacterSettings::default(),
+    );
+    // Стена бокса находится на x=1.5, край капсулы — на x+0.3.
+    // Два контакта на одной плоской грани не должны давать
+    // двукратную коррекцию и оставлять прежние 0.075 м зазора.
+    assert!(
+        (movement.delta.x - 1.2).abs() < 0.02,
+        "character moved {:?}, expected x≈1.2",
+        movement.delta
+    );
+    assert!(movement.delta.y.abs() < 1e-4);
+    assert_eq!(world.body(box_id).unwrap().linear_velocity, Vec3::ZERO);
+}
+
+#[test]
 fn capsule_shape_cast_box_hits_flat_face_without_gjk_degeneracy() {
     let mut world = PhysicsSystem::new(Vec3::ZERO);
     let box_id = world.add_body(BodySettings {
