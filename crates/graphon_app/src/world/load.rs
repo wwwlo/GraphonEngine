@@ -573,7 +573,7 @@ impl World {
             nav_ready: Default::default(),
             nav_inflight: Default::default(),
             nav_executor: crate::background::BackgroundExecutor::new(
-                crate::background::default_behavior_worker_count().min(2),
+                crate::background::default_nav_worker_count(),
                 4096,
             ),
             nav_epoch: 1,
