@@ -8281,7 +8281,7 @@ fn deferred_dynamic_write_then_read_preserves_submission_order() {
     let target_id = writer_id + 1;
     target_object.id = target_id;
     target_object.name = "deferred-target".into();
-    target_object.instance.transform.w_axis = glam::Vec4::W;
+    target_object.instance.transform.w_axis = glam::vec4(0.0, 0.0, 0.0, 1.0);
     world.instances.push(target_object);
 
     assert!(world.set_behavior_worker_threads(2));
