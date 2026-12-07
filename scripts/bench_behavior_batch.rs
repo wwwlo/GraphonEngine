@@ -1,0 +1,184 @@
+//! Standalone (std-only) A/B microbenchmark for Behavior batch dispatch.
+//! Compile with: rustc --edition=2021 -O scripts/bench_behavior_batch.rs -o batch-bench
+//! Run: batch-bench old|chunk [jobs] [workers] [work] [samples]
+//!
+//! Measures run_batch wall-time only (job construction is outside the timer).
+//! Results are microbenchmark diagnostics, not representative frame-time wins.
+
+#[path = "../crates/graphon_app/src/background.rs"]
+mod background;
+
+use background::BatchExecutor;
+use std::collections::VecDeque;
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Instant;
+
+type Job = Box<dyn FnOnce() -> u64 + Send + 'static>;
+type LegacyTask = Box<dyn FnOnce() + Send + 'static>;
+
+#[derive(Default)]
+struct LegacyQueue {
+    tasks: VecDeque<LegacyTask>,
+    shutdown: bool,
+}
+
+#[derive(Default)]
+struct LegacyShared {
+    queue: Mutex<LegacyQueue>,
+    wake: Condvar,
+}
+
+struct LegacyExecutor {
+    shared: Arc<LegacyShared>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl LegacyExecutor {
+    fn new(worker_count: usize) -> Self {
+        let shared = Arc::new(LegacyShared::default());
+        let workers = (0..worker_count.max(1))
+            .map(|_| {
+                let shared = Arc::clone(&shared);
+                thread::spawn(move || loop {
+                    let task = {
+                        let mut state = shared.queue.lock().unwrap();
+                        loop {
+                            if let Some(task) = state.tasks.pop_front() {
+                                break task;
+                            }
+                            if state.shutdown {
+                                return;
+                            }
+                            state = shared.wake.wait(state).unwrap();
+                        }
+                    };
+                    task();
+                })
+            })
+            .collect();
+        Self { shared, workers }
+    }
+
+    // Mirrors the former BatchExecutor: one queue entry and one channel
+    // message per graph, with results reassembled by submission index.
+    fn run_batch(&self, jobs: Vec<Job>) -> Vec<Result<u64, ()>> {
+        let count = jobs.len();
+        if count == 0 {
+            return Vec::new();
+        }
+        let (tx, rx) = mpsc::channel::<(usize, Result<u64, ()>)>();
+        {
+            let mut queue = self.shared.queue.lock().unwrap();
+            for (index, job) in jobs.into_iter().enumerate() {
+                let tx = tx.clone();
+                queue.tasks.push_back(Box::new(move || {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+                        .map_err(|_| ());
+                    let _ = tx.send((index, result));
+                }));
+            }
+            self.shared.wake.notify_all();
+        }
+        drop(tx);
+        let mut ordered: Vec<Option<Result<u64, ()>>> =
+            std::iter::repeat_with(|| None).take(count).collect();
+        for _ in 0..count {
+            let (index, result) = rx.recv().unwrap();
+            ordered[index] = Some(result);
+        }
+        ordered.into_iter().map(Option::unwrap).collect()
+    }
+}
+
+impl Drop for LegacyExecutor {
+    fn drop(&mut self) {
+        {
+            let mut state = self.shared.queue.lock().unwrap();
+            state.shutdown = true;
+            self.shared.wake.notify_all();
+        }
+        for worker in self.workers.drain(..) {
+            worker.join().unwrap();
+        }
+    }
+}
+
+fn jobs(count: usize, work: usize) -> Vec<Job> {
+    (0..count)
+        .map(|i| {
+            Box::new(move || {
+                let mut value = (i as u64).wrapping_add(1);
+                for _ in 0..work {
+                    value = value
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                }
+                std::hint::black_box(value)
+            }) as Job
+        })
+        .collect()
+}
+
+fn run(mode: &str, count: usize, workers: usize, work: usize, samples: usize) {
+    let old = (mode == "old").then(|| LegacyExecutor::new(workers));
+    let chunk = (mode == "chunk").then(|| BatchExecutor::new(workers));
+    assert!(old.is_some() || chunk.is_some(), "mode must be old or chunk");
+    let mut timings = Vec::with_capacity(samples);
+    let mut checksum = 0u64;
+    for iteration in 0..(samples + 3) {
+        let tasks = jobs(count, work);
+        let started = Instant::now();
+        let results: Vec<_> = if let Some(executor) = &old {
+            executor.run_batch(tasks).into_iter().map(Result::unwrap).collect()
+        } else {
+            chunk
+                .as_ref()
+                .unwrap()
+                .run_batch(tasks)
+                .into_iter()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let duration = started.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(results.len(), count);
+        checksum = results.iter().fold(0u64, |sum, value| sum.wrapping_add(*value));
+        if iteration >= 3 {
+            timings.push(duration);
+        }
+    }
+    timings.sort_by(f64::total_cmp);
+    let p50 = timings[timings.len() / 2];
+    let p95 = timings[(samples * 95).div_ceil(100) - 1];
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let mem = |key: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(key))
+            .map(str::trim)
+            .unwrap_or("unavailable")
+            .to_owned()
+    };
+    println!(
+        "mode={mode} jobs={count} workers={workers} work={work} samples={samples} p50_ms={p50:.4} p95_ms={p95:.4} VmRSS={} VmHWM={} checksum={checksum}",
+        mem("VmRSS:"),
+        mem("VmHWM:")
+    );
+}
+
+fn main() {
+    let args: Vec<_> = std::env::args().collect();
+    let parse = |idx: usize, fallback: usize| {
+        args.get(idx)
+            .map(|x| x.parse::<usize>().expect("expected positive integer"))
+            .unwrap_or(fallback)
+            .max(1)
+    };
+    run(
+        args.get(1).map(String::as_str).unwrap_or("chunk"),
+        parse(2, 4096),
+        parse(3, 4),
+        parse(4, 16),
+        parse(5, 25),
+    );
+}
