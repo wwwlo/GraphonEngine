@@ -2662,13 +2662,16 @@ impl crate::behavior_graph::BgHost for World {
         settings: crate::behavior_graph::BgCharacterSettings,
     ) -> Option<crate::behavior_graph::BgCharacterMove> {
         let was_grounded = self.bg_grounded.get(&id).copied().unwrap_or(false);
+        let settings_push_force = settings.push_force;
         let settings = graphon_physics::CharacterSettings {
             max_slope_angle: settings.max_slope_angle,
             max_step_height: settings.max_step_height,
             stick_to_floor: settings.stick_to_floor,
             stick_distance: settings.stick_distance,
         };
-        let result = self.bg_move_character_ex(id, delta, radius, half_height, dt, &settings)?;
+        let result = self.bg_move_character_push_ex(
+            id, delta, radius, half_height, dt, &settings, settings_push_force,
+        )?;
         self.bg_grounded.insert(id, result.grounded);
         Some(crate::behavior_graph::BgCharacterMove {
             delta: result.delta,
