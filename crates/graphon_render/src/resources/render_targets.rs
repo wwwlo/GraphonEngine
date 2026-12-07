@@ -279,6 +279,8 @@ impl RenderTargets {
         frame: u64,
         active: bool,
         frame_compute_layout: &BindGroupLayout,
+        graphics_frame: &BindGroupLayout,
+        march_layout: &BindGroupLayout,
         reset: bool,
     ) {
         let settings = snapshot.shadows.denoiser.sanitized();
@@ -296,6 +298,8 @@ impl RenderTargets {
                 self,
                 settings,
                 frame_compute_layout,
+                graphics_frame,
+                march_layout,
             ));
         }
         if let Some(denoiser) = &mut self.shadow_denoiser {

@@ -49,9 +49,17 @@ fn csm_disk_point(i: u32, count: u32, angle: f32) -> vec2f {
     return vec2f(cos(theta), sin(theta)) * sqrt((f32(i) + 0.5) / f32(count));
 }
 
-fn csm_sample_cascade(
+// Visibility, receiver-to-blocker separation (metres; -1 = no estimate),
+// and physical penumbra radius (metres before screen projection).
+struct CsmVisibility {
+    visibility: f32,
+    blocker_gap: f32,
+    penumbra: f32,
+}
+
+fn csm_sample_cascade_info(
     atlas: texture_depth_2d, world: vec3f, normal: vec3f, k: u32, seed: f32, softness: f32,
-) -> f32 {
+) -> CsmVisibility {
     let vp = frame.csm[k];
     let tile = frame.shadow_extra.w;
     let radius = frame.csm_radii[k];
@@ -67,7 +75,7 @@ fn csm_sample_cascade(
     let shifted = world + offset_n * (texel_world * frame.shadow_extra.x);
     let clip = vp * vec4f(shifted, 1.0);
     if (any(abs(clip.xy) > vec2f(1.0)) || clip.z < 0.0 || clip.z > 1.0) {
-        return 1.0;
+        return CsmVisibility(1.0, -1.0, 0.0);
     }
 
     // Длина всей строки Z ортографической VP даёт NDC-глубину на метр
@@ -89,7 +97,8 @@ fn csm_sample_cascade(
                         gradient, gradient_error, tile_min, tile_min + vec2i(i32(tile) - 1));
     let hard = csm_pcf(atlas, r, pixel);
     if (softness <= 0.0) {
-        return hard;
+        let gap = csm_sample(atlas, r, vec2i(floor(pixel + vec2f(0.5)))).blocker_gap;
+        return CsmVisibility(hard, select(-1.0, gap / max(depth_per_meter, 1e-10), gap > 0.0), 0.0);
     }
 
     // В ортопроекции радиус полутени в текселях = зазор в метрах × tan(угла) / размер текселя.
@@ -97,7 +106,9 @@ fn csm_sample_cascade(
     let max_radius = 0.05 * tile;
     let search_radius = min(clip.z * texels_per_gap, max_radius);
     if (search_radius < 0.5) {
-        return hard;
+        let gap = csm_sample(atlas, r, vec2i(floor(pixel + vec2f(0.5)))).blocker_gap;
+        let gap_m = gap / max(depth_per_meter, 1e-10);
+        return CsmVisibility(hard, select(-1.0, gap_m, gap > 0.0), gap_m * softness);
     }
     const SEARCH_TAPS = 8u;
     var gap_sum = csm_sample(atlas, r, vec2i(floor(pixel + vec2f(0.5)))).blocker_gap;
@@ -109,11 +120,12 @@ fn csm_sample_cascade(
         blockers += select(0.0, 1.0, gap > 0.0);
     }
     if (blockers == 0.0) {
-        return hard;
+        return CsmVisibility(hard, -1.0, 0.0);
     }
+    let gap_m = gap_sum / blockers / max(depth_per_meter, 1e-10);
     let penumbra = min((gap_sum / blockers) * texels_per_gap, max_radius);
     if (penumbra < 0.5) {
-        return hard;
+        return CsmVisibility(hard, gap_m, gap_m * softness);
     }
 
     const FILTER_TAPS = 12u;
@@ -123,29 +135,48 @@ fn csm_sample_cascade(
         let p = pixel + csm_disk_point(i, FILTER_TAPS, angle) * penumbra;
         visibility += csm_pcf(atlas, r, p);
     }
-    return visibility / f32(FILTER_TAPS);
+    return CsmVisibility(visibility / f32(FILTER_TAPS), gap_m, gap_m * softness);
 }
 
-fn csm_visibility(atlas: texture_depth_2d, world: vec3f, normal: vec3f, jitter: vec2f) -> f32 {
+fn csm_sample_cascade(
+    atlas: texture_depth_2d, world: vec3f, normal: vec3f, k: u32, seed: f32, softness: f32,
+) -> f32 {
+    return csm_sample_cascade_info(atlas, world, normal, k, seed, softness).visibility;
+}
+
+fn csm_visibility_info(atlas: texture_depth_2d, world: vec3f, normal: vec3f, jitter: vec2f) -> CsmVisibility {
     let view_dist = -(frame.view * vec4f(world, 1.0)).z;
     let k = cascade_index(view_dist);
     let near_k = cascade_split_near(k);
     let far_k = cascade_split_far(k);
     if (view_dist < near_k || view_dist > far_k) {
-        return 1.0;
+        return CsmVisibility(1.0, -1.0, 0.0);
     }
     let seed = hash12(vec2f(dot(world, vec3f(0.9873, 0.1618, 0.5492)),
                             dot(world, vec3f(0.3998, 0.8341, 0.2743))) + jitter);
     let softness = select(0.0, frame.shadow_params.z, frame.shadow_extra.z >= 0.5);
-    var vis = csm_sample_cascade(atlas, world, normal, k, seed, softness);
+    var result = csm_sample_cascade_info(atlas, world, normal, k, seed, softness);
     let blend_start = mix(near_k, far_k, 0.85);
     if (k + 1u < u32(frame.shadow_params.x) && view_dist > blend_start && far_k > blend_start) {
-        let next = csm_sample_cascade(atlas, world, normal, k + 1u, seed, softness);
-        vis = mix(vis, next, smoothstep(blend_start, far_k, view_dist));
+        let next = csm_sample_cascade_info(atlas, world, normal, k + 1u, seed, softness);
+        let t = smoothstep(blend_start, far_k, view_dist);
+        result.visibility = mix(result.visibility, next.visibility, t);
+        result.penumbra = mix(result.penumbra, next.penumbra, t);
+        if (result.blocker_gap >= 0.0 && next.blocker_gap >= 0.0) {
+            result.blocker_gap = mix(result.blocker_gap, next.blocker_gap, t);
+        } else if (next.blocker_gap >= 0.0) {
+            result.blocker_gap = next.blocker_gap;
+        }
     }
     let max_d = frame.shadow_params.y;
     if (max_d > 0.0 && max_d < frame.misc.y) {
-        vis = mix(vis, 1.0, smoothstep(0.85 * max_d, max_d, view_dist));
+        let fade = smoothstep(0.85 * max_d, max_d, view_dist);
+        result.visibility = mix(result.visibility, 1.0, fade);
+        result.penumbra *= 1.0 - fade;
     }
-    return vis;
+    return result;
+}
+
+fn csm_visibility(atlas: texture_depth_2d, world: vec3f, normal: vec3f, jitter: vec2f) -> f32 {
+    return csm_visibility_info(atlas, world, normal, jitter).visibility;
 }

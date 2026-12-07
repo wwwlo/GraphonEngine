@@ -36,6 +36,13 @@ pub(crate) fn run_csm(ctx: &mut FrameContext) {
     let parity = (ctx.frame_index % 2) as u32;
 
     // 1. Сырой марч видимости.
+    if ctx.resources.rt.shadow_denoiser.is_some() {
+        let stamp = ctx.gpu_stamp("shadow march + penumbra");
+        let denoiser = ctx.resources.rt.shadow_denoiser.as_ref().unwrap();
+        denoiser.penumbra.march(ctx.encoder, ctx.resources, stamp);
+        crate::passes::shadow_denoise::run(ctx);
+        return;
+    }
     let stamp = ctx.gpu_stamp("shadow march");
     fullscreen_draw(
         ctx.encoder,
@@ -47,10 +54,6 @@ pub(crate) fn run_csm(ctx: &mut FrameContext) {
         wgpu::LoadOp::Clear(wgpu::Color::WHITE),
         stamp,
     );
-
-    if crate::passes::shadow_denoise::run(ctx) {
-        return;
-    }
 
     // 1b. Пространственный blur (PCSS-шум до накопления): сепарабельный
     // H/V ping-pong vis→tmp→vis — накопление ниже читает vis как раньше.

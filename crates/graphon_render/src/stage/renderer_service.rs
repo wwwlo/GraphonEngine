@@ -1770,6 +1770,8 @@ impl Renderer {
             self.frame_index,
             shadow_denoise_active,
             &self.resources.bgl_frame_compute,
+            &self.resources.bgl_frame,
+            &self.resources.bgl_shadow_march,
             self.prev_view_proj.is_none(),
         );
         self.resources.contact_shadows.ensure_active(

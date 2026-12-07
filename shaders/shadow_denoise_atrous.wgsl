@@ -12,12 +12,13 @@ struct FilterParams {
 @group(1) @binding(1) var guides: texture_2d<u32>;
 @group(1) @binding(2) var output: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(3) var<uniform> params: FilterParams;
+@group(1) @binding(4) var penumbra_guide: texture_2d<f32>;
 
 const KERNEL: array<f32, 5> = array<f32, 5>(1.0, 4.0, 6.0, 4.0, 1.0);
 
 fn signal(p: vec2i, g: vec4u) -> vec2f {
     let value = textureLoad(source, p, 0);
-    if params.first != 0u {
+    if (params.first & 1u) != 0u {
         return vec2f(unpack2x16unorm(g.w).x, value.z);
     }
     return value.xy;
@@ -39,6 +40,15 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
     let center = signal(p, g);
+    let guided = (params.first & 2u) != 0u;
+    let penumbra = textureLoad(penumbra_guide, p, 0).xy;
+    // No invented radius for a miss or hard/contact shadow. Preserve the
+    // temporal signal and its variance when the kernel cannot fit.
+    if guided && (penumbra.x < 0.0 || penumbra.y < 0.75
+        || f32(params.stride) > penumbra.y + 0.5) {
+        textureStore(output, p, vec4f(center, 0.0, 0.0));
+        return;
+    }
     let normal = oct_decode(unpack2x16unorm(g.y));
     let world = world_pos(uv(p, dims), d);
     let depth_scale = max(0.008, linear_depth(d) * 0.003);
@@ -58,13 +68,23 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3u) {
             let delta = world_pos(uv(q, dims), qd) - world;
             let plane_distance = max(abs(dot(delta, normal)), abs(dot(delta, qn)));
             if plane_distance > depth_scale * 3.0 { continue; }
+            var penumbra_weight = 1.0;
+            if guided {
+                let other_penumbra = textureLoad(penumbra_guide, q, 0).xy;
+                let radius = min(penumbra.y, other_penumbra.y);
+                let tap_distance = length(vec2f(q - p));
+                if other_penumbra.x < 0.0 || tap_distance > radius + 0.5 { continue; }
+                let gap_scale = max(0.01, 0.25 * max(penumbra.x, other_penumbra.x));
+                penumbra_weight = exp(-abs(penumbra.x - other_penumbra.x) / gap_scale)
+                    * exp(-0.5 * tap_distance * tap_distance / max(radius * radius, 0.25));
+            }
             let value = signal(q, other);
             let sigma = sqrt(max(center.y + value.y, 0.0));
             let phi = 0.015 + params.phi_visibility * sigma;
             let w_visibility = exp(-abs(center.x - value.x) / phi);
             let w_depth = exp(-plane_distance / depth_scale);
             let w_normal = pow(clamp(agreement, 0.0, 1.0), params.normal_power);
-            let w = KERNEL[u32(x + 2)] * KERNEL[u32(y + 2)] * w_visibility * w_depth * w_normal;
+            let w = KERNEL[u32(x + 2)] * KERNEL[u32(y + 2)] * w_visibility * w_depth * w_normal * penumbra_weight;
             sum += w * value.x;
             sum_variance += w * w * max(value.y, 0.0);
             weight_sum += w;

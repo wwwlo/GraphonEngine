@@ -3,6 +3,7 @@
 
 use super::frame_init::pipeline_layout;
 use super::shadow_denoiser_spatial::ShadowSpatial;
+use super::shadow_penumbra::ShadowPenumbra;
 use super::RenderTargets;
 use crate::snapshot::{RenderSnapshot, ShadowDenoiserSettings, ShadowSettings};
 use wgpu::util::DeviceExt;
@@ -158,6 +159,7 @@ struct ShadowDenoiserInput<'a> {
     mask: &'a TextureView,
     normal: &'a TextureView,
     velocity: &'a TextureView,
+    penumbra: &'a TextureView,
     size: (u32, u32),
 }
 
@@ -218,6 +220,7 @@ impl ShadowDenoiserResources {
             settings,
             &moment_views,
             &guide_views,
+            input.penumbra,
         );
         Self {
             moments,
@@ -305,6 +308,7 @@ pub(crate) struct ShadowDenoiser {
     pipelines: ShadowDenoiserPipelines,
     resources: ShadowDenoiserResources,
     history: ShadowDenoiserHistory,
+    pub(crate) penumbra: ShadowPenumbra,
 }
 
 impl ShadowDenoiser {
@@ -313,7 +317,10 @@ impl ShadowDenoiser {
         rt: &RenderTargets,
         settings: ShadowDenoiserSettings,
         frame: &BindGroupLayout,
+        graphics_frame: &BindGroupLayout,
+        march_layout: &BindGroupLayout,
     ) -> Self {
+        let penumbra = ShadowPenumbra::new(device, rt.size, graphics_frame, march_layout);
         let pipelines = ShadowDenoiserPipelines::new(device, frame);
         let resources = ShadowDenoiserResources::new(
             device,
@@ -323,6 +330,7 @@ impl ShadowDenoiser {
                 mask: &rt.mask,
                 normal: &rt.gbuffer1,
                 velocity: &rt.velocity,
+                penumbra: penumbra.view(),
                 size: rt.size,
             },
             &pipelines,
@@ -334,6 +342,7 @@ impl ShadowDenoiser {
             pipelines,
             resources,
             history: ShadowDenoiserHistory::default(),
+            penumbra,
         }
     }
 
@@ -408,6 +417,7 @@ impl ShadowDenoiser {
             ),
             "shadow_guide" => (&self.resources.guides[self.history.current], GUIDE_FORMAT),
             "shadow_filtered" => return self.resources.spatial.readback_source(),
+            "shadow_penumbra" => return Some(self.penumbra.readback_source()),
             _ => return None,
         };
         Some((texture.clone(), format, self.resources.size))

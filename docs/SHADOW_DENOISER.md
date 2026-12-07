@@ -84,3 +84,18 @@ resolve, camera movement/disocclusion, odd resize and lazy release.
   passed for temporal, atrous and resolve. Final rustfmt check passed.
 
 These are functional checks, not a measured performance/quality comparison.
+
+## Stage 5: directional penumbra guidance
+
+With VGSF enabled, the CSM march produces R8 visibility and RG16Float
+`shadow_penumbra` in one MRT draw. The latter stores receiver-to-blocker
+separation in metres (-1 = unknown/miss), and projected radius in working
+pixels (0..32). PCSS already computes the blocker estimate: convert the
+orthographic NDC gap using the length of the VP Z row, multiply by tan(sun
+angular radius), and project with perspective/orthographic camera height.
+Cascade transitions blend radius and valid gaps; no blockers never imply a
+wide radius. The scalar CSM API remains available for legacy/mirror paths.
+`penumbra_aware: true` (default) limits each à-trous tap to the minimum
+of the two physical supports, with a blocker-distance weight. Hard/missing
+support preserves the temporal signal. Set false for the stage 4 filter.
+Extra directional allocation: 4 bytes/pixel (7.91 MiB at 1080p).

@@ -457,6 +457,13 @@ fn build_topology() -> Topology {
             internal: true,
         },
         ResourceNode {
+            id: "shadow_penumbra",
+            title: "VGSF: blocker gap (m), penumbra (px)",
+            format: "RG16F",
+            size_hint: "внутр",
+            internal: true,
+        },
+        ResourceNode {
             id: "shadow_filtered",
             title: "VGSF: фильтрация À-trous",
             format: "RGBA16F",
@@ -1021,6 +1028,7 @@ fn build_topology() -> Topology {
     );
     w(&mut topo, "shadow_taa", "shadow_moments");
     w(&mut topo, "shadow_taa", "shadow_filtered");
+    w(&mut topo, "shadow_taa", "shadow_penumbra");
     r(&mut topo, "shadow_taa", "contact_hist", EdgeKind::PrevFrame);
     w(&mut topo, "shadow_taa", "shadow_vis");
     w(&mut topo, "shadow_taa", "csm_hist");

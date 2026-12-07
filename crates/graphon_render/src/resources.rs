@@ -38,6 +38,7 @@ mod contact_rt_queue;
 mod contact_shadows;
 pub(crate) mod shadow_denoiser;
 mod shadow_denoiser_spatial;
+mod shadow_penumbra;
 use bgl_specs::*;
 
 pub(crate) mod decal_graph;

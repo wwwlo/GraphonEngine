@@ -446,6 +446,8 @@ pub struct ShadowDenoiserSettings {
     pub atrous_iterations: u32,
     pub variance_sensitivity: f32,
     pub normal_sharpness: f32,
+    /// Restrict spatial support to the producer's physical penumbra.
+    pub penumbra_aware: bool,
 }
 
 impl Default for ShadowDenoiserSettings {
@@ -458,6 +460,7 @@ impl Default for ShadowDenoiserSettings {
             atrous_iterations: 3,
             variance_sensitivity: 2.0,
             normal_sharpness: 32.0,
+            penumbra_aware: true,
         }
     }
 }

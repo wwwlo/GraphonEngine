@@ -23,6 +23,7 @@ impl Atrous {
         settings: ShadowDenoiserSettings,
         moments: &[TextureView; 2],
         guides: &[TextureView; 2],
+        penumbra: &TextureView,
     ) -> Self {
         let float = TextureSampleType::Float { filterable: false };
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -32,6 +33,7 @@ impl Atrous {
                 sampled(1, TextureSampleType::Uint),
                 storage(2, FILTER_FORMAT),
                 uniform(3),
+                sampled(4, float),
             ],
         });
         let module = super::shader(
@@ -64,7 +66,7 @@ impl Atrous {
                         device,
                         [
                             1u32 << i,
-                            u32::from(i == 0),
+                            u32::from(i == 0) | (u32::from(settings.penumbra_aware) << 1),
                             settings.variance_sensitivity.to_bits(),
                             settings.normal_sharpness.to_bits(),
                         ],
@@ -74,6 +76,10 @@ impl Atrous {
                     entries.push(BindGroupEntry {
                         binding: 3,
                         resource: params.as_entire_binding(),
+                    });
+                    entries.push(BindGroupEntry {
+                        binding: 4,
+                        resource: BindingResource::TextureView(penumbra),
                     });
                     device.create_bind_group(&BindGroupDescriptor {
                         label: Some("shadow VGSF atrous iteration"),
@@ -110,9 +116,10 @@ impl ShadowSpatial {
         settings: ShadowDenoiserSettings,
         moments: &[TextureView; 2],
         guides: &[TextureView; 2],
+        penumbra: &TextureView,
     ) -> Self {
         let atrous = (settings.spatial && settings.atrous_iterations > 0)
-            .then(|| Atrous::new(device, frame, size, settings, moments, guides));
+            .then(|| Atrous::new(device, frame, size, settings, moments, guides, penumbra));
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("shadow VGSF resolve layout"),
             entries: &[
