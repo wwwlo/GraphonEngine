@@ -334,16 +334,34 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
             }
         });
         ui.separator();
-        dirty |= ui.checkbox(&mut world.occlusion.early_prepass, "Early Depth + Current Hi-Z").on_hover_text("Дополнительная глубина текущего кадра. Late Culling пока не подключён.").changed();
+        dirty |= ui
+            .checkbox(
+                &mut world.occlusion.early_prepass,
+                "Early Depth + Current Hi-Z",
+            )
+            .on_hover_text("Дополнительная глубина текущего кадра. Late Culling пока не подключён.")
+            .changed();
         ui.horizontal(|ui| {
             ui.label("Лимит ячеек Hi-Z");
-            dirty |= ui.add(egui::Slider::new(&mut world.occlusion.max_hiz_cells, 1..=256)).changed();
+            dirty |= ui
+                .add(egui::Slider::new(
+                    &mut world.occlusion.max_hiz_cells,
+                    1..=256,
+                ))
+                .changed();
         });
         ui.horizontal(|ui| {
             ui.label("Мин. инстансов");
-            dirty |= ui.add(egui::DragValue::new(&mut world.occlusion.min_instances).range(0..=16384)).changed();
+            dirty |= ui
+                .add(egui::DragValue::new(&mut world.occlusion.min_instances).range(0..=16384))
+                .changed();
         });
-        dirty |= ui.checkbox(&mut world.occlusion.diagnostics, "GPU-диагностика в консоли").changed();
+        dirty |= ui
+            .checkbox(
+                &mut world.occlusion.diagnostics,
+                "GPU-диагностика в консоли",
+            )
+            .changed();
         ui.label("Режим: Early / temporal. Late Resolve — этапы 6–7.");
         if ui.button("Сбросить настройки").clicked() {
             world.occlusion = Default::default();

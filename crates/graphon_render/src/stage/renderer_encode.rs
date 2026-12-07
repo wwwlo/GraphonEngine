@@ -622,8 +622,10 @@ impl Renderer {
             || self.prev_camera_fwd.is_some_and(|prev| prev.dot(fwd) < 0.5)
             || self.prev_cam_near != Some(snapshot.camera.near)
             || self.prev_cam_far != Some(snapshot.camera.far);
-        let occl_on =
-            occl.active(snapshot.instances.len()) && self.pyramid_valid && self.prev_view_proj.is_some() && !camera_cut;
+        let occl_on = occl.active(snapshot.instances.len())
+            && self.pyramid_valid
+            && self.prev_view_proj.is_some()
+            && !camera_cut;
         let prev_cam = self.prev_camera_pos.unwrap_or(snapshot.camera.position);
         uploads.write_buffer(
             self.resources.occl_params_buffer(),

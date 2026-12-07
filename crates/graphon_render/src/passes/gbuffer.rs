@@ -210,18 +210,26 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
             } else {
                 set_mesh_buffers(&mut pass, gpu, tess, l);
             }
-            if ctx.resources.cull_bucket_populated(m, l, CullRegion::Opaque) {
+            if ctx
+                .resources
+                .cull_bucket_populated(m, l, CullRegion::Opaque)
+            {
                 pass.set_bind_group(1, geometry, &[ctx.resources.geometry(m, l).1]);
                 pass.draw_indexed_indirect(
                     ctx.resources.cull_buffer(),
                     ctx.resources.indirect_args_offset(m, l, CullRegion::Opaque),
                 );
             }
-            if early && ctx.resources.cull_bucket_populated(m, l, CullRegion::Forward) {
+            if early
+                && ctx
+                    .resources
+                    .cull_bucket_populated(m, l, CullRegion::Forward)
+            {
                 pass.set_bind_group(1, geometry, &[ctx.resources.forward_geometry_offset(m, l)]);
                 pass.draw_indexed_indirect(
                     ctx.resources.cull_buffer(),
-                    ctx.resources.indirect_args_offset(m, l, CullRegion::Forward),
+                    ctx.resources
+                        .indirect_args_offset(m, l, CullRegion::Forward),
                 );
             }
         }
@@ -241,12 +249,25 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
     if early || ctx.snapshot.has_fade || shadow_depth_fade {
         // Forward uses a separate fill template; only default sections have
         // a matching early pipeline. Unsupported variants stay in GBuffer.
-        for (gd, is_forward) in ctx.resources.graph_draws().iter().map(|gd| (gd, false)).chain(
-            ctx.resources.forward_graph_draws().iter().filter(|_| early).map(|gd| (gd, true)),
-        ) {
+        for (gd, is_forward) in ctx
+            .resources
+            .graph_draws()
+            .iter()
+            .map(|gd| (gd, false))
+            .chain(
+                ctx.resources
+                    .forward_graph_draws()
+                    .iter()
+                    .filter(|_| early)
+                    .map(|gd| (gd, true)),
+            )
+        {
             let default_section = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
             let sg_depth = if !default_section && early && !is_forward {
-                ctx.resources.surface_variant(gd.variant).early_depth.as_ref()
+                ctx.resources
+                    .surface_variant(gd.variant)
+                    .early_depth
+                    .as_ref()
             } else {
                 None
             };
@@ -260,7 +281,9 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
                 .flatten();
             match (&gpu.skin_buffer, tess) {
                 (Some(skin), _) => {
-                    pass.set_pipeline(sg_depth.map_or(&ctx.resources.prepass_skinned_pipeline, |p| &p.1));
+                    pass.set_pipeline(
+                        sg_depth.map_or(&ctx.resources.prepass_skinned_pipeline, |p| &p.1),
+                    );
                     pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
                     pass.set_vertex_buffer(1, skin.slice(..));
                     pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -289,7 +312,11 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
                 }
             }
             if sg_depth.is_some() {
-                pass.set_bind_group(1, ctx.resources.geometry_sg(), &[gd.byte_offset, gd.params_offset]);
+                pass.set_bind_group(
+                    1,
+                    ctx.resources.geometry_sg(),
+                    &[gd.byte_offset, gd.params_offset],
+                );
                 pass.set_bind_group(2, ctx.resources.fade_group(), &[]);
             } else {
                 pass.set_bind_group(1, geometry, &[gd.byte_offset]);

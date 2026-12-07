@@ -247,10 +247,19 @@ impl FrameResources {
     }
 
     /// CPU membership upper bound, not a visibility readback.
-    pub(crate) fn cull_bucket_populated(&self, mesh: usize, lod: usize, region: CullRegion) -> bool {
+    pub(crate) fn cull_bucket_populated(
+        &self,
+        mesh: usize,
+        lod: usize,
+        region: CullRegion,
+    ) -> bool {
         let slot =
             (self.indirect_args_offset(mesh, lod, region) / 4 - CULL_ARGS_BASE) / CULL_ARGS_STRIDE;
-        self.frame_cull_counts.get(slot as usize).copied().unwrap_or(0) != 0
+        self.frame_cull_counts
+            .get(slot as usize)
+            .copied()
+            .unwrap_or(0)
+            != 0
     }
 
     fn cull_geometry_offset(&self, mesh: usize, lod: usize, region: CullRegion) -> u32 {

@@ -1102,11 +1102,15 @@ fn run(
         // Окклюзия: раз в секунду стартуем readback статистики, готовое
         // подбирают последующие кадры (неблокирующе — см.
         // service_occlusion_stats) и уходят в лог (окно «Консоль»).
-        let occl_due = snapshot.occlusion.enabled && snapshot.occlusion.diagnostics && occl_log.elapsed().as_secs_f32() >= 1.0;
+        let occl_due = snapshot.occlusion.enabled
+            && snapshot.occlusion.diagnostics
+            && occl_log.elapsed().as_secs_f32() >= 1.0;
         if occl_due {
             occl_log = Instant::now();
         }
-        if let Some([candidates, overflow, early, outside]) = renderer.service_occlusion_stats(&gfx.device, &gfx.queue, occl_due) {
+        if let Some([candidates, overflow, early, outside]) =
+            renderer.service_occlusion_stats(&gfx.device, &gfx.queue, occl_due)
+        {
             log::info!("GPU occlusion: early={early}, candidates={candidates}, frustum={outside}, overflow={overflow}");
         }
         // Миниатюра ресурса для панели «Конвейер» (RG-d): copy ставится сразу,
