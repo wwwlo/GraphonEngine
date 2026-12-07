@@ -1,0 +1,68 @@
+version: 2
+name: vehicle_chase_camera
+vars: []
+nodes:
+  - id: 1
+    pos: [240.0, 0.0]
+    kind: on-update
+  - id: 2
+    pos: [480.0, 0.0]
+    kind: branch
+  - id: 3
+    pos: [720.0, 0.0]
+    kind: has-tag
+    params: {"tag":"vehicle.occupied"}
+  - id: 4
+    pos: [960.0, 0.0]
+    kind: constant-entity
+    params: {"value":40}
+  - id: 5
+    pos: [1200.0, 0.0]
+    kind: physics-body-state
+  - id: 6
+    pos: [0.0, 180.0]
+    kind: get-position
+  - id: 7
+    pos: [240.0, 180.0]
+    kind: vec3-scale
+  - id: 8
+    pos: [480.0, 180.0]
+    kind: constant-scalar
+    params: {"value":-6.5}
+  - id: 9
+    pos: [720.0, 180.0]
+    kind: vec3-add
+  - id: 10
+    pos: [960.0, 180.0]
+    kind: vec3-add
+  - id: 11
+    pos: [1200.0, 180.0]
+    kind: constant-vec3
+    params: {"value":[0,3.2,0]}
+  - id: 12
+    pos: [0.0, 360.0]
+    kind: camera-look-at
+  - id: 13
+    pos: [240.0, 360.0]
+    kind: vec3-add
+  - id: 14
+    pos: [480.0, 360.0]
+    kind: constant-vec3
+    params: {"value":[0,0.65,0]}
+edges:
+  - { from_node: 1, from_port: 0, to_node: 2, to_port: 0 }
+  - { from_node: 3, from_port: 0, to_node: 2, to_port: 1 }
+  - { from_node: 4, from_port: 0, to_node: 3, to_port: 0 }
+  - { from_node: 4, from_port: 0, to_node: 5, to_port: 0 }
+  - { from_node: 4, from_port: 0, to_node: 6, to_port: 0 }
+  - { from_node: 5, from_port: 5, to_node: 7, to_port: 0 }
+  - { from_node: 8, from_port: 0, to_node: 7, to_port: 1 }
+  - { from_node: 6, from_port: 0, to_node: 9, to_port: 0 }
+  - { from_node: 7, from_port: 0, to_node: 9, to_port: 1 }
+  - { from_node: 9, from_port: 0, to_node: 10, to_port: 0 }
+  - { from_node: 11, from_port: 0, to_node: 10, to_port: 1 }
+  - { from_node: 2, from_port: 0, to_node: 12, to_port: 0 }
+  - { from_node: 10, from_port: 0, to_node: 12, to_port: 1 }
+  - { from_node: 13, from_port: 0, to_node: 12, to_port: 2 }
+  - { from_node: 6, from_port: 0, to_node: 13, to_port: 0 }
+  - { from_node: 14, from_port: 0, to_node: 13, to_port: 1 }

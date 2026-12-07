@@ -151,11 +151,22 @@ nodes:
   kind: constant-scalar
   params:
     value: 8.0
+- id: 26
+  pos: [0.0, 1150.0]
+  kind: has-tag
+  params:
+    tag: vehicle.occupied
+- id: 27
+  pos: [230.0, 1150.0]
+  kind: branch
+- id: 28
+  pos: [940.0, 1150.0]
+  kind: branch
 edges:
-- from_node: 1
-  from_port: 0
-  to_node: 2
-  to_port: 0
+- { from_node: 1, from_port: 0, to_node: 27, to_port: 0 }
+- { from_node: 26, from_port: 0, to_node: 27, to_port: 1 }
+- { from_node: 27, from_port: 0, to_node: 2, to_port: 0 }
+- { from_node: 27, from_port: 1, to_node: 5, to_port: 0 }
 - from_node: 8
   from_port: 1
   to_node: 2
@@ -180,10 +191,10 @@ edges:
   from_port: 1
   to_node: 5
   to_port: 0
-- from_node: 5
-  from_port: 0
-  to_node: 6
-  to_port: 0
+- { from_node: 5, from_port: 0, to_node: 28, to_port: 0 }
+- { from_node: 26, from_port: 0, to_node: 28, to_port: 1 }
+- { from_node: 28, from_port: 0, to_node: 6, to_port: 0 }
+- { from_node: 28, from_port: 1, to_node: 7, to_port: 0 }
 - from_node: 6
   from_port: 0
   to_node: 7

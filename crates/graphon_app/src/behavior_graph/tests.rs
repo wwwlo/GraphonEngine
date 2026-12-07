@@ -2840,7 +2840,7 @@ fn dynamic_body_for_behavior_test(world: &mut World, id: u64) {
     world.start_play();
 }
 
-/// Load the real test-course assets, verify independent controllers, axis map,
+/// Load the real test-course assets, verify controllers, possession and axis map,
 /// a dynamic car, and compile the vehicle PrePhysics graph.
 #[test]
 fn vehicle_character_test_scene_loads_and_compiles() {
@@ -2877,6 +2877,12 @@ fn vehicle_character_test_scene_loads_and_compiles() {
     assert!(map.axis("vehicle_steer").is_some());
     assert!(map.axis("move_forward").is_some());
     assert!(map.action("jump").is_some());
+    assert!(map.action("vehicle_exit").is_some());
+    for path in ["vehicle_possession.geb", "vehicle_chase_camera.geb"] {
+        let source = std::fs::read_to_string(assets.join("behaviors").join(path)).unwrap();
+        let graph = BehaviorGraph::from_geb_str(&source).unwrap();
+        graph.compile(&bg_registry()).unwrap();
+    }
 
     let geb = std::fs::read_to_string(assets.join("behaviors/vehicle_test_drive.geb")).unwrap();
     let graph = BehaviorGraph::from_geb_str(&geb).unwrap();
@@ -2932,6 +2938,7 @@ fn vehicle_character_test_drive_moves_chassis_in_play() {
     world.start_play();
     assert!(world.play_bg.iter().any(|b| b.entity == vehicle_id
         && b.plan.schedule == crate::behavior_graph::BgSchedule::FixedPre));
+    assert!(world.add_tag(vehicle_id, "vehicle.occupied"));
     let before_state = BgHost::physics_body_state(&world, vehicle_id).unwrap();
     let before = before_state.position;
     assert!((before_state.forward.length() - 1.0).abs() < 1e-4);

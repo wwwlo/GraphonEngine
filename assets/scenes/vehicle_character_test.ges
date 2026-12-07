@@ -1061,6 +1061,8 @@ nodes:
   behavior_graph:
   - uid: 8100465171032472
     path: behaviors/vehicle_test_drive.geb
+  - uid: 8100465171032473
+    path: behaviors/vehicle_possession.geb
   tags:
   - vehicle
   children:
@@ -1209,6 +1211,21 @@ nodes:
       path: behaviors/first_person.geb
     - uid: 8530201927465011397
       path: behaviors/fps_camera_polish.geb
+- id: 1001
+  name: 'Камера автомобиля'
+  kind: camera
+  transform:
+    pos: [-10.0, 4.25, 30.5]
+    rot_x: -0.4
+  camera:
+    fov: 65.0
+    near: 0.1
+    far: 180.0
+    fly: false
+    active: false
+  behavior_graph:
+  - uid: 8100465171032474
+    path: behaviors/vehicle_chase_camera.geb
 - id: 1000
   name: 'Камера общего плана — выбрать в редакторе'
   kind: camera

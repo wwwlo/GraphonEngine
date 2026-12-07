@@ -8,6 +8,8 @@ actions:
   bindings: [ControlLeft, ControlRight]
 - name: interact
   bindings: [KeyE]
+- name: vehicle_exit
+  bindings: [KeyF]
 - name: fire
   bindings: [MouseLeft]
 - name: reload

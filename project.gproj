@@ -10,6 +10,7 @@ tags:
 - water
 - player
 - vehicle
+- vehicle.occupied
 - player.combat
 - viewmodel
 - target
