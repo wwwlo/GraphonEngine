@@ -397,7 +397,7 @@ impl DitherSpatial {
             .collect();
     }
 
-    pub(super) fn init_native(&self, device: &Device, encoder: &mut CommandEncoder) {
+    pub(super) fn init_native(&self, device: &Device, encoder: &mut wgpu::CommandEncoder) {
         if self.native.is_none() { return; }
         for target in [&self.resolved, &self.pair, &self.stats, &self.coverage_seed]
             .into_iter().chain(self.scratch.iter()).chain(self.coverage_scratch.iter()) {

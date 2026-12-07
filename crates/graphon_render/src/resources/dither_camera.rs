@@ -438,7 +438,7 @@ impl DitherCamera {
     }
 }
 
-pub(super) fn clear_shared_attachment(encoder: &mut CommandEncoder, view: &TextureView, depth: bool) {
+pub(super) fn clear_shared_attachment(encoder: &mut wgpu::CommandEncoder, view: &TextureView, depth: bool) {
     let color = Some(RenderPassColorAttachment {
         view,
         resolve_target: None,
