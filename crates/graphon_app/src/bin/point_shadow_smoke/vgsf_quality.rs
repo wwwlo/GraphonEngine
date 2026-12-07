@@ -98,14 +98,23 @@ pub(super) fn run(
     let mut renderer = make_renderer();
     let mut reference = vec![0.0; (WIDTH * HEIGHT) as usize];
     const REFERENCE_FRAMES: usize = 64;
+    let mut first_raw = Vec::new();
+    let mut varied = false;
     for i in 0..REFERENCE_FRAMES {
         snapshot.reset_history = i == 0;
+        snapshot.time_s = i as f32 / 60.0;
         queue.submit([renderer.render(device, queue, &snapshot, target, (WIDTH, HEIGHT), false)]);
         let raw = read_contact_mask(device, queue, &renderer, "shadow vis", 1);
+        if i == 0 {
+            first_raw = raw.clone();
+        } else {
+            varied |= raw != first_raw;
+        }
         for (sum, p) in reference.iter_mut().zip(raw) {
             *sum += f64::from(p) / (255.0 * REFERENCE_FRAMES as f64);
         }
     }
+    assert!(varied, "PCSS reference must contain distinct samples");
     let valid: Vec<bool> = read_contact_mask(device, queue, &renderer, "shadow_moments", 16)
         .chunks_exact(16)
         .map(|p| f32::from_le_bytes(p[12..16].try_into().unwrap()) > 0.0)
@@ -131,6 +140,7 @@ pub(super) fn run(
         const SAMPLES: usize = 32;
         for i in 0..WARMUP + SAMPLES {
             snapshot.reset_history = i == 0;
+            snapshot.time_s = (REFERENCE_FRAMES + i) as f32 / 60.0;
             let start = Instant::now();
             queue.submit([renderer.render(
                 device,
@@ -165,6 +175,7 @@ pub(super) fn run(
         let mut temporal_sq = 0.0;
         let mut temporal_n = 0;
         for i in 0..8 {
+            snapshot.time_s = (REFERENCE_FRAMES + WARMUP + SAMPLES + i) as f32 / 60.0;
             queue.submit([renderer.render(
                 device,
                 queue,
@@ -195,7 +206,8 @@ pub(super) fn run(
             previous = image;
         }
         let (rmse, ssim, edge_mae) = metrics(&reference, &previous, &valid, WIDTH as usize);
-        let temporal_rms = (temporal_sq / (temporal_n.max(1) as f64)).sqrt();
+        assert!(temporal_n > 0);
+        let temporal_rms = (temporal_sq / temporal_n as f64).sqrt();
         assert!([rmse, ssim, edge_mae, temporal_rms]
             .iter()
             .all(|v| v.is_finite()));
