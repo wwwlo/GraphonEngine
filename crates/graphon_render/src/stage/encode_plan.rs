@@ -121,11 +121,25 @@ impl FrameSchedule {
         if taa == 0 || taa + 1 >= stage_names.len() {
             return None;
         }
-        Some(Self { segments: vec![
-            FrameSegment { kind: SegmentKind::Graphics, range: 0..taa, label: "graphics_prefix" },
-            FrameSegment { kind: SegmentKind::Compute, range: taa..taa+1, label: "compute_dither" },
-            FrameSegment { kind: SegmentKind::Graphics, range: taa+1..stage_names.len(), label: "graphics_tail" },
-        ] })
+        Some(Self {
+            segments: vec![
+                FrameSegment {
+                    kind: SegmentKind::Graphics,
+                    range: 0..taa,
+                    label: "graphics_prefix",
+                },
+                FrameSegment {
+                    kind: SegmentKind::Compute,
+                    range: taa..taa + 1,
+                    label: "compute_dither",
+                },
+                FrameSegment {
+                    kind: SegmentKind::Graphics,
+                    range: taa + 1..stage_names.len(),
+                    label: "graphics_tail",
+                },
+            ],
+        })
     }
 
     /// Сегменты идут подряд от 0 до `stage_count`, без пустых и разрывов.
@@ -322,9 +336,16 @@ fn canonical_native_layout(segments: &[FrameSegment], scene_len: usize) -> Resul
         .filter(|s| s.kind == SegmentKind::Graphics)
         .count();
     let late = matches!(
-        segments.iter().map(|s| (s.kind, s.label)).collect::<Vec<_>>().as_slice(),
-        [(SegmentKind::Graphics, "graphics_prefix"), (SegmentKind::Compute, "compute_dither"),
-         (SegmentKind::Graphics, "graphics_tail")]
+        segments
+            .iter()
+            .map(|s| (s.kind, s.label))
+            .collect::<Vec<_>>()
+            .as_slice(),
+        [
+            (SegmentKind::Graphics, "graphics_prefix"),
+            (SegmentKind::Compute, "compute_dither"),
+            (SegmentKind::Graphics, "graphics_tail")
+        ]
     );
     if (canonical || late) && scene_len == graphics_count {
         Ok(())

@@ -77,8 +77,10 @@ impl RangeEncoder<'_> {
             gpu_timer: self.gpu_timer,
         };
 
-        let prepare_dither = self.dither_async && self.stages.get(range.end).is_some_and(|s| s.name == "taa");
-        let finish_dither = self.dither_async && range.start > 0 && self.stages[range.start - 1].name == "taa";
+        let prepare_dither =
+            self.dither_async && self.stages.get(range.end).is_some_and(|s| s.name == "taa");
+        let finish_dither =
+            self.dither_async && range.start > 0 && self.stages[range.start - 1].name == "taa";
         let first = range.start;
         for stage_idx in range {
             let stage = &self.stages[stage_idx];
@@ -86,7 +88,12 @@ impl RangeEncoder<'_> {
             if finish_dither && stage_idx == first {
                 let resources = ctx.resources;
                 let output = resources.taa_out_view((ctx.frame_index % 2) as u32);
-                resources.rt.dither_camera.as_ref().expect("native dither camera").finish_native(&mut ctx, output);
+                resources
+                    .rt
+                    .dither_camera
+                    .as_ref()
+                    .expect("native dither camera")
+                    .finish_native(&mut ctx, output);
                 crate::passes::taa::copy_history(&mut ctx);
             }
             if let Some(reason) = plan.skips.get(stage_idx).copied().flatten() {
@@ -124,7 +131,12 @@ impl RangeEncoder<'_> {
         }
 
         if prepare_dither {
-            self.resources.rt.dither_camera.as_ref().expect("native dither camera").prepare_native(&mut ctx);
+            self.resources
+                .rt
+                .dither_camera
+                .as_ref()
+                .expect("native dither camera")
+                .prepare_native(&mut ctx);
         }
 
         // Отчёт и сайд-эффекты — владельцу диапазона: отчёты сливаются по
@@ -235,8 +247,14 @@ impl RangeEncoder<'_> {
             if self.dither_async {
                 debug_assert_eq!(stage.name, "taa");
                 let started = Instant::now();
-                self.resources.rt.dither_camera.as_ref().expect("native dither camera").run_native(&mut ctx);
-                ctx.report.end_stage(started.elapsed().as_secs_f32() * 1000.0);
+                self.resources
+                    .rt
+                    .dither_camera
+                    .as_ref()
+                    .expect("native dither camera")
+                    .run_native(&mut ctx);
+                ctx.report
+                    .end_stage(started.elapsed().as_secs_f32() * 1000.0);
                 continue;
             }
             let skip = plan.skips.get(stage_idx).copied().flatten();
@@ -1696,7 +1714,12 @@ impl Renderer {
             _ => None,
         };
 
-        let dither_async = compute_range.is_some() && schedule.is_some_and(|s| s.segments.iter().any(|segment| segment.label == "compute_dither"));
+        let dither_async = compute_range.is_some()
+            && schedule.is_some_and(|s| {
+                s.segments
+                    .iter()
+                    .any(|segment| segment.label == "compute_dither")
+            });
         let contact_async = compute_range.is_some()
             && !dither_async
             && self.resources.contact_shadows.async_ready()
@@ -1788,23 +1811,24 @@ impl Renderer {
             }
         } else {
             let mut pair_keys = prep_pairs;
-            let join_pair = if gpu_active && !dither_async && compute_range.is_some_and(|c| c + 1 < last) {
-                self.gpu_timer.as_ref().and_then(|timer| {
-                    let view = timer.frame_view();
-                    let pair = crate::gpu_timer::alloc_pair(view.cursor, view.capacity)?;
-                    pair_keys.push((
-                        pair,
-                        crate::render_graph::PassKey {
-                            stage: crate::gpu_timer::PREP_STAGE,
-                            label: crate::gpu_timer::ASYNC_GRAPHICS_JOIN_GAP.to_owned(),
-                            occurrence: 0,
-                        },
-                    ));
-                    Some(pair)
-                })
-            } else {
-                None
-            };
+            let join_pair =
+                if gpu_active && !dither_async && compute_range.is_some_and(|c| c + 1 < last) {
+                    self.gpu_timer.as_ref().and_then(|timer| {
+                        let view = timer.frame_view();
+                        let pair = crate::gpu_timer::alloc_pair(view.cursor, view.capacity)?;
+                        pair_keys.push((
+                            pair,
+                            crate::render_graph::PassKey {
+                                stage: crate::gpu_timer::PREP_STAGE,
+                                label: crate::gpu_timer::ASYNC_GRAPHICS_JOIN_GAP.to_owned(),
+                                occurrence: 0,
+                            },
+                        ));
+                        Some(pair)
+                    })
+                } else {
+                    None
+                };
             for (i, range) in plan.ranges.iter().enumerate() {
                 // Native compute-сегмент: отдельный ComputeCommandEncoder.
                 if Some(i) == compute_range {
@@ -1850,7 +1874,7 @@ impl Renderer {
                 let stage_loop_start = Instant::now();
                 let mut renderer = self.range_encoder(gpu_active);
                 renderer.contact_async = contact_async;
-                    renderer.dither_async = dither_async;
+                renderer.dither_async = dither_async;
                 let (report, effects) = renderer.encode_stage_range(
                     plan,
                     range.clone(),

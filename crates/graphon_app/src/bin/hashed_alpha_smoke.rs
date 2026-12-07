@@ -686,11 +686,15 @@ fn main() {
         ..Default::default()
     };
     let (device, queue) = if native {
-        assert!(adapter.async_compute_supported(), "dedicated Vulkan compute family required");
+        assert!(
+            adapter.async_compute_supported(),
+            "dedicated Vulkan compute family required"
+        );
         pollster::block_on(adapter.request_device_async_compute(&descriptor))
     } else {
         pollster::block_on(adapter.request_device(&descriptor))
-    }.expect("нет устройства");
+    }
+    .expect("нет устройства");
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
     if benchmark {
         graphon_render::gpu_timer::set_gpu_timing(true);
@@ -752,9 +756,22 @@ fn main() {
                 let start = std::time::Instant::now();
                 if native {
                     let compute = device.compute_queue().expect("physical compute queue");
-                    let commands = renderer.render_batched_split_async(&device, &queue, &snapshot, &view, size, false, Some(&compute));
-                    assert!(commands.segments.iter().any(|segment| segment.label == "compute_dither"));
-                    let submissions = commands.submit(&queue, Some(&compute)).expect("native dithering submit");
+                    let commands = renderer.render_batched_split_async(
+                        &device,
+                        &queue,
+                        &snapshot,
+                        &view,
+                        size,
+                        false,
+                        Some(&compute),
+                    );
+                    assert!(commands
+                        .segments
+                        .iter()
+                        .any(|segment| segment.label == "compute_dither"));
+                    let submissions = commands
+                        .submit(&queue, Some(&compute))
+                        .expect("native dithering submit");
                     assert!(submissions.native && submissions.compute.is_some());
                 } else {
                     queue.submit([renderer.render(&device, &queue, &snapshot, &view, size, false)]);
@@ -789,15 +806,30 @@ fn main() {
                 println!("DITHER_PASS {label}: {:.4} ms", total / f64::from(samples));
             }
             if size == (WIDTH, HEIGHT) {
-                let label = if renderer.frame_index() & 1 == 0 { "taa a" } else { "taa b" };
-                let fingerprint = |label| {
-                    read_camera_target(&device, &queue, &renderer, label, wgpu::TextureFormat::Rgba16Float, 8)
-                        .iter().fold(0xcbf29ce484222325u64, |hash, byte| {
-                            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
-                        })
+                let label = if renderer.frame_index() & 1 == 0 {
+                    "taa a"
+                } else {
+                    "taa b"
                 };
-                println!("DITHER_NATIVE_AB iterations={iterations} hdr={:016x} coverage={:016x}",
-                    fingerprint(label), fingerprint("dither coverage filtered"));
+                let fingerprint = |label| {
+                    read_camera_target(
+                        &device,
+                        &queue,
+                        &renderer,
+                        label,
+                        wgpu::TextureFormat::Rgba16Float,
+                        8,
+                    )
+                    .iter()
+                    .fold(0xcbf29ce484222325u64, |hash, byte| {
+                        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+                    })
+                };
+                println!(
+                    "DITHER_NATIVE_AB iterations={iterations} hdr={:016x} coverage={:016x}",
+                    fingerprint(label),
+                    fingerprint("dither coverage filtered")
+                );
             }
         }
         return;

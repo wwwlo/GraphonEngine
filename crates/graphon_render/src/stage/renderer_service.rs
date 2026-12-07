@@ -1511,7 +1511,9 @@ impl Renderer {
             ));
         };
         let settings = snapshot.shadows.denoiser.sanitized();
-        if settings.strict_camera() && settings.spatial && settings.atrous_iterations > 0
+        if settings.strict_camera()
+            && settings.spatial
+            && settings.atrous_iterations > 0
             && std::env::var("GRAPHON_DITHER_ASYNC").as_deref() == Ok("1")
         {
             if let Some(late) = FrameSchedule::dither(&stage_names) {
@@ -1783,8 +1785,19 @@ impl Renderer {
                 || self.prev_cam_near != Some(snapshot.camera.near)
                 || self.prev_cam_far != Some(snapshot.camera.far),
         );
-        if compute.is_some() && schedule.is_some_and(|s| s.segments.iter().any(|segment| segment.label == "compute_dither")) {
-            self.resources.rt.dither_camera.as_mut().expect("strict dither camera").init_native(device, queue);
+        if compute.is_some()
+            && schedule.is_some_and(|s| {
+                s.segments
+                    .iter()
+                    .any(|segment| segment.label == "compute_dither")
+            })
+        {
+            self.resources
+                .rt
+                .dither_camera
+                .as_mut()
+                .expect("strict dither camera")
+                .init_native(device, queue);
         }
         crate::resources::signal_spatial::SignalFilters::prepare(
             &mut self.resources,

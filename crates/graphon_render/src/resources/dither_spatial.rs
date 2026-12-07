@@ -237,16 +237,19 @@ impl DitherSpatial {
                 })
             };
             let groups = |targets: &[Target]| {
-                targets.iter().map(|target| {
-                    device.create_bind_group(&BindGroupDescriptor {
-                        label: Some("native dither destination"),
-                        layout: &outputs,
-                        entries: &[BindGroupEntry {
-                            binding: 0,
-                            resource: BindingResource::TextureView(&target.1),
-                        }],
+                targets
+                    .iter()
+                    .map(|target| {
+                        device.create_bind_group(&BindGroupDescriptor {
+                            label: Some("native dither destination"),
+                            layout: &outputs,
+                            entries: &[BindGroupEntry {
+                                binding: 0,
+                                resource: BindingResource::TextureView(&target.1),
+                            }],
+                        })
                     })
-                }).collect()
+                    .collect()
             };
             NativeFilters {
                 hdr: pipeline("cs_hdr_dense"),
@@ -398,22 +401,46 @@ impl DitherSpatial {
     }
 
     pub(super) fn init_native(&self, device: &Device, encoder: &mut wgpu::CommandEncoder) {
-        if self.native.is_none() { return; }
+        if self.native.is_none() {
+            return;
+        }
         for target in [&self.resolved, &self.pair, &self.stats, &self.coverage_seed]
-            .into_iter().chain(self.scratch.iter()).chain(self.coverage_scratch.iter()) {
+            .into_iter()
+            .chain(self.scratch.iter())
+            .chain(self.coverage_scratch.iter())
+        {
             super::dither_camera::clear_shared_attachment(encoder, &target.1, false);
         }
-        super::shadow_tiles::zero_textures(device, encoder,
-            [self.tiles.budget_texture(), self.coverage_tiles.budget_texture()].into_iter());
+        super::shadow_tiles::zero_textures(
+            device,
+            encoder,
+            [
+                self.tiles.budget_texture(),
+                self.coverage_tiles.budget_texture(),
+            ]
+            .into_iter(),
+        );
     }
 
     pub(super) fn prepare_native(&self, ctx: &mut crate::stage::FrameContext, frame: &BindGroup) {
-        Self::draw_group(ctx, frame, &self.groups[0], &self.variance_pipeline,
-            &self.stats.1, "dither variance");
+        Self::draw_group(
+            ctx,
+            frame,
+            &self.groups[0],
+            &self.variance_pipeline,
+            &self.stats.1,
+            "dither variance",
+        );
         let stamp = ctx.gpu_stamp_compute("dither HDR classify");
         self.tiles.classify(ctx.encoder, 0, stamp);
-        Self::draw_group(ctx, frame, &self.coverage_groups[0], &self.coverage_seed_pipeline,
-            &self.coverage_seed.1, "dither coverage seed");
+        Self::draw_group(
+            ctx,
+            frame,
+            &self.coverage_groups[0],
+            &self.coverage_seed_pipeline,
+            &self.coverage_seed.1,
+            "dither coverage seed",
+        );
         let stamp = ctx.gpu_stamp_compute("dither coverage classify");
         self.coverage_tiles.classify(ctx.encoder, 0, stamp);
     }
@@ -427,8 +454,18 @@ impl DitherSpatial {
         let iterations = self.params.len() - 2;
         let size = self.resolved.0.size();
         for (label, pipeline, inputs, outputs) in [
-            ("dither native HDR atrous", &native.hdr, &self.groups, &native.hdr_groups),
-            ("dither native coverage atrous", &native.coverage, &self.coverage_groups, &native.coverage_groups),
+            (
+                "dither native HDR atrous",
+                &native.hdr,
+                &self.groups,
+                &native.hdr_groups,
+            ),
+            (
+                "dither native coverage atrous",
+                &native.coverage,
+                &self.coverage_groups,
+                &native.coverage_groups,
+            ),
         ] {
             for i in 0..iterations {
                 let stamp = ctx.gpu_stamp_compute(label);
@@ -445,9 +482,20 @@ impl DitherSpatial {
         }
     }
 
-    pub(super) fn finish_native(&self, ctx: &mut crate::stage::FrameContext, frame: &BindGroup, out: &TextureView) {
-        Self::draw_group(ctx, frame, self.groups.last().expect("dither output group"),
-            &self.output_pipeline, out, "dither HDR output");
+    pub(super) fn finish_native(
+        &self,
+        ctx: &mut crate::stage::FrameContext,
+        frame: &BindGroup,
+        out: &TextureView,
+    ) {
+        Self::draw_group(
+            ctx,
+            frame,
+            self.groups.last().expect("dither output group"),
+            &self.output_pipeline,
+            out,
+            "dither HDR output",
+        );
     }
 
     pub(super) fn run(

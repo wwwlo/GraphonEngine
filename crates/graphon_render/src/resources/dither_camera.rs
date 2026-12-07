@@ -330,7 +330,9 @@ impl DitherCamera {
     }
 
     pub(crate) fn init_native(&mut self, device: &Device, queue: &Queue) {
-        if self.native_initialized { return; }
+        if self.native_initialized {
+            return;
+        }
         let mut encoder = device.create_command_encoder(&Default::default());
         for layer in self.layers.iter().flatten() {
             for target in [&layer.normal, &layer.velocity, &layer.mask] {
@@ -392,7 +394,10 @@ impl DitherCamera {
         self.spatial.prepare_native(ctx, &self.frame_group);
     }
 
-    pub(crate) fn run_native(&self, ctx: &mut crate::stage::FrameContext<wgpu::ComputeCommandEncoder>) {
+    pub(crate) fn run_native(
+        &self,
+        ctx: &mut crate::stage::FrameContext<wgpu::ComputeCommandEncoder>,
+    ) {
         self.spatial.run_native(ctx, &self.frame_group);
     }
 
@@ -438,19 +443,33 @@ impl DitherCamera {
     }
 }
 
-pub(super) fn clear_shared_attachment(encoder: &mut wgpu::CommandEncoder, view: &TextureView, depth: bool) {
+pub(super) fn clear_shared_attachment(
+    encoder: &mut wgpu::CommandEncoder,
+    view: &TextureView,
+    depth: bool,
+) {
     let color = Some(RenderPassColorAttachment {
         view,
         resolve_target: None,
-        ops: Operations { load: LoadOp::Clear(Color::TRANSPARENT), store: StoreOp::Store },
+        ops: Operations {
+            load: LoadOp::Clear(Color::TRANSPARENT),
+            store: StoreOp::Store,
+        },
         depth_slice: None,
     });
     let _pass = encoder.begin_render_pass(&RenderPassDescriptor {
         label: Some("dither shared init"),
-        color_attachments: if depth { &[] } else { std::slice::from_ref(&color) },
+        color_attachments: if depth {
+            &[]
+        } else {
+            std::slice::from_ref(&color)
+        },
         depth_stencil_attachment: depth.then_some(wgpu::RenderPassDepthStencilAttachment {
             view,
-            depth_ops: Some(Operations { load: LoadOp::Clear(1.0), store: StoreOp::Store }),
+            depth_ops: Some(Operations {
+                load: LoadOp::Clear(1.0),
+                store: StoreOp::Store,
+            }),
             stencil_ops: None,
         }),
         timestamp_writes: None,
