@@ -9009,3 +9009,158 @@ fn actor_marker_filters_actor_and_name() {
     );
     assert!(!world.player_control_enabled());
 }
+
+
+#[test]
+fn behavior_async_hash_resumes_on_game_thread() {
+    use graphon_behavior::async_task::BgAsyncResult;
+    let (mut world, id) = world_with_object();
+    world.playing = true;
+    let mut g = BehaviorGraph::new("async");
+    g.nodes = vec![raw(1, 0.0, 0.0, "on-start"), raw(2, 0.0, 0.0, "async-hash")];
+    g.edges = vec![e(1, 0, 2, 0)];
+    attach_graph(&mut world, id, &g);
+    world.play_bg_tick(0.0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        world.play_bg_tick(0.0);
+        let rt = &world.play_bg.front().unwrap().rt;
+        if let Some(result) = rt.payload_ref::<BgAsyncResult>(2) {
+            assert_eq!(result, &Ok(BgValue::Str("cbf29ce484222325".into())));
+            assert_eq!(rt.async_pending_count(), 0);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "async completion missing");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn behavior_async_fixed_schedule_rejected() {
+    let mut g = BehaviorGraph::new("fixed-async");
+    g.nodes = vec![raw(1, 0.0, 0.0, "on-fixed-update"), raw(2, 0.0, 0.0, "async-hash")];
+    g.edges = vec![e(1, 0, 2, 0)];
+    assert!(g.compile(&bg_registry()).is_err());
+}
+
+#[test]
+fn fixed_behavior_worker_matches_serial() {
+    fn run(parallel: bool) -> (f32, usize) {
+        let (mut world, id) = world_with_object();
+        world.instances.push(physics_floor(600));
+        world.start_play();
+        assert!(world.set_behavior_worker_threads(2));
+        world.behavior_multithreading = parallel;
+        attach_graph(&mut world, id, &fixed_interval_graph(0.0));
+        let mut jobs = 0;
+        for _ in 0..16 {
+            world.update(1.0 / 60.0);
+            jobs += world.behavior_parallel_jobs;
+        }
+        (world.bg_var_f32(id, "n").unwrap(), jobs)
+    }
+    let serial = run(false);
+    let parallel = run(true);
+    assert!(serial.0 > 0.0);
+    assert_eq!(serial.0, parallel.0);
+    assert_eq!(serial.1, 0);
+    assert!(parallel.1 > 0);
+}
+
+#[cfg(target_os = "linux")]
+fn behavior_rss_bytes() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let kb = status.lines().find(|line| line.starts_with("VmRSS:"))?
+        .split_whitespace().nth(1)?.parse::<u64>().ok()?;
+    Some(kb * 1024)
+}
+
+#[cfg(windows)]
+fn behavior_rss_bytes() -> Option<u64> {
+    let command = format!("(Get-Process -Id {}).WorkingSet64", std::process::id());
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", &command]).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout).trim().parse().ok()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn behavior_rss_bytes() -> Option<u64> {
+    None
+}
+
+/// Run in release mode, one test process, with --ignored --nocapture.
+/// RSS is process-wide; allocator retention can affect later samples.
+#[test]
+#[ignore = "explicit 100k-instance release stress benchmark"]
+fn behavior_serial_parallel_stress() {
+    fn run(count: usize, parallel: bool) -> (u64, f64) {
+        let (mut world, first) = world_with_object();
+        let template = world.instances.iter().find(|x| x.id == first).unwrap().clone();
+        world.instances.clear();
+        world.playing = true;
+        assert!(world.set_behavior_worker_threads(4));
+        world.behavior_multithreading = parallel;
+        let graph = interval_graph(0.0);
+        let plan = std::sync::Arc::new(graph.compile(&bg_registry()).unwrap());
+        let rss_before = behavior_rss_bytes();
+        world.instances.reserve(count);
+        world.play_bg.reserve(count);
+        for i in 0..count {
+            let entity = first + i as u64;
+            let mut object = template.clone();
+            object.id = entity;
+            world.instances.push(object);
+            world.play_bg.push_back(crate::world::PlayBg {
+                entity,
+                graph_uid: 0,
+                plan: std::sync::Arc::clone(&plan),
+                rt: BgRuntime::from_graph(&graph),
+                tick_accum: 0.0,
+                pending_events: Vec::new(),
+                skipped_frame: false,
+            });
+        }
+        for _ in 0..3 {
+            world.play_bg_tick(1.0 / 60.0);
+        }
+        let mut timings = Vec::with_capacity(10);
+        let mut jobs = 0;
+        for _ in 0..10 {
+            let start = std::time::Instant::now();
+            world.play_bg_tick(1.0 / 60.0);
+            timings.push(start.elapsed().as_secs_f64() * 1000.0);
+            jobs += world.behavior_parallel_jobs;
+        }
+        timings.sort_by(f64::total_cmp);
+        let p50 = (timings[4] + timings[5]) * 0.5;
+        let p95 = timings[9];
+        let rss_after = behavior_rss_bytes();
+        let mut hash = 0xcbf29ce484222325u64;
+        assert_eq!(world.play_bg.len(), count);
+        for entry in &world.play_bg {
+            hash = (hash ^ entry.entity).wrapping_mul(0x100000001b3);
+            assert_eq!(entry.rt.vars.first(), Some(&BgValue::F32(13.0)));
+            for value in &entry.rt.vars {
+                if let BgValue::F32(v) = value {
+                    hash = (hash ^ u64::from(v.to_bits())).wrapping_mul(0x100000001b3);
+                }
+            }
+        }
+        if parallel {
+            assert!(jobs > 0);
+        } else {
+            assert_eq!(jobs, 0);
+        }
+        println!("instances={count},parallel={parallel},p50_ms={p50:.3},p95_ms={p95:.3},rss_before={rss_before:?},rss_after={rss_after:?},jobs={jobs},hash={hash:016x}");
+        (hash, p50)
+    }
+    for count in [100, 1_000, 10_000, 100_000] {
+        let serial = run(count, false);
+        let parallel = run(count, true);
+        assert_eq!(serial.0, parallel.0, "determinism at {count} instances");
+        println!("instances={count},speedup={:.3}", serial.1 / parallel.1);
+    }
+}
