@@ -40,8 +40,7 @@ fn representative(p: vec2i, raw_dims: vec2i, full: vec2i) -> vec2i {
     return min(vec2i((vec2f(p) + 0.5) * vec2f(full) / vec2f(raw_dims)), full - vec2i(1));
 }
 
-@fragment
-fn fs_contact_resolve(in: VsOut) -> ContactResolveOut {
+fn contact_resolve(in: VsOut) -> ContactResolveOut {
     let full = vec2i(textureDimensions(resolve_depth));
     let p = clamp(vec2i(in.pos.xy), vec2i(0), full - vec2i(1));
     let depth = textureLoad(resolve_depth, p, 0);
@@ -186,4 +185,18 @@ fn fs_contact_resolve(in: VsOut) -> ContactResolveOut {
         out.local[i] = (light_id << 8u) | u32(round(clamp(v, 0.0, 1.0) * 255.0));
     }
     return out;
+}
+
+@fragment
+fn fs_contact_resolve(in: VsOut) -> ContactResolveOut {
+    return contact_resolve(in);
+}
+struct GuidedResolveOut {
+    @location(0) sun: f32,
+    @location(1) local: vec4u,
+}
+@fragment
+fn fs_contact_guided_resolve(in: VsOut) -> GuidedResolveOut {
+    let result = contact_resolve(in);
+    return GuidedResolveOut(result.sun, result.local);
 }

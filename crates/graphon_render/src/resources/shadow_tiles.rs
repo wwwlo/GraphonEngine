@@ -40,10 +40,7 @@ fn binding(binding: u32, resource: BindingResource<'_>) -> BindGroupEntry<'_> {
 }
 
 struct Iteration {
-    list: Buffer,
-    args: Buffer,
     compact: BindGroup,
-    finalize: BindGroup,
 }
 
 pub(super) struct ShadowTiles {
@@ -53,6 +50,9 @@ pub(super) struct ShadowTiles {
     finalize: ComputePipeline,
     classify_groups: [BindGroup; 2],
     iterations: Vec<Iteration>,
+    list: Buffer,
+    args: Buffer,
+    finalize_group: BindGroup,
     extent: (u32, u32),
     layers: u32,
 }
@@ -143,20 +143,24 @@ impl ShadowTiles {
             )
         });
         let capacity = u64::from(extent.0) * u64::from(extent.1) * u64::from(layers);
+        // Iterations execute serially; reuse the same list and indirect args.
+        let list = device.create_buffer(&BufferDescriptor {
+            label: Some("VGSF compact tile list"),
+            size: (capacity + 1) * 16,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let args = device.create_buffer(&BufferDescriptor {
+            label: Some("VGSF indirect tile args"),
+            size: 16,
+            usage: BufferUsages::STORAGE | BufferUsages::INDIRECT,
+            mapped_at_creation: false,
+        });
+        let finalize_group = group(&finalize_layout, &[
+            binding(4, list.as_entire_binding()), binding(5, args.as_entire_binding()),
+        ]);
         let iterations = (0..iterations)
             .map(|i| {
-                let list = device.create_buffer(&BufferDescriptor {
-                    label: Some("VGSF compact tile list"),
-                    size: (capacity + 1) * 16,
-                    usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                let args = device.create_buffer(&BufferDescriptor {
-                    label: Some("VGSF indirect tile args"),
-                    size: 16,
-                    usage: BufferUsages::STORAGE | BufferUsages::INDIRECT,
-                    mapped_at_creation: false,
-                });
                 let params = params_buffer(device, [i, u32::from(contact), 0, 0]);
                 let compact = group(
                     &compact_layout,
@@ -167,19 +171,7 @@ impl ShadowTiles {
                         binding(6, params.as_entire_binding()),
                     ],
                 );
-                let finalize = group(
-                    &finalize_layout,
-                    &[
-                        binding(4, list.as_entire_binding()),
-                        binding(5, args.as_entire_binding()),
-                    ],
-                );
-                Iteration {
-                    list,
-                    args,
-                    compact,
-                    finalize,
-                }
+                Iteration { compact }
             })
             .collect();
         Self {
@@ -189,17 +181,20 @@ impl ShadowTiles {
             finalize,
             classify_groups,
             iterations,
+            list,
+            args,
+            finalize_group,
             extent,
             layers,
         }
     }
 
-    pub(super) fn list(&self, iteration: usize) -> &Buffer {
-        &self.iterations[iteration].list
+    pub(super) fn list(&self, _iteration: usize) -> &Buffer {
+        &self.list
     }
 
-    pub(super) fn args(&self, iteration: usize) -> &Buffer {
-        &self.iterations[iteration].args
+    pub(super) fn args(&self, _iteration: usize) -> &Buffer {
+        &self.args
     }
 
     pub(super) fn readback_source(&self) -> (Texture, TextureFormat, (u32, u32)) {
@@ -223,7 +218,7 @@ impl ShadowTiles {
 
     pub(super) fn compact<E: ComputeEncoder>(&self, encoder: &mut E, iteration: usize) {
         let i = &self.iterations[iteration];
-        encoder.clear_buffer(&i.list, 0, Some(4));
+        encoder.clear_buffer(&self.list, 0, Some(4));
         {
             let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
                 label: Some("VGSF tile compact"),
@@ -242,7 +237,7 @@ impl ShadowTiles {
             timestamp_writes: None,
         });
         pass.set_pipeline(&self.finalize);
-        pass.set_bind_group(0, &i.finalize, &[]);
+        pass.set_bind_group(0, &self.finalize_group, &[]);
         pass.dispatch_workgroups(1, 1, 1);
     }
 }

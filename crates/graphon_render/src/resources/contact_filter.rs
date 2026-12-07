@@ -22,6 +22,7 @@ pub(super) struct ContactFilter {
     params: Buffer,
     layout: BindGroupLayout,
     pipeline: RenderPipeline,
+    guided_pipeline: RenderPipeline,
     previous_key: Option<u64>,
     frame_compute: BindGroupLayout,
 }
@@ -107,14 +108,14 @@ impl ContactFilter {
                 write_mask: ColorWrites::ALL,
             })
         });
-        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("contact resolve"),
+        let make_pipeline = |entry, targets: &[Option<ColorTargetState>]| device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some(entry),
             layout: Some(&pipeline_layout(device, &[Some(frame), Some(&layout)])),
             vertex: fullscreen_vertex_state(&module),
             fragment: Some(FragmentState {
                 module: &module,
-                entry_point: Some("fs_contact_resolve"),
-                targets: &targets,
+                entry_point: Some(entry),
+                targets,
                 compilation_options: Default::default(),
             }),
             primitive: PrimitiveState::default(),
@@ -123,10 +124,13 @@ impl ContactFilter {
             multiview_mask: None,
             cache: None,
         });
+        let pipeline = make_pipeline("fs_contact_resolve", &targets);
+        let guided_pipeline = make_pipeline("fs_contact_guided_resolve", &targets[..2]);
         Self {
             params,
             layout,
             pipeline,
+            guided_pipeline,
             previous_key: None,
             frame_compute: frame_compute.clone(),
         }
@@ -191,26 +195,28 @@ impl ContactFilter {
                 c,
             )
         });
+        // VGSF never samples the legacy history. Bind tiny placeholders.
+        let history_size = if vgsf.is_some() { (1, 1) } else { rt.size };
         let history: [History; 2] = std::array::from_fn(|_| {
             let (sun_tex, sun) = rt_texture(
                 device,
                 "contact history sun",
                 SUN,
-                rt.size,
+                history_size,
                 TextureUsages::COPY_SRC,
             );
             let (local_tex, local) = rt_texture(
                 device,
                 "contact history local",
                 LOCAL,
-                rt.size,
+                history_size,
                 TextureUsages::COPY_SRC,
             );
             let (_, geometry) = rt_texture(
                 device,
                 "contact history geometry",
                 GEOMETRY,
-                rt.size,
+                history_size,
                 TextureUsages::empty(),
             );
             History {
@@ -264,6 +270,25 @@ impl ContactFilter {
         }
     }
 
+    fn resolve_guided(&self, ctx: &mut FrameContext, targets: &FilterTargets) {
+        let parity = (ctx.frame_index % 2) as usize;
+        let rt = &ctx.resources.rt;
+        let stamp = ctx.gpu_stamp("contact VGSF bilateral upsample");
+        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("contact VGSF bilateral upsample"),
+            color_attachments: &[
+                attachment(&rt.contact_sun, wgpu::Color::WHITE),
+                attachment(&rt.contact_local, wgpu::Color::TRANSPARENT),
+            ],
+            timestamp_writes: stamp,
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.guided_pipeline);
+        pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+        pass.set_bind_group(1, &targets.groups[parity], &[]);
+        pass.draw(0..3, 0..1);
+    }
+
     pub(super) fn clear(ctx: &mut FrameContext) {
         let rt = &ctx.resources.rt;
         let _pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -282,6 +307,8 @@ impl ContactFilter {
     pub(super) fn run(&self, ctx: &mut FrameContext, targets: &FilterTargets) {
         if let Some(vgsf) = &targets.vgsf {
             vgsf.run(ctx);
+            self.resolve_guided(ctx, targets);
+            return;
         }
         let parity = (ctx.frame_index % 2) as usize;
         let current = &targets.history[parity];
