@@ -836,6 +836,20 @@ impl PhysicsWorldJolt {
             .collect()
     }
 
+    /// Будит динамическое тело вместе с записанным спящим островом.
+    pub fn wake_body(&mut self, id: u64) -> bool {
+        let Some(&body) = self.ids.get(&id) else { return false; };
+        self.sys.wake_body(body)
+    }
+
+    /// Принудительный сон только изолированной динамики. Для тел с
+    /// джойнтами или живыми контактами возвращает false, чтобы не
+    /// частично уснуть при работающем solver.
+    pub fn sleep_body(&mut self, id: u64) -> bool {
+        let Some(&body) = self.ids.get(&id) else { return false; };
+        self.sys.sleep_body(body)
+    }
+
     /// Тело сущности спит (остров уснул). Нет тела — false.
     pub fn is_sleeping(&self, id: u64) -> bool {
         let Some(&body) = self.ids.get(&id) else {
