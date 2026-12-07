@@ -626,6 +626,73 @@ fn main() {
             recovery_diff, 0,
             "same-frame image parity with identical prepass"
         );
+
+        // Re-establish a hidden receiver after the off frame. History reset
+        // and a large camera cut must both fail open on their first frame,
+        // without leaking stale indirect entries from the preceding frame.
+        scene.occlusion.enabled = true;
+        scene.occlusion.frames = 1;
+        scene.instances[wall].model.w_axis.x -= 20.0;
+        for _ in 0..3 {
+            queue.submit([renderer.render(
+                &device,
+                &queue,
+                &scene,
+                &target_view,
+                (WIDTH, HEIGHT),
+                false,
+            )]);
+        }
+        let hidden = renderer.occlusion_phase_readback(&device, &queue).unwrap();
+        assert_phase_partition(&hidden, scene.instances.len());
+        assert_eq!(hidden[h + 2 * cap + red], 5);
+
+        scene.reset_history = true;
+        queue.submit([renderer.render(
+            &device,
+            &queue,
+            &scene,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
+        )]);
+        let reset = renderer.occlusion_phase_readback(&device, &queue).unwrap();
+        assert_phase_partition(&reset, scene.instances.len());
+        assert_eq!(reset[1], 0, "history reset must not reject candidates");
+        assert_eq!(reset[h + 2 * cap + red], 1);
+
+        scene.reset_history = false;
+        queue.submit([renderer.render(
+            &device,
+            &queue,
+            &scene,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
+        )]);
+        let warmed = renderer.occlusion_phase_readback(&device, &queue).unwrap();
+        assert_phase_partition(&warmed, scene.instances.len());
+        assert_eq!(warmed[h + 2 * cap + red], 5);
+
+        world.set_free_camera(Vec3::from(EYE_SIDE), Vec3::from(LOOK_SIDE));
+        scene.camera = world
+            .extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR)
+            .camera;
+        queue.submit([renderer.render(
+            &device,
+            &queue,
+            &scene,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
+        )]);
+        let cut = renderer.occlusion_phase_readback(&device, &queue).unwrap();
+        assert_phase_partition(&cut, scene.instances.len());
+        assert_eq!(cut[1], 0, "camera cut must invalidate temporal rejection");
+        assert_eq!(cut[h + 2 * cap + red], 1);
+
+        world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
+        println!("two-phase history reset/camera cut OK: sectioned={sectioned}");
     }
     println!("TWO PHASE SMOKE OK");
     if perf {
