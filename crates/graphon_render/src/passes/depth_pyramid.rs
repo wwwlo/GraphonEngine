@@ -10,6 +10,11 @@ use crate::stage::FrameContext;
 pub fn run(ctx: &mut FrameContext) {
     let (w, h) = ctx.target_size;
 
+    // Graphics prefix: read the opaque depth, not the merged glass depth.
+    if ctx.snapshot.occlusion.enabled {
+        ctx.resources.rt.occlusion_hiz.run(ctx.encoder);
+    }
+
     // Сид: главная глубина (texture_depth_2d) → уровень 0.
     {
         let stamp = ctx.gpu_stamp_compute("depth pyramid seed");

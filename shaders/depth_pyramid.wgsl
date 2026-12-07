@@ -38,3 +38,23 @@ fn cs_downsample(@builtin(global_invocation_id) gid: vec3u) {
     d = min(d, textureLoad(down_src, base + vec2u(1u, 1u), 0));
     textureStore(down_dst, gid.xy, d);
 }
+
+// Separate occlusion hierarchy: MAX preserves holes and background. The
+// last destination texel folds an odd source tail into its footprint.
+@compute @workgroup_size(8, 8, 1)
+fn cs_downsample_max(@builtin(global_invocation_id) gid: vec3u) {
+    let dst = textureDimensions(down_dst);
+    if (any(gid.xy >= dst)) { return; }
+    let src = textureDimensions(down_src);
+    let lo = gid.xy * 2u;
+    var hi = min(lo + vec2u(2u), src);
+    if (gid.x + 1u == dst.x) { hi.x = src.x; }
+    if (gid.y + 1u == dst.y) { hi.y = src.y; }
+    var d = 0.0;
+    for (var y = lo.y; y < hi.y; y += 1u) {
+        for (var x = lo.x; x < hi.x; x += 1u) {
+            d = max(d, textureLoad(down_src, vec2u(x, y), 0).x);
+        }
+    }
+    textureStore(down_dst, gid.xy, vec4f(d, 0.0, 0.0, 0.0));
+}

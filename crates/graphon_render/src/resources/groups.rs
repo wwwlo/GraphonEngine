@@ -273,7 +273,7 @@ impl FrameResources {
             &instances_buffer,
             &cull_buffer,
             &occl_params_buffer,
-            &rt.depth_pyramid,
+            &rt.occlusion_hiz.view,
             &occl_counters,
             &occl_stats_buffer,
             &occl_flags,

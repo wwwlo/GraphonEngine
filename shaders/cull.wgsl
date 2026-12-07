@@ -21,7 +21,7 @@
 //
 // Раскладка cull-буфера в словах u32 — ДИНАМИЧЕСКАЯ, от числа мешей
 // (зеркалит resources.rs; кап снят, слово 0 — заголовок с mesh_count):
-//   [0..2]   заголовок: [0] mesh_count, [1] живое число инстансов кадра
+//   [0..2]   заголовок: [0] mesh_count, [1] живое число инстансов кадра, [2] ёмкость списка
 //            (шейдер считает базы отсюда; инстансы сверх счётчика — протухшие
 //            записи прошлого кадра, их пропускать)
 //   [4..4+3*n*LOD_MAX*8]  indirect-аргументы: opaque, затем прозрачные,
@@ -47,7 +47,7 @@ struct OcclParams {
     prev_cam_pos: vec4f,
 }
 @group(1) @binding(2) var<uniform> occl_params: OcclParams;
-// Пирамида глубины кадра N−1 (MIN-даунсэмпл: минимум = ближайший окклюдер).
+// Отдельная MAX-пирамида непрозрачной глубины кадра N−1.
 @group(1) @binding(3) var hi_z: texture_2d<f32>;
 // Гистерезис: 2 слова на инстанс — [id объекта, счётчик кадров в окклюзии].
 @group(1) @binding(4) var<storage, read_write> occl_counters: array<atomic<u32>>;
@@ -57,7 +57,6 @@ struct OcclParams {
 // окклюзирован). Readback → фильтр в extract (CPU-бакетный путь рисования).
 @group(1) @binding(6) var<storage, read_write> occl_flags: array<atomic<u32>>;
 
-const MAX_INSTANCES: u32 = 4096u;
 const ARGS_BASE: u32 = 4u;
 const ARGS_STRIDE: u32 = 8u;
 const LIST_ALIGN: u32 = 64u; // 256 Б — шаг динамических offset'ов
@@ -69,103 +68,70 @@ fn row(m: mat4x4f, r: i32) -> vec4f {
     return vec4f(m[0][r], m[1][r], m[2][r], m[3][r]);
 }
 
-// Экранный покрытие сферы в uv-координатах пирамиды + глубина центра
-// (NDC z ∈ [0,1], 0 у ближней плоскости). valid = false — проекция невозможна
-// или нестабильна (за спиной прошлой камеры, сфера на ближней плоскости):
-// вызывающий трактует инстанс как видимый (консервативно). Радиус — максимум
-// обеих сторон по каждой оси: rect ≥ истинного покрытия, занижение грозило
-// бы пропуском окклюдера поверх видимой части сферы.
+// Проекция охватывающего сферу AABB: extrema дробно-линейной
+// функции достигаются в вершинах, если все w > 0. Near-plane crossing
+// и невалидные bounds оставляем видимыми.
 struct OcclRect {
     valid: bool,
     min_uv: vec2f,
     max_uv: vec2f,
-    z_center: f32,
+    z_front: f32,
 }
 
 fn occlusion_rect(center: vec3f, radius: f32, vp: mat4x4f) -> OcclRect {
     var r: OcclRect;
     r.valid = false;
-    let c = vp * vec4f(center, 1.0);
-    // Ортокамера держит w = 1 — проверка срабатывает только на перспективе.
-    if (c.w <= radius * 2.0) {
-        // За спиной/на ближней плоскости прошлой камеры — тест нестабилен.
-        return r;
+    r.min_uv = vec2f(1e20);
+    r.max_uv = vec2f(-1e20);
+    r.z_front = 1.0;
+    for (var i = 0u; i < 8u; i += 1u) {
+        let sign = vec3f(
+            select(-1.0, 1.0, (i & 1u) != 0u),
+            select(-1.0, 1.0, (i & 2u) != 0u),
+            select(-1.0, 1.0, (i & 4u) != 0u),
+        );
+        let c = vp * vec4f(center + sign * radius, 1.0);
+        if (!(c.w > 1e-6 && c.z > 0.0 && c.z <= c.w)) {
+            return r;
+        }
+        let ndc = c.xyz / c.w;
+        let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        r.min_uv = min(r.min_uv, uv);
+        r.max_uv = max(r.max_uv, uv);
+        r.z_front = min(r.z_front, ndc.z);
     }
-    let ndc_c = c.xyz / c.w;
-    let px = (vp * vec4f(center + vec3f(radius, 0.0, 0.0), 1.0)).xyz / c.w;
-    let nx = (vp * vec4f(center - vec3f(radius, 0.0, 0.0), 1.0)).xyz / c.w;
-    let py = (vp * vec4f(center + vec3f(0.0, radius, 0.0), 1.0)).xyz / c.w;
-    let ny = (vp * vec4f(center - vec3f(0.0, radius, 0.0), 1.0)).xyz / c.w;
-    // Смещения считаем относительно делителя ЦЕНТРА: для малых сфер это
-    // близко к истине, асимметрию перспективы покрывает max двух сторон.
-    let rx = max(abs(px.x - ndc_c.x), abs(nx.x - ndc_c.x));
-    let ry = max(abs(py.y - ndc_c.y), abs(ny.y - ndc_c.y));
-    // NDC xy = (2u−1, 1−2v) — инверсия из common.wgsl.
-    let u_min = (ndc_c.x - rx) * 0.5 + 0.5;
-    let u_max = (ndc_c.x + rx) * 0.5 + 0.5;
-    let v_min = (1.0 - (ndc_c.y + ry)) * 0.5;
-    let v_max = (1.0 - (ndc_c.y - ry)) * 0.5;
-    r.min_uv = vec2f(u_min, v_min);
-    r.max_uv = vec2f(u_max, v_max);
-    r.z_center = ndc_c.z;
-    r.valid = true;
+    r.valid = all(r.min_uv >= vec2f(0.0)) && all(r.max_uv <= vec2f(1.0));
     return r;
 }
 
-// Тап пирамиды: вне экрана — «небо» (1.0 дальше любого z_center, безопасно).
-fn hz_tap(p: vec2i, dims: vec2i, mip: u32) -> f32 {
-    if (p.x < 0 || p.y < 0 || p.x >= dims.x || p.y >= dims.y) {
-        return 1.0;
-    }
-    return textureLoad(hi_z, p, mip).x;
-}
-
-// Тест сферы против пирамиды: 5 тапов (углы + центр rect) на mip'е, чей
-// тексел ≈ размеру rect. Окклюзия только если ВСЕ тапы ближе глубины
-// передней точки сферы с запасом: MIN-агрегация размазывала окклюдера
-// по экранно-соседним блокам грубого мипа (ложный отсев при частичном
-// перекрытии блока), AND требует реального покрытия rect — частично
-// перекрытый объект остаётся видимым (консервативно). z_front (не центр):
-// иначе собственная передняя крышка объекта в пирамиде ближе центра на
-// Δz > margin и роняет сам себя (самоокклюзия на близких дистанциях);
-// d_min собственного rect ≈ z_front ± квантование мипа — margin перекрывает.
+// MAX хранит самую дальнюю глубину каждого блока, включая небо (1).
+// Проверяем ВСЕ перекрытые ячейки; выбор mip меняет стоимость, но не
+// корректность. Нечётный хвост каждого уровня свёрнут в последний тексел.
 fn occlusion_culled(center: vec3f, radius: f32) -> bool {
     let rect = occlusion_rect(center, radius, frame.prev_view_proj);
-    if (!rect.valid) {
-        return false;
+    if (!rect.valid) { return false; }
+    let dims0 = textureDimensions(hi_z, 0);
+    let extent = (rect.max_uv - rect.min_uv) * vec2f(dims0);
+    let size_px = max(max(extent.x, extent.y), 1.0);
+    let mip = u32(clamp(
+        floor(log2(size_px)) + clamp(occl_params.settings.w, -2.0, 2.0),
+        0.0, f32(textureNumLevels(hi_z) - 1u),
+    ));
+    // Expand by a pixel to cover rasterization/rounding at rectangle edges.
+    let p0 = vec2u(max(floor(rect.min_uv * vec2f(dims0)) - vec2f(1.0), vec2f(0.0)));
+    let p1 = vec2u(min(ceil(rect.max_uv * vec2f(dims0)) + vec2f(1.0), vec2f(dims0 - vec2u(1u))));
+    let dims = textureDimensions(hi_z, mip);
+    let t0 = min(p0 >> vec2u(mip), dims - vec2u(1u));
+    let t1 = min(p1 >> vec2u(mip), dims - vec2u(1u));
+    let zt = rect.z_front - max(occl_params.settings.z, 0.0);
+    for (var y = t0.y; y <= t1.y; y += 1u) {
+        for (var x = t0.x; x <= t1.x; x += 1u) {
+            if (!(textureLoad(hi_z, vec2i(i32(x), i32(y)), i32(mip)).x < zt)) {
+                return false;
+            }
+        }
     }
-    let dims0 = vec2f(textureDimensions(hi_z));
-    let px = (rect.max_uv - rect.min_uv) * dims0;
-    let size_px = max(max(px.x, px.y), 1.0);
-    let mip_f = clamp(
-        floor(log2(size_px)) + occl_params.settings.w,
-        0.0,
-        f32(textureNumLevels(hi_z)) - 1.0,
-    );
-    let mip = u32(mip_f);
-    let dims = vec2i(textureDimensions(hi_z, mip));
-    let t0 = vec2i(rect.min_uv * vec2f(dims));
-    let t1 = vec2i(rect.max_uv * vec2f(dims));
-    let dir = normalize(center - occl_params.prev_cam_pos.xyz);
-    let front = center - dir * radius;
-    let cf = frame.prev_view_proj * vec4f(front, 1.0);
-    if (cf.w <= 0.0) {
-        return false; // за спиной прошлой камеры — консервативно видим
-    }
-    let z_front = cf.z / cf.w;
-    let zt = z_front - occl_params.settings.z;
-    let taps = array<vec2i, 5>(
-        t0,
-        vec2i(t1.x, t0.y),
-        vec2i(t0.x, t1.y),
-        t1,
-        (t0 + t1) / vec2i(2),
-    );
-    var occluded = true;
-    for (var k = 0; k < 5; k++) {
-        occluded = occluded && hz_tap(taps[k], dims, mip) < zt;
-    }
-    return occluded;
+    return true;
 }
 
 // Счётчик гистерезиса с привязкой к id объекта: слот пула переиспользуется
@@ -221,10 +187,10 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3u) {
     planes[1] = row(m, 3) - row(m, 0);
     planes[2] = row(m, 3) + row(m, 1);
     planes[3] = row(m, 3) - row(m, 1);
-    planes[4] = row(m, 3) + row(m, 2);
+    planes[4] = row(m, 2);
     planes[5] = row(m, 3) - row(m, 2);
     for (var p = 0; p < 6; p++) {
-        if (dot(planes[p].xyz, center) + planes[p].w < -radius) {
+        if (dot(planes[p].xyz, center) + planes[p].w < -radius * length(planes[p].xyz)) {
             return; // сфера целиком вне плоскости
         }
     }
@@ -258,6 +224,8 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3u) {
             atomicAdd(&occl_stats[0], 1u);
             occluded = true;
         }
+    } else {
+        occlusion_reset(i);
     }
 
     // Шейдер-граф (SG2/SG3), секции (41c) и pass-only материал
@@ -274,12 +242,14 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
 
+    let list_capacity = atomicLoad(&cull[2]);
+    if (list_capacity == 0u) { return; }
     let trans_args = ARGS_BASE + mesh_count * LOD_MAX * ARGS_STRIDE;
     let fwd_args = trans_args + mesh_count * LOD_MAX * ARGS_STRIDE;
     let list_base = (fwd_args + mesh_count * LOD_MAX * ARGS_STRIDE + LIST_ALIGN - 1u)
         & ~(LIST_ALIGN - 1u);
-    let trans_list = list_base + mesh_count * LOD_MAX * MAX_INSTANCES;
-    let fwd_list = trans_list + mesh_count * LOD_MAX * MAX_INSTANCES;
+    let trans_list = list_base + mesh_count * LOD_MAX * list_capacity;
+    let fwd_list = trans_list + mesh_count * LOD_MAX * list_capacity;
     // Уровень детализации инстанса (49d): CPU посчитал по экранному размеру
     // и положил в params4.y; кламп к капу — защита от мусора записи.
     let lod = min(u32(instances[i].params4.y + 0.5), LOD_MAX - 1u);
@@ -296,5 +266,9 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3u) {
         list = fwd_list;
     }
     let slot = atomicAdd(&cull[args_base + slot_idx * ARGS_STRIDE + 1u], 1u);
-    atomicStore(&cull[list + slot_idx * MAX_INSTANCES + slot], i);
+    if (slot < list_capacity) {
+        atomicStore(&cull[list + slot_idx * list_capacity + slot], i);
+    } else {
+        atomicSub(&cull[args_base + slot_idx * ARGS_STRIDE + 1u], 1u);
+    }
 }

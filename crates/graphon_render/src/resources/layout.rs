@@ -72,6 +72,7 @@ pub const INSTANCE_RECORD_SIZE: u64 = 336;
 /// Биндинг списка использует динамическое смещение
 /// (min_storage_buffer_offset_alignment). Шейдер вычисляет те же базы из
 /// mesh_count заголовка — расхождение формул недопустимо.
+// Header: mesh count, live instances, per-slot capacity, reserved.
 pub const CULL_ARGS_BASE: u64 = 4;
 pub const CULL_ARGS_STRIDE: u64 = 8;
 /// Слотов LOD-уровней на меш в раскладке cull-буфера (49d) — зеркалит

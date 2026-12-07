@@ -515,6 +515,7 @@ impl Renderer {
         // Слово 1 — живое число инстансов: cs_cull охраняется им, а не
         // arrayLength (буфер всегда на полный пул, хвост — протухшие записи).
         args[1] = snapshot.instances.len().min(MAX_INSTANCES) as u32;
+        args[2] = MAX_INSTANCES as u32;
         // Слоты (меш, уровень) (49d): indexCount уровня из геометрии;
         // уровни сверх lod_count — 0 (пассы не диспатчат, кулл не пишет).
         // firstIndex пишем вместе с count: слот рисует диапазон своего
@@ -562,7 +563,7 @@ impl Renderer {
         // НЕ трогаем: персистентны между кадрами, привязка к id объекта —
         // на стороне шейдера.
         let occl = &snapshot.occlusion;
-        let occl_on = occl.enabled && self.pyramid_valid;
+        let occl_on = occl.enabled && self.pyramid_valid && self.prev_view_proj.is_some();
         let prev_cam = self.prev_camera_pos.unwrap_or(snapshot.camera.position);
         uploads.write_buffer(
             self.resources.occl_params_buffer(),
@@ -723,7 +724,7 @@ impl Renderer {
         // Окклюзия (Hi-Z): флаги readback'а — окклюдированные инстансы
         // просто не попадают в бакеты (не рисуются), но в снапшоте
         // остаются — флаги продолжают обновляться, без дребезга.
-        let occluded_ids: std::collections::HashSet<u64> = if snapshot.occlusion.enabled {
+        let occluded_ids: std::collections::HashSet<u64> = if occl_on {
             snapshot
                 .occlusion_flags
                 .as_ref()

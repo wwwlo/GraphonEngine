@@ -266,6 +266,7 @@ pub struct RenderTargets {
     /// Пирамида глубины (этап 34b, debug DepthPyramid): R32Float mip-цепочка
     /// (r16float — не storage-формат), сид из главной глубины + max 2×2.
     pub depth_pyramid: TextureView,
+    pub(crate) occlusion_hiz: super::occlusion_hiz::OcclusionHiZ,
     /// Текстура пирамиды: нужна native async compute для явного перевода
     /// общего read-only layout'а (RESOURCE) перед fan-out.
     pub depth_pyramid_tex: Texture,
@@ -1140,6 +1141,7 @@ impl RenderTargets {
             local_size,
         ));
         let ssr_bounds = super::depth_bounds::DepthBounds::new(device, internal);
+        let occlusion_hiz = super::occlusion_hiz::OcclusionHiZ::new(device, internal, &depth);
         let mut this = Self {
             size: internal,
             full_size: full,
@@ -1218,6 +1220,7 @@ impl RenderTargets {
             bloom_up,
             flares,
             depth_pyramid,
+            occlusion_hiz,
             depth_pyramid_tex,
             depth_pyramid_reads,
             depth_pyramid_writes,

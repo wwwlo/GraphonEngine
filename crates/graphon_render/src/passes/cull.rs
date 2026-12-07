@@ -28,7 +28,7 @@ impl Frustum {
             vp.row(3) - vp.row(0),
             vp.row(3) + vp.row(1),
             vp.row(3) - vp.row(1),
-            vp.row(3) + vp.row(2),
+            vp.row(2),
             vp.row(3) - vp.row(2),
         ];
         for plane in &mut planes {
@@ -61,32 +61,42 @@ pub struct OcclRect {
     pub z_center: f32,
 }
 
-/// Экранный rect сферы в uv пирамиды + глубина центра (NDC z ∈ [0,1]).
-/// None — проекция невозможна/нестабильна (за спиной прошлой камеры или
-/// сфера на ближней плоскости): инстанс видим. Радиус — max обеих сторон
-/// по каждой оси (rect ≥ истинного покрытия). Зеркалит `occlusion_rect`
-/// в shaders/cull.wgsl: смещения делятся на w ЦЕНТРА, а не своей точки.
-pub fn occlusion_rect(center: Vec3, radius: f32, vp: Mat4) -> Option<OcclRect> {
-    let c = vp * center.extend(1.0);
-    // Ортокамера держит w = 1 — проверка срабатывает только на перспективе.
-    if c.w <= radius * 2.0 {
-        return None;
+/// Conservative screen projection of the AABB enclosing the sphere.
+fn projected_bounds(center: Vec3, radius: f32, vp: Mat4) -> Option<(OcclRect, f32)> {
+    let mut min_uv = glam::Vec2::splat(f32::INFINITY);
+    let mut max_uv = glam::Vec2::splat(f32::NEG_INFINITY);
+    let mut z_front: f32 = 1.0;
+    for i in 0..8 {
+        let sign = Vec3::new(
+            if i & 1 == 0 { -1.0 } else { 1.0 },
+            if i & 2 == 0 { -1.0 } else { 1.0 },
+            if i & 4 == 0 { -1.0 } else { 1.0 },
+        );
+        let c = vp * (center + sign * radius).extend(1.0);
+        if !(c.w > 1e-6 && c.z > 0.0 && c.z <= c.w) {
+            return None;
+        }
+        let ndc = c.xyz() / c.w;
+        let uv = glam::Vec2::new(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        min_uv = min_uv.min(uv);
+        max_uv = max_uv.max(uv);
+        z_front = z_front.min(ndc.z);
     }
-    let ndc_c = c.xyz() / c.w;
-    let proj = |off: Vec3| (vp * (center + off).extend(1.0)).xyz() / c.w;
-    let px = proj(Vec3::X * radius);
-    let nx = proj(-Vec3::X * radius);
-    let py = proj(Vec3::Y * radius);
-    let ny = proj(-Vec3::Y * radius);
-    let rx = (px.x - ndc_c.x).abs().max((nx.x - ndc_c.x).abs());
-    let ry = (py.y - ndc_c.y).abs().max((ny.y - ndc_c.y).abs());
-    // NDC xy = (2u−1, 1−2v) — инверсия из common.wgsl.
-    Some(OcclRect {
-        valid: true,
-        min_uv: [(ndc_c.x - rx) * 0.5 + 0.5, (1.0 - (ndc_c.y + ry)) * 0.5],
-        max_uv: [(ndc_c.x + rx) * 0.5 + 0.5, (1.0 - (ndc_c.y - ry)) * 0.5],
-        z_center: ndc_c.z,
-    })
+    let c = vp * center.extend(1.0);
+    Some((
+        OcclRect {
+            valid: min_uv.cmpge(glam::Vec2::ZERO).all()
+                && max_uv.cmple(glam::Vec2::ONE).all(),
+            min_uv: min_uv.to_array(),
+            max_uv: max_uv.to_array(),
+            z_center: c.z / c.w,
+        },
+        z_front,
+    ))
+}
+
+pub fn occlusion_rect(center: Vec3, radius: f32, vp: Mat4) -> Option<OcclRect> {
+    projected_bounds(center, radius, vp).map(|(rect, _)| rect)
 }
 
 /// Mip пирамиды под rect: тексел ≈ размеру rect в пикселях mip 0 (+сдвиг).
@@ -98,30 +108,20 @@ pub fn pick_mip(size_px: f32, bias: f32, levels: u32) -> u32 {
 
 /// Решение теста по одному тапу: тап окклюдирует, если его глубина ближе
 /// тестовой с запасом (NDC z: меньше = ближе).
-pub fn occluded(pyramid_min: f32, z_test: f32, margin: f32) -> bool {
-    pyramid_min < z_test - margin
+pub fn occluded(pyramid_max: f32, z_test: f32, margin: f32) -> bool {
+    pyramid_max < z_test - margin
 }
 
-/// AND-агрегация 5 тапов rect: окклюзия только при покрытии ВСЕГО rect
-/// (MIN размазывала окклюдера по экранно-соседним блокам грубого мипа —
-/// ложный отсев при частичном перекрытии). Зеркалит `occlusion_culled`.
-pub fn occluded_all(taps: [f32; 5], z_front: f32, margin: f32) -> bool {
+/// All covered MAX cells must be nearer than the conservative bound.
+/// The GPU checks the entire covered mip rectangle.
+pub fn occluded_all<const N: usize>(taps: [f32; N], z_front: f32, margin: f32) -> bool {
     let zt = z_front - margin;
-    taps.iter().all(|&d| d < zt)
+    !taps.is_empty() && taps.iter().all(|&d| d < zt)
 }
 
-/// Глубина (NDC z) передней точки сферы — ближайшей к камере. Тест окклюзии
-/// идёт против неё, а не центра: иначе собственная передняя крышка объекта
-/// в пирамиде ближе центра на Δz > margin и роняет сам себя. Зеркалит
-/// блок в `occlusion_culled` (cull.wgsl).
-pub fn front_depth(center: Vec3, radius: f32, cam_pos: Vec3, vp: Mat4) -> Option<f32> {
-    let dir = (center - cam_pos).normalize_or_zero();
-    let front = center - dir * radius;
-    let cf = vp * front.extend(1.0);
-    if cf.w <= 0.0 {
-        return None;
-    }
-    Some(cf.z / cf.w)
+/// Conservative nearest projected depth of the enclosing AABB.
+pub fn front_depth(center: Vec3, radius: f32, _cam_pos: Vec3, vp: Mat4) -> Option<f32> {
+    projected_bounds(center, radius, vp).map(|(_, depth)| depth)
 }
 
 pub fn run(ctx: &mut FrameContext) {
@@ -167,6 +167,13 @@ mod tests {
         // Центр снаружи, но радиус пересекает боковую и дальнюю плоскости.
         assert!(sphere_in_frustum(Vec3::new(3.5, 0.0, 0.0), 0.75, vp));
         assert!(sphere_in_frustum(Vec3::new(0.0, 0.0, -95.5), 1.0, vp));
+    }
+
+    #[test]
+    fn sphere_frustum_rejects_before_near_plane() {
+        let vp = cam_vp(60.0);
+        assert!(!sphere_in_frustum(Vec3::new(0.0, 0.0, 4.96), 0.01, vp));
+        assert!(sphere_in_frustum(Vec3::new(0.0, 0.0, 4.91), 0.02, vp));
     }
 
     #[test]
@@ -289,6 +296,15 @@ mod tests {
         assert!(!occluded_all([0.97, 0.97, 1.0, 0.97, 0.97], 0.99, 0.002));
         // Один тап в пределах запаса → видим.
         assert!(!occluded_all([0.97, 0.97, 0.989, 0.97, 0.97], 0.99, 0.002));
+    }
+
+    #[test]
+    fn max_depth_test_requires_every_covered_cell() {
+        let mut cells = [0.2; 36];
+        assert!(occluded_all(cells, 0.8, 0.001));
+        cells[13] = 1.0;
+        assert!(!occluded_all(cells, 0.8, 0.001));
+        assert!(!occluded_all([], 0.8, 0.001));
     }
 
     /// Ортографическая камера: w = 1 всегда — rect валиден вплоть до

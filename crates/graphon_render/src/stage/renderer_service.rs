@@ -1711,6 +1711,7 @@ impl Renderer {
         // point_shadow гасит атлас огней прежней сцены (№6 аудита смены сцен).
         let scene_changed = snapshot.scene_serial != self.prev_scene_serial;
         if snapshot.reset_history || scene_changed {
+            self.pyramid_valid = false;
             self.ray_scene.reset_shared_history();
             self.prev_view_proj = None;
             self.prev_skin_blocks.clear();
@@ -1971,7 +1972,7 @@ impl Renderer {
         self.prev_camera_fwd = Some((-snapshot.camera.view.z_axis.truncate()).normalize());
         // Стадия depth_pyramid в этом кадре обновит пирамиду —
         // со следующего кадра окклюзионный тест cs_cull ей может пользоваться.
-        self.pyramid_valid = true;
+        self.pyramid_valid = snapshot.occlusion.enabled;
         if !csm.is_empty() {
             // Хвост под текущий максимум (4): тайлы сверх числа каскадов не
             // рисуются, репроекция туда не попадает (cascade_index клампит).
