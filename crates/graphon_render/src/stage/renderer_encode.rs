@@ -207,7 +207,11 @@ impl RangeEncoder<'_> {
                 self.stages.len(),
             ),
             // Disjoint query slots, resolved on D2 after the GPU semaphore join.
-            gpu_timer: if self.compute_timestamps { self.gpu_timer } else { None },
+            gpu_timer: if self.compute_timestamps {
+                self.gpu_timer
+            } else {
+                None
+            },
         };
         for stage_idx in range {
             let stage = &self.stages[stage_idx];
@@ -1763,7 +1767,8 @@ impl Renderer {
                 if Some(i) == compute_range {
                     let mut renderer = self.range_encoder(gpu_active);
                     renderer.contact_async = contact_async;
-                    renderer.compute_timestamps = gpu_active && graphon_gfx::native_compute_timestamps(device);
+                    renderer.compute_timestamps =
+                        gpu_active && graphon_gfx::native_compute_timestamps(device);
                     let (cb, report, effects) = renderer.encode_compute_range(
                         plan,
                         range.clone(),

@@ -1176,7 +1176,15 @@ fn generate_fragment(
     let contact_forward = !shadow && base == MESH_FORWARD_WGSL;
     let contact_live = !shadow && (contact_forward || screen_indirect_late);
     let contact_node = uses_call("sg_contact_shadow(");
-    let vgsf_calls = ["sg_vgsf_raw(", "sg_vgsf_variance(", "sg_vgsf_penumbra(", "sg_vgsf_hit_distance(", "sg_vgsf_confidence("].iter().any(|name| uses_call(name));
+    let vgsf_calls = [
+        "sg_vgsf_raw(",
+        "sg_vgsf_variance(",
+        "sg_vgsf_penumbra(",
+        "sg_vgsf_hit_distance(",
+        "sg_vgsf_confidence(",
+    ]
+    .iter()
+    .any(|name| uses_call(name));
     let vgsf_live = !shadow && screen_indirect_late;
     let vgsf_decls = vgsf_calls || (has_shadow && vgsf_live);
     let contact_decls = contact_node || (has_shadow && contact_live);
@@ -1289,7 +1297,11 @@ fn generate_fragment(
             }
         }
         if vgsf_decls {
-            insert.push_str(if vgsf_live { SG_VGSF_LATE } else { SG_VGSF_STUBS });
+            insert.push_str(if vgsf_live {
+                SG_VGSF_LATE
+            } else {
+                SG_VGSF_STUBS
+            });
         }
         insert.push_str(&preset_decls);
         insert.push_str(&fn_defs);

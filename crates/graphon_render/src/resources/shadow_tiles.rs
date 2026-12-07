@@ -240,7 +240,13 @@ impl ShadowTiles {
         pass.dispatch_workgroups(self.extent.0, self.extent.1, self.layers);
     }
 
-    pub(super) fn compact<E: ComputeEncoder>(&self, encoder: &mut E, iteration: usize, compact_stamp: Option<ComputePassTimestampWrites<'_>>, args_stamp: Option<ComputePassTimestampWrites<'_>>) {
+    pub(super) fn compact<E: ComputeEncoder>(
+        &self,
+        encoder: &mut E,
+        iteration: usize,
+        compact_stamp: Option<ComputePassTimestampWrites<'_>>,
+        args_stamp: Option<ComputePassTimestampWrites<'_>>,
+    ) {
         let i = &self.iterations[iteration];
         encoder.clear_buffer(&self.list, 0, Some(4));
         {

@@ -485,7 +485,8 @@ impl Default for ShadowDenoiserSettings {
 impl ShadowDenoiserSettings {
     /// Apply a quality preset without changing enable flags or emitter radius.
     pub fn apply_quality(&mut self, quality: u32) {
-        let (iterations, history, divisor) = [(1, 8, 4), (2, 16, 2), (3, 32, 2), (5, 64, 2)][quality.min(3) as usize];
+        let (iterations, history, divisor) =
+            [(1, 8, 4), (2, 16, 2), (3, 32, 2), (5, 64, 2)][quality.min(3) as usize];
         self.spatial = true;
         self.temporal = true;
         self.atrous_iterations = iterations;
