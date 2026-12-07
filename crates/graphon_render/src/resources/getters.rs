@@ -247,8 +247,8 @@ impl FrameResources {
     }
 
     fn cull_geometry_offset(&self, mesh: usize, lod: usize, region: CullRegion) -> u32 {
-        let slot = (self.indirect_args_offset(mesh, lod, region) / 4 - CULL_ARGS_BASE)
-            / CULL_ARGS_STRIDE;
+        let slot =
+            (self.indirect_args_offset(mesh, lod, region) / 4 - CULL_ARGS_BASE) / CULL_ARGS_STRIDE;
         self.frame_cull_offsets
             .get(slot as usize)
             .copied()

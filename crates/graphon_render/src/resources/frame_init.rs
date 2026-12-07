@@ -2528,9 +2528,8 @@ impl FrameResources {
             mapped_at_creation: false,
         });
         // Окклюзионный куллинг (Hi-Z против пирамиды глубины кадра N−1).
-        // Счётчики создаются нулевыми: [id объекта, счётчик кадров в
-        // окклюзии] на инстанс — шейдер сам перепривязывает слот при смене
-        // объекта, протухший счётчик чужой объект не роняет.
+        // Persistent per-slot history: object hash, hysteresis, state, epoch.
+        // The shader rejects stale slots after reuse or skipped frames.
         let occl_counters = device.create_buffer(&BufferDescriptor {
             label: Some("occlusion counters"),
             size: MAX_INSTANCES as u64 * 4 * 4,

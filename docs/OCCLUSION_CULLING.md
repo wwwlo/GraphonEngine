@@ -28,3 +28,8 @@ lists are still the early lists: candidates are excluded as in the legacy
 single-phase mode until late recovery is integrated. Shader Graph and section
 CPU draws still consume legacy readback; classification is available for their
 future conversion. LOD and bucket capacity assignment remain CPU-side.
+
+Camera cuts reuse the directional SH thresholds (5 m or 60 degrees) and
+clip-plane changes invalidate temporal testing. Skinned instances bypass the
+previous-depth test. The smoke test reads actual GPU phase lists to check
+partitioning, uniqueness and indirect dispatch size.

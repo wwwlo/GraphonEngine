@@ -401,6 +401,13 @@ fn build_topology() -> Topology {
             internal: false,
         },
         ResourceNode {
+            id: "occlusion_hiz",
+            title: "Occlusion MAX Hi-Z",
+            format: "R32F",
+            size_hint: "мипы",
+            internal: true,
+        },
+        ResourceNode {
             id: "depth_pyramid",
             title: "Пирамида глубины",
             format: "R32F",
@@ -849,6 +856,7 @@ fn build_topology() -> Topology {
     // Кулл формирует списки видимого и indirect-аргументы (буфер) — их
     // читают все indirect-дро геометрии.
     w(&mut topo, "gpu_cull", "cull_list");
+    r(&mut topo, "gpu_cull", "occlusion_hiz", EdgeKind::PrevFrame);
     // Кастер-списки (38c): shadow_cull пишет буфер — теневые пассы читают
     // (indirect-аргументы) и берут из него инстансы (динамический offset).
     w(&mut topo, "shadow_cull", "shadow_cull_buffer");
@@ -1021,6 +1029,8 @@ fn build_topology() -> Topology {
         EdgeKind::SameFrame,
     );
     w(&mut topo, "depth_pyramid", "depth_pyramid");
+    r(&mut topo, "depth_pyramid", "depth", EdgeKind::SameFrame);
+    w(&mut topo, "depth_pyramid", "occlusion_hiz");
 
     // --- Экранное затенение ----------------------------------------------
     r(&mut topo, "ssao", "gbuffer1", EdgeKind::SameFrame);

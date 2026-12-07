@@ -124,6 +124,37 @@ fn render_one(
         .expect("poll");
     renderer.service_occlusion_flags(device, queue, true);
     let n = renderer.occlusion_stats(device, queue).unwrap_or(0);
+    // Inspect the actual GPU compacted lists and dispatch args, never the CPU
+    // estimate. Every live slot belongs to exactly one classification.
+    let phase = renderer
+        .occlusion_phase_readback(device, queue)
+        .expect("phase diagnostic");
+    let cap = graphon_render::snapshot::MAX_INSTANCES;
+    let live = snapshot.instances.len().min(cap);
+    let early = phase[0] as usize;
+    let candidates = phase[1] as usize;
+    let outside = phase[3] as usize;
+    assert_eq!(early + candidates + outside, live);
+    assert_eq!(phase[1], n);
+    assert_eq!(phase[2], 0);
+    assert_eq!(&phase[4..7], &[phase[1].div_ceil(64), 1, 1]);
+    let header = graphon_render::resources::CULL_PHASE_HEADER_WORDS as usize;
+    let states = &phase[header + 2 * cap..header + 2 * cap + live];
+    let mut seen = std::collections::HashSet::new();
+    for (&index, expected) in phase[header..header + early]
+        .iter()
+        .map(|i| (i, 1))
+        .chain(
+            phase[header + cap..header + cap + candidates]
+                .iter()
+                .map(|i| (i, 2)),
+        )
+    {
+        assert!((index as usize) < live);
+        assert!(seen.insert(index), "duplicate phase index {index}");
+        assert_eq!(states[index as usize], expected);
+    }
+    assert_eq!(states.iter().filter(|&&s| s == 3).count(), outside);
     (n, renderer.occlusion_skipped())
 }
 

@@ -712,6 +712,41 @@ impl Renderer {
         Some(u32::from_le_bytes([data[0], data[1], data[2], data[3]]))
     }
 
+    /// Blocking diagnostic only: read the phase header and dense arrays after
+    /// submitting a frame. Runtime culling never depends on this readback.
+    pub fn occlusion_phase_readback(&self, device: &Device, queue: &Queue) -> Option<Vec<u32>> {
+        let words = resources::CULL_PHASE_HEADER_WORDS
+            + resources::CULL_PHASE_ARRAYS * MAX_INSTANCES as u64;
+        let size = words * 4;
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("occlusion phase diagnostic"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(
+            self.resources.cull_buffer(),
+            resources::cull_phase_words_base(self.resources.frame_mesh_count) * 4,
+            &staging,
+            0,
+            size,
+        );
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+        device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        rx.recv().ok()?.ok()?;
+        let data = staging.slice(..).get_mapped_range().ok()?;
+        Some(
+            data.chunks_exact(4)
+                .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect(),
+        )
+    }
+
     /// Сервис readback статистики окклюзии — неблокирующий аналог
     /// [`Self::occlusion_stats`] для живого кадрового цикла: `start`
     /// (= true раз в секунду у рендер-потока) запускает copy+map, только

@@ -1326,7 +1326,7 @@ impl Renderer {
             record_inputs.push(InstanceRecordInput {
                 lod,
                 forced,
-                moved: moved || morph_base != 0,
+                moved: moved || morph_base != 0 || snapshot.meshes.skin_of(instance.mesh).is_some(),
                 bounds_inflate: bounds_inflate + morph_inflate * scale,
                 tess_stage2,
             });

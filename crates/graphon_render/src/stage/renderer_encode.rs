@@ -529,7 +529,10 @@ impl Renderer {
             if mesh >= mesh_count {
                 continue;
             }
-            let lod = self.frame_lods.get(i).map_or(0, |&(lod, _)| lod as usize)
+            let lod = self
+                .frame_lods
+                .get(i)
+                .map_or(0, |&(lod, _)| lod as usize)
                 .min(resources::CULL_LOD_MAX as usize - 1);
             let region = if instance.transparent {
                 1
@@ -584,7 +587,16 @@ impl Renderer {
         }
         uploads.write_buffer(self.resources.cull_buffer(), 0, cluster_bytes(&args));
         // Reset counts, including zero-work late dispatch; the GPU fills x.
-        let phase_header = [0u32, 0, 0, 0, 0, 1, 1, (self.frame_index as u32).wrapping_add(1)];
+        let phase_header = [
+            0u32,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            (self.frame_index as u32).wrapping_add(1),
+        ];
         uploads.write_buffer(
             self.resources.cull_buffer(),
             resources::cull_phase_words_base(mesh_count as u64) * 4,
@@ -601,7 +613,16 @@ impl Renderer {
         // НЕ трогаем: персистентны между кадрами, привязка к id объекта —
         // на стороне шейдера.
         let occl = &snapshot.occlusion;
-        let occl_on = occl.enabled && self.pyramid_valid && self.prev_view_proj.is_some();
+        let fwd = (-snapshot.camera.view.z_axis.truncate()).normalize();
+        // Same camera-cut thresholds as directional SH history.
+        let camera_cut = self
+            .prev_camera_pos
+            .is_some_and(|p| p.distance(snapshot.camera.position) > 5.0)
+            || self.prev_camera_fwd.is_some_and(|prev| prev.dot(fwd) < 0.5)
+            || self.prev_cam_near != Some(snapshot.camera.near)
+            || self.prev_cam_far != Some(snapshot.camera.far);
+        let occl_on =
+            occl.enabled && self.pyramid_valid && self.prev_view_proj.is_some() && !camera_cut;
         let prev_cam = self.prev_camera_pos.unwrap_or(snapshot.camera.position);
         uploads.write_buffer(
             self.resources.occl_params_buffer(),
