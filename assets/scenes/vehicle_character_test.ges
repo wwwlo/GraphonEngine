@@ -1057,6 +1057,7 @@ nodes:
     collider: box
     mass: 25
     friction: 0.86
+    size: [0.86, 0.60, 1.55]
   behavior_graph:
   - uid: 8100465171032472
     path: behaviors/vehicle_test_drive.geb
@@ -1064,11 +1065,11 @@ nodes:
   - vehicle
   children:
   - id: 900
-    name: 'Колесо Л зад'
+    name: 'Колесо Л перед'
     kind: mesh
     transform:
-      pos: [-0.830, -0.400, -1.050]
-      scale: [0.450, 0.450, 0.450]
+      pos: [-0.525, -0.270, -0.355]
+      scale: [0.280, 0.840, 0.145]
     mesh:
       source:
         path: procedural:sphere
@@ -1081,11 +1082,11 @@ nodes:
         transmission: 0.0
         ior: 1.5
   - id: 901
-    name: 'Колесо Л перед'
+    name: 'Колесо Л зад'
     kind: mesh
     transform:
-      pos: [-0.830, -0.400, 1.050]
-      scale: [0.450, 0.450, 0.450]
+      pos: [-0.525, -0.270, 0.355]
+      scale: [0.280, 0.840, 0.145]
     mesh:
       source:
         path: procedural:sphere
@@ -1098,11 +1099,11 @@ nodes:
         transmission: 0.0
         ior: 1.5
   - id: 902
-    name: 'Колесо П зад'
+    name: 'Колесо П перед'
     kind: mesh
     transform:
-      pos: [0.830, -0.400, -1.050]
-      scale: [0.450, 0.450, 0.450]
+      pos: [0.525, -0.270, -0.355]
+      scale: [0.280, 0.840, 0.145]
     mesh:
       source:
         path: procedural:sphere
@@ -1115,11 +1116,11 @@ nodes:
         transmission: 0.0
         ior: 1.5
   - id: 903
-    name: 'Колесо П перед'
+    name: 'Колесо П зад'
     kind: mesh
     transform:
-      pos: [0.830, -0.400, 1.050]
-      scale: [0.450, 0.450, 0.450]
+      pos: [0.525, -0.270, 0.355]
+      scale: [0.280, 0.840, 0.145]
     mesh:
       source:
         path: procedural:sphere
