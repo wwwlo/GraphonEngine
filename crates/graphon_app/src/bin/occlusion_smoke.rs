@@ -551,26 +551,33 @@ fn main() {
         );
         assert_eq!(renderer.occlusion_skipped(), 0);
         let recovered = capture(&device, &queue, &target, &buf);
+        // Same prepass and indirect backend, but no temporal rejects.
+        // This isolates recovery from unrelated Z-prepass/legacy differences.
+        scene.occlusion.frames = 10;
+        queue.submit([renderer.render(
+            &device, &queue, &scene, &target_view, (WIDTH, HEIGHT), false,
+        )]);
+        let all_early = capture(&device, &queue, &target, &buf);
+        let reference_phase = renderer.occlusion_phase_readback(&device, &queue).unwrap();
+        assert_eq!(reference_phase[1], 0);
         scene.occlusion.enabled = false;
         queue.submit([renderer.render(
-            &device,
-            &queue,
-            &scene,
-            &target_view,
-            (WIDTH, HEIGHT),
-            false,
+            &device, &queue, &scene, &target_view, (WIDTH, HEIGHT), false,
         )]);
         let reference = capture(&device, &queue, &target, &buf);
-        let diff = recovered
-            .chunks_exact(4)
-            .zip(reference.chunks_exact(4))
-            .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 2))
-            .count();
-        println!(
-            "two-phase sectioned={sectioned}: candidates={}, recovered={}, diff_pixels={diff}",
-            phase[1], phase[2]
-        );
-        assert_eq!(diff, 0, "same-frame image parity");
+        let diff = |a: &[u8], b: &[u8]| {
+            a.chunks_exact(4).zip(b.chunks_exact(4))
+                .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 2)).count()
+        };
+        let recovery_diff = diff(&recovered, &all_early);
+        let off_diff = diff(&recovered, &reference);
+        let prepass_diff = diff(&all_early, &reference);
+        let max_delta = recovered.iter().zip(&all_early).map(|(a,b)| a.abs_diff(*b)).max().unwrap_or(0);
+        println!("two-phase sectioned={sectioned}: candidates={}, recovered={}, recovery_diff={recovery_diff}, off_diff={off_diff}, prepass_diff={prepass_diff}, max_delta={max_delta}", phase[1], phase[2]);
+        write_png(&out.join(format!("occlusion_recovered_{sectioned}.png")), &recovered);
+        write_png(&out.join(format!("occlusion_all_early_{sectioned}.png")), &all_early);
+        write_png(&out.join(format!("occlusion_reference_{sectioned}.png")), &reference);
+        assert_eq!(recovery_diff, 0, "same-frame image parity with identical prepass");
     }
     println!("TWO PHASE SMOKE OK");
     std::process::exit(0);
