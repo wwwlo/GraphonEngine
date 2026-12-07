@@ -83,6 +83,89 @@ fn graph_tick_interval_round_trip_and_plan() {
 }
 
 #[test]
+fn access_metadata_is_conservative_and_composable() {
+    let mut local = BehaviorGraph::new("local");
+    local.nodes.push(n(1, "on-update", 0.0, 0.0, &[]));
+    let local_plan = local.compile(&crate::core_registry()).unwrap();
+    assert!(local_plan.worker_local_only());
+    assert!(local_plan.worker_read_only());
+
+    let mut read = BehaviorGraph::new("read");
+    read.nodes.push(n(1, "get-position", 0.0, 0.0, &[]));
+    let read_plan = read.compile(&crate::core_registry()).unwrap();
+    assert!(!read_plan.worker_local_only());
+    assert!(read_plan.worker_read_only());
+    assert!(read_plan.access.reads_world);
+
+    let mut write = BehaviorGraph::new("write");
+    write.nodes.push(n(1, "translate", 0.0, 0.0, &[]));
+    let write_plan = write.compile(&crate::core_registry()).unwrap();
+    assert!(!write_plan.worker_read_only());
+    assert!(write_plan.access.main_thread_only);
+}
+
+#[test]
+fn runtime_perf_stats_record_each_tick() {
+    let plan = plan_of(vec![n(1, "on-update", 0.0, 0.0, &[])], vec![]);
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    let mut host = FakeHost::default();
+    tick_fake(&mut host, 0.0, &IDLE, &plan, &mut rt);
+    tick_fake(&mut host, 1.0 / 60.0, &IDLE, &plan, &mut rt);
+    assert_eq!(rt.perf.ticks, 2);
+    assert_eq!(rt.perf.last_steps, rt.steps);
+    assert!(rt.perf.total_cpu_ns >= rt.perf.last_cpu_ns);
+    assert!(rt.perf.max_steps >= rt.perf.last_steps);
+}
+
+#[test]
+fn snapshot_host_reads_owned_world_and_buffers_writes() {
+    use crate::host::{BgCommand, BgHost, BgSnapshotHost, BgWorldSnapshot};
+
+    let mut snapshot = BgWorldSnapshot {
+        entity_order: vec![7, 9],
+        active_camera: 9,
+        camera_yaw: 1.25,
+        gravity_y: -9.81,
+        camera_ray: Some((glam::Vec3::Y, glam::Vec3::NEG_Z)),
+        ..Default::default()
+    };
+    snapshot.positions.insert(7, glam::vec3(1.0, 2.0, 3.0));
+    snapshot.tags.insert(7, vec!["ai.enemy.ranged".into()]);
+    snapshot
+        .entity_vars
+        .insert((7, "hp".into()), BgValue::F32(75.0));
+
+    let mut host = BgSnapshotHost::new(Arc::new(snapshot));
+    assert_eq!(host.entity_position(7), Some(glam::vec3(1.0, 2.0, 3.0)));
+    assert!(host.has_tag(7, "ai.enemy", true));
+    assert_eq!(host.find_by_tag("ai.enemy", true), vec![7]);
+    assert_eq!(host.entity_var_f32(7, "hp"), Some(75.0));
+    assert_eq!(host.active_camera(), 9);
+    assert_eq!(host.gravity_y(), -9.81);
+
+    host.translate(7, glam::Vec3::X);
+    assert!(host.set_entity_var_f32(7, "hp", 50.0));
+    host.post_event(BgEvent::new("worker", 7, 0, []));
+
+    assert_eq!(
+        host.commands(),
+        &[
+            BgCommand::Translate {
+                id: 7,
+                delta: glam::Vec3::X,
+            },
+            BgCommand::SetEntityVar {
+                id: 7,
+                name: "hp".into(),
+                value: BgValue::F32(50.0),
+            },
+            BgCommand::PostEvent(BgEvent::new("worker", 7, 0, [])),
+        ]
+    );
+    assert_eq!(host.violation(), None);
+}
+
+#[test]
 fn graph_distance_lod_round_trip_and_thresholds() {
     let mut g = BehaviorGraph::new("дистанционный LOD");
     let default_text = g.to_geb_string().unwrap();
