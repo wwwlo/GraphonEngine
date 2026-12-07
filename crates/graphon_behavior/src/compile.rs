@@ -554,6 +554,10 @@ impl BgPlan {
     pub fn worker_local_only(&self) -> bool {
         self.access.worker_local_only()
     }
+
+    pub fn worker_read_only(&self) -> bool {
+        self.access.worker_read_only()
+    }
 }
 
 impl Clone for BgPlan {
