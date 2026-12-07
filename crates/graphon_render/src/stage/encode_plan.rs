@@ -115,6 +115,19 @@ impl FrameSchedule {
             .then_some(schedule)
     }
 
+    pub(crate) fn dither(stage_names: &[&'static str]) -> Option<Self> {
+        Self::canonical(stage_names)?;
+        let taa = stage_names.iter().position(|name| *name == "taa")?;
+        if taa == 0 || taa + 1 >= stage_names.len() {
+            return None;
+        }
+        Some(Self { segments: vec![
+            FrameSegment { kind: SegmentKind::Graphics, range: 0..taa, label: "graphics_prefix" },
+            FrameSegment { kind: SegmentKind::Compute, range: taa..taa+1, label: "compute_dither" },
+            FrameSegment { kind: SegmentKind::Graphics, range: taa+1..stage_names.len(), label: "graphics_tail" },
+        ] })
+    }
+
     /// Сегменты идут подряд от 0 до `stage_count`, без пустых и разрывов.
     pub fn is_contiguous(&self, stage_count: usize) -> bool {
         let mut next = 0usize;
@@ -308,7 +321,12 @@ fn canonical_native_layout(segments: &[FrameSegment], scene_len: usize) -> Resul
         .iter()
         .filter(|s| s.kind == SegmentKind::Graphics)
         .count();
-    if canonical && scene_len == graphics_count {
+    let late = matches!(
+        segments.iter().map(|s| (s.kind, s.label)).collect::<Vec<_>>().as_slice(),
+        [(SegmentKind::Graphics, "graphics_prefix"), (SegmentKind::Compute, "compute_dither"),
+         (SegmentKind::Graphics, "graphics_tail")]
+    );
+    if (canonical || late) && scene_len == graphics_count {
         Ok(())
     } else {
         Err(format!(
@@ -432,14 +450,14 @@ impl FrameCommands {
         };
         // C0 принят — завершаем graphics-часть: D1 не ждёт C0 (read-read
         // легален после D0), D2 получает join по shared ssao автоматически.
-        let d1 = queue.submit(debug_mid);
+        let d1 = (!debug_mid.is_empty()).then(|| queue.submit(debug_mid));
         let d2 = queue.submit(tail);
         Ok(FrameSubmissions {
             graphics_first: Some(f1),
             compute: Some(f2),
-            graphics_mid: Some(d1),
+            submits: 3 + usize::from(d1.is_some()),
+            graphics_mid: d1,
             graphics_tail: Some(d2),
-            submits: 4,
             native: true,
         })
     }
@@ -982,5 +1000,21 @@ mod tests {
         assert!(canonical_native_layout(&wrong_label, 4).is_err());
         // Неполный/пустой кадр.
         assert!(canonical_native_layout(&[], 0).is_err());
+    }
+}
+
+#[cfg(test)]
+mod dither_schedule_tests {
+    use super::*;
+    #[test]
+    fn native_dither_schedule_is_contiguous_and_submittable() {
+        let stages = super::super::default_stages();
+        let names: Vec<_> = stages.iter().map(|stage| stage.name).collect();
+        let schedule = FrameSchedule::dither(&names).expect("canonical stages");
+        assert!(schedule.is_contiguous(names.len()));
+        let compute = &schedule.segments[1];
+        assert_eq!(&names[compute.range.clone()], &["taa"]);
+        assert!(canonical_native_layout(&schedule.segments, 2).is_ok());
+        assert!(canonical_native_layout(&schedule.segments, 3).is_err());
     }
 }

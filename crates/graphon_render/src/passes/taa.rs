@@ -31,6 +31,10 @@ pub fn run(ctx: &mut FrameContext) {
             stamp,
         );
     }
+    copy_history(ctx);
+}
+
+pub(crate) fn copy_history(ctx: &mut FrameContext) {
     // Прошлокадровые снимки для дисокклюзионной валидации fs_taa (глубина и
     // id-маска). Копия ПОСЛЕ draw: валидация этого кадра уже отработала по
     // истории позапрошлого. Свои текстуры (не pt_*_hist): pathtrace-стадия

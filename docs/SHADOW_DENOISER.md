@@ -654,3 +654,13 @@ The 8c0ee2c rerun passed all four GPU smoke modes and 879 render library
 tests (4 ignored). Forward frame 2 coverage RMSE: 0.263343 raw, 0.231458
 pair, 0.147061 filtered; deferred: 0.263340, 0.231456, 0.147059.
 The reference is the quantized alpha guide, not a multisample HDR render.
+
+Experimental physical queue: GRAPHON_ASYNC_COMPUTE=1 GRAPHON_DITHER_ASYNC=1.
+The initial implementation moves all HDR/coverage spatial iterations onto
+the real compute queue; raw resolve, guides, variance and classification
+remain on graphics. Graphics output and raw history are performed after
+the shared-resource join. The native variant uses the same dense adaptive
+filter functions; native sparse compaction and simultaneous early+late
+compute segments are not yet implemented. Use GRAPHON_DITHER_PERF=1 in
+hashed_alpha_smoke to request and verify a physical queue, then compare to
+the default sparse and adaptive dense reference modes.

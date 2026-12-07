@@ -318,3 +318,18 @@ backend-переключателя нет.
 
 Общий пул пока не вводится: отдельные scoped workers применяются только там,
 где вход owned/read-only и результат детерминирован.
+
+### Late native dithering segment (opt-in)
+
+With GRAPHON_ASYNC_COMPUTE=1 and GRAPHON_DITHER_ASYNC=1, a strict camera with
+nonzero spatial iterations uses the dedicated Vulkan compute queue for HDR
+and coverage À-Trous iterations. Graphics prefix records resolve, variance,
+coverage seed and tile classification; native compute consumes shared inputs
+and writes shared ping-pong textures; graphics tail reads the final texture,
+writes TAA, copies raw history and continues post processing. Explicit
+graphics-to-compute wait and the existing shared-resource tracker provide
+the two GPU dependencies; no CPU wait is inserted per frame.
+This initial late schedule replaces the early native SSAO/contact segment;
+those effects run on graphics in this mode. It uses full-grid compute with
+the same adaptive per-pixel and tile rejection, not indirect compaction.
+It is opt-in because the late dependency chain has little overlap.

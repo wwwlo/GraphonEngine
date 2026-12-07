@@ -32,6 +32,7 @@ pub(crate) struct RangeEncoder<'a> {
     /// Query-set и атомарный курсор пар кадра (None — тайминги выключены).
     gpu_timer: Option<crate::gpu_timer::GpuTimerFrame<'a>>,
     contact_async: bool,
+    dither_async: bool,
     compute_timestamps: bool,
 }
 
@@ -76,9 +77,18 @@ impl RangeEncoder<'_> {
             gpu_timer: self.gpu_timer,
         };
 
+        let prepare_dither = self.dither_async && self.stages.get(range.end).is_some_and(|s| s.name == "taa");
+        let finish_dither = self.dither_async && range.start > 0 && self.stages[range.start - 1].name == "taa";
+        let first = range.start;
         for stage_idx in range {
             let stage = &self.stages[stage_idx];
             ctx.report.begin_stage(stage_idx);
+            if finish_dither && stage_idx == first {
+                let resources = ctx.resources;
+                let output = resources.taa_out_view((ctx.frame_index % 2) as u32);
+                resources.rt.dither_camera.as_ref().expect("native dither camera").finish_native(&mut ctx, output);
+                crate::passes::taa::copy_history(&mut ctx);
+            }
             if let Some(reason) = plan.skips.get(stage_idx).copied().flatten() {
                 ctx.report.note_skip(reason);
                 continue;
@@ -111,6 +121,10 @@ impl RangeEncoder<'_> {
                     stage_ms
                 );
             }
+        }
+
+        if prepare_dither {
+            self.resources.rt.dither_camera.as_ref().expect("native dither camera").prepare_native(&mut ctx);
         }
 
         // Отчёт и сайд-эффекты — владельцу диапазона: отчёты сливаются по
@@ -187,7 +201,9 @@ impl RangeEncoder<'_> {
             compute.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
         // Тот же RESOURCE-layout, что выставлен в конце D0: read-read с D1
         // безопасен только при совпадающих состояниях.
-        stabilize_shared_read_layouts(&mut encoder, &self.resources.rt);
+        if !self.dither_async {
+            stabilize_shared_read_layouts(&mut encoder, &self.resources.rt);
+        }
         let mut ctx = FrameContext::<wgpu::ComputeCommandEncoder> {
             encoder: &mut encoder,
             resources: self.resources,
@@ -216,6 +232,13 @@ impl RangeEncoder<'_> {
         for stage_idx in range {
             let stage = &self.stages[stage_idx];
             ctx.report.begin_stage(stage_idx);
+            if self.dither_async {
+                debug_assert_eq!(stage.name, "taa");
+                let started = Instant::now();
+                self.resources.rt.dither_camera.as_ref().expect("native dither camera").run_native(&mut ctx);
+                ctx.report.end_stage(started.elapsed().as_secs_f32() * 1000.0);
+                continue;
+            }
             let skip = plan.skips.get(stage_idx).copied().flatten();
             if let Some(reason) = skip {
                 if !self.contact_async {
@@ -1620,6 +1643,7 @@ impl Renderer {
             shadow_point_faces: self.shadow_point_faces,
             shadow_cascade_count: self.shadow_cascade_count,
             contact_async: false,
+            dither_async: false,
             compute_timestamps: false,
             gpu_timer: if gpu_active {
                 self.gpu_timer.as_ref().map(|t| t.frame_view())
@@ -1672,7 +1696,9 @@ impl Renderer {
             _ => None,
         };
 
+        let dither_async = compute_range.is_some() && schedule.is_some_and(|s| s.segments.iter().any(|segment| segment.label == "compute_dither"));
         let contact_async = compute_range.is_some()
+            && !dither_async
             && self.resources.contact_shadows.async_ready()
             && std::env::var("GRAPHON_CONTACT_ASYNC").as_deref() == Ok("1")
             && ["depth_pyramid", "shadow_taa", "deferred_light"]
@@ -1762,7 +1788,7 @@ impl Renderer {
             }
         } else {
             let mut pair_keys = prep_pairs;
-            let join_pair = if gpu_active && compute_range.is_some_and(|c| c + 1 < last) {
+            let join_pair = if gpu_active && !dither_async && compute_range.is_some_and(|c| c + 1 < last) {
                 self.gpu_timer.as_ref().and_then(|timer| {
                     let view = timer.frame_view();
                     let pair = crate::gpu_timer::alloc_pair(view.cursor, view.capacity)?;
@@ -1784,6 +1810,7 @@ impl Renderer {
                 if Some(i) == compute_range {
                     let mut renderer = self.range_encoder(gpu_active);
                     renderer.contact_async = contact_async;
+                    renderer.dither_async = dither_async;
                     renderer.compute_timestamps =
                         gpu_active && graphon_gfx::native_compute_timestamps(device);
                     let (cb, report, effects) = renderer.encode_compute_range(
@@ -1823,6 +1850,7 @@ impl Renderer {
                 let stage_loop_start = Instant::now();
                 let mut renderer = self.range_encoder(gpu_active);
                 renderer.contact_async = contact_async;
+                    renderer.dither_async = dither_async;
                 let (report, effects) = renderer.encode_stage_range(
                     plan,
                     range.clone(),
@@ -1838,7 +1866,7 @@ impl Renderer {
                     stage_loop_start.elapsed().as_secs_f32() * 1000.0;
                 // D0 (graphics prefix) пишет shared-входы; в конце переводим
                 // их в тот же RESOURCE, что выставит C0 — до fan-out.
-                if compute_range.is_some() && i == 0 {
+                if compute_range.is_some() && !dither_async && i == 0 {
                     stabilize_shared_read_layouts(&mut encoder, &self.resources.rt);
                 }
                 if i + 1 == last {
@@ -1917,7 +1945,7 @@ impl Renderer {
         let gpu_assign_start = Instant::now();
         if gpu_active && !last_pass_ms.is_empty() {
             report.assign_gpu_ms_by_key(last_pass_ms, last_keys);
-            if compute_range.is_some() {
+            if compute_range.is_some() && !dither_async {
                 report.async_graphics_join_gap_ms = last_keys
                     .iter()
                     .zip(last_pass_ms)

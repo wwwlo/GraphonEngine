@@ -1500,7 +1500,7 @@ impl Renderer {
             ));
         }
         let stage_names: Vec<&'static str> = self.stages.iter().map(|s| s.name).collect();
-        let Some(schedule) = split_schedule_for(snapshot.debug_view, &stage_names) else {
+        let Some(mut schedule) = split_schedule_for(snapshot.debug_view, &stage_names) else {
             return FrameCommands::legacy(self.render_batched(
                 device,
                 queue,
@@ -1510,6 +1510,14 @@ impl Renderer {
                 photo,
             ));
         };
+        let settings = snapshot.shadows.denoiser.sanitized();
+        if settings.strict_camera() && settings.spatial && settings.atrous_iterations > 0
+            && std::env::var("GRAPHON_DITHER_ASYNC").as_deref() == Ok("1")
+        {
+            if let Some(late) = FrameSchedule::dither(&stage_names) {
+                schedule = late;
+            }
+        }
         debug_assert!(schedule.is_contiguous(self.stages.len()));
         let plan =
             EncodePlan::from_ranges(&stage_names, snapshot.debug_view, schedule.ranges(), false);
@@ -1775,6 +1783,9 @@ impl Renderer {
                 || self.prev_cam_near != Some(snapshot.camera.near)
                 || self.prev_cam_far != Some(snapshot.camera.far),
         );
+        if compute.is_some() && schedule.is_some_and(|s| s.segments.iter().any(|segment| segment.label == "compute_dither")) {
+            self.resources.rt.dither_camera.as_mut().expect("strict dither camera").init_native(device, queue);
+        }
         crate::resources::signal_spatial::SignalFilters::prepare(
             &mut self.resources,
             device,
