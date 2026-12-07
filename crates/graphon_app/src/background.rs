@@ -478,6 +478,7 @@ pub struct BatchExecutor {
 const BATCH_CHUNKS_PER_WORKER: usize = 4;
 const BATCH_SHARED_CHUNKS_PER_WORKER: usize = 2;
 const BATCH_SMALL_JOBS_PER_WORKER: usize = 64;
+const BATCH_STEAL_MAX_CHUNK_JOBS: usize = 64;
 const BATCH_IMBALANCE_MIN_NS: u128 = 250_000;
 
 fn batch_chunk_size(job_count: usize, workers: usize) -> usize {
@@ -557,7 +558,9 @@ impl BatchExecutor {
         // Balanced batches use fewer, coarser chunks to lower queue/channel
         // traffic; the stealing path keeps finer grains for load balancing.
         let chunk_size = if use_stealing {
-            batch_chunk_size(count, self.worker_count())
+            // Smaller stealing grains expose heavy graph clusters instead of
+            // trapping hundreds of expensive jobs inside one opaque chunk.
+            batch_chunk_size(count, self.worker_count()).min(BATCH_STEAL_MAX_CHUNK_JOBS)
         } else {
             batch_shared_chunk_size(count, self.worker_count())
         };
@@ -865,6 +868,15 @@ mod tests {
         assert_eq!(executor.shared.pending.load(Ordering::Acquire), 0);
         let panics: Vec<Box<dyn FnOnce() -> usize + Send>> = vec![Box::new(|| panic!("expected"))];
         assert_eq!(executor.run_batch(panics), vec![Err(BatchError::Panic)]);
+    }
+
+    #[test]
+    fn batch_stealing_grain_exposes_more_workers_for_large_batches() {
+        let workers = 4;
+        let size = batch_chunk_size(4096, workers).min(BATCH_STEAL_MAX_CHUNK_JOBS);
+        assert_eq!(size, 64);
+        assert_eq!(4096usize.div_ceil(size), 64);
+        assert_eq!(batch_chunk_size(16, workers).min(BATCH_STEAL_MAX_CHUNK_JOBS), 1);
     }
 
     #[test]
