@@ -45,6 +45,51 @@ fn jolt_dynamic_box_lands_on_static_floor() {
     assert!((world.body_position(1).unwrap().y + 0.1).abs() < 1e-5);
 }
 
+/// Полный оперативный снимок должен воспроизводить последующие
+/// шаги с теми же хэшами, включая начало контактов и warm starting.
+#[test]
+fn jolt_runtime_snapshot_replays_same_contact_sequence() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(1, &BodyParams::default(), floor(10.0));
+    world.add_body(
+        2,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0)),
+    );
+    for _ in 0..15 { world.step(DT); }
+    let snapshot = world.snapshot();
+    let hash_at_snapshot = world.state_hash();
+    let mut original = Vec::new();
+    for _ in 0..60 {
+        world.step(DT);
+        original.push(world.state_hash());
+    }
+    world.restore_snapshot(&snapshot);
+    assert_eq!(world.state_hash(), hash_at_snapshot, "restore exact state");
+    for expected in original {
+        world.step(DT);
+        assert_eq!(world.state_hash(), expected, "identical contact/solver trajectory");
+    }
+}
+
+/// Принудительный сон/пробуждение изолированного тела записывается в replay.
+#[test]
+fn jolt_replay_sleep_wake_roundtrip() {
+    let mut world = ReplayWorld::new(Vec3::ZERO);
+    let params = dyn_params(ColliderKind::Box);
+    world.add_body(12, &params, Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)));
+    assert!(world.sleep_body(12));
+    assert!(world.is_sleeping(12));
+    world.step(DT);
+    assert!(world.wake_body(12));
+    assert!(!world.is_sleeping(12));
+    world.step(DT);
+    let ops = crate::replay::decode_replay(&crate::replay::encode_replay(world.ops()))
+        .expect("encode-decode replay");
+    assert_eq!(ops, world.ops());
+    assert_eq!(crate::replay::replay(&ops).expect("replay deterministic"), 2);
+}
+
 /// raycast_hits_floor
 #[test]
 fn jolt_raycast_hits_floor() {
