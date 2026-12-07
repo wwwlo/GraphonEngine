@@ -2104,7 +2104,7 @@ pub fn pack_query_scene_with_refit_jobs(
     max_bytes: u64,
 ) -> Option<(Vec<Slot>, Vec<[u32; 4]>)> {
     let mut scene = RaySceneCache::default();
-    if !scene.prepare(snapshot, true, max_bytes, 16) {
+    if !scene.prepare(snapshot, true, max_bytes, 16, false) {
         return None;
     }
     let mut packed = vec![[0.0, 0.0, 0.0, 1.0], scene.header];
@@ -2124,7 +2124,7 @@ pub fn pack_query_scene_gpu(
         gpu_build: true,
         ..Default::default()
     };
-    if !scene.prepare(snapshot, true, max_bytes, 16) {
+    if !scene.prepare(snapshot, true, max_bytes, 16, false) {
         return None;
     }
     let mut packed = vec![[0.0, 0.0, 0.0, 1.0], scene.header];
