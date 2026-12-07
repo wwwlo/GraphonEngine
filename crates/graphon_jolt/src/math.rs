@@ -111,21 +111,17 @@ impl Aabb {
         (p.clamp(self.min, self.max) - p).length_squared()
     }
 
-    /// Мировой бокс формы: поворот 8 углов, перенос, запас.
+    /// Консервативный мировой AABB повёрнутого локального бокса.
+    /// |R|*half_extents охватывает все 8 углов без обхода и лишних
+    /// кватернионных умножений (включая вращения вокруг X/Y).
     pub fn transformed(&self, rotation: Quat, translation: Vec3) -> Self {
-        let c = self.center();
-        let e = self.half_extents();
-        let mut out = Aabb::invalid();
-        // 8 углов локального бокса через центр/полуразмеры.
-        for i in 0..8 {
-            let corner = c + Vec3::new(
-                if i & 1 == 0 { -e.x } else { e.x },
-                if i & 2 == 0 { -e.y } else { e.y },
-                if i & 4 == 0 { -e.z } else { e.z },
-            );
-            out.include_point(rotation * corner + translation);
-        }
-        out
+        let center = rotation * self.center() + translation;
+        let half = self.half_extents();
+        let axes = Mat3::from_quat(rotation);
+        let extent = axes.x_axis.abs() * half.x
+            + axes.y_axis.abs() * half.y
+            + axes.z_axis.abs() * half.z;
+        Self::new(center - extent, center + extent)
     }
 }
 
