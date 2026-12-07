@@ -83,6 +83,7 @@ impl GpuSkinJobs {
 pub struct GpuBlasRefit {
     pipeline: wgpu::ComputePipeline,
     skin_pipeline: wgpu::ComputePipeline,
+    occlusion_bounds_pipeline: wgpu::ComputePipeline,
 }
 
 fn storage(device: &wgpu::Device, label: &str, values: &[[u32; 4]]) -> wgpu::Buffer {
@@ -119,6 +120,7 @@ impl GpuBlasRefit {
         Self {
             pipeline: build("refit_blas"),
             skin_pipeline: build("skin_vertices"),
+            occlusion_bounds_pipeline: build("write_occlusion_bounds"),
         }
     }
 
@@ -170,6 +172,48 @@ impl GpuBlasRefit {
         });
         Self::dispatch(device, encoder, &self.pipeline, &group, jobs.len());
     }
+
+    /// Write conservative current-frame world spheres into Object.bounds from
+    /// the already deformed/refitted BLAS roots. No CPU readback is involved.
+    pub fn encode_occlusion_bounds(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        arena: &wgpu::Buffer,
+        instances: &wgpu::Buffer,
+        jobs: &[[u32; 4]],
+    ) {
+        if jobs.is_empty() {
+            return;
+        }
+        let data = storage(device, "occlusion dynamic bounds jobs", jobs);
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("occlusion dynamic bounds bind group"),
+            layout: &self.occlusion_bounds_pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: arena.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: data.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: instances.as_entire_binding(),
+                },
+            ],
+        });
+        Self::dispatch(
+            device,
+            encoder,
+            &self.occlusion_bounds_pipeline,
+            &group,
+            jobs.len().div_ceil(64),
+        );
+    }
+
 
     /// Apply skin only to freshly uploaded source vertices, before refit.
     /// Split into bounded per-mesh buffers to respect storage binding limits.
