@@ -175,7 +175,7 @@ fn compact_graph(ctx: &mut FrameContext, final_pass: bool) {
     });
     pass.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
     pass.set_bind_group(1, ctx.resources.cull_group(), &[]);
-    pass.dispatch_workgroups((slots as u32).div_ceil(64), 1, 1);
+    pass.dispatch_workgroups((slots as u32).div_ceil(CULL_WORKGROUP), 1, 1);
 }
 pub fn run_late(ctx: &mut FrameContext) {
     if !ctx.resources.frame_two_phase || ctx.snapshot.instances.is_empty() {
