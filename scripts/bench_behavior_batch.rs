@@ -225,6 +225,61 @@ fn run(mode: &str, count: usize, workers: usize, work: usize, samples: usize, sk
     );
 }
 
+/// Paired A/B: execute both schedulers in the same process, alternating the
+/// order each iteration to reduce thermal / runner-interference drift.
+/// Per-mode job construction is outside the measured interval.
+fn run_paired(count: usize, workers: usize, work: usize, samples: usize, skewed: bool) {
+    let chunk = LegacyExecutor::new(workers);
+    let auto = BatchExecutor::with_scheduling(workers, BatchScheduling::Auto);
+    let steal = BatchExecutor::with_scheduling(workers, BatchScheduling::Steal);
+    let mut timings: [Vec<f64>; 3] = std::array::from_fn(|_| Vec::with_capacity(samples));
+    let mut expected = None;
+    for iteration in 0..(samples + 5) {
+        let start_mode = iteration % 3;
+        for offset in 0..3 {
+            let mode = (start_mode + offset) % 3;
+            let tasks = jobs(count, work, skewed);
+            let started = Instant::now();
+            let results: Vec<_> = match mode {
+                0 => chunk.run_chunk_batch(tasks, workers),
+                1 => auto
+                    .run_batch(tasks)
+                    .into_iter()
+                    .map(|result| result.map_err(|_| ()))
+                    .collect(),
+                _ => steal
+                    .run_batch(tasks)
+                    .into_iter()
+                    .map(|result| result.map_err(|_| ()))
+                    .collect(),
+            };
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            let checksum = results
+                .into_iter()
+                .map(Result::unwrap)
+                .fold(0u64, |sum, value| sum.wrapping_add(value));
+            if let Some(expected) = expected {
+                assert_eq!(checksum, expected, "different scheduler result");
+            } else {
+                expected = Some(checksum);
+            }
+            if iteration >= 5 {
+                timings[mode].push(ms);
+            }
+        }
+    }
+    for (mode, mut times) in ["chunk", "auto", "steal"].into_iter().zip(timings) {
+        times.sort_by(f64::total_cmp);
+        let p50 = times[times.len() / 2];
+        let p95 = times[(samples * 95).div_ceil(100) - 1];
+        let workload = if skewed { "skewed" } else { "uniform" };
+        println!(
+            "paired_mode={mode} workload={workload} jobs={count} workers={workers} work={work} samples={samples} p50_ms={p50:.4} p95_ms={p95:.4} checksum={}",
+            expected.unwrap_or(0)
+        );
+    }
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().collect();
     let parse = |idx: usize, fallback: usize| {
@@ -233,12 +288,22 @@ fn main() {
             .unwrap_or(fallback)
             .max(1)
     };
-    run(
-        args.get(1).map(String::as_str).unwrap_or("chunk"),
-        parse(2, 4096),
-        parse(3, 4),
-        parse(4, 16),
-        parse(5, 25),
-        args.get(6).map(String::as_str) == Some("skewed"),
-    );
+    if args.get(1).map(String::as_str) == Some("paired") {
+        run_paired(
+            parse(2, 4096),
+            parse(3, 4),
+            parse(4, 16),
+            parse(5, 25),
+            args.get(6).map(String::as_str) == Some("skewed"),
+        );
+    } else {
+        run(
+            args.get(1).map(String::as_str).unwrap_or("chunk"),
+            parse(2, 4096),
+            parse(3, 4),
+            parse(4, 16),
+            parse(5, 25),
+            args.get(6).map(String::as_str) == Some("skewed"),
+        );
+    }
 }
