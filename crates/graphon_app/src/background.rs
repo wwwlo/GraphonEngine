@@ -347,6 +347,8 @@ struct BatchQueueState {
     injector: VecDeque<BatchWork>,
     shutdown: bool,
     next_queue: usize,
+    // Reused grouping buffers for skewed batches.
+    steal_groups: Vec<VecDeque<BatchWork>>,
 }
 
 #[derive(Default)]
@@ -419,22 +421,25 @@ impl BatchShared {
             // Group chunks by target worker first: at most one lock per deque
             // instead of one mutex acquisition for every submitted chunk.
             let count = self.queues.len();
-            let mut groups: Vec<VecDeque<BatchWork>> =
-                (0..count).map(|_| VecDeque::new()).collect();
+            let mut groups = std::mem::take(&mut state.steal_groups);
+            while groups.len() < count {
+                groups.push(VecDeque::new());
+            }
             for job in jobs {
                 groups[state.next_queue].push_back(job);
                 state.next_queue = (state.next_queue + 1) % count;
             }
-            for (queue, group) in self.queues.iter().zip(groups) {
+            for (queue, group) in self.queues.iter().zip(groups.iter_mut()) {
                 if group.is_empty() {
                     continue;
                 }
                 let size = group.len();
                 let mut tasks = queue.tasks.lock().unwrap();
-                tasks.extend(group);
+                tasks.extend(group.drain(..));
                 queue.queued.fetch_add(size, Ordering::Release);
                 self.pending.fetch_add(size, Ordering::Release);
             }
+            state.steal_groups = groups;
         } else {
             // Already holding state: append the entire batch without another
             // lock or per-chunk atomic bookkeeping.
@@ -459,6 +464,28 @@ pub enum BatchScheduling {
     Auto,
     Shared,
     Steal,
+}
+
+// One completion per batch instead of an MPSC message per graph/chunk.
+// A permit also completes when its queued task is discarded during shutdown.
+struct BatchCompletion<T> {
+    packets: Mutex<Vec<(usize, Vec<Result<T, BatchError>>, u128)>>,
+    remaining: AtomicUsize,
+    wake: Condvar,
+}
+
+struct BatchPermit<T> {
+    done: Arc<BatchCompletion<T>>,
+}
+
+impl<T> Drop for BatchPermit<T> {
+    fn drop(&mut self) {
+        // Hold the predicate mutex while signalling to avoid a lost wakeup.
+        let _packets = self.done.packets.lock().unwrap();
+        if self.done.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.done.wake.notify_one();
+        }
+    }
 }
 
 pub struct BatchExecutor {
@@ -523,26 +550,44 @@ impl BatchExecutor {
     /// submission order regardless of the chunk's actual worker or queue.
     pub fn run_batch<T>(
         &self,
-        jobs: Vec<Box<dyn FnOnce() -> T + Send + 'static>>,
+        mut jobs: Vec<Box<dyn FnOnce() -> T + Send + 'static>>,
     ) -> Vec<Result<T, BatchError>>
     where
         T: Send + 'static,
     {
-        if jobs.is_empty() {
-            return Vec::new();
-        }
-        if jobs.len() == 1 && self.scheduling == BatchScheduling::Auto {
-            // A single owned graph cannot run in parallel. Avoid queue
-            // publication, wakeup, a result channel and an OS context switch.
-            return jobs
-                .into_iter()
-                .map(|job| {
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
-                        .map_err(|_| BatchError::Panic)
-                })
-                .collect();
-        }
+        let mut output = Vec::new();
+        self.run_jobs_into(&mut jobs, |job| job(), &mut output);
+        output
+    }
+
+    /// Typed, contiguous graph storage and a reusable owner-owned result Vec.
+    /// No heap-allocated FnOnce wrapper is needed for each graph. On return
+    /// `jobs` keeps its capacity and `output` retains its high-water capacity.
+    pub fn run_jobs_into<J, T, F>(
+        &self,
+        jobs: &mut Vec<J>,
+        run: F,
+        output: &mut Vec<Result<T, BatchError>>,
+    )
+    where
+        J: Send + 'static,
+        T: Send + 'static,
+        F: Fn(J) -> T + Send + Sync + 'static,
+    {
+        output.clear();
         let count = jobs.len();
+        if count == 0 {
+            return;
+        }
+        if count == 1 && self.scheduling == BatchScheduling::Auto {
+            for job in jobs.drain(..) {
+                output.push(
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(job)))
+                        .map_err(|_| BatchError::Panic),
+                );
+            }
+            return;
+        }
         let small_limit = self
             .worker_count()
             .saturating_mul(BATCH_SMALL_JOBS_PER_WORKER);
@@ -556,82 +601,76 @@ impl BatchExecutor {
                     && self.shared.prefer_stealing.load(Ordering::Relaxed)
             }
         };
-        // Balanced batches use fewer, coarser chunks to lower queue/channel
-        // traffic; the stealing path keeps finer grains for load balancing.
         let chunk_size = if use_stealing {
-            // Smaller stealing grains expose heavy graph clusters instead of
-            // trapping hundreds of expensive jobs inside one opaque chunk.
             batch_chunk_size(count, self.worker_count()).min(BATCH_STEAL_MAX_CHUNK_JOBS)
         } else {
             batch_shared_chunk_size(count, self.worker_count())
         };
         let chunk_count = count.div_ceil(chunk_size);
-        // Short/even batches are dominated by dispatch overhead: do not
-        // sample every chunk or switch to stealing for them.
         let measure = self.scheduling == BatchScheduling::Auto && enough_work;
-        let (tx, rx) = mpsc::channel::<(usize, Vec<Result<T, BatchError>>, u128)>();
+        let done = Arc::new(BatchCompletion {
+            packets: Mutex::new(Vec::with_capacity(chunk_count)),
+            remaining: AtomicUsize::new(chunk_count),
+            wake: Condvar::new(),
+        });
+        let run = Arc::new(run);
         let mut queued = VecDeque::with_capacity(chunk_count);
-        let mut remaining = jobs.into_iter();
+        let mut remaining = jobs.drain(..);
         let mut offset = 0;
         loop {
-            // Chunks contain contiguous submission indices. Carry the starting
-            // index once rather than allocating/storing one index per graph.
             let chunk: Vec<_> = remaining.by_ref().take(chunk_size).collect();
             if chunk.is_empty() {
                 break;
             }
             let begin = offset;
             offset += chunk.len();
-            let tx = tx.clone();
+            let done = Arc::clone(&done);
+            let permit = BatchPermit {
+                done: Arc::clone(&done),
+            };
+            let run = Arc::clone(&run);
             queued.push_back(Box::new(move || {
+                let _permit = permit;
                 let started = measure.then(std::time::Instant::now);
                 let mut completed = Vec::with_capacity(chunk.len());
                 for job in chunk {
                     completed.push(
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(job)))
                             .map_err(|_| BatchError::Panic),
                     );
                 }
                 let ns = started.map_or(0, |time| time.elapsed().as_nanos());
-                let _ = tx.send((begin, completed, ns));
+                done.packets.lock().unwrap().push((begin, completed, ns));
             }) as BatchWork);
         }
-        drop(tx);
-
+        drop(remaining);
         if !self.shared.enqueue(queued, use_stealing) {
-            return (0..count).map(|_| Err(BatchError::Shutdown)).collect();
+            output.extend((0..count).map(|_| Err(BatchError::Shutdown)));
+            return;
         }
-
-        let mut ordered: Vec<Option<Result<T, BatchError>>> =
-            std::iter::repeat_with(|| None).take(count).collect();
+        let mut guard = done.packets.lock().unwrap();
+        while done.remaining.load(Ordering::Acquire) != 0 {
+            guard = done.wake.wait(guard).unwrap();
+        }
+        let packets = std::mem::take(&mut *guard);
+        drop(guard);
+        output.extend((0..count).map(|_| Err(BatchError::Shutdown)));
         let mut total_ns = 0u128;
         let mut max_ns = 0u128;
-        for _ in 0..chunk_count {
-            match rx.recv() {
-                Ok((begin, completed, ns)) => {
-                    for (index, result) in completed.into_iter().enumerate() {
-                        ordered[begin + index] = Some(result);
-                    }
-                    total_ns = total_ns.saturating_add(ns);
-                    max_ns = max_ns.max(ns);
-                }
-                Err(_) => break,
+        for (begin, completed, ns) in packets {
+            for (index, result) in completed.into_iter().enumerate() {
+                output[begin + index] = result;
             }
+            total_ns = total_ns.saturating_add(ns);
+            max_ns = max_ns.max(ns);
         }
         if measure && chunk_count >= 4 {
-            // No scheduler changes during a batch. For the next batch, switch
-            // only when one chunk is >3x mean AND >250 us. The absolute gate
-            // avoids reacting to timer noise for tiny/otherwise even work.
             let strongly_skewed = max_ns > BATCH_IMBALANCE_MIN_NS
                 && max_ns.saturating_mul(chunk_count as u128) > total_ns.saturating_mul(3);
             self.shared
                 .prefer_stealing
                 .store(strongly_skewed, Ordering::Relaxed);
         }
-        ordered
-            .into_iter()
-            .map(|slot| slot.unwrap_or(Err(BatchError::Shutdown)))
-            .collect()
     }
 }
 
@@ -753,6 +792,42 @@ mod tests {
         let ready = wait_ready_n(&executor, 2);
         assert!(ready.iter().any(|c| c.id == old && !c.is_current()));
         assert!(ready.iter().any(|c| c.id == new && c.is_current()));
+    }
+
+    #[test]
+    fn typed_batch_reuses_buffers_and_preserves_order() {
+        let executor = BatchExecutor::new(4);
+        let mut jobs = Vec::with_capacity(256);
+        let mut output = Vec::with_capacity(256);
+        let job_capacity = jobs.capacity();
+        let result_capacity = output.capacity();
+        for round in 0..10 {
+            jobs.extend((0..197).map(|i| round * 197 + i));
+            executor.run_jobs_into(&mut jobs, |index| index * 2, &mut output);
+            assert!(jobs.is_empty());
+            assert_eq!(jobs.capacity(), job_capacity);
+            assert!(output.capacity() >= result_capacity);
+            for (i, result) in output.iter().enumerate() {
+                assert_eq!(*result, Ok((round * 197 + i) * 2));
+            }
+        }
+    }
+
+    #[test]
+    fn typed_batch_isolates_panics_and_failed_chunks() {
+        let executor = BatchExecutor::with_scheduling(4, BatchScheduling::Steal);
+        let mut jobs: Vec<usize> = (0..1003).collect();
+        let mut results = Vec::new();
+        executor.run_jobs_into(
+            &mut jobs,
+            |i| { assert_ne!(i % 79, 0); i },
+            &mut results,
+        );
+        assert_eq!(results.len(), 1003);
+        assert!(jobs.is_empty());
+        for (i, result) in results.into_iter().enumerate() {
+            assert_eq!(result, if i % 79 == 0 { Err(BatchError::Panic) } else { Ok(i) });
+        }
     }
 
     #[test]
