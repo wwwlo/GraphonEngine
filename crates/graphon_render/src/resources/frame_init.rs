@@ -2579,9 +2579,9 @@ impl FrameResources {
         });
         let occl_params_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("occlusion params"),
-            // COPY_SRC — readback отладки значений в шейдере. 32 Б:
-            // настройки + позиция камеры кадра N−1 (см. OcclParams в cull.wgsl).
-            size: 32,
+            // COPY_SRC — readback отладки значений в шейдере. 48 Б:
+            // occlusion settings + previous camera + GPU LOD controls.
+            size: 48,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
