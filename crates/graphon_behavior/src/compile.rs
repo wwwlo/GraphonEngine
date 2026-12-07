@@ -87,6 +87,15 @@ impl BehaviorGraph {
             }
             node_defs.insert(n.id, def);
         }
+        if schedule == BgSchedule::Fixed && access.async_task {
+            let node = self.nodes.iter().find(|n| {
+                registry.get(&n.kind).is_some_and(|d| d.access().async_task)
+            }).map_or(0, |n| n.id);
+            return Err(BgError::Bake {
+                node,
+                msg: "Асинхронные задачи запрещены в Fixed Update".into(),
+            });
+        }
         // Порты узла (имя, тип): сигнатурные ноды — из резолва, остальные —
         // из статических таблиц дефа.
         let out_port = |id: u64, port: u32| -> Option<(String, BgType)> {

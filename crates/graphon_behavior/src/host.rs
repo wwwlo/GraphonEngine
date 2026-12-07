@@ -295,6 +295,14 @@ pub enum BgDetailedNavPathResult {
 }
 
 pub trait BgHost {
+    /// Schedule owned work; workers must never borrow the world.
+    fn submit_async(
+        &mut self,
+        _work: crate::async_task::BgAsyncWork,
+    ) -> Result<crate::async_task::BgAsyncHandle, crate::async_task::BgAsyncError> {
+        Err(crate::async_task::BgAsyncError::Unavailable)
+    }
+
     /// Публиковать событие в шину кадра (нода «Отправить событие», урон,
     /// смерть). Реализация решает, видно ли событие в текущий кадр.
     fn post_event(&mut self, ev: BgEvent);

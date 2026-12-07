@@ -197,6 +197,7 @@ pub struct BgRuntime {
     pub vars: Vec<BgValue>,
     /// Отложенные продолжения Delay: (игровое время продолжения, узел).
     pub pending: Vec<(f32, u64)>,
+    pub(crate) async_pending: Option<Box<BTreeMap<u64, crate::async_task::BgPendingTask>>>,
     /// OnStart отработал.
     pub started: bool,
     /// Payload нод кадра: id ноды → результат её действия этого тика
@@ -230,6 +231,25 @@ pub struct BgRuntime {
 }
 
 impl BgRuntime {
+    pub fn async_ready(&self, play_time: f32) -> bool {
+        self.async_pending.as_ref().is_some_and(|tasks| {
+            tasks.values().any(|task| task.is_ready(play_time))
+        })
+    }
+
+    pub fn async_pending_count(&self) -> usize {
+        self.async_pending.as_ref().map_or(0, |tasks| tasks.len())
+    }
+
+    pub fn cancel_async(&mut self, node: u64) -> bool {
+        if let Some(task) = self.async_pending.as_mut().and_then(|tasks| tasks.get_mut(&node)) {
+            task.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
     /// Начальное состояние под граф: переменные — стартовые значения,
     /// затем неявные слоты портов сигнатуры (нулевые значения своего
     /// типа; совпадающие по имени с объявленными — слот не дублируется).
@@ -754,6 +774,26 @@ fn tick_inner(
         walk(&mut cx, node, 0);
         if cx.rt.suspend.is_some() {
             return;
+        }
+    }
+    // Poll in node-id order. Work runs off-thread; continuation runs here.
+    let ready: Vec<u64> = cx.rt.async_pending.as_ref().map(|tasks| {
+        tasks.iter().filter(|(_, task)| task.is_ready(frame.play_time))
+            .map(|(&id, _)| id).collect()
+    }).unwrap_or_default();
+    for node in ready {
+        let completed = cx.rt.async_pending.as_mut()
+            .and_then(|tasks| tasks.get_mut(&node))
+            .and_then(|task| task.poll(frame.play_time));
+        if let Some((port, result)) = completed {
+            if let Some(tasks) = cx.rt.async_pending.as_mut() {
+                tasks.remove(&node);
+            }
+            cx.rt.payload_set(node, result);
+            walk(&mut cx, node, port);
+            if cx.rt.suspend.is_some() {
+                return;
+            }
         }
     }
     for (node, port) in activations {

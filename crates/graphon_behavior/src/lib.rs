@@ -16,6 +16,7 @@
 
 pub mod anim_nodes;
 pub mod arrange;
+pub mod async_task;
 pub mod audio_nodes;
 pub mod compile;
 pub mod cx;

@@ -160,6 +160,11 @@ impl BgNodeAccess {
         ..Self::LOCAL
     };
 
+    pub const ASYNC_TASK: Self = Self {
+        async_task: true,
+        ..Self::MAIN_THREAD
+    };
+
     /// Публикация события меняет наблюдаемый порядок того же прохода.
     pub const EVENT_WRITE: Self = Self {
         publishes_events: true,

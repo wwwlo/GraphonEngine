@@ -38,6 +38,38 @@ pub struct ExecCx<'a> {
 }
 
 impl<'a> ExecCx<'a> {
+    /// Start one owned task per node and resume through one of two exec ports.
+    pub fn start_async(
+        &mut self,
+        work: crate::async_task::BgAsyncWork,
+        timeout: f32,
+        success: u32,
+        failure: u32,
+    ) {
+        use crate::async_task::{BgAsyncError, BgAsyncResult, BgPendingTask};
+        let node = self.node;
+        if self.rt.async_pending.as_ref().is_some_and(|tasks| tasks.contains_key(&node)) {
+            return;
+        }
+        let submitted = if self.plan.schedule == crate::registry::BgSchedule::Fixed {
+            Err(BgAsyncError::Unavailable)
+        } else {
+            self.host.submit_async(work)
+        };
+        match submitted {
+            Ok(handle) => {
+                self.rt.async_pending.get_or_insert_with(Default::default).insert(
+                    node,
+                    BgPendingTask::new(handle, self.frame.play_time, timeout, success, failure),
+                );
+            }
+            Err(error) => {
+                self.rt.payload_set::<BgAsyncResult>(node, Err(error));
+                self.walk_from(node, failure);
+            }
+        }
+    }
+
     /// Продолжение действия (exec-выход «далее», порт 0).
     pub fn next(&mut self) {
         self.walk_to(0);
