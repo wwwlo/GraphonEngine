@@ -123,15 +123,27 @@ pub fn run_composite(ctx: &mut FrameContext) {
     if ctx.snapshot.debug_view.is_vgsf() {
         let stamp = ctx.gpu_stamp("shadow VGSF debug");
         if let Some(denoiser) = &ctx.resources.rt.shadow_denoiser {
-            denoiser.draw_debug(ctx.encoder, ctx.resources.frame_group(), &ctx.resources.rt.intermediate, stamp);
+            denoiser.draw_debug(
+                ctx.encoder,
+                ctx.resources.frame_group(),
+                &ctx.resources.rt.intermediate,
+                stamp,
+            );
         } else {
             // No current history: never show a stale shadow image.
             let _pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("VGSF debug unavailable"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &ctx.resources.rt.intermediate, resolve_target: None, depth_slice: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                })], timestamp_writes: stamp, ..Default::default()
+                    view: &ctx.resources.rt.intermediate,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                timestamp_writes: stamp,
+                ..Default::default()
             });
         }
         return;

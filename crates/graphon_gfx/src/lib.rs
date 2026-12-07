@@ -280,7 +280,9 @@ pub fn native_compute_timestamps(device: &Device) -> bool {
             .is_some_and(|hal| hal.compute_timestamps_full_width())
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-    { false }
+    {
+        false
+    }
 }
 
 pub fn desktop_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {

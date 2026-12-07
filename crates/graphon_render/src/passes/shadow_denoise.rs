@@ -15,8 +15,11 @@ pub(crate) fn run(ctx: &mut FrameContext) -> bool {
     }
     for iteration in 0..denoiser.iterations() {
         let overhead = if denoiser.settings().adaptive_tiles {
-            ["compact", "indirect args", "copy"].map(|part| ctx.gpu_stamp_compute(format!("shadow VGSF {part} {}", iteration + 1)))
-        } else { [None, None, None] };
+            ["compact", "indirect args", "copy"]
+                .map(|part| ctx.gpu_stamp_compute(format!("shadow VGSF {part} {}", iteration + 1)))
+        } else {
+            [None, None, None]
+        };
         let stamp = ctx.gpu_stamp_compute(format!("shadow VGSF atrous {}", iteration + 1));
         denoiser.filter(ctx.encoder, frame, iteration, stamp, overhead);
     }

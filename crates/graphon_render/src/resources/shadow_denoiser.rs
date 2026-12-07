@@ -379,9 +379,18 @@ impl ShadowDenoiser {
             frame,
         );
         denoiser.debug = Some(super::shadow_denoiser_debug::ShadowDebug::new(
-            device, rt, graphics_frame, settings,
-            &denoiser.resources.moments, &denoiser.resources.guides, penumbra.view(),
-            denoiser.resources.spatial.tile_source().map(|(texture, _, _)| texture),
+            device,
+            rt,
+            graphics_frame,
+            settings,
+            &denoiser.resources.moments,
+            &denoiser.resources.guides,
+            penumbra.view(),
+            denoiser
+                .resources
+                .spatial
+                .tile_source()
+                .map(|(texture, _, _)| texture),
         ));
         denoiser.penumbra = Some(penumbra);
         denoiser
@@ -476,9 +485,14 @@ impl ShadowDenoiser {
         stamp: Option<ComputePassTimestampWrites<'_>>,
         overhead: [Option<ComputePassTimestampWrites<'_>>; 3],
     ) {
-        self.resources
-            .spatial
-            .filter(encoder, frame, self.history.current, iteration, stamp, overhead);
+        self.resources.spatial.filter(
+            encoder,
+            frame,
+            self.history.current,
+            iteration,
+            stamp,
+            overhead,
+        );
     }
 
     pub(crate) fn resolve(
@@ -496,11 +510,21 @@ impl ShadowDenoiser {
         [
             self.resources.moments[parity].create_view(&Default::default()),
             self.resources.guides[parity].create_view(&Default::default()),
-            self.penumbra.as_ref().expect("directional channel").view().clone(),
+            self.penumbra
+                .as_ref()
+                .expect("directional channel")
+                .view()
+                .clone(),
         ]
     }
 
-    pub(crate) fn draw_debug(&self, encoder: &mut CommandEncoder, frame: &BindGroup, target: &TextureView, stamp: Option<RenderPassTimestampWrites<'_>>) {
+    pub(crate) fn draw_debug(
+        &self,
+        encoder: &mut CommandEncoder,
+        frame: &BindGroup,
+        target: &TextureView,
+        stamp: Option<RenderPassTimestampWrites<'_>>,
+    ) {
         if let Some(debug) = &self.debug {
             debug.draw(encoder, frame, target, self.history.current, stamp);
         }

@@ -695,19 +695,52 @@ fn vgsf_smoke(
 
     // Moving the directional light invalidates the old visibility history.
     snapshot.sun.as_mut().expect("sun").dir_to_light = Vec3::new(-0.4, 0.9, 0.2).normalize();
-    queue.submit([renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false)]);
+    queue.submit([renderer.render(
+        device,
+        queue,
+        &snapshot,
+        target_view,
+        (WIDTH, HEIGHT),
+        false,
+    )]);
     let changed = read_contact_mask(device, queue, renderer, "shadow_moments", 16);
-    assert!(changed.chunks_exact(16).all(|p| f32::from_le_bytes(p[12..16].try_into().unwrap()) <= 1.0));
+    assert!(changed
+        .chunks_exact(16)
+        .all(|p| f32::from_le_bytes(p[12..16].try_into().unwrap()) <= 1.0));
     println!("VGSF moving light reset OK");
     use graphon_render::DebugView;
-    for view in [DebugView::VgsfRaw, DebugView::VgsfVariance, DebugView::VgsfHistory,
-        DebugView::VgsfConfidence, DebugView::VgsfDisocclusion, DebugView::VgsfPenumbra,
-        DebugView::VgsfActiveTiles, DebugView::VgsfIterations, DebugView::VgsfHitDistance] {
+    for view in [
+        DebugView::VgsfRaw,
+        DebugView::VgsfVariance,
+        DebugView::VgsfHistory,
+        DebugView::VgsfConfidence,
+        DebugView::VgsfDisocclusion,
+        DebugView::VgsfPenumbra,
+        DebugView::VgsfActiveTiles,
+        DebugView::VgsfIterations,
+        DebugView::VgsfHitDistance,
+    ] {
         snapshot.debug_view = view;
-        queue.submit([renderer.render(device, queue, &snapshot, target_view, (WIDTH, HEIGHT), false)]);
+        queue.submit([renderer.render(
+            device,
+            queue,
+            &snapshot,
+            target_view,
+            (WIDTH, HEIGHT),
+            false,
+        )]);
         let report = renderer.take_frame_report().expect("debug report");
-        assert!(report.stages.iter().flat_map(|s| &s.sub_passes).any(|p| p == "shadow VGSF debug"), "missing debug draw {view:?}");
-        device.poll(wgpu::PollType::wait_indefinitely()).expect("debug view validation");
+        assert!(
+            report
+                .stages
+                .iter()
+                .flat_map(|s| &s.sub_passes)
+                .any(|p| p == "shadow VGSF debug"),
+            "missing debug draw {view:?}"
+        );
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("debug view validation");
     }
     snapshot.debug_view = DebugView::Final;
     println!("VGSF debug views OK: 9 modes");
@@ -859,12 +892,20 @@ fn contact_async_smoke(
                     device
                         .poll(wgpu::PollType::wait_indefinitely())
                         .expect("perf poll");
-                    if vgsf { renderer.service_gpu_timer(device); }
+                    if vgsf {
+                        renderer.service_gpu_timer(device);
+                    }
                     if frame >= 16 {
                         samples.push(start.elapsed().as_secs_f64() * 1000.0);
                         if native && timestamp_supported {
-                            for (label, &ms) in report.stages[compute_stage].sub_passes.iter().zip(&report.stages[compute_stage].pass_gpu_ms) {
-                                if label == "contact VGSF temporal" && ms > 0.0 { native_temporal_ms.push(ms); }
+                            for (label, &ms) in report.stages[compute_stage]
+                                .sub_passes
+                                .iter()
+                                .zip(&report.stages[compute_stage].pass_gpu_ms)
+                            {
+                                if label == "contact VGSF temporal" && ms > 0.0 {
+                                    native_temporal_ms.push(ms);
+                                }
                             }
                         }
                     }
@@ -889,9 +930,15 @@ fn contact_async_smoke(
             }
         }
         if native && timestamp_supported {
-            assert!(!native_temporal_ms.is_empty(), "missing physical compute timestamps");
+            assert!(
+                !native_temporal_ms.is_empty(),
+                "missing physical compute timestamps"
+            );
             native_temporal_ms.sort_by(f32::total_cmp);
-            println!("VGSF native temporal GPU p50_ms={:.4}", native_temporal_ms[native_temporal_ms.len()/2]);
+            println!(
+                "VGSF native temporal GPU p50_ms={:.4}",
+                native_temporal_ms[native_temporal_ms.len() / 2]
+            );
         } else if native && vgsf {
             println!("VGSF native timestamps unsupported (requires 64-bit counters on both queue families)");
         }
@@ -939,7 +986,10 @@ fn main() {
     } else {
         wgpu::Features::empty()
     };
-    if benchmark || quality || (async_smoke && std::env::var("GRAPHON_VGSF_ASYNC_SMOKE").as_deref() == Ok("1")) {
+    if benchmark
+        || quality
+        || (async_smoke && std::env::var("GRAPHON_VGSF_ASYNC_SMOKE").as_deref() == Ok("1"))
+    {
         assert!(adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY));
         features |= wgpu::Features::TIMESTAMP_QUERY;
     }

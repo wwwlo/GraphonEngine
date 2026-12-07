@@ -637,9 +637,15 @@ fn vgsf_settings_ui(
             ui.label("Итерации À-trous");
             ui.add(egui::Slider::new(&mut settings.atrous_iterations, 0..=5));
             ui.label("Чувствительность к дисперсии");
-            ui.add(egui::Slider::new(&mut settings.variance_sensitivity, 0.1..=8.0));
+            ui.add(egui::Slider::new(
+                &mut settings.variance_sensitivity,
+                0.1..=8.0,
+            ));
             ui.label("Резкость границ нормалей");
-            ui.add(egui::Slider::new(&mut settings.normal_sharpness, 1.0..=128.0));
+            ui.add(egui::Slider::new(
+                &mut settings.normal_sharpness,
+                1.0..=128.0,
+            ));
             ui.checkbox(&mut settings.penumbra_aware, "Учитывать полутень");
             ui.checkbox(&mut settings.adaptive_tiles, "Адаптивные тайлы");
         });
@@ -650,13 +656,20 @@ fn vgsf_settings_ui(
                 .selected_text(format!("1:{}", settings.local_resolution_divisor))
                 .show_ui(ui, |ui| {
                     for divisor in [2, 4] {
-                        ui.selectable_value(&mut settings.local_resolution_divisor, divisor, format!("1:{divisor}"));
+                        ui.selectable_value(
+                            &mut settings.local_resolution_divisor,
+                            divisor,
+                            format!("1:{divisor}"),
+                        );
                     }
                 });
         });
         ui.checkbox(&mut settings.contact_shadows, "Contact VGSF");
         ui.label("Радиус локального источника, м");
-        ui.add(egui::Slider::new(&mut settings.local_source_radius, 0.0..=10.0));
+        ui.add(egui::Slider::new(
+            &mut settings.local_source_radius,
+            0.0..=10.0,
+        ));
         ui.add_enabled_ui(settings.contact_shadows, |ui| {
             ui.checkbox(&mut settings.adaptive_rays, "Адаптивные RT-лучи")
                 .on_hover_text("Hybrid RT и адаптивные тайлы: дополнительные лучи в шумных областях.");
@@ -665,7 +678,10 @@ fn vgsf_settings_ui(
         });
         ui.small("Диагностика: Debug View → Тени → VGSF.");
         if ui.button("Сброс VGSF").clicked() {
-            *settings = graphon_render::snapshot::ShadowDenoiserSettings { enabled: true, ..Default::default() };
+            *settings = graphon_render::snapshot::ShadowDenoiserSettings {
+                enabled: true,
+                ..Default::default()
+            };
         }
     }
     *settings = settings.sanitized();
