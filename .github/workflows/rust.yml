@@ -2,7 +2,7 @@ name: GraphonEngine CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, fix/physics-stability-2026-12-07]
   workflow_dispatch:
     inputs:
       vgsf_gpu:
@@ -40,6 +40,13 @@ jobs:
       - name: CPU and shader tests
         run: |
           .\scripts\validate_rt.ps1 -Cases cpu
+
+      - name: Physics core and adapter regressions
+        run: |
+          cargo test --locked -p graphon_jolt --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_physics --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Behavior runtime tests
         run: |
