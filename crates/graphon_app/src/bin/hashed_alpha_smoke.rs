@@ -104,19 +104,22 @@ fn snapshot_rgba(
     out
 }
 
-fn read_hashed_coverage(
+fn read_camera_target(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     renderer: &Renderer,
-) -> Vec<bool> {
-    let (texture, format, (width, height)) = renderer
-        .readback_source("material mask")
-        .expect("hashed coverage source");
-    assert_eq!(format, wgpu::TextureFormat::R32Uint);
+    label: &str,
+    format: wgpu::TextureFormat,
+    bytes_per_pixel: u32,
+) -> Vec<u8> {
+    let (texture, actual_format, (width, height)) = renderer
+        .readback_source(label)
+        .expect("camera target source");
+    assert_eq!(actual_format, format);
     assert_eq!((width, height), (WIDTH, HEIGHT));
-    let row = (width * 4).div_ceil(256) * 256;
+    let row = (width * bytes_per_pixel).div_ceil(256) * 256;
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("complementary coverage readback"),
+        label: Some("camera coverage readback"),
         size: u64::from(row) * u64::from(height),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
@@ -153,9 +156,80 @@ fn read_hashed_coverage(
         .expect("coverage data");
     mapped
         .chunks_exact(row as usize)
-        .flat_map(|line| line[..(width * 4) as usize].chunks_exact(4))
+        .flat_map(|line| line[..(width * bytes_per_pixel) as usize].iter().copied())
+        .collect()
+}
+
+fn read_hashed_coverage(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &Renderer,
+) -> Vec<bool> {
+    read_camera_target(device, queue, renderer, "material mask", wgpu::TextureFormat::R32Uint, 4)
+        .chunks_exact(4)
         .map(|pixel| u32::from_le_bytes(pixel.try_into().unwrap()) & 0x4000_0000 != 0)
         .collect()
+}
+
+fn half_value(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exp = i32::from((bits >> 10) & 31);
+    let frac = f32::from(bits & 1023) / 1024.0;
+    sign * if exp == 0 { frac * 2.0f32.powi(-14) } else { (1.0 + frac) * 2.0f32.powi(exp - 15) }
+}
+
+fn strict_camera_smoke(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    view: &wgpu::TextureView,
+    snapshot: &mut graphon_render::snapshot::RenderSnapshot,
+) {
+    let hdr = wgpu::TextureFormat::Rgba16Float;
+    let mut previous = Vec::new();
+    let mut paired_holes = 0usize;
+    for frame in 0..5 {
+        snapshot.reset_history = frame == 0 || frame == 4;
+        let parity = renderer.frame_index() & 1;
+        queue.submit([renderer.render(device, queue, snapshot, view, (WIDTH, HEIGHT), false)]);
+        let read = |label, format, bytes| read_camera_target(device, queue, renderer, label, format, bytes);
+        let cur = read("fogged", hdr, 8);
+        let raw = read("dither raw history", hdr, 8);
+        assert_eq!(cur, raw, "history must be the current raw input");
+        let out = read(if parity == 0 { "taa b" } else { "taa a" }, hdr, 8);
+        let diag = read("dither diagnostics", hdr, 8);
+        let front = read("dither foreground mask", wgpu::TextureFormat::R32Uint, 4);
+        let mut holes = 0usize;
+        let mut pairs = 0usize;
+        for (i, mask) in front.chunks_exact(4).enumerate() {
+            let mask = u32::from_le_bytes(mask.try_into().unwrap());
+            let hole = mask & 0x4000_0000 != 0 && mask & 1 == 0;
+            holes += usize::from(hole);
+            let d = &diag[i * 8..i * 8 + 8];
+            let paired = u16::from_le_bytes(d[2..4].try_into().unwrap()) == 0x3c00;
+            if snapshot.reset_history {
+                assert!(!paired);
+            }
+            if paired {
+                pairs += 1;
+                paired_holes += usize::from(hole);
+                for channel in 0..3 {
+                    let lane = i * 8 + channel * 2;
+                    let value = |data: &[u8]| half_value(u16::from_le_bytes(data[lane..lane + 2].try_into().unwrap()));
+                    let expected = 0.5 * (value(&cur) + value(&previous));
+                    assert!((value(&out) - expected).abs() <= 0.002 * expected.abs().max(1.0));
+                }
+            }
+        }
+        assert!(holes > 100, "foreground guides must retain discarded fragments");
+        if !snapshot.reset_history {
+            assert!(pairs > 100, "strict camera history must accept static samples");
+        }
+        println!("Strict camera frame {frame}: {holes} foreground holes, {pairs} raw pairs");
+        previous = cur;
+    }
+    assert!(paired_holes > 100, "strict camera must resolve discarded foreground");
+    println!("Strict camera: {paired_holes} paired foreground holes; raw copy, reset and two-frame mean OK");
 }
 
 fn save_png(path: &Path, rgba: &[u8]) {
@@ -517,6 +591,21 @@ fn main() {
         view_formats: &[],
     });
     let view = target.create_view(&Default::default());
+
+    if std::env::var("GRAPHON_DITHER_CAMERA_SMOKE").as_deref() == Ok("1") {
+        world.shadows.denoiser.complementary_alpha = true;
+        world.shadows.denoiser.camera_two_frame = true;
+        world.taa_enabled = false;
+        world.dlaa_enabled = false;
+        pose(&mut world);
+        for forward in [false, true] {
+            set_leaf(&mut world, idx, leaf, true, cutoff, forward);
+            let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+            snapshot.render_scale = 1.0;
+            strict_camera_smoke(&device, &queue, &mut renderer, &view, &mut snapshot);
+        }
+        return;
+    }
 
     if std::env::var("GRAPHON_COMPLEMENTARY_ALPHA_SMOKE").as_deref() == Ok("1") {
         world.shadows.denoiser.complementary_alpha = true;
