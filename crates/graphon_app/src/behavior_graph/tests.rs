@@ -2932,12 +2932,17 @@ fn vehicle_character_test_drive_moves_chassis_in_play() {
     world.start_play();
     assert!(world.play_bg.iter().any(|b| b.entity == vehicle_id
         && b.plan.schedule == crate::behavior_graph::BgSchedule::FixedPre));
-    let before = BgHost::physics_body_state(&world, vehicle_id)
-        .unwrap()
-        .position;
+    let before_state = BgHost::physics_body_state(&world, vehicle_id).unwrap();
+    let before = before_state.position;
+    assert!((before_state.forward.length() - 1.0).abs() < 1e-4);
+    let ground = BgHost::physics_raycast(
+        &mut world, before, glam::Vec3::NEG_Y, 2.0, u16::MAX, vehicle_id,
+    );
+    assert!(ground.is_some(), "road must be visible to suspension contact ray");
 
     let mut input = InputManager::new(map);
     input.set_key(KeyCode::ArrowUp, true);
+    assert_eq!(input.state().axis("vehicle_throttle"), 1.0);
     for _ in 0..90 {
         world.play_update(input.state(), 1.0 / 60.0);
         world.update(1.0 / 60.0);
@@ -2947,8 +2952,8 @@ fn vehicle_character_test_drive_moves_chassis_in_play() {
     assert!(after.position.is_finite() && after.linear_velocity.is_finite());
     assert!(
         after.position.z < before.z - 0.3,
-        "vehicle did not accelerate toward -Z; before={before:?}, after={:?}",
-        after.position
+        "vehicle did not accelerate toward -Z; before={before:?}, after={:?}, vel={:?}",
+        after.position, after.linear_velocity
     );
     world.stop_play();
 }

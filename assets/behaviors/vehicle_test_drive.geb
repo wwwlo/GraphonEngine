@@ -2,9 +2,9 @@ version: 2
 name: vehicle_test_drive
 vars:
 - name: engine_force
-  value: 155.0
+  value: 450.0
 - name: linear_drag
-  value: -12.0
+  value: -22.0
 - name: steer_torque
   value: -34.0
 - name: angular_drag

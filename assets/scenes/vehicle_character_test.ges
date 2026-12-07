@@ -1056,7 +1056,7 @@ nodes:
     body: dynamic
     collider: box
     mass: 25
-    friction: 0.86
+    friction: 0.55
     size: [0.86, 0.60, 1.55]
   behavior_graph:
   - uid: 8100465171032472
