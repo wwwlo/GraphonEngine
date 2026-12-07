@@ -30,7 +30,14 @@ metadata:
 Сначала общая stress scene с разными animations/models/materials/effects/behaviors и p50/p95 после warmup.
 1. Cache SG variant identity по graph revision: `structure_key_with` сейчас clone+canonicalize+serialize до lookup каждый кадр.
 2. Animation: убрать per-frame String/BTreeMap/Vec и линейные поиски; scratch pose/blend/palette, rest/dirty cache, binary search keys. Workers только с deterministic merge; camera frustum нельзя применять к shadow palettes.
-3. Behavior: ID→index maps, fixed schedule slots, preload `.geb`, reuse runtime buffers. Исполнение оставить serial из-за `&mut World` host.
+3. Behavior: прежнее ограничение «исполнение serial из-за `&mut World`» снято.
+   `BgNodeAccess` компилирует консервативный access summary; LOCAL и
+   immutable WORLD_READ планы идут на persistent workers, WORLD_READ получает
+   owned `BgWorldSnapshot`, а SELF_WRITE (`Translate/Rotate`) возвращает
+   `BgCommand` и merge-ится owner-thread в исходном порядке. RAW
+   write→read разрывает batch. A* вынесен в отдельный bounded background
+   executor. Остались отдельные CPU-кандидаты: fixed schedule slots,
+   более дешёвый selective snapshot и reuse временных Vec/HashMap.
 4. Particles: pre-sorted curves/LUT, scratch sort, убрать clones; параллельный GPU writer только после CPU cleanup.
 5. Scatter/тени — [[scatter-grass-topic]].
 
