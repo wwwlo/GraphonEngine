@@ -576,3 +576,46 @@ pub fn parkour_track() -> ParkourTrack {
         vy: 0.0,
     }
 }
+
+#[cfg(test)]
+mod stress_tests {
+    use super::*;
+
+    fn assert_same_single_and_parallel(mut source: PhysicsSystem, steps: usize) {
+        let snapshot = source.snapshot();
+        let mut parallel = PhysicsSystem::new(Vec3::ZERO);
+        parallel.restore_snapshot(&snapshot);
+        parallel.set_threads(2);
+        for frame in 0..steps {
+            source.step(DT);
+            parallel.step(DT);
+            assert_eq!(source.state_hash(), parallel.state_hash(),
+                "stress ST/MT diverged at frame {frame}");
+            assert!(source.body_count() > 0);
+        }
+    }
+
+    #[test]
+    fn new_stress_scenes_preserve_mt_parity() {
+        assert_same_single_and_parallel(hull_stress(12), 12);
+        assert_same_single_and_parallel(compound_stress(12), 12);
+        assert_same_single_and_parallel(dynamic_mesh_stress(6), 12);
+        assert_same_single_and_parallel(joint_chain(12), 12);
+        assert_same_single_and_parallel(ragdoll_row(8), 12);
+    }
+
+    #[test]
+    fn large_ragdoll_and_virtual_character_crowd_are_finite() {
+        let mut ragdolls = ragdoll_64();
+        assert_eq!(ragdolls.body_count(), 64 * 9 + 1);
+        for _ in 0..3 {
+            ragdolls.step(DT);
+        }
+        let mut crowd = character_crowd(64);
+        assert_eq!(crowd.count(), 64);
+        for frame in 0..20 {
+            let _ = crowd.tick(frame);
+        }
+        assert!(crowd.positions.iter().all(|p| p.is_finite()));
+    }
+}
