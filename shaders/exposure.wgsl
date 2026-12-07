@@ -56,7 +56,11 @@ fn cs_exposure(@builtin(global_invocation_id) gid: vec3u) {
         // key / avg — целевая экспозиция; адаптация экспонентой по dt.
         let goal = post.exposure.y / avg;
         let speed = select(post.adapt.z, post.adapt.w, goal < state.adapted);
-        let alpha = select(1.0 - exp(-max(speed, 1e-4) * max(post.exposure.w, 1e-4)), 1.0, frame.dither.y > 1.5);
+        if frame.dither.y > 1.5 {
+            state.adapted = clamp(goal,post.adapt.x,post.adapt.y);
+            return;
+        }
+        let alpha = 1.0 - exp(-max(speed, 1e-4) * max(post.exposure.w, 1e-4));
         var next = state.adapted + (goal - state.adapted) * alpha;
         next = clamp(next, post.adapt.x, post.adapt.y);
         state.adapted = next;

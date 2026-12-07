@@ -540,9 +540,12 @@ fn sky_dir_node_is_sky_only() {
 
 #[test]
 fn dither_coverage_post_host_and_serialization() {
-    let mut g = ShaderGraph::new_post("coverage");
+    let mut g = ShaderGraph::new_surface("coverage");
+    g.kind = SgKind::Post;
+    g.nodes[0].kind = SgNodeKind::PostOutput;
     g.nodes.push(n(2, 0.0, 0.0, SgNodeKind::DitherCoverage));
-    g.edges.push(e(2, 0, 1, 0));
+    g.nodes.push(n(3, 0.0, 0.0, SgNodeKind::Swizzle { mask: "rgb".into() }));
+    g.edges.extend([e(2, 0, 3, 0), e(3, 0, 1, 0)]);
     let g = ShaderGraph::from_gsg_str(&g.to_gsg_string().unwrap()).unwrap();
     let src = fragment_source(POST_WGSL, Some(&g)).unwrap();
     assert!(src.contains("sg_dither_coverage("));
@@ -563,9 +566,17 @@ fn blue_noise_nodes_surface_and_volume() {
         let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
         validate_wgsl(&src).unwrap();
         let mut volume = ShaderGraph::new_volume("noise");
-        volume.nodes.push(n(2, 0.0, 0.0, kind));
-        volume.edges.retain(|edge| edge.to_node != 1 || edge.to_port != 0);
-        volume.edges.push(e(2, 0, 1, 0));
+        volume.nodes.push(n(3, 0.0, 0.0, kind));
+        volume.edges.retain(|edge| edge.to_node != 2 || edge.to_port != 0);
+        volume.edges.push(e(3, 0, 2, 0));
         validate_wgsl(&fragment_source(template_for(SgKind::Volume).unwrap().0, Some(&volume)).unwrap()).unwrap();
+        let mut post = ShaderGraph::new_surface("post noise");
+        post.kind = SgKind::Post;
+        post.nodes[0].kind = SgNodeKind::PostOutput;
+        post.nodes.push(n(2, 0.0, 0.0, g.nodes[1].kind.clone()));
+        post.edges.push(e(2, 0, 1, 0));
+        let src = fragment_source(POST_WGSL, Some(&post)).unwrap();
+        assert!(src.contains("let sg2_0 = sg_post_blue_noise_"));
+        validate_wgsl(&src).unwrap();
     }
 }

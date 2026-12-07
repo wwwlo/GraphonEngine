@@ -2157,6 +2157,7 @@ struct Codegen<'g> {
     /// Класс графа — Compute (SG15): часть нод эмитит по-другому
     /// (ScreenSize читает глубину, scene_color в шаблоне нет).
     compute: bool,
+    post: bool,
     /// Планировщик функций (SG19): (uid, путь) → имя `sg_fn_*`; None —
     /// граф без функций (vertex-блок), вызов там недостижим.
     fn_names: HashMap<(u64, String), String>,
@@ -2591,6 +2592,7 @@ impl<'g> Codegen<'g> {
             sampler,
             consts,
             compute: class == SgKind::Compute,
+            post: class == SgKind::Post,
             fn_names: fn_names.clone(),
             fn_object_params6w: fn_object_params6w.clone(),
             fn_shadow_camera_pos: fn_shadow_camera_pos.clone(),
@@ -4870,6 +4872,8 @@ impl<'g> Codegen<'g> {
         };
         Ok(if matches!(node.kind, SgNodeKind::SampleReflectionProbe) {
             expr.replace("object.params6.w", self.object_params6w)
+        } else if self.post && matches!(node.kind, SgNodeKind::BlueNoiseScreen | SgNodeKind::BlueNoisePosition) {
+            expr.replace("sg_blue_noise_", "sg_post_blue_noise_")
         } else {
             expr
         })

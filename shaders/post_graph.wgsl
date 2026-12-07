@@ -28,9 +28,7 @@ fn sg_dither_coverage(uv: vec2f) -> vec4f {
 }
 // Post graphs run after reconstruction, so noise here must not alternate.
 fn sg_post_blue_noise_screen(uv: vec2f, channel: f32) -> f32 {
-    let pixel=vec2i(floor(uv*frame.viewport.xy));
-    let cell=dither_screen_cell(pixel,u32(clamp(channel,0.0,65535.0)));
-    let t=sg_blue_noise_cell(cell);
+    let t=sg_blue_noise_screen(uv,channel);
     return select(t,1.0-t,frame.dither.y>0.5 && frame.dither.x>0.5);
 }
 fn sg_post_blue_noise_position(position: vec3f, scale: f32, channel: f32) -> f32 {

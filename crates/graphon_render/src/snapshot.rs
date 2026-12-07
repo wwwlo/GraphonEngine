@@ -2040,3 +2040,27 @@ impl ParticleFrame {
         self.records.is_empty()
     }
 }
+
+#[cfg(test)]
+mod strict_camera_policy_tests {
+    use super::ShadowDenoiserSettings;
+
+    #[test]
+    fn only_camera_owns_temporal_history() {
+        let legacy = ShadowDenoiserSettings::default();
+        assert_eq!(legacy.upstream(), legacy);
+        let strict = ShadowDenoiserSettings {
+            camera_two_frame: true,
+            complementary_alpha: true,
+            max_history: 2,
+            ..legacy
+        };
+        let upstream = strict.upstream();
+        assert!(strict.strict_camera() && strict.temporal);
+        assert!(!upstream.temporal && !upstream.adaptive_rays);
+        assert_eq!(upstream.max_history, 1);
+        assert_eq!(upstream.spatial, strict.spatial);
+        assert_eq!(upstream.atrous_iterations, strict.atrous_iterations);
+        assert_eq!(strict.max_history, 2);
+    }
+}
