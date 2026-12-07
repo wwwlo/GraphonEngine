@@ -525,61 +525,137 @@ impl Shape {
     }
 }
 
-/// Точный рейкаст по выпуклой форме с support-функцией (В2-5, для
-/// Hull): консервативное продвижение — точка на луче против формы,
-/// шаг = GJK-расстояние. Возвращает (t, нормаль поверхности). Начало
-/// внутри формы: (0, −dir).
+/// Вычислить треугольные грани выпуклой оболочки из произвольного
+/// набора точек. Инкрементальное построение: каждая видимая грань
+/// удаляется, её граничные рёбра соединяются с новой вершиной.
+/// Центр исходного тетраэдра всегда остаётся внутри оболочки и задаёт
+/// правильную ориентацию нормалей даже при копланарных точках.
+fn convex_hull_faces(points: &[Vec3]) -> Option<Vec<[usize; 3]>> {
+    if points.len() < 4 || points.iter().any(|p| !p.is_finite()) {
+        return None;
+    }
+    let p0 = points[0];
+    let (i1, line2) = points.iter().enumerate()
+        .map(|(i, p)| (i, p.distance_squared(p0)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    if line2 < 1e-16 {
+        return None;
+    }
+    let line = points[i1] - p0;
+    let (i2, cross2) = points.iter().enumerate()
+        .map(|(i, p)| (i, line.cross(*p - p0).length_squared()))
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let eps = line2.sqrt().max(1.0) * 1e-6;
+    if cross2 <= line2 * eps * eps {
+        return None;
+    }
+    let axis = line.cross(points[i2] - p0).normalize();
+    let (i3, height) = points.iter().enumerate()
+        .map(|(i, p)| (i, axis.dot(*p - p0).abs()))
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    if height <= eps {
+        return None;
+    }
+    let interior = (p0 + points[i1] + points[i2] + points[i3]) * 0.25;
+    let mut faces = vec![
+        [0, i1, i2], [0, i3, i1], [0, i2, i3], [i1, i3, i2],
+    ];
+    for f in &mut faces {
+        let n = (points[f[1]] - points[f[0]]).cross(points[f[2]] - points[f[0]]);
+        if n.dot(interior - points[f[0]]) > 0.0 {
+            f.swap(1, 2);
+        }
+    }
+
+    for (i, p) in points.iter().enumerate() {
+        if i == 0 || i == i1 || i == i2 || i == i3 {
+            continue;
+        }
+        let mut horizon: Vec<(usize, usize)> = Vec::new();
+        let mut kept = Vec::with_capacity(faces.len());
+        for f in faces {
+            let a = points[f[0]];
+            let n = (points[f[1]] - a).cross(points[f[2]] - a);
+            if n.dot(*p - a) <= eps * n.length() {
+                kept.push(f);
+                continue;
+            }
+            // Внутренние рёбра двух видимых граней взаимно уничтожаются.
+            for (u, v) in [(f[0], f[1]), (f[1], f[2]), (f[2], f[0])] {
+                if let Some(k) = horizon.iter().position(|&(x, y)| x == v && y == u) {
+                    horizon.swap_remove(k);
+                } else {
+                    horizon.push((u, v));
+                }
+            }
+        }
+        for (u, v) in horizon {
+            let mut f = [u, v, i];
+            let n = (points[v] - points[u]).cross(*p - points[u]);
+            if n.length_squared() <= eps.powi(4) {
+                continue;
+            }
+            if n.dot(interior - points[u]) > 0.0 {
+                f.swap(0, 1);
+            }
+            kept.push(f);
+        }
+        faces = kept;
+    }
+    Some(faces)
+}
+
+/// Точный луч по convex hull: пересечение всех ориентированных
+/// полупространств оболочки (Cyrus–Beck). В отличие от conservative
+/// GJK advancement не залипает на вершинах simplex в центре плоской
+/// грани. t параметризован исходным dir, без скрытой нормализации.
 fn ray_cast_convex_support(
     shape: &Shape,
     origin: Vec3,
     dir: Vec3,
     max_t: f32,
 ) -> Option<(f32, Vec3)> {
-    const MAX_ITER: usize = 24;
-    const TOUCH: f32 = 1e-4;
-    let dir = dir.normalize_or_zero();
-    if dir.length_squared() < 1e-12 {
+    let Shape::Hull { points } = shape else {
+        return None;
+    };
+    if dir.length_squared() < 1e-16 || max_t < 0.0 {
         return None;
     }
-    let shape_support = |d: Vec3| shape.support(d);
-    let mut traveled = 0.0f32;
-    // Направление подхода с прошлой итерации — в точном касании
-    // свидетельства GJK вырождаются (вершина/ребро), а направление
-    // сходится к нормали поверхности.
-    let mut last_dir: Option<Vec3> = None;
-    for _ in 0..MAX_ITER {
-        let p = origin + dir * traveled;
-        let point_support = move |_: Vec3| p;
-        match crate::gjk::gjk_closest(&shape_support, &point_support) {
-            crate::gjk::GjkResult::Separated {
-                point_a,
-                point_b,
-                distance,
-            } => {
-                if distance > 1e-6 {
-                    last_dir = Some((point_a - point_b) / distance);
-                }
-                if distance <= TOUCH {
-                    // Нормаль поверхности — от точки луча к форме
-                    // (против направления); фолбэк — против луча.
-                    let mut n = last_dir.unwrap_or(-dir);
-                    if n.dot(dir) > 0.0 {
-                        n = -n;
-                    }
-                    return Some((traveled, n));
-                }
-                if traveled + distance >= max_t {
-                    return None;
-                }
-                traveled += distance;
+    let faces = convex_hull_faces(points)?;
+    let mut enter = 0.0_f32;
+    let mut exit = max_t;
+    let mut normal = -dir.normalize();
+    let eps = shape.local_bounds().half_extents().max_element().max(1.0) * 1e-5;
+    for face in faces {
+        let a = points[face[0]];
+        let raw_n = (points[face[1]] - a).cross(points[face[2]] - a);
+        let len2 = raw_n.length_squared();
+        if len2 < 1e-18 {
+            continue;
+        }
+        let n = raw_n / len2.sqrt();
+        let signed = n.dot(a - origin);
+        let speed = n.dot(dir);
+        if speed.abs() < 1e-10 {
+            if signed < -eps {
+                return None;
             }
-            crate::gjk::GjkResult::Intersecting => {
-                // Точка внутри формы (старт внутри или сбой).
-                return Some((traveled, -dir));
+            continue;
+        }
+        let t = signed / speed;
+        if speed < 0.0 {
+            if t > enter {
+                enter = t;
+                normal = n;
             }
+        } else {
+            exit = exit.min(t);
+        }
+        if enter > exit + eps {
+            return None;
         }
     }
-    None
+    (enter <= max_t && exit >= -eps).then_some((enter, normal))
 }
 
 /// Виджеты для ray_cast_shape: точная нормаль Hull.
@@ -637,6 +713,41 @@ mod tests {
         let n = hit.1.normalize();
         let want = Vec3::new(1.0, 1.0, -1.0).normalize();
         assert!((n - want).length() < 0.05, "нормаль грани (не AABB): {n:?}");
+    }
+
+    #[test]
+    fn hull_raycast_flat_face_center_edges_and_misses() {
+        let mut points = Vec::new();
+        for x in [-1.0, 1.0] {
+            for y in [-1.0, 1.0] {
+                for z in [-1.0, 1.0] {
+                    points.push(Vec3::new(x, y, z));
+                }
+            }
+        }
+        // Точки внутри не меняют геометрию оболочки.
+        points.extend([Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0)]);
+        let hull = Shape::Hull { points };
+        for x in [0.0, 0.3, 0.99, 1.0] {
+            let (t, n) = hull
+                .ray_cast_local_exact(Vec3::new(x, 5.0, 0.0), Vec3::NEG_Y, 10.0)
+                .expect("плоская грань, включая ребро, пересекается");
+            assert!((t - 4.0).abs() < 1e-4, "x={x}: t={t}");
+            assert!(n.dot(Vec3::Y) > 0.99, "x={x}: n={n:?}");
+        }
+        assert!(hull
+            .ray_cast_local_exact(Vec3::new(1.1, 5.0, 0.0), Vec3::NEG_Y, 10.0)
+            .is_none());
+        assert_eq!(
+            hull.ray_cast_local(Vec3::ZERO, Vec3::Y, 10.0),
+            Some(0.0),
+        );
+        assert_eq!(
+            hull.ray_cast_local(Vec3::new(0.0, 5.0, 0.0), -2.0 * Vec3::Y, 10.0),
+            Some(2.0),
+            "ненормализованный луч сохраняет t",
+        );
+        assert!(hull.ray_cast_local(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 3.9).is_none());
     }
 
     #[test]
