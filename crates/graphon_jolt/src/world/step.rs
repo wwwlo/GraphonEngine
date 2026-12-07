@@ -2226,9 +2226,7 @@ impl PhysicsSystem {
         exclude: Option<BodyId>,
         mask: u16,
     ) -> Option<(BodyId, f32, Vec3)> {
-        self.cast_ray_filtered(
-            origin, dir, max_toi, QueryFilter::new(mask, exclude, false),
-        )
+        self.cast_ray_filtered(origin, dir, max_toi, QueryFilter::new(mask, exclude, false))
     }
 
     /// Обобщённый raycast с фильтром motion type, сенсоров, слоёв и
@@ -2240,8 +2238,10 @@ impl PhysicsSystem {
         max_toi: f32,
         filter: QueryFilter,
     ) -> Option<(BodyId, f32, Vec3)> {
-        if max_toi < 0.0 || !max_toi.is_finite()
-            || !origin.is_finite() || !dir.is_finite()
+        if max_toi < 0.0
+            || !max_toi.is_finite()
+            || !origin.is_finite()
+            || !dir.is_finite()
             || dir.length_squared() < 1e-16
         {
             return None;

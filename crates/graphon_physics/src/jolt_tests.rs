@@ -297,7 +297,12 @@ fn jolt_character_push_impulse_replays_identically() {
         &crate::CharacterSettings::default(),
         300.0,
     );
-    let (id, impulse) = applied.unwrap_or_else(|| panic!("capsule sweep did not push dynamic body; character movement delta={:?}", movement.delta));
+    let (id, impulse) = applied.unwrap_or_else(|| {
+        panic!(
+            "capsule sweep did not push dynamic body; character movement delta={:?}",
+            movement.delta
+        )
+    });
     assert_eq!(id, 22);
     assert!(
         impulse.x > 4.0 && impulse.y.abs() < 1e-6,

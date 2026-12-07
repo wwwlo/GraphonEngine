@@ -178,16 +178,19 @@ fn capsule_shape_cast_box_hits_flat_face_without_gjk_degeneracy() {
     assert_eq!(hit.body, box_id);
     assert!((hit.toi - 0.4).abs() < 0.002, "toi={}", hit.toi);
     assert!(hit.normal.dot(Vec3::X) > 0.99);
-    assert!(world
-        .shape_cast_dynamic(
-            &moving,
-            Vec3::new(0.0, 3.0, 0.0),
-            Quat::IDENTITY,
-            Vec3::X * 3.0,
-            None,
-            0xFFFF,
-        )
-        .is_none(), "offset capsule must miss the box");
+    assert!(
+        world
+            .shape_cast_dynamic(
+                &moving,
+                Vec3::new(0.0, 3.0, 0.0),
+                Quat::IDENTITY,
+                Vec3::X * 3.0,
+                None,
+                0xFFFF,
+            )
+            .is_none(),
+        "offset capsule must miss the box"
+    );
 }
 
 #[test]
