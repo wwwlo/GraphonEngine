@@ -1,6 +1,6 @@
 //! Standalone (std-only) A/B microbenchmark for Behavior batch dispatch.
 //! Compile with: rustc --edition=2021 -O scripts/bench_behavior_batch.rs -o batch-bench
-//! Run: batch-bench old|chunk [jobs] [workers] [work] [samples]
+//! Run: batch-bench old|chunk|steal [jobs] [workers] [work] [samples]
 //!
 //! Measures run_batch wall-time only (job construction is outside the timer).
 //! Results are microbenchmark diagnostics, not representative frame-time wins.
@@ -89,6 +89,49 @@ impl LegacyExecutor {
         }
         ordered.into_iter().map(Option::unwrap).collect()
     }
+    // Previous BatchExecutor implementation: global chunk FIFO, no stealing.
+    fn run_chunk_batch(&self, jobs: Vec<Job>, workers: usize) -> Vec<Result<u64, ()>> {
+        let count = jobs.len();
+        if count == 0 {
+            return Vec::new();
+        }
+        let target_chunks = workers.saturating_mul(4).max(1);
+        let chunk_size = count.div_ceil(target_chunks).max(1);
+        let chunk_count = count.div_ceil(chunk_size);
+        let (tx, rx) = mpsc::channel::<Vec<(usize, Result<u64, ()>)>>();
+        let mut queued = VecDeque::with_capacity(chunk_count);
+        let mut remaining = jobs.into_iter().enumerate();
+        loop {
+            let chunk: Vec<_> = remaining.by_ref().take(chunk_size).collect();
+            if chunk.is_empty() {
+                break;
+            }
+            let tx = tx.clone();
+            queued.push_back(Box::new(move || {
+                let mut completed = Vec::with_capacity(chunk.len());
+                for (index, job) in chunk {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+                        .map_err(|_| ());
+                    completed.push((index, result));
+                }
+                let _ = tx.send(completed);
+            }) as LegacyTask);
+        }
+        drop(tx);
+        {
+            let mut queue = self.shared.queue.lock().unwrap();
+            queue.tasks.extend(queued);
+            self.shared.wake.notify_all();
+        }
+        let mut ordered: Vec<Option<Result<u64, ()>>> =
+            std::iter::repeat_with(|| None).take(count).collect();
+        for _ in 0..chunk_count {
+            for (index, result) in rx.recv().unwrap() {
+                ordered[index] = Some(result);
+            }
+        }
+        ordered.into_iter().map(Option::unwrap).collect()
+    }
 }
 
 impl Drop for LegacyExecutor {
@@ -121,28 +164,32 @@ fn jobs(count: usize, work: usize) -> Vec<Job> {
 }
 
 fn run(mode: &str, count: usize, workers: usize, work: usize, samples: usize) {
-    let old = (mode == "old").then(|| LegacyExecutor::new(workers));
-    let chunk = (mode == "chunk").then(|| BatchExecutor::new(workers));
-    assert!(old.is_some() || chunk.is_some(), "mode must be old or chunk");
+    let legacy = (mode == "old" || mode == "chunk").then(|| LegacyExecutor::new(workers));
+    let steal = (mode == "steal").then(|| BatchExecutor::new(workers));
+    assert!(legacy.is_some() || steal.is_some(), "mode must be old, chunk or steal");
     let mut timings = Vec::with_capacity(samples);
     let mut checksum = 0u64;
     for iteration in 0..(samples + 3) {
         let tasks = jobs(count, work);
         let started = Instant::now();
-        let results: Vec<_> = if let Some(executor) = &old {
-            executor.run_batch(tasks).into_iter().map(Result::unwrap).collect()
-        } else {
-            chunk
+        let results: Vec<_> = match mode {
+            "old" => legacy.as_ref().unwrap().run_batch(tasks),
+            "chunk" => legacy.as_ref().unwrap().run_chunk_batch(tasks, workers),
+            "steal" => steal
                 .as_ref()
                 .unwrap()
                 .run_batch(tasks)
                 .into_iter()
-                .map(Result::unwrap)
-                .collect()
+                .map(|result| result.map_err(|_| ()))
+                .collect(),
+            _ => unreachable!(),
         };
         let duration = started.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(results.len(), count);
-        checksum = results.iter().fold(0u64, |sum, value| sum.wrapping_add(*value));
+        checksum = results
+            .into_iter()
+            .map(Result::unwrap)
+            .fold(0u64, |sum, value| sum.wrapping_add(value));
         if iteration >= 3 {
             timings.push(duration);
         }
