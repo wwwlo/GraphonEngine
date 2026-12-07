@@ -489,6 +489,24 @@ impl Default for ShadowDenoiserSettings {
 }
 
 impl ShadowDenoiserSettings {
+    /// Only the last camera resolve owns temporal samples in this mode.
+    /// Two nested two-frame averages would otherwise span three frames.
+    pub fn strict_camera(self) -> bool {
+        self.camera_two_frame && self.complementary_alpha
+    }
+
+    /// Keep all upstream shadow signals nonrecursive and current-frame only.
+    /// The user's stored quality and legacy history settings stay unchanged.
+    pub(crate) fn upstream(self) -> Self {
+        let mut settings = self.sanitized();
+        if settings.strict_camera() {
+            settings.temporal = false;
+            settings.max_history = 1;
+            settings.adaptive_rays = false;
+        }
+        settings
+    }
+
     /// Apply a quality preset without changing enable flags or emitter radius.
     pub fn apply_quality(&mut self, quality: u32) {
         let (iterations, history, divisor) =

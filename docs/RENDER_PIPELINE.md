@@ -1165,3 +1165,8 @@ The camera strict resolve now emits transient paired luminance/coverage and
 HDR. A geometry-gated variance estimator, shared VGSF tile classifier and
 0–5 adaptive HDR a-trous passes run inside the TAA stage. The previous raw
 HDR copy remains independent of the filtered output.
+
+Stage 7: strict camera mode assigns temporal ownership to the camera resolve.
+Upstream built-in shadow, GI, SSR, fog and PT color histories are bypassed;
+spatial denoising remains available. Auto exposure uses the current resolved
+image. The legacy policies return when strict mode is disabled.

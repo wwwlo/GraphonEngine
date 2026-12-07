@@ -405,7 +405,7 @@ impl FrameResources {
         point_stage: bool,
         reset: bool,
     ) {
-        let settings = snapshot.shadows.denoiser.sanitized();
+        let settings = snapshot.shadows.denoiser.upstream();
         let selection: Vec<_> = if shadow_stage
             && point_stage
             && settings.enabled

@@ -817,7 +817,8 @@ pub(crate) fn build_frame_uniform(
     // = вес 1.0 — resolve пишет сырой марч без смешивания, тени обновляются.
     let scale_x = internal_size.0 as f32 / output_size.0.max(1) as f32;
     let scale_y = internal_size.1 as f32 / output_size.1.max(1) as f32;
-    let shadow_alpha = if snapshot.taa_enabled && shadow_history && snapshot.shadow_taa_enabled {
+    let strict = snapshot.shadows.denoiser.strict_camera();
+    let shadow_alpha = if !strict && snapshot.taa_enabled && shadow_history && snapshot.shadow_taa_enabled {
         0.15
     } else {
         1.0
@@ -886,7 +887,7 @@ pub(crate) fn build_frame_uniform(
         &mut u,
         shadow_strength,
         frame_index as f32,
-        if pt_reset || !snapshot.pt_accum_enabled {
+        if strict || pt_reset || !snapshot.pt_accum_enabled {
             1.0
         } else {
             0.0
@@ -898,8 +899,8 @@ pub(crate) fn build_frame_uniform(
     // w = число сигм детектора несовместимости истории (SVGF-style): активен
     // ТОЛЬКО с пространственным денойзом — измерение фазы 5g показало, что на
     // сыром 1-spp шуме порог, видящий шлейф огня, рвёт статику.
-    let outlier_on = pt_temporal && pt_denoise;
-    let (pt_max_frames, pt_depth_thr, pt_vel_px, pt_outlier_k) = if pt_temporal {
+    let outlier_on = !strict && pt_temporal && pt_denoise;
+    let (pt_max_frames, pt_depth_thr, pt_vel_px, pt_outlier_k) = if pt_temporal && !strict {
         (
             snapshot.pt_temporal_max_frames,
             PT_TEMPORAL_DEPTH_THRESHOLD,
@@ -941,7 +942,7 @@ pub(crate) fn build_frame_uniform(
     let ortho = if cam.proj.w_axis.w != 0.0 { 1.0 } else { 0.0 };
     v4(
         &mut u,
-        if snapshot.gi_accum_enabled && snapshot.gi_enabled && !planar {
+        if !strict && snapshot.gi_accum_enabled && snapshot.gi_enabled && !planar {
             1.0
         } else {
             0.0
@@ -1112,7 +1113,7 @@ pub(crate) fn build_frame_uniform(
     v4(
         &mut u,
         (frame_index & 1) as f32,
-        if complementary_alpha { 1.0 } else { 0.0 },
+        if strict { 2.0 } else if complementary_alpha { 1.0 } else { 0.0 },
         0.0,
         0.0,
     );

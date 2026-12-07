@@ -551,3 +551,17 @@ from the unfiltered temporal SH and re-estimates local variance at each
 iteration, preserving sample count and confidence. The spatial result
 never overwrites the SH history or current trace. The legacy 3x3 remains
 available when camera reconstruction is disabled.
+
+## Stage 7 — one temporal owner
+
+When complementary_alpha and camera_two_frame are enabled, only the camera
+resolve can reuse the previous raw HDR. CSM, local and contact shadow
+visibility, RGB/SH GI, SSR, fog and PT accumulation use the current frame
+only, while spatial denoising remains available. This is intentionally more
+conservative than independently averaging two frames in every effect: nested
+averages would span at least three. Exposure uses the current resolved frame
+without EMA. Disabling temporal or selecting max_history=1 disables the
+camera's second sample. Switching back to legacy TAA invalidates its history;
+GI/SSR/fog/PT scene keys are cleared throughout strict mode. The strict mode
+does not bound simulation history, baked/cached scene assets, or user-authored
+feedback graphs. No claim is made about arbitrary custom temporal producers.

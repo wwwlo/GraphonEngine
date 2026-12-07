@@ -87,7 +87,7 @@ struct Frame {
                           // y = кадр фототеста (финальный блит без оверлея UI);
                           // z = порог roughness трассировки SSR/BVH
                           // (выше — только env/probes), w = directional SH resolve главной камеры
-    dither: vec4f,        // phase, complementary alpha, guide mode (0/1/2), history valid
+    dither: vec4f,        // phase, mode (0 legacy/1 complementary/2 strict), guide mode, camera ready + history valid
     dither_ranks: array<vec4u, 256>, // 64x64 R8, four ranks per u32
 }
 

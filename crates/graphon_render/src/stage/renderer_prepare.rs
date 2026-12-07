@@ -417,7 +417,8 @@ impl Renderer {
         // --- Джиттер TAA (Гальтон 2/3, 8 фаз) -----------------------------
         // Только при включённом TAA: без накопления дрожание некому
         // сглаживать — сырой кадр микроплавает по 8-фазному циклу.
-        let (jx, jy) = if snapshot.taa_enabled && self.resources.rt.dither_camera.is_none() {
+        let strict = snapshot.shadows.denoiser.strict_camera();
+        let (jx, jy) = if !strict && snapshot.taa_enabled && self.resources.rt.dither_camera.is_none() {
             let jitter_index = (self.frame_index % TAA_JITTER_PHASES) as u32 + 1;
             (
                 (halton(jitter_index, 2) - 0.5) * 2.0 / internal_size.0.max(1) as f32,
@@ -437,7 +438,7 @@ impl Renderer {
         let prev_view_proj = self.prev_view_proj.unwrap_or(view_proj);
         // Первый кадр / выключенный TAA — alpha=1 (прозрачная история);
         // иначе — вес истории из снапшота (ползунок редактора).
-        let taa_alpha = if snapshot.taa_enabled && self.prev_view_proj.is_some() {
+        let taa_alpha = if !strict && snapshot.taa_enabled && self.prev_view_proj.is_some() {
             snapshot.taa_history_alpha
         } else {
             1.0
@@ -447,14 +448,14 @@ impl Renderer {
         // режим (анимация сцены не сбрасывает — сойдшийся кадр показывает
         // «призраки» траекторий, см. комментарий pathtrace.wgsl).
         let pt_key = pt_scene_key(snapshot, snapshot.pt_temporal_enabled);
-        let pt_reset = self.pt_prev_key != Some(pt_key);
-        self.pt_prev_key = Some(pt_key);
+        let pt_reset = strict || self.pt_prev_key != Some(pt_key);
+        self.pt_prev_key = (!strict).then_some(pt_key);
 
         // SSRTGI: свой ключ — камера ВСЕГДА в ключе (накопление статичное,
         // без репроекции; в движении остаётся текущий 1-spp за кадр).
         let gi_key = gi_scene_key(snapshot);
-        let gi_reset = self.gi_prev_key != Some(gi_key) || self.prev_view_proj.is_none();
-        self.gi_prev_key = Some(gi_key);
+        let gi_reset = strict || self.gi_prev_key != Some(gi_key) || self.prev_view_proj.is_none();
+        self.gi_prev_key = (!strict).then_some(gi_key);
 
         if let Some(temporal) = self
             .resources
@@ -470,11 +471,11 @@ impl Renderer {
                 .prev_camera_pos
                 .is_some_and(|p| p.distance(cam.position) > 5.0)
                 || self.prev_camera_fwd.is_some_and(|prev| prev.dot(fwd) < 0.5);
-            let reset = self.gi_sh_prev_key != Some(key)
+            let reset = strict || self.gi_sh_prev_key != Some(key)
                 || self.prev_view_proj.is_none()
                 || snapshot.reset_history
                 || cut;
-            self.gi_sh_prev_key = Some(key);
+            self.gi_sh_prev_key = (!strict).then_some(key);
             uploads.write_buffer(
                 &temporal.params,
                 0,
@@ -488,8 +489,8 @@ impl Renderer {
         // камера в ключ НЕ входит — история репроецируется по velocity/
         // prev_view_proj (как у TAA/тумана); ресет по сцене/режиму/размеру.
         let ssr_acc_key = ssr_acc_scene_key(snapshot, snapshot.ssr_temporal_enabled, internal_size);
-        let ssr_acc_reset = self.ssr_acc_prev_key != Some(ssr_acc_key);
-        self.ssr_acc_prev_key = Some(ssr_acc_key);
+        let ssr_acc_reset = strict || self.ssr_acc_prev_key != Some(ssr_acc_key);
+        self.ssr_acc_prev_key = (!strict).then_some(ssr_acc_key);
         // x = сброс/выключенный SSR; w = однокадровый режим. При temporal
         // история ограничена тремя сэмплами (α=1/N), при выключенном —
         // только текущий 3×3-отфильтрованный кадр без чтения истории.
@@ -497,7 +498,7 @@ impl Renderer {
             (ssr_acc_reset || !snapshot.ssr_enabled) as u32 as f32,
             SSR_ACC_ALPHA,
             SSR_ACC_VEL_K,
-            if snapshot.ssr_temporal_enabled {
+            if snapshot.ssr_temporal_enabled && !strict {
                 0.0
             } else {
                 1.0
@@ -513,7 +514,10 @@ impl Renderer {
         // камера в ключ НЕ входит (вращение/перемещение репроецируется
         // по prev_view_proj, дискретизацию добирает субвоксельный джиттер).
         let fog_key = fog_scene_key(snapshot, internal_size);
-        let fog_alpha = if self.fog_prev_key == Some(fog_key) {
+        let fog_alpha = if strict {
+            self.fog_prev_key = None;
+            1.0
+        } else if self.fog_prev_key == Some(fog_key) {
             FOG_TEMPORAL_ALPHA
         } else {
             self.fog_prev_key = Some(fog_key);
@@ -535,7 +539,7 @@ impl Renderer {
             self.prev_csm.is_some(),
             self.frame_index,
             pt_reset,
-            snapshot.pt_temporal_enabled,
+            snapshot.pt_temporal_enabled && !strict,
             snapshot.pt_denoise_enabled,
             gi_reset,
             snapshot.forward_mask_debug,
@@ -574,7 +578,7 @@ impl Renderer {
         }
         if let Some(camera) = &self.resources.rt.dither_camera {
             let offset = (crate::resources::FRAME_BASE_UNIFORM_SIZE / 4) as usize;
-            frame_uniform[offset + 3] = if camera.history_valid { 1.0 } else { 0.0 };
+            frame_uniform[offset + 3] = if camera.history_valid { 3.0 } else { 2.0 };
             let mut guide = frame_uniform.clone();
             for (i, buffer) in camera.guide_uniforms.iter().enumerate() {
                 guide[offset + 2] = (i + 1) as f32;
@@ -927,7 +931,8 @@ impl Renderer {
             frame_uniform_as_bytes(&[
                 snapshot.time_s,
                 (self.frame_index % 1024) as f32,
-                if snapshot.shadows.denoiser.enabled
+                if !strict
+                    && snapshot.shadows.denoiser.enabled
                     && snapshot.shadows.denoiser.temporal
                     && snapshot.shadows.denoiser.max_history == 2
                 {

@@ -1751,14 +1751,19 @@ impl Renderer {
         if self.resources.rt.shadow_denoiser.is_some() && !snapshot.shadows.denoiser.enabled {
             self.prev_csm = None;
         }
-        let dither_active = snapshot.shadows.denoiser.camera_two_frame
-            && snapshot.shadows.denoiser.complementary_alpha
+        let dither_active = snapshot.shadows.denoiser.strict_camera()
             && self
                 .stages
                 .iter()
                 .enumerate()
                 .filter(|(_, s)| matches!(s.name, "gbuffer" | "taa"))
                 .all(|(i, _)| plan.skips[i].is_none());
+        // TAA history has a different meaning on the two paths. Never
+        // sample the previous strict output on return to recursive TAA.
+        if self.resources.rt.dither_camera.is_some() != dither_active {
+            self.prev_view_proj = None;
+            self.prev_csm = None;
+        }
         crate::resources::dither_camera::DitherCamera::prepare(
             &mut self.resources,
             device,

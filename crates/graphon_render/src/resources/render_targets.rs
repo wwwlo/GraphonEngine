@@ -295,7 +295,7 @@ impl RenderTargets {
         screen_layout: &BindGroupLayout,
         reset: bool,
     ) {
-        let settings = snapshot.shadows.denoiser.sanitized();
+        let settings = snapshot.shadows.denoiser.upstream();
         if !active
             || !settings.enabled
             || !snapshot.shadows_enabled

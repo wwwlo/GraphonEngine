@@ -466,7 +466,7 @@ impl ContactShadows {
         let settings = snapshot.shadows.contact.sanitized();
         let active = settings.active(snapshot);
         let use_hybrid = crate::stage::needs_contact_hybrid(snapshot);
-        let d = snapshot.shadows.denoiser.sanitized();
+        let d = snapshot.shadows.denoiser.upstream();
         let vgsf = (d.enabled && d.contact_shadows).then_some((d, settings.max_local_lights));
         if !active {
             if self.targets.take().is_some() {

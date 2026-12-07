@@ -162,14 +162,14 @@ impl ContactFilter {
         let key = history_key(snapshot, exclusions);
         let reset = reset || self.previous_key != Some(key);
         self.previous_key = Some(key);
-        let d = snapshot.shadows.denoiser.sanitized();
+        let d = snapshot.shadows.denoiser.upstream();
         let guided = d.enabled && d.contact_shadows;
         let reactive = guided && super::shadow_denoiser::reactive_casters(snapshot);
         let flags =
             u32::from(settings.spatial) | (u32::from(guided) << 1) | (u32::from(reactive) << 2);
         [
             flags as f32,
-            if settings.temporal && (!guided || d.temporal) {
+            if !d.strict_camera() && settings.temporal && (!guided || d.temporal) {
                 1.0
             } else {
                 0.0
@@ -399,7 +399,8 @@ fn history_key(snapshot: &RenderSnapshot, exclusions: &[u32]) -> u64 {
     snapshot.scene_serial.hash(&mut hash);
     snapshot.scene_version.hash(&mut hash);
     format!("{:?}", snapshot.ray_backend).hash(&mut hash);
-    let d = snapshot.shadows.denoiser.sanitized();
+    let d = snapshot.shadows.denoiser.upstream();
+    d.strict_camera().hash(&mut hash);
     d.enabled.hash(&mut hash);
     d.contact_shadows.hash(&mut hash);
     d.temporal.hash(&mut hash);

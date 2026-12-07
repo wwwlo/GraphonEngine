@@ -63,7 +63,7 @@ fn fs_dither_camera(in: VsOut) -> ResolveOut {
     let covered = f32(visible_front(f));
     out.pair = vec4f(luma,luma,covered,covered);
     out.diagnostics = vec4f(denoise_coverage_variance(a,false), 0.0, 1.0, a);
-    if frame.dither.w < 0.5 { return out; }
+    if frame.dither.w < 2.5 { return out; }
     let fd = textureLoad(front_depth, p, 0);
     let fc = previous_clip(uv, fd);
     if fc.w <= 1e-6 { return out; }

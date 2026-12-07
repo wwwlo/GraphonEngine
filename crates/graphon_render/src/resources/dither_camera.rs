@@ -214,6 +214,8 @@ impl DitherCamera {
             .filter(|state| state.settings == settings)
             .unwrap_or_else(|| Self::new(device, resources, normals, settings));
         state.history_valid = !reset
+            && settings.temporal
+            && settings.max_history >= 2
             && state
                 .last_frame
                 .is_some_and(|last| last.checked_add(1) == Some(frame));
