@@ -241,7 +241,7 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
     // Срез альфы — как mesh_forward.wgsl (cutoff | hashed по params6).
     if (object.params3.w > 0.0) {
         if (object.params6.y > 0.5) {
-            if (!frame_hashed_alpha_keep(sg_alpha, in.world)) {
+            if (!guide_alpha_keep(sg_alpha, in.world)) {
                 discard;
             }
         } else if (sg_alpha < object.params3.w) {
@@ -260,7 +260,7 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
     let ndc_prev = in.clip_prev.xy / in.clip_prev.w;
     var out: ForwardFillOut;
     out.gbuffer0 = vec4f(sg_albedo, select(1.0, rough, frame.normals.x > 0.5));
-    out.gbuffer1 = pack_gbuffer1(n_view, rough, in.pos.xy);
+    out.gbuffer1 = pack_gbuffer1(dither_guide_normal(n_view), rough, in.pos.xy);
     out.velocity = vec4f(ndc_now - ndc_prev, 0.0, 1.0);
     // Паритет с mesh.wgsl fs_gbuffer: бит 30 — hashed alpha (релаксация
     // TAA-валидации), бит 31 — forward-проход, id — биты 1..29 (>> 1u).
@@ -270,7 +270,7 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
     if (object.params3.w > 0.0 && object.params6.y > 0.5) {
         mask_val |= MASK_BIT_ALPHA_HASH;
     }
-    out.mask = vec4u(mask_val);
+    out.mask = vec4u(dither_guide_mask(mask_val, sg_alpha, in.world));
     out.sss_profile = vec4u(0u);
     return out;
 }

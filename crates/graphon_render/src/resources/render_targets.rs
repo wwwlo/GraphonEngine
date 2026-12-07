@@ -142,6 +142,7 @@ pub struct RenderTargets {
     /// Optional directional GI storage; no allocation until requested.
     directional_sh: Option<DirectionalShResources>,
     pub(crate) shadow_denoiser: Option<super::shadow_denoiser::ShadowDenoiser>,
+    pub(crate) dither_camera: Option<super::dither_camera::DitherCamera>,
     // Active parity groups are owned by this allocation and released with it.
     sg_directional_groups: Option<[BindGroup; 2]>,
     sg_vgsf_groups: Option<[BindGroup; 2]>,
@@ -548,6 +549,7 @@ impl RenderTargets {
             .iter()
             .find(|(l, ..)| l == label)
             .map(|(_, t, f, s)| (t.clone(), *f, *s))
+            .or_else(|| self.dither_camera.as_ref()?.readback_source(label))
             .or_else(|| self.directional_sh.as_ref()?.readback_source(label))
             .or_else(|| self.shadow_denoiser.as_ref()?.readback_source(label))
             .or_else(|| self.local_shadow_channels.as_ref()?.readback_source(label))
@@ -1185,6 +1187,7 @@ impl RenderTargets {
             gi_hist_tex,
             directional_sh: None,
             shadow_denoiser: None,
+            dither_camera: None,
             sg_directional_groups: None,
             sg_vgsf_groups: None,
             sg_forward_vgsf_groups: None,

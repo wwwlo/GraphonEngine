@@ -87,7 +87,7 @@ struct Frame {
                           // y = кадр фототеста (финальный блит без оверлея UI);
                           // z = порог roughness трассировки SSR/BVH
                           // (выше — только env/probes), w = directional SH resolve главной камеры
-    dither: vec4f,        // x = exact phase (0/1), y = complementary hashed alpha
+    dither: vec4f,        // phase, complementary alpha, guide mode (0/1/2), history valid
     dither_ranks: array<vec4u, 256>, // 64x64 R8, four ranks per u32
 }
 
@@ -580,6 +580,34 @@ fn frame_dither_screen_threshold(pixel: vec2i, channel: u32) -> f32 {
 
 fn frame_dither_position_threshold(position: vec3f, cells_per_unit: f32, channel: u32) -> f32 {
     return frame_dither_threshold(dither_position_cell(position, cells_per_unit, channel));
+}
+
+// Guide replay uses the same material alpha and geometry, but writes the
+// nearest potential foreground (1) or opaque background (2).
+fn guide_alpha_keep(alpha: f32, world: vec3f) -> bool {
+    if frame.dither.z > 1.5 { return alpha >= 1.0; }
+    if frame.dither.z > 0.5 { return alpha > 0.0; }
+    return frame_hashed_alpha_keep(alpha, world);
+}
+
+fn dither_guide_mask(mask: u32, alpha: f32, world: vec3f) -> u32 {
+    if frame.dither.z < 0.5 { return mask; }
+    var result = mask & 0xc1fffffeu;
+    if (mask & MASK_BIT_ALPHA_HASH) != 0u {
+        // Reflection-probe bits are not needed in a guide. Store coverage
+        // in five bits and the actual binary test in bit zero.
+        let coverage = u32(round(clamp(alpha, 0.0, 1.0) * 31.0));
+        result |= coverage << 25u;
+        if frame_hashed_alpha_keep(alpha, world) { result |= 1u; }
+    }
+    return result;
+}
+
+fn dither_guide_normal(n_view: vec3f) -> vec3f {
+    if frame.dither.z > 0.5 {
+        return normalize((frame.inv_view * vec4f(n_view, 0.0)).xyz);
+    }
+    return n_view;
 }
 
 fn frame_hashed_alpha_keep(alpha: f32, world: vec3f) -> bool {

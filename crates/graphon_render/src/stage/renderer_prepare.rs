@@ -417,7 +417,7 @@ impl Renderer {
         // --- Джиттер TAA (Гальтон 2/3, 8 фаз) -----------------------------
         // Только при включённом TAA: без накопления дрожание некому
         // сглаживать — сырой кадр микроплавает по 8-фазному циклу.
-        let (jx, jy) = if snapshot.taa_enabled {
+        let (jx, jy) = if snapshot.taa_enabled && self.resources.rt.dither_camera.is_none() {
             let jitter_index = (self.frame_index % TAA_JITTER_PHASES) as u32 + 1;
             (
                 (halton(jitter_index, 2) - 0.5) * 2.0 / internal_size.0.max(1) as f32,
@@ -571,6 +571,15 @@ impl Renderer {
                 "artifacts/raw_frame.bin",
                 frame_uniform_as_bytes(&frame_uniform),
             );
+        }
+        if let Some(camera) = &self.resources.rt.dither_camera {
+            let offset = (crate::resources::FRAME_BASE_UNIFORM_SIZE / 4) as usize;
+            frame_uniform[offset + 3] = if camera.history_valid { 1.0 } else { 0.0 };
+            let mut guide = frame_uniform.clone();
+            for (i, buffer) in camera.guide_uniforms.iter().enumerate() {
+                guide[offset + 2] = (i + 1) as f32;
+                uploads.write_buffer(buffer, 0, frame_uniform_as_bytes(&guide));
+            }
         }
         uploads.write_buffer(
             &self.resources.frame_buffer,

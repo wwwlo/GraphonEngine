@@ -378,6 +378,10 @@ mod tests {
             ),
             ("gtao.wgsl", include_str!("../../../shaders/gtao.wgsl")),
             ("taa.wgsl", include_str!("../../../shaders/taa.wgsl")),
+            (
+                "dither_camera.wgsl",
+                include_str!("../../../shaders/dither_camera.wgsl"),
+            ),
             ("ssr.wgsl", include_str!("../../../shaders/ssr.wgsl")),
             (
                 "ssr_accumulate.wgsl",

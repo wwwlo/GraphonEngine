@@ -1152,3 +1152,11 @@ complementary 64x64 rank tile for existing hashed-alpha raster and triangle
 RT tests; phase comes from the same frame index for all camera/shadow passes.
 The Frame uniform has an appended packed rank tile and phase configuration.
 See [SHADOW_DENOISER.md](SHADOW_DENOISER.md) for mode semantics and limitations.
+
+### Opt-in camera dithering guides and strict resolve
+
+Within existing `gbuffer`, two coverage guide replays run after the regular
+GBuffer draw; within `taa`, the strict camera resolve reads raw HDR history,
+layer geometry and current color, writes the existing TAA target, and copies
+raw HDR for the next frame. The stage ordering is unchanged. See
+[SHADOW_DENOISER.md](SHADOW_DENOISER.md) for mode semantics.

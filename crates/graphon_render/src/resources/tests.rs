@@ -341,7 +341,7 @@ fn shadow_alpha_cut_matches_view_hashed() {
         ("sg_shadow.wgsl", crate::shader_graph::SG_SHADOW_WGSL),
     ] {
         assert!(
-            src.contains("hashed_alpha_keep("),
+            src.contains("hashed_alpha_keep(") || src.contains("guide_alpha_keep("),
             "{path}: hashed-режим обязан резать альфу hashed_alpha_keep (паритет с main-view)"
         );
         assert!(
@@ -365,7 +365,7 @@ fn mesh_gbuffer_alpha_cut_is_hashed() {
     let helper_src = &src[helper..];
     let helper_end = helper_src.find("\n}\n").expect("тело хелпера есть");
     assert!(
-        helper_src[..helper_end].contains("hashed_alpha_keep("),
+        helper_src[..helper_end].contains("guide_alpha_keep("),
         "mesh.wgsl: срез альфы обязан резать hashed_alpha_keep (паритет с forward/тенями)"
     );
     assert!(
@@ -373,7 +373,7 @@ fn mesh_gbuffer_alpha_cut_is_hashed() {
         "mesh.wgsl: гейт hashed-режима среза по params6.y (alpha_mode)"
     );
     let call = src
-        .find("alpha_cut(object, sg_alpha * mesh_blend_fade(object, in.pos), in.world)")
+        .find("alpha_cut(object, coverage, in.world)")
         .expect("вызов среза в fs_gbuffer (с mesh blend фейдом)");
     let end = src.find("%SG_END%").expect("маркер эпилога есть");
     assert!(

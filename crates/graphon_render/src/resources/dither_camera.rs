@@ -1,0 +1,199 @@
+//! Opt-in nonrecursive camera resolve and two-layer geometry replay.
+use super::frame_init::{fullscreen_vertex_state, pipeline_layout};
+use super::*;
+use crate::passes::gbuffer::{self, NormalsMode};
+
+type Target = (Texture, TextureView);
+
+struct Layer {
+    normal: Target,
+    velocity: Target,
+    mask: Target,
+    depth: Target,
+}
+
+impl Layer {
+    fn new(device: &Device, size: (u32, u32), normal: TextureFormat) -> Self {
+        let target = |label, format| rt_texture(device, label, format, size, TextureUsages::COPY_SRC);
+        Self {
+            normal: target("dither world normal", normal),
+            velocity: target("dither motion", gbuffer::VELOCITY_FORMAT),
+            mask: target("dither coverage mask", TextureFormat::R32Uint),
+            depth: target("dither layer depth", gbuffer::DEPTH_FORMAT),
+        }
+    }
+}
+
+pub(crate) struct GuideReplay<'a> {
+    pub colors: [&'a TextureView; 7],
+    pub depth: &'a TextureView,
+    pub frame: &'a BindGroup,
+}
+
+pub(crate) struct DitherCamera {
+    size: (u32, u32),
+    layers: [[Layer; 2]; 2],
+    scratch: [Target; 4],
+    raw: Target,
+    diagnostics: Target,
+    pub guide_uniforms: [Buffer; 2],
+    guide_groups: Option<[BindGroup; 2]>,
+    resolve_layout: BindGroupLayout,
+    resolve_group: Option<BindGroup>,
+    frame_group: BindGroup,
+    pipeline: RenderPipeline,
+    last_frame: Option<u64>,
+    pub history_valid: bool,
+}
+
+impl DitherCamera {
+    fn new(device: &Device, resources: &FrameResources, normals: NormalsMode) -> Self {
+        let size = resources.rt.size;
+        let formats = gbuffer::gbuffer_formats(normals);
+        let hdr = gbuffer::light_buffer_format();
+        let layers = std::array::from_fn(|_| std::array::from_fn(|_| Layer::new(device, size, formats[1])));
+        let scratch = [hdr, formats[0], formats[2], TextureFormat::Rgba32Uint]
+            .map(|format| rt_texture(device, "dither replay scratch", format, size, TextureUsages::empty()));
+        let raw = rt_texture(device, "dither previous raw HDR", hdr, size, TextureUsages::COPY_DST | TextureUsages::COPY_SRC);
+        let diagnostics = rt_texture(device, "dither diagnostics", TextureFormat::Rgba16Float, size, TextureUsages::COPY_SRC);
+        let guide_uniforms = std::array::from_fn(|_| uniform_buffer(device, "dither guide Frame", FRAME_UNIFORM_SIZE));
+        // A minimal frame layout avoids the main frame group's two material
+        // textures; the resolve itself uses sixteen sampled inputs.
+        let frame_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("dither resolve frame"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: BufferSize::new(FRAME_UNIFORM_SIZE),
+                },
+                count: None,
+            }],
+        });
+        let frame_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("dither resolve frame"),
+            layout: &frame_layout,
+            entries: &[BindGroupEntry { binding: 0, resource: resources.frame_buffer.as_entire_binding() }],
+        });
+        let float = TextureSampleType::Float { filterable: false };
+        let uint = TextureSampleType::Uint;
+        let depth = TextureSampleType::Depth;
+        let types = [float, float, uint, uint, uint, uint, depth, depth, float, float, float, uint, uint, depth, depth, depth];
+        let entries: Vec<_> = types.into_iter().enumerate().map(|(binding, sample_type)| BindGroupLayoutEntry {
+            binding: binding as u32,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Texture { sample_type, view_dimension: TextureViewDimension::D2, multisampled: false },
+            count: None,
+        }).collect();
+        let resolve_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("dither resolve inputs"),
+            entries: &entries,
+        });
+        let module = shader(device, "dither camera resolve", include_str!("../../../../shaders/dither_camera.wgsl"));
+        let target = |format| Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL });
+        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("dither camera resolve"),
+            layout: Some(&pipeline_layout(device, &[Some(&frame_layout), Some(&resolve_layout)])),
+            vertex: fullscreen_vertex_state(&module),
+            fragment: Some(FragmentState {
+                module: &module,
+                entry_point: Some("fs_dither_camera"),
+                targets: &[target(hdr), target(TextureFormat::Rgba16Float)],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self { size, layers, scratch, raw, diagnostics, guide_uniforms, guide_groups: None, resolve_layout, resolve_group: None, frame_group, pipeline, last_frame: None, history_valid: false }
+    }
+
+    pub(crate) fn prepare(resources: &mut FrameResources, device: &Device, normals: NormalsMode, active: bool, frame: u64, reset: bool) {
+        if !active {
+            resources.rt.dither_camera = None;
+            return;
+        }
+        let mut state = resources.rt.dither_camera.take().unwrap_or_else(|| Self::new(device, resources, normals));
+        state.history_valid = !reset && state.last_frame.is_some_and(|last| last.checked_add(1) == Some(frame));
+        state.last_frame = Some(frame);
+        resources.rt.dither_camera = Some(state);
+    }
+
+    pub(crate) fn bind(resources: &mut FrameResources, device: &Device, frame: u64) {
+        let Some(mut state) = resources.rt.dither_camera.take() else { return; };
+        state.guide_groups = Some(std::array::from_fn(|i| FrameResources::build_frame_group(
+            device, &resources.bgl_frame, &state.guide_uniforms[i], &resources.lights_buffer,
+            &resources.cluster_buffer, &resources.material_tex_view, &resources.material_sampler,
+            &resources.post_params_buffer, &resources.material_data_tex_view, &resources.material_sampler_clamp,
+        )));
+        let i = (frame & 1) as usize;
+        let [front, back] = &state.layers[i];
+        let [old_front, old_back] = &state.layers[1-i];
+        let rt = &resources.rt;
+        let views = [&rt.fogged, &state.raw.1, &rt.mask, &rt.taa_id_hist,
+            &front.mask.1, &old_front.mask.1, &front.depth.1, &old_front.depth.1,
+            &front.normal.1, &old_front.normal.1, &front.velocity.1,
+            &back.mask.1, &old_back.mask.1, &back.depth.1, &old_back.depth.1, &rt.depth];
+        let entries: Vec<_> = views.iter().enumerate().map(|(i, view)| BindGroupEntry {
+            binding: i as u32, resource: BindingResource::TextureView(view),
+        }).collect();
+        state.resolve_group = Some(device.create_bind_group(&BindGroupDescriptor {
+            label: Some("dither resolve inputs"),
+            layout: &state.resolve_layout,
+            entries: &entries,
+        }));
+        resources.rt.dither_camera = Some(state);
+    }
+
+    pub(crate) fn replay(&self, frame: u64, layer: usize) -> GuideReplay<'_> {
+        let guide = &self.layers[(frame & 1) as usize][layer];
+        GuideReplay {
+            colors: [&self.scratch[0].1, &self.scratch[1].1, &guide.normal.1,
+                &self.scratch[2].1, &guide.velocity.1, &guide.mask.1, &self.scratch[3].1],
+            depth: &guide.depth.1,
+            frame: &self.guide_groups.as_ref().expect("prepared guide groups")[layer],
+        }
+    }
+
+    pub(crate) fn resolve(&self, encoder: &mut wgpu::CommandEncoder, rt: &RenderTargets, out: &TextureView) {
+        let attachment = |view| Some(RenderPassColorAttachment {
+            view, resolve_target: None, ops: Operations { load: LoadOp::Clear(Color::TRANSPARENT), store: StoreOp::Store }, depth_slice: None,
+        });
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("strict two-frame camera resolve"),
+                color_attachments: &[attachment(out), attachment(&self.diagnostics.1)],
+                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.frame_group, &[]);
+            pass.set_bind_group(1, self.resolve_group.as_ref().expect("prepared resolve group"), &[]);
+            pass.draw(0..3, 0..1);
+        }
+        // Crucially, copy the input, never the resolved TAA output.
+        let (source, _, _) = rt.readback_source("fogged").expect("raw HDR source");
+        encoder.copy_texture_to_texture(source.as_image_copy(), self.raw.0.as_image_copy(), Extent3d {
+            width: self.size.0, height: self.size.1, depth_or_array_layers: 1,
+        });
+    }
+
+    pub(crate) fn readback_source(&self, label: &str) -> Option<(Texture, TextureFormat, (u32,u32))> {
+        let [front, back] = &self.layers[(self.last_frame? & 1) as usize];
+        let target = match label {
+            "dither foreground mask" => &front.mask,
+            "dither foreground depth" => &front.depth,
+            "dither foreground normal" => &front.normal,
+            "dither foreground motion" => &front.velocity,
+            "dither background mask" => &back.mask,
+            "dither background depth" => &back.depth,
+            "dither raw history" => &self.raw,
+            "dither diagnostics" => &self.diagnostics,
+            _ => return None,
+        };
+        Some((target.0.clone(), target.0.format(), self.size))
+    }
+}

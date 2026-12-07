@@ -8,18 +8,24 @@ use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 
 pub fn run(ctx: &mut FrameContext) {
     let parity = (ctx.frame_index % 2) as u32;
-    let stamp = ctx.gpu_stamp("taa");
-    let out = ctx.resources.taa_out_view(parity);
-    fullscreen_draw(
-        ctx.encoder,
-        &ctx.resources,
-        "taa",
-        &ctx.resources.taa_pipeline,
-        ctx.resources.taa_group(parity),
-        out,
-        CLEAR_BLACK,
-        stamp,
-    );
+    if ctx.resources.rt.dither_camera.is_some() {
+        ctx.note_pass("strict two-frame camera resolve");
+        let out = ctx.resources.taa_out_view(parity);
+        ctx.resources.rt.dither_camera.as_ref().unwrap().resolve(ctx.encoder, &ctx.resources.rt, out);
+    } else {
+        let stamp = ctx.gpu_stamp("taa");
+        let out = ctx.resources.taa_out_view(parity);
+        fullscreen_draw(
+            ctx.encoder,
+            &ctx.resources,
+            "taa",
+            &ctx.resources.taa_pipeline,
+            ctx.resources.taa_group(parity),
+            out,
+            CLEAR_BLACK,
+            stamp,
+        );
+    }
     // Прошлокадровые снимки для дисокклюзионной валидации fs_taa (глубина и
     // id-маска). Копия ПОСЛЕ draw: валидация этого кадра уже отработала по
     // истории позапрошлого. Свои текстуры (не pt_*_hist): pathtrace-стадия

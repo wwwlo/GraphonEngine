@@ -230,7 +230,7 @@ fn mesh_blend_fade(object: Object, frag_pos: vec4f) -> f32 {
 fn alpha_cut(object: Object, sg_alpha: f32, world: vec3f) {
     if (object.params3.w > 0.0 || object.params6.z > 0.0) {
         if (object.params6.y > 0.5) {
-            if (!frame_hashed_alpha_keep(sg_alpha, world)) {
+            if (!guide_alpha_keep(sg_alpha, world)) {
                 discard;
             }
         } else if (sg_alpha < object.params3.w) {
@@ -240,6 +240,7 @@ fn alpha_cut(object: Object, sg_alpha: f32, world: vec3f) {
 }
 
 struct SgSurfaceVals {
+    coverage: f32,
     albedo: vec3f,
     rough: f32,
     metal: f32,
@@ -371,9 +372,11 @@ fn sg_surface(in: VsOutGBuffer, ff: bool) -> SgSurfaceVals {
     // (mesh_forward.wgsl) и тенями (shadow.wgsl/sg_shadow.wgsl) — общий
     // alpha_hash.wgsl. Mesh blend: покрытие домножается на depth-fade
     // (при fade_distance = 0 множитель ровно 1.0 — бит-паритет).
-    alpha_cut(object, sg_alpha * mesh_blend_fade(object, in.pos), in.world);
+    let coverage = sg_alpha * mesh_blend_fade(object, in.pos);
+    alpha_cut(object, coverage, in.world);
 
     var surface: SgSurfaceVals;
+    surface.coverage = coverage;
     surface.albedo = sg_albedo;
     surface.rough = sg_rough;
     surface.metal = sg_metal;
@@ -419,7 +422,7 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
     // квантования превращает ступени в мелкий шум — тот же приём, что у
     // HDRP/Decima для 8-битных нормалей. Режимы 16/10-бит (настройки
     // редактора): запас, при котором бэндинг перестаёт быть предметом.
-    out.gbuffer1 = pack_gbuffer1(surface.n_view, rough, in.pos.xy);
+    out.gbuffer1 = pack_gbuffer1(dither_guide_normal(surface.n_view), rough, in.pos.xy);
     // Канал b — shading model (SG12): 0 стандарт / 1 кастомный прямой /
     // 2 кастомный без GI. RGBA8 unorm хранит [0,1] — код ×0.5 (0/0.5/1.0).
     // Канал a — просвечивание (листва): маска SSS для backlight-термина
@@ -446,7 +449,7 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
     if ((object.params3.w > 0.0 || object.params6.z > 0.0) && object.params6.y > 0.5) {
         mask_val |= MASK_BIT_ALPHA_HASH;
     }
-    out.mask = vec4u(mask_val);
+    out.mask = vec4u(dither_guide_mask(mask_val, surface.coverage, in.world));
     out.sss_profile = pack_sss_profile(
         surface.subsurface_weight, surface.subsurface_color,
         surface.subsurface_radius, surface.thickness,

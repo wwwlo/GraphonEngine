@@ -466,3 +466,31 @@ GPU coverage smoke: set `GRAPHON_COMPLEMENTARY_ALPHA_SMOKE=1` and run
 `cargo run -p graphon_app --bin hashed_alpha_smoke`. It reads the raw
 hashed material mask for six static frames per render path, checking
 alternating coverage, phase repeatability and depth-prepass parity.
+
+## Camera coverage reconstruction, stages 3–4
+
+Set both `complementary_alpha: true` and `camera_two_frame: true` in
+`settings.shadows.denoiser`. The latter defaults false. The existing GBuffer
+stage replays mesh/section/SG/forward geometry twice into lazy guide targets:
+nearest potential surface (before hashed discard) and opaque background
+(excluding partially hashed coverage). Both use the same material graph and
+vertex deformation as the regular GBuffer. The front mask packs object ID,
+render path, 5-bit coverage and the raw binary decision. World normals,
+foreground/background depth, and foreground velocity are separate textures.
+The TAA stage switches to a strict resolve and copies the input fogged HDR
+into a dedicated history texture. No filtered result feeds that history.
+History resets on enable, skipped stages, resize, camera/scene reset or clip
+range change; jitter is disabled in this mode. The resolve rejects mismatched
+IDs, depth, normals, coverage, visible layer, decal flags and background
+parallax; diagnostic RGBA16F contains residual estimate, confidence,
+reactive flag and coverage. Readback labels: dither foreground mask/depth/
+normal/motion, dither background mask/depth, dither raw history, dither diagnostics.
+
+This is a two-layer mesh reconstruction, not multilayer OIT. Unrepresented
+visible hashed layers are rejected, but fully hidden layers are not detected.
+Particle/transparent guides and exact background object motion are not yet
+available. Background color is sampled only when actually visible. The raw
+camera input may already contain older lighting/volumetric history (stage 7);
+the two-frame guarantee applies to this resolve, not every upstream effect.
+The guide replay intentionally prioritizes correctness over bandwidth; no
+performance claim until measured. Variance is preliminary (stage 5).

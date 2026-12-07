@@ -315,14 +315,26 @@ fn set_mesh_buffers<'a>(
 
 /// Заполнение GBuffer списком `Opaque`.
 pub fn run(ctx: &mut FrameContext) {
-    let stamp = ctx.gpu_stamp("gbuffer");
+    draw_gbuffer(ctx, None);
+    if ctx.resources.rt.dither_camera.is_some() {
+        ctx.note_pass("dither foreground guide");
+        draw_gbuffer(ctx, Some(0));
+        ctx.note_pass("dither background guide");
+        draw_gbuffer(ctx, Some(1));
+    }
+}
+
+fn draw_gbuffer(ctx: &mut FrameContext, guide: Option<usize>) {
+    let stamp = if guide.is_none() { ctx.gpu_stamp("gbuffer") } else { None };
     let rt = &ctx.resources.rt;
+    let camera = rt.dither_camera.as_ref();
+    let replay = guide.map(|layer| camera.expect("guide allocation").replay(ctx.frame_index, layer));
     let overriding = override_mode(ctx.snapshot.debug_view.mode());
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("gbuffer"),
         color_attachments: &[
             Some(wgpu::RenderPassColorAttachment {
-                view: &rt.light_buffer,
+                view: replay.as_ref().map_or(&rt.light_buffer, |r| r.colors[0]),
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -331,7 +343,7 @@ pub fn run(ctx: &mut FrameContext) {
                 depth_slice: None,
             }),
             Some(wgpu::RenderPassColorAttachment {
-                view: &rt.gbuffer0,
+                view: replay.as_ref().map_or(&rt.gbuffer0, |r| r.colors[1]),
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -340,7 +352,7 @@ pub fn run(ctx: &mut FrameContext) {
                 depth_slice: None,
             }),
             Some(wgpu::RenderPassColorAttachment {
-                view: &rt.gbuffer1,
+                view: replay.as_ref().map_or(&rt.gbuffer1, |r| r.colors[2]),
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -349,7 +361,7 @@ pub fn run(ctx: &mut FrameContext) {
                 depth_slice: None,
             }),
             Some(wgpu::RenderPassColorAttachment {
-                view: &rt.gbuffer2,
+                view: replay.as_ref().map_or(&rt.gbuffer2, |r| r.colors[3]),
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -358,7 +370,7 @@ pub fn run(ctx: &mut FrameContext) {
                 depth_slice: None,
             }),
             Some(wgpu::RenderPassColorAttachment {
-                view: &rt.velocity,
+                view: replay.as_ref().map_or(&rt.velocity, |r| r.colors[4]),
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -367,7 +379,7 @@ pub fn run(ctx: &mut FrameContext) {
                 depth_slice: None,
             }),
             Some(wgpu::RenderPassColorAttachment {
-                view: &rt.mask,
+                view: replay.as_ref().map_or(&rt.mask, |r| r.colors[5]),
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -376,7 +388,7 @@ pub fn run(ctx: &mut FrameContext) {
                 depth_slice: None,
             }),
             Some(wgpu::RenderPassColorAttachment {
-                view: &rt.sss_profile,
+                view: replay.as_ref().map_or(&rt.sss_profile, |r| r.colors[6]),
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -386,11 +398,11 @@ pub fn run(ctx: &mut FrameContext) {
             }),
         ],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: &rt.depth,
+            view: replay.as_ref().map_or(&rt.depth, |r| r.depth),
             depth_ops: Some(wgpu::Operations {
                 // Load: глубину уже положил Z-prepass (равную перезапишем
                 // той же величиной — LessEqual). Clear: prepass не рисовался.
-                load: if prepass_active(ctx) {
+                load: if guide.is_none() && prepass_active(ctx) {
                     wgpu::LoadOp::Load
                 } else {
                     wgpu::LoadOp::Clear(1.0)
@@ -405,7 +417,7 @@ pub fn run(ctx: &mut FrameContext) {
     });
 
     pass.set_pipeline(&ctx.resources.gbuffer_pipeline);
-    pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+    pass.set_bind_group(0, replay.as_ref().map_or(ctx.resources.frame_group(), |r| r.frame), &[]);
     // Mesh blend: копия prepass-глубины (группа 2 gbuffer-пайплайнов) —
     // scene-z для depth-fade в fs_gbuffer. Лишняя привязанная группа для
     // 2-групповых пайплайнов (debug override, fill) легальна.

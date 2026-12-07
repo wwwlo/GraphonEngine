@@ -444,6 +444,8 @@ pub struct ShadowDenoiserSettings {
     pub max_history: u32,
     /// Opt-in antithetic coverage for mesh, particle and triangle alpha tests.
     pub complementary_alpha: bool,
+    /// Replace camera TAA with a nonrecursive two-frame coverage resolve.
+    pub camera_two_frame: bool,
     pub spatial: bool,
     pub atrous_iterations: u32,
     pub variance_sensitivity: f32,
@@ -469,6 +471,7 @@ impl Default for ShadowDenoiserSettings {
             temporal: true,
             max_history: 32,
             complementary_alpha: false,
+            camera_two_frame: false,
             spatial: true,
             atrous_iterations: 3,
             variance_sensitivity: 2.0,
