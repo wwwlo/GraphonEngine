@@ -740,11 +740,7 @@ mod tests {
     #[test]
     fn batch_stealing_handles_skewed_load_without_duplicate_execution() {
         let executor = BatchExecutor::new(4);
-        let counts = Arc::new(
-            (0..8193)
-                .map(|_| AtomicUsize::new(0))
-                .collect::<Vec<_>>(),
-        );
+        let counts = Arc::new((0..8193).map(|_| AtomicUsize::new(0)).collect::<Vec<_>>());
         let tasks: Vec<Box<dyn FnOnce() -> usize + Send>> = (0..8193)
             .map(|i| {
                 let counts = Arc::clone(&counts);
