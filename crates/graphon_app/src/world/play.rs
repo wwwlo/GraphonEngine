@@ -2059,6 +2059,7 @@ impl World {
 
     fn behavior_world_snapshot(
         &self,
+        batch: &[BgLocalJob],
     ) -> std::sync::Arc<crate::behavior_graph::BgWorldSnapshot> {
         let mut snapshot = crate::behavior_graph::BgWorldSnapshot {
             active_camera: self.play_source_camera_id().unwrap_or(0),
@@ -2120,7 +2121,7 @@ impl World {
         // Полная копия runtime-переменных нужна, потому что Entity-пин data
         // может вычисляться динамически и заранее неизвестно, какую сущность
         // прочитает граф.
-        for entry in &self.play_bg {
+        let mut copy_vars = |entry: &PlayBg| {
             for (name, value) in entry
                 .plan
                 .graph
@@ -2131,6 +2132,14 @@ impl World {
             {
                 snapshot.entity_vars.insert((entry.entity, name), value);
             }
+        };
+        for entry in &self.play_bg {
+            copy_vars(entry);
+        }
+        // Эти записи уже вынуты из VecDeque, но ещё не запущены. Snapshot
+        // обязан видеть их исходное состояние того же барьера.
+        for job in batch {
+            copy_vars(&job.entry);
         }
 
         std::sync::Arc::new(snapshot)
@@ -2141,9 +2150,22 @@ impl World {
             return;
         }
         let count = batch.len();
+        let shared_snapshot = batch
+            .iter()
+            .any(|job| job.needs_snapshot)
+            .then(|| self.behavior_world_snapshot(batch));
         let jobs: Vec<Box<dyn FnOnce() -> BgLocalJobResult + Send + 'static>> = batch
             .drain(..)
-            .map(|job| Box::new(move || job.run()) as Box<dyn FnOnce() -> BgLocalJobResult + Send>)
+            .map(|job| {
+                let snapshot = job.needs_snapshot.then(|| {
+                    std::sync::Arc::clone(
+                        shared_snapshot
+                            .as_ref()
+                            .expect("snapshot создан для read-only batch"),
+                    )
+                });
+                Box::new(move || job.run(snapshot)) as Box<dyn FnOnce() -> BgLocalJobResult + Send>
+            })
             .collect();
         self.behavior_parallel_batches = self.behavior_parallel_batches.saturating_add(1);
         self.behavior_parallel_jobs = self.behavior_parallel_jobs.saturating_add(count);
