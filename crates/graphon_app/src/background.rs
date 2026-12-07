@@ -536,7 +536,7 @@ mod tests {
     #[test]
     fn batch_results_preserve_submission_order() {
         let executor = BatchExecutor::new(4);
-        let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0..32)
+        let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0usize..32)
             .map(|i| {
                 Box::new(move || {
                     if i % 3 == 0 {
