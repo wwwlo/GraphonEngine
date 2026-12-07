@@ -544,3 +544,10 @@ sample, B residual variance, A valid sample count), dither coverage tile
 budget. The output is not fed back into camera history; the final HDR
 continues to use its separately filtered color. Shader Graph consumers are
 part of stage 8.
+
+Directional SH L1 now has an adaptive 1–5 pass variant using signed
+coefficients and shared geometry/variance weights. It classifies 8x8 tiles
+from the unfiltered temporal SH and re-estimates local variance at each
+iteration, preserving sample count and confidence. The spatial result
+never overwrites the SH history or current trace. The legacy 3x3 remains
+available when camera reconstruction is disabled.

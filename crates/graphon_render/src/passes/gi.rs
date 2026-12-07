@@ -64,8 +64,13 @@ pub fn run_trace(ctx: &mut FrameContext) {
             ctx.note_pass("gi SH history copy");
             temporal.commit_history(ctx.encoder, sh);
             if ctx.snapshot.directional_gi.spatial {
-                let stamp = ctx.gpu_stamp("gi SH spatial");
-                temporal.spatial.resolve(ctx.encoder, sh, stamp);
+                if let Some(filter) = rt.signal_filters.as_ref().and_then(|f| f.sh.as_ref()) {
+                    ctx.note_pass("SH GI variance-guided atrous");
+                    filter.run(ctx.encoder,sh);
+                } else {
+                    let stamp = ctx.gpu_stamp("gi SH spatial");
+                    temporal.spatial.resolve(ctx.encoder, sh, stamp);
+                }
             }
             // Filtered already contains the temporal output when spatial is disabled.
         }

@@ -55,6 +55,7 @@ pub(crate) mod dither_camera;
 mod dither_spatial;
 pub(crate) mod fog_spatial;
 pub(crate) mod signal_spatial;
+pub(crate) mod sh_adaptive;
 mod ensure;
 mod frame_init;
 mod frame_types;

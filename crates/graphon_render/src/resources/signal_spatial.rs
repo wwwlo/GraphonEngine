@@ -173,7 +173,8 @@ pub(crate) struct SignalFilters {
     pub(crate) gi: Option<SignalSpatial>,
     pub(crate) ssr: [Option<SignalSpatial>;2],
     pub(crate) fog: Option<super::fog_spatial::FogSpatial>,
-    key: (ShadowDenoiserSettings,bool,bool,bool,(u32,u32,u32)),
+    pub(crate) sh: Option<super::sh_adaptive::ShAdaptive>,
+    key: (ShadowDenoiserSettings,bool,bool,bool,(u32,u32,u32),bool),
 }
 
 impl SignalFilters {
@@ -184,15 +185,16 @@ impl SignalFilters {
         }
         // The adapter is opt-in with camera reconstruction. Stage-specific
         // switches still control whether the producers execute.
-        let key=(settings,snapshot.fog_enabled,snapshot.gi_enabled,snapshot.ssr_enabled,resources.fog_grid);
+        let key=(settings,snapshot.fog_enabled,snapshot.gi_enabled,snapshot.ssr_enabled,resources.fog_grid,resources.rt.directional_sh().is_some());
         if resources.rt.signal_filters.as_ref().is_some_and(|s|s.key==key){return;}
         let rt=&resources.rt;
         let ao=Some(SignalSpatial::new(device,resources,&rt.ao_raw,&rt.ssao,rt.size,AO,settings));
-        let gi=key.2.then(||SignalSpatial::new(device,resources,&rt.gi,&rt.gi,
+        let gi=(key.2&&!key.5).then(||SignalSpatial::new(device,resources,&rt.gi,&rt.gi,
             (rt.gi_tex.width(),rt.gi_tex.height()),GI,settings));
         let ssr=std::array::from_fn(|i|key.3.then(||SignalSpatial::new(device,resources,
             resources.ssr_acc_delta_out_view(i as u32),resources.ssr_acc_out_view(i as u32),rt.size,SSR,settings)));
         let fog=key.1.then(||super::fog_spatial::FogSpatial::new(device,resources,settings));
-        resources.rt.signal_filters=Some(Self{ao,gi,ssr,fog,key});
+        let sh=rt.directional_sh().filter(|sh|sh.temporal().is_some()).map(|sh|super::sh_adaptive::ShAdaptive::new(device,sh,settings));
+        resources.rt.signal_filters=Some(Self{ao,gi,ssr,fog,sh,key});
     }
 }
