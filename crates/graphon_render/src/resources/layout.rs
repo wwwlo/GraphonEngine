@@ -72,7 +72,7 @@ pub const INSTANCE_RECORD_SIZE: u64 = 336;
 /// Биндинг списка использует динамическое смещение
 /// (min_storage_buffer_offset_alignment). Шейдер вычисляет те же базы из
 /// mesh_count заголовка — расхождение формул недопустимо.
-// Header: mesh count, live instances, per-slot capacity, reserved.
+// Header: mesh count, live instances, global capacity, phase region word offset.
 pub const CULL_ARGS_BASE: u64 = 4;
 pub const CULL_ARGS_STRIDE: u64 = 8;
 /// Слотов LOD-уровней на меш в раскладке cull-буфера (49d) — зеркалит
@@ -104,17 +104,9 @@ pub const INITIAL_TEXTURE_LAYERS: u32 = 16;
 pub fn cull_args_words(mesh_count: u64) -> u64 {
     mesh_count * CULL_LOD_MAX * CULL_ARGS_STRIDE
 }
-/// Слов в списках одной трети: n × LOD_MAX × MAX_INSTANCES.
-pub fn cull_list_words(mesh_count: u64) -> u64 {
-    mesh_count * CULL_LOD_MAX * MAX_INSTANCES as u64
-}
 /// Слово-смещение аргументов (меш m, уровень l) внутри одной трети.
 pub fn cull_args_slot(m: u64, l: u64) -> u64 {
     (m * CULL_LOD_MAX + l) * CULL_ARGS_STRIDE
-}
-/// Слово-смещение списка (меш m, уровень l) внутри одной трети.
-pub fn cull_list_slot(m: u64, l: u64) -> u64 {
-    (m * CULL_LOD_MAX + l) * MAX_INSTANCES as u64
 }
 /// Аргументы forward-пасса прозрачных (n × LOD_MAX × 8 слов) сразу за opaque.
 pub fn cull_trans_args_base(mesh_count: u64) -> u64 {
@@ -130,19 +122,39 @@ pub fn cull_list_base(mesh_count: u64) -> u64 {
     (cull_forward_args_base(mesh_count) + cull_args_words(mesh_count))
         .next_multiple_of(UNIFORM_SLOT_BYTES / 4)
 }
-/// Списки прозрачных — после opaque-списков (n × LOD_MAX × MAX_INSTANCES).
-pub fn cull_trans_list_base(mesh_count: u64) -> u64 {
-    cull_list_base(mesh_count) + cull_list_words(mesh_count)
+/// Upper bound for all three regions together. Each live instance belongs
+/// to at most one bucket; only nonempty buckets consume alignment padding.
+pub fn cull_compact_words(mesh_count: u64) -> u64 {
+    let count = MAX_INSTANCES as u64;
+    let buckets = (mesh_count * CULL_LOD_MAX * 3).min(count);
+    (count + buckets * (UNIFORM_SLOT_BYTES / 4 - 1)).next_multiple_of(UNIFORM_SLOT_BYTES / 4)
 }
-/// Списки непрозрачного forward — после trans-списков (те же формулы).
-pub fn cull_forward_list_base(mesh_count: u64) -> u64 {
-    cull_trans_list_base(mesh_count) + cull_list_words(mesh_count)
+
+/// Reserve one aligned range per populated bucket; empty draws share a
+/// harmless zero-count offset. Offsets are words, counts are instances.
+pub fn cull_compact_ranges(mesh_count: u64, counts: &[u32]) -> Vec<u32> {
+    assert_eq!(counts.len() as u64, mesh_count * CULL_LOD_MAX * 3);
+    assert!(counts.iter().map(|&n| u64::from(n)).sum::<u64>() <= MAX_INSTANCES as u64);
+    let base = cull_list_base(mesh_count);
+    let mut next = base;
+    let offsets = counts
+        .iter()
+        .map(|&count| {
+            if count == 0 {
+                return base as u32;
+            }
+            let offset = next;
+            next += u64::from(count).next_multiple_of(UNIFORM_SLOT_BYTES / 4);
+            offset as u32
+        })
+        .collect();
+    assert!(next <= cull_graph_words_base(mesh_count));
+    offsets
 }
-/// Шейдер-графы (SG2): база региона CPU-списков граф-инстансов (в словах).
-/// Слоты по GRAPH_SLOT_ENTRIES записей, выравнивание 1024 Б — годится для
-/// динамических offset'ов биндинга cull.
+
+/// CPU graph/section lists are kept independent of the compact GPU ranges.
 pub fn cull_graph_words_base(mesh_count: u64) -> u64 {
-    cull_forward_list_base(mesh_count) + cull_list_words(mesh_count)
+    cull_list_base(mesh_count) + cull_compact_words(mesh_count)
 }
 /// Максимум дро-бакетов (вариант × меш × значения параметров) граф-
 /// инстансов за кадр. SG8: бакет ключуется и значениями параметров
@@ -265,11 +277,18 @@ pub fn cull_material_pass_words_base(mesh_count: u64) -> u64 {
 pub fn cull_material_pass_slot_bytes(mesh_count: u64, slot: usize) -> u32 {
     ((cull_material_pass_words_base(mesh_count) + slot as u64 * GRAPH_SLOT_ENTRIES) * 4) as u32
 }
-/// Аргументы (opaque+trans) + списки ×2 + граф-регион + теневой граф-регион +
-/// MaterialPass-регион.
+/// Phase header: early, candidates, late, outside, dispatch x/y/z, epoch.
+pub const CULL_PHASE_HEADER_WORDS: u64 = 8;
+/// Dense arrays: early indices, candidates, current state, previous state,
+/// late indices. Final visible is the early list until late recovery exists.
+pub const CULL_PHASE_ARRAYS: u64 = 5;
+pub fn cull_phase_words_base(mesh_count: u64) -> u64 {
+    cull_material_pass_words_base(mesh_count) + MAX_MATERIAL_PASS_DRAWS as u64 * GRAPH_SLOT_ENTRIES
+}
 pub fn cull_buffer_size(mesh_count: u64) -> u64 {
-    (cull_material_pass_words_base(mesh_count)
-        + MAX_MATERIAL_PASS_DRAWS as u64 * GRAPH_SLOT_ENTRIES)
+    (cull_phase_words_base(mesh_count)
+        + CULL_PHASE_HEADER_WORDS
+        + CULL_PHASE_ARRAYS * MAX_INSTANCES as u64)
         * 4
 }
 /// Слов в буфере до конца аргументов: заголовок + аргументы всех трёх

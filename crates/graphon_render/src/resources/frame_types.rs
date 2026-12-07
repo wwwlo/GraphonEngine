@@ -800,6 +800,7 @@ pub struct FrameResources {
     /// Число мешей ТЕКУЩЕГО кадра — базы раскладки cull-буфера считаются от
     /// него (шейдер берёт то же значение из заголовка буфера).
     pub(crate) frame_mesh_count: u64,
+    pub(crate) frame_cull_offsets: Vec<u32>,
     /// Теневая таблица слотов кадра: префикс section_base по мешам + итог.
     pub(crate) frame_shadow_slots: Vec<u32>,
     pub(crate) frame_shadow_total: u64,

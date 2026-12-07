@@ -26,10 +26,10 @@ impl FrameResources {
     /// Группа одна на все меши (регион выбирает offset).
     /// Группа геометрии + динамический offset списка (меш, уровень) (49d).
     pub fn geometry(&self, mesh_index: usize, lod: usize) -> (&BindGroup, u32) {
-        let offset = (cull_list_base(self.frame_mesh_count)
-            + cull_list_slot(mesh_index as u64, lod as u64))
-            * 4;
-        (&self.geometry_group, offset as u32)
+        (
+            &self.geometry_group,
+            self.cull_geometry_offset(mesh_index, lod, CullRegion::Opaque),
+        )
     }
 
     /// SG-вариант geometry-группы (SG8): draw'ы surface-вариантов.
@@ -237,17 +237,28 @@ impl FrameResources {
 
     /// Список прозрачных (меш, уровень): динамический offset биндинга (байты).
     pub fn trans_geometry_offset(&self, mesh_index: usize, lod: usize) -> u32 {
-        ((cull_trans_list_base(self.frame_mesh_count)
-            + cull_list_slot(mesh_index as u64, lod as u64))
-            * 4) as u32
+        self.cull_geometry_offset(mesh_index, lod, CullRegion::Transparent)
     }
 
     /// Список непрозрачного forward (меш, уровень): динамический offset
     /// биндинга (байты) — pass forward_lit и masked-заливка gbuffer.
     pub fn forward_geometry_offset(&self, mesh_index: usize, lod: usize) -> u32 {
-        ((cull_forward_list_base(self.frame_mesh_count)
-            + cull_list_slot(mesh_index as u64, lod as u64))
-            * 4) as u32
+        self.cull_geometry_offset(mesh_index, lod, CullRegion::Forward)
+    }
+
+    fn cull_geometry_offset(&self, mesh: usize, lod: usize, region: CullRegion) -> u32 {
+        let slot = (self.indirect_args_offset(mesh, lod, region) / 4 - CULL_ARGS_BASE)
+            / CULL_ARGS_STRIDE;
+        self.frame_cull_offsets
+            .get(slot as usize)
+            .copied()
+            .unwrap_or(cull_list_base(self.frame_mesh_count) as u32)
+            * 4
+    }
+
+    /// Byte offset of GPU-generated late dispatch (x,y,z).
+    pub fn late_cull_dispatch_offset(&self) -> u64 {
+        (cull_phase_words_base(self.frame_mesh_count) + 4) * 4
     }
 
     /// Группа forward-пасса стекла.

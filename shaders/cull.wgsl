@@ -19,20 +19,10 @@
 // объектами). Теневые кастеры отсевом не тронуты (окклюзированный в камере
 // кастер всё ещё может бросать видимую тень).
 //
-// Раскладка cull-буфера в словах u32 — ДИНАМИЧЕСКАЯ, от числа мешей
-// (зеркалит resources.rs; кап снят, слово 0 — заголовок с mesh_count):
-//   [0..2]   заголовок: [0] mesh_count, [1] живое число инстансов кадра, [2] ёмкость списка
-//            (шейдер считает базы отсюда; инстансы сверх счётчика — протухшие
-//            записи прошлого кадра, их пропускать)
-//   [4..4+3*n*LOD_MAX*8]  indirect-аргументы: opaque, затем прозрачные,
-//            затем непрозрачный forward, по 8 слов на слот (меш, уровень):
-//            {indexCount, instanceCount, firstIndex, baseVertex,
-//            firstInstance, паддинг×3}
-//   [далее]  списки видимых с базы list_base (конец аргументов, поднят до
-//            кратного 64 слов — 256 Б, динамические offset'ы), слот (меш m,
-//            уровень l) с базы list_base + (m*LOD_MAX+l)*MAX_INSTANCES
-//   [trans_list_base]  списки прозрачных — те же формулы от тех же n
-//   [fwd_list_base]  списки непрозрачного forward — за trans-списками
+// Header: mesh count, live count, instance capacity, phase-region offset.
+// Indirect records are 8 words: standard five draw words, list base word,
+// list capacity, reserved. CPU reserves aligned ranges from actual membership.
+// GPU compacts early and candidate indices into dense phase arrays.
 
 #import "common.wgsl"
 #import "objects.wgsl"
@@ -49,7 +39,7 @@ struct OcclParams {
 @group(1) @binding(2) var<uniform> occl_params: OcclParams;
 // Отдельная MAX-пирамида непрозрачной глубины кадра N−1.
 @group(1) @binding(3) var hi_z: texture_2d<f32>;
-// Гистерезис: 2 слова на инстанс — [id объекта, счётчик кадров в окклюзии].
+// Persistent history: object hash, hysteresis, last visibility, frame epoch.
 @group(1) @binding(4) var<storage, read_write> occl_counters: array<atomic<u32>>;
 // Статистика: [0] = число отсечённых окклюзией (readback; CPU обнуляет).
 @group(1) @binding(5) var<storage, read_write> occl_stats: array<atomic<u32>>;
@@ -59,7 +49,6 @@ struct OcclParams {
 
 const ARGS_BASE: u32 = 4u;
 const ARGS_STRIDE: u32 = 8u;
-const LIST_ALIGN: u32 = 64u; // 256 Б — шаг динамических offset'ов
 // Слотов LOD-уровней на меш (49d) — зеркалит CULL_LOD_MAX в resources.rs.
 const LOD_MAX: u32 = 4u;
 
@@ -140,7 +129,7 @@ fn occlusion_culled(center: vec3f, radius: f32) -> bool {
 // (occluded_now && накоплено ≥ порога).
 fn occlusion_hysteresis(i: u32, occluded_now: bool) -> bool {
     let id = bitcast<u32>(instances[i].params4.w);
-    let base = i * 2u;
+    let base = i * 4u;
     if (atomicLoad(&occl_counters[base]) != id) {
         atomicStore(&occl_counters[base], id);
         atomicStore(&occl_counters[base + 1u], 0u);
@@ -157,21 +146,66 @@ fn occlusion_hysteresis(i: u32, occluded_now: bool) -> bool {
 // остановки начинается с нуля.
 fn occlusion_reset(i: u32) {
     let id = bitcast<u32>(instances[i].params4.w);
-    let base = i * 2u;
+    let base = i * 4u;
     if (atomicLoad(&occl_counters[base]) != id) {
         atomicStore(&occl_counters[base], id);
     }
     atomicStore(&occl_counters[base + 1u], 0u);
 }
 
+// Visibility: 0 unknown, 1 early, 2 candidate, 3 frustum/invalid.
+const PHASE_HEADER: u32 = 8u;
+const EARLY_VISIBLE: u32 = 1u;
+const OCCLUSION_CANDIDATE: u32 = 2u;
+const OUTSIDE: u32 = 3u;
+
+fn begin_visibility(i: u32, phase: u32, capacity: u32) {
+    let base = i * 4u;
+    let id = bitcast<u32>(instances[i].params4.w);
+    let epoch = atomicLoad(&cull[phase + 7u]);
+    var previous = 0u;
+    if (occl_params.settings.x > 0.5 &&
+        atomicLoad(&occl_counters[base]) == id &&
+        atomicLoad(&occl_counters[base + 3u]) + 1u == epoch) {
+        previous = atomicLoad(&occl_counters[base + 2u]);
+    } else {
+        atomicStore(&occl_counters[base], id);
+        atomicStore(&occl_counters[base + 1u], 0u);
+    }
+    atomicStore(&cull[phase + PHASE_HEADER + 3u * capacity + i], previous);
+    atomicStore(&occl_counters[base + 3u], epoch);
+}
+
+fn record_visibility(i: u32, phase: u32, capacity: u32, state: u32) {
+    atomicStore(&cull[phase + PHASE_HEADER + 2u * capacity + i], state);
+    atomicStore(&occl_counters[i * 4u + 2u], state);
+    if (state == EARLY_VISIBLE) {
+        let slot = atomicAdd(&cull[phase], 1u);
+        if (slot < capacity) {
+            atomicStore(&cull[phase + PHASE_HEADER + slot], i);
+        }
+    } else if (state == OCCLUSION_CANDIDATE) {
+        let slot = atomicAdd(&cull[phase + 1u], 1u);
+        if (slot < capacity) {
+            atomicStore(&cull[phase + PHASE_HEADER + capacity + slot], i);
+            atomicMax(&cull[phase + 4u], slot / 64u + 1u);
+        }
+    } else {
+        atomicAdd(&cull[phase + 3u], 1u);
+    }
+}
+
 @compute @workgroup_size(64)
-fn cs_cull(@builtin(global_invocation_id) gid: vec3u) {
+fn cs_cull_early(@builtin(global_invocation_id) gid: vec3u) {
     let i = gid.x;
     // Живое число инстансов из заголовка: буфер всегда на полный пул
     // (arrayLength = 4096), записи сверх счётчика — мусор прошлых кадров.
-    if (i >= atomicLoad(&cull[1])) {
+    let capacity = atomicLoad(&cull[2]);
+    let phase = atomicLoad(&cull[3]);
+    if (i >= min(atomicLoad(&cull[1]), capacity)) {
         return;
     }
+    begin_visibility(i, phase, capacity);
     let bounds = instances[i].bounds;
     let center = bounds.xyz;
     let radius = bounds.w;
@@ -191,6 +225,8 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3u) {
     planes[5] = row(m, 3) - row(m, 2);
     for (var p = 0; p < 6; p++) {
         if (dot(planes[p].xyz, center) + planes[p].w < -radius * length(planes[p].xyz)) {
+            occlusion_reset(i);
+            record_visibility(i, phase, capacity, OUTSIDE);
             return; // сфера целиком вне плоскости
         }
     }
@@ -202,6 +238,8 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3u) {
     let mesh_count = atomicLoad(&cull[0]);
     let mesh = u32(instances[i].info.x);
     if (mesh >= mesh_count) {
+        occlusion_reset(i);
+        record_visibility(i, phase, capacity, OUTSIDE);
         return; // инстанс ссылается на меш вне библиотеки кадра
     }
     let transparent = instances[i].info.z > 0.5;
@@ -228,6 +266,8 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3u) {
         occlusion_reset(i);
     }
 
+    record_visibility(i, phase, capacity, select(EARLY_VISIBLE, OCCLUSION_CANDIDATE, occluded));
+
     // Шейдер-граф (SG2/SG3), секции (41c) и pass-only материал
     // (base_pass=false): стандартные indirect-списки их не рисуют. Первые
     // два случая рисуются CPU-бакетами в хвосте буфера; pass-only инстанс
@@ -242,33 +282,31 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
 
-    let list_capacity = atomicLoad(&cull[2]);
-    if (list_capacity == 0u) { return; }
     let trans_args = ARGS_BASE + mesh_count * LOD_MAX * ARGS_STRIDE;
     let fwd_args = trans_args + mesh_count * LOD_MAX * ARGS_STRIDE;
-    let list_base = (fwd_args + mesh_count * LOD_MAX * ARGS_STRIDE + LIST_ALIGN - 1u)
-        & ~(LIST_ALIGN - 1u);
-    let trans_list = list_base + mesh_count * LOD_MAX * list_capacity;
-    let fwd_list = trans_list + mesh_count * LOD_MAX * list_capacity;
-    // Уровень детализации инстанса (49d): CPU посчитал по экранному размеру
-    // и положил в params4.y; кламп к капу — защита от мусора записи.
     let lod = min(u32(instances[i].params4.y + 0.5), LOD_MAX - 1u);
     let slot_idx = mesh * LOD_MAX + lod;
-    // Сам instanceCount indirect-аргумента — счётчик компакции: атомарное
-    // добавление даёт и слот в списке, и финальное число инстансов.
     var args_base = ARGS_BASE;
-    var list = list_base;
     if (transparent) {
         args_base = trans_args;
-        list = trans_list;
     } else if (forward) {
         args_base = fwd_args;
-        list = fwd_list;
     }
-    let slot = atomicAdd(&cull[args_base + slot_idx * ARGS_STRIDE + 1u], 1u);
-    if (slot < list_capacity) {
-        atomicStore(&cull[list + slot_idx * list_capacity + slot], i);
-    } else {
-        atomicSub(&cull[args_base + slot_idx * ARGS_STRIDE + 1u], 1u);
+    let at = args_base + slot_idx * ARGS_STRIDE;
+    let list = atomicLoad(&cull[at + 5u]);
+    let list_capacity = atomicLoad(&cull[at + 6u]);
+    // The CPU membership count is an upper bound; CAS prevents an
+    // out-of-range indirect count even if metadata is corrupted.
+    loop {
+        let count = atomicLoad(&cull[at + 1u]);
+        if (count >= list_capacity) {
+            atomicAdd(&occl_stats[1], 1u);
+            break;
+        }
+        let result = atomicCompareExchangeWeak(&cull[at + 1u], count, count + 1u);
+        if (result.exchanged) {
+            atomicStore(&cull[list + count], i);
+            break;
+        }
     }
 }

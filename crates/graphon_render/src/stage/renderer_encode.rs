@@ -516,6 +516,37 @@ impl Renderer {
         // arrayLength (буфер всегда на полный пул, хвост — протухшие записи).
         args[1] = snapshot.instances.len().min(MAX_INSTANCES) as u32;
         args[2] = MAX_INSTANCES as u32;
+        args[3] = resources::cull_phase_words_base(mesh_count as u64) as u32;
+        // Only reserve capacity for actual membership, independent of visibility.
+        // Match Object.params2.z, info.z, params6.x and params4.y in WGSL.
+        let slots = mesh_count * resources::CULL_LOD_MAX as usize;
+        let mut counts = vec![0u32; slots * 3];
+        for (i, instance) in snapshot.instances.iter().take(MAX_INSTANCES).enumerate() {
+            if instance.material.shader != 0 || instance.sectioned || !instance.material.base_pass {
+                continue;
+            }
+            let mesh = instance.mesh.0 as usize;
+            if mesh >= mesh_count {
+                continue;
+            }
+            let lod = self.frame_lods.get(i).map_or(0, |&(lod, _)| lod as usize)
+                .min(resources::CULL_LOD_MAX as usize - 1);
+            let region = if instance.transparent {
+                1
+            } else if instance.material.forward {
+                2
+            } else {
+                0
+            };
+            counts[region * slots + mesh * resources::CULL_LOD_MAX as usize + lod] += 1;
+        }
+        let offsets = resources::cull_compact_ranges(mesh_count as u64, &counts);
+        for (slot, (&offset, &capacity)) in offsets.iter().zip(&counts).enumerate() {
+            let at = CULL_ARGS_BASE as usize + slot * resources::CULL_ARGS_STRIDE as usize;
+            args[at + 5] = offset;
+            args[at + 6] = capacity;
+        }
+        self.resources.frame_cull_offsets = offsets;
         // Слоты (меш, уровень) (49d): indexCount уровня из геометрии;
         // уровни сверх lod_count — 0 (пассы не диспатчат, кулл не пишет).
         // firstIndex пишем вместе с count: слот рисует диапазон своего
@@ -552,6 +583,13 @@ impl Renderer {
             }
         }
         uploads.write_buffer(self.resources.cull_buffer(), 0, cluster_bytes(&args));
+        // Reset counts, including zero-work late dispatch; the GPU fills x.
+        let phase_header = [0u32, 0, 0, 0, 0, 1, 1, (self.frame_index as u32).wrapping_add(1)];
+        uploads.write_buffer(
+            self.resources.cull_buffer(),
+            resources::cull_phase_words_base(mesh_count as u64) * 4,
+            cluster_bytes(&phase_header),
+        );
 
         // Окклюзионный куллинг (Hi-Z): настройки узла «Мир» → uniform cs_cull
         // (x = вкл, y = порог кадров, z = глубинный запас, w = mip-сдвиг;

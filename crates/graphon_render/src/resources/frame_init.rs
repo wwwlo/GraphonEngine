@@ -1382,6 +1382,7 @@ impl FrameResources {
             shadow_sg_default_point_pipeline,
             shadow_sg_default_point_skinned_pipeline,
             frame_mesh_count: 0,
+            frame_cull_offsets: Vec::new(),
             frame_shadow_slots: Vec::new(),
             frame_shadow_total: 0,
             surface_variants: Vec::new(),
@@ -2532,7 +2533,7 @@ impl FrameResources {
         // объекта, протухший счётчик чужой объект не роняет.
         let occl_counters = device.create_buffer(&BufferDescriptor {
             label: Some("occlusion counters"),
-            size: MAX_INSTANCES as u64 * 2 * 4,
+            size: MAX_INSTANCES as u64 * 4 * 4,
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

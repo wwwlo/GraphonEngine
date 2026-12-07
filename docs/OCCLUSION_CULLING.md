@@ -15,3 +15,16 @@ decision: moving occluders, stochastic alpha and stale CPU graph-bucket
 readback are not solved until current-frame late recovery and bucket
 integration. The new hierarchy can be reused for the early-depth test.
 The previous MIN hierarchy is intentionally untouched.
+
+## Stages 3–4: compact ranges and early classification
+
+Standard opaque/transparent/forward slots reserve aligned ranges from actual
+frame membership, not MAX_INSTANCES per mesh/LOD. Argument padding stores
+range base and capacity. The GPU writes indirect counts and compacted indices.
+The phase tail has dense early and candidate lists, current/previous visibility,
+late-list storage and GPU-generated dispatch arguments. History is tagged with
+object hash and frame epoch. Empty frames reset all phase counts. Final draw
+lists are still the early lists: candidates are excluded as in the legacy
+single-phase mode until late recovery is integrated. Shader Graph and section
+CPU draws still consume legacy readback; classification is available for their
+future conversion. LOD and bucket capacity assignment remain CPU-side.

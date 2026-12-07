@@ -131,11 +131,11 @@ pub fn run(ctx: &mut FrameContext) {
         return;
     }
 
-    let stamp = ctx.gpu_stamp_compute("cull frustum");
+    let stamp = ctx.gpu_stamp_compute("cull early");
     let mut c = ctx
         .encoder
         .begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("cull frustum"),
+            label: Some("cull early"),
             timestamp_writes: stamp,
         });
     c.set_pipeline(&ctx.resources.cull_pipeline);

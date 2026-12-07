@@ -252,7 +252,7 @@ impl TracePipelines {
                 &[Some(&bgl_frame_compute), Some(&bgl_cull_compute)],
             )),
             module: &cull_shader,
-            entry_point: Some("cs_cull"),
+            entry_point: Some("cs_cull_early"),
             compilation_options: Default::default(),
             cache: None,
         });
