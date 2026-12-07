@@ -1,6 +1,6 @@
 //! Standalone (std-only) A/B microbenchmark for Behavior batch dispatch.
 //! Compile with: rustc --edition=2021 -O scripts/bench_behavior_batch.rs -o batch-bench
-//! Run: batch-bench old|chunk|shared|auto|steal [jobs] [workers] [work] [samples] [uniform|skewed]
+//! Run: batch-bench old|chunk|shared|auto|steal|typed [jobs] [workers] [work] [samples] [uniform|skewed]
 //!
 //! Measures run_batch wall-time only (job construction is outside the timer).
 //! Results are microbenchmark diagnostics, not representative frame-time wins.
@@ -169,7 +169,66 @@ fn jobs(count: usize, work: usize, skewed: bool) -> Vec<Job> {
         .collect()
 }
 
+fn work_index(i: usize, count: usize, work: usize, skewed: bool) -> u64 {
+    let mut value = (i as u64).wrapping_add(1);
+    let steps = if skewed && i < count / 16 {
+        work.saturating_mul(64)
+    } else {
+        work
+    };
+    for _ in 0..steps {
+        value = value
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+    }
+    std::hint::black_box(value)
+}
+
+fn run_typed(count: usize, workers: usize, work: usize, samples: usize, skewed: bool) {
+    let executor = BatchExecutor::with_scheduling(workers, BatchScheduling::Auto);
+    let mut jobs = Vec::with_capacity(count);
+    let mut output = Vec::with_capacity(count);
+    let mut timings = Vec::with_capacity(samples);
+    let mut checksum = 0u64;
+    for iteration in 0..(samples + 3) {
+        jobs.extend(0..count);
+        let started = Instant::now();
+        executor.run_jobs_into(&mut jobs, |i| work_index(i, count, work, skewed), &mut output);
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        assert!(jobs.is_empty());
+        assert_eq!(output.len(), count);
+        checksum = output
+            .iter()
+            .map(|r| *r.as_ref().expect("typed job failed"))
+            .fold(0u64, u64::wrapping_add);
+        if iteration >= 3 {
+            timings.push(ms);
+        }
+    }
+    timings.sort_by(f64::total_cmp);
+    let p50 = timings[timings.len() / 2];
+    let p95 = timings[(samples * 95).div_ceil(100) - 1];
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let mem = |key: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(key))
+            .map(str::trim)
+            .unwrap_or("unavailable")
+            .to_owned()
+    };
+    let workload = if skewed { "skewed" } else { "uniform" };
+    println!(
+        "mode=typed workload={workload} jobs={count} workers={workers} work={work} samples={samples} p50_ms={p50:.4} p95_ms={p95:.4} VmRSS={} VmHWM={} checksum={checksum}",
+        mem("VmRSS:"),
+        mem("VmHWM:")
+    );
+}
+
 fn run(mode: &str, count: usize, workers: usize, work: usize, samples: usize, skewed: bool) {
+    if mode == "typed" {
+        return run_typed(count, workers, work, samples, skewed);
+    }
     let legacy = (mode == "old" || mode == "chunk").then(|| LegacyExecutor::new(workers));
     let executor = match mode {
         "auto" => Some(BatchExecutor::with_scheduling(workers, BatchScheduling::Auto)),
