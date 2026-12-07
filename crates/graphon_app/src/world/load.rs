@@ -457,6 +457,15 @@ impl World {
             view_camera: None,
             playing: false,
             play_bg: Default::default(),
+            behavior_multithreading: std::env::var("GRAPHON_BEHAVIOR_MT")
+                .map(|v| !matches!(v.as_str(), "0" | "false" | "off"))
+                .unwrap_or(true),
+            behavior_executor: crate::background::BatchExecutor::new(
+                crate::background::default_behavior_worker_count(),
+            ),
+            behavior_parallel_jobs: 0,
+            behavior_parallel_batches: 0,
+            behavior_serial_jobs: 0,
             bg_grounded: std::collections::HashMap::new(),
             bg_ground_entity: std::collections::HashMap::new(),
             footsteps: super::footsteps::FootstepRuntime::default(),
@@ -561,9 +570,7 @@ impl World {
             nav_ready: Default::default(),
             nav_inflight: Default::default(),
             nav_executor: crate::background::BackgroundExecutor::new(
-                std::thread::available_parallelism()
-                    .map(|n| n.get().saturating_sub(1).clamp(1, 8))
-                    .unwrap_or(1),
+                crate::background::default_behavior_worker_count().min(2),
                 4096,
             ),
             nav_epoch: 1,
