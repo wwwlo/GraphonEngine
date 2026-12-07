@@ -558,6 +558,10 @@ impl BgPlan {
     pub fn worker_read_only(&self) -> bool {
         self.access.worker_read_only()
     }
+
+    pub fn worker_deferred_self_write(&self) -> bool {
+        self.access.worker_deferred_self_write()
+    }
 }
 
 impl Clone for BgPlan {
