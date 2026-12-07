@@ -1384,6 +1384,14 @@ mod tests {
     use glam::Vec3;
 
     #[test]
+    fn local_host_rejects_non_self_deferred_write() {
+        let mut host = BgLocalHost::new(7);
+        BgHost::translate(&mut host, 8, glam::Vec3::X);
+        assert_eq!(host.violation(), Some("translate-non-self"));
+        assert!(host.into_commands().is_empty());
+    }
+
+    #[test]
     fn zero_ttl_keeps_same_tick_claims_distinct() {
         let mut claims = Vec::new();
         let a = claim_slot_in(&mut claims, 2, 1.0, 0.0, 3.0, 7, Vec3::ZERO).unwrap();
