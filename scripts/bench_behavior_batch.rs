@@ -193,7 +193,7 @@ fn run_typed(count: usize, workers: usize, work: usize, samples: usize, skewed: 
     for iteration in 0..(samples + 3) {
         jobs.extend(0..count);
         let started = Instant::now();
-        executor.run_jobs_into(&mut jobs, |i| work_index(i, count, work, skewed), &mut output);
+        executor.run_jobs_into(&mut jobs, move |i| work_index(i, count, work, skewed), &mut output);
         let ms = started.elapsed().as_secs_f64() * 1000.0;
         assert!(jobs.is_empty());
         assert_eq!(output.len(), count);
