@@ -315,3 +315,25 @@ into one compute dispatch per iteration (same tile budget and kernel halo).
 Contact VGSF retains its independent sparse path. The earlier quality and
 performance table predates this change; rerun the GPU quality test before
 claiming a speedup or quality parity.
+
+Validation of 5258e10 on RTX 4070 Ti / Vulkan 581.80, 1280x720:
+WGSL parse, debug point_shadow_smoke build, VGSF quality and VGSF smoke
+passed; fmt check passed after 8cfa269. Smoke includes local/contact output,
+motion, light reset, nine debug views, odd resize and disable.
+
+| Mode | RMSE | SSIM | Edge MAE | Temporal RMS | Frame p50 ms | Frame p95 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Raw | 0.006950 | 0.995785 | 0.049046 | 0.009696 | 33.9965 | 56.1354 |
+| Dense | 0.002900 | 0.999118 | 0.024946 | 0.000208 | 35.7692 | 57.6350 |
+| Adaptive | 0.002568 | 0.999368 | 0.022338 | 0.000209 | 33.5124 | 38.1718 |
+
+Quality metrics match the earlier run to printed precision. Summed medians
+of the three atrous passes were 0.1192 ms dense and 0.1028 ms adaptive;
+adaptive classification was 0.0163 ms. This is a sum of pass medians,
+not the median of a summed per-frame measurement. Total spatial costs are
+nearly equal including classification. Frame timing was unusually high and
+variable compared with the earlier run; the within-run 6.3% median frame
+improvement is not evidence of a stable end-to-end speedup. Separate
+forward-node, alpha-hash, displacement, multi-light, CSM seam and native
+semaphore-wait tests remain open. Local logs: logs/vgsf_fused_quality.log
+and logs/vgsf_fused_smoke.log.
