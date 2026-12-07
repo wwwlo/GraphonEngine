@@ -48,6 +48,7 @@ const MOVE_CHAR_IN: &[BgPort] = &[
     data_in("высота шага", BgValue::F32(0.0)),
     data_in("прилипать к полу", BgValue::Bool(false)),
     data_in("дистанция прилипания", BgValue::F32(0.3)),
+    data_in("сила толкания, Н", BgValue::F32(0.0)),
 ];
 const MOVE_CHAR_OUT: &[BgPort] = &[
     EXEC_NEXT_PORT,
@@ -288,6 +289,7 @@ impl BgNodeDef for MoveCharacter {
             max_step_height: finite_or(cx.eval_in_f32(5), defaults.max_step_height).max(0.0),
             stick_to_floor: cx.eval_in_bool(6),
             stick_distance: finite_or(cx.eval_in_f32(7), defaults.stick_distance).max(0.0),
+            push_force: finite_or(cx.eval_in_f32(8), defaults.push_force).max(0.0),
         };
         // grounded помнит хост (character_grounded) — IsGrounded читает
         // оттуда; остальные результаты живут в payload этой ноды.
