@@ -736,6 +736,40 @@ fn main() {
     );
     println!("static temporal history >= 5 samples: {accumulated}");
 
+    // Zero-velocity history must be a pointwise temporal average, not a
+    // recursive horizontal/vertical translation on the quarter-res lattice.
+    // Compare the actual GPU output against the same-pixel recurrence on
+    // unclamped, converged interior samples. Use the actual effective count.
+    let old_history = read_history(&device, &queue, &renderer);
+    snap.time_s += 0.016;
+    draw(&mut renderer, &snap);
+    let new_history = read_history(&device, &queue, &renderer);
+    let (raw_tex, _, _) = renderer.readback_source(LABELS[0]).unwrap();
+    let raw = read_half(&device, &queue, &raw_tex);
+    let mut checked = 0;
+    let mut mismatched = 0;
+    for ((old, new), fresh) in old_history.iter().zip(&new_history).zip(&raw) {
+        // This subset excludes energy clamping, disocclusion and saturation.
+        if old[3] < 5.0 || old[3] > 30.0 || fresh[3] != 1.0
+            || (new[3] - old[3] - 1.0).abs() > 0.015
+        {
+            continue;
+        }
+        let luma = |v: &[f32; 4]| (0.2126*v[0] + 0.7152*v[1] + 0.0722*v[2]).max(0.0);
+        if luma(old) > (2.0*luma(fresh)).max(0.05) { continue; }
+        checked += 1;
+        if (0..3).any(|c| {
+            let expected = old[c] + (fresh[c] - old[c]) / new[3];
+            (new[c] - expected).abs() > 0.002 + 0.002 * expected.abs()
+        }) {
+            mismatched += 1;
+        }
+    }
+    assert!(checked > 200 && mismatched == 0,
+        "stationary SH history drift: {mismatched}/{checked} mismatches");
+    println!("stationary SH history lattice: {checked} pointwise GPU samples PASS");
+
+
     // A small orbit/pan with the same scene key must not clear SH history.
     let old_position = snap.camera.position;
     let delta = Vec3::new(0.18, 0.0, 0.0);
