@@ -272,8 +272,7 @@ mod tests {
             let mut square = 0.0;
             for rank in 0..256 {
                 let u = (rank as f64 + 0.5) / 256.0;
-                let pair = (u <= alpha) as u8 as f64 * 0.5
-                    + (1.0 - u <= alpha) as u8 as f64 * 0.5;
+                let pair = (u <= alpha) as u8 as f64 * 0.5 + (1.0 - u <= alpha) as u8 as f64 * 0.5;
                 sum += pair;
                 square += pair * pair;
             }
