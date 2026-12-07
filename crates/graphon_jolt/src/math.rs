@@ -118,9 +118,8 @@ impl Aabb {
         let center = rotation * self.center() + translation;
         let half = self.half_extents();
         let axes = Mat3::from_quat(rotation);
-        let extent = axes.x_axis.abs() * half.x
-            + axes.y_axis.abs() * half.y
-            + axes.z_axis.abs() * half.z;
+        let extent =
+            axes.x_axis.abs() * half.x + axes.y_axis.abs() * half.y + axes.z_axis.abs() * half.z;
         Self::new(center - extent, center + extent)
     }
 }
@@ -244,10 +243,7 @@ mod tests {
     fn aabb_rotated_bounds_enclose_all_eight_corners() {
         // Регрессия: третья ось должна использовать бит 4, а не бит 3.
         // Иначе наклонная коробка теряет углы из broad phase AABB.
-        let local = Aabb::new(
-            Vec3::new(-1.0, -2.0, -3.0),
-            Vec3::new(1.0, 2.0, 3.0),
-        );
+        let local = Aabb::new(Vec3::new(-1.0, -2.0, -3.0), Vec3::new(1.0, 2.0, 3.0));
         let offset = Vec3::new(4.0, -5.0, 2.0);
         let rotations = [
             Quat::from_rotation_x(0.7),
@@ -267,7 +263,7 @@ mod tests {
                         assert!(
                             (corner.cmpge(world.min - Vec3::splat(epsilon))
                                 & corner.cmple(world.max + Vec3::splat(epsilon)))
-                                .all(),
+                            .all(),
                             "rotated bounds missed corner {corner:?}: {world:?}",
                         );
                     }
@@ -280,18 +276,13 @@ mod tests {
 
     #[test]
     fn aabb_rotated_asymmetric_box_matches_abs_rotation_matrix() {
-        let local = Aabb::new(
-            Vec3::new(-1.0, -0.5, 0.3),
-            Vec3::new(2.0, 1.0, 4.0),
-        );
+        let local = Aabb::new(Vec3::new(-1.0, -0.5, 0.3), Vec3::new(2.0, 1.0, 4.0));
         let rotation = Quat::from_euler(glam::EulerRot::XYZ, 0.4, -0.7, 0.2);
         let offset = Vec3::new(2.0, 3.0, -1.0);
         let world = local.transformed(rotation, offset);
         let axes = Mat3::from_quat(rotation);
         let e = local.half_extents();
-        let expected = axes.x_axis.abs() * e.x
-            + axes.y_axis.abs() * e.y
-            + axes.z_axis.abs() * e.z;
+        let expected = axes.x_axis.abs() * e.x + axes.y_axis.abs() * e.y + axes.z_axis.abs() * e.z;
         let expected_center = rotation * local.center() + offset;
         assert!((world.center() - expected_center).length() < 1e-5);
         assert!((world.half_extents() - expected).length() < 1e-5);
