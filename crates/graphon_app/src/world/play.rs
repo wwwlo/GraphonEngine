@@ -2183,6 +2183,7 @@ impl World {
         if batch.is_empty() {
             return;
         }
+        let wall_started = std::time::Instant::now();
         let count = batch.len();
         let shared_snapshot = batch
             .iter()
@@ -2247,6 +2248,7 @@ impl World {
                 }
             }
         }
+        self.behavior_parallel_wall_ms += wall_started.elapsed().as_secs_f32() * 1000.0;
     }
 
     /// Общий проход графов одного расписания. Сущности и порядок исполнения
@@ -2481,7 +2483,9 @@ impl World {
                 trace: self.bg_trace,
                 debug: debug.as_ref(),
             };
+            let serial_started = std::time::Instant::now();
             crate::behavior_graph::tick(self, entity, &entry.plan, &mut entry.rt, &frame);
+            self.behavior_serial_wall_ms += serial_started.elapsed().as_secs_f32() * 1000.0;
             // Точка остановки сработала: ядро сохранило продолжение — мир
             // ставит паузу и строит закладку (снимок переменных + стек).
             if entry.rt.suspend.is_some() {
@@ -2743,6 +2747,8 @@ impl World {
         self.behavior_parallel_jobs = 0;
         self.behavior_parallel_batches = 0;
         self.behavior_serial_jobs = 0;
+        self.behavior_parallel_wall_ms = 0.0;
+        self.behavior_serial_wall_ms = 0.0;
         // Без physics fixed-шагов не будет. Не копим события Fixed-графов
         // бесконечно: следующий реальный fixed-тик получит свежую шину.
         if self.play_physics.is_none() {
