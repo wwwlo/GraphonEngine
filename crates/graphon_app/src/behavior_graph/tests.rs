@@ -2892,6 +2892,55 @@ fn behavior_physics_bridge_force_at_point_and_masked_raycast() {
     .is_none());
 }
 
+/// End-to-end: a physical force emitted by a PrePhysics .geb graph affects
+/// the SAME solver step, rather than being delayed until the next frame.
+#[test]
+fn behavior_prephysics_graph_applies_force_before_solver_step() {
+    use graphon_physics::{BodyKind, BodyParams, ColliderKind};
+
+    let (mut world, vehicle) = world_with_floor_and_character();
+    world.play_physics.as_mut().unwrap().add_body(
+        vehicle,
+        &BodyParams {
+            kind: BodyKind::Dynamic,
+            collider: ColliderKind::Box,
+            ..Default::default()
+        },
+        glam::Mat4::from_translation(glam::vec3(0.0, 3.0, 0.0)),
+    );
+    let mut graph = BehaviorGraph::new("pre-physics-force");
+    graph.nodes = vec![
+        raw(1, 0.0, 0.0, "on-pre-physics"),
+        raw(2, 220.0, 0.0, "physics-apply-force"),
+        raw_params(
+            3,
+            0.0,
+            160.0,
+            "constant-vec3",
+            &[("value", BgParamValue::Vec3([0.0, 180.0, 0.0]))],
+        ),
+    ];
+    graph.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+    let plan = graph.compile(&bg_registry()).expect("pre-physics graph compiles");
+    assert_eq!(plan.schedule, crate::behavior_graph::BgSchedule::FixedPre);
+    world.play_bg.push_back(crate::world::PlayBg {
+        entity: vehicle,
+        graph_uid: 0,
+        plan: std::sync::Arc::new(plan),
+        rt: BgRuntime::from_graph(&graph),
+        tick_accum: 0.0,
+        pending_events: Vec::new(),
+        skipped_frame: false,
+    });
+    let y_before = world.play_physics.as_ref().unwrap().body_position(vehicle).unwrap().y;
+    world.play_physics_step(1.0 / 60.0);
+    let phy = world.play_physics.as_ref().unwrap();
+    let (v, _) = phy.body_velocities(vehicle).unwrap();
+    let y_after = phy.body_position(vehicle).unwrap().y;
+    assert!(v.y > 0.0, "the PrePhysics force must act during this solver step");
+    assert!(y_after > y_before, "the vehicle must start rising on this step");
+}
+
 /// Regression: a pushing character transfers a horizontal impulse to a
 /// dynamic body; collision-only movement leaves its velocity unchanged.
 #[test]
