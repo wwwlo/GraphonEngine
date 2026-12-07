@@ -420,7 +420,7 @@ pub fn joint_chain(links: u32) -> PhysicsSystem {
     sys
 }
 
-/// 64 ragdolls (576 тел + статичный якорь), для отдельного
+/// 64 ragdolls (640 динамических тел + статичный якорь), для отдельного
 /// масштабного замера solver; слишком тяжела для обычного smoke suite.
 pub fn ragdoll_64() -> PhysicsSystem {
     ragdoll_row(64)
@@ -626,7 +626,7 @@ mod stress_tests {
     #[test]
     fn large_ragdoll_and_virtual_character_crowd_are_finite() {
         let mut ragdolls = ragdoll_64();
-        assert_eq!(ragdolls.body_count(), 64 * 9 + 1);
+        assert_eq!(ragdolls.body_count(), 64 * 10 + 1);
         for _ in 0..3 {
             ragdolls.step(DT);
         }
