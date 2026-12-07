@@ -311,6 +311,7 @@ impl FrameResources {
             env_spec,
             brdf_lut,
             blue_noise,
+            gi_stbn,
             fog_noise,
             fog_heightmap,
             planar_reflect,
@@ -577,6 +578,7 @@ impl FrameResources {
         brdf_lut: &TextureView,
         // Blue-noise тайл джиттера SSR (Этап 2 плана отражений).
         blue_noise: &TextureView,
+        gi_stbn: &TextureView,
         fog_noise: &TextureView,
         fog_heightmap: &TextureView,
         // Зеркальный кадр воды: debug-режим «Планарное зеркало» (composite
