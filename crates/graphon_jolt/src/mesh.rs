@@ -43,12 +43,19 @@ impl<'de> serde::Deserialize<'de> for TriMesh {
         let (vertices, triangles): (Vec<Vec3>, Vec<[u32; 3]>) =
             serde::Deserialize::deserialize(deserializer)?;
         if vertices.len() > 2_000_000 || triangles.len() > 4_000_000 {
-            return Err(serde::de::Error::custom("snapshot mesh exceeds vertex/triangle limit"));
+            return Err(serde::de::Error::custom(
+                "snapshot mesh exceeds vertex/triangle limit",
+            ));
         }
         if vertices.iter().any(|v| !v.is_finite())
-            || triangles.iter().flatten().any(|&i| i as usize >= vertices.len())
+            || triangles
+                .iter()
+                .flatten()
+                .any(|&i| i as usize >= vertices.len())
         {
-            return Err(serde::de::Error::custom("snapshot mesh has nonfinite vertices or invalid indices"));
+            return Err(serde::de::Error::custom(
+                "snapshot mesh has nonfinite vertices or invalid indices",
+            ));
         }
         Ok(Self::new(vertices, triangles))
     }

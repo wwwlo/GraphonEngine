@@ -4,7 +4,9 @@ use super::*;
 #[test]
 fn gpsn_core_snapshot_bytes_restore_joints_and_contact_cache() {
     let mut world = crate::scenes::joint_chain(8);
-    for _ in 0..15 { world.step(crate::scenes::DT); }
+    for _ in 0..15 {
+        world.step(crate::scenes::DT);
+    }
     let bytes = world.snapshot().to_bytes().expect("serialize GPSN");
     assert_eq!(&bytes[..4], b"GPSN");
     let parsed = PhysicsSnapshot::from_bytes(&bytes).expect("deserialize GPSN");

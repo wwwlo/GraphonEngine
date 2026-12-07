@@ -86,32 +86,40 @@ fn jolt_file_snapshot_roundtrip_restores_exact_trajectory() {
     let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
     world.add_body(1, &BodyParams::default(), floor(10.0));
     world.add_body(
-        2, &dyn_params(ColliderKind::Box),
+        2,
+        &dyn_params(ColliderKind::Box),
         Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
     );
     world.add_body(
-        3, &dyn_params(ColliderKind::Box),
+        3,
+        &dyn_params(ColliderKind::Box),
         Mat4::from_translation(Vec3::new(0.6, 4.0, 0.0)),
     );
     world.add_body_mesh(
-        4, &BodyParams::default(),
+        4,
+        &BodyParams::default(),
         Mat4::from_translation(Vec3::new(-3.0, 0.0, 0.0)),
-        &[
-            [-1.0, 0.0, -1.0], [1.0, 0.0, -1.0], [0.0, 0.0, 1.0],
-        ],
+        &[[-1.0, 0.0, -1.0], [1.0, 0.0, -1.0], [0.0, 0.0, 1.0]],
         &[[0, 1, 2]],
     );
-    for _ in 0..18 { world.step(DT); }
+    for _ in 0..18 {
+        world.step(DT);
+    }
     let bytes = world.snapshot().to_bytes().expect("serialize GPSA");
     assert_eq!(&bytes[..4], b"GPSA");
-    let parsed = crate::jolt_world::PhysicsWorldSnapshot::from_bytes(&bytes)
-        .expect("deserialize GPSA");
+    let parsed =
+        crate::jolt_world::PhysicsWorldSnapshot::from_bytes(&bytes).expect("deserialize GPSA");
     let mut restored = PhysicsWorldJolt::new(Vec3::ZERO);
     restored.restore_snapshot(&parsed);
-    assert_eq!(restored.state_hash(), world.state_hash(), "serialized core hash");
+    assert_eq!(
+        restored.state_hash(),
+        world.state_hash(),
+        "serialized core hash"
+    );
 
     let filename = std::env::temp_dir().join(format!(
-        "graphon_physics_snapshot_{}.gpsa", std::process::id(),
+        "graphon_physics_snapshot_{}.gpsa",
+        std::process::id(),
     ));
     world.save_snapshot_to_file(&filename).expect("save file");
     let mut from_file = PhysicsWorldJolt::new(Vec3::ZERO);
@@ -125,8 +133,16 @@ fn jolt_file_snapshot_roundtrip_restores_exact_trajectory() {
         restored.step(DT);
         from_file.step(DT);
         let expected = world.state_hash();
-        assert_eq!(restored.state_hash(), expected, "buffer restore frame {frame}");
-        assert_eq!(from_file.state_hash(), expected, "file restore frame {frame}");
+        assert_eq!(
+            restored.state_hash(),
+            expected,
+            "buffer restore frame {frame}"
+        );
+        assert_eq!(
+            from_file.state_hash(),
+            expected,
+            "file restore frame {frame}"
+        );
     }
 
     let mut corrupted = bytes;

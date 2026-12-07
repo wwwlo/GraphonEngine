@@ -25,7 +25,9 @@ use crate::solver::{
 use crate::stats::StepStats;
 
 /// Идентификатор тела (стабильный индекс слота).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct BodyId(pub u32);
 
 /// Пара тел (индексы, a < b), давшая контакт в этом шаге.
@@ -151,8 +153,10 @@ impl PhysicsSnapshot {
         }
         let snap: PhysicsSnapshot = serde_json::from_slice(&bytes[8..])
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-        if snap.bodies.len() > 1_000_000 || snap.joints.len() > 4_000_000
-            || snap.manifolds.len() > 4_000_000 || snap.cache.len() > 4_000_000
+        if snap.bodies.len() > 1_000_000
+            || snap.joints.len() > 4_000_000
+            || snap.manifolds.len() > 4_000_000
+            || snap.cache.len() > 4_000_000
         {
             return Err(invalid("GPSN body/joint/contact count exceeds limit"));
         }
@@ -167,12 +171,16 @@ impl PhysicsSnapshot {
             }
         }
         if snap.free.iter().any(|&i| i as usize >= snap.bodies.len())
-            || snap.joints.iter().any(|j| j.body_a as usize >= snap.bodies.len()
-                || j.body_b as usize >= snap.bodies.len())
-            || snap.manifolds.iter().any(|m| m.body_a as usize >= snap.bodies.len()
-                || m.body_b as usize >= snap.bodies.len())
-            || snap.cache.keys().any(|&(a, b)| a as usize >= snap.bodies.len()
-                || b as usize >= snap.bodies.len())
+            || snap.joints.iter().any(|j| {
+                j.body_a as usize >= snap.bodies.len() || j.body_b as usize >= snap.bodies.len()
+            })
+            || snap.manifolds.iter().any(|m| {
+                m.body_a as usize >= snap.bodies.len() || m.body_b as usize >= snap.bodies.len()
+            })
+            || snap
+                .cache
+                .keys()
+                .any(|&(a, b)| a as usize >= snap.bodies.len() || b as usize >= snap.bodies.len())
         {
             return Err(invalid("GPSN snapshot references invalid body index"));
         }

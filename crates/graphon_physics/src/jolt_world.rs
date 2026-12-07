@@ -79,11 +79,18 @@ impl PhysicsWorldSnapshot {
         let mut check = PhysicsSystem::new(Vec3::ZERO);
         check.restore_snapshot(&snapshot.core);
         if snapshot.ids.len() > 1_000_000
-            || snapshot.order.iter().any(|id| !snapshot.ids.contains_key(id))
-            || snapshot.scale_of.keys().any(|id| !snapshot.ids.contains_key(id))
-            || snapshot.ids.iter().any(|(&author_id, &body)| {
-                check.body(body).is_none_or(|b| b.user_id != author_id)
-            })
+            || snapshot
+                .order
+                .iter()
+                .any(|id| !snapshot.ids.contains_key(id))
+            || snapshot
+                .scale_of
+                .keys()
+                .any(|id| !snapshot.ids.contains_key(id))
+            || snapshot
+                .ids
+                .iter()
+                .any(|(&author_id, &body)| check.body(body).is_none_or(|b| b.user_id != author_id))
         {
             return Err(invalid("GPSA author ID mapping is inconsistent"));
         }
@@ -130,14 +137,13 @@ impl PhysicsWorldJolt {
         }
     }
 
-    pub fn save_snapshot_to_file(
-        &self, path: impl AsRef<std::path::Path>,
-    ) -> std::io::Result<()> {
+    pub fn save_snapshot_to_file(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
         std::fs::write(path, self.snapshot().to_bytes()?)
     }
 
     pub fn load_snapshot_from_file(
-        &mut self, path: impl AsRef<std::path::Path>,
+        &mut self,
+        path: impl AsRef<std::path::Path>,
     ) -> std::io::Result<()> {
         let data = std::fs::read(path)?;
         let snapshot = PhysicsWorldSnapshot::from_bytes(&data)?;
