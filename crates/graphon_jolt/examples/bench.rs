@@ -183,9 +183,15 @@ fn main() {
         measured.push(bench_parkour(threads));
         if stress {
             measured.push(bench_world("hull_stress", threads, scenes::hull_stress(64)));
-            measured.push(bench_world("compound_stress", threads, scenes::compound_stress(64)));
             measured.push(bench_world(
-                "dynamic_mesh_stress", threads, scenes::dynamic_mesh_stress(16),
+                "compound_stress",
+                threads,
+                scenes::compound_stress(64),
+            ));
+            measured.push(bench_world(
+                "dynamic_mesh_stress",
+                threads,
+                scenes::dynamic_mesh_stress(16),
             ));
             measured.push(bench_world("joint_chain", threads, scenes::joint_chain(64)));
             measured.push(bench_world("ragdoll_64", threads, scenes::ragdoll_64()));
