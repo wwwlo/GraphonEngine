@@ -1455,6 +1455,7 @@ impl World {
                 entity: p.entity,
                 name,
                 tick: p.rt.trace.tick,
+                perf: p.rt.perf,
                 fired: p.rt.trace.fired.clone(),
                 pin_values: p.rt.trace.pin_values.clone(),
                 events: p.rt.trace.events.iter().copied().collect(),
