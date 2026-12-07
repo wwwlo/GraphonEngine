@@ -136,6 +136,83 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
         .id_salt("settings_audio_section")
         .default_open(false)
         .show(ui, |ui| audio_output_ui(ui, session));
+    egui::CollapsingHeader::new("Behavior Runtime")
+        .id_salt("settings_behavior_runtime_section")
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.checkbox(
+                &mut world.behavior_multithreading,
+                "Многопоточное исполнение",
+            )
+            .on_hover_text(
+                "Параллельно исполняются только планы с доказанным LOCAL/Read-Only доступом; остальные автоматически остаются serial",
+            );
+
+            let mut worker_target = world.behavior_worker_threads;
+            ui.add_enabled_ui(!world.playing, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Worker threads:");
+                    egui::ComboBox::from_id_salt("behavior_worker_threads")
+                        .selected_text(if worker_target == 0 {
+                            format!("Auto ({})", world.behavior_worker_count())
+                        } else {
+                            worker_target.to_string()
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut worker_target, 0, "Auto");
+                            for count in [1usize, 2, 4, 8, 12, 16, 24, 32] {
+                                ui.selectable_value(
+                                    &mut worker_target,
+                                    count,
+                                    count.to_string(),
+                                );
+                            }
+                        });
+                });
+            });
+            if worker_target != world.behavior_worker_threads {
+                let _ = world.set_behavior_worker_threads(worker_target);
+            }
+            if world.playing {
+                ui.small("Число worker'ов меняется вне Play");
+            }
+
+            ui.add(
+                egui::Slider::new(&mut world.behavior_background_budget_ms, 0.5..=16.0)
+                    .step_by(0.5)
+                    .text("Background AI budget, ms"),
+            )
+            .on_hover_text(
+                "Целевой бюджет adaptive scheduler; текущие read-only batches сохраняют полную семантику и не пропускают тики",
+            );
+
+            ui.add_enabled_ui(!world.playing, |ui| {
+                ui.checkbox(
+                    &mut world.behavior_async_navigation,
+                    "Async Navigation (A*)",
+                );
+            });
+            ui.add(
+                egui::Slider::new(&mut world.nav_path_budget, 1..=64)
+                    .text("Nav requests / frame"),
+            );
+
+            ui.separator();
+            ui.small(format!(
+                "Workers: {} · parallel jobs: {} · batches: {} · serial jobs: {}",
+                world.behavior_worker_count(),
+                world.behavior_parallel_jobs,
+                world.behavior_parallel_batches,
+                world.behavior_serial_jobs
+            ));
+            ui.small(format!(
+                "Nav: queued {} · in-flight {} · dispatched this frame {}",
+                world.nav_queue.len(),
+                world.nav_inflight.len(),
+                world.nav_paths_processed
+            ));
+            ui.small("Deterministic barriers: включены");
+        });
     egui::CollapsingHeader::new("Вьюпорт")
         .id_salt("settings_viewport_section")
         .default_open(true)
@@ -419,6 +496,38 @@ mod tests {
                     && label.1.bottom() <= height,
                 "цвет навмеша обрезан при {width}x{height}: {:?}",
                 label.1
+            );
+        }
+    }
+
+    #[test]
+    fn behavior_runtime_section_visible_headless() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        session.settings_open = true;
+        let mut world = World::new();
+        run(&ctx, &mut world, &mut session, vec![]);
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_at(&f.places, "Behavior Runtime"),
+        );
+        for _ in 0..4 {
+            run(&ctx, &mut world, &mut session, vec![]);
+        }
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        for needle in [
+            "Многопоточное исполнение",
+            "Worker threads",
+            "Async Navigation",
+            "Nav requests",
+            "Deterministic barriers",
+        ] {
+            assert!(
+                f.places.iter().any(|(text, _)| text.contains(needle)),
+                "«{needle}» отсутствует в секции Behavior Runtime"
             );
         }
     }
