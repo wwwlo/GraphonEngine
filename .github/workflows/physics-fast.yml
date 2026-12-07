@@ -45,6 +45,8 @@ jobs:
           path: physics-baseline
       - name: Physics master Release benchmark on same host
         run: |
+          echo "Benchmark source: master $(git -C physics-baseline rev-parse --short HEAD)"
+          echo "Candidate source: $(git rev-parse --short HEAD)"
           cargo run --locked --release --manifest-path physics-baseline/Cargo.toml -p graphon_jolt --example bench -- --json > physics-master.jsonl
           cat physics-master.jsonl
       - name: Physics same-run performance regression gate
