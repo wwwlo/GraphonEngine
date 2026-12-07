@@ -73,6 +73,9 @@ pub enum BgNodeCategory {
 pub struct BgNodeAccess {
     pub reads_world: bool,
     pub writes_world: bool,
+    /// Все объявленные world-записи этого access-класса адресуют только
+    /// текущую сущность и могут быть отложены в command buffer.
+    pub writes_self: bool,
     pub publishes_events: bool,
     pub main_thread_only: bool,
     pub barrier: bool,
@@ -84,6 +87,7 @@ impl BgNodeAccess {
     pub const LOCAL: Self = Self {
         reads_world: false,
         writes_world: false,
+        writes_self: false,
         publishes_events: false,
         main_thread_only: false,
         barrier: false,
@@ -93,6 +97,13 @@ impl BgNodeAccess {
     /// Нода только читает immutable snapshot мира.
     pub const WORLD_READ: Self = Self {
         reads_world: true,
+        ..Self::LOCAL
+    };
+
+    /// Запись только текущей сущности через deferred command buffer.
+    pub const SELF_WRITE: Self = Self {
+        writes_world: true,
+        writes_self: true,
         ..Self::LOCAL
     };
 
@@ -114,6 +125,7 @@ impl BgNodeAccess {
         Self {
             reads_world: self.reads_world || other.reads_world,
             writes_world: self.writes_world || other.writes_world,
+            writes_self: self.writes_self || other.writes_self,
             publishes_events: self.publishes_events || other.publishes_events,
             main_thread_only: self.main_thread_only || other.main_thread_only,
             barrier: self.barrier || other.barrier,
@@ -133,6 +145,17 @@ impl BgNodeAccess {
     /// публикация событий и main-thread-only операции.
     pub const fn worker_read_only(self) -> bool {
         !self.writes_world
+            && !self.publishes_events
+            && !self.main_thread_only
+            && !self.barrier
+    }
+
+    /// Безопасная первая фаза parallel writes: вычисление не читает World,
+    /// а все записи идут только в self и применяются позже по submission order.
+    pub const fn worker_deferred_self_write(self) -> bool {
+        self.writes_world
+            && self.writes_self
+            && !self.reads_world
             && !self.publishes_events
             && !self.main_thread_only
             && !self.barrier
