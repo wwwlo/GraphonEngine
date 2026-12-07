@@ -121,7 +121,7 @@ impl Aabb {
             let corner = c + Vec3::new(
                 if i & 1 == 0 { -e.x } else { e.x },
                 if i & 2 == 0 { -e.y } else { e.y },
-                if i & 3 == 0 { -e.z } else { e.z },
+                if i & 4 == 0 { -e.z } else { e.z },
             );
             out.include_point(rotation * corner + translation);
         }
@@ -242,6 +242,63 @@ mod tests {
         assert!((world.half_extents().x - 0.5).abs() < 1e-5);
         assert!((world.half_extents().y - 1.0).abs() < 1e-5);
         assert!((world.half_extents().z - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn aabb_rotated_bounds_enclose_all_eight_corners() {
+        // Регрессия: третья ось должна использовать бит 4, а не бит 3.
+        // Иначе наклонная коробка теряет углы из broad phase AABB.
+        let local = Aabb::new(
+            Vec3::new(-1.0, -2.0, -3.0),
+            Vec3::new(1.0, 2.0, 3.0),
+        );
+        let offset = Vec3::new(4.0, -5.0, 2.0);
+        let rotations = [
+            Quat::from_rotation_x(0.7),
+            Quat::from_rotation_y(0.8),
+            Quat::from_rotation_z(1.1),
+            Quat::from_euler(glam::EulerRot::XYZ, 0.3, -0.5, 0.8),
+        ];
+        for rotation in rotations {
+            let world = local.transformed(rotation, offset);
+            let mut reference = Aabb::invalid();
+            for ix in [-1.0, 1.0] {
+                for iy in [-2.0, 2.0] {
+                    for iz in [-3.0, 3.0] {
+                        let corner = rotation * Vec3::new(ix, iy, iz) + offset;
+                        reference.include_point(corner);
+                        let epsilon = 1e-5;
+                        assert!(
+                            (corner.cmpge(world.min - Vec3::splat(epsilon))
+                                & corner.cmple(world.max + Vec3::splat(epsilon)))
+                                .all(),
+                            "rotated bounds missed corner {corner:?}: {world:?}",
+                        );
+                    }
+                }
+            }
+            assert!((world.min - reference.min).length() < 1e-5);
+            assert!((world.max - reference.max).length() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn aabb_rotated_asymmetric_box_matches_abs_rotation_matrix() {
+        let local = Aabb::new(
+            Vec3::new(-1.0, -0.5, 0.3),
+            Vec3::new(2.0, 1.0, 4.0),
+        );
+        let rotation = Quat::from_euler(glam::EulerRot::XYZ, 0.4, -0.7, 0.2);
+        let offset = Vec3::new(2.0, 3.0, -1.0);
+        let world = local.transformed(rotation, offset);
+        let axes = Mat3::from_quat(rotation);
+        let e = local.half_extents();
+        let expected = axes.x_axis.abs() * e.x
+            + axes.y_axis.abs() * e.y
+            + axes.z_axis.abs() * e.z;
+        let expected_center = rotation * local.center() + offset;
+        assert!((world.center() - expected_center).length() < 1e-5);
+        assert!((world.half_extents() - expected).length() < 1e-5);
     }
 
     #[test]
