@@ -2740,6 +2740,9 @@ impl World {
         if !self.playing {
             return;
         }
+        self.behavior_parallel_jobs = 0;
+        self.behavior_parallel_batches = 0;
+        self.behavior_serial_jobs = 0;
         // Без physics fixed-шагов не будет. Не копим события Fixed-графов
         // бесконечно: следующий реальный fixed-тик получит свежую шину.
         if self.play_physics.is_none() {
