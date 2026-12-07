@@ -1035,12 +1035,20 @@ impl BgHost for BgLocalHost {
         self.commands.push(BgCommand::RotateDeg { id, delta_deg });
     }
 
-    fn set_enabled(&mut self, _id: u64, _on: bool) {
-        self.forbid("set_enabled");
+    fn set_enabled(&mut self, id: u64, on: bool) {
+        self.commands.push(BgCommand::SetEnabled { id, on });
     }
 
-    fn set_position(&mut self, _id: u64, _pos: glam::Vec3) {
-        self.forbid("set_position");
+    fn set_position(&mut self, id: u64, pos: glam::Vec3) {
+        self.commands.push(BgCommand::SetPosition { id, pos });
+    }
+
+    fn add_tag(&mut self, id: u64, tag: &str) {
+        self.commands.push(BgCommand::AddTag { id, tag: tag.to_string() });
+    }
+
+    fn remove_tag(&mut self, id: u64, tag: &str) {
+        self.commands.push(BgCommand::RemoveTag { id, tag: tag.to_string() });
     }
 
     fn move_character(
@@ -1078,8 +1086,8 @@ impl BgHost for BgLocalHost {
         0
     }
 
-    fn camera_look_at(&mut self, _eye: glam::Vec3, _at: glam::Vec3) {
-        self.forbid("camera_look_at");
+    fn camera_look_at(&mut self, eye: glam::Vec3, at: glam::Vec3) {
+        self.commands.push(BgCommand::CameraLookAt { eye, at });
     }
 
     fn destroy_entity(&mut self, _id: u64) {

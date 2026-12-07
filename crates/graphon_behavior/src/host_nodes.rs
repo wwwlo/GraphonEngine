@@ -134,6 +134,9 @@ impl BgNodeDef for Rotate {
 pub struct SetEnabled;
 
 impl BgNodeDef for SetEnabled {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
     fn kind_id(&self) -> &'static str {
         "set-enabled"
     }
@@ -161,6 +164,9 @@ impl BgNodeDef for SetEnabled {
 pub struct SetPosition;
 
 impl BgNodeDef for SetPosition {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
     fn kind_id(&self) -> &'static str {
         "set-position"
     }
@@ -192,6 +198,9 @@ impl BgNodeDef for SetPosition {
 pub struct CameraLookAt;
 
 impl BgNodeDef for CameraLookAt {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
     fn kind_id(&self) -> &'static str {
         "camera-look-at"
     }

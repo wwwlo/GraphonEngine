@@ -199,7 +199,9 @@ pub struct GetHealth;
 
 impl BgNodeDef for GetHealth {
     fn access(&self) -> BgNodeAccess {
-        BgNodeAccess::WORLD_READ
+        // Runtime variables may be written by preceding local jobs in the
+        // same pass; the live host also excludes the currently running entry.
+        BgNodeAccess::MAIN_THREAD
     }
     fn kind_id(&self) -> &'static str {
         "get-health"
@@ -242,7 +244,9 @@ pub struct GetEntityVar;
 
 impl BgNodeDef for GetEntityVar {
     fn access(&self) -> BgNodeAccess {
-        BgNodeAccess::WORLD_READ
+        // Runtime variables may be written by preceding local jobs in the
+        // same pass; the live host also excludes the currently running entry.
+        BgNodeAccess::MAIN_THREAD
     }
     fn kind_id(&self) -> &'static str {
         "get-entity-var"
@@ -461,6 +465,9 @@ fn exec_tag(add: bool, node: &BgNode, cx: &mut ExecCx) {
 pub struct AddTag;
 
 impl BgNodeDef for AddTag {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
     fn kind_id(&self) -> &'static str {
         "add-tag"
     }
@@ -496,6 +503,9 @@ impl BgNodeDef for AddTag {
 pub struct RemoveTag;
 
 impl BgNodeDef for RemoveTag {
+    fn access(&self) -> BgNodeAccess {
+        BgNodeAccess::DEFERRED_WRITE
+    }
     fn kind_id(&self) -> &'static str {
         "remove-tag"
     }

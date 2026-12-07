@@ -107,6 +107,13 @@ impl BgNodeAccess {
         ..Self::LOCAL
     };
 
+    /// Audited write-only operations, including dynamic entity targets.
+    /// No immediate world result may be consumed by the graph.
+    pub const DEFERRED_WRITE: Self = Self {
+        writes_world: true,
+        ..Self::LOCAL
+    };
+
     /// Неаудированная или привязанная к владельцу подсистемы нода.
     pub const MAIN_THREAD: Self = Self {
         main_thread_only: true,
@@ -125,7 +132,9 @@ impl BgNodeAccess {
         Self {
             reads_world: self.reads_world || other.reads_world,
             writes_world: self.writes_world || other.writes_world,
-            writes_self: self.writes_self || other.writes_self,
+            writes_self: (self.writes_self || other.writes_self)
+                && (!self.writes_world || self.writes_self)
+                && (!other.writes_world || other.writes_self),
             publishes_events: self.publishes_events || other.publishes_events,
             main_thread_only: self.main_thread_only || other.main_thread_only,
             barrier: self.barrier || other.barrier,
@@ -139,6 +148,7 @@ impl BgNodeAccess {
             && !self.publishes_events
             && !self.main_thread_only
             && !self.barrier
+            && !self.async_task
     }
 
     /// Разрешён immutable snapshot мира, но запрещены любые записи,
@@ -148,17 +158,23 @@ impl BgNodeAccess {
             && !self.publishes_events
             && !self.main_thread_only
             && !self.barrier
+            && !self.async_task
     }
 
     /// Безопасная первая фаза parallel writes: вычисление не читает World,
     /// а все записи идут только в self и применяются позже по submission order.
     pub const fn worker_deferred_self_write(self) -> bool {
+        self.writes_self && self.worker_deferred_write()
+    }
+
+    /// All audited writes are replayed in original submission order.
+    pub const fn worker_deferred_write(self) -> bool {
         self.writes_world
-            && self.writes_self
             && !self.reads_world
             && !self.publishes_events
             && !self.main_thread_only
             && !self.barrier
+            && !self.async_task
     }
 }
 
