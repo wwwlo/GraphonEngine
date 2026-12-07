@@ -665,3 +665,29 @@ enables indirect compaction. Simultaneous early+late compute segments are not
 yet implemented. Use GRAPHON_DITHER_PERF=1 in
 hashed_alpha_smoke to request and verify a physical queue, then compare to
 the default sparse and adaptive dense reference modes.
+
+### Native queue benchmark (20b7d0b)
+
+RTX 4070 Ti / Vulkan dedicated compute-only queue. Same hashed tree fixture,
+debug build, 8 warmup + 16 measured frames per configuration. All 48
+combinations of four resolutions, 1/3/5 iterations and four modes ran
+successfully; 880 render tests passed (4 ignored). 720p HDR and coverage
+fingerprints matched for all four modes and all three iteration counts.
+Measured GPU pass sums (ms), five iterations:
+
+| Resolution | Graphics Sparse | Graphics Dense | Native Dense | Native Sparse |
+|---|---:|---:|---:|---:|
+| 1280×720 | 0.9143 | 0.7801 | 0.7174 | 0.9761 |
+| 1920×1080 | 1.6168 | 1.7794 | 1.3600 | 1.7405 |
+| 2560×1440 | 2.6042 | 3.1151 | 2.7418 | 2.9253 |
+| 3840×2160 | 5.8503 | 6.5001 | 5.5999 | 5.3406 |
+
+These include recorded guide/resolve/filter/copy passes but not all queue
+gaps. Wall time was highly variable between runs: an earlier native dense
+run (b39c16f) was slower than graphics sparse at all four resolutions
+(5 iterations, 720p 13.67 vs 11.45 ms; 1080p 24.46 vs 18.72 ms;
+1440p 34.28 vs 28.08 ms; 4K 74.89 vs 57.67 ms). Do not interpret the
+later lower wall samples as a proven FPS gain. The late dependency chain
+has no guaranteed overlap and does not measure isolated semaphore cost.
+Keep async opt-in. The full A/B harness can be repeated with
+`scripts/validate_dithering.ps1 -Native -Performance`.

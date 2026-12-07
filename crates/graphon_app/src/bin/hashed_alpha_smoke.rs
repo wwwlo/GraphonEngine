@@ -265,10 +265,21 @@ fn strict_camera_smoke(
         if std::env::var("GRAPHON_DITHER_ASYNC").as_deref() == Ok("1") {
             let compute = device.compute_queue().expect("physical compute queue");
             let commands = renderer.render_batched_split_async(
-                device, queue, snapshot, view, (WIDTH, HEIGHT), false, Some(&compute),
+                device,
+                queue,
+                snapshot,
+                view,
+                (WIDTH, HEIGHT),
+                false,
+                Some(&compute),
             );
-            assert!(commands.segments.iter().any(|segment| segment.label == "compute_dither"));
-            let submissions = commands.submit(queue, Some(&compute)).expect("native dither submit");
+            assert!(commands
+                .segments
+                .iter()
+                .any(|segment| segment.label == "compute_dither"));
+            let submissions = commands
+                .submit(queue, Some(&compute))
+                .expect("native dither submit");
             assert!(submissions.native && submissions.compute.is_some());
         } else {
             queue.submit([renderer.render(device, queue, snapshot, view, (WIDTH, HEIGHT), false)]);
@@ -815,13 +826,17 @@ fn main() {
                         {
                             resolved |= label == "strict two-frame camera resolve" && *ms > 0.0;
                             native_hdr |= label == "dither native HDR atrous" && *ms > 0.0;
-                            native_coverage |= label == "dither native coverage atrous" && *ms > 0.0;
+                            native_coverage |=
+                                label == "dither native coverage atrous" && *ms > 0.0;
                             *sums.entry(label.clone()).or_default() += f64::from(*ms);
                         }
                     }
                 }
                 assert!(resolved, "missing resolve GPU timestamp");
-                assert!(!native || (native_hdr && native_coverage), "missing physical compute timestamps");
+                assert!(
+                    !native || (native_hdr && native_coverage),
+                    "missing physical compute timestamps"
+                );
                 samples += 1;
                 wall += elapsed;
             }

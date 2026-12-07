@@ -87,10 +87,15 @@ impl RangeEncoder<'_> {
             let started = Instant::now();
             let resources = ctx.resources;
             let output = resources.taa_out_view((ctx.frame_index % 2) as u32);
-            resources.rt.dither_camera.as_ref().expect("native dither camera")
+            resources
+                .rt
+                .dither_camera
+                .as_ref()
+                .expect("native dither camera")
                 .finish_native(&mut ctx, output);
             crate::passes::taa::copy_history(&mut ctx);
-            ctx.report.end_stage(started.elapsed().as_secs_f32() * 1000.0);
+            ctx.report
+                .end_stage(started.elapsed().as_secs_f32() * 1000.0);
         }
         for stage_idx in range {
             let stage = &self.stages[stage_idx];
@@ -138,7 +143,8 @@ impl RangeEncoder<'_> {
                 .as_ref()
                 .expect("native dither camera")
                 .prepare_native(&mut ctx);
-            ctx.report.end_stage(started.elapsed().as_secs_f32() * 1000.0);
+            ctx.report
+                .end_stage(started.elapsed().as_secs_f32() * 1000.0);
         }
 
         // Отчёт и сайд-эффекты — владельцу диапазона: отчёты сливаются по
@@ -1951,7 +1957,9 @@ impl Renderer {
                 merged.ran |= source.ran;
                 merged.cpu_ms += source.cpu_ms;
                 merged.sub_passes.extend(source.sub_passes.iter().cloned());
-                merged.sub_pass_pairs.extend(source.sub_pass_pairs.iter().copied());
+                merged
+                    .sub_pass_pairs
+                    .extend(source.sub_pass_pairs.iter().copied());
             }
             report.stages[stage] = merged;
         }
