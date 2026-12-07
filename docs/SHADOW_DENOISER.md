@@ -202,8 +202,8 @@ shared receiver inputs to RESOURCE. D2 resolves after C0 completes.
 Existing GPU semaphore dependencies preserve history across frames.
 No CPU wait is inserted in the frame path. Screen-only, CSM and
 point/spot filtering stay on graphics. Physical C0 passes are named in
-the frame report but graphics-family query sets are not used on C0;
-dedicated compute timestamps and measured overlap remain open.
+the frame report. Stage 10 adds supported native compute timestamps;
+actual queue overlap remains unmeasured.
 
 GPU smoke: `GRAPHON_VGSF_SMOKE=1` (optionally `GRAPHON_VGSF_DENSE=1`).
 For physical queue parity, use `GRAPHON_CONTACT_ASYNC_SMOKE=1`,
@@ -261,7 +261,9 @@ self-hosted Windows runner labelled vgsf-gpu. No hosted GPU is assumed.
 
 Quality mode (GRAPHON_VGSF_QUALITY=1) compares raw, dense temporal-spatial,
 and adaptive temporal-spatial modes against the average of 64 raw PCSS
-frames on a static scene, with valid receiver pixels only. Reports RMSE,
+frames on a static scene, advancing sample time at 60 Hz and rejecting an
+identical-frame reference, with valid receiver pixels only. Evaluation uses
+a later, non-overlapping sample sequence. Reports RMSE,
 8x8 window SSIM, edge-gradient MAE (reference gradients > .05), consecutive
 frame temporal RMS, wall frame p50/p95, and available VGSF pass medians.
 The reference is a sampled PCSS estimator, not a path-traced ground truth.
@@ -275,3 +277,30 @@ D2 resolves after the semaphore join. Unsupported devices keep CPU timing
 only for C0. Queue overlap and semaphore stall time are not directly measured.
 Dedicated alpha-hash/displacement and multi-light/CSM seam quality fixtures
 remain outside this validation matrix.
+
+### Stage 9–10 validation on RTX 4070 Ti / Vulkan 581.80
+
+2026-12-07, 1280x720. Build and rustfmt passed. New WGSL and binding tests
+passed (2/2), shader parse (1/1), dock/floating inspector (1/1), and scene
+shadow round-trip (2/2). GPU smoke on 61717f0 passed nine debug draws,
+light reset, camera motion/disocclusion, variance, resolve, resize and
+resource release. Physical software and hardware compute paths passed
+byte parity for all tested resolutions and dynamic transforms; hardware
+TLAS was populated. Native temporal pass median was 0.1529 ms (software)
+and 0.1553 ms (hardware). Eight wall-time frame samples gave software
+29.6366/30.3134 ms and hardware 18.3763/16.8836 ms (graphics/async).
+These are small, scene-specific measurements, not isolated semaphore waits.
+
+Quality run on 850a7c9 (64 varying PCSS frames, 32 timing samples):
+
+| Mode | RMSE | SSIM | Edge MAE | Temporal RMS | Frame p50 ms | Frame p95 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Raw | 0.006950 | 0.995785 | 0.049046 | 0.009696 | 5.4591 | 6.1362 |
+| Dense | 0.002900 | 0.999118 | 0.024946 | 0.000208 | 5.8265 | 6.9425 |
+| Adaptive | 0.002568 | 0.999368 | 0.022338 | 0.000209 | 6.7285 | 8.1290 |
+
+Adaptive reduced error on this fixture, but classification/compaction/copy
+costs offset reduced filter work; wall-time speedup was not demonstrated.
+GPU late Shader Graph node output was not separately A/B-tested; WGSL
+and binding contract tests passed. CI physical GPU workflow requires a
+configured self-hosted runner; its execution has not been verified.
