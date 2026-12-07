@@ -8275,6 +8275,88 @@ fn deferred_write_then_world_read_has_raw_barrier() {
 }
 
 #[test]
+fn deferred_dynamic_write_then_read_preserves_submission_order() {
+    let (mut world, writer_id) = world_with_object();
+    let mut target_object = world.instances[0].clone();
+    let target_id = writer_id + 1;
+    target_object.id = target_id;
+    target_object.name = "deferred-target".into();
+    target_object.instance.transform.w_axis = glam::Vec4::W;
+    world.instances.push(target_object);
+
+    assert!(world.set_behavior_worker_threads(2));
+    world.behavior_multithreading = true;
+    world.playing = true;
+
+    let mut writer = BehaviorGraph::new("dynamic-writer");
+    writer.nodes = vec![
+        n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+        n(2, 200.0, 0.0, BgNodeKind::SetPosition),
+        n(
+            3,
+            400.0,
+            0.0,
+            BgNodeKind::ConstantVec3 {
+                value: [3.0, 0.0, 0.0],
+            },
+        ),
+        n(
+            4,
+            400.0,
+            100.0,
+            BgNodeKind::ConstantEntity { value: target_id },
+        ),
+    ];
+    writer.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1), e(4, 0, 2, 2)];
+
+    let mut reader = BehaviorGraph::new("dynamic-reader");
+    reader.vars = vec![BgVar {
+        name: "seen".into(),
+        value: BgValue::Vec3([0.0; 3]),
+    }];
+    reader.nodes = vec![
+        n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+        n(
+            2,
+            200.0,
+            0.0,
+            BgNodeKind::SetVarVec3 {
+                var: "seen".into(),
+            },
+        ),
+        n(3, 400.0, 0.0, BgNodeKind::GetPosition),
+    ];
+    reader.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+
+    attach_graph(&mut world, writer_id, &writer);
+    attach_graph(&mut world, target_id, &reader);
+    world.play_bg_tick(1.0 / 60.0);
+
+    assert_eq!(world.bg_self_pos(target_id), Some(glam::vec3(3.0, 0.0, 0.0)));
+    let reader = world
+        .play_bg
+        .iter()
+        .find(|entry| entry.entity == target_id && entry.plan.graph.name == "dynamic-reader")
+        .expect("reader runtime");
+    let slot = reader
+        .plan
+        .graph
+        .combined_var_names()
+        .iter()
+        .position(|name| name == "seen")
+        .expect("seen slot");
+    assert_eq!(
+        reader.rt.vars[slot],
+        BgValue::Vec3([3.0, 0.0, 0.0]),
+        "WORLD_READ после dynamic deferred write должен видеть применённую команду"
+    );
+    assert!(
+        world.behavior_parallel_batches >= 2,
+        "write→read dependency должна разорвать batch"
+    );
+}
+
+#[test]
 fn deferred_self_write_matches_serial_transform() {
     fn graph() -> BehaviorGraph {
         let mut g = BehaviorGraph::new("deferred-self-write");
