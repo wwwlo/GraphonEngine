@@ -35,6 +35,10 @@ pub fn run(ctx: &mut FrameContext) {
     compute.dispatch_workgroups(grid.0.div_ceil(4), grid.1.div_ceil(4), grid.2.div_ceil(4));
     drop(compute);
 
+    if let Some(filter) = ctx.resources.rt.signal_filters.as_ref().and_then(|f| f.fog.as_ref()) {
+        ctx.note_pass("froxel variance-guided atrous");
+        filter.run(ctx.encoder, parity as usize);
+    }
     fog_apply(ctx, parity);
     volume_apply(ctx);
 }
@@ -70,7 +74,9 @@ fn fog_apply(ctx: &mut FrameContext, parity: u32) {
     });
     pass.set_pipeline(&ctx.resources.fog_apply_pipeline);
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
-    pass.set_bind_group(1, ctx.resources.fog_apply_group(parity), &[]);
+    let group = ctx.resources.rt.signal_filters.as_ref().and_then(|f| f.fog.as_ref())
+        .map_or_else(|| ctx.resources.fog_apply_group(parity), |f| f.apply_group());
+    pass.set_bind_group(1, group, &[]);
     pass.draw(0..3, 0..1);
 }
 

@@ -529,3 +529,10 @@ variance, classifies 8x8 tiles and executes 1–5 ping-pong passes. GI copies
 its original irradiance before spatial filtering; SSR filters its delta
 into the consumer composite without rewriting its history. GTAO writes
 its ordinary visibility target. The legacy temporal policies are unchanged.
+
+Froxel fog now filters scattering RGB and extinction independently in a
+3D ping-pong allocation (XY a-trous at each Z slice), with a 4x4x4
+variance tile classifier. The integration pass reads the filtered volume;
+scatter's previous-frame volume is never overwritten by the spatial result.
+Empty/dense boundaries stop the kernel. Shader Graph Volume rendering is
+unchanged.

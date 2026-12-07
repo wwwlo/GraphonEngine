@@ -390,6 +390,10 @@ mod tests {
                 "signal_atrous.wgsl",
                 include_str!("../../../shaders/signal_atrous.wgsl"),
             ),
+            (
+                "fog_atrous.wgsl",
+                include_str!("../../../shaders/fog_atrous.wgsl"),
+            ),
             ("ssr.wgsl", include_str!("../../../shaders/ssr.wgsl")),
             (
                 "ssr_accumulate.wgsl",
