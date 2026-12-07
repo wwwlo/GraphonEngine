@@ -2077,10 +2077,24 @@ impl World {
                     }
                     if let Some(op) = done.violation {
                         log::error!(
-                            "behavior worker: LOCAL access contract violated: entity={} plan={} op={op}",
+                            "behavior worker: access contract violated: entity={} plan={} op={op}",
                             done.entry.entity,
                             done.entry.plan.plan_uid
                         );
+                        self.behavior_multithreading = false;
+                    }
+                    if !done.commands.is_empty() {
+                        // Read-only batches никогда не должны писать. Command
+                        // buffers уже типизированы, но их применение разрешит
+                        // отдельный dependency/barrier scheduler.
+                        log::error!(
+                            "behavior worker: read-only plan emitted {} deferred commands; MT disabled",
+                            done.commands.len()
+                        );
+                        self.behavior_multithreading = false;
+                    }
+                    if done.panicked {
+                        self.behavior_multithreading = false;
                     }
                     self.play_bg.push_back(done.entry);
                 }
