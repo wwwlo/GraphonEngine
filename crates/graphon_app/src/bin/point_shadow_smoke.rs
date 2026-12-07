@@ -501,6 +501,7 @@ fn vgsf_smoke(
     world.shadows.denoiser.max_history = 4;
     world.shadows.denoiser.spatial = true;
     world.shadows.denoiser.atrous_iterations = 3;
+    world.shadows.denoiser.adaptive_tiles = std::env::var("GRAPHON_VGSF_DENSE").as_deref() != Ok("1");
     world.shadows.contact.enabled = true;
     world.shadows.contact.ray_length = 2.0;
     world.shadows.contact.max_local_lights = 4;
@@ -568,6 +569,15 @@ fn vgsf_smoke(
         }
     }
     assert!(full_history > 100 && shadowed > 100);
+    if snapshot.shadows.denoiser.adaptive_tiles {
+        let tiles = read_contact_mask(device, queue, renderer, "shadow_tiles", 4);
+        let budgets: Vec<_> = tiles.chunks_exact(4).map(|p| u32::from_le_bytes(p.try_into().unwrap())).collect();
+        assert!(budgets.iter().all(|&b| b <= snapshot.shadows.denoiser.atrous_iterations));
+        let skipped = budgets.iter().filter(|&&b| b == 0).count();
+        let active = budgets.len() - skipped;
+        assert!(skipped > 0 && active > 0, "classifier must distinguish stable and noisy tiles");
+        println!("VGSF tiles: {skipped} stable, {active} active before halo");
+    }
     let penumbra = read_contact_mask(device, queue, renderer, "shadow_penumbra", 4);
     assert!(penumbra.chunks_exact(4).any(|p| {
         let gap = u16::from_le_bytes([p[0], p[1]]);
@@ -720,7 +730,11 @@ fn contact_async_smoke(
     world.debug_view = graphon_render::DebugView::Final;
     world.shadows.contact.enabled = true;
     world.shadows.contact.hybrid = true;
-    world.shadows.contact.temporal = false;
+    let vgsf = std::env::var("GRAPHON_VGSF_ASYNC_SMOKE").as_deref() == Ok("1");
+    world.shadows.denoiser.enabled = vgsf;
+    world.shadows.denoiser.async_compute = vgsf;
+    world.shadows.denoiser.max_history = 4;
+    world.shadows.contact.temporal = vgsf;
     world.taa_enabled = false;
     let mut reference: Vec<[Vec<u8>; 2]> = Vec::new();
     for native in [false, true] {
@@ -734,7 +748,7 @@ fn contact_async_smoke(
         let mut samples = Vec::new();
         for (case, divisor) in [1, 2, 4, 2].into_iter().enumerate() {
             world.shadows.contact.trace_divisor = divisor;
-            let frames = if case == 3 { 76 } else { 8 };
+            let frames = if vgsf { if case == 3 { 24 } else { 4 } } else if case == 3 { 76 } else { 8 };
             for frame in 0..frames {
                 let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
                 // Repeated transform changes force the native TLAS to update.
@@ -769,6 +783,8 @@ fn contact_async_smoke(
                     .iter()
                     .any(|pass| pass == "contact RT indirect trace");
                 assert_eq!(actual, native, "RT pass must execute on the selected queue");
+                let filtered_native = report.stages[compute_stage].sub_passes.iter().any(|pass| pass == "contact VGSF temporal");
+                assert_eq!(filtered_native, native && vgsf, "VGSF must execute exactly on the selected queue");
                 let submitted = commands
                     .submit(queue, Some(&compute))
                     .expect("contact async submit");

@@ -1,4 +1,4 @@
-# Variance-guided Shadow Filtering — stages 1–6
+# Variance-guided Shadow Filtering — stages 1–8
 
 Opt-in in an existing scene's settings.shadows (keep other fields):
 
@@ -15,6 +15,8 @@ denoiser:
   local_source_radius: 0.05
   local_shadows: true
   contact_shadows: true
+  adaptive_tiles: true
+  async_compute: true
 ```
 
 The existing ShadowSettings -> World -> RenderSnapshot contract carries
@@ -63,8 +65,8 @@ Full-resolution working set: 64 bytes/pixel temporal + 16 spatial, about
 158.2 MiB at 1920x1080 with spatial enabled. No CPU readback or new waits
 in the normal render path. CSM stays on graphics queue in native async RT.
 
-Remaining stages: adaptive tiles, compact storage, lower-resolution reconstruction,
-async compute, editor controls and performance validation. No performance
+Remaining stages: editor controls, full performance and quality validation.
+See stage 7/8 below for current limits. No performance
 gain is claimed until measured on target hardware.
 
 GPU smoke: set `GRAPHON_VGSF_SMOKE=1` and run
@@ -143,7 +145,51 @@ light IDs. Missing blocker distances do not invent spatial support. The final
 pack feeds existing bilateral reconstruction, with legacy temporal blending
 bypassed to avoid double accumulation. Screen-only and software/hardware RT
 share this filter; existing lighting consumer ABI stays unchanged. Native
-async RT joins before this graphics-queue filter. At half resolution and five
+async RT can now run the contact filter in C0 (stage 8). At half resolution and five
 layers, history + spatial scratch may require roughly 198 MiB at 1080p,
 excluding packed outputs. Area-light transport is not implemented. No
 performance claim until measured.
+
+## Stage 7: adaptive GPU tile classification
+
+8x8 workgroups classify temporal moments into iteration budgets 0..5.
+All-lit/all-shadow stable tiles (near endpoints, low variance) are zero;
+mixed or fractional tiles get at least one, short history/high variance
+increase the budget. A per-iteration compact list expands the budget by
+the current kernel halo, conservatively across contact ranks. Indirect
+dispatch uses a two-dimensional grid of up to 256 groups in X to avoid
+the 65535 group limit at 4K. Inactive texels are copied from the preceding
+signal before sparse filtering so downstream taps never read stale data.
+The list and indirect args are reused across iterations, with GPU
+counter clear and no CPU readback. `adaptive_tiles: false` keeps the dense
+path for A/B comparison. `shadow_tiles` and `shadow_local_0_tiles` expose
+pre-halo budgets. This adapts spatial work, not RT ray count.
+
+## Stage 8: memory and physical async compute
+
+VGSF contact mode resolves directly into the persistent consumer masks.
+Legacy history textures are 1x1 placeholders, since the VGSF pass owns
+temporal accumulation. Removing two full-resolution R8 + RGBA16U +
+RGBA32U sets saves 50 bytes per internal pixel, approximately 98.9 MiB
+at 1920x1080, and removes two full-resolution texture copies per frame.
+Tile list/args are reused rather than allocated per iteration. FP32
+statistical moments are preserved; contact trace retains 1/2/4 divisors
+and local atlas channels remain half resolution.
+
+With native Vulkan async compute and `GRAPHON_CONTACT_ASYNC=1`, hybrid
+contact filtering runs after the RT queue in C0, overlapping D1 CSM and
+independent graphics work. `async_compute: false` selects graphics
+filtering. Shared mask/velocity, texture arrays, parameters, compact
+buffers and outputs use concurrent sharing. Initialization is encoded
+on graphics before the first native submission; D0 transitions the
+shared receiver inputs to RESOURCE. D2 resolves after C0 completes.
+Existing GPU semaphore dependencies preserve history across frames.
+No CPU wait is inserted in the frame path. Screen-only, CSM and
+point/spot filtering stay on graphics. Physical C0 passes are named in
+the frame report but graphics-family query sets are not used on C0;
+dedicated compute timestamps and measured overlap remain open.
+
+GPU smoke: `GRAPHON_VGSF_SMOKE=1` (optionally `GRAPHON_VGSF_DENSE=1`).
+For physical queue parity, use `GRAPHON_CONTACT_ASYNC_SMOKE=1`,
+`GRAPHON_VGSF_ASYNC_SMOKE=1`, `GRAPHON_CONTACT_HYBRID=1`, and optionally
+`GRAPHON_CONTACT_HARDWARE=1`. Run point_shadow_smoke on Vulkan.

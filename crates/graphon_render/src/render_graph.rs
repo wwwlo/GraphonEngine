@@ -457,6 +457,13 @@ fn build_topology() -> Topology {
             internal: true,
         },
         ResourceNode {
+            id: "shadow_tiles",
+            title: "VGSF: GPU tile iteration budgets",
+            format: "R32U",
+            size_hint: "8x8 tiles",
+            internal: true,
+        },
+        ResourceNode {
             id: "contact_vgsf_hist",
             title: "VGSF: contact per-light moments and guides",
             format: "RGBA32F + RGBA32U",
@@ -1043,6 +1050,7 @@ fn build_topology() -> Topology {
     w(&mut topo, "shadow_taa", "shadow_moments");
     w(&mut topo, "shadow_taa", "shadow_filtered");
     w(&mut topo, "shadow_taa", "shadow_penumbra");
+    w(&mut topo, "shadow_taa", "shadow_tiles");
     w(&mut topo, "shadow_taa", "local_shadow_mask");
     r(
         &mut topo,
