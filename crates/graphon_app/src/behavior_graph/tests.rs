@@ -8347,18 +8347,27 @@ fn graph_tick_interval_2s_ready_nav_path_survives_until_tick() {
         ),
         crate::behavior_graph::BgNavPathResult::Pending
     ));
-    world.play_bg_tick(1.0 / 60.0);
+    // Async A* не блокирует main thread: worker может закончить не в тот
+    // же вызов tick. Нулевой dt не двигает игровое время, но позволяет
+    // дренировать completion в ближайшем owner-thread кадре.
+    for _ in 0..1024 {
+        world.play_bg_tick(0.0);
+        if world.bg_var_f32(id, "n") == Some(1.0) {
+            break;
+        }
+        std::thread::yield_now();
+    }
     assert_eq!(
         world.bg_var_f32(id, "n"),
         Some(1.0),
-        "готовый путь будит LOD-граф в ближайшем кадре"
+        "готовый async-путь будит LOD-граф сразу после completion, без ожидания 2 c"
     );
     let ready = world
         .nav_ready
         .get(&(id, uid, 2))
         .expect("ответ ждёт потребления");
     assert!(
-        ready.expires_at - (91.0 / 60.0) >= graphon_behavior::BG_MAX_TICK_INTERVAL,
+        ready.expires_at - world.play_time_s >= graphon_behavior::BG_MAX_TICK_INTERVAL,
         "оставшийся TTL перекрывает максимальный LOD-интервал"
     );
     // 1.5 c кадров: прежний TTL 0.1 c давно истёк бы. Ответ будит граф
