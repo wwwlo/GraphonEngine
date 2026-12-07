@@ -64,6 +64,7 @@ pub struct ContactManifold {
 }
 
 /// Тело-участник пары: форма + мировой трансформ.
+#[derive(Clone, Copy)]
 struct Instance<'a> {
     shape: &'a Shape,
     pos: Vec3,
@@ -76,6 +77,10 @@ impl<'a> Instance<'a> {
     }
     fn to_world_dir(&self, d: Vec3) -> Vec3 {
         self.rot * d
+    }
+    /// Консервативный мировой AABB (false negatives недопустимы).
+    fn world_bounds(&self) -> Aabb {
+        self.shape.local_bounds().transformed(self.rot, self.pos)
     }
 }
 
@@ -179,56 +184,46 @@ fn collide_pair(
     })
 }
 
-/// Рекурсивный диспетчер по формам (compound раскрывается здесь).
+/// Итеративный диспетчер Compound. Границы каждого узла вычисляются
+/// один раз при попадании в стек; ветви с непересекающимися AABB
+/// отсекаются до дорогостоящего GJK/EPA и mesh-convex narrow phase.
+/// Вложенные Compound сохраняют порядок обхода и трансформы детей.
 fn collide_shapes(a: &Instance, b: &Instance, _depth: u32, out: &mut Vec<ContactPoint>) {
     if !matches!(a.shape, Shape::Compound { .. }) && !matches!(b.shape, Shape::Compound { .. }) {
         collide_leaf_shapes(a, b, out);
         return;
     }
-    // Неограниченный обход compound без рекурсии: глубина иерархии
-    // не должна молча удалять контакты (прежде depth > 4).
-    let mut pending = vec![(
-        Instance {
-            shape: a.shape,
-            pos: a.pos,
-            rot: a.rot,
-        },
-        Instance {
-            shape: b.shape,
-            pos: b.pos,
-            rot: b.rot,
-        },
-    )];
-    while let Some((a, b)) = pending.pop() {
+    // AABB консервативен: даже при наклонной геометрии реальный контакт
+    // не может существовать, если мировые границы не пересекаются.
+    // Кэшируем границы неизменной стороны при раскрытии другой.
+    let mut pending = vec![(*a, a.world_bounds(), *b, b.world_bounds())];
+    while let Some((a, bounds_a, b, bounds_b)) = pending.pop() {
+        if !bounds_a.overlaps(&bounds_b) {
+            continue;
+        }
         if let Shape::Compound { children } = a.shape {
             for c in children.iter().rev() {
-                pending.push((
-                    Instance {
-                        shape: &c.shape,
-                        pos: a.to_world(c.translation),
-                        rot: a.rot * c.rotation,
-                    },
-                    Instance {
-                        shape: b.shape,
-                        pos: b.pos,
-                        rot: b.rot,
-                    },
-                ));
+                let child = Instance {
+                    shape: &c.shape,
+                    pos: a.to_world(c.translation),
+                    rot: a.rot * c.rotation,
+                };
+                let bounds_child = child.world_bounds();
+                if bounds_child.overlaps(&bounds_b) {
+                    pending.push((child, bounds_child, b, bounds_b));
+                }
             }
         } else if let Shape::Compound { children } = b.shape {
             for c in children.iter().rev() {
-                pending.push((
-                    Instance {
-                        shape: a.shape,
-                        pos: a.pos,
-                        rot: a.rot,
-                    },
-                    Instance {
-                        shape: &c.shape,
-                        pos: b.to_world(c.translation),
-                        rot: b.rot * c.rotation,
-                    },
-                ));
+                let child = Instance {
+                    shape: &c.shape,
+                    pos: b.to_world(c.translation),
+                    rot: b.rot * c.rotation,
+                };
+                let bounds_child = child.world_bounds();
+                if bounds_a.overlaps(&bounds_child) {
+                    pending.push((a, bounds_a, child, bounds_child));
+                }
             }
         } else {
             collide_leaf_shapes(&a, &b, out);
@@ -1415,6 +1410,88 @@ mod tests {
             &mut contacts,
         );
         assert!(!contacts.is_empty(), "вложенность 10 не отсекает касания");
+    }
+
+    #[test]
+    fn sparse_compound_pairs_preserve_exact_contact() {
+        use crate::shapes::CompoundChild;
+
+        let leaf = Shape::Box {
+            half: Vec3::splat(0.5),
+        };
+        let far = |pos: Vec3| CompoundChild {
+            shape: leaf.clone(),
+            translation: pos,
+            rotation: Quat::IDENTITY,
+        };
+        // Большая часть комбинаций не имеет общих AABB. Одна
+        // физическая пара должна дать те же контакты, что и 2 бокса.
+        let a = Shape::Compound {
+            children: vec![
+                far(Vec3::new(-100.0, 0.0, 0.0)),
+                far(Vec3::ZERO),
+                far(Vec3::new(100.0, 0.0, 0.0)),
+            ],
+        };
+        let b = Shape::Compound {
+            children: vec![
+                far(Vec3::new(-150.0, 0.0, 0.0)),
+                far(Vec3::new(0.0, 0.9, 0.0)),
+                far(Vec3::new(150.0, 0.0, 0.0)),
+            ],
+        };
+        let mut compound_contacts = Vec::new();
+        collide_shapes(
+            &inst(&a, Vec3::ZERO),
+            &inst(&b, Vec3::ZERO),
+            0,
+            &mut compound_contacts,
+        );
+        let single = box_box(
+            &inst(&leaf, Vec3::ZERO),
+            &inst(&leaf, Vec3::new(0.0, 0.9, 0.0)),
+        );
+        assert_eq!(compound_contacts.len(), single.len());
+        for (c, ref_c) in compound_contacts.iter().zip(single.iter()) {
+            assert!((c.penetration - ref_c.penetration).abs() < 1e-4);
+            assert!(c.normal.dot(ref_c.normal) > 0.999);
+        }
+    }
+
+    #[test]
+    fn rotated_nested_compound_keeps_contacts_after_bounds_pruning() {
+        use crate::shapes::CompoundChild;
+
+        let leaf = Shape::Box {
+            half: Vec3::new(0.8, 0.2, 0.3),
+        };
+        let child = Shape::Compound {
+            children: vec![CompoundChild {
+                shape: leaf.clone(),
+                translation: Vec3::ZERO,
+                rotation: Quat::from_rotation_x(0.6),
+            }],
+        };
+        let nested = Shape::Compound {
+            children: vec![CompoundChild {
+                shape: child,
+                translation: Vec3::new(0.0, 0.0, 0.0),
+                rotation: Quat::from_rotation_y(0.5),
+            }],
+        };
+        // Совпадающие вложенный и обычный бокс должны пересекаться
+        // после последовательной композиции вращений и AABB-отсечения.
+        let mut contacts = Vec::new();
+        let other = Shape::Box {
+            half: Vec3::new(0.8, 0.2, 0.3),
+        };
+        collide_shapes(
+            &inst(&nested, Vec3::ZERO),
+            &inst(&other, Vec3::ZERO),
+            0,
+            &mut contacts,
+        );
+        assert!(!contacts.is_empty());
     }
 
     #[test]
