@@ -139,6 +139,16 @@ Behavior больше не передаёт `&mut World` worker-потокам. 
 
 - `LOCAL`-планы работают только с `BgRuntime/BgFrame` и исполняются
   persistent `BatchExecutor` workers.
+  `BatchExecutor::run_batch` теперь планирует owned-графы чанками
+  (до четырёх чанков на worker при равномерной нагрузке), а не помещает
+  каждый граф в общий `Mutex<VecDeque>`. Worker берёт следующий чанк
+  из общей очереди, исполняет все его графы с индивидуальным `catch_unwind`
+  и возвращает один пакет результатов. Слияние выполняется по исходным
+  индексам графов — порядок runtime/command buffer не меняется.
+  Большие batch сокращают число захватов очереди и сообщений с O(графов)
+  до O(чанков); короткие batch автоматически используют чанк из одного
+  графа. Chunk scheduling не отменяет RAW/WAR/WAW барьеры и не разрешает
+  конкурентное изменение `World`.
 - `WORLD_READ`-планы получают owned immutable `BgWorldSnapshot`. Snapshot
   строится owner-thread на batch-барьере; ссылок на `World` в worker нет.
 - `SELF_WRITE` (`Translate/Rotate`) и `DEFERRED_WRITE` (`SetPosition`,
