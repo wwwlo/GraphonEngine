@@ -1021,6 +1021,40 @@ impl BgHost for BgLocalHost {
         self.forbid("set_position");
     }
 
+    fn move_character(
+        &mut self,
+        _id: u64,
+        _delta: glam::Vec3,
+        _settings: BgCharacterSettings,
+        _jump_speed: f32,
+        _dt: f32,
+    ) -> Option<bool> {
+        self.forbid("move_character");
+        None
+    }
+
+    fn spawn_script_object(
+        &mut self,
+        _mesh: &str,
+        _pos: glam::Vec3,
+        _script: &str,
+        _params: &BTreeMap<String, BgValue>,
+    ) -> u64 {
+        self.forbid("spawn_script_object");
+        0
+    }
+
+    fn spawn_light(
+        &mut self,
+        _pos: glam::Vec3,
+        _color: glam::Vec3,
+        _intensity: f32,
+        _radius: f32,
+    ) -> u64 {
+        self.forbid("spawn_light");
+        0
+    }
+
     fn camera_look_at(&mut self, _eye: glam::Vec3, _at: glam::Vec3) {
         self.forbid("camera_look_at");
     }
