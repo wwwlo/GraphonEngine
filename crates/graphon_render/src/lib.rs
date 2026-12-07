@@ -203,6 +203,8 @@ mod tests {
             include_str!("../../../shaders/shadow_denoise_variance.wgsl"),
             include_str!("../../../shaders/shadow_denoise_atrous.wgsl"),
             include_str!("../../../shaders/shadow_denoise_resolve.wgsl"),
+            include_str!("../../../shaders/shadow_local_march.wgsl"),
+            include_str!("../../../shaders/shadow_local_pack.wgsl"),
         ] {
             let source = resources::resolve_imports(source);
             let module = naga::front::wgsl::parse_str(&source)

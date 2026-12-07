@@ -39,7 +39,11 @@ pub(crate) fn run_csm(ctx: &mut FrameContext) {
     if ctx.resources.rt.shadow_denoiser.is_some() {
         let stamp = ctx.gpu_stamp("shadow march + penumbra");
         let denoiser = ctx.resources.rt.shadow_denoiser.as_ref().unwrap();
-        denoiser.penumbra.march(ctx.encoder, ctx.resources, stamp);
+        denoiser
+            .penumbra
+            .as_ref()
+            .unwrap()
+            .march(ctx.encoder, ctx.resources, stamp);
         crate::passes::shadow_denoise::run(ctx);
         return;
     }

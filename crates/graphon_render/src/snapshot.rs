@@ -448,6 +448,9 @@ pub struct ShadowDenoiserSettings {
     pub normal_sharpness: f32,
     /// Restrict spatial support to the producer's physical penumbra.
     pub penumbra_aware: bool,
+    /// Local light emitter radius in metres, not its attenuation range.
+    pub local_source_radius: f32,
+    pub local_shadows: bool,
 }
 
 impl Default for ShadowDenoiserSettings {
@@ -461,6 +464,8 @@ impl Default for ShadowDenoiserSettings {
             variance_sensitivity: 2.0,
             normal_sharpness: 32.0,
             penumbra_aware: true,
+            local_source_radius: 0.05,
+            local_shadows: true,
         }
     }
 }
@@ -478,6 +483,11 @@ impl ShadowDenoiserSettings {
                 self.variance_sensitivity.clamp(0.1, 8.0)
             } else {
                 Self::default().variance_sensitivity
+            },
+            local_source_radius: if self.local_source_radius.is_finite() {
+                self.local_source_radius.clamp(0.0, 10.0)
+            } else {
+                Self::default().local_source_radius
             },
             normal_sharpness: if self.normal_sharpness.is_finite() {
                 self.normal_sharpness.clamp(1.0, 128.0)

@@ -1017,6 +1017,7 @@ pub(super) fn bgl_light_entries() -> Vec<BindGroupLayoutEntry> {
         depth_tex_entry(15),
         uint_tex_entry(16),
         uint_tex_entry(17),
+        uint_tex_entry(19),
     ]
 }
 
@@ -1066,6 +1067,7 @@ pub(super) fn bgl_forward_light_entries() -> Vec<BindGroupLayoutEntry> {
         depth_tex_entry(15),
         uint_tex_entry(17),
         color_tex_entry(18, false),
+        uint_tex_entry(19),
     ]
 }
 
@@ -2620,8 +2622,8 @@ mod tests {
             7 + crate::shader_graph::SG_PRESETS.len(),
         ),
         ("bgl_shadow_cull", 3),
-        ("bgl_light", 18),
-        ("bgl_forward_light", 13),
+        ("bgl_light", 19),
+        ("bgl_forward_light", 14),
         ("bgl_env_spec", 11),
         ("bgl_sky", 3),
         ("bgl_composite", 26),

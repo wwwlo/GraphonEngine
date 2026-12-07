@@ -25,7 +25,9 @@ fn signal(p: vec2i, g: vec4u) -> vec2f {
 }
 
 fn uv(p: vec2i, dims: vec2i) -> vec2f {
-    return (vec2f(p) + 0.5) / vec2f(dims);
+    let full = frame.viewport.xy;
+    let receiver = min(floor((vec2f(p) + 0.5) * full / vec2f(dims)), full - 1.0);
+    return (receiver + 0.5) / full;
 }
 
 @compute @workgroup_size(8, 8)

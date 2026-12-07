@@ -67,6 +67,10 @@ pub struct RenderTargets {
     pub(crate) contact_sun_tex: Texture,
     pub(crate) contact_local: TextureView,
     pub(crate) contact_local_tex: Texture,
+    pub(crate) local_shadow_mask: TextureView,
+    pub(crate) local_shadow_channels: Option<super::shadow_local::LocalShadows>,
+    pub(crate) local_shadow_clear: bool,
+    pub(crate) local_shadow_dirty: bool,
     pub(crate) ssr_bounds: super::depth_bounds::DepthBounds,
     /// Текстура gbuffer2 (источник копии для декалей).
     pub gbuffer2_tex: Texture,
@@ -441,6 +445,7 @@ impl RenderTargets {
             .map(|(_, t, f, s)| (t.clone(), *f, *s))
             .or_else(|| self.directional_sh.as_ref()?.readback_source(label))
             .or_else(|| self.shadow_denoiser.as_ref()?.readback_source(label))
+            .or_else(|| self.local_shadow_channels.as_ref()?.readback_source(label))
     }
 
     pub(crate) fn new(
@@ -1003,6 +1008,20 @@ impl RenderTargets {
             TextureFormat::Rgba16Uint,
             internal,
         ));
+        let local_size = (internal.0.div_ceil(2), internal.1.div_ceil(2));
+        let (local_shadow_tex, local_shadow_mask) = rt_texture(
+            device,
+            "local shadow mask",
+            TextureFormat::Rgba32Uint,
+            local_size,
+            TextureUsages::COPY_SRC,
+        );
+        readback_cell.borrow_mut().push((
+            "local shadow mask".into(),
+            local_shadow_tex,
+            TextureFormat::Rgba32Uint,
+            local_size,
+        ));
         let ssr_bounds = super::depth_bounds::DepthBounds::new(device, internal);
         let mut this = Self {
             size: internal,
@@ -1019,6 +1038,10 @@ impl RenderTargets {
             contact_sun_tex,
             contact_local,
             contact_local_tex,
+            local_shadow_mask,
+            local_shadow_channels: None,
+            local_shadow_clear: false,
+            local_shadow_dirty: false,
             ssr_bounds,
             gbuffer2_tex,
             decal_copies,

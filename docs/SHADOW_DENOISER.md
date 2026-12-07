@@ -99,3 +99,27 @@ wide radius. The scalar CSM API remains available for legacy/mirror paths.
 of the two physical supports, with a blocker-distance weight. Hard/missing
 support preserves the temporal signal. Set false for the stage 4 filter.
 Extra directional allocation: 4 bytes/pixel (7.91 MiB at 1080p).
+
+## Stage 6: point and spot atlas channels
+
+With `local_shadows: true`, each of the existing six selected cube-atlas
+lights owns an independent half-resolution VGSF channel. A local PCSS
+producer searches linear radial depth across cube faces and uses
+`local_source_radius` (metres, default 0.05, 0..10) as emitter radius, not
+attenuation range. Radius R*(receiver distance - blocker distance)/blocker
+distance projects to working pixels; radius zero uses the old hard PCF.
+The channel uses the same FP32 temporal moments, motion-vector reprojection,
+penumbra-aware à-trous and R8 resolve as CSM. Histories reset on stable light
+ID/slot remaps and changes of position, range, cone or settings. Atlas selection
+still follows the renderer's existing six-light limit.
+The half-resolution packed mask stores six visibility bytes, valid bits,
+representative depth and oct normal. Deferred, opaque forward and SSS use
+geometry-validated lookup and fall back to atlas PCF when no matching receiver
+exists. Contact masks are still combined independently with min(). Captures
+bind a neutral dummy, retaining direct atlas sampling. Shader Graph's legacy
+point-shadow node and volumetrics still use direct atlas PCF; editor/node
+integration belongs to stage 9. The packed output is a fixed half-resolution
+RGBA32Uint allocation (7.91 MiB at 1080p); independent channel resources are
+lazy. `shadow_local_0_moments`, `shadow_local_0_penumbra` and
+`local shadow mask` are available for readback. Local penumbra is an
+approximate PCSS estimate, not a path-traced finite-emitter integral.

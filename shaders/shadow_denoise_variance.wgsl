@@ -27,8 +27,14 @@ fn inside(p: vec2i, dims: vec2i) -> bool {
     return all(p >= vec2i(0)) && all(p < dims);
 }
 
+// Producers may run at half resolution; all receiver guides remain full-res.
+fn receiver_pixel(p: vec2i, dims: vec2i) -> vec2i {
+    let full = vec2i(textureDimensions(depth));
+    return min(vec2i((vec2f(p) + 0.5) * vec2f(full) / vec2f(dims)), full - vec2i(1));
+}
+
 fn pixel_uv(p: vec2i, dims: vec2i) -> vec2f {
-    return (vec2f(p) + 0.5) / vec2f(dims);
+    return (vec2f(receiver_pixel(p, dims)) + 0.5) / vec2f(textureDimensions(depth));
 }
 
 struct Neighborhood {
@@ -49,9 +55,10 @@ fn neighborhood(p: vec2i, dims: vec2i, z: f32, id: u32, normal: vec3f, v: f32) -
             if x == 0 && y == 0 { continue; }
             let q = p + vec2i(x, y);
             if !inside(q, dims) { continue; }
-            let d = textureLoad(depth, q, 0);
-            if !(d >= 0.0 && d < 1.0) || textureLoad(mask, q, 0).r != id { continue; }
-            let n = g1_normal_world(textureLoad(normals, q, 0));
+            let r = receiver_pixel(q, dims);
+            let d = textureLoad(depth, r, 0);
+            if !(d >= 0.0 && d < 1.0) || textureLoad(mask, r, 0).r != id { continue; }
+            let n = g1_normal_world(textureLoad(normals, r, 0));
             let displacement = world_pos(pixel_uv(q, dims), d) - world;
             if !(dot(n, normal) >= 0.9 && abs(dot(displacement, normal)) <= tolerance) {
                 continue;
@@ -120,9 +127,10 @@ fn reproject(p: vec2i, dims: vec2i, z: f32, id: u32, normal: vec3f, velocity: ve
 }
 
 fn estimate(p: vec2i, dims: vec2i, allow_history: bool, reactive: bool) {
-    let z = textureLoad(depth, p, 0);
-    let id = textureLoad(mask, p, 0).r;
-    let normal = g1_normal_world(textureLoad(normals, p, 0));
+    let receiver = receiver_pixel(p, dims);
+    let z = textureLoad(depth, receiver, 0);
+    let id = textureLoad(mask, receiver, 0).r;
+    let normal = g1_normal_world(textureLoad(normals, receiver, 0));
     if !(z >= 0.0 && z < 1.0) || !all(abs(normal) <= vec3f(1.01)) {
         textureStore(output_guide, p, vec4u(bitcast<u32>(1.0), 0u, 0u, pack2x16unorm(vec2f(1.0, 0.0))));
         textureStore(output_moments, p, vec4f(1.0, 1.0, 0.0, 0.0));
@@ -136,7 +144,7 @@ fn estimate(p: vec2i, dims: vec2i, allow_history: bool, reactive: bool) {
     var resolved = v;
     var confidence = 0.0;
     if allow_history {
-        let velocity = textureLoad(velocity_tex, p, 0).xy;
+        let velocity = textureLoad(velocity_tex, receiver, 0).xy;
         let old = reproject(p, dims, z, id, normal, velocity);
         if old.confidence > 0.0 {
             let speed = length(velocity * vec2f(dims) * 0.5);

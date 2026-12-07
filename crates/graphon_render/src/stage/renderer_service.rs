@@ -1624,6 +1624,8 @@ impl Renderer {
         // Temporal group holds the normal view; recreate on normal-format changes.
         if self.resources.normals_mode != normals_mode {
             self.resources.rt.shadow_denoiser = None;
+            self.resources.rt.local_shadow_dirty |= self.resources.rt.local_shadow_channels.is_some();
+            self.resources.rt.local_shadow_channels = None;
             self.resources.rt.release_directional_sh();
             self.gi_sh_prev_key = None;
             self.gi_prev_key = None;
@@ -1772,6 +1774,19 @@ impl Renderer {
             &self.resources.bgl_frame_compute,
             &self.resources.bgl_frame,
             &self.resources.bgl_shadow_march,
+            self.prev_view_proj.is_none(),
+        );
+        let point_shadow_active = self
+            .stages
+            .iter()
+            .enumerate()
+            .any(|(i, stage)| stage.name == "point_shadow" && plan.skips[i].is_none());
+        self.resources.prepare_local_shadows(
+            device,
+            snapshot,
+            self.frame_index,
+            shadow_denoise_active,
+            point_shadow_active,
             self.prev_view_proj.is_none(),
         );
         self.resources.contact_shadows.ensure_active(

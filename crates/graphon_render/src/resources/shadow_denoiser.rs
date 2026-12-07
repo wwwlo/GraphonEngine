@@ -153,14 +153,14 @@ impl ShadowDenoiserPipelines {
 }
 
 /// Producer-independent visibility and receiver guides.
-struct ShadowDenoiserInput<'a> {
-    visibility: &'a TextureView,
-    depth: &'a TextureView,
-    mask: &'a TextureView,
-    normal: &'a TextureView,
-    velocity: &'a TextureView,
-    penumbra: &'a TextureView,
-    size: (u32, u32),
+pub(super) struct ShadowDenoiserInput<'a> {
+    pub(super) visibility: &'a TextureView,
+    pub(super) depth: &'a TextureView,
+    pub(super) mask: &'a TextureView,
+    pub(super) normal: &'a TextureView,
+    pub(super) velocity: &'a TextureView,
+    pub(super) penumbra: &'a TextureView,
+    pub(super) size: (u32, u32),
 }
 
 struct ShadowDenoiserResources {
@@ -233,27 +233,47 @@ impl ShadowDenoiserResources {
 }
 
 #[derive(PartialEq)]
+enum HistoryLight {
+    Sun(glam::Vec3, f32),
+    Local {
+        id: u64,
+        position: glam::Vec3,
+        range: f32,
+        cone: Option<(glam::Vec3, f32, f32)>,
+    },
+}
+
+#[derive(PartialEq)]
 struct HistoryKey {
     projection: glam::Mat4,
     near_far: [f32; 2],
     scene_serial: u64,
     scene_version: u64,
-    light_direction: glam::Vec3,
-    light_size: f32,
+    light: HistoryLight,
     backend: crate::raytracing::RayTracingBackend,
     settings: ShadowSettings,
 }
 
 impl HistoryKey {
-    fn from_snapshot(snapshot: &RenderSnapshot) -> Option<Self> {
-        let sun = snapshot.sun?;
+    fn from_snapshot(snapshot: &RenderSnapshot, local: Option<usize>) -> Option<Self> {
+        let light = if let Some(index) = local {
+            let pl = snapshot.lights.get(index)?;
+            HistoryLight::Local {
+                id: pl.id,
+                position: pl.position,
+                range: pl.radius,
+                cone: pl.spot.map(|s| (s.dir, s.angle_deg, s.softness)),
+            }
+        } else {
+            let sun = snapshot.sun?;
+            HistoryLight::Sun(sun.dir_to_light, sun.sun_size)
+        };
         Some(Self {
             projection: snapshot.camera.proj,
             near_far: [snapshot.camera.near, snapshot.camera.far],
             scene_serial: snapshot.scene_serial,
             scene_version: snapshot.scene_version,
-            light_direction: sun.dir_to_light,
-            light_size: sun.sun_size,
+            light,
             backend: snapshot.ray_backend,
             settings: snapshot.shadows.validated(),
         })
@@ -286,9 +306,16 @@ struct ShadowDenoiserHistory {
 }
 
 impl ShadowDenoiserHistory {
-    fn prepare(&mut self, snapshot: &RenderSnapshot, frame: u64, temporal: bool, reset: bool) {
+    fn prepare(
+        &mut self,
+        snapshot: &RenderSnapshot,
+        frame: u64,
+        temporal: bool,
+        reset: bool,
+        local: Option<usize>,
+    ) {
         let key = temporal
-            .then(|| HistoryKey::from_snapshot(snapshot))
+            .then(|| HistoryKey::from_snapshot(snapshot, local))
             .flatten();
         self.accumulate = !reset
             && !snapshot.reset_history
@@ -308,7 +335,7 @@ pub(crate) struct ShadowDenoiser {
     pipelines: ShadowDenoiserPipelines,
     resources: ShadowDenoiserResources,
     history: ShadowDenoiserHistory,
-    pub(crate) penumbra: ShadowPenumbra,
+    pub(crate) penumbra: Option<ShadowPenumbra>,
 }
 
 impl ShadowDenoiser {
@@ -321,8 +348,7 @@ impl ShadowDenoiser {
         march_layout: &BindGroupLayout,
     ) -> Self {
         let penumbra = ShadowPenumbra::new(device, rt.size, graphics_frame, march_layout);
-        let pipelines = ShadowDenoiserPipelines::new(device, frame);
-        let resources = ShadowDenoiserResources::new(
+        let mut denoiser = Self::new_channel(
             device,
             ShadowDenoiserInput {
                 visibility: &rt.shadow_vis,
@@ -333,16 +359,27 @@ impl ShadowDenoiser {
                 penumbra: penumbra.view(),
                 size: rt.size,
             },
-            &pipelines,
             settings,
             frame,
         );
+        denoiser.penumbra = Some(penumbra);
+        denoiser
+    }
+
+    pub(super) fn new_channel(
+        device: &Device,
+        input: ShadowDenoiserInput<'_>,
+        settings: ShadowDenoiserSettings,
+        frame: &BindGroupLayout,
+    ) -> Self {
+        let pipelines = ShadowDenoiserPipelines::new(device, frame);
+        let resources = ShadowDenoiserResources::new(device, input, &pipelines, settings, frame);
         Self {
             settings,
             pipelines,
             resources,
             history: ShadowDenoiserHistory::default(),
-            penumbra,
+            penumbra: None,
         }
     }
 
@@ -352,7 +389,18 @@ impl ShadowDenoiser {
 
     pub(crate) fn prepare(&mut self, snapshot: &RenderSnapshot, frame: u64, reset: bool) {
         self.history
-            .prepare(snapshot, frame, self.settings.temporal, reset);
+            .prepare(snapshot, frame, self.settings.temporal, reset, None);
+    }
+
+    pub(super) fn prepare_local(
+        &mut self,
+        snapshot: &RenderSnapshot,
+        frame: u64,
+        reset: bool,
+        light_index: usize,
+    ) {
+        self.history
+            .prepare(snapshot, frame, self.settings.temporal, reset, Some(light_index));
     }
 
     pub(crate) fn encode(
@@ -417,7 +465,7 @@ impl ShadowDenoiser {
             ),
             "shadow_guide" => (&self.resources.guides[self.history.current], GUIDE_FORMAT),
             "shadow_filtered" => return self.resources.spatial.readback_source(),
-            "shadow_penumbra" => return Some(self.penumbra.readback_source()),
+            "shadow_penumbra" => return Some(self.penumbra.as_ref()?.readback_source()),
             _ => return None,
         };
         Some((texture.clone(), format, self.resources.size))

@@ -99,7 +99,7 @@ fn fs_sss_light(in: VsOut) -> SssLightOut {
         let radius = pl.pos_radius.w;
         if (dist < radius && dist > 1e-5) {
             let l = to_light / dist;
-            let shadow = min(point_shadow_factor(world, n, pl, point_atlas, point_cmp), contact_local_visibility(contact_entries, id));
+            let shadow = min(local_atlas_visibility(in.uv, world, n, pl), contact_local_visibility(contact_entries, id));
             let radiance = pl.color.rgb * point_light_falloff(dist, radius) * spot_factor(pl, l) * shadow;
             let d = sss_direct_diffuse(n, l, v, f0, albedo, metal);
             diffuse += d * radiance;

@@ -457,6 +457,13 @@ fn build_topology() -> Topology {
             internal: true,
         },
         ResourceNode {
+            id: "local_shadow_mask",
+            title: "VGSF: local shadow atlas visibility",
+            format: "RGBA32U",
+            size_hint: "1/2 внутр",
+            internal: false,
+        },
+        ResourceNode {
             id: "shadow_penumbra",
             title: "VGSF: blocker gap (m), penumbra (px)",
             format: "RG16F",
@@ -1029,6 +1036,8 @@ fn build_topology() -> Topology {
     w(&mut topo, "shadow_taa", "shadow_moments");
     w(&mut topo, "shadow_taa", "shadow_filtered");
     w(&mut topo, "shadow_taa", "shadow_penumbra");
+    w(&mut topo, "shadow_taa", "local_shadow_mask");
+    r(&mut topo, "deferred_light", "local_shadow_mask", EdgeKind::SameFrame);
     r(&mut topo, "shadow_taa", "contact_hist", EdgeKind::PrevFrame);
     w(&mut topo, "shadow_taa", "shadow_vis");
     w(&mut topo, "shadow_taa", "csm_hist");

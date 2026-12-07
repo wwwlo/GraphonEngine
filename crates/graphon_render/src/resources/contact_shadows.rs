@@ -597,6 +597,7 @@ impl ContactShadows {
         } else {
             ContactFilter::clear(ctx);
         }
+        super::shadow_local::LocalShadows::run(ctx);
     }
 
     pub(crate) fn build_ssr_bounds(ctx: &mut FrameContext) {
