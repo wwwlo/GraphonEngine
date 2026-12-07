@@ -536,25 +536,31 @@ impl BatchExecutor {
             }
         };
         let measure = self.scheduling == BatchScheduling::Auto;
-        let (tx, rx) = mpsc::channel::<(Vec<(usize, Result<T, BatchError>)>, u128)>();
+        let (tx, rx) = mpsc::channel::<(usize, Vec<Result<T, BatchError>>, u128)>();
         let mut queued = VecDeque::with_capacity(chunk_count);
-        let mut remaining = jobs.into_iter().enumerate();
+        let mut remaining = jobs.into_iter();
+        let mut offset = 0;
         loop {
+            // Chunks contain contiguous submission indices. Carry the starting
+            // index once rather than allocating/storing one index per graph.
             let chunk: Vec<_> = remaining.by_ref().take(chunk_size).collect();
             if chunk.is_empty() {
                 break;
             }
+            let begin = offset;
+            offset += chunk.len();
             let tx = tx.clone();
             queued.push_back(Box::new(move || {
                 let started = measure.then(std::time::Instant::now);
                 let mut completed = Vec::with_capacity(chunk.len());
-                for (index, job) in chunk {
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
-                        .map_err(|_| BatchError::Panic);
-                    completed.push((index, result));
+                for job in chunk {
+                    completed.push(
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+                            .map_err(|_| BatchError::Panic),
+                    );
                 }
                 let ns = started.map_or(0, |time| time.elapsed().as_nanos());
-                let _ = tx.send((completed, ns));
+                let _ = tx.send((begin, completed, ns));
             }) as BatchWork);
         }
         drop(tx);
@@ -569,9 +575,9 @@ impl BatchExecutor {
         let mut max_ns = 0u128;
         for _ in 0..chunk_count {
             match rx.recv() {
-                Ok((completed, ns)) => {
-                    for (index, result) in completed {
-                        ordered[index] = Some(result);
+                Ok((begin, completed, ns)) => {
+                    for (index, result) in completed.into_iter().enumerate() {
+                        ordered[begin + index] = Some(result);
                     }
                     total_ns = total_ns.saturating_add(ns);
                     max_ns = max_ns.max(ns);
