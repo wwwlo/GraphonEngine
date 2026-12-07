@@ -149,6 +149,14 @@ pub fn run(ctx: &mut FrameContext) {
 }
 
 fn compact_graph(ctx: &mut FrameContext, final_pass: bool) {
+    // These three camera lists occupy contiguous graph slots. Planar and
+    // shadow lists are separate and must not extend camera compaction.
+    let slots = ctx.resources.graph_draws.len()
+        + ctx.resources.forward_graph_draws.len()
+        + ctx.resources.glass_graph_draws.len();
+    if slots == 0 {
+        return;
+    }
     let stamp = ctx.gpu_stamp_compute(if final_pass {
         "graph final visibility"
     } else {
@@ -167,11 +175,7 @@ fn compact_graph(ctx: &mut FrameContext, final_pass: bool) {
     });
     pass.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
     pass.set_bind_group(1, ctx.resources.cull_group(), &[]);
-    pass.dispatch_workgroups(
-        (crate::resources::MAX_GRAPH_DRAWS as u32).div_ceil(64),
-        1,
-        1,
-    );
+    pass.dispatch_workgroups((slots as u32).div_ceil(64), 1, 1);
 }
 pub fn run_late(ctx: &mut FrameContext) {
     if !ctx.resources.frame_two_phase || ctx.snapshot.instances.is_empty() {
