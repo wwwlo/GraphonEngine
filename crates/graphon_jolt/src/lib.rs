@@ -40,5 +40,5 @@ pub use shapes::Shape;
 pub use stats::StepStats;
 pub use world::{
     BodyId, CollisionPair, ContactEvent, ContactEventKind, OverlapHit, PhysicsSnapshot,
-    PhysicsSystem,
+    PhysicsSystem, ShapeCastHit,
 };
