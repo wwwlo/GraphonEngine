@@ -8206,6 +8206,50 @@ fn local_behavior_instances_run_on_persistent_worker_batch() {
     );
 }
 
+#[test]
+fn deferred_self_write_matches_serial_transform() {
+    fn graph() -> BehaviorGraph {
+        let mut g = BehaviorGraph::new("deferred-self-write");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(2, 200.0, 0.0, BgNodeKind::Translate),
+            n(
+                3,
+                400.0,
+                0.0,
+                BgNodeKind::ConstantVec3 {
+                    value: [1.0, 0.0, 0.0],
+                },
+            ),
+        ];
+        g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+        g
+    }
+
+    let (mut parallel, id) = world_with_object();
+    assert!(parallel.set_behavior_worker_threads(2));
+    parallel.behavior_multithreading = true;
+    parallel.playing = true;
+    attach_graph(&mut parallel, id, &graph());
+
+    let (mut serial, serial_id) = world_with_object();
+    serial.behavior_multithreading = false;
+    serial.playing = true;
+    attach_graph(&mut serial, serial_id, &graph());
+
+    parallel.play_bg_tick(1.0 / 60.0);
+    serial.play_bg_tick(1.0 / 60.0);
+
+    let parallel_pos = parallel.bg_self_pos(id).unwrap();
+    let serial_pos = serial.bg_self_pos(serial_id).unwrap();
+    assert_eq!(parallel_pos, serial_pos);
+    assert_eq!(parallel_pos, glam::Vec3::X);
+    assert!(
+        parallel.behavior_parallel_jobs >= 1,
+        "Translate должен исполняться через deferred self-write worker path"
+    );
+}
+
 /// tick_interval режет частоту Frame-графа, dt копится и приходит разом.
 #[test]
 fn graph_tick_interval_throttles_and_accumulates_dt() {
