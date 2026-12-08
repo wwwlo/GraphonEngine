@@ -853,58 +853,73 @@ impl AnimationController {
         let mut local = self.rest.clone();
         local.resize(n, LocalTransform::default());
 
-        // Источники бленда: (вес, поза). Клипы стека + активные спейсы
-        // (каждый — нормированный бленд сэмплов на общей фазе).
-        let mut sources: Vec<(f32, Vec<LocalTransform>)> = Vec::new();
-        for a in &self.active {
-            if a.weight <= 1e-4 {
-                continue;
-            }
-            let mut pose = self.rest.clone();
-            pose.resize(n, LocalTransform::default());
-            if let Some(clip) = clips.get(a.clip) {
-                clip.sample(a.time, &mut pose);
-            }
-            sources.push((a.weight, pose));
+        // Sum the weights without allocating a sampled pose for every source.
+        // An absent clip still contributes rest, matching the legacy blender.
+        let clip_weight: f32 = self.active.iter()
+            .filter(|a| a.weight > 1e-4)
+            .map(|a| a.weight)
+            .sum();
+        let space_weight: f32 = self.active_spaces.iter()
+            .filter(|s| {
+                s.weight > 1e-4 && spaces.get(s.space).is_some_and(|bs| {
+                    s.sample_weights.iter().enumerate().any(|(i, weight)| {
+                        *weight > 1e-4
+                            && bs.samples.get(i).is_some_and(|sample| clips.get(sample.clip).is_some())
+                    })
+                })
+            })
+            .map(|s| s.weight)
+            .sum();
+        let total = clip_weight + space_weight;
+        if total <= 1e-6 {
+            return local;
         }
-        for s in &self.active_spaces {
-            if s.weight <= 1e-4 {
-                continue;
-            }
-            if let Some(pose) = self.space_pose(s, clips, spaces, n) {
-                sources.push((s.weight, pose));
-            }
-        }
-        if !sources.is_empty() {
-            let mut blend_t = vec![Vec3::ZERO; n];
-            let mut blend_s = vec![Vec3::ZERO; n];
-            let mut blend_r = vec![Vec4::ZERO; n];
-            // Эталон знака кватерниона: без него клип с противоположным
-            // знаком (тот же поворот, −q) телепортировал бы бленд через ноль.
-            let mut ref_r = vec![Quat::IDENTITY; n];
-            let total: f32 = sources.iter().map(|(w, _)| *w).sum();
 
-            for (k, (w, pose)) in sources.iter().enumerate() {
-                let w = w / total;
-                for j in 0..n {
-                    blend_t[j] += pose[j].t * w;
-                    blend_s[j] += pose[j].s * w;
-                    let mut q = pose[j].r;
-                    if k == 0 {
-                        ref_r[j] = q;
-                    } else if q.dot(ref_r[j]) < 0.0 {
-                        q = -q;
-                    }
-                    blend_r[j] += Vec4::from(q) * w;
-                }
-            }
+        let mut scratch = local.clone();
+        let mut blend_t = vec![Vec3::ZERO; n];
+        let mut blend_s = vec![Vec3::ZERO; n];
+        let mut blend_r = vec![Vec4::ZERO; n];
+        let mut ref_r = vec![Quat::IDENTITY; n];
+        let mut sources = 0usize;
+        let mut accumulate = |pose: &[LocalTransform], weight: f32| {
+            let w = weight / total;
             for j in 0..n {
-                local[j] = LocalTransform {
-                    t: blend_t[j],
-                    r: Quat::from_vec4(blend_r[j]).normalize(),
-                    s: blend_s[j],
-                };
+                blend_t[j] += pose[j].t * w;
+                blend_s[j] += pose[j].s * w;
+                let mut q = pose[j].r;
+                if sources == 0 {
+                    ref_r[j] = q;
+                } else if q.dot(ref_r[j]) < 0.0 {
+                    q = -q;
+                }
+                blend_r[j] += Vec4::from(q) * w;
             }
+            sources += 1;
+        };
+        for active in &self.active {
+            if active.weight <= 1e-4 {
+                continue;
+            }
+            scratch.copy_from_slice(&local);
+            if let Some(clip) = clips.get(active.clip) {
+                clip.sample(active.time, &mut scratch);
+            }
+            accumulate(&scratch, active.weight);
+        }
+        for active in &self.active_spaces {
+            if active.weight <= 1e-4 {
+                continue;
+            }
+            if let Some(pose) = self.space_pose(active, clips, spaces, n) {
+                accumulate(&pose, active.weight);
+            }
+        }
+        for j in 0..n {
+            local[j] = LocalTransform {
+                t: blend_t[j],
+                r: Quat::from_vec4(blend_r[j]).normalize(),
+                s: blend_s[j],
+            };
         }
         local
     }
