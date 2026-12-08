@@ -1907,8 +1907,47 @@ impl Renderer {
             resources::shadow_mesh_slots(asset.surface_count())
         });
         let (section_base, total_slots) = resources::shadow_section_bases(mesh_slots);
-        self.resources
-            .ensure_shadow_cull_capacity(device, mesh_count as u64, total_slots as u64);
+        // Shadow-caster eligibility must mirror cs_shadow_cull exactly:
+        // base pass, shadow flag, non-SG, and a valid mesh/section slot.
+        // Count ONCE for all CSM cascades and point-light faces; each volume
+        // is only a subset, so no slot can overflow its reserved prefix.
+        let mut slot_counts = vec![0u32; total_slots as usize];
+        for inst in snapshot.instances.iter().take(self.resources.instance_capacity as usize) {
+            if !inst.cast_shadows || !inst.material.base_pass || inst.material.shader != 0 {
+                continue;
+            }
+            let mesh = inst.mesh.0 as usize;
+            if mesh >= mesh_count {
+                continue;
+            }
+            let base = section_base[mesh];
+            let local = inst.section.min(section_base[mesh + 1] - base - 1);
+            let slot = (base + local) as usize;
+            slot_counts[slot] = slot_counts[slot]
+                .checked_add(1)
+                .expect("shadow caster slot count exceeds u32");
+        }
+        let (slot_prefix, max_binding_words) = resources::shadow_list_prefix(&slot_counts);
+        let volume_list_words = u64::from(*slot_prefix.last().unwrap_or(&0));
+        self.resources.ensure_shadow_cull_capacity(
+            device, mesh_count as u64, total_slots as u64,
+            volume_list_words, max_binding_words,
+        );
+        // Draw only mesh/section slots that actually have eligible casters.
+        // The list is built once, instead of rescanning every instance for
+        // each shadow cascade and six faces per point light.
+        let mut live_draw_pairs: Vec<(u32, Vec<u32>)> = Vec::new();
+        for mesh in 0..mesh_count {
+            let base = section_base[mesh] as usize;
+            let end = section_base[mesh + 1] as usize;
+            let locals: Vec<u32> = (base..end)
+                .filter(|&slot| slot_counts[slot] != 0)
+                .map(|slot| (slot - base) as u32)
+                .collect();
+            if !locals.is_empty() {
+                live_draw_pairs.push((mesh as u32, locals));
+            }
+        }
         uploads.write_buffer(
             self.resources.point_face_vp_buffer(),
             0,
@@ -1921,7 +1960,7 @@ impl Renderer {
         uploads.write_buffer(self.resources.shadow_volume_vps(), 0, f32_bytes(&vps));
         let mut shadow_args = vec![
             0u32;
-            resources::shadow_args_base(mesh_count as u64) as usize
+            resources::shadow_args_base(mesh_count as u64, total_slots as u64) as usize
                 + (resources::MAX_SHADOW_VOLUMES
                     * total_slots.max(1) as u64
                     * resources::CULL_ARGS_STRIDE) as usize
@@ -1933,6 +1972,9 @@ impl Renderer {
         shadow_args[resources::shadow_section_base_word(0) as usize
             ..resources::shadow_section_base_word(mesh_count as u64) as usize + 1]
             .copy_from_slice(&section_base);
+        let prefix_start = resources::shadow_slot_prefix_word(mesh_count as u64, 0) as usize;
+        shadow_args[prefix_start..prefix_start + slot_prefix.len()]
+            .copy_from_slice(&slot_prefix);
         // Уровень дро per (объём, слот): каскад CSM — как у gbuffer (0 =
         // тесселированный слот тесс-меша), грани точечных — 255 = принудительно
         // БАЗОВЫЙ LOD0 (тонкая плотность ×6 граней — вершинный расход v2;
@@ -2035,8 +2077,9 @@ impl Renderer {
             0,
             cluster_bytes(&shadow_args),
         );
-        self.resources
-            .set_frame_shadow_slots(section_base, total_slots as u64);
+        self.resources.set_frame_shadow_slots(
+            section_base, total_slots as u64, slot_prefix, live_draw_pairs,
+        );
     }
 
     /// Неизменяемый срез рендерера для кодирования диапазона стадий (этап 4):
