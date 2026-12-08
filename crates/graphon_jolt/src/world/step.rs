@@ -259,7 +259,7 @@ impl PhysicsSystem {
                     } else {
                         0.0
                     },
-                );
+                ) / b.inertia_scale;
             }
             MotionType::Static | MotionType::Kinematic => {
                 b.inverse_mass = 0.0;
