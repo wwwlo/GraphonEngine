@@ -23,6 +23,14 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Retargeting unit tests
         run: cargo test --locked -p graphon_render --lib retarget
+      - name: Animation LOD and parallel pose evaluation
+        run: |
+          cargo test --locked -p graphon_render --lib animation_lod
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_render --lib crowd_pose_scoped_parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_render --lib animation_key_reduction
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Animator lifecycle tests
         run: cargo test --locked -p graphon_app --lib animator_lifecycle
       - name: Animation integration tests
