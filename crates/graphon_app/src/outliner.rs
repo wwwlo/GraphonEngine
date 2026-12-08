@@ -1056,6 +1056,19 @@ fn draw_node(
                     Stroke::new(1.5, col),
                 );
             }
+            // Scene-level spline: миниатюрная кривая с контрольными точками.
+            OutNode::Group(gi) if world.groups.get(gi).is_some_and(|g| g.spline.is_some()) => {
+                let c = ic.center();
+                let col = egui::Color32::from_rgb(0x72, 0xc7, 0xee);
+                let a = c + vec2(-5.0, 3.0);
+                let b = c + vec2(-1.5, -2.5);
+                let d = c + vec2(5.0, -1.0);
+                ui.painter().line_segment([a, b], Stroke::new(1.5, col));
+                ui.painter().line_segment([b, d], Stroke::new(1.5, col));
+                for p in [a, b, d] {
+                    ui.painter().circle_filled(p, 1.8, col);
+                }
+            }
             // Канвас (носитель SceneCanvas): рамка с линией титула —
             // читается как свой тип, а не безликая пустышка.
             OutNode::Group(gi) if world.groups.get(gi).is_some_and(|g| g.canvas.is_some()) => {
@@ -2562,6 +2575,21 @@ mod tests {
                 .name
                 .starts_with("Camera Target")
         );
+
+        let groups = world.groups.len();
+        let history = session.undo.len();
+        session.add_spline(&mut world, (10.0, 10.0));
+        assert_eq!(world.groups.len(), groups + 1);
+        let spline_group = world.groups.last().unwrap();
+        assert!(spline_group.name.starts_with("Spline"));
+        assert_eq!(spline_group.spline.as_ref().unwrap().points.len(), 3);
+        assert!(world.spline_length(spline_group.id).unwrap() > 5.9);
+        assert_eq!(session.undo.len(), history + 1, "Spline preset = один undo-шаг");
+        assert_eq!(session.selected_group, Some(world.groups.len() - 1));
+        session.undo(&mut world);
+        assert_eq!(world.groups.len(), groups);
+        session.redo(&mut world);
+        assert!(world.groups.last().unwrap().spline.is_some());
     }
 
     /// Спавн reflection-пробы (план «отражения объектами сцены»): нода
