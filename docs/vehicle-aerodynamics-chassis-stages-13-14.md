@@ -147,3 +147,32 @@ additional validation of COM-shifted joint constraints. Quantitative
 chassis roll, braking pitch and terminal-speed acceptance must be
 measured in a running test scene; source-level changes alone do not
 prove those thresholds.
+
+## Recorded validation — 2026-12-08
+
+Tests were run on an isolated detached Git worktree of the actual GitHub
+`master` commit `f2888c83415155bf5729b53bbcfb01fa1b4ad9de` using the
+Windows MSVC Rust stable toolchain. The user's ordinary working tree
+and its uncommitted metadata files were not edited.
+
+| Command | Result |
+| --- | --- |
+| `cargo test -p graphon_behavior vehicle --lib --locked` | 46 passed, 0 failed |
+| `cargo test -p graphon_jolt --lib --locked` | 114 passed, 0 failed, 15 ignored |
+| `cargo test -p graphon_physics --lib --locked` | 53 passed, 0 failed |
+| `cargo test -p graphon_app vehicle_character_test_scene_loads_and_compiles --lib --locked` | 1 passed, 0 failed |
+| `cargo fmt --all -- --check` | **failed:** Rust formatting diffs remain |
+
+The behavior test suite initially exposed five pre-existing regressions in
+stages 9–12. They were fixed in GitHub before the successful second run:
+engine braking now engages only when the throttle pedal is released,
+and independent brake tests exclude engine drag when explicitly testing
+the service brake. The app-level build additionally required explicit
+batch-ray const-generic array lengths and a `ReplayWorld` four-ray query
+delegate; both were fixed and the scene compilation test passed.
+
+The test suite confirms the physical equations, torque delivery,
+actual COM and inertia response, runtime scene loading, and
+deterministic replay. It does **not** substitute for an end-to-end
+vehicle acceleration, roll angle, pitch angle or top-speed
+measurement on a physically simulated track.
