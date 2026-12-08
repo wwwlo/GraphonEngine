@@ -91,6 +91,10 @@ impl CollectionAuthoringState {
         if self.path == rel && self.template.is_some() {
             return;
         }
+        if self.path != rel && self.dirty() {
+            self.error = Some("Сохраните изменения текущего .guit или нажмите «Перечитать» перед переключением".into());
+            return;
+        }
         self.load_path(rel);
     }
 
@@ -207,6 +211,15 @@ impl CollectionAuthoringState {
     }
 
     pub fn take_saved(&mut self) -> Option<String> { self.saved_path.take() }
+
+    pub fn save_if_dirty(&mut self) -> Result<bool, String> {
+        if self.dirty() {
+            self.save()?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
     pub fn take_sample_dirty(&mut self) -> bool {
         std::mem::take(&mut self.sample_dirty)
     }
