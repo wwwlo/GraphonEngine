@@ -1,0 +1,10 @@
+version: 1
+elements:
+  - name: inventory
+    transform:
+      anchor_min: [0, 0]
+      anchor_max: [0, 0]
+      offsets: [40, 40, 320, 560]
+    components:
+      - panel: {}
+      - clip_rect: {}
