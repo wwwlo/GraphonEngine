@@ -1292,10 +1292,23 @@ impl VehicleController {
             let response_scale = self
                 .assist
                 .lateral_response_scale(wheel.front, state.yaw_rate);
-            let (fx, fy) = self
+            let (fx_requested, fy) = self
                 .tire_model
                 .forces(slip_ratio, slip_angle * response_scale, friction_limit);
-            // Rolling resistance competes for the SAME friction budget.
+            // Contact cannot remove more longitudinal rotor slip in one step
+            // than the wheel's angular momentum permits. Without this bound,
+            // even tiny open-differential torque produces unrealistically large
+            // chassis thrust because the tire brush peaks on the first tick.
+            let rolling_omega = wheel.longitudinal_speed / radius;
+            let torque_balance_force =
+                (omega_predicted - rolling_omega) * inertia / (dt * radius);
+            let fx = if fx_requested >= 0.0 {
+                fx_requested.min(torque_balance_force.max(0.0))
+            } else {
+                fx_requested.max(torque_balance_force.min(0.0))
+            };
+            // Rolling resistance is dissipative and competes for the same
+            // combined-slip friction budget as the brush force.
             let tire_force = clamp_length(
                 Vec3::new(
                     fx + self.tire_model.rolling_force(wheel.longitudinal_speed),
