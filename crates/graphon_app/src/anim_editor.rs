@@ -233,6 +233,10 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
             .selectable_label(session.anim_object == Some(*idx), name)
             .clicked()
         {
+            if session.anim_object != Some(*idx) {
+                session.anim_retarget_source = None;
+                session.anim_retarget_overrides.clear();
+            }
             session.anim_object = Some(*idx);
         }
     }
