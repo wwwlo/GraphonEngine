@@ -2536,6 +2536,32 @@ mod tests {
         assert_eq!(scatter.layers.len(), 1);
         assert_eq!(session.tool, crate::editor::Tool::Scatter);
         assert!(session.scatter_window_open);
+
+        let probe_count = world.probe_volumes.len();
+        session.add_probe_volume(&mut world);
+        assert_eq!(world.probe_volumes.len(), probe_count + 1);
+        assert!(session.selected_world, "APV открывается через узел «Мир»");
+
+        session.add_cinematic_camera(&mut world, (10.0, 10.0));
+        assert!(
+            world
+                .cameras
+                .last()
+                .unwrap()
+                .name
+                .starts_with("Cinematic Camera")
+        );
+        assert!(session.sequence_open);
+
+        session.add_camera_target(&mut world, (10.0, 10.0));
+        assert!(
+            world
+                .groups
+                .last()
+                .unwrap()
+                .name
+                .starts_with("Camera Target")
+        );
     }
 
     /// Спавн reflection-пробы (план «отражения объектами сцены»): нода
