@@ -49,5 +49,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p graphon_app --lib chain_for_tip_requires_two_direct_ancestors
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib curve_graph_edits_xyz_components
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib cleared_morph_preview_restores_actor_weights
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Debug build
         run: cargo build --locked
