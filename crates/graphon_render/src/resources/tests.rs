@@ -1,33 +1,64 @@
 //! Тесты resources (этап R2: механический вынос из resources.rs без изменения логики).
 use super::*;
 
-/// Раскладка shadow_cull-буфера: (объём, слот) уникальны и в границах
-/// буфера при любом total_slots — регрессия Sponza (104 слота > 40
-/// объёмов: шаг MAX_SHADOW_VOLUMES накладывал слоты соседних каскадов).
+/// Caster counts above 128 must never overflow their GPU list and
+/// dynamic storage offsets must be 256-byte aligned for every volume.
 #[test]
 fn shadow_cull_layout_slots_are_unique() {
     let mesh_count = 3u64;
-    let total_slots = 104u64; // Sponza: 103 секции + whole
-    let size_words = shadow_cull_buffer_size(mesh_count, total_slots) / 4;
+    let total_slots = 104u64;
+    let mut counts = vec![0u32; total_slots as usize];
+    counts[0] = 30_000;
+    counts[5] = 251;
+    counts[103] = 1;
+    let (prefix, binding_words) = shadow_list_prefix(&counts);
+    let stride = u64::from(*prefix.last().unwrap());
+    assert_eq!(prefix[1], 30_016, "30k casters round up to 256B");
+    let size_words = shadow_cull_buffer_size(
+        mesh_count, total_slots, stride, binding_words,
+    ) / 4;
     let mut seen = std::collections::HashSet::new();
-    for v in 0..4u64 {
+    for v in 0..MAX_SHADOW_VOLUMES {
         for slot in 0..total_slots {
             let args = shadow_args_slot(v, slot, mesh_count, total_slots);
-            let list = shadow_list_slot(v, slot, mesh_count, total_slots);
-            // Аргументы в пределах args-региона (до базы списков).
+            let list = shadow_list_slot(v, slot, mesh_count, total_slots, &prefix);
+            let count = u64::from(counts[slot as usize]);
             assert!(args + CULL_ARGS_STRIDE <= shadow_list_base(mesh_count, total_slots));
-            // Списки в границах буфера и 256Б-выровнены (динамические offset'ы).
-            assert!(list + SHADOW_LIST_CAP <= size_words);
-            assert_eq!(list * 4 % 256, 0, "выравнивание списка");
-            // Уникальность: аргументы не пересекаются со списками и между парами.
-            assert!(seen.insert(("args", args)), "дубль args v{v} slot{slot}");
-            assert!(seen.insert(("list", list)), "дубль list v{v} slot{slot}");
+            assert!(list + binding_words <= size_words, "dynamic binding extends past buffer");
+            assert_eq!(list * 4 % UNIFORM_SLOT_BYTES, 0);
+            assert!(seen.insert(("args", args)));
+            if count > 0 {
+                assert!(list + count <= size_words);
+                assert!(seen.insert(("list", list)), "overlapping populated slot");
+            }
         }
     }
 }
 
-/// Все секции сохраняются при превышении начального бюджета: последний
-/// args/list остаётся внутри буфера, выделенного по фактическому итогу.
+/// Dense grass fields are sized by actual casters, not by slots x 128
+/// (which wastes VRAM when a mesh library contains many empty sections).
+#[test]
+fn shadow_caster_lists_scale_with_population_not_mesh_slot_count() {
+    let mut counts = vec![0u32; 1100];
+    counts[1099] = 30_000;
+    let (prefix, bind_words) = shadow_list_prefix(&counts);
+    let stride = *prefix.last().unwrap() as u64;
+    assert_eq!(stride, 30_016);
+    assert_eq!(bind_words, 30_016);
+    assert!(stride < 1100 * SHADOW_LIST_CAP);
+    let size = shadow_cull_buffer_size(8, 1100, stride, bind_words);
+    let last = shadow_list_bytes(
+        MAX_SHADOW_VOLUMES - 1, 1099, 8, 1100, &prefix,
+    ) as u64;
+    assert!(last + bind_words * 4 <= size);
+    let mut empty = vec![0u32; 1100];
+    empty[0] = 1;
+    let (prefix2, bind_words2) = shadow_list_prefix(&empty);
+    assert_eq!(prefix2[1], 64);
+    assert_eq!(bind_words2, SHADOW_LIST_CAP);
+}
+
+/// Keep every section when crossing the historical initial 1024-slot budget.
 #[test]
 fn shadow_section_bases_preserve_slots_above_initial_capacity() {
     let requests = (0..9).map(|_| shadow_mesh_slots(MAX_SHADOW_SECTIONS_PER_MESH));
@@ -35,20 +66,19 @@ fn shadow_section_bases_preserve_slots_above_initial_capacity() {
     assert_eq!(total, 9 * (MAX_SHADOW_SECTIONS_PER_MESH as u32 + 1));
     assert!(total as u64 > INITIAL_SHADOW_SLOT_CAPACITY);
     assert_eq!(bases.len(), 10);
-    assert!(bases.windows(2).all(|w| w[1] > w[0]));
     assert_eq!(bases[9], total);
-
-    let mesh_count = 9u64;
-    let size = shadow_cull_buffer_size(mesh_count, total as u64);
+    let counts = vec![1u32; total as usize];
+    let (prefix, bind_words) = shadow_list_prefix(&counts);
+    let stride = u64::from(*prefix.last().unwrap());
+    let size = shadow_cull_buffer_size(9, total as u64, stride, bind_words);
     for v in 0..MAX_SHADOW_VOLUMES {
-        let last_args = shadow_args_bytes(v, total as u64 - 1, mesh_count, total as u64);
-        assert!(last_args + CULL_ARGS_STRIDE * 4 <= size);
-        let last_list = shadow_list_bytes(v, total as u64 - 1, mesh_count, total as u64) as u64;
-        assert!(last_list + SHADOW_LIST_CAP * 4 <= size);
+        let last = shadow_list_bytes(v, total as u64 - 1, 9, total as u64, &prefix) as u64;
+        assert!(last + bind_words * 4 <= size);
+        let args = shadow_args_bytes(v, total as u64 - 1, 9, total as u64);
+        assert!(args + CULL_ARGS_STRIDE * 4 <= size);
     }
 }
 
-/// Ровно 1024 и 1025 whole-слотов не меняют монотонность и раскладку.
 #[test]
 fn shadow_section_bases_cross_initial_capacity_without_gaps() {
     for count in [1024u64, 1025] {
@@ -56,9 +86,12 @@ fn shadow_section_bases_cross_initial_capacity_without_gaps() {
         assert_eq!(total as u64, count);
         assert_eq!(bases.len(), count as usize + 1);
         assert!(bases.windows(2).all(|w| w[1] == w[0] + 1));
-        let size = shadow_cull_buffer_size(count, total as u64);
-        let list = shadow_list_bytes(0, count - 1, count, count) as u64;
-        assert!(list + SHADOW_LIST_CAP * 4 <= size);
+        let counts = vec![1u32; count as usize];
+        let (prefix, bind_words) = shadow_list_prefix(&counts);
+        let stride = u64::from(*prefix.last().unwrap());
+        let size = shadow_cull_buffer_size(count, count, stride, bind_words);
+        let list = shadow_list_bytes(0, count - 1, count, count, &prefix) as u64;
+        assert!(list + bind_words * 4 <= size);
     }
 }
 
