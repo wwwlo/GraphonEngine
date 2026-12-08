@@ -267,7 +267,17 @@ impl World {
                 crate::behavior_graph::BgValue::F32(v) => graphon_ui::UiVmValue::Float(v),
                 crate::behavior_graph::BgValue::Str(v) => graphon_ui::UiVmValue::String(v),
                 crate::behavior_graph::BgValue::Bool(v) => graphon_ui::UiVmValue::Bool(v),
-                crate::behavior_graph::BgValue::Vec3(v) => graphon_ui::UiVmValue::Vec3(v),
+                crate::behavior_graph::BgValue::Vec3(v) => {
+                    let is_color = self.ui.borrow().as_ref()
+                        .and_then(|ui| ui.view_models().instance(owner))
+                        .and_then(|model| model.schema().properties.get(&name))
+                        .is_some_and(|property| property.ty == graphon_ui::UiVmType::Color);
+                    if is_color {
+                        graphon_ui::UiVmValue::Color([v[0], v[1], v[2], 1.0])
+                    } else {
+                        graphon_ui::UiVmValue::Vec3(v)
+                    }
+                }
                 _ => continue,
             };
             if let Some(ui) = self.ui.borrow_mut().as_mut() {
@@ -313,6 +323,8 @@ impl World {
                     Some(crate::behavior_graph::BgValue::Bool(*v)),
                 (crate::behavior_graph::BgValue::Vec3(_), graphon_ui::UiVmValue::Vec3(v)) =>
                     Some(crate::behavior_graph::BgValue::Vec3(*v)),
+                (crate::behavior_graph::BgValue::Vec3(_), graphon_ui::UiVmValue::Color(v)) =>
+                    Some(crate::behavior_graph::BgValue::Vec3([v[0], v[1], v[2]])),
                 _ => None,
             };
             let Some(converted) = converted else {
