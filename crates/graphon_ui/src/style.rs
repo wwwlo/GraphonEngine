@@ -93,6 +93,12 @@ impl UiStyleSheet {
         if sheet.version != 1 {
             return Err(format!("unsupported .gstyle version {}", sheet.version));
         }
+        // Validate every named token before accepting a hot-reloaded sheet.
+        // This keeps the previously resolved UI when a newly saved token is
+        // missing, ill-typed or part of a reference cycle.
+        for name in sheet.tokens.keys() {
+            sheet.token_value(name)?;
+        }
         Ok(sheet)
     }
 
