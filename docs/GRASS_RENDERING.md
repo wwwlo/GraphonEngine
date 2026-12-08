@@ -47,6 +47,13 @@ shader-граф; коммит f6987c0, см. §8). Документ — обзо
   объёмах, согласование CPU eligibility, SG-бакеты в нескольких объёмах,
   нормализация плоскостей фрустума.
 
+**GPU stress:** `GRAPHON_GRASS_SHADOW_STRESS=30000 cargo run --locked
+-p graphon_app --bin point_shadow_smoke` (в PowerShell сначала
+`$env:GRAPHON_GRASS_SHADOW_STRESS='30000'`). Дополнительный режим создаёт
+30 000 `MeshId::BLADE`-кастеров в одном поле, сохраняет их в снапшоте и
+отправляет три кадра через те же CSM/Point Shadow-пайплайны. Обычный
+`point_shadow_smoke` без переменной окружения остаётся неизменным.
+
 **Проверка производительности:** на одинаковых сценах и bookmark'ах
 использовать `scatter_perf_smoke`, warm-up и ≥100 кадров. Сравнить
 p50/p95 CPU prepare/encode и GPU Shadow, отдельно с 0/1/6 теневыми
