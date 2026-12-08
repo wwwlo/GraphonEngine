@@ -474,7 +474,7 @@ pub(super) fn expression_ui(
     match expr {
         UiStyleExpression::Token { token } => {
             egui::ComboBox::from_id_salt(ui.next_auto_id())
-                .selected_text(if token.is_empty() { "Select token" } else { token })
+                .selected_text(if token.is_empty() { "Select token" } else { token.as_str() })
                 .show_ui(ui, |ui| {
                     for (name, _) in available {
                         ui.selectable_value(token, name.clone(), name);
@@ -572,7 +572,7 @@ fn component_map_ui(
     }
     let names = map.keys().cloned().collect::<Vec<_>>();
     egui::ComboBox::from_id_salt(ui.next_auto_id())
-        .selected_text(if selected.is_empty() { "Select..." } else { selected })
+        .selected_text(if selected.is_empty() { "Select..." } else { selected.as_str() })
         .show_ui(ui, |ui| {
             for name in names.iter().filter(|name|
                 name.to_lowercase().contains(&query.to_lowercase())) {
@@ -623,7 +623,7 @@ fn components_ui(
     ui.separator();
     ui.label("Variant-specific state rules");
     egui::ComboBox::from_id_salt("ui_variant_states_target")
-        .selected_text(if selected.is_empty() { "Select variant above" } else { selected })
+        .selected_text(if selected.is_empty() { "Select variant above" } else { selected.as_str() })
         .show_ui(ui, |ui| {
             for variant in sheet.variants.get(component).into_iter().flat_map(|m| m.keys()) {
                 ui.selectable_value(selected, variant.clone(), variant);
@@ -659,7 +659,7 @@ fn themes_ui(ui: &mut egui::Ui, sheet: &mut UiStyleSheet, query: &str, selected:
         }
     }
     egui::ComboBox::from_id_salt("ui_theme_select")
-        .selected_text(if selected.is_empty() { "Theme..." } else { selected })
+        .selected_text(if selected.is_empty() { "Theme..." } else { selected.as_str() })
         .show_ui(ui, |ui| {
             for name in sheet.themes.keys() {
                 ui.selectable_value(selected, name.clone(), name);
@@ -765,7 +765,7 @@ pub(super) fn inspector(
                 ui.label("Тема");
                 let mut selected = binding.theme.clone();
                 egui::ComboBox::from_id_salt(("style_inspector_theme", index))
-                    .selected_text(if selected.is_empty() { "Base" } else { &selected })
+                    .selected_text(if selected.is_empty() { "Base" } else { selected.as_str() })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut selected, String::new(), "Base");
                         for name in sheet.themes.keys() {
@@ -808,7 +808,7 @@ pub(super) fn inspector(
                     ] {
                         let mut value = old.cloned().unwrap_or_default();
                         egui::ComboBox::from_id_salt(("ui_binding_variant", index, &kind, title))
-                            .selected_text(if value.is_empty() { "Default" } else { &value })
+                            .selected_text(if value.is_empty() { "Default" } else { value.as_str() })
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(&mut value, String::new(), "Default");
                                 if let Some(choices) = map {
