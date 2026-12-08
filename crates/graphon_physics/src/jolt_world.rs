@@ -1259,3 +1259,35 @@ fn decompose(m: Mat4) -> (Vec3, Quat, Vec3) {
     let (scale, rot, pos) = m.to_scale_rotation_translation();
     (pos, rot, scale)
 }
+
+#[cfg(test)]
+mod vehicle_mass_config_tests {
+    use super::*;
+
+    #[test]
+    fn exact_dynamic_mass_preserves_pose_velocity_and_inertia_ratios() {
+        let mut world = PhysicsWorldJolt::new(Vec3::ZERO);
+        world.add_body(7, &BodyParams {
+            kind: BodyKind::Dynamic,
+            collider: ColliderKind::Box,
+            mass: 12.0,
+            ..BodyParams::default()
+        }, Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)));
+        assert!(world.set_body_velocities(7, Vec3::new(2.0, 0.0, 0.0), Vec3::Y));
+        let old_mass_props = world.body_mass_properties(7).unwrap();
+        let old_pose = world.body_transform(7).unwrap();
+        let old_velocities = world.body_velocities(7).unwrap();
+
+        assert!(world.set_body_mass(7, 37.0));
+        let (mass, inertia, _) = world.body_mass_properties(7).unwrap();
+        assert!((mass - 37.0).abs() < 1e-4);
+        let multiplier = mass / old_mass_props.0;
+        assert!((inertia.x - old_mass_props.1.x * multiplier).abs() < 1e-4);
+        assert!((inertia.y - old_mass_props.1.y * multiplier).abs() < 1e-4);
+        assert_eq!(world.body_transform(7).unwrap(), old_pose);
+        assert_eq!(world.body_velocities(7).unwrap(), old_velocities);
+        assert!(!world.set_body_mass(7, f32::NAN));
+        assert!(!world.set_body_mass(7, -1.0));
+        assert!((world.body_mass(7).unwrap() - 37.0).abs() < 1e-4);
+    }
+}
