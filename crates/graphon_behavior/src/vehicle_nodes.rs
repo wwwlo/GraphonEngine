@@ -472,6 +472,13 @@ const VEHICLE_PARAMS: &[BgParamSpec] = &[
     .with_label("steer speed reference m/s")
     .with_range(0.50, 100.00),
     BgParamSpec::with_default(
+        "steering.max_lateral_accel",
+        BgParamType::F32,
+        BgParamDefault::F32(7.0),
+    )
+    .with_label("max commanded lateral acceleration m/s² (0 = off)")
+    .with_range(0.0, 25.0),
+    BgParamSpec::with_default(
         "steering.input_rate",
         BgParamType::F32,
         BgParamDefault::F32(7.00),
@@ -1214,6 +1221,13 @@ fn controller_from_node(node: &BgNode) -> VehicleController {
         0.5,
         100.0,
     );
+    steering.max_lateral_accel = setting(
+        node,
+        "steering.max_lateral_accel",
+        steering.max_lateral_accel,
+        0.0,
+        25.0,
+    );
     steering.input_rate = setting(node, "steering.input_rate", steering.input_rate, 0.1, 50.0);
     steering.return_rate = setting(
         node,
@@ -1840,7 +1854,7 @@ mod tests {
     #[test]
     fn vehicle_node_exposes_wheel_tire_steering_and_powertrain_parameters() {
         let def = VehicleControllerStep;
-        assert_eq!(def.params().len(), 2 + 4 * 10 + 10 + 23 + 5 + 16 + 10 + 4);
+        assert_eq!(def.params().len(), 2 + 4 * 10 + 10 + 23 + 5 + 16 + 10 + 4 + 1);
         assert_eq!(
             def.outputs().len(),
             4 + 4 * 5 + 4 * 2 + 5 + 4 * 4 + 4 * 6 + 1 + 7
@@ -1885,6 +1899,7 @@ mod tests {
         assert!((config.tire_model.peak_slip_ratio - 0.18).abs() < 1e-5);
         assert_eq!(config.tire_model.friction, 1.15);
         assert!((config.steering.max_angle_rad.to_degrees() - 32.0).abs() < 1e-4);
+        assert_eq!(config.steering.max_lateral_accel, 7.0);
         assert_eq!(config.drivetrain.peak_torque_nm, 22.0);
         assert!((config.tire_model.rolling_resistance - 0.015).abs() < 1e-6);
         assert_eq!(config.chassis_mass.inertia_scale, Vec3::ONE);
@@ -1895,6 +1910,10 @@ mod tests {
         edited.params.insert(
             "steering.max_angle_deg".to_string(),
             BgParamValue::F32(45.0),
+        );
+        edited.params.insert(
+            "steering.max_lateral_accel".to_string(),
+            BgParamValue::F32(6.5),
         );
         edited
             .params
@@ -1913,6 +1932,7 @@ mod tests {
             .insert("differential.lsd_bias".to_string(), BgParamValue::F32(4.5));
         let config = controller_from_node(&edited);
         assert!((config.steering.max_angle_rad.to_degrees() - 45.0).abs() < 1e-4);
+        assert_eq!(config.steering.max_lateral_accel, 6.5);
         assert_eq!(config.drivetrain.final_drive, 4.2);
         assert_eq!(config.drivetrain.peak_torque_nm, 30.0);
         assert_eq!(config.drivetrain.drive_layout, DriveLayout::Rwd);
