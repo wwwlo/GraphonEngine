@@ -21,6 +21,7 @@ pub(crate) fn draw_sg_buckets(
     resources: &crate::resources::FrameResources,
     pass: &mut wgpu::RenderPass<'_>,
     vp_index: usize,
+    volume_index: usize,
     point: bool,
 ) {
     let vp_group = resources.shadow_sg_vp(vp_index);
@@ -30,7 +31,10 @@ pub(crate) fn draw_sg_buckets(
     } else {
         0
     };
-    for gd in resources.shadow_graph_draws() {
+    for (draw_index, gd) in resources.shadow_graph_draws().iter().enumerate() {
+        if !resources.shadow_graph_visible(draw_index, volume_index) {
+            continue;
+        }
         let gpu = resources.mesh(MeshId(gd.mesh));
         let v = resources.surface_variant(gd.variant);
         let (p, ps) = match (v.error.is_none(), point) {
@@ -238,7 +242,7 @@ pub fn run(ctx: &mut FrameContext) {
         }
 
         // SG-бакеты: per-графный срез альфы теневыми SG-пайплайнами.
-        draw_sg_buckets(&ctx.resources, &mut pass, cascade, false);
+        draw_sg_buckets(&ctx.resources, &mut pass, cascade, cascade, false);
         // Particle casters: alpha-only depth, те же runs глобального порядка.
         if ctx.snapshot.particles_enabled {
             crate::passes::particles::draw_particle_casters(
