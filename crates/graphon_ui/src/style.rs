@@ -17,6 +17,8 @@ fn style_version() -> u32 { 1 }
 pub struct UiStyleBinding {
     /// Asset-relative path; empty means the project's default style sheet.
     pub sheet: String,
+    /// Optional authored theme name; empty uses the base token set.
+    pub theme: String,
     /// Ordered, later classes override earlier classes.
     pub classes: Vec<String>,
     /// Component type -> variant name, such as button -> primary.
@@ -49,6 +51,8 @@ pub struct UiStyleSheet {
     pub states: BTreeMap<String, BTreeMap<String, UiStyleRule>>,
     /// Additional state rules scoped to semantic component variants.
     pub variant_states: BTreeMap<String, BTreeMap<String, BTreeMap<String, UiStyleRule>>>,
+    /// Named theme overrides. Each token keeps the base token's type.
+    pub themes: BTreeMap<String, BTreeMap<String, UiStyleToken>>,
 }
 
 impl Default for UiStyleSheet {
@@ -61,6 +65,7 @@ impl Default for UiStyleSheet {
             sizes: BTreeMap::new(),
             states: BTreeMap::new(),
             variant_states: BTreeMap::new(),
+            themes: BTreeMap::new(),
         }
     }
 }
@@ -118,7 +123,29 @@ impl UiStyleSheet {
         for name in sheet.tokens.keys() {
             sheet.token_value(name)?;
         }
+        for theme in sheet.themes.keys() {
+            sheet.with_theme(theme)?;
+        }
         Ok(sheet)
+    }
+
+    /// Resolve a theme into a concrete token map once per UI rebuild.
+    pub fn with_theme(&self, name: &str) -> Result<Self, String> {
+        let changes = self.themes.get(name)
+            .ok_or_else(|| format!("unknown UI theme '{name}'"))?;
+        let mut themed = self.clone();
+        for (key, replacement) in changes {
+            let base = self.tokens.get(key)
+                .ok_or_else(|| format!("theme '{name}': unknown token '{key}'"))?;
+            if base.kind != replacement.kind {
+                return Err(format!("theme '{name}': incompatible type for '{key}'"));
+            }
+            themed.tokens.insert(key.clone(), replacement.clone());
+        }
+        for key in themed.tokens.keys() {
+            themed.token_value(key)?;
+        }
+        Ok(themed)
     }
 
     /// Resolve one token with exact type checking and cycle detection.
@@ -181,6 +208,7 @@ pub fn resolve_ui_styles(
 ) -> Vec<UiStyleIssue> {
     let mut issues = Vec::new();
     let mut sheets: HashMap<String, Result<UiStyleSheet, String>> = HashMap::new();
+    let mut themed_sheets: HashMap<(String, String), Result<UiStyleSheet, String>> = HashMap::new();
     for element in &mut doc.elements {
         let bindings: Vec<UiStyleBinding> = element.components.iter()
             .filter_map(|c| match c {
@@ -218,6 +246,23 @@ pub fn resolve_ui_styles(
                 });
                 continue;
             }
+            let sheet = if binding.theme.is_empty() {
+                sheet
+            } else {
+                let themed = themed_sheets
+                    .entry((path.to_owned(), binding.theme.clone()))
+                    .or_insert_with(|| sheet.with_theme(&binding.theme));
+                match themed {
+                    Ok(sheet) => sheet,
+                    Err(err) => {
+                        issues.push(UiStyleIssue {
+                            element: element.name.clone(),
+                            message: format!("{path}: {err}"),
+                        });
+                        continue;
+                    }
+                }
+            };
 
             // Defaults are retained. The static cascade is variant -> ordered
             // classes -> local overrides; dynamic runtime state remains last.
