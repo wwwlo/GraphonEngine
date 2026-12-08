@@ -447,10 +447,11 @@ impl UiItemPresenter {
             let next_parent = original.parent.as_ref()
                 .map(|parent| parent.replacen(&source, &target, 1));
             let element = &mut runtime.doc_mut().elements[index];
+            // Reset the *entire* widget, including transforms, visual state
+            // and properties animated by the previous item's Behavior.
+            *element = original.clone();
             element.name = next_name.clone();
             element.parent = next_parent.clone();
-            element.visible = original.visible;
-            element.components.clone_from(&original.components);
             original.name = next_name;
             original.parent = next_parent;
         }
