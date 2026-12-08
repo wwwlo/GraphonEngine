@@ -1335,10 +1335,12 @@ impl Renderer {
             std::env::var("GRAPHON_SCATTER_CULL").as_deref() != Ok("0")
             && !snapshot.planar.enabled
             && self.resources.probe_capture_slot < 0
-            && !snapshot.occlusion.two_phase;
+            && !snapshot.occlusion.two_phase
+            && snapshot.camera_visibility.contains(&0);
         let static_graphs: std::collections::HashSet<_> = snapshot
             .surface_graphs
             .iter()
+            .filter(|_| cluster_camera_cull)
             .filter(|graph| graph.code.is_none() && !graph.graph.has_vertex_output())
             .map(|graph| (
                 graph.uid,
@@ -1348,6 +1350,7 @@ impl Renderer {
         let geometry_pass_materials: std::collections::HashSet<_> = snapshot
             .material_pipelines
             .iter()
+            .filter(|_| cluster_camera_cull)
             .filter(|pipeline| pipeline.passes.iter().any(|pass| {
                 pass.error.is_none()
                     && pass.layout.execution == crate::material_pass::PassExecution::Geometry
