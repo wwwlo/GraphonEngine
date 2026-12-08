@@ -29,6 +29,7 @@ impl EditorSession {
             behavior_graph: Vec::new(),
             script_params: Default::default(),
             canvas: None,
+            spline: None,
         };
         let idx = world.groups.len();
         world.groups.push(node.clone());
