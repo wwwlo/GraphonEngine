@@ -1619,8 +1619,12 @@ pub(crate) fn tree_node(
                 post_volume: None,
                 physics: None,
                 ragdoll: false,
-                script_params: std::collections::BTreeMap::new(),
-                behavior_graph: Vec::new(),
+                script_params: g.script_params.clone(),
+                behavior_graph: g
+                    .behavior_graph
+                    .iter()
+                    .map(|path| asset_ref(path, assets))
+                    .collect(),
                 enabled: true,
                 tags: g.tags.clone(),
                 animation: None,
