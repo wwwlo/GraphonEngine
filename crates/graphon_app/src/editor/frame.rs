@@ -606,6 +606,7 @@ impl EditorUi {
             // Навмеш — в Edit; живые пути/цели/диагностика ИИ — также в Play.
             crate::editor::navmesh_overlay::navmesh_overlay_ui(ctx, world, session);
             crate::editor::ai_debug_overlay::ai_debug_overlay_ui(ctx, world, session);
+            crate::editor::behavior_debug_overlay::behavior_debug_overlay_ui(ctx, world);
             // Объём световых проб (APV): каркас бокса сетки + точки проб;
             // вызов здесь — не повторять гэп оверлея навмеша (модуль есть,
             // тогл есть, а вызова в кадре не было).
