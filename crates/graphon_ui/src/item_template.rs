@@ -670,6 +670,7 @@ mod tests {
             "version: 1\nelements:\n  - name: inventory\n    transform: {anchor_min: [0, 0], anchor_max: [1, 0], offsets: [0, 0, 0, 120]}\n    components:\n      - grid_view: {items_source: items, item_template: inventory_slot, columns: 0, cell_width: 100, cell_height: 40, spacing: 6}\n",
             4,
         );
+        runtime.set_viewport([240.0, 240.0]);
         let second = runtime.doc().find("inventory/@2/root").unwrap();
         let third = runtime.doc().find("inventory/@3/root").unwrap();
         assert_eq!(runtime.layout_rect(second).unwrap().x, 106.0);
