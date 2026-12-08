@@ -485,6 +485,113 @@ fn apply_property(
 }
 
 
+/// A stable view of fields the visual Inspector is allowed to style.
+/// Content, control values, layout anchors and unknown fields are excluded.
+pub fn ui_style_property_values(
+    element: &crate::model::UiElement,
+) -> Vec<(String, UiValue)> {
+    let mut out = Vec::new();
+    for component in &element.components {
+        let kind = style_component_kind(component);
+        if matches!(kind, "style" | "fragment" | "canvas") { continue; }
+        let Ok(Value::Mapping(outer)) = serde_yaml_ng::to_value(component) else { continue };
+        let Some(Value::Mapping(fields)) = outer.get(&Value::String(kind.to_string()))
+            else { continue };
+        for (key, value) in fields {
+            let Value::String(field) = key else { continue };
+            if !styleable(kind, field) { continue; }
+            let typed = match value {
+                Value::Number(_) => serde_yaml_ng::from_value::<f32>(value.clone())
+                    .ok().map(UiValue::F32),
+                Value::String(s) => Some(UiValue::Str(s.clone())),
+                Value::Sequence(items) if items.len() == 4 =>
+                    serde_yaml_ng::from_value::<[f32; 4]>(value.clone())
+                        .ok().map(UiValue::Color),
+                _ => None,
+            };
+            if let Some(value) = typed {
+                out.push((format!("{kind}.{field}"), value));
+            }
+        }
+    }
+    out
+}
+
+/// Explain the static cascade that contributed one property's final value.
+/// The Inspector uses this for an actionable source indicator, not guesswork.
+pub fn ui_style_property_source(
+    binding: &UiStyleBinding, sheet: &UiStyleSheet, property: &str,
+) -> String {
+    if binding.overrides.contains_key(property) { return "Local override".into(); }
+    for class in binding.classes.iter().rev() {
+        if sheet.classes.get(class).is_some_and(|rule| rule.0.contains_key(property)) {
+            return format!("Class: {class}");
+        }
+    }
+    for (component, size) in &binding.size_variants {
+        if sheet.sizes.get(component).and_then(|v| v.get(size))
+            .is_some_and(|rule| rule.0.contains_key(property)) {
+            return format!("Size: {component}/{size}");
+        }
+    }
+    for (component, variant) in &binding.variants {
+        if sheet.variants.get(component).and_then(|v| v.get(variant))
+            .is_some_and(|rule| rule.0.contains_key(property)) {
+            return format!("Variant: {component}/{variant}");
+        }
+    }
+    "Component default".into()
+}
+
+impl UiStyleSheet {
+    /// Rename an existing token and migrate references throughout the sheet.
+    /// No serialized .gui changes are necessary for in-sheet usage.
+    pub fn rename_token(&mut self, from: &str, to: &str) -> Result<(), String> {
+        if from == to { return Ok(()); }
+        if to.trim().is_empty() || self.tokens.contains_key(to) {
+            return Err(format!("invalid or duplicate style token name: {to}"));
+        }
+        let token = self.tokens.remove(from)
+            .ok_or_else(|| format!("unknown token: {from}"))?;
+        self.tokens.insert(to.to_string(), token);
+        fn rewrite(token: &mut UiStyleToken, from: &str, to: &str) {
+            if token.reference.as_deref() == Some(from) {
+                token.reference = Some(to.to_string());
+            }
+        }
+        fn rewrite_rule(rule: &mut UiStyleRule, from: &str, to: &str) {
+            for expr in rule.0.values_mut() {
+                if let UiStyleExpression::Token { token } = expr {
+                    if token == from { *token = to.to_string(); }
+                }
+            }
+        }
+        for token in self.tokens.values_mut() { rewrite(token, from, to); }
+        for class in self.classes.values_mut() { rewrite_rule(class, from, to); }
+        for variants in self.variants.values_mut() {
+            for rule in variants.values_mut() { rewrite_rule(rule, from, to); }
+        }
+        for sizes in self.sizes.values_mut() {
+            for rule in sizes.values_mut() { rewrite_rule(rule, from, to); }
+        }
+        for states in self.states.values_mut() {
+            for rule in states.values_mut() { rewrite_rule(rule, from, to); }
+        }
+        for variants in self.variant_states.values_mut() {
+            for states in variants.values_mut() {
+                for rule in states.values_mut() { rewrite_rule(rule, from, to); }
+            }
+        }
+        for overrides in self.themes.values_mut() {
+            if let Some(token) = overrides.remove(from) {
+                overrides.insert(to.to_string(), token);
+            }
+            for token in overrides.values_mut() { rewrite(token, from, to); }
+        }
+        Ok(())
+    }
+}
+
 /// True for a component explicitly disabled by authored (or runtime) style metadata.
 pub fn ui_element_disabled(element: &crate::model::UiElement) -> bool {
     element.components.iter().any(|component| matches!(
