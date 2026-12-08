@@ -1079,6 +1079,15 @@ impl World {
         updated
     }
 
+    /// Query the current per-joint physics influence for editor sliders
+    /// and gameplay scripts. None means no ragdoll or unknown bone.
+    pub fn ragdoll_bone_weight(&self, node_id: u64, bone: &str) -> Option<f32> {
+        let rd = self.ragdolls.values()
+            .find(|rd| rd.node_id() == node_id)?;
+        let joint = rd.names.iter().position(|name| name == bone)?;
+        rd.weights.get(joint).copied()
+    }
+
     /// Set all joints of a hierarchical subtree to the same physics weight.
     /// Useful for ragdoll upper-body hits while legs remain animated.
     pub fn set_ragdoll_subtree_weight(
