@@ -1234,7 +1234,7 @@ pub enum CollectionSelectionMode {
 }
 
 /// Common retained selection state of data-driven collection widgets.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CollectionView {
     /// Typed list-valued ViewModel property in this canvas owner.
     pub items_source: String,
@@ -1248,9 +1248,28 @@ pub struct CollectionView {
     pub selection_mode: CollectionSelectionMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub selected_keys: Vec<u64>,
+    /// Placeholder shown when the collection is empty.
+    #[serde(default = "default_collection_empty_text")]
+    pub empty_text: String,
     /// Pixels of viewport padding [left, top, right, bottom].
     #[serde(default)]
     pub padding: [f32; 4],
+}
+
+fn default_collection_empty_text() -> String { "Нет элементов".to_string() }
+
+impl Default for CollectionView {
+    fn default() -> Self {
+        Self {
+            items_source: String::new(),
+            item_template: String::new(),
+            key_field: String::new(),
+            selection_mode: CollectionSelectionMode::Single,
+            selected_keys: Vec::new(),
+            empty_text: default_collection_empty_text(),
+            padding: [0.0; 4],
+        }
+    }
 }
 
 /// ListView lays out items top-to-bottom, inside its own scroll viewport.
