@@ -1048,6 +1048,34 @@ impl World {
         n
     }
 
+    /// Recover from physical simulation into an explicit get-up animation
+    /// clip. The ragdoll-to-animation pose transition runs in parallel to
+    /// the clip crossfade; clients may omit this and call
+    /// set_ragdoll_active(node_id, false) to resume current locomotion.
+    pub fn recover_ragdoll_with_clip(
+        &mut self,
+        node_id: u64,
+        getup_clip: &str,
+    ) -> Result<usize, String> {
+        let idx = self.ragdolls.iter()
+            .find(|(_, rd)| rd.node_id() == node_id)
+            .map(|(i, _)| *i).ok_or("у объекта нет Ragdoll")?;
+        let animator = self.animators.iter().find(|a| a.instance == idx)
+            .ok_or("аниматор не найден")?;
+        let skin = self.meshes.skin_of(animator.mesh)
+            .ok_or("нет скелетного меша")?;
+        let clip = skin.clips.iter().position(|c| c.name == getup_clip)
+            .ok_or_else(|| format!("клип восстановления «{getup_clip}» не найден"))?;
+        let count = self.set_ragdoll_active(node_id, false);
+        if count == 0 { return Err("нет активной физической куклы".into()); }
+        if let Some(animator) = self.animators.iter_mut()
+            .find(|a| a.instance == idx)
+        {
+            animator.controller.play_on(0, clip, 0.15);
+        }
+        Ok(count)
+    }
+
     /// Enable partial physical animation for a named joint. Set weight
     /// between 0 and 1; zero returns the joint to animation while other
     /// ragdoll bodies continue simulating. Calls during Play only.
@@ -1984,6 +2012,8 @@ impl World {
         // Edit-only skeleton drafts must never leak into gameplay poses.
         for animator in &mut self.animators {
             animator.controller.pose_preview = None;
+            animator.controller.foot_targets =
+                vec![None; animator.controller.foot_placement.len()];
         }
         self.reset_play_controls();
         self.interaction_focus = None;
