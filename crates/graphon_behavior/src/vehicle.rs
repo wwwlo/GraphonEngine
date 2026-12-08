@@ -182,9 +182,11 @@ impl Suspension {
         }
         // x = rest_length - current_length, so dx/dt = -velocity_along_up.
         // F_spring = k*x, F_damper = c*dx/dt (signed).
-        let spring = config.spring_rate * compression;
-        let damper = -config.damper_rate * suspension_velocity;
         let max_force = corner_mass * 9.81 * self.max_load_factor.max(1.0).min(100.0);
+        // Clamp the terms before summation too: extreme authored rates and
+        // landing velocity cannot overflow into NaN/Inf or launch the car.
+        let spring = (config.spring_rate * compression).clamp(0.0, max_force);
+        let damper = (-config.damper_rate * suspension_velocity).clamp(-max_force, max_force);
         let force = (spring + damper).clamp(0.0, max_force);
         (spring, damper, force)
     }
@@ -452,7 +454,13 @@ impl VehicleController {
             wheel.contact = Some(hit);
             wheel.suspension_length = length;
             wheel.compression = compression;
-            let chassis_velocity = host
+            // A damper measures vertical relative velocity of its chassis
+            // attachment and the surface. Tire slip, instead, uses velocity
+            // at the CONTACT; rotating chassis makes those points different.
+            let attachment_velocity = host
+                .physics_velocity_at_point(entity, wheel.anchor_world)
+                .unwrap_or(state.body.linear_velocity);
+            let contact_velocity = host
                 .physics_velocity_at_point(entity, hit.point)
                 .unwrap_or(state.body.linear_velocity);
             let surface_velocity = if hit.target == 0 || hit.target == entity {
@@ -461,14 +469,38 @@ impl VehicleController {
                 host.physics_velocity_at_point(hit.target, hit.point)
                     .unwrap_or(Vec3::ZERO)
             };
-            wheel.relative_velocity = chassis_velocity - surface_velocity;
+            wheel.relative_velocity = contact_velocity - surface_velocity;
+            wheel.suspension_velocity =
+                (attachment_velocity - surface_velocity).dot(state.body.up);
+            let (spring, damper, load) = self.suspension.normal_load(
+                self.wheels[index],
+                state.body.mass / WHEEL_COUNT as f32,
+                compression,
+                wheel.suspension_velocity,
+            );
+            wheel.spring_force = spring;
+            wheel.damper_force = damper;
+            wheel.normal_load = load;
+            wheel.grounded = load > f32::EPSILON;
         }
 
-        let grounded_wheels = wheels.iter().filter(|w| w.contact.is_some()).count();
+        // A ray may see the ground at full droop while its spring carries
+        // zero load. Such a wheel must receive neither traction nor braking.
+        let grounded_wheels = wheels.iter().filter(|w| w.grounded).count();
+        let driven_wheels = wheels
+            .iter()
+            .enumerate()
+            .filter(|(i, w)| w.grounded && self.wheels[*i].driven)
+            .count();
+        let braked_wheels = wheels
+            .iter()
+            .enumerate()
+            .filter(|(i, w)| w.grounded && self.wheels[*i].brake)
+            .count();
         let corner_mass = state.body.mass / WHEEL_COUNT as f32;
         let drive_per_wheel = self
             .drivetrain
-            .force_per_grounded_wheel(input.throttle, grounded_wheels);
+            .force_per_grounded_wheel(input.throttle, driven_wheels);
         let mut applied_wheels = 0u8;
         let mut total_force = Vec3::ZERO;
 
@@ -476,15 +508,12 @@ impl VehicleController {
             let Some(hit) = wheel.contact else {
                 continue;
             };
-            let normal = safe_dir(hit.normal, state.body.up);
-            let suspension_velocity = wheel.relative_velocity.dot(state.body.up);
-            let normal_load =
-                self.suspension
-                    .normal_load(corner_mass, wheel.compression, suspension_velocity);
-            wheel.normal_load = normal_load;
-            if normal_load <= f32::EPSILON {
+            let config = self.wheels[wheel.index];
+            let normal_load = wheel.normal_load;
+            if !wheel.grounded {
                 continue;
             }
+            let normal = safe_dir(hit.normal, state.body.up);
 
             let wheel_forward = if wheel.front {
                 Quat::from_axis_angle(state.body.up, wheel.steer_angle) * state.body.forward
@@ -515,19 +544,31 @@ impl VehicleController {
                 .tire_model
                 .friction_limit(normal_load, hit.surface.friction);
             let drive_scale = self.assist.drive_scale(lateral_request, friction_limit);
-            let brake_force = self.brakes.force_per_grounded_wheel(
-                input.brake,
-                wheel.longitudinal_speed,
-                grounded_wheels,
-            );
-            let longitudinal_request = drive_per_wheel * drive_scale
+            let brake_force = if config.brake {
+                self.brakes.force_per_grounded_wheel(
+                    input.brake,
+                    wheel.longitudinal_speed,
+                    braked_wheels,
+                )
+            } else {
+                0.0
+            };
+            let drive_force = if config.driven {
+                drive_per_wheel * drive_scale
+            } else {
+                0.0
+            };
+            let longitudinal_request = drive_force
                 + brake_force
                 + self.tire_model.rolling_force(wheel.longitudinal_speed);
 
             let horizontal_request =
                 contact_forward * longitudinal_request + contact_right * lateral_request;
             let horizontal_force = clamp_length(horizontal_request, friction_limit);
-            let force = normal * normal_load + horizontal_force;
+            // Spring/damper reaction acts along the chassis suspension axis,
+            // not along an arbitrarily tilted surface normal. Tires are
+            // projected onto the contact tangent plane independently.
+            let force = state.body.up * normal_load + horizontal_force;
             if force.is_finite() && host.physics_apply_force_at_point(entity, force, hit.point) {
                 wheel.applied_force = force;
                 total_force += force;
