@@ -95,8 +95,10 @@ impl BgNodeDef for SplineLength {
         match cx.host.spline_length(id) {
             Some(length) => Some(BgValue::F32(length)),
             None => {
-                cx.rt
-                    .warn_once("spline-length", format!("сплайн: сущность {id} не содержит spline"));
+                cx.rt.warn_once(
+                    "spline-length",
+                    format!("сплайн: сущность {id} не содержит spline"),
+                );
                 Some(BgValue::F32(0.0))
             }
         }
