@@ -918,8 +918,7 @@ impl World {
                             Some((origin.y - toi, normal.normalize_or_zero()))
                         });
                         let (ground_y, normal) = physics_hit.or_else(|| {
-                            floor_below_except(instances, meshes, idx, origin)
-                                .map(|y| (y, Vec3::Y))
+                            foot_surface_below_except(instances, meshes, idx, origin)
                         })?;
                         let slope = foot.slope_limit_deg.clamp(0.0, 89.0);
                         if normal.y < slope.to_radians().cos()
@@ -5179,6 +5178,48 @@ fn floor_below_except(
                 best = Some(best.map_or(y, |b: f32| b.max(y)));
             }
         }
+    }
+    best
+}
+
+/// Read the triangle normal as well as the ground height from the mesh
+/// BVH. A sole-ray fallback without normals would incorrectly treat steep
+/// uncollided ramps as flat walkable ground.
+fn foot_surface_below_except(
+    instances: &[super::WorldObject],
+    meshes: &graphon_render::mesh::MeshLibrary,
+    own: usize,
+    p: Vec3,
+) -> Option<(f32, Vec3)> {
+    let mut best: Option<(f32, Vec3)> = None;
+    for (i, object) in instances.iter().enumerate() {
+        if i == own || !object.enabled { continue; }
+        let Some(asset) = meshes.try_asset(object.instance.mesh) else { continue };
+        let Some(bvh) = &asset.bvh else { continue };
+        let transform = object.instance.transform;
+        let inv = transform.inverse();
+        let origin = inv.transform_point3(p);
+        let direction = inv.transform_vector3(Vec3::NEG_Y);
+        if direction.length_squared() < 1e-8 { continue; }
+        let Some(hit) = bvh.raycast(&asset.cpu, origin, direction) else { continue };
+        let y = transform.transform_point3(origin + direction * hit.t).y;
+        if y > p.y + 1e-3 || best.is_some_and(|(previous, _)| previous >= y) {
+            continue;
+        }
+        let tri = hit.tri as usize * 3;
+        let Some(indices) = asset.cpu.indices.get(tri..tri + 3) else { continue };
+        let position = |index: u32| -> Option<Vec3> {
+            let v = asset.cpu.vertices.get(index as usize)?;
+            Some(Vec3::new(v[0], v[1], v[2]))
+        };
+        let (Some(a), Some(b), Some(c)) =
+            (position(indices[0]), position(indices[1]), position(indices[2]))
+        else { continue };
+        let n_local = (b - a).cross(c - a).normalize_or_zero();
+        let mut normal = inv.transpose().transform_vector3(n_local).normalize_or_zero();
+        if normal.y < 0.0 { normal = -normal; }
+        if normal.length_squared() < 0.5 { continue; }
+        best = Some((y, normal));
     }
     best
 }
