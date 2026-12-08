@@ -551,7 +551,7 @@ fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Resu
                 // чужую сущность/за границу списка (паника в World::update).
                 if undo {
                     remove_at(&mut world.instances, idx, "индекс")?;
-                    world.note_instance_removed(idx);
+                    world.note_instance_removed(idx, obj.id);
                 } else {
                     insert_at(&mut world.instances, idx, obj, "индекс")?;
                     world.note_instance_inserted(idx);
@@ -567,7 +567,7 @@ fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Resu
                     world.note_instance_inserted(idx);
                 } else {
                     remove_at(&mut world.instances, idx, "индекс")?;
-                    world.note_instance_removed(idx);
+                    world.note_instance_removed(idx, obj.id);
                 }
                 world.tag_version += 1;
             }
