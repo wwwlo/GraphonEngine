@@ -3,6 +3,7 @@
 
 use crate::atlas::{Atlas, AtlasKey};
 use crate::binding::{UiBindingSpec, UiBindingWrite, UiCompiledBinding};
+use crate::item_template::{UiItemDataContext, UiItemPresenter};
 use crate::view_model::{UiViewModelRegistry, UiVmValue};
 use crate::batch::{BatchBuilder, RenderFrame};
 use crate::layout::{layout, LayoutResult, UiRect};
@@ -82,6 +83,7 @@ pub struct UiRuntime {
     doc: UiDocument,
     view_models: UiViewModelRegistry,
     bindings: Vec<UiCompiledBinding>,
+    item_presenters: Vec<UiItemPresenter>,
     /// Pre-style author document and dependency-indexed style snapshots.
     style_session: Option<crate::style_runtime::UiStyleSession>,
     fonts: CosmicFonts,
@@ -150,6 +152,7 @@ impl UiRuntime {
             doc,
             view_models: UiViewModelRegistry::default(),
             bindings: Vec::new(),
+            item_presenters: Vec::new(),
             style_session: None,
             fonts,
             atlas: Atlas::new(Self::ATLAS_SIZE),
@@ -198,6 +201,48 @@ impl UiRuntime {
 
     pub fn doc(&self) -> &UiDocument {
         &self.doc
+    }
+
+    /// Structural template changes shift indices used by input/focus state.
+    /// Reset only on insert/remove; ordinary item updates retain interaction.
+    pub(crate) fn invalidate_template_structure(&mut self) {
+        self.hover = None;
+        self.pressed = None;
+        self.drag = None;
+        self.focus = None;
+        self.edit = None;
+        self.invalidate();
+    }
+
+    pub fn install_item_presenter(&mut self, presenter: UiItemPresenter) -> Result<(), String> {
+        if self.doc.find(&presenter.host_name()).is_none() {
+            return Err(format!("item template host '{}' not found", presenter.host_name()));
+        }
+        self.item_presenters.push(presenter);
+        Ok(())
+    }
+
+    pub fn sync_item_templates(&mut self) -> Vec<String> {
+        let models = std::mem::take(&mut self.view_models);
+        let mut presenters = std::mem::take(&mut self.item_presenters);
+        let mut errors = Vec::new();
+        for presenter in &mut presenters {
+            if let Some(collection) = models.instance(presenter.owner())
+                .and_then(|model| model.collection(presenter.property()))
+            {
+                if let Err(error) = presenter.sync(self, collection) {
+                    errors.push(error);
+                }
+            }
+        }
+        self.view_models = models;
+        self.item_presenters = presenters;
+        errors
+    }
+
+    pub fn item_context_for_path(&self, path: &str) -> Option<UiItemDataContext> {
+        self.item_presenters.iter()
+            .find_map(|presenter| presenter.context_for_path(path))
     }
 
     pub fn view_models(&self) -> &UiViewModelRegistry {
