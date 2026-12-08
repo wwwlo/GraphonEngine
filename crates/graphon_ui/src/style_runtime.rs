@@ -175,9 +175,14 @@ impl UiStyleSession {
             evaluated_elements: indices.len(),
             ..Default::default()
         };
+        // Transactional commit: validate and patch a temporary copy of every
+        // dependent element before replacing any live widget. A failure on
+        // one element cannot leave half the UI using the new stylesheet.
+        let mut staged = Vec::with_capacity(indices.len());
         for (&idx, styled) in indices.iter().zip(sample.elements.iter()) {
+            let mut element = live.elements[idx].clone();
             let patch = patch_visual_values(
-                &mut live.elements[idx], &self.applied.elements[idx], styled,
+                &mut element, &self.applied.elements[idx], styled,
             )?;
             if patch.changed_properties > 0 {
                 report.changed_elements += 1;
@@ -185,7 +190,11 @@ impl UiStyleSession {
                 report.layout_changed |= patch.layout_changed;
                 report.resources_changed |= patch.resources_changed;
             }
-            self.applied.elements[idx] = styled.clone();
+            staged.push((idx, element, styled.clone()));
+        }
+        for (idx, element, styled) in staged {
+            live.elements[idx] = element;
+            self.applied.elements[idx] = styled;
         }
         Ok(report)
     }
