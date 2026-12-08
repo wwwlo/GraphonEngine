@@ -5,7 +5,7 @@
 //! `BgHost`. It never applies a force or torque at the chassis centre. Every
 //! force that can control the vehicle is emitted through a wheel contact patch.
 
-use crate::host::{BgHost, BgPhysicsBodyState, BgRayHit};
+use crate::host::{BgHost, BgPhysicsBodyState, BgPhysicsRayHit, BgPhysicsRayQuery};
 use glam::{Quat, Vec3};
 
 pub const WHEEL_COUNT: usize = 4;
@@ -69,7 +69,7 @@ pub struct WheelState {
     pub index: usize,
     pub front: bool,
     pub anchor_world: Vec3,
-    pub contact: Option<BgRayHit>,
+    pub contact: Option<BgPhysicsRayHit>,
     pub suspension_length: f32,
     pub compression: f32,
     pub normal_load: f32,
@@ -155,8 +155,16 @@ impl TireModel {
         -longitudinal_speed * self.rolling_resistance.max(0.0)
     }
 
-    fn friction_limit(self, normal_load: f32) -> f32 {
-        self.friction.max(0.0) * normal_load.max(0.0)
+    fn friction_limit(self, normal_load: f32, surface_friction: f32) -> f32 {
+        // Physics surface friction is part of the public ray-hit contract.
+        // Unknown/legacy hosts report 0; preserve the former tire-only model
+        // in that case instead of making the vehicle completely frictionless.
+        let surface = if surface_friction > 0.0 {
+            surface_friction
+        } else {
+            1.0
+        };
+        self.friction.max(0.0) * surface * normal_load.max(0.0)
     }
 }
 
@@ -347,6 +355,7 @@ impl VehicleController {
             (half_track, -half_base, false),
         ];
         let mut wheels = [WheelState::default(); WHEEL_COUNT];
+        let mut ray_queries = [BgPhysicsRayQuery::default(); WHEEL_COUNT];
 
         for (index, (x, z_forward, front)) in mounts.into_iter().enumerate() {
             let anchor = state.body.position
@@ -358,36 +367,44 @@ impl VehicleController {
             } else {
                 0.0
             };
-            let mut wheel = WheelState {
+            wheels[index] = WheelState {
                 index,
                 front,
                 anchor_world: anchor,
                 steer_angle,
                 ..Default::default()
             };
-            if let Some(hit) = host.physics_raycast(
-                anchor,
-                -state.body.up,
-                self.suspension.ray_length(),
-                self.collision_mask,
-                entity,
-            ) {
-                let (length, compression) = self.suspension.sample_length(hit.dist);
-                wheel.contact = Some(hit);
-                wheel.suspension_length = length;
-                wheel.compression = compression;
-                let chassis_velocity = host
-                    .physics_velocity_at_point(entity, hit.point)
-                    .unwrap_or(state.body.linear_velocity);
-                let surface_velocity = if hit.target == 0 || hit.target == entity {
-                    Vec3::ZERO
-                } else {
-                    host.physics_velocity_at_point(hit.target, hit.point)
-                        .unwrap_or(Vec3::ZERO)
-                };
-                wheel.relative_velocity = chassis_velocity - surface_velocity;
-            }
-            wheels[index] = wheel;
+            ray_queries[index] = BgPhysicsRayQuery {
+                origin: anchor,
+                dir: -state.body.up,
+                max_dist: self.suspension.ray_length(),
+                mask: self.collision_mask,
+                exclude: entity,
+            };
+        }
+
+        // One public Behavior API call for all four suspension contacts.
+        // World overrides this with a fused single BroadTree traversal.
+        let ray_hits = host.physics_raycast_batch(ray_queries);
+        for (index, hit) in ray_hits.into_iter().enumerate() {
+            let Some(hit) = hit else {
+                continue;
+            };
+            let wheel = &mut wheels[index];
+            let (length, compression) = self.suspension.sample_length(hit.dist);
+            wheel.contact = Some(hit);
+            wheel.suspension_length = length;
+            wheel.compression = compression;
+            let chassis_velocity = host
+                .physics_velocity_at_point(entity, hit.point)
+                .unwrap_or(state.body.linear_velocity);
+            let surface_velocity = if hit.target == 0 || hit.target == entity {
+                Vec3::ZERO
+            } else {
+                host.physics_velocity_at_point(hit.target, hit.point)
+                    .unwrap_or(Vec3::ZERO)
+            };
+            wheel.relative_velocity = chassis_velocity - surface_velocity;
         }
 
         let grounded_wheels = wheels.iter().filter(|w| w.contact.is_some()).count();
@@ -437,7 +454,9 @@ impl VehicleController {
                 wheel.lateral_speed,
                 response_scale,
             );
-            let friction_limit = self.tire_model.friction_limit(normal_load);
+            let friction_limit = self
+                .tire_model
+                .friction_limit(normal_load, hit.surface.friction);
             let drive_scale = self.assist.drive_scale(lateral_request, friction_limit);
             let brake_force = self.brakes.force_per_grounded_wheel(
                 input.brake,
