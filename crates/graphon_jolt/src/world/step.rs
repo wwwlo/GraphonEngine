@@ -334,6 +334,7 @@ impl PhysicsSystem {
         &mut self, id: BodyId, local_com: Vec3, inertia_scale: Vec3,
     ) -> bool {
         if !local_com.is_finite() || !inertia_scale.is_finite()
+            || local_com.abs().max_element() > 100.0
             || inertia_scale.min_element() < 0.05
             || inertia_scale.max_element() > 20.0
         {
