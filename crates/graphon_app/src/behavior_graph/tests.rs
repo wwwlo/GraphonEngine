@@ -2894,6 +2894,35 @@ fn vehicle_character_test_scene_loads_and_compiles() {
 
     let geb = std::fs::read_to_string(assets.join("behaviors/vehicle_test_drive.geb")).unwrap();
     let graph = BehaviorGraph::from_geb_str(&geb).unwrap();
+    let vehicle_node = graph
+        .nodes
+        .iter()
+        .find(|node| node.kind == "vehicle-controller")
+        .expect("vehicle controller node");
+    assert_eq!(
+        vehicle_node.params.len(),
+        40,
+        "all four independent wheel settings must persist in .geb"
+    );
+    for prefix in ["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"] {
+        for setting in [
+            "local_position",
+            "radius",
+            "suspension_rest_length",
+            "max_compression",
+            "max_droop",
+            "spring_rate",
+            "damper_rate",
+            "steer",
+            "driven",
+            "brake",
+        ] {
+            assert!(
+                vehicle_node.params.contains_key(&format!("{prefix}.{setting}")),
+                "missing configurable wheel property {prefix}.{setting}"
+            );
+        }
+    }
     let plan = graph.compile(&bg_registry()).unwrap();
     assert_eq!(plan.schedule, crate::behavior_graph::BgSchedule::FixedPre);
     assert!(graph
