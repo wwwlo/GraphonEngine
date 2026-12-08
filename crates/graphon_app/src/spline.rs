@@ -45,6 +45,8 @@ pub struct ArcLengthTable {
 struct ArcEntry {
     u: f32,
     distance: f32,
+    /// Rotation-minimizing up vector before author roll is applied.
+    up: Vec3,
 }
 
 impl ArcLengthTable {
@@ -55,24 +57,55 @@ impl ArcLengthTable {
         }
         let steps = spline.samples_per_segment.clamp(4, 256) as usize;
         let mut entries = Vec::with_capacity(segments * steps + 1);
+        let up_hint = world.transform_vector3(Vec3::Y);
+        let (start_pos, start_derivative, _, _) = eval_local_segment(spline, 0, 0.0);
+        let mut previous = world.transform_point3(start_pos);
+        if !previous.is_finite() {
+            return Self::default();
+        }
+        let mut previous_tangent =
+            tangent_or_fallback(world.transform_vector3(start_derivative), Vec3::Z);
+        let (_, mut previous_up) = frame(previous_tangent, up_hint, 0.0);
         entries.push(ArcEntry {
             u: 0.0,
             distance: 0.0,
+            up: previous_up,
         });
-        let mut previous = world.transform_point3(eval_local_segment(spline, 0, 0.0).0);
+
         let mut total = 0.0;
         for segment in 0..segments {
             for j in 1..=steps {
                 let t = j as f32 / steps as f32;
                 let u = (segment as f32 + t) / segments as f32;
-                let position =
-                    world.transform_point3(eval_local_segment(spline, segment, t).0);
+                let (local_position, local_derivative, _, _) =
+                    eval_local_segment(spline, segment, t);
+                let position = world.transform_point3(local_position);
+                if !position.is_finite() {
+                    return Self::default();
+                }
                 let delta = position.distance(previous);
                 if delta.is_finite() {
                     total += delta;
                 }
-                entries.push(ArcEntry { u, distance: total });
+                let secant = (position - previous).normalize_or_zero();
+                let tangent = tangent_or_fallback(
+                    world.transform_vector3(local_derivative),
+                    if secant.length_squared() > 0.5 {
+                        secant
+                    } else {
+                        previous_tangent
+                    },
+                );
+                let up =
+                    transport_up(previous_tangent, tangent, previous_up, up_hint);
+                entries.push(ArcEntry {
+                    u,
+                    distance: total,
+                    up,
+                });
                 previous = position;
+                previous_tangent = tangent;
+                previous_up = up;
             }
         }
         Self { entries, total }
@@ -126,6 +159,26 @@ impl ArcLengthTable {
         let span = b.u - a.u;
         let p = if span > 1e-6 { (u - a.u) / span } else { 0.0 };
         a.distance + (b.distance - a.distance) * p
+    }
+
+    fn up_at_u(&self, u: f32, tangent: Vec3, up_hint: Vec3) -> Vec3 {
+        if self.entries.is_empty() {
+            return orthogonal_up(tangent, up_hint, Vec3::Y);
+        }
+        let u = u.clamp(0.0, 1.0);
+        let idx = self.entries.partition_point(|entry| entry.u < u);
+        let candidate = if idx == 0 {
+            self.entries[0].up
+        } else if idx >= self.entries.len() {
+            self.entries.last().map(|entry| entry.up).unwrap_or(up_hint)
+        } else {
+            let a = self.entries[idx - 1];
+            let b = self.entries[idx];
+            let span = b.u - a.u;
+            let p = if span > 1e-6 { (u - a.u) / span } else { 0.0 };
+            a.up.lerp(b.up, p)
+        };
+        orthogonal_up(tangent, candidate, up_hint)
     }
 }
 
@@ -231,6 +284,7 @@ pub fn sample_world_normalized(
         world,
         u,
         table.distance_at_u(u),
+        &table,
     ))
 }
 
@@ -259,7 +313,7 @@ pub fn sample_world_distance(
         distance.clamp(0.0, table.total)
     };
     let u = table.u_at_distance(d, spline.closed);
-    Some(sample_world_u(spline, world, u, d))
+    Some(sample_world_u(spline, world, u, d, &table))
 }
 
 /// Ближайшая точка к world-space позиции. Сначала используется та же
@@ -288,7 +342,9 @@ pub fn closest_world(
     let mut best_index = 0usize;
     let mut best_d2 = f32::INFINITY;
     for (i, entry) in table.entries.iter().enumerate() {
-        let p = sample_world_u(spline, world, entry.u, entry.distance).position;
+        let (segment, t) = segment_param(spline, entry.u);
+        let local = eval_local_segment(spline, segment, t).0;
+        let p = world.transform_point3(local);
         let d2 = p.distance_squared(point);
         if d2 < best_d2 {
             best_d2 = d2;
@@ -307,11 +363,13 @@ pub fn closest_world(
     for _ in 0..12 {
         let a = lo + (hi - lo) / 3.0;
         let b = hi - (hi - lo) / 3.0;
-        let da = sample_world_u(spline, world, a, 0.0)
-            .position
+        let (sa, ta) = segment_param(spline, a);
+        let (sb, tb) = segment_param(spline, b);
+        let da = world
+            .transform_point3(eval_local_segment(spline, sa, ta).0)
             .distance_squared(point);
-        let db = sample_world_u(spline, world, b, 0.0)
-            .position
+        let db = world
+            .transform_point3(eval_local_segment(spline, sb, tb).0)
             .distance_squared(point);
         if da <= db {
             hi = b;
@@ -321,7 +379,7 @@ pub fn closest_world(
     }
     let u = (lo + hi) * 0.5;
     let distance = table.distance_at_u(u);
-    let sample = sample_world_u(spline, world, u, distance);
+    let sample = sample_world_u(spline, world, u, distance, &table);
     Some(SplineClosest {
         distance_to_curve: sample.position.distance(point),
         sample,
@@ -368,7 +426,13 @@ fn singleton_sample(spline: &SceneSpline, world: Mat4) -> Option<SplineSample> {
     })
 }
 
-fn sample_world_u(spline: &SceneSpline, world: Mat4, u: f32, distance: f32) -> SplineSample {
+fn sample_world_u(
+    spline: &SceneSpline,
+    world: Mat4,
+    u: f32,
+    distance: f32,
+    table: &ArcLengthTable,
+) -> SplineSample {
     let segments = segment_count(spline).max(1);
     let (segment, t) = segment_param(spline, u);
     let (local_pos, local_derivative, roll, scale) = eval_local_segment(spline, segment, t);
@@ -388,7 +452,9 @@ fn sample_world_u(spline: &SceneSpline, world: Mat4, u: f32, distance: f32) -> S
     if tangent.length_squared() < 0.5 || !tangent.is_finite() {
         tangent = Vec3::Z;
     }
-    let (right, up) = frame(tangent, world.transform_vector3(Vec3::Y), roll);
+    let up_hint = world.transform_vector3(Vec3::Y);
+    let base_up = table.up_at_u(u, tangent, up_hint);
+    let (right, up) = frame_from_up(tangent, base_up, up_hint, roll);
     SplineSample {
         position,
         tangent,
@@ -401,8 +467,82 @@ fn sample_world_u(spline: &SceneSpline, world: Mat4, u: f32, distance: f32) -> S
     }
 }
 
+fn tangent_or_fallback(candidate: Vec3, fallback: Vec3) -> Vec3 {
+    let tangent = candidate.normalize_or_zero();
+    if tangent.is_finite() && tangent.length_squared() > 0.5 {
+        tangent
+    } else {
+        let fallback = fallback.normalize_or_zero();
+        if fallback.is_finite() && fallback.length_squared() > 0.5 {
+            fallback
+        } else {
+            Vec3::Z
+        }
+    }
+}
+
+fn orthogonal_up(tangent: Vec3, candidate: Vec3, fallback_hint: Vec3) -> Vec3 {
+    let tangent = tangent_or_fallback(tangent, Vec3::Z);
+    let projected = candidate - tangent * candidate.dot(tangent);
+    let up = projected.normalize_or_zero();
+    if up.is_finite() && up.length_squared() > 0.5 {
+        return up;
+    }
+    let mut hint = fallback_hint.normalize_or_zero();
+    if !hint.is_finite() || hint.length_squared() < 0.5 || tangent.dot(hint).abs() > 0.98 {
+        hint = if tangent.dot(Vec3::Y).abs() < 0.98 {
+            Vec3::Y
+        } else {
+            Vec3::X
+        };
+    }
+    (hint - tangent * hint.dot(tangent)).normalize_or_zero()
+}
+
+fn transport_up(previous: Vec3, tangent: Vec3, up: Vec3, up_hint: Vec3) -> Vec3 {
+    let previous = tangent_or_fallback(previous, tangent);
+    let tangent = tangent_or_fallback(tangent, previous);
+    let cross = previous.cross(tangent);
+    let cross_len = cross.length();
+    let dot = previous.dot(tangent).clamp(-1.0, 1.0);
+    let transported = if cross_len > 1e-6 && cross_len.is_finite() {
+        let axis = cross / cross_len;
+        let angle = cross_len.atan2(dot);
+        Quat::from_axis_angle(axis, angle) * up
+    } else {
+        // Parallel and anti-parallel tangents keep the same perpendicular
+        // up vector. For the 180° case this avoids an arbitrary flip.
+        up
+    };
+    orthogonal_up(tangent, transported, up_hint)
+}
+
+fn frame_from_up(
+    tangent: Vec3,
+    up: Vec3,
+    up_hint: Vec3,
+    roll: f32,
+) -> (Vec3, Vec3) {
+    let tangent = tangent_or_fallback(tangent, Vec3::Z);
+    let mut up = orthogonal_up(tangent, up, up_hint);
+    let mut right = up.cross(tangent).normalize_or_zero();
+    if !right.is_finite() || right.length_squared() < 0.5 {
+        let (fallback_right, fallback_up) = frame(tangent, up_hint, 0.0);
+        right = fallback_right;
+        up = fallback_up;
+    } else {
+        up = tangent.cross(right).normalize_or_zero();
+    }
+    if roll.is_finite() && roll.abs() > 1e-7 {
+        let q = Quat::from_axis_angle(tangent, roll);
+        right = q * right;
+        up = q * up;
+    }
+    (right, up)
+}
+
 fn frame(tangent: Vec3, up_hint: Vec3, roll: f32) -> (Vec3, Vec3) {
-    let tangent = tangent.normalize_or_zero();
+    let tangent = tangent_or_fallback(tangent, Vec3::Z);
     let mut hint = up_hint.normalize_or_zero();
     if hint.length_squared() < 0.5 || tangent.dot(hint).abs() > 0.98 {
         hint = if tangent.dot(Vec3::Y).abs() < 0.98 {
@@ -602,6 +742,35 @@ mod tests {
         let (center, radius) = world_bounds(&spline, Mat4::IDENTITY).unwrap();
         assert!(center.y > 1.0, "center={center:?}");
         assert!(radius > 1.0);
+    }
+
+    #[test]
+    fn transported_frame_stays_continuous_on_3d_path() {
+        let spline = SceneSpline {
+            interpolation: SplineInterpolation::CatmullRom,
+            points: vec![
+                point3(0.0, 0.0, 0.0),
+                point3(1.0, 1.0, 0.0),
+                point3(1.2, 3.0, 0.8),
+                point3(0.2, 5.0, 1.2),
+                point3(-1.0, 6.0, 0.0),
+            ],
+            ..Default::default()
+        };
+        let mut previous = sample_world_normalized(&spline, Mat4::IDENTITY, 0.0)
+            .unwrap()
+            .up;
+        for step in 1..=100 {
+            let sample =
+                sample_world_normalized(&spline, Mat4::IDENTITY, step as f32 / 100.0).unwrap();
+            assert!(
+                previous.dot(sample.up) > 0.0,
+                "frame flipped at step {step}: {previous:?} -> {:?}",
+                sample.up
+            );
+            assert!(sample.up.dot(sample.tangent).abs() < 1e-4);
+            previous = sample.up;
+        }
     }
 
     #[test]
