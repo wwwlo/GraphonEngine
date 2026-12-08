@@ -170,7 +170,9 @@ impl Clone for LayeredAnimator {
             auto_speed: self.auto_speed,
             morph_frame: std::sync::Mutex::new(self.morph_frame.lock().unwrap().clone()),
             pose_cache: std::sync::Mutex::new(self.pose_cache.lock().unwrap().clone()),
-            lod_cache: std::sync::Mutex::new(self.lod_cache.lock().unwrap().clone()),
+            // A duplicate must evaluate its own first pose; never copy a
+            // cached visual frame from another character.
+            lod_cache: std::sync::Mutex::new(AnimationLodCache::default()),
         }
     }
 }
