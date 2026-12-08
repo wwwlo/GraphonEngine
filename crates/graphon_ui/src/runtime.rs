@@ -894,6 +894,11 @@ impl UiRuntime {
         if clean.is_empty() {
             return true; // событие адресовано полю, просто нечего вставить
         }
+        let live_binding = self.bindings.iter().any(|binding| {
+            binding.element == self.doc.elements[e.idx].name
+                && binding.spec.mode == crate::UiBindingMode::TwoWay
+                && binding.spec.trigger == crate::UiBindingTrigger::PropertyChanged
+        });
         let el = &mut self.doc.elements[e.idx];
         if let Some(Component::TextInput(t)) = el
             .components
@@ -903,7 +908,7 @@ impl UiRuntime {
             let caret = e.caret.min(t.value.len());
             t.value.insert_str(caret, &clean);
             e.caret = caret + clean.len();
-            if self.wants_binding_input(&el.name) {
+            if live_binding {
                 self.events.push(UiEvent {
                     kind: UiEventKind::Input,
                     path: el.name.clone(),
