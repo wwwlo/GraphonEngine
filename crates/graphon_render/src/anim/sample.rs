@@ -293,27 +293,52 @@ pub(crate) fn sample_f32(values: &[f32], times: &[f32], t: f32) -> f32 {
 /// в один вектор (клип с несколькими морф-каналами — аддитивные
 /// contributions, MVP ограничивается обычным случаем одного канала).
 pub fn clip_morphs_at(clip: &Clip, t: f32) -> Vec<f32> {
-    let mut out: Vec<f32> = Vec::new();
-    for ch in &clip.channels {
-        if ch.target != ChannelTarget::MorphWeights {
+    let mut out = Vec::new();
+    clip_morphs_at_into(clip, t, &mut out);
+    out
+}
+
+/// Reuse an existing buffer and accumulate morph channels without allocating
+/// a temporary array for each channel.
+pub fn clip_morphs_at_into(clip: &Clip, t: f32, out: &mut Vec<f32>) {
+    out.clear();
+    for channel in &clip.channels {
+        if channel.target != ChannelTarget::MorphWeights || channel.times.is_empty() {
             continue;
         }
-        if ch.times.is_empty() {
+        let ChannelValues::Weights(values) = &channel.values else {
             continue;
-        }
-        let vals = match &ch.values {
-            ChannelValues::Weights(w) => w,
-            _ => continue,
         };
-        let v = sample_weights(vals, &ch.times, t, ch.interp);
-        if v.len() > out.len() {
-            out.resize(v.len(), 0.0);
+        if values.is_empty() {
+            continue;
         }
-        for (o, w) in out.iter_mut().zip(v) {
-            *o += w;
+        let len = values.iter().map(Vec::len).max().unwrap_or(0);
+        out.resize(out.len().max(len), 0.0);
+        let at = |key: usize, index: usize| {
+            values.get(key).and_then(|v| v.get(index)).copied().unwrap_or(0.0)
+        };
+        if values.len() < 2 {
+            for (index, weight) in out.iter_mut().take(len).enumerate() {
+                *weight += at(0, index);
+            }
+            continue;
+        }
+        match channel.interp {
+            Interpolation::Step => {
+                let key = step_index(&channel.times, t);
+                for (index, weight) in out.iter_mut().take(len).enumerate() {
+                    *weight += at(key, index);
+                }
+            }
+            Interpolation::Linear => {
+                let (key, alpha) = key_segment(&channel.times, t);
+                for (index, weight) in out.iter_mut().take(len).enumerate() {
+                    let first = at(key, index);
+                    *weight += first + (at(key + 1, index) - first) * alpha;
+                }
+            }
         }
     }
-    out
 }
 
 /// Индекс ключа для Step: последний ключ с временем <= t (первый за краем).
