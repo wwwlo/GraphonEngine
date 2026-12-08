@@ -2903,7 +2903,10 @@ fn vehicle_character_test_scene_loads_and_compiles() {
     assert!(
         !graph.nodes.iter().any(|n| matches!(
             n.kind.as_str(),
-            "physics-apply-force" | "physics-apply-torque" | "physics-force-at-point"
+            "physics-apply-force"
+                | "physics-apply-torque"
+                | "physics-force-at-point"
+                | "physics-apply-force-at-point"
         )),
         "vehicle graph must not bypass the four contact-patch controller"
     );
