@@ -384,6 +384,57 @@ pub fn shadow_section_base_word(mesh: u64) -> u64 {
 pub fn shadow_slot_prefix_word(mesh_count: u64, slot: u64) -> u64 {
     5 + mesh_count + slot
 }
+/// Exactly mirror cs_shadow_cull caster eligibility on CPU, once per frame.
+/// These counts bound every shadow volume and therefore guarantee the GPU
+/// never writes more entries than the reserved list for its section slot.
+pub(crate) fn shadow_caster_counts(
+    instances: &[crate::snapshot::InstanceSnapshot],
+    section_base: &[u32],
+) -> Vec<u32> {
+    let mut counts = vec![0u32; section_base.last().copied().unwrap_or(0) as usize];
+    for inst in instances {
+        if !inst.cast_shadows || !inst.material.base_pass || inst.material.shader != 0 {
+            continue;
+        }
+        let mesh = inst.mesh.0 as usize;
+        if mesh + 1 >= section_base.len() {
+            continue;
+        }
+        let base = section_base[mesh];
+        let sections = section_base[mesh + 1] - base;
+        if sections == 0 {
+            continue;
+        }
+        let local = inst.section.min(sections - 1);
+        let slot = (base + local) as usize;
+        counts[slot] = counts[slot]
+            .checked_add(1)
+            .expect("shadow caster count exceeds u32");
+    }
+    counts
+}
+
+/// Sorted list of occupied mesh/section slots. Shared by all CSM cascades and
+/// point faces, avoiding repeated scans of every instance per volume.
+pub(crate) fn shadow_live_pairs(
+    section_base: &[u32],
+    slot_counts: &[u32],
+) -> Vec<(u32, Vec<u32>)> {
+    let mut pairs = Vec::new();
+    for mesh in 0..section_base.len().saturating_sub(1) {
+        let start = section_base[mesh] as usize;
+        let end = section_base[mesh + 1] as usize;
+        let locals: Vec<u32> = (start..end)
+            .filter(|&slot| slot_counts[slot] != 0)
+            .map(|slot| (slot - start) as u32)
+            .collect();
+        if !locals.is_empty() {
+            pairs.push((mesh as u32, locals));
+        }
+    }
+    pairs
+}
+
 /// Return prefix offsets in words, aligned to dynamic storage binding offsets.
 /// Empty slots reserve no list words; a trailing buffer guard covers the binding
 /// size of an empty last slot.
