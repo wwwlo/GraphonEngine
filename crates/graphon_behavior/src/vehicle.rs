@@ -164,6 +164,8 @@ pub struct WheelState {
     pub tire_fy: f32,
     pub friction_limit: f32,
     pub steer_angle: f32,
+    /// Engine torque transmitted to this wheel after ratios and clutch.
+    pub drive_torque: f32,
     pub applied_force: Vec3,
 }
 
@@ -537,21 +539,19 @@ impl Drivetrain {
             (throttle_target - dynamics.throttle_applied) * blend.clamp(0.0, 1.0);
         dynamics.shift_remaining = (dynamics.shift_remaining - dt).max(0.0);
 
-        let driven = wheel_configs
-            .iter()
-            .enumerate()
-            .filter(|(_, config)| config.valid() && config.driven)
-            .collect::<Vec<_>>();
-        let count = driven.len();
+        let mut count = 0usize;
+        let mut wheel_rpm_sum = 0.0;
+        for (i, config) in wheel_configs.iter().enumerate() {
+            if config.valid() && config.driven {
+                count += 1;
+                wheel_rpm_sum += dynamics.angular_speeds[i].abs()
+                    * (60.0 / std::f32::consts::TAU);
+            }
+        }
         let mean_wheel_rpm = if count == 0 {
             0.0
         } else {
-            driven
-                .iter()
-                .map(|(i, _)| dynamics.angular_speeds[*i].abs())
-                .sum::<f32>()
-                * (60.0 / std::f32::consts::TAU)
-                / count as f32
+            wheel_rpm_sum / count as f32
         };
 
         // A low-speed clutch slips to keep idle RPM; otherwise engine RPM
@@ -815,6 +815,12 @@ pub struct VehicleStepResult {
     pub grounded_wheels: u8,
     pub applied_wheels: u8,
     pub total_force: Vec3,
+    pub steer_input: f32,
+    pub gear: TransmissionGear,
+    pub gear_ratio: f32,
+    pub engine_rpm: f32,
+    pub engine_torque: f32,
+    pub throttle_applied: f32,
 }
 
 impl VehicleController {
@@ -988,12 +994,15 @@ impl VehicleController {
         // Fz is independent of the tire model. A ray can hit at full
         // droop with no load; that wheel cannot produce any tire force.
         let grounded_wheels = wheels.iter().filter(|w| w.grounded).count();
-        let driven_wheels = self.wheels.iter().filter(|w| w.valid() && w.driven).count();
         let braked_wheels = self.wheels.iter().filter(|w| w.valid() && w.brake).count();
         let corner_mass = state.body.mass / WHEEL_COUNT as f32;
-        let drive_per_wheel = self
-            .drivetrain
-            .force_per_grounded_wheel(input.throttle, driven_wheels);
+        let engine = self.drivetrain.step(
+            &self.wheels,
+            dynamics,
+            input,
+            state.forward_speed,
+            dt,
+        );
         let mut applied_wheels = 0u8;
         let mut total_force = Vec3::ZERO;
 
@@ -1029,17 +1038,23 @@ impl VehicleController {
             dynamics.last_radii[index] = radius;
             let inertia = self.tire_model.inertia(corner_mass, radius);
             let drive_torque = if config.driven {
-                drive_per_wheel * radius * self.assist.drive_scale(dynamics.slip_ratios[index])
+                engine.wheel_torque
+                    * self.assist.drive_scale(dynamics.slip_ratios[index])
             } else {
                 0.0
             };
+            wheel.drive_torque = drive_torque;
             // Integrate motor torque first, then the brake torque opposing
             // rotation. Braking cannot reverse the wheel by itself.
             let max_omega = self.tire_model.max_angular_speed.max(1.0);
             let omega_driven = (dynamics.angular_speeds[index] + drive_torque * dt / inertia)
                 .clamp(-max_omega, max_omega);
             let brake_torque = if config.brake {
-                self.brakes.torque_per_wheel(input.brake, radius, braked_wheels)
+                self.brakes.torque_per_wheel(
+                    input.brake.max(engine.brake_override),
+                    radius,
+                    braked_wheels,
+                )
             } else {
                 0.0
             };
@@ -1127,6 +1142,12 @@ impl VehicleController {
             grounded_wheels: grounded_wheels.min(u8::MAX as usize) as u8,
             applied_wheels,
             total_force,
+            steer_input: dynamics.steer_input,
+            gear: dynamics.gear,
+            gear_ratio: engine.gear_ratio,
+            engine_rpm: dynamics.engine_rpm,
+            engine_torque: engine.engine_torque,
+            throttle_applied: engine.throttle,
         })
     }
 }
