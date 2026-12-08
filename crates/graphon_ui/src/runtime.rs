@@ -244,11 +244,19 @@ impl UiRuntime {
 
     pub fn sync_item_templates(&mut self) -> (Vec<String>, bool) {
         self.template_structure_dirty = false;
+        let mut errors = Vec::new();
+        for presenter in &self.item_presenters {
+            let Some(key_field) = presenter.key_field() else { continue; };
+            if let Some(model) = self.view_models.instance_mut(presenter.owner()) {
+                if let Err(error) = model.set_collection_key_field(presenter.property(), key_field) {
+                    errors.push(format!("{}: {error}", presenter.host_name()));
+                }
+            }
+        }
         let focused_name = self.focus.and_then(|index| self.doc.elements.get(index))
             .map(|element| element.name.clone());
         let models = std::mem::take(&mut self.view_models);
         let mut presenters = std::mem::take(&mut self.item_presenters);
-        let mut errors = Vec::new();
         for presenter in &mut presenters {
             if let Some(collection) = models.instance(presenter.owner())
                 .and_then(|model| model.collection(presenter.property()))
