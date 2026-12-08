@@ -84,6 +84,7 @@ impl BgWorldFields {
     pub const RUNTIME: Self = Self(1 << 7);
     pub const GROUP: Self = Self(1 << 8);
     pub const MACHINE: Self = Self(1 << 9);
+    pub const SPLINE: Self = Self(1 << 10);
     pub const ALL: Self = Self(u16::MAX);
     pub const POSE: Self = Self::POSITION.union(Self::TRANSFORM).union(Self::CAMERA);
     pub const SERIAL_READS: Self = Self::RUNTIME.union(Self::GROUP).union(Self::MACHINE);
