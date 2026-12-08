@@ -31,25 +31,13 @@ fn v3(v: [f32; 3]) -> Vec3 {
 const BATCH_IN: &[BgPort] = &[
     EXEC_IN,
     data_in("луч 0: начало", BgValue::Vec3([0.0, 0.0, 0.0])),
-    data_in(
-        "луч 0: направление",
-        BgValue::Vec3([0.0, -1.0, 0.0]),
-    ),
+    data_in("луч 0: направление", BgValue::Vec3([0.0, -1.0, 0.0])),
     data_in("луч 1: начало", BgValue::Vec3([0.0, 0.0, 0.0])),
-    data_in(
-        "луч 1: направление",
-        BgValue::Vec3([0.0, -1.0, 0.0]),
-    ),
+    data_in("луч 1: направление", BgValue::Vec3([0.0, -1.0, 0.0])),
     data_in("луч 2: начало", BgValue::Vec3([0.0, 0.0, 0.0])),
-    data_in(
-        "луч 2: направление",
-        BgValue::Vec3([0.0, -1.0, 0.0]),
-    ),
+    data_in("луч 2: направление", BgValue::Vec3([0.0, -1.0, 0.0])),
     data_in("луч 3: начало", BgValue::Vec3([0.0, 0.0, 0.0])),
-    data_in(
-        "луч 3: направление",
-        BgValue::Vec3([0.0, -1.0, 0.0]),
-    ),
+    data_in("луч 3: направление", BgValue::Vec3([0.0, -1.0, 0.0])),
     data_in("длина, м", BgValue::F32(2.0)),
     data_in("маска слоёв", BgValue::F32(65535.0)),
     data_in("исключить (0 = себя)", BgValue::Entity(0)),
