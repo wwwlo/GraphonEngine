@@ -62,18 +62,26 @@ pub struct MorphDraft {
 /// Clearing a non-destructive edit draft must restore both the animated
 /// skeleton's controller and the actor's morph weights.
 pub fn clear_previews(world: &mut World, session: &mut EditorSession) {
+    let mut changed = false;
     if let Some(draft) = session.anim_editor.morph_draft.take() {
         if let Some(actor) = world.instances.iter_mut()
             .find(|actor| actor.id == draft.entity_id)
         {
-            actor.instance.morph_weights = draft.original_weights;
+            if actor.instance.morph_weights != draft.original_weights {
+                actor.instance.morph_weights = draft.original_weights;
+                changed = true;
+            }
         }
     }
     session.anim_editor.pose_draft = None;
+    session.anim_editor.curve_drag_active = false;
+    session.anim_editor.curve_drag_range = None;
     for animator in &mut world.animators {
-        animator.controller.pose_preview = None;
+        if animator.controller.pose_preview.take().is_some() {
+            changed = true;
+        }
     }
-    world.touch();
+    if changed { world.touch(); }
 }
 
 fn clip_edit(
