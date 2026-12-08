@@ -316,6 +316,10 @@ mod tests {
             SphereFrustumClass::Outside
         );
         assert_eq!(
+            frustum.classify_sphere(Vec3::new(3.5, 0.0, 0.0), 0.75),
+            SphereFrustumClass::Intersecting
+        );
+        assert_eq!(
             frustum.classify_sphere(Vec3::ZERO, f32::INFINITY),
             SphereFrustumClass::Intersecting
         );
