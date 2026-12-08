@@ -376,13 +376,13 @@ fn reparent_element(
     if template.elements[child_idx].parent.is_none() {
         return Err("Корень шаблона нельзя переподчинить".into());
     }
-    let mut current = Some(parent);
+    let mut current = Some(parent.to_string());
     for _ in 0..=template.elements.len() {
-        let Some(name) = current else { break; };
+        let Some(name) = current.take() else { break; };
         if name == child { return Err("Переподчинение создаст цикл".into()); }
         let element = template.elements.iter().find(|element| element.name == name)
             .ok_or("Родитель не найден")?;
-        current = element.parent.as_deref();
+        current = element.parent.clone();
     }
     if current.is_some() {
         return Err("Некорректная иерархия шаблона".into());
@@ -1091,7 +1091,7 @@ mod tests {
         let source = "version: 1\nelements:\n  - name: inventory\n    transform: {offsets: [0, 0, 300, 180]}\n    components:\n      - list_view: {items_source: items, item_template: ui/templates/inventory_slot.guit, row_height: 38}\n  - name: grid\n    transform: {offsets: [320, 0, 640, 180]}\n    components:\n      - grid_view: {items_source: items, item_template: ui/templates/inventory_grid_card.guit, columns: 2, cell_width: 110, cell_height: 96}\n";
         let document: graphon_ui::UiDocument = serde_yaml_ng::from_str(source).unwrap();
         let authored = document.clone();
-        let mut runtime = super::designer_runtime(document, [700.0, 300.0]);
+        let mut runtime = super::super::designer_runtime(document, [700.0, 300.0]);
         install_sample_collections(&mut runtime, "", EXAMPLE_ITEMS);
         assert_eq!(runtime.get_property("inventory/@1/title.text.value"),
             Ok(graphon_ui::UiValue::Str("Меч".into())));
