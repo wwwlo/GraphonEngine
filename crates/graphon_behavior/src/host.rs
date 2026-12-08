@@ -491,15 +491,32 @@ pub trait BgHost {
 
     fn local_to_world_direction(&self, id: u64, dir: glam::Vec3) -> Option<glam::Vec3> {
         let transform = self.entity_world_transform(id)?;
-        dir.is_finite().then(|| transform.transform_vector3(dir))
+        if !dir.is_finite() {
+            return None;
+        }
+        // Direction is orientation-only: non-uniform entity scale must not
+        // change its length or skew wheel/suspension axes.
+        let x = transform.x_axis.truncate().normalize_or_zero();
+        let y = transform.y_axis.truncate().normalize_or_zero();
+        let z = transform.z_axis.truncate().normalize_or_zero();
+        if x == glam::Vec3::ZERO || y == glam::Vec3::ZERO || z == glam::Vec3::ZERO {
+            return None;
+        }
+        Some(x * dir.x + y * dir.y + z * dir.z)
     }
 
     fn world_to_local_direction(&self, id: u64, dir: glam::Vec3) -> Option<glam::Vec3> {
         let transform = self.entity_world_transform(id)?;
-        if !dir.is_finite() || transform.determinant().abs() <= 1e-8 {
+        if !dir.is_finite() {
             return None;
         }
-        Some(transform.inverse().transform_vector3(dir))
+        let x = transform.x_axis.truncate().normalize_or_zero();
+        let y = transform.y_axis.truncate().normalize_or_zero();
+        let z = transform.z_axis.truncate().normalize_or_zero();
+        if x == glam::Vec3::ZERO || y == glam::Vec3::ZERO || z == glam::Vec3::ZERO {
+            return None;
+        }
+        Some(glam::Vec3::new(dir.dot(x), dir.dot(y), dir.dot(z)))
     }
 
     /// Сдвиг сущности (дельта к позиции).
