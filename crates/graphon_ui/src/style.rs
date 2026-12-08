@@ -1163,4 +1163,53 @@ themes:
         assert!(UiStyleSheet::from_yaml(&yaml).is_ok());
     }
 
+
+    #[test]
+    fn inspector_lists_only_stylable_fields_and_reports_correct_origin() {
+        let doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: action
+    components:
+      - style:
+          variants: { button: primary }
+          classes: [rounded]
+          overrides:
+            button.text_color: [1, 1, 1, 1]
+      - button: { text: "Click" }
+"#).unwrap();
+        let properties = ui_style_property_values(&doc.elements[0]);
+        assert!(properties.iter().any(|(path, _)| path == "button.normal"));
+        assert!(!properties.iter().any(|(path, _)| path == "button.text"));
+        let sheet = UiStyleSheet::from_yaml(
+            include_str!("../../../assets/ui_styles/default.gstyle")).unwrap();
+        let Component::Style(binding) = &doc.elements[0].components[0] else { panic!("style") };
+        assert_eq!(ui_style_property_source(binding, &sheet, "button.text_color"),
+            "Local override");
+        assert_eq!(ui_style_property_source(binding, &sheet, "button.corner_radius"),
+            "Class: rounded");
+        assert_eq!(ui_style_property_source(binding, &sheet, "button.normal"),
+            "Variant: button/primary");
+    }
+
+    #[test]
+    fn token_usage_counts_aliases_rule_and_theme_references() {
+        let mut sheet = UiStyleSheet::from_yaml(r#"
+version: 1
+tokens:
+  accent: { type: color, value: [0.2, 0.3, 0.4, 1.0] }
+  alias: { type: color, ref: accent }
+classes:
+  colored:
+    button.normal: { token: accent }
+themes:
+  dark:
+    alias: { type: color, ref: accent }
+"#).unwrap();
+        assert_eq!(sheet.token_usage("accent"), 3);
+        sheet.rename_token("accent", "brand").unwrap();
+        assert_eq!(sheet.token_usage("accent"), 0);
+        assert_eq!(sheet.token_usage("brand"), 3);
+    }
+
 }
