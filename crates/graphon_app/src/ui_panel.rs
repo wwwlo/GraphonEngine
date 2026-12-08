@@ -6527,6 +6527,13 @@ fn collection_view_fields(ui: &mut egui::Ui, config: &mut graphon_ui::Collection
     ui.label("Подпись пустого списка");
     changed |= ui.text_edit_singleline(&mut config.empty_text).changed();
     ui.horizontal(|ui| {
+        ui.label("Запас невидимых строк");
+        changed |= ui.add(egui::DragValue::new(&mut config.overscan_rows)
+            .range(0..=32).speed(1.0))
+            .on_hover_text("Дополнительные строки до и после видимой области для плавной прокрутки")
+            .changed();
+    });
+    ui.horizontal(|ui| {
         ui.label("Выбор");
         egui::ComboBox::from_id_salt(("ui_collection_mode", ui.next_auto_id()))
             .selected_text(format!("{:?}", config.selection_mode))
