@@ -611,6 +611,7 @@ mod canvas_section_guard {
                 bindings: vec![crate::scene::CanvasBinding {
                     var: "hp".into(),
                     path: "bar.progress_bar.value".into(),
+                ..Default::default(),
                 }],
             }),
             ..Default::default()
