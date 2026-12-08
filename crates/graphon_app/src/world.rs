@@ -730,6 +730,8 @@ pub struct GroupNode {
     pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
     /// Игровой UI канваса (Этап 4): как у объектов (world/ui.rs rebuild_ui).
     pub canvas: Option<crate::scene::SceneCanvas>,
+    /// Пространственный spline-компонент в локальном пространстве группы.
+    pub spline: Option<crate::scene::SceneSpline>,
 }
 
 impl Default for GroupNode {
@@ -745,6 +747,7 @@ impl Default for GroupNode {
             behavior_graph: Vec::new(),
             script_params: Default::default(),
             canvas: None,
+            spline: None,
         }
     }
 }
