@@ -3027,6 +3027,59 @@ fn vehicle_character_test_drive_moves_chassis_in_play() {
     world.stop_play();
 }
 
+/// Real Play physics: the unoccupied chassis still runs its four suspension
+/// rays and settles on the test track instead of relying on the drive gate.
+#[test]
+fn vehicle_character_test_idle_suspension_remains_stable() {
+    use crate::behavior_graph::BgHost;
+    use crate::input_map::{InputManager, InputMapAsset};
+
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let ges = std::fs::read_to_string(assets.join("scenes/vehicle_character_test.ges")).unwrap();
+    let scene =
+        crate::scene::SceneData::from_ges_str(&ges, &crate::asset_ids::AssetRegistry::empty())
+            .expect("vehicle track scene");
+    let graph_src =
+        std::fs::read_to_string(assets.join("behaviors/vehicle_test_drive.geb")).unwrap();
+    let graph = BehaviorGraph::from_geb_str(&graph_src).unwrap();
+    let map_src = std::fs::read_to_string(assets.join("input/vehicle_test.geim")).unwrap();
+    let input = InputManager::new(InputMapAsset::from_geim_str(&map_src).unwrap());
+    let mut world = World::from_scene(&scene);
+    let vehicle_id = 40_u64;
+    let graph_uid = 8100465171032472_u64;
+    world.behavior_graphs.insert(graph_uid, graph);
+    let vehicle = world.instances.iter_mut().find(|o| o.id == vehicle_id).unwrap();
+    vehicle.behavior_graph.clear();
+    vehicle.behavior_graph.push(graph_uid);
+    world.start_play();
+    assert!(world.play_bg.iter().any(|b| {
+        b.entity == vehicle_id
+            && b.plan.schedule == crate::behavior_graph::BgSchedule::FixedPre
+    }));
+    // No "vehicle.occupied" tag: only drive, steering and braking are gated.
+    let mut settled_heights = Vec::new();
+    for frame in 0..360 {
+        world.play_update(input.state(), 1.0 / 60.0);
+        world.update(1.0 / 60.0);
+        let state = BgHost::physics_body_state(&world, vehicle_id).unwrap();
+        assert!(state.position.is_finite() && state.linear_velocity.is_finite());
+        assert!(state.position.y > -1.0 && state.position.y < 4.0);
+        if frame >= 300 {
+            settled_heights.push(state.position.y);
+        }
+    }
+    let lowest = settled_heights.iter().copied().fold(f32::INFINITY, f32::min);
+    let highest = settled_heights
+        .iter()
+        .copied()
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        highest - lowest < 0.25,
+        "idle suspension must damp vertical oscillation: {lowest}..{highest}"
+    );
+    world.stop_play();
+}
+
 /// Bridge test: Behavior sees the actual PhysicsWorld, not an interpolated
 /// render transform or worker snapshot. PrePhysics forces affect the next step.
 #[test]
