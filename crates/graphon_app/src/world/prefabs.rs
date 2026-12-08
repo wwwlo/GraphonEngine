@@ -136,21 +136,7 @@ impl World {
             if let Some(physics) = self.play_physics.as_mut() {
                 Self::add_play_object_body(&self.meshes, physics, object);
             }
-            if let Some(skin) = self.meshes.skin_of(object.instance.mesh) {
-                let mut controller = LayeredAnimator::new(skin.skeleton.rest_local.clone());
-                controller.set_modifiers(skin.modifiers.clone());
-                if !skin.clips.is_empty() {
-                    controller.play_on(0, 0, 0.5);
-                }
-                self.animators.push(Animator {
-                    instance: index,
-                    mesh: object.instance.mesh,
-                    controller,
-                    nla: None,
-                    machine: None,
-                    skeleton_asset: None,
-                });
-            }
+            self.ensure_animator(index);
         }
         // Стартовые клипы/NLA/машина/скелет по стабильным id шаблона.
         for object in &template.objects {
@@ -346,6 +332,7 @@ impl World {
                     Err(e) => log::warn!("{e}"),
                 }
             }
+            let new_index = self.instances.len();
             self.instances.push(WorldObject {
                 grass: None,
                 scatter: None,
@@ -389,6 +376,7 @@ impl World {
 
                 canvas: None,
             });
+            self.note_instance_inserted(new_index);
         }
         // Пустышки шаблона (этап 20): безродительские получают instance_trs
         // (как корни-объекты), остальные — шаблонно-локальные.
