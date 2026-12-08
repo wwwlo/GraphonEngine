@@ -347,7 +347,7 @@ impl UiViewModelInstance {
             let UiVmValue::List(values) = &mut self.slots[id.0].value else {
                 return Err("collection property and list value diverged".into());
             };
-            match delta.change {
+            match delta.change.clone() {
                 UiCollectionChange::Insert { index, id: item_id } => {
                     values.insert(index, collection.get(item_id).unwrap().value.clone());
                 }
@@ -525,7 +525,7 @@ mod tests {
         ])));
         let changes = model.collection("items").unwrap().changes_since(since).unwrap();
         assert_eq!(changes.len(), 1);
-        assert!(matches!(changes[0].change,
+        assert!(matches!(&changes[0].change,
             crate::UiCollectionChange::Update { id: UiItemId(101), .. }));
     }
 
