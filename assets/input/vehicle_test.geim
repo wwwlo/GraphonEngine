@@ -32,3 +32,6 @@ axes:
 - name: vehicle_steer
   positive: [ArrowRight]
   negative: [ArrowLeft]
+- name: vehicle_brake
+  positive: [Space]
+  negative: []
