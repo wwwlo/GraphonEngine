@@ -2204,6 +2204,78 @@ mod tests {
     }
 
     #[test]
+    fn hierarchical_grass_culling_matches_direct_thirty_thousand_points() {
+        use graphon_render::passes::cull::Frustum;
+        let library = MeshLibrary::procedural();
+        let points: Vec<_> = (0..30_000)
+            .map(|index| crate::scene::GesGrassPoint {
+                pos: [
+                    (index % 300) as f32 * 0.8 - 120.0,
+                    0.0,
+                    (index / 300) as f32 * 0.8 - 40.0,
+                ],
+                normal: [0.0, 1.0, 0.0],
+                scale: 1.0,
+                variant: 0,
+            })
+            .collect();
+        let host = Mat4::from_scale_rotation_translation(
+            Vec3::new(1.2, 1.0, 0.75),
+            glam::Quat::from_rotation_y(0.35),
+            Vec3::new(4.0, 0.0, 0.0),
+        );
+        let models = points
+            .iter()
+            .map(|p| host * Mat4::from_translation(Vec3::from_array(p.pos)))
+            .collect();
+        let set = build_scatter_model_set(&points, models, &library, |_| {
+            graphon_render::mesh::MeshId::BLADE
+        });
+        assert!(set.parents.len() < set.chunks.len());
+        for eye in [Vec3::new(0.0, 12.0, 25.0), Vec3::new(70.0, 8.0, -20.0)] {
+            let view = Mat4::look_at_rh(eye, Vec3::new(0.0, 0.0, -15.0), Vec3::Y);
+            let proj = glam::camera::rh::proj::directx::perspective(
+                70f32.to_radians(), 16.0 / 9.0, 0.1, 120.0,
+            );
+            let vp = proj * view;
+            let (visibility, stats) = scatter_camera_visibility_with_stats(&set, vp);
+            let frustum = Frustum::from_view_proj(vp);
+            let expected: Vec<u8> = set.point_bounds
+                .iter()
+                .map(|b| u8::from(frustum.contains_sphere(Vec3::new(b[0], b[1], b[2]), b[3])))
+                .collect();
+            assert_eq!(visibility, expected);
+            assert!(stats.point_tests < points.len() / 2, "{stats:?}");
+        }
+    }
+
+    #[test]
+    fn hierarchical_grass_handles_negative_cells_without_reordering() {
+        let library = MeshLibrary::procedural();
+        let points: Vec<_> = [-8.5, -0.5, 0.5, 8.5]
+            .iter()
+            .map(|&x| crate::scene::GesGrassPoint {
+                pos: [x, 0.0, 0.0],
+                normal: [0.0, 1.0, 0.0],
+                scale: 1.0,
+                variant: 0,
+            })
+            .collect();
+        let models = points.iter()
+            .map(|p| Mat4::from_translation(Vec3::from_array(p.pos)))
+            .collect();
+        let set = build_scatter_model_set(&points, models, &library, |_| {
+            graphon_render::mesh::MeshId::BLADE
+        });
+        assert_eq!(set.parents.len(), 4);
+        let mut indices: Vec<_> = set.chunks.iter()
+            .flat_map(|chunk| chunk.indices.iter().copied())
+            .collect();
+        indices.sort_unstable();
+        assert_eq!(indices, [0, 1, 2, 3]);
+    }
+
+    #[test]
     fn scatter_chunk_visibility_preserves_original_point_indices() {
         let library = MeshLibrary::procedural();
         let points = [
