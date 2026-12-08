@@ -2432,6 +2432,19 @@ impl World {
     }
 }
 
+fn bg_spline_sample(sample: crate::spline::SplineSample) -> graphon_behavior::BgSplineSample {
+    graphon_behavior::BgSplineSample {
+        position: sample.position,
+        tangent: sample.tangent,
+        right: sample.right,
+        up: sample.up,
+        distance: sample.distance,
+        normalized: sample.normalized,
+        scale: sample.scale,
+        roll: sample.roll,
+    }
+}
+
 impl crate::behavior_graph::BgHost for World {
     fn vehicle_report(&mut self, report: graphon_behavior::vehicle_debug::VehicleTelemetry) {
         if self.playing && report.chassis != 0 {
@@ -2841,6 +2854,35 @@ impl crate::behavior_graph::BgHost for World {
 
     fn entity_parent(&self, id: u64) -> Option<u64> {
         self.parent_of_id(id)
+    }
+
+    fn spline_length(&self, id: u64) -> Option<f32> {
+        World::spline_length(self, id)
+    }
+
+    fn spline_sample_distance(
+        &self,
+        id: u64,
+        distance: f32,
+    ) -> Option<graphon_behavior::BgSplineSample> {
+        World::spline_sample_distance(self, id, distance).map(bg_spline_sample)
+    }
+
+    fn spline_sample_normalized(
+        &self,
+        id: u64,
+        normalized: f32,
+    ) -> Option<graphon_behavior::BgSplineSample> {
+        World::spline_sample_normalized(self, id, normalized).map(bg_spline_sample)
+    }
+
+    fn spline_closest(
+        &self,
+        id: u64,
+        point: glam::Vec3,
+    ) -> Option<(graphon_behavior::BgSplineSample, f32)> {
+        World::spline_closest(self, id, point)
+            .map(|closest| (bg_spline_sample(closest.sample), closest.distance_to_curve))
     }
 
     fn entity_world_transform(&self, id: u64) -> Option<glam::Mat4> {
