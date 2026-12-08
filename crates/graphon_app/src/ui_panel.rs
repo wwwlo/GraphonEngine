@@ -1722,7 +1722,11 @@ fn body_ui(
                         egui::CollapsingHeader::new("Style System (.gstyle)")
                             .id_salt("ui_style_system")
                             .default_open(false)
-                            .show(ui, |ui| style_editor::show(ui, &mut panel.style_editor));
+                            .show(ui, |ui| {
+                                side_changed |= style_editor::show(
+                                    ui, &mut panel.style_editor, panel.runtime.as_mut(),
+                                );
+                            });
                         ui.separator();
                         issues_ui(ui, panel);
                         ui.separator();
