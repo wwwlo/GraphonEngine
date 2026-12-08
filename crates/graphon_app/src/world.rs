@@ -2765,29 +2765,22 @@ impl crate::behavior_graph::BgHost for World {
                 yaw: pose.steer_angle,
                 spin: pose.rotation_angle,
             };
-            let entry = self.play_vehicle_wheel_visuals.entry(pose.entity).or_insert_with(|| {
-                let (scale, base_rotation, _) =
-                    self.instances[index].local.to_scale_rotation_translation();
-                WheelVisualInterpolation {
-                    chassis,
-                    scale: scale * chassis_scale,
-                    parent_scale: chassis_scale,
-                    base_rotation,
-                    previous: initial,
-                    current: initial,
-                }
-            });
+            let (scale, base_rotation, _) =
+                self.instances[index].local.to_scale_rotation_translation();
+            let baseline = WheelVisualInterpolation {
+                chassis,
+                scale: scale * chassis_scale,
+                parent_scale: chassis_scale,
+                base_rotation,
+                previous: initial,
+                current: initial,
+            };
+            let entry = self
+                .play_vehicle_wheel_visuals
+                .entry(pose.entity)
+                .or_insert(baseline);
             if entry.chassis != chassis {
-                let (scale, base_rotation, _) =
-                    self.instances[index].local.to_scale_rotation_translation();
-                *entry = WheelVisualInterpolation {
-                    chassis,
-                    scale: scale * chassis_scale,
-                    parent_scale: chassis_scale,
-                    base_rotation,
-                    previous: initial,
-                    current: initial,
-                };
+                *entry = baseline;
             } else {
                 entry.previous = entry.current;
                 entry.current = WheelVisualFrame {
