@@ -131,6 +131,8 @@ pub(crate) struct Ragdoll {
     /// The weights at the moment recovery began.
     pub recovery_weights: Vec<f32>,
     pub recovery_elapsed: f32,
+    /// Preserve the visible mixed pose if ragdoll stops during blend-in.
+    pub recovery_start_blend: f32,
     /// Stable semantic names used by partial-body control.
     pub names: Vec<String>,
     /// Мировые позы костей аниматора прошлого кадра (time_s) — перенос
@@ -298,6 +300,7 @@ pub(crate) fn build(
         recovering: false,
         recovery_weights: vec![0.0; n],
         recovery_elapsed: 0.0,
+        recovery_start_blend: 0.0,
         names: skeleton.names.clone(),
         prev_bone_worlds: None,
     }
@@ -340,7 +343,8 @@ pub(crate) fn deactivate(rd: &mut Ragdoll, phys: &mut ReplayWorld) -> usize {
     rd.recovering = n > 0 && rd.weights.iter().any(|&w| w > 0.0);
     rd.recovery_weights.clone_from(&rd.weights);
     rd.recovery_elapsed = 0.0;
-    rd.blend = if rd.recovering { 1.0 } else { 0.0 };
+    rd.recovery_start_blend = rd.blend;
+    rd.blend = if rd.recovering { rd.recovery_start_blend } else { 0.0 };
     n
 }
 
@@ -387,7 +391,7 @@ pub(crate) fn set_joint_weight(
         rd.recovery_weights = previous_weights;
         rd.recovering = true;
         rd.recovery_elapsed = 0.0;
-        rd.blend = 1.0;
+        rd.recovery_start_blend = rd.blend;
     }
     true
 }
@@ -416,7 +420,7 @@ pub(crate) fn advance_recovery(rd: &mut Ragdoll, dt: f32) -> bool {
     rd.recovery_elapsed += dt.max(0.0);
     let t = (rd.recovery_elapsed / RECOVERY_SEC).clamp(0.0, 1.0);
     let eased = t * t * (3.0 - 2.0 * t);
-    rd.blend = 1.0 - eased;
+    rd.blend = rd.recovery_start_blend * (1.0 - eased);
     if t >= 1.0 {
         rd.recovering = false;
         rd.blend = 0.0;
