@@ -3647,9 +3647,11 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
             })
         }
         ("image", Component::Image(b)) => field!(b, {
+            "texture" => str_field!(&mut b.texture),
             "color" => color_field!(&mut b.color),
         }),
         ("nine_slice", Component::NineSlice(b)) => field!(b, {
+            "texture" => str_field!(&mut b.texture),
             "color" => color_field!(&mut b.color),
         }),
         ("tooltip", Component::Tooltip(b)) => field!(b, {
@@ -3815,10 +3817,12 @@ fn get_component_field(c: &Component, comp: &str, field: &str) -> Option<UiValue
             _ => None,
         },
         ("image", Component::Image(b)) => match field {
+            "texture" => Some(UiValue::Str(b.texture.clone())),
             "color" => Some(UiValue::Color(b.color)),
             _ => None,
         },
         ("nine_slice", Component::NineSlice(b)) => match field {
+            "texture" => Some(UiValue::Str(b.texture.clone())),
             "color" => Some(UiValue::Color(b.color)),
             _ => None,
         },
