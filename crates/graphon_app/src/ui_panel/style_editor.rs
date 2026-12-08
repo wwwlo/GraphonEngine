@@ -310,13 +310,21 @@ fn tokens_ui(ui: &mut egui::Ui, sheet: &mut UiStyleSheet, query: &str) {
     for name in names {
         if !name.to_lowercase().contains(&query.to_lowercase()) { continue; }
         let mut next = name.clone();
+        let usage = sheet.token_usage(&name);
         ui.horizontal_wrapped(|ui| {
             let edit = ui.add(egui::TextEdit::singleline(&mut next).desired_width(124.0));
             if edit.lost_focus() && next != name { rename = Some((name.clone(), next)); }
             if let Some(token) = sheet.tokens.get_mut(&name) {
                 token_ui(ui, token, true);
             }
-            if ui.small_button("✕").clicked() { remove = Some(name.clone()); }
+            ui.weak(format!("{usage} refs"));
+            if ui.small_button("✕")
+                .on_hover_text(if usage > 0 {
+                    "Token is referenced. Deleting will produce validation warnings."
+                } else { "Delete unused token" }).clicked()
+            {
+                remove = Some(name.clone());
+            }
         });
     }
     if let Some(name) = remove { sheet.tokens.remove(&name); }
