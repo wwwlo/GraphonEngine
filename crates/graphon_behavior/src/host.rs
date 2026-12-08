@@ -460,9 +460,11 @@ pub trait BgHost {
     fn sequence_is_playing(&self) -> bool {
         false
     }
-    /// Скомпозированный мировой transform сущности.
-    fn entity_world_transform(&self, _id: u64) -> Option<glam::Mat4> {
-        None
+    /// Скомпозированный мировой transform сущности. Дефолт использует
+    /// существующий `entity_transform`, поэтому старые BgHost-реализации,
+    /// уже отдающие world transform, автоматически получают новый API.
+    fn entity_world_transform(&self, id: u64) -> Option<glam::Mat4> {
+        self.entity_transform(id)
     }
 
     /// Локальный transform относительно родителя.
