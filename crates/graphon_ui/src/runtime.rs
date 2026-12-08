@@ -258,6 +258,16 @@ impl UiRuntime {
         errors
     }
 
+    /// Reassert the authoritative model after a failed reverse write.
+    pub fn restore_binding_event(&mut self, path: &str) -> Vec<String> {
+        for binding in &mut self.bindings {
+            if binding.element == path && binding.spec.mode == crate::UiBindingMode::TwoWay {
+                binding.last_version = None;
+            }
+        }
+        self.sync_view_model_bindings()
+    }
+
     /// Read live widget values using the compiled property paths. The World
     /// validates and commits these writes to Behavior *before* feeding them
     /// back into the ViewModel; failed writes do not corrupt authoritative state.
