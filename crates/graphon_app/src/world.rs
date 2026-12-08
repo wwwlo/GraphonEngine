@@ -2599,6 +2599,26 @@ impl crate::behavior_graph::BgHost for World {
         self.parent_of_id(id)
     }
 
+    fn entity_world_transform(&self, id: u64) -> Option<glam::Mat4> {
+        self.world_transform_of(id)
+    }
+
+    fn entity_local_transform(&self, id: u64) -> Option<glam::Mat4> {
+        self.entity_local_parent_of(id).map(|(local, _)| local)
+    }
+
+    fn set_entity_local_transform(&mut self, id: u64, local: glam::Mat4) -> bool {
+        if !local.to_cols_array().iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        let Some(object) = self.instances.iter_mut().find(|object| object.id == id) else {
+            return false;
+        };
+        object.local = local;
+        self.recompute_hierarchy();
+        true
+    }
+
     /// Годится ли сущность в цель: существует, включена и имеет позицию.
     /// Камеры/свет/группы флага enabled не имеют — живы, если есть. Пулы
     /// без трансформа (декали, UI и т.п.) не годятся в навигационную цель.
@@ -2965,6 +2985,33 @@ impl crate::behavior_graph::BgHost for World {
                 .is_some_and(|p| p.apply_force_at_point(id, f, point))
     }
 
+    fn physics_surface(&self, id: u64) -> Option<graphon_behavior::BgPhysicsSurface> {
+        let (friction, restitution) = self.play_physics.as_ref()?.body_surface(id)?;
+        let material = self
+            .instances
+            .iter()
+            .find(|object| object.id == id)
+            .map_or(0, |object| object.instance.material_asset);
+        Some(graphon_behavior::BgPhysicsSurface {
+            material,
+            friction,
+            restitution,
+        })
+    }
+
+    fn physics_mass_properties(
+        &self,
+        id: u64,
+    ) -> Option<graphon_behavior::BgPhysicsMassProperties> {
+        let (mass, local_inertia, local_inverse_inertia) =
+            self.play_physics.as_ref()?.body_mass_properties(id)?;
+        Some(graphon_behavior::BgPhysicsMassProperties {
+            mass,
+            local_inertia,
+            local_inverse_inertia,
+        })
+    }
+
     fn physics_raycast(
         &mut self,
         origin: glam::Vec3,
@@ -2995,6 +3042,127 @@ impl crate::behavior_graph::BgHost for World {
                 point: origin + direction * dist,
                 normal,
             })
+    }
+
+    fn physics_raycast_batch(
+        &mut self,
+        queries: [graphon_behavior::BgPhysicsRayQuery; graphon_behavior::BG_PHYSICS_BATCH_RAYS],
+    ) -> [Option<graphon_behavior::BgPhysicsRayHit>; graphon_behavior::BG_PHYSICS_BATCH_RAYS] {
+        let valid = std::array::from_fn(|i| {
+            let query = queries[i];
+            query.origin.is_finite()
+                && query.dir.is_finite()
+                && query.max_dist.is_finite()
+                && query.max_dist > 0.0
+                && query.dir.length_squared() > 1e-16
+        });
+        let directions = std::array::from_fn(|i| {
+            if valid[i] {
+                queries[i].dir.normalize_or_zero()
+            } else {
+                glam::Vec3::ZERO
+            }
+        });
+        let raw = {
+            let Some(physics) = self.play_physics.as_mut() else {
+                return [None; graphon_behavior::BG_PHYSICS_BATCH_RAYS];
+            };
+            physics.cast_ray_batch4_masked_ex(std::array::from_fn(|i| {
+                let query = queries[i];
+                (
+                    query.origin,
+                    directions[i],
+                    if valid[i] { query.max_dist } else { -1.0 },
+                    query.mask,
+                    (query.exclude != 0).then_some(query.exclude),
+                )
+            }))
+        };
+
+        std::array::from_fn(|i| {
+            if !valid[i] {
+                return None;
+            }
+            raw[i].map(|(target, dist, normal)| graphon_behavior::BgPhysicsRayHit {
+                target,
+                dist,
+                point: queries[i].origin + directions[i] * dist,
+                normal,
+                surface: self.physics_surface(target).unwrap_or_default(),
+            })
+        })
+    }
+
+    fn debug_draw_ray(
+        &mut self,
+        origin: glam::Vec3,
+        dir: glam::Vec3,
+        length: f32,
+        color: glam::Vec3,
+        duration: f32,
+    ) {
+        let direction = dir.normalize_or_zero();
+        if !origin.is_finite()
+            || !direction.is_finite()
+            || direction == glam::Vec3::ZERO
+            || !length.is_finite()
+            || !color.is_finite()
+        {
+            return;
+        }
+        self.behavior_debug_draw.push(BehaviorDebugPrimitive {
+            kind: BehaviorDebugPrimitiveKind::Ray,
+            start: origin,
+            end: origin + direction * length.max(0.0),
+            color,
+            expires_at: self.play_time_s + duration.max(0.0),
+        });
+    }
+
+    fn debug_draw_force(
+        &mut self,
+        point: glam::Vec3,
+        force: glam::Vec3,
+        scale: f32,
+        color: glam::Vec3,
+        duration: f32,
+    ) {
+        if !point.is_finite() || !force.is_finite() || !scale.is_finite() || !color.is_finite() {
+            return;
+        }
+        self.behavior_debug_draw.push(BehaviorDebugPrimitive {
+            kind: BehaviorDebugPrimitiveKind::Force,
+            start: point,
+            end: point + force * scale,
+            color,
+            expires_at: self.play_time_s + duration.max(0.0),
+        });
+    }
+
+    fn debug_draw_contact(
+        &mut self,
+        point: glam::Vec3,
+        normal: glam::Vec3,
+        size: f32,
+        color: glam::Vec3,
+        duration: f32,
+    ) {
+        let normal = normal.normalize_or_zero();
+        if !point.is_finite()
+            || !normal.is_finite()
+            || normal == glam::Vec3::ZERO
+            || !size.is_finite()
+            || !color.is_finite()
+        {
+            return;
+        }
+        self.behavior_debug_draw.push(BehaviorDebugPrimitive {
+            kind: BehaviorDebugPrimitiveKind::Contact,
+            start: point,
+            end: point + normal * size.max(0.0),
+            color,
+            expires_at: self.play_time_s + duration.max(0.0),
+        });
     }
 
     // ─── Луч и навигация ─────────────────────────────────────────────────
