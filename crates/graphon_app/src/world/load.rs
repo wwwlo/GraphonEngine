@@ -606,6 +606,7 @@ impl World {
             play_camera_bg_events: Vec::new(),
             play_camera_skip_events: 0,
             play_fixed_previous: HashMap::new(),
+            play_vehicle_wheel_visuals: HashMap::new(),
             play_render_serial: 0,
             play_render_cache: Default::default(),
             scatter_model_cache: Default::default(),

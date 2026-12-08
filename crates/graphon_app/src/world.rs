@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
-use glam::{vec3, Mat4, Vec3};
+use glam::{vec3, Mat4, Quat, Vec3};
 
 use graphon_gfx::{OutputDepth, VSync};
 use graphon_render::anim::{
@@ -24,6 +24,40 @@ use crate::asset_ids::AssetRegistry;
 use crate::scene::{new_scene_id, GesNode, GesPatch, GesRef, SceneData, DEFAULT_SCENE_PATH};
 
 pub(crate) const PLAY_FIXED_DT: f32 = 1.0 / 60.0;
+
+/// Per-wheel transform, stored independently of the chassis rigid body.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WheelVisualFrame {
+    pub center: Vec3,
+    pub yaw: f32,
+    /// Unwrapped wheel rotation around local +X.
+    pub spin: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WheelVisualInterpolation {
+    chassis: u64,
+    scale: Vec3,
+    base_rotation: Quat,
+    previous: WheelVisualFrame,
+    current: WheelVisualFrame,
+}
+
+impl WheelVisualInterpolation {
+    pub(crate) fn local(&self, alpha: f32) -> Mat4 {
+        let alpha = alpha.clamp(0.0, 1.0);
+        let center = self.previous.center.lerp(self.current.center, alpha);
+        let yaw = self.previous.yaw + (self.current.yaw - self.previous.yaw) * alpha;
+        let spin = self.previous.spin + (self.current.spin - self.previous.spin) * alpha;
+        Mat4::from_scale_rotation_translation(
+            self.scale,
+            Quat::from_rotation_y(yaw)
+                * Quat::from_rotation_x(spin)
+                * self.base_rotation,
+            center,
+        )
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct PlayRenderCache {
@@ -1627,6 +1661,8 @@ pub struct World {
     /// Previous-local матрицы fixed-сущностей. Снимаются на каждом шаге,
     /// даже если граф не вызвал setter и `prev_transform` не изменился.
     play_fixed_previous: HashMap<u64, Mat4>,
+    /// Stage 15: two fixed snapshots per wheel; evaluated at render alpha.
+    play_vehicle_wheel_visuals: HashMap<u64, WheelVisualInterpolation>,
     /// Серийник render-кадра и кэш интерполированных model-матриц: предыдущий
     /// кадр нужен velocity/TAA, повторный extract того же кадра его не двигает.
     play_render_serial: u64,
@@ -2615,8 +2651,82 @@ impl crate::behavior_graph::BgHost for World {
             return false;
         };
         object.local = local;
+        self.play_vehicle_wheel_visuals.remove(&id);
         self.recompute_hierarchy();
         true
+    }
+
+    fn vehicle_wheel_visuals(
+        &mut self,
+        chassis: u64,
+        poses: [graphon_behavior::BgVehicleWheelVisual; graphon_behavior::BG_PHYSICS_BATCH_RAYS],
+    ) -> u8 {
+        if self.play_physics.is_none() || chassis == 0 {
+            return 0;
+        }
+        let mut applied = 0u8;
+        for (i, pose) in poses.into_iter().enumerate() {
+            if pose.entity == 0 || pose.entity == chassis
+                || poses[..i].iter().any(|other| other.entity == pose.entity)
+                || !pose.mount.is_finite()
+                || !pose.suspension_length.is_finite()
+                || !pose.steer_angle.is_finite()
+                || !pose.rotation_angle.is_finite()
+                || !pose.spin_delta.is_finite()
+            {
+                continue;
+            }
+            let Some(index) = self.instances.iter().position(|o| {
+                o.id == pose.entity && o.parent == Some(chassis) && o.physics.is_none()
+            }) else {
+                continue;
+            };
+            let initial = WheelVisualFrame {
+                center: pose.mount - Vec3::Y * pose.suspension_length.max(0.0),
+                yaw: pose.steer_angle,
+                spin: pose.rotation_angle,
+            };
+            let entry = self.play_vehicle_wheel_visuals.entry(pose.entity).or_insert_with(|| {
+                let (scale, base_rotation, _) =
+                    self.instances[index].local.to_scale_rotation_translation();
+                WheelVisualInterpolation {
+                    chassis,
+                    scale,
+                    base_rotation,
+                    previous: initial,
+                    current: initial,
+                }
+            });
+            if entry.chassis != chassis {
+                let (scale, base_rotation, _) =
+                    self.instances[index].local.to_scale_rotation_translation();
+                *entry = WheelVisualInterpolation {
+                    chassis, scale, base_rotation, previous: initial, current: initial,
+                };
+            } else {
+                entry.previous = entry.current;
+                entry.current = WheelVisualFrame {
+                    center: initial.center,
+                    yaw: initial.yaw,
+                    spin: entry.previous.spin + pose.spin_delta,
+                };
+                // Preserve adjacent phases for interpolation while avoiding
+                // accumulated f32 precision loss during long drive sessions.
+                if entry.current.spin.abs() > 10_000.0 {
+                    let offset =
+                        (entry.current.spin / std::f32::consts::TAU).round()
+                        * std::f32::consts::TAU;
+                    entry.current.spin -= offset;
+                    entry.previous.spin -= offset;
+                }
+            }
+            self.instances[index].local = entry.local(1.0);
+            applied += 1;
+        }
+        if applied != 0 {
+            self.recompute_hierarchy();
+        }
+        applied
     }
 
     /// Годится ли сущность в цель: существует, включена и имеет позицию.

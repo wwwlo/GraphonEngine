@@ -4,6 +4,7 @@
 //! action intended to live under `on-pre-physics` / `BgSchedule::FixedPre`.
 
 use crate::cx::{own_or, EvalCx, ExecCx};
+use crate::host::BgVehicleWheelVisual;
 use crate::model::{
     data_in, data_out, BgNode, BgParamDefault, BgParamSpec, BgParamType, BgPort, BgType, BgValue,
     EXEC_IN, EXEC_NEXT,
@@ -34,6 +35,11 @@ const VEHICLE_IN: &[BgPort] = &[
     data_in("селектор КПП (-1=R, 0=A, 1=D, 2=N)", BgValue::F32(0.0)),
     // Append-only input 7. Existing driving graphs keep handbrake released.
     data_in("ручник (0..1)", BgValue::F32(0.0)),
+    // Append-only stage 15 bindings: connect direct child mesh entity ports.
+    data_in("LF mesh (ребёнок кузова)", BgValue::Entity(0)),
+    data_in("RF mesh (ребёнок кузова)", BgValue::Entity(0)),
+    data_in("LR mesh (ребёнок кузова)", BgValue::Entity(0)),
+    data_in("RR mesh (ребёнок кузова)", BgValue::Entity(0)),
 ];
 
 const VEHICLE_OUT: &[BgPort] = &[
@@ -1080,6 +1086,9 @@ impl BgNodeDef for VehicleControllerStep {
             VehicleInput::default()
         };
         let controller = controller_from_node(node);
+        let visual_entities: [u64; 4] =
+            std::array::from_fn(|i| cx.eval_in_entity(8 + i as u32));
+        let visual_mounts = controller.wheels;
         let handbrake = if controls_enabled { cx.eval_in_f32(7) } else { 0.0 };
         let selector_input = cx.eval_in_f32(6);
         let selector = if selector_input <= -0.5 {
@@ -1107,6 +1116,17 @@ impl BgNodeDef for VehicleControllerStep {
                 dynamics,
             )
         };
+        if let Some(step) = result {
+            let visuals = std::array::from_fn(|i| BgVehicleWheelVisual {
+                entity: visual_entities[i],
+                mount: visual_mounts[i].local_position,
+                suspension_length: step.wheels[i].suspension_length,
+                steer_angle: step.wheels[i].steer_angle,
+                rotation_angle: step.wheels[i].rotation_angle,
+                spin_delta: step.wheels[i].angular_velocity * cx.frame.dt,
+            });
+            cx.host.vehicle_wheel_visuals(target, visuals);
+        }
         cx.set_payload::<Option<VehicleStepResult>>(result);
         cx.next();
     }

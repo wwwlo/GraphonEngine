@@ -195,6 +195,20 @@ pub struct BgPhysicsSurface {
     pub vehicle_grip_lateral: Option<f32>,
 }
 
+/// Wheel mesh pose submitted once per fixed physics tick by the vehicle graph.
+/// The mesh must be a non-physics direct child of the specified chassis.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BgVehicleWheelVisual {
+    pub entity: u64,
+    pub mount: glam::Vec3,
+    pub suspension_length: f32,
+    pub steer_angle: f32,
+    /// Wrapped physics phase, used for initialization only.
+    pub rotation_angle: f32,
+    /// Exact signed spin advancement per fixed tick: avoids 2π wrap artifacts.
+    pub spin_delta: f32,
+}
+
 /// Один луч публичного physics batch API.
 #[derive(Clone, Copy, Debug)]
 pub struct BgPhysicsRayQuery {
@@ -479,6 +493,14 @@ pub trait BgHost {
     /// колёсами: физический solver остаётся в FixedPre, визуализация — Frame.
     fn set_entity_local_transform(&mut self, _id: u64, _local: glam::Mat4) -> bool {
         false
+    }
+
+    /// Main-thread fixed-step wheel mesh pose submission. Hosts without wheel
+    /// visualization support can keep the default; physics remains unaffected.
+    fn vehicle_wheel_visuals(
+        &mut self, _chassis: u64, _poses: [BgVehicleWheelVisual; BG_PHYSICS_BATCH_RAYS],
+    ) -> u8 {
+        0
     }
 
     fn local_to_world_point(&self, id: u64, point: glam::Vec3) -> Option<glam::Vec3> {
