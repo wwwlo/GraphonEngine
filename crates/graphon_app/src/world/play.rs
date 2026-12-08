@@ -1745,6 +1745,7 @@ impl World {
             return;
         }
         self.playing = true;
+        self.vehicle_telemetry.clear();
         self.reset_play_controls();
         self.interaction_focus = None;
         // Ручной взгляд — новая сессия: скриптовые камеры снова ведут.
