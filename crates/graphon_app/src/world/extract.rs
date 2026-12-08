@@ -335,7 +335,11 @@ impl World {
                         .map(|s| &**s),
                     &skin.skeleton,
                 );
-                let lod = animation_lod_for(self.playing, position, object, a);
+                let lod = if self.ragdolls.contains_key(&a.instance) {
+                    graphon_render::anim::AnimationLod::Full
+                } else {
+                    animation_lod_for(self.playing, position, object, a)
+                };
                 Some((&a.controller, skin.clips.as_slice(), skin.blend_spaces.as_slice(), skel, lod, object.id))
             }).collect();
             parallel_poses.resize_with(jobs.len(), || None);
@@ -376,7 +380,11 @@ impl World {
                     let mut merged = parallel_poses.get_mut(ai).and_then(Option::take)
                         .unwrap_or_else(|| a.controller.local_pose_lod(
                             &skin.clips, &skin.blend_spaces, skel,
-                            animation_lod_for(self.playing, position, o, a), o.id,
+                            if self.ragdolls.contains_key(&i) {
+                                graphon_render::anim::AnimationLod::Full
+                            } else {
+                                animation_lod_for(self.playing, position, o, a)
+                            }, o.id,
                         ));
                     if let Some(pb) = &a.nla {
                         if let Some(asset) = self.nla_assets.get(&pb.asset) {
