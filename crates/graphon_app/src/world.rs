@@ -3291,6 +3291,22 @@ impl crate::behavior_graph::BgHost for World {
         }))
     }
 
+    fn physics_camera_sphere_cast(
+        &mut self, origin: glam::Vec3, radius: f32,
+        displacement: glam::Vec3, exclude: u64,
+    ) -> Option<Option<f32>> {
+        if !origin.is_finite() || !displacement.is_finite()
+            || !radius.is_finite() || radius <= 0.0
+        {
+            return None;
+        }
+        let world = self.play_physics.as_ref()?;
+        Some(world.shape_cast_sphere(
+            origin, radius, displacement, u16::MAX,
+            (exclude != 0).then_some(exclude),
+        ).map(|(_, toi, _, _)| toi))
+    }
+
     fn physics_raycast(
         &mut self,
         origin: glam::Vec3,
