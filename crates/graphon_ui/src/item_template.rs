@@ -705,7 +705,7 @@ pub fn resolve_item_field<'a>(item: &'a UiVmValue, source: &str) -> Option<&'a U
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{UiCollectionCommand, UiCollectionItem, UiDocument, CosmicFonts};
+    use crate::{Component, CosmicFonts, UiCollectionCommand, UiCollectionItem, UiDocument};
     use std::collections::BTreeMap;
 
     fn library() -> Arc<UiItemTemplateLibrary> {
@@ -828,7 +828,7 @@ mod tests {
 
     #[test]
     fn list_view_selects_keys_scrolls_and_keyboard_navigates() {
-        use crate::{UiEventKind, UiNavKey, Component};
+        use crate::{UiEventKind, UiNavKey};
         let mut runtime = native_runtime(
             "version: 1\nelements:\n  - name: inventory\n    transform: {offsets: [0, 0, 240, 100]}\n    components:\n      - list_view: {items_source: items, item_template: inventory_slot, row_height: 30, spacing: 2}\n",
             8,
@@ -866,7 +866,7 @@ mod tests {
 
     #[test]
     fn list_view_multiple_selection_toggles_stable_keys() {
-        use crate::{UiNavKey, Component};
+        use crate::UiNavKey;
         let mut runtime = native_runtime(
             "version: 1\nelements:\n  - name: inventory\n    transform: {offsets: [0, 0, 240, 100]}\n    components:\n      - list_view: {items_source: items, item_template: inventory_slot, selection_mode: multiple, row_height: 30, spacing: 2}\n",
             3,
@@ -920,7 +920,7 @@ mod tests {
 
     #[test]
     fn grid_view_wraps_navigation_and_reflows_on_resize() {
-        use crate::{UiEventKind, UiNavKey, Component};
+        use crate::{UiEventKind, UiNavKey};
         let mut runtime = native_runtime(
             "version: 1\nelements:\n  - name: inventory\n    transform: {anchor_min: [0, 0], anchor_max: [1, 0], offsets: [0, 0, 0, 120]}\n    components:\n      - grid_view: {items_source: items, item_template: inventory_slot, columns: 0, cell_width: 100, cell_height: 40, spacing: 6}\n",
             4,
