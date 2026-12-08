@@ -897,6 +897,28 @@ mod tests {
     }
 
     #[test]
+    fn selection_survives_move_but_is_pruned_after_remove() {
+        let mut runtime = native_runtime(
+            "version: 1\nelements:\n  - name: inventory\n    transform: {offsets: [0, 0, 240, 100]}\n    components:\n      - list_view: {items_source: items, item_template: inventory_slot, row_height: 30, spacing: 2}\n",
+            3,
+        );
+        runtime.on_mouse_button(0, true, 10.0, 10.0);
+        runtime.on_mouse_button(0, false, 10.0, 10.0);
+        runtime.view_models_mut().instance_mut(0).unwrap().mutate_collection(
+            "items", UiCollectionCommand::Move { id: UiItemId(1), index: 2 }
+        ).unwrap();
+        runtime.sync_item_templates();
+        assert_eq!(runtime.get_property("inventory.list_view.selected_key"),
+            Ok(UiValue::Str("1".into())));
+        runtime.view_models_mut().instance_mut(0).unwrap().mutate_collection(
+            "items", UiCollectionCommand::Remove { id: UiItemId(1) }
+        ).unwrap();
+        runtime.sync_item_templates();
+        assert_eq!(runtime.get_property("inventory.list_view.selected_key"),
+            Ok(UiValue::Str(String::new())));
+    }
+
+    #[test]
     fn grid_view_wraps_navigation_and_reflows_on_resize() {
         use crate::{UiEventKind, UiNavKey, Component};
         let mut runtime = native_runtime(
