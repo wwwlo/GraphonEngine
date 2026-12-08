@@ -263,6 +263,9 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
                 session.anim_retarget_overrides.clear();
             }
             session.anim_object = Some(*idx);
+            // The skeleton overlay follows the editor's selected object.
+            // Selecting a character here must expose that same rig in 3D.
+            session.select_entity_slot(world, crate::world::EntitySlot::Object(*idx));
         }
     }
     let Some(obj) = session.anim_object else {
