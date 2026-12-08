@@ -1173,7 +1173,8 @@ impl EditorSession {
     }
 
     pub fn any_ui_dirty(&self) -> bool {
-        self.ui_panel.dirty || self.ui_stash.values().any(|state| state.dirty)
+        self.ui_panel.dirty || self.ui_panel.style_editor.dirty()
+            || self.ui_stash.values().any(|state| state.dirty || state.style_editor.dirty())
     }
 
     /// Сохранить активный документ и синхронизировать rel вкладки после
@@ -1181,6 +1182,9 @@ impl EditorSession {
     pub(crate) fn save_active_ui(&mut self, world: &mut World) -> Result<String, String> {
         let old = self.ui_panel.loaded.clone().unwrap_or_default();
         let rel = self.ui_panel.save(world)?;
+        if self.ui_panel.style_editor.dirty() {
+            self.ui_panel.style_editor.save()?;
+        }
         if old != rel {
             self.remap_ui_document_rel(&old, &rel);
             for tab in &mut self.ui_tabs {
@@ -1203,7 +1207,11 @@ impl EditorSession {
         let Some(mut state) = self.ui_stash.remove(rel) else {
             return Ok(());
         };
-        match state.save(world) {
+        let result = state.save(world).and_then(|new_rel| {
+            if state.style_editor.dirty() { state.style_editor.save()?; }
+            Ok(new_rel)
+        });
+        match result {
             Ok(new_rel) => {
                 self.remap_ui_document_rel(rel, &new_rel);
                 for tab in &mut self.ui_tabs {
@@ -1226,13 +1234,14 @@ impl EditorSession {
 
     /// false — хотя бы один документ не записался; закрытие отменяется.
     pub fn save_all_dirty_ui(&mut self, world: &mut World) -> bool {
-        if self.ui_panel.dirty && self.save_active_ui(world).is_err() {
+        if (self.ui_panel.dirty || self.ui_panel.style_editor.dirty())
+            && self.save_active_ui(world).is_err() {
             return false;
         }
         let dirty: Vec<String> = self
             .ui_stash
             .iter()
-            .filter(|(_, state)| state.dirty)
+            .filter(|(_, state)| state.dirty || state.style_editor.dirty())
             .map(|(rel, _)| rel.clone())
             .collect();
         for rel in dirty {
@@ -1493,9 +1502,10 @@ fn show_core(
             TabReq::Switch(rel) => session.ui_editing = Some(rel),
             TabReq::Close(rel) => {
                 let dirty = if session.ui_panel.loaded.as_deref() == Some(rel.as_str()) {
-                    session.ui_panel.dirty
+                    session.ui_panel.dirty || session.ui_panel.style_editor.dirty()
                 } else {
-                    session.ui_stash.get(&rel).is_some_and(|state| state.dirty)
+                    session.ui_stash.get(&rel)
+                        .is_some_and(|state| state.dirty || state.style_editor.dirty())
                 };
                 if dirty {
                     session.ui_close_pending = Some(crate::editor::UiCloseAction::Tab(rel));
