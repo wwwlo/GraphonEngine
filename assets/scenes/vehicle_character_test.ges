@@ -1075,8 +1075,8 @@ nodes:
     name: 'Колесо Л перед'
     kind: mesh
     transform:
-      pos: [-0.525, -0.270, -0.355]
-      scale: [0.280, 0.840, 0.145]
+      pos: [-0.525, -1.100, -0.355]
+      scale: [0.070, 0.536, 0.092]
     mesh:
       source:
         path: procedural:sphere
@@ -1092,8 +1092,8 @@ nodes:
     name: 'Колесо Л зад'
     kind: mesh
     transform:
-      pos: [-0.525, -0.270, 0.355]
-      scale: [0.280, 0.840, 0.145]
+      pos: [-0.525, -1.100, 0.355]
+      scale: [0.070, 0.536, 0.092]
     mesh:
       source:
         path: procedural:sphere
@@ -1109,8 +1109,8 @@ nodes:
     name: 'Колесо П перед'
     kind: mesh
     transform:
-      pos: [0.525, -0.270, -0.355]
-      scale: [0.280, 0.840, 0.145]
+      pos: [0.525, -1.100, -0.355]
+      scale: [0.070, 0.536, 0.092]
     mesh:
       source:
         path: procedural:sphere
@@ -1126,8 +1126,8 @@ nodes:
     name: 'Колесо П зад'
     kind: mesh
     transform:
-      pos: [0.525, -0.270, 0.355]
-      scale: [0.280, 0.840, 0.145]
+      pos: [0.525, -1.100, 0.355]
+      scale: [0.070, 0.536, 0.092]
     mesh:
       source:
         path: procedural:sphere

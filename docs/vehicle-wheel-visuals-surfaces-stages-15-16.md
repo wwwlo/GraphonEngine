@@ -34,10 +34,13 @@ overrides; the simulation itself does not depend on visual IDs. The runtime
 cancels the chassis mesh's non-uniform authored scale before applying wheel
 local poses, preserving physical metre-based mount and wheel geometry.
 
-The existing test scene `assets/scenes/vehicle_character_test.ges` already
-has four child wheel meshes. Their entity bindings have been connected in
+The existing test scene `assets/scenes/vehicle_character_test.ges` has
+four child wheel meshes. Their entity bindings have been connected in
 `assets/behaviors/vehicle_test_drive.geb`: LF=900, RF=902, LR=901,
-RR=903, respectively.
+RR=903, respectively. The procedural sphere wheel meshes were resized:
+their world-space radius is about 0.30 m along Y/Z (matching the physical
+tire radius) with a 0.12 m axle half-width. Their static preview centres
+are at approximate resting suspension height.
 
 ## Stage 16: independent road surface grip
 
