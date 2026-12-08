@@ -4221,6 +4221,68 @@ color_over_lifetime:
             "ребёнок удалён каскадом"
         );
     }
+
+    #[test]
+    fn spline_group_round_trips_and_patches() {
+        let mut scene = SceneData::empty();
+        scene.groups.push(SceneGroup {
+            id: 778,
+            name: "Spline".into(),
+            scale: [1.0; 3],
+            spline: Some(SceneSpline {
+                interpolation: SplineInterpolation::Bezier,
+                closed: true,
+                samples_per_segment: 32,
+                points: vec![
+                    SplinePoint {
+                        position: [0.0, 0.0, 0.0],
+                        out_handle: [1.0, 1.0, 0.0],
+                        ..Default::default()
+                    },
+                    SplinePoint {
+                        position: [3.0, 0.0, 0.0],
+                        in_handle: [-1.0, 1.0, 0.0],
+                        roll: 0.25,
+                        scale: 1.5,
+                        ..Default::default()
+                    },
+                ],
+            }),
+            ..Default::default()
+        });
+
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("spline:"), "{text}");
+        assert!(text.contains("interpolation: bezier"), "{text}");
+        let mut back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.groups[0].spline, scene.groups[0].spline);
+        assert_eq!(back.to_ges_string(None).unwrap(), text);
+
+        let replacement = SceneSpline {
+            interpolation: SplineInterpolation::Linear,
+            closed: false,
+            points: vec![
+                SplinePoint {
+                    position: [1.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                SplinePoint {
+                    position: [5.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        back.apply_patches(
+            &[GesPatch::Set {
+                node: 778,
+                prop: "spline".into(),
+                value: serde_yaml_ng::to_value(&replacement).unwrap(),
+            }],
+            &AssetRegistry::empty(),
+        );
+        assert_eq!(back.groups[0].spline.as_ref(), Some(&replacement));
+    }
 }
 
 #[cfg(test)]
