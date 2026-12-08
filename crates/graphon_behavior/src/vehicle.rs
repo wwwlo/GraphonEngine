@@ -1371,7 +1371,8 @@ mod tests {
         assert!(result.wheels[1].friction_limit < result.wheels[2].friction_limit);
         assert!(result.wheels[2].friction_limit < result.wheels[3].friction_limit);
         for wheel in &result.wheels {
-            let demand = wheel.tire_fx.hypot(wheel.tire_fy);
+            let demand = (wheel.tire_fx * wheel.tire_fx
+                + wheel.tire_fy * wheel.tire_fy).sqrt();
             assert!(
                 demand <= wheel.friction_limit + 1e-5,
                 "wheel {} exceeded mu * Fz", wheel.index
@@ -1429,6 +1430,32 @@ mod tests {
         assert!(braking.wheels[0].slip_ratio < -0.05, "braking must slip/lock the wheel");
         assert!(braking.wheels[0].tire_fx < 0.0, "braking force opposes motion");
         assert!(braking.wheels[0].angular_speed < initial_omega);
+    }
+
+    #[test]
+    fn persistent_spin_resets_if_behavior_node_changes_target() {
+        let mut host = MockHost::new();
+        let mut dynamics = VehicleWheelDynamics {
+            entity: 42,
+            angular_speeds: [200.0; WHEEL_COUNT],
+            slip_ratios: [1.0; WHEEL_COUNT],
+            initialized: [true; WHEEL_COUNT],
+            last_radii: [0.3; WHEEL_COUNT],
+        };
+        let result = VehicleController::default()
+            .fixed_pre_step_with_dynamics(
+                &mut host,
+                1,
+                VehicleInput::default(),
+                1.0 / 60.0,
+                &mut dynamics,
+            )
+            .unwrap();
+        assert_eq!(dynamics.entity, 1);
+        for wheel in &result.wheels {
+            assert!(wheel.slip_ratio.abs() < 1e-5, "old vehicle spin leaked into new target");
+            assert!(wheel.angular_speed.abs() < 1e-5);
+        }
     }
 
     #[test]
