@@ -2901,8 +2901,8 @@ fn vehicle_character_test_scene_loads_and_compiles() {
         .expect("vehicle controller node");
     assert_eq!(
         vehicle_node.params.len(),
-        50,
-        "four independent wheel settings and ten tire/assist settings must persist in .geb"
+        73,
+        "40 wheel, 10 tire/assist, 5 steering and 18 powertrain parameters must persist"
     );
     for key in [
         "tire.friction",
@@ -2915,6 +2915,29 @@ fn vehicle_character_test_scene_loads_and_compiles() {
         "tire.max_angular_speed",
         "assist.traction_control",
         "assist.stability_assist",
+        "steering.max_angle_deg",
+        "steering.min_angle_deg",
+        "steering.speed_reference",
+        "steering.input_rate",
+        "steering.return_rate",
+        "engine.peak_torque_nm",
+        "engine.idle_rpm",
+        "engine.peak_torque_rpm",
+        "engine.redline_rpm",
+        "engine.throttle_response",
+        "engine.clutch_response",
+        "gearbox.ratio_1",
+        "gearbox.ratio_2",
+        "gearbox.ratio_3",
+        "gearbox.ratio_4",
+        "gearbox.ratio_5",
+        "gearbox.reverse_ratio",
+        "gearbox.final_drive",
+        "gearbox.efficiency",
+        "gearbox.upshift_rpm",
+        "gearbox.downshift_rpm",
+        "gearbox.shift_duration",
+        "gearbox.direction_change_speed",
     ] {
         assert!(vehicle_node.params.contains_key(key), "missing {key}");
     }
