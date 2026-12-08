@@ -1,0 +1,491 @@
+//! Skeleton authoring for the Animation panel. Keeps the pose draft separate
+//! from the immutable mesh bind skeleton and writes edits as ordinary
+//! undoable clip keys. IK/angle limits are live per-instance runtime state.
+
+use crate::editor::EditorSession;
+use crate::world::World;
+use graphon_render::anim::{ChannelTarget, ChannelValues, Clip, LocalTransform};
+use graphon_render::mesh::MeshId;
+use graphon_render::pose_mod::{AuthoredIkChain, JointAngleLimit};
+use glam::{EulerRot, Quat, Vec3};
+
+#[derive(Clone, Debug)]
+pub struct PoseDraft {
+    pub entity_id: u64,
+    pub clip: usize,
+    pub joint: usize,
+    pub time: f32,
+    pub local: LocalTransform,
+}
+
+#[derive(Clone, Debug)]
+pub struct MorphDraft {
+    pub entity_id: u64,
+    pub clip: usize,
+    pub time: f32,
+    pub weights: Vec<f32>,
+}
+
+fn clip_edit(
+    session: &mut EditorSession,
+    world: &World,
+    mesh: MeshId,
+    clip: usize,
+    before: Clip,
+) {
+    if let Some(after) = world.meshes.skin_of(mesh).and_then(|s| s.clips.get(clip)).cloned() {
+        let gesture = session.anim_editor.fresh_gesture();
+        session.push_anim_clip(mesh, clip, gesture, before, after);
+    }
+}
+
+fn save_pose(
+    session: &mut EditorSession,
+    world: &mut World,
+    obj: usize,
+    mesh: MeshId,
+    clip: usize,
+    joint: usize,
+    time: f32,
+    local: LocalTransform,
+) {
+    let before = world.meshes.skin_of(mesh)
+        .and_then(|s| s.clips.get(clip)).cloned();
+    let Some(before) = before else { return };
+    match world.key_joint_transform(obj, clip, joint, time, local) {
+        Ok(()) => {
+            clip_edit(session, world, mesh, clip, before);
+            session.add_toast(crate::toast::Kind::Success, "Ключ позы записан");
+        }
+        Err(e) => session.add_toast(crate::toast::Kind::Error, format!("Поза: {e}")),
+    }
+}
+
+fn vec3_editor(ui: &mut egui::Ui, value: &mut Vec3, speed: f64, prefix: &str) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(prefix);
+        for (i, label) in ["X", "Y", "Z"].iter().enumerate() {
+            changed |= ui.add(
+                egui::DragValue::new(&mut value[i])
+                    .speed(speed)
+                    .prefix(format!("{label} "))
+            ).changed();
+        }
+    });
+    changed
+}
+
+/// A single parent -> child -> child chain. Read the hierarchy rather than
+/// letting a UI index accidentally retarget an unrelated joint.
+fn chain_for_tip(parents: &[i32], tip: usize) -> Option<[u16; 3]> {
+    let mid = *parents.get(tip)?;
+    if mid < 0 { return None; }
+    let root = *parents.get(mid as usize)?;
+    if root < 0 { return None; }
+    if tip > u16::MAX as usize { return None; }
+    Some([root as u16, mid as u16, tip as u16])
+}
+
+fn pose_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    obj: usize,
+    mesh: MeshId,
+    clip: usize,
+    joint: usize,
+    time: f32,
+    entity_id: u64,
+    skeleton: &graphon_render::anim::Skeleton,
+    source: &Clip,
+) {
+    let reset = session.anim_editor.pose_draft.as_ref().is_none_or(|d| {
+        d.entity_id != entity_id || d.clip != clip || d.joint != joint
+            || (d.time - time).abs() > 0.0001
+    });
+    if reset {
+        let mut pose = skeleton.rest_local.clone();
+        source.sample(time, &mut pose);
+        session.anim_editor.pose_draft = Some(PoseDraft {
+            entity_id,
+            clip,
+            joint,
+            time,
+            local: pose[joint],
+        });
+    }
+    let mut write = None;
+    if let Some(draft) = session.anim_editor.pose_draft.as_mut() {
+        ui.label("Локальная поза кости (не изменяет bind pose)");
+        vec3_editor(ui, &mut draft.local.t, 0.01, "Позиция");
+        let (rx, ry, rz) = draft.local.r.to_euler(EulerRot::XYZ);
+        let mut angles = Vec3::new(rx.to_degrees(), ry.to_degrees(), rz.to_degrees());
+        if vec3_editor(ui, &mut angles, 0.5, "Поворот, °") {
+            draft.local.r = Quat::from_euler(
+                EulerRot::XYZ,
+                angles.x.to_radians(), angles.y.to_radians(), angles.z.to_radians(),
+            );
+        }
+        vec3_editor(ui, &mut draft.local.s, 0.01, "Масштаб");
+        ui.horizontal(|ui| {
+            if ui.button("Записать TRS-ключ").clicked() {
+                write = Some(draft.local);
+            }
+            if ui.button("Сбросить позу").clicked() {
+                draft.local = skeleton.rest_local[joint];
+            }
+        });
+    }
+    if let Some(local) = write {
+        save_pose(session, world, obj, mesh, clip, joint, time, local);
+    }
+}
+
+fn constraints_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    obj: usize,
+    joint: usize,
+) {
+    let Some(animator) = world.animators.iter().find(|a| a.instance == obj) else {
+        return;
+    };
+    let existing = animator.controller.rig_limits.iter()
+        .find(|l| l.joint as usize == joint).cloned();
+    let mut limit = existing.unwrap_or(JointAngleLimit {
+        joint: joint as u16,
+        min_deg: Vec3::splat(-180.0),
+        max_deg: Vec3::splat(180.0),
+        enabled: true,
+    });
+    ui.collapsing("Ограничение углов", |ui| {
+        let mut changed = ui.checkbox(&mut limit.enabled, "Включено").changed();
+        changed |= vec3_editor(ui, &mut limit.min_deg, 0.5, "Минимум, °");
+        changed |= vec3_editor(ui, &mut limit.max_deg, 0.5, "Максимум, °");
+        if changed {
+            limit.min_deg = limit.min_deg.clamp(Vec3::splat(-180.0), Vec3::splat(180.0));
+            limit.max_deg = limit.max_deg.clamp(Vec3::splat(-180.0), Vec3::splat(180.0));
+            if let Some(animator) = world.animators.iter_mut().find(|a| a.instance == obj) {
+                animator.controller.rig_limits.retain(|l| l.joint as usize != joint);
+                animator.controller.rig_limits.push(limit.clone());
+                world.touch();
+            }
+        }
+        if existing.is_some() && ui.button("Удалить ограничение").clicked() {
+            if let Some(animator) = world.animators.iter_mut().find(|a| a.instance == obj) {
+                animator.controller.rig_limits.retain(|l| l.joint as usize != joint);
+                world.touch();
+            }
+        }
+    });
+}
+
+fn ik_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    obj: usize,
+    mesh: MeshId,
+    clip: usize,
+    time: f32,
+    joint: usize,
+    skeleton: &graphon_render::anim::Skeleton,
+    source: &Clip,
+) {
+    ui.collapsing("IK-цепочки · two-bone", |ui| {
+        let chain = chain_for_tip(&skeleton.parents, joint);
+        let Some(chain) = chain else {
+            ui.label("Выберите конечную кость с двумя предками.");
+            return;
+        };
+        let existing = world.animators.iter().find(|a| a.instance == obj)
+            .and_then(|a| a.controller.rig_ik.iter()
+                .position(|ik| ik.joints == chain));
+        let base = skeleton.model_pose(&skeleton.rest_local);
+        let tip_pos = base[joint].w_axis.truncate();
+        let mid_pos = base[chain[1] as usize].w_axis.truncate();
+        let mut ik = existing.and_then(|index| {
+            world.animators.iter().find(|a| a.instance == obj)
+                .and_then(|a| a.controller.rig_ik.get(index).cloned())
+        }).unwrap_or(AuthoredIkChain {
+            joints: chain,
+            target: tip_pos,
+            pole: Some(mid_pos + Vec3::X * 0.3),
+            weight: 1.0,
+            enabled: true,
+        });
+        ui.small(format!("{} → {} → {}",
+            skeleton.names[chain[0] as usize],
+            skeleton.names[chain[1] as usize],
+            skeleton.names[chain[2] as usize]));
+        if existing.is_none() {
+            if ui.button("Создать IK-цепочку").clicked() {
+                if let Some(a) = world.animators.iter_mut().find(|a| a.instance == obj) {
+                    a.controller.rig_ik.push(ik);
+                    world.touch();
+                }
+            }
+            return;
+        }
+        let mut changed = ui.checkbox(&mut ik.enabled, "Включить IK").changed();
+        changed |= vec3_editor(ui, &mut ik.target, 0.01, "Цель (локально)");
+        let mut pole = ik.pole.unwrap_or(mid_pos + Vec3::X * 0.3);
+        changed |= vec3_editor(ui, &mut pole, 0.01, "Полюс");
+        ik.pole = Some(pole);
+        changed |= ui.add(egui::Slider::new(&mut ik.weight, 0.0..=1.0).text("Вес")).changed();
+        if changed && ik.target.is_finite() && pole.is_finite() {
+            if let Some(a) = world.animators.iter_mut().find(|a| a.instance == obj) {
+                if let Some(slot) = a.controller.rig_ik.get_mut(existing.unwrap()) {
+                    *slot = ik.clone();
+                    world.touch();
+                }
+            }
+        }
+        let mut bake = false;
+        ui.horizontal(|ui| {
+            bake = ui.button("Запечь IK в ключи").clicked();
+            if ui.button("Удалить IK").clicked() {
+                if let Some(a) = world.animators.iter_mut().find(|a| a.instance == obj) {
+                    a.controller.rig_ik.remove(existing.unwrap());
+                    world.touch();
+                }
+            }
+        });
+        if bake {
+            let before = source.clone();
+            let mut pose = skeleton.rest_local.clone();
+            source.sample(time, &mut pose);
+            graphon_render::pose_mod::apply_authored_ik(
+                &mut pose, skeleton, std::slice::from_ref(&ik),
+            );
+            let mut success = true;
+            for j in ik.joints {
+                if let Err(e) = world.key_joint_transform(obj, clip, j as usize, time, pose[j as usize]) {
+                    session.add_toast(crate::toast::Kind::Error, format!("IK bake: {e}"));
+                    success = false;
+                    break;
+                }
+            }
+            if success {
+                clip_edit(session, world, mesh, clip, before);
+                session.add_toast(crate::toast::Kind::Success, "IK записан в ключи");
+            }
+        }
+    });
+}
+
+fn morph_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    obj: usize,
+    mesh: MeshId,
+    clip: usize,
+    time: f32,
+    entity_id: u64,
+    source: &Clip,
+    names: &[String],
+) {
+    if names.is_empty() { return; }
+    ui.collapsing("Морф-ключи", |ui| {
+        let reset = session.anim_editor.morph_draft.as_ref().is_none_or(|d| {
+            d.entity_id != entity_id || d.clip != clip
+                || (d.time - time).abs() > 0.0001
+                || d.weights.len() != names.len()
+        });
+        if reset {
+            let mut weights = graphon_render::anim::clip_morphs_at(source, time);
+            weights.resize(names.len(), 0.0);
+            weights.truncate(names.len());
+            session.anim_editor.morph_draft = Some(MorphDraft {
+                entity_id, clip, time, weights,
+            });
+        }
+        if let Some(draft) = session.anim_editor.morph_draft.as_mut() {
+            egui::ScrollArea::vertical().id_salt(("morph_edit", obj))
+                .max_height(180.0).show(ui, |ui| {
+                    for (name, weight) in names.iter().zip(&mut draft.weights) {
+                        ui.add(egui::Slider::new(weight, 0.0..=1.0).text(name));
+                    }
+                });
+        }
+        if ui.button("Записать морф-ключ").clicked() {
+            if let Some(weights) = session.anim_editor.morph_draft.as_ref().map(|d| d.weights.clone()) {
+                let before = source.clone();
+                match world.key_morph_weights(obj, clip, time, &weights) {
+                    Ok(()) => {
+                        clip_edit(session, world, mesh, clip, before);
+                        session.add_toast(crate::toast::Kind::Success, "Морф-ключ записан");
+                    }
+                    Err(e) => session.add_toast(crate::toast::Kind::Error, format!("Морф: {e}")),
+                }
+            }
+        }
+    });
+}
+
+/// Curves of selected local-space TRS channel. The existing dope-sheet
+/// edits key times and numeric values; this plot gives a spatial overview
+/// of all three components, including quaternion Euler previews.
+fn joint_curves_ui(
+    ui: &mut egui::Ui,
+    session: &mut EditorSession,
+    joint: usize,
+    clip: &Clip,
+) {
+    ui.collapsing("Кривые кости · X/Y/Z", |ui| {
+        let mut target = session.anim_editor.sel_channel
+            .filter(|(j, t)| *j as usize == joint && *t != ChannelTarget::MorphWeights)
+            .map(|(_, t)| t).unwrap_or(ChannelTarget::Rotation);
+        ui.horizontal(|ui| {
+            for (name, kind) in [
+                ("T", ChannelTarget::Translation),
+                ("R", ChannelTarget::Rotation),
+                ("S", ChannelTarget::Scale),
+            ] {
+                if ui.selectable_label(target == kind, name).clicked() {
+                    target = kind;
+                    session.anim_editor.sel_channel = Some((joint as u16, kind));
+                    session.anim_editor.sel_key = None;
+                }
+            }
+        });
+        let Some(ch) = clip.channels.iter().find(|c| c.joint as usize == joint && c.target == target) else {
+            ui.small("Ключей нет. Запишите позу для создания канала.");
+            return;
+        };
+        let points: Vec<(f32, Vec3)> = match &ch.values {
+            ChannelValues::Vec3(values) => ch.times.iter()
+                .copied().zip(values.iter().copied()).collect(),
+            ChannelValues::Quat(values) => ch.times.iter().copied()
+                .zip(values.iter().map(|q| {
+                    let (x, y, z) = q.to_euler(EulerRot::XYZ);
+                    Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees())
+                })).collect(),
+            ChannelValues::Weights(_) => Vec::new(),
+        };
+        if points.is_empty() { return; }
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width().max(120.0), 110.0),
+            egui::Sense::click(),
+        );
+        let painter = ui.painter_at(rect);
+        let min_y = points.iter().flat_map(|(_, v)| [v.x, v.y, v.z])
+            .fold(0.0f32, f32::min);
+        let max_y = points.iter().flat_map(|(_, v)| [v.x, v.y, v.z])
+            .fold(0.0f32, f32::max);
+        let span_y = (max_y - min_y).max(0.01);
+        let duration = clip.duration.max(0.01);
+        let x = |time: f32| rect.left() + time / duration * rect.width();
+        let y = |value: f32| rect.bottom() - (value - min_y) / span_y * rect.height();
+        painter.rect_stroke(
+            rect, 0.0,
+            egui::Stroke::new(1.0, egui::Color32::DARK_GRAY),
+            egui::StrokeKind::Inside,
+        );
+        let colors = [
+            egui::Color32::from_rgb(240, 100, 100),
+            egui::Color32::from_rgb(100, 220, 100),
+            egui::Color32::from_rgb(100, 160, 255),
+        ];
+        for (axis, color) in colors.iter().enumerate() {
+            for pair in points.windows(2) {
+                painter.line_segment([
+                    egui::pos2(x(pair[0].0), y(pair[0].1[axis])),
+                    egui::pos2(x(pair[1].0), y(pair[1].1[axis])),
+                ], egui::Stroke::new(1.5, *color));
+            }
+            for (i, (time, value)) in points.iter().enumerate() {
+                let pos = egui::pos2(x(*time), y(value[axis]));
+                painter.circle_filled(
+                    pos,
+                    if session.anim_editor.sel_key == Some(i) { 3.8 } else { 2.3 },
+                    *color,
+                );
+            }
+        }
+        if response.clicked() {
+            if let Some(cursor) = response.interact_pointer_pos() {
+                if let Some((index, _)) = points.iter().enumerate()
+                    .min_by(|(_, a), (_, b)| {
+                        (x(a.0) - cursor.x).abs().total_cmp(&(x(b.0) - cursor.x).abs())
+                    })
+                {
+                    session.anim_editor.sel_channel = Some((joint as u16, target));
+                    session.anim_editor.sel_key = Some(index);
+                }
+            }
+        }
+    });
+}
+
+/// Panel section for joint selection, pose, limits, IK and morph keys.
+pub fn panel_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    obj: usize,
+    mesh: MeshId,
+    clip_idx: usize,
+) {
+    let Some(object) = world.instances.get(obj) else { return };
+    let entity_id = object.id;
+    let (skeleton, clip, morph_names) = {
+        let Some(skin) = world.meshes.skin_of(mesh) else { return };
+        let Some(clip) = skin.clips.get(clip_idx) else { return };
+        let names = world.meshes.try_asset(mesh)
+            .and_then(|a| a.morphs.as_ref())
+            .map(|m| m.names.clone()).unwrap_or_default();
+        (skin.skeleton.clone(), clip.clone(), names)
+    };
+    if skeleton.num_joints() == 0 { return; }
+    let time = session.anim_editor.scrub_t.clamp(0.0, clip.duration);
+    ui.collapsing("Skeleton Editor · кости и поза", |ui| {
+        let old = session.anim_editor.selected_bone;
+        let mut chosen = old.unwrap_or(0).min(skeleton.num_joints() - 1);
+        ui.horizontal(|ui| {
+            ui.label("Кость:");
+            egui::ComboBox::from_id_salt(("skeleton_bone", entity_id))
+                .selected_text(&skeleton.names[chosen])
+                .show_ui(ui, |ui| {
+                    for (i, name) in skeleton.names.iter().enumerate() {
+                        ui.selectable_value(&mut chosen, i, name);
+                    }
+                });
+        });
+        if old != Some(chosen) {
+            session.anim_editor.selected_bone = Some(chosen);
+            session.anim_editor.pose_draft = None;
+        }
+        let parent = skeleton.parents[chosen];
+        if parent >= 0 {
+            ui.small(format!("Родитель: {}", skeleton.names[parent as usize]));
+        }
+        pose_ui(
+            ui, world, session, obj, mesh, clip_idx, chosen, time,
+            entity_id, &skeleton, &clip,
+        );
+        constraints_ui(ui, world, obj, chosen);
+        ik_ui(
+            ui, world, session, obj, mesh, clip_idx, time,
+            chosen, &skeleton, &clip,
+        );
+        joint_curves_ui(ui, session, chosen, &clip);
+    });
+    morph_ui(
+        ui, world, session, obj, mesh, clip_idx, time,
+        entity_id, &clip, &morph_names,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn chain_for_tip_requires_two_direct_ancestors() {
+        assert_eq!(chain_for_tip(&[-1, 0, 1, 2], 2), Some([0, 1, 2]));
+        assert_eq!(chain_for_tip(&[-1, 0, 1, 2], 1), None);
+        assert_eq!(chain_for_tip(&[-1, 0, 1, 2], 99), None);
+    }
+}
