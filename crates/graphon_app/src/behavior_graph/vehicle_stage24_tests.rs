@@ -97,6 +97,99 @@ fn stage23_vehicle_proving_ground_contains_all_drive_zones() {
     assert!(scene.nodes.iter().any(|n| n.id == 1000));
 }
 
+#[test]
+fn proving_ground_has_four_distinct_drivable_vehicles() {
+    use graphon_behavior::{vehicle_config::VehicleConfig, BgParamValue, BgValue};
+    use std::collections::HashSet;
+
+    let root = assets();
+    let scene_source =
+        std::fs::read_to_string(root.join("scenes/vehicle_character_test.ges")).unwrap();
+    let scene: GesDocument = serde_yaml_ng::from_str(&scene_source).unwrap();
+
+    fn collect_ids(node: &crate::scene::GesNode, seen: &mut HashSet<u64>) {
+        assert!(seen.insert(node.id), "duplicate scene entity {}", node.id);
+        for child in &node.children {
+            collect_ids(child, seen);
+        }
+    }
+
+    let mut ids = HashSet::new();
+    for node in &scene.nodes {
+        collect_ids(node, &mut ids);
+    }
+
+    let vehicles: Vec<_> = scene
+        .nodes
+        .iter()
+        .filter(|node| node.tags.iter().any(|tag| tag == "vehicle"))
+        .collect();
+    assert_eq!(vehicles.len(), 4, "test track should contain four usable cars");
+
+    for (id, asset, mass, drive) in [
+        (40, "vehicle_test.gevc", 25.0_f32, 2.0_f32),
+        (300, "vehicle_sport.gevc", 38.0, 2.0),
+        (301, "vehicle_offroad.gevc", 60.0, 2.0),
+        (302, "vehicle_compact.gevc", 18.0, 0.0),
+    ] {
+        let car = vehicles.iter().find(|car| car.id == id).unwrap();
+        assert!(car.physics.is_some(), "car {id} needs a chassis collider");
+        for behavior in ["vehicle_controller.geb", "vehicle_possession.geb"] {
+            assert!(car
+                .behavior_graph
+                .iter()
+                .any(|graph| graph.path.ends_with(behavior)));
+        }
+        let expected_path = format!("vehicle_configs/{asset}");
+        if id != 40 {
+            assert!(matches!(
+                car.script_params.get("vehicle_config"),
+                Some(BgValue::Str(value)) if value == &expected_path
+            ));
+        }
+        for wheel_tag in [
+            "vehicle.wheel.lf",
+            "vehicle.wheel.rf",
+            "vehicle.wheel.lr",
+            "vehicle.wheel.rr",
+        ] {
+            assert_eq!(
+                car.children
+                    .iter()
+                    .filter(|child| child.tags.iter().any(|tag| tag == wheel_tag))
+                    .count(),
+                1,
+                "car {id}: missing or duplicate {wheel_tag}"
+            );
+        }
+        assert_eq!(
+            car.children
+                .iter()
+                .filter(|child| child.camera.is_some()
+                    && child.tags.iter().any(|tag| tag == "vehicle.camera"))
+                .count(),
+            1,
+            "car {id} must have its own chase camera"
+        );
+
+        let source = std::fs::read_to_string(root.join("vehicle_configs").join(asset)).unwrap();
+        let config = VehicleConfig::parse(&source).unwrap();
+        assert_eq!(config.mass_kg, mass, "car {id} mass mismatch");
+        assert!(matches!(
+            config.parameters.get("drivetrain.layout"),
+            Some(BgParamValue::F32(layout)) if (layout - drive).abs() < 0.01
+        ));
+        let mounts = std::array::from_fn(|index| {
+            let suffix = ["lf", "rf", "lr", "rr"][index];
+            match config.parameters.get(&format!("wheel_{suffix}.local_position")) {
+                Some(BgParamValue::Vec3(pos)) => *pos,
+                _ => panic!("missing wheel_{suffix}.local_position for car {id}"),
+            }
+        });
+        config.check_wheel_geometry(mounts).unwrap();
+    }
+}
+
 fn run_vehicle_for_render_fps(render_fps: u32) -> (Vec3, Vec3) {
     let scene = load_course();
     let source =
