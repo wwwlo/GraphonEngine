@@ -508,6 +508,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn view_model_key_field_preserves_selection_identity_on_sort() {
+        let schema = UiViewModelSchema::from_yaml(
+            "name: Inventory\nproperties:\n  items: {type: list, default: []}\n"
+        ).unwrap();
+        let mut model = UiViewModelInstance::new(schema).unwrap();
+        model.set_collection_key_field("items", "id").unwrap();
+        let item = |id: i64| UiVmValue::Object(BTreeMap::from([
+            ("id".to_string(), UiVmValue::Int(id)),
+            ("label".to_string(), UiVmValue::String(format!("Item {id}"))),
+        ]));
+        model.set("items", UiVmValue::List(vec![item(13), item(51)])).unwrap();
+        assert_eq!(model.collection("items").unwrap().items()[0].id.0, 13);
+        model.set("items", UiVmValue::List(vec![item(51), item(13)])).unwrap();
+        assert_eq!(model.collection("items").unwrap().items()[0].id.0, 51);
+        assert!(model.collection("items").unwrap().get(crate::UiItemId(13)).is_some());
+    }
+
+    #[test]
     fn list_mutations_update_one_item_and_preserve_ids() {
         use crate::{UiCollectionCommand as Command, UiCollectionItem, UiItemId};
         let schema = UiViewModelSchema::from_yaml(
