@@ -687,6 +687,38 @@ mod tests {
     }
 
     #[test]
+    fn list_view_multiple_selection_toggles_stable_keys() {
+        use crate::{UiNavKey, Component};
+        let mut runtime = native_runtime(
+            "version: 1\nelements:\n  - name: inventory\n    transform: {offsets: [0, 0, 240, 100]}\n    components:\n      - list_view: {items_source: items, item_template: inventory_slot, selection_mode: multiple, row_height: 30, spacing: 2}\n",
+            3,
+        );
+        let click = |runtime: &mut UiRuntime, y: f32| {
+            runtime.on_mouse_button(0, true, 10.0, y);
+            runtime.on_mouse_button(0, false, 10.0, y);
+        };
+        click(&mut runtime, 12.0);
+        click(&mut runtime, 45.0);
+        click(&mut runtime, 12.0);
+        let selected = runtime.doc().elements[0].components.iter().find_map(|component| {
+            if let Component::ListView(view) = component {
+                Some(view.collection.selected_keys.clone())
+            } else {
+                None
+            }
+        }).unwrap();
+        assert_eq!(selected, vec![2]);
+        assert_eq!(runtime.get_property("inventory.list_view.selected_key"),
+            Ok(UiValue::Str("2".into())));
+        assert_eq!(runtime.get_property("inventory.list_view.selected_count"),
+            Ok(UiValue::F32(1.0)));
+        assert!(runtime.on_key(UiNavKey::Enter));
+        assert!(runtime.take_events().iter().any(|event|
+            event.kind == crate::UiEventKind::Click && event.value.as_deref() == Some("2")
+        ));
+    }
+
+    #[test]
     fn grid_view_wraps_navigation_and_reflows_on_resize() {
         use crate::{UiEventKind, UiNavKey, Component};
         let mut runtime = native_runtime(
