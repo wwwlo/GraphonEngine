@@ -2882,7 +2882,14 @@ fn vehicle_character_test_scene_loads_and_compiles() {
     for path in ["vehicle_possession.geb", "vehicle_chase_camera.geb"] {
         let source = std::fs::read_to_string(assets.join("behaviors").join(path)).unwrap();
         let graph = BehaviorGraph::from_geb_str(&source).unwrap();
-        graph.compile(&bg_registry()).unwrap();
+        let plan = graph.compile(&bg_registry()).unwrap();
+        if path == "vehicle_chase_camera.geb" {
+            assert_eq!(
+                plan.schedule,
+                crate::behavior_graph::BgSchedule::Frame,
+                "vehicle camera/visual update must stay out of FixedPre physics"
+            );
+        }
     }
 
     let geb = std::fs::read_to_string(assets.join("behaviors/vehicle_test_drive.geb")).unwrap();
