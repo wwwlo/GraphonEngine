@@ -1236,6 +1236,38 @@ pub fn skeleton_gizmos_ui(ctx: &egui::Context, world: &World, session: &mut Edit
                 }
             }
         }
+        // Arbitrary-length CCD goals are visualized separately from
+        // analytic two-bone goals; all coordinates are skeleton-local.
+        let multi_stroke = Stroke::new(
+            1.8 * ppp, Color32::from_rgb(180, 125, 255),
+        );
+        for ik in animator.controller.rig_multi_ik.iter().filter(|ik| ik.enabled) {
+            let Some(&tip) = ik.joints.last() else { continue };
+            let Some(end) = models.get(tip as usize) else { continue };
+            let goal_world = m.transform_point3(ik.target);
+            let end_world = m.transform_point3(end.w_axis.truncate());
+            if let (Some(goal), Some(end)) = (
+                px_to_pt_opt(crate::editor::to_screen(vp, w, h, goal_world), ppp),
+                px_to_pt_opt(crate::editor::to_screen(vp, w, h, end_world), ppp),
+            ) {
+                painter.circle_stroke(goal, 5.0 * ppp, multi_stroke);
+                painter.line_segment([goal, end], multi_stroke);
+            }
+        }
+        // Foot targets from the previous resolved Play frame. In Edit,
+        // there are no physics contacts, so no misleading grounded marker.
+        let foot_stroke = Stroke::new(
+            1.5 * ppp, Color32::from_rgb(250, 215, 110),
+        );
+        for target in animator.controller.foot_targets.iter().flatten() {
+            if let Some(point) = px_to_pt_opt(
+                crate::editor::to_screen(
+                    vp, w, h, m.transform_point3(target.point),
+                ), ppp,
+            ) {
+                painter.circle_stroke(point, 3.5 * ppp, foot_stroke);
+            }
+        }
     }
 }
 
