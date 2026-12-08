@@ -217,6 +217,42 @@ fn grass_field_expands_to_blade_instances() {
     );
 }
 
+/// Hierarchical camera culling must not remove offscreen grass from the
+/// global scene: the same instances can cast shadows or serve another camera.
+#[test]
+fn thirty_thousand_grass_instances_survive_camera_cluster_culling() {
+    use crate::scene::{GesGrassField, GesGrassPoint};
+    let mut scene = SceneData::demo();
+    scene.objects.truncate(1);
+    scene.objects[0].grass = Some(GesGrassField {
+        points: (0..30_000).map(|i| GesGrassPoint {
+            pos: [
+                (i % 300) as f32 * 0.8 - 120.0,
+                0.0,
+                (i / 300) as f32 * 0.8 - 40.0,
+            ],
+            normal: [0.0, 1.0, 0.0],
+            scale: 1.0,
+            variant: 0,
+        }).collect(),
+    });
+    let mut world = World::from_scene(&scene);
+    world.set_free_camera(Vec3::new(0.0, 10.0, 25.0), Vec3::ZERO);
+    let snap = world.extract(16.0 / 9.0, 60.0, 0.1, 100.0);
+    let blade = graphon_render::mesh::MeshId::BLADE;
+    assert_eq!(snap.instances.iter().filter(|s| s.mesh == blade).count(), 30_000);
+    assert_eq!(snap.instances.len(), snap.camera_visibility.len());
+    assert!(snap.camera_visibility.contains(&0), "offscreen grass remains available to shadows");
+    assert!(snap.camera_visibility.contains(&1), "nearby grass remains camera-visible");
+    let second = world.extract(16.0 / 9.0, 60.0, 0.1, 100.0);
+    assert_eq!(snap.camera_visibility, second.camera_visibility);
+    assert_eq!(
+        snap.instances.last().unwrap().object_id,
+        second.instances.last().unwrap().object_id,
+        "stable instance identity is required by LOD and occlusion history"
+    );
+}
+
 /// Хост расселения (Э7): точки слоёв — инстансы мешей типов (встроенная
 /// трава → BLADE, слой с мешем → его MeshId); материал слоя без
 /// назначения — материал хоста; масштаб инстанса в диапазоне типа.

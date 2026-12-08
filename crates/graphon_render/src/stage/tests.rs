@@ -2002,6 +2002,7 @@ mod tests_41c {
                 moved: i % 5 == 0,
                 bounds_inflate: (i % 3) as f32 * 0.1,
                 tess_stage2: i % 6 == 0,
+                camera_rejected: false,
             })
             .collect();
         let record_floats = crate::resources::INSTANCE_RECORD_SIZE as usize / 4;
@@ -2037,6 +2038,33 @@ mod tests_41c {
         );
         assert_eq!(records, expected_records[..record_floats]);
         assert_eq!(bounds, expected_bounds[..1]);
+
+        // Main-camera-only cluster culling must not change shadow casts
+        // or the ABI size of a GPU object record.
+        let mut rejected = inputs[1];
+        rejected.camera_rejected = true;
+        write_instance_records(
+            &instances[1..2],
+            &library,
+            &[rejected],
+            &mut records,
+            &mut bounds,
+        );
+        assert_eq!(records.len(), record_floats);
+        assert_eq!(records[3 * 16 + 7 * 4], -1.0, "params5.x rejects camera draw");
+        assert_eq!(records[3 * 16 + 2 * 4 + 3], 1.0, "params2.w preserves shadow cast");
+        write_instance_records(
+            &instances[1..2],
+            &library,
+            &inputs[1..2],
+            &mut records,
+            &mut bounds,
+        );
+        assert_eq!(
+            records[3 * 16 + 7 * 4],
+            if inputs[1].moved { 1.0 } else { 0.0 },
+            "the reused GPU record must clear camera rejection next frame"
+        );
     }
 }
 

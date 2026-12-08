@@ -1552,6 +1552,9 @@ pub(crate) struct InstanceRecordInput {
     pub moved: bool,
     pub bounds_inflate: f32,
     pub tess_stage2: bool,
+    /// Main-camera-only conservative grass/scatter rejection; this must
+    /// never affect shadow, reflection, GI or physics visibility.
+    pub camera_rejected: bool,
 }
 
 /// Упаковка записей в исходном порядке прямо в переиспользуемые буферы.
@@ -1585,6 +1588,13 @@ pub(crate) fn write_instance_records(
             input.tess_stage2,
             record,
         );
+        // Object.params5.x is >0 for moving instances. Reserve -1 for
+        // main-camera cluster rejection without expanding the 336B ABI.
+        // Shadow and offscreen passes never consult this flag.
+        if input.camera_rejected {
+            const PARAMS5_X: usize = 3 * 16 + 7 * 4;
+            record[PARAMS5_X] = -1.0;
+        }
     }
 }
 

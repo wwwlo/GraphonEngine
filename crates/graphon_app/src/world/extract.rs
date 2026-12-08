@@ -732,6 +732,8 @@ impl World {
         let mut camera_visibility: Vec<u8> = Vec::new();
         let scatter_models = self.parallel_scatter_models(extract_threads);
         let scatter_view_proj = proj * view;
+        let scatter_camera_culling =
+            std::env::var("GRAPHON_SCATTER_CULL").as_deref() != Ok("0");
         let render_models = self.play_render_models();
         let mut render_cache = self.play_render_cache.borrow_mut();
         if render_cache.serial != self.play_render_serial {
@@ -943,6 +945,7 @@ impl World {
                 let models = scatter_models.get(&(i, GRASS_MODEL_LAYER));
                 let visibility = models
                     .as_ref()
+                    .filter(|_| scatter_camera_culling)
                     .map(|set| scatter_camera_visibility(set, scatter_view_proj));
                 for (pi, p) in field.points.iter().enumerate() {
                     let model = models.as_ref().map_or_else(
@@ -1042,6 +1045,7 @@ impl World {
                     let models = scatter_models.get(&(i, li));
                     let visibility = models
                         .as_ref()
+                        .filter(|_| scatter_camera_culling)
                         .map(|set| scatter_camera_visibility(set, scatter_view_proj));
                     for (pi, p) in layer.points.iter().enumerate() {
                         // Вариант из точки; битый индекс — первый вариант
@@ -1683,6 +1687,8 @@ impl World {
 
 const GRASS_MODEL_LAYER: usize = usize::MAX;
 const SCATTER_CHUNK_SIZE: f32 = 2.0;
+/// Four 2m leaf cells per axis share an 8m hierarchical cluster.
+const SCATTER_PARENT_CELLS: i32 = 4;
 
 #[derive(Default)]
 pub(crate) struct ScatterModelCache {
@@ -1697,13 +1703,31 @@ struct ScatterCacheEntry {
 struct ScatterModelSet {
     models: Vec<Mat4>,
     point_bounds: Vec<[f32; 4]>,
+    /// Two-level hierarchy: parent (8m local cell) -> leaf (2m) -> points.
+    /// Stable point indices keep derived IDs, LOD and material bindings intact.
     chunks: Vec<ScatterChunk>,
+    parents: Vec<ScatterParentCluster>,
 }
 
 struct ScatterChunk {
+    cell: (i32, i32, i32),
     indices: Vec<u32>,
     center: Vec3,
     radius: f32,
+}
+
+struct ScatterParentCluster {
+    children: Vec<usize>,
+    center: Vec3,
+    radius: f32,
+}
+
+#[derive(Default, Debug)]
+struct ScatterCullStats {
+    parent_tests: usize,
+    leaf_tests: usize,
+    point_tests: usize,
+    rejected_parents: usize,
 }
 
 fn scatter_key_mix(key: &mut u64, value: u64) {
@@ -1788,6 +1812,7 @@ fn build_scatter_model_set(
         let cell = (cell.x as i32, cell.y as i32, cell.z as i32);
         let chunk_index = *chunk_of.entry(cell).or_insert_with(|| {
             chunks.push(ScatterChunk {
+                cell,
                 indices: Vec::new(),
                 center: Vec3::ZERO,
                 radius: 0.0,
@@ -1811,39 +1836,120 @@ fn build_scatter_model_set(
     }
     for (chunk, (min, max)) in chunks.iter_mut().zip(bounds) {
         chunk.center = (min + max) * 0.5;
-        chunk.radius = (max - min).length() * 0.5;
+        // A small outward margin prevents floating-point rounding from
+        // classifying a boundary cluster as fully inside the frustum.
+        chunk.radius = (max - min).length() * 0.5 * 1.001 + 0.001;
     }
     chunks.sort_by_key(|chunk| chunk.indices.first().copied().unwrap_or(u32::MAX));
+
+    let mut parent_lookup: HashMap<(i32, i32, i32), usize> = HashMap::new();
+    let mut parents: Vec<ScatterParentCluster> = Vec::new();
+    let mut parent_bounds: Vec<(Vec3, Vec3)> = Vec::new();
+    for (leaf_index, leaf) in chunks.iter().enumerate() {
+        // Euclidean division handles negative world/local coordinates without
+        // merging cells across a zero boundary.
+        let cell = (
+            leaf.cell.0.div_euclid(SCATTER_PARENT_CELLS),
+            leaf.cell.1.div_euclid(SCATTER_PARENT_CELLS),
+            leaf.cell.2.div_euclid(SCATTER_PARENT_CELLS),
+        );
+        let parent_index = *parent_lookup.entry(cell).or_insert_with(|| {
+            parents.push(ScatterParentCluster {
+                children: Vec::new(),
+                center: Vec3::ZERO,
+                radius: 0.0,
+            });
+            parent_bounds.push((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)));
+            parents.len() - 1
+        });
+        parents[parent_index].children.push(leaf_index);
+        let (min, max) = &mut parent_bounds[parent_index];
+        *min = min.min(leaf.center - Vec3::splat(leaf.radius));
+        *max = max.max(leaf.center + Vec3::splat(leaf.radius));
+    }
+    for (parent, (min, max)) in parents.iter_mut().zip(parent_bounds) {
+        parent.center = (min + max) * 0.5;
+        parent.radius = (max - min).length() * 0.5 * 1.001 + 0.001;
+    }
     ScatterModelSet {
         models,
         point_bounds,
         chunks,
+        parents,
     }
 }
 
-/// Только camera-видимость: сначала отсекается чанк целиком, затем точки
-/// принятых чанков проверяются по кэшированным world-bounds. Индексы исходные.
+/// Camera-only culling. Two-level conservative hierarchy avoids testing
+/// per-blade bounds for entire rejected or fully accepted spatial groups.
+/// All indices stay in their authoring order; shadows/GI/probes still receive
+/// every instance regardless of this main-camera visibility mask.
 fn scatter_camera_visibility(set: &ScatterModelSet, view_proj: Mat4) -> Vec<u8> {
-    let mut visibility = vec![1u8; set.models.len()];
-    let frustum = graphon_render::passes::cull::Frustum::from_view_proj(view_proj);
-    for chunk in &set.chunks {
-        if !frustum.contains_sphere(chunk.center, chunk.radius) {
-            for &index in &chunk.indices {
-                visibility[index as usize] = 0;
-            }
-            continue;
-        }
-        for &index in &chunk.indices {
-            let bounds = set.point_bounds[index as usize];
-            if !frustum.contains_sphere(
-                Vec3::from_array([bounds[0], bounds[1], bounds[2]]),
+    // Opt-out for reproducible A/B benchmark against per-point culling.
+    // Both paths produce identical masks; no GPU/scene-format change.
+    if std::env::var("GRAPHON_SCATTER_CLUSTER").as_deref() == Ok("0") {
+        let frustum = graphon_render::passes::cull::Frustum::from_view_proj(view_proj);
+        return set.point_bounds.iter().map(|bounds| {
+            u8::from(frustum.contains_sphere(
+                Vec3::new(bounds[0], bounds[1], bounds[2]),
                 bounds[3],
-            ) {
-                visibility[index as usize] = 0;
+            ))
+        }).collect();
+    }
+    scatter_camera_visibility_with_stats(set, view_proj).0
+}
+
+fn scatter_camera_visibility_with_stats(
+    set: &ScatterModelSet,
+    view_proj: Mat4,
+) -> (Vec<u8>, ScatterCullStats) {
+    use graphon_render::passes::cull::{Frustum, SphereFrustumClass};
+
+    let mut visibility = vec![1u8; set.models.len()];
+    let frustum = Frustum::from_view_proj(view_proj);
+    let mut stats = ScatterCullStats::default();
+    for parent in &set.parents {
+        stats.parent_tests += 1;
+        match frustum.classify_sphere(parent.center, parent.radius) {
+            SphereFrustumClass::Outside => {
+                stats.rejected_parents += 1;
+                for &leaf_index in &parent.children {
+                    for &index in &set.chunks[leaf_index].indices {
+                        visibility[index as usize] = 0;
+                    }
+                }
+            }
+            SphereFrustumClass::Inside => {
+                // Parent contains every leaf sphere: no further work.
+            }
+            SphereFrustumClass::Intersecting => {
+                for &leaf_index in &parent.children {
+                    let leaf = &set.chunks[leaf_index];
+                    stats.leaf_tests += 1;
+                    match frustum.classify_sphere(leaf.center, leaf.radius) {
+                        SphereFrustumClass::Outside => {
+                            for &index in &leaf.indices {
+                                visibility[index as usize] = 0;
+                            }
+                        }
+                        SphereFrustumClass::Inside => {}
+                        SphereFrustumClass::Intersecting => {
+                            for &index in &leaf.indices {
+                                stats.point_tests += 1;
+                                let bounds = set.point_bounds[index as usize];
+                                if !frustum.contains_sphere(
+                                    Vec3::from_array([bounds[0], bounds[1], bounds[2]]),
+                                    bounds[3],
+                                ) {
+                                    visibility[index as usize] = 0;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
-    visibility
+    (visibility, stats)
 }
 
 /// Select pose sampling frequency without changing time/event/physics ticks.
@@ -2142,6 +2248,78 @@ mod tests {
             world.scatter_model_cache.borrow().entries.is_empty(),
             "удалённый хост освобождает cache entry"
         );
+    }
+
+    #[test]
+    fn hierarchical_grass_culling_matches_direct_thirty_thousand_points() {
+        use graphon_render::passes::cull::Frustum;
+        let library = MeshLibrary::procedural();
+        let points: Vec<_> = (0..30_000)
+            .map(|index| crate::scene::GesGrassPoint {
+                pos: [
+                    (index % 300) as f32 * 0.8 - 120.0,
+                    0.0,
+                    (index / 300) as f32 * 0.8 - 40.0,
+                ],
+                normal: [0.0, 1.0, 0.0],
+                scale: 1.0,
+                variant: 0,
+            })
+            .collect();
+        let host = Mat4::from_scale_rotation_translation(
+            Vec3::new(1.2, 1.0, 0.75),
+            glam::Quat::from_rotation_y(0.35),
+            Vec3::new(4.0, 0.0, 0.0),
+        );
+        let models = points
+            .iter()
+            .map(|p| host * Mat4::from_translation(Vec3::from_array(p.pos)))
+            .collect();
+        let set = build_scatter_model_set(&points, models, &library, |_| {
+            graphon_render::mesh::MeshId::BLADE
+        });
+        assert!(set.parents.len() < set.chunks.len());
+        for eye in [Vec3::new(0.0, 12.0, 25.0), Vec3::new(70.0, 8.0, -20.0)] {
+            let view = Mat4::look_at_rh(eye, Vec3::new(0.0, 0.0, -15.0), Vec3::Y);
+            let proj = glam::camera::rh::proj::directx::perspective(
+                70f32.to_radians(), 16.0 / 9.0, 0.1, 120.0,
+            );
+            let vp = proj * view;
+            let (visibility, stats) = scatter_camera_visibility_with_stats(&set, vp);
+            let frustum = Frustum::from_view_proj(vp);
+            let expected: Vec<u8> = set.point_bounds
+                .iter()
+                .map(|b| u8::from(frustum.contains_sphere(Vec3::new(b[0], b[1], b[2]), b[3])))
+                .collect();
+            assert_eq!(visibility, expected);
+            assert!(stats.point_tests < points.len() / 2, "{stats:?}");
+        }
+    }
+
+    #[test]
+    fn hierarchical_grass_handles_negative_cells_without_reordering() {
+        let library = MeshLibrary::procedural();
+        let points: Vec<_> = [-8.5, -0.5, 0.5, 8.5]
+            .iter()
+            .map(|&x| crate::scene::GesGrassPoint {
+                pos: [x, 0.0, 0.0],
+                normal: [0.0, 1.0, 0.0],
+                scale: 1.0,
+                variant: 0,
+            })
+            .collect();
+        let models = points.iter()
+            .map(|p| Mat4::from_translation(Vec3::from_array(p.pos)))
+            .collect();
+        let set = build_scatter_model_set(&points, models, &library, |_| {
+            graphon_render::mesh::MeshId::BLADE
+        });
+        assert_eq!(set.parents.len(), 4);
+        let mut indices: Vec<_> = set.chunks.iter()
+            .flat_map(|chunk| chunk.indices.iter().copied())
+            .collect();
+        indices.sort_unstable();
+        assert_eq!(indices, vec![0, 1, 2, 3]);
     }
 
     #[test]

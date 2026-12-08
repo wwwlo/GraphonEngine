@@ -300,14 +300,21 @@ fn cs_cull_early(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
     begin_visibility(i, phase, capacity);
+    // Negative params5.x is a main-camera-only conservative grass/scatter
+    // cluster rejection, uploaded by Renderer. This pass alone consumes it:
+    // shadow culling, planar/probe cameras and GI retain the full scene.
+    atomicStore(&occl_flags[i], 0u);
+    if (instances[i].params5.x < -0.5) {
+        occlusion_reset(i);
+        record_visibility(i, phase, capacity, OUTSIDE);
+        return;
+    }
     let safe = atomicLoad(&cull[phase + PHASE_HEADER + 5u * capacity + i]) != 0u;
     let bounds = instances[i].bounds;
     let center = bounds.xyz;
     let radius = bounds.w;
 
-    // Флаг видимости по умолчанию (0 = видим). Ранние выходы (фрустум,
-    // SG/секции ниже) оставляют его видимым — консервативно.
-    atomicStore(&occl_flags[i], 0u);
+    // Visibility flag was reset before the cluster early-out.
 
     // 6 плоскостей фрустума (Gribb-Hartmann), порядок: L R B T N F.
     let m = frame.view_proj;
