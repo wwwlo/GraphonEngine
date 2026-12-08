@@ -1,0 +1,320 @@
+//! Incremental, key-addressed ViewModel collections.
+//! Mutations are validated before publication; consumers observe item deltas,
+//! not a replacement of every retained widget.
+use crate::UiVmValue;
+use std::collections::{HashSet, VecDeque};
+
+const MAX_DELTAS: usize = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct UiItemId(pub u64);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiCollectionItem {
+    pub id: UiItemId,
+    pub value: UiVmValue,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum UiCollectionCommand {
+    Insert { index: usize, item: UiCollectionItem },
+    Remove { id: UiItemId },
+    Move { id: UiItemId, index: usize },
+    Update { id: UiItemId, value: UiVmValue },
+    UpdateField { id: UiItemId, field: String, value: UiVmValue },
+    Reset { items: Vec<UiCollectionItem> },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum UiCollectionChange {
+    Insert { index: usize, id: UiItemId },
+    Remove { index: usize, id: UiItemId },
+    Move { from: usize, to: usize, id: UiItemId },
+    Update { index: usize, id: UiItemId },
+    Reset,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiCollectionDelta {
+    pub revision: u64,
+    pub change: UiCollectionChange,
+}
+
+#[derive(Clone, Debug)]
+pub struct UiObservableCollection {
+    items: Vec<UiCollectionItem>,
+    revision: u64,
+    journal: VecDeque<UiCollectionDelta>,
+    next_id: u64,
+}
+
+impl UiObservableCollection {
+    pub fn new(items: Vec<UiCollectionItem>) -> Result<Self, String> {
+        Self::validate_items(&items)?;
+        let next_id = items.iter().map(|item| item.id.0).max().unwrap_or(0)
+            .checked_add(1).ok_or("collection item id exhausted")?;
+        Ok(Self { items, revision: 0, journal: VecDeque::new(), next_id })
+    }
+
+    pub fn from_values(values: Vec<UiVmValue>) -> Result<Self, String> {
+        let items = values.into_iter().enumerate()
+            .map(|(index, value)| UiCollectionItem {
+                id: UiItemId(index as u64 + 1),
+                value,
+            }).collect();
+        Self::new(items)
+    }
+
+    pub fn items(&self) -> &[UiCollectionItem] {
+        &self.items
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn get(&self, id: UiItemId) -> Option<&UiCollectionItem> {
+        self.items.iter().find(|item| item.id == id)
+    }
+
+    pub fn index_of(&self, id: UiItemId) -> Option<usize> {
+        self.items.iter().position(|item| item.id == id)
+    }
+
+    pub fn next_id(&mut self) -> Result<UiItemId, String> {
+        let id = UiItemId(self.next_id);
+        self.next_id = self.next_id.checked_add(1).ok_or("collection item id exhausted")?;
+        Ok(id)
+    }
+
+    pub fn changes_since(&self, revision: u64) -> Option<Vec<UiCollectionDelta>> {
+        if revision > self.revision || self.journal.front()
+            .is_some_and(|delta| revision < delta.revision.saturating_sub(1))
+        {
+            return None;
+        }
+        Some(self.journal.iter().filter(|delta| delta.revision > revision).cloned().collect())
+    }
+
+    fn validate_items(items: &[UiCollectionItem]) -> Result<(), String> {
+        let mut keys = HashSet::with_capacity(items.len());
+        for item in items {
+            if item.id.0 == 0 || !keys.insert(item.id) {
+                return Err(format!("invalid or repeated ItemId {}", item.id.0));
+            }
+            if !item.value.is_valid() {
+                return Err(format!("non-finite collection item {}", item.id.0));
+            }
+        }
+        Ok(())
+    }
+
+    fn emit(&mut self, change: UiCollectionChange) -> UiCollectionDelta {
+        self.revision = self.revision.wrapping_add(1).max(1);
+        let delta = UiCollectionDelta { revision: self.revision, change };
+        self.journal.push_back(delta.clone());
+        if self.journal.len() > MAX_DELTAS {
+            self.journal.pop_front();
+        }
+        delta
+    }
+
+    pub fn apply(&mut self, command: UiCollectionCommand) -> Result<Option<UiCollectionDelta>, String> {
+        let change = match command {
+            UiCollectionCommand::Insert { index, item } => {
+                if index > self.len() || item.id.0 == 0 || self.get(item.id).is_some()
+                    || !item.value.is_valid()
+                {
+                    return Err("collection insert: invalid index, duplicate id or value".into());
+                }
+                self.next_id = self.next_id.max(item.id.0.saturating_add(1));
+                let id = item.id;
+                self.items.insert(index, item);
+                UiCollectionChange::Insert { index, id }
+            }
+            UiCollectionCommand::Remove { id } => {
+                let index = self.index_of(id).ok_or("collection remove: missing id")?;
+                self.items.remove(index);
+                UiCollectionChange::Remove { index, id }
+            }
+            UiCollectionCommand::Move { id, index } => {
+                let from = self.index_of(id).ok_or("collection move: missing id")?;
+                if index >= self.len() {
+                    return Err("collection move: index out of bounds".into());
+                }
+                if from == index {
+                    return Ok(None);
+                }
+                let item = self.items.remove(from);
+                self.items.insert(index, item);
+                UiCollectionChange::Move { from, to: index, id }
+            }
+            UiCollectionCommand::Update { id, value } => {
+                let index = self.index_of(id).ok_or("collection update: missing id")?;
+                if !value.is_valid() {
+                    return Err("collection update: invalid value".into());
+                }
+                if self.items[index].value == value {
+                    return Ok(None);
+                }
+                self.items[index].value = value;
+                UiCollectionChange::Update { index, id }
+            }
+            UiCollectionCommand::UpdateField { id, field, value } => {
+                let index = self.index_of(id).ok_or("collection field: missing id")?;
+                if field.is_empty() || !value.is_valid() {
+                    return Err("collection field: invalid field or value".into());
+                }
+                let mut target = &mut self.items[index].value;
+                let parts: Vec<_> = field.split('.').collect();
+                for part in &parts[..parts.len() - 1] {
+                    match target {
+                        UiVmValue::Object(map) => {
+                            target = map.get_mut(*part).ok_or("collection field: missing parent")?;
+                        }
+                        _ => return Err("collection field: parent is not an object".into()),
+                    }
+                }
+                match target {
+                    UiVmValue::Object(map) => {
+                        let old = map.get_mut(parts[parts.len() - 1])
+                            .ok_or("collection field: unknown field")?;
+                        if old.ty() != value.ty() {
+                            return Err("collection field: type mismatch".into());
+                        }
+                        if *old == value {
+                            return Ok(None);
+                        }
+                        *old = value;
+                    }
+                    _ => return Err("collection field: item is not an object".into()),
+                }
+                UiCollectionChange::Update { index, id }
+            }
+            UiCollectionCommand::Reset { items } => {
+                Self::validate_items(&items)?;
+                if self.items == items {
+                    return Ok(None);
+                }
+                self.next_id = self.next_id.max(
+                    items.iter().map(|item| item.id.0).max().unwrap_or(0).saturating_add(1)
+                );
+                self.items = items;
+                UiCollectionChange::Reset
+            }
+        };
+        Ok(Some(self.emit(change)))
+    }
+
+    /// All-or-nothing transaction. Normal single-item edits use apply()
+    /// and never copy the collection.
+    pub fn transaction(
+        &mut self,
+        commands: &[UiCollectionCommand],
+    ) -> Result<Vec<UiCollectionDelta>, String> {
+        let mut staged = self.clone();
+        let mut deltas = Vec::new();
+        for command in commands {
+            if let Some(delta) = staged.apply(command.clone())? {
+                deltas.push(delta);
+            }
+        }
+        *self = staged;
+        Ok(deltas)
+    }
+}
+
+/// A queued mutation is independent of World, ECS and Behavior scheduling.
+#[derive(Clone, Debug)]
+pub struct UiCollectionMessage {
+    pub owner: u64,
+    pub property: String,
+    pub commands: Vec<UiCollectionCommand>,
+}
+
+#[derive(Default)]
+pub struct UiCollectionQueue {
+    pending: VecDeque<UiCollectionMessage>,
+}
+
+impl UiCollectionQueue {
+    pub fn push(&mut self, message: UiCollectionMessage) {
+        self.pending.push_back(message);
+    }
+
+    pub fn drain(&mut self) -> impl Iterator<Item = UiCollectionMessage> + '_ {
+        self.pending.drain(..)
+    }
+
+    pub fn len(&self) -> usize {
+        self.pending.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn item(id: u64, count: i64) -> UiCollectionItem {
+        UiCollectionItem {
+            id: UiItemId(id),
+            value: UiVmValue::Object(BTreeMap::from([
+                ("name".into(), UiVmValue::String(format!("Item {id}"))),
+                ("count".into(), UiVmValue::Int(count)),
+            ])),
+        }
+    }
+
+    #[test]
+    fn stable_ids_and_incremental_deltas() {
+        let mut c = UiObservableCollection::new(vec![item(1, 1), item(2, 2)]).unwrap();
+        let initial = c.revision();
+        c.apply(UiCollectionCommand::Insert { index: 1, item: item(3, 3) }).unwrap();
+        c.apply(UiCollectionCommand::UpdateField {
+            id: UiItemId(2), field: "count".into(), value: UiVmValue::Int(5)
+        }).unwrap();
+        c.apply(UiCollectionCommand::Move { id: UiItemId(1), index: 2 }).unwrap();
+        assert_eq!(c.items().iter().map(|x| x.id.0).collect::<Vec<_>>(), vec![3, 2, 1]);
+        assert_eq!(c.changes_since(initial).unwrap().len(), 3);
+        assert!(matches!(c.changes_since(1).unwrap()[0].change, UiCollectionChange::Update { id: UiItemId(2), .. }));
+        assert_eq!(c.get(UiItemId(2)).unwrap().value, item(2, 5).value);
+        assert!(c.apply(UiCollectionCommand::Insert { index: 0, item: item(2, 9) }).is_err());
+    }
+
+    #[test]
+    fn transaction_rolls_back_invalid_commands() {
+        let mut c = UiObservableCollection::new(vec![item(10, 4)]).unwrap();
+        let commands = vec![
+            UiCollectionCommand::Insert { index: 1, item: item(11, 5) },
+            UiCollectionCommand::Remove { id: UiItemId(999) },
+        ];
+        assert!(c.transaction(&commands).is_err());
+        assert_eq!(c.len(), 1);
+        assert_eq!(c.revision(), 0);
+        let mut good = commands;
+        good[1] = UiCollectionCommand::Update { id: UiItemId(10), value: item(10, 8).value };
+        assert_eq!(c.transaction(&good).unwrap().len(), 2);
+        assert_eq!(c.revision(), 2);
+    }
+
+    #[test]
+    fn queue_preserves_owner_and_batch_boundary() {
+        let mut q = UiCollectionQueue::default();
+        q.push(UiCollectionMessage { owner: 42, property: "inventory".into(), commands: vec![
+            UiCollectionCommand::Reset { items: vec![item(1, 2)] }
+        ] });
+        assert_eq!(q.len(), 1);
+        let messages: Vec<_> = q.drain().collect();
+        assert_eq!(messages[0].owner, 42);
+        assert_eq!(q.len(), 0);
+    }
+}
