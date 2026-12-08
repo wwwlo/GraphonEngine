@@ -4885,6 +4885,162 @@ elements:
     assert_eq!(read(&world), 0.0, "stop_play сбросил рантайм");
 }
 
+/// One source must update every compiled target independently.
+#[test]
+fn canvas_binding_updates_multiple_targets() {
+    let gui = r#"
+version: 1
+elements:
+  - name: first
+    components:
+      - progress_bar: {value: 0.0}
+  - name: second
+    components:
+      - progress_bar: {value: 0.0}
+"#;
+    let (mut world, entity) = world_with_object();
+    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        doc: "ui/multi_binding.gui".into(),
+        order: 0,
+        bindings: vec![
+            crate::scene::CanvasBinding {
+                var: "hp".into(),
+                path: "first.progress_bar.value".into(),
+                ..Default::default()
+            },
+            crate::scene::CanvasBinding {
+                var: "hp".into(),
+                path: "second.progress_bar.value".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    });
+    world.apply_ui_source_str("ui/multi_binding.gui", gui).unwrap();
+    world.playing = true;
+    let mut graph = BehaviorGraph::new("multi");
+    graph.vars = vec![BgVar { name: "hp".into(), value: BgValue::F32(0.35) }];
+    attach_graph(&mut world, entity, &graph);
+    world.play_bg_tick(1.0 / 60.0);
+    for name in ["first", "second"] {
+        assert_eq!(
+            world.ui.borrow().as_ref().unwrap()
+                .get_property(&format!("#{entity}/{name}.progress_bar.value")),
+            Ok(graphon_ui::UiValue::F32(0.35))
+        );
+    }
+    assert!(world.bg_set_var_f32(entity, "hp", 0.8));
+    world.play_bg_tick(1.0 / 60.0);
+    for name in ["first", "second"] {
+        assert_eq!(
+            world.ui.borrow().as_ref().unwrap()
+                .get_property(&format!("#{entity}/{name}.progress_bar.value")),
+            Ok(graphon_ui::UiValue::F32(0.8))
+        );
+    }
+}
+
+#[test]
+fn canvas_two_way_property_changed_and_commit_triggers() {
+    let gui = r#"
+version: 1
+elements:
+  - name: live
+    transform: {anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 200, 30]}
+    components:
+      - slider: {min: 0.0, max: 1.0, value: 0.0}
+  - name: committed
+    transform: {anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 40, 200, 70]}
+    components:
+      - slider: {min: 0.0, max: 1.0, value: 0.0}
+"#;
+    let (mut world, entity) = world_with_object();
+    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        doc: "ui/two_way.gui".into(),
+        order: 0,
+        bindings: vec![
+            crate::scene::CanvasBinding {
+                var: "live_value".into(),
+                path: "live.slider.value".into(),
+                mode: graphon_ui::UiBindingMode::TwoWay,
+                update_trigger: graphon_ui::UiBindingTrigger::PropertyChanged,
+            },
+            crate::scene::CanvasBinding {
+                var: "committed_value".into(),
+                path: "committed.slider.value".into(),
+                mode: graphon_ui::UiBindingMode::TwoWay,
+                update_trigger: graphon_ui::UiBindingTrigger::OnCommit,
+            },
+        ],
+        ..Default::default()
+    });
+    world.apply_ui_source_str("ui/two_way.gui", gui).unwrap();
+    world.playing = true;
+    let mut graph = BehaviorGraph::new("two_way");
+    graph.vars = vec![
+        BgVar { name: "live_value".into(), value: BgValue::F32(0.0) },
+        BgVar { name: "committed_value".into(), value: BgValue::F32(0.0) },
+    ];
+    attach_graph(&mut world, entity, &graph);
+    world.play_bg_tick(1.0 / 60.0);
+    {
+        let mut ui = world.ui.borrow_mut();
+        let rt = ui.as_mut().unwrap();
+        rt.set_viewport([800.0, 600.0]);
+        rt.on_mouse_button(0, true, 100.0, 15.0);
+    }
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(world.bg_var_f32(entity, "live_value"), Some(0.5));
+    {
+        let mut ui = world.ui.borrow_mut();
+        let rt = ui.as_mut().unwrap();
+        rt.on_mouse_button(0, false, 100.0, 15.0);
+        rt.on_mouse_button(0, true, 150.0, 55.0);
+    }
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(world.bg_var_f32(entity, "committed_value"), Some(0.0),
+        "OnCommit does not write during drag");
+    {
+        let mut ui = world.ui.borrow_mut();
+        ui.as_mut().unwrap().on_mouse_button(0, false, 150.0, 55.0);
+    }
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(world.bg_var_f32(entity, "committed_value"), Some(0.75));
+}
+
+#[test]
+fn canvas_declared_view_model_schema_is_loaded() {
+    let gui = r#"
+version: 1
+elements:
+  - name: volume
+    components:
+      - slider: {value: 0.0}
+"#;
+    let (mut world, entity) = world_with_object();
+    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        doc: "ui/schema_binding.gui".into(),
+        view_model: "ui/viewmodels/settings.guivm".into(),
+        bindings: vec![crate::scene::CanvasBinding {
+            var: "volume".into(),
+            path: "volume.slider.value".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    world.apply_ui_source_str("ui/schema_binding.gui", gui).unwrap();
+    world.playing = true;
+    let mut graph = BehaviorGraph::new("typed");
+    graph.vars = vec![BgVar { name: "volume".into(), value: BgValue::F32(0.8) }];
+    attach_graph(&mut world, entity, &graph);
+    world.play_bg_tick(1.0 / 60.0);
+    let ui = world.ui.borrow();
+    let rt = ui.as_ref().unwrap();
+    let model = rt.view_models().instance(entity).unwrap();
+    assert_eq!(model.schema().name, "Settings");
+    assert_eq!(model.get("volume"), Some(&graphon_ui::UiVmValue::Float(0.8)));
+}
+
 /// Image (Этап 4.7): rebuild_ui грузит PNG из assets в UI-атлас, квад печётся
 /// со слотом UV; битый путь — квад молча пропускается (WARN разово).
 #[test]
