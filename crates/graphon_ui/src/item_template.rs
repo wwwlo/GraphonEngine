@@ -100,6 +100,10 @@ impl UiItemTemplateLibrary {
         self.templates.get(name).map(Arc::as_ref)
     }
 
+    pub fn all_templates(&self) -> impl Iterator<Item = &UiItemTemplate> {
+        self.templates.values().map(Arc::as_ref)
+    }
+
     pub fn validate_nested(&self, name: &str) -> Result<(), String> {
         fn visit(library: &UiItemTemplateLibrary, name: &str, stack: &mut Vec<String>) -> Result<(), String> {
             if stack.iter().any(|entry| entry == name) {
