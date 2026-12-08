@@ -269,7 +269,10 @@ mod tests {
         ) -> u64 {
             0
         }
-        fn destroy(&mut self, _id: u64) {}
+        fn destroy_entity(&mut self, _id: u64) {}
+        fn behavior_plan(&mut self, _path: &str) -> Option<Arc<crate::compile::BgPlan>> {
+            None
+        }
     }
 
     #[test]
