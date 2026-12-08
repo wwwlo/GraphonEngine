@@ -539,17 +539,25 @@ fn components_ui(
         .show_ui(ui, |ui| {
             for kind in COMPONENTS { ui.selectable_value(component, (*kind).into(), *kind); }
         });
+    // Work on temporary maps. Opening this panel must not create empty
+    // serialized groups or mark a previously saved stylesheet as dirty.
     ui.label("Semantic variants");
-    component_map_ui(ui, sheet.variants.entry(component.clone()).or_default(),
-        component, query, selected, tokens);
+    let mut variants = sheet.variants.get(component).cloned().unwrap_or_default();
+    component_map_ui(ui, &mut variants, component, query, selected, tokens);
+    if variants.is_empty() { sheet.variants.remove(component); }
+    else { sheet.variants.insert(component.clone(), variants); }
     ui.separator();
     ui.label("Size variants");
-    component_map_ui(ui, sheet.sizes.entry(component.clone()).or_default(),
-        component, query, size_selected, tokens);
+    let mut sizes = sheet.sizes.get(component).cloned().unwrap_or_default();
+    component_map_ui(ui, &mut sizes, component, query, size_selected, tokens);
+    if sizes.is_empty() { sheet.sizes.remove(component); }
+    else { sheet.sizes.insert(component.clone(), sizes); }
     ui.separator();
     ui.label("Shared interaction states");
-    component_map_ui(ui, sheet.states.entry(component.clone()).or_default(),
-        component, query, state_selected, tokens);
+    let mut states = sheet.states.get(component).cloned().unwrap_or_default();
+    component_map_ui(ui, &mut states, component, query, state_selected, tokens);
+    if states.is_empty() { sheet.states.remove(component); }
+    else { sheet.states.insert(component.clone(), states); }
     ui.separator();
     ui.label("Variant-specific state rules");
     egui::ComboBox::from_id_salt("ui_variant_states_target")
@@ -559,11 +567,20 @@ fn components_ui(
                 ui.selectable_value(selected, variant.clone(), variant);
             }
         });
-    if !selected.is_empty() {
-        component_map_ui(ui,
-            sheet.variant_states.entry(component.clone())
-                .or_default().entry(selected.clone()).or_default(),
+    if sheet.variants.get(component).is_some_and(|variants| variants.contains_key(selected)) {
+        let mut state_rules = sheet.variant_states.get(component)
+            .and_then(|variants| variants.get(selected)).cloned().unwrap_or_default();
+        component_map_ui(ui, &mut state_rules,
             component, query, variant_state_selected, tokens);
+        if state_rules.is_empty() {
+            if let Some(variants) = sheet.variant_states.get_mut(component) {
+                variants.remove(selected);
+                if variants.is_empty() { sheet.variant_states.remove(component); }
+            }
+        } else {
+            sheet.variant_states.entry(component.clone())
+                .or_default().insert(selected.clone(), state_rules);
+        }
     }
 }
 
