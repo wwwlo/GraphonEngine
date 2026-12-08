@@ -1729,9 +1729,8 @@ nodes:
             restitution: Some(0.4),
             size: None,
             sensor: false,
-        
             ..Default::default()
-});
+        });
         // Гравитация не по умолчанию — секция появляется.
         s.physics.gravity = [0.0, -3.0, 0.0];
         let text = s.to_ges_string(None).unwrap();
@@ -1759,6 +1758,37 @@ nodes:
         let p = back.objects[0].physics.unwrap();
         assert_eq!(p.friction, None, "трение = дефолт движка");
         assert_eq!(p.restitution, None, "упругость = дефолт движка");
+    }
+
+    /// Vehicle road presets and directional tire grip are fully serialized
+    /// without changing old scenes or Jolt contact friction.
+    #[test]
+    fn vehicle_road_grip_round_trips_scene_physics() {
+        use crate::scene::author::{body_to_physics, physics_to_body};
+        let mut scene = scene_with_camera();
+        scene.objects[0].physics = Some(GesPhysics {
+            vehicle_surface: GesVehicleSurface::Ice,
+            vehicle_grip_longitudinal: Some(0.10),
+            vehicle_grip_lateral: Some(0.07),
+            friction: Some(0.87),
+            ..Default::default()
+        });
+        let yaml = scene.to_ges_string(None).unwrap();
+        assert!(yaml.contains("vehicle_surface: ice"));
+        assert!(yaml.contains("vehicle_grip_longitudinal: 0.1"));
+        assert!(yaml.contains("vehicle_grip_lateral: 0.07"));
+        let loaded = SceneData::from_ges_str(&yaml, &AssetRegistry::empty()).unwrap();
+        assert_eq!(loaded.objects[0].physics, scene.objects[0].physics);
+        let body = physics_to_body(loaded.objects[0].physics.unwrap());
+        assert_eq!(body.vehicle_grip(0.87), (0.10, 0.07));
+        assert_eq!(body.friction, Some(0.87));
+        assert_eq!(body_to_physics(body), scene.objects[0].physics.unwrap());
+
+        let mut legacy = scene_with_camera();
+        legacy.objects[0].physics = Some(GesPhysics::default());
+        let serialized = legacy.to_ges_string(None).unwrap();
+        assert!(!serialized.contains("vehicle_surface:"));
+        assert!(!serialized.contains("vehicle_grip_"));
     }
 
     /// Новые виды коллайдеров (цилиндр/конус/оболочка) и сенсор-триггер:

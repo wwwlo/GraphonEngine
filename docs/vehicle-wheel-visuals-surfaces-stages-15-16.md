@@ -30,7 +30,14 @@ should be directly under the physics chassis to avoid inheriting another
 animated transform.
 
 The visual snapshots reset on Play start/stop and on direct local-transform
-overrides; the simulation itself does not depend on visual IDs.
+overrides; the simulation itself does not depend on visual IDs. The runtime
+cancels the chassis mesh's non-uniform authored scale before applying wheel
+local poses, preserving physical metre-based mount and wheel geometry.
+
+The existing test scene `assets/scenes/vehicle_character_test.ges` already
+has four child wheel meshes. Their entity bindings have been connected in
+`assets/behaviors/vehicle_test_drive.geb`: LF=900, RF=902, LR=901,
+RR=903, respectively.
 
 ## Stage 16: independent road surface grip
 
@@ -59,6 +66,11 @@ forces are constrained by a combined-slip ellipse with independent axes.
 The raycast batch node exposes eight additional append-only grip outputs
 for diagnostics. Prior output IDs retain their meaning.
 
+The test track labels the west straight as asphalt, the east straight as
+ice, the northern corner as dirt, the southern corner as gravel and the
+surrounding ground as grass. This makes vehicle surface transitions
+inspectable without modifying the vehicle controller's parameters.
+
 The `.ges` physics payload serializes `vehicle_surface`,
 `vehicle_grip_longitudinal`, and `vehicle_grip_lateral`; omitted
 fields preserve legacy scenes without writing new default keys.
@@ -74,6 +86,7 @@ cargo test --locked -p graphon_physics --lib vehicle_surface_tests
 cargo test --locked -p graphon_behavior --lib vehicle::
 cargo test --locked -p graphon_app --lib vehicle_visual_interpolation_tests
 cargo test --locked -p graphon_app --lib physics_round_trip_and_defaults
+cargo test --locked -p graphon_app --lib vehicle_road_grip_round_trips_scene_physics
 cargo build --locked
 ```
 
