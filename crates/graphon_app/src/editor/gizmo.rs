@@ -407,7 +407,9 @@ pub(crate) fn push_drag_edit(
             (EntityValue::Object(a), EntityValue::Object(b)) => {
                 a.instance.transform != b.instance.transform || a.physics != b.physics
             }
-            (EntityValue::Group(a), EntityValue::Group(b)) => a.transform != b.transform,
+            (EntityValue::Group(a), EntityValue::Group(b)) => {
+                a.transform != b.transform || a.spline != b.spline
+            },
             (EntityValue::Camera(a), EntityValue::Camera(b)) => a.transform != b.transform,
             // Листья (26/39): правка — локальный трансформ (гизмо двигает
             // мир, set_world_transform_batch переводит в local); у спота —
