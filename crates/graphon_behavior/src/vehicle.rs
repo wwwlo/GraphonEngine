@@ -413,6 +413,13 @@ pub struct VehicleWheelDynamics {
     pub gear: TransmissionGear,
     pub selector: GearSelector,
     pub shift_remaining: f32,
+    /// Stage 17: filtered physical controls, persistent across fixed steps.
+    pub input_filtered: VehicleInput,
+    pub handbrake_filtered: f32,
+    /// Manual gearbox request, separate from engaged gear until safety checks pass.
+    pub requested_gear: TransmissionGear,
+    pub shift_up_held: bool,
+    pub shift_down_held: bool,
     /// Configurations applied to the live Jolt rigidbody (reset on entity change).
     pub mass_distribution_configured: bool,
     pub last_center_of_mass: Vec3,
@@ -478,6 +485,8 @@ pub enum GearSelector {
     Drive,
     Neutral,
     Reverse,
+    /// Gear is requested explicitly by the driver, without auto shift.
+    Manual,
 }
 
 /// Which axles receive engine torque. WheelConfig::driven additionally gates
@@ -735,6 +744,7 @@ impl Drivetrain {
             GearSelector::Neutral => TransmissionGear::Neutral,
             GearSelector::Drive => TransmissionGear::Forward1,
             GearSelector::Reverse => TransmissionGear::Reverse,
+            GearSelector::Manual => dynamics.requested_gear,
             GearSelector::Automatic if input.throttle < -0.01 => TransmissionGear::Reverse,
             GearSelector::Automatic => TransmissionGear::Forward1,
         };
@@ -750,7 +760,11 @@ impl Drivetrain {
         let can_change_direction = forward_speed.abs() <= stop_speed;
         let moving_opposite = match desired {
             TransmissionGear::Reverse => forward_speed > stop_speed,
-            TransmissionGear::Forward1 => forward_speed < -stop_speed,
+            TransmissionGear::Forward1
+            | TransmissionGear::Forward2
+            | TransmissionGear::Forward3
+            | TransmissionGear::Forward4
+            | TransmissionGear::Forward5 => forward_speed < -stop_speed,
             TransmissionGear::Neutral => false,
             _ => false,
         };
@@ -760,9 +774,15 @@ impl Drivetrain {
         if direction_blocked {
             // Do not instantaneously slam the drivetrain into R at speed:
             // negative throttle requests braking until a near-stop.
-            brake_override = input.throttle.abs();
+            brake_override = input.throttle.abs().max(input.brake);
         } else {
             match desired {
+                gear if dynamics.selector == GearSelector::Manual
+                    && dynamics.gear != gear && dynamics.shift_remaining <= 0.0 =>
+                {
+                    dynamics.gear = gear;
+                    dynamics.shift_remaining = self.shift_duration.max(dt);
+                }
                 TransmissionGear::Neutral | TransmissionGear::Reverse
                     if dynamics.gear != desired =>
                 {
@@ -783,7 +803,9 @@ impl Drivetrain {
         }
 
         let throttle_target = match dynamics.gear {
-            TransmissionGear::Reverse if dynamics.selector == GearSelector::Reverse => {
+            TransmissionGear::Reverse if matches!(
+                dynamics.selector, GearSelector::Reverse | GearSelector::Manual
+            ) => {
                 input.throttle.abs()
             }
             TransmissionGear::Reverse => (-input.throttle).max(0.0),
@@ -844,6 +866,7 @@ impl Drivetrain {
         // Separate thresholds and the shift timer give true RPM hysteresis,
         // preventing a gear from flipping on successive FixedPre ticks.
         if dynamics.shift_remaining <= 0.0
+            && dynamics.selector != GearSelector::Manual
             && matches!(dynamics.gear, TransmissionGear::Forward1
                 | TransmissionGear::Forward2 | TransmissionGear::Forward3
                 | TransmissionGear::Forward4 | TransmissionGear::Forward5)

@@ -754,6 +754,14 @@ const VEHICLE_PARAMS: &[BgParamSpec] = &[
         BgParamDefault::F32(380.0),
     )
     .with_label("rear anti-roll N/m").with_range(0.0, 10000.0),
+    BgParamSpec::with_default("input.use_actions", BgParamType::Bool, BgParamDefault::Bool(false))
+        .with_label("Read named vehicle axes/actions"),
+    BgParamSpec::with_default("input.deadzone", BgParamType::F32, BgParamDefault::F32(0.08))
+        .with_label("Vehicle input deadzone").with_range(0.0, 0.5),
+    BgParamSpec::with_default("input.response_curve", BgParamType::F32, BgParamDefault::F32(1.3))
+        .with_label("Vehicle input exponent").with_range(0.2, 4.0),
+    BgParamSpec::with_default("input.smoothing", BgParamType::F32, BgParamDefault::F32(12.0))
+        .with_label("Vehicle input response / s").with_range(0.0, 50.0),
 ];
 
 const WHEEL_PARAM_KEYS: [[&str; 10]; 4] = [
@@ -1039,6 +1047,39 @@ fn controller_from_node(node: &BgNode) -> VehicleController {
     controller
 }
 
+/// Shape joystick/trigger values without degrading the digital end points.
+/// Deadzone is remapped so an analog value of 1 always stays 1.
+fn shape_vehicle_axis(raw: f32, deadzone: f32, exponent: f32, signed: bool) -> f32 {
+    let v = if raw.is_finite() { raw.clamp(-1.0, 1.0) } else { 0.0 };
+    let v = if signed { v } else { v.max(0.0) };
+    let deadzone = if deadzone.is_finite() { deadzone.clamp(0.0, 0.5) } else { 0.08 };
+    let exponent = if exponent.is_finite() { exponent.clamp(0.2, 4.0) } else { 1.3 };
+    let t = ((v.abs() - deadzone).max(0.0) / (1.0 - deadzone)).clamp(0.0, 1.0);
+    v.signum() * t.powf(exponent)
+}
+
+fn smooth_vehicle_axis(from: f32, to: f32, speed: f32, dt: f32) -> f32 {
+    let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+    let rate = if speed.is_finite() { speed.clamp(0.0, 50.0) } else { 12.0 };
+    from + (to - from) * (1.0 - (-rate * dt).exp())
+}
+
+/// Move one position on the R/N/1..5 manual shifter track.
+fn manual_shift(current: crate::vehicle::TransmissionGear, direction: i32)
+    -> crate::vehicle::TransmissionGear {
+    use crate::vehicle::TransmissionGear;
+    let index = (current.display_index() + direction).clamp(-1, 5);
+    match index {
+        -1 => TransmissionGear::Reverse,
+         0 => TransmissionGear::Neutral,
+         1 => TransmissionGear::Forward1,
+         2 => TransmissionGear::Forward2,
+         3 => TransmissionGear::Forward3,
+         4 => TransmissionGear::Forward4,
+         _ => TransmissionGear::Forward5,
+    }
+}
+
 pub struct VehicleControllerStep;
 
 impl BgNodeDef for VehicleControllerStep {
@@ -1072,24 +1113,44 @@ impl BgNodeDef for VehicleControllerStep {
 
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let target = own_or(cx.self_id, cx.eval_in_entity(4));
-        let throttle = cx.eval_in_f32(1);
-        let brake = cx.eval_in_f32(2);
-        let steer = cx.eval_in_f32(3);
         let controls_enabled = cx.eval_in_bool(5);
-        let input = if controls_enabled {
+        // Old graphs keep connected ports; opt-in reads standard action/axis
+        // names from the same BgFrame used by keyboard and gamepad.
+        let use_actions = node.param_bool("input.use_actions", false);
+        let (throttle, brake, steer, handbrake) = if use_actions {
+            (
+                cx.frame.input.axis("vehicle_throttle"),
+                cx.frame.input.axis("vehicle_brake"),
+                cx.frame.input.axis("vehicle_steer"),
+                if cx.frame.input.action_down("vehicle_handbrake") { 1.0 } else { 0.0 },
+            )
+        } else {
+            (
+                cx.eval_in_f32(1),
+                cx.eval_in_f32(2),
+                cx.eval_in_f32(3),
+                cx.eval_in_f32(7),
+            )
+        };
+        let deadzone = node.param_f32("input.deadzone", 0.08);
+        let response = node.param_f32("input.response_curve", 1.3);
+        let smoothing = node.param_f32("input.smoothing", 12.0);
+        let wanted = if controls_enabled {
             VehicleInput {
-                throttle,
-                brake,
-                steer,
+                throttle: shape_vehicle_axis(throttle, deadzone, response, true),
+                brake: shape_vehicle_axis(brake, deadzone, response, false),
+                steer: shape_vehicle_axis(steer, deadzone, response, true),
             }
         } else {
             VehicleInput::default()
         };
+        let wanted_handbrake = if controls_enabled {
+            shape_vehicle_axis(handbrake, deadzone, response, false)
+        } else { 0.0 };
         let controller = controller_from_node(node);
         let visual_entities: [u64; 4] =
             std::array::from_fn(|i| cx.eval_in_entity(8 + i as u32));
         let visual_mounts = controller.wheels;
-        let handbrake = if controls_enabled { cx.eval_in_f32(7) } else { 0.0 };
         let selector_input = cx.eval_in_f32(6);
         let selector = if selector_input <= -0.5 {
             GearSelector::Reverse
@@ -1106,12 +1167,50 @@ impl BgNodeDef for VehicleControllerStep {
             let dynamics = cx
                 .rt
                 .local_entry(cx.node, VehicleWheelDynamics::default);
-            dynamics.selector = selector;
+            // Disabled driver controls release immediately; do not retain
+            // residual throttle after exiting a vehicle.
+            let smoothing = if controls_enabled { smoothing } else { 0.0 };
+            let filter = |old, new| if !controls_enabled || !use_actions {
+                new
+            } else {
+                smooth_vehicle_axis(old, new, smoothing, cx.frame.dt)
+            };
+            dynamics.input_filtered.throttle =
+                filter(dynamics.input_filtered.throttle, wanted.throttle);
+            dynamics.input_filtered.brake =
+                filter(dynamics.input_filtered.brake, wanted.brake);
+            dynamics.input_filtered.steer =
+                filter(dynamics.input_filtered.steer, wanted.steer);
+            dynamics.handbrake_filtered =
+                filter(dynamics.handbrake_filtered, wanted_handbrake);
+
+            // Rising edge from the held action, not frame-pressed, avoids
+            // applying one shift several times during multiple fixed steps.
+            let up = controls_enabled && use_actions
+                && cx.frame.input.action_down("vehicle_shift_up");
+            let down = controls_enabled && use_actions
+                && cx.frame.input.action_down("vehicle_shift_down");
+            let up_edge = up && !dynamics.shift_up_held;
+            let down_edge = down && !dynamics.shift_down_held;
+            dynamics.shift_up_held = up;
+            dynamics.shift_down_held = down;
+            if selector != GearSelector::Automatic || !use_actions || !controls_enabled {
+                dynamics.selector = selector;
+            } else if (up_edge ^ down_edge) {
+                if dynamics.selector != GearSelector::Manual {
+                    dynamics.requested_gear = dynamics.gear;
+                }
+                dynamics.selector = GearSelector::Manual;
+                dynamics.requested_gear = manual_shift(
+                    dynamics.requested_gear,
+                    if up_edge { 1 } else { -1 },
+                );
+            }
             controller.fixed_pre_step_with_controls(
                 cx.host,
                 target,
-                input,
-                handbrake,
+                dynamics.input_filtered,
+                dynamics.handbrake_filtered,
                 cx.frame.dt,
                 dynamics,
             )
@@ -1227,11 +1326,36 @@ mod tests {
     use crate::registry::BgNodeDef;
 
     #[test]
+    fn shaped_vehicle_inputs_preserve_analog_and_keyboard_endpoints() {
+        assert_eq!(shape_vehicle_axis(0.03, 0.1, 1.5, true), 0.0);
+        assert_eq!(shape_vehicle_axis(-0.02, 0.1, 1.5, true), 0.0);
+        assert_eq!(shape_vehicle_axis(1.0, 0.1, 1.5, true), 1.0);
+        assert_eq!(shape_vehicle_axis(-1.0, 0.1, 1.5, true), -1.0);
+        let analog = shape_vehicle_axis(0.7, 0.1, 1.5, true);
+        assert!(analog > 0.0 && analog < 1.0);
+        assert_eq!(shape_vehicle_axis(-0.7, 0.1, 1.5, false), 0.0);
+        let s = smooth_vehicle_axis(0.0, 1.0, 12.0, 1.0 / 60.0);
+        assert!(s > 0.0 && s < 1.0);
+        assert!(smooth_vehicle_axis(s, 1.0, 12.0, 1.0 / 60.0) > s);
+    }
+
+    #[test]
+    fn manual_gear_track_includes_reverse_neutral_and_five_forward_gears() {
+        use crate::vehicle::TransmissionGear as G;
+        assert_eq!(manual_shift(G::Reverse, 1), G::Neutral);
+        assert_eq!(manual_shift(G::Neutral, 1), G::Forward1);
+        assert_eq!(manual_shift(G::Forward1, 1), G::Forward2);
+        assert_eq!(manual_shift(G::Forward5, 1), G::Forward5);
+        assert_eq!(manual_shift(G::Forward1, -1), G::Neutral);
+        assert_eq!(manual_shift(G::Reverse, -1), G::Reverse);
+    }
+
+    #[test]
     fn vehicle_node_exposes_wheel_tire_steering_and_powertrain_parameters() {
         let def = VehicleControllerStep;
-        assert_eq!(def.params().len(), 4 * 10 + 10 + 23 + 5 + 16 + 10);
+        assert_eq!(def.params().len(), 4 * 10 + 10 + 23 + 5 + 16 + 10 + 4);
         assert_eq!(def.outputs().len(), 4 + 4 * 5 + 4 * 2 + 5 + 4 * 4 + 4 * 6 + 1 + 7);
-        assert_eq!(def.inputs().len(), 8);
+        assert_eq!(def.inputs().len(), 12);
         let node = def.default_node(9, [0.0, 0.0]);
         let config = controller_from_node(&node);
         assert!(config.wheels[0].steer && config.wheels[1].steer);
