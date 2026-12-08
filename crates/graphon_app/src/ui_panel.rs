@@ -160,6 +160,7 @@ pub struct PanelState {
     palette_favorites: std::collections::HashSet<KindTemplate>,
     palette_variant: String,
     palette_size: String,
+    palette_kind: KindTemplate,
     /// Ключи TTF из assets/fonts, читаются один раз на документ.
     font_options: Vec<String>,
     /// После смены texture/font/easing обновить runtime один раз после UI.
@@ -646,6 +647,7 @@ impl Default for PanelState {
             palette_favorites: std::collections::HashSet::new(),
             palette_variant: String::new(),
             palette_size: String::new(),
+            palette_kind: KindTemplate::Button,
             font_options: Vec::new(),
             resources_dirty: false,
             preview: false,
@@ -3552,7 +3554,54 @@ enum KindTemplate {
     Fragment,
 }
 
+/// Drag payload retains the selected preset at drag start (no mutable UI state
+/// is consulted on drop, so changing palette selection cannot alter a drag).
+#[derive(Clone, Debug)]
+struct PaletteDrag {
+    tpl: KindTemplate,
+    variant: Option<String>,
+    size: Option<String>,
+    sheet: String,
+}
+
 impl KindTemplate {
+    fn category(self) -> &'static str {
+        match self {
+            Self::Panel | Self::GlassPanel | Self::Container | Self::Clip |
+            Self::Scroll | Self::Fragment => "Containers",
+            Self::Text | Self::RichText | Self::Tooltip => "Text",
+            Self::Image | Self::NineSlice => "Media",
+            Self::Progress | Self::Slider | Self::ScrollBar => "Indicators",
+            _ => "Controls",
+        }
+    }
+
+    fn component_kind(self) -> Option<&'static str> {
+        match self {
+            Self::Panel => Some("panel"), Self::GlassPanel => Some("glass_panel"),
+            Self::Text => Some("text"), Self::RichText => Some("rich_text"),
+            Self::Button => Some("button"), Self::CheckBox => Some("checkbox"),
+            Self::Progress => Some("progress_bar"), Self::Slider => Some("slider"),
+            Self::Scroll => Some("scroll_view"), Self::ScrollBar => Some("scroll_bar"),
+            Self::Radio => Some("radio_button"), Self::Tabs => Some("tabs"),
+            Self::Input => Some("text_input"), Self::List => Some("dropdown"),
+            Self::Image => Some("image"), Self::NineSlice => Some("nine_slice"),
+            Self::Tooltip => Some("tooltip"),
+            _ => None,
+        }
+    }
+
+    /// Approximate default drop ghost size in design pixels.
+    fn ghost_size(self) -> [f32; 2] {
+        match self {
+            Self::Panel => [220.0, 120.0], Self::GlassPanel => [300.0, 180.0],
+            Self::Container | Self::Scroll | Self::Clip => [260.0, 180.0],
+            Self::Button | Self::List | Self::Input => [220.0, 52.0],
+            Self::Image | Self::NineSlice => [160.0, 120.0],
+            _ => [180.0, 48.0],
+        }
+    }
+
     /// Все шаблоны — порядок палитры (19 вариантов match add_element).
     const ALL: [KindTemplate; 20] = [
         KindTemplate::Panel,
