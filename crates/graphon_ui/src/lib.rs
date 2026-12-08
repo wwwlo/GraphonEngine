@@ -33,6 +33,7 @@ mod style_runtime;
 mod text;
 mod validation;
 mod view_model;
+mod virtual_list;
 
 pub use atlas::{Atlas, AtlasDelta, AtlasKey};
 pub use batch::{RenderBatch, RenderFrame, UiVertex};
@@ -64,3 +65,5 @@ pub use item_template::{
     resolve_item_field, UiCollectionLayout, UiItemDataContext, UiItemFieldBinding, UiItemPresenter,
     UiItemTemplate, UiItemTemplateLibrary, UiItemTemplateMount, UiNestedItemTemplate,
 };
+
+pub use virtual_list::{collection_extent, visible_items, UiVisibleRange};
