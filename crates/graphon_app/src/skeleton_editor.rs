@@ -55,6 +55,25 @@ pub struct MorphDraft {
     pub clip: usize,
     pub time: f32,
     pub weights: Vec<f32>,
+    /// Pre-edit mesh weights, restored when switching objects or clips.
+    pub original_weights: Vec<f32>,
+}
+
+/// Clearing a non-destructive edit draft must restore both the animated
+/// skeleton's controller and the actor's morph weights.
+pub fn clear_previews(world: &mut World, session: &mut EditorSession) {
+    if let Some(draft) = session.anim_editor.morph_draft.take() {
+        if let Some(actor) = world.instances.iter_mut()
+            .find(|actor| actor.id == draft.entity_id)
+        {
+            actor.instance.morph_weights = draft.original_weights;
+        }
+    }
+    session.anim_editor.pose_draft = None;
+    for animator in &mut world.animators {
+        animator.controller.pose_preview = None;
+    }
+    world.touch();
 }
 
 fn clip_edit(
@@ -387,15 +406,25 @@ fn morph_ui(
                 || d.weights.len() != names.len()
         });
         if reset {
+            if let Some(previous) = session.anim_editor.morph_draft.take() {
+                if let Some(actor) = world.instances.iter_mut()
+                    .find(|actor| actor.id == previous.entity_id)
+                {
+                    actor.instance.morph_weights = previous.original_weights;
+                }
+            }
             let mut weights = graphon_render::anim::clip_morphs_at(source, time);
             weights.resize(names.len(), 0.0);
             weights.truncate(names.len());
+            let original_weights = world.instances.get(obj)
+                .map(|actor| actor.instance.morph_weights.clone())
+                .unwrap_or_default();
             session.anim_editor.morph_draft = Some(MorphDraft {
-                entity_id, clip, time, weights,
+                entity_id, clip, time, weights, original_weights,
             });
         }
         if let Some(draft) = session.anim_editor.morph_draft.as_mut() {
-            let mut changed = reset;
+            let mut changed = false;
             egui::ScrollArea::vertical().id_salt(("morph_edit", obj))
                 .max_height(180.0).show(ui, |ui| {
                     for (name, weight) in names.iter().zip(&mut draft.weights) {
@@ -419,6 +448,11 @@ fn morph_ui(
                 match world.key_morph_weights(obj, clip, time, &weights) {
                     Ok(()) => {
                         clip_edit(session, world, mesh, clip, before);
+                        // Recorded weights now belong to the clip rather
+                        // than an uncommitted visual preview.
+                        if let Some(draft) = session.anim_editor.morph_draft.as_mut() {
+                            draft.original_weights = weights;
+                        }
                         session.add_toast(crate::toast::Kind::Success, "Морф-ключ записан");
                     }
                     Err(e) => session.add_toast(crate::toast::Kind::Error, format!("Морф: {e}")),
