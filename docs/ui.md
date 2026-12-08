@@ -548,6 +548,38 @@ world-канвас, полный геймпад-инпут.
 progress_bar.value, повторный тик кеш-стабилен, stop сбрасывает; round-trip
 bindings; страж — опоры «+ биндинг» снизу секции).
 
+## Динамический UI, очередь 2 — Typed ViewModel + Two-Way Binding (12-08)
+
+- `UiViewModelSchema` читает .guivm (`version: 1`, name и properties:
+  поле → `{type, default}`). Поддерживаются bool/int/float/string/color/vec2/vec3,
+  enum/entity_ref/object/list; observable collection-операции — следующая очередь.
+- `SceneCanvas.view_model` — необязательный rel-путь .guivm в .ges. Пустое
+  поле оставляет legacy-схему, формируемую по переменным Behavior.
+  ViewModel Registry индексируется по id носителя; id 0 — глобальный.
+- Версии на свойствах, журнал изменений (ограничен 1024) и подписки
+  по id: исчезновение ViewModel не оставляет удержанных callback.
+- `CanvasBinding` сохраняет старые `var/path`, дополнен необязательными
+  `mode: one_way|two_way|one_time`, `update_trigger:
+  on_commit|property_changed|on_focus_lost`. Старые файлы — one_way/on_commit.
+- На rebuild все property paths компилируются однократно. Изменения источника
+  применяются к каждому target независимо (устранено пропускание второго
+  target при одинаковом var). OneTime — первый удачный снимок.
+- TwoWay: Input от slider/text_input → property_changed; Change от завершения
+  ввода → on_commit; FocusLost от TextInput blur → on_focus_lost. Сначала
+  запись в типизированную Behavior-переменную, затем обновление ViewModel;
+  Input и FocusLost не публикуются как старые EV_UI_CHANGE.
+- Системные/стилевые значения и анимируемые поля не следует одновременно
+  привязывать к одному target: несовместимые пути и типы дают WARN.
+  ViewModel при Stop / структурной пересборке UI пересоздаётся.
+- Пример .ges:
+  ```yaml
+  canvas:
+    doc: {path: ui/settings.gui}
+    view_model: ui/viewmodels/settings.guivm
+    bindings:
+      - {var: volume, path: volume_slider.slider.value, mode: two_way, update_trigger: property_changed}
+  ```
+
 ## Этап 4 — волна 4.3: UI-анимация, ключи по свойствам (СДЕЛАН 11-17, закоммичено 50082a1)
 
 Анимации живут в `.gui` (UiDocument.animations, пусто не пишется):
