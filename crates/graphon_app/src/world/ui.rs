@@ -177,88 +177,137 @@ impl World {
             if session.has_styles() {
                 runtime.install_style_session(session);
             }
+            // Resolve every UI target at rebuild time instead of parsing paths
+            // on each tick. A source may bind to multiple different controls.
+            let mut specs = Vec::new();
+            let mut collect = |id: u64, canvas: &crate::scene::SceneCanvas| {
+                for binding in &canvas.bindings {
+                    specs.push(graphon_ui::UiBindingSpec {
+                        owner: id,
+                        source: binding.var.clone(),
+                        path: format!("#{id}/{}", binding.path),
+                        mode: binding.mode,
+                        trigger: binding.update_trigger,
+                    });
+                }
+            };
+            for object in &self.instances {
+                if let Some(canvas) = &object.canvas {
+                    collect(object.id, canvas);
+                }
+            }
+            for group in &self.groups {
+                if let Some(canvas) = &group.canvas {
+                    collect(group.id, canvas);
+                }
+            }
+            for camera in &self.cameras {
+                if let Some(canvas) = &camera.canvas {
+                    collect(camera.id, canvas);
+                }
+            }
+            for spec in specs {
+                if let Err(error) = runtime.install_binding(spec) {
+                    log::warn!("UI binding: {error}");
+                }
+            }
             load_doc_images(&mut runtime);
             load_doc_ease_curves(&mut runtime);
             *self.ui.borrow_mut() = Some(runtime);
         }
-        // Рантайм пересобран — кеш data-binding неактуален (свежая
-        // синхронизация следующим тиком; починенные пути оживут).
-        self.ui_binding_cache.clear();
     }
 
-    /// Data-binding (Этап 4, волна 4.2): переменные графов сущностей →
-    /// свойства элементов их канвасов. Вызывается в конце play_bg_tick —
-    /// после тиков графов, чтобы читать записанные ими переменные. Запись
-    /// идёт только при изменении значения (кеш); ошибки пути — WARN с
-    /// кешированием (не спамит каждый кадр; чистится в rebuild_ui).
+    /// Sync Behavior-owned state into typed UI ViewModels. The bindings
+    /// themselves are compiled on rebuild; revisions guard individual targets.
     pub(crate) fn sync_ui_bindings(&mut self) {
         if self.ui.borrow().is_none() {
             return;
         }
-        // Канвасы пишутся в мега-рантайм с префиксом `#<id>/`.
-        let mut canvases: Vec<(u64, Vec<(String, String)>)> = Vec::new();
-        let mut collect = |id: u64,
-                           c: &crate::scene::SceneCanvas,
-                           out: &mut Vec<(u64, Vec<(String, String)>)>| {
-            if !c.bindings.is_empty() {
-                out.push((
-                    id,
-                    c.bindings
-                        .iter()
-                        .map(|b| (b.var.clone(), b.path.clone()))
-                        .collect(),
-                ));
+        let mut sources = std::collections::BTreeSet::new();
+        let mut collect = |id: u64, canvas: &crate::scene::SceneCanvas| {
+            for binding in &canvas.bindings {
+                sources.insert((id, binding.var.clone()));
             }
         };
-        for o in &self.instances {
-            if let Some(c) = &o.canvas {
-                collect(o.id, c, &mut canvases);
+        for object in &self.instances {
+            if let Some(canvas) = &object.canvas {
+                collect(object.id, canvas);
             }
         }
-        for g in &self.groups {
-            if let Some(c) = &g.canvas {
-                collect(g.id, c, &mut canvases);
+        for group in &self.groups {
+            if let Some(canvas) = &group.canvas {
+                collect(group.id, canvas);
             }
         }
-        for c in &self.cameras {
-            if let Some(k) = &c.canvas {
-                collect(c.id, k, &mut canvases);
+        for camera in &self.cameras {
+            if let Some(canvas) = &camera.canvas {
+                collect(camera.id, canvas);
             }
         }
-        for (id, binds) in canvases {
-            for (var, path) in binds {
-                let Some(value) = self.bg_var(id, &var) else {
-                    continue; // нет графа/переменной — свойство не трогаем
-                };
-                let key = (id, var.clone());
-                if self.ui_binding_cache.get(&key) == Some(&value) {
+        for (owner, name) in sources {
+            let Some(value) = self.bg_var(owner, &name) else { continue; };
+            let value = match value {
+                crate::behavior_graph::BgValue::F32(v) => graphon_ui::UiVmValue::Float(v),
+                crate::behavior_graph::BgValue::Str(v) => graphon_ui::UiVmValue::String(v),
+                crate::behavior_graph::BgValue::Bool(v) => graphon_ui::UiVmValue::Bool(v),
+                crate::behavior_graph::BgValue::Vec3(v) => graphon_ui::UiVmValue::Vec3(v),
+                _ => continue,
+            };
+            if let Some(ui) = self.ui.borrow_mut().as_mut() {
+                if let Err(error) = ui.view_models_mut().ingest(owner, &name, value) {
+                    log::warn!("ViewModel #{owner}.{name}: {error}");
+                }
+            }
+        }
+        if let Some(ui) = self.ui.borrow_mut().as_mut() {
+            for error in ui.sync_view_model_bindings() {
+                log::warn!("UI binding: {error}");
+            }
+        }
+    }
+
+    /// The UI has changed: write to the authoritative Behavior variable
+    /// before allowing the ViewModel revision to advance.
+    pub(crate) fn apply_ui_binding_event(&mut self, event: &graphon_ui::UiEvent) {
+        let writes = self.ui.borrow().as_ref()
+            .map(|ui| ui.binding_writes_for_event(event))
+            .unwrap_or_default();
+        for write in writes {
+            let write = match write {
+                Ok(write) => write,
+                Err(error) => {
+                    log::warn!("UI two-way binding: {error}");
                     continue;
                 }
-                let full = format!("#{id}/{path}");
-                let converted = match &value {
-                    crate::behavior_graph::BgValue::F32(v) => graphon_ui::UiValue::F32(*v),
-                    crate::behavior_graph::BgValue::Str(v) => graphon_ui::UiValue::Str(v.clone()),
-                    crate::behavior_graph::BgValue::Bool(v) => graphon_ui::UiValue::Bool(*v),
-                    crate::behavior_graph::BgValue::Vec3(v) => {
-                        graphon_ui::UiValue::Color([v[0], v[1], v[2], 1.0])
+            };
+            let Some(current) = self.bg_var(write.owner, &write.source) else {
+                log::warn!("UI binding #{}.{}: Behavior variable not found", write.owner, write.source);
+                continue;
+            };
+            let converted = match (&current, &write.value) {
+                (crate::behavior_graph::BgValue::F32(_), graphon_ui::UiVmValue::Float(v)) =>
+                    Some(crate::behavior_graph::BgValue::F32(*v)),
+                (crate::behavior_graph::BgValue::Str(_), graphon_ui::UiVmValue::String(v)) =>
+                    Some(crate::behavior_graph::BgValue::Str(v.clone())),
+                (crate::behavior_graph::BgValue::Bool(_), graphon_ui::UiVmValue::Bool(v)) =>
+                    Some(crate::behavior_graph::BgValue::Bool(*v)),
+                (crate::behavior_graph::BgValue::Vec3(_), graphon_ui::UiVmValue::Vec3(v)) =>
+                    Some(crate::behavior_graph::BgValue::Vec3(*v)),
+                _ => None,
+            };
+            let Some(converted) = converted else {
+                log::warn!("UI binding #{}.{}: incompatible widget and Behavior types", write.owner, write.source);
+                continue;
+            };
+            if current == converted {
+                continue;
+            }
+            if self.bg_set_var(write.owner, &write.source, converted) {
+                if let Some(ui) = self.ui.borrow_mut().as_mut() {
+                    if let Err(error) = ui.view_models_mut().ingest(write.owner, &write.source, write.value) {
+                        log::warn!("ViewModel write: {error}");
                     }
-                    other => {
-                        log::warn!("биндинг UI «{var}»→«{path}» (канвас #{id}): тип {other:?} не поддержан");
-                        self.ui_binding_cache.insert(key, value);
-                        continue;
-                    }
-                };
-                let mut ui = self.ui.borrow_mut();
-                let written = match ui.as_mut() {
-                    Some(rt) => rt.set_property(&full, converted).is_ok(),
-                    None => return,
-                };
-                if !written {
-                    log::warn!(
-                        "биндинг UI «{var}»→«{path}» (канвас #{id}): элемент/поле не найдены"
-                    );
                 }
-                self.ui_binding_cache.insert(key, value);
             }
         }
     }
