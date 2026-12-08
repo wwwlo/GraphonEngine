@@ -202,10 +202,11 @@ fn orbit_delta(
         stick("vehicle_camera_orbit_y"),
     );
     let delta = mouse + axes * (axis_speed * dt);
-    delta * Vec2::new(
-        if invert_x { -1.0 } else { 1.0 },
-        if invert_y { -1.0 } else { 1.0 },
-    )
+    delta
+        * Vec2::new(
+            if invert_x { -1.0 } else { 1.0 },
+            if invert_y { -1.0 } else { 1.0 },
+        )
 }
 
 fn param(node: &BgNode, name: &str, fallback: f32, min: f32, max: f32) -> f32 {
@@ -517,7 +518,10 @@ mod tests {
             look: (10.0, -5.0),
             axis: 0.0,
         };
-        assert_eq!(single, 2.0 * orbit_delta(&half, 1.0 / 60.0, 2.0, 0.01, false, false));
+        assert_eq!(
+            single,
+            2.0 * orbit_delta(&half, 1.0 / 60.0, 2.0, 0.01, false, false)
+        );
         assert!(single.x > 0.0 && single.y > 0.0);
         let stick = Input {
             look: (f32::NAN, f32::INFINITY),
