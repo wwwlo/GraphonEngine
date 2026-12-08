@@ -468,6 +468,18 @@ pub(crate) fn blend_pose(anim: &mut [LocalTransform], phys: &[LocalTransform], w
     }
 }
 
+/// Position of the simulated root joint in world space. Used to move
+/// the animation actor to the fallen body before transitioning to get-up.
+pub(crate) fn simulated_root_position(
+    rd: &Ragdoll,
+    phys: &ReplayWorld,
+) -> Option<(usize, Vec3)> {
+    let root = rd.parents.iter().position(|parent| *parent < 0)?;
+    let body = rd.body_of.get(root).copied().flatten()?;
+    let pose = phys.body_transform(body)? * rd.body_to_bone[root];
+    Some((root, pos(pose)))
+}
+
 /// Pose-match при активации: телепорт тел куклы из бинд-позы в текущую
 /// анимационную позу костей (тела kinematic — ждут в бинде с start_play,
 /// иначе переход шёл бы из анимации в бинд, «выпрямление»). Вызывать ДО
