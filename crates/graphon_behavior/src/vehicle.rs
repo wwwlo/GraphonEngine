@@ -532,6 +532,74 @@ pub enum DifferentialMode {
     #[default]
     Open,
     LimitedSlip,
+    /// Both driven rotors on an axle share angular velocity.
+    Locked,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrivetrainCommand {
+    ToggleAwd,
+    ToggleDiffLock,
+    ToggleParkingBrake,
+    Automatic,
+    SelectGear(TransmissionGear),
+}
+
+/// Per-controller overrides; the authored asset is never mutated.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DrivetrainControls {
+    awd_override: Option<bool>,
+    lock_override: Option<bool>,
+    pub parking_brake: bool,
+}
+
+impl DrivetrainControls {
+    pub fn awd_available(config: &VehicleController) -> bool {
+        config.drivetrain.drive_layout == DriveLayout::Awd
+            && config.drivetrain.awd_front_split > 0.0
+            && config.drivetrain.awd_front_split < 1.0
+            && config.wheels[..2].iter().any(|w| w.valid() && w.driven)
+            && config.wheels[2..].iter().any(|w| w.valid() && w.driven)
+    }
+
+    pub fn effective(self, mut config: VehicleController) -> VehicleController {
+        if Self::awd_available(&config) && self.awd_override == Some(false) {
+            config.drivetrain.drive_layout = DriveLayout::Rwd;
+        }
+        match self.lock_override {
+            Some(true) => config.drivetrain.differential = DifferentialMode::Locked,
+            Some(false) if config.drivetrain.differential == DifferentialMode::Locked => {
+                config.drivetrain.differential = DifferentialMode::Open;
+            }
+            _ => {}
+        }
+        config
+    }
+
+    pub fn apply(
+        &mut self,
+        command: DrivetrainCommand,
+        config: &VehicleController,
+        dynamics: &mut VehicleWheelDynamics,
+    ) {
+        match command {
+            DrivetrainCommand::ToggleAwd if Self::awd_available(config) => {
+                self.awd_override = Some(!self.awd_override.unwrap_or(true));
+            }
+            DrivetrainCommand::ToggleAwd => {}
+            DrivetrainCommand::ToggleDiffLock => {
+                let locked =
+                    self.effective(*config).drivetrain.differential == DifferentialMode::Locked;
+                self.lock_override = Some(!locked);
+            }
+            DrivetrainCommand::ToggleParkingBrake => self.parking_brake = !self.parking_brake,
+            DrivetrainCommand::Automatic => dynamics.selector = GearSelector::Automatic,
+            DrivetrainCommand::SelectGear(gear) => {
+                dynamics.selector = GearSelector::Manual;
+                dynamics.requested_gear = gear;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -656,6 +724,13 @@ impl Drivetrain {
             });
             tire.friction_limit(wheel.normal_load, friction) * configs[i].radius
         };
+        if self.differential == DifferentialMode::Locked {
+            // A spool has no weak-wheel or LSD torque cap. Actual contact
+            // traction is limited by the tires and shared rotor constraint.
+            result[left] = requested * 0.5;
+            result[right] = requested * 0.5;
+            return;
+        }
         let mut caps = [capacity(left), capacity(right)];
         if self.differential == DifferentialMode::LimitedSlip {
             // A persistently over-spinning wheel should not be preferred merely
@@ -1665,6 +1740,18 @@ impl VehicleController {
                 .esc_torques(state, steering_angle, &self.wheels, self.brakes)
         };
         let corner_mass = state.body.mass / WHEEL_COUNT as f32;
+        let locked = self.drivetrain.differential == DifferentialMode::Locked;
+        if locked {
+            for [left, right] in [[0, 1], [2, 3]] {
+                if driven[left] && driven[right] && dynamics.initialized[left] && dynamics.initialized[right] {
+                    let a = self.tire_model.inertia(corner_mass, self.wheels[left].radius);
+                    let b = self.tire_model.inertia(corner_mass, self.wheels[right].radius);
+                    let common = (a * dynamics.angular_speeds[left] + b * dynamics.angular_speeds[right]) / (a + b);
+                    dynamics.angular_speeds[left] = common;
+                    dynamics.angular_speeds[right] = common;
+                }
+            }
+        }
         let lateral_stop_speed = self.tire_model.reference_speed.max(0.05);
         let lateral_stop = state.speed < lateral_stop_speed;
         let inverse_inertia = lateral_stop
@@ -1936,6 +2023,33 @@ impl VehicleController {
             wheel.rotation_angle = dynamics.integrate_spin(index, omega_next, dt);
             wheel.angular_speed = omega_next;
             wheel.angular_velocity = omega_next;
+        }
+
+        if locked {
+            // Discrete rigid axle projection conserves angular momentum of
+            // the integrated rotors, including an airborne wheel.
+            for [left, right] in [[0, 1], [2, 3]] {
+                if !driven[left] || !driven[right] {
+                    continue;
+                }
+                let a = self.tire_model.inertia(corner_mass, self.wheels[left].radius);
+                let b = self.tire_model.inertia(corner_mass, self.wheels[right].radius);
+                let common = (a * dynamics.angular_speeds[left] + b * dynamics.angular_speeds[right]) / (a + b);
+                for index in [left, right] {
+                    let correction = (common - dynamics.angular_speeds[index]) * dt;
+                    dynamics.angular_speeds[index] = common;
+                    dynamics.rotation_angles[index] = (dynamics.rotation_angles[index] + correction).rem_euclid(std::f32::consts::TAU);
+                    let wheel = &mut wheels[index];
+                    wheel.angular_speed = common;
+                    wheel.angular_velocity = common;
+                    wheel.rotation_angle = dynamics.rotation_angles[index];
+                    dynamics.slip_ratios[index] = if wheel.load_bearing {
+                        self.tire_model.slip_ratio(common, self.wheels[index].radius, wheel.longitudinal_speed)
+                    } else {
+                        0.0
+                    };
+                }
+            }
         }
 
         // Drag is quadratic in the local air-relative speed; use velocity
@@ -3295,6 +3409,28 @@ mod tests {
         assert!(reverse[2] < 0.0 && reverse[3] < 0.0);
         assert!((reverse[2] + lsd[2]).abs() < 1e-5);
         assert!((reverse[3] + lsd[3]).abs() < 1e-5);
+    }
+
+    #[test]
+    fn drivetrain_controls_keep_authored_configuration_and_independent_state() {
+        let config = VehicleController::default();
+        let mut controls = DrivetrainControls::default();
+        let mut dynamics = VehicleWheelDynamics::default();
+        controls.apply(DrivetrainCommand::ToggleAwd, &config, &mut dynamics);
+        assert_eq!(controls.effective(config).drivetrain.drive_layout, DriveLayout::Rwd);
+        controls.apply(DrivetrainCommand::ToggleAwd, &config, &mut dynamics);
+        assert_eq!(controls.effective(config).drivetrain.drive_layout, DriveLayout::Awd);
+        controls.apply(DrivetrainCommand::ToggleDiffLock, &config, &mut dynamics);
+        controls.apply(DrivetrainCommand::ToggleParkingBrake, &config, &mut dynamics);
+        controls.apply(DrivetrainCommand::SelectGear(TransmissionGear::Neutral), &config, &mut dynamics);
+        assert!(controls.parking_brake);
+        assert_eq!(dynamics.requested_gear, TransmissionGear::Neutral);
+        assert_eq!(dynamics.selector, GearSelector::Manual);
+        assert_eq!(config.drivetrain.differential, DifferentialMode::Open);
+        assert_eq!(controls.effective(config).drivetrain.differential, DifferentialMode::Locked);
+        controls.apply(DrivetrainCommand::ToggleDiffLock, &config, &mut dynamics);
+        assert_eq!(controls.effective(config).drivetrain.differential, DifferentialMode::Open);
+        assert!(!DrivetrainControls::default().parking_brake);
     }
 
     #[test]

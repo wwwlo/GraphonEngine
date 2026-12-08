@@ -1163,6 +1163,14 @@ pub trait BgHost {
     /// Play session. Hosts without debug UI can ignore it.
     fn vehicle_report(&mut self, _report: crate::vehicle_debug::VehicleTelemetry) {}
 
+    /// Drain UI commands at the next physical step.
+    fn vehicle_take_drivetrain_commands(
+        &mut self,
+        _chassis: u64,
+    ) -> Vec<crate::vehicle::DrivetrainCommand> {
+        Vec::new()
+    }
+
     /// Resolve a project-relative .gevc asset. Hosts may reject invalid paths.
     /// The caller caches and parses the result only once per Behavior instance.
     fn vehicle_config_source(&self, _relative: &str) -> Option<String> {
