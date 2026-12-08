@@ -3389,7 +3389,11 @@ impl World {
                 .map(|rt| rt.take_events())
                 .unwrap_or_default();
             for ev in ui_events {
+                // Commit widget input before Behavior runs this frame. Input and
+                // FocusLost are binding-only signals; legacy EV_UI_* stay stable.
+                self.apply_ui_binding_event(&ev);
                 let name = match ev.kind {
+                    graphon_ui::UiEventKind::Input | graphon_ui::UiEventKind::FocusLost => continue,
                     graphon_ui::UiEventKind::Click => graphon_behavior::EV_UI_CLICK,
                     graphon_ui::UiEventKind::Hover => graphon_behavior::EV_UI_HOVER,
                     // Событие оси анимации (Этап 4.6): path — имя события.
