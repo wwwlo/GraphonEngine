@@ -1184,7 +1184,7 @@ nodes:
     friction: 0.90
     vehicle_surface: asphalt
 - id: 300
-  name: 'Спорткупе — RWD/AWD, высокий момент'
+  name: 'Спорткупе — AWD, высокий момент'
   kind: mesh
   transform:
     pos: [-24.000, 1.050, 44.000]
