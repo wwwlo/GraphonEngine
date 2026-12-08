@@ -263,8 +263,8 @@ pub fn prepare_contacts(
         let mut points = Vec::with_capacity(m.points.len());
         for p in m.points.iter() {
             let mid = (p.point1 + p.point2) * 0.5;
-            let r_a = mid - a.position;
-            let r_b = mid - b.position;
+            let r_a = mid - a.center_of_mass_world();
+            let r_b = mid - b.center_of_mass_world();
             let n = p.normal.normalize_or_zero();
             let up = if n.abs().y < 0.9 { Vec3::Y } else { Vec3::X };
             let t1 = n.cross(up).normalize_or_zero();
@@ -405,11 +405,14 @@ fn correct_position(body: &mut Body, lin: Vec3, r: Vec3) {
     if body.motion_type != MotionType::Dynamic {
         return;
     }
-    body.position += lin * body.inverse_mass;
+    // Positional corrections translate the COM; shape origin follows the
+    // rotated local COM offset, so resolving collision does not create drift.
+    let com = body.center_of_mass_world() + lin * body.inverse_mass;
     let domega = body.inverse_inertia_world * r.cross(lin);
     body.rotation = (Quat::from_xyzw(domega.x, domega.y, domega.z, 0.0) * body.rotation
         + body.rotation)
         .normalize();
+    body.position = com - body.rotation * body.center_of_mass_offset;
 }
 
 /// Разложение относительной ротации `q_delta` (в локале тела A) на
