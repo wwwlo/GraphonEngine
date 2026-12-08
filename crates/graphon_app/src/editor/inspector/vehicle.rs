@@ -516,6 +516,8 @@ mod tests {
         cfg.check_wheel_geometry(wheel_positions(&cfg).unwrap()).unwrap();
         assert!((cfg.front_track - 1.55).abs() < 0.0001);
         assert!(validated_yaml(&cfg).unwrap().contains("wheelbase"));
+        cfg.parameters.insert("engine.redline_rpm".into(), BgParamValue::F32(800.0));
+        assert!(validated_yaml(&cfg).is_err(), "invalid RPM order must block saving");
         assert!(vehicle_asset_path("../private.gevc").is_none());
     }
 }
