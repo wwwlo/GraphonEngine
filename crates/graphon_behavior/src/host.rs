@@ -1102,6 +1102,10 @@ pub trait BgHost {
 
     // ─── Физика/эффекты ──────────────────────────────────────────────────
 
+    /// One immutable fixed-step report per chassis, scoped to the current
+    /// Play session. Hosts without debug UI can ignore it.
+    fn vehicle_report(&mut self, _report: crate::vehicle_debug::VehicleTelemetry) {}
+
     /// Resolve a project-relative .gevc asset. Hosts may reject invalid paths.
     /// The caller caches and parses the result only once per Behavior instance.
     fn vehicle_config_source(&self, _relative: &str) -> Option<String> {
