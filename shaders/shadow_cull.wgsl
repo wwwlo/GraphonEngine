@@ -27,16 +27,13 @@
 
 @group(0) @binding(0) var<storage, read> instances: array<Object>;
 @group(0) @binding(1) var<storage, read_write> shadow_cull: array<atomic<u32>>;
-@group(0) @binding(2) var<uniform> volume_vps: array<mat4x4f, 40u>;
+// Six normalized Gribb-Hartmann planes per volume. Computed on CPU once,
+// not reconstructed for each (instance, cascade/point face) combination.
+@group(0) @binding(2) var<uniform> shadow_planes: array<vec4f, 240u>;
 
 const MAX_VOLUMES: u32 = 40u;
 const ARGS_STRIDE: u32 = 8u;
 const LIST_ALIGN: u32 = 64u; // 256 Б — шаг динамических offset'ов
-
-// Строки матрицы (WGSL-матрицы колоночно-мажорные) для Gribb-Hartmann.
-fn row(m: mat4x4f, r: i32) -> vec4f {
-    return vec4f(m[0][r], m[1][r], m[2][r], m[3][r]);
-}
 
 @compute @workgroup_size(64)
 fn cs_shadow_cull(@builtin(global_invocation_id) gid: vec3u) {
@@ -91,20 +88,10 @@ fn cs_shadow_cull(@builtin(global_invocation_id) gid: vec3u) {
     let list_base = (args_base + MAX_VOLUMES * total * ARGS_STRIDE + LIST_ALIGN - 1u)
         & ~(LIST_ALIGN - 1u);
     for (var v = 0u; v < volumes; v++) {
-        let m = volume_vps[v];
-        // 6 плоскостей фрустума объёма (Gribb-Hartmann), порядок: L R B T N F.
-        var planes: array<vec4f, 6>;
-        planes[0] = row(m, 3) + row(m, 0);
-        planes[1] = row(m, 3) - row(m, 0);
-        planes[2] = row(m, 3) + row(m, 1);
-        planes[3] = row(m, 3) - row(m, 1);
-        planes[4] = row(m, 3) + row(m, 2);
-        planes[5] = row(m, 3) - row(m, 2);
         var outside = false;
-        for (var p = 0; p < 6; p++) {
-            // Orthographic cascade matrices do not have unit-length rows.
-            // Account for their scale, as in the main-camera GPU culler.
-            if (dot(planes[p].xyz, center) + planes[p].w < -radius * length(planes[p].xyz)) {
+        for (var p = 0u; p < 6u; p++) {
+            let plane = shadow_planes[v * 6u + p];
+            if (dot(plane.xyz, center) + plane.w < -radius) {
                 outside = true;
                 break;
             }
