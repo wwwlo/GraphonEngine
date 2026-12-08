@@ -120,7 +120,26 @@ fn raster_quad(
             let s = sample_bilinear(atlas, atlas_size, uu, vv);
             let tint = v00.color;
             // MSDF-плашка: поля → median, rgb из тинта (паритет fs_ui).
-            let (src_rgb, a) = if v00.extra[0] > 0.5 {
+            let (src_rgb, a) = if v00.extra[0] > 1.5 {
+                // CPU raster fallback: no 3D framebuffer to blur. Show a
+                // neutral tinted preview with the exact analytic round mask.
+                let w = qw.max(1.0);
+                let h = qh.max(1.0);
+                let radius = v00.effect[0].clamp(0.0, w.min(h) * 0.5);
+                let qx = (px as f32 + 0.5 - x0f - w * 0.5).abs() - (w * 0.5 - radius);
+                let qy = (py as f32 + 0.5 - y0f - h * 0.5).abs() - (h * 0.5 - radius);
+                let dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
+                let coverage = (0.5 - dist).clamp(0.0, 1.0);
+                let inner = (0.5 - dist - v00.effect[2].clamp(0.0, 8.0)).clamp(0.0, 1.0);
+                let border = (coverage - inner) * v00.effect[3].clamp(0.0, 1.0);
+                let mix = tint[3].clamp(0.0, 1.0);
+                let background = [0.35_f32, 0.43, 0.52];
+                let rgb = std::array::from_fn(|i| {
+                    let c = background[i] * (1.0 - mix) + tint[i].clamp(0.0, 1.0) * mix;
+                    c * (1.0 - border) + border
+                });
+                (rgb, coverage)
+            } else if v00.extra[0] > 0.5 {
                 let m = median3(s[0] as f32, s[1] as f32, s[2] as f32) / 255.0;
                 let a = ((m - 0.5) * v00.extra[1] + 0.5).clamp(0.0, 1.0) * tint[3];
                 ([tint[0], tint[1], tint[2]], a)

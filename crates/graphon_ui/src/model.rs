@@ -681,6 +681,7 @@ pub enum Component {
     /// размеры в мировых единицах).
     Canvas(Canvas),
     Panel(Panel),
+    GlassPanel(GlassPanel),
     Text(Text),
     Button(Button),
     CheckBox(CheckBox),
@@ -742,6 +743,7 @@ impl serde::Serialize for Component {
         let (name, value) = match self {
             Component::Canvas(c) => ("canvas", serde_yaml_ng::to_value(c)),
             Component::Panel(c) => ("panel", serde_yaml_ng::to_value(c)),
+            Component::GlassPanel(c) => ("glass_panel", serde_yaml_ng::to_value(c)),
             Component::Text(c) => ("text", serde_yaml_ng::to_value(c)),
             Component::Button(c) => ("button", serde_yaml_ng::to_value(c)),
             Component::CheckBox(c) => ("checkbox", serde_yaml_ng::to_value(c)),
@@ -789,6 +791,9 @@ impl<'de> serde::Deserialize<'de> for Component {
                 let c = match name.as_str() {
                     "canvas" => Component::Canvas(from_value(&value).map_err(A::Error::custom)?),
                     "panel" => Component::Panel(from_value(&value).map_err(A::Error::custom)?),
+                    "glass_panel" => {
+                        Component::GlassPanel(from_value(&value).map_err(A::Error::custom)?)
+                    }
                     "text" => Component::Text(from_value(&value).map_err(A::Error::custom)?),
                     "button" => Component::Button(from_value(&value).map_err(A::Error::custom)?),
                     "checkbox" => {
@@ -869,6 +874,34 @@ impl Default for Panel {
         Self {
             color: default_panel_color(),
             corner_radius: 0.0,
+        }
+    }
+}
+
+/// Сцено-зависимое матовое стекло в игровом UI.
+/// Альфа tint задаёт долю тонировки, НЕ прозрачность итоговой подложки:
+/// UI-шейдер заменяет sharp scene на размытую сцену внутри маски.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlassPanel {
+    pub tint: [f32; 4],
+    /// Радиус размытия в пикселях экрана (0..32).
+    pub blur_radius: f32,
+    /// Смещение пробы фона в пикселях (0..8).
+    pub refraction_strength: f32,
+    pub corner_radius: f32,
+    pub border_width: f32,
+    pub border_opacity: f32,
+}
+impl Default for GlassPanel {
+    fn default() -> Self {
+        Self {
+            tint: [0.85, 0.93, 1.0, 0.22],
+            blur_radius: 12.0,
+            refraction_strength: 0.5,
+            corner_radius: 18.0,
+            border_width: 1.0,
+            border_opacity: 0.4,
         }
     }
 }

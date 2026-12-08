@@ -2012,6 +2012,17 @@ fn track_candidates(rt: &graphon_ui::UiRuntime, elem: &str) -> Vec<(&'static str
     };
     for c in &rt.doc().elements[idx].components {
         let (comp, fields): (&str, &[(&str, &str)]) = match c {
+            graphon_ui::Component::GlassPanel(_) => (
+                "glass_panel",
+                &[
+                    ("tint", "Тонировка стекла"),
+                    ("blur_radius", "Радиус размытия"),
+                    ("refraction_strength", "Преломление"),
+                    ("corner_radius", "Скругление стекла"),
+                    ("border_width", "Ширина кромки"),
+                    ("border_opacity", "Яркость кромки"),
+                ],
+            ),
             graphon_ui::Component::Panel(_) => (
                 "panel",
                 &[
@@ -3472,6 +3483,7 @@ fn tree_node(
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum KindTemplate {
     Panel,
+    GlassPanel,
     Text,
     Button,
     Progress,
@@ -3494,8 +3506,9 @@ enum KindTemplate {
 
 impl KindTemplate {
     /// Все шаблоны — порядок палитры (19 вариантов match add_element).
-    const ALL: [KindTemplate; 19] = [
+    const ALL: [KindTemplate; 20] = [
         KindTemplate::Panel,
+        KindTemplate::GlassPanel,
         KindTemplate::Text,
         KindTemplate::Button,
         KindTemplate::CheckBox,
@@ -3520,6 +3533,7 @@ impl KindTemplate {
     fn label(self) -> &'static str {
         match self {
             KindTemplate::Panel => "Панель",
+            KindTemplate::GlassPanel => "Стекло",
             KindTemplate::Text => "Текст",
             KindTemplate::Button => "Кнопка",
             KindTemplate::Progress => "Прогресс",
@@ -3772,6 +3786,13 @@ fn add_element(
             "panel",
             [0.0, 0.0, 220.0, 120.0],
             vec![graphon_ui::Component::Panel(graphon_ui::Panel::default())],
+        ),
+        KindTemplate::GlassPanel => (
+            "glass",
+            [0.0, 0.0, 300.0, 180.0],
+            vec![graphon_ui::Component::GlassPanel(
+                graphon_ui::GlassPanel::default(),
+            )],
         ),
         KindTemplate::Text => (
             "text",
@@ -5682,6 +5703,7 @@ fn comp_title(c: &graphon_ui::Component) -> &'static str {
     match c {
         graphon_ui::Component::Canvas(_) => "Canvas",
         graphon_ui::Component::Panel(_) => "Panel",
+        graphon_ui::Component::GlassPanel(_) => "GlassPanel",
         graphon_ui::Component::Text(_) => "Text",
         graphon_ui::Component::Button(_) => "Button",
         graphon_ui::Component::CheckBox(_) => "CheckBox",
@@ -5713,6 +5735,12 @@ fn addable_components(
         out.push((
             "Panel",
             graphon_ui::Component::Panel(graphon_ui::Panel::default()),
+        ));
+    }
+    if !has(|c| matches!(c, graphon_ui::Component::GlassPanel(_))) {
+        out.push((
+            "GlassPanel",
+            graphon_ui::Component::GlassPanel(graphon_ui::GlassPanel::default()),
         ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::Text(_))) {
@@ -5844,6 +5872,27 @@ fn component_editor(
         return false;
     };
     match comp {
+        graphon_ui::Component::GlassPanel(p) => {
+            ui.label("GlassPanel — динамический фон сцены");
+            ui.horizontal(|ui| {
+                ui.label("Тонировка");
+                changed |= ui_color_edit(ui, themes, &mut p.tint);
+            });
+            for (name, value, max) in [
+                ("Размытие", &mut p.blur_radius, 32.0),
+                ("Преломление", &mut p.refraction_strength, 8.0),
+                ("Скругление", &mut p.corner_radius, 500.0),
+                ("Кромка", &mut p.border_width, 8.0),
+                ("Яркость кромки", &mut p.border_opacity, 1.0),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(name);
+                    changed |= ui
+                        .add(egui::DragValue::new(value).speed(0.2).range(0.0..=max))
+                        .changed();
+                });
+            }
+        }
         graphon_ui::Component::Panel(p) => {
             ui.horizontal(|ui| {
                 ui.label("Цвет");

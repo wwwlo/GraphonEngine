@@ -34,6 +34,7 @@ pub struct UiDesignerBaker {
     view: Option<TextureView>,
     capacity: [u32; 2],
     atlas_tex: Texture,
+    preview_scene: Texture,
     vb: Buffer,
     ib: Buffer,
     upload_belt: wgpu::util::StagingBelt,
@@ -60,6 +61,22 @@ impl UiDesignerBaker {
             view_formats: &[],
         });
         let atlas_view = atlas_tex.create_view(&Default::default());
+        // Neutral fallback when no actual 3D scene is available in designer.
+        let preview_scene = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ui designer glass preview"),
+            size: Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let preview_view = preview_scene.create_view(&Default::default());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ui designer atlas"),
             mag_filter: FilterMode::Linear,
@@ -86,6 +103,16 @@ impl UiDesignerBaker {
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                         count: None,
                     },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
                 ],
             });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -99,6 +126,10 @@ impl UiDesignerBaker {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&preview_view),
                 },
             ],
         });
@@ -122,7 +153,7 @@ impl UiDesignerBaker {
                 entry_point: Some("vs_ui"),
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 40,
+                    array_stride: 56,
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &[
                         wgpu::VertexAttribute {
@@ -145,6 +176,11 @@ impl UiDesignerBaker {
                             offset: 32,
                             shader_location: 3,
                             format: wgpu::VertexFormat::Float32x2,
+                        },
+                        wgpu::VertexAttribute {
+                            offset: 40,
+                            shader_location: 4,
+                            format: wgpu::VertexFormat::Float32x4,
                         },
                     ],
                 })],
@@ -178,7 +214,7 @@ impl UiDesignerBaker {
         });
         let vb = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ui designer vb"),
-            size: (VERT_CAP * 40) as u64,
+            size: (VERT_CAP * 56) as u64,
             usage: wgpu::BufferUsages::VERTEX
                 | wgpu::BufferUsages::COPY_DST
                 | wgpu::BufferUsages::COPY_SRC,
@@ -197,6 +233,7 @@ impl UiDesignerBaker {
             view: None,
             capacity: [0, 0],
             atlas_tex,
+            preview_scene,
             vb,
             ib,
             upload_belt: wgpu::util::StagingBelt::new(
@@ -285,6 +322,27 @@ impl UiDesignerBaker {
             self.texture = Some(texture);
         }
 
+        // Preview is an independent 1x1 neutral scene. Sampling the
+        // destination canvas within its own render pass would be invalid.
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.preview_scene,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: TextureAspect::All,
+            },
+            &[96, 116, 140, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
         // Дельты атласа панели — в её же GPU-атлас (инвариант: дельта раньше
         // использования слота; white pixel первая у свежего атласа).
         for d in &frame.deltas {
@@ -319,10 +377,10 @@ impl UiDesignerBaker {
         // бы на всю текстуру и сэмплился бы пустым углом (ловилось нулями).
         let (cw, ch) = (self.capacity[0] as f32, self.capacity[1] as f32);
         let (zoom, ox, oy) = (view[0], view[1], view[2]);
-        // 10 f32 на вершину (stride 40: pos2/uv2/color4/extra2).
-        let mut verts = vec![0.0f32; frame.verts.len() * 10];
+        // 14 f32 на вершину (stride 56: pos2/uv2/color4/extra2/effect4).
+        let mut verts = vec![0.0f32; frame.verts.len() * 14];
         for (i, v) in frame.verts.iter().enumerate() {
-            let o = i * 10;
+            let o = i * 14;
             let x = v.pos[0] * zoom + ox;
             let y = v.pos[1] * zoom + oy;
             verts[o] = (x / cw) * 2.0 - 1.0;
@@ -332,6 +390,14 @@ impl UiDesignerBaker {
             verts[o + 4..o + 8].copy_from_slice(&v.color);
             verts[o + 8] = v.extra[0];
             verts[o + 9] = v.extra[1];
+            verts[o + 10..o + 14].copy_from_slice(&v.effect);
+            if v.extra[0] > 1.5 {
+                // Screen-pixel radii scale with zoom.
+                verts[o + 10] *= zoom;
+                verts[o + 11] *= zoom;
+                verts[o + 12] *= zoom;
+                verts[o + 9] *= zoom;
+            }
         }
         let bytes =
             unsafe { std::slice::from_raw_parts(verts.as_ptr().cast::<u8>(), verts.len() * 4) };

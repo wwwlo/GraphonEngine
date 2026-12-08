@@ -48,7 +48,7 @@ fn overlay_action(ui: Option<&graphon_ui::RenderFrame>, stale: bool) -> UiOverla
             UiOverlayAction::Skip("нет UI-документа")
         };
     };
-    if !frame.changed {
+    if !frame.changed && !frame.has_glass {
         // Этап 4.11: кадр не менялся — без upload и Clear (таргет хранит
         // прошлый кадр; мутации/анимации ставят changed сами).
         return UiOverlayAction::Skip("UI без изменений");
@@ -80,14 +80,14 @@ pub(crate) fn prepare_vertices(
         return None;
     }
 
-    // px → NDC (y вниз → вверх), 10 f32 на вершину (stride 40,
+    // px → NDC (y вниз → вверх), 14 f32 на вершину (stride 56,
     // см. frame_init: pos2/uv2/color4/extra2). Origin — рект видимой
     // области между панелями редактора.
     let (w, h) = (target_size.0 as f32, target_size.1 as f32);
     let (ox, oy) = (frame.origin[0], frame.origin[1]);
-    let mut verts = vec![0.0f32; frame.verts.len() * 10];
+    let mut verts = vec![0.0f32; frame.verts.len() * 14];
     for (i, v) in frame.verts.iter().enumerate() {
-        let o = i * 10;
+        let o = i * 14;
         verts[o] = ((v.pos[0] + ox) / w) * 2.0 - 1.0;
         verts[o + 1] = 1.0 - ((v.pos[1] + oy) / h) * 2.0;
         verts[o + 2] = v.uv[0];
@@ -95,6 +95,7 @@ pub(crate) fn prepare_vertices(
         verts[o + 4..o + 8].copy_from_slice(&v.color);
         verts[o + 8] = v.extra[0];
         verts[o + 9] = v.extra[1];
+        verts[o + 10..o + 14].copy_from_slice(&v.effect);
     }
     Some(verts)
 }
@@ -277,6 +278,7 @@ mod tests {
                 uv: [0.0, 0.0],
                 color: [1.0; 4],
                 extra: [0.0; 2],
+                effect: [0.0; 4],
             });
             f.indices.push(0);
             f.batches.push(graphon_ui::RenderBatch {
@@ -319,6 +321,15 @@ mod tests {
         );
     }
 
+    /// Даже неизменённое стекло требует обновления размытой 3D-сцены.
+    #[test]
+    fn glass_frame_draws_every_render_frame() {
+        let mut f = frame(false, false);
+        f.has_glass = true;
+        assert_eq!(overlay_action(Some(&f), true), UiOverlayAction::Draw);
+        assert_eq!(overlay_action(Some(&f), false), UiOverlayAction::Draw);
+    }
+
     /// Непустой изменённый кадр — отрисовка (Clear внутри run_into).
     #[test]
     fn drawn_frame() {
@@ -335,7 +346,7 @@ mod tests {
         f.origin = [10.0, 20.0];
         f.verts[0].pos = [90.0, 30.0];
         let verts = prepare_vertices(Some(&f), false, (200, 100)).expect("VB upload");
-        assert_eq!(verts.len(), 10);
+        assert_eq!(verts.len(), 14);
         assert_eq!(&verts[..4], &[0.0, 0.0, 0.0, 0.0]);
         f.changed = false;
         assert!(prepare_vertices(Some(&f), false, (200, 100)).is_none());
@@ -346,6 +357,7 @@ mod tests {
                 uv: [0.0, 0.0],
                 color: [1.0; 4],
                 extra: [0.0; 2],
+                effect: [0.0; 4],
             })
             .collect();
         assert!(prepare_vertices(Some(&f), false, (200, 100)).is_none());

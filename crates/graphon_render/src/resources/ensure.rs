@@ -903,6 +903,28 @@ impl FrameResources {
         self.frame_mesh_count = mesh_count as u64;
     }
 
+    /// Rebake UI bind group after render-target resizing.
+    pub(crate) fn rebuild_ui_group(&mut self, device: &Device) {
+        self.ui_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ui group with scene"),
+            layout: &self.bgl_ui,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&self.ui_atlas_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.ui_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.rt.sharpened),
+                },
+            ],
+        });
+    }
+
     pub fn ensure_size(&mut self, device: &Device, internal: (u32, u32), full: (u32, u32)) -> bool {
         self.ensure_size_with_gi(device, internal, full, self.rt.gi_divisor)
     }
@@ -944,6 +966,7 @@ impl FrameResources {
             self.rt_shared_generation = self.rt_shared_generation.wrapping_add(1);
             // Свежий ui_overlay пуст — one-shot clear по флагу не нужен.
             self.ui_overlay_content = false;
+            self.rebuild_ui_group(device);
             self.rebuild_post_groups(device);
             // Пирамида глубины пересоздана — кулл-группа биндит её вью.
             self.cull_group = Self::build_cull_group(

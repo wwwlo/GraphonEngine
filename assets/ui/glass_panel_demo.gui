@@ -1,0 +1,39 @@
+version: 1
+# GlassPanel demo. Open as .gui in the UI editor; attach to the game
+# UI canvas to see live scene-background blur in Play.
+elements:
+  - name: glass_card
+    transform:
+      anchor_min: [0.5, 0.5]
+      anchor_max: [0.5, 0.5]
+      offsets: [-230, -145, 230, 145]
+    components:
+      - glass_panel:
+          tint: [0.83, 0.92, 1.0, 0.22]
+          blur_radius: 18.0
+          refraction_strength: 0.75
+          corner_radius: 26.0
+          border_width: 1.5
+          border_opacity: 0.55
+  - name: glass_heading
+    parent: glass_card
+    transform:
+      anchor_min: [0, 0]
+      anchor_max: [0, 0]
+      offsets: [30, 30, 430, 80]
+    components:
+      - text:
+          value: "GlassPanel"
+          size: 32.0
+          color: [1, 1, 1, 1]
+  - name: glass_hint
+    parent: glass_card
+    transform:
+      anchor_min: [0, 0]
+      anchor_max: [0, 0]
+      offsets: [30, 98, 420, 160]
+    components:
+      - text:
+          value: "Live background blur in Play"
+          size: 18.0
+          color: [0.95, 0.97, 1.0, 1.0]

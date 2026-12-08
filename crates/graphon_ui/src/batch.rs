@@ -14,6 +14,8 @@ pub struct UiVertex {
     pub uv: [f32; 2],
     pub color: [f32; 4],
     pub extra: [f32; 2],
+    /// GlassPanel: [corner radius, refraction, border width, border opacity].
+    pub effect: [f32; 4],
 }
 
 /// Диапазон индексов с одним scissor (None — весь viewport).
@@ -37,6 +39,8 @@ pub struct RenderFrame {
     /// пропускает запись VB/IB и Clear (таргет хранит прошлый кадр).
     /// Сбрасывается в bake.
     pub changed: bool,
+    /// Динамическая подложка: рисовать каждый кадр, даже без изменений YAML.
+    pub has_glass: bool,
     /// Оффсет лейаута в физических px таргета (y вниз): рендер-пасс
     /// прибавляет его к локальным координатам вершин/скоринга при выводе.
     /// Хост ставит рект видимой области между панелями редактора — центр
@@ -53,6 +57,7 @@ struct Quad {
     uv: [f32; 4],
     color: [f32; 4],
     extra: [f32; 2],
+    effect: [f32; 4],
     scissor: Option<UiRect>,
     opaque: bool,
 }
@@ -90,6 +95,7 @@ impl BatchBuilder {
             uv,
             color,
             extra,
+            effect: [0.0; 4],
             scissor,
             opaque,
         });
@@ -97,9 +103,48 @@ impl BatchBuilder {
 
     /// Собрать кадр. Opaque первыми (стабильная сортировка — z внутри групп
     /// сохраняется), scissor меняется — новый batch.
+    /// Стекло рисуется до последующего текста и других элементов того же слоя.
+    /// UV задают координаты прямоугольника, а не сэмплы атласа.
+    pub fn push_glass(
+        &mut self,
+        rect: UiRect,
+        tint: [f32; 4],
+        blur_radius: f32,
+        corner_radius: f32,
+        refraction_strength: f32,
+        border_width: f32,
+        border_opacity: f32,
+        clip: Option<UiRect>,
+    ) {
+        if rect.w <= 0.0 || rect.h <= 0.0 {
+            return;
+        }
+        self.quads.push(Quad {
+            rect,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            color: tint,
+            extra: [2.0, blur_radius.clamp(0.0, 32.0)],
+            effect: [
+                corner_radius.clamp(0.0, rect.w.min(rect.h) * 0.5),
+                refraction_strength.clamp(0.0, 8.0),
+                border_width.clamp(0.0, 8.0),
+                border_opacity.clamp(0.0, 1.0),
+            ],
+            scissor: clip,
+            // Полностью замещает фон; не переносить в прозрачные квады,
+            // иначе текст может оказаться под стеклом.
+            opaque: true,
+        });
+    }
+
     pub fn build(self, deltas: Vec<crate::AtlasDelta>) -> RenderFrame {
         let mut quads = self.quads;
-        quads.sort_by_key(|q| !q.opaque);
+        let has_glass = quads.iter().any(|q| q.extra[0] > 1.5);
+        // Стекло замещает фон: preserve painter order для всей сцены UI,
+        // иначе opaque-first поместит подписи под стеклянную подложку.
+        if !has_glass {
+            quads.sort_by_key(|q| !q.opaque);
+        }
 
         let mut verts = Vec::with_capacity(quads.len() * 4);
         let mut indices = Vec::with_capacity(quads.len() * 6);
@@ -150,30 +195,35 @@ impl BatchBuilder {
             let (u0, v0, u1, v1) = (q.uv[0], q.uv[1], q.uv[2], q.uv[3]);
             let c = q.color;
             let e = q.extra;
+            let fx = q.effect;
             verts.extend_from_slice(&[
                 UiVertex {
                     pos: [x0, y0],
                     uv: [u0, v0],
                     color: c,
                     extra: e,
+                    effect: fx,
                 },
                 UiVertex {
                     pos: [x1, y0],
                     uv: [u1, v0],
                     color: c,
                     extra: e,
+                    effect: fx,
                 },
                 UiVertex {
                     pos: [x1, y1],
                     uv: [u1, v1],
                     color: c,
                     extra: e,
+                    effect: fx,
                 },
                 UiVertex {
                     pos: [x0, y1],
                     uv: [u0, v1],
                     color: c,
                     extra: e,
+                    effect: fx,
                 },
             ]);
             indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -193,6 +243,7 @@ impl BatchBuilder {
             batches,
             deltas,
             changed: true,
+            has_glass,
             origin: [0.0; 2],
         }
     }
