@@ -279,7 +279,7 @@ impl UiItemPresenter {
         {
             return Err("collection view requires positive finite cell sizes and nonnegative spacing/padding".into());
         }
-        let mut presenter = Self::new(owner, source.clone(), host, template.clone(), 0.0, library)?;
+        let mut presenter = Self::new(owner, source.to_string(), host, template.to_string(), 0.0, library)?;
         presenter.layout = layout;
         Ok(presenter)
     }
