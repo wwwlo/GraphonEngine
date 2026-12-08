@@ -4299,6 +4299,7 @@ mod ui_doc_tests {
                 order: -1,
                 bindings: Vec::new(),
             }),
+            spline: None,
         });
         scene.cameras[0].canvas = Some(crate::scene::SceneCanvas {
             view_model: String::new(),
