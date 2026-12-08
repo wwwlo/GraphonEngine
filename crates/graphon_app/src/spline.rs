@@ -544,8 +544,11 @@ mod tests {
             ],
             ..Default::default()
         };
-        let world =
-            Mat4::from_scale_rotation_translation(Vec3::new(2.0, 1.0, 0.5), Quat::from_rotation_y(0.4), Vec3::new(3.0, 1.0, -2.0));
+        let world = Mat4::from_scale_rotation_translation(
+            Vec3::new(2.0, 1.0, 0.5),
+            Quat::from_rotation_y(0.4),
+            Vec3::new(3.0, 1.0, -2.0),
+        );
         for u in [0.0, 0.13, 0.5, 0.91, 1.0] {
             let cheap = world_position_normalized(&spline, world, u).unwrap();
             let full = sample_world_normalized(&spline, world, u).unwrap().position;
