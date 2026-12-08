@@ -1130,4 +1130,104 @@ mod tests {
         assert_eq!(pose, saved, "non-parent IK chain must not change the pose");
     }
 
+    #[test]
+    fn multi_chain_ccd_reaches_four_joint_target_without_changing_bone_lengths() {
+        let skel = Skeleton {
+            name: "multi".into(),
+            parents: vec![-1, 0, 1, 2],
+            names: vec!["root".into(), "shoulder".into(), "elbow".into(), "hand".into()],
+            rest_local: vec![
+                LocalTransform::default(),
+                LocalTransform { t: Vec3::Y, ..Default::default() },
+                LocalTransform { t: Vec3::Y, ..Default::default() },
+                LocalTransform { t: Vec3::Y, ..Default::default() },
+            ],
+            inverse_binds: vec![Mat4::IDENTITY; 4],
+        };
+        let mut pose = skel.rest_local.clone();
+        let target = Vec3::new(1.0, 2.2, 0.3);
+        let before = skel.model_pose(&pose)[3].w_axis.truncate().distance(target);
+        assert!(solve_multi_chain_ccd(
+            &mut pose, &skel, &[0, 1, 2, 3], target, 1.0, 32, 0.005
+        ));
+        let after = skel.model_pose(&pose)[3].w_axis.truncate().distance(target);
+        assert!(after < before * 0.3, "CCD did not converge: {before} -> {after}");
+        for j in 1..4 {
+            assert_eq!(pose[j].t, skel.rest_local[j].t, "no bone stretching");
+        }
+        let untouched = pose.clone();
+        assert!(!solve_multi_chain_ccd(
+            &mut pose, &skel, &[0, 2, 3], target, 1.0, 8, 0.01,
+        ));
+        assert_eq!(pose, untouched, "disconnected chain must be ignored");
+    }
+
+    #[test]
+    fn multi_chain_weight_zero_and_partial_strength() {
+        let skel = leg_skeleton();
+        let rest = skel.rest_local.clone();
+        let target = Vec3::new(1.0, -0.5, 0.0);
+        let mut full = rest.clone();
+        let mut half = rest.clone();
+        apply_multi_chain_ik(&mut full, &skel, &[MultiChainIk {
+            joints: vec![0, 1, 2],
+            target,
+            weight: 1.0,
+            iterations: 16,
+            tolerance: 0.01,
+            enabled: true,
+        }]);
+        apply_multi_chain_ik(&mut half, &skel, &[MultiChainIk {
+            joints: vec![0, 1, 2],
+            target,
+            weight: 0.5,
+            iterations: 16,
+            tolerance: 0.01,
+            enabled: true,
+        }]);
+        let base_distance = skel.model_pose(&rest)[2].w_axis.truncate().distance(target);
+        let half_distance = skel.model_pose(&half)[2].w_axis.truncate().distance(target);
+        let full_distance = skel.model_pose(&full)[2].w_axis.truncate().distance(target);
+        assert!(full_distance < half_distance && half_distance < base_distance);
+        let mut zero = rest.clone();
+        assert!(!solve_multi_chain_ccd(
+            &mut zero, &skel, &[0, 1, 2], target, 0.0, 16, 0.01,
+        ));
+        assert_eq!(zero, rest);
+    }
+
+    #[test]
+    fn foot_placement_follows_ground_and_respects_disabled_chain() {
+        let skel = leg_skeleton();
+        let original = skel.rest_local.clone();
+        let foot = FootPlacementChain {
+            joints: [0, 1, 2],
+            offset: 0.0,
+            max_step: 0.4,
+            slope_limit_deg: 50.0,
+            weight: 1.0,
+            smoothing: 12.0,
+            align_to_ground: 0.5,
+            pelvis_weight: 0.0,
+            enabled: true,
+        };
+        let target = FootPlacementTarget {
+            point: Vec3::new(0.35, -1.7, 0.0),
+            normal: Vec3::new(0.0, 0.95, 0.31).normalize(),
+            weight: 1.0,
+        };
+        let mut pose = original.clone();
+        let before = skel.model_pose(&pose)[2].w_axis.truncate().distance(target.point);
+        apply_foot_placement(&mut pose, &skel, &[foot.clone()], &[Some(target)]);
+        let after = skel.model_pose(&pose)[2].w_axis.truncate().distance(target.point);
+        assert!(after < before, "foot did not approach detected ground");
+        let mut inactive = original.clone();
+        apply_foot_placement(
+            &mut inactive, &skel,
+            &[FootPlacementChain { enabled: false, ..foot }],
+            &[Some(target)],
+        );
+        assert_eq!(inactive, original);
+    }
+
 }
