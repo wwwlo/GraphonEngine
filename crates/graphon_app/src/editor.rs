@@ -2580,6 +2580,7 @@ mod tests {
             surfaces: Vec::new(),
 
             canvas: None,
+            spline: None,
         };
         let child = SceneObject {
             nav_source: false,
