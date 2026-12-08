@@ -1854,7 +1854,10 @@ mod tests {
     #[test]
     fn vehicle_node_exposes_wheel_tire_steering_and_powertrain_parameters() {
         let def = VehicleControllerStep;
-        assert_eq!(def.params().len(), 2 + 4 * 10 + 10 + 23 + 5 + 16 + 10 + 4 + 1);
+        assert_eq!(
+            def.params().len(),
+            2 + 4 * 10 + 10 + 23 + 5 + 16 + 10 + 4 + 1
+        );
         assert_eq!(
             def.outputs().len(),
             4 + 4 * 5 + 4 * 2 + 5 + 4 * 4 + 4 * 6 + 1 + 7
