@@ -171,7 +171,7 @@ pub fn run(ctx: &mut FrameContext) {
         // маппит их в слоты той же таблицей, что cs_shadow_cull.
         let pairs = ctx.resources.shadow_draw_pairs();
         let (section_base, total_slots) = ctx.resources.frame_shadow_slots();
-        for (mesh_i, locals) in &pairs {
+        for (mesh_i, locals) in pairs {
             let gpu = ctx.resources.mesh(MeshId(*mesh_i as u32));
             // Уровень дро слота (encode): 0 у каскадов = тесселированный
             // слот тесс-меша (effective-буферы активной стадии), 255 у граней
@@ -179,7 +179,7 @@ pub fn run(ctx: &mut FrameContext) {
             // на меш — уровни различаются МЕЖДУ каскадами, теперь per-слот.
             let tess = ctx.resources.tess_state(MeshId(*mesh_i as u32));
             for local in locals {
-                let slot = (section_base[*mesh_i as usize] + local) as usize;
+                let slot = (section_base[*mesh_i as usize] + *local) as usize;
                 let slot_lod = ctx
                     .resources
                     .shadow_slot_lod(cascade, slot, total_slots as usize);
