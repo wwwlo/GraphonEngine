@@ -2342,6 +2342,50 @@ pub struct GesIkChain {
     pub enabled: bool,
 }
 
+/// Multiple direct-parent joints ending in an effector, solved by
+/// deterministic CCD. Indices are serialized by name for glTF reimports.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesMultiIk {
+    pub bones: Vec<String>,
+    pub target: [f32; 3],
+    #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
+    pub weight: f32,
+    #[serde(default = "default_ik_iterations")]
+    pub iterations: u8,
+    #[serde(default = "default_ik_tolerance")]
+    pub tolerance: f32,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+}
+pub(crate) fn default_ik_iterations() -> u8 { 12 }
+pub(crate) fn default_ik_tolerance() -> f32 { 0.01 }
+
+/// A three-joint leg that finds the ground surface every Play update.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesFootPlacement {
+    pub bones: [String; 3],
+    #[serde(default)]
+    pub offset: f32,
+    #[serde(default = "default_foot_step")]
+    pub max_step: f32,
+    #[serde(default = "default_foot_slope")]
+    pub slope_limit_deg: f32,
+    #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
+    pub weight: f32,
+    #[serde(default = "default_foot_smoothing")]
+    pub smoothing: f32,
+    #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
+    pub align_to_ground: f32,
+    #[serde(default = "default_foot_pelvis")]
+    pub pelvis_weight: f32,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+}
+pub(crate) fn default_foot_step() -> f32 { 0.4 }
+pub(crate) fn default_foot_slope() -> f32 { 50.0 }
+pub(crate) fn default_foot_smoothing() -> f32 { 12.0 }
+pub(crate) fn default_foot_pelvis() -> f32 { 0.5 }
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct GesAnim {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2350,6 +2394,10 @@ pub struct GesAnim {
     pub limits: Vec<GesBoneLimit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ik_chains: Vec<GesIkChain>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub multi_ik: Vec<GesMultiIk>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feet: Vec<GesFootPlacement>,
 }
 
 /// Дефолт скорости слоя — 1.0 (serde default-функция).
