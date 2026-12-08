@@ -312,28 +312,28 @@ const VEHICLE_PARAMS: &[BgParamSpec] = &[
     BgParamSpec::with_default(
         "tire.friction",
         BgParamType::F32,
-        BgParamDefault::F32(1.1),
+        BgParamDefault::F32(1.15),
     )
     .with_label("friction multiplier")
     .with_range(0.0, 4.0),
     BgParamSpec::with_default(
         "tire.peak_slip_ratio",
         BgParamType::F32,
-        BgParamDefault::F32(0.1),
+        BgParamDefault::F32(0.12),
     )
     .with_label("longitudinal peak slip")
-    .with_range(0.0, 2.0),
+    .with_range(0.01, 2.0),
     BgParamSpec::with_default(
         "tire.peak_slip_angle",
         BgParamType::F32,
-        BgParamDefault::F32(0.1),
+        BgParamDefault::F32(0.12),
     )
     .with_label("lateral peak angle rad")
-    .with_range(0.0, 1.0),
+    .with_range(0.01, 1.0),
     BgParamSpec::with_default(
         "tire.sliding_grip",
         BgParamType::F32,
-        BgParamDefault::F32(0.7),
+        BgParamDefault::F32(0.72),
     )
     .with_label("sliding grip fraction")
     .with_range(0.0, 1.0),
@@ -350,14 +350,14 @@ const VEHICLE_PARAMS: &[BgParamSpec] = &[
         BgParamDefault::F32(0.6),
     )
     .with_label("wheel inertia factor")
-    .with_range(0.1, 10.0),
+    .with_range(0.05, 10.0),
     BgParamSpec::with_default(
         "tire.reference_speed",
         BgParamType::F32,
         BgParamDefault::F32(0.5),
     )
     .with_label("slip regularization m/s")
-    .with_range(0.1, 5.0),
+    .with_range(0.05, 5.0),
     BgParamSpec::with_default(
         "tire.max_angular_speed",
         BgParamType::F32,
@@ -368,14 +368,14 @@ const VEHICLE_PARAMS: &[BgParamSpec] = &[
     BgParamSpec::with_default(
         "assist.traction_control",
         BgParamType::F32,
-        BgParamDefault::F32(0.7),
+        BgParamDefault::F32(0.65),
     )
     .with_label("traction control")
     .with_range(0.0, 1.0),
     BgParamSpec::with_default(
         "assist.stability_assist",
         BgParamType::F32,
-        BgParamDefault::F32(0.3),
+        BgParamDefault::F32(0.35),
     )
     .with_label("stability response")
     .with_range(0.0, 4.0),
