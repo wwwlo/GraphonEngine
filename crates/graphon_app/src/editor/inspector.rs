@@ -89,6 +89,16 @@ pub(crate) fn inspect_group(
         let guis = gui_assets_of(world);
         canvas_section_ui(ui, &guis, &mut canvas, &mut dirty_canvas);
     }
+    if spline.is_none()
+        && ui
+            .button("＋ Добавить компонент «Сплайн»")
+            .on_hover_text("Преобразовать пустышку в scene-level spline, сохранив hierarchy")
+            .clicked()
+    {
+        spline = Some(crate::scene::SceneSpline::default());
+        dirty_spline = true;
+    }
+
     let mut remove_spline = false;
     if let Some(component) = spline.as_mut() {
         section_ui(ui, "grp_spline", "Сплайн", |ui| {
