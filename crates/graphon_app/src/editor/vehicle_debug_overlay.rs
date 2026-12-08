@@ -208,7 +208,8 @@ pub fn vehicle_debug_overlay_ui(ctx:&egui::Context,world:&World, selected:Option
             egui::ScrollArea::vertical().max_height(380.0).show(ui,|ui|{
                 for (i,wheel) in report.wheels.iter().enumerate() {
                     let usage=VehicleTelemetry::grip_usage(wheel);
-                    let status=wheel_issue(wheel,0.12,0.12);
+                    let status=wheel_issue(wheel,report.peak_longitudinal_slip,
+                        report.peak_lateral_slip_rad);
                     egui::CollapsingHeader::new(format!(
                         "{}  ·  {}  ·  нагрузка {:.0} Н  ·  grip {:.0}%",
                         LF[i],status,wheel.normal_load,usage*100.0))
