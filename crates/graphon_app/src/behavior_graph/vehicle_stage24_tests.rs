@@ -1,0 +1,142 @@
+//! Stage 23/24 end-to-end checks for the authored proving ground and the
+//! real Jolt + Behavior FixedPre step, independent of render-frame cadence.
+
+use super::{bg_registry, BehaviorGraph, BgHost, BgSchedule};
+use crate::asset_ids::AssetRegistry;
+use crate::input_map::{InputManager, InputMapAsset};
+use crate::scene::{GesDocument, SceneData};
+use crate::world::World;
+use glam::Vec3;
+use winit::keyboard::KeyCode;
+
+const VEHICLE: u64 = 40;
+const VEHICLE_GRAPH: u64 = 8100465171032472;
+
+fn assets() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")
+}
+
+fn load_course() -> SceneData {
+    let source = std::fs::read_to_string(assets().join("scenes/vehicle_character_test.ges"))
+        .expect("vehicle proving ground");
+    SceneData::from_ges_str(&source, &AssetRegistry::empty())
+        .expect("proving-ground scene must deserialize")
+}
+
+#[test]
+fn stage23_vehicle_proving_ground_contains_all_drive_zones() {
+    let scene_source = std::fs::read_to_string(
+        assets().join("scenes/vehicle_character_test.ges")
+    ).unwrap();
+    let scene: GesDocument = serde_yaml_ng::from_str(&scene_source).unwrap();
+    let names: Vec<_> = scene.nodes.iter().map(|n| n.name.as_str()).collect();
+    for label in [
+        "Слалом 1",
+        "Лежачий полицейский 1",
+        "Пандус автомобильный",
+        "Торможение — старт 40 м",
+        "Торможение — стоп-линия",
+        "Покрытие — сухой асфальт mu 0.95",
+        "Покрытие — гравий mu 0.48",
+        "Покрытие — мокрое mu 0.16",
+        "Неровность — малая 0.15 м",
+        "Неровность — большая 0.27 м",
+        "Бордюр левый 0.30 м",
+        "Бордюр правый 0.30 м",
+        "Трамплин — короткий вылет",
+        "Крутой подъём — 15 градусов",
+        "Вывешивание — только левая колея",
+        "Вывешивание — восстановление 4 контактов",
+        "Поворот с виражом — поперечный уклон",
+        "Высокая скорость — ровная прямая 145 м",
+    ] {
+        assert!(names.contains(&label), "missing proving-ground section: {label}");
+    }
+    let addon: Vec<_> = scene.nodes.iter()
+        .filter(|node| (200..=231).contains(&node.id))
+        .collect();
+    assert_eq!(addon.len(), 32, "stage 23 objects must have unique IDs");
+    assert_eq!(
+        addon.iter().filter(|n| n.physics.is_some()).count(),
+        21,
+        "drivable zones require static physical colliders, markers must not block tires"
+    );
+    for (name, friction) in [
+        ("Покрытие — сухой асфальт mu 0.95", 0.95_f32),
+        ("Покрытие — гравий mu 0.48", 0.48),
+        ("Покрытие — мокрое mu 0.16", 0.16),
+    ] {
+        let surface = scene.nodes.iter().find(|node| node.name == name).unwrap();
+        let authored = surface.physics.as_ref().unwrap();
+        assert_eq!(authored.friction, Some(friction));
+    }
+    // Preserve Character ↔ Vehicle possession and their existing cameras.
+    let car = scene.nodes.iter().find(|n| n.id == VEHICLE).unwrap();
+    assert!(car.behavior_graph.iter()
+        .any(|b| b.path == "behaviors/vehicle_possession.geb"));
+    assert_eq!(car.children.len(), 4);
+    let character = scene.nodes.iter().find(|n| n.id == 10).unwrap();
+    assert!(character.behavior_graph.iter()
+        .any(|b| b.path == "behaviors/fps_controller.geb"));
+    assert!(character.children.iter().any(|child|
+        child.camera.as_ref().is_some_and(|cam| cam.active)
+    ));
+    assert!(scene.nodes.iter().any(|n| n.id == 1001));
+    assert!(scene.nodes.iter().any(|n| n.id == 1000));
+}
+
+fn run_vehicle_for_render_fps(render_fps: u32) -> (Vec3, Vec3) {
+    let scene = load_course();
+    let source = std::fs::read_to_string(assets().join("behaviors/vehicle_test_drive.geb"))
+        .unwrap();
+    let graph = BehaviorGraph::from_geb_str(&source).unwrap();
+    assert_eq!(graph.compile(&bg_registry()).unwrap().schedule, BgSchedule::FixedPre);
+    let map_source = std::fs::read_to_string(assets().join("input/vehicle_test.geim"))
+        .unwrap();
+    let mut input = InputManager::new(InputMapAsset::from_geim_str(&map_source).unwrap());
+    input.set_key(KeyCode::ArrowUp, true);
+    let mut world = World::from_scene(&scene);
+    world.behavior_graphs.insert(VEHICLE_GRAPH, graph);
+    let vehicle = world.instances.iter_mut().find(|entity| entity.id == VEHICLE).unwrap();
+    vehicle.behavior_graph.clear();
+    vehicle.behavior_graph.push(VEHICLE_GRAPH);
+    world.start_play();
+    assert!(world.add_tag(VEHICLE, "vehicle.occupied"));
+    let starting = BgHost::physics_body_state(&world, VEHICLE).unwrap().position;
+
+    // 1.5 simulated seconds at 30, 60 and 120 render FPS, with the same
+    // 1/60 s physics timestep. FixedPre input remains continuously held.
+    let frame_dt = 1.0 / render_fps as f32;
+    for _ in 0..(render_fps * 3 / 2) {
+        world.play_update(input.state(), frame_dt);
+        world.update(frame_dt);
+        input.end_frame();
+    }
+    let body = BgHost::physics_body_state(&world, VEHICLE).unwrap();
+    assert!(body.position.is_finite() && body.linear_velocity.is_finite());
+    assert!(body.position.z < starting.z - 0.25, "vehicle failed to move forward");
+    let result = (body.position, body.linear_velocity);
+    world.stop_play();
+    result
+}
+
+#[test]
+fn stage24_real_play_fixed_physics_matches_30_60_120_render_fps() {
+    let reference = run_vehicle_for_render_fps(60);
+    let repeated = run_vehicle_for_render_fps(60);
+    assert!((reference.0 - repeated.0).length() < 0.001);
+    assert!((reference.1 - repeated.1).length() < 0.001);
+    for fps in [30, 120] {
+        let actual = run_vehicle_for_render_fps(fps);
+        assert!(
+            (actual.0 - reference.0).length() < 0.15,
+            "render {fps} FPS changed vehicle position: reference={:?} actual={:?}",
+            reference.0, actual.0,
+        );
+        assert!(
+            (actual.1 - reference.1).length() < 0.20,
+            "render {fps} FPS changed vehicle velocity: reference={:?} actual={:?}",
+            reference.1, actual.1,
+        );
+    }
+}
