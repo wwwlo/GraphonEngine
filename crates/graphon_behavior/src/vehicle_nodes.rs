@@ -1309,6 +1309,13 @@ impl BgNodeDef for VehicleControllerStep {
             )
         };
         if let Some(step) = result {
+            cx.host.vehicle_report(crate::vehicle_debug::VehicleTelemetry::from_step(
+                target,
+                &step,
+                &controller,
+                cx.rt.local_entry(cx.node, VehicleNodeRuntime::default).dynamics.input_filtered,
+                cx.rt.local_entry(cx.node, VehicleNodeRuntime::default).dynamics.handbrake_filtered,
+            ));
             let visuals = std::array::from_fn(|i| BgVehicleWheelVisual {
                 entity: visual_entities[i],
                 mount: visual_mounts[i].local_position,
