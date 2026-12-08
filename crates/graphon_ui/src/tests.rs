@@ -4213,3 +4213,48 @@ animations:
             && issue.message.contains("анимация не содержит треков")
     }));
 }
+
+#[test]
+fn glass_panel_roundtrip_runtime_and_batch() {
+    let source = r#"
+version: 1
+elements:
+  - name: glass
+    transform:
+      anchor_min: [0, 0]
+      anchor_max: [0, 0]
+      offsets: [20, 30, 320, 210]
+    components:
+      - glass_panel:
+          tint: [0.8, 0.9, 1.0, 0.25]
+          blur_radius: 20.0
+          refraction_strength: 1.5
+          corner_radius: 24.0
+          border_width: 2.0
+          border_opacity: 0.6
+"#;
+    let doc: UiDocument = serde_yaml_ng::from_str(source).unwrap();
+    let saved = serde_yaml_ng::to_string(&doc).unwrap();
+    assert!(saved.contains("glass_panel"));
+    let reparsed: UiDocument = serde_yaml_ng::from_str(&saved).unwrap();
+    assert_eq!(doc, reparsed);
+    let mut rt = runtime_with_font(doc);
+    assert_eq!(
+        rt.get_property("glass.glass_panel.blur_radius").unwrap(),
+        UiValue::F32(20.0)
+    );
+    rt.set_property("glass.glass_panel.blur_radius", UiValue::F32(7.0))
+        .unwrap();
+    assert_eq!(
+        rt.get_property("glass.glass_panel.blur_radius").unwrap(),
+        UiValue::F32(7.0)
+    );
+    let frame = rt.bake();
+    assert!(frame.has_glass);
+    assert_eq!(frame.verts.len(), 4);
+    assert!(frame.verts.iter().all(|v| v.extra[0] == 2.0));
+    assert!(frame
+        .verts
+        .iter()
+        .all(|v| v.effect == [24.0, 1.5, 2.0, 0.6]));
+}

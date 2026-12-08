@@ -1608,6 +1608,7 @@ fn build_topology() -> Topology {
     );
     r(&mut topo, "cas_sharpen", "smaa_output", EdgeKind::SameFrame);
     w(&mut topo, "cas_sharpen", "sharpened");
+    r(&mut topo, "ui_overlay", "sharpened", EdgeKind::SameFrame);
     w(&mut topo, "ui_overlay", "ui overlay");
     r(
         &mut topo,

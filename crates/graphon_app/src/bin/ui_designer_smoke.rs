@@ -34,24 +34,28 @@ fn quad(
             uv: [u0, v0],
             color: c,
             extra: [0.0; 2],
+            effect: [0.0; 4],
         },
         UiVertex {
             pos: [x1, y0],
             uv: [u1, v0],
             color: c,
             extra: [0.0; 2],
+            effect: [0.0; 4],
         },
         UiVertex {
             pos: [x1, y1],
             uv: [u1, v1],
             color: c,
             extra: [0.0; 2],
+            effect: [0.0; 4],
         },
         UiVertex {
             pos: [x0, y1],
             uv: [u0, v1],
             color: c,
             extra: [0.0; 2],
+            effect: [0.0; 4],
         },
     ]);
     frame
@@ -235,6 +239,38 @@ fn main() {
         255,
         "после роста: квад на месте"
     );
+
+    // GlassPanel: shader path samples neutral backdrop, masks rounded corners
+    // and returns opaque center pixels to replace the underlying scene.
+    let mut glass = RenderFrame::default();
+    quad(
+        &mut glass,
+        UiRect {
+            x: 10.0,
+            y: 10.0,
+            w: 44.0,
+            h: 44.0,
+        },
+        [0.0, 0.0, 1.0, 1.0],
+        [0.85, 0.93, 1.0, 0.22],
+        None,
+    );
+    for v in &mut glass.verts {
+        v.extra = [2.0, 12.0];
+        v.effect = [12.0, 0.5, 2.0, 0.8];
+    }
+    glass.has_glass = true;
+    baker
+        .bake(&device, &queue, &glass, [W, H], [1.0, 0.0, 0.0, 0.0])
+        .expect("GlassPanel GPU bake");
+    let glass_pixels = readback(&device, &queue, &baker, W, H);
+    let at = |x: u32, y: u32| -> &[u8] {
+        let start = ((y * W + x) * 4) as usize;
+        &glass_pixels[start..start + 4]
+    };
+    assert_eq!(at(32, 32)[3], 255, "glass center fully covers scene");
+    assert_eq!(at(10, 10)[3], 0, "glass rounded corner is transparent");
+    assert!(at(32, 32)[0] > 30, "glass tinted scene has visible color");
 
     eprintln!("ui_designer_smoke: OK");
 }

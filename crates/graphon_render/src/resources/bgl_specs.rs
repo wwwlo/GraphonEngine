@@ -1871,6 +1871,7 @@ pub(super) fn bgl_rcas_entries() -> Vec<BindGroupLayoutEntry> {
 pub(super) fn bgl_ui_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
         color_tex_entry(0, true),
+        color_tex_entry(2, true), // финальный цвет сцены для GlassPanel
         BindGroupLayoutEntry {
             binding: 1,
             visibility: wgpu::ShaderStages::FRAGMENT,

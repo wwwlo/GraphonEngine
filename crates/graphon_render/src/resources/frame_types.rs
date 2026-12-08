@@ -477,6 +477,7 @@ pub struct FrameResources {
     pub(crate) bgl_dof: BindGroupLayout,
     pub(crate) bgl_flares: BindGroupLayout,
     pub(crate) bgl_blit: BindGroupLayout,
+    pub(crate) bgl_ui: BindGroupLayout,
     #[allow(dead_code)]
     pub(crate) bgl_sg_post: BindGroupLayout,
     pub(crate) bgl_gtao_main: BindGroupLayout,

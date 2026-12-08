@@ -2217,6 +2217,12 @@ fn emit_component(
         Component::Panel(p) => {
             emit_panel(rt, builder, rect, p, white, clip);
         }
+        Component::GlassPanel(p) => {
+            builder.push_glass(
+                rect, p.tint, p.blur_radius, p.corner_radius,
+                p.refraction_strength, p.border_width, p.border_opacity, clip,
+            );
+        }
         Component::ProgressBar(pb) => {
             builder.push(rect, white, pb.back, clip);
             let v = pb.value.clamp(0.0, 1.0);
@@ -3140,6 +3146,14 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
             "color" => color_field!(&mut b.color),
             "corner_radius" => f32_field!(&mut b.corner_radius),
         }),
+        ("glass_panel", Component::GlassPanel(b)) => field!(b, {
+            "tint" => color_field!(&mut b.tint),
+            "blur_radius" => f32_field!(&mut b.blur_radius),
+            "refraction_strength" => f32_field!(&mut b.refraction_strength),
+            "corner_radius" => f32_field!(&mut b.corner_radius),
+            "border_width" => f32_field!(&mut b.border_width),
+            "border_opacity" => f32_field!(&mut b.border_opacity),
+        }),
         ("button", Component::Button(b)) => field!(b, {
             "text" => str_field!(&mut b.text),
             "size" => f32_field!(&mut b.size),
@@ -3307,6 +3321,15 @@ fn get_component_field(c: &Component, comp: &str, field: &str) -> Option<UiValue
         ("panel", Component::Panel(b)) => match field {
             "color" => Some(UiValue::Color(b.color)),
             "corner_radius" => Some(UiValue::F32(b.corner_radius)),
+            _ => None,
+        },
+        ("glass_panel", Component::GlassPanel(b)) => match field {
+            "tint" => Some(UiValue::Color(b.tint)),
+            "blur_radius" => Some(UiValue::F32(b.blur_radius)),
+            "refraction_strength" => Some(UiValue::F32(b.refraction_strength)),
+            "corner_radius" => Some(UiValue::F32(b.corner_radius)),
+            "border_width" => Some(UiValue::F32(b.border_width)),
+            "border_opacity" => Some(UiValue::F32(b.border_opacity)),
             _ => None,
         },
         ("button", Component::Button(b)) => match field {

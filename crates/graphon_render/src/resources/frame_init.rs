@@ -654,7 +654,7 @@ impl FrameResources {
             bgl_env_spec,
             bgl_composite,
             bgl_blit,
-            bgl_ui: _,
+            bgl_ui,
             bgl_sg_post,
             bgl_gtao_main,
             bgl_gtao_denoise,
@@ -1072,7 +1072,7 @@ impl FrameResources {
             entries: &bgl_sg_screen_indirect_entries()[12..],
         });
 
-        Self {
+        let mut result = Self {
             bgl_frame,
             bgl_geometry,
             bgl_geometry_sg,
@@ -1092,6 +1092,7 @@ impl FrameResources {
             bgl_dof,
             bgl_flares,
             bgl_blit,
+            bgl_ui,
             bgl_sg_post,
             bgl_frame_compute,
             bgl_gtao_main,
@@ -1476,7 +1477,9 @@ impl FrameResources {
             ui_overlay_content: false,
             groups,
             target_format,
-        }
+        };
+        result.rebuild_ui_group(device);
+        result
     }
 
     /// Лейауты бинд-групп кадра: статичные дескрипторы, общие для всех
@@ -2260,7 +2263,7 @@ impl FrameResources {
                 entry_point: Some("vs_ui"),
                 compilation_options: Default::default(),
                 buffers: &[Some(VertexBufferLayout {
-                    array_stride: 40,
+                    array_stride: 56,
                     step_mode: VertexStepMode::Vertex,
                     attributes: &[
                         VertexAttribute {
@@ -2283,6 +2286,11 @@ impl FrameResources {
                             offset: 32,
                             shader_location: 3,
                             format: VertexFormat::Float32x2,
+                        },
+                        VertexAttribute {
+                            offset: 40,
+                            shader_location: 4,
+                            format: VertexFormat::Float32x4,
                         },
                     ],
                 })],
@@ -2690,12 +2698,16 @@ impl FrameResources {
                     binding: 1,
                     resource: BindingResource::Sampler(&ui_sampler),
                 },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(&ui_atlas_view),
+                },
             ],
         });
         let ui_vertex_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("ui vertices"),
-            // 40 байт на вершину: pos2/uv2/color4/extra2 (stride пайплайна).
-            size: (crate::passes::ui::UI_VERT_CAP * 40) as u64,
+            // 56 байт: pos2/uv2/color4/extra2/effect4.
+            size: (crate::passes::ui::UI_VERT_CAP * 56) as u64,
             usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
