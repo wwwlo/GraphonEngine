@@ -692,6 +692,9 @@ mod tests {
         library.register(UiItemTemplate::from_yaml(
             "name: inventory_slot\nelements:\n  - name: root\n    transform: {offsets: [0, 0, 200, 30]}\n    components:\n      - panel: {}\n  - name: title\n    parent: root\n    components:\n      - text: {value: '-'}\nbindings:\n  - {path: title.text.value, source: item.name}\nnested:\n  - {template: count_badge, parent: root}\n"
         ).unwrap()).unwrap();
+        library.register(UiItemTemplate::from_yaml(
+            "name: interactive_slot\nelements:\n  - name: root\n    transform: {offsets: [0, 0, 120, 40]}\n    components:\n      - panel: {}\n  - name: toggle\n    parent: root\n    components:\n      - checkbox: {checked: false, text: Enabled}\n"
+        ).unwrap()).unwrap();
         Arc::new(library)
     }
 
@@ -960,6 +963,32 @@ mod tests {
         assert!(last.visible_range.end == 10_000, "{last:?}");
         assert!(last.materialized_items <= 8, "{last:?}");
         assert!(runtime.doc().find("inventory/@10000/root").is_some());
+    }
+
+    #[test]
+    fn recycled_widget_resets_interactive_state_and_rebinds_item_context() {
+        let mut runtime = native_runtime(
+            "version: 1\nelements:\n  - name: inventory\n    transform: {offsets: [0, 0, 120, 40]}\n    components:\n      - list_view: {items_source: items, item_template: interactive_slot, row_height: 50, overscan_rows: 0}\n",
+            2,
+        );
+        let old_index = runtime.doc().find("inventory/@1/toggle").unwrap();
+        if let Some(Component::CheckBox(checkbox)) = runtime.doc_mut().elements[old_index]
+            .components.iter_mut().find(|component| matches!(component, Component::CheckBox(_)))
+        {
+            checkbox.checked = true;
+        }
+        runtime.invalidate();
+        assert!(runtime.on_mouse_wheel(0.0, -2.0, 10.0, 10.0));
+        let next_index = runtime.doc().find("inventory/@2/toggle").unwrap();
+        assert_eq!(next_index, old_index, "recycler must use the existing widget slot");
+        assert!(runtime.doc().elements[next_index].components.iter().any(|component|
+            matches!(component, Component::CheckBox(checkbox) if !checkbox.checked)
+        ));
+        assert_eq!(
+            runtime.item_context_for_path("inventory/@2/toggle").unwrap().item_key,
+            UiItemId(2),
+        );
+        assert!(runtime.item_context_for_path("inventory/@1/toggle").is_none());
     }
 
     #[test]
