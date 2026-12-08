@@ -2909,6 +2909,8 @@ fn vehicle_character_test_scene_loads_and_compiles() {
     let map = crate::input_map::InputMapAsset::from_geim_str(&input).unwrap();
     assert!(map.axis("vehicle_throttle").is_some());
     assert!(map.axis("vehicle_steer").is_some());
+    assert!(map.axis("vehicle_camera_orbit_x").is_some());
+    assert!(map.axis("vehicle_camera_orbit_y").is_some());
     assert!(map.axis("vehicle_brake").is_some());
     assert!(map.axis("move_forward").is_some());
     assert!(map.action("jump").is_some());
@@ -2946,79 +2948,61 @@ fn vehicle_character_test_scene_loads_and_compiles() {
         .iter()
         .find(|node| node.kind == "vehicle-controller")
         .expect("vehicle controller node");
+    assert_eq!(vehicle_node.params.len(), 5, "graph has only asset path and input settings");
     assert_eq!(
-        vehicle_node.params.len(),
-        87,
-        "legacy 83 parameters plus four stage 17 input shaping settings"
+        vehicle_node.param_str("config.asset"),
+        "vehicle_configs/vehicle_test.gevc"
     );
-    for key in [
-        "tire.friction",
-        "tire.peak_slip_ratio",
-        "tire.peak_slip_angle",
-        "tire.sliding_grip",
-        "tire.rolling_resistance",
-        "tire.wheel_inertia_factor",
-        "tire.reference_speed",
-        "tire.max_angular_speed",
-        "assist.traction_control",
-        "assist.stability_assist",
-        "steering.max_angle_deg",
-        "steering.min_angle_deg",
-        "steering.speed_reference",
-        "steering.input_rate",
-        "steering.return_rate",
-        "engine.peak_torque_nm",
-        "engine.idle_rpm",
-        "engine.peak_torque_rpm",
-        "engine.redline_rpm",
-        "engine.throttle_response",
-        "engine.clutch_response",
-        "gearbox.ratio_1",
-        "gearbox.ratio_2",
-        "gearbox.ratio_3",
-        "gearbox.ratio_4",
-        "gearbox.ratio_5",
-        "gearbox.reverse_ratio",
-        "gearbox.final_drive",
-        "gearbox.efficiency",
-        "gearbox.upshift_rpm",
-        "gearbox.downshift_rpm",
-        "gearbox.shift_duration",
-        "gearbox.direction_change_speed",
-        "aero.air_density",
-        "aero.drag_coefficient",
-        "aero.frontal_area",
-        "aero.downforce_coefficient",
-        "aero.downforce_area",
-        "aero.center_local",
-        "chassis.center_of_mass_offset",
-        "chassis.inertia_scale",
-        "suspension.front_anti_roll_rate",
-        "suspension.rear_anti_roll_rate",
-        "input.use_actions",
-        "input.deadzone",
-        "input.response_curve",
-        "input.smoothing",
-    ] {
-        assert!(vehicle_node.params.contains_key(key), "missing {key}");
+    for key in ["input.use_actions", "input.deadzone", "input.response_curve", "input.smoothing"] {
+        assert!(vehicle_node.params.contains_key(key), "missing input setting {key}");
     }
+    let source = std::fs::read_to_string(assets.join("vehicle_configs/vehicle_test.gevc")).unwrap();
+    let config = graphon_behavior::vehicle_config::VehicleConfig::parse(&source).unwrap();
+    assert_eq!(config.mass_kg, 25.0);
+    assert_eq!(config.parameters.len(), 104);
+    for key in [
+        "tire.friction", "tire.peak_slip_ratio", "tire.peak_slip_angle",
+        "tire.sliding_grip", "tire.rolling_resistance", "tire.wheel_inertia_factor",
+        "tire.reference_speed", "tire.max_angular_speed",
+        "assist.traction_control", "assist.stability_assist",
+        "steering.max_angle_deg", "steering.min_angle_deg", "steering.speed_reference",
+        "steering.input_rate", "steering.return_rate",
+        "engine.peak_torque_nm", "engine.idle_rpm", "engine.peak_torque_rpm",
+        "engine.redline_rpm", "engine.throttle_response", "engine.clutch_response",
+        "gearbox.ratio_1", "gearbox.ratio_2", "gearbox.ratio_3",
+        "gearbox.ratio_4", "gearbox.ratio_5", "gearbox.reverse_ratio",
+        "gearbox.final_drive", "gearbox.efficiency", "gearbox.upshift_rpm",
+        "gearbox.downshift_rpm", "gearbox.shift_duration",
+        "gearbox.direction_change_speed", "aero.air_density",
+        "aero.drag_coefficient", "aero.frontal_area", "aero.downforce_coefficient",
+        "aero.downforce_area", "aero.center_local",
+        "chassis.center_of_mass_offset", "chassis.inertia_scale",
+        "suspension.front_anti_roll_rate", "suspension.rear_anti_roll_rate",
+        "brakes.front_bias", "brakes.handbrake_force", "brakes.handbrake_axle",
+        "assist.abs_enabled", "assist.tcs_enabled", "assist.esc_enabled",
+        "differential.mode", "differential.lsd_bias", "drivetrain.layout",
+    ] {
+        assert!(config.parameters.contains_key(key), "missing VehicleConfig setting {key}");
+        assert!(!vehicle_node.params.contains_key(key), "physical tuning leaked into graph: {key}");
+    }
+    let combined = config.applied_to(vehicle_node);
+    let params = &combined.params;
+    let mounts: [[f32; 3]; 4] = std::array::from_fn(|i| {
+        let key = ["wheel_lf.local_position", "wheel_rf.local_position",
+            "wheel_lr.local_position", "wheel_rr.local_position"][i];
+        match params.get(key) {
+            Some(BgParamValue::Vec3(value)) => *value,
+            _ => panic!("missing wheel mount {key}"),
+        }
+    });
+    config.check_wheel_geometry(mounts).unwrap();
     for prefix in ["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"] {
         for setting in [
-            "local_position",
-            "radius",
-            "suspension_rest_length",
-            "max_compression",
-            "max_droop",
-            "spring_rate",
-            "damper_rate",
-            "steer",
-            "driven",
-            "brake",
+            "local_position", "radius", "suspension_rest_length",
+            "max_compression", "max_droop", "spring_rate", "damper_rate",
+            "steer", "driven", "brake",
         ] {
-            assert!(
-                vehicle_node.params.contains_key(&format!("{prefix}.{setting}")),
-                "missing configurable wheel property {prefix}.{setting}"
-            );
+            assert!(config.parameters.contains_key(&format!("{prefix}.{setting}")));
         }
     }
     let plan = graph.compile(&bg_registry()).unwrap();
