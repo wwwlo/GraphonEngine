@@ -126,30 +126,33 @@ impl Clip {
                     }
                 }
                 Interpolation::Linear => {
-                    let mut start = 0;
-                    while start + 1 < count {
-                        let mut end = start + 1;
-                        while end + 1 < count
-                            && channel_segment_redundant(channel, start, end + 1, tolerance)
-                        {
-                            end += 1;
+                    // Ramer-Douglas-Peucker in the channel interpolation metric:
+                    // a linear track collapses in one pass rather than O(n²).
+                    keep.push(count - 1);
+                    let mut segments = vec![(0, count - 1)];
+                    while let Some((start, end)) = segments.pop() {
+                        let worst = ((start + 1)..end)
+                            .map(|index| (index, channel_interpolation_error(channel, start, end, index)))
+                            .max_by(|a, b| a.1.total_cmp(&b.1));
+                        if let Some((index, error)) = worst {
+                            if error > tolerance {
+                                keep.push(index);
+                                segments.push((start, index));
+                                segments.push((index, end));
+                            }
                         }
-                        keep.push(end);
-                        start = end;
                     }
+                    keep.sort_unstable();
                 }
             }
             if keep.len() == count {
                 continue;
             }
             removed += count - keep.len();
-            let mut keep_index = 0;
             let mut flags = vec![false; count];
             for index in keep {
                 flags[index] = true;
-                keep_index += 1;
             }
-            debug_assert!(keep_index > 0);
             channel.times = std::mem::take(&mut channel.times)
                 .into_iter().enumerate()
                 .filter_map(|(i, v)| flags[i].then_some(v)).collect();
@@ -188,31 +191,30 @@ fn channel_keys_equal(channel: &Channel, a: usize, b: usize, tol: f32) -> bool {
     }
 }
 
-fn channel_segment_redundant(channel: &Channel, start: usize, end: usize, tol: f32) -> bool {
-    let a = channel.times[start];
-    let b = channel.times[end];
-    if b <= a {
-        return false;
-    }
-    ((start + 1)..end).all(|i| {
-        let alpha = (channel.times[i] - a) / (b - a);
-        match &channel.values {
-            ChannelValues::Vec3(v) => {
-                v[start].lerp(v[end], alpha).distance(v[i]) <= tol
-            }
-            ChannelValues::Quat(v) => {
-                let predicted = v[start].slerp(v[end], alpha);
-                2.0 * predicted.dot(v[i]).abs().clamp(0.0, 1.0).acos() <= tol
-            }
-            ChannelValues::Weights(v) => {
-                let count = v[start].len().max(v[end].len()).max(v[i].len());
-                (0..count).all(|k| {
-                    let at = |j: usize| v[j].get(k).copied().unwrap_or(0.0);
-                    (at(start) + (at(end) - at(start)) * alpha - at(i)).abs() <= tol
-                })
-            }
+fn channel_interpolation_error(channel: &Channel, start: usize, end: usize, index: usize) -> f32 {
+    let alpha = (channel.times[index] - channel.times[start])
+        / (channel.times[end] - channel.times[start]);
+    match &channel.values {
+        ChannelValues::Vec3(values) => values[start].lerp(values[end], alpha)
+            .distance(values[index]),
+        ChannelValues::Quat(values) => {
+            let predicted = values[start].slerp(values[end], alpha);
+            2.0 * predicted.dot(values[index]).abs().clamp(0.0, 1.0).acos()
         }
-    })
+        ChannelValues::Weights(values) => {
+            let a = &values[start];
+            let b = &values[end];
+            let current = &values[index];
+            (0..a.len().max(b.len()).max(current.len()))
+                .map(|i| {
+                    let first = a.get(i).copied().unwrap_or(0.0);
+                    let last = b.get(i).copied().unwrap_or(0.0);
+                    (first + (last - first) * alpha
+                        - current.get(i).copied().unwrap_or(0.0)).abs()
+                })
+                .fold(0.0, f32::max)
+        }
+    }
 }
 
 /// Значение vec3-канала в момент t (кламп за краями ключей). Канал с
