@@ -89,10 +89,23 @@ pub(crate) fn inspect_group(
         let guis = gui_assets_of(world);
         canvas_section_ui(ui, &guis, &mut canvas, &mut dirty_canvas);
     }
+    let mut remove_spline = false;
     if let Some(component) = spline.as_mut() {
         section_ui(ui, "grp_spline", "Сплайн", |ui| {
             dirty_spline |= spline_component_ui(ui, component, before.transform);
+            ui.separator();
+            if ui
+                .button("Удалить компонент сплайна")
+                .on_hover_text("Группа и её дочерние сущности сохранятся")
+                .clicked()
+            {
+                remove_spline = true;
+            }
         });
+    }
+    if remove_spline {
+        spline = None;
+        dirty_spline = true;
     }
     dirty_tags = tags_edit_section(ui, world, &mut tags);
 
