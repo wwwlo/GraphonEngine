@@ -103,6 +103,12 @@ pub enum Op {
         lin: Vec3,
         ang: Vec3,
     },
+    /// New opcode 25: persistent vehicle mass distribution.
+    SetMassDistribution {
+        id: u64,
+        local_com: Vec3,
+        inertia_scale: Vec3,
+    },
     ApplyForce {
         id: u64,
         force: Vec3,
@@ -387,6 +393,17 @@ impl ReplayWorld {
         ok
     }
 
+    /// Update the real Jolt mass properties and record it for replay.
+    pub fn set_mass_distribution(
+        &mut self, id: u64, local_com: Vec3, inertia_scale: Vec3,
+    ) -> bool {
+        let ok = self.inner.set_mass_distribution(id, local_com, inertia_scale);
+        if ok {
+            self.record(Op::SetMassDistribution { id, local_com, inertia_scale });
+        }
+        ok
+    }
+
     pub fn apply_force(&mut self, id: u64, force: Vec3) -> bool {
         let ok = self.inner.apply_force(id, force);
         if ok {
@@ -404,7 +421,7 @@ impl ReplayWorld {
         {
             return false;
         }
-        let Some(center) = self.inner.body_position(id) else {
+        let Some(center) = self.inner.body_center_of_mass_world(id) else {
             return false;
         };
         let torque = (point - center).cross(force);
@@ -681,6 +698,9 @@ pub fn replay(ops: &[Op]) -> Result<usize, ReplayDivergence> {
             Op::SetBodyKind { id, kind, mass } => {
                 world.set_body_kind(*id, *kind, *mass);
             }
+            Op::SetMassDistribution { id, local_com, inertia_scale } => {
+                world.set_mass_distribution(*id, *local_com, *inertia_scale);
+            }
             Op::ApplyForce { id, force } => {
                 world.apply_force(*id, *force);
             }
@@ -729,8 +749,8 @@ pub fn replay(ops: &[Op]) -> Result<usize, ReplayDivergence> {
 // f32 пишутся побитово (to_bits) — round-trip значений точный.
 
 const MAGIC: &[u8; 4] = b"GRPL";
-// v4 добавляет опкоды 21–24 для sleep/wake; v3 остается читаемым.
-const VERSION: u32 = 4;
+// v5 adds opcode 25 for COM/inertia configuration. v3/v4 stay readable.
+const VERSION: u32 = 5;
 const OLDEST_READABLE_VERSION: u32 = 3;
 
 fn push_u8(buf: &mut Vec<u8>, v: u8) {
@@ -1038,6 +1058,12 @@ fn encode_op(buf: &mut Vec<u8>, op: &Op) {
                 },
             );
             push_f32(buf, *mass);
+        }
+        Op::SetMassDistribution { id, local_com, inertia_scale } => {
+            push_u8(buf, 25);
+            push_u64(buf, *id);
+            push_vec3(buf, *local_com);
+            push_vec3(buf, *inertia_scale);
         }
         Op::ApplyForce { id, force } => {
             push_u8(buf, 12);
@@ -1390,6 +1416,11 @@ fn decode_op(r: &mut Reader) -> io::Result<Op> {
             id: r.u64()?,
             lin: r.vec3()?,
             ang: r.vec3()?,
+        },
+        25 => Op::SetMassDistribution {
+            id: r.u64()?,
+            local_com: r.vec3()?,
+            inertia_scale: r.vec3()?,
         },
         12 => Op::ApplyForce {
             id: r.u64()?,
