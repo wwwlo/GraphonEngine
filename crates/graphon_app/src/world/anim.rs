@@ -444,7 +444,32 @@ impl World {
                 bone: layer.start_bone.clone(),
             });
         }
-        (!layers.is_empty()).then_some(crate::scene::GesAnim { layers })
+        let limits = animator.controller.rig_limits.iter().filter_map(|limit| {
+            let bone = skin.skeleton.names.get(limit.joint as usize)?.clone();
+            Some(crate::scene::GesBoneLimit {
+                bone,
+                min_deg: limit.min_deg.to_array(),
+                max_deg: limit.max_deg.to_array(),
+                enabled: limit.enabled,
+            })
+        }).collect::<Vec<_>>();
+        let ik_chains = animator.controller.rig_ik.iter().filter_map(|ik| {
+            let name = |j: u16| skin.skeleton.names.get(j as usize).cloned();
+            Some(crate::scene::GesIkChain {
+                root: name(ik.joints[0])?,
+                middle: name(ik.joints[1])?,
+                tip: name(ik.joints[2])?,
+                target: ik.target.to_array(),
+                pole: ik.pole.map(|p| p.to_array()),
+                weight: ik.weight,
+                enabled: ik.enabled,
+            })
+        }).collect::<Vec<_>>();
+        if layers.is_empty() && limits.is_empty() && ik_chains.is_empty() {
+            None
+        } else {
+            Some(crate::scene::GesAnim { layers, limits, ik_chains })
+        }
     }
 
     /// Стартовые слои из объектов сцены (этап 31c; тело перенесено из
@@ -474,7 +499,50 @@ impl World {
         let Some(skin) = self.meshes.skin_of(animator.mesh) else {
             return;
         };
-        animator.controller.stop_all(0.0);
+        let skeleton = &skin.skeleton;
+        animator.controller.rig_limits = anim.limits.iter().filter_map(|entry| {
+            let joint = skeleton.joint_index_of(&entry.bone)?;
+            let min_deg = Vec3::from_array(entry.min_deg);
+            let max_deg = Vec3::from_array(entry.max_deg);
+            if !min_deg.is_finite() || !max_deg.is_finite() {
+                log::warn!("limit «{}»: неверные углы", entry.bone);
+                return None;
+            }
+            Some(graphon_render::pose_mod::JointAngleLimit {
+                joint: joint as u16,
+                min_deg,
+                max_deg,
+                enabled: entry.enabled,
+            })
+        }).collect();
+        animator.controller.rig_ik = anim.ik_chains.iter().filter_map(|entry| {
+            let a = skeleton.joint_index_of(&entry.root)?;
+            let b = skeleton.joint_index_of(&entry.middle)?;
+            let c = skeleton.joint_index_of(&entry.tip)?;
+            if skeleton.parents[b] != a as i32 || skeleton.parents[c] != b as i32 {
+                log::warn!("IK «{}» → «{}» → «{}»: цепочка не соседняя",
+                    entry.root, entry.middle, entry.tip);
+                return None;
+            }
+            let target = Vec3::from_array(entry.target);
+            let pole = entry.pole.map(Vec3::from_array);
+            if !target.is_finite() || pole.is_some_and(|p| !p.is_finite())
+                || !entry.weight.is_finite()
+            {
+                return None;
+            }
+            Some(graphon_render::pose_mod::AuthoredIkChain {
+                joints: [a as u16, b as u16, c as u16],
+                target,
+                pole,
+                weight: entry.weight.clamp(0.0, 1.0),
+                enabled: entry.enabled,
+            })
+        }).collect();
+        // A rig-only animation node must not stop default clip playback.
+        if !anim.layers.is_empty() {
+            animator.controller.stop_all(0.0);
+        }
         for (li, entry) in anim.layers.iter().enumerate() {
             let Some(ci) = skin.clips.iter().position(|c| c.name == entry.clip) else {
                 log::warn!("анимация «{}»: клип «{}» не найден", obj.name, entry.clip);
