@@ -330,6 +330,52 @@ fn config_fields(ui: &mut egui::Ui, cfg: &mut VehicleConfig) -> bool {
         ] { dirty |= float_field(ui,cfg,key,label,min,max,speed); }
         dirty |= vec3_field(ui,cfg,"aero.center_local","Аэродинамический центр",0.01);
     });
+    // Every underlying physical parameter remains editable even if it is
+    // not promoted into the primary purpose-built groups above. This also
+    // keeps the Inspector forward-compatible when the controller gains a
+    // new tire/assist/aerodynamic field without a graph/YAML edit.
+    egui::CollapsingHeader::new(format!(
+        "Расширенные параметры — все {} значений", cfg.parameters.len(),
+    )).show(ui, |ui| {
+        egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+            let keys: Vec<String> = cfg.parameters.keys().cloned().collect();
+            for key in keys {
+                let Some(value) = cfg.parameters.get(&key).cloned() else {continue;};
+                match value {
+                    BgParamValue::F32(_) => {
+                        dirty |= float_field(ui, cfg, &key, &key, -100000.0, 100000.0, 0.02);
+                    }
+                    BgParamValue::Bool(_) => {
+                        dirty |= toggle_field(ui, cfg, &key, &key);
+                    }
+                    BgParamValue::Vec3(_) => {
+                        dirty |= vec3_field(ui, cfg, &key, &key, 0.02);
+                        if key.ends_with(".local_position") {
+                            let _ = sync_dimensions(cfg);
+                        }
+                    }
+                    BgParamValue::Int(mut number) => {
+                        if ui.horizontal(|ui| {
+                            ui.label(&key);
+                            ui.add(egui::DragValue::new(&mut number)).changed()
+                        }).inner {
+                            cfg.parameters.insert(key, BgParamValue::Int(number));
+                            dirty = true;
+                        }
+                    }
+                    BgParamValue::Str(mut value) => {
+                        if ui.horizontal(|ui| {
+                            ui.label(&key);
+                            ui.text_edit_singleline(&mut value).changed()
+                        }).inner {
+                            cfg.parameters.insert(key, BgParamValue::Str(value));
+                            dirty = true;
+                        }
+                    }
+                }
+            }
+        });
+    });
     dirty
 }
 
