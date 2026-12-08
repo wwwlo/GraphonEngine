@@ -30,6 +30,8 @@ pub mod registry;
 pub mod runtime;
 pub mod save;
 pub mod testutil;
+pub mod vehicle;
+pub mod vehicle_nodes;
 pub mod world_read_nodes;
 
 #[cfg(test)]
@@ -43,6 +45,10 @@ pub use host::{
     BgPhysicsBodyState, BgSlotClaim, BgSnapshotHost, BgWorldSnapshot, EV_ANIM, EV_COLLISION_START,
     EV_COLLISION_STOP, EV_DAMAGE, EV_DEATH, EV_MACHINE_ANIM_EVENT, EV_MACHINE_FINISHED,
     EV_MACHINE_MARKER, EV_UI_ANIM_EVENT, EV_UI_CHANGE, EV_UI_CLICK, EV_UI_HOVER,
+};
+pub use vehicle::{
+    Brakes, Drivetrain, Steering, Suspension, TireModel, VehicleAssist, VehicleController,
+    VehicleInput, VehicleState, VehicleStepResult, WheelState, WHEEL_COUNT,
 };
 pub use model::{
     data_in, data_out, effective_tick_interval, exec_port, normalize_tick_interval, BehaviorGraph,
