@@ -2417,6 +2417,34 @@ mod tests {
     }
 
     #[test]
+    fn split_mu_reduces_open_axle_torque_and_lsd_biases_grippy_side() {
+        let input = VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 };
+        let mut controller = VehicleController::default();
+        controller.drivetrain.drive_layout = DriveLayout::Rwd;
+        let mut host_open = MockHost::new();
+        host_open.surface_frictions[2] = 0.05;
+        let open = controller.fixed_pre_step(
+            &mut host_open, 1, input, 1.0 / 60.0,
+        ).unwrap();
+        assert!(open.wheels[2].friction_limit < open.wheels[3].friction_limit);
+        assert_eq!(open.wheels[2].drive_torque, open.wheels[3].drive_torque);
+
+        controller.drivetrain.differential = DifferentialMode::LimitedSlip;
+        let mut host_lsd = MockHost::new();
+        host_lsd.surface_frictions[2] = 0.05;
+        let lsd = controller.fixed_pre_step(
+            &mut host_lsd, 1, input, 1.0 / 60.0,
+        ).unwrap();
+        assert!(lsd.wheels[3].drive_torque > open.wheels[3].drive_torque);
+        assert!(lsd.wheels[3].drive_torque > lsd.wheels[2].drive_torque);
+        assert!(lsd.wheels[3].tire_fx > open.wheels[3].tire_fx);
+        for wheel in &lsd.wheels {
+            assert!(wheel.tire_fx.is_finite());
+            assert!(wheel.tire_fx.abs() <= wheel.friction_limit + 1e-4);
+        }
+    }
+
+    #[test]
     fn wheel_rotation_integrates_in_air_and_is_reset_on_target_change() {
         let controller = VehicleController::default();
         let mut host = MockHost::new();
