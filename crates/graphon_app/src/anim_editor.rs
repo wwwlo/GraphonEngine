@@ -2549,6 +2549,20 @@ mod tests {
         world.machines.insert(777, machine);
         world.animators[0].machine = Some(crate::world::MachinePlayback::new(777));
         world.animators[0].machine.as_mut().unwrap().current = Some("Run".into());
+        // Второй скин-объект — новая сворачиваемая секция Retargeting
+        // обязана оставаться видимой в floating и dock.
+        let source_skin = world.meshes.skin_of(world.animators[0].mesh).unwrap().clone();
+        let source_mesh = std::sync::Arc::make_mut(&mut world.meshes).push_skinned(
+            "source-rig".into(), graphon_render::mesh::cube(), source_skin,
+        );
+        let mut source_actor = world.instances[0].clone();
+        source_actor.id = crate::scene::new_scene_id();
+        source_actor.instance.mesh = source_mesh;
+        let new_idx = world.instances.len();
+        world.insert_entity(
+            crate::world::EntitySlot::Object(new_idx),
+            crate::world::EntityValue::Object(source_actor),
+        );
         let mut session = crate::editor::test_session();
         session.anim_open = true;
         session.anim_events_clip = Some(0);
@@ -2582,6 +2596,7 @@ mod tests {
         let docked = run(&mut session, &mut world);
         for needle in [
             "Таймлайн: Run",
+            "Retargeting · перенос клипов",
             "Клипы",
             "Ключи каналов",
             "Кривые параметров",
