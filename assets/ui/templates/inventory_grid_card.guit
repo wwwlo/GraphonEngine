@@ -1,0 +1,29 @@
+name: inventory_grid_card
+elements:
+  - name: root
+    transform:
+      offsets: [0, 0, 110, 96]
+    components:
+      - panel: {}
+  - name: icon
+    parent: root
+    transform:
+      offsets: [6, 6, 44, 44]
+    components:
+      - image: {texture: ""}
+  - name: title
+    parent: root
+    transform:
+      offsets: [6, 46, 104, 78]
+    components:
+      - text: {value: ""}
+  - name: count
+    parent: root
+    transform:
+      offsets: [56, 6, 104, 38]
+    components:
+      - text: {value: "0"}
+bindings:
+  - {path: icon.image.texture, source: item.icon}
+  - {path: title.text.value, source: item.name}
+  - {path: count.text.value, source: item.count}
