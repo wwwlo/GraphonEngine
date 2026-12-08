@@ -46,6 +46,15 @@ pub enum UiEventKind {
     AnimEvent,
 }
 
+/// Debug counters for a materialized collection viewport. No GPU readback.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UiVirtualizationStats {
+    pub total_items: usize,
+    pub materialized_items: usize,
+    pub pooled_items: usize,
+    pub visible_range: crate::UiVisibleRange,
+}
+
 /// Типизированное значение свойства определён в model.rs (параметры
 /// фрагментов сериализуются) — реэкспорт для прежнего пути
 /// `graphon_ui::runtime::UiValue`.
@@ -330,6 +339,21 @@ impl UiRuntime {
                 collection: presenter.property().to_string(),
                 item_key: id,
             })
+    }
+
+    /// Observe the bounded widget working set, including pooled subtrees.
+    pub fn virtualization_stats(&self, host: &str) -> Option<UiVirtualizationStats> {
+        let presenter = self.item_presenters.iter()
+            .find(|presenter| presenter.is_native_view() && presenter.host_name() == host)?;
+        let total_items = self.view_models.instance(presenter.owner())
+            .and_then(|model| model.collection(presenter.property()))
+            .map(|collection| collection.len()).unwrap_or(0);
+        Some(UiVirtualizationStats {
+            total_items,
+            materialized_items: presenter.instance_count(),
+            pooled_items: presenter.pool_size(),
+            visible_range: presenter.visible_range(),
+        })
     }
 
     pub fn view_models(&self) -> &UiViewModelRegistry {
