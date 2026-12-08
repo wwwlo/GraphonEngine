@@ -1534,7 +1534,8 @@ impl Renderer {
                         byte_offset: resources::cull_shadow_graph_slot_bytes(
                             mesh_count as u64,
                             shadow_slot,
-                        , self.resources.instance_capacity),
+                        self.resources.instance_capacity,
+                        ),
                         params_offset: resources::sg_params_page_offset(page),
                         count: chunk.len() as u32,
                         first_index,
@@ -1653,7 +1654,8 @@ impl Renderer {
                     byte_offset: resources::cull_material_pass_slot_bytes(
                         mesh_count as u64,
                         mp_slot,
-                    , self.resources.instance_capacity),
+                    self.resources.instance_capacity,
+                    ),
                     params_offset: resources::sg_params_page_offset(page),
                     count: (end - cursor) as u32,
                     first_index,
@@ -1712,7 +1714,8 @@ impl Renderer {
                     byte_offset: resources::cull_material_pass_slot_bytes(
                         mesh_count as u64,
                         mp_slot,
-                    , self.resources.instance_capacity),
+                    self.resources.instance_capacity,
+                    ),
                     params_offset: resources::sg_params_page_offset(page),
                     count: 1,
                     first_index: 0,
