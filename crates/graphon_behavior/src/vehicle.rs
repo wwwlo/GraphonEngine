@@ -1824,6 +1824,7 @@ mod tests {
         body: BgPhysicsBodyState,
         contact_forces: Vec<(Vec3, Vec3)>,
         forbidden_centre_writes: usize,
+        mass_updates: Vec<(u64, Vec3, Vec3)>,
         ground: bool,
         single_rays: usize,
         batch_calls: usize,
@@ -1849,6 +1850,7 @@ mod tests {
                 },
                 contact_forces: Vec::new(),
                 forbidden_centre_writes: 0,
+                mass_updates: Vec::new(),
                 ground: true,
                 single_rays: 0,
                 batch_calls: 0,
@@ -1924,6 +1926,14 @@ mod tests {
             } else {
                 None
             }
+        }
+
+        fn physics_set_mass_distribution(
+            &mut self, id: u64, com: Vec3, scale: Vec3,
+        ) -> bool {
+            if id != 1 { return false; }
+            self.mass_updates.push((id, com, scale));
+            true
         }
 
         fn physics_apply_force(&mut self, _id: u64, _force: Vec3) -> bool {
@@ -3261,6 +3271,133 @@ mod tests {
             assert_eq!(a.wheels[i].brake_torque, b.wheels[i].brake_torque);
         }
         assert_eq!(host_a.contact_forces, host_b.contact_forces);
+    }
+
+    #[test]
+    fn aerodynamic_drag_and_downforce_scale_with_speed_squared() {
+        let aero = Aerodynamics::default();
+        let (drag_10, down_10) = aero.forces(Vec3::NEG_Z * 10.0, Vec3::Y);
+        let (drag_20, down_20) = aero.forces(Vec3::NEG_Z * 20.0, Vec3::Y);
+        assert!(drag_10.z > 0.0 && down_10.y < 0.0);
+        assert!((drag_20.length() / drag_10.length() - 4.0).abs() < 1e-5);
+        assert!((down_20.length() / down_10.length() - 4.0).abs() < 1e-5);
+        let (reverse, _) = aero.forces(Vec3::Z * 10.0, Vec3::Y);
+        assert!(reverse.z < 0.0);
+        assert_eq!(aero.forces(Vec3::ZERO, Vec3::Y), (Vec3::ZERO, Vec3::ZERO));
+        assert_eq!(aero.forces(Vec3::NAN, Vec3::Y), (Vec3::ZERO, Vec3::ZERO));
+    }
+
+    #[test]
+    fn rolling_resistance_scales_with_vertical_load_not_linearly_with_speed() {
+        let tire = TireModel::default();
+        assert_eq!(tire.rolling_force(0.0, 100.0), 0.0);
+        let at_5 = tire.rolling_force(5.0, 100.0);
+        let at_10 = tire.rolling_force(10.0, 100.0);
+        assert!(at_5 < 0.0 && at_10 < at_5);
+        assert!(at_10.abs() / at_5.abs() < 1.1,
+            "Crr is force per normal load, not a velocity damper");
+        assert!((tire.rolling_force(10.0, 200.0) / at_10 - 2.0).abs() < 1e-5);
+        assert!((tire.rolling_force(-5.0, 100.0) + at_5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn aero_force_acts_at_authored_aerodynamic_center_even_in_air() {
+        let mut controller = VehicleController::default();
+        controller.aerodynamics.center_local = Vec3::new(0.45, 0.25, 0.3);
+        let mut host = MockHost::new();
+        host.ground = false;
+        host.body.linear_velocity = Vec3::NEG_Z * 12.0;
+        let result = controller.fixed_pre_step(
+            &mut host, 1, VehicleInput::default(), 1.0 / 60.0,
+        ).unwrap();
+        assert_eq!(result.grounded_wheels, 0);
+        assert_eq!(result.applied_wheels, 0);
+        assert!(result.aerodynamic_applied);
+        assert_eq!(host.contact_forces.len(), 1,
+            "aero force must not be hidden in suspension contact");
+        let (force, point) = host.contact_forces[0];
+        let expected = host.body.position
+            + Vec3::X * 0.45 + Vec3::Y * 0.25 + Vec3::Z * 0.3;
+        assert!((point - expected).length() < 1e-5);
+        assert!((force - (result.aerodynamic_drag + result.aerodynamic_downforce)).length() < 1e-5);
+        assert_eq!(result.total_force, force);
+        assert_eq!(host.forbidden_centre_writes, 0);
+    }
+
+    #[test]
+    fn aerodynamic_power_balance_creates_finite_equilibrium_speed() {
+        let aero = Aerodynamics {
+            downforce_coefficient: 0.0,
+            ..Aerodynamics::default()
+        };
+        // At fixed available engine power the propulsive force is P/v,
+        // whereas aerodynamic force increases as v^2. The crossover
+        // defines a finite terminal speed without arbitrary linear drag.
+        let power = 2500.0;
+        let net = |speed: f32| {
+            let (drag, _) = aero.forces(Vec3::NEG_Z * speed, Vec3::Y);
+            power / speed - drag.length()
+        };
+        assert!(net(5.0) > 0.0);
+        assert!(net(60.0) < 0.0);
+        let mut lo = 5.0_f32;
+        let mut hi = 60.0_f32;
+        for _ in 0..40 {
+            let mid = 0.5 * (hi + lo);
+            if net(mid) > 0.0 { lo = mid; } else { hi = mid; }
+        }
+        let terminal = (lo + hi) * 0.5;
+        let predicted = (
+            2.0 * power / (
+                aero.air_density * aero.drag_coefficient * aero.frontal_area
+            )
+        ).cbrt();
+        assert!((terminal - predicted).abs() < 1e-3);
+    }
+
+    #[test]
+    fn anti_roll_bar_transfers_load_only_between_grounded_axle_wheels() {
+        let suspension = Suspension::default();
+        let mut wheels = [WheelState::default(); WHEEL_COUNT];
+        wheels[0].load_bearing = true;
+        wheels[1].load_bearing = true;
+        wheels[0].compression = 0.2;
+        wheels[1].compression = 0.1;
+        wheels[0].normal_load = 80.0;
+        wheels[1].normal_load = 60.0;
+        let transfer = suspension.anti_roll_delta([0, 1], &wheels, 500.0);
+        assert!((transfer[0] - 50.0).abs() < 1e-5);
+        assert!((transfer[1] + 50.0).abs() < 1e-5);
+        assert_eq!(transfer[0] + transfer[1], 0.0);
+        assert!(wheels[1].normal_load + transfer[1] >= 0.0);
+        assert_eq!(suspension.anti_roll_delta([0, 1], &wheels, 0.0), [0.0; 2]);
+        let limited = suspension.anti_roll_delta([0, 1], &wheels, 5000.0);
+        assert_eq!(limited, [60.0, -60.0]);
+        wheels[1].load_bearing = false;
+        assert_eq!(suspension.anti_roll_delta([0, 1], &wheels, 5000.0), [0.0; 2]);
+    }
+
+    #[test]
+    fn chassis_mass_config_applies_once_until_parameters_change() {
+        let mut controller = VehicleController::default();
+        controller.chassis_mass.center_of_mass_offset = Vec3::new(0.0, -0.3, 0.1);
+        controller.chassis_mass.inertia_scale = Vec3::new(1.3, 0.8, 1.5);
+        let mut host = MockHost::new();
+        let mut dynamics = VehicleWheelDynamics::default();
+        for _ in 0..10 {
+            controller.fixed_pre_step_with_dynamics(
+                &mut host, 1, VehicleInput::default(), 1.0 / 60.0, &mut dynamics,
+            ).unwrap();
+        }
+        assert_eq!(host.mass_updates.len(), 1);
+        assert_eq!(host.mass_updates[0].1, controller.chassis_mass.center_of_mass_offset);
+        assert_eq!(host.mass_updates[0].2, controller.chassis_mass.inertia_scale);
+        controller.chassis_mass.inertia_scale = Vec3::splat(1.2);
+        controller.fixed_pre_step_with_dynamics(
+            &mut host, 1, VehicleInput::default(), 1.0 / 60.0, &mut dynamics,
+        ).unwrap();
+        assert_eq!(host.mass_updates.len(), 2);
+        assert_eq!(host.forbidden_centre_writes, 0);
     }
 
     #[test]
