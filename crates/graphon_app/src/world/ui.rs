@@ -312,6 +312,7 @@ impl World {
                 }
             }
             load_doc_images(&mut runtime);
+            runtime.take_template_resources_dirty();
             load_doc_ease_curves(&mut runtime);
             *self.ui.borrow_mut() = Some(runtime);
         }
@@ -391,11 +392,11 @@ impl World {
             for error in ui.sync_view_model_bindings() {
                 log::warn!("UI binding: {error}");
             }
-            let (errors, structure_changed) = ui.sync_item_templates();
+            let (errors, _) = ui.sync_item_templates();
             for error in errors {
                 log::warn!("UI item template: {error}");
             }
-            if structure_changed {
+            if ui.take_template_resources_dirty() {
                 load_doc_images(ui);
             }
         }
