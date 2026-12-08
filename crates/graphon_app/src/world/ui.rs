@@ -228,11 +228,11 @@ impl World {
             }
             // Native view configuration takes priority over legacy manual
             // mounts. Do not mount two presenters into the same host.
-            let native_hosts: std::collections::HashSet<_> = native_views.iter()
-                .map(|(_, host, _)| host.as_str())
+            let native_hosts: std::collections::HashSet<String> = native_views.iter()
+                .map(|(_, host, _)| host.clone())
                 .collect();
             item_mounts.retain(|(id, mount)| {
-                !native_hosts.contains(format!("#{id}/{}", mount.host).as_str())
+                !native_hosts.contains(&format!("#{id}/{}", mount.host))
             });
             for spec in specs {
                 if let Err(error) = runtime.install_binding(spec) {
