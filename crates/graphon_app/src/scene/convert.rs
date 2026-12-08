@@ -1519,6 +1519,7 @@ pub(crate) fn tree_node(
                     view_model: c.view_model.clone(),
                     item_templates: c.item_templates.clone(),
                 }),
+                spline: None,
                 enabled: o.enabled,
                 animation: o.animation.clone(),
                 animation_nla: o.animation_nla.clone(),
@@ -1634,6 +1635,7 @@ pub(crate) fn tree_node(
                     view_model: c.view_model.clone(),
                     item_templates: c.item_templates.clone(),
                 }),
+                spline: g.spline.clone(),
             }
         }
     }
@@ -1777,9 +1779,10 @@ pub(crate) fn walk_nodes(
                         doc: asset_key_into(reg, &c.doc, &mut out.warnings),
                         order: c.order,
                         bindings: c.bindings.clone(),
-                    view_model: c.view_model.clone(),
-                    item_templates: c.item_templates.clone(),
+                        view_model: c.view_model.clone(),
+                        item_templates: c.item_templates.clone(),
                     }),
+                    spline: n.spline.clone(),
                 });
                 walk_nodes(
                     &n.children,
