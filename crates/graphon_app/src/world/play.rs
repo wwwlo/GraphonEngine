@@ -1746,6 +1746,10 @@ impl World {
             return;
         }
         self.playing = true;
+        // Edit-only skeleton drafts must never leak into gameplay poses.
+        for animator in &mut self.animators {
+            animator.controller.pose_preview = None;
+        }
         self.reset_play_controls();
         self.interaction_focus = None;
         // Ручной взгляд — новая сессия: скриптовые камеры снова ведут.
