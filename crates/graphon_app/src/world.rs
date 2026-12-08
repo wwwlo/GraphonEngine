@@ -2375,6 +2375,34 @@ pub(crate) fn bg_event_of(ev: &GameEvent) -> crate::behavior_graph::BgEvent {
 // только через trait; World — конкретная реализация, downcast'а нет.
 
 impl crate::behavior_graph::BgHost for World {
+    fn vehicle_config_source(&self, relative: &str) -> Option<String> {
+        use std::path::{Component, Path, PathBuf};
+        let rel = Path::new(relative);
+        if rel.is_absolute() || rel.extension().and_then(|v| v.to_str()) != Some("gevc")
+            || rel.components().any(|c| !matches!(c, Component::Normal(_)))
+        {
+            return None;
+        }
+        let roots = [
+            PathBuf::from("assets"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"),
+        ];
+        for root in roots {
+            let Ok(root) = root.canonicalize() else { continue };
+            let Ok(candidate) = root.join(rel).canonicalize() else { continue };
+            if candidate.starts_with(&root) {
+                if let Ok(source) = std::fs::read_to_string(candidate) {
+                    return Some(source);
+                }
+            }
+        }
+        None
+    }
+
+    fn physics_set_body_mass(&mut self, id: u64, mass_kg: f32) -> bool {
+        self.play_physics.as_mut().is_some_and(|p| p.set_body_mass(id, mass_kg))
+    }
+
     fn submit_async(
         &mut self,
         work: graphon_behavior::async_task::BgAsyncWork,
