@@ -2,7 +2,7 @@
 //! Each ItemId owns a stable subtree. Insert/update/move preserve other instances.
 use crate::{
     UiCollectionChange, UiItemId, UiObservableCollection, UiRuntime, UiVmValue, UiValue,
-    UiElement,
+    UiElement, CollectionView, ListView, GridView,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -142,6 +142,64 @@ struct UiItemInstance {
     value: UiVmValue,
 }
 
+/// Layout recipe consumed by a retained item presenter.
+#[derive(Clone, Debug)]
+pub enum UiCollectionLayout {
+    Legacy { row_step: f32 },
+    List(ListView),
+    Grid(GridView),
+}
+
+impl UiCollectionLayout {
+    pub fn from_element(element: &UiElement) -> Option<(&CollectionView, Self)> {
+        for component in &element.components {
+            match component {
+                crate::Component::ListView(list) => {
+                    return Some((&list.collection, Self::List(list.clone())));
+                }
+                crate::Component::GridView(grid) => {
+                    return Some((&grid.collection, Self::Grid(grid.clone())));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    pub fn column_count(&self, width: f32) -> usize {
+        match self {
+            Self::Legacy { .. } | Self::List(_) => 1,
+            Self::Grid(grid) if grid.columns > 0 => grid.columns as usize,
+            Self::Grid(grid) => {
+                let usable = (width - grid.collection.padding[0] - grid.collection.padding[2]).max(0.0);
+                let pitch = (grid.cell_width + grid.spacing.max(0.0)).max(1.0);
+                ((usable + grid.spacing.max(0.0)) / pitch).floor().max(1.0) as usize
+            }
+        }
+    }
+
+    pub fn item_offsets(&self, index: usize, columns: usize, width: f32, origin: [f32; 4]) -> [f32; 4] {
+        let (x, y, w, h) = match self {
+            Self::Legacy { row_step } => (0.0, index as f32 * row_step, origin[2] - origin[0], origin[3] - origin[1]),
+            Self::List(list) => {
+                let p = list.collection.padding;
+                (p[0], p[1] + index as f32 * (list.row_height + list.spacing),
+                    (width - p[0] - p[2]).max(0.0), list.row_height)
+            }
+            Self::Grid(grid) => {
+                let p = grid.collection.padding;
+                let col = index % columns.max(1);
+                let row = index / columns.max(1);
+                (p[0] + col as f32 * (grid.cell_width + grid.spacing),
+                 p[1] + row as f32 * (grid.cell_height + grid.spacing),
+                 grid.cell_width, grid.cell_height)
+            }
+        };
+        [origin[0] + x, origin[1] + y,
+         origin[0] + x + w, origin[1] + y + h]
+    }
+}
+
 /// Declarative mount of a .guit template onto a pre-existing .gui container.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiItemTemplateMount {
@@ -157,8 +215,10 @@ pub struct UiItemPresenter {
     property: String,
     host: String,
     template_name: String,
-    row_step: f32,
+    layout: UiCollectionLayout,
     library: Arc<UiItemTemplateLibrary>,
+    last_columns: usize,
+    last_width: f32,
     instances: HashMap<UiItemId, UiItemInstance>,
     revision: Option<u64>,
 }
@@ -182,17 +242,50 @@ impl UiItemPresenter {
             property: property.into(),
             host: host.into(),
             template_name,
-            row_step,
+            layout: UiCollectionLayout::Legacy { row_step },
             library,
+            last_columns: 1,
+            last_width: 0.0,
             instances: HashMap::new(),
             revision: None,
         })
+    }
+
+    pub fn from_collection_view(
+        owner: u64,
+        host: impl Into<String>,
+        layout: UiCollectionLayout,
+        library: Arc<UiItemTemplateLibrary>,
+    ) -> Result<Self, String> {
+        let (source, template) = match &layout {
+            UiCollectionLayout::List(config) => (&config.collection.items_source, &config.collection.item_template),
+            UiCollectionLayout::Grid(config) => (&config.collection.items_source, &config.collection.item_template),
+            UiCollectionLayout::Legacy { .. } => return Err("expected ListView or GridView".into()),
+        };
+        if source.trim().is_empty() || template.trim().is_empty() {
+            return Err("collection view requires items_source and item_template".into());
+        }
+        let mut presenter = Self::new(owner, source.clone(), host, template.clone(), 0.0, library)?;
+        presenter.layout = layout;
+        Ok(presenter)
+    }
+
+    pub fn is_native_view(&self) -> bool {
+        !matches!(self.layout, UiCollectionLayout::Legacy { .. })
     }
 
     pub fn host_name(&self) -> &str { &self.host }
     pub fn owner(&self) -> u64 { self.context_owner }
     pub fn property(&self) -> &str { &self.property }
     pub fn instance_count(&self) -> usize { self.instances.len() }
+
+    pub fn roots(&self) -> impl Iterator<Item = (UiItemId, &str)> {
+        self.instances.iter().map(|(id, instance)| (*id, instance.root.as_str()))
+    }
+
+    pub fn root_for(&self, id: UiItemId) -> Option<&str> {
+        self.instances.get(&id).map(|instance| instance.root.as_str())
+    }
 
     pub fn context_for_path(&self, path: &str) -> Option<UiItemDataContext> {
         let prefix = format!("{}/@", self.host);
@@ -304,15 +397,12 @@ impl UiItemPresenter {
         }
     }
 
-    fn align_roots(&self, runtime: &mut UiRuntime, collection: &UiObservableCollection) {
+    fn align_roots(&self, runtime: &mut UiRuntime, collection: &UiObservableCollection, columns: usize, width: f32) {
         let mut moved = false;
         for (index, item) in collection.items().iter().enumerate() {
             let Some(instance) = self.instances.get(&item.id) else { continue; };
             let Some(idx) = runtime.doc().find(&instance.root) else { continue; };
-            let offset = index as f32 * self.row_step;
-            let mut positions = instance.root_offsets;
-            positions[1] += offset;
-            positions[3] += offset;
+            let positions = self.layout.item_offsets(index, columns, width, instance.root_offsets);
             let root = &mut runtime.doc_mut().elements[idx];
             if root.transform.offsets != positions {
                 root.transform.offsets = positions;
@@ -329,7 +419,14 @@ impl UiItemPresenter {
         runtime: &mut UiRuntime,
         collection: &UiObservableCollection,
     ) -> Result<(), String> {
-        if self.revision == Some(collection.revision()) {
+        let width = runtime.doc().find(&self.host)
+            .and_then(|index| runtime.layout_rect(index))
+            .map(|rect| rect.w)
+            .unwrap_or(0.0);
+        let columns = self.layout.column_count(width);
+        let layout_changed = columns != self.last_columns
+            || (self.is_native_view() && self.last_width != width);
+        if self.revision == Some(collection.revision()) && !layout_changed {
             return Ok(());
         }
         let deltas = self.revision.and_then(|revision| collection.changes_since(revision));
@@ -376,9 +473,11 @@ impl UiItemPresenter {
                 (None, None) => {}
             }
         }
-        if needs_align {
-            self.align_roots(runtime, collection);
+        if needs_align || layout_changed {
+            self.align_roots(runtime, collection, columns, width);
         }
+        self.last_columns = columns;
+        self.last_width = width;
         self.revision = Some(collection.revision());
         Ok(())
     }
