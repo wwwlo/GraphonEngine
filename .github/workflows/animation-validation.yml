@@ -1,0 +1,81 @@
+name: Animation feature validation
+
+on:
+  push:
+    branches:
+      - feature/animator-lifecycle-retargeting-20261208
+
+permissions:
+  contents: read
+
+jobs:
+  animation:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure Rust
+        run: |
+          rustup default stable
+          rustup component add rustfmt
+      - name: Check formatting
+        continue-on-error: true
+        run: cargo fmt --all -- --check
+      - name: Retargeting unit tests
+        run: cargo test --locked -p graphon_render --lib retarget
+      - name: Animation LOD and parallel pose evaluation
+        run: |
+          cargo test --locked -p graphon_render --lib animation_lod
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_render --lib crowd_pose_scoped_parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_render --lib animation_key_reduction
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Animator lifecycle tests
+        run: cargo test --locked -p graphon_app --lib animator_lifecycle
+      - name: Animation integration tests
+        run: cargo test --locked -p graphon_app --lib retarget_clips_to_instance
+      - name: Editor layout guard
+        run: cargo test --locked -p graphon_app --lib anim_panel_visible_headless
+      - name: Skeleton constraints and authored IK
+        run: |
+          cargo test --locked -p graphon_render --lib authored_joint_limit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_render --lib authored_ik_reaches
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Skeleton authoring and serialization
+        run: |
+          cargo test --locked -p graphon_app --lib skeleton_rig_limits_and_ik_scene_round_trip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib skeleton_author_keys_local_trs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib authored_morph_keys_replace_at_same_time
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib skeleton_rig_undo_redo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib pose_preview_changes_extracted_local_pose
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib chain_for_tip_requires_two_direct_ancestors
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib curve_graph_edits_xyz_components
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib cleared_morph_preview_restores_actor_weights
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Multi-chain IK and grounded foot placement
+        run: |
+          cargo test --locked -p graphon_render --lib multi_chain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_render --lib foot_placement
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Partial Ragdoll / recovery / root movement
+        run: |
+          cargo test --locked -p graphon_app --lib partial_ragdoll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib per_joint_blending
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib recovery_envelope
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib blend_in_progresses
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Debug build
+        run: cargo build --locked

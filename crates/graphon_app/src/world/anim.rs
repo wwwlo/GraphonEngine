@@ -30,6 +30,58 @@ pub(crate) fn same_layout(
 }
 
 impl World {
+    /// Запечь все клипы одного скин-меша под скелет другого.
+    /// Автоподбор поддерживает распространённые humanoid-имена,
+    /// а overrides содержит пары (source_bone, target_bone).
+    /// Возвращаются индексы добавленных клипов. Исходный ассет не
+    /// модифицируется, а ошибки проверяются до записи (atomic batch).
+    pub fn retarget_clips_to_instance(
+        &mut self,
+        source_mesh: MeshId,
+        target_instance: usize,
+        overrides: &[(String, String)],
+    ) -> Result<Vec<usize>, String> {
+        let target_mesh = self.instances.get(target_instance)
+            .ok_or("целевой объект не найден")?.instance.mesh;
+        if source_mesh == target_mesh {
+            return Err("нужны два разных меша; клипы уже принадлежат этому скелету".into());
+        }
+        let source_skin = self.meshes.skin_of(source_mesh)
+            .ok_or("у исходного меша нет скелета")?;
+        let source_skeleton = source_skin.skeleton.clone();
+        let source_clips = source_skin.clips.clone();
+        if source_clips.is_empty() {
+            return Err("у исходного меша нет клипов".into());
+        }
+        let target_skin = self.meshes.skin_of(target_mesh)
+            .ok_or("у целевого меша нет скелета")?;
+        let target_skeleton = target_skin.skeleton.clone();
+        let source_name = self.meshes.name_of(source_mesh).to_owned();
+        let map = graphon_render::anim::RetargetMap::with_overrides(
+            &source_skeleton, &target_skeleton, overrides
+        )?;
+        let mut existing: std::collections::HashSet<String> = target_skin.clips.iter()
+            .map(|c| c.name.to_lowercase()).collect();
+        let mut staged = Vec::new();
+        for clip in source_clips.iter() {
+            let name = format!("{} [RT {}]", clip.name, source_skeleton.name);
+            if existing.contains(&name.to_lowercase()) { continue; }
+            let mut out = map.retarget_clip(&source_skeleton, &target_skeleton, clip)
+                .map_err(|e| format!("{} ({source_name}): {e}", clip.name))?;
+            out.name = name;
+            existing.insert(out.name.to_lowercase());
+            staged.push(out);
+        }
+        let mut indices = Vec::with_capacity(staged.len());
+        let library = std::sync::Arc::make_mut(&mut self.meshes);
+        for clip in staged {
+            indices.push(library.skin_push_clip(target_mesh, clip, Vec::new())
+                .ok_or("потерян скин целевого меша")?);
+        }
+        self.touch();
+        Ok(indices)
+    }
+
     /// Плейбек-переключатели из env (этап 13d; вызывается только из new()).
     /// GRAPHON_ANIM=0 — весь скин в бинд-позу; GRAPHON_ANIM_CLIP=Имя —
     /// играть названный клип вместо первого (фототесты, A/B).
@@ -392,7 +444,67 @@ impl World {
                 bone: layer.start_bone.clone(),
             });
         }
-        (!layers.is_empty()).then_some(crate::scene::GesAnim { layers })
+        let limits = animator.controller.rig_limits.iter().filter_map(|limit| {
+            let bone = skin.skeleton.names.get(limit.joint as usize)?.clone();
+            Some(crate::scene::GesBoneLimit {
+                bone,
+                min_deg: limit.min_deg.to_array(),
+                max_deg: limit.max_deg.to_array(),
+                enabled: limit.enabled,
+            })
+        }).collect::<Vec<_>>();
+        let ik_chains = animator.controller.rig_ik.iter().filter_map(|ik| {
+            let name = |j: u16| skin.skeleton.names.get(j as usize).cloned();
+            Some(crate::scene::GesIkChain {
+                root: name(ik.joints[0])?,
+                middle: name(ik.joints[1])?,
+                tip: name(ik.joints[2])?,
+                target: ik.target.to_array(),
+                pole: ik.pole.map(|p| p.to_array()),
+                weight: ik.weight,
+                enabled: ik.enabled,
+            })
+        }).collect::<Vec<_>>();
+        let multi_ik = animator.controller.rig_multi_ik.iter().filter_map(|ik| {
+            let bones = ik.joints.iter().map(|j| {
+                skin.skeleton.names.get(*j as usize).cloned()
+            }).collect::<Option<Vec<_>>>()?;
+            Some(crate::scene::GesMultiIk {
+                bones,
+                target: ik.target.to_array(),
+                weight: ik.weight,
+                iterations: ik.iterations,
+                tolerance: ik.tolerance,
+                enabled: ik.enabled,
+            })
+        }).collect::<Vec<_>>();
+        let feet = animator.controller.foot_placement.iter().filter_map(|foot| {
+            let name = |j| skin.skeleton.names.get(j as usize).cloned();
+            Some(crate::scene::GesFootPlacement {
+                bones: [
+                    name(foot.joints[0])?,
+                    name(foot.joints[1])?,
+                    name(foot.joints[2])?,
+                ],
+                offset: foot.offset,
+                max_step: foot.max_step,
+                slope_limit_deg: foot.slope_limit_deg,
+                weight: foot.weight,
+                smoothing: foot.smoothing,
+                align_to_ground: foot.align_to_ground,
+                pelvis_weight: foot.pelvis_weight,
+                enabled: foot.enabled,
+            })
+        }).collect::<Vec<_>>();
+        if layers.is_empty() && limits.is_empty() && ik_chains.is_empty()
+            && multi_ik.is_empty() && feet.is_empty()
+        {
+            None
+        } else {
+            Some(crate::scene::GesAnim {
+                layers, limits, ik_chains, multi_ik, feet,
+            })
+        }
     }
 
     /// Стартовые слои из объектов сцены (этап 31c; тело перенесено из
@@ -410,7 +522,7 @@ impl World {
         }
     }
 
-    pub(super) fn apply_object_start_animation(
+    pub(crate) fn apply_object_start_animation(
         &mut self,
         idx: usize,
         obj: &crate::scene::SceneObject,
@@ -422,7 +534,105 @@ impl World {
         let Some(skin) = self.meshes.skin_of(animator.mesh) else {
             return;
         };
-        animator.controller.stop_all(0.0);
+        let skeleton = &skin.skeleton;
+        animator.controller.rig_limits = anim.limits.iter().filter_map(|entry| {
+            let joint = skeleton.joint_index_of(&entry.bone)?;
+            let min_deg = Vec3::from_array(entry.min_deg);
+            let max_deg = Vec3::from_array(entry.max_deg);
+            if !min_deg.is_finite() || !max_deg.is_finite() {
+                log::warn!("limit «{}»: неверные углы", entry.bone);
+                return None;
+            }
+            Some(graphon_render::pose_mod::JointAngleLimit {
+                joint: joint as u16,
+                min_deg,
+                max_deg,
+                enabled: entry.enabled,
+            })
+        }).collect();
+        animator.controller.rig_ik = anim.ik_chains.iter().filter_map(|entry| {
+            let a = skeleton.joint_index_of(&entry.root)?;
+            let b = skeleton.joint_index_of(&entry.middle)?;
+            let c = skeleton.joint_index_of(&entry.tip)?;
+            if skeleton.parents[b] != a as i32 || skeleton.parents[c] != b as i32 {
+                log::warn!("IK «{}» → «{}» → «{}»: цепочка не соседняя",
+                    entry.root, entry.middle, entry.tip);
+                return None;
+            }
+            let target = Vec3::from_array(entry.target);
+            let pole = entry.pole.map(Vec3::from_array);
+            if !target.is_finite() || pole.is_some_and(|p| !p.is_finite())
+                || !entry.weight.is_finite()
+            {
+                return None;
+            }
+            Some(graphon_render::pose_mod::AuthoredIkChain {
+                joints: [a as u16, b as u16, c as u16],
+                target,
+                pole,
+                weight: entry.weight.clamp(0.0, 1.0),
+                enabled: entry.enabled,
+            })
+        }).collect();
+        animator.controller.rig_multi_ik = anim.multi_ik.iter().filter_map(|entry| {
+            let joints = entry.bones.iter().map(|name| {
+                skeleton.joint_index_of(name).map(|j| j as u16)
+            }).collect::<Option<Vec<_>>>()?;
+            if !graphon_render::pose_mod::valid_ik_chain(skeleton, &joints) {
+                log::warn!("multi IK: разорванная цепочка {:?}", entry.bones);
+                return None;
+            }
+            if !entry.weight.is_finite() || !entry.tolerance.is_finite()
+                || !Vec3::from_array(entry.target).is_finite()
+            {
+                return None;
+            }
+            Some(graphon_render::pose_mod::MultiChainIk {
+                joints,
+                target: Vec3::from_array(entry.target),
+                weight: entry.weight.clamp(0.0, 1.0),
+                iterations: entry.iterations.clamp(1, 32),
+                tolerance: entry.tolerance.clamp(1e-4, 1.0),
+                enabled: entry.enabled,
+            })
+        }).collect();
+        animator.controller.foot_placement = anim.feet.iter().filter_map(|entry| {
+            let names = &entry.bones;
+            let ids = [
+                skeleton.joint_index_of(&names[0])?,
+                skeleton.joint_index_of(&names[1])?,
+                skeleton.joint_index_of(&names[2])?,
+            ];
+            if skeleton.parents[ids[1]] != ids[0] as i32
+                || skeleton.parents[ids[2]] != ids[1] as i32
+                || !entry.offset.is_finite()
+                || !entry.max_step.is_finite()
+                || !entry.slope_limit_deg.is_finite()
+                || !entry.weight.is_finite()
+                || !entry.smoothing.is_finite()
+                || !entry.align_to_ground.is_finite()
+                || !entry.pelvis_weight.is_finite()
+            {
+                return None;
+            }
+            Some(graphon_render::pose_mod::FootPlacementChain {
+                joints: ids.map(|id| id as u16),
+                offset: entry.offset.clamp(-0.2, 0.2),
+                max_step: entry.max_step.clamp(0.05, 2.0),
+                slope_limit_deg: entry.slope_limit_deg.clamp(0.0, 89.0),
+                weight: entry.weight.clamp(0.0, 1.0),
+                smoothing: entry.smoothing.clamp(0.1, 60.0),
+                align_to_ground: entry.align_to_ground.clamp(0.0, 1.0),
+                pelvis_weight: entry.pelvis_weight.clamp(0.0, 1.0),
+                enabled: entry.enabled,
+            })
+        }).collect();
+        animator.controller.foot_targets =
+            vec![None; animator.controller.foot_placement.len()];
+        // A rig-only animation node must not stop default clip playback.
+        if !anim.layers.is_empty() {
+            animator.controller.stop_all(0.0);
+        }
         for (li, entry) in anim.layers.iter().enumerate() {
             let Some(ci) = skin.clips.iter().position(|c| c.name == entry.clip) else {
                 log::warn!("анимация «{}»: клип «{}» не найден", obj.name, entry.clip);
@@ -753,6 +963,107 @@ impl World {
         )
         .map_err(|e| e.to_string())?;
         Ok(dir.join(file).display().to_string())
+    }
+
+    /// Record the edited local pose of one joint as TRS keyframes.
+    /// This does not mutate the rest skeleton or another character's pose.
+    pub fn key_joint_transform(
+        &mut self,
+        instance: usize,
+        clip: usize,
+        joint: usize,
+        time: f32,
+        value: graphon_render::anim::LocalTransform,
+    ) -> Result<(), String> {
+        use graphon_render::anim::ChannelTarget;
+        if !time.is_finite() || time < 0.0 || time > 300.0
+            || !value.t.is_finite() || !value.r.is_finite() || !value.s.is_finite()
+            || value.r.length_squared() <= 1e-10
+        {
+            return Err("некорректная поза или время".into());
+        }
+        let mesh = self.instances.get(instance)
+            .ok_or("объект не найден")?.instance.mesh;
+        let joint_count = self.meshes.skin_of(mesh)
+            .ok_or("у объекта нет скина")?.skeleton.num_joints();
+        if joint >= joint_count {
+            return Err("индекс кости вне скелета".into());
+        }
+        let library = std::sync::Arc::make_mut(&mut self.meshes);
+        let clips = library.skin_clips_mut(mesh).ok_or("у меша нет клипов")?;
+        let c = clips.get_mut(clip).ok_or("клип не найден")?;
+        key_channel(&mut c.channels, joint, ChannelTarget::Translation, time, KeyVal::V3(value.t));
+        key_channel(&mut c.channels, joint, ChannelTarget::Rotation, time, KeyVal::Q(value.r.normalize()));
+        key_channel(&mut c.channels, joint, ChannelTarget::Scale, time, KeyVal::V3(value.s));
+        c.duration = c.duration.max(time);
+        self.touch();
+        Ok(())
+    }
+
+    /// Insert or replace the entire mesh morph-weight vector at a time.
+    /// All morphs share a single MorphWeights channel (glTF convention).
+    pub fn key_morph_weights(
+        &mut self,
+        instance: usize,
+        clip: usize,
+        time: f32,
+        weights: &[f32],
+    ) -> Result<(), String> {
+        use graphon_render::anim::{Channel, ChannelTarget, ChannelValues, Interpolation};
+        if !time.is_finite() || time < 0.0 || time > 300.0
+            || weights.iter().any(|w| !w.is_finite())
+        {
+            return Err("некорректный морф-ключ".into());
+        }
+        let mesh = self.instances.get(instance)
+            .ok_or("объект не найден")?.instance.mesh;
+        let morph_count = self.meshes.try_asset(mesh)
+            .and_then(|a| a.morphs.as_ref())
+            .map(|m| m.names.len()).unwrap_or(0);
+        if morph_count == 0 {
+            return Err("у меша нет морф-таргетов".into());
+        }
+        let mut weights = weights.to_vec();
+        weights.resize(morph_count, 0.0);
+        weights.truncate(morph_count);
+        for weight in &mut weights {
+            *weight = weight.clamp(0.0, 1.0);
+        }
+        let library = std::sync::Arc::make_mut(&mut self.meshes);
+        let clips = library.skin_clips_mut(mesh).ok_or("у меша нет клипов")?;
+        let c = clips.get_mut(clip).ok_or("клип не найден")?;
+        let ch = if let Some(i) = c.channels.iter()
+            .position(|ch| ch.target == ChannelTarget::MorphWeights) {
+            &mut c.channels[i]
+        } else {
+            c.channels.push(Channel {
+                joint: 0,
+                target: ChannelTarget::MorphWeights,
+                interp: Interpolation::Linear,
+                times: Vec::new(),
+                values: ChannelValues::Weights(Vec::new()),
+            });
+            c.channels.last_mut().expect("just pushed")
+        };
+        let idx = match ch.times.binary_search_by(|t| t.total_cmp(&time)) {
+            Ok(i) => i,
+            Err(i) => i,
+        };
+        let ChannelValues::Weights(data) = &mut ch.values else {
+            return Err("морф-канал повреждён: неверный тип значений".into());
+        };
+        if data.len() != ch.times.len() {
+            return Err("морф-канал повреждён: несовпадающие длины ключей".into());
+        }
+        if ch.times.get(idx).is_some_and(|t| (*t - time).abs() < 1e-3) {
+            data[idx] = weights;
+        } else {
+            ch.times.insert(idx, time);
+            data.insert(idx, weights);
+        }
+        c.duration = c.duration.max(time);
+        self.touch();
+        Ok(())
     }
 
     /// «Ключ в позе» (этап 53): снимок текущей локальной позы аниматора
@@ -1632,4 +1943,137 @@ mod tests {
             "чужая раскладка → скелон скина"
         );
     }
+    #[test]
+    fn retarget_clips_to_instance_updates_target_library_without_touching_source() {
+        let (mut world, instance) = mannequin_world();
+        let target_mesh = world.instances[instance].instance.mesh;
+        let mut source_skin = world.meshes.skin_of(target_mesh).unwrap().clone();
+        let source_count = source_skin.clips.len();
+        let src_sk = (*source_skin.skeleton).clone();
+        source_skin.skeleton = std::sync::Arc::new(graphon_render::anim::Skeleton {
+            name: "source-retarget".into(),
+            ..src_sk
+        });
+        let source_mesh = std::sync::Arc::make_mut(&mut world.meshes)
+            .push_skinned("source-rig".into(), graphon_render::mesh::cube(), source_skin);
+        let before = world.meshes.skin_of(target_mesh).unwrap().clips.len();
+        let indices = world.retarget_clips_to_instance(source_mesh, instance, &[]).unwrap();
+        assert_eq!(indices.len(), source_count);
+        assert_eq!(world.meshes.skin_of(target_mesh).unwrap().clips.len(), before + source_count);
+        assert_eq!(world.meshes.skin_of(source_mesh).unwrap().clips.len(), source_count);
+        assert!(world.retarget_clips_to_instance(source_mesh, instance, &[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn skeleton_author_keys_local_trs_and_rest_relative_limits() {
+        let (mut world, instance) = mannequin_world();
+        let pose = graphon_render::anim::LocalTransform {
+            t: Vec3::new(0.0, 0.6, 0.0),
+            r: glam::Quat::from_rotation_z(1.0),
+            s: Vec3::ONE,
+        };
+        world.key_joint_transform(instance, 0, 1, 0.5, pose).unwrap();
+        let mesh = world.instances[instance].instance.mesh;
+        let clip = &world.meshes.skin_of(mesh).unwrap().clips[0];
+        let mut sampled = world.meshes.skin_of(mesh).unwrap().skeleton.rest_local.clone();
+        clip.sample(0.5, &mut sampled);
+        assert!(sampled[1].t.abs_diff_eq(pose.t, 1e-5));
+        assert!(sampled[1].r.dot(pose.r).abs() > 0.999);
+        let mut obj = crate::scene::author_object(&world, instance).unwrap();
+        obj.animation = Some(crate::scene::GesAnim {
+            layers: Vec::new(),
+            limits: vec![crate::scene::GesBoneLimit {
+                bone: "кончик".into(),
+                min_deg: [-15.0; 3],
+                max_deg: [15.0; 3],
+                enabled: true,
+            }],
+            ik_chains: Vec::new(),
+            multi_ik: Vec::new(),
+            feet: Vec::new(),
+        });
+        world.apply_object_start_animation(instance, &obj);
+        assert_eq!(world.animators[0].controller.rig_limits.len(), 1);
+        assert_eq!(world.animation_snapshot(instance).unwrap().limits,
+            obj.animation.unwrap().limits);
+    }
+
+    #[test]
+    fn authored_morph_keys_replace_at_same_time() {
+        let (mut world, instance) = mannequin_world();
+        let skin = world.meshes.skin_of(world.instances[instance].instance.mesh).unwrap().clone();
+        let mesh = std::sync::Arc::make_mut(&mut world.meshes).push_full(
+            "morph-test".into(),
+            graphon_render::mesh::LoadedMesh {
+                cpu: graphon_render::mesh::cube(),
+                skin: Some(skin),
+                morphs: Some(std::sync::Arc::new(graphon_render::mesh::MorphTargets {
+                    names: vec!["smile".into(), "blink".into()],
+                    deltas: vec![vec![], vec![]],
+                    normal_deltas: vec![vec![], vec![]],
+                    tangent_deltas: vec![vec![], vec![]],
+                })),
+                bvh: None,
+                surfaces: Vec::new(),
+                lods: Vec::new(),
+                cols: Vec::new(),
+            },
+        );
+        world.instances[instance].instance.mesh = mesh;
+        world.ensure_animator(instance);
+        world.key_morph_weights(instance, 0, 0.25, &[0.2, 0.4]).unwrap();
+        world.key_morph_weights(instance, 0, 0.25, &[0.8, 0.6]).unwrap();
+        let clip = &world.meshes.skin_of(mesh).unwrap().clips[0];
+        let channel = clip.channels.iter()
+            .find(|c| c.target == graphon_render::anim::ChannelTarget::MorphWeights)
+            .unwrap();
+        assert_eq!(channel.times, vec![0.25]);
+        let weights = graphon_render::anim::clip_morphs_at(clip, 0.25);
+        assert_eq!(weights, vec![0.8, 0.6]);
+    }
+
+    #[test]
+    fn skeleton_rig_undo_redo_is_keyed_by_entity_identity() {
+        let (mut world, instance) = mannequin_world();
+        let entity_id = world.instances[instance].id;
+        let before = crate::skeleton_editor::RigSnapshot::from_world(&world, entity_id).unwrap();
+        world.animators[0].controller.rig_limits.push(
+            graphon_render::pose_mod::JointAngleLimit {
+                joint: 1,
+                min_deg: Vec3::splat(-10.0),
+                max_deg: Vec3::splat(10.0),
+                enabled: true,
+            }
+        );
+        let after = crate::skeleton_editor::RigSnapshot::from_world(&world, entity_id).unwrap();
+        let mut session = crate::editor::test_session();
+        session.push_anim_rig(entity_id, 1, before, after);
+        session.undo(&mut world);
+        assert!(world.animators[0].controller.rig_limits.is_empty());
+        session.redo(&mut world);
+        assert_eq!(world.animators[0].controller.rig_limits.len(), 1);
+    }
+
+    #[test]
+    fn pose_preview_changes_extracted_local_pose_without_altering_clip() {
+        let (mut world, instance) = mannequin_world();
+        let initial_count = world.meshes.skin_of(world.instances[instance].instance.mesh)
+            .unwrap().clips[0].channels.len();
+        world.animators[0].controller.pose_preview = Some((
+            1,
+            graphon_render::anim::LocalTransform {
+                t: Vec3::new(1.0, 0.5, 0.0),
+                ..Default::default()
+            },
+        ));
+        let preview = world.anim_local_pose(instance).unwrap();
+        assert!(preview[1].t.abs_diff_eq(Vec3::new(1.0, 0.5, 0.0), 1e-5));
+        assert_eq!(
+            world.meshes.skin_of(world.instances[instance].instance.mesh)
+                .unwrap().clips[0].channels.len(),
+            initial_count,
+            "preview must not create clip keys",
+        );
+    }
+
 }

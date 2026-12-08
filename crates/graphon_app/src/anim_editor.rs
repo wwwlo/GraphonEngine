@@ -34,6 +34,20 @@ pub struct AnimEditorState {
     pub sel_channel: Option<(u16, graphon_render::anim::ChannelTarget)>,
     /// Выбранный ключ в выбранном канале (индекс во временах).
     pub sel_key: Option<usize>,
+    /// Selected skeleton joint shared with interactive viewport overlay.
+    pub selected_bone: Option<usize>,
+    /// Length of the new multi-joint IK chain terminating at the selected bone.
+    pub multi_chain_length: usize,
+    /// Axis of the bone-curve editor (X=0, Y=1, Z=2).
+    pub curve_axis: usize,
+    /// Whether a graph marker is being dragged by the pointer.
+    pub curve_drag_active: bool,
+    /// Frozen vertical bounds while a curve key is being dragged.
+    pub curve_drag_range: Option<(f32, f32)>,
+    /// Local TRS draft; only the explicit key action writes to the clip.
+    pub pose_draft: Option<crate::skeleton_editor::PoseDraft>,
+    /// Morph target weights draft for the current clip and playhead.
+    pub morph_draft: Option<crate::skeleton_editor::MorphDraft>,
     /// Фильтр треков dope-sheet по имени кости.
     pub track_filter: String,
     /// Буфер имени новой кривой.
@@ -66,6 +80,13 @@ impl Default for AnimEditorState {
             sel_curve: None,
             sel_channel: None,
             sel_key: None,
+            selected_bone: None,
+            multi_chain_length: 4,
+            curve_axis: 0,
+            curve_drag_active: false,
+            curve_drag_range: None,
+            pose_draft: None,
+            morph_draft: None,
             track_filter: String::new(),
             new_curve_name: String::new(),
             new_clip: None,
@@ -85,7 +106,7 @@ impl AnimEditorState {
     /// Жест контрола: пока трогаем один и тот же контрол (поле ввода),
     /// жест прежний — merge_push сольёт правки в одну команду. Новый
     /// контрол — новый жест.
-    fn gesture_for(&mut self, control: u64) -> u64 {
+    pub(crate) fn gesture_for(&mut self, control: u64) -> u64 {
         if self.last_control != Some(control) {
             self.gesture += 1;
             self.last_control = Some(control);
@@ -94,7 +115,7 @@ impl AnimEditorState {
     }
 
     /// Свежий жест для дискретной операции / начала drag'а.
-    fn fresh_gesture(&mut self) -> u64 {
+    pub(crate) fn fresh_gesture(&mut self) -> u64 {
         self.gesture += 1;
         self.last_control = None;
         self.gesture
@@ -193,7 +214,7 @@ fn finish_drag(
 
 /// Время playhead для ключей: приведённого клипа, если он играет, иначе
 /// позиция последнего скруббинга.
-fn playhead_t(
+pub(crate) fn playhead_t(
     world: &World,
     session: &EditorSession,
     obj: usize,
@@ -218,22 +239,36 @@ fn playhead_t(
 pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     let skinned = world.skinned_instances();
     if skinned.is_empty() {
+        crate::skeleton_editor::clear_previews(world, session);
+        session.anim_object = None;
         ui.label("Скин-объектов нет: откройте сцену с glTF-скелетом");
         return;
     }
     // Выбор объекта: прежний выбор, отвалившийся после
     // удаления/загрузки сцены, заменяется первым живым.
+    let previously_selected = session.anim_object;
     session.anim_object = session
         .anim_object
         .filter(|i| skinned.iter().any(|(idx, _)| idx == i))
         .or_else(|| skinned.first().map(|(i, _)| *i));
+    if previously_selected != session.anim_object {
+        crate::skeleton_editor::clear_previews(world, session);
+    }
     for (idx, _) in &skinned {
         let name = &world.instances[*idx].name;
         if ui
             .selectable_label(session.anim_object == Some(*idx), name)
             .clicked()
         {
+            if session.anim_object != Some(*idx) {
+                crate::skeleton_editor::clear_previews(world, session);
+                session.anim_retarget_source = None;
+                session.anim_retarget_overrides.clear();
+            }
             session.anim_object = Some(*idx);
+            // The skeleton overlay follows the editor's selected object.
+            // Selecting a character here must expose that same rig in 3D.
+            session.select_entity_slot(world, crate::world::EntitySlot::Object(*idx));
         }
     }
     let Some(obj) = session.anim_object else {
@@ -307,6 +342,7 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
     ui.separator();
     ui.label(skeleton_info);
     ui.add(egui::Slider::new(&mut session.anim_fade, 0.0..=2.0).text("фейд, с"));
+    retarget_ui(ui, world, session, obj, mesh, &skinned);
     ui.separator();
 
     let clip_count = clips_info.len();
@@ -316,6 +352,7 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         .min(clip_count.saturating_sub(1));
     session.anim_events_clip = Some(chosen);
 
+    crate::skeleton_editor::panel_ui(ui, world, session, obj, mesh, chosen);
     timeline_ui(ui, world, session, obj, mesh, chosen);
     clips_ui(ui, world, session, obj, mesh, &clips_info);
     dope_ui(ui, world, session, obj, mesh, chosen);
@@ -335,6 +372,106 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
     );
     // Этап E: отладка машины выбранного объекта.
     machine_debug_ui(ui, world, obj);
+}
+
+/// Редакторская карта костей и пакетный импорт retargeted .gean.
+fn retarget_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    target_index: usize,
+    target_mesh: graphon_render::mesh::MeshId,
+    skinned: &[(usize, graphon_render::mesh::MeshId)],
+) {
+    let sources: Vec<_> = skinned.iter()
+        .filter(|(index, mesh)| *index != target_index && *mesh != target_mesh)
+        .map(|(index, mesh)| (*index, *mesh, world.instances[*index].name.clone()))
+        .collect();
+    if sources.is_empty() { return; }
+    ui.collapsing("Retargeting · перенос клипов", |ui| {
+        let previous = session.anim_retarget_source;
+        session.anim_retarget_source = previous
+            .filter(|index| sources.iter().any(|(i, _, _)| i == index))
+            .or_else(|| sources.first().map(|(i, _, _)| *i));
+        ui.horizontal(|ui| {
+            ui.label("Исходный персонаж:");
+            let label = sources.iter().find(|(i, _, _)| Some(*i) == session.anim_retarget_source)
+                .map(|(_, _, n)| n.as_str()).unwrap_or("—");
+            egui::ComboBox::from_id_salt(("retarget_source", target_index))
+                .selected_text(label).show_ui(ui, |ui| {
+                    for (i, _, name) in &sources {
+                        ui.selectable_value(&mut session.anim_retarget_source, Some(*i), name);
+                    }
+                });
+        });
+        if previous != session.anim_retarget_source {
+            session.anim_retarget_overrides.clear();
+        }
+        let Some((_, source_mesh, _)) = sources.iter()
+            .find(|(i, _, _)| Some(*i) == session.anim_retarget_source)
+        else { return };
+        let Some(source) = world.meshes.skin_of(*source_mesh) else { return };
+        let Some(target) = world.meshes.skin_of(target_mesh) else { return };
+        let source_skeleton = source.skeleton.clone();
+        let target_skeleton = target.skeleton.clone();
+        let auto = graphon_render::anim::RetargetMap::auto(&source_skeleton, &target_skeleton);
+        if let Ok(map) = &auto {
+            ui.small(format!("Автокарта: {} / {} костей, масштаб {:.3}",
+                map.mapped_joints(), target_skeleton.num_joints(), map.translation_scale));
+        } else {
+            ui.small("Кости не совпадают: задайте ручную карту.");
+        }
+        ui.collapsing("Карта костей (целевая → исходная)", |ui| {
+            for (ti, name) in target_skeleton.names.iter().enumerate() {
+                let current = session.anim_retarget_overrides.get(name).cloned()
+                    .or_else(|| auto.as_ref().ok()
+                        .and_then(|map| map.source_for_target(ti))
+                        .and_then(|si| source_skeleton.names.get(si).cloned()));
+                ui.horizontal(|ui| {
+                    ui.label(name);
+                    egui::ComboBox::from_id_salt(("retarget_joint", target_index, ti))
+                        .selected_text(current.as_deref().unwrap_or("—"))
+                        .show_ui(ui, |ui| {
+                            for source_name in &source_skeleton.names {
+                                if ui.selectable_label(
+                                    current.as_deref() == Some(source_name.as_str()), source_name
+                                ).clicked() {
+                                    session.anim_retarget_overrides
+                                        .insert(name.clone(), source_name.clone());
+                                }
+                            }
+                        });
+                });
+            }
+            if ui.button("Сбросить карту").clicked() {
+                session.anim_retarget_overrides.clear();
+            }
+        });
+        let overrides: Vec<(String, String)> = session.anim_retarget_overrides.iter()
+            .map(|(target, source)| (source.clone(), target.clone())).collect();
+        if ui.button("Перенести клипы и сохранить .gean").clicked() {
+            match world.retarget_clips_to_instance(*source_mesh, target_index, &overrides) {
+                Ok(indices) => {
+                    let mut written = 0;
+                    let mut errors = Vec::new();
+                    for clip in &indices {
+                        match world.save_clip_gean(target_index, *clip) {
+                            Ok(_) => written += 1,
+                            Err(e) => errors.push(e),
+                        }
+                    }
+                    if errors.is_empty() {
+                        session.add_toast(crate::toast::Kind::Success, format!(
+                            "Retarget: {} клипов, сохранено .gean: {written}", indices.len()));
+                    } else {
+                        session.add_toast(crate::toast::Kind::Warn, format!(
+                            "Retarget: {} клипов, сохранено {written}: {}", indices.len(), errors.join("; ")));
+                    }
+                }
+                Err(e) => session.add_toast(crate::toast::Kind::Warn, format!("Retarget: {e}")),
+            }
+        }
+    });
 }
 
 /// ── Этап E: отладка анимационной машины (.geam) объекта ──────────────────
@@ -1552,7 +1689,7 @@ fn key_editor_ui(
         }
     }
     if is_weights {
-        ui.label("Морф-веса редактируются в источнике (sidecar).");
+        ui.label("Весовые ключи редактируются в разделе «Морф-ключи».");
     }
 }
 
@@ -2448,6 +2585,20 @@ mod tests {
         world.machines.insert(777, machine);
         world.animators[0].machine = Some(crate::world::MachinePlayback::new(777));
         world.animators[0].machine.as_mut().unwrap().current = Some("Run".into());
+        // Второй скин-объект — новая сворачиваемая секция Retargeting
+        // обязана оставаться видимой в floating и dock.
+        let source_skin = world.meshes.skin_of(world.animators[0].mesh).unwrap().clone();
+        let source_mesh = std::sync::Arc::make_mut(&mut world.meshes).push_skinned(
+            "source-rig".into(), graphon_render::mesh::cube(), source_skin,
+        );
+        let mut source_actor = world.instances[0].clone();
+        source_actor.id = crate::scene::new_scene_id();
+        source_actor.instance.mesh = source_mesh;
+        let new_idx = world.instances.len();
+        world.insert_entity(
+            crate::world::EntitySlot::Object(new_idx),
+            crate::world::EntityValue::Object(source_actor),
+        );
         let mut session = crate::editor::test_session();
         session.anim_open = true;
         session.anim_events_clip = Some(0);
@@ -2481,6 +2632,8 @@ mod tests {
         let docked = run(&mut session, &mut world);
         for needle in [
             "Таймлайн: Run",
+            "Retargeting · перенос клипов",
+            "Skeleton Editor · кости и поза",
             "Клипы",
             "Ключи каналов",
             "Кривые параметров",

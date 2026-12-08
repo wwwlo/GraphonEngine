@@ -348,6 +348,7 @@ impl EditorSession {
         let new_idx = idx + 1;
         world.instances.insert(new_idx, obj.clone());
         world.note_instance_inserted(new_idx);
+        world.duplicate_animator(idx, new_idx);
         self.push(Command::Add { idx: new_idx, obj });
         self.select_entity_slot(world, EntitySlot::Object(new_idx));
         world.touch();
@@ -499,6 +500,23 @@ impl EditorSession {
 
                         canvas: None,
                     });
+                    world.note_instance_inserted(idx);
+                    world.apply_object_start_animation(idx, &obj);
+                    if let Some(reference) = &obj.animation_nla {
+                        if let Err(error) = world.play_nla(idx, &reference.path) {
+                            log::warn!("pasted NLA: {error}");
+                        }
+                    }
+                    if let Some(reference) = &obj.animation_machine {
+                        if let Err(error) = world.set_machine(idx, &reference.path) {
+                            log::warn!("pasted machine: {error}");
+                        }
+                    }
+                    if let Some(reference) = &obj.skeleton {
+                        if let Err(error) = world.assign_skeleton(idx, &reference.path) {
+                            log::warn!("pasted skeleton: {error}");
+                        }
+                    }
                     cmds.push(Command::Add {
                         idx,
                         obj: world.instances[idx].clone(),
@@ -764,7 +782,7 @@ impl EditorSession {
                 // Дети любого типа отвязываются с запеканием мира (v2).
                 world.detach_children_of(id);
                 let obj = world.instances.remove(i);
-                world.note_instance_removed(i);
+                world.note_instance_removed(i, obj.id);
                 cmds.push(Command::Delete { idx: i, obj });
             }
             // Пустышки: те же правила отвязки детей.
@@ -1036,7 +1054,7 @@ impl EditorSession {
         // мир запекается в local.
         world.detach_children_of(id);
         let obj = world.instances.remove(idx);
-        world.note_instance_removed(idx);
+        world.note_instance_removed(idx, obj.id);
         self.push(Command::Delete { idx, obj });
         self.selected = None;
         world.touch();

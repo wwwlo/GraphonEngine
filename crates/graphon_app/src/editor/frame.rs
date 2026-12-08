@@ -217,6 +217,8 @@ impl EditorUi {
                 show_ai_debug: false,
                 show_probes: true,
                 anim_object: None,
+                anim_retarget_source: None,
+                anim_retarget_overrides: Default::default(),
                 anim_fade: 0.4,
                 anim_events_clip: None,
                 anim_editor: Default::default(),

@@ -442,14 +442,17 @@ impl World {
                             )
                         })
                         .unwrap_or(false);
-                    if !suppressed {
+                    let root_scale = self.ragdolls.get(&animator.instance)
+                        .map(crate::world::ragdoll::root_motion_scale)
+                        .unwrap_or(1.0);
+                    if !suppressed && root_scale > 1e-4 {
                         let o = &mut self.instances[animator.instance];
                         let (s, r, t) = o.instance.transform.to_scale_rotation_translation();
                         let yaw = r.to_euler(glam::EulerRot::YXZ).0;
-                        let dyaw = animator.controller.root_yaw_delta;
+                        let dyaw = animator.controller.root_yaw_delta * root_scale;
                         let r_new = glam::Quat::from_rotation_y(dyaw) * r;
                         let delta = glam::Quat::from_rotation_y(yaw + dyaw)
-                            * animator.controller.root_delta;
+                            * (animator.controller.root_delta * root_scale);
                         let m = glam::Mat4::from_scale_rotation_translation(s, r_new, t + delta);
                         o.instance.prev_transform = o.instance.transform;
                         o.local = m;
@@ -645,6 +648,9 @@ impl World {
         // результат — обратно в трансформы корневых объектов (prev = старый
         // кадр, velocity/TAA честные).
         self.play_physics_step(dt);
+        // Ground checks use the latest physics body positions, not the
+        // previous frame's collision snapshot.
+        self.update_foot_placements(dt);
         // Camera LateUpdate читает те же render-позы целей, которые уйдут
         // в extract: follow не отстаёт от интерполированного персонажа.
         self.play_camera_render_models = self.play_render_models();
@@ -740,6 +746,22 @@ impl World {
                 self.play_fixed_events.extend(fixed_events);
                 break;
             }
+            // Drive bones without physics authority from the latest
+            // animator pose BEFORE the fixed solver. Dynamic bones keep
+            // their physical state and remain constrained to moving parents.
+            if !self.ragdolls.is_empty() {
+                let animated: Vec<(usize, Vec<Mat4>)> = self.ragdolls
+                    .keys().copied()
+                    .filter_map(|idx| self.anim_bone_worlds(idx).map(|p| (idx, p)))
+                    .collect();
+                if let Some(phys) = self.play_physics.as_mut() {
+                    for (idx, worlds) in animated {
+                        if let Some(rd) = self.ragdolls.get(&idx) {
+                            crate::world::ragdoll::follow_animation(rd, &worlds, phys);
+                        }
+                    }
+                }
+            }
             if let Some(phys) = self.play_physics.as_mut() {
                 phys.step(FIXED);
             }
@@ -775,14 +797,17 @@ impl World {
                     .map(|o| o.instance.transform)
                     .unwrap_or(glam::Mat4::IDENTITY);
                 let rd = self.ragdolls.get_mut(&idx).expect("ключ из ключей");
-                if !rd.active {
-                    continue;
+                if rd.active {
+                    rd.blend = (rd.blend + dt / crate::world::ragdoll::BLEND_IN_SEC)
+                        .clamp(0.0, 1.0);
+                    crate::world::ragdoll::sync_from_physics(rd, phys, node_world);
+                    self.ragdoll_poses.insert(idx, rd.pose.clone());
+                } else if rd.recovering {
+                    // Hold the last physical pose and fade it out.
+                    if crate::world::ragdoll::advance_recovery(rd, dt) {
+                        self.ragdoll_poses.remove(&idx);
+                    }
                 }
-                // Blended-переход анимация→кукла: вес 0→1 за BLEND_IN_SEC
-                // (смешивание — в extract, там есть обе позы).
-                rd.blend = (rd.blend + dt / crate::world::ragdoll::BLEND_IN_SEC).clamp(0.0, 1.0);
-                crate::world::ragdoll::sync_from_physics(rd, phys, node_world);
-                self.ragdoll_poses.insert(idx, rd.pose.clone());
             }
         }
         let ids = phys.simulated_body_ids();
@@ -833,6 +858,124 @@ impl World {
         // скрипты читают на СЛЕДУЮЩЕМ тике (шкип идёт до физики).
     }
 
+    /// Ground-aware feet: raycast the physics world first, then fall back
+    /// to the static mesh BVH where no collider exists. Targets are stored
+    /// in skeleton coordinates and smoothed across variable frame time;
+    /// neither animation clips nor rest skeletons are mutated.
+    pub(crate) fn update_foot_placements(&mut self, dt: f32) {
+        if !self.playing { return; }
+        let instances = &self.instances;
+        let meshes = &self.meshes;
+        let ragdolls = &self.ragdolls;
+        let bound_skeletons = &self.skeleton_assets;
+        let physics = &mut self.play_physics;
+        for animator in &mut self.animators {
+            let idx = animator.instance;
+            let Some(actor) = instances.get(idx) else { continue };
+            let Some(skin) = meshes.skin_of(animator.mesh) else { continue };
+            if animator.controller.foot_placement.is_empty() { continue; }
+            let skel = super::anim::pick_skeleton(
+                animator.skeleton_asset
+                    .and_then(|id| bound_skeletons.get(&id))
+                    .map(|s| &**s),
+                &skin.skeleton,
+            );
+            let pose = animator.controller.local_pose(
+                &skin.clips, &skin.blend_spaces, skel,
+            );
+            let models = skel.model_pose(&pose);
+            let world = actor.instance.transform;
+            let inv = world.inverse();
+            let mask = 0xFFFF;
+            let feet = &animator.controller.foot_placement;
+            let previous = &animator.controller.foot_targets;
+            let mut next = Vec::with_capacity(feet.len());
+            for (fi, foot) in feet.iter().enumerate() {
+                let old = previous.get(fi).copied().flatten();
+                let modeled = models.get(foot.joints[2] as usize);
+                let simulated = ragdolls.get(&idx).is_some_and(|rd| {
+                    rd.active && rd.weights
+                        .get(foot.joints[2] as usize).copied().unwrap_or(0.0) > 0.5
+                });
+                let fresh = if foot.enabled && !simulated {
+                    modeled.and_then(|m| {
+                        let head = world.transform_point3(m.w_axis.truncate());
+                        let rise = foot.max_step.max(0.05);
+                        let origin = head + Vec3::Y * rise;
+                        let maximum = rise * 2.0;
+                        let physics_hit = physics.as_mut().and_then(|phys| {
+                            let mut ray_start = origin;
+                            let mut remaining = maximum;
+                            // One excluded entity id is not enough for
+                            // skeletons with many ragdoll rigid bodies.
+                            // Advance past their shapes and keep searching
+                            // the same ray for the actual walkable surface.
+                            for _ in 0..8 {
+                                if remaining <= 1e-3 { break; }
+                                let Some((hit_id, toi, normal)) = phys.cast_ray_masked_ex(
+                                    ray_start, Vec3::NEG_Y, remaining, mask, Some(actor.id),
+                                ) else { break };
+                                if !toi.is_finite() || toi < 0.0 { break; }
+                                if hit_id & 0xFFFF_0000_0000_0000
+                                    == 0x5247_0000_0000_0000
+                                {
+                                    let advance = (toi + 0.015).min(remaining);
+                                    ray_start -= Vec3::Y * advance;
+                                    remaining -= advance;
+                                    continue;
+                                }
+                                if normal.is_finite() {
+                                    return Some((
+                                        ray_start.y - toi,
+                                        normal.normalize_or_zero(),
+                                    ));
+                                }
+                                break;
+                            }
+                            None
+                        });
+                        let (ground_y, normal) = physics_hit.or_else(|| {
+                            foot_surface_below_except(instances, meshes, idx, origin)
+                        })?;
+                        let slope = foot.slope_limit_deg.clamp(0.0, 89.0);
+                        if normal.y < slope.to_radians().cos()
+                            || (ground_y - head.y).abs() > rise + 1e-3
+                        {
+                            return None;
+                        }
+                        let point_world = Vec3::new(head.x, ground_y + foot.offset, head.z);
+                        Some(graphon_render::pose_mod::FootPlacementTarget {
+                            point: inv.transform_point3(point_world),
+                            normal: inv.transform_vector3(normal).normalize_or_zero(),
+                            weight: 1.0,
+                        })
+                    })
+                } else { None };
+                let rate = 1.0 - (-foot.smoothing.max(0.1) * dt.max(0.0)).exp();
+                let value = match (old, fresh) {
+                    (Some(mut before), Some(current)) => {
+                        before.point = before.point.lerp(current.point, rate);
+                        before.normal = before.normal.lerp(current.normal, rate)
+                            .normalize_or_zero();
+                        before.weight = (before.weight + rate).min(1.0);
+                        Some(before)
+                    }
+                    (None, Some(mut current)) => {
+                        current.weight = rate;
+                        Some(current)
+                    }
+                    (Some(mut before), None) => {
+                        before.weight = (before.weight - rate).max(0.0);
+                        (before.weight > 0.01).then_some(before)
+                    }
+                    (None, None) => None,
+                };
+                next.push(value);
+            }
+            animator.controller.foot_targets = next;
+        }
+    }
+
     /// Активация/деактивация ragdoll-куклы (В2-15) по id ноды. Активация:
     /// pose-match (тела костей из бинда в текущую позу аниматора) → тела
     /// в dynamic — кукла дальше ведётся физикой, анимация молчит.
@@ -844,7 +987,7 @@ impl World {
         // instances/animators/nla_assets (иммутабельный заём всего self).
         // Аниматора нет (нет клипов у скина) — кукла остаётся в бинде,
         // blended-переход отыграет как раньше.
-        let match_worlds: Vec<(usize, Vec<Mat4>)> = if active && self.play_physics.is_some() {
+        let match_worlds: Vec<(usize, Vec<Mat4>)> = if self.play_physics.is_some() {
             self.ragdolls
                 .iter()
                 .filter(|(_, rd)| rd.node_id() == node_id)
@@ -858,9 +1001,11 @@ impl World {
         };
         let now = self.time_s;
         let mut n = 0;
+        let mut aligned_nodes = Vec::new();
         for (idx, rd) in self.ragdolls.iter_mut() {
             if rd.node_id() == node_id {
                 if active {
+                    if rd.active { continue; }
                     if let Some((_, worlds)) = match_worlds.iter().find(|(i, _)| i == idx) {
                         crate::world::ragdoll::match_pose(rd, worlds, phys);
                     }
@@ -870,15 +1015,152 @@ impl World {
                     if let Some((_, worlds)) = match_worlds.iter().find(|(i, _)| i == idx) {
                         crate::world::ragdoll::transfer_impulse(rd, worlds, now, phys);
                     }
-                } else {
+                } else if rd.active {
+                    // Put the animation root where the fallen character
+                    // currently is, before transitioning to get-up. Moving
+                    // the owning transform without recomputing local physics
+                    // bones would introduce a one-frame skinning jump.
+                    let root_alignment = if rd.blend
+                        * rd.weights.first().copied().unwrap_or(0.0) > 0.5
+                    {
+                        let physics_root = crate::world::ragdoll::simulated_root_position(rd, phys);
+                        let animated = match_worlds.iter().find(|(i, _)| i == idx);
+                        physics_root.and_then(|(root, physical)| {
+                            let before = animated?.1.get(root)?.w_axis.truncate();
+                            let delta = physical - before;
+                            (delta.is_finite() && delta.length_squared() < 10000.0)
+                                .then_some(delta)
+                        })
+                    } else { None };
                     n = crate::world::ragdoll::deactivate(rd, phys);
-                    // Иначе extract продолжил бы подменять позу костей
-                    // последней физ-записью.
-                    self.ragdoll_poses.remove(idx);
+                    if let Some(delta) = root_alignment {
+                        let node_world = self.instances
+                            .get(*idx).map(|o| o.instance.transform)
+                            .unwrap_or(Mat4::IDENTITY);
+                        let aligned = Mat4::from_translation(delta) * node_world;
+                        crate::world::ragdoll::sync_from_physics(rd, phys, aligned);
+                        aligned_nodes.push((*idx, aligned));
+                    }
+                    if rd.recovering {
+                        self.ragdoll_poses.insert(*idx, rd.pose.clone());
+                    } else {
+                        self.ragdoll_poses.remove(idx);
+                    }
                 }
             }
         }
+        // Apply root translations after the physics/ragdoll borrows end.
+        // Child objects must keep their parent-relative transform.
+        for (idx, aligned) in aligned_nodes {
+            let parent_transform = self.instances.get(idx)
+                .and_then(|o| o.parent)
+                .and_then(|id| self.instances.iter()
+                    .find(|other| other.id == id))
+                .map(|other| other.instance.transform);
+            if let Some(object) = self.instances.get_mut(idx) {
+                object.local = parent_transform.map_or(aligned, |p| p.inverse() * aligned);
+                object.instance.transform = aligned;
+                object.instance.prev_transform = aligned;
+            }
+        }
         n
+    }
+
+    /// Recover from physical simulation into an explicit get-up animation
+    /// clip. The ragdoll-to-animation pose transition runs in parallel to
+    /// the clip crossfade; clients may omit this and call
+    /// set_ragdoll_active(node_id, false) to resume current locomotion.
+    pub fn recover_ragdoll_with_clip(
+        &mut self,
+        node_id: u64,
+        getup_clip: &str,
+    ) -> Result<usize, String> {
+        let idx = self.ragdolls.iter()
+            .find(|(_, rd)| rd.node_id() == node_id)
+            .map(|(i, _)| *i).ok_or("у объекта нет Ragdoll")?;
+        let animator = self.animators.iter().find(|a| a.instance == idx)
+            .ok_or("аниматор не найден")?;
+        let skin = self.meshes.skin_of(animator.mesh)
+            .ok_or("нет скелетного меша")?;
+        let clip = skin.clips.iter().position(|c| c.name == getup_clip)
+            .ok_or_else(|| format!("клип восстановления «{getup_clip}» не найден"))?;
+        let count = self.set_ragdoll_active(node_id, false);
+        if count == 0 { return Err("нет активной физической куклы".into()); }
+        if let Some(animator) = self.animators.iter_mut()
+            .find(|a| a.instance == idx)
+        {
+            animator.controller.play_on(0, clip, 0.15);
+        }
+        Ok(count)
+    }
+
+    /// Enable partial physical animation for a named joint. Set weight
+    /// between 0 and 1; zero returns the joint to animation while other
+    /// ragdoll bodies continue simulating. Calls during Play only.
+    pub fn set_ragdoll_bone_weight(
+        &mut self,
+        node_id: u64,
+        bone: &str,
+        weight: f32,
+    ) -> bool {
+        if !self.playing || !weight.is_finite() { return false; }
+        let Some((&idx, rd)) = self.ragdolls.iter()
+            .find(|(_, rd)| rd.node_id() == node_id) else {
+            return false;
+        };
+        let Some(joint) = rd.names.iter().position(|name| name == bone) else {
+            return false;
+        };
+        let animated = self.anim_bone_worlds(idx);
+        let Some(phys) = self.play_physics.as_mut() else { return false };
+        let Some(rd) = self.ragdolls.get_mut(&idx) else { return false };
+        let updated = crate::world::ragdoll::set_joint_weight(
+            rd, phys, joint, weight, animated.as_deref(),
+        );
+        if updated {
+            if rd.recovering {
+                self.ragdoll_poses.insert(idx, rd.pose.clone());
+            }
+        }
+        updated
+    }
+
+    /// Query the current per-joint physics influence for editor sliders
+    /// and gameplay scripts. None means no ragdoll or unknown bone.
+    pub fn ragdoll_bone_weight(&self, node_id: u64, bone: &str) -> Option<f32> {
+        let rd = self.ragdolls.values()
+            .find(|rd| rd.node_id() == node_id)?;
+        let joint = rd.names.iter().position(|name| name == bone)?;
+        rd.weights.get(joint).copied()
+    }
+
+    /// Set all joints of a hierarchical subtree to the same physics weight.
+    /// Useful for ragdoll upper-body hits while legs remain animated.
+    pub fn set_ragdoll_subtree_weight(
+        &mut self,
+        node_id: u64,
+        root_bone: &str,
+        weight: f32,
+    ) -> usize {
+        let Some(rd) = self.ragdolls.values()
+            .find(|rd| rd.node_id() == node_id) else { return 0 };
+        let Some(root) = rd.names.iter().position(|n| n == root_bone) else {
+            return 0;
+        };
+        let mut joints = Vec::new();
+        for joint in 0..rd.parents.len() {
+            let mut cursor = joint as i32;
+            while cursor >= 0 {
+                if cursor as usize == root {
+                    joints.push(rd.names[joint].clone());
+                    break;
+                }
+                cursor = rd.parents[cursor as usize];
+            }
+        }
+        joints.into_iter().filter(|name|
+            self.set_ragdoll_bone_weight(node_id, name, weight)
+        ).count()
     }
 
     /// Мировые позы костей инстанса из аниматора (pose-match ragdoll при
@@ -1062,6 +1344,7 @@ impl World {
             phys.add_body(id, &params, transform);
         }
         self.instances.push(obj);
+        self.note_instance_inserted(self.instances.len() - 1);
         self.materialize_surface_materials();
         self.recompute_hierarchy();
         self.touch();
@@ -1745,6 +2028,12 @@ impl World {
         }
         self.playing = true;
         self.vehicle_telemetry.clear();
+        // Edit-only skeleton drafts must never leak into gameplay poses.
+        for animator in &mut self.animators {
+            animator.controller.pose_preview = None;
+            animator.controller.foot_targets =
+                vec![None; animator.controller.foot_placement.len()];
+        }
         self.reset_play_controls();
         self.interaction_focus = None;
         // Ручной взгляд — новая сессия: скриптовые камеры снова ведут.
@@ -4291,7 +4580,7 @@ impl World {
         self.bg_air_carrier_velocity.remove(&id);
         // Аниматоры индексные: без компенсации слоты едут на чужие
         // сущности/за границу списка (паника в update следующего кадра).
-        self.note_instance_removed(idx);
+        self.note_instance_removed(idx, id);
         for c in &mut self.instances {
             if c.parent == Some(id) {
                 c.parent = None;
@@ -4910,6 +5199,48 @@ fn floor_below_except(
                 best = Some(best.map_or(y, |b: f32| b.max(y)));
             }
         }
+    }
+    best
+}
+
+/// Read the triangle normal as well as the ground height from the mesh
+/// BVH. A sole-ray fallback without normals would incorrectly treat steep
+/// uncollided ramps as flat walkable ground.
+fn foot_surface_below_except(
+    instances: &[super::WorldObject],
+    meshes: &graphon_render::mesh::MeshLibrary,
+    own: usize,
+    p: Vec3,
+) -> Option<(f32, Vec3)> {
+    let mut best: Option<(f32, Vec3)> = None;
+    for (i, object) in instances.iter().enumerate() {
+        if i == own || !object.enabled { continue; }
+        let Some(asset) = meshes.try_asset(object.instance.mesh) else { continue };
+        let Some(bvh) = &asset.bvh else { continue };
+        let transform = object.instance.transform;
+        let inv = transform.inverse();
+        let origin = inv.transform_point3(p);
+        let direction = inv.transform_vector3(Vec3::NEG_Y);
+        if direction.length_squared() < 1e-8 { continue; }
+        let Some(hit) = bvh.raycast(&asset.cpu, origin, direction) else { continue };
+        let y = transform.transform_point3(origin + direction * hit.t).y;
+        if y > p.y + 1e-3 || best.is_some_and(|(previous, _)| previous >= y) {
+            continue;
+        }
+        let tri = hit.tri as usize * 3;
+        let Some(indices) = asset.cpu.indices.get(tri..tri + 3) else { continue };
+        let position = |index: u32| -> Option<Vec3> {
+            let v = asset.cpu.vertices.get(index as usize)?;
+            Some(Vec3::new(v[0], v[1], v[2]))
+        };
+        let (Some(a), Some(b), Some(c)) =
+            (position(indices[0]), position(indices[1]), position(indices[2]))
+        else { continue };
+        let n_local = (b - a).cross(c - a).normalize_or_zero();
+        let mut normal = inv.transpose().transform_vector3(n_local).normalize_or_zero();
+        if normal.y < 0.0 { normal = -normal; }
+        if normal.length_squared() < 0.5 { continue; }
+        best = Some((y, normal));
     }
     best
 }

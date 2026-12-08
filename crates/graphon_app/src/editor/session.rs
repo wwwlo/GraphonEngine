@@ -504,6 +504,10 @@ pub struct EditorSession {
     /// Панель «Анимация» (этап 13d): выбранный скин-объект (индекс) и
     /// длительность фейдов кнопок.
     pub anim_object: Option<usize>,
+    /// Source actor index for animation retarget baking.
+    pub anim_retarget_source: Option<usize>,
+    /// Manual (target bone -> source bone) retarget overrides.
+    pub anim_retarget_overrides: BTreeMap<String, String>,
     pub anim_fade: f32,
     /// Панель «Анимация» (этап 31d): клип, чьи события редактируются.
     pub anim_events_clip: Option<usize>,

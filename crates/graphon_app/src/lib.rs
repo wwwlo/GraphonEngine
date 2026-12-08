@@ -2,6 +2,7 @@
 //! координат (переиспользуются offscreen-скриншот-бином).
 
 pub mod anim_editor;
+pub mod skeleton_editor;
 pub mod anim_machine;
 pub mod app;
 pub mod asset_db;

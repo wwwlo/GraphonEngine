@@ -686,6 +686,7 @@ impl World {
             scene_version: scene_serial,
             instances,
             animators: Vec::new(),
+            animator_undo_cache: HashMap::new(),
             anim_events: Vec::new(),
             anim_curves: Vec::new(),
             sync_groups: SyncGroups::default(),
@@ -1254,6 +1255,7 @@ impl World {
             .collect();
         // Стартовые слои из сцены (этап 31c) — см. World::apply_start_animation_layers.
         world.apply_start_animation_layers(scene);
+        world.restore_prefab_animations();
         // NLA-композиции меш-нод (.genla): назначаются аниматору после
         // стартовых слоёв — монтаж оценивается поверх их позы.
         for obj in &scene.objects {
