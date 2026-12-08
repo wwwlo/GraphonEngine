@@ -985,6 +985,7 @@ impl World {
         };
         let now = self.time_s;
         let mut n = 0;
+        let mut aligned_nodes = Vec::new();
         for (idx, rd) in self.ragdolls.iter_mut() {
             if rd.node_id() == node_id {
                 if active {
@@ -999,15 +1000,49 @@ impl World {
                         crate::world::ragdoll::transfer_impulse(rd, worlds, now, phys);
                     }
                 } else if rd.active {
-                    // Do not remove the last physical pose: the recovery
-                    // envelope must be evaluated by extract until it ends.
+                    // Put the animation root where the fallen character
+                    // currently is, before transitioning to get-up. Moving
+                    // the owning transform without recomputing local physics
+                    // bones would introduce a one-frame skinning jump.
+                    let root_alignment = if rd.weights.first().copied().unwrap_or(0.0) > 0.5 {
+                        let physics_root = crate::world::ragdoll::simulated_root_position(rd, phys);
+                        let animated = match_worlds.iter().find(|(i, _)| i == idx);
+                        physics_root.and_then(|(root, physical)| {
+                            let before = animated?.1.get(root)?.w_axis.truncate();
+                            let delta = physical - before;
+                            (delta.is_finite() && delta.length_squared() < 10000.0)
+                                .then_some(delta)
+                        })
+                    } else { None };
                     n = crate::world::ragdoll::deactivate(rd, phys);
+                    if let Some(delta) = root_alignment {
+                        let node_world = self.instances
+                            .get(*idx).map(|o| o.instance.transform)
+                            .unwrap_or(Mat4::IDENTITY);
+                        let aligned = Mat4::from_translation(delta) * node_world;
+                        crate::world::ragdoll::sync_from_physics(rd, phys, aligned);
+                        aligned_nodes.push((*idx, aligned));
+                    }
                     if rd.recovering {
                         self.ragdoll_poses.insert(*idx, rd.pose.clone());
                     } else {
                         self.ragdoll_poses.remove(idx);
                     }
                 }
+            }
+        }
+        // Apply root translations after the physics/ragdoll borrows end.
+        // Child objects must keep their parent-relative transform.
+        for (idx, aligned) in aligned_nodes {
+            let parent_transform = self.instances.get(idx)
+                .and_then(|o| o.parent)
+                .and_then(|id| self.instances.iter()
+                    .find(|other| other.id == id))
+                .map(|other| other.instance.transform);
+            if let Some(object) = self.instances.get_mut(idx) {
+                object.local = parent_transform.map_or(aligned, |p| p.inverse() * aligned);
+                object.instance.transform = aligned;
+                object.instance.prev_transform = aligned;
             }
         }
         n
