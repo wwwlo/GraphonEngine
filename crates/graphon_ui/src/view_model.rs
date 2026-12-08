@@ -562,7 +562,8 @@ impl UiViewModelRegistry {
     /// Compatibility bridge for legacy CanvasBinding sources without a .guivm schema.
     pub fn ingest(&mut self, owner: u64, name: &str, value: UiVmValue) -> Result<bool, String> {
         if !self.instances.contains_key(&owner) {
-            self.instances.insert(owner, UiViewModelInstance::dynamic(owner));
+            self.instances
+                .insert(owner, UiViewModelInstance::dynamic(owner));
             self.bump_generation(owner);
         }
         self.instances
@@ -869,10 +870,10 @@ mod tests {
 
     #[test]
     fn schema_validation_rejects_bad_versions_types_and_non_finite_defaults() {
-        assert!(UiViewModelSchema::from_yaml(
-            "version: 2\nname: Unsupported\nproperties: {}\n"
-        )
-        .is_err());
+        assert!(
+            UiViewModelSchema::from_yaml("version: 2\nname: Unsupported\nproperties: {}\n")
+                .is_err()
+        );
         assert!(UiViewModelSchema::from_yaml(
             "name: Invalid\nproperties:\n  hp: {type: int, default: nope}\n"
         )
