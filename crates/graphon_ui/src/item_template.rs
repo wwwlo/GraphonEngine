@@ -44,10 +44,10 @@ impl UiItemTemplate {
         if self.name.is_empty() || self.elements.is_empty() {
             return Err("item template needs a name and a root element".into());
         }
-        let mut names = HashSet::new();
+        let mut names = HashSet::<String>::new();
         let mut roots = 0;
         for element in &self.elements {
-            if element.name.is_empty() || element.name.contains('/') || !names.insert(&element.name) {
+            if element.name.is_empty() || element.name.contains('/') || !names.insert(element.name.clone()) {
                 return Err("item template has missing, invalid or duplicate element names".into());
             }
             if let Some(parent) = &element.parent {
@@ -65,7 +65,7 @@ impl UiItemTemplate {
             let Some((element, _)) = binding.path.split_once('.') else {
                 return Err(format!("invalid item binding '{}'", binding.path));
             };
-            if !names.contains(&element.to_string()) ||
+            if !names.contains(element) ||
                 !(binding.source == "item_key" || binding.source.starts_with("item."))
             {
                 return Err(format!("invalid item binding '{}' <- '{}'", binding.path, binding.source));
@@ -323,35 +323,36 @@ impl UiItemPresenter {
             return Ok(());
         }
         let deltas = self.revision.and_then(|revision| collection.changes_since(revision));
-        let can_delta = deltas.as_ref().is_some_and(|changes| {
-            !changes.iter().any(|delta| matches!(delta.change, UiCollectionChange::Reset))
-        });
-        if can_delta {
-            for delta in deltas.unwrap() {
-                match delta.change {
-                    UiCollectionChange::Insert { id, .. } => {
-                        let item = collection.get(id).ok_or("inserted item missing")?;
-                        self.mount_item(runtime, id, &item.value)?;
-                    }
-                    UiCollectionChange::Remove { id, .. } => self.remove_item(runtime, id),
-                    UiCollectionChange::Update { id, .. } => {
-                        let item = collection.get(id).ok_or("updated item missing")?;
-                        self.refresh_item(runtime, id, &item.value)?;
-                    }
-                    UiCollectionChange::Move { .. } => {}
+        // Reconcile against final state, not intermediate commands. An item can
+        // be inserted and removed (or updated repeatedly) in the same frame.
+        let mut dirty_keys = Vec::new();
+        if let Some(changes) = deltas.as_ref().filter(|changes| {
+            !changes.iter().any(|change| matches!(change.change, UiCollectionChange::Reset))
+        }) {
+            for delta in changes {
+                let key = match delta.change {
+                    UiCollectionChange::Insert { id, .. }
+                    | UiCollectionChange::Remove { id, .. }
+                    | UiCollectionChange::Update { id, .. }
+                    | UiCollectionChange::Move { id, .. } => id,
                     UiCollectionChange::Reset => unreachable!(),
-                }
+                };
+                if !dirty_keys.contains(&key) { dirty_keys.push(key); }
             }
         } else {
-            let present: HashSet<_> = collection.items().iter().map(|item| item.id).collect();
-            let removed: Vec<_> = self.instances.keys().filter(|id| !present.contains(id)).copied().collect();
-            for id in removed { self.remove_item(runtime, id); }
+            dirty_keys.extend(self.instances.keys().copied());
             for item in collection.items() {
-                match self.instances.get(&item.id) {
-                    Some(instance) if instance.value == item.value => {}
-                    Some(_) => self.refresh_item(runtime, item.id, &item.value)?,
-                    None => self.mount_item(runtime, item.id, &item.value)?,
-                }
+                if !dirty_keys.contains(&item.id) { dirty_keys.push(item.id); }
+            }
+        }
+        dirty_keys.sort();
+        for id in dirty_keys {
+            match (collection.get(id), self.instances.get(&id)) {
+                (Some(item), Some(instance)) if instance.value == item.value => {}
+                (Some(item), Some(_)) => self.refresh_item(runtime, id, &item.value)?,
+                (Some(item), None) => self.mount_item(runtime, id, &item.value)?,
+                (None, Some(_)) => self.remove_item(runtime, id),
+                (None, None) => {}
             }
         }
         self.align_roots(runtime, collection);
