@@ -452,7 +452,14 @@ pub fn ui_element_disabled(element: &crate::model::UiElement) -> bool {
 /// token lookup or allocation is required on the frame path.
 pub fn apply_ui_visual_state(element: &mut crate::model::UiElement, state: &str) {
     let Some(i) = element.components.iter()
-        .position(|c| matches!(c, Component::Style(_))) else { return };
+        .position(|c| matches!(c, Component::Style(_))) else {
+        if state == "disabled" {
+            for component in &mut element.components {
+                dim_disabled_component(component);
+            }
+        }
+        return;
+    };
     let (left, rest) = element.components.split_at_mut(i);
     let Some((Component::Style(style), right)) = rest.split_first_mut() else { return };
     let Some(properties) = style.resolved_states.get(state) else {
@@ -497,6 +504,12 @@ fn dim_disabled_component(component: &mut Component) {
         color[3] *= 0.68;
     }
     match component {
+        Component::Panel(b) => dim(&mut b.color),
+        Component::GlassPanel(b) => dim(&mut b.tint),
+        Component::Text(b) => { dim(&mut b.color); dim(&mut b.glow); }
+        Component::Image(b) => dim(&mut b.color),
+        Component::NineSlice(b) => dim(&mut b.color),
+        Component::ProgressBar(b) => { dim(&mut b.fill); dim(&mut b.back); }
         Component::Button(b) => {
             dim(&mut b.normal);
             dim(&mut b.hover);
