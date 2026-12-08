@@ -99,7 +99,9 @@ mod tests {
             Pos2::ZERO,
             egui::vec2(1280.0, 720.0),
         ));
-        let output = ctx.run_ui(raw, |ctx| behavior_debug_overlay_ui(ctx, &world));
+        let mut output = ctx.run_ui(raw, |ctx| behavior_debug_overlay_ui(ctx, &world));
+        // Headless tests must consume/discard texture updates before output is dropped.
+        output.textures_delta.clear();
         assert!(
             output
                 .shapes

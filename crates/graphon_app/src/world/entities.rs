@@ -298,7 +298,9 @@ impl World {
     /// Создать аниматор скелетного объекта без зависимости от порядка
     /// вызовов UI/Undo. Повторный вызов не сбрасывает действующий playback.
     pub(crate) fn ensure_animator(&mut self, idx: usize) {
-        let Some(object) = self.instances.get(idx) else { return };
+        let Some(object) = self.instances.get(idx) else {
+            return;
+        };
         let mesh = object.instance.mesh;
         let Some(skin) = self.meshes.skin_of(mesh) else {
             // A mesh reassignment can turn an animated object into a static
@@ -306,7 +308,11 @@ impl World {
             self.animators.retain(|a| a.instance != idx);
             return;
         };
-        if self.animators.iter().any(|a| a.instance == idx && a.mesh == mesh) {
+        if self
+            .animators
+            .iter()
+            .any(|a| a.instance == idx && a.mesh == mesh)
+        {
             return;
         }
         self.animators.retain(|a| a.instance != idx);
@@ -328,10 +334,19 @@ impl World {
     /// Копия настроек и плейбека исходного скин-объекта для Duplicate.
     /// У новой сущности собственный контроллер, но те же назначения.
     pub(crate) fn duplicate_animator(&mut self, source: usize, target: usize) {
-        let Some(mut copy) = self.animators.iter().find(|a| a.instance == source).cloned() else {
+        let Some(mut copy) = self
+            .animators
+            .iter()
+            .find(|a| a.instance == source)
+            .cloned()
+        else {
             return;
         };
-        if self.instances.get(target).is_none_or(|o| o.instance.mesh != copy.mesh) {
+        if self
+            .instances
+            .get(target)
+            .is_none_or(|o| o.instance.mesh != copy.mesh)
+        {
             return;
         }
         copy.instance = target;
@@ -348,7 +363,9 @@ impl World {
                 a.instance += 1;
             }
         }
-        self.skeleton_warned = self.skeleton_warned.drain()
+        self.skeleton_warned = self
+            .skeleton_warned
+            .drain()
             .map(|(i, uid)| (if i >= idx { i + 1 } else { i }, uid))
             .collect();
         if let Some(obj) = self.instances.get(idx) {
@@ -377,7 +394,9 @@ impl World {
                 a.instance -= 1;
             }
         }
-        self.skeleton_warned = self.skeleton_warned.drain()
+        self.skeleton_warned = self
+            .skeleton_warned
+            .drain()
             .filter_map(|(i, uid)| (i != idx).then_some((if i > idx { i - 1 } else { i }, uid)))
             .collect();
     }
@@ -517,9 +536,9 @@ impl World {
 #[cfg(test)]
 mod animator_lifecycle_tests {
     use super::*;
-    use std::sync::Arc;
     use graphon_render::anim::{Clip, LocalTransform, Skeleton};
     use graphon_render::mesh::SkinAsset;
+    use std::sync::Arc;
 
     fn rigged_world() -> World {
         let mut world = World::from_scene(&SceneData::demo());
@@ -548,8 +567,11 @@ mod animator_lifecycle_tests {
             sections: vec![],
             clip_tags: vec![vec![]],
         };
-        let mesh = Arc::make_mut(&mut world.meshes)
-            .push_skinned("lifecycle-test".into(), graphon_render::mesh::cube(), skin);
+        let mesh = Arc::make_mut(&mut world.meshes).push_skinned(
+            "lifecycle-test".into(),
+            graphon_render::mesh::cube(),
+            skin,
+        );
         world.instances[0].instance.mesh = mesh;
         world.ensure_animator(0);
         world
@@ -559,13 +581,28 @@ mod animator_lifecycle_tests {
     fn deleted_object_undo_restores_animator_runtime_state() {
         let mut world = rigged_world();
         let id = world.instances[0].id;
-        world.animators.iter_mut().find(|a| a.instance == 0).unwrap().controller.root_motion = true;
+        world
+            .animators
+            .iter_mut()
+            .find(|a| a.instance == 0)
+            .unwrap()
+            .controller
+            .root_motion = true;
         let removed = world.remove_entity(EntitySlot::Object(0)).unwrap();
-        assert!(world.animators.iter().all(|a| a.instance < world.instances.len()));
+        assert!(world
+            .animators
+            .iter()
+            .all(|a| a.instance < world.instances.len()));
         world.insert_entity(EntitySlot::Object(0), removed);
         let restored = world.animators.iter().find(|a| a.instance == 0).unwrap();
         assert!(restored.controller.root_motion);
-        assert!(restored.controller.layers()[0].controller.active_clips().len() > 0);
+        assert!(
+            restored.controller.layers()[0]
+                .controller
+                .active_clips()
+                .len()
+                > 0
+        );
         assert!(world.animator_undo_cache.get(&id).is_none());
     }
 
@@ -578,7 +615,11 @@ mod animator_lifecycle_tests {
         copy.id = crate::scene::new_scene_id();
         world.insert_entity(EntitySlot::Object(0), EntityValue::Object(copy));
         assert_eq!(world.animators.iter().filter(|a| a.mesh == mesh).count(), 2);
-        let old_index = world.instances.iter().position(|o| o.id == original_id).unwrap();
+        let old_index = world
+            .instances
+            .iter()
+            .position(|o| o.id == original_id)
+            .unwrap();
         assert_eq!(old_index, 1);
         assert!(world.animators.iter().any(|a| a.instance == old_index));
         world.duplicate_animator(old_index, 0);
@@ -600,7 +641,10 @@ mod animator_lifecycle_tests {
         assert!(world.animators.iter().all(|a| a.instance != 0));
         changed.instance.mesh = rigged;
         world.set_entity(slot, EntityValue::Object(changed));
-        assert_eq!(world.animators.iter().filter(|a| a.instance == 0).count(), 1);
+        assert_eq!(
+            world.animators.iter().filter(|a| a.instance == 0).count(),
+            1
+        );
     }
 
     #[test]

@@ -333,8 +333,8 @@ pub fn reload_ui_doc_if_active(world: &mut World, rel: &str) -> Result<(), Strin
 /// The result is a runtime-only copy; errors are nonfatal and localized.
 pub(crate) fn apply_ui_styles(doc: &mut graphon_ui::UiDocument) {
     let issues = graphon_ui::resolve_ui_styles(doc, &mut |rel| {
-        let data = std::fs::read_to_string(on_disk(rel))
-            .map_err(|e| format!("cannot read {rel}: {e}"))?;
+        let data =
+            std::fs::read_to_string(on_disk(rel)).map_err(|e| format!("cannot read {rel}: {e}"))?;
         let sheet = graphon_ui::UiStyleSheet::from_yaml(&data)?;
         sheet.validate_all_rules().map_err(|e| e.join("; "))?;
         Ok(sheet)
@@ -350,11 +350,14 @@ pub(crate) fn apply_ui_styles(doc: &mut graphon_ui::UiDocument) {
 pub(crate) fn reload_ui_style_if_active(world: &mut World, rel: &str) -> Result<(), String> {
     let rel = graphon_ui::normalize_ui_style_path(rel)?;
     let mut live = world.ui.borrow_mut();
-    let Some(runtime) = live.as_mut() else { return Ok(()); };
-    if !runtime.uses_style_sheet(&rel) { return Ok(()); }
+    let Some(runtime) = live.as_mut() else {
+        return Ok(());
+    };
+    if !runtime.uses_style_sheet(&rel) {
+        return Ok(());
+    }
     // Parse and validate before touching the compiled stylesheet cache.
-    let data = std::fs::read_to_string(on_disk(&rel))
-        .map_err(|e| format!("{rel}: {e}"))?;
+    let data = std::fs::read_to_string(on_disk(&rel)).map_err(|e| format!("{rel}: {e}"))?;
     let new_sheet = graphon_ui::UiStyleSheet::from_yaml(&data)?;
     new_sheet.validate_all_rules().map_err(|e| e.join("; "))?;
     let report = runtime.reload_style_sheet(&rel, new_sheet)?;
@@ -363,7 +366,8 @@ pub(crate) fn reload_ui_style_if_active(world: &mut World, rel: &str) -> Result<
     }
     log::debug!(
         "UI style reload {rel}: {} elements evaluated, {} properties changed",
-        report.evaluated_elements, report.changed_properties,
+        report.evaluated_elements,
+        report.changed_properties,
     );
     Ok(())
 }
@@ -392,7 +396,9 @@ impl World {
         Ok(report)
     }
 
-    pub fn ui_theme(&self) -> &str { &self.ui_theme_override }
+    pub fn ui_theme(&self) -> &str {
+        &self.ui_theme_override
+    }
 }
 
 /// Load any new fonts and UI images introduced by a theme/style change.
@@ -400,11 +406,18 @@ impl World {
 /// glyph indices (recreating CosmicFonts would invalidate those indices).
 pub(crate) fn load_runtime_style_resources(runtime: &mut graphon_ui::UiRuntime) {
     let needed: Vec<String> = collect_font_keys(runtime.doc())
-        .into_iter().map(str::to_string).collect();
+        .into_iter()
+        .map(str::to_string)
+        .collect();
     for key in needed {
-        if runtime.fonts_mut().has_font(&key) { continue; }
-        let file = if key == "default" { "roboto-regular.ttf".to_string() }
-            else { format!("{key}.ttf") };
+        if runtime.fonts_mut().has_font(&key) {
+            continue;
+        }
+        let file = if key == "default" {
+            "roboto-regular.ttf".to_string()
+        } else {
+            format!("{key}.ttf")
+        };
         let path = font_disk_path(&file);
         match std::fs::read(&path) {
             Ok(bytes) => {
@@ -417,7 +430,8 @@ pub(crate) fn load_runtime_style_resources(runtime: &mut graphon_ui::UiRuntime) 
         let gpath = font_disk_path(&format!("{key}.gtex"));
         if gpath.is_file() {
             if let Some(font) = crate::tex_codec::read_gtex_font(&gpath)
-                .and_then(|(img, fnt)| msdf_font_from_gtex(&img, &fnt)) {
+                .and_then(|(img, fnt)| msdf_font_from_gtex(&img, &fnt))
+            {
                 runtime.fonts_mut().add_msdf_font(&key, font);
             }
         }

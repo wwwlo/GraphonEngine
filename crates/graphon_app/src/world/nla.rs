@@ -174,33 +174,23 @@ mod tests {
     /// Загрузка .genla даёт стабильный uid; повторная — обновляет по тому же.
     #[test]
     fn load_nla_asset_uid_stable_and_refresh() {
-        let _cwd = cwd_lock_guard();
         let tmp = TempDir::new("load");
-        let dir = tmp.0.join("anims");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("idle.genla");
+        let path = tmp.0.join("idle.genla");
         std::fs::write(&path, "fps: 24\nlength_frames: 48\n").unwrap();
-
-        // resolve_asset_path ищет от CWD-ROOT (assets/): грузим напрямую
-        // через тот же путь, что вернёт резолв — для теста кладём файл в CWD.
-        let cwd_asset =
-            std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join("anims/__nla_test_idle.genla");
-        std::fs::create_dir_all(cwd_asset.parent().unwrap()).unwrap();
-        std::fs::write(&cwd_asset, "fps: 24\nlength_frames: 48\n").unwrap();
-        let rel = "anims/__nla_test_idle.genla";
+        // An absolute sandbox path keeps this test independent of other
+        // parallel tests that switch process-wide CWD while loading assets.
+        let rel = path.to_string_lossy().to_string();
 
         let mut world = World::from_scene(&crate::scene::SceneData::empty());
-        let uid = world.load_nla_asset(rel).expect("первый загруз");
+        let uid = world.load_nla_asset(&rel).expect("первый загруз");
         assert_ne!(uid, 0);
         assert!(world.nla_asset(uid).is_some());
-        assert_eq!(world.nla_uid_of(rel), Some(uid));
-        // Повторная загрузка — тот же uid, ассет обновлён.
-        std::fs::write(&cwd_asset, "fps: 30\nlength_frames: 60\n").unwrap();
-        let uid2 = world.load_nla_asset(rel).expect("перезагруз");
+        assert_eq!(world.nla_uid_of(&rel), Some(uid));
+        // Reload the same asset after an edit; uid must stay stable.
+        std::fs::write(&path, "fps: 30\nlength_frames: 60\n").unwrap();
+        let uid2 = world.load_nla_asset(&rel).expect("перезагруз");
         assert_eq!(uid, uid2);
         assert_eq!(world.nla_asset(uid).unwrap().fps, 30);
-        let _ = std::fs::remove_file(&cwd_asset);
-        let _ = std::fs::remove_file(crate::asset_ids::meta_path_of(&cwd_asset));
     }
 
     /// Полный тракт: play_nla назначает аниматору, update тикает часы,

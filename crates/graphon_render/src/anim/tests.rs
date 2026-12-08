@@ -2227,7 +2227,6 @@ fn binary_key_search_matches_linear_reference_with_duplicates() {
     }
 }
 
-
 #[test]
 fn animation_lod_skips_far_pose_but_full_rate_invalidates_cache() {
     let skel = two_joint_skeleton();
@@ -2246,24 +2245,27 @@ fn animation_lod_skips_far_pose_but_full_rate_invalidates_cache() {
     assert!((quat_angle_z(near[1].r)).abs() < TOL);
     anim.layer_mut(0).unwrap().controller.set_time(0, 1.0);
     let far_again = anim.local_pose_lod(&clips, &[], &skel, AnimationLod::Quarter, 1);
-    assert!((quat_angle_z(far_again[1].r) - FRAC_PI_2).abs() < TOL,
-        "after full-rate evaluation the far cache must be refreshed");
+    assert!(
+        (quat_angle_z(far_again[1].r) - FRAC_PI_2).abs() < TOL,
+        "after full-rate evaluation the far cache must be refreshed"
+    );
 }
 
 #[test]
 fn animation_key_reduction_preserves_sampled_pose_and_step_edges() {
     let mut clip = tip_wave_clip();
     clip.channels[0].times = (0..=10).map(|i| i as f32 * 0.1).collect();
-    clip.channels[0].values = ChannelValues::Quat((0..=10)
-        .map(|i| Quat::from_rotation_z(FRAC_PI_2 * i as f32 * 0.1)).collect());
+    clip.channels[0].values = ChannelValues::Quat(
+        (0..=10)
+            .map(|i| Quat::from_rotation_z(FRAC_PI_2 * i as f32 * 0.1))
+            .collect(),
+    );
     clip.channels.push(Channel {
         joint: 0,
         target: ChannelTarget::Translation,
         interp: Interpolation::Step,
         times: vec![0.0, 0.25, 0.5, 0.75, 1.0],
-        values: ChannelValues::Vec3(vec![
-            Vec3::ZERO, Vec3::ZERO, Vec3::X, Vec3::X, Vec3::X
-        ]),
+        values: ChannelValues::Vec3(vec![Vec3::ZERO, Vec3::ZERO, Vec3::X, Vec3::X, Vec3::X]),
     });
     let mut baseline = Vec::new();
     for i in 0..=80 {
@@ -2272,13 +2274,19 @@ fn animation_key_reduction_preserves_sampled_pose_and_step_edges() {
         baseline.push(pose);
     }
     let removed = clip.reduce_redundant_keys(1e-3);
-    assert!(removed >= 7, "expected constant step and linear quaternion reduction");
+    assert!(
+        removed >= 7,
+        "expected constant step and linear quaternion reduction"
+    );
     assert_eq!(clip.channels[1].times, vec![0.0, 0.5]);
     for (i, expected) in baseline.iter().enumerate() {
         let mut pose = [LocalTransform::default(); 2];
         clip.sample(i as f32 / 80.0, &mut pose);
         assert!(pose[0].t.abs_diff_eq(expected[0].t, 1e-4), "step at {i}");
-        assert!(pose[1].r.dot(expected[1].r).abs() > 0.99999, "rotation at {i}");
+        assert!(
+            pose[1].r.dot(expected[1].r).abs() > 0.99999,
+            "rotation at {i}"
+        );
     }
 }
 
@@ -2286,14 +2294,21 @@ fn animation_key_reduction_preserves_sampled_pose_and_step_edges() {
 fn crowd_pose_scoped_parallel_matches_serial() {
     let skeleton = two_joint_skeleton();
     let clips = [tip_wave_clip()];
-    let animators: Vec<_> = (0..48).map(|i| {
-        let mut anim = LayeredAnimator::new(skeleton.rest_local.clone());
-        anim.play_on(0, 0, 0.0);
-        anim.layer_mut(0).unwrap().controller.set_time(0, i as f32 / 48.0);
-        anim
-    }).collect();
-    let serial: Vec<_> = animators.iter()
-        .map(|a| a.local_pose(&clips, &[], &skeleton)).collect();
+    let animators: Vec<_> = (0..48)
+        .map(|i| {
+            let mut anim = LayeredAnimator::new(skeleton.rest_local.clone());
+            anim.play_on(0, 0, 0.0);
+            anim.layer_mut(0)
+                .unwrap()
+                .controller
+                .set_time(0, i as f32 / 48.0);
+            anim
+        })
+        .collect();
+    let serial: Vec<_> = animators
+        .iter()
+        .map(|a| a.local_pose(&clips, &[], &skeleton))
+        .collect();
     let mut parallel: Vec<Option<Vec<LocalTransform>>> = vec![None; animators.len()];
     std::thread::scope(|scope| {
         for (anim_chunk, out_chunk) in animators.chunks(12).zip(parallel.chunks_mut(12)) {
@@ -2320,19 +2335,28 @@ fn crowd_pose_scoped_parallel_matches_serial() {
 fn benchmark_crowd_pose_evaluation() {
     let skel = two_joint_skeleton();
     let clips = [tip_wave_clip()];
-    let animators: Vec<_> = (0..1024).map(|i| {
-        let mut animator = LayeredAnimator::new(skel.rest_local.clone());
-        animator.play_on(0, 0, 0.0);
-        animator.layer_mut(0).unwrap().controller.set_time(0, (i % 60) as f32 / 60.0);
-        animator
-    }).collect();
+    let animators: Vec<_> = (0..1024)
+        .map(|i| {
+            let mut animator = LayeredAnimator::new(skel.rest_local.clone());
+            animator.play_on(0, 0, 0.0);
+            animator
+                .layer_mut(0)
+                .unwrap()
+                .controller
+                .set_time(0, (i % 60) as f32 / 60.0);
+            animator
+        })
+        .collect();
     let then = std::time::Instant::now();
     for _ in 0..60 {
         for animator in &animators {
             let _ = animator.local_pose(&clips, &[], &skel);
         }
     }
-    eprintln!("animation: 1024 actors x 60 samples: {:?} (serial)", then.elapsed());
+    eprintln!(
+        "animation: 1024 actors x 60 samples: {:?} (serial)",
+        then.elapsed()
+    );
 }
 
 #[test]
@@ -2352,8 +2376,11 @@ fn animation_key_reduction_preserves_small_step_transitions() {
         ]),
     });
     clip.reduce_redundant_keys(1.0);
-    assert_eq!(clip.channels[0].times, vec![0.0, 0.5],
-        "STEP transitions cannot disappear due to lossy linear tolerance");
+    assert_eq!(
+        clip.channels[0].times,
+        vec![0.0, 0.5],
+        "STEP transitions cannot disappear due to lossy linear tolerance"
+    );
 }
 
 #[test]

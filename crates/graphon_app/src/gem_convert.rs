@@ -136,11 +136,23 @@ pub fn load_gem_full(path: &Path) -> Result<LoadedMesh, String> {
             })
         }
     };
+    // Older prebuilt .gem assets may have geometry but no baked TRIS block.
+    // Rehydrate the acceleration structure rather than silently dropping
+    // scene picking, GI proxies and k-OBB collision proxies.
+    let bvh = mesh.bvh.or_else(|| {
+        (!mesh.cpu.indices.is_empty()).then(|| {
+            log::warn!(
+                "gem: {} has no baked BVH; rebuilding from triangles",
+                path.display()
+            );
+            graphon_render::tri_bvh::TriBvh::build(&mesh.cpu)
+        })
+    });
     Ok(LoadedMesh {
         cpu: mesh.cpu,
         skin,
         morphs: mesh.morphs.map(std::sync::Arc::new),
-        bvh: mesh.bvh,
+        bvh,
         surfaces: mesh.surfaces,
         lods: mesh
             .lods
@@ -780,25 +792,32 @@ fn gesk_resample_hz() -> Option<f32> {
 /// reduction happen on a copy: source/editor keys stay untouched.
 fn clips_for_write(clips: &[graphon_render::anim::Clip]) -> Vec<graphon_render::anim::Clip> {
     let hz = gesk_resample_hz();
-    let tolerance = std::env::var("GRAPHON_GESK_KEY_TOLERANCE").ok()
+    let tolerance = std::env::var("GRAPHON_GESK_KEY_TOLERANCE")
+        .ok()
         .and_then(|v| v.trim().parse::<f32>().ok())
         .filter(|v| v.is_finite() && *v >= 0.0);
     if hz.is_none() && tolerance.is_none() {
         return clips.to_vec();
     }
 
-    let before: usize = clips.iter()
+    let before: usize = clips
+        .iter()
         .map(|c| c.channels.iter().map(|ch| ch.times.len()).sum::<usize>())
         .sum();
-    let mut optimized: Vec<_> = clips.iter().map(|clip| {
-        hz.map(|rate| clip.resampled(rate)).unwrap_or_else(|| clip.clone())
-    }).collect();
+    let mut optimized: Vec<_> = clips
+        .iter()
+        .map(|clip| {
+            hz.map(|rate| clip.resampled(rate))
+                .unwrap_or_else(|| clip.clone())
+        })
+        .collect();
     if let Some(tol) = tolerance {
         for clip in &mut optimized {
             clip.reduce_redundant_keys(tol);
         }
     }
-    let after: usize = optimized.iter()
+    let after: usize = optimized
+        .iter()
         .map(|c| c.channels.iter().map(|ch| ch.times.len()).sum::<usize>())
         .sum();
     log::info!("gem: сжатие ключей {before} → {after}, resample={hz:?}, tolerance={tolerance:?}");

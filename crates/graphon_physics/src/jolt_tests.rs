@@ -380,18 +380,10 @@ fn jolt_batch4_raycast_matches_four_single_casts() {
         Vec3::new(-2.0, 3.0, 2.0),
         Vec3::new(50.0, 2.0, 2.0),
     ];
-    let rays = std::array::from_fn(|i| {
-        (origins[i], Vec3::NEG_Y, 100.0, 0xFFFF, None)
-    });
+    let rays = std::array::from_fn(|i| (origins[i], Vec3::NEG_Y, 100.0, 0xFFFF, None));
     let batch = world.cast_ray_batch4_masked_ex(rays);
     for i in 0..4 {
-        let single = world.cast_ray_masked_ex(
-            origins[i],
-            Vec3::NEG_Y,
-            100.0,
-            0xFFFF,
-            None,
-        );
+        let single = world.cast_ray_masked_ex(origins[i], Vec3::NEG_Y, 100.0, 0xFFFF, None);
         match (batch[i], single) {
             (Some((ba, bt, bn)), Some((sa, st, sn))) => {
                 assert_eq!(ba, sa, "ray {i} target");
@@ -1718,12 +1710,8 @@ fn jolt_vehicle_com_offset_changes_real_contact_lever_arm() {
     let mut shifted = ReplayWorld::new(Vec3::ZERO);
     baseline.add_body(7, &params, Mat4::IDENTITY);
     shifted.add_body(7, &params, Mat4::IDENTITY);
-    assert!(shifted.set_mass_distribution(
-        7, Vec3::new(0.25, -0.3, 0.0), Vec3::ONE,
-    ));
-    assert!(!shifted.set_mass_distribution(
-        7, Vec3::ZERO, Vec3::new(-1.0, 1.0, 1.0),
-    ));
+    assert!(shifted.set_mass_distribution(7, Vec3::new(0.25, -0.3, 0.0), Vec3::ONE,));
+    assert!(!shifted.set_mass_distribution(7, Vec3::ZERO, Vec3::new(-1.0, 1.0, 1.0),));
     assert_eq!(baseline.body_position(7), shifted.body_position(7));
     assert_eq!(
         shifted.body_center_of_mass_world(7),
@@ -1770,19 +1758,23 @@ fn jolt_vehicle_mass_configuration_snapshot_and_replay_are_deterministic() {
     let mut replay_world = ReplayWorld::new(Vec3::ZERO);
     replay_world.add_body(15, &dyn_params(ColliderKind::Box), Mat4::IDENTITY);
     assert!(replay_world.set_mass_distribution(
-        15, Vec3::new(0.0, -0.2, 0.0), Vec3::new(1.3, 0.9, 1.6),
+        15,
+        Vec3::new(0.0, -0.2, 0.0),
+        Vec3::new(1.3, 0.9, 1.6),
     ));
     for _ in 0..15 {
         assert!(replay_world.apply_force_at_point(
-            15, Vec3::new(0.0, 3.0, -2.0), Vec3::new(0.8, 0.0, 0.5),
+            15,
+            Vec3::new(0.0, 3.0, -2.0),
+            Vec3::new(0.8, 0.0, 0.5),
         ));
         replay_world.step(DT);
     }
     let bytes = crate::replay::encode_replay(replay_world.ops());
     let ops = crate::replay::decode_replay(&bytes).unwrap();
-    assert!(ops.iter().any(|op| matches!(
-        op, crate::replay::Op::SetMassDistribution { id: 15, .. },
-    )));
+    assert!(ops
+        .iter()
+        .any(|op| matches!(op, crate::replay::Op::SetMassDistribution { id: 15, .. },)));
     assert_eq!(crate::replay::replay(&ops), Ok(15));
 
     let snapshot = replay_world.snapshot();

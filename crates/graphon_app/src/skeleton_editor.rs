@@ -4,12 +4,12 @@
 
 use crate::editor::EditorSession;
 use crate::world::World;
+use glam::{EulerRot, Quat, Vec3};
 use graphon_render::anim::{ChannelTarget, ChannelValues, Clip, LocalTransform};
 use graphon_render::mesh::MeshId;
 use graphon_render::pose_mod::{
     AuthoredIkChain, FootPlacementChain, JointAngleLimit, MultiChainIk,
 };
-use glam::{EulerRot, Quat, Vec3};
 
 /// Complete per-actor rig state for one atomic undo/redo step.
 #[derive(Clone, Debug)]
@@ -23,8 +23,11 @@ pub struct RigSnapshot {
 impl RigSnapshot {
     pub fn from_world(world: &World, entity_id: u64) -> Option<Self> {
         let index = world.instances.iter().position(|o| o.id == entity_id)?;
-        let controller = &world.animators.iter()
-            .find(|a| a.instance == index)?.controller;
+        let controller = &world
+            .animators
+            .iter()
+            .find(|a| a.instance == index)?
+            .controller;
         Some(Self {
             limits: controller.rig_limits.clone(),
             ik: controller.rig_ik.clone(),
@@ -34,11 +37,17 @@ impl RigSnapshot {
     }
 
     pub fn restore(&self, world: &mut World, entity_id: u64) -> Result<(), String> {
-        let index = world.instances.iter().position(|o| o.id == entity_id)
+        let index = world
+            .instances
+            .iter()
+            .position(|o| o.id == entity_id)
             .ok_or("сущность ограничений не найдена")?;
-        let controller = &mut world.animators.iter_mut()
+        let controller = &mut world
+            .animators
+            .iter_mut()
             .find(|a| a.instance == index)
-            .ok_or("аниматор ограничений не найден")?.controller;
+            .ok_or("аниматор ограничений не найден")?
+            .controller;
         controller.rig_limits = self.limits.clone();
         controller.rig_ik = self.ik.clone();
         controller.rig_multi_ik = self.multi_ik.clone();
@@ -73,7 +82,9 @@ pub struct MorphDraft {
 pub fn clear_previews(world: &mut World, session: &mut EditorSession) {
     let mut changed = false;
     if let Some(draft) = session.anim_editor.morph_draft.take() {
-        if let Some(actor) = world.instances.iter_mut()
+        if let Some(actor) = world
+            .instances
+            .iter_mut()
             .find(|actor| actor.id == draft.entity_id)
         {
             if actor.instance.morph_weights != draft.original_weights {
@@ -90,17 +101,18 @@ pub fn clear_previews(world: &mut World, session: &mut EditorSession) {
             changed = true;
         }
     }
-    if changed { world.touch(); }
+    if changed {
+        world.touch();
+    }
 }
 
-fn clip_edit(
-    session: &mut EditorSession,
-    world: &World,
-    mesh: MeshId,
-    clip: usize,
-    before: Clip,
-) {
-    if let Some(after) = world.meshes.skin_of(mesh).and_then(|s| s.clips.get(clip)).cloned() {
+fn clip_edit(session: &mut EditorSession, world: &World, mesh: MeshId, clip: usize, before: Clip) {
+    if let Some(after) = world
+        .meshes
+        .skin_of(mesh)
+        .and_then(|s| s.clips.get(clip))
+        .cloned()
+    {
         let gesture = session.anim_editor.fresh_gesture();
         session.push_anim_clip(mesh, clip, gesture, before, after);
     }
@@ -116,8 +128,11 @@ fn save_pose(
     time: f32,
     local: LocalTransform,
 ) {
-    let before = world.meshes.skin_of(mesh)
-        .and_then(|s| s.clips.get(clip)).cloned();
+    let before = world
+        .meshes
+        .skin_of(mesh)
+        .and_then(|s| s.clips.get(clip))
+        .cloned();
     let Some(before) = before else { return };
     match world.key_joint_transform(obj, clip, joint, time, local) {
         Ok(()) => {
@@ -133,11 +148,13 @@ fn vec3_editor(ui: &mut egui::Ui, value: &mut Vec3, speed: f64, prefix: &str) ->
     ui.horizontal(|ui| {
         ui.label(prefix);
         for (i, label) in ["X", "Y", "Z"].iter().enumerate() {
-            changed |= ui.add(
-                egui::DragValue::new(&mut value[i])
-                    .speed(speed)
-                    .prefix(format!("{label} "))
-            ).changed();
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut value[i])
+                        .speed(speed)
+                        .prefix(format!("{label} ")),
+                )
+                .changed();
         }
     });
     changed
@@ -147,10 +164,16 @@ fn vec3_editor(ui: &mut egui::Ui, value: &mut Vec3, speed: f64, prefix: &str) ->
 /// letting a UI index accidentally retarget an unrelated joint.
 fn chain_for_tip(parents: &[i32], tip: usize) -> Option<[u16; 3]> {
     let mid = *parents.get(tip)?;
-    if mid < 0 { return None; }
+    if mid < 0 {
+        return None;
+    }
     let root = *parents.get(mid as usize)?;
-    if root < 0 { return None; }
-    if tip > u16::MAX as usize { return None; }
+    if root < 0 {
+        return None;
+    }
+    if tip > u16::MAX as usize {
+        return None;
+    }
     Some([root as u16, mid as u16, tip as u16])
 }
 
@@ -168,7 +191,9 @@ fn pose_ui(
     source: &Clip,
 ) {
     let reset = session.anim_editor.pose_draft.as_ref().is_none_or(|d| {
-        d.entity_id != entity_id || d.clip != clip || d.joint != joint
+        d.entity_id != entity_id
+            || d.clip != clip
+            || d.joint != joint
             || (d.time - time).abs() > 0.0001
     });
     if reset {
@@ -191,7 +216,9 @@ fn pose_ui(
         if vec3_editor(ui, &mut angles, 0.5, "Поворот, °") {
             draft.local.r = Quat::from_euler(
                 EulerRot::XYZ,
-                angles.x.to_radians(), angles.y.to_radians(), angles.z.to_radians(),
+                angles.x.to_radians(),
+                angles.y.to_radians(),
+                angles.z.to_radians(),
             );
         }
         vec3_editor(ui, &mut draft.local.s, 0.01, "Масштаб");
@@ -207,7 +234,10 @@ fn pose_ui(
     // Preview goes through LayeredAnimator::local_pose, so the skinned mesh
     // and skeleton overlay show the same constrained/IK-resolved result.
     if !world.playing {
-        let next = session.anim_editor.pose_draft.as_ref()
+        let next = session
+            .anim_editor
+            .pose_draft
+            .as_ref()
             .map(|draft| (joint as u16, draft.local));
         if let Some(animator) = world.animators.iter_mut().find(|a| a.instance == obj) {
             if animator.controller.pose_preview != next {
@@ -235,8 +265,12 @@ fn constraints_ui(
     let Some(animator) = world.animators.iter().find(|a| a.instance == obj) else {
         return;
     };
-    let existing = animator.controller.rig_limits.iter()
-        .find(|l| l.joint as usize == joint).cloned();
+    let existing = animator
+        .controller
+        .rig_limits
+        .iter()
+        .find(|l| l.joint as usize == joint)
+        .cloned();
     let mut limit = existing.clone().unwrap_or(JointAngleLimit {
         joint: joint as u16,
         min_deg: Vec3::splat(-180.0),
@@ -253,16 +287,16 @@ fn constraints_ui(
             limit.min_deg = limit.min_deg.clamp(Vec3::splat(-180.0), Vec3::splat(180.0));
             limit.max_deg = limit.max_deg.clamp(Vec3::splat(-180.0), Vec3::splat(180.0));
             if let Some(animator) = world.animators.iter_mut().find(|a| a.instance == obj) {
-                animator.controller.rig_limits.retain(|l| l.joint as usize != joint);
+                animator
+                    .controller
+                    .rig_limits
+                    .retain(|l| l.joint as usize != joint);
                 animator.controller.rig_limits.push(limit.clone());
                 world.touch();
             }
-            if let (Some(before), Some(after)) =
-                (before, RigSnapshot::from_world(world, entity_id))
+            if let (Some(before), Some(after)) = (before, RigSnapshot::from_world(world, entity_id))
             {
-                let gesture = session.anim_editor.gesture_for(
-                    0xD00_0000 ^ (joint as u64),
-                );
+                let gesture = session.anim_editor.gesture_for(0xD00_0000 ^ (joint as u64));
                 session.push_anim_rig(entity_id, gesture, before, after);
             }
         }
@@ -270,12 +304,13 @@ fn constraints_ui(
             let id = world.instances[obj].id;
             let before = RigSnapshot::from_world(world, id);
             if let Some(animator) = world.animators.iter_mut().find(|a| a.instance == obj) {
-                animator.controller.rig_limits.retain(|l| l.joint as usize != joint);
+                animator
+                    .controller
+                    .rig_limits
+                    .retain(|l| l.joint as usize != joint);
                 world.touch();
             }
-            if let (Some(before), Some(after)) =
-                (before, RigSnapshot::from_world(world, id))
-            {
+            if let (Some(before), Some(after)) = (before, RigSnapshot::from_world(world, id)) {
                 let gesture = session.anim_editor.fresh_gesture();
                 session.push_anim_rig(id, gesture, before, after);
             }
@@ -301,26 +336,35 @@ fn ik_ui(
             ui.label("Выберите конечную кость с двумя предками.");
             return;
         };
-        let existing = world.animators.iter().find(|a| a.instance == obj)
-            .and_then(|a| a.controller.rig_ik.iter()
-                .position(|ik| ik.joints == chain));
+        let existing = world
+            .animators
+            .iter()
+            .find(|a| a.instance == obj)
+            .and_then(|a| a.controller.rig_ik.iter().position(|ik| ik.joints == chain));
         let base = skeleton.model_pose(&skeleton.rest_local);
         let tip_pos = base[joint].w_axis.truncate();
         let mid_pos = base[chain[1] as usize].w_axis.truncate();
-        let mut ik = existing.and_then(|index| {
-            world.animators.iter().find(|a| a.instance == obj)
-                .and_then(|a| a.controller.rig_ik.get(index).cloned())
-        }).unwrap_or(AuthoredIkChain {
-            joints: chain,
-            target: tip_pos,
-            pole: Some(mid_pos + Vec3::X * 0.3),
-            weight: 1.0,
-            enabled: true,
-        });
-        ui.small(format!("{} → {} → {}",
+        let mut ik = existing
+            .and_then(|index| {
+                world
+                    .animators
+                    .iter()
+                    .find(|a| a.instance == obj)
+                    .and_then(|a| a.controller.rig_ik.get(index).cloned())
+            })
+            .unwrap_or(AuthoredIkChain {
+                joints: chain,
+                target: tip_pos,
+                pole: Some(mid_pos + Vec3::X * 0.3),
+                weight: 1.0,
+                enabled: true,
+            });
+        ui.small(format!(
+            "{} → {} → {}",
             skeleton.names[chain[0] as usize],
             skeleton.names[chain[1] as usize],
-            skeleton.names[chain[2] as usize]));
+            skeleton.names[chain[2] as usize]
+        ));
         if existing.is_none() {
             if ui.button("Создать IK-цепочку").clicked() {
                 let id = world.instances[obj].id;
@@ -329,9 +373,7 @@ fn ik_ui(
                     a.controller.rig_ik.push(ik);
                     world.touch();
                 }
-                if let (Some(before), Some(after)) =
-                    (before, RigSnapshot::from_world(world, id))
-                {
+                if let (Some(before), Some(after)) = (before, RigSnapshot::from_world(world, id)) {
                     let gesture = session.anim_editor.fresh_gesture();
                     session.push_anim_rig(id, gesture, before, after);
                 }
@@ -343,7 +385,9 @@ fn ik_ui(
         let mut pole = ik.pole.unwrap_or(mid_pos + Vec3::X * 0.3);
         changed |= vec3_editor(ui, &mut pole, 0.01, "Полюс");
         ik.pole = Some(pole);
-        changed |= ui.add(egui::Slider::new(&mut ik.weight, 0.0..=1.0).text("Вес")).changed();
+        changed |= ui
+            .add(egui::Slider::new(&mut ik.weight, 0.0..=1.0).text("Вес"))
+            .changed();
         if changed && ik.target.is_finite() && pole.is_finite() {
             let id = world.instances[obj].id;
             let before = RigSnapshot::from_world(world, id);
@@ -353,12 +397,8 @@ fn ik_ui(
                     world.touch();
                 }
             }
-            if let (Some(before), Some(after)) =
-                (before, RigSnapshot::from_world(world, id))
-            {
-                let gesture = session.anim_editor.gesture_for(
-                    0xD10_0000 ^ (joint as u64),
-                );
+            if let (Some(before), Some(after)) = (before, RigSnapshot::from_world(world, id)) {
+                let gesture = session.anim_editor.gesture_for(0xD10_0000 ^ (joint as u64));
                 session.push_anim_rig(id, gesture, before, after);
             }
         }
@@ -372,9 +412,7 @@ fn ik_ui(
                     a.controller.rig_ik.remove(existing.unwrap());
                     world.touch();
                 }
-                if let (Some(before), Some(after)) =
-                    (before, RigSnapshot::from_world(world, id))
-                {
+                if let (Some(before), Some(after)) = (before, RigSnapshot::from_world(world, id)) {
                     let gesture = session.anim_editor.fresh_gesture();
                     session.push_anim_rig(id, gesture, before, after);
                 }
@@ -385,11 +423,15 @@ fn ik_ui(
             let mut pose = skeleton.rest_local.clone();
             source.sample(time, &mut pose);
             graphon_render::pose_mod::apply_authored_ik(
-                &mut pose, skeleton, std::slice::from_ref(&ik),
+                &mut pose,
+                skeleton,
+                std::slice::from_ref(&ik),
             );
             let mut success = true;
             for j in ik.joints {
-                if let Err(e) = world.key_joint_transform(obj, clip, j as usize, time, pose[j as usize]) {
+                if let Err(e) =
+                    world.key_joint_transform(obj, clip, j as usize, time, pose[j as usize])
+                {
                     session.add_toast(crate::toast::Kind::Error, format!("IK bake: {e}"));
                     success = false;
                     break;
@@ -413,15 +455,15 @@ fn commit_rig(
     discrete: bool,
     edit: impl FnOnce(&mut graphon_render::anim::LayeredAnimator),
 ) {
-    let Some(id) = world.instances.get(obj).map(|o| o.id) else { return };
+    let Some(id) = world.instances.get(obj).map(|o| o.id) else {
+        return;
+    };
     let before = RigSnapshot::from_world(world, id);
     if let Some(animator) = world.animators.iter_mut().find(|a| a.instance == obj) {
         edit(&mut animator.controller);
         world.touch();
     }
-    if let (Some(before), Some(after)) =
-        (before, RigSnapshot::from_world(world, id))
-    {
+    if let (Some(before), Some(after)) = (before, RigSnapshot::from_world(world, id)) {
         let gesture = if discrete {
             session.anim_editor.fresh_gesture()
         } else {
@@ -446,7 +488,9 @@ fn multi_chain_ui(
         let mut current = tip as i32;
         while current >= 0 && path.len() < 64 {
             current = skeleton.parents[current as usize];
-            if current >= 0 { path.push(current as u16); }
+            if current >= 0 {
+                path.push(current as u16);
+            }
         }
         path.reverse();
         if path.len() < 2 {
@@ -457,13 +501,25 @@ fn multi_chain_ui(
         *length = (*length).clamp(2, path.len());
         ui.add(egui::Slider::new(length, 2..=path.len()).text("Суставов"));
         let selected = path[path.len() - *length..].to_vec();
-        let found = world.animators.iter().find(|a| a.instance == obj)
-            .and_then(|a| a.controller.rig_multi_ik.iter()
-                .position(|ik| ik.joints.last() == Some(&(tip as u16))));
-        let rest = skeleton.model_pose(&skeleton.rest_local);
-        let mut ik = found.and_then(|i| world.animators.iter()
+        let found = world
+            .animators
+            .iter()
             .find(|a| a.instance == obj)
-            .and_then(|a| a.controller.rig_multi_ik.get(i).cloned()))
+            .and_then(|a| {
+                a.controller
+                    .rig_multi_ik
+                    .iter()
+                    .position(|ik| ik.joints.last() == Some(&(tip as u16)))
+            });
+        let rest = skeleton.model_pose(&skeleton.rest_local);
+        let mut ik = found
+            .and_then(|i| {
+                world
+                    .animators
+                    .iter()
+                    .find(|a| a.instance == obj)
+                    .and_then(|a| a.controller.rig_multi_ik.get(i).cloned())
+            })
             .unwrap_or(MultiChainIk {
                 joints: selected.clone(),
                 target: rest[tip].w_axis.truncate(),
@@ -480,26 +536,45 @@ fn multi_chain_ui(
             }
             return;
         }
-        ui.small(format!("Кости: {}", ik.joints.iter()
-            .filter_map(|j| skeleton.names.get(*j as usize))
-            .cloned().collect::<Vec<_>>().join(" → ")));
+        ui.small(format!(
+            "Кости: {}",
+            ik.joints
+                .iter()
+                .filter_map(|j| skeleton.names.get(*j as usize))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" → ")
+        ));
         let mut changed = ui.checkbox(&mut ik.enabled, "Включено").changed();
         changed |= vec3_editor(ui, &mut ik.target, 0.01, "Цель");
-        changed |= ui.add(egui::Slider::new(&mut ik.weight, 0.0..=1.0)
-            .text("Вес")).changed();
-        changed |= ui.add(egui::Slider::new(&mut ik.iterations, 1..=32)
-            .text("Итераций")).changed();
-        changed |= ui.add(egui::DragValue::new(&mut ik.tolerance)
-            .range(0.0001..=1.0).speed(0.001).prefix("Точность ")).changed();
+        changed |= ui
+            .add(egui::Slider::new(&mut ik.weight, 0.0..=1.0).text("Вес"))
+            .changed();
+        changed |= ui
+            .add(egui::Slider::new(&mut ik.iterations, 1..=32).text("Итераций"))
+            .changed();
+        changed |= ui
+            .add(
+                egui::DragValue::new(&mut ik.tolerance)
+                    .range(0.0001..=1.0)
+                    .speed(0.001)
+                    .prefix("Точность "),
+            )
+            .changed();
         if changed && ik.target.is_finite() {
-            commit_rig(session, world, obj, 0xD20_0000 ^ tip as u64, false,
-                |controller| controller.rig_multi_ik[found.unwrap()] = ik.clone()
+            commit_rig(
+                session,
+                world,
+                obj,
+                0xD20_0000 ^ tip as u64,
+                false,
+                |controller| controller.rig_multi_ik[found.unwrap()] = ik.clone(),
             );
         }
         if ui.button("Удалить CCD-цепочку").clicked() {
-            commit_rig(session, world, obj, 0, true,
-                |controller| { controller.rig_multi_ik.remove(found.unwrap()); }
-            );
+            commit_rig(session, world, obj, 0, true, |controller| {
+                controller.rig_multi_ik.remove(found.unwrap());
+            });
         }
     });
 }
@@ -517,12 +592,24 @@ fn foot_placement_ui(
             ui.small("Выберите конец ноги с двумя предками.");
             return;
         };
-        let found = world.animators.iter().find(|a| a.instance == obj)
-            .and_then(|a| a.controller.foot_placement.iter()
-                .position(|foot| foot.joints == chain));
-        let mut foot = found.and_then(|i| world.animators.iter()
+        let found = world
+            .animators
+            .iter()
             .find(|a| a.instance == obj)
-            .and_then(|a| a.controller.foot_placement.get(i).cloned()))
+            .and_then(|a| {
+                a.controller
+                    .foot_placement
+                    .iter()
+                    .position(|foot| foot.joints == chain)
+            });
+        let mut foot = found
+            .and_then(|i| {
+                world
+                    .animators
+                    .iter()
+                    .find(|a| a.instance == obj)
+                    .and_then(|a| a.controller.foot_placement.get(i).cloned())
+            })
             .unwrap_or(FootPlacementChain {
                 joints: chain,
                 offset: 0.02,
@@ -538,31 +625,43 @@ fn foot_placement_ui(
             if ui.button("Добавить опору стопы").clicked() {
                 commit_rig(session, world, obj, 0, true, |controller| {
                     controller.foot_placement.push(foot);
-                    controller.foot_targets.resize(
-                        controller.foot_placement.len(), None,
-                    );
+                    controller
+                        .foot_targets
+                        .resize(controller.foot_placement.len(), None);
                 });
             }
             return;
         }
         let mut changed = ui.checkbox(&mut foot.enabled, "Активно").changed();
-        changed |= ui.add(egui::Slider::new(&mut foot.weight, 0.0..=1.0)
-            .text("Вес")).changed();
-        changed |= ui.add(egui::Slider::new(&mut foot.max_step, 0.05..=2.0)
-            .text("Высота шага, м")).changed();
-        changed |= ui.add(egui::Slider::new(&mut foot.offset, -0.2..=0.2)
-            .text("Отступ подошвы")).changed();
-        changed |= ui.add(egui::Slider::new(&mut foot.slope_limit_deg, 0.0..=89.0)
-            .text("Макс. уклон, °")).changed();
-        changed |= ui.add(egui::Slider::new(&mut foot.smoothing, 0.1..=40.0)
-            .text("Сглаживание")).changed();
-        changed |= ui.add(egui::Slider::new(&mut foot.align_to_ground, 0.0..=1.0)
-            .text("Выравнивание стопы")).changed();
-        changed |= ui.add(egui::Slider::new(&mut foot.pelvis_weight, 0.0..=1.0)
-            .text("Коррекция таза")).changed();
+        changed |= ui
+            .add(egui::Slider::new(&mut foot.weight, 0.0..=1.0).text("Вес"))
+            .changed();
+        changed |= ui
+            .add(egui::Slider::new(&mut foot.max_step, 0.05..=2.0).text("Высота шага, м"))
+            .changed();
+        changed |= ui
+            .add(egui::Slider::new(&mut foot.offset, -0.2..=0.2).text("Отступ подошвы"))
+            .changed();
+        changed |= ui
+            .add(egui::Slider::new(&mut foot.slope_limit_deg, 0.0..=89.0).text("Макс. уклон, °"))
+            .changed();
+        changed |= ui
+            .add(egui::Slider::new(&mut foot.smoothing, 0.1..=40.0).text("Сглаживание"))
+            .changed();
+        changed |= ui
+            .add(egui::Slider::new(&mut foot.align_to_ground, 0.0..=1.0).text("Выравнивание стопы"))
+            .changed();
+        changed |= ui
+            .add(egui::Slider::new(&mut foot.pelvis_weight, 0.0..=1.0).text("Коррекция таза"))
+            .changed();
         if changed {
-            commit_rig(session, world, obj, 0xD30_0000 ^ tip as u64, false,
-                |controller| controller.foot_placement[found.unwrap()] = foot.clone()
+            commit_rig(
+                session,
+                world,
+                obj,
+                0xD30_0000 ^ tip as u64,
+                false,
+                |controller| controller.foot_placement[found.unwrap()] = foot.clone(),
             );
         }
         if ui.button("Удалить опору").clicked() {
@@ -573,23 +672,25 @@ fn foot_placement_ui(
                 }
             });
         }
-        ui.small("Контакт определяется Physics raycast во время Play; при отсутствии коллайдера — BVH.");
+        ui.small(
+            "Контакт определяется Physics raycast во время Play; при отсутствии коллайдера — BVH.",
+        );
     });
 }
 
-fn partial_ragdoll_ui(
-    ui: &mut egui::Ui,
-    world: &mut World,
-    obj: usize,
-    bone: &str,
-) {
-    if !world.playing { return; }
+fn partial_ragdoll_ui(ui: &mut egui::Ui, world: &mut World, obj: usize, bone: &str) {
+    if !world.playing {
+        return;
+    }
     let id = world.instances[obj].id;
-    let Some(weight) = world.ragdoll_bone_weight(id, bone) else { return };
+    let Some(weight) = world.ragdoll_bone_weight(id, bone) else {
+        return;
+    };
     ui.collapsing("Ragdoll · физический контроль", |ui| {
         let mut selected = weight;
-        if ui.add(egui::Slider::new(&mut selected, 0.0..=1.0)
-            .text("Вес кости")).changed()
+        if ui
+            .add(egui::Slider::new(&mut selected, 0.0..=1.0).text("Вес кости"))
+            .changed()
         {
             world.set_ragdoll_bone_weight(id, bone, selected);
         }
@@ -616,16 +717,21 @@ fn morph_ui(
     source: &Clip,
     names: &[String],
 ) {
-    if names.is_empty() { return; }
+    if names.is_empty() {
+        return;
+    }
     ui.collapsing("Морф-ключи", |ui| {
         let reset = session.anim_editor.morph_draft.as_ref().is_none_or(|d| {
-            d.entity_id != entity_id || d.clip != clip
+            d.entity_id != entity_id
+                || d.clip != clip
                 || (d.time - time).abs() > 0.0001
                 || d.weights.len() != names.len()
         });
         if reset {
             if let Some(previous) = session.anim_editor.morph_draft.take() {
-                if let Some(actor) = world.instances.iter_mut()
+                if let Some(actor) = world
+                    .instances
+                    .iter_mut()
                     .find(|actor| actor.id == previous.entity_id)
                 {
                     actor.instance.morph_weights = previous.original_weights;
@@ -634,21 +740,29 @@ fn morph_ui(
             let mut weights = graphon_render::anim::clip_morphs_at(source, time);
             weights.resize(names.len(), 0.0);
             weights.truncate(names.len());
-            let original_weights = world.instances.get(obj)
+            let original_weights = world
+                .instances
+                .get(obj)
                 .map(|actor| actor.instance.morph_weights.clone())
                 .unwrap_or_default();
             session.anim_editor.morph_draft = Some(MorphDraft {
-                entity_id, clip, time, weights, original_weights,
+                entity_id,
+                clip,
+                time,
+                weights,
+                original_weights,
             });
         }
         if let Some(draft) = session.anim_editor.morph_draft.as_mut() {
             let mut changed = false;
-            egui::ScrollArea::vertical().id_salt(("morph_edit", obj))
-                .max_height(180.0).show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(("morph_edit", obj))
+                .max_height(180.0)
+                .show(ui, |ui| {
                     for (name, weight) in names.iter().zip(&mut draft.weights) {
-                        changed |= ui.add(
-                            egui::Slider::new(weight, 0.0..=1.0).text(name)
-                        ).changed();
+                        changed |= ui
+                            .add(egui::Slider::new(weight, 0.0..=1.0).text(name))
+                            .changed();
                     }
                 });
             // A non-destructive viewport preview: clip keys change only
@@ -661,7 +775,12 @@ fn morph_ui(
             }
         }
         if ui.button("Записать морф-ключ").clicked() {
-            if let Some(weights) = session.anim_editor.morph_draft.as_ref().map(|d| d.weights.clone()) {
+            if let Some(weights) = session
+                .anim_editor
+                .morph_draft
+                .as_ref()
+                .map(|d| d.weights.clone())
+            {
                 let before = source.clone();
                 match world.key_morph_weights(obj, clip, time, &weights) {
                     Ok(()) => {
@@ -696,17 +815,25 @@ fn set_curve_axis_value(
     if axis >= 3 || !value.is_finite() {
         return false;
     }
-    let Some(channel) = clip.channels.iter_mut()
+    let Some(channel) = clip
+        .channels
+        .iter_mut()
         .find(|c| c.joint as usize == joint && c.target == target)
-    else { return false };
+    else {
+        return false;
+    };
     match &mut channel.values {
         ChannelValues::Vec3(values) if target != ChannelTarget::Rotation => {
-            let Some(point) = values.get_mut(key) else { return false };
+            let Some(point) = values.get_mut(key) else {
+                return false;
+            };
             point[axis] = value;
             true
         }
         ChannelValues::Quat(values) if target == ChannelTarget::Rotation => {
-            let Some(rotation) = values.get_mut(key) else { return false };
+            let Some(rotation) = values.get_mut(key) else {
+                return false;
+            };
             let (x, y, z) = rotation.to_euler(EulerRot::XYZ);
             let mut degrees = Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees());
             degrees[axis] = value.clamp(-180.0, 180.0);
@@ -903,20 +1030,29 @@ pub fn panel_ui(
     mesh: MeshId,
     clip_idx: usize,
 ) {
-    let Some(object) = world.instances.get(obj) else { return };
+    let Some(object) = world.instances.get(obj) else {
+        return;
+    };
     let entity_id = object.id;
     let (skeleton, clip, morph_names) = {
-        let Some(skin) = world.meshes.skin_of(mesh) else { return };
-        let Some(clip) = skin.clips.get(clip_idx) else { return };
-        let names = world.meshes.try_asset(mesh)
+        let Some(skin) = world.meshes.skin_of(mesh) else {
+            return;
+        };
+        let Some(clip) = skin.clips.get(clip_idx) else {
+            return;
+        };
+        let names = world
+            .meshes
+            .try_asset(mesh)
             .and_then(|a| a.morphs.as_ref())
-            .map(|m| m.names.clone()).unwrap_or_default();
+            .map(|m| m.names.clone())
+            .unwrap_or_default();
         (skin.skeleton.clone(), clip.clone(), names)
     };
-    if skeleton.num_joints() == 0 { return; }
-    let time = crate::anim_editor::playhead_t(
-        world, session, obj, clip_idx, clip.duration,
-    );
+    if skeleton.num_joints() == 0 {
+        return;
+    }
+    let time = crate::anim_editor::playhead_t(world, session, obj, clip_idx, clip.duration);
     ui.collapsing("Skeleton Editor · кости и поза", |ui| {
         let old = session.anim_editor.selected_bone;
         let mut chosen = old.unwrap_or(0).min(skeleton.num_joints() - 1);
@@ -939,13 +1075,11 @@ pub fn panel_ui(
             ui.small(format!("Родитель: {}", skeleton.names[parent as usize]));
         }
         pose_ui(
-            ui, world, session, obj, mesh, clip_idx, chosen, time,
-            entity_id, &skeleton, &clip,
+            ui, world, session, obj, mesh, clip_idx, chosen, time, entity_id, &skeleton, &clip,
         );
         constraints_ui(ui, world, session, obj, chosen);
         ik_ui(
-            ui, world, session, obj, mesh, clip_idx, time,
-            chosen, &skeleton, &clip,
+            ui, world, session, obj, mesh, clip_idx, time, chosen, &skeleton, &clip,
         );
         multi_chain_ui(ui, world, session, obj, chosen, &skeleton);
         foot_placement_ui(ui, world, session, obj, chosen, &skeleton);
@@ -953,8 +1087,16 @@ pub fn panel_ui(
         joint_curves_ui(ui, world, session, obj, mesh, clip_idx, chosen, &clip);
     });
     morph_ui(
-        ui, world, session, obj, mesh, clip_idx, time,
-        entity_id, &clip, &morph_names,
+        ui,
+        world,
+        session,
+        obj,
+        mesh,
+        clip_idx,
+        time,
+        entity_id,
+        &clip,
+        &morph_names,
     );
 }
 
@@ -976,13 +1118,17 @@ mod tests {
             duration: 1.0,
             channels: vec![
                 Channel {
-                    joint: 1, target: ChannelTarget::Translation,
-                    interp: Interpolation::Linear, times: vec![0.0, 1.0],
+                    joint: 1,
+                    target: ChannelTarget::Translation,
+                    interp: Interpolation::Linear,
+                    times: vec![0.0, 1.0],
                     values: ChannelValues::Vec3(vec![Vec3::ZERO, Vec3::ONE]),
                 },
                 Channel {
-                    joint: 1, target: ChannelTarget::Rotation,
-                    interp: Interpolation::Linear, times: vec![0.0, 1.0],
+                    joint: 1,
+                    target: ChannelTarget::Rotation,
+                    interp: Interpolation::Linear,
+                    times: vec![0.0, 1.0],
                     values: ChannelValues::Quat(vec![Quat::IDENTITY, Quat::IDENTITY]),
                 },
             ],
@@ -992,17 +1138,36 @@ mod tests {
             curves: vec![],
         };
         assert!(set_curve_axis_value(
-            &mut clip, 1, ChannelTarget::Translation, 1, 0, 2.5
+            &mut clip,
+            1,
+            ChannelTarget::Translation,
+            1,
+            0,
+            2.5
         ));
         assert!(set_curve_axis_value(
-            &mut clip, 1, ChannelTarget::Rotation, 1, 2, 45.0
+            &mut clip,
+            1,
+            ChannelTarget::Rotation,
+            1,
+            2,
+            45.0
         ));
         assert!(!set_curve_axis_value(
-            &mut clip, 1, ChannelTarget::Rotation, 1, 3, 10.0
+            &mut clip,
+            1,
+            ChannelTarget::Rotation,
+            1,
+            3,
+            10.0
         ));
-        let ChannelValues::Vec3(values) = &clip.channels[0].values else { panic!("translation") };
+        let ChannelValues::Vec3(values) = &clip.channels[0].values else {
+            panic!("translation")
+        };
         assert_eq!(values[1], Vec3::new(2.5, 1.0, 1.0));
-        let ChannelValues::Quat(values) = &clip.channels[1].values else { panic!("rotation") };
+        let ChannelValues::Quat(values) = &clip.channels[1].values else {
+            panic!("rotation")
+        };
         assert!((values[1].length() - 1.0).abs() < 1e-5);
         let (_, _, z) = values[1].to_euler(EulerRot::XYZ);
         assert!((z.to_degrees() - 45.0).abs() < 0.01);

@@ -60,11 +60,15 @@ impl World {
     /// prefab instantiation. Reapply patched prefab authoring to avoid
     /// dropping its layers / machine / NLA / skeleton binding.
     pub(crate) fn restore_prefab_animations(&mut self) {
-        let plans: Vec<_> = self.prefab_instances.iter().map(|instance| {
-            let mut content = instance.template.clone();
-            content.apply_patches(&instance.patches, &self.assets);
-            (instance.instance_id, content)
-        }).collect();
+        let plans: Vec<_> = self
+            .prefab_instances
+            .iter()
+            .map(|instance| {
+                let mut content = instance.template.clone();
+                content.apply_patches(&instance.patches, &self.assets);
+                (instance.instance_id, content)
+            })
+            .collect();
         for (instance_id, content) in plans {
             self.apply_prefab_animation(instance_id, &content);
         }

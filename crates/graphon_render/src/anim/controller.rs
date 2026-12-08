@@ -855,18 +855,26 @@ impl AnimationController {
 
         // Sum the weights without allocating a sampled pose for every source.
         // An absent clip still contributes rest, matching the legacy blender.
-        let clip_weight: f32 = self.active.iter()
+        let clip_weight: f32 = self
+            .active
+            .iter()
             .filter(|a| a.weight > 1e-4)
             .map(|a| a.weight)
             .sum();
-        let space_weight: f32 = self.active_spaces.iter()
+        let space_weight: f32 = self
+            .active_spaces
+            .iter()
             .filter(|s| {
-                s.weight > 1e-4 && spaces.get(s.space).is_some_and(|bs| {
-                    s.sample_weights.iter().enumerate().any(|(i, weight)| {
-                        *weight > 1e-4
-                            && bs.samples.get(i).is_some_and(|sample| clips.get(sample.clip).is_some())
+                s.weight > 1e-4
+                    && spaces.get(s.space).is_some_and(|bs| {
+                        s.sample_weights.iter().enumerate().any(|(i, weight)| {
+                            *weight > 1e-4
+                                && bs
+                                    .samples
+                                    .get(i)
+                                    .is_some_and(|sample| clips.get(sample.clip).is_some())
+                        })
                     })
-                })
             })
             .map(|s| s.weight)
             .sum();
@@ -969,7 +977,11 @@ impl AnimationController {
                 let Some(clip) = clips.get(sample.clip) else {
                     continue;
                 };
-                accumulate(clip, active.phase * clip.duration, active.weight * *sample_weight);
+                accumulate(
+                    clip,
+                    active.phase * clip.duration,
+                    active.weight * *sample_weight,
+                );
             }
         }
         if total <= 1e-6 {

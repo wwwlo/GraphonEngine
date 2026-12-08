@@ -2,15 +2,27 @@
 //! The style sheet has its own undo/redo history and explicit save action;
 //! editing a sheet never mutates the .gui author document.
 use super::*;
-use std::collections::BTreeMap;
 use graphon_ui::{
     UiStyleExpression, UiStyleRule, UiStyleSheet, UiStyleToken, UiTokenType, UiValue,
 };
+use std::collections::BTreeMap;
 
 const COMPONENTS: &[&str] = &[
-    "button", "panel", "glass_panel", "text", "text_input", "dropdown",
-    "tabs", "checkbox", "radio_button", "slider", "progress_bar",
-    "scroll_bar", "scroll_view", "image", "nine_slice",
+    "button",
+    "panel",
+    "glass_panel",
+    "text",
+    "text_input",
+    "dropdown",
+    "tabs",
+    "checkbox",
+    "radio_button",
+    "slider",
+    "progress_bar",
+    "scroll_bar",
+    "scroll_view",
+    "image",
+    "nine_slice",
 ];
 
 pub(super) struct StyleEditorState {
@@ -68,9 +80,9 @@ fn asset_path(rel: &str) -> Result<std::path::PathBuf, String> {
     let path = std::path::Path::new(rel);
     if !rel.ends_with(".gstyle")
         || path.is_absolute()
-        || path.components().any(|component| !matches!(
-            component, std::path::Component::Normal(_)
-        ))
+        || path
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
     {
         return Err("style asset must be a relative assets/*.gstyle path".into());
     }
@@ -79,13 +91,15 @@ fn asset_path(rel: &str) -> Result<std::path::PathBuf, String> {
 
 impl StyleEditorState {
     pub fn dirty(&self) -> bool {
-        self.sheet.as_ref().is_some_and(|sheet| {
-            serde_yaml_ng::to_string(sheet).unwrap_or_default() != self.saved
-        })
+        self.sheet
+            .as_ref()
+            .is_some_and(|sheet| serde_yaml_ng::to_string(sheet).unwrap_or_default() != self.saved)
     }
 
     fn snapshot(&self) -> String {
-        self.sheet.as_ref().and_then(|sheet| serde_yaml_ng::to_string(sheet).ok())
+        self.sheet
+            .as_ref()
+            .and_then(|sheet| serde_yaml_ng::to_string(sheet).ok())
             .unwrap_or_default()
     }
 
@@ -93,7 +107,9 @@ impl StyleEditorState {
         let after = self.snapshot();
         if before != after {
             self.undo.push(before);
-            if self.undo.len() > 96 { self.undo.remove(0); }
+            if self.undo.len() > 96 {
+                self.undo.remove(0);
+            }
             self.redo.clear();
         }
     }
@@ -105,8 +121,7 @@ impl StyleEditorState {
         let path = asset_path(rel)?;
         let sheet = match std::fs::read_to_string(&path) {
             Ok(src) => UiStyleSheet::from_yaml(&src)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound =>
-                UiStyleSheet::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => UiStyleSheet::default(),
             Err(e) => return Err(e.to_string()),
         };
         let saved = serde_yaml_ng::to_string(&sheet).map_err(|e| e.to_string())?;
@@ -124,22 +139,37 @@ impl StyleEditorState {
     pub fn ensure_loaded(&mut self) {
         if self.sheet.is_none() {
             let path = self.path_input.clone();
-            if let Err(e) = self.load(&path) { self.error = Some(e); }
+            if let Err(e) = self.load(&path) {
+                self.error = Some(e);
+            }
         }
     }
 
     /// Keep a dirty in-memory sheet when somebody edits the file externally.
     pub fn check_external(&mut self) {
-        if self.path.is_empty() { return; }
-        let Ok(path) = asset_path(&self.path) else { return };
-        let Ok(stamp) = std::fs::metadata(path).and_then(|m| m.modified()) else { return };
-        if self.stamp.is_some_and(|old| stamp <= old) { return; }
+        if self.path.is_empty() {
+            return;
+        }
+        let Ok(path) = asset_path(&self.path) else {
+            return;
+        };
+        let Ok(stamp) = std::fs::metadata(path).and_then(|m| m.modified()) else {
+            return;
+        };
+        if self.stamp.is_some_and(|old| stamp <= old) {
+            return;
+        }
         if self.dirty() {
-            self.error = Some("External .gstyle changed while local edits exist; save or reload explicitly".into());
+            self.error = Some(
+                "External .gstyle changed while local edits exist; save or reload explicitly"
+                    .into(),
+            );
             return;
         }
         let rel = self.path.clone();
-        if let Err(e) = self.load(&rel) { self.error = Some(e); }
+        if let Err(e) = self.load(&rel) {
+            self.error = Some(e);
+        }
     }
 
     pub(super) fn save(&mut self) -> Result<(), String> {
@@ -147,10 +177,14 @@ impl StyleEditorState {
         let serialized = self.snapshot();
         // Validate ALL token aliases and theme token types before writing.
         UiStyleSheet::from_yaml(&serialized)?
-            .validate_all_rules().map_err(|e| e.join("; "))?;
+            .validate_all_rules()
+            .map_err(|e| e.join("; "))?;
         // Refuse to overwrite a newer external file without explicit reload.
-        if self.stamp.is_some_and(|old| std::fs::metadata(&path)
-            .and_then(|m| m.modified()).is_ok_and(|new| new > old)) {
+        if self.stamp.is_some_and(|old| {
+            std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .is_ok_and(|new| new > old)
+        }) {
             return Err("style asset changed on disk; reload before saving".into());
         }
         if let Some(parent) = path.parent() {
@@ -173,39 +207,58 @@ impl StyleEditorState {
     pub fn matching_sheet(&self, rel: &str) -> Option<&UiStyleSheet> {
         let expected = if rel.is_empty() {
             graphon_ui::DEFAULT_UI_STYLE_SHEET
-        } else { rel };
-        (self.path.trim_start_matches("assets/")
-          == expected.trim_start_matches("assets/"))
-            .then_some(self.sheet.as_ref()).flatten()
+        } else {
+            rel
+        };
+        (self.path.trim_start_matches("assets/") == expected.trim_start_matches("assets/"))
+            .then_some(self.sheet.as_ref())
+            .flatten()
     }
 
-    pub fn selected_sheet(&self) -> Option<&UiStyleSheet> { self.sheet.as_ref() }
+    pub fn selected_sheet(&self) -> Option<&UiStyleSheet> {
+        self.sheet.as_ref()
+    }
 }
 
 pub(super) fn show(
-    ui: &mut egui::Ui, state: &mut StyleEditorState,
+    ui: &mut egui::Ui,
+    state: &mut StyleEditorState,
     mut runtime: Option<&mut graphon_ui::UiRuntime>,
 ) -> bool {
     state.ensure_loaded();
     state.check_external();
     ui.horizontal(|ui| {
         ui.strong("Style System");
-        if state.dirty() { ui.label("●"); }
+        if state.dirty() {
+            ui.label("●");
+        }
     });
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut state.path_input)
-            .desired_width(176.0).hint_text("ui_styles/default.gstyle"));
+        ui.add(
+            egui::TextEdit::singleline(&mut state.path_input)
+                .desired_width(176.0)
+                .hint_text("ui_styles/default.gstyle"),
+        );
         if ui.small_button("Открыть").clicked() {
             let rel = state.path_input.trim().to_string();
-            if let Err(e) = state.load(&rel) { state.error = Some(e); }
+            if let Err(e) = state.load(&rel) {
+                state.error = Some(e);
+            }
         }
     });
     ui.horizontal(|ui| {
-        if ui.add_enabled(state.dirty(), egui::Button::new("Сохранить .gstyle")).clicked() {
-            if let Err(e) = state.save() { state.error = Some(e); }
+        if ui
+            .add_enabled(state.dirty(), egui::Button::new("Сохранить .gstyle"))
+            .clicked()
+        {
+            if let Err(e) = state.save() {
+                state.error = Some(e);
+            }
         }
-        if ui.add_enabled(state.dirty(), egui::Button::new("Отменить правки"))
-            .on_hover_text("Discard unsaved style edits").clicked()
+        if ui
+            .add_enabled(state.dirty(), egui::Button::new("Отменить правки"))
+            .on_hover_text("Discard unsaved style edits")
+            .clicked()
         {
             if let Ok(saved) = serde_yaml_ng::from_str(&state.saved) {
                 state.sheet = Some(saved);
@@ -214,7 +267,10 @@ pub(super) fn show(
                 state.error = None;
             }
         }
-        if ui.add_enabled(!state.undo.is_empty(), egui::Button::new("↶")).clicked() {
+        if ui
+            .add_enabled(!state.undo.is_empty(), egui::Button::new("↶"))
+            .clicked()
+        {
             if let Some(previous) = state.undo.pop() {
                 let current = state.snapshot();
                 if let Ok(sheet) = serde_yaml_ng::from_str(&previous) {
@@ -223,7 +279,10 @@ pub(super) fn show(
                 }
             }
         }
-        if ui.add_enabled(!state.redo.is_empty(), egui::Button::new("↷")).clicked() {
+        if ui
+            .add_enabled(!state.redo.is_empty(), egui::Button::new("↷"))
+            .clicked()
+        {
             if let Some(next) = state.redo.pop() {
                 let current = state.snapshot();
                 if let Ok(sheet) = serde_yaml_ng::from_str(&next) {
@@ -240,26 +299,56 @@ pub(super) fn show(
         ui.weak(message);
     }
     ui.horizontal_wrapped(|ui| {
-        for (i, title) in ["Tokens", "Classes", "Components", "Themes"].iter().enumerate() {
+        for (i, title) in ["Tokens", "Classes", "Components", "Themes"]
+            .iter()
+            .enumerate()
+        {
             ui.selectable_value(&mut state.tab, i, *title);
         }
     });
-    ui.add(egui::TextEdit::singleline(&mut state.query)
-        .hint_text("Поиск по стилям").desired_width(250.0));
+    ui.add(
+        egui::TextEdit::singleline(&mut state.query)
+            .hint_text("Поиск по стилям")
+            .desired_width(250.0),
+    );
     let before = state.snapshot();
     let StyleEditorState {
-        sheet, tab, query, component, variant,
-        size_choice, state_choice, variant_state_choice, theme, ..
+        sheet,
+        tab,
+        query,
+        component,
+        variant,
+        size_choice,
+        state_choice,
+        variant_state_choice,
+        theme,
+        ..
     } = state;
     if let Some(sheet) = sheet.as_mut() {
-        let token_names: Vec<(String, UiValue)> = sheet.tokens.keys()
-            .filter_map(|name| sheet.token_value(name).ok().map(|value| (name.clone(), value)))
+        let token_names: Vec<(String, UiValue)> = sheet
+            .tokens
+            .keys()
+            .filter_map(|name| {
+                sheet
+                    .token_value(name)
+                    .ok()
+                    .map(|value| (name.clone(), value))
+            })
             .collect();
         match *tab {
             0 => tokens_ui(ui, sheet, query),
             1 => classes_ui(ui, sheet, query, &token_names),
-            2 => components_ui(ui, sheet, query, component, variant,
-                size_choice, state_choice, variant_state_choice, &token_names),
+            2 => components_ui(
+                ui,
+                sheet,
+                query,
+                component,
+                variant,
+                size_choice,
+                state_choice,
+                variant_state_choice,
+                &token_names,
+            ),
             _ => themes_ui(ui, sheet, query, theme),
         }
     }
@@ -267,7 +356,10 @@ pub(super) fn show(
     let mut gui_changed = false;
     ui.collapsing("Migration: ui_theme.yaml → .gstyle", |ui| {
         ui.weak("Opt-in: original .gui RGBA values remain intact as fallbacks.");
-        if ui.small_button("Import legacy swatches as tokens").clicked() {
+        if ui
+            .small_button("Import legacy swatches as tokens")
+            .clicked()
+        {
             match read_legacy_palette() {
                 Ok(colors) => {
                     let before = state.snapshot();
@@ -284,14 +376,20 @@ pub(super) fn show(
             }
         }
         if let Some(rt) = runtime.as_deref_mut() {
-            if ui.small_button("Bind matching colors in current .gui").clicked() {
+            if ui
+                .small_button("Bind matching colors in current .gui")
+                .clicked()
+            {
                 match read_legacy_palette() {
                     Ok(colors) => {
                         let before = state.snapshot();
                         if let Some(sheet) = state.sheet.as_mut() {
                             let report = sheet.import_legacy_palette(&colors);
                             let count = graphon_ui::link_legacy_ui_colors(
-                                rt.doc_mut(), &state.path, &colors, &report.mapping,
+                                rt.doc_mut(),
+                                &state.path,
+                                &colors,
+                                &report.mapping,
                             );
                             if count > 0 {
                                 rt.invalidate();
@@ -314,8 +412,7 @@ pub(super) fn show(
 
 fn read_legacy_palette() -> Result<BTreeMap<String, [f32; 4]>, String> {
     let path = theme_file();
-    let src = std::fs::read_to_string(&path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let src = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     serde_yaml_ng::from_str(&src).map_err(|e| format!("legacy UI theme: {e}"))
 }
 
@@ -332,29 +429,44 @@ pub(super) fn token_from_value(value: &UiValue) -> UiStyleToken {
         UiValue::Str(_) => UiTokenType::Font,
         _ => UiTokenType::Number,
     };
-    UiStyleToken { kind, value: Some(value.clone()), reference: None }
+    UiStyleToken {
+        kind,
+        value: Some(value.clone()),
+        reference: None,
+    }
 }
 
 pub(super) fn value_ui(ui: &mut egui::Ui, value: &mut UiValue) -> bool {
     match value {
         UiValue::Color(color) => crate::sg_blackboard::color_edit_linear(ui, color),
         UiValue::F32(n) => ui.add(egui::DragValue::new(n).speed(0.1)).changed(),
-        UiValue::Str(s) => ui.add(egui::TextEdit::singleline(s)
-            .desired_width(118.0)).changed(),
+        UiValue::Str(s) => ui
+            .add(egui::TextEdit::singleline(s).desired_width(118.0))
+            .changed(),
         UiValue::Bool(b) => ui.checkbox(b, "").changed(),
     }
 }
 
 fn token_ui(ui: &mut egui::Ui, token: &mut UiStyleToken, allow_kind: bool) {
     if allow_kind {
-        egui::ComboBox::from_id_salt(ui.next_auto_id()).selected_text(format!("{:?}", token.kind))
+        egui::ComboBox::from_id_salt(ui.next_auto_id())
+            .selected_text(format!("{:?}", token.kind))
             .show_ui(ui, |ui| {
                 for kind in [
-                    UiTokenType::Color, UiTokenType::Number, UiTokenType::Dimension,
-                    UiTokenType::Opacity, UiTokenType::Font, UiTokenType::Texture,
-                    UiTokenType::Radius, UiTokenType::Spacing, UiTokenType::Glass,
+                    UiTokenType::Color,
+                    UiTokenType::Number,
+                    UiTokenType::Dimension,
+                    UiTokenType::Opacity,
+                    UiTokenType::Font,
+                    UiTokenType::Texture,
+                    UiTokenType::Radius,
+                    UiTokenType::Spacing,
+                    UiTokenType::Glass,
                 ] {
-                    if ui.selectable_value(&mut token.kind, kind, format!("{kind:?}")).clicked() {
+                    if ui
+                        .selectable_value(&mut token.kind, kind, format!("{kind:?}"))
+                        .clicked()
+                    {
                         token.value = Some(kind_default(kind));
                         token.reference = None;
                     }
@@ -363,13 +475,25 @@ fn token_ui(ui: &mut egui::Ui, token: &mut UiStyleToken, allow_kind: bool) {
     }
     let mut alias = token.reference.is_some();
     if ui.checkbox(&mut alias, "ref").changed() {
-        if alias { token.reference = Some(String::new()); token.value = None; }
-        else { token.reference = None; token.value = Some(kind_default(token.kind)); }
+        if alias {
+            token.reference = Some(String::new());
+            token.value = None;
+        } else {
+            token.reference = None;
+            token.value = Some(kind_default(token.kind));
+        }
     }
     if let Some(reference) = &mut token.reference {
-        ui.add(egui::TextEdit::singleline(reference).desired_width(126.0).hint_text("token.name"));
+        ui.add(
+            egui::TextEdit::singleline(reference)
+                .desired_width(126.0)
+                .hint_text("token.name"),
+        );
     } else {
-        value_ui(ui, token.value.get_or_insert_with(|| kind_default(token.kind)));
+        value_ui(
+            ui,
+            token.value.get_or_insert_with(|| kind_default(token.kind)),
+        );
     }
 }
 
@@ -379,7 +503,9 @@ fn tokens_ui(ui: &mut egui::Ui, sheet: &mut UiStyleSheet, query: &str) {
         loop {
             let key = format!("custom.token_{i}");
             if !sheet.tokens.contains_key(&key) {
-                sheet.tokens.insert(key, token_from_value(&UiValue::Color([1.0; 4])));
+                sheet
+                    .tokens
+                    .insert(key, token_from_value(&UiValue::Color([1.0; 4])));
                 break;
             }
             i += 1;
@@ -389,28 +515,40 @@ fn tokens_ui(ui: &mut egui::Ui, sheet: &mut UiStyleSheet, query: &str) {
     let mut rename = None;
     let mut remove = None;
     for name in names {
-        if !name.to_lowercase().contains(&query.to_lowercase()) { continue; }
+        if !name.to_lowercase().contains(&query.to_lowercase()) {
+            continue;
+        }
         let mut next = name.clone();
         let usage = sheet.token_usage(&name);
         ui.horizontal_wrapped(|ui| {
             let edit = ui.add(egui::TextEdit::singleline(&mut next).desired_width(124.0));
-            if edit.lost_focus() && next != name { rename = Some((name.clone(), next)); }
+            if edit.lost_focus() && next != name {
+                rename = Some((name.clone(), next));
+            }
             if let Some(token) = sheet.tokens.get_mut(&name) {
                 token_ui(ui, token, true);
             }
             ui.weak(format!("{usage} refs"));
-            if ui.small_button("✕")
+            if ui
+                .small_button("✕")
                 .on_hover_text(if usage > 0 {
                     "Token is referenced. Deleting will produce validation warnings."
-                } else { "Delete unused token" }).clicked()
+                } else {
+                    "Delete unused token"
+                })
+                .clicked()
             {
                 remove = Some(name.clone());
             }
         });
     }
-    if let Some(name) = remove { sheet.tokens.remove(&name); }
+    if let Some(name) = remove {
+        sheet.tokens.remove(&name);
+    }
     if let Some((from, to)) = rename {
-        if let Err(e) = sheet.rename_token(&from, to.trim()) { log::warn!("{e}"); }
+        if let Err(e) = sheet.rename_token(&from, to.trim()) {
+            log::warn!("{e}");
+        }
     }
 }
 
@@ -435,16 +573,24 @@ fn rule_fields(kind: &str) -> Vec<String> {
         _ => return Vec::new(),
     };
     let element = graphon_ui::UiElement {
-        name: "style_fields".into(), parent: None, visible: true,
-        transform: Default::default(), components: vec![component],
+        name: "style_fields".into(),
+        parent: None,
+        visible: true,
+        transform: Default::default(),
+        components: vec![component],
     };
     graphon_ui::ui_style_property_values(&element)
-        .into_iter().map(|(name, _)| name).collect()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
 }
 
 fn rule_ui(
-    ui: &mut egui::Ui, rule: &mut UiStyleRule,
-    available: &[(String, UiValue)], kind: &str, paint_only: bool,
+    ui: &mut egui::Ui,
+    rule: &mut UiStyleRule,
+    available: &[(String, UiValue)],
+    kind: &str,
+    paint_only: bool,
 ) {
     let paths: Vec<String> = rule.0.keys().cloned().collect();
     let mut remove = None;
@@ -454,14 +600,17 @@ fn rule_ui(
             if let Some(expr) = rule.0.get_mut(&path) {
                 expression_ui_for_path(ui, &path, expr, available);
             }
-            if ui.small_button("✕").clicked() { remove = Some(path.clone()); }
+            if ui.small_button("✕").clicked() {
+                remove = Some(path.clone());
+            }
         });
     }
-    if let Some(path) = remove { rule.0.remove(&path); }
+    if let Some(path) = remove {
+        rule.0.remove(&path);
+    }
     ui.menu_button("＋ Property", |ui| {
         for path in rule_fields(kind) {
-            if paint_only
-                && !matches!(default_value_for_path(&path), Some(UiValue::Color(_))) {
+            if paint_only && !matches!(default_value_for_path(&path), Some(UiValue::Color(_))) {
                 continue;
             }
             if !rule.0.contains_key(&path) && ui.button(&path).clicked() {
@@ -495,10 +644,14 @@ fn default_value_for_path(path: &str) -> Option<UiValue> {
         _ => return None,
     };
     let element = graphon_ui::UiElement {
-        name: "default".into(), parent: None, visible: true,
-        transform: Default::default(), components: vec![component],
+        name: "default".into(),
+        parent: None,
+        visible: true,
+        transform: Default::default(),
+        components: vec![component],
     };
-    graphon_ui::ui_style_property_values(&element).into_iter()
+    graphon_ui::ui_style_property_values(&element)
+        .into_iter()
         .find_map(|(name, value)| (name == path).then_some(value))
 }
 
@@ -507,13 +660,17 @@ fn same_type(a: &UiValue, b: &UiValue) -> bool {
 }
 
 fn expression_ui_for_path(
-    ui: &mut egui::Ui, path: &str,
-    expr: &mut UiStyleExpression, available: &[(String, UiValue)],
+    ui: &mut egui::Ui,
+    path: &str,
+    expr: &mut UiStyleExpression,
+    available: &[(String, UiValue)],
 ) {
     let field_default = default_value_for_path(path);
-    let valid: Vec<(String, UiValue)> = available.iter()
+    let valid: Vec<(String, UiValue)> = available
+        .iter()
         .filter(|(_, v)| field_default.as_ref().is_none_or(|d| same_type(d, v)))
-        .cloned().collect();
+        .cloned()
+        .collect();
     expression_ui(ui, expr, &valid, field_default.as_ref());
 }
 
@@ -526,36 +683,52 @@ pub(super) fn expression_ui(
     let mut use_token = matches!(expr, UiStyleExpression::Token { .. });
     if ui.checkbox(&mut use_token, "token").changed() {
         *expr = if use_token {
-            UiStyleExpression::Token { token: available.first()
-                .map(|(key, _)| key.clone()).unwrap_or_default() }
+            UiStyleExpression::Token {
+                token: available
+                    .first()
+                    .map(|(key, _)| key.clone())
+                    .unwrap_or_default(),
+            }
         } else {
-            UiStyleExpression::Literal(fallback.cloned()
-                .unwrap_or(UiValue::Color([1.0; 4])))
+            UiStyleExpression::Literal(fallback.cloned().unwrap_or(UiValue::Color([1.0; 4])))
         };
     }
     match expr {
         UiStyleExpression::Token { token } => {
             egui::ComboBox::from_id_salt(ui.next_auto_id())
-                .selected_text(if token.is_empty() { "Select token" } else { token.as_str() })
+                .selected_text(if token.is_empty() {
+                    "Select token"
+                } else {
+                    token.as_str()
+                })
                 .show_ui(ui, |ui| {
                     for (name, _) in available {
                         ui.selectable_value(token, name.clone(), name);
                     }
                 });
         }
-        UiStyleExpression::Literal(value) => { value_ui(ui, value); }
+        UiStyleExpression::Literal(value) => {
+            value_ui(ui, value);
+        }
     }
 }
 
 fn unique_rule_name(map: &BTreeMap<String, UiStyleRule>, prefix: &str) -> String {
     for n in 1.. {
         let name = format!("{prefix}_{n}");
-        if !map.contains_key(&name) { return name; }
+        if !map.contains_key(&name) {
+            return name;
+        }
     }
     unreachable!()
 }
 
-fn classes_ui(ui: &mut egui::Ui, sheet: &mut UiStyleSheet, query: &str, tokens: &[(String, UiValue)]) {
+fn classes_ui(
+    ui: &mut egui::Ui,
+    sheet: &mut UiStyleSheet,
+    query: &str,
+    tokens: &[(String, UiValue)],
+) {
     if ui.small_button("＋ Class").clicked() {
         let name = unique_rule_name(&sheet.classes, "class");
         sheet.classes.insert(name, UiStyleRule::default());
@@ -564,8 +737,11 @@ fn classes_ui(ui: &mut egui::Ui, sheet: &mut UiStyleSheet, query: &str, tokens: 
     let mut remove = None;
     let mut rename = None;
     for name in names {
-        if !name.to_lowercase().contains(&query.to_lowercase()) { continue; }
-        egui::CollapsingHeader::new(&name).id_salt(("style_class", &name))
+        if !name.to_lowercase().contains(&query.to_lowercase()) {
+            continue;
+        }
+        egui::CollapsingHeader::new(&name)
+            .id_salt(("style_class", &name))
             .show(ui, |ui| {
                 let mut next = name.clone();
                 ui.horizontal(|ui| {
@@ -573,16 +749,22 @@ fn classes_ui(ui: &mut egui::Ui, sheet: &mut UiStyleSheet, query: &str, tokens: 
                     if edit.lost_focus() && next != name {
                         rename = Some((name.clone(), next.trim().to_string()));
                     }
-                    if ui.small_button("Удалить").clicked() { remove = Some(name.clone()); }
+                    if ui.small_button("Удалить").clicked() {
+                        remove = Some(name.clone());
+                    }
                 });
                 if let Some(rule) = sheet.classes.get_mut(&name) {
                     // A class may target any component type.
-                    let all = COMPONENTS.iter().flat_map(|k| rule_fields(k)).collect::<Vec<_>>();
+                    let all = COMPONENTS
+                        .iter()
+                        .flat_map(|k| rule_fields(k))
+                        .collect::<Vec<_>>();
                     ui.menu_button("＋ Property", |ui| {
                         for path in &all {
                             if !rule.0.contains_key(path) && ui.button(path).clicked() {
                                 if let Some(value) = default_value_for_path(path) {
-                                    rule.0.insert(path.clone(), UiStyleExpression::Literal(value));
+                                    rule.0
+                                        .insert(path.clone(), UiStyleExpression::Literal(value));
                                 }
                                 ui.close();
                             }
@@ -595,24 +777,34 @@ fn classes_ui(ui: &mut egui::Ui, sheet: &mut UiStyleSheet, query: &str, tokens: 
                             if let Some(expr) = rule.0.get_mut(&path) {
                                 expression_ui_for_path(ui, &path, expr, tokens);
                             }
-                            if ui.small_button("✕").clicked() { rule.0.remove(&path); }
+                            if ui.small_button("✕").clicked() {
+                                rule.0.remove(&path);
+                            }
                         });
                     }
                 }
             });
     }
-    if let Some(name) = remove { sheet.classes.remove(&name); }
+    if let Some(name) = remove {
+        sheet.classes.remove(&name);
+    }
     if let Some((from, to)) = rename {
         if !to.is_empty() && !sheet.classes.contains_key(&to) {
-            if let Some(rule) = sheet.classes.remove(&from) { sheet.classes.insert(to, rule); }
+            if let Some(rule) = sheet.classes.remove(&from) {
+                sheet.classes.insert(to, rule);
+            }
         }
     }
 }
 
 fn component_map_ui(
-    ui: &mut egui::Ui, map: &mut BTreeMap<String, UiStyleRule>,
-    component: &str, query: &str, selected: &mut String,
-    tokens: &[(String, UiValue)], allowed_names: &[&str],
+    ui: &mut egui::Ui,
+    map: &mut BTreeMap<String, UiStyleRule>,
+    component: &str,
+    query: &str,
+    selected: &mut String,
+    tokens: &[(String, UiValue)],
+    allowed_names: &[&str],
     paint_only: bool,
 ) {
     if allowed_names.is_empty() {
@@ -634,10 +826,16 @@ fn component_map_ui(
     }
     let names = map.keys().cloned().collect::<Vec<_>>();
     egui::ComboBox::from_id_salt(ui.next_auto_id())
-        .selected_text(if selected.is_empty() { "Select..." } else { selected.as_str() })
+        .selected_text(if selected.is_empty() {
+            "Select..."
+        } else {
+            selected.as_str()
+        })
         .show_ui(ui, |ui| {
-            for name in names.iter().filter(|name|
-                name.to_lowercase().contains(&query.to_lowercase())) {
+            for name in names
+                .iter()
+                .filter(|name| name.to_lowercase().contains(&query.to_lowercase()))
+            {
                 ui.selectable_value(selected, name.clone(), name);
             }
         });
@@ -651,60 +849,134 @@ fn component_map_ui(
 }
 
 fn components_ui(
-    ui: &mut egui::Ui, sheet: &mut UiStyleSheet, query: &str,
-    component: &mut String, selected: &mut String,
-    size_selected: &mut String, state_selected: &mut String,
-    variant_state_selected: &mut String, tokens: &[(String, UiValue)],
+    ui: &mut egui::Ui,
+    sheet: &mut UiStyleSheet,
+    query: &str,
+    component: &mut String,
+    selected: &mut String,
+    size_selected: &mut String,
+    state_selected: &mut String,
+    variant_state_selected: &mut String,
+    tokens: &[(String, UiValue)],
 ) {
     egui::ComboBox::from_id_salt("style_component_kind")
         .selected_text(component.as_str())
         .show_ui(ui, |ui| {
-            for kind in COMPONENTS { ui.selectable_value(component, (*kind).into(), *kind); }
+            for kind in COMPONENTS {
+                ui.selectable_value(component, (*kind).into(), *kind);
+            }
         });
     // Work on temporary maps. Opening this panel must not create empty
     // serialized groups or mark a previously saved stylesheet as dirty.
     ui.label("Semantic variants");
     let mut variants = sheet.variants.get(component).cloned().unwrap_or_default();
-    component_map_ui(ui, &mut variants, component, query, selected, tokens, &[], false);
-    if variants.is_empty() { sheet.variants.remove(component); }
-    else { sheet.variants.insert(component.clone(), variants); }
+    component_map_ui(
+        ui,
+        &mut variants,
+        component,
+        query,
+        selected,
+        tokens,
+        &[],
+        false,
+    );
+    if variants.is_empty() {
+        sheet.variants.remove(component);
+    } else {
+        sheet.variants.insert(component.clone(), variants);
+    }
     ui.separator();
     ui.label("Size variants");
     let mut sizes = sheet.sizes.get(component).cloned().unwrap_or_default();
-    component_map_ui(ui, &mut sizes, component, query, size_selected, tokens,
-        &["small", "medium", "large"], false);
-    if sizes.is_empty() { sheet.sizes.remove(component); }
-    else { sheet.sizes.insert(component.clone(), sizes); }
+    component_map_ui(
+        ui,
+        &mut sizes,
+        component,
+        query,
+        size_selected,
+        tokens,
+        &["small", "medium", "large"],
+        false,
+    );
+    if sizes.is_empty() {
+        sheet.sizes.remove(component);
+    } else {
+        sheet.sizes.insert(component.clone(), sizes);
+    }
     ui.separator();
     ui.label("Shared interaction states");
     let mut states = sheet.states.get(component).cloned().unwrap_or_default();
-    component_map_ui(ui, &mut states, component, query, state_selected, tokens,
-        &["normal", "hover", "pressed", "focused", "disabled", "selected", "checked"], true);
-    if states.is_empty() { sheet.states.remove(component); }
-    else { sheet.states.insert(component.clone(), states); }
+    component_map_ui(
+        ui,
+        &mut states,
+        component,
+        query,
+        state_selected,
+        tokens,
+        &[
+            "normal", "hover", "pressed", "focused", "disabled", "selected", "checked",
+        ],
+        true,
+    );
+    if states.is_empty() {
+        sheet.states.remove(component);
+    } else {
+        sheet.states.insert(component.clone(), states);
+    }
     ui.separator();
     ui.label("Variant-specific state rules");
     egui::ComboBox::from_id_salt("ui_variant_states_target")
-        .selected_text(if selected.is_empty() { "Select variant above" } else { selected.as_str() })
+        .selected_text(if selected.is_empty() {
+            "Select variant above"
+        } else {
+            selected.as_str()
+        })
         .show_ui(ui, |ui| {
-            for variant in sheet.variants.get(component).into_iter().flat_map(|m| m.keys()) {
+            for variant in sheet
+                .variants
+                .get(component)
+                .into_iter()
+                .flat_map(|m| m.keys())
+            {
                 ui.selectable_value(selected, variant.clone(), variant);
             }
         });
-    if sheet.variants.get(component).is_some_and(|variants| variants.contains_key(selected)) {
-        let mut state_rules = sheet.variant_states.get(component)
-            .and_then(|variants| variants.get(selected)).cloned().unwrap_or_default();
-        component_map_ui(ui, &mut state_rules,
-            component, query, variant_state_selected, tokens,
-            &["normal", "hover", "pressed", "focused", "disabled", "selected", "checked"], true);
+    if sheet
+        .variants
+        .get(component)
+        .is_some_and(|variants| variants.contains_key(selected))
+    {
+        let mut state_rules = sheet
+            .variant_states
+            .get(component)
+            .and_then(|variants| variants.get(selected))
+            .cloned()
+            .unwrap_or_default();
+        component_map_ui(
+            ui,
+            &mut state_rules,
+            component,
+            query,
+            variant_state_selected,
+            tokens,
+            &[
+                "normal", "hover", "pressed", "focused", "disabled", "selected", "checked",
+            ],
+            true,
+        );
         if state_rules.is_empty() {
             if let Some(variants) = sheet.variant_states.get_mut(component) {
                 variants.remove(selected);
-                if variants.is_empty() { sheet.variant_states.remove(component); }
+                if variants.is_empty() {
+                    sheet.variant_states.remove(component);
+                }
             }
         } else {
-            sheet.variant_states.entry(component.clone())
-                .or_default().insert(selected.clone(), state_rules);
+            sheet
+                .variant_states
+                .entry(component.clone())
+                .or_default()
+                .insert(selected.clone(), state_rules);
         }
     }
 }
@@ -721,7 +993,11 @@ fn themes_ui(ui: &mut egui::Ui, sheet: &mut UiStyleSheet, query: &str, selected:
         }
     }
     egui::ComboBox::from_id_salt("ui_theme_select")
-        .selected_text(if selected.is_empty() { "Theme..." } else { selected.as_str() })
+        .selected_text(if selected.is_empty() {
+            "Theme..."
+        } else {
+            selected.as_str()
+        })
         .show_ui(ui, |ui| {
             for name in sheet.themes.keys() {
                 ui.selectable_value(selected, name.clone(), name);
@@ -751,16 +1027,22 @@ fn themes_ui(ui: &mut egui::Ui, sheet: &mut UiStyleSheet, query: &str, selected:
         let keys = overrides.keys().cloned().collect::<Vec<_>>();
         let mut remove = None;
         for key in keys {
-            if !key.to_lowercase().contains(&query.to_lowercase()) { continue; }
+            if !key.to_lowercase().contains(&query.to_lowercase()) {
+                continue;
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label(&key);
                 if let Some(token) = overrides.get_mut(&key) {
                     token_ui(ui, token, false);
                 }
-                if ui.small_button("✕").clicked() { remove = Some(key.clone()); }
+                if ui.small_button("✕").clicked() {
+                    remove = Some(key.clone());
+                }
             });
         }
-        if let Some(key) = remove { overrides.remove(&key); }
+        if let Some(key) = remove {
+            overrides.remove(&key);
+        }
         ui.menu_button("＋ Override token", |ui| {
             for (name, token) in &base {
                 if !overrides.contains_key(name) && ui.button(name).clicked() {
@@ -779,15 +1061,20 @@ fn themes_ui(ui: &mut egui::Ui, sheet: &mut UiStyleSheet, query: &str, selected:
 /// Interactive binding controls for a selected .gui element. This is separate
 /// from the raw component Inspector: changing a token never embeds its RGBA.
 pub(super) fn inspector(
-    ui: &mut egui::Ui, rt: &mut graphon_ui::UiRuntime,
-    index: usize, editor: &mut StyleEditorState,
+    ui: &mut egui::Ui,
+    rt: &mut graphon_ui::UiRuntime,
+    index: usize,
+    editor: &mut StyleEditorState,
 ) -> bool {
     use graphon_ui::{Component, UiDocument, UiStyleBinding};
-    let has_style = rt.doc().elements[index].components.iter()
+    let has_style = rt.doc().elements[index]
+        .components
+        .iter()
         .any(|c| matches!(c, Component::Style(_)));
     if !has_style {
         if ui.small_button("＋ Style bindings").clicked() {
-            rt.doc_mut().elements[index].components
+            rt.doc_mut().elements[index]
+                .components
                 .push(Component::Style(UiStyleBinding::default()));
             rt.invalidate();
             return true;
@@ -795,20 +1082,33 @@ pub(super) fn inspector(
         return false;
     }
     let element = rt.doc().elements[index].clone();
-    let binding = element.components.iter().find_map(|component| {
-        if let Component::Style(binding) = component { Some(binding.clone()) }
-        else { None }
-    }).unwrap_or_default();
+    let binding = element
+        .components
+        .iter()
+        .find_map(|component| {
+            if let Component::Style(binding) = component {
+                Some(binding.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_default();
     let linked = if binding.sheet.is_empty() {
         graphon_ui::DEFAULT_UI_STYLE_SHEET
-    } else { binding.sheet.as_str() };
+    } else {
+        binding.sheet.as_str()
+    };
     if editor.matching_sheet(linked).is_none() && !editor.dirty() {
-        if let Err(e) = editor.load(linked) { editor.error = Some(e); }
+        if let Err(e) = editor.load(linked) {
+            editor.error = Some(e);
+        }
     }
     let Some(sheet) = editor.matching_sheet(linked).cloned() else {
         ui.weak(format!("Open stylesheet {linked} to edit bindings"));
         if ui.small_button("Open linked stylesheet").clicked() {
-            if let Err(e) = editor.load(linked) { editor.error = Some(e); }
+            if let Err(e) = editor.load(linked) {
+                editor.error = Some(e);
+            }
         }
         return false;
     };
@@ -998,16 +1298,20 @@ pub(super) fn inspector(
                 }
             }
         });
-    if changed { rt.invalidate(); }
+    if changed {
+        rt.invalidate();
+    }
     changed
 }
 
 fn mutate_binding(
-    rt: &mut graphon_ui::UiRuntime, index: usize,
+    rt: &mut graphon_ui::UiRuntime,
+    index: usize,
     action: impl FnOnce(&mut graphon_ui::UiStyleBinding),
 ) {
-    if let Some(graphon_ui::Component::Style(binding)) = rt.doc_mut()
-        .elements[index].components.iter_mut()
+    if let Some(graphon_ui::Component::Style(binding)) = rt.doc_mut().elements[index]
+        .components
+        .iter_mut()
         .find(|c| matches!(c, graphon_ui::Component::Style(_)))
     {
         action(binding);
@@ -1016,10 +1320,14 @@ fn mutate_binding(
 
 fn unique_token_for_property(sheet: &UiStyleSheet, path: &str) -> String {
     let base = format!("custom.{}", path.replace('.', "_"));
-    if !sheet.tokens.contains_key(&base) { return base; }
+    if !sheet.tokens.contains_key(&base) {
+        return base;
+    }
     for i in 2.. {
         let name = format!("{base}_{i}");
-        if !sheet.tokens.contains_key(&name) { return name; }
+        if !sheet.tokens.contains_key(&name) {
+            return name;
+        }
     }
     unreachable!()
 }
@@ -1036,17 +1344,25 @@ fn token_for_property(path: &str, value: &UiValue) -> UiStyleToken {
         UiValue::F32(_) => UiTokenType::Number,
         UiValue::Bool(_) => UiTokenType::Number,
     };
-    UiStyleToken { kind, value: Some(value.clone()), reference: None }
+    UiStyleToken {
+        kind,
+        value: Some(value.clone()),
+        reference: None,
+    }
 }
 
 /// Bulk style authoring for multi-selection. A new style metadata component is
 /// attached only to elements edited by the user; original component data is kept.
 pub(super) fn multi_inspector(
-    ui: &mut egui::Ui, rt: &mut graphon_ui::UiRuntime,
-    names: &[String], editor: &mut StyleEditorState,
+    ui: &mut egui::Ui,
+    rt: &mut graphon_ui::UiRuntime,
+    names: &[String],
+    editor: &mut StyleEditorState,
 ) -> bool {
     editor.ensure_loaded();
-    let Some(sheet) = editor.sheet.as_ref() else { return false };
+    let Some(sheet) = editor.sheet.as_ref() else {
+        return false;
+    };
     let sheet_path = editor.path.clone();
     let mut changed = false;
     egui::CollapsingHeader::new("Style bindings — selection")
@@ -1054,12 +1370,15 @@ pub(super) fn multi_inspector(
         .default_open(false)
         .show(ui, |ui| {
             let all_disabled = names.iter().all(|name| {
-                rt.doc().find(name).is_some_and(|i| graphon_ui::ui_element_disabled(
-                    &rt.doc().elements[i]))
+                rt.doc()
+                    .find(name)
+                    .is_some_and(|i| graphon_ui::ui_element_disabled(&rt.doc().elements[i]))
             });
             let mut disabled = all_disabled;
             if ui.checkbox(&mut disabled, "Disabled all").changed() {
-                bulk_style(rt, names, &sheet_path, |binding| binding.disabled = disabled);
+                bulk_style(rt, names, &sheet_path, |binding| {
+                    binding.disabled = disabled
+                });
                 changed = true;
             }
             ui.menu_button("Add class to selection", |ui| {
@@ -1088,17 +1407,23 @@ pub(super) fn multi_inspector(
             });
             // A shared primary component type is a safe batch target; mixed
             // selections never get a variant for an unrelated component.
-            let common_kind = names.iter().filter_map(|name| rt.doc().find(name))
+            let common_kind = names
+                .iter()
+                .filter_map(|name| rt.doc().find(name))
                 .filter_map(|idx| {
                     graphon_ui::ui_style_property_values(&rt.doc().elements[idx])
-                        .into_iter().next()
-                        .and_then(|(path, _)| path.split_once('.')
-                            .map(|(kind, _)| kind.to_string()))
+                        .into_iter()
+                        .next()
+                        .and_then(|(path, _)| {
+                            path.split_once('.').map(|(kind, _)| kind.to_string())
+                        })
                 })
                 .fold(None::<String>, |acc, kind| match acc {
-                    None => Some(kind), Some(previous) if previous == kind => Some(previous),
+                    None => Some(kind),
+                    Some(previous) if previous == kind => Some(previous),
                     _ => Some(String::new()),
-                }).filter(|kind| !kind.is_empty());
+                })
+                .filter(|kind| !kind.is_empty());
             if let Some(kind) = common_kind {
                 for (title, choices, is_size) in [
                     ("Apply variant", sheet.variants.get(&kind), false),
@@ -1111,7 +1436,9 @@ pub(super) fn multi_inspector(
                                     bulk_style(rt, names, &sheet_path, |binding| {
                                         let map = if is_size {
                                             &mut binding.size_variants
-                                        } else { &mut binding.variants };
+                                        } else {
+                                            &mut binding.variants
+                                        };
                                         map.insert(kind.clone(), choice.clone());
                                     });
                                     changed = true;
@@ -1123,23 +1450,37 @@ pub(super) fn multi_inspector(
                 }
             }
         });
-    if changed { rt.invalidate(); }
+    if changed {
+        rt.invalidate();
+    }
     changed
 }
 
 fn bulk_style(
-    rt: &mut graphon_ui::UiRuntime, names: &[String], sheet_path: &str,
+    rt: &mut graphon_ui::UiRuntime,
+    names: &[String],
+    sheet_path: &str,
     mut action: impl FnMut(&mut graphon_ui::UiStyleBinding),
 ) {
     for name in names {
-        let Some(index) = rt.doc().find(name) else { continue };
+        let Some(index) = rt.doc().find(name) else {
+            continue;
+        };
         let element = &mut rt.doc_mut().elements[index];
-        if !element.components.iter().any(|c| matches!(c, graphon_ui::Component::Style(_))) {
+        if !element
+            .components
+            .iter()
+            .any(|c| matches!(c, graphon_ui::Component::Style(_)))
+        {
             let mut binding = graphon_ui::UiStyleBinding::default();
             binding.sheet = sheet_path.to_string();
-            element.components.push(graphon_ui::Component::Style(binding));
+            element
+                .components
+                .push(graphon_ui::Component::Style(binding));
         }
-        if let Some(graphon_ui::Component::Style(binding)) = element.components.iter_mut()
+        if let Some(graphon_ui::Component::Style(binding)) = element
+            .components
+            .iter_mut()
             .find(|c| matches!(c, graphon_ui::Component::Style(_)))
         {
             action(binding);
@@ -1164,7 +1505,12 @@ mod tests {
         editor.record(before.clone());
         assert!(editor.dirty());
         assert_eq!(editor.undo.len(), 1);
-        assert!(editor.sheet.as_ref().unwrap().tokens.contains_key("custom.tint"));
+        assert!(editor
+            .sheet
+            .as_ref()
+            .unwrap()
+            .tokens
+            .contains_key("custom.tint"));
         let previous = editor.undo.pop().unwrap();
         editor.sheet = Some(serde_yaml_ng::from_str(&previous).unwrap());
         assert!(!editor.dirty());
@@ -1184,19 +1530,29 @@ mod tests {
         let mut sheet = UiStyleSheet::default();
         let name = unique_token_for_property(&sheet, "button.normal");
         assert_eq!(name, "custom.button_normal");
-        sheet.tokens.insert(name.clone(), token_for_property("button.normal",
-            &UiValue::Color([0.1, 0.2, 0.3, 1.0])));
-        assert_eq!(sheet.token_value(&name).unwrap(),
-            UiValue::Color([0.1, 0.2, 0.3, 1.0]));
-        assert_eq!(unique_token_for_property(&sheet, "button.normal"),
-            "custom.button_normal_2");
+        sheet.tokens.insert(
+            name.clone(),
+            token_for_property("button.normal", &UiValue::Color([0.1, 0.2, 0.3, 1.0])),
+        );
+        assert_eq!(
+            sheet.token_value(&name).unwrap(),
+            UiValue::Color([0.1, 0.2, 0.3, 1.0])
+        );
+        assert_eq!(
+            unique_token_for_property(&sheet, "button.normal"),
+            "custom.button_normal_2"
+        );
     }
 
     #[test]
     fn style_asset_path_does_not_escape_project_root() {
         assert!(asset_path("ui_styles/default.gstyle").is_ok());
-        for path in ["../../outside.gstyle", "/tmp/out.gstyle", "ui_styles/bad.gui",
-                     "ui_styles/../escape.gstyle"] {
+        for path in [
+            "../../outside.gstyle",
+            "/tmp/out.gstyle",
+            "ui_styles/bad.gui",
+            "ui_styles/../escape.gstyle",
+        ] {
             assert!(asset_path(path).is_err(), "{path}");
         }
     }

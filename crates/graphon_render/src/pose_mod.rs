@@ -79,11 +79,14 @@ pub struct MultiChainIk {
 /// Returns false for empty/disconnected chains. Non-contiguous bone ids
 /// are fine, as long as each chain entry is the direct parent of the next.
 pub fn valid_ik_chain(skeleton: &Skeleton, chain: &[u16]) -> bool {
-    chain.len() >= 2 && chain.len() <= skeleton.num_joints()
-        && chain.iter().all(|&id| (id as usize) < skeleton.num_joints())
-        && chain.windows(2).all(|pair| {
-            skeleton.parents[pair[1] as usize] == pair[0] as i32
-        })
+    chain.len() >= 2
+        && chain.len() <= skeleton.num_joints()
+        && chain
+            .iter()
+            .all(|&id| (id as usize) < skeleton.num_joints())
+        && chain
+            .windows(2)
+            .all(|pair| skeleton.parents[pair[1] as usize] == pair[0] as i32)
 }
 
 /// CCD rotates each ancestor around its world-space pivot toward the
@@ -98,19 +101,26 @@ pub fn solve_multi_chain_ccd(
     iterations: u8,
     tolerance: f32,
 ) -> bool {
-    if !valid_ik_chain(skeleton, chain) || local.len() < skeleton.num_joints()
-        || !target.is_finite() || !weight.is_finite()
+    if !valid_ik_chain(skeleton, chain)
+        || local.len() < skeleton.num_joints()
+        || !target.is_finite()
+        || !weight.is_finite()
         || weight <= 0.0
     {
         return false;
     }
     let indices: Vec<usize> = chain.iter().map(|&j| j as usize).collect();
-    let original: Vec<Quat> = indices.iter()
-        .take(indices.len() - 1).map(|&j| local[j].r).collect();
+    let original: Vec<Quat> = indices
+        .iter()
+        .take(indices.len() - 1)
+        .map(|&j| local[j].r)
+        .collect();
     let tip = *indices.last().expect("checked non-empty chain");
     let tol_sq = if tolerance.is_finite() {
         tolerance.clamp(1e-4, 1.0).powi(2)
-    } else { 1e-4 };
+    } else {
+        1e-4
+    };
     for _ in 0..iterations.clamp(1, 32) {
         let models = skeleton.model_pose(local);
         if (models[tip].w_axis.truncate() - target).length_squared() <= tol_sq {
@@ -126,10 +136,10 @@ pub fn solve_multi_chain_ccd(
             if effector.length_squared() <= 1e-10 || goal.length_squared() <= 1e-10 {
                 continue;
             }
-            let delta = Quat::from_rotation_arc(
-                effector.normalize(), goal.normalize()
-            );
-            if !delta.is_finite() { continue; }
+            let delta = Quat::from_rotation_arc(effector.normalize(), goal.normalize());
+            if !delta.is_finite() {
+                continue;
+            }
             let parent = skeleton.parents[joint];
             let parent_rotation = if parent < 0 {
                 Quat::IDENTITY
@@ -157,8 +167,13 @@ pub fn apply_multi_chain_ik(
 ) {
     for chain in chains.iter().filter(|c| c.enabled) {
         solve_multi_chain_ccd(
-            local, skeleton, &chain.joints, chain.target,
-            chain.weight, chain.iterations, chain.tolerance,
+            local,
+            skeleton,
+            &chain.joints,
+            chain.target,
+            chain.weight,
+            chain.iterations,
+            chain.tolerance,
         );
     }
 }
@@ -193,15 +208,18 @@ pub fn apply_foot_placement(
     feet: &[FootPlacementChain],
     targets: &[Option<FootPlacementTarget>],
 ) {
-    if feet.is_empty() || feet.len() != targets.len() { return; }
+    if feet.is_empty() || feet.len() != targets.len() {
+        return;
+    }
     // A shared pelvis correction is evaluated once for both legs so
     // ordering does not double-apply hip displacement.
     let models = skeleton.model_pose(local);
     let mut pelvis_delta = 0.0f32;
     let mut pelvis_factor = 0.0f32;
     for (foot, target) in feet.iter().zip(targets).filter(|(f, _)| f.enabled) {
-        let (Some(target), Some(end)) =
-            (target, models.get(foot.joints[2] as usize)) else { continue };
+        let (Some(target), Some(end)) = (target, models.get(foot.joints[2] as usize)) else {
+            continue;
+        };
         let delta = target.point.y - end.w_axis.y;
         pelvis_delta = pelvis_delta.min(delta);
         pelvis_factor = pelvis_factor.max(foot.pelvis_weight.clamp(0.0, 1.0));
@@ -215,15 +233,23 @@ pub fn apply_foot_placement(
     }
     for (foot, target) in feet.iter().zip(targets) {
         let Some(target) = target else { continue };
-        if !foot.enabled { continue; }
+        if !foot.enabled {
+            continue;
+        }
         let amount = foot.weight.clamp(0.0, 1.0) * target.weight.clamp(0.0, 1.0);
-        if amount <= 1e-4 { continue; }
+        if amount <= 1e-4 {
+            continue;
+        }
         let indices = &foot.joints;
-        let [a,b,c] = indices.map(|j| j as usize);
-        if c >= skeleton.num_joints() || b >= skeleton.num_joints()
+        let [a, b, c] = indices.map(|j| j as usize);
+        if c >= skeleton.num_joints()
+            || b >= skeleton.num_joints()
             || a >= skeleton.num_joints()
-            || skeleton.parents[b] != a as i32 || skeleton.parents[c] != b as i32
-        { continue; }
+            || skeleton.parents[b] != a as i32
+            || skeleton.parents[c] != b as i32
+        {
+            continue;
+        }
         two_bone_ik(local, skeleton, indices, target.point, None, amount);
         let normal = target.normal.normalize_or_zero();
         let align = amount * foot.align_to_ground.clamp(0.0, 1.0);
@@ -265,12 +291,8 @@ pub fn apply_joint_angle_limits(
             fixed_deg.y.to_radians(),
             fixed_deg.z.to_radians(),
         );
-        pose.r = (bind.r * Quat::from_euler(
-            glam::EulerRot::XYZ,
-            fixed.x,
-            fixed.y,
-            fixed.z,
-        )).normalize();
+        pose.r =
+            (bind.r * Quat::from_euler(glam::EulerRot::XYZ, fixed.x, fixed.y, fixed.z)).normalize();
     }
 }
 
@@ -1135,12 +1157,26 @@ mod tests {
         let skel = Skeleton {
             name: "multi".into(),
             parents: vec![-1, 0, 1, 2],
-            names: vec!["root".into(), "shoulder".into(), "elbow".into(), "hand".into()],
+            names: vec![
+                "root".into(),
+                "shoulder".into(),
+                "elbow".into(),
+                "hand".into(),
+            ],
             rest_local: vec![
                 LocalTransform::default(),
-                LocalTransform { t: Vec3::Y, ..Default::default() },
-                LocalTransform { t: Vec3::Y, ..Default::default() },
-                LocalTransform { t: Vec3::Y, ..Default::default() },
+                LocalTransform {
+                    t: Vec3::Y,
+                    ..Default::default()
+                },
+                LocalTransform {
+                    t: Vec3::Y,
+                    ..Default::default()
+                },
+                LocalTransform {
+                    t: Vec3::Y,
+                    ..Default::default()
+                },
             ],
             inverse_binds: vec![Mat4::IDENTITY; 4],
         };
@@ -1148,16 +1184,31 @@ mod tests {
         let target = Vec3::new(1.0, 2.2, 0.3);
         let before = skel.model_pose(&pose)[3].w_axis.truncate().distance(target);
         assert!(solve_multi_chain_ccd(
-            &mut pose, &skel, &[0, 1, 2, 3], target, 1.0, 32, 0.005
+            &mut pose,
+            &skel,
+            &[0, 1, 2, 3],
+            target,
+            1.0,
+            32,
+            0.005
         ));
         let after = skel.model_pose(&pose)[3].w_axis.truncate().distance(target);
-        assert!(after < before * 0.3, "CCD did not converge: {before} -> {after}");
+        assert!(
+            after < before * 0.3,
+            "CCD did not converge: {before} -> {after}"
+        );
         for j in 1..4 {
             assert_eq!(pose[j].t, skel.rest_local[j].t, "no bone stretching");
         }
         let untouched = pose.clone();
         assert!(!solve_multi_chain_ccd(
-            &mut pose, &skel, &[0, 2, 3], target, 1.0, 8, 0.01,
+            &mut pose,
+            &skel,
+            &[0, 2, 3],
+            target,
+            1.0,
+            8,
+            0.01,
         ));
         assert_eq!(pose, untouched, "disconnected chain must be ignored");
     }
@@ -1169,29 +1220,43 @@ mod tests {
         let target = Vec3::new(1.0, -0.5, 0.0);
         let mut full = rest.clone();
         let mut half = rest.clone();
-        apply_multi_chain_ik(&mut full, &skel, &[MultiChainIk {
-            joints: vec![0, 1, 2],
-            target,
-            weight: 1.0,
-            iterations: 16,
-            tolerance: 0.01,
-            enabled: true,
-        }]);
-        apply_multi_chain_ik(&mut half, &skel, &[MultiChainIk {
-            joints: vec![0, 1, 2],
-            target,
-            weight: 0.5,
-            iterations: 16,
-            tolerance: 0.01,
-            enabled: true,
-        }]);
+        apply_multi_chain_ik(
+            &mut full,
+            &skel,
+            &[MultiChainIk {
+                joints: vec![0, 1, 2],
+                target,
+                weight: 1.0,
+                iterations: 16,
+                tolerance: 0.01,
+                enabled: true,
+            }],
+        );
+        apply_multi_chain_ik(
+            &mut half,
+            &skel,
+            &[MultiChainIk {
+                joints: vec![0, 1, 2],
+                target,
+                weight: 0.5,
+                iterations: 16,
+                tolerance: 0.01,
+                enabled: true,
+            }],
+        );
         let base_distance = skel.model_pose(&rest)[2].w_axis.truncate().distance(target);
         let half_distance = skel.model_pose(&half)[2].w_axis.truncate().distance(target);
         let full_distance = skel.model_pose(&full)[2].w_axis.truncate().distance(target);
         assert!(full_distance < half_distance && half_distance < base_distance);
         let mut zero = rest.clone();
         assert!(!solve_multi_chain_ccd(
-            &mut zero, &skel, &[0, 1, 2], target, 0.0, 16, 0.01,
+            &mut zero,
+            &skel,
+            &[0, 1, 2],
+            target,
+            0.0,
+            16,
+            0.01,
         ));
         assert_eq!(zero, rest);
     }
@@ -1217,17 +1282,26 @@ mod tests {
             weight: 1.0,
         };
         let mut pose = original.clone();
-        let before = skel.model_pose(&pose)[2].w_axis.truncate().distance(target.point);
+        let before = skel.model_pose(&pose)[2]
+            .w_axis
+            .truncate()
+            .distance(target.point);
         apply_foot_placement(&mut pose, &skel, &[foot.clone()], &[Some(target)]);
-        let after = skel.model_pose(&pose)[2].w_axis.truncate().distance(target.point);
+        let after = skel.model_pose(&pose)[2]
+            .w_axis
+            .truncate()
+            .distance(target.point);
         assert!(after < before, "foot did not approach detected ground");
         let mut inactive = original.clone();
         apply_foot_placement(
-            &mut inactive, &skel,
-            &[FootPlacementChain { enabled: false, ..foot }],
+            &mut inactive,
+            &skel,
+            &[FootPlacementChain {
+                enabled: false,
+                ..foot
+            }],
             &[Some(target)],
         );
         assert_eq!(inactive, original);
     }
-
 }

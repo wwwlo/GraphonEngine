@@ -459,9 +459,8 @@ nodes:
             "Небо",
             "SSAO",
             "SAO",
-            "Окклюзия",
-            "Дальность теней",
-            "Запас к солнцу, м",
+            "GPU Occlusion Culling",
+            "Тени",
         ] {
             assert!(
                 texts.iter().any(|(t, _)| t.contains(needle)),

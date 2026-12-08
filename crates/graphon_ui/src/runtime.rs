@@ -205,30 +205,40 @@ impl UiRuntime {
         };
         let report = session.set_theme(&mut self.doc, name);
         self.style_session = Some(session);
-        if let Ok(ref update) = report { self.apply_style_damage(update); }
+        if let Ok(ref update) = report {
+            self.apply_style_damage(update);
+        }
         report
     }
 
     pub fn reload_style_sheet(
-        &mut self, rel: &str, sheet: crate::UiStyleSheet,
+        &mut self,
+        rel: &str,
+        sheet: crate::UiStyleSheet,
     ) -> Result<crate::UiStyleUpdate, String> {
         let Some(mut session) = self.style_session.take() else {
             return Err("UI style runtime is not initialized".into());
         };
         let report = session.reload_sheet(&mut self.doc, rel, sheet);
         self.style_session = Some(session);
-        if let Ok(ref update) = report { self.apply_style_damage(update); }
+        if let Ok(ref update) = report {
+            self.apply_style_damage(update);
+        }
         report
     }
 
     pub fn uses_style_sheet(&self, rel: &str) -> bool {
-        self.style_session.as_ref().is_some_and(|session| session.uses_sheet(rel))
+        self.style_session
+            .as_ref()
+            .is_some_and(|session| session.uses_sheet(rel))
     }
 
     fn apply_style_damage(&mut self, update: &crate::UiStyleUpdate) {
         if update.changed_properties > 0 {
             self.dirty = true;
-            if update.layout_changed { self.laid = None; }
+            if update.layout_changed {
+                self.laid = None;
+            }
         }
     }
 
@@ -1121,7 +1131,10 @@ impl UiRuntime {
     /// клавиши у игры, если табулировать нечего).
     pub fn has_focusable(&mut self) -> bool {
         self.ensure_layout();
-        self.doc.elements.iter().enumerate()
+        self.doc
+            .elements
+            .iter()
+            .enumerate()
             .any(|(i, e)| e.visible && is_interactive(e) && self.input_enabled(i))
     }
 
@@ -1129,12 +1142,18 @@ impl UiRuntime {
     /// accidentally leave interactive descendants reachable by Tab or mouse.
     fn input_enabled(&self, mut idx: usize) -> bool {
         for _ in 0..=self.doc.elements.len() {
-            let Some(element) = self.doc.elements.get(idx) else { return false };
+            let Some(element) = self.doc.elements.get(idx) else {
+                return false;
+            };
             if crate::style::ui_element_disabled(element) {
                 return false;
             }
-            let Some(parent) = element.parent.as_deref() else { return true };
-            let Some(next) = self.doc.find(parent) else { return true };
+            let Some(parent) = element.parent.as_deref() else {
+                return true;
+            };
+            let Some(next) = self.doc.find(parent) else {
+                return true;
+            };
             idx = next;
         }
         // Defensive cycle guard for malformed parent references.
@@ -1439,17 +1458,30 @@ impl UiRuntime {
         }
         if comp == "style" && field == "disabled" && matches!(value, UiValue::Bool(true)) {
             // Evict any active descendant of a newly disabled container.
-            if self.hover.is_some_and(|i| !self.input_enabled(i)) { self.hover = None; }
-            if self.focus.is_some_and(|i| !self.input_enabled(i)) { self.focus = None; }
-            if self.pressed.is_some_and(|i| !self.input_enabled(i)) { self.pressed = None; }
-            if self.drag.is_some_and(|i| !self.input_enabled(i)) { self.drag = None; }
-            if self.edit.as_ref().is_some_and(|e| !self.input_enabled(e.idx)) {
+            if self.hover.is_some_and(|i| !self.input_enabled(i)) {
+                self.hover = None;
+            }
+            if self.focus.is_some_and(|i| !self.input_enabled(i)) {
+                self.focus = None;
+            }
+            if self.pressed.is_some_and(|i| !self.input_enabled(i)) {
+                self.pressed = None;
+            }
+            if self.drag.is_some_and(|i| !self.input_enabled(i)) {
+                self.drag = None;
+            }
+            if self
+                .edit
+                .as_ref()
+                .is_some_and(|e| !self.input_enabled(e.idx))
+            {
                 self.edit = None;
             }
             // A disabled dropdown must not leave an interactive-looking
             // floating options list open after losing input ownership.
             let blocked: Vec<usize> = (0..self.doc.elements.len())
-                .filter(|&i| !self.input_enabled(i)).collect();
+                .filter(|&i| !self.input_enabled(i))
+                .collect();
             for index in blocked {
                 for component in &mut self.doc.elements[index].components {
                     if let Component::Dropdown(dropdown) = component {
@@ -1586,14 +1618,18 @@ impl UiRuntime {
                 // State visuals are baked into the already-cloned render element.
                 // Content, values and interactive state remain in rt.doc.
                 crate::style::apply_ui_visual_state(&mut el, "normal");
-                let checked = el.components.iter().any(|c| matches!(
-                    c,
-                    Component::CheckBox(b) if b.checked
-                ) || matches!(c, Component::RadioButton(b) if b.checked));
-                let selected = el.components.iter().any(|c| matches!(
-                    c, Component::Style(b) if b.selected
-                ) || matches!(c, Component::Tabs(t) if !t.labels.is_empty())
-                  || matches!(c, Component::Dropdown(d) if !d.options.is_empty()));
+                let checked = el.components.iter().any(|c| {
+                    matches!(
+                        c,
+                        Component::CheckBox(b) if b.checked
+                    ) || matches!(c, Component::RadioButton(b) if b.checked)
+                });
+                let selected = el.components.iter().any(|c| {
+                    matches!(
+                        c, Component::Style(b) if b.selected
+                    ) || matches!(c, Component::Tabs(t) if !t.labels.is_empty())
+                        || matches!(c, Component::Dropdown(d) if !d.options.is_empty())
+                });
                 if checked {
                     crate::style::apply_ui_visual_state(&mut el, "checked");
                 }
@@ -2095,19 +2131,20 @@ fn click_label(e: &UiElement) -> Option<String> {
 /// в фокусной навигации (порядок документа = табуляция). ScrollView скроллится
 /// колесом без фокуса (scroll_hit) — в список не входит.
 fn is_interactive(e: &UiElement) -> bool {
-    !crate::style::ui_element_disabled(e) && e.components.iter().any(|c| {
-        matches!(
-            c,
-            Component::Button(_)
-                | Component::CheckBox(_)
-                | Component::RadioButton(_)
-                | Component::Slider(_)
-                | Component::ScrollBar(_)
-                | Component::Tabs(_)
-                | Component::TextInput(_)
-                | Component::Dropdown(_)
-        )
-    })
+    !crate::style::ui_element_disabled(e)
+        && e.components.iter().any(|c| {
+            matches!(
+                c,
+                Component::Button(_)
+                    | Component::CheckBox(_)
+                    | Component::RadioButton(_)
+                    | Component::Slider(_)
+                    | Component::ScrollBar(_)
+                    | Component::Tabs(_)
+                    | Component::TextInput(_)
+                    | Component::Dropdown(_)
+            )
+        })
 }
 
 fn has_slider(e: &UiElement) -> bool {

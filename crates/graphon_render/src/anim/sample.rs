@@ -114,7 +114,9 @@ impl Clip {
                 ChannelValues::Quat(v) => v.iter().all(|value| value.is_finite()),
                 ChannelValues::Weights(v) => v.iter().flatten().all(|value| value.is_finite()),
             };
-            if count < 2 || !matches_count || !values_finite
+            if count < 2
+                || !matches_count
+                || !values_finite
                 || channel.times.iter().any(|t| !t.is_finite())
                 || channel.times.windows(2).any(|w| w[0] >= w[1])
             {
@@ -137,7 +139,12 @@ impl Clip {
                     let mut segments = vec![(0, count - 1)];
                     while let Some((start, end)) = segments.pop() {
                         let worst = ((start + 1)..end)
-                            .map(|index| (index, channel_interpolation_error(channel, start, end, index)))
+                            .map(|index| {
+                                (
+                                    index,
+                                    channel_interpolation_error(channel, start, end, index),
+                                )
+                            })
                             .max_by(|a, b| a.1.total_cmp(&b.1));
                         if let Some((index, error)) = worst {
                             if error > tolerance {
@@ -159,20 +166,31 @@ impl Clip {
                 flags[index] = true;
             }
             channel.times = std::mem::take(&mut channel.times)
-                .into_iter().enumerate()
-                .filter_map(|(i, v)| flags[i].then_some(v)).collect();
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, v)| flags[i].then_some(v))
+                .collect();
             match &mut channel.values {
                 ChannelValues::Vec3(values) => {
-                    *values = std::mem::take(values).into_iter().enumerate()
-                        .filter_map(|(i, v)| flags[i].then_some(v)).collect();
+                    *values = std::mem::take(values)
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(|(i, v)| flags[i].then_some(v))
+                        .collect();
                 }
                 ChannelValues::Quat(values) => {
-                    *values = std::mem::take(values).into_iter().enumerate()
-                        .filter_map(|(i, v)| flags[i].then_some(v)).collect();
+                    *values = std::mem::take(values)
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(|(i, v)| flags[i].then_some(v))
+                        .collect();
                 }
                 ChannelValues::Weights(values) => {
-                    *values = std::mem::take(values).into_iter().enumerate()
-                        .filter_map(|(i, v)| flags[i].then_some(v)).collect();
+                    *values = std::mem::take(values)
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(|(i, v)| flags[i].then_some(v))
+                        .collect();
                 }
             }
         }
@@ -192,10 +210,11 @@ fn channel_keys_equal(channel: &Channel, a: usize, b: usize) -> bool {
 }
 
 fn channel_interpolation_error(channel: &Channel, start: usize, end: usize, index: usize) -> f32 {
-    let alpha = (channel.times[index] - channel.times[start])
-        / (channel.times[end] - channel.times[start]);
+    let alpha =
+        (channel.times[index] - channel.times[start]) / (channel.times[end] - channel.times[start]);
     match &channel.values {
-        ChannelValues::Vec3(values) => values[start].lerp(values[end], alpha)
+        ChannelValues::Vec3(values) => values[start]
+            .lerp(values[end], alpha)
             .distance(values[index]),
         ChannelValues::Quat(values) => {
             let predicted = values[start].slerp(values[end], alpha);
@@ -209,8 +228,7 @@ fn channel_interpolation_error(channel: &Channel, start: usize, end: usize, inde
                 .map(|i| {
                     let first = a.get(i).copied().unwrap_or(0.0);
                     let last = b.get(i).copied().unwrap_or(0.0);
-                    (first + (last - first) * alpha
-                        - current.get(i).copied().unwrap_or(0.0)).abs()
+                    (first + (last - first) * alpha - current.get(i).copied().unwrap_or(0.0)).abs()
                 })
                 .fold(0.0, f32::max)
         }
@@ -315,7 +333,11 @@ pub fn clip_morphs_at_into(clip: &Clip, t: f32, out: &mut Vec<f32>) {
         let len = values.iter().map(Vec::len).max().unwrap_or(0);
         out.resize(out.len().max(len), 0.0);
         let at = |key: usize, index: usize| {
-            values.get(key).and_then(|v| v.get(index)).copied().unwrap_or(0.0)
+            values
+                .get(key)
+                .and_then(|v| v.get(index))
+                .copied()
+                .unwrap_or(0.0)
         };
         if values.len() < 2 {
             for (index, weight) in out.iter_mut().take(len).enumerate() {

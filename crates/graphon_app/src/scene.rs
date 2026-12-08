@@ -375,7 +375,12 @@ pub(crate) mod tests {
                 enabled: true,
             }],
             multi_ik: vec![crate::scene::GesMultiIk {
-                bones: vec!["hip".into(), "spine".into(), "shoulder".into(), "hand".into()],
+                bones: vec![
+                    "hip".into(),
+                    "spine".into(),
+                    "shoulder".into(),
+                    "hand".into(),
+                ],
                 target: [0.2, 1.4, 0.3],
                 weight: 0.9,
                 iterations: 16,

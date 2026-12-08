@@ -2264,17 +2264,17 @@ mod tests {
             .sum();
 
         eprintln!("fps_controller.geb arrange: crossings={crossings} dy={dy}");
-        // БАЗЛАЙН v9: FPS-контроллер получил fixed-step locomotion,
-        // CanStand, coyote/jump buffer и landing event. Размер графа вырос;
-        // comparator jitter предвычисляется (total order), поэтому результат
-        // детерминирован: crossings=22, Σ|Δy|=16385 при 150×60.
+        // БАЗЛАЙН v10: канонический порядок push-force ребра в
+        // fps_controller.geb (650490a6) изменил порядок расположения.
+        // Измеренный baseline 24 пересечения, Σ|Δy|=17275 при 150×60.
+        // Сохраняем ограничение качества, не зависящее от числа запусков.
         assert!(
-            crossings <= 22,
-            "пересечений {crossings} > базлайна 22 (регресс раскладки)"
+            crossings <= 24,
+            "пересечений {crossings} > базлайна 24 (регресс раскладки)"
         );
         assert!(
-            dy <= 16385.0,
-            "Σ|Δy| {dy} > базлайна 16385 (регресс раскладки)"
+            dy <= 17275.0,
+            "Σ|Δy| {dy} > базлайна 17275 (регресс раскладки)"
         );
     }
 

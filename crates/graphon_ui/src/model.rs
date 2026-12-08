@@ -839,9 +839,7 @@ impl<'de> serde::Deserialize<'de> for Component {
                     "fragment" => {
                         Component::Fragment(from_value(&value).map_err(A::Error::custom)?)
                     }
-                    "style" => {
-                        Component::Style(from_value(&value).map_err(A::Error::custom)?)
-                    }
+                    "style" => Component::Style(from_value(&value).map_err(A::Error::custom)?),
                     other => {
                         return Err(A::Error::custom(format!("неизвестный компонент '{other}'")))
                     }

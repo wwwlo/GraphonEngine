@@ -7,3 +7,5 @@
 *.wgsl text eol=lf
 *.gem -text
 *.gesk -text
+# Keep source bytes stable for content-hashed runtime mesh caches.
+*.gltf text eol=lf

@@ -1096,7 +1096,12 @@ impl LayeredAnimator {
                         merged[j] = lerp_local(merged[j], pose[j], w);
                     }
                     LayerMode::Additive => {
-                        merged[j] = add_local(merged[j], self.rest.get(j).copied().unwrap_or_default(), pose[j], w);
+                        merged[j] = add_local(
+                            merged[j],
+                            self.rest.get(j).copied().unwrap_or_default(),
+                            pose[j],
+                            w,
+                        );
                     }
                 }
             }
@@ -1166,12 +1171,11 @@ impl LayeredAnimator {
         crate::pose_mod::apply_authored_ik(merged, skeleton, &self.rig_ik);
         crate::pose_mod::apply_multi_chain_ik(merged, skeleton, &self.rig_multi_ik);
         crate::pose_mod::apply_foot_placement(
-            merged, skeleton, &self.foot_placement, &self.foot_targets,
-        );
-        crate::pose_mod::apply_joint_angle_limits(
             merged,
-            &skeleton.rest_local,
-            &self.rig_limits,
+            skeleton,
+            &self.foot_placement,
+            &self.foot_targets,
         );
+        crate::pose_mod::apply_joint_angle_limits(merged, &skeleton.rest_local, &self.rig_limits);
     }
 }

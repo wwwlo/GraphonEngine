@@ -5586,6 +5586,9 @@ fn nav_request_budget_is_fifo_and_bounded() {
     let mut world = World::new();
     world.navmesh = Some(std::sync::Arc::new(nav));
     world.playing = true;
+    // These assertions check exact same-frame FIFO processing; asynchronous
+    // worker completion is deliberately nondeterministic.
+    world.behavior_async_navigation = false;
     let from = glam::vec3(1.0, 0.0, 1.0);
     let to = glam::vec3(9.0, 0.0, 9.0);
     for node in 0..6u32 {
@@ -5641,6 +5644,9 @@ fn nav_ready_survives_frames_until_consumed() {
     let mut world = World::new();
     world.navmesh = Some(std::sync::Arc::new(nav));
     world.playing = true;
+    // These assertions check exact same-frame FIFO processing; asynchronous
+    // worker completion is deliberately nondeterministic.
+    world.behavior_async_navigation = false;
     let from = glam::vec3(1.0, 0.0, 1.0);
     let to = glam::vec3(9.0, 0.0, 9.0);
     assert!(matches!(
@@ -5670,6 +5676,50 @@ fn nav_ready_survives_frames_until_consumed() {
         }
         other => panic!("поздний ответ потреблён, а не выброшен: {other:?}"),
     }
+}
+
+/// Asynchronous A* is polled until its worker finishes: a render tick must
+/// not block on navigation, and result delivery may take more than one frame.
+#[test]
+fn nav_async_result_eventually_arrives_and_is_consumed() {
+    use graphon_behavior::BgHost;
+    let a = glam::vec3(0.0, 0.0, 0.0);
+    let b = glam::vec3(0.0, 0.0, 12.0);
+    let c = glam::vec3(12.0, 0.0, 12.0);
+    let d = glam::vec3(12.0, 0.0, 0.0);
+    let nav = crate::nav::bake(
+        &[[a, b, c], [a, c, d]],
+        &crate::nav::NavBakeConfig::default(),
+    )
+    .unwrap();
+    let mut world = World::new();
+    world.navmesh = Some(std::sync::Arc::new(nav));
+    world.playing = true;
+    world.behavior_async_navigation = true;
+    let from = glam::vec3(1.0, 0.0, 1.0);
+    let to = glam::vec3(9.0, 0.0, 9.0);
+    let key = (7, 0, 2);
+    assert!(matches!(
+        world.nav_path_request(key.0, key.1, key.2, from, to),
+        crate::behavior_graph::BgNavPathResult::Pending
+    ));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !world.nav_ready.contains_key(&key) && std::time::Instant::now() < deadline {
+        world.play_bg_tick(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(
+        world.nav_ready.contains_key(&key),
+        "async worker did not deliver the navigation result"
+    );
+    assert!(matches!(
+        world.nav_path_request(key.0, key.1, key.2, from, to),
+        crate::behavior_graph::BgNavPathResult::Ready(Some((_, true)))
+    ));
+    assert!(
+        !world.nav_ready.contains_key(&key),
+        "response must be consumed only once"
+    );
 }
 
 /// Без physics fixed-тиков нет: события Fixed-графа не копятся между кадрами.
