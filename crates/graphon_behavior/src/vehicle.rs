@@ -438,6 +438,7 @@ impl VehicleController {
                 index,
                 front: config.steer,
                 anchor_world: anchor,
+                suspension_length: config.suspension_rest_length + config.max_droop,
                 steer_angle: if config.steer {
                     self.steering.front_angle(input.steer, state.speed)
                 } else {
@@ -874,6 +875,13 @@ mod tests {
         assert!(!result.wheels[3].grounded);
         assert!(result.wheels[2].contact.is_none());
         assert!(
+            (result.wheels[2].suspension_length
+                - (controller.wheels[2].suspension_rest_length + controller.wheels[2].max_droop))
+                .abs()
+                < 1e-5,
+            "airborne wheel should remain at full droop"
+        );
+        assert!(
             result.wheels[3].contact.is_some(),
             "ray contact at droop with zero load"
         );
@@ -898,6 +906,31 @@ mod tests {
                     - (config.radius + config.suspension_rest_length + config.max_droop))
                     .abs()
                     < 1e-5
+            );
+        }
+    }
+
+    #[test]
+    fn rotated_chassis_produces_independent_world_ray_origins_and_directions() {
+        let mut host = MockHost::new();
+        let rotation = Quat::from_rotation_x(0.25) * Quat::from_rotation_y(0.40);
+        host.body.forward = rotation * Vec3::NEG_Z;
+        host.body.right = rotation * Vec3::X;
+        host.body.up = rotation * Vec3::Y;
+        let config = VehicleController::default();
+        let result = config
+            .fixed_pre_step(&mut host, 1, VehicleInput::default(), 1.0 / 60.0)
+            .unwrap();
+        for (i, wheel) in config.wheels.iter().enumerate() {
+            let expected = host.body.position
+                + host.body.right * wheel.local_position.x
+                + host.body.up * wheel.local_position.y
+                - host.body.forward * wheel.local_position.z;
+            assert!((result.wheels[i].anchor_world - expected).length() < 1e-5);
+            assert!((host.last_queries[i].origin - expected).length() < 1e-5);
+            assert!(
+                (host.last_queries[i].dir + host.body.up).length() < 1e-5,
+                "wheel suspension must follow chassis-local down"
             );
         }
     }
