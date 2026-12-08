@@ -1598,6 +1598,9 @@ pub struct World {
     pub behavior_serial_wall_ms: f32,
     /// Временные world-space debug-примитивы из Behavior API.
     pub(crate) behavior_debug_draw: Vec<BehaviorDebugPrimitive>,
+    /// Latest immutable fixed-step report for each chassis (Play only).
+    /// Values are not inferred by the editor and cannot diverge from tire forces.
+    pub vehicle_telemetry: std::collections::HashMap<u64, graphon_behavior::vehicle_debug::VehicleTelemetry>,
     /// grounded последнего шага персонажа (bg_move_character пишет,
     /// character_grounded отвечает IsGrounded-нода behavior-графа).
     pub(crate) bg_grounded: std::collections::HashMap<u64, bool>,
