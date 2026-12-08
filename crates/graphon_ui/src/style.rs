@@ -265,8 +265,11 @@ pub fn resolve_ui_styles(
             // user values, hit geometry or event routing. Build them once.
             let mut state_rules: BTreeMap<String, Vec<(String, UiStyleExpression)>> =
                 BTreeMap::new();
-            for component in binding.variants.keys().chain(binding.size_variants.keys()) {
-                if let Some(states) = sheet.states.get(component) {
+            // Generic state rules also apply to class-only styled elements.
+            // Each component contributes once, regardless of how many variants
+            // and classes the author attached to the element.
+            for component in &element.components {
+                if let Some(states) = sheet.states.get(style_component_kind(component)) {
                     for (state, rule) in states {
                         state_rules.entry(state.clone()).or_default()
                             .extend(rule.0.iter().map(|(path, expr)| (path.clone(), expr.clone())));
@@ -322,6 +325,33 @@ pub fn resolve_ui_styles(
         }
     }
     issues
+}
+
+fn style_component_kind(component: &Component) -> &'static str {
+    match component {
+        Component::Canvas(_) => "canvas",
+        Component::Panel(_) => "panel",
+        Component::GlassPanel(_) => "glass_panel",
+        Component::Text(_) => "text",
+        Component::Button(_) => "button",
+        Component::CheckBox(_) => "checkbox",
+        Component::ProgressBar(_) => "progress_bar",
+        Component::Slider(_) => "slider",
+        Component::ScrollView(_) => "scroll_view",
+        Component::RadioButton(_) => "radio_button",
+        Component::Tabs(_) => "tabs",
+        Component::TextInput(_) => "text_input",
+        Component::Dropdown(_) => "dropdown",
+        Component::Image(_) => "image",
+        Component::NineSlice(_) => "nine_slice",
+        Component::LayoutBox(_) => "layout_box",
+        Component::ClipRect(_) => "clip_rect",
+        Component::Tooltip(_) => "tooltip",
+        Component::ScrollBar(_) => "scroll_bar",
+        Component::RichText(_) => "rich_text",
+        Component::Fragment(_) => "fragment",
+        Component::Style(_) => "style",
+    }
 }
 
 fn expression_value(
