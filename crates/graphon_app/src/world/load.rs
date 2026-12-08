@@ -437,6 +437,7 @@ impl World {
                                 .collect(),
                             script_params: g.script_params.clone(),
                             canvas: g.canvas.clone(),
+                            spline: g.spline.clone(),
                         }
                     })
                     .collect();
