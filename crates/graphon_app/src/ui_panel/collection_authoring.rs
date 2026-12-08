@@ -23,6 +23,9 @@ pub(super) struct CollectionAuthoringState {
     drag_name: Option<String>,
     drag_baseline: Option<UiItemTemplate>,
     sample_dirty: bool,
+    catalog_loaded: bool,
+    templates: Vec<String>,
+    list_sources: Vec<(String, String)>,
 }
 
 impl Default for CollectionAuthoringState {
@@ -35,6 +38,8 @@ impl Default for CollectionAuthoringState {
             error: None, notice: None, saved_path: None,
             drag_name: None, drag_baseline: None,
             sample_dirty: false,
+            catalog_loaded: false,
+            templates: Vec::new(), list_sources: Vec::new(),
         }
     }
 }
@@ -159,6 +164,46 @@ impl CollectionAuthoringState {
         self.template.as_ref().is_some_and(|template|
             serde_yaml_ng::to_string(template).ok().as_deref() != Some(self.baseline.as_str())
         )
+    }
+
+    fn ensure_catalog(&mut self) {
+        if self.catalog_loaded { return; }
+        self.catalog_loaded = true;
+        self.templates.clear();
+        self.list_sources.clear();
+        let root = crate::world::ui::ui_assets_root().join("ui");
+        let mut stack = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue; };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let Some(extension) = path.extension().and_then(|ext| ext.to_str()) else { continue; };
+                let Ok(rel) = path.strip_prefix(crate::world::ui::ui_assets_root()) else { continue; };
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                if extension == "guit" {
+                    self.templates.push(rel);
+                } else if extension == "guivm" {
+                    let parsed = std::fs::read_to_string(&path)
+                        .map_err(|error| error.to_string())
+                        .and_then(|text| graphon_ui::UiViewModelSchema::from_yaml(&text));
+                    if let Ok(schema) = parsed {
+                        for (name, property) in schema.properties {
+                            if property.ty == graphon_ui::UiVmType::List {
+                                self.list_sources.push((rel.clone(), name));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.templates.sort();
+        self.templates.dedup();
+        self.list_sources.sort();
+        self.list_sources.dedup();
     }
 
     pub fn take_saved(&mut self) -> Option<String> { self.saved_path.take() }
@@ -349,6 +394,51 @@ fn reparent_element(
     }
     template.elements = ordered;
     Ok(())
+}
+
+pub(super) fn connection_picker(
+    ui: &mut egui::Ui,
+    config: &mut graphon_ui::CollectionView,
+    catalog: &mut CollectionAuthoringState,
+) -> bool {
+    catalog.ensure_catalog();
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.menu_button("Свойство .guivm", |ui| {
+            if catalog.list_sources.is_empty() {
+                ui.weak("Свойства типа list не найдены");
+            }
+            for (file, property) in &catalog.list_sources {
+                if ui.button(format!("{property} · {file}")).clicked() {
+                    if config.items_source != *property {
+                        config.items_source.clone_from(property);
+                        changed = true;
+                    }
+                    ui.close();
+                }
+            }
+        });
+        ui.menu_button("Шаблон .guit", |ui| {
+            if catalog.templates.is_empty() {
+                ui.weak("Шаблоны в assets/ui не найдены");
+            }
+            for file in &catalog.templates {
+                if ui.button(file).clicked() {
+                    if config.item_template != *file {
+                        config.item_template.clone_from(file);
+                        changed = true;
+                    }
+                    ui.close();
+                }
+            }
+        });
+        if ui.small_button("⟳").on_hover_text("Обновить каталог UI-ассетов").clicked() {
+            catalog.catalog_loaded = false;
+            catalog.ensure_catalog();
+        }
+    });
+    ui.weak("ViewModel назначается на Canvas в инспекторе сцены");
+    changed
 }
 
 fn binding_targets(template: &UiItemTemplate) -> Vec<String> {
