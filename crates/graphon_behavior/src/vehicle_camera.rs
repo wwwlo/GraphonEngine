@@ -108,6 +108,22 @@ fn clipped_eye(
     let length = path.length();
     if !length.is_finite() || length < 1e-4 { return origin; }
     let dir = path / length;
+    // Prefer the existing continuous Jolt sphere shape cast. Unlike parallel
+    // rays it cannot tunnel past sub-radius obstacles or thin triangles.
+    if radius > 0.0 {
+        if let Some(hit) = host.physics_camera_sphere_cast(origin, radius, path, chassis) {
+            let safe = hit.map_or(length, |toi| {
+                if toi.is_finite() {
+                    (toi.clamp(0.0, 1.0) * length - margin).max(0.05)
+                } else {
+                    0.05
+                }
+            });
+            return origin + dir * safe;
+        }
+    }
+    // Other BgHost implementations may not have shape casting. Keep the
+    // legacy five-ray volume approximation as a compatibility fallback.
     let right = dir.cross(Vec3::Y).normalize_or_zero();
     let right = if right == Vec3::ZERO { Vec3::X } else { right };
     let up = right.cross(dir).normalize_or_zero();
@@ -253,6 +269,7 @@ mod tests {
 
     struct Mock {
         obstacle_dist: Option<f32>,
+        sphere_toi: Option<Option<f32>>,
         rays: usize,
         wrong_exclusion: bool,
     }
@@ -278,6 +295,12 @@ mod tests {
         fn spawn_script_object(&mut self, _: &str, _: Vec3, _: bool, _: Option<&str>, _: &BTreeMap<String, BgValue>) -> u64 { 0 }
         fn spawn_light(&mut self, _: Vec3, _: Vec3, _: f32, _: f32) -> u64 { 0 }
         fn destroy_entity(&mut self, _: u64) {}
+        fn physics_camera_sphere_cast(
+            &mut self, _: Vec3, _: f32, _: Vec3, exclude: u64
+        ) -> Option<Option<f32>> {
+            self.wrong_exclusion |= exclude != 40;
+            self.sphere_toi
+        }
         fn physics_raycast(&mut self, origin: Vec3, dir: Vec3, max: f32, _: u16, exclude: u64) -> Option<BgRayHit> {
             self.rays += 1;
             self.wrong_exclusion |= exclude != 40;
@@ -290,7 +313,7 @@ mod tests {
 
     #[test]
     fn collision_limits_camera_boom_and_ignores_chassis() {
-        let mut host = Mock { obstacle_dist: Some(2.0), rays: 0, wrong_exclusion: false };
+        let mut host = Mock { obstacle_dist: Some(2.0), sphere_toi: None, rays: 0, wrong_exclusion: false };
         let eye = clipped_eye(&mut host, Vec3::ZERO, Vec3::NEG_Z * 6.0, 40, 0.25, 0.15);
         assert!((eye.length() - 1.85).abs() < 1e-4);
         assert_eq!(host.rays, 5);
@@ -301,8 +324,26 @@ mod tests {
     }
 
     #[test]
+    fn continuous_sphere_sweep_prevents_tunneling_without_ray_fallback() {
+        let mut host = Mock {
+            obstacle_dist: None, sphere_toi: Some(Some(0.4)),
+            rays: 0, wrong_exclusion: false,
+        };
+        let eye = clipped_eye(&mut host, Vec3::ZERO, Vec3::NEG_Z * 6.0, 40, 0.25, 0.2);
+        assert!((eye.length() - 2.2).abs() < 1e-4);
+        assert_eq!(host.rays, 0, "exact cast replaces five approximate rays");
+        assert!(!host.wrong_exclusion);
+        host.sphere_toi = Some(None);
+        assert_eq!(
+            clipped_eye(&mut host, Vec3::ZERO, Vec3::NEG_Z * 6.0, 40, 0.25, 0.2),
+            Vec3::NEG_Z * 6.0,
+        );
+        assert_eq!(host.rays, 0);
+    }
+
+    #[test]
     fn separate_child_cameras_bind_to_their_own_car() {
-        let host = Mock { obstacle_dist: None, rays: 0, wrong_exclusion: false };
+        let host = Mock { obstacle_dist: None, sphere_toi: None, rays: 0, wrong_exclusion: false };
         assert_eq!(chassis_for(&host, 1001, "vehicle.occupied"), Some(40));
         assert_eq!(chassis_for(&host, 1002, "vehicle.occupied"), Some(50));
         assert_eq!(chassis_for(&host, 1003, "vehicle.occupied"), None);
