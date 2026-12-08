@@ -46,7 +46,6 @@ pub fn run(ctx: &mut FrameContext) {
         return;
     }
 
-    let mesh_count = ctx.snapshot.meshes.len();
     // Копия таблицы: borrow resources не живёт через note_pass (ctx mutable).
     let section_base = ctx.resources.frame_shadow_slots().0.to_vec();
     let tile = POINT_SHADOW_TILE as f32;
@@ -95,9 +94,7 @@ pub fn run(ctx: &mut FrameContext) {
         let group = ctx.resources.point_face_vp_group(face);
         // Пары (меш, локальная секция) кадра — как в каскадах (41c без
         // капа 4); пассы маппят их в слоты таблицей stage.
-        let pairs = ctx
-            .resources
-            .shadow_draw_pairs(&ctx.snapshot.instances, mesh_count);
+        let pairs = ctx.resources.shadow_draw_pairs();
         for (mesh_i, locals) in &pairs {
             let gpu = ctx.resources.mesh(MeshId(*mesh_i as u32));
             // Динамические оффсеты группы 0: слот огня (позиция + 1/радиус),
