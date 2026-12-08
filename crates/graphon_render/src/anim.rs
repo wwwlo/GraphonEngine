@@ -72,6 +72,9 @@ use glam::{Mat4, Quat, Vec3, Vec4};
 use crate::blend_space::BlendSpace;
 
 // === этап R5: механический вынос без изменения логики ===
+mod retarget;
+pub use retarget::*;
+
 mod controller;
 mod layered;
 mod root_motion;
