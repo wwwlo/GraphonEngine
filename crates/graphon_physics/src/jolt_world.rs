@@ -536,6 +536,12 @@ impl PhysicsWorldJolt {
         self.sys.apply_torque(body, torque)
     }
 
+    /// Set physical mass at runtime, preserving authored COM and inertia shape.
+    pub fn set_body_mass(&mut self, id: u64, mass: f32) -> bool {
+        let Some(&body) = self.ids.get(&id) else { return false };
+        self.sys.set_body_mass(body, mass)
+    }
+
     /// Persistent runtime mass properties of a dynamic chassis. The visual
     /// transform and collider placement are unchanged.
     pub fn set_mass_distribution(
