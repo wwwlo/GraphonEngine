@@ -109,6 +109,8 @@ pub enum Op {
         local_com: Vec3,
         inertia_scale: Vec3,
     },
+    /// Opcode 26: persistent dynamic chassis mass from VehicleConfig.
+    SetBodyMass { id: u64, mass: f32 },
     ApplyForce {
         id: u64,
         force: Vec3,
@@ -390,6 +392,13 @@ impl ReplayWorld {
         if ok {
             self.record(Op::SetBodyVelocities { id, lin, ang });
         }
+        ok
+    }
+
+    /// Set authored chassis mass. Replay records an explicit operation so it is deterministic.
+    pub fn set_body_mass(&mut self, id: u64, mass: f32) -> bool {
+        let ok = self.inner.set_body_mass(id, mass);
+        if ok { self.record(Op::SetBodyMass { id, mass }); }
         ok
     }
 
@@ -706,6 +715,9 @@ pub fn replay(ops: &[Op]) -> Result<usize, ReplayDivergence> {
             }
             Op::SetBodyKind { id, kind, mass } => {
                 world.set_body_kind(*id, *kind, *mass);
+            }
+            Op::SetBodyMass { id, mass } => {
+                world.set_body_mass(*id, *mass);
             }
             Op::SetMassDistribution { id, local_com, inertia_scale } => {
                 world.set_mass_distribution(*id, *local_com, *inertia_scale);
@@ -1068,6 +1080,11 @@ fn encode_op(buf: &mut Vec<u8>, op: &Op) {
             );
             push_f32(buf, *mass);
         }
+        Op::SetBodyMass { id, mass } => {
+            push_u8(buf, 26);
+            push_u64(buf, *id);
+            push_f32(buf, *mass);
+        }
         Op::SetMassDistribution { id, local_com, inertia_scale } => {
             push_u8(buf, 25);
             push_u64(buf, *id);
@@ -1425,6 +1442,10 @@ fn decode_op(r: &mut Reader) -> io::Result<Op> {
             id: r.u64()?,
             lin: r.vec3()?,
             ang: r.vec3()?,
+        },
+        26 => Op::SetBodyMass {
+            id: r.u64()?,
+            mass: r.f32()?,
         },
         25 => Op::SetMassDistribution {
             id: r.u64()?,
