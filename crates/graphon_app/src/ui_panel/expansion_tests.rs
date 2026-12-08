@@ -275,7 +275,9 @@ fn native_collection_inspector_fields_visible_at_small_and_large_widths() {
         let mut output = ctx.run_ui(raw, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.set_max_width(320.0);
-                collection_view_fields(ui, &mut collection);
+                collection_view_fields(
+                    ui, &mut collection, &mut collection_authoring::CollectionAuthoringState::default(),
+                );
             });
         });
         let labels: Vec<_> = output.shapes.iter().filter_map(|shape| {
