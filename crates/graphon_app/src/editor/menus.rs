@@ -393,7 +393,7 @@ pub(crate) fn empty_menu(
             .on_hover_text("Пустышка-хост для .geb")
             .clicked()
         {
-            session.add_group(world, at_px);
+            session.add_behavior_entity(world, at_px);
             *chosen = true;
         }
         if ui.button("Trigger Volume").clicked() {
