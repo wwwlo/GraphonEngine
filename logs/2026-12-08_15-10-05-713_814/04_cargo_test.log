@@ -1,8 +1,8 @@
 Command: cargo test --workspace -- --test-threads=1
 warning: variable does not need to be mutable
-    --> crates\graphon_ui\src\runtime.rs:1657:13
+    --> crates\graphon_ui\src\runtime.rs:1766:13
      |
-1657 |         let mut measure_once = |slf: &mut Self| -> LayoutResult {
+1766 |         let mut measure_once = |slf: &mut Self| -> LayoutResult {
      |             ----^^^^^^^^^^^^
      |             |
      |             help: remove this `mut`
@@ -10,17 +10,17 @@ warning: variable does not need to be mutable
      = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
 
 warning: unused variable: `white`
-    --> crates\graphon_ui\src\runtime.rs:2775:5
+    --> crates\graphon_ui\src\runtime.rs:2893:5
      |
-2775 |     white: [f32; 4],
+2893 |     white: [f32; 4],
      |     ^^^^^ help: if this is intentional, prefix it with an underscore: `_white`
      |
      = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
 
 warning: unused variable: `laid`
-    --> crates\graphon_ui\src\runtime.rs:2969:14
+    --> crates\graphon_ui\src\runtime.rs:3087:14
      |
-2969 |     let Some(laid) = rt.laid.as_ref() else {
+3087 |     let Some(laid) = rt.laid.as_ref() else {
      |              ^^^^ help: if this is intentional, prefix it with an underscore: `_laid`
 
 warning: unreachable pattern
@@ -54,29 +54,29 @@ warning: type alias `MsdfFonts` is never used
 
 warning: `graphon_ui` (lib) generated 5 warnings (run `cargo fix --lib -p graphon_ui` to apply 3 suggestions)
 warning: glob import doesn't reexport anything with visibility `pub` because no imported item is public enough
-  --> crates\graphon_render\src\anim.rs:83:9
+  --> crates\graphon_render\src\anim.rs:86:9
    |
-83 | pub use root_motion::*;
+86 | pub use root_motion::*;
    |         ^^^^^^^^^^^^^^
    |
 note: the most public imported item is `pub(crate)`
-  --> crates\graphon_render\src\anim.rs:83:9
+  --> crates\graphon_render\src\anim.rs:86:9
    |
-83 | pub use root_motion::*;
+86 | pub use root_motion::*;
    |         ^^^^^^^^^^^^^^
    = help: reduce the glob import's visibility or increase visibility of imported items
    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
 
 warning: unused import: `root_motion::*`
-  --> crates\graphon_render\src\anim.rs:87:16
+  --> crates\graphon_render\src\anim.rs:90:16
    |
-87 | pub(crate) use root_motion::*;
+90 | pub(crate) use root_motion::*;
    |                ^^^^^^^^^^^^^^
 
 warning: unused import: `sample::*`
-  --> crates\graphon_render\src\anim.rs:88:16
+  --> crates\graphon_render\src\anim.rs:91:16
    |
-88 | pub(crate) use sample::*;
+91 | pub(crate) use sample::*;
    |                ^^^^^^^^^
 
 warning: unused import: `super::gbuffer_spec`
@@ -134,9 +134,9 @@ warning: unused imports: `PREVIEW_AMBIENT_GROUND`, `PREVIEW_SUN_INTENSITY`, and 
    |     ^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^
 
 warning: use of deprecated associated function `glam::Mat4::look_at_rh`: use the `glam::camera::rh::view::look_at_mat4` function instead
-    --> crates\graphon_render\src\stage\frame_data.rs:2061:22
+    --> crates\graphon_render\src\stage\frame_data.rs:2345:22
      |
-2061 |     let view = Mat4::look_at_rh(position, position + dir, up);
+2345 |     let view = Mat4::look_at_rh(position, position + dir, up);
      |                      ^^^^^^^^^^
      |
      = note: `#[warn(deprecated)]` on by default
@@ -150,14 +150,34 @@ warning: unused variable: `bgl_ui`
    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
 
 warning: variable does not need to be mutable
-   --> crates\graphon_render\src\resources\render_targets.rs:769:13
-    |
-769 |         let mut this = Self {
-    |             ----^^^^
-    |             |
-    |             help: remove this `mut`
-    |
-    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+    --> crates\graphon_render\src\resources\render_targets.rs:1145:13
+     |
+1145 |         let mut this = Self {
+     |             ----^^^^
+     |             |
+     |             help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable pattern
+    --> crates\graphon_render\src\shader_graph\catalog.rs:3133:19
+     |
+3115 |                 | SgNodeKind::BlueNoiseScreen
+     |                   --------------------------- matches all the relevant values
+...
+3133 |                 | SgNodeKind::BlueNoiseScreen
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^ no value can reach this
+     |
+     = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable pattern
+    --> crates\graphon_render\src\shader_graph\catalog.rs:3134:19
+     |
+3116 |                 | SgNodeKind::BlueNoisePosition
+     |                   ----------------------------- matches all the relevant values
+...
+3134 |                 | SgNodeKind::BlueNoisePosition
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no value can reach this
 
 warning: unused variable: `im`
  --> crates\graphon_render\src\shader_graph_import\matchers\literal.rs:8:5
@@ -165,85 +185,106 @@ warning: unused variable: `im`
 8 |     im: &mut BlockParse,
   |     ^^ help: if this is intentional, prefix it with an underscore: `_im`
 
-warning: type `TessGpuState` is more private than the item `ensure::<impl frame_types::FrameResources>::tess_state`
-    --> crates\graphon_render\src\resources\ensure.rs:4418:5
+warning: unused variable: `aspect`
+    --> crates\graphon_render\src\stage\renderer_prepare.rs:1186:9
      |
-4418 |     pub fn tess_state(&self, id: MeshId) -> Option<&super::frame_types::TessGpuState> {
+1186 |         aspect: f32,
+     |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_aspect`
+
+warning: unused variable: `cam`
+    --> crates\graphon_render\src\stage\renderer_prepare.rs:1188:13
+     |
+1188 |         let cam = &snapshot.camera;
+     |             ^^^ help: if this is intentional, prefix it with an underscore: `_cam`
+
+warning: type `TessGpuState` is more private than the item `ensure::<impl frame_types::FrameResources>::tess_state`
+    --> crates\graphon_render\src\resources\ensure.rs:4847:5
+     |
+4847 |     pub fn tess_state(&self, id: MeshId) -> Option<&super::frame_types::TessGpuState> {
      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method `ensure::<impl frame_types::FrameResources>::tess_state` is reachable at visibility `pub`
      |
 note: but type `TessGpuState` is only usable at visibility `pub(crate)`
-    --> crates\graphon_render\src\resources\frame_types.rs:395:1
+    --> crates\graphon_render\src\resources\frame_types.rs:400:1
      |
- 395 | pub(crate) struct TessGpuState {
+ 400 | pub(crate) struct TessGpuState {
      | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      = note: `#[warn(private_interfaces)]` on by default
 
 warning: type `TessGpuState` is more private than the item `ensure::<impl frame_types::FrameResources>::tess_state_mut`
-    --> crates\graphon_render\src\resources\ensure.rs:4423:5
+    --> crates\graphon_render\src\resources\ensure.rs:4852:5
      |
-4423 |     pub fn tess_state_mut(&mut self, id: MeshId) -> Option<&mut super::frame_types::TessGpuState> {
+4852 |     pub fn tess_state_mut(&mut self, id: MeshId) -> Option<&mut super::frame_types::TessGpuState> {
      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method `ensure::<impl frame_types::FrameResources>::tess_state_mut` is reachable at visibility `pub`
      |
 note: but type `TessGpuState` is only usable at visibility `pub(crate)`
-    --> crates\graphon_render\src\resources\frame_types.rs:395:1
+    --> crates\graphon_render\src\resources\frame_types.rs:400:1
      |
- 395 | pub(crate) struct TessGpuState {
+ 400 | pub(crate) struct TessGpuState {
      | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-warning: function `fnv1a` is never used
-   --> crates\graphon_render\src\resources.rs:433:4
+warning: field `section_bounds` is never read
+   --> crates\graphon_render\src\raytracing.rs:709:5
     |
-433 | fn fnv1a(data: &str) -> u64 {
-    |    ^^^^^
+684 | pub(crate) struct RaySceneCache {
+    |                   ------------- field in this struct
+...
+709 |     section_bounds: HashMap<(u32, u32), (Vec3, Vec3)>,
+    |     ^^^^^^^^^^^^^^
     |
     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
-warning: field `depth` is never read
-   --> crates\graphon_render\src\resources\frame_types.rs:248:9
+warning: function `fnv1a` is never used
+   --> crates\graphon_render\src\resources.rs:576:4
     |
-239 | pub(crate) struct MaterialPassDraw {
+576 | fn fnv1a(data: &str) -> u64 {
+    |    ^^^^^
+
+warning: field `depth` is never read
+   --> crates\graphon_render\src\resources\frame_types.rs:249:9
+    |
+240 | pub(crate) struct MaterialPassDraw {
     |                   ---------------- field in this struct
 ...
-248 |     pub depth: f32,
+249 |     pub depth: f32,
     |         ^^^^^
     |
     = note: `MaterialPassDraw` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
-warning: field `vert2_count` is never read
-   --> crates\graphon_render\src\resources\frame_types.rs:413:9
-    |
-395 | pub(crate) struct TessGpuState {
-    |                   ------------ field in this struct
-...
-413 |     pub vert2_count: u64,
-    |         ^^^^^^^^^^^
-
 warning: multiple fields are never read
-    --> crates\graphon_render\src\resources\frame_types.rs:893:16
+    --> crates\graphon_render\src\resources\frame_types.rs:919:16
      |
- 435 | pub struct FrameResources {
+ 440 | pub struct FrameResources {
      |            -------------- fields in this struct
 ...
- 893 |     pub(crate) env_spec_tex: Texture,
+ 919 |     pub(crate) env_spec_tex: Texture,
      |                ^^^^^^^^^^^^
 ...
- 897 |     pub(crate) brdf_lut_tex: Texture,
+ 923 |     pub(crate) brdf_lut_tex: Texture,
      |                ^^^^^^^^^^^^
 ...
- 971 |     pub(crate) planar_white_tex: Texture,
+ 997 |     pub(crate) planar_white_tex: Texture,
      |                ^^^^^^^^^^^^^^^^
 ...
- 992 |     pub(crate) probe_zero_cube_tex: Texture,
+1018 |     pub(crate) probe_zero_cube_tex: Texture,
      |                ^^^^^^^^^^^^^^^^^^^
 ...
-1001 |     pub(crate) probe_tmp_tex: Texture,
+1027 |     pub(crate) probe_tmp_tex: Texture,
      |                ^^^^^^^^^^^^^
 ...
-1010 |     pub(crate) probe_prefilter_src: Vec<TextureView>,
+1036 |     pub(crate) probe_prefilter_src: Vec<TextureView>,
      |                ^^^^^^^^^^^^^^^^^^^
 ...
-1013 |     pub(crate) probe_prefilter_dst: Vec<TextureView>,
+1039 |     pub(crate) probe_prefilter_dst: Vec<TextureView>,
      |                ^^^^^^^^^^^^^^^^^^^
+
+warning: field `size` is never read
+  --> crates\graphon_render\src\resources\signal_spatial.rs:53:16
+   |
+45 | pub(crate) struct SignalSpatial {
+   |                   ------------- field in this struct
+...
+53 |     pub(crate) size: (u32, u32),
+   |                ^^^^
 
 warning: field `error` is never read
   --> crates\graphon_render\src\resources\volume.rs:14:16
@@ -255,10 +296,18 @@ warning: field `error` is never read
    |                ^^^^^
 
 warning: function `surface_block` is never used
-    --> crates\graphon_render\src\shader_graph\codegen.rs:1336:4
+    --> crates\graphon_render\src\shader_graph\codegen.rs:1502:4
      |
-1336 | fn surface_block(graph: &ShaderGraph, inline_consts: bool, env: &CgEnv) -> Result<String, SgError> {
+1502 | fn surface_block(graph: &ShaderGraph, inline_consts: bool, env: &CgEnv) -> Result<String, SgError> {
      |    ^^^^^^^^^^^^^
+
+warning: associated function `new` is never used
+    --> crates\graphon_render\src\shader_graph\codegen.rs:2384:8
+     |
+2383 | impl<'g> Codegen<'g> {
+     | -------------------- associated function in this implementation
+2384 |     fn new(
+     |        ^^^
 
 warning: field `pending_probes` is never read
   --> crates\graphon_render\src\shader_graph_import\parse.rs:76:16
@@ -270,12 +319,55 @@ warning: field `pending_probes` is never read
    |                ^^^^^^^^^^^^^^
 
 warning: constant `FOG_STATIC_EPS` is never used
-   --> crates\graphon_render\src\stage\frame_data.rs:623:18
+   --> crates\graphon_render\src\stage\frame_data.rs:722:18
     |
-623 | pub(crate) const FOG_STATIC_EPS: f32 = 0.001;
+722 | pub(crate) const FOG_STATIC_EPS: f32 = 0.001;
     |                  ^^^^^^^^^^^^^^
 
-warning: `graphon_render` (lib) generated 26 warnings (run `cargo fix --lib -p graphon_render` to apply 14 suggestions)
+warning: `graphon_render` (lib) generated 32 warnings (run `cargo fix --lib -p graphon_render` to apply 16 suggestions)
+warning: unreachable pattern
+   --> crates\graphon_behavior\src\vehicle.rs:811:13
+    |
+811 |             _ => false,
+    |             ^ no value can reach this
+    |
+note: multiple earlier patterns match some of the same values
+   --> crates\graphon_behavior\src\vehicle.rs:811:13
+    |
+804 |               TransmissionGear::Reverse => forward_speed > stop_speed,
+    |               ------------------------- matches some of the same values
+805 | /             TransmissionGear::Forward1
+806 | |             | TransmissionGear::Forward2
+807 | |             | TransmissionGear::Forward3
+808 | |             | TransmissionGear::Forward4
+809 | |             | TransmissionGear::Forward5 => forward_speed < -stop_speed,
+    | |________________________________________- matches some of the same values
+810 |               TransmissionGear::Neutral => false,
+    |               ------------------------- matches some of the same values
+811 |               _ => false,
+    |               ^ collectively making this unreachable
+    = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `forces` is never used
+   --> crates\graphon_behavior\src\vehicle.rs:345:8
+    |
+301 | impl TireModel {
+    | -------------- method in this implementation
+...
+345 |     fn forces(self, slip_ratio: f32, slip_angle: f32, load_limit: f32) -> (f32, f32) {
+    |        ^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `clamp_length` is never used
+    --> crates\graphon_behavior\src\vehicle.rs:1981:4
+     |
+1981 | fn clamp_length(v: Vec3, max_length: f32) -> Vec3 {
+     |    ^^^^^^^^^^^^
+
+warning: `graphon_behavior` (lib) generated 3 warnings
+   Compiling graphon_physics v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_physics)
+   Compiling graphon_audio v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_audio)
    Compiling graphon_render v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_render)
 warning: unused import: `KeyCode`
   --> crates\graphon_app\src\app.rs:38:16
@@ -391,10 +483,10 @@ warning: unused import: `FogVolumeSnapshot`
    |                                                         ^^^^^^^^^^^^^^^^^
 
 warning: unused import: `skin_clip_resolved`
-  --> crates\graphon_app\src\world.rs:75:23
-   |
-75 | pub(crate) use play::{skin_clip_resolved, skin_source_resolved, AnimSource};
-   |                       ^^^^^^^^^^^^^^^^^^
+   --> crates\graphon_app\src\world.rs:180:23
+    |
+180 | pub(crate) use play::{skin_clip_resolved, skin_source_resolved, AnimSource};
+    |                       ^^^^^^^^^^^^^^^^^^
 
 warning: unused import: `std::io::Write`
   --> crates\graphon_app\src\build\delta.rs:10:5
@@ -418,12 +510,6 @@ warning: unused variable: `shader`
      |     ^^^^^^ help: if this is intentional, prefix it with an underscore: `_shader`
      |
      = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
-
-warning: unused variable: `world`
-  --> crates\graphon_app\src\editor\settings_window.rs:42:40
-   |
-42 | fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-   |                                        ^^^^^ help: if this is intentional, prefix it with an underscore: `_world`
 
 warning: variable does not need to be mutable
    --> crates\graphon_app\src\icons.rs:923:17
@@ -463,15 +549,15 @@ warning: variable does not need to be mutable
     |             help: remove this `mut`
 
 warning: unused variable: `h`
-   --> crates\graphon_app\src\ui_panel.rs:288:9
+   --> crates\graphon_app\src\ui_panel.rs:301:9
     |
-288 |     let h = HANDLE_PX * 0.5;
+301 |     let h = HANDLE_PX * 0.5;
     |         ^ help: if this is intentional, prefix it with an underscore: `_h`
 
 warning: variable does not need to be mutable
-    --> crates\graphon_app\src\ui_panel.rs:5284:39
+    --> crates\graphon_app\src\ui_panel.rs:5881:39
      |
-5284 |     let serde_yaml_ng::Value::Mapping(mut root) =
+5881 |     let serde_yaml_ng::Value::Mapping(mut root) =
      |                                       ----^^^^
      |                                       |
      |                                       help: remove this `mut`
@@ -485,23 +571,23 @@ warning: variable does not need to be mutable
     |             help: remove this `mut`
 
 warning: variable does not need to be mutable
-   --> crates\graphon_app\src\world\ui.rs:181:13
+   --> crates\graphon_app\src\world\ui.rs:200:13
     |
-181 |         let mut collect = |id: u64,
+200 |         let mut collect = |id: u64,
     |             ----^^^^^^^
     |             |
     |             help: remove this `mut`
 
 warning: type `ProbeCubeBake` is more private than the item `editor::session::EditorSession::probe_cube_bake`
-   --> crates\graphon_app\src\editor\session.rs:612:5
+   --> crates\graphon_app\src\editor\session.rs:617:5
     |
-612 |     pub probe_cube_bake: Option<ProbeCubeBake>,
+617 |     pub probe_cube_bake: Option<ProbeCubeBake>,
     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ field `editor::session::EditorSession::probe_cube_bake` is reachable at visibility `pub`
     |
 note: but type `ProbeCubeBake` is only usable at visibility `pub(crate)`
-   --> crates\graphon_app\src\editor\session.rs:655:1
+   --> crates\graphon_app\src\editor\session.rs:660:1
     |
-655 | pub(crate) struct ProbeCubeBake {
+660 | pub(crate) struct ProbeCubeBake {
     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     = note: `#[warn(private_interfaces)]` on by default
 
@@ -529,6 +615,43 @@ note: but type `RawLod` is only usable at visibility `pub(self)`
  81 | struct RawLod {
     | ^^^^^^^^^^^^^
 
+warning: type `BgEntityMeta` is more private than the item `world::World::behavior_meta_cache`
+    --> crates\graphon_app\src\world.rs:1586:5
+     |
+1586 |     pub(crate) behavior_meta_cache: std::collections::HashMap<u64, play::BgEntityMeta>,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ field `world::World::behavior_meta_cache` is reachable at visibility `pub(crate)`
+     |
+note: but type `BgEntityMeta` is only usable at visibility `pub(in crate::world)`
+    --> crates\graphon_app\src\world\play.rs:116:1
+     |
+ 116 | pub(super) struct BgEntityMeta {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: type `BgLocalBatch` is more private than the item `world::World::behavior_batch_cache`
+    --> crates\graphon_app\src\world.rs:1587:5
+     |
+1587 |     pub(crate) behavior_batch_cache: play::BgLocalBatch,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ field `world::World::behavior_batch_cache` is reachable at visibility `pub(crate)`
+     |
+note: but type `BgLocalBatch` is only usable at visibility `pub(in crate::world)`
+    --> crates\graphon_app\src\world\play.rs:37:1
+     |
+  37 | pub(super) struct BgLocalBatch {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: type `BgLocalJobResult` is more private than the item `world::World::behavior_results_cache`
+    --> crates\graphon_app\src\world.rs:1588:5
+     |
+1588 | /     pub(crate) behavior_results_cache:
+1589 | |         Vec<Result<play::BgLocalJobResult, crate::background::BatchError>>,
+     | |__________________________________________________________________________^ field `world::World::behavior_results_cache` is reachable at visibility `pub(crate)`
+     |
+note: but type `BgLocalJobResult` is only usable at visibility `pub(in crate::world)`
+    --> crates\graphon_app\src\world\play.rs:52:1
+     |
+  52 | pub(super) struct BgLocalJobResult {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 warning: function `move_asset` is never used
    --> crates\graphon_app\src\content_browser\fs_ops.rs:824:15
     |
@@ -538,15 +661,15 @@ warning: function `move_asset` is never used
     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
 warning: function `gmat_surface_options_ui` is never used
-    --> crates\graphon_app\src\editor\inspector\object.rs:1287:15
+    --> crates\graphon_app\src\editor\inspector\object.rs:1293:15
      |
-1287 | pub(crate) fn gmat_surface_options_ui(
+1293 | pub(crate) fn gmat_surface_options_ui(
      |               ^^^^^^^^^^^^^^^^^^^^^^^
 
 warning: function `gmat_rows_ui` is never used
-    --> crates\graphon_app\src\editor\inspector\object.rs:1306:15
+    --> crates\graphon_app\src\editor\inspector\object.rs:1312:15
      |
-1306 | pub(crate) fn gmat_rows_ui(
+1312 | pub(crate) fn gmat_rows_ui(
      |               ^^^^^^^^^^^^
 
 warning: constant `WARN_SOFT` is never used
@@ -556,21 +679,30 @@ warning: constant `WARN_SOFT` is never used
    |                  ^^^^^^^^^
 
 warning: field `start_t` is never read
-  --> crates\graphon_app\src\ui_panel.rs:56:9
+  --> crates\graphon_app\src\ui_panel.rs:57:9
    |
-53 |     Key {
+54 |     Key {
    |     --- field in this variant
 ...
-56 |         start_t: f32,
+57 |         start_t: f32,
    |         ^^^^^^^
 
 warning: field `start_t` is never read
-  --> crates\graphon_app\src\ui_panel.rs:59:25
+  --> crates\graphon_app\src\ui_panel.rs:60:25
    |
-59 |     Event { idx: usize, start_t: f32 },
+60 |     Event { idx: usize, start_t: f32 },
    |     -----               ^^^^^^^
    |     |
    |     field in this variant
+
+warning: field `show` is never read
+  --> crates\graphon_app\src\ui_panel\style_editor.rs:36:9
+   |
+16 | pub(super) struct StyleEditorState {
+   |                   ---------------- field in this struct
+...
+36 |     pub show: bool,
+   |         ^^^^
 
 warning: function `load_file_mesh` is never used
   --> crates\graphon_app\src\world\assets.rs:13:15
@@ -579,19 +711,31 @@ warning: function `load_file_mesh` is never used
    |               ^^^^^^^^^^^^^^
 
 warning: method `play_bg_tick` is never used
-    --> crates\graphon_app\src\world\play.rs:2206:19
+    --> crates\graphon_app\src\world\play.rs:3081:19
      |
-  29 | impl World {
+ 125 | impl World {
      | ---------- method in this implementation
 ...
-2206 |     pub(crate) fn play_bg_tick(&mut self, dt: f32) {
+3081 |     pub(crate) fn play_bg_tick(&mut self, dt: f32) {
      |                   ^^^^^^^^^^^^
 
-warning: function `load_ui_doc` is never used
-   --> crates\graphon_app\src\world\ui.rs:250:8
+warning: function `blend_pose` is never used
+   --> crates\graphon_app\src\world\ragdoll.rs:465:15
     |
-250 | pub fn load_ui_doc(world: &mut World, rel: &str) -> Result<(), String> {
+465 | pub(crate) fn blend_pose(anim: &mut [LocalTransform], phys: &[LocalTransform], w: f32) {
+    |               ^^^^^^^^^^
+
+warning: function `load_ui_doc` is never used
+   --> crates\graphon_app\src\world\ui.rs:269:8
+    |
+269 | pub fn load_ui_doc(world: &mut World, rel: &str) -> Result<(), String> {
     |        ^^^^^^^^^^^
+
+warning: function `apply_ui_styles` is never used
+   --> crates\graphon_app\src\world\ui.rs:334:15
+    |
+334 | pub(crate) fn apply_ui_styles(doc: &mut graphon_ui::UiDocument) {
+    |               ^^^^^^^^^^^^^^^
 
 warning: unused return value of `winit::window::Window::request_inner_size` that must be used
    --> crates\graphon_app\src\window_mode.rs:192:17
@@ -615,6 +759,85 @@ help: use `let _ = ...` to ignore the resulting value
     |
 199 |                 let _ = window.request_inner_size(s);
     |                 +++++++
+
+   Compiling graphon_app v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_app)
+   Compiling graphon_gfx v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_gfx)
+   Compiling graphon_jolt v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_jolt)
+warning: `graphon_app` (lib) generated 47 warnings (run `cargo fix --lib -p graphon_app` to apply 21 suggestions)
+warning: unused variable: `horizon_vec`
+   --> crates\graphon_render\examples\gtao_replay.rs:422:25
+    |
+422 |                     let horizon_vec = delta / dist;
+    |                         ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_horizon_vec`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `graphon_render` (example "gtao_replay") generated 1 warning (run `cargo fix --example "gtao_replay" -p graphon_render` to apply 1 suggestion)
+warning: variable does not need to be mutable
+   --> crates\graphon_app\src\bin\reflection_probes_smoke.rs:181:9
+    |
+181 |     let mut push_probe = |world: &mut World, x: f32, y: f32, z: f32, r: f32, b: f32, i: f32| {
+    |         ----^^^^^^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `frame` is never read
+   --> crates\graphon_app\src\bin\reflection_probes_smoke.rs:285:21
+    |
+285 |     let mut frame = Vec::new();
+    |                     ^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `crate::shader_graph::SgParamType`
+ --> crates\graphon_render\src\shader_graph_universal\tests.rs:8:5
+  |
+8 | use crate::shader_graph::SgParamType;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `PREVIEW_AMBIENT_GROUND`
+  --> crates\graphon_render\src\stage.rs:44:5
+   |
+44 |     PREVIEW_AMBIENT_GROUND, PREVIEW_SUN_INTENSITY, PREVIEW_SUN_SIZE,
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `graphon_app` (bin "reflection_probes_smoke" test) generated 2 warnings (run `cargo fix --bin "reflection_probes_smoke" -p graphon_app --tests` to apply 1 suggestion)
+warning: `graphon_app` (bin "reflection_probes_smoke") generated 2 warnings (2 duplicates)
+warning: unused doc comment
+  --> crates\graphon_app\src\bin\ui_wave1_smoke.rs:66:5
+   |
+66 |     /// докидываем ко второму (в приложении каждый bake едет в пасс).
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+67 |     rt.on_mouse_move(60.0, 95.0);
+   |     ---------------------------- rustdoc does not generate documentation for expressions
+   |
+   = help: use `//` for a plain comment
+   = note: `#[warn(unused_doc_comments)]` (part of `#[warn(unused)]`) on by default
+
+warning: `graphon_app` (bin "ui_wave1_smoke") generated 1 warning
+warning: `graphon_app` (bin "ui_wave1_smoke" test) generated 1 warning (1 duplicate)
+warning: use of deprecated associated function `glam::Mat4::look_at_rh`: use the `glam::camera::rh::view::look_at_mat4` function instead
+   --> crates\graphon_render\src\passes\cull.rs:220:26
+    |
+220 |         let view = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y);
+    |                          ^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated associated function `glam::Mat4::look_at_rh`: use the `glam::camera::rh::view::look_at_mat4` function instead
+   --> crates\graphon_render\src\passes\cull.rs:247:26
+    |
+247 |         let view = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y);
+    |                          ^^^^^^^^^^
+
+warning: use of deprecated associated function `glam::Mat4::look_at_rh`: use the `glam::camera::rh::view::look_at_mat4` function instead
+   --> crates\graphon_render\src\passes\cull.rs:380:26
+    |
+380 |         let view = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y);
+    |                          ^^^^^^^^^^
 
 warning: unused import: `graphon_behavior::testutil::compile_core`
   --> crates\graphon_app\src\behavior_graph\combat_tests.rs:10:5
@@ -660,9 +883,9 @@ help: remove these parentheses
     |
 
 warning: unused import: `BgNode`
-    --> crates\graphon_app\src\editor.rs:1874:72
+    --> crates\graphon_app\src\editor.rs:1880:72
      |
-1874 |             use crate::behavior_graph::{node_from_kind, BehaviorGraph, BgNode, BgNodeKind};
+1880 |             use crate::behavior_graph::{node_from_kind, BehaviorGraph, BgNode, BgNodeKind};
      |                                                                        ^^^^^^
 
 warning: unused import: `super::*`
@@ -676,6 +899,16 @@ warning: unused imports: `SgEdge`, `SgFnPin`, and `SgNode`
      |
 4351 |     use graphon_render::shader_graph::{SgEdge, SgFnPin, SgNode, SgNodeKind};
      |                                        ^^^^^^  ^^^^^^^  ^^^^^^
+
+warning: variable does not need to be mutable
+   --> crates\graphon_app\src\bin\z_prepass_perf_smoke.rs:161:9
+    |
+161 |     let mut run_phase =
+    |         ----^^^^^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
 
 warning: unused import: `BgRuntime`
     --> crates\graphon_app\src\world\save_data.rs:1177:45
@@ -738,35 +971,167 @@ warning: unused import: `crate::behavior_graph::BehaviorGraph`
      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 warning: unused import: `crate::behavior_graph::BehaviorGraph`
-    --> crates\graphon_app\src\world\tests.rs:5265:9
+    --> crates\graphon_app\src\world\tests.rs:5322:9
      |
-5265 |     use crate::behavior_graph::BehaviorGraph;
+5322 |     use crate::behavior_graph::BehaviorGraph;
      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 warning: unused import: `BgNode`
-    --> crates\graphon_app\src\world\tests.rs:5318:72
+    --> crates\graphon_app\src\world\tests.rs:5375:72
      |
-5318 |     use crate::behavior_graph::{node_from_kind, BehaviorGraph, BgEdge, BgNode, BgNodeKind};
+5375 |     use crate::behavior_graph::{node_from_kind, BehaviorGraph, BgEdge, BgNode, BgNodeKind};
      |                                                                        ^^^^^^
 
 warning: unused import: `BgNode`
-    --> crates\graphon_app\src\world\tests.rs:5367:72
+    --> crates\graphon_app\src\world\tests.rs:5424:72
      |
-5367 |     use crate::behavior_graph::{node_from_kind, BehaviorGraph, BgEdge, BgNode, BgNodeKind};
+5424 |     use crate::behavior_graph::{node_from_kind, BehaviorGraph, BgEdge, BgNode, BgNodeKind};
      |                                                                        ^^^^^^
 
+warning: `graphon_app` (bin "z_prepass_perf_smoke") generated 1 warning (1 duplicate)
+warning: `graphon_app` (bin "z_prepass_perf_smoke" test) generated 1 warning (run `cargo fix --bin "z_prepass_perf_smoke" -p graphon_app --tests` to apply 1 suggestion)
+   Compiling graphon_ui v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_ui)
+   Compiling graphon_behavior v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_behavior)
+warning: unused imports: `ExecCx` and `eval_out`
+ --> crates\graphon_behavior\src\tests.rs:6:17
+  |
+6 | use crate::cx::{eval_out, ExecCx};
+  |                 ^^^^^^^^  ^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `EV_DAMAGE` and `EV_DEATH`
+ --> crates\graphon_behavior\src\tests.rs:7:54
+  |
+7 | use crate::host::{BgCharacterMove, BgEvent, BgFrame, EV_DAMAGE, EV_DEATH};
+  |                                                      ^^^^^^^^^  ^^^^^^^^
+
+warning: unused import: `BgNodeRegistry`
+ --> crates\graphon_behavior\src\tests.rs:9:50
+  |
+9 | use crate::registry::{BgNodeCategory, BgNodeDef, BgNodeRegistry, BgSchedule};
+  |                                                  ^^^^^^^^^^^^^^
+
+warning: unused import: `BgRayHit`
+  --> crates\graphon_behavior\src\tests.rs:10:28
+   |
+10 | use crate::runtime::{tick, BgRayHit, BgRuntime, BG_STEP_LIMIT};
+   |                            ^^^^^^^^
+
 warning: use of deprecated associated function `glam::Mat4::look_at_rh`: use the `glam::camera::rh::view::look_at_mat4` function instead
-    --> crates\graphon_app\src\world\extract.rs:2007:26
+    --> crates\graphon_render\src\stage\frame_data.rs:2345:22
      |
-2007 |         let view = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y);
+2345 |     let view = Mat4::look_at_rh(position, position + dir, up);
+     |                      ^^^^^^^^^^
+
+warning: use of deprecated associated function `glam::Mat4::look_at_rh`: use the `glam::camera::rh::view::look_at_mat4` function instead
+    --> crates\graphon_render\src\stage\frame_data.rs:2487:26
+     |
+2487 |         let view = Mat4::look_at_rh(pos, glam::vec3(0.0, 0.5, 0.0), glam::Vec3::Y);
+     |                          ^^^^^^^^^^
+
+warning: use of deprecated associated function `glam::Mat4::look_at_rh`: use the `glam::camera::rh::view::look_at_mat4` function instead
+    --> crates\graphon_render\src\stage\frame_data.rs:2507:26
+     |
+2507 |         let view = Mat4::look_at_rh(pos, glam::vec3(0.0, 0.5, 0.0), glam::Vec3::Y);
+     |                          ^^^^^^^^^^
+
+warning: use of deprecated associated function `glam::Mat4::look_at_rh`: use the `glam::camera::rh::view::look_at_mat4` function instead
+    --> crates\graphon_render\src\stage\frame_data.rs:2727:26
+     |
+2727 |         let view = Mat4::look_at_rh(pos, glam::vec3(0.0, 0.5, 4.0), glam::Vec3::Y);
+     |                          ^^^^^^^^^^
+
+warning: unused variable: `i`
+   --> crates\graphon_ui\src\render.rs:379:51
+    |
+379 |         let inside: Vec<u8> = (0..4 * 4 * 4).map(|i| 255).collect();
+    |                                                   ^ help: if this is intentional, prefix it with an underscore: `_i`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `white`
+    --> crates\graphon_ui\src\runtime.rs:2893:5
+     |
+2893 |     white: [f32; 4],
+     |     ^^^^^ help: if this is intentional, prefix it with an underscore: `_white`
+
+warning: variable does not need to be mutable
+    --> crates\graphon_ui\src\tests.rs:1464:9
+     |
+1464 |     let mut doc: UiDocument = serde_yaml_ng::from_str(gui).unwrap();
+     |         ----^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: function `clamp_length` is never used
+    --> crates\graphon_behavior\src\vehicle.rs:1981:4
+     |
+1981 | fn clamp_length(v: Vec3, max_length: f32) -> Vec3 {
+     |    ^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates\graphon_render\src\shader_graph\tests\branch.rs:638:9
+    |
+638 |     let mut nodes = vec![
+    |         ----^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: unused variable: `pos_fold`
+    --> crates\graphon_render\src\shader_graph\tests\loops.rs:1503:9
+     |
+1503 |     let pos_fold = src
+     |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_pos_fold`
+
+warning: variable does not need to be mutable
+    --> crates\graphon_render\src\shader_graph\tests\nodes.rs:1903:9
+     |
+1903 |     let mut g = ShaderGraph {
+     |         ----^
+     |         |
+     |         help: remove this `mut`
+
+warning: unused variable: `iv`
+    --> crates\graphon_render\src\shader_graph\tests\params.rs:1932:9
+     |
+1932 |     let iv = mk(SgParamType::IVec3, SgParamValue::Vec3([1.0, 2.0, 3.0]));
+     |         ^^ help: if this is intentional, prefix it with an underscore: `_iv`
+
+warning: unused variable: `bv`
+    --> crates\graphon_render\src\shader_graph\tests\params.rs:1933:9
+     |
+1933 |     let bv = mk(
+     |         ^^ help: if this is intentional, prefix it with an underscore: `_bv`
+
+warning: unused variable: `c`
+    --> crates\graphon_render\src\shader_graph\tests\params.rs:1947:9
+     |
+1947 |     let c = mk(
+     |         ^ help: if this is intentional, prefix it with an underscore: `_c`
+
+warning: `graphon_behavior` (lib test) generated 6 warnings (1 duplicate) (run `cargo fix --lib -p graphon_behavior --tests` to apply 4 suggestions)
+warning: constant `SKY_WGSL` is never used
+   --> crates\graphon_render\src\shader_graph\tests\basics.rs:804:7
+    |
+804 | const SKY_WGSL: &str = include_str!("../../../../../shaders/sky_graph.wgsl");
+    |       ^^^^^^^^
+
+warning: `graphon_ui` (lib test) generated 7 warnings (4 duplicates) (run `cargo fix --lib -p graphon_ui --tests` to apply 3 suggestions)
+warning: use of deprecated associated function `glam::Mat4::look_at_rh`: use the `glam::camera::rh::view::look_at_mat4` function instead
+    --> crates\graphon_app\src\world\extract.rs:2140:26
+     |
+2140 |         let view = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y);
      |                          ^^^^^^^^^^
      |
      = note: `#[warn(deprecated)]` on by default
 
 warning: value assigned to `full` is never read
-    --> crates\graphon_app\src\anim_editor.rs:2584:13
+    --> crates\graphon_app\src\anim_editor.rs:2737:13
      |
-2584 |             full = run(
+2737 |             full = run(
      |             ^^^^
      |
      = help: maybe it is overwritten before being read?
@@ -799,15 +1164,15 @@ warning: variable does not need to be mutable
      |          help: remove this `mut`
 
 warning: unused variable: `frame`
-    --> crates\graphon_app\src\behavior_panel.rs:2600:17
+    --> crates\graphon_app\src\behavior_panel.rs:2612:17
      |
-2600 |             for frame in 0..4 {
+2612 |             for frame in 0..4 {
      |                 ^^^^^ help: if this is intentional, prefix it with an underscore: `_frame`
 
 warning: unused variable: `frame`
-    --> crates\graphon_app\src\behavior_panel.rs:2699:17
+    --> crates\graphon_app\src\behavior_panel.rs:2711:17
      |
-2699 |             for frame in 0..4 {
+2711 |             for frame in 0..4 {
      |                 ^^^^^ help: if this is intentional, prefix it with an underscore: `_frame`
 
 warning: variable does not need to be mutable
@@ -855,9 +1220,9 @@ warning: variable does not need to be mutable
     |             help: remove this `mut`
 
 warning: unused variable: `ctx`
-    --> crates\graphon_app\src\editor\frame.rs:1223:45
+    --> crates\graphon_app\src\editor\frame.rs:1233:45
      |
-1223 |             let mut full = ctx.run_ui(raw, |ctx| {});
+1233 |             let mut full = ctx.run_ui(raw, |ctx| {});
      |                                             ^^^ help: if this is intentional, prefix it with an underscore: `_ctx`
 
 warning: value assigned to `dirty_tags` is never read
@@ -869,39 +1234,39 @@ warning: value assigned to `dirty_tags` is never read
    = help: maybe it is overwritten before being read?
 
 warning: variable does not need to be mutable
-    --> crates\graphon_app\src\editor\inspector\object.rs:2481:13
+    --> crates\graphon_app\src\editor\inspector\object.rs:2487:13
      |
-2481 |         let mut frame = |world: &mut crate::world::World,
+2487 |         let mut frame = |world: &mut crate::world::World,
      |             ----^^^^^
      |             |
      |             help: remove this `mut`
 
 warning: variable does not need to be mutable
-    --> crates\graphon_app\src\editor\inspector\object.rs:2663:13
+    --> crates\graphon_app\src\editor\inspector\object.rs:2669:13
      |
-2663 |         let mut frame = |world: &mut crate::world::World,
+2669 |         let mut frame = |world: &mut crate::world::World,
      |             ----^^^^^
      |             |
      |             help: remove this `mut`
 
 warning: variable does not need to be mutable
-    --> crates\graphon_app\src\editor\inspector\object.rs:2811:13
+    --> crates\graphon_app\src\editor\inspector\object.rs:2817:13
      |
-2811 |         let mut frame = |world: &mut crate::world::World,
+2817 |         let mut frame = |world: &mut crate::world::World,
      |             ----^^^^^
      |             |
      |             help: remove this `mut`
 
 warning: unused variable: `pos`
-    --> crates\graphon_app\src\editor\inspector\object.rs:2854:21
+    --> crates\graphon_app\src\editor\inspector\object.rs:2860:21
      |
-2854 |         let (texts, pos) = frame(&mut world, &mut session, dock, vec![]);
+2860 |         let (texts, pos) = frame(&mut world, &mut session, dock, vec![]);
      |                     ^^^ help: if this is intentional, prefix it with an underscore: `_pos`
 
 warning: variable does not need to be mutable
-    --> crates\graphon_app\src\editor\inspector\object.rs:3009:13
+    --> crates\graphon_app\src\editor\inspector\object.rs:3015:13
      |
-3009 |         let mut frame = |world: &mut crate::world::World,
+3015 |         let mut frame = |world: &mut crate::world::World,
      |             ----^^^^^
      |             |
      |             help: remove this `mut`
@@ -1015,9 +1380,9 @@ warning: value assigned to `texts` is never read
    = help: maybe it is overwritten before being read?
 
 warning: unused variable: `instance`
-    --> crates\graphon_app\src\world\anim.rs:1480:25
+    --> crates\graphon_app\src\world\anim.rs:1791:25
      |
-1480 |         let (mut world, instance) = mannequin_world();
+1791 |         let (mut world, instance) = mannequin_world();
      |                         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_instance`
 
 warning: unused variable: `id`
@@ -1027,9 +1392,9 @@ warning: unused variable: `id`
     |             ^^ help: if this is intentional, prefix it with an underscore: `_id`
 
 warning: variable does not need to be mutable
-    --> crates\graphon_app\src\world\play.rs:3994:17
+    --> crates\graphon_app\src\world\play.rs:5076:17
      |
-3994 |             let mut phys = world.play_physics.as_mut().unwrap();
+5076 |             let mut phys = world.play_physics.as_mut().unwrap();
      |                 ----^^^^
      |                 |
      |                 help: remove this `mut`
@@ -1102,40 +1467,40 @@ warning: function `move_asset` is never used
     |               ^^^^^^^^^^
 
 warning: unused return value of `egui::Ui::button` that must be used
-    --> crates\graphon_app\src\editor\frame.rs:1107:25
+    --> crates\graphon_app\src\editor\frame.rs:1117:25
      |
-1107 |                         ui.button("x");
+1117 |                         ui.button("x");
      |                         ^^^^^^^^^^^^^^
      |
      = note: You should check if the user clicked this with `if ui.button(…).clicked() { … } 
      = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
 help: use `let _ = ...` to ignore the resulting value
      |
-1107 |                         let _ = ui.button("x");
+1117 |                         let _ = ui.button("x");
      |                         +++++++
 
 warning: unused return value of `egui::Ui::button` that must be used
-    --> crates\graphon_app\src\editor\frame.rs:1160:25
+    --> crates\graphon_app\src\editor\frame.rs:1170:25
      |
-1160 |                         ui.button("x");
+1170 |                         ui.button("x");
      |                         ^^^^^^^^^^^^^^
      |
      = note: You should check if the user clicked this with `if ui.button(…).clicked() { … } 
 help: use `let _ = ...` to ignore the resulting value
      |
-1160 |                         let _ = ui.button("x");
+1170 |                         let _ = ui.button("x");
      |                         +++++++
 
 warning: unused return value of `egui::Ui::button` that must be used
-    --> crates\graphon_app\src\editor\frame.rs:1217:25
+    --> crates\graphon_app\src\editor\frame.rs:1227:25
      |
-1217 |                         ui.button("x");
+1227 |                         ui.button("x");
      |                         ^^^^^^^^^^^^^^
      |
      = note: You should check if the user clicked this with `if ui.button(…).clicked() { … } 
 help: use `let _ = ...` to ignore the resulting value
      |
-1217 |                         let _ = ui.button("x");
+1227 |                         let _ = ui.button("x");
      |                         +++++++
 
 warning: unused `std::result::Result` that must be used
@@ -1198,9 +1563,9 @@ help: use `let _ = ...` to ignore the resulting value
     |                 +++++++
 
 warning: calls to `std::mem::drop` with a reference instead of an owned value does nothing
-    --> crates\graphon_app\src\world\anim.rs:1352:9
+    --> crates\graphon_app\src\world\anim.rs:1663:9
      |
-1352 |         drop(meshes);
+1663 |         drop(meshes);
      |         ^^^^^------^
      |              |
      |              argument has type `&mut graphon_render::mesh::MeshLibrary`
@@ -1208,239 +1573,30 @@ warning: calls to `std::mem::drop` with a reference instead of an owned value do
      = note: `#[warn(dropping_references)]` on by default
 help: use `let _ = ...` to ignore the expression or result
      |
-1352 -         drop(meshes);
-1352 +         let _ = meshes;
+1663 -         drop(meshes);
+1663 +         let _ = meshes;
      |
 
 warning: calls to `std::mem::drop` with a reference instead of an owned value does nothing
-    --> crates\graphon_app\src\world\play.rs:3996:13
+    --> crates\graphon_app\src\world\play.rs:5078:13
      |
-3996 |             drop(phys);
+5078 |             drop(phys);
      |             ^^^^^----^
      |                  |
      |                  argument has type `&mut graphon_physics::ReplayWorld`
      |
 help: use `let _ = ...` to ignore the expression or result
      |
-3996 -             drop(phys);
-3996 +             let _ = phys;
+5078 -             drop(phys);
+5078 +             let _ = phys;
      |
 
-warning: unused variable: `i`
-   --> crates\graphon_ui\src\render.rs:360:51
-    |
-360 |         let inside: Vec<u8> = (0..4 * 4 * 4).map(|i| 255).collect();
-    |                                                   ^ help: if this is intentional, prefix it with an underscore: `_i`
-    |
-    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+warning: `graphon_render` (lib test) generated 46 warnings (30 duplicates) (run `cargo fix --lib -p graphon_render --tests` to apply 8 suggestions)
+warning: `graphon_app` (lib test) generated 109 warnings (32 duplicates) (run `cargo fix --lib -p graphon_app --tests` to apply 55 suggestions)
+    Finished `test` profile [optimized + debuginfo] target(s) in 3m 12s
+     Running unittests src\lib.rs (target\debug\deps\graphon_app-e21c9785e33fab9b.exe)
 
-warning: unused variable: `white`
-    --> crates\graphon_ui\src\runtime.rs:2775:5
-     |
-2775 |     white: [f32; 4],
-     |     ^^^^^ help: if this is intentional, prefix it with an underscore: `_white`
-
-warning: variable does not need to be mutable
-    --> crates\graphon_ui\src\tests.rs:1464:9
-     |
-1464 |     let mut doc: UiDocument = serde_yaml_ng::from_str(gui).unwrap();
-     |         ----^^^
-     |         |
-     |         help: remove this `mut`
-
-warning: unused imports: `ExecCx` and `eval_out`
- --> crates\graphon_behavior\src\tests.rs:6:17
-  |
-6 | use crate::cx::{eval_out, ExecCx};
-  |                 ^^^^^^^^  ^^^^^^
-  |
-  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
-
-warning: unused imports: `EV_DAMAGE` and `EV_DEATH`
- --> crates\graphon_behavior\src\tests.rs:7:54
-  |
-7 | use crate::host::{BgCharacterMove, BgEvent, BgFrame, EV_DAMAGE, EV_DEATH};
-  |                                                      ^^^^^^^^^  ^^^^^^^^
-
-warning: unused import: `BgNodeRegistry`
- --> crates\graphon_behavior\src\tests.rs:9:50
-  |
-9 | use crate::registry::{BgNodeCategory, BgNodeDef, BgNodeRegistry, BgSchedule};
-  |                                                  ^^^^^^^^^^^^^^
-
-warning: unused import: `BgRayHit`
-  --> crates\graphon_behavior\src\tests.rs:10:28
-   |
-10 | use crate::runtime::{tick, BgRayHit, BgRuntime, BG_STEP_LIMIT};
-   |                            ^^^^^^^^
-
-warning: `graphon_app` (lib) generated 42 warnings (run `cargo fix --lib -p graphon_app` to apply 22 suggestions)
-warning: `graphon_app` (lib test) generated 105 warnings (28 duplicates) (run `cargo fix --lib -p graphon_app --tests` to apply 55 suggestions)
-warning: `graphon_ui` (lib test) generated 7 warnings (4 duplicates) (run `cargo fix --lib -p graphon_ui --tests` to apply 3 suggestions)
-warning: `graphon_behavior` (lib test) generated 4 warnings (run `cargo fix --lib -p graphon_behavior --tests` to apply 4 suggestions)
-   Compiling graphon_app v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_app)
-warning: unused variable: `horizon_vec`
-   --> crates\graphon_render\examples\gtao_replay.rs:422:25
-    |
-422 |                     let horizon_vec = delta / dist;
-    |                         ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_horizon_vec`
-    |
-    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
-
-warning: variable does not need to be mutable
-   --> crates\graphon_app\src\bin\reflection_probes_smoke.rs:181:9
-    |
-181 |     let mut push_probe = |world: &mut World, x: f32, y: f32, z: f32, r: f32, b: f32, i: f32| {
-    |         ----^^^^^^^^^^
-    |         |
-    |         help: remove this `mut`
-    |
-    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
-
-warning: value assigned to `frame` is never read
-   --> crates\graphon_app\src\bin\reflection_probes_smoke.rs:285:21
-    |
-285 |     let mut frame = Vec::new();
-    |                     ^^^^^^^^^^
-    |
-    = help: maybe it is overwritten before being read?
-    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
-
-warning: `graphon_render` (example "gtao_replay") generated 1 warning (run `cargo fix --example "gtao_replay" -p graphon_render` to apply 1 suggestion)
-warning: `graphon_app` (bin "reflection_probes_smoke" test) generated 2 warnings (run `cargo fix --bin "reflection_probes_smoke" -p graphon_app --tests` to apply 1 suggestion)
-warning: variable does not need to be mutable
-   --> crates\graphon_app\src\bin\z_prepass_perf_smoke.rs:161:9
-    |
-161 |     let mut run_phase =
-    |         ----^^^^^^^^^
-    |         |
-    |         help: remove this `mut`
-    |
-    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
-
-warning: `graphon_app` (bin "reflection_probes_smoke") generated 2 warnings (2 duplicates)
-warning: unused doc comment
-  --> crates\graphon_app\src\bin\ui_wave1_smoke.rs:66:5
-   |
-66 |     /// докидываем ко второму (в приложении каждый bake едет в пасс).
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-67 |     rt.on_mouse_move(60.0, 95.0);
-   |     ---------------------------- rustdoc does not generate documentation for expressions
-   |
-   = help: use `//` for a plain comment
-   = note: `#[warn(unused_doc_comments)]` (part of `#[warn(unused)]`) on by default
-
-warning: `graphon_app` (bin "ui_wave1_smoke") generated 1 warning
-warning: `graphon_app` (bin "z_prepass_perf_smoke" test) generated 1 warning (run `cargo fix --bin "z_prepass_perf_smoke" -p graphon_app --tests` to apply 1 suggestion)
-warning: unused import: `crate::shader_graph::SgParamType`
- --> crates\graphon_render\src\shader_graph_universal\tests.rs:8:5
-  |
-8 | use crate::shader_graph::SgParamType;
-  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-warning: unused import: `PREVIEW_AMBIENT_GROUND`
-  --> crates\graphon_render\src\stage.rs:44:5
-   |
-44 |     PREVIEW_AMBIENT_GROUND, PREVIEW_SUN_INTENSITY, PREVIEW_SUN_SIZE,
-   |     ^^^^^^^^^^^^^^^^^^^^^^
-
-warning: `graphon_app` (bin "z_prepass_perf_smoke") generated 1 warning (1 duplicate)
-warning: use of deprecated associated function `glam::Mat4::look_at_rh`: use the `glam::camera::rh::view::look_at_mat4` function instead
-   --> crates\graphon_render\src\passes\cull.rs:154:26
-    |
-154 |         let view = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y);
-    |                          ^^^^^^^^^^
-    |
-    = note: `#[warn(deprecated)]` on by default
-
-warning: use of deprecated associated function `glam::Mat4::look_at_rh`: use the `glam::camera::rh::view::look_at_mat4` function instead
-   --> crates\graphon_render\src\passes\cull.rs:174:26
-    |
-174 |         let view = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y);
-    |                          ^^^^^^^^^^
-
-warning: use of deprecated associated function `glam::Mat4::look_at_rh`: use the `glam::camera::rh::view::look_at_mat4` function instead
-   --> crates\graphon_render\src\passes\cull.rs:298:26
-    |
-298 |         let view = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y);
-    |                          ^^^^^^^^^^
-
-warning: `graphon_app` (bin "ui_wave1_smoke" test) generated 1 warning (1 duplicate)
-warning: use of deprecated associated function `glam::Mat4::look_at_rh`: use the `glam::camera::rh::view::look_at_mat4` function instead
-    --> crates\graphon_render\src\stage\frame_data.rs:2061:22
-     |
-2061 |     let view = Mat4::look_at_rh(position, position + dir, up);
-     |                      ^^^^^^^^^^
-
-warning: use of deprecated associated function `glam::Mat4::look_at_rh`: use the `glam::camera::rh::view::look_at_mat4` function instead
-    --> crates\graphon_render\src\stage\frame_data.rs:2203:26
-     |
-2203 |         let view = Mat4::look_at_rh(pos, glam::vec3(0.0, 0.5, 0.0), glam::Vec3::Y);
-     |                          ^^^^^^^^^^
-
-warning: use of deprecated associated function `glam::Mat4::look_at_rh`: use the `glam::camera::rh::view::look_at_mat4` function instead
-    --> crates\graphon_render\src\stage\frame_data.rs:2223:26
-     |
-2223 |         let view = Mat4::look_at_rh(pos, glam::vec3(0.0, 0.5, 0.0), glam::Vec3::Y);
-     |                          ^^^^^^^^^^
-
-warning: use of deprecated associated function `glam::Mat4::look_at_rh`: use the `glam::camera::rh::view::look_at_mat4` function instead
-    --> crates\graphon_render\src\stage\frame_data.rs:2443:26
-     |
-2443 |         let view = Mat4::look_at_rh(pos, glam::vec3(0.0, 0.5, 4.0), glam::Vec3::Y);
-     |                          ^^^^^^^^^^
-
-warning: variable does not need to be mutable
-   --> crates\graphon_render\src\shader_graph\tests\branch.rs:638:9
-    |
-638 |     let mut nodes = vec![
-    |         ----^^^^^
-    |         |
-    |         help: remove this `mut`
-
-warning: unused variable: `pos_fold`
-    --> crates\graphon_render\src\shader_graph\tests\loops.rs:1503:9
-     |
-1503 |     let pos_fold = src
-     |         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_pos_fold`
-
-warning: variable does not need to be mutable
-    --> crates\graphon_render\src\shader_graph\tests\nodes.rs:1903:9
-     |
-1903 |     let mut g = ShaderGraph {
-     |         ----^
-     |         |
-     |         help: remove this `mut`
-
-warning: unused variable: `iv`
-    --> crates\graphon_render\src\shader_graph\tests\params.rs:1932:9
-     |
-1932 |     let iv = mk(SgParamType::IVec3, SgParamValue::Vec3([1.0, 2.0, 3.0]));
-     |         ^^ help: if this is intentional, prefix it with an underscore: `_iv`
-
-warning: unused variable: `bv`
-    --> crates\graphon_render\src\shader_graph\tests\params.rs:1933:9
-     |
-1933 |     let bv = mk(
-     |         ^^ help: if this is intentional, prefix it with an underscore: `_bv`
-
-warning: unused variable: `c`
-    --> crates\graphon_render\src\shader_graph\tests\params.rs:1947:9
-     |
-1947 |     let c = mk(
-     |         ^ help: if this is intentional, prefix it with an underscore: `_c`
-
-warning: constant `SKY_WGSL` is never used
-   --> crates\graphon_render\src\shader_graph\tests\basics.rs:802:7
-    |
-802 | const SKY_WGSL: &str = include_str!("../../../../../shaders/sky_graph.wgsl");
-    |       ^^^^^^^^
-
-warning: `graphon_render` (lib test) generated 40 warnings (24 duplicates) (run `cargo fix --lib -p graphon_render --tests` to apply 8 suggestions)
-    Finished `test` profile [optimized + debuginfo] target(s) in 56.02s
-     Running unittests src\lib.rs (target\debug\deps\graphon_app-6cd405e132bcb153.exe)
-
-running 1692 tests
+running 1770 tests
 test anim_editor::tests::anim_panel_visible_headless ... ok
 test anim_editor::tests::clip_list_scrolls_headless_both_variants ... ok
 test anim_editor::tests::layer_looping_roundtrips_through_snapshot ... ok
@@ -1485,10 +1641,26 @@ test asset_mounts::tests::normalize_rel_strips_prefix_and_rejects_unsafe ... ok
 test audio_mixer::tests::bus_rename_rewrites_emitters_and_validates ... ok
 test audio_mixer::tests::mixer_prefs_env_gated ... ok
 test audio_mixer::tests::mixer_visible_headless_both_variants ... ok
+test background::tests::batch_auto_balanced_uses_shared_queue ... ok
+test background::tests::batch_auto_detects_skew_then_returns_to_fast_path ... ok
+test background::tests::batch_auto_singleton_executes_without_worker_wakeup ... ok
+test background::tests::batch_chunk_size_limits_queue_pressure ... ok
+test background::tests::batch_chunked_stress_preserves_order_and_isolates_panics ... ok
+test background::tests::batch_forced_modes_preserve_order_and_panic_isolation ... ok
+test background::tests::batch_results_preserve_submission_order ... ok
+test background::tests::batch_shared_chunk_size_halves_queue_pressure ... ok
+test background::tests::batch_stealing_concurrent_submitters_remain_isolated ... ok
+test background::tests::batch_stealing_grain_exposes_more_workers_for_large_batches ... ok
+test background::tests::batch_stealing_handles_skewed_load_without_duplicate_execution ... ok
+test background::tests::batch_stealing_takes_opposite_end_of_busy_queue ... ok
+test background::tests::batch_workers_are_reused_across_frames ... ok
 test background::tests::drop_finishes_running_work ... ok
 test background::tests::duplicate_key_returns_pending_id ... ok
 test background::tests::latest_result_supersedes_running_task ... ok
 test background::tests::queue_is_bounded ... ok
+test background::tests::typed_batch_isolates_panics_and_failed_chunks ... ok
+test background::tests::typed_batch_reuses_buffers_and_preserves_order ... ok
+test background::tests::typed_forced_singleton_runs_on_worker ... ok
 test behavior_debug::tests::debugger_gate_follows_breakpoints_not_watches ... ok
 test behavior_graph::combat_tests::broken_saved_path_is_dropped_not_panics ... ok
 test behavior_graph::combat_tests::chase_does_not_target_itself ... ok
@@ -1565,10 +1737,17 @@ test behavior_graph::perception::tests::target_outside_fov_not_selected ... ok
 test behavior_graph::perception::tests::untargetable_entity_is_skipped ... ok
 test behavior_graph::tests::action_nodes_read_input_state ... ok
 test behavior_graph::tests::actor_marker_filters_actor_and_name ... ok
+test behavior_graph::tests::adaptive_small_local_batch_stays_inline ... ok
 test behavior_graph::tests::add_remove_tag_nodes_exec ... ok
 test behavior_graph::tests::anim_event_activates_and_playanim_noop ... ok
 test behavior_graph::tests::anim_event_clip_filter ... ok
 test behavior_graph::tests::bad_edge_is_rejected ... ok
+test behavior_graph::tests::behavior_async_fixed_schedule_rejected ... ok
+test behavior_graph::tests::behavior_async_hash_resumes_on_game_thread ... ok
+test behavior_graph::tests::behavior_debug_draw_zero_duration_survives_first_viewport_frame ... ok
+test behavior_graph::tests::behavior_physics_bridge_force_at_point_and_masked_raycast ... ok
+test behavior_graph::tests::behavior_prephysics_graph_applies_force_before_solver_step ... ok
+test behavior_graph::tests::behavior_serial_parallel_stress ... ignored, explicit 100k-instance release stress benchmark
 test behavior_graph::tests::branch_takes_one_pin ... ok
 test behavior_graph::tests::camera_control_nodes_compile_and_toggle_player_input ... ok
 test behavior_graph::tests::camera_ray_follows_play_cam ... ok
@@ -1587,12 +1766,16 @@ test behavior_graph::tests::damage_node_hurts_target ... ok
 test behavior_graph::tests::damage_wounds_kills_and_despawns_via_graph ... ok
 test behavior_graph::tests::data_cycle_is_rejected_but_exec_cycle_is_fine ... ok
 test behavior_graph::tests::data_fan_in_is_rejected_but_exec_multi_in_is_fine ... ok
+test behavior_graph::tests::deferred_dynamic_write_then_read_preserves_submission_order ... ok
+test behavior_graph::tests::deferred_self_write_matches_serial_transform ... ok
+test behavior_graph::tests::deferred_write_then_world_read_has_raw_barrier ... ok
 test behavior_graph::tests::delay_defers_continuation ... ok
 test behavior_graph::tests::demo_compiles_with_topo_order ... ok
 test behavior_graph::tests::duplicate_var_and_key_node ... ok
 test behavior_graph::tests::dynamic_tags_cache_tracks_mutations ... ok
 test behavior_graph::tests::empty_graph_compiles ... ok
 test behavior_graph::tests::entity_without_hp_var_is_out_of_combat ... ok
+test behavior_graph::tests::fixed_behavior_worker_matches_serial ... ok
 test behavior_graph::tests::format_bg_value_short ... ok
 test behavior_graph::tests::from_graph_with_overrides_vars ... ok
 test behavior_graph::tests::fx_objects_expire_by_lifetime ... ok
@@ -1619,12 +1802,14 @@ test behavior_graph::tests::keyboard_focus_click_reaches_graph ... ok
 test behavior_graph::tests::legacy_action_field_reads_without_migration ... ok
 test behavior_graph::tests::light_animation_orbit_and_spawner ... ok
 test behavior_graph::tests::load_menu_pipeline_saves_to_dropdown_and_selection_back ... ok
+test behavior_graph::tests::local_behavior_instances_run_on_persistent_worker_batch ... ok
 test behavior_graph::tests::look_input_and_math_nodes ... ok
 test behavior_graph::tests::machine_nodes_compile_and_noop_without_binding ... ok
 test behavior_graph::tests::machine_set_bind_and_play_entries_end_to_end ... ok
 test behavior_graph::tests::main_menu_skeleton_assets_load_and_compile ... ok
 test behavior_graph::tests::mesh_collider_hits_exact_geometry ... ok
 test behavior_graph::tests::move_character_pins_change_capsule ... ok
+test behavior_graph::tests::move_character_push_force_reaches_dynamic_body_in_play ... ok
 test behavior_graph::tests::move_character_walks_and_jumps ... ok
 test behavior_graph::tests::on_death_fires_for_dying_entity ... ok
 test behavior_graph::tests::on_event_exposes_vec3_slot ... ok
@@ -1673,16 +1858,25 @@ test behavior_graph::tests::unknown_var_is_rejected ... ok
 test behavior_graph::tests::var_type_mismatch_is_rejected ... ok
 test behavior_graph::tests::variables_accumulate ... ok
 test behavior_graph::tests::vec3_var_round_trip_and_accumulate ... ok
+test behavior_graph::tests::vehicle_character_test_drive_moves_chassis_in_play ... ok
+test behavior_graph::tests::vehicle_character_test_idle_suspension_remains_stable ... ok
+test behavior_graph::tests::vehicle_character_test_scene_loads_and_compiles ... ok
+test behavior_graph::tests::vehicle_fleet_fixed_scheduler_scaling ... ok
+test behavior_graph::tests::vehicle_public_behavior_api_covers_full_wheel_solver_surface ... ok
+test behavior_graph::tests::vehicle_wheel_mesh_tags_bind_independently_on_two_cars ... ok
 test behavior_graph::tests::weapon_fx_custom_names_reach_spawned_objects ... ok
 test behavior_graph::tests::weapon_fx_old_geb_without_fx_block_loads_former_literals ... ok
 test behavior_graph::tests::weapon_leaves_hit_decal ... ok
 test behavior_graph::tests::weapon_nodes_round_trip_and_compile ... ok
 test behavior_graph::tests::weapon_reloads_from_reserve ... ok
 test behavior_graph::tests::weapon_shoots_consumes_ammo_and_respects_rpm ... ok
+test behavior_graph::vehicle_stage24_tests::stage23_vehicle_proving_ground_contains_all_drive_zones ... ok
+test behavior_graph::vehicle_stage24_tests::stage24_real_play_fixed_physics_matches_30_60_120_render_fps ... ok
+test behavior_graph::vehicle_stage24_tests::vehicle_chase_camera_accepts_mouse_after_possession ... ok
 test behavior_panel::tests::arrange_all_project_gebs_smoke ... ok
 test behavior_panel::tests::arrange_button_visible_both_containers ... ok
 test behavior_panel::tests::arrange_hotkey_ctrl_shift_a ... ok
-test behavior_panel::tests::arrange_quality_baseline_fps_controller ... ok
+test behavior_panel::tests::arrange_quality_baseline_fps_controller ... FAILED
 test behavior_panel::tests::arrange_reorders_scattered_nodes ... ok
 test behavior_panel::tests::arrange_selected_subset_moves_only_subset ... ok
 test behavior_panel::tests::debugger_overlay_visible_both_containers ... ok
@@ -1826,12 +2020,13 @@ test details::tests::physics_collider_combo_changes_kind_headless ... ok
 test details::tests::physics_size_rows_visible_headless ... ok
 test details::tests::ragdoll_checkbox_visible_headless_both_variants ... ok
 test details::tests::tab_content_visible_headless_both_variants ... ok
-test details::tests::world_settings_visible_headless ... ok
+test details::tests::world_settings_visible_headless ... FAILED
 test editor::ai_debug_overlay::tests::ai_debug_overlay_draws_agent_path_status_and_queue ... ok
 test editor::ai_debug_overlay::tests::ai_debug_overlay_keeps_visible_path_prefix ... ok
 test editor::ai_debug_overlay::tests::ai_debug_overlay_reports_failed_move_to ... ok
 test editor::ai_debug_overlay::tests::ai_debug_overlay_toggle_disables_all_shapes ... ok
 test editor::ai_debug_overlay::tests::ai_debug_stuck_agent_is_amber_before_watchdog_reset ... ok
+test editor::behavior_debug_overlay::tests::overlay_draws_behavior_world_line ... FAILED
 test editor::brush::tests::blend_modes ... ok
 test editor::brush::tests::brush_panel_presets_follow_project_palette_headless ... ok
 test editor::brush::tests::push_paint_stroke_merges_gesture ... ok
@@ -1845,6 +2040,7 @@ test editor::collider_gizmo::tests::form_of_selected_body ... ok
 test editor::collider_gizmo::tests::handle_hit_picks_nearest_in_threshold ... ok
 test editor::collider_gizmo::tests::mesh_wire_dedups_edges_and_applies_transform ... ok
 test editor::collider_gizmo::tests::polylines_cover_primitive_shapes ... ok
+test editor::dithering_window::tests::dithering_window_visible_headless ... ok
 test editor::frame::tests::box_select_rect_normalizes_both_axes ... ok
 test editor::frame::tests::closed_window_stops_gating ... ok
 test editor::frame::tests::gizmo_hover_gate_skips_own_trap ... ok
@@ -1902,6 +2098,8 @@ test editor::inspector::tests::nla_section_guard::nla_section_visible_headless_b
 test editor::inspector::tests::particles_section_guard::particle_params_edit_preserves_local_and_supports_undo ... ok
 test editor::inspector::tests::particles_section_guard::particles_fields_visible_headless_both_variants ... ok
 test editor::inspector::tests::sg22h_live_params::live_params_prefer_open_panel_copy ... ok
+test editor::inspector::vehicle::tests::vehicle_inspector_controls_visible_in_dock_and_window ... ok
+test editor::inspector::vehicle::tests::wheel_geometry_follows_dimensions_and_individual_mounts ... ok
 test editor::navmesh_overlay::tests::navmesh_color_controls_base_hue_and_opacity ... ok
 test editor::navmesh_overlay::tests::navmesh_overlay_clips_face_at_camera_near_plane ... ok
 test editor::navmesh_overlay::tests::navmesh_overlay_draws_off_mesh_link_direction ... ok
@@ -1948,6 +2146,7 @@ test editor::scenes::tests::spawned_ids_register_in_active_scene ... ok
 test editor::session::tests::surface_flash_intensity_curve ... ok
 test editor::session::tests::surface_flash_verts_follow_surface_range ... ok
 test editor::settings_window::tests::audio_output_section_visible_headless ... ok
+test editor::settings_window::tests::behavior_runtime_section_visible_headless ... ok
 test editor::settings_window::tests::close_button_clears_flag ... ok
 test editor::settings_window::tests::exclusive_mode_shows_video_mode_editor ... ok
 test editor::settings_window::tests::hotkeys_filter_narrows_list ... ok
@@ -2045,6 +2244,9 @@ test editor::tests::ui_frame_is_send ... ok
 test editor::tests::ui_settings_snapshot_and_apply ... ok
 test editor::tests::view_aligned_axis_hidden_until_dragged ... ok
 test editor::tests::world_transform_batch_matches_single ... ok
+test editor::undo::dithering_undo_tests::dithering_undo_is_independent_of_shadow_undo ... ok
+test editor::vehicle_debug_overlay::tests::empty_world_overlay_does_not_paint_debug ... ok
+test editor::vehicle_debug_overlay::tests::overlay_diagnoses_ground_loss_and_sliding ... ok
 test editor::widgets::tests::pin_clicks_only_inside_its_window_headless ... ok
 test editor::windows::tests::docked_browser_height_survives_session_restart ... ok
 test editor::windows::tests::docked_panel_height_survives_small_screen ... ok
@@ -2173,6 +2375,7 @@ test input::tests::pad_binding_strings ... ok
 test input::tests::release_all_then_reset_restores_edge ... ok
 test input::tests::unknown_names_are_quiet ... ok
 test input_map::tests::default_map_matches_legacy_actions ... ok
+test input_map::tests::default_vehicle_steering_uses_same_keyboard_and_analog_axis ... ok
 test input_map::tests::geim_round_trip ... ok
 test input_map::tests::manager_axis_plus_minus ... ok
 test input_map::tests::manager_edges_and_axes ... ok
@@ -2184,6 +2387,7 @@ test input_map::tests::manager_pad_trigger_threshold ... ok
 test input_map::tests::manager_release_and_rebuild ... ok
 test input_map::tests::manager_repeat_press_no_edge ... ok
 test input_map::tests::manager_wheel_pulse ... ok
+test input_map::tests::vehicle_axes_preserve_raw_values_for_controller_deadzone ... ok
 test input_overrides::tests::apply_layering ... ok
 test input_overrides::tests::apply_scoped_and_tolerant ... ok
 test input_overrides::tests::axis_side_partial ... ok
@@ -2456,7 +2660,7 @@ test scene::tests::camera_patch_set_fov_and_pos ... ok
 test scene::tests::camera_round_trips_through_ges ... ok
 test scene::tests::cascade_size_snaps_to_nearest_power_of_two ... ok
 test scene::tests::cast_shadows_round_trip_and_patch ... ok
-test scene::tests::custom_lambert_asset_matches_preset ... FAILED
+test scene::tests::custom_lambert_asset_matches_preset ... ok
 test scene::tests::custom_params_round_trip_and_skip ... ok
 test scene::tests::decal_parenting_round_trips_through_ges ... ok
 test scene::tests::decal_rotation_round_trips_through_ges ... ok
@@ -2515,6 +2719,7 @@ test scene::tests::script_params_round_trip_and_patch ... ok
 test scene::tests::shader_ref_round_trip ... ok
 test scene::tests::shadows_round_trip ... ok
 test scene::tests::shadows_validation_clamps_garbage ... ok
+test scene::tests::skeleton_rig_limits_and_ik_scene_round_trip ... ok
 test scene::tests::sky_round_trip_and_skip ... ok
 test scene::tests::splits_absolute_across_scenes ... ok
 test scene::tests::spot_light_round_trip_and_patch ... ok
@@ -2528,6 +2733,7 @@ test scene::tests::tilted_object_round_trips_through_ges ... ok
 test scene::tests::to_ges_all_kinds_golden ... ok
 test scene::tests::trap_strings_survive_round_trip ... ok
 test scene::tests::validate_enforces_render_caps ... ok
+test scene::tests::vehicle_road_grip_round_trips_scene_physics ... ok
 test scene::tests::world_to_scene_round_trip ... ok
 test scene::ui_doc_tests::ges_surface_sound_round_trip_and_legacy ... ok
 test scene::ui_doc_tests::object_canvas_round_trip ... ok
@@ -2614,7 +2820,7 @@ test sg_blackboard::tests::sg27d_options_edit_syncs_enum_switch_nodes ... ok
 test sg_blackboard::tests::types_match_groups ... ok
 test sg_details::tests::class_change_output_removal_uses_snarl_slots ... ok
 test sg_details::tests::custom_remove_output_rewires_tail ... ok
-test sg_details::tests::details_ui_renders_graph_and_selected_node ... FAILED
+test sg_details::tests::details_ui_renders_graph_and_selected_node ... ok
 test sg_details::tests::format_has_wgsl_decimal_point ... ok
 test sg_details::tests::parse_literals ... ok
 test sg_details::tests::repeat_details_use_canvas_port_labels ... ok
@@ -2632,6 +2838,7 @@ test sg_node_preview::tests::preview_default_textures_only ... ok
 test sg_node_preview::tests::select_and_swizzle ... ok
 test sg_node_preview::tests::uv_add_constant_gradient ... ok
 test sg_node_preview::tests::vec_default_and_param_lookup ... ok
+test sg_palette::dither_coverage_palette_is_post_only ... ok
 test sg_palette::tests::favorite_kinds_filters_stale_and_keeps_order ... ok
 test sg_palette::tests::fn_entries_from_loaded_function ... ok
 test sg_palette::tests::function_library_palette_groups_and_signature ... ok
@@ -2715,6 +2922,9 @@ test shader_graph_panel::tests::texture_param_window_does_not_grow ... ok
 test shader_graph_panel::tests::unity_style_click_selection_in_snarl ... ok
 test shader_graph_panel::tests::water_example_window_does_not_grow ... ok
 test shader_graph_panel::tests::window_does_not_grow_right_across_frames ... ok
+test skeleton_editor::tests::chain_for_tip_requires_two_direct_ancestors ... ok
+test skeleton_editor::tests::cleared_morph_preview_restores_actor_weights ... ok
+test skeleton_editor::tests::curve_graph_edits_xyz_components_and_keeps_quaternions_normalized ... ok
 test sky_env::tests::decodes_blau_river ... ok
 test sky_env::tests::decodes_hdr_and_dispatches_by_ext ... ok
 test speedtree::tests::foreign_xml_errors ... ok
@@ -2746,7 +2956,7 @@ test ui_panel::expansion_tests::close_guard_covers_stash_and_has_all_choices ...
 test ui_panel::expansion_tests::dirty_external_conflict_never_overwrites_local_document ... ok
 test ui_panel::expansion_tests::discarded_active_tab_cannot_return_through_stash ... ok
 test ui_panel::expansion_tests::edit_mode_canvas_click_does_not_mutate_widget ... ok
-test ui_panel::expansion_tests::expanded_sections_visible_at_default_size_both_variants ... ok
+test ui_panel::expansion_tests::expanded_sections_visible_at_default_size_both_variants ... FAILED
 test ui_panel::expansion_tests::missing_assets_are_visible_in_issue_list ... ok
 test ui_panel::expansion_tests::multi_edit_patches_only_changed_fields ... ok
 test ui_panel::expansion_tests::palette_and_track_candidates_cover_runtime_properties ... ok
@@ -2757,11 +2967,18 @@ test ui_panel::expansion_tests::selected_roots_exclude_any_selected_ancestor ...
 test ui_panel::expansion_tests::texture_edit_refreshes_designer_atlas ... ok
 test ui_panel::expansion_tests::undo_groups_merge_only_continuous_edit ... ok
 test ui_panel::expansion_tests::undo_text_is_compared_with_saved_baseline ... ok
+test ui_panel::style_authoring_tests::canvas_drop_uses_parent_local_offsets_and_attaches_one_style ... ok
+test ui_panel::style_authoring_tests::palette_parent_skips_selected_non_container_and_finds_canvas ... ok
+test ui_panel::style_authoring_tests::snap_uses_design_pixels_and_can_be_disabled ... ok
+test ui_panel::style_editor::tests::extracted_color_has_typed_token_and_generated_name ... ok
+test ui_panel::style_editor::tests::sheet_edit_undo_snapshot_and_dirty_baseline ... ok
+test ui_panel::style_editor::tests::style_asset_path_does_not_escape_project_root ... ok
+test ui_panel::style_editor::tests::style_rule_picker_excludes_user_input_values ... ok
 test ui_panel::tests::handle_hit_zones ... ok
 test ui_panel::tests::resize_offsets_edges_and_clamps ... ok
 test ui_panel::tests::ui_panel_fragment_editor_visible_both_variants ... ok
 test ui_panel::tests::ui_panel_inspector_component_fields_visible ... ok
-test ui_panel::tests::ui_panel_palette_visible_both_variants ... ok
+test ui_panel::tests::ui_panel_palette_visible_both_variants ... FAILED
 test ui_panel::tests::ui_panel_panel_corner_radius_visible_both_variants ... ok
 test ui_panel::tests::ui_panel_tabs_visible_both_variants ... ok
 test ui_panel::tests::ui_panel_text_tracking_glow_visible_both_variants ... ok
@@ -2769,6 +2986,7 @@ test ui_panel::tests::ui_panel_timeline_visible_both_variants ... ok
 test ui_panel::tests::ui_panel_visible_headless_both_variants ... ok
 test ui_panel::tests::ui_panel_wave1_widget_editors_visible ... ok
 test ui_panel::tests::ui_panel_wave3_sections_visible ... ok
+test watcher::tests::gstyle_asset_changes_are_reimported ... ok
 test watcher::tests::map_event_filters_noise ... ok
 test watcher::tests::merge_collapses_batch ... ok
 test waveform::tests::envelope_minmax_symmetric_and_multichannel ... ok
@@ -2783,12 +3001,17 @@ test world::anim::tests::anim_curves_bus_carries_clip_curve ... ok
 test world::anim::tests::anim_seek_sets_active_time ... ok
 test world::anim::tests::assign_skeleton_rejects_foreign_layout ... ok
 test world::anim::tests::assigned_skeleton_persists_to_scene ... ok
+test world::anim::tests::authored_morph_keys_replace_at_same_time ... ok
 test world::anim::tests::clip_lifecycle_insert_rename_remove ... ok
 test world::anim::tests::key_pose_at_writes_and_replaces_keys ... ok
 test world::anim::tests::pick_skeleton_layout_contract ... ok
 test world::anim::tests::play_by_tag_resolves_name_and_tag ... ok
+test world::anim::tests::pose_preview_changes_extracted_local_pose_without_altering_clip ... ok
+test world::anim::tests::retarget_clips_to_instance_updates_target_library_without_touching_source ... ok
 test world::anim::tests::save_clip_gean_rejects_procedural_mesh ... ok
+test world::anim::tests::skeleton_author_keys_local_trs_and_rest_relative_limits ... ok
 test world::anim::tests::skeleton_override_drives_extract_palette ... ok
+test world::anim::tests::skeleton_rig_undo_redo_is_keyed_by_entity_identity ... ok
 test world::anim::tests::start_layers_roundtrip_snapshot_to_apply ... ok
 test world::assets::ensure_file_mesh_loads_for_spawn ... ok
 test world::assets::lod_tests::lod_group_assembly ... ok
@@ -2805,7 +3028,11 @@ test world::curves::tests::migration_drops_trivial_gradient ... ok
 test world::curves::tests::migration_writes_assets_and_is_idempotent ... ok
 test world::curves::tests::scalar_asset_eval_resolves_and_falls_back ... ok
 test world::curves::tests::scene_curve_assets_load_without_inspector ... ok
-test world::extract::decal_override_tests::decal_overrides_extract_independent_material_pages ... ok
+test world::entities::animator_lifecycle_tests::changing_mesh_rebinds_and_removes_incompatible_animator ... ok
+test world::entities::animator_lifecycle_tests::deleted_object_undo_restores_animator_runtime_state ... ok
+test world::entities::animator_lifecycle_tests::inserting_before_skinned_object_shifts_animator_and_duplicate_is_independent ... ok
+test world::entities::animator_lifecycle_tests::runtime_removal_does_not_accumulate_undo_animators ... ok
+test world::extract::decal_override_tests::decal_overrides_extract_independent_material_pages ... FAILED
 test world::extract::tests::hidden_particle_system_keeps_records_but_is_not_visible ... ok
 test world::extract::tests::parallel_scatter_models_match_serial_order_and_values ... ok
 test world::extract::tests::scatter_chunk_visibility_preserves_original_point_indices ... ok
@@ -2919,8 +3146,12 @@ test world::ragdoll::tests::deactivate_freezes_bodies ... ok
 test world::ragdoll::tests::humantest_skeleton_builds_ragdoll ... ok
 test world::ragdoll::tests::limits_for_bone_categories ... ok
 test world::ragdoll::tests::match_pose_teleports_bodies_to_anim ... ok
+test world::ragdoll::tests::partial_ragdoll_controls_bone_weights_and_root_motion_independently ... ok
+test world::ragdoll::tests::per_joint_blending_leaves_uncontrolled_bones_animated ... ok
 test world::ragdoll::tests::play_builds_and_activates_ragdoll ... ok
+test world::ragdoll::tests::recovery_envelope_monotonically_releases_pose ... ok
 test world::ragdoll::tests::transfer_impulse_gives_bone_velocities ... ok
+test world::ragdoll::tests::world_partial_ragdoll_api_controls_named_subtrees ... ok
 test world::save_data::tests::apply_during_play_keeps_playing ... ok
 test world::save_data::tests::future_version_rejected ... ok
 test world::save_data::tests::load_play_scene_swaps_content_in_play_and_stop_restores ... ok
@@ -3022,6 +3253,7 @@ test world::tests::cycle_safe_visibility_and_descendants_walks ... ok
 test world::tests::decal_matrices_are_invertible ... ok
 test world::tests::delete_instances_rebalances_animator_slots ... ok
 test world::tests::demo_particle_assets_are_valid ... ok
+test world::tests::directional_gi_render_prefs_round_trip_and_validation ... ok
 test world::tests::dynamic_with_fixed_graph_uses_physics_render_history ... ok
 test world::tests::editor_camera_prefs_round_trip ... ok
 test world::tests::editor_clip_drives_view_params ... ok
@@ -3051,7 +3283,7 @@ test world::tests::fresh_world_busts_render_history ... ok
 test world::tests::gameplay_camera_cut_and_timeline_ownership ... ok
 test world::tests::gameplay_control_gates_clear_input_and_reset_on_play ... ok
 test world::tests::gameplay_prefab_creates_root_and_body ... ok
-test world::tests::gi_mode_cycles_through_four_states ... ok
+test world::tests::gi_mode_cycles_through_five_states ... ok
 test world::tests::gi_mode_parses_env_keys ... ok
 test world::tests::grass_field_expands_to_blade_instances ... ok
 test world::tests::grass_wind_graph_generates_valid_vertex_stage ... ok
@@ -3070,8 +3302,8 @@ test world::tests::load_missing_material_asset_sets_sentinel ... ok
 test world::tests::load_missing_shader_sets_sentinel ... ok
 test world::tests::load_shader_graph_ensures_node_textures ... ok
 test world::tests::load_shader_graph_ensures_param_default_textures ... ok
-test world::tests::nav_ready_survives_frames_until_consumed ... ok
-test world::tests::nav_request_budget_is_fifo_and_bounded ... ok
+test world::tests::nav_ready_survives_frames_until_consumed ... FAILED
+test world::tests::nav_request_budget_is_fifo_and_bounded ... FAILED
 test world::tests::orthographic_camera_projection_and_picking ... ok
 test world::tests::particle_material_resolves_graph_and_overrides_in_extract ... ok
 test world::tests::pause_freezes_simulation ... ok
@@ -3133,80 +3365,549 @@ test world::tests::ui_host_set_get_property ... ok
 test world::tests::update_survives_minimal_scene ... ok
 test world::tests::view_through_camera_and_reset_flag ... ok
 test world::ui::tests::collects_every_font_component_once_and_skips_empty_keys ... ok
+test world::vehicle_visual_interpolation_tests::non_uniform_chassis_scale_does_not_displace_wheel_contact ... ok
+test world::vehicle_visual_interpolation_tests::wheel_center_and_rotation_interpolate_between_fixed_ticks ... ok
 
 failures:
 
----- scene::tests::custom_lambert_asset_matches_preset stdout ----
+---- behavior_panel::tests::arrange_quality_baseline_fps_controller stdout ----
+fps_controller.geb arrange: crossings=24 dy=17275
 
-thread 'scene::tests::custom_lambert_asset_matches_preset' (6432) panicked at crates\graphon_app\src\scene.rs:2937:9:
-assertion `left == right` failed: assets/shader_graphs/custom_lambert.gsg разошёлся с пресетом new_custom_lighting
-  left: "version: 3\nkind: surface\nname: custom_lambert\nparams:\n- name: Tint\n  default:\n  - 1.0\n  - 1.0\n  - 1.0\n  - 1.0\n- name: roughness\n  default: 0.9\n  range:\n  - 0.0\n  - 1.0\nnodes:\n- id: 1\n  pos:\n  - 2260.0\n  - 160.0\n  kind: surface-output\n  defaults:\n    custom_lighting: '2.0'\n- id: 2\n  pos:\n  - 20.0\n  - 40.0\n  kind: sample-texture\n- id: 3\n  pos:\n  - 20.0\n  - 160.0\n  kind: param-color\n  name: Tint\n- id: 4\n  pos:\n  - 190.0\n  - 100.0\n  kind: multiply\n- id: 5\n  pos:\n  - 20.0\n  - 300.0\n  kind: normal\n- id: 6\n  pos:\n  - 20.0\n  - 400.0\n  kind: sun-direction\n- id: 7\n  pos:\n  - 360.0\n  - 340.0\n  kind: dot\n- id: 8\n  pos:\n  - 480.0\n  - 340.0\n  kind: saturate\n- id: 9\n  pos:\n  - 20.0\n  - 500.0\n  kind: shadow-atten\n- id: 10\n  pos:\n  - 620.0\n  - 400.0\n  kind: multiply\n- id: 11\n  pos:\n  - 620.0\n  - 520.0\n  kind: sun-color\n- id: 12\n  pos:\n  - 770.0\n  - 450.0\n  kind: multiply\n- id: 13\n  pos:\n  - 20.0\n  - 620.0\n  kind: ambient-sky\n- id: 14\n  pos:\n  - 20.0\n  - 720.0\n  kind: constant-scalar\n  value: 0.35\n- id: 15\n  pos:\n  - 190.0\n  - 660.0\n  kind: multiply\n- id: 16\n  pos:\n  - 930.0\n  - 500.0\n  kind: add\n- id: 17\n  pos:\n  - 20.0\n  - 860.0\n  kind: num-point-lights\n- id: 18\n  pos:\n  - 1090.0\n  - 780.0\n  kind: repeat-input\n  zone: 18\n- id: 19\n  pos:\n  - 900.0\n  - 920.0\n  kind: constant-color\n  value:\n  - 0.0\n  - 0.0\n  - 0.0\n- id: 20\n  pos:\n  - 1260.0\n  - 920.0\n  kind: point-light-by-index\n- id: 21\n  pos:\n  - 900.0\n  - 1060.0\n  kind: world-pos\n- id: 22\n  pos:\n  - 1430.0\n  - 960.0\n  kind: subtract\n- id: 23\n  pos:\n  - 1570.0\n  - 960.0\n  kind: normalize\n- id: 24\n  pos:\n  - 1700.0\n  - 900.0\n  kind: dot\n- id: 25\n  pos:\n  - 1820.0\n  - 900.0\n  kind: saturate\n- id: 26\n  pos:\n  - 1570.0\n  - 1120.0\n  kind: dot\n- id: 27\n  pos:\n  - 1700.0\n  - 1240.0\n  kind: multiply\n- id: 28\n  pos:\n  - 1840.0\n  - 1120.0\n  kind: divide\n- id: 29\n  pos:\n  - 1970.0\n  - 1120.0\n  kind: one-minus\n- id: 30\n  pos:\n  - 2090.0\n  - 1120.0\n  kind: saturate\n- id: 31\n  pos:\n  - 2220.0\n  - 960.0\n  kind: multiply\n- id: 32\n  pos:\n  - 2360.0\n  - 880.0\n  kind: multiply\n- id: 33\n  pos:\n  - 1250.0\n  - 560.0\n  kind: add\n- id: 34\n  pos:\n  - 1420.0\n  - 220.0\n  kind: multiply\n- id: 35\n  pos:\n  - 1420.0\n  - 340.0\n  kind: constant-scalar\n  value: 0.35\n- id: 36\n  pos:\n  - 1590.0\n  - 270.0\n  kind: multiply\n- id: 37\n  pos:\n  - 1430.0\n  - 840.0\n  kind: normal\n- id: 38\n  pos:\n  - 1740.0\n  - 1360.0\n  kind: spot-atten\n- id: 39\n  pos:\n  - 1740.0\n  - 1500.0\n  kind: point-shadow-atten\n- id: 40\n  pos:\n  - 2080.0\n  - 1240.0\n  kind: multiply\n- id: 41\n  pos:\n  - 2220.0\n  - 1100.0\n  kind: multiply\n- id: 42\n  pos:\n  - 1997.8025\n  - 103.234116\n  kind: param-scalar\n  name: roughness\n- id: 43\n  pos:\n  - 1410.0\n  - 780.0\n  kind: repeat-output\n  zone: 18\n- id: 44\n  pos:\n  - 1250.0\n  - 780.0\n  kind: add\nedges:\n- from_node: 4\n  from_port: 0\n  to_node: 1\n  to_port: 0\n- from_node: 42\n  from_port: 0\n  to_node: 1\n  to_port: 1\n- from_node: 36\n  from_port: 0\n  to_node: 1\n  to_port: 3\n- from_node: 2\n  from_port: 0\n  to_node: 4\n  to_port: 0\n- from_node: 3\n  from_port: 0\n  to_node: 4\n  to_port: 1\n- from_node: 5\n  from_port: 0\n  to_node: 7\n  to_port: 0\n- from_node: 6\n  from_port: 0\n  to_node: 7\n  to_port: 1\n- from_node: 7\n  from_port: 0\n  to_node: 8\n  to_port: 0\n- from_node: 8\n  from_port: 0\n  to_node: 10\n  to_port: 0\n- from_node: 9\n  from_port: 0\n  to_node: 10\n  to_port: 1\n- from_node: 10\n  from_port: 0\n  to_node: 12\n  to_port: 0\n- from_node: 11\n  from_port: 0\n  to_node: 12\n  to_port: 1\n- from_node: 13\n  from_port: 0\n  to_node: 15\n  to_port: 0\n- from_node: 14\n  from_port: 0\n  to_node: 15\n  to_port: 1\n- from_node: 12\n  from_port: 0\n  to_node: 16\n  to_port: 0\n- from_node: 15\n  from_port: 0\n  to_node: 16\n  to_port: 1\n- from_node: 17\n  from_port: 0\n  to_node: 18\n  to_port: 0\n- from_node: 19\n  from_port: 0\n  to_node: 18\n  to_port: 1\n- from_node: 18\n  from_port: 0\n  to_node: 20\n  to_port: 0\n- from_node: 20\n  from_port: 0\n  to_node: 22\n  to_port: 0\n- from_node: 21\n  from_port: 0\n  to_node: 22\n  to_port: 1\n- from_node: 22\n  from_port: 0\n  to_node: 23\n  to_port: 0\n- from_node: 37\n  from_port: 0\n  to_node: 24\n  to_port: 0\n- from_node: 23\n  from_port: 0\n  to_node: 24\n  to_port: 1\n- from_node: 24\n  from_port: 0\n  to_node: 25\n  to_port: 0\n- from_node: 22\n  from_port: 0\n  to_node: 26\n  to_port: 0\n- from_node: 22\n  from_port: 0\n  to_node: 26\n  to_port: 1\n- from_node: 20\n  from_port: 1\n  to_node: 27\n  to_port: 0\n- from_node: 20\n  from_port: 1\n  to_node: 27\n  to_port: 1\n- from_node: 26\n  from_port: 0\n  to_node: 28\n  to_port: 0\n- from_node: 27\n  from_port: 0\n  to_node: 28\n  to_port: 1\n- from_node: 28\n  from_port: 0\n  to_node: 29\n  to_port: 0\n- from_node: 29\n  from_port: 0\n  to_node: 30\n  to_port: 0\n- from_node: 25\n  from_port: 0\n  to_node: 31\n  to_port: 0\n- from_node: 30\n  from_port: 0\n  to_node: 31\n  to_port: 1\n- from_node: 41\n  from_port: 0\n  to_node: 32\n  to_port: 0\n- from_node: 20\n  from_port: 2\n  to_node: 32\n  to_port: 1\n- from_node: 16\n  from_port: 0\n  to_node: 33\n  to_port: 0\n- from_node: 43\n  from_port: 0\n  to_node: 33\n  to_port: 1\n- from_node: 4\n  from_port: 0\n  to_node: 34\n  to_port: 0\n- from_node: 33\n  from_port: 0\n  to_node: 34\n  to_port: 1\n- from_node: 34\n  from_port: 0\n  to_node: 36\n  to_port: 0\n- from_node: 35\n  from_port: 0\n  to_node: 36\n  to_port: 1\n- from_node: 18\n  from_port: 0\n  to_node: 38\n  to_port: 0\n- from_node: 23\n  from_port: 0\n  to_node: 38\n  to_port: 1\n- from_node: 18\n  from_port: 0\n  to_node: 39\n  to_port: 0\n- from_node: 21\n  from_port: 0\n  to_node: 39\n  to_port: 1\n- from_node: 37\n  from_port: 0\n  to_node: 39\n  to_port: 2\n- from_node: 31\n  from_port: 0\n  to_node: 40\n  to_port: 0\n- from_node: 38\n  from_port: 0\n  to_node: 40\n  to_port: 1\n- from_node: 40\n  from_port: 0\n  to_node: 41\n  to_port: 0\n- from_node: 39\n  from_port: 0\n  to_node: 41\n  to_port: 1\n- from_node: 44\n  from_port: 0\n  to_node: 43\n  to_port: 0\n- from_node: 18\n  from_port: 1\n  to_node: 44\n  to_port: 0\n- from_node: 32\n  from_port: 0\n  to_node: 44\n  to_port: 1\n"
- right: "version: 3\nkind: surface\nname: custom_lambert\nparams:\n- name: Tint\n  default:\n  - 1.0\n  - 1.0\n  - 1.0\n  - 1.0\n- name: roughness\n  default: 0.9\n  range:\n  - 0.0\n  - 1.0\nnodes:\n- id: 1\n  pos:\n  - 2260.0\n  - 160.0\n  kind: surface-output\n  defaults:\n    custom_lighting: '2.0'\n    emissive: vec3f(0.0)\n- id: 2\n  pos:\n  - 20.0\n  - 40.0\n  kind: sample-texture\n- id: 3\n  pos:\n  - 20.0\n  - 160.0\n  kind: param-color\n  name: Tint\n- id: 4\n  pos:\n  - 190.0\n  - 100.0\n  kind: multiply\n- id: 5\n  pos:\n  - 20.0\n  - 300.0\n  kind: normal\n- id: 6\n  pos:\n  - 20.0\n  - 400.0\n  kind: sun-direction\n- id: 7\n  pos:\n  - 360.0\n  - 340.0\n  kind: dot\n- id: 8\n  pos:\n  - 480.0\n  - 340.0\n  kind: saturate\n- id: 9\n  pos:\n  - 20.0\n  - 500.0\n  kind: shadow-atten\n- id: 10\n  pos:\n  - 620.0\n  - 400.0\n  kind: multiply\n- id: 11\n  pos:\n  - 620.0\n  - 520.0\n  kind: sun-color\n- id: 12\n  pos:\n  - 770.0\n  - 450.0\n  kind: multiply\n- id: 13\n  pos:\n  - 20.0\n  - 620.0\n  kind: ambient-sky\n- id: 14\n  pos:\n  - 20.0\n  - 720.0\n  kind: constant-scalar\n  value: 0.35\n- id: 15\n  pos:\n  - 190.0\n  - 660.0\n  kind: multiply\n- id: 16\n  pos:\n  - 930.0\n  - 500.0\n  kind: add\n- id: 17\n  pos:\n  - 20.0\n  - 860.0\n  kind: num-point-lights\n- id: 18\n  pos:\n  - 1090.0\n  - 780.0\n  kind: repeat-input\n  zone: 18\n- id: 19\n  pos:\n  - 900.0\n  - 920.0\n  kind: constant-color\n  value:\n  - 0.0\n  - 0.0\n  - 0.0\n- id: 20\n  pos:\n  - 1260.0\n  - 920.0\n  kind: point-light-by-index\n- id: 21\n  pos:\n  - 900.0\n  - 1060.0\n  kind: world-pos\n- id: 22\n  pos:\n  - 1430.0\n  - 960.0\n  kind: subtract\n- id: 23\n  pos:\n  - 1570.0\n  - 960.0\n  kind: normalize\n- id: 24\n  pos:\n  - 1700.0\n  - 900.0\n  kind: dot\n- id: 25\n  pos:\n  - 1820.0\n  - 900.0\n  kind: saturate\n- id: 26\n  pos:\n  - 1570.0\n  - 1120.0\n  kind: dot\n- id: 27\n  pos:\n  - 1700.0\n  - 1240.0\n  kind: multiply\n- id: 28\n  pos:\n  - 1840.0\n  - 1120.0\n  kind: divide\n- id: 29\n  pos:\n  - 1970.0\n  - 1120.0\n  kind: one-minus\n- id: 30\n  pos:\n  - 2090.0\n  - 1120.0\n  kind: saturate\n- id: 31\n  pos:\n  - 2220.0\n  - 960.0\n  kind: multiply\n- id: 32\n  pos:\n  - 2360.0\n  - 880.0\n  kind: multiply\n- id: 33\n  pos:\n  - 1250.0\n  - 560.0\n  kind: add\n- id: 34\n  pos:\n  - 1420.0\n  - 220.0\n  kind: multiply\n- id: 35\n  pos:\n  - 1420.0\n  - 340.0\n  kind: constant-scalar\n  value: 0.35\n- id: 36\n  pos:\n  - 1590.0\n  - 270.0\n  kind: multiply\n- id: 37\n  pos:\n  - 1430.0\n  - 840.0\n  kind: normal\n- id: 38\n  pos:\n  - 1740.0\n  - 1360.0\n  kind: spot-atten\n- id: 39\n  pos:\n  - 1740.0\n  - 1500.0\n  kind: point-shadow-atten\n- id: 40\n  pos:\n  - 2080.0\n  - 1240.0\n  kind: multiply\n- id: 41\n  pos:\n  - 2220.0\n  - 1100.0\n  kind: multiply\n- id: 42\n  pos:\n  - 1997.8025\n  - 103.234116\n  kind: param-scalar\n  name: roughness\n- id: 43\n  pos:\n  - 1410.0\n  - 780.0\n  kind: repeat-output\n  zone: 18\n- id: 44\n  pos:\n  - 1250.0\n  - 780.0\n  kind: add\nedges:\n- from_node: 4\n  from_port: 0\n  to_node: 1\n  to_port: 0\n- from_node: 42\n  from_port: 0\n  to_node: 1\n  to_port: 1\n- from_node: 36\n  from_port: 0\n  to_node: 1\n  to_port: 12\n- from_node: 2\n  from_port: 0\n  to_node: 4\n  to_port: 0\n- from_node: 3\n  from_port: 0\n  to_node: 4\n  to_port: 1\n- from_node: 5\n  from_port: 0\n  to_node: 7\n  to_port: 0\n- from_node: 6\n  from_port: 0\n  to_node: 7\n  to_port: 1\n- from_node: 7\n  from_port: 0\n  to_node: 8\n  to_port: 0\n- from_node: 8\n  from_port: 0\n  to_node: 10\n  to_port: 0\n- from_node: 9\n  from_port: 0\n  to_node: 10\n  to_port: 1\n- from_node: 10\n  from_port: 0\n  to_node: 12\n  to_port: 0\n- from_node: 11\n  from_port: 0\n  to_node: 12\n  to_port: 1\n- from_node: 13\n  from_port: 0\n  to_node: 15\n  to_port: 0\n- from_node: 14\n  from_port: 0\n  to_node: 15\n  to_port: 1\n- from_node: 12\n  from_port: 0\n  to_node: 16\n  to_port: 0\n- from_node: 15\n  from_port: 0\n  to_node: 16\n  to_port: 1\n- from_node: 17\n  from_port: 0\n  to_node: 18\n  to_port: 0\n- from_node: 19\n  from_port: 0\n  to_node: 18\n  to_port: 1\n- from_node: 18\n  from_port: 0\n  to_node: 20\n  to_port: 0\n- from_node: 20\n  from_port: 0\n  to_node: 22\n  to_port: 0\n- from_node: 21\n  from_port: 0\n  to_node: 22\n  to_port: 1\n- from_node: 22\n  from_port: 0\n  to_node: 23\n  to_port: 0\n- from_node: 37\n  from_port: 0\n  to_node: 24\n  to_port: 0\n- from_node: 23\n  from_port: 0\n  to_node: 24\n  to_port: 1\n- from_node: 24\n  from_port: 0\n  to_node: 25\n  to_port: 0\n- from_node: 22\n  from_port: 0\n  to_node: 26\n  to_port: 0\n- from_node: 22\n  from_port: 0\n  to_node: 26\n  to_port: 1\n- from_node: 20\n  from_port: 1\n  to_node: 27\n  to_port: 0\n- from_node: 20\n  from_port: 1\n  to_node: 27\n  to_port: 1\n- from_node: 26\n  from_port: 0\n  to_node: 28\n  to_port: 0\n- from_node: 27\n  from_port: 0\n  to_node: 28\n  to_port: 1\n- from_node: 28\n  from_port: 0\n  to_node: 29\n  to_port: 0\n- from_node: 29\n  from_port: 0\n  to_node: 30\n  to_port: 0\n- from_node: 25\n  from_port: 0\n  to_node: 31\n  to_port: 0\n- from_node: 30\n  from_port: 0\n  to_node: 31\n  to_port: 1\n- from_node: 41\n  from_port: 0\n  to_node: 32\n  to_port: 0\n- from_node: 20\n  from_port: 2\n  to_node: 32\n  to_port: 1\n- from_node: 16\n  from_port: 0\n  to_node: 33\n  to_port: 0\n- from_node: 43\n  from_port: 0\n  to_node: 33\n  to_port: 1\n- from_node: 4\n  from_port: 0\n  to_node: 34\n  to_port: 0\n- from_node: 33\n  from_port: 0\n  to_node: 34\n  to_port: 1\n- from_node: 34\n  from_port: 0\n  to_node: 36\n  to_port: 0\n- from_node: 35\n  from_port: 0\n  to_node: 36\n  to_port: 1\n- from_node: 18\n  from_port: 0\n  to_node: 38\n  to_port: 0\n- from_node: 23\n  from_port: 0\n  to_node: 38\n  to_port: 1\n- from_node: 18\n  from_port: 0\n  to_node: 39\n  to_port: 0\n- from_node: 21\n  from_port: 0\n  to_node: 39\n  to_port: 1\n- from_node: 37\n  from_port: 0\n  to_node: 39\n  to_port: 2\n- from_node: 31\n  from_port: 0\n  to_node: 40\n  to_port: 0\n- from_node: 38\n  from_port: 0\n  to_node: 40\n  to_port: 1\n- from_node: 40\n  from_port: 0\n  to_node: 41\n  to_port: 0\n- from_node: 39\n  from_port: 0\n  to_node: 41\n  to_port: 1\n- from_node: 44\n  from_port: 0\n  to_node: 43\n  to_port: 0\n- from_node: 18\n  from_port: 1\n  to_node: 44\n  to_port: 0\n- from_node: 32\n  from_port: 0\n  to_node: 44\n  to_port: 1\n"
-note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+thread 'behavior_panel::tests::arrange_quality_baseline_fps_controller' (4700) panicked at crates\graphon_app\src\behavior_panel.rs:2271:9:
+пересечений 24 > базлайна 22 (регресс раскладки)
 
----- sg_details::tests::details_ui_renders_graph_and_selected_node stdout ----
+---- details::tests::world_settings_visible_headless stdout ----
+мир: [
+    (
+        "Параметры",
+        [
+            16.0,
+            11.5,
+        ],
+    ),
+    (
+        "Тип",
+        [
+            56.0,
+            41.5,
+        ],
+    ),
+    (
+        "Мир",
+        [
+            85.375,
+            41.5,
+        ],
+    ),
+    (
+        "ID",
+        [
+            56.0,
+            62.5,
+        ],
+    ),
+    (
+        "0",
+        [
+            76.34375,
+            62.5,
+        ],
+    ),
+    (
+        "Освещение",
+        [
+            74.0,
+            87.5,
+        ],
+    ),
+    (
+        "Азимут°",
+        [
+            74.0,
+            108.5,
+        ],
+    ),
+    (
+        "145.072",
+        [
+            133.78125,
+            108.5,
+        ],
+    ),
+    (
+        "Высота°",
+        [
+            74.0,
+            129.5,
+        ],
+    ),
+    (
+        "29.146",
+        [
+            133.65625,
+            129.5,
+        ],
+    ),
+    (
+        "Интенсивность",
+        [
+            74.0,
+            150.5,
+        ],
+    ),
+    (
+        "8.0",
+        [
+            184.53125,
+            150.5,
+        ],
+    ),
+    (
+        "Размер источника",
+        [
+            74.0,
+            171.5,
+        ],
+    ),
+    (
+        "0.140",
+        [
+            195.65625,
+            171.5,
+        ],
+    ),
+    (
+        "Цвет",
+        [
+            74.0,
+            192.5,
+        ],
+    ),
+    (
+        "Небо",
+        [
+            74.0,
+            213.5,
+        ],
+    ),
+    (
+        "Источник:",
+        [
+            74.0,
+            234.5,
+        ],
+    ),
+    (
+        "процедурное",
+        [
+            146.34375,
+            234.5,
+        ],
+    ),
+    (
+        "Градиент + диск солнца (sky_radiance).",
+        [
+            74.0,
+            254.0,
+        ],
+    ),
+    (
+        "",
+        [
+            189.40625,
+            268.5,
+        ],
+    ),
+    (
+        "1.00",
+        [
+            189.40625,
+            268.5,
+        ],
+    ),
+    (
+        "",
+        [
+            214.59375,
+            268.5,
+        ],
+    ),
+    (
+        "Яркость",
+        [
+            230.0,
+            268.5,
+        ],
+    ),
+    (
+        "Кастомные параметры",
+        [
+            74.0,
+            289.5,
+        ],
+    ),
+    (
+        "Поверхности (Surface ID)",
+        [
+            74.0,
+            309.0,
+        ],
+    ),
+    (
+        "+ параметр",
+        [
+            78.0,
+            322.0,
+        ],
+    ),
+    (
+        "Материалы (Material ID)",
+        [
+            74.0,
+            342.0,
+        ],
+    ),
+    (
+        "+ параметр",
+        [
+            78.0,
+            355.0,
+        ],
+    ),
+    (
+        "Глобальные (всем графам)",
+        [
+            74.0,
+            375.0,
+        ],
+    ),
+    (
+        "+ параметр",
+        [
+            78.0,
+            388.0,
+        ],
+    ),
+    (
+        "SSAO",
+        [
+            74.0,
+            412.5,
+        ],
+    ),
+    (
+        "Включено",
+        [
+            92.0,
+            433.5,
+        ],
+    ),
+    (
+        "Радиус, м",
+        [
+            74.0,
+            454.5,
+        ],
+    ),
+    (
+        "",
+        [
+            254.5625,
+            454.5,
+        ],
+    ),
+    (
+        "0.50",
+        [
+            254.5625,
+            454.5,
+        ],
+    ),
+    (
+        "",
+        [
+            279.75,
+            454.5,
+        ],
+    ),
+    (
+        "Интенсивность",
+        [
+            74.0,
+            475.5,
+        ],
+    ),
+    (
+        "Степень",
+        [
+            74.0,
+            496.5,
+        ],
+    ),
+    (
+        "",
+        [
+            246.59375,
+            496.5,
+        ],
+    ),
+    (
+        "2.20",
+        [
+            246.59375,
+            496.5,
+        ],
+    ),
+    (
+        "",
+        [
+            271.78125,
+            496.5,
+        ],
+    ),
+    (
+        "SAO",
+        [
+            74.0,
+            517.5,
+        ],
+    ),
+    (
+        "Включено",
+        [
+            92.0,
+            538.5,
+        ],
+    ),
+    (
+        "Радиус, м",
+        [
+            74.0,
+            559.5,
+        ],
+    ),
+    (
+        "",
+        [
+            254.5625,
+            559.5,
+        ],
+    ),
+    (
+        "0.50",
+        [
+            254.5625,
+            559.5,
+        ],
+    ),
+    (
+        "",
+        [
+            279.75,
+            559.5,
+        ],
+    ),
+    (
+        "Bias",
+        [
+            74.0,
+            580.5,
+        ],
+    ),
+    (
+        "",
+        [
+            217.4375,
+            580.5,
+        ],
+    ),
+    (
+        "0.050",
+        [
+            217.4375,
+            580.5,
+        ],
+    ),
+    (
+        "",
+        [
+            249.96875,
+            580.5,
+        ],
+    ),
+    (
+        "Интенсивность",
+        [
+            74.0,
+            601.5,
+        ],
+    ),
+    (
+        "GPU Occlusion Culling",
+        [
+            74.0,
+            622.5,
+        ],
+    ),
+    (
+        "Включено",
+        [
+            92.0,
+            643.5,
+        ],
+    ),
+    (
+        "Порог, кадров",
+        [
+            74.0,
+            664.5,
+        ],
+    ),
+    (
+        "Запас глубины",
+        [
+            74.0,
+            685.5,
+        ],
+    ),
+    (
+        "Mip-сдвиг",
+        [
+            74.0,
+            706.5,
+        ],
+    ),
+    (
+        "",
+        [
+            256.59375,
+            706.5,
+        ],
+    ),
+    (
+        "0.00",
+        [
+            256.59375,
+            706.5,
+        ],
+    ),
+    (
+        "",
+        [
+            281.78125,
+            706.5,
+        ],
+    ),
+    (
+        "Early Depth + Current Hi-Z",
+        [
+            92.0,
+            736.5,
+        ],
+    ),
+    (
+        "Лимит ячеек Hi-Z",
+        [
+            74.0,
+            757.5,
+        ],
+    ),
+    (
+        "Мин. инстансов",
+        [
+            74.0,
+            778.5,
+        ],
+    ),
+    (
+        "0",
+        [
+            192.82813,
+            778.5,
+        ],
+    ),
+    (
+        "GPU-диагностика в консоли",
+        [
+            92.0,
+            799.5,
+        ],
+    ),
+    (
+        "Two-Phase (same-frame recovery)",
+        [
+            92.0,
+            820.5,
+        ],
+    ),
+    (
+        "Legacy temporal / frustum only",
+        [
+            74.0,
+            840.0,
+        ],
+    ),
+    (
+        "Сбросить настройки",
+        [
+            78.0,
+            859.5,
+        ],
+    ),
+    (
+        "Тени",
+        [
+            74.0,
+            880.5,
+        ],
+    ),
+]
 
-thread 'sg_details::tests::details_ui_renders_graph_and_selected_node' (15908) panicked at crates\graphon_app\src\sg_details.rs:2055:9:
-секция входов: Детали
-Поверхность (выход)
-Свойства
-нет свойств
-Входы (13)
-base_color
-vec3
-object.albedo.rgb
-✎
-roughness
-f32
-object.params.x
-✎
-metallic
-f32
-object.params.y
-✎
-emissive
-vec3
-sg_albedo * object.params.z
-✎
-normal
-vec3
-0.00
-0.00
-1.00
-custom_lighting
-f32
-Стандартный свет
-alpha
-f32
-1.00
-translucency
-f32
-0.00
-subsurface_weight
-f32
-0.00
-subsurface_color
-vec3
-vec3f(1.0)
-✎
-subsurface_radius
-f32
-0.035
-thickness
-f32
-0.00
-custom_diffuse
-vec3
-vec3f(0.0)
-✎
-Сведения
+thread 'details::tests::world_settings_visible_headless' (16464) panicked at crates\graphon_app\src\details.rs:466:13:
+секция «Окклюзия» пропала: [("Параметры", [16.0, 11.5]), ("Тип", [56.0, 41.5]), ("Мир", [85.375, 41.5]), ("ID", [56.0, 62.5]), ("0", [76.34375, 62.5]), ("Освещение", [74.0, 87.5]), ("Азимут°", [74.0, 108.5]), ("145.072", [133.78125, 108.5]), ("Высота°", [74.0, 129.5]), ("29.146", [133.65625, 129.5]), ("Интенсивность", [74.0, 150.5]), ("8.0", [184.53125, 150.5]), ("Размер источника", [74.0, 171.5]), ("0.140", [195.65625, 171.5]), ("Цвет", [74.0, 192.5]), ("Небо", [74.0, 213.5]), ("Источник:", [74.0, 234.5]), ("процедурное", [146.34375, 234.5]), ("Градиент + диск солнца (sky_radiance).", [74.0, 254.0]), ("", [189.40625, 268.5]), ("1.00", [189.40625, 268.5]), ("", [214.59375, 268.5]), ("Яркость", [230.0, 268.5]), ("Кастомные параметры", [74.0, 289.5]), ("Поверхности (Surface ID)", [74.0, 309.0]), ("+ параметр", [78.0, 322.0]), ("Материалы (Material ID)", [74.0, 342.0]), ("+ параметр", [78.0, 355.0]), ("Глобальные (всем графам)", [74.0, 375.0]), ("+ параметр", [78.0, 388.0]), ("SSAO", [74.0, 412.5]), ("Включено", [92.0, 433.5]), ("Радиус, м", [74.0, 454.5]), ("", [254.5625, 454.5]), ("0.50", [254.5625, 454.5]), ("", [279.75, 454.5]), ("Интенсивность", [74.0, 475.5]), ("Степень", [74.0, 496.5]), ("", [246.59375, 496.5]), ("2.20", [246.59375, 496.5]), ("", [271.78125, 496.5]), ("SAO", [74.0, 517.5]), ("Включено", [92.0, 538.5]), ("Радиус, м", [74.0, 559.5]), ("", [254.5625, 559.5]), ("0.50", [254.5625, 559.5]), ("", [279.75, 559.5]), ("Bias", [74.0, 580.5]), ("", [217.4375, 580.5]), ("0.050", [217.4375, 580.5]), ("", [249.96875, 580.5]), ("Интенсивность", [74.0, 601.5]), ("GPU Occlusion Culling", [74.0, 622.5]), ("Включено", [92.0, 643.5]), ("Порог, кадров", [74.0, 664.5]), ("Запас глубины", [74.0, 685.5]), ("Mip-сдвиг", [74.0, 706.5]), ("", [256.59375, 706.5]), ("0.00", [256.59375, 706.5]), ("", [281.78125, 706.5]), ("Early Depth + Current Hi-Z", [92.0, 736.5]), ("Лимит ячеек Hi-Z", [74.0, 757.5]), ("Мин. инстансов", [74.0, 778.5]), ("0", [192.82813, 778.5]), ("GPU-диагностика в консоли", [92.0, 799.5]), ("Two-Phase (same-frame recovery)", [92.0, 820.5]), ("Legacy temporal / frustum only", [74.0, 840.0]), ("Сбросить настройки", [78.0, 859.5]), ("Тени", [74.0, 880.5])]
 
+---- editor::behavior_debug_overlay::tests::overlay_draws_behavior_world_line stdout ----
+
+thread 'editor::behavior_debug_overlay::tests::overlay_draws_behavior_world_line' (18196) panicked at C:\Users\Lis\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\epaint-0.36.2\src\textures.rs:337:9:
+Dropped TexturesDelta with 1 unapplied deltas. Deltas need to be handled. If you want to drop this intentionally call `clear` before dropping.
+
+---- ui_panel::expansion_tests::expanded_sections_visible_at_default_size_both_variants stdout ----
+
+thread 'ui_panel::expansion_tests::expanded_sections_visible_at_default_size_both_variants' (17896) panicked at crates\graphon_app\src\ui_panel\expansion_tests.rs:553:13:
+Проблемы не виден, docked=true: ["<новый документ>", "Сохранить", "Правка", "Превью", "зум 0%", "1920×1080", "Safe area", "Сетка", "Таймлайн", "Palette", "Поиск компонентов", "", "Избранное", "Preset for:", "Кнопка", "Style: default", "Size: default", "Выберите preset, затем перетащите компонент", "Containers", "П", "Панель", "☆", "⋯", "С", "Стекло", "☆", "⋯", "К", "Контейнер", "☆", "⋯", "О", "Обрезка", "☆", "⋯", "С", "Скролл", "☆", "⋯", "Ф", "Фрагмент", "☆", "⋯", "Controls", "К", "Кнопка", "☆", "⋯", "Ф", "Р", "В", "П", "С", "П", "С", "П", "Т", "П", "R", "И", "N", "Элементы", "Поиск", "", "canvas", "＋ Панель", "＋ Текст", "＋ Кнопка", "Инспектор", "Имя", "canvas", "Видим", "Трансформа", "Якорь min", "0.00", "0.00", "Якорь max", "1.00", "1.00", "Лево", "0", "Верх", "0", "Право", "0", "Низ", "0", "Canvas", "✕", "параметров нет", "＋ Компонент", "＋ Style bindings"]
+
+---- ui_panel::tests::ui_panel_palette_visible_both_variants stdout ----
+
+thread 'ui_panel::tests::ui_panel_palette_visible_both_variants' (19900) panicked at crates\graphon_app\src\ui_panel.rs:8088:17:
+подпись «Виджеты» пропала из кадра (docked=true): ["<новый документ>", "Сохранить", "Правка", "Превью", "зум 0%", "1920×1080", "Safe area", "Сетка", "Таймлайн", "Palette", "Поиск компонентов", "", "Избранное", "Preset for:", "Кнопка", "Style: default", "Size: default", "Выберите preset, затем перетащите компонент", "Containers", "П", "Панель", "☆", "⋯", "С", "Стекло", "☆", "⋯", "К", "Контейнер", "☆", "⋯", "О", "Обрезка", "☆", "⋯", "С", "Скролл", "☆", "⋯", "Ф", "Фрагмент", "☆", "⋯", "Controls", "К", "Кнопка", "☆", "⋯", "Ф", "Р", "В", "П", "С", "П", "С", "П", "Т", "П", "R", "И", "N", "Элементы", "Поиск", "", "canvas", "＋ Панель", "＋ Текст", "＋ Кнопка", "Инспектор", "ничего не выделено", "Style System (.gstyle)", "Проблемы", "Проверить сейчас", "Замечаний нет", "Параметры фрагмента", "документ включается в другие .gui (компонент Fragment)", "＋ параметр"]
+
+---- world::extract::decal_override_tests::decal_overrides_extract_independent_material_pages stdout ----
+
+thread 'world::extract::decal_override_tests::decal_overrides_extract_independent_material_pages' (16608) panicked at crates\graphon_app\src\world\extract.rs:2230:18:
+called `Option::unwrap()` on a `None` value
+
+---- world::tests::nav_ready_survives_frames_until_consumed stdout ----
+
+thread 'world::tests::nav_ready_survives_frames_until_consumed' (19120) panicked at crates\graphon_app\src\world\tests.rs:5651:5:
+assertion failed: world.nav_ready.contains_key(&(7, 0, 2))
+
+---- world::tests::nav_request_budget_is_fifo_and_bounded stdout ----
+
+thread 'world::tests::nav_request_budget_is_fifo_and_bounded' (16420) panicked at crates\graphon_app\src\world\tests.rs:5602:9:
+assertion failed: matches!(world.nav_path_request(7, 0, node, from, to),
+    crate::behavior_graph::BgNavPathResult::Ready(Some((_, true))))
 
 
 failures:
-    scene::tests::custom_lambert_asset_matches_preset
-    sg_details::tests::details_ui_renders_graph_and_selected_node
+    behavior_panel::tests::arrange_quality_baseline_fps_controller
+    details::tests::world_settings_visible_headless
+    editor::behavior_debug_overlay::tests::overlay_draws_behavior_world_line
+    ui_panel::expansion_tests::expanded_sections_visible_at_default_size_both_variants
+    ui_panel::tests::ui_panel_palette_visible_both_variants
+    world::extract::decal_override_tests::decal_overrides_extract_independent_material_pages
+    world::tests::nav_ready_survives_frames_until_consumed
+    world::tests::nav_request_budget_is_fifo_and_bounded
 
-test result: FAILED. 1682 passed; 2 failed; 8 ignored; 0 measured; 0 filtered out; finished in 62.12s
+test result: FAILED. 1753 passed; 8 failed; 9 ignored; 0 measured; 0 filtered out; finished in 67.01s
 
 error: test failed, to rerun pass `-p graphon_app --lib`

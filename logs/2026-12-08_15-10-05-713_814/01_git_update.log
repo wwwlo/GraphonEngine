@@ -1,0 +1,41 @@
+Repository: "D:\Destop\Проект А12\GraphonEngine"
+Branch: master
+Your branch is up to date with 'origin/master'.
+Already on 'master'
+From https://github.com/wwwlo/GraphonEngine
+ * branch              master     -> FETCH_HEAD
+   b8365912..ac943b6a  master     -> origin/master
+Updating b8365912..ac943b6a
+Fast-forward
+ .github/workflows/ui-style-system.yml           |   60 +
+ assets/ui/style_system_demo.gui                 |   83 ++
+ assets/ui_styles/default.gstyle                 |  193 +++
+ crates/graphon_app/src/app.rs                   |    5 +
+ crates/graphon_app/src/ui_panel.rs              |  829 +++++++++++-
+ crates/graphon_app/src/ui_panel/style_editor.rs | 1203 +++++++++++++++++
+ crates/graphon_app/src/ui_panel/validation.rs   |   12 +
+ crates/graphon_app/src/watcher.rs               |   19 +-
+ crates/graphon_app/src/world.rs                 |    4 +
+ crates/graphon_app/src/world/assets.rs          |    3 +
+ crates/graphon_app/src/world/load.rs            |    1 +
+ crates/graphon_app/src/world/play.rs            |    2 +
+ crates/graphon_app/src/world/ui.rs              |  119 +-
+ crates/graphon_ui/src/lib.rs                    |    4 +
+ crates/graphon_ui/src/model.rs                  |    6 +
+ crates/graphon_ui/src/runtime.rs                |  139 +-
+ crates/graphon_ui/src/style.rs                  | 1562 +++++++++++++++++++++++
+ crates/graphon_ui/src/style_runtime.rs          |  655 ++++++++++
+ crates/graphon_ui/src/tests.rs                  |  226 ++++
+ docs/UI_STYLE_SYSTEM.md                         |  286 +++++
+ docs/ui.md                                      |    9 +
+ 21 files changed, 5359 insertions(+), 61 deletions(-)
+ create mode 100644 .github/workflows/ui-style-system.yml
+ create mode 100644 assets/ui/style_system_demo.gui
+ create mode 100644 assets/ui_styles/default.gstyle
+ create mode 100644 crates/graphon_app/src/ui_panel/style_editor.rs
+ create mode 100644 crates/graphon_ui/src/style.rs
+ create mode 100644 crates/graphon_ui/src/style_runtime.rs
+ create mode 100644 docs/UI_STYLE_SYSTEM.md
+
+Current commit:
+ac943b6a Merge pull request #15 from wwwlo/feature/ui-style-system
