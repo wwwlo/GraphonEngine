@@ -2010,7 +2010,31 @@ impl Renderer {
         if !face_ids.is_empty() {
             uploads.write_buffer(self.resources.point_face_ids(), 0, cluster_bytes(&face_ids));
         }
-        uploads.write_buffer(self.resources.shadow_volume_vps(), 0, f32_bytes(&vps));
+        // Normalize all six planes ONCE on the CPU. The GPU culler now
+        // does only six plane-dot tests per instance/volume (no per-object
+        // matrix unpack or vector normalization). Reuse the same frustums for
+        // conservative SG shadow-batch rejection below.
+        let shadow_frustums: Vec<_> = (0..volumes)
+            .map(|v| {
+                let matrix: &[f32; 16] = vps[v * 16..v * 16 + 16]
+                    .try_into()
+                    .expect("shadow matrix width");
+                crate::passes::cull::Frustum::from_view_proj(Mat4::from_cols_array(matrix))
+            })
+            .collect();
+        let mut plane_data =
+            vec![0.0f32; (resources::SHADOW_CULL_PLANE_BUFFER_SIZE / 4) as usize];
+        for (v, frustum) in shadow_frustums.iter().enumerate() {
+            for (p, plane) in frustum.planes().iter().enumerate() {
+                let at = (v * 6 + p) * 4;
+                plane_data[at..at + 4].copy_from_slice(&plane.to_array());
+            }
+        }
+        uploads.write_buffer(
+            self.resources.shadow_volume_vps(),
+            0,
+            f32_bytes(&plane_data),
+        );
         let mut shadow_args = vec![
             0u32;
             resources::shadow_args_base(mesh_count as u64, total_slots as u64) as usize
@@ -2137,14 +2161,7 @@ impl Renderer {
         // volumes. For safe static geometry skip entire draw chunks whose
         // union bounds do not intersect a cascade or point-face frustum.
         // Deforming Shader Graphs are deliberately not culled on CPU.
-        let shadow_frustums: Vec<_> = (0..volumes)
-            .map(|v| {
-                let matrix: &[f32; 16] = vps[v * 16..v * 16 + 16]
-                    .try_into()
-                    .expect("shadow matrix width");
-                crate::passes::cull::Frustum::from_view_proj(Mat4::from_cols_array(matrix))
-            })
-            .collect();
+
         self.resources.shadow_graph_volume_mask.clear();
         for (draw_index, gd) in self.resources.shadow_graph_draws.iter().enumerate() {
             let from = (resources::MAX_GRAPH_DRAWS + draw_index)
