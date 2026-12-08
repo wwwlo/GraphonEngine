@@ -42,3 +42,9 @@ axes:
 - name: vehicle_steer
   positive: [KeyD, ArrowRight, PadAxisLeftStickX]
   negative: [KeyA, ArrowLeft, PadAxisLeftStickX]
+- name: vehicle_camera_orbit_x
+  positive: [KeyL, PadAxisRightStickX]
+  negative: [KeyJ, PadAxisRightStickX]
+- name: vehicle_camera_orbit_y
+  positive: [KeyI, PadAxisRightStickY]
+  negative: [KeyK, PadAxisRightStickY]
