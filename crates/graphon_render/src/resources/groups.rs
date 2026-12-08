@@ -3309,6 +3309,7 @@ impl FrameResources {
         material_sampler: &Sampler,
         shadow_time: &Buffer,
         blue_noise: &TextureView,
+        list_binding_words: u64,
         index: usize,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
@@ -3342,7 +3343,7 @@ impl FrameResources {
                     resource: BindingResource::Buffer(BufferBinding {
                         buffer: shadow_cull,
                         offset: 0,
-                        size: BufferSize::new(SHADOW_LIST_CAP * 4),
+                        size: BufferSize::new(list_binding_words * 4),
                     }),
                 },
                 // Альбедо-массив + сэмплер (срез альфы, fs_shadow).
