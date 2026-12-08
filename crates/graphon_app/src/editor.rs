@@ -2777,6 +2777,7 @@ mod tests {
             children: Vec::new(),
 
             canvas: None,
+            spline: None,
         };
         let patches = vec![
             GesPatch::Set {
