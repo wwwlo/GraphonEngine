@@ -1,0 +1,61 @@
+name: Dynamic UI — Production Readiness
+
+on:
+  push:
+    branches:
+      - feature/dynamic-ui-production-readiness-20261208
+    paths:
+      - "crates/graphon_ui/**"
+      - "crates/graphon_app/src/ui_panel.rs"
+      - "crates/graphon_app/src/ui_panel/**"
+      - "crates/graphon_app/src/world.rs"
+      - "crates/graphon_app/src/world/**"
+      - "assets/ui/**"
+      - "docs/ui.md"
+      - "docs/DYNAMIC_UI_PRODUCTION_READINESS.md"
+      - ".github/workflows/dynamic-ui-production-readiness.yml"
+  pull_request:
+    branches: [master]
+    paths:
+      - "crates/graphon_ui/**"
+      - "crates/graphon_app/src/ui_panel.rs"
+      - "crates/graphon_app/src/ui_panel/**"
+      - "crates/graphon_app/src/world.rs"
+      - "crates/graphon_app/src/world/**"
+      - "assets/ui/**"
+      - "docs/ui.md"
+      - "docs/DYNAMIC_UI_PRODUCTION_READINESS.md"
+      - ".github/workflows/dynamic-ui-production-readiness.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dynamic-ui-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  production-readiness:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        shell: pwsh
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup component add rustfmt
+      - name: Rust formatting gate
+        shell: pwsh
+        run: cargo fmt --all -- --check
+      - name: Dynamic UI runtime regressions
+        shell: pwsh
+        run: cargo test --locked -p graphon_ui --lib
+      - name: Full editor integration compile
+        shell: pwsh
+        run: cargo check --locked -p graphon_app
+      - name: UI Editor authoring regressions
+        shell: pwsh
+        run: cargo test --locked -p graphon_app --lib ui_panel::
