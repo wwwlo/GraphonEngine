@@ -827,6 +827,7 @@ impl EditorSession {
         self.selected_fog_volume = None;
         self.selected_reflection_probe = None;
         self.selected_world = false;
+        self.spline_drag = None;
     }
 
     /// Сохранённый прямоугольник плавающего окна [x, y, w, h] (39e).
