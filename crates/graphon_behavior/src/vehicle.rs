@@ -1623,7 +1623,8 @@ impl VehicleController {
             // Closed-throttle drag is transmitted only through a coupled,
             // engaged gearbox to driven wheels. It always resists spin.
             let engine_drag = if driven[index] && engine.gear_ratio != 0.0
-                && dynamics.shift_remaining <= 0.0 {
+                && dynamics.shift_remaining <= 0.0
+                && input.throttle.abs() <= 0.01 {
                 self.drivetrain.engine_braking_nm.max(0.0)
                     * engine.gear_ratio.abs() * self.drivetrain.efficiency.clamp(0.0, 1.0)
                     * (1.0 - dynamics.throttle_applied).clamp(0.0, 1.0)
@@ -2135,6 +2136,8 @@ mod tests {
     #[test]
     fn steering_drive_and_brakes_are_per_wheel() {
         let mut controller = VehicleController::default();
+        // Isolate independent service brake flags from separate engine drag.
+        controller.drivetrain.engine_braking_nm = 0.0;
         controller.wheels[0].driven = false;
         controller.wheels[1].brake = false;
         controller.wheels[2].steer = true;
@@ -2954,7 +2957,9 @@ mod tests {
 
     #[test]
     fn locked_wheel_stays_locked_under_brakes_then_recovers_on_release() {
-        let controller = VehicleController::default();
+        let mut controller = VehicleController::default();
+        // Engine drag is independent of service brake release.
+        controller.drivetrain.engine_braking_nm = 0.0;
         let mut host = MockHost::new();
         host.body.linear_velocity = Vec3::NEG_Z * 5.0;
         let mut dynamics = VehicleWheelDynamics::default();
