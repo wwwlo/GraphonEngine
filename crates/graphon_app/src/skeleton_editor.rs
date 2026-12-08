@@ -540,6 +540,7 @@ fn joint_curves_ui(
                     session.anim_editor.sel_channel = Some((joint as u16, kind));
                     session.anim_editor.sel_key = None;
                     session.anim_editor.curve_drag_active = false;
+                    session.anim_editor.curve_drag_range = None;
                 }
             }
             ui.separator();
@@ -548,6 +549,7 @@ fn joint_curves_ui(
                     axis = index;
                     session.anim_editor.curve_axis = axis;
                     session.anim_editor.curve_drag_active = false;
+                    session.anim_editor.curve_drag_range = None;
                 }
             }
         });
@@ -578,8 +580,11 @@ fn joint_curves_ui(
         let max_y = points.iter().flat_map(|(_, value)| [value.x, value.y, value.z])
             .fold(0.0f32, f32::max);
         let padding = (max_y - min_y).abs().max(0.1) * 0.1;
-        let plot_min = min_y - padding;
-        let plot_span = (max_y - min_y + padding * 2.0).max(0.2);
+        let (plot_min, plot_span) = session.anim_editor.curve_drag_range
+            .unwrap_or((
+                min_y - padding,
+                (max_y - min_y + padding * 2.0).max(0.2),
+            ));
         let duration = clip.duration.max(0.01);
         let x = |time: f32| rect.left() + time / duration * rect.width();
         let y = |value: f32| rect.bottom() - (value - plot_min) / plot_span * rect.height();
@@ -628,11 +633,13 @@ fn joint_curves_ui(
         }
         if response.drag_started() {
             session.anim_editor.curve_drag_active = false;
+            session.anim_editor.curve_drag_range = None;
             if let Some((key, distance)) = nearest {
                 if distance <= 14.0 {
                     session.anim_editor.sel_channel = Some((joint as u16, target));
                     session.anim_editor.sel_key = Some(key);
                     session.anim_editor.curve_drag_active = true;
+                    session.anim_editor.curve_drag_range = Some((plot_min, plot_span));
                     session.anim_editor.fresh_gesture();
                 }
             }
@@ -670,6 +677,7 @@ fn joint_curves_ui(
         }
         if response.drag_stopped() {
             session.anim_editor.curve_drag_active = false;
+            session.anim_editor.curve_drag_range = None;
             session.anim_editor.fresh_gesture();
         }
         ui.small("Выберите ось X/Y/Z и перетащите точку по вертикали. Время и интерполяция — в ключах каналов.");
