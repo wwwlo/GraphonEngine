@@ -1474,6 +1474,16 @@ fn show_core(
     if let Some((kind, text)) = toast {
         session.add_toast(kind, text);
     }
+    if let Some(rel) = session.ui_panel.style_editor.take_saved() {
+        // Explicit save reimports immediately. The watcher may be unavailable
+        // or debounced; the user must not need a second save for Play parity.
+        if let Err(e) = crate::world::ui::reload_ui_style_if_active(world, &rel) {
+            session.add_toast(crate::toast::Kind::Warn,
+                format!("UI style refresh '{rel}': {e}"));
+        }
+        session.ui_panel.on_style_asset_changed(&rel);
+        session.ui_panel.issues_dirty = true;
+    }
     let panel = &mut session.ui_panel;
     // Превью — read-only (двойная страховка поверх гейтов body_ui): ни один
     // путь не должен пушить undo-снапшот с рантайм-мутациями превью.
