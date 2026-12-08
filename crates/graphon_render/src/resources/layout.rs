@@ -473,7 +473,7 @@ mod tests {
             cull_buffer_size(meshes, INITIAL_INSTANCE_CAPACITY as u64)
                 >= (late_lists
                     + MAX_CAMERA_CULL_DRAWS as u64 * GRAPH_SLOT_ENTRIES
-                    + instance_capacity)
+                    + INITIAL_INSTANCE_CAPACITY as u64)
                     * 4
         );
     }
