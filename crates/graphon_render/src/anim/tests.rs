@@ -2334,3 +2334,34 @@ fn benchmark_crowd_pose_evaluation() {
     }
     eprintln!("animation: 1024 actors x 60 samples: {:?} (serial)", then.elapsed());
 }
+
+#[test]
+fn animation_key_reduction_preserves_small_step_transitions() {
+    let mut clip = tip_wave_clip();
+    clip.channels.clear();
+    clip.channels.push(Channel {
+        joint: 0,
+        target: ChannelTarget::Translation,
+        interp: Interpolation::Step,
+        times: vec![0.0, 0.25, 0.5, 0.75],
+        values: ChannelValues::Vec3(vec![
+            Vec3::ZERO,
+            Vec3::ZERO,
+            vec3(0.0001, 0.0, 0.0),
+            vec3(0.0001, 0.0, 0.0),
+        ]),
+    });
+    clip.reduce_redundant_keys(1.0);
+    assert_eq!(clip.channels[0].times, vec![0.0, 0.5],
+        "STEP transitions cannot disappear due to lossy linear tolerance");
+}
+
+#[test]
+fn animation_key_reduction_keeps_invalid_channels_untouched() {
+    let mut clip = tip_wave_clip();
+    clip.channels[0].times = vec![0.0, 0.5, 0.5, 1.0];
+    clip.channels[0].values = ChannelValues::Quat(vec![Quat::IDENTITY; 4]);
+    let original = clip.channels[0].times.clone();
+    assert_eq!(clip.reduce_redundant_keys(0.01), 0);
+    assert_eq!(clip.channels[0].times, original);
+}
