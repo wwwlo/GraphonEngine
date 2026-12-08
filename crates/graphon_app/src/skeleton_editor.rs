@@ -431,16 +431,62 @@ fn morph_ui(
 /// Curves of selected local-space TRS channel. The existing dope-sheet
 /// edits key times and numeric values; this plot gives a spatial overview
 /// of all three components, including quaternion Euler previews.
+/// Editing a displayed scalar component preserves the quaternion channel
+/// representation. XYZ Euler curves are only a UI parameterization.
+fn set_curve_axis_value(
+    clip: &mut Clip,
+    joint: usize,
+    target: ChannelTarget,
+    key: usize,
+    axis: usize,
+    value: f32,
+) -> bool {
+    if axis >= 3 || !value.is_finite() {
+        return false;
+    }
+    let Some(channel) = clip.channels.iter_mut()
+        .find(|c| c.joint as usize == joint && c.target == target)
+    else { return false };
+    match &mut channel.values {
+        ChannelValues::Vec3(values) if target != ChannelTarget::Rotation => {
+            let Some(point) = values.get_mut(key) else { return false };
+            point[axis] = value;
+            true
+        }
+        ChannelValues::Quat(values) if target == ChannelTarget::Rotation => {
+            let Some(rotation) = values.get_mut(key) else { return false };
+            let (x, y, z) = rotation.to_euler(EulerRot::XYZ);
+            let mut degrees = Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees());
+            degrees[axis] = value.clamp(-180.0, 180.0);
+            *rotation = Quat::from_euler(
+                EulerRot::XYZ,
+                degrees.x.to_radians(),
+                degrees.y.to_radians(),
+                degrees.z.to_radians(),
+            );
+            true
+        }
+        _ => false,
+    }
+}
+
+/// XYZ component curves support directly dragging a key vertically; the
+/// existing dope-sheet owns key time and interpolation editing.
 fn joint_curves_ui(
     ui: &mut egui::Ui,
+    world: &mut World,
     session: &mut EditorSession,
+    obj: usize,
+    mesh: MeshId,
+    clip_index: usize,
     joint: usize,
     clip: &Clip,
 ) {
     ui.collapsing("Кривые кости · X/Y/Z", |ui| {
         let mut target = session.anim_editor.sel_channel
-            .filter(|(j, t)| *j as usize == joint && *t != ChannelTarget::MorphWeights)
-            .map(|(_, t)| t).unwrap_or(ChannelTarget::Rotation);
+            .filter(|(j, kind)| *j as usize == joint && *kind != ChannelTarget::MorphWeights)
+            .map(|(_, kind)| kind).unwrap_or(ChannelTarget::Rotation);
+        let mut axis = session.anim_editor.curve_axis.min(2);
         ui.horizontal(|ui| {
             for (name, kind) in [
                 ("T", ChannelTarget::Translation),
@@ -451,17 +497,28 @@ fn joint_curves_ui(
                     target = kind;
                     session.anim_editor.sel_channel = Some((joint as u16, kind));
                     session.anim_editor.sel_key = None;
+                    session.anim_editor.curve_drag_active = false;
+                }
+            }
+            ui.separator();
+            for (name, index) in [("X", 0), ("Y", 1), ("Z", 2)] {
+                if ui.selectable_label(axis == index, name).clicked() {
+                    axis = index;
+                    session.anim_editor.curve_axis = axis;
+                    session.anim_editor.curve_drag_active = false;
                 }
             }
         });
-        let Some(ch) = clip.channels.iter().find(|c| c.joint as usize == joint && c.target == target) else {
+        let Some(channel) = clip.channels.iter()
+            .find(|c| c.joint as usize == joint && c.target == target)
+        else {
             ui.small("Ключей нет. Запишите позу для создания канала.");
             return;
         };
-        let points: Vec<(f32, Vec3)> = match &ch.values {
-            ChannelValues::Vec3(values) => ch.times.iter()
+        let points: Vec<(f32, Vec3)> = match &channel.values {
+            ChannelValues::Vec3(values) => channel.times.iter()
                 .copied().zip(values.iter().copied()).collect(),
-            ChannelValues::Quat(values) => ch.times.iter().copied()
+            ChannelValues::Quat(values) => channel.times.iter().copied()
                 .zip(values.iter().map(|q| {
                     let (x, y, z) = q.to_euler(EulerRot::XYZ);
                     Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees())
@@ -470,18 +527,20 @@ fn joint_curves_ui(
         };
         if points.is_empty() { return; }
         let (rect, response) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width().max(120.0), 110.0),
-            egui::Sense::click(),
+            egui::vec2(ui.available_width().max(120.0), 132.0),
+            egui::Sense::click_and_drag(),
         );
         let painter = ui.painter_at(rect);
-        let min_y = points.iter().flat_map(|(_, v)| [v.x, v.y, v.z])
+        let min_y = points.iter().flat_map(|(_, value)| [value.x, value.y, value.z])
             .fold(0.0f32, f32::min);
-        let max_y = points.iter().flat_map(|(_, v)| [v.x, v.y, v.z])
+        let max_y = points.iter().flat_map(|(_, value)| [value.x, value.y, value.z])
             .fold(0.0f32, f32::max);
-        let span_y = (max_y - min_y).max(0.01);
+        let padding = (max_y - min_y).abs().max(0.1) * 0.1;
+        let plot_min = min_y - padding;
+        let plot_span = (max_y - min_y + padding * 2.0).max(0.2);
         let duration = clip.duration.max(0.01);
         let x = |time: f32| rect.left() + time / duration * rect.width();
-        let y = |value: f32| rect.bottom() - (value - min_y) / span_y * rect.height();
+        let y = |value: f32| rect.bottom() - (value - plot_min) / plot_span * rect.height();
         painter.rect_stroke(
             rect, 0.0,
             egui::Stroke::new(1.0, egui::Color32::DARK_GRAY),
@@ -492,34 +551,86 @@ fn joint_curves_ui(
             egui::Color32::from_rgb(100, 220, 100),
             egui::Color32::from_rgb(100, 160, 255),
         ];
-        for (axis, color) in colors.iter().enumerate() {
+        for (index, color) in colors.iter().enumerate() {
+            let stroke = egui::Stroke::new(
+                if index == axis { 2.3 } else { 1.0 }, *color,
+            );
             for pair in points.windows(2) {
                 painter.line_segment([
-                    egui::pos2(x(pair[0].0), y(pair[0].1[axis])),
-                    egui::pos2(x(pair[1].0), y(pair[1].1[axis])),
-                ], egui::Stroke::new(1.5, *color));
+                    egui::pos2(x(pair[0].0), y(pair[0].1[index])),
+                    egui::pos2(x(pair[1].0), y(pair[1].1[index])),
+                ], stroke);
             }
-            for (i, (time, value)) in points.iter().enumerate() {
-                let pos = egui::pos2(x(*time), y(value[axis]));
+            for (key, (time, value)) in points.iter().enumerate() {
+                let position = egui::pos2(x(*time), y(value[index]));
                 painter.circle_filled(
-                    pos,
-                    if session.anim_editor.sel_key == Some(i) { 3.8 } else { 2.3 },
+                    position,
+                    if index == axis && session.anim_editor.sel_key == Some(key) {
+                        4.0
+                    } else { 2.4 },
                     *color,
                 );
             }
         }
+        let nearest = response.interact_pointer_pos().and_then(|cursor| {
+            points.iter().enumerate().map(|(index, (time, values))| {
+                let position = egui::pos2(x(*time), y(values[axis]));
+                (index, position.distance(cursor))
+            }).min_by(|a, b| a.1.total_cmp(&b.1))
+        });
         if response.clicked() {
-            if let Some(cursor) = response.interact_pointer_pos() {
-                if let Some((index, _)) = points.iter().enumerate()
-                    .min_by(|(_, a), (_, b)| {
-                        (x(a.0) - cursor.x).abs().total_cmp(&(x(b.0) - cursor.x).abs())
-                    })
-                {
+            if let Some((key, _)) = nearest {
+                session.anim_editor.sel_channel = Some((joint as u16, target));
+                session.anim_editor.sel_key = Some(key);
+            }
+        }
+        if response.drag_started() {
+            session.anim_editor.curve_drag_active = false;
+            if let Some((key, distance)) = nearest {
+                if distance <= 14.0 {
                     session.anim_editor.sel_channel = Some((joint as u16, target));
-                    session.anim_editor.sel_key = Some(index);
+                    session.anim_editor.sel_key = Some(key);
+                    session.anim_editor.curve_drag_active = true;
+                    session.anim_editor.fresh_gesture();
                 }
             }
         }
+        if response.dragged() && session.anim_editor.curve_drag_active {
+            if let (Some(key), Some(cursor)) =
+                (session.anim_editor.sel_key, response.interact_pointer_pos())
+            {
+                let value = plot_min
+                    + (rect.bottom() - cursor.y) / rect.height() * plot_span;
+                if let Some(before) = world.meshes.skin_of(mesh)
+                    .and_then(|skin| skin.clips.get(clip_index)).cloned()
+                {
+                    let changed = world.clip_mut(obj, clip_index)
+                        .is_some_and(|clip| {
+                            set_curve_axis_value(clip, joint, target, key, axis, value)
+                        });
+                    if changed {
+                        let after = world.meshes.skin_of(mesh)
+                            .and_then(|skin| skin.clips.get(clip_index)).cloned();
+                        if let Some(after) = after {
+                            let control = 0xC70_0000u64
+                                ^ ((clip_index as u64) << 28)
+                                ^ ((joint as u64) << 8)
+                                ^ (axis as u64);
+                            let gesture = session.anim_editor.gesture_for(control);
+                            session.push_anim_clip(
+                                mesh, clip_index, gesture, before, after,
+                            );
+                            world.touch();
+                        }
+                    }
+                }
+            }
+        }
+        if response.drag_stopped() {
+            session.anim_editor.curve_drag_active = false;
+            session.anim_editor.fresh_gesture();
+        }
+        ui.small("Выберите ось X/Y/Z и перетащите точку по вертикали. Время и интерполяция — в ключах каналов.");
     });
 }
 
@@ -574,7 +685,7 @@ pub fn panel_ui(
             ui, world, session, obj, mesh, clip_idx, time,
             chosen, &skeleton, &clip,
         );
-        joint_curves_ui(ui, session, chosen, &clip);
+        joint_curves_ui(ui, world, session, obj, mesh, clip_idx, chosen, &clip);
     });
     morph_ui(
         ui, world, session, obj, mesh, clip_idx, time,
