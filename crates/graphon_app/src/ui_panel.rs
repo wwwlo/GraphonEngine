@@ -4124,6 +4124,49 @@ fn palette_layout_insert_index(
     Some(index)
 }
 
+/// Insertion marker for Vertical/Horizontal LayoutBox children, in design px.
+fn palette_layout_marker(
+    rt: &mut graphon_ui::UiRuntime, parent: &str, pos: [f32; 2],
+) -> Option<([f32; 2], [f32; 2])> {
+    let pi = rt.doc().find(parent)?;
+    let kind = rt.doc().elements[pi].components.iter().find_map(|component| {
+        if let graphon_ui::Component::LayoutBox(layout) = component {
+            Some(layout.kind)
+        } else { None }
+    })?;
+    if !matches!(kind, graphon_ui::LayoutKind::Vertical
+                        | graphon_ui::LayoutKind::Horizontal) {
+        return None;
+    }
+    let parent_rect = rt.layout_rect(pi)?;
+    let insert = palette_layout_insert_index(rt, parent, pos)?;
+    let siblings: Vec<usize> = rt.doc().elements.iter().enumerate()
+        .filter(|(_, el)| el.parent.as_deref() == Some(parent))
+        .map(|(i, _)| i).collect();
+    let boundary = if let Some(&next) = siblings.get(insert) {
+        let rect = rt.layout_rect(next)?;
+        if kind == graphon_ui::LayoutKind::Vertical { rect.y } else { rect.x }
+    } else if let Some(&last) = siblings.last() {
+        let rect = rt.layout_rect(last)?;
+        if kind == graphon_ui::LayoutKind::Vertical {
+            rect.y + rect.h
+        } else { rect.x + rect.w }
+    } else if kind == graphon_ui::LayoutKind::Vertical {
+        parent_rect.y
+    } else {
+        parent_rect.x
+    };
+    if kind == graphon_ui::LayoutKind::Vertical {
+        Some((
+            [parent_rect.x, boundary], [parent_rect.x + parent_rect.w, boundary]
+        ))
+    } else {
+        Some((
+            [boundary, parent_rect.y], [boundary, parent_rect.y + parent_rect.h]
+        ))
+    }
+}
+
 /// Parent-accurate palette insertion. Canvas and layout positions are in
 /// design pixels, while a child's Transform2D offsets are parent-local.
 fn drop_palette_item(
@@ -4982,6 +5025,12 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                                 painter.rect_stroke(area, 1.0,
                                     egui::Stroke::new(2.0, crate::theme::ACCENT),
                                     egui::StrokeKind::Inside);
+                            }
+                            if let Some((start, end)) = palette_layout_marker(rt, &name, design) {
+                                let screen = |p: [f32; 2]| panel.origin
+                                    + egui::vec2(p[0], p[1]) * panel.zoom;
+                                painter.line_segment([screen(start), screen(end)],
+                                    egui::Stroke::new(3.0, crate::theme::ACCENT));
                             }
                         }
                     }
