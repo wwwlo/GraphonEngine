@@ -2056,6 +2056,7 @@ impl World {
         self.play_events.clear();
         self.play_fixed_events.clear();
         self.play_frame_event_base = 0;
+        self.behavior_debug_draw.clear();
         self.play_fixed_input_state.release_all();
         self.bg_grounded.clear();
         self.bg_ground_entity.clear();
@@ -3012,6 +3013,8 @@ impl World {
         }
         self.process_nav_requests();
         self.play_time_s += dt;
+        self.behavior_debug_draw
+            .retain(|primitive| primitive.expires_at >= self.play_time_s);
         // Фейд смены сцены (11-20): тикаем ДО графов — на чёрной точке
         // Out ставим scene_load_request, тот же тик его дренирует (своп
         // под полным чёрным), фаза In проявляет уже новую сцену. Мир
