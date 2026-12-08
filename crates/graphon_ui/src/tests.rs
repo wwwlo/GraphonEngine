@@ -354,6 +354,111 @@ fn runtime_with_font(doc: UiDocument) -> UiRuntime {
 }
 
 #[test]
+fn view_model_binding_rebinds_after_owner_recreation_at_same_revision() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: title
+    components:
+      - text: {value: "initial"}
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    let schema = || {
+        UiViewModelSchema::from_yaml(
+            "name: Hud\nproperties:\n  caption: {type: string, default: default}\n",
+        )
+        .unwrap()
+    };
+
+    rt.view_models_mut().register(42, schema()).unwrap();
+    rt.install_binding(UiBindingSpec {
+        owner: 42,
+        source: "caption".into(),
+        path: "title.text.value".into(),
+        mode: UiBindingMode::OneWay,
+        trigger: UiBindingTrigger::OnCommit,
+    })
+    .unwrap();
+    rt.view_models_mut()
+        .set(42, "caption", UiVmValue::String("first".into()))
+        .unwrap();
+    assert!(rt.sync_view_model_bindings().is_empty());
+    assert_eq!(
+        rt.get_property("title.text.value"),
+        Ok(UiValue::Str("first".into()))
+    );
+
+    // The replacement reaches property revision 1 as well. Revision-only
+    // caches would incorrectly skip this update and leave "first" visible.
+    rt.view_models_mut().clear(42);
+    rt.view_models_mut().register(42, schema()).unwrap();
+    rt.view_models_mut()
+        .set(42, "caption", UiVmValue::String("second".into()))
+        .unwrap();
+    assert!(rt.sync_view_model_bindings().is_empty());
+    assert_eq!(
+        rt.get_property("title.text.value"),
+        Ok(UiValue::Str("second".into()))
+    );
+}
+
+#[test]
+fn one_time_binding_runs_once_per_view_model_instance() {
+    let doc: UiDocument = serde_yaml_ng::from_str(
+        r#"
+version: 1
+elements:
+  - name: title
+    components:
+      - text: {value: "initial"}
+"#,
+    )
+    .unwrap();
+    let mut rt = runtime_with_font(doc);
+    let schema = || {
+        UiViewModelSchema::from_yaml(
+            "name: Hud\nproperties:\n  caption: {type: string, default: default}\n",
+        )
+        .unwrap()
+    };
+
+    rt.view_models_mut().register(7, schema()).unwrap();
+    rt.install_binding(UiBindingSpec {
+        owner: 7,
+        source: "caption".into(),
+        path: "title.text.value".into(),
+        mode: UiBindingMode::OneTime,
+        trigger: UiBindingTrigger::OnCommit,
+    })
+    .unwrap();
+    assert!(rt.sync_view_model_bindings().is_empty());
+    assert_eq!(
+        rt.get_property("title.text.value"),
+        Ok(UiValue::Str("default".into()))
+    );
+
+    rt.view_models_mut()
+        .set(7, "caption", UiVmValue::String("ignored".into()))
+        .unwrap();
+    assert!(rt.sync_view_model_bindings().is_empty());
+    assert_eq!(
+        rt.get_property("title.text.value"),
+        Ok(UiValue::Str("default".into()))
+    );
+
+    rt.view_models_mut().clear(7);
+    rt.view_models_mut().register(7, schema()).unwrap();
+    assert!(rt.sync_view_model_bindings().is_empty());
+    assert_eq!(
+        rt.get_property("title.text.value"),
+        Ok(UiValue::Str("default".into()))
+    );
+}
+
+#[test]
 fn button_click_event_and_hover() {
     let doc: UiDocument = serde_yaml_ng::from_str(
         r#"
