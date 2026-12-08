@@ -66,4 +66,4 @@ pub use item_template::{
     UiItemTemplate, UiItemTemplateLibrary, UiItemTemplateMount, UiNestedItemTemplate,
 };
 
-pub use virtual_list::{collection_extent, visible_items, UiVisibleRange};
+pub use virtual_list::{collection_extent, visible_grid_indices, visible_items, UiVisibleRange};
