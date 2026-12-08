@@ -422,6 +422,13 @@ impl UiCollectionQueue {
     pub fn len(&self) -> usize {
         self.pending.len()
     }
+
+    /// Drop deferred mutations owned by a canvas/ViewModel that is being
+    /// destroyed. Without this, an entity id reused before the next flush
+    /// could receive commands that belonged to the previous instance.
+    pub fn clear_owner(&mut self, owner: u64) {
+        self.pending.retain(|message| message.owner != owner);
+    }
 }
 
 #[cfg(test)]
@@ -551,6 +558,23 @@ mod tests {
         assert_eq!(messages[0].owner, 42);
         assert_eq!(q.len(), 0);
     }
+
+    #[test]
+    fn queue_can_purge_destroyed_owner_without_touching_other_batches() {
+        let mut q = UiCollectionQueue::default();
+        for owner in [7, 9, 7] {
+            q.push(UiCollectionMessage {
+                owner,
+                property: "items".into(),
+                commands: Vec::new(),
+            });
+        }
+        q.clear_owner(7);
+        let messages: Vec<_> = q.drain().collect();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].owner, 9);
+    }
+
     #[test]
     fn bounded_delta_journal_requires_resync_after_eviction() {
         let mut c = UiObservableCollection::new(vec![item(1, 0)]).unwrap();
