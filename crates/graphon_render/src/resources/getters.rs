@@ -445,32 +445,37 @@ impl FrameResources {
         )
     }
 
-    /// Байт-смещение списка кастеров (динамический offset vs_shadow).
+    /// Dynamic storage offset for the densely packed caster list.
     pub fn shadow_list_offset(&self, volume: usize, slot: usize) -> u32 {
         shadow_list_bytes(
             volume as u64,
             slot as u64,
             self.frame_mesh_count,
             self.frame_shadow_total,
+            &self.frame_shadow_list_prefix,
         )
     }
 
-    /// Таблица section_base текущего кадра и общее число слотов (пассы
-    /// переводят (меш, секция) в слот тем же маппингом, что cs_shadow_cull).
     pub fn frame_shadow_slots(&self) -> (&[u32], u64) {
         (&self.frame_shadow_slots, self.frame_shadow_total)
     }
 
-    /// Теневая таблица слотов кадра (префикс по мешам + итог; считает stage
-    /// из surface_count мешей — тот же маппинг, что в заголовке буфера).
-    pub fn set_frame_shadow_slots(&mut self, section_base: Vec<u32>, total: u64) {
+    /// The section and list prefixes are computed exactly once per frame;
+    /// all CSM and point-light faces reuse the same draw-pair list.
+    pub fn set_frame_shadow_slots(
+        &mut self,
+        section_base: Vec<u32>,
+        total: u64,
+        list_prefix: Vec<u32>,
+        draw_pairs: Vec<(u32, Vec<u32>)>,
+    ) {
         self.frame_shadow_slots = section_base;
         self.frame_shadow_total = total;
+        self.frame_shadow_list_prefix = list_prefix;
+        self.frame_shadow_draw_pairs = draw_pairs;
     }
 
-    /// Уровень дро теневого слота (0 = тесселированный слот тесс-меша,
-    /// 255 = принудительно базовый LOD0 у граней точечных). Пишет encode
-    /// рядом с аргументами; пусто/вне таблицы — 0.
+    /// Draw-level LOD for each (shadow volume, mesh section) slot.
     pub fn shadow_slot_lod(&self, volume: usize, slot: usize, total_slots: usize) -> u8 {
         self.shadow_slot_lod
             .get(volume * total_slots + slot)
@@ -482,37 +487,9 @@ impl FrameResources {
         self.shadow_slot_lod = lod;
     }
 
-    /// Пары (меш, локальная секция), реально живущие в кадре, — пассы теней
-    /// рисуют дро только по ним. Маппинг локальной секции тот же, что в
-    /// cs_shadow_cull: реальная секция в свой слот, whole-mesh сэнтинел и
-    /// мусор — в последний (whole) слот меша.
-    pub fn shadow_draw_pairs(
-        &self,
-        instances: &[InstanceSnapshot],
-        mesh_count: usize,
-    ) -> Vec<(u32, Vec<u32>)> {
-        let base = &self.frame_shadow_slots;
-        let mut map = std::collections::BTreeMap::new();
-        for inst in instances {
-            let m = inst.mesh.0 as u32;
-            if (m as usize) >= mesh_count || (m as usize + 1) >= base.len() {
-                continue; // меш вне библиотеки/таблицы кадра
-            }
-            let sections = base[m as usize + 1] - base[m as usize];
-            // sections ≥ 1 (whole-слот гарантирован); сэнтинел u32::MAX не
-            // переполняет — сравнение без сложения.
-            let local = if inst.section >= sections - 1 {
-                sections - 1
-            } else {
-                inst.section
-            };
-            map.entry(m)
-                .or_insert_with(std::collections::BTreeSet::new)
-                .insert(local);
-        }
-        map.into_iter()
-            .map(|(m, locals)| (m, locals.into_iter().collect()))
-            .collect()
+    /// Only slots containing actual eligible non-SG shadow casters are drawn.
+    pub fn shadow_draw_pairs(&self) -> &[(u32, Vec<u32>)] {
+        &self.frame_shadow_draw_pairs
     }
 
     /// Группа грани точечных (38d): VP грани + слот огня + список кастеров.
