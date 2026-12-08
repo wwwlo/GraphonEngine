@@ -579,6 +579,7 @@ impl EditorSession {
         };
         let idx = world.instances.len();
         world.instances.push(obj.clone());
+        world.note_instance_inserted(idx);
         self.push(Command::Add { idx, obj });
         self.select_entity_slot(world, EntitySlot::Object(idx));
         world.touch();
