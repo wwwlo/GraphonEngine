@@ -942,7 +942,7 @@ pub(super) fn inspector(
 
 fn mutate_binding(
     rt: &mut graphon_ui::UiRuntime, index: usize,
-    mut action: impl FnMut(&mut graphon_ui::UiStyleBinding),
+    action: impl FnOnce(&mut graphon_ui::UiStyleBinding),
 ) {
     if let Some(graphon_ui::Component::Style(binding)) = rt.doc_mut()
         .elements[index].components.iter_mut()
