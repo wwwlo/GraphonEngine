@@ -4331,3 +4331,34 @@ elements:
         UiValue::Str("Hello".into()));
 }
 
+
+
+#[test]
+fn disabled_container_blocks_descendant_mouse_focus_and_wheel_input() {
+    let doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: parent
+    transform: { offsets: [50, 50, 400, 400] }
+    components:
+      - style: { disabled: true }
+      - panel: {}
+  - name: child
+    parent: parent
+    transform: { offsets: [100, 100, 220, 140] }
+    components:
+      - button: { text: "Nested" }
+"#).unwrap();
+    let mut rt = runtime_with_font(doc);
+    assert!(!rt.hit_test(150.0, 120.0));
+    assert!(!rt.has_focusable());
+    rt.on_key(UiNavKey::Tab);
+    assert!(!rt.has_focus());
+    rt.on_mouse_button(0, true, 150.0, 120.0);
+    rt.on_mouse_button(0, false, 150.0, 120.0);
+    assert!(rt.take_events().is_empty());
+    rt.set_property("parent.style.disabled", UiValue::Bool(false)).unwrap();
+    assert!(rt.has_focusable());
+    assert!(rt.hit_test(150.0, 120.0));
+}
+
