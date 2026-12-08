@@ -129,7 +129,8 @@ fn render_one(
     let phase = renderer
         .occlusion_phase_readback(device, queue)
         .expect("phase diagnostic");
-    let cap = graphon_render::snapshot::MAX_INSTANCES;
+    let cap = (phase.len() - graphon_render::resources::CULL_PHASE_HEADER_WORDS as usize)
+        / graphon_render::resources::CULL_PHASE_ARRAYS as usize;
     let live = snapshot.instances.len().min(cap);
     let early = phase[0] as usize;
     let candidates = phase[1] as usize;
@@ -208,7 +209,8 @@ fn capture(
 }
 
 fn assert_phase_partition(phase: &[u32], live: usize) {
-    let cap = graphon_render::snapshot::MAX_INSTANCES;
+    let cap = (phase.len() - graphon_render::resources::CULL_PHASE_HEADER_WORDS as usize)
+        / graphon_render::resources::CULL_PHASE_ARRAYS as usize;
     let h = graphon_render::resources::CULL_PHASE_HEADER_WORDS as usize;
     let (early, candidates, recovered, outside) = (
         phase[0] as usize,
@@ -548,7 +550,8 @@ fn main() {
             "camera graph slot count must match the draw path"
         );
         let h = graphon_render::resources::CULL_PHASE_HEADER_WORDS as usize;
-        let cap = graphon_render::snapshot::MAX_INSTANCES;
+        let cap = (phase.len() - graphon_render::resources::CULL_PHASE_HEADER_WORDS as usize)
+        / graphon_render::resources::CULL_PHASE_ARRAYS as usize;
         assert_eq!(
             phase[h + 2 * cap + red],
             5,
