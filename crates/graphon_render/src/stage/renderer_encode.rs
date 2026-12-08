@@ -3,6 +3,59 @@ use super::*;
 
 type MaterialPassInstance = (usize, u32, u32, u64, u8, u32, f32);
 
+/// Conservative sphere covering all SG instances in a draw group. A graph
+/// with unknown vertex displacement must remain visible to every shadow
+/// volume; dropping it would cause missing offscreen shadows.
+fn shadow_graph_bounds(
+    indices: &[u32],
+    instances: &[InstanceSnapshot],
+    bounds: &[[f32; 4]],
+    safe_graphs: &std::collections::HashSet<(u64, u64)>,
+) -> Option<(Vec3, f32)> {
+    if indices.is_empty() {
+        return None;
+    }
+    let mut lo = Vec3::splat(f32::INFINITY);
+    let mut hi = Vec3::splat(f32::NEG_INFINITY);
+    for &index in indices {
+        let i = index as usize;
+        let instance = instances.get(i)?;
+        // Graphs with VertexOutput or raw WGSL cannot be bounded by the
+        // base mesh sphere without a proven current-frame displacement bound.
+        if instance.material.shader != 0
+            && !safe_graphs.contains(&(instance.material.shader, instance.material.sg_statics_key))
+        {
+            return None;
+        }
+        let b = bounds.get(i)?;
+        let center = Vec3::new(b[0], b[1], b[2]);
+        let radius = b[3];
+        if !center.is_finite() || !radius.is_finite() || radius < 0.0 {
+            return None;
+        }
+        let r = Vec3::splat(radius);
+        lo = lo.min(center - r);
+        hi = hi.max(center + r);
+    }
+    let center = (lo + hi) * 0.5;
+    let radius = (hi - lo).length() * 0.5 * 1.001 + 0.001;
+    center.is_finite().then_some((center, radius))
+}
+
+fn shadow_graph_volume_mask(
+    bounds: Option<(Vec3, f32)>,
+    frustums: &[crate::passes::cull::Frustum],
+) -> u64 {
+    let full = (1u64 << frustums.len()) - 1;
+    let Some((center, radius)) = bounds else {
+        return full; // uncertain geometry must fail open
+    };
+    frustums.iter().enumerate().fold(0u64, |mask, (i, frustum)| {
+        mask | (u64::from(frustum.contains_sphere(center, radius)) << i)
+    })
+}
+
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CullSlotGeometry {
     Tessellated,
@@ -2080,6 +2133,31 @@ impl Renderer {
                 shadow_args[whole + 2] = first;
             }
         }
+        // SG draw chunks are built once and shared by up to 40 shadow
+        // volumes. For safe static geometry skip entire draw chunks whose
+        // union bounds do not intersect a cascade or point-face frustum.
+        // Deforming Shader Graphs are deliberately not culled on CPU.
+        let shadow_frustums: Vec<_> = (0..volumes)
+            .map(|v| {
+                let matrix: &[f32; 16] = vps[v * 16..v * 16 + 16]
+                    .try_into()
+                    .expect("shadow matrix width");
+                crate::passes::cull::Frustum::from_view_proj(Mat4::from_cols_array(matrix))
+            })
+            .collect();
+        self.resources.shadow_graph_volume_mask.clear();
+        for (draw_index, gd) in self.resources.shadow_graph_draws.iter().enumerate() {
+            let from = (resources::MAX_GRAPH_DRAWS + draw_index)
+                * resources::GRAPH_SLOT_ENTRIES as usize;
+            let ids = &region[from..from + gd.count as usize];
+            let sphere = shadow_graph_bounds(
+                ids, &snapshot.instances, &self.frame_bounds, &safe_graphs,
+            );
+            self.resources.shadow_graph_volume_mask.push(
+                shadow_graph_volume_mask(sphere, &shadow_frustums),
+            );
+        }
+
         self.resources.set_shadow_slot_lod(slot_lod);
         uploads.write_buffer(
             self.resources.shadow_cull_buffer(),
