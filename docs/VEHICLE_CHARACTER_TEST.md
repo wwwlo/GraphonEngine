@@ -173,7 +173,8 @@ Fy_request = -limit * brush(slip_angle, peak_slip_angle)
 
 Для настройки в `vehicle_test_drive.geb` доступны параметры
 `tire.friction`, `tire.peak_slip_ratio`, `tire.peak_slip_angle`,
-`tire.sliding_grip`, `tire.rolling_resistance`,
+`tire.sliding_grip`, `tire.rolling_resistance` (с этапа 13 — коэффициент
+качения `Crr`, безразмерный; значение тестовой сцены `0.015`),
 `tire.wheel_inertia_factor`, `tire.reference_speed`,
 `tire.max_angular_speed`, `assist.traction_control`,
 `assist.stability_assist`. В конец списка выходов Behavior-ноды
@@ -263,3 +264,15 @@ upshift/downshift с гистерезисом, Reverse, Neutral и защиту
 `assets/scenes/vehicle_character_test.ges`, затем запустите Play.
 Для тестирования без редактора используйте тест
 `vehicle_character_test_scene_loads_and_compiles` в `graphon_app`.
+
+## Этапы 13–14 — аэродинамика и масса кузова
+
+В тестовой сцене обновлён коэффициент сопротивления качению с
+старой размерности N/(м/с) на `Crr=0.015`. Силы аэродинамического
+сопротивления и прижима зависят от квадрата скорости; центр аэродинамических
+сил задаётся в локальных координатах кузова. Тестовый граф явно опускает
+центр масс на 0.18 м, масштабирует локальную инерцию и задаёт stiffness
+anti-roll bars между левым и правым колесом каждой оси. Эти параметры
+действуют на физическое тело, не вызывая скрытого `angular_drag`.
+
+Подробности: [Vehicle Stages 13–14](vehicle-aerodynamics-chassis-stages-13-14.md).
