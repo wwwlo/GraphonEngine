@@ -541,9 +541,9 @@ impl Renderer {
         args[0] = mesh_count as u32;
         // Слово 1 — живое число инстансов: cs_cull охраняется им, а не
         // arrayLength (буфер всегда на полный пул, хвост — протухшие записи).
-        args[1] = snapshot.instances.len().min(MAX_INSTANCES) as u32;
-        args[2] = MAX_INSTANCES as u32;
-        args[3] = resources::cull_phase_words_base(mesh_count as u64) as u32;
+        args[1] = snapshot.instances.len().min(self.resources.instance_capacity as usize) as u32;
+        args[2] = self.resources.instance_capacity as u32;
+        args[3] = resources::cull_phase_words_base(mesh_count as u64, self.resources.instance_capacity) as u32;
         // Only reserve capacity for actual membership, independent of visibility.
         // Match Object.params2.z, info.z, params6.x and params4.y in WGSL.
         let slots = mesh_count * resources::CULL_LOD_MAX as usize;
@@ -557,7 +557,7 @@ impl Renderer {
             // this mesh/region membership upper bound for every valid LOD so
             // a hysteresis transition can never overflow its target bucket.
             let mut membership = vec![0u32; mesh_count * 3];
-            for instance in snapshot.instances.iter().take(MAX_INSTANCES) {
+            for instance in snapshot.instances.iter().take(self.resources.instance_capacity as usize) {
                 if instance.material.shader != 0
                     || instance.sectioned
                     || !instance.material.base_pass
@@ -592,7 +592,7 @@ impl Renderer {
                 }
             }
         } else {
-            for (i, instance) in snapshot.instances.iter().take(MAX_INSTANCES).enumerate() {
+            for (i, instance) in snapshot.instances.iter().take(self.resources.instance_capacity as usize).enumerate() {
                 if instance.material.shader != 0
                     || instance.sectioned
                     || !instance.material.base_pass
@@ -618,7 +618,7 @@ impl Renderer {
                 counts[region * slots + mesh * resources::CULL_LOD_MAX as usize + lod] += 1;
             }
         }
-        let offsets = resources::cull_compact_ranges(mesh_count as u64, &counts);
+        let offsets = resources::cull_compact_ranges(mesh_count as u64, &counts, self.resources.instance_capacity);
         for (slot, (&offset, &capacity)) in offsets.iter().zip(&counts).enumerate() {
             let at = CULL_ARGS_BASE as usize + slot * resources::CULL_ARGS_STRIDE as usize;
             args[at + 5] = offset;
@@ -667,14 +667,14 @@ impl Renderer {
         uploads.write_buffer(self.resources.cull_buffer(), 0, cluster_bytes(&args));
         if two_phase {
             let mut late = args[CULL_ARGS_BASE as usize..].to_vec();
-            let delta = resources::cull_late_list_base(mesh_count as u64)
+            let delta = resources::cull_late_list_base(mesh_count as u64, self.resources.instance_capacity)
                 - resources::cull_list_base(mesh_count as u64);
             for record in late.chunks_exact_mut(resources::CULL_ARGS_STRIDE as usize) {
                 record[5] += delta as u32;
             }
             uploads.write_buffer(
                 self.resources.cull_buffer(),
-                resources::cull_late_args_base(mesh_count as u64) * 4,
+                resources::cull_late_args_base(mesh_count as u64, self.resources.instance_capacity) * 4,
                 cluster_bytes(&late),
             );
         }
@@ -689,9 +689,9 @@ impl Renderer {
             1,
             (self.frame_index as u32).wrapping_add(1),
             u32::from(two_phase),
-            resources::cull_late_args_base(mesh_count as u64) as u32,
-            resources::cull_camera_graph_args_base(mesh_count as u64, false) as u32,
-            resources::cull_camera_graph_args_base(mesh_count as u64, true) as u32,
+            resources::cull_late_args_base(mesh_count as u64, self.resources.instance_capacity) as u32,
+            resources::cull_camera_graph_args_base(mesh_count as u64, false, self.resources.instance_capacity) as u32,
+            resources::cull_camera_graph_args_base(mesh_count as u64, true, self.resources.instance_capacity) as u32,
             0, // actual camera graph slot count, filled below
             0,
             0,
@@ -999,7 +999,7 @@ impl Renderer {
         let eligibility: Vec<u32> = snapshot
             .instances
             .iter()
-            .take(MAX_INSTANCES)
+            .take(self.resources.instance_capacity as usize)
             .enumerate()
             .map(|(i, inst)| {
                 let gpu_bound = gpu_bounds.get(i).copied().unwrap_or(false);
@@ -1026,15 +1026,15 @@ impl Renderer {
         if !eligibility.is_empty() {
             uploads.write_buffer(
                 self.resources.cull_buffer(),
-                (resources::cull_phase_words_base(mesh_count as u64)
+                (resources::cull_phase_words_base(mesh_count as u64, self.resources.instance_capacity)
                     + resources::CULL_PHASE_HEADER_WORDS
-                    + 5 * MAX_INSTANCES as u64)
+                    + 5 * self.resources.instance_capacity)
                     * 4,
                 cluster_bytes(&eligibility),
             );
         }
         let bucket_start = Instant::now();
-        for (i, inst) in snapshot.instances.iter().enumerate().take(MAX_INSTANCES) {
+        for (i, inst) in snapshot.instances.iter().enumerate().take(self.resources.instance_capacity as usize) {
             let safe_bounds = eligibility.get(i).copied() == Some(1);
             let dynamic_mesh =
                 snapshot.meshes.skin_of(inst.mesh).is_some() || !inst.morph_weights.is_empty();
@@ -1362,7 +1362,7 @@ impl Renderer {
                     let gd = resources::GraphDraw {
                         variant: *vi,
                         mesh: *mesh,
-                        byte_offset: resources::cull_graph_slot_bytes(mesh_count as u64, slot),
+                        byte_offset: resources::cull_graph_slot_bytes(mesh_count as u64, slot, self.resources.instance_capacity),
                         params_offset: resources::sg_params_page_offset(slot),
                         count: chunk.len() as u32,
                         first_index,
@@ -1409,7 +1409,7 @@ impl Renderer {
         };
         uploads.write_buffer(
             self.resources.cull_buffer(),
-            resources::cull_phase_words_base(mesh_count as u64) * 4,
+            resources::cull_phase_words_base(mesh_count as u64, self.resources.instance_capacity) * 4,
             cluster_bytes(&phase_header),
         );
         if two_phase && slot != 0 {
@@ -1423,10 +1423,10 @@ impl Renderer {
                     .chain(&self.resources.glass_graph_draws)
                 {
                     let source = u64::from(gd.byte_offset) / 4;
-                    let slot = (source - resources::cull_graph_words_base(mesh_count as u64))
+                    let slot = (source - resources::cull_graph_words_base(mesh_count as u64, self.resources.instance_capacity))
                         / resources::GRAPH_SLOT_ENTRIES;
                     let at = slot as usize * resources::CULL_ARGS_STRIDE as usize;
-                    let dest = resources::cull_camera_graph_list_base(mesh_count as u64, late)
+                    let dest = resources::cull_camera_graph_list_base(mesh_count as u64, late, self.resources.instance_capacity)
                         + slot * resources::GRAPH_SLOT_ENTRIES;
                     records[at..at + 8].copy_from_slice(&[
                         gd.index_count,
@@ -1441,7 +1441,7 @@ impl Renderer {
                 }
                 uploads.write_buffer(
                     self.resources.cull_buffer(),
-                    resources::cull_camera_graph_args_base(mesh_count as u64, late) * 4,
+                    resources::cull_camera_graph_args_base(mesh_count as u64, late, self.resources.instance_capacity) * 4,
                     cluster_bytes(&records),
                 );
             }
@@ -1534,7 +1534,7 @@ impl Renderer {
                         byte_offset: resources::cull_shadow_graph_slot_bytes(
                             mesh_count as u64,
                             shadow_slot,
-                        ),
+                        , self.resources.instance_capacity),
                         params_offset: resources::sg_params_page_offset(page),
                         count: chunk.len() as u32,
                         first_index,
@@ -1653,7 +1653,7 @@ impl Renderer {
                     byte_offset: resources::cull_material_pass_slot_bytes(
                         mesh_count as u64,
                         mp_slot,
-                    ),
+                    , self.resources.instance_capacity),
                     params_offset: resources::sg_params_page_offset(page),
                     count: (end - cursor) as u32,
                     first_index,
@@ -1712,7 +1712,7 @@ impl Renderer {
                     byte_offset: resources::cull_material_pass_slot_bytes(
                         mesh_count as u64,
                         mp_slot,
-                    ),
+                    , self.resources.instance_capacity),
                     params_offset: resources::sg_params_page_offset(page),
                     count: 1,
                     first_index: 0,
@@ -1737,7 +1737,7 @@ impl Renderer {
             phase_header[12] = (surface_camera_slots + mp_camera_slots) as u32;
             uploads.write_buffer(
                 self.resources.cull_buffer(),
-                resources::cull_phase_words_base(mesh_count as u64) * 4,
+                resources::cull_phase_words_base(mesh_count as u64, self.resources.instance_capacity) * 4,
                 cluster_bytes(&phase_header),
             );
             for late in [false, true] {
@@ -1753,7 +1753,7 @@ impl Renderer {
                     let local = camera_slot as usize - surface_camera_slots;
                     let at = local * resources::CULL_ARGS_STRIDE as usize;
                     let source = u64::from(gd.byte_offset) / 4;
-                    let dest = resources::cull_camera_graph_list_base(mesh_count as u64, late)
+                    let dest = resources::cull_camera_graph_list_base(mesh_count as u64, late, self.resources.instance_capacity)
                         + u64::from(camera_slot) * resources::GRAPH_SLOT_ENTRIES;
                     records[at..at + 8].copy_from_slice(&[
                         gd.index_count,
@@ -1768,7 +1768,7 @@ impl Renderer {
                 }
                 uploads.write_buffer(
                     self.resources.cull_buffer(),
-                    (resources::cull_camera_graph_args_base(mesh_count as u64, late)
+                    (resources::cull_camera_graph_args_base(mesh_count as u64, late, self.resources.instance_capacity)
                         + surface_camera_slots as u64 * resources::CULL_ARGS_STRIDE)
                         * 4,
                     cluster_bytes(&records),
@@ -1835,7 +1835,7 @@ impl Renderer {
         uploads.write_buffer(self.resources.graph_params_buffer(), 0, f32_bytes(&pages));
         uploads.write_buffer(
             self.resources.cull_buffer(),
-            (resources::cull_graph_words_base(mesh_count as u64) * 4) as u64,
+            (resources::cull_graph_words_base(mesh_count as u64, self.resources.instance_capacity) * 4) as u64,
             cluster_bytes(&region),
         );
         // Слоты фильтра vs_shadow: слот m = mesh m (identity), по 64 слова —
@@ -1924,7 +1924,7 @@ impl Renderer {
                     * resources::CULL_ARGS_STRIDE) as usize
         ];
         shadow_args[0] = volumes as u32;
-        shadow_args[1] = snapshot.instances.len().min(MAX_INSTANCES) as u32;
+        shadow_args[1] = snapshot.instances.len().min(self.resources.instance_capacity as usize) as u32;
         shadow_args[2] = mesh_count as u32;
         shadow_args[3] = total_slots;
         shadow_args[resources::shadow_section_base_word(0) as usize
