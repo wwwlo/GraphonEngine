@@ -101,10 +101,23 @@
   right +X, up +Y), `physics-point-velocity` (скорость точки
   с учётом вращения), `physics-apply-force`, `physics-apply-torque`,
   `physics-apply-impulse`, `physics-force-at-point` (сила в мировой
-  точке и момент от плеча), `physics-raycast` (маска слоёв, исключение
-  кузова, точка/нормаль/дистанция). `0` в Entity-входе = текущая
-  сущность. Все физические узлы работают на главном потоке, не читают
-  устаревшие worker-snapshots. Отсутствие тела = false/нулевые значения.
+  точке и момент от плеча), `physics-raycast`. Raycast append-only выдаёт
+  target/distance/point/normal плюс UID материала, runtime friction и
+  restitution поверхности. `physics-raycast-batch` принимает четыре пары
+  origin/direction и выполняет их одним fused broad-phase проходом; результаты
+  для каждого луча содержат тот же surface metadata. `physics-mass-properties`
+  отдаёт массу, локальную диагональ inertia tensor и обратную диагональ.
+  `0` в Entity-входе = текущая сущность. Все физические узлы работают на
+  главном потоке и читают живой Play-world, а не worker snapshot.
+- **Vehicle transform/debug API:** `local-to-world-point`,
+  `world-to-local-point`, `local-to-world-direction`,
+  `world-to-local-direction` позволяют строить wheel solver без знания
+  иерархии World. `set-local-transform` меняет local TRS дочернего mesh
+  (например визуального колеса) и пересчитывает иерархию. `debug-draw-ray`,
+  `debug-draw-force`, `debug-draw-contact` пишут временные world-space
+  примитивы; редактор рисует их в 3D viewport. На уровне `BgHost` тем же
+  операциям соответствуют публичные методы, поэтому typed vehicle-node может
+  использовать тот же API без downcast к `World`.
 - **Порядок физики:** `on-pre-physics` запускает отдельный граф с расписанием
   `FixedPre` **до** каждого шага `phys.step(1/60)`. Используйте для двигателя,
   подвески и сцепления шин. Старый `on-fixed-update` остаётся после физики,
