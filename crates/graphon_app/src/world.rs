@@ -3059,7 +3059,8 @@ impl crate::behavior_graph::BgHost for World {
         &mut self,
         queries: [graphon_behavior::BgPhysicsRayQuery; graphon_behavior::BG_PHYSICS_BATCH_RAYS],
     ) -> [Option<graphon_behavior::BgPhysicsRayHit>; graphon_behavior::BG_PHYSICS_BATCH_RAYS] {
-        let valid = std::array::from_fn(|i| {
+        let valid: [bool; graphon_behavior::BG_PHYSICS_BATCH_RAYS] =
+            std::array::from_fn(|i| {
             let query = queries[i];
             query.origin.is_finite()
                 && query.dir.is_finite()
@@ -3067,7 +3068,8 @@ impl crate::behavior_graph::BgHost for World {
                 && query.max_dist > 0.0
                 && query.dir.length_squared() > 1e-16
         });
-        let directions = std::array::from_fn(|i| {
+        let directions: [glam::Vec3; graphon_behavior::BG_PHYSICS_BATCH_RAYS] =
+            std::array::from_fn(|i| {
             if valid[i] {
                 queries[i].dir.normalize_or_zero()
             } else {
