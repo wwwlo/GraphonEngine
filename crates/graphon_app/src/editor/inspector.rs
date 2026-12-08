@@ -138,6 +138,7 @@ mod inspect_world;
 mod object;
 mod object_material;
 mod script_section;
+mod vehicle;
 #[cfg(test)]
 mod tests;
 mod widgets;
