@@ -6238,6 +6238,7 @@ fn multi_inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
     let themes = &panel.themes;
     let font_options = &panel.font_options;
     let resources_dirty = &mut panel.resources_dirty;
+    let collection_catalog = &mut panel.collection_authoring;
     let Some(rt) = panel.runtime.as_mut() else {
         return false;
     };
@@ -6344,6 +6345,7 @@ fn multi_inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
                     themes,
                     font_options,
                     resources_dirty,
+                    collection_catalog,
                 );
             });
         if component_changed {
@@ -6388,6 +6390,7 @@ fn inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
     let themes = &panel.themes;
     let font_options = &panel.font_options;
     let resources_dirty = &mut panel.resources_dirty;
+    let collection_catalog = &mut panel.collection_authoring;
     let Some(rt) = panel.runtime.as_mut() else {
         return false;
     };
@@ -6504,6 +6507,7 @@ fn inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
                     themes,
                     font_options,
                     resources_dirty,
+                    collection_catalog,
                 );
             });
     }
@@ -6558,7 +6562,11 @@ fn inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
     changed
 }
 
-fn collection_view_fields(ui: &mut egui::Ui, config: &mut graphon_ui::CollectionView) -> bool {
+fn collection_view_fields(
+    ui: &mut egui::Ui,
+    config: &mut graphon_ui::CollectionView,
+    catalog: &mut collection_authoring::CollectionAuthoringState,
+) -> bool {
     let mut changed = false;
     ui.label("Данные — типизированное list-свойство ViewModel");
     changed |= ui.text_edit_singleline(&mut config.items_source)
@@ -6566,6 +6574,7 @@ fn collection_view_fields(ui: &mut egui::Ui, config: &mut graphon_ui::Collection
     ui.label("Шаблон элемента — путь к .guit от assets/");
     changed |= ui.text_edit_singleline(&mut config.item_template)
         .on_hover_text("Один .guit используется всеми ячейками").changed();
+    changed |= collection_authoring::connection_picker(ui, config, catalog);
     ui.label("Поле стабильного ключа (необязательно)");
     changed |= ui.text_edit_singleline(&mut config.key_field)
         .on_hover_text("Путь к id в объекте для массовой замены List; например id").changed();
@@ -6784,6 +6793,7 @@ fn component_editor(
     themes: &[(String, [f32; 4])],
     font_options: &[String],
     resources_dirty: &mut bool,
+    collection_catalog: &mut collection_authoring::CollectionAuthoringState,
 ) -> bool {
     let mut changed = false;
     let style_kinds: Vec<&'static str> = rt.doc().elements[idx]
@@ -7149,7 +7159,7 @@ fn component_editor(
             }
         }
         graphon_ui::Component::ListView(view) => {
-            changed |= collection_view_fields(ui, &mut view.collection);
+            changed |= collection_view_fields(ui, &mut view.collection, collection_catalog);
             ui.horizontal(|ui| {
                 ui.label("Высота строки");
                 changed |= ui.add(egui::DragValue::new(&mut view.row_height)
@@ -7160,7 +7170,7 @@ fn component_editor(
             });
         }
         graphon_ui::Component::GridView(view) => {
-            changed |= collection_view_fields(ui, &mut view.collection);
+            changed |= collection_view_fields(ui, &mut view.collection, collection_catalog);
             ui.horizontal(|ui| {
                 ui.label("Колонки (0 = авто)");
                 changed |= ui.add(egui::DragValue::new(&mut view.columns)
