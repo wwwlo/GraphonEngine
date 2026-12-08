@@ -95,8 +95,8 @@ impl StyleEditorState {
     }
 
     fn load(&mut self, rel: &str) -> Result<(), String> {
-        if self.dirty() && self.path != rel {
-            return Err("save or undo unsaved changes in current .gstyle first".into());
+        if self.dirty() {
+            return Err("save or discard unsaved .gstyle changes before reloading".into());
         }
         let path = asset_path(rel)?;
         let sheet = match std::fs::read_to_string(&path) {
@@ -188,6 +188,16 @@ pub(super) fn show(ui: &mut egui::Ui, state: &mut StyleEditorState) {
     ui.horizontal(|ui| {
         if ui.add_enabled(state.dirty(), egui::Button::new("Сохранить .gstyle")).clicked() {
             if let Err(e) = state.save() { state.error = Some(e); }
+        }
+        if ui.add_enabled(state.dirty(), egui::Button::new("Отменить правки"))
+            .on_hover_text("Discard unsaved style edits").clicked()
+        {
+            if let Ok(saved) = serde_yaml_ng::from_str(&state.saved) {
+                state.sheet = Some(saved);
+                state.undo.clear();
+                state.redo.clear();
+                state.error = None;
+            }
         }
         if ui.add_enabled(!state.undo.is_empty(), egui::Button::new("↶")).clicked() {
             if let Some(previous) = state.undo.pop() {
