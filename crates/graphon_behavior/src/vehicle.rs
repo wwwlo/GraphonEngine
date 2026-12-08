@@ -712,7 +712,10 @@ impl Steering {
         }
         let wheelbase = (rear_axle_z - front_axle_z).abs().max(0.1);
         let half_track = (right_x - left_x).abs() * 0.5;
-        let radius = wheelbase / central_angle.abs().tan().max(1e-5);
+        // Interpret the speed-dependent steering limit as the INNER-wheel
+        // angle. Adding half-track to the turn radius ensures Ackermann
+        // never exceeds that maximum on the inside wheel.
+        let radius = wheelbase / central_angle.abs().tan().max(1e-5) + half_track;
         let is_right_turn = central_angle < 0.0;
         let is_right_wheel = local_position.x > (left_x + right_x) * 0.5;
         let inner = is_right_turn == is_right_wheel;
@@ -858,8 +861,13 @@ impl VehicleController {
         let input = input.sanitized();
         let state = VehicleState::from_body(host.physics_body_state(entity)?)?;
         if dynamics.entity != entity {
+            // The gear selector is an external command set by the Behavior
+            // node before the step. Changing target must clear old RPM/spin,
+            // but must not silently overwrite an explicit Reverse/Neutral.
+            let selector = dynamics.selector;
             *dynamics = VehicleWheelDynamics {
                 entity,
+                selector,
                 ..VehicleWheelDynamics::default()
             };
         }
