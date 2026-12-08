@@ -1710,3 +1710,91 @@ fn jolt_slider_and_distance_joints() {
         );
     }
 }
+
+#[test]
+fn jolt_vehicle_com_offset_changes_real_contact_lever_arm() {
+    let params = dyn_params(ColliderKind::Box);
+    let mut baseline = ReplayWorld::new(Vec3::ZERO);
+    let mut shifted = ReplayWorld::new(Vec3::ZERO);
+    baseline.add_body(7, &params, Mat4::IDENTITY);
+    shifted.add_body(7, &params, Mat4::IDENTITY);
+    assert!(shifted.set_mass_distribution(
+        7, Vec3::new(0.25, -0.3, 0.0), Vec3::ONE,
+    ));
+    assert!(!shifted.set_mass_distribution(
+        7, Vec3::ZERO, Vec3::new(-1.0, 1.0, 1.0),
+    ));
+    assert_eq!(baseline.body_position(7), shifted.body_position(7));
+    assert_eq!(
+        shifted.body_center_of_mass_world(7),
+        Some(Vec3::new(0.25, -0.3, 0.0)),
+    );
+    // A force through the geometric origin is torque-free for the baseline
+    // but rotates a body with an offset true mass centre.
+    assert!(baseline.apply_force_at_point(7, Vec3::Y * 100.0, Vec3::ZERO));
+    assert!(shifted.apply_force_at_point(7, Vec3::Y * 100.0, Vec3::ZERO));
+    baseline.step(DT);
+    shifted.step(DT);
+    assert!(baseline.body_velocities(7).unwrap().1.z.abs() < 1e-5);
+    assert!(shifted.body_velocities(7).unwrap().1.z < -0.1);
+    let centre = shifted.body_center_of_mass_world(7).unwrap();
+    let at_origin = shifted.body_velocity_at_point(7, Vec3::ZERO).unwrap();
+    let (com_velocity, omega) = shifted.body_velocities(7).unwrap();
+    assert!((at_origin - (com_velocity + omega.cross(-centre))).length() < 1e-5);
+}
+
+#[test]
+fn jolt_vehicle_inertia_scale_changes_real_angular_acceleration() {
+    let params = dyn_params(ColliderKind::Box);
+    let mut normal = PhysicsWorldJolt::new(Vec3::ZERO);
+    let mut scaled = PhysicsWorldJolt::new(Vec3::ZERO);
+    normal.add_body(8, &params, Mat4::IDENTITY);
+    scaled.add_body(8, &params, Mat4::IDENTITY);
+    let (_, initial_inertia, _) = normal.body_mass_properties(8).unwrap();
+    assert!(scaled.set_mass_distribution(8, Vec3::ZERO, Vec3::new(2.0, 1.0, 4.0)));
+    let (_, changed_inertia, _) = scaled.body_mass_properties(8).unwrap();
+    assert!((changed_inertia.x / initial_inertia.x - 2.0).abs() < 1e-4);
+    assert!((changed_inertia.y / initial_inertia.y - 1.0).abs() < 1e-4);
+    assert!((changed_inertia.z / initial_inertia.z - 4.0).abs() < 1e-4);
+    normal.apply_torque(8, Vec3::Z * 40.0);
+    scaled.apply_torque(8, Vec3::Z * 40.0);
+    normal.step(DT);
+    scaled.step(DT);
+    let omega_a = normal.body_velocities(8).unwrap().1.z;
+    let omega_b = scaled.body_velocities(8).unwrap().1.z;
+    assert!((omega_a / omega_b - 4.0).abs() < 1e-3);
+}
+
+#[test]
+fn jolt_vehicle_mass_configuration_snapshot_and_replay_are_deterministic() {
+    let mut replay_world = ReplayWorld::new(Vec3::ZERO);
+    replay_world.add_body(15, &dyn_params(ColliderKind::Box), Mat4::IDENTITY);
+    assert!(replay_world.set_mass_distribution(
+        15, Vec3::new(0.0, -0.2, 0.0), Vec3::new(1.3, 0.9, 1.6),
+    ));
+    for _ in 0..15 {
+        assert!(replay_world.apply_force_at_point(
+            15, Vec3::new(0.0, 3.0, -2.0), Vec3::new(0.8, 0.0, 0.5),
+        ));
+        replay_world.step(DT);
+    }
+    let bytes = crate::replay::encode_replay(replay_world.ops());
+    let ops = crate::replay::decode_replay(&bytes).unwrap();
+    assert!(ops.iter().any(|op| matches!(
+        op, crate::replay::Op::SetMassDistribution { id: 15, .. },
+    )));
+    assert_eq!(crate::replay::replay(&ops), Ok(15));
+
+    let snapshot = replay_world.snapshot();
+    let old_hash = replay_world.state_hash();
+    let bytes = snapshot.to_bytes().unwrap();
+    let loaded = crate::jolt_world::PhysicsWorldSnapshot::from_bytes(&bytes).unwrap();
+    let mut restored = PhysicsWorldJolt::new(Vec3::ZERO);
+    restored.restore_snapshot(&loaded);
+    assert_eq!(restored.state_hash(), old_hash);
+    for _ in 0..10 {
+        replay_world.step(DT);
+        restored.step(DT);
+        assert_eq!(replay_world.state_hash(), restored.state_hash());
+    }
+}
