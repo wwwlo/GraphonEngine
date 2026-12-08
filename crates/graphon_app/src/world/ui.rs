@@ -180,7 +180,11 @@ impl World {
             // Resolve every UI target at rebuild time instead of parsing paths
             // on each tick. A source may bind to multiple different controls.
             let mut specs = Vec::new();
+            let mut schemas = Vec::new();
             let mut collect = |id: u64, canvas: &crate::scene::SceneCanvas| {
+                if !canvas.view_model.is_empty() {
+                    schemas.push((id, canvas.view_model.clone()));
+                }
                 for binding in &canvas.bindings {
                     specs.push(graphon_ui::UiBindingSpec {
                         owner: id,
@@ -209,6 +213,19 @@ impl World {
             for spec in specs {
                 if let Err(error) = runtime.install_binding(spec) {
                     log::warn!("UI binding: {error}");
+                }
+            }
+            for (owner, path) in schemas {
+                let schema = std::fs::read_to_string(on_disk(&path))
+                    .map_err(|error| error.to_string())
+                    .and_then(|source| graphon_ui::UiViewModelSchema::from_yaml(&source));
+                match schema {
+                    Ok(schema) => {
+                        if let Err(error) = runtime.view_models_mut().register(owner, schema) {
+                            log::warn!("ViewModel #{owner} ({path}): {error}");
+                        }
+                    }
+                    Err(error) => log::warn!("ViewModel #{owner} ({path}): {error}"),
                 }
             }
             load_doc_images(&mut runtime);
