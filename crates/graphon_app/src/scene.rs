@@ -4229,6 +4229,11 @@ color_over_lifetime:
             id: 778,
             name: "Spline".into(),
             scale: [1.0; 3],
+            behavior_graph: vec!["behaviors/spline_follower.geb".into()],
+            script_params: std::collections::BTreeMap::from([(
+                "speed".into(),
+                crate::behavior_graph::BgValue::F32(4.5),
+            )]),
             spline: Some(SceneSpline {
                 interpolation: SplineInterpolation::Bezier,
                 closed: true,
@@ -4256,6 +4261,16 @@ color_over_lifetime:
         assert!(text.contains("interpolation: bezier"), "{text}");
         let mut back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(back.groups[0].spline, scene.groups[0].spline);
+        assert_eq!(
+            back.groups[0].behavior_graph,
+            scene.groups[0].behavior_graph,
+            "Behavior на spline-group обязан переживать сохранение"
+        );
+        assert_eq!(
+            back.groups[0].script_params,
+            scene.groups[0].script_params,
+            "per-instance Behavior params spline-group не должны теряться"
+        );
         assert_eq!(back.to_ges_string(None).unwrap(), text);
 
         let replacement = SceneSpline {
