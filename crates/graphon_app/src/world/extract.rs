@@ -366,9 +366,17 @@ impl World {
                     // анимационную позу костными позами из физики; вес
                     // blend растёт за BLEND_IN_SEC после активации —
                     // позы перетекают, а не переключаются скачком.
-                    if let Some(rp) = self.ragdoll_poses.get(&i) {
-                        let w = self.ragdolls.get(&i).map(|rd| rd.blend).unwrap_or(1.0);
-                        crate::world::ragdoll::blend_pose(&mut merged, rp, w);
+                    if let (Some(rp), Some(rd)) =
+                        (self.ragdoll_poses.get(&i), self.ragdolls.get(&i))
+                    {
+                        let weights = if rd.recovering {
+                            &rd.recovery_weights
+                        } else {
+                            &rd.weights
+                        };
+                        crate::world::ragdoll::blend_pose_weighted(
+                            &mut merged, rp, rd.blend, weights,
+                        );
                     }
                     skel.skin_matrices_append(&merged, &mut skin_palette);
                 }
