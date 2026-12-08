@@ -1284,6 +1284,18 @@ CPU median внутрь/наружу/край), app +3 (GFNT round-trip, вып�
 поддерживают Undo. Временная история ограничена 1–2 кадрами. Сброс Dithering
 не меняет настройки теней; сброс VGSF не меняет Dithering.
 
+## Production Readiness динамических интерфейсов
+
+Этап 8 фиксирует release-gate для typed ViewModel, two-way binding,
+ListView/GridView, item templates, виртуализации и визуального авторинга.
+Runtime lifecycle изолирован по generation ViewModel: повторное использование
+entity id не оживляет старые subscriptions/binding cache, а teardown owner
+удаляет его отложенные collection-команды. Некорректная геометрия
+виртуализации fail-closed и не попадает в ScrollView.
+
+Полный набор автоматических и ручных acceptance-сценариев:
+[DYNAMIC_UI_PRODUCTION_READINESS.md](DYNAMIC_UI_PRODUCTION_READINESS.md).
+
 ## GlassPanel — динамическое матовое стекло
 
 `GlassPanel` — компонент игрового интерфейса `.gui`: в UI Editor добавьте элемент «Стекло» из палитры или компонент `GlassPanel` через инспектор. Пример: `assets/ui/glass_panel_demo.gui`.
