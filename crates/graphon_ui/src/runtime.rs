@@ -3,7 +3,9 @@
 
 use crate::atlas::{Atlas, AtlasKey};
 use crate::binding::{UiBindingSpec, UiBindingWrite, UiCompiledBinding};
-use crate::item_template::{UiItemDataContext, UiItemPresenter};
+use crate::item_template::{UiCollectionLayout, UiItemDataContext, UiItemPresenter};
+use crate::UiItemId;
+use std::collections::HashSet;
 use crate::view_model::{UiViewModelRegistry, UiVmValue};
 use crate::batch::{BatchBuilder, RenderFrame};
 use crate::layout::{layout, LayoutResult, UiRect};
@@ -84,6 +86,7 @@ pub struct UiRuntime {
     view_models: UiViewModelRegistry,
     bindings: Vec<UiCompiledBinding>,
     item_presenters: Vec<UiItemPresenter>,
+    pressed_collection: Option<(usize, UiItemId)>,
     template_structure_dirty: bool,
     /// Pre-style author document and dependency-indexed style snapshots.
     style_session: Option<crate::style_runtime::UiStyleSession>,
@@ -154,6 +157,7 @@ impl UiRuntime {
             view_models: UiViewModelRegistry::default(),
             bindings: Vec::new(),
             item_presenters: Vec::new(),
+            pressed_collection: None,
             template_structure_dirty: false,
             style_session: None,
             fonts,
@@ -218,6 +222,7 @@ impl UiRuntime {
         self.drag = None;
         self.focus = None;
         self.edit = None;
+        self.pressed_collection = None;
         self.invalidate();
     }
 
@@ -259,6 +264,181 @@ impl UiRuntime {
 
     pub fn view_models_mut(&mut self) -> &mut UiViewModelRegistry {
         &mut self.view_models
+    }
+
+    fn collection_hit(&self, point: [f32; 2]) -> Option<(usize, UiItemId)> {
+        let laid = self.laid.as_ref()?;
+        for (pi, presenter) in self.item_presenters.iter().enumerate().rev() {
+            if !presenter.is_native_view() { continue; }
+            let Some(host_idx) = self.doc.find(presenter.host_name()) else { continue; };
+            if !self.doc.elements[host_idx].visible || !self.input_enabled(host_idx)
+                || !laid.rects[host_idx].rect.contains(point) {
+                continue;
+            }
+            for (id, root) in presenter.roots() {
+                let Some(idx) = self.doc.find(root) else { continue; };
+                if laid.rects[idx].rect.contains(point)
+                    && self.clip_chain_allows(laid, idx, point)
+                {
+                    return Some((pi, id));
+                }
+            }
+        }
+        None
+    }
+
+    fn collection_config_mut(&mut self, pi: usize) -> Option<(usize, &mut CollectionView)> {
+        let host = self.item_presenters.get(pi)?.host_name().to_owned();
+        let index = self.doc.find(&host)?;
+        let config = self.doc.elements[index].components.iter_mut().find_map(|component| {
+            match component {
+                Component::ListView(view) => Some(&mut view.collection),
+                Component::GridView(view) => Some(&mut view.collection),
+                _ => None,
+            }
+        })?;
+        Some((index, config))
+    }
+
+    /// Select a stable item key; state is retained in the native widget.
+    fn select_collection_item(&mut self, pi: usize, id: UiItemId) -> bool {
+        let Some(presenter) = self.item_presenters.get(pi) else { return false; };
+        let owner = presenter.owner();
+        let source = presenter.property().to_string();
+        let Some(index) = self.view_models.instance(owner)
+            .and_then(|vm| vm.collection(&source))
+            .and_then(|collection| collection.index_of(id))
+        else { return false };
+        let Some((host, config)) = self.collection_config_mut(pi) else { return false; };
+        if config.selection_mode == CollectionSelectionMode::None { return false; }
+        let changed = match config.selection_mode {
+            CollectionSelectionMode::None => false,
+            CollectionSelectionMode::Single => {
+                let selected = vec![id.0];
+                if config.selected_keys == selected { false }
+                else { config.selected_keys = selected; true }
+            }
+            CollectionSelectionMode::Multiple => {
+                if let Some(position) = config.selected_keys.iter().position(|key| *key == id.0) {
+                    config.selected_keys.remove(position);
+                } else {
+                    config.selected_keys.push(id.0);
+                }
+                true
+            }
+        };
+        self.focus = Some(host);
+        if changed {
+            self.dirty = true;
+            self.events.push(UiEvent {
+                kind: UiEventKind::Change,
+                path: self.doc.elements[host].name.clone(),
+                value: Some(id.0.to_string()),
+                index: u32::try_from(index).ok(),
+            });
+        }
+        self.scroll_collection_item_into_view(pi, id);
+        changed
+    }
+
+    fn scroll_collection_item_into_view(&mut self, pi: usize, id: UiItemId) {
+        self.ensure_layout();
+        let Some(presenter) = self.item_presenters.get(pi) else { return; };
+        let Some(host) = self.doc.find(presenter.host_name()) else { return; };
+        let Some(root) = presenter.root_for(id).and_then(|root| self.doc.find(root)) else { return; };
+        let Some(laid) = &self.laid else { return; };
+        let container = laid.rects[host].rect;
+        let item = laid.rects[root].rect;
+        let dy = if item.y < container.y { item.y - container.y }
+            else if item.y + item.h > container.y + container.h {
+                item.y + item.h - container.y - container.h
+            } else { 0.0 };
+        let dx = if item.x < container.x { item.x - container.x }
+            else if item.x + item.w > container.x + container.w {
+                item.x + item.w - container.x - container.w
+            } else { 0.0 };
+        let max_x = (laid.rects[host].content[0] - container.w).max(0.0);
+        let max_y = (laid.rects[host].content[1] - container.h).max(0.0);
+        if (dx != 0.0 || dy != 0.0)
+            && let Some(Component::ScrollView(scroll)) = self.doc.elements[host].components.iter_mut()
+                .find(|component| matches!(component, Component::ScrollView(_)))
+        {
+            scroll.scroll_x = (scroll.scroll_x + dx).clamp(0.0, max_x);
+            scroll.scroll_y = (scroll.scroll_y + dy).clamp(0.0, max_y);
+            self.invalidate();
+        }
+    }
+
+    fn collection_navigation(&mut self, key: UiNavKey) -> bool {
+        let Some(host) = self.focus else { return false; };
+        let Some(pi) = self.item_presenters.iter().position(|presenter| {
+            presenter.is_native_view() && self.doc.find(presenter.host_name()) == Some(host)
+        }) else { return false };
+        let presenter = &self.item_presenters[pi];
+        let Some(collection) = self.view_models.instance(presenter.owner())
+            .and_then(|vm| vm.collection(presenter.property())) else { return false };
+        let size = collection.len();
+        if size == 0 { return false; }
+        let view = &self.doc.elements[host];
+        let selected = view.components.iter().find_map(|component| match component {
+            Component::ListView(list) => list.collection.selected_keys.last().copied(),
+            Component::GridView(grid) => grid.collection.selected_keys.last().copied(),
+            _ => None,
+        });
+        let from = selected.and_then(|id| collection.index_of(UiItemId(id)));
+        let columns = view.components.iter().find_map(|component| match component {
+            Component::GridView(_) => {
+                let w = self.laid.as_ref().map(|laid| laid.rects[host].rect.w).unwrap_or(0.0);
+                UiCollectionLayout::from_element(view).map(|(_, layout)| layout.column_count(w))
+            }
+            _ => None,
+        }).unwrap_or(1);
+        let destination = match key {
+            UiNavKey::Home => 0,
+            UiNavKey::End => size - 1,
+            UiNavKey::ArrowDown => from.map(|i| (i + columns).min(size - 1)).unwrap_or(0),
+            UiNavKey::ArrowUp => from.map(|i| i.saturating_sub(columns)).unwrap_or(0),
+            UiNavKey::ArrowRight if columns > 1 =>
+                from.map(|i| (i + 1).min(size - 1)).unwrap_or(0),
+            UiNavKey::ArrowLeft if columns > 1 =>
+                from.map(|i| i.saturating_sub(1)).unwrap_or(0),
+            UiNavKey::Enter | UiNavKey::Space => {
+                if let Some(id) = selected {
+                    self.events.push(UiEvent {
+                        kind: UiEventKind::Click,
+                        path: self.doc.elements[host].name.clone(),
+                        value: Some(id.to_string()),
+                        index: from.and_then(|index| u32::try_from(index).ok()),
+                    });
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        let id = collection.items()[destination].id;
+        self.select_collection_item(pi, id);
+        true
+    }
+
+    fn selected_collection_roots(&self) -> HashSet<String> {
+        let mut selected = HashSet::new();
+        for presenter in &self.item_presenters {
+            if !presenter.is_native_view() { continue; }
+            let Some(host) = self.doc.find(presenter.host_name()) else { continue; };
+            for component in &self.doc.elements[host].components {
+                let keys = match component {
+                    Component::ListView(list) => &list.collection.selected_keys,
+                    Component::GridView(grid) => &grid.collection.selected_keys,
+                    _ => continue,
+                };
+                for key in keys {
+                    if let Some(root) = presenter.root_for(UiItemId(*key)) {
+                        selected.insert(root.to_string());
+                    }
+            }
+        }
+        }
+        selected
     }
 
     /// Compile property paths once on UI rebuild, never on a per-frame binding tick.
@@ -499,6 +679,10 @@ impl UiRuntime {
             self.vp = vp;
             self.laid = None;
             self.dirty = true;
+            // Width-responsive GridView adjusts columns even if no data changed.
+            if !self.item_presenters.is_empty() {
+                let _ = self.sync_item_templates();
+            }
         }
     }
 
