@@ -40,6 +40,8 @@ pub struct AnimEditorState {
     pub curve_axis: usize,
     /// Whether a graph marker is being dragged by the pointer.
     pub curve_drag_active: bool,
+    /// Frozen vertical bounds while a curve key is being dragged.
+    pub curve_drag_range: Option<(f32, f32)>,
     /// Local TRS draft; only the explicit key action writes to the clip.
     pub pose_draft: Option<crate::skeleton_editor::PoseDraft>,
     /// Morph target weights draft for the current clip and playhead.
@@ -79,6 +81,7 @@ impl Default for AnimEditorState {
             selected_bone: None,
             curve_axis: 0,
             curve_drag_active: false,
+            curve_drag_range: None,
             pose_draft: None,
             morph_draft: None,
             track_filter: String::new(),
