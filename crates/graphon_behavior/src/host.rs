@@ -180,6 +180,60 @@ pub struct BgRayHit {
     pub normal: glam::Vec3,
 }
 
+/// Число лучей в горячем batch-запросе подвески.
+pub const BG_PHYSICS_BATCH_RAYS: usize = 4;
+
+/// Физическая поверхность, возвращаемая расширенным ray hit.
+/// `material == 0` означает inline/default material без asset UID.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BgPhysicsSurface {
+    pub material: u64,
+    pub friction: f32,
+    pub restitution: f32,
+}
+
+/// Один луч публичного physics batch API.
+#[derive(Clone, Copy, Debug)]
+pub struct BgPhysicsRayQuery {
+    pub origin: glam::Vec3,
+    pub dir: glam::Vec3,
+    pub max_dist: f32,
+    pub mask: u16,
+    pub exclude: u64,
+}
+
+impl Default for BgPhysicsRayQuery {
+    fn default() -> Self {
+        Self {
+            origin: glam::Vec3::ZERO,
+            dir: glam::Vec3::NEG_Y,
+            max_dist: 0.0,
+            mask: u16::MAX,
+            exclude: 0,
+        }
+    }
+}
+
+/// Расширенный physics hit: геометрия контакта + свойства поверхности.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BgPhysicsRayHit {
+    pub target: u64,
+    pub dist: f32,
+    pub point: glam::Vec3,
+    pub normal: glam::Vec3,
+    pub surface: BgPhysicsSurface,
+}
+
+/// Массовые свойства тела, достаточные для vehicle/constraint solver.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BgPhysicsMassProperties {
+    pub mass: f32,
+    /// Диагональ локального тензора инерции (кг·м²).
+    pub local_inertia: glam::Vec3,
+    /// Обратная диагональ; 0 означает заблокированную/бесконечную ось.
+    pub local_inverse_inertia: glam::Vec3,
+}
+
 /// Состояние физического тела в мировых координатах для Behavior.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BgPhysicsBodyState {
@@ -406,6 +460,48 @@ pub trait BgHost {
     fn sequence_is_playing(&self) -> bool {
         false
     }
+    /// Скомпозированный мировой transform сущности.
+    fn entity_world_transform(&self, _id: u64) -> Option<glam::Mat4> {
+        None
+    }
+
+    /// Локальный transform относительно родителя.
+    fn entity_local_transform(&self, _id: u64) -> Option<glam::Mat4> {
+        None
+    }
+
+    /// Запись локального transform. Используется, в частности, визуальными
+    /// колёсами: физический solver остаётся в FixedPre, визуализация — Frame.
+    fn set_entity_local_transform(&mut self, _id: u64, _local: glam::Mat4) -> bool {
+        false
+    }
+
+    fn local_to_world_point(&self, id: u64, point: glam::Vec3) -> Option<glam::Vec3> {
+        let transform = self.entity_world_transform(id)?;
+        point.is_finite().then(|| transform.transform_point3(point))
+    }
+
+    fn world_to_local_point(&self, id: u64, point: glam::Vec3) -> Option<glam::Vec3> {
+        let transform = self.entity_world_transform(id)?;
+        if !point.is_finite() || transform.determinant().abs() <= 1e-8 {
+            return None;
+        }
+        Some(transform.inverse().transform_point3(point))
+    }
+
+    fn local_to_world_direction(&self, id: u64, dir: glam::Vec3) -> Option<glam::Vec3> {
+        let transform = self.entity_world_transform(id)?;
+        dir.is_finite().then(|| transform.transform_vector3(dir))
+    }
+
+    fn world_to_local_direction(&self, id: u64, dir: glam::Vec3) -> Option<glam::Vec3> {
+        let transform = self.entity_world_transform(id)?;
+        if !dir.is_finite() || transform.determinant().abs() <= 1e-8 {
+            return None;
+        }
+        Some(transform.inverse().transform_vector3(dir))
+    }
+
     /// Сдвиг сущности (дельта к позиции).
     fn translate(&mut self, id: u64, delta: glam::Vec3);
     /// Поворот сущности (дельта к Эйлеру YXZ, градусы).
@@ -996,6 +1092,77 @@ pub trait BgHost {
         _exclude: u64,
     ) -> Option<BgRayHit> {
         None
+    }
+
+    /// Свойства поверхности физического тела.
+    fn physics_surface(&self, _id: u64) -> Option<BgPhysicsSurface> {
+        None
+    }
+
+    /// Масса + локальная диагональ тензора инерции.
+    fn physics_mass_properties(&self, id: u64) -> Option<BgPhysicsMassProperties> {
+        self.physics_body_state(id).map(|state| BgPhysicsMassProperties {
+            mass: state.mass,
+            ..Default::default()
+        })
+    }
+
+    /// Расширенная версия одиночного raycast с surface metadata.
+    fn physics_raycast_ex(&mut self, query: BgPhysicsRayQuery) -> Option<BgPhysicsRayHit> {
+        let hit = self.physics_raycast(
+            query.origin,
+            query.dir,
+            query.max_dist,
+            query.mask,
+            query.exclude,
+        )?;
+        Some(BgPhysicsRayHit {
+            target: hit.target,
+            dist: hit.dist,
+            point: hit.point,
+            normal: hit.normal,
+            surface: self.physics_surface(hit.target).unwrap_or_default(),
+        })
+    }
+
+    /// Batch из четырёх лучей. Дефолт сохраняет совместимость сторонних
+    /// хостов; World переопределяет этот метод fused broad-phase запросом.
+    fn physics_raycast_batch(
+        &mut self,
+        queries: [BgPhysicsRayQuery; BG_PHYSICS_BATCH_RAYS],
+    ) -> [Option<BgPhysicsRayHit>; BG_PHYSICS_BATCH_RAYS] {
+        std::array::from_fn(|i| self.physics_raycast_ex(queries[i]))
+    }
+
+    /// Отладочные примитивы Behavior. Хост сам выбирает способ визуализации.
+    fn debug_draw_ray(
+        &mut self,
+        _origin: glam::Vec3,
+        _dir: glam::Vec3,
+        _length: f32,
+        _color: glam::Vec3,
+        _duration: f32,
+    ) {
+    }
+
+    fn debug_draw_force(
+        &mut self,
+        _point: glam::Vec3,
+        _force: glam::Vec3,
+        _scale: f32,
+        _color: glam::Vec3,
+        _duration: f32,
+    ) {
+    }
+
+    fn debug_draw_contact(
+        &mut self,
+        _point: glam::Vec3,
+        _normal: glam::Vec3,
+        _size: f32,
+        _color: glam::Vec3,
+        _duration: f32,
+    ) {
     }
 
     /// Включить/выключить физ-куклу сущности (ragdoll). Возвращает число
