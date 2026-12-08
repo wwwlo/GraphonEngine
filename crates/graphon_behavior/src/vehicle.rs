@@ -2445,6 +2445,39 @@ mod tests {
     }
 
     #[test]
+    fn lsd_uses_previous_wheel_speed_and_slip_when_biasing_torque() {
+        let mut controller = VehicleController::default();
+        controller.drivetrain.drive_layout = DriveLayout::Rwd;
+        let sample = controller.fixed_pre_step(
+            &mut MockHost::new(), 1, VehicleInput::default(), 1.0 / 60.0,
+        ).unwrap();
+        let mut dynamics = VehicleWheelDynamics::default();
+        dynamics.angular_speeds[2] = 80.0;
+        dynamics.slip_ratios[2] = 3.0;
+        controller.drivetrain.differential = DifferentialMode::LimitedSlip;
+        let lsd = controller.drivetrain.distribute_torque(
+            &controller.wheels, &sample.wheels, controller.tire_model, &dynamics, 20.0,
+        );
+        assert_eq!(lsd[0], 0.0);
+        assert_eq!(lsd[1], 0.0);
+        assert!(lsd[3] > lsd[2], "fast/slipping left wheel must lose torque bias");
+
+        controller.drivetrain.differential = DifferentialMode::Open;
+        let open = controller.drivetrain.distribute_torque(
+            &controller.wheels, &sample.wheels, controller.tire_model, &dynamics, 20.0,
+        );
+        assert_eq!(open[2], open[3], "open axle cannot bias torque");
+
+        controller.drivetrain.differential = DifferentialMode::LimitedSlip;
+        let reverse = controller.drivetrain.distribute_torque(
+            &controller.wheels, &sample.wheels, controller.tire_model, &dynamics, -20.0,
+        );
+        assert!(reverse[2] < 0.0 && reverse[3] < 0.0);
+        assert!((reverse[2] + lsd[2]).abs() < 1e-5);
+        assert!((reverse[3] + lsd[3]).abs() < 1e-5);
+    }
+
+    #[test]
     fn wheel_rotation_integrates_in_air_and_is_reset_on_target_change() {
         let controller = VehicleController::default();
         let mut host = MockHost::new();
