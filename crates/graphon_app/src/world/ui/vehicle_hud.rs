@@ -8,7 +8,11 @@ use graphon_ui::{UiViewModelRegistry, UiVmValue};
 pub(super) const SCHEMA_PATH: &str = "ui/viewmodels/vehicle_hud.guivm";
 
 pub(super) fn owns_canvas(canvas: &SceneCanvas) -> bool {
-    canvas.view_model.strip_prefix("assets/").unwrap_or(&canvas.view_model) == SCHEMA_PATH
+    canvas
+        .view_model
+        .strip_prefix("assets/")
+        .unwrap_or(&canvas.view_model)
+        == SCHEMA_PATH
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -91,7 +95,11 @@ impl VehicleHudState {
 
     pub(super) fn publish(&self, registry: &mut UiViewModelRegistry, owner: u64) {
         use UiVmValue::{Bool, Float, Int, String as Text};
-        let handbrake_label = if self.handbrake { "РУЧНИК: ВКЛ" } else { "РУЧНИК: ВЫКЛ" };
+        let handbrake_label = if self.handbrake {
+            "РУЧНИК: ВКЛ"
+        } else {
+            "РУЧНИК: ВЫКЛ"
+        };
         let assists = format!(
             "ABS {}  TCS {}  ESC {}",
             if self.abs_active { "+" } else { "—" },
@@ -101,7 +109,10 @@ impl VehicleHudState {
         let values = [
             ("visible", Bool(self.visible)),
             ("has_telemetry", Bool(self.has_telemetry)),
-            ("awaiting_telemetry", Bool(self.visible && !self.has_telemetry)),
+            (
+                "awaiting_telemetry",
+                Bool(self.visible && !self.has_telemetry),
+            ),
             ("vehicle_name", Text(self.vehicle_name.clone())),
             ("speed_kmh", Int(self.speed_kmh)),
             ("rpm", Int(self.rpm)),
@@ -111,7 +122,10 @@ impl VehicleHudState {
             ("handbrake", Bool(self.handbrake)),
             ("handbrake_label", Text(handbrake_label.into())),
             ("grounded_wheels", Int(i64::from(self.grounded_wheels))),
-            ("contacts_label", Text(format!("Контакт: {}/4", self.grounded_wheels))),
+            (
+                "contacts_label",
+                Text(format!("Контакт: {}/4", self.grounded_wheels)),
+            ),
             ("abs_active", Bool(self.abs_active)),
             ("tcs_active", Bool(self.tcs_active)),
             ("esc_active", Bool(self.esc_active)),
@@ -179,7 +193,10 @@ mod tests {
         assert_eq!(state.brake, 0.25);
         assert!(state.handbrake && state.abs_active && state.tcs_active && state.esc_active);
         telemetry.gear = 0;
-        assert_eq!(VehicleHudState::from_vehicle("Truck", Some(&telemetry)).gear, "N");
+        assert_eq!(
+            VehicleHudState::from_vehicle("Truck", Some(&telemetry)).gear,
+            "N"
+        );
     }
 
     #[test]
@@ -188,25 +205,33 @@ mod tests {
         let source = std::fs::read_to_string(assets.join("scenes/vehicle_character_test.ges"))
             .expect("vehicle test scene");
         let scene = SceneData::from_ges_str(&source, &AssetRegistry::empty()).unwrap();
-        let canvas = scene.groups.iter().find(|group| {
-            group.canvas.as_ref().is_some_and(owns_canvas)
-        }).expect("authored HUD canvas");
+        let canvas = scene
+            .groups
+            .iter()
+            .find(|group| group.canvas.as_ref().is_some_and(owns_canvas))
+            .expect("authored HUD canvas");
         let owner = canvas.id;
         let doc = canvas.canvas.as_ref().unwrap().doc.clone();
         let mut world = World::from_scene(&scene);
         world.load_ui_source(&doc).unwrap();
         assert_property(&world, owner, "hud.visible", UiValue::Bool(false));
 
-        let cars: Vec<_> = world.instances.iter().enumerate().filter(|(_, object)| {
-            object.tags.iter().any(|tag| tag == "vehicle")
-        }).map(|(index, _)| index).collect();
+        let cars: Vec<_> = world
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, object)| object.tags.iter().any(|tag| tag == "vehicle"))
+            .map(|(index, _)| index)
+            .collect();
         assert!(cars.len() >= 2);
         let first = cars[0];
         let second = cars[1];
         let first_id = world.instances[first].id;
         let second_id = world.instances[second].id;
         world.playing = true;
-        world.vehicle_telemetry.insert(first_id, report(first_id, 10.0, 2));
+        world
+            .vehicle_telemetry
+            .insert(first_id, report(first_id, 10.0, 2));
         world.sync_ui_bindings();
         assert_property(&world, owner, "hud.visible", UiValue::Bool(false));
 
@@ -215,20 +240,31 @@ mod tests {
         assert_property(&world, owner, "hud.visible", UiValue::Bool(true));
         assert_property(&world, owner, "speed.text.value", UiValue::Str("36".into()));
         assert_property(&world, owner, "gear.text.value", UiValue::Str("2".into()));
-        assert_property(&world, owner, "throttle.progress_bar.value", UiValue::F32(0.75));
+        assert_property(
+            &world,
+            owner,
+            "throttle.progress_bar.value",
+            UiValue::F32(0.75),
+        );
 
-        world.instances[first].tags.retain(|tag| tag != "vehicle.occupied");
+        world.instances[first]
+            .tags
+            .retain(|tag| tag != "vehicle.occupied");
         world.instances[second].tags.push("vehicle.occupied".into());
         world.sync_ui_bindings();
         assert_property(&world, owner, "readings.visible", UiValue::Bool(false));
         assert_property(&world, owner, "pending.visible", UiValue::Bool(true));
-        world.vehicle_telemetry.insert(second_id, report(second_id, 5.0, -1));
+        world
+            .vehicle_telemetry
+            .insert(second_id, report(second_id, 5.0, -1));
         world.sync_ui_bindings();
         assert_property(&world, owner, "pending.visible", UiValue::Bool(false));
         assert_property(&world, owner, "speed.text.value", UiValue::Str("18".into()));
         assert_property(&world, owner, "gear.text.value", UiValue::Str("R".into()));
 
-        world.instances[second].tags.retain(|tag| tag != "vehicle.occupied");
+        world.instances[second]
+            .tags
+            .retain(|tag| tag != "vehicle.occupied");
         world.sync_ui_bindings();
         assert_property(&world, owner, "hud.visible", UiValue::Bool(false));
         world.instances[first].tags.push("vehicle.occupied".into());
