@@ -185,6 +185,7 @@ impl UiItemPresenter {
         })
     }
 
+    pub fn host_name(&self) -> &str { &self.host }
     pub fn owner(&self) -> u64 { self.context_owner }
     pub fn property(&self) -> &str { &self.property }
     pub fn instance_count(&self) -> usize { self.instances.len() }
