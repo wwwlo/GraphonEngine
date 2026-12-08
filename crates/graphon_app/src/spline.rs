@@ -50,7 +50,7 @@ struct ArcEntry {
 impl ArcLengthTable {
     pub fn build(spline: &SceneSpline, world: Mat4) -> Self {
         let segments = segment_count(spline);
-        if segments == 0 || !matrix_is_finite(world) {
+        if segments == 0 || !matrix_is_finite(world) || !spline_is_finite(spline) {
             return Self::default();
         }
         let steps = spline.samples_per_segment.clamp(4, 256) as usize;
@@ -142,7 +142,7 @@ pub fn segment_count(spline: &SceneSpline) -> usize {
 /// дискретизации, что arc-length, поэтому учитывает Bezier/Catmull изгибы,
 /// а не только контрольные точки.
 pub fn world_bounds(spline: &SceneSpline, world: Mat4) -> Option<(Vec3, f32)> {
-    if !matrix_is_finite(world) {
+    if !matrix_is_finite(world) || !spline_is_finite(spline) {
         return None;
     }
     let segments = segment_count(spline);
@@ -195,7 +195,7 @@ pub fn world_position_normalized(
     world: Mat4,
     normalized: f32,
 ) -> Option<Vec3> {
-    if !matrix_is_finite(world) {
+    if !matrix_is_finite(world) || !spline_is_finite(spline) {
         return None;
     }
     let segments = segment_count(spline);
@@ -216,12 +216,12 @@ pub fn sample_world_normalized(
     world: Mat4,
     normalized: f32,
 ) -> Option<SplineSample> {
+    if !matrix_is_finite(world) || !spline_is_finite(spline) {
+        return None;
+    }
     let segments = segment_count(spline);
     if segments == 0 {
         return singleton_sample(spline, world);
-    }
-    if !matrix_is_finite(world) {
-        return None;
     }
     let u = finite_or_zero(normalized).clamp(0.0, 1.0);
     let table = ArcLengthTable::build(spline, world);
@@ -240,7 +240,7 @@ pub fn sample_world_distance(
     world: Mat4,
     distance: f32,
 ) -> Option<SplineSample> {
-    if !matrix_is_finite(world) {
+    if !matrix_is_finite(world) || !spline_is_finite(spline) {
         return None;
     }
     let segments = segment_count(spline);
@@ -268,7 +268,7 @@ pub fn closest_world(
     world: Mat4,
     point: Vec3,
 ) -> Option<SplineClosest> {
-    if !matrix_is_finite(world) || !point.is_finite() {
+    if !matrix_is_finite(world) || !spline_is_finite(spline) || !point.is_finite() {
         return None;
     }
     let segments = segment_count(spline);
@@ -333,6 +333,16 @@ fn finite_or_zero(value: f32) -> f32 {
 
 fn matrix_is_finite(matrix: Mat4) -> bool {
     matrix.to_cols_array().into_iter().all(f32::is_finite)
+}
+
+fn spline_is_finite(spline: &SceneSpline) -> bool {
+    spline.points.iter().all(|point| {
+        point.position.into_iter().all(f32::is_finite)
+            && point.in_handle.into_iter().all(f32::is_finite)
+            && point.out_handle.into_iter().all(f32::is_finite)
+            && point.roll.is_finite()
+            && point.scale.is_finite()
+    })
 }
 
 fn singleton_sample(spline: &SceneSpline, world: Mat4) -> Option<SplineSample> {
@@ -611,6 +621,11 @@ mod tests {
         ]);
         assert!(sample_world_normalized(&spline, invalid, 0.5).is_none());
         assert!(world_bounds(&spline, invalid).is_none());
+
+        let mut bad_point = spline.clone();
+        bad_point.points[1].position[0] = f32::NAN;
+        assert!(sample_world_distance(&bad_point, Mat4::IDENTITY, 1.0).is_none());
+        assert!(world_position_normalized(&bad_point, Mat4::IDENTITY, 0.5).is_none());
     }
 
     #[test]
