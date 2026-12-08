@@ -463,6 +463,39 @@ mod tests {
     }
 
     #[test]
+    fn item_move_and_reset_reuse_keyed_ui_subtrees() {
+        let doc: UiDocument = serde_yaml_ng::from_str(
+            "version: 1\nelements:\n  - name: inventory\n    components:\n      - panel: {}\n"
+        ).unwrap();
+        let mut runtime = UiRuntime::new(doc, CosmicFonts::new());
+        let mut collection = UiObservableCollection::new(vec![
+            item(10, "Apple", 1), item(20, "Bread", 3)
+        ]).unwrap();
+        let mut presenter = UiItemPresenter::new(
+            7, "items", "inventory", "inventory_slot", 40.0, library(),
+        ).unwrap();
+        presenter.sync(&mut runtime, &collection).unwrap();
+        let root = "inventory/@10/root";
+        let initial_index = runtime.doc().find(root).unwrap();
+        assert_eq!(runtime.doc().elements[initial_index].transform.offsets[1], 0.0);
+        collection.apply(UiCollectionCommand::Move { id: UiItemId(10), index: 1 })
+            .unwrap();
+        presenter.sync(&mut runtime, &collection).unwrap();
+        assert_eq!(runtime.doc().find(root), Some(initial_index));
+        assert_eq!(runtime.doc().elements[initial_index].transform.offsets[1], 40.0);
+        collection.apply(UiCollectionCommand::Reset {
+            items: vec![item(10, "Apple", 5), item(20, "Bread", 3)]
+        }).unwrap();
+        presenter.sync(&mut runtime, &collection).unwrap();
+        assert_eq!(runtime.doc().find(root), Some(initial_index));
+        assert_eq!(runtime.doc().elements[initial_index].transform.offsets[1], 0.0);
+        assert_eq!(
+            runtime.get_property("inventory/@10/nested0/badge.text.value"),
+            Ok(UiValue::Str("5".into()))
+        );
+    }
+
+    #[test]
     fn rejects_recursive_nested_templates() {
         let mut registry = UiItemTemplateLibrary::default();
         registry.register(UiItemTemplate::from_yaml(
