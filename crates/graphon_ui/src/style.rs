@@ -493,6 +493,8 @@ fn style_component_kind(component: &Component) -> &'static str {
         Component::ProgressBar(_) => "progress_bar",
         Component::Slider(_) => "slider",
         Component::ScrollView(_) => "scroll_view",
+        Component::ListView(_) => "list_view",
+        Component::GridView(_) => "grid_view",
         Component::RadioButton(_) => "radio_button",
         Component::Tabs(_) => "tabs",
         Component::TextInput(_) => "text_input",
