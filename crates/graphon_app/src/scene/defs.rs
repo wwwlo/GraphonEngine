@@ -2357,8 +2357,12 @@ pub struct GesMultiIk {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
 }
-pub(crate) fn default_ik_iterations() -> u8 { 12 }
-pub(crate) fn default_ik_tolerance() -> f32 { 0.01 }
+pub(crate) fn default_ik_iterations() -> u8 {
+    12
+}
+pub(crate) fn default_ik_tolerance() -> f32 {
+    0.01
+}
 
 /// A three-joint leg that finds the ground surface every Play update.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -2381,10 +2385,18 @@ pub struct GesFootPlacement {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
 }
-pub(crate) fn default_foot_step() -> f32 { 0.4 }
-pub(crate) fn default_foot_slope() -> f32 { 50.0 }
-pub(crate) fn default_foot_smoothing() -> f32 { 12.0 }
-pub(crate) fn default_foot_pelvis() -> f32 { 0.5 }
+pub(crate) fn default_foot_step() -> f32 {
+    0.4
+}
+pub(crate) fn default_foot_slope() -> f32 {
+    50.0
+}
+pub(crate) fn default_foot_smoothing() -> f32 {
+    12.0
+}
+pub(crate) fn default_foot_pelvis() -> f32 {
+    0.5
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct GesAnim {

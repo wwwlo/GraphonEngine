@@ -506,11 +506,18 @@ fn tree_blend_loads_with_k_obb_proxies() {
     if !source.is_file() {
         return;
     }
-    let (_, lm) = crate::world::load_file_mesh_full(&format!(
-        "file:{}#Anomaly_tree_01_LOD0",
-        source.display()
-    ))
-    .expect("загрузка дерева");
+    // Validate the checked-in runtime mesh independently of the .blend ->
+    // GLB regeneration machinery. That machinery may rebuild its cache
+    // because checkout timestamps changed, which is not the purpose of
+    // this baked BVH / OBB regression test.
+    let uid = crate::asset_ids::read_meta(&source)
+        .expect("tree .meta")
+        .uid;
+    let runtime = runtime_gem_path(&source, uid, "Anomaly_tree_01_LOD0");
+    if !runtime.is_file() {
+        return; // Source-only installation without the optional runtime cache.
+    }
+    let lm = load_gem_full(&runtime).expect("загрузка runtime-.gem дерева");
     assert!(lm.bvh.is_some(), "BVH из runtime-.gem обязан приехать");
     let mut lib = graphon_render::mesh::MeshLibrary::procedural();
     let id = lib.push("tree".into(), lm.cpu.clone());

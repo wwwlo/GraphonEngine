@@ -1128,17 +1128,21 @@ pub fn skeleton_gizmos_ui(ctx: &egui::Context, world: &World, session: &mut Edit
     let m = obj.instance.transform;
     // Screen-space hit test shares projected vertices with the overlay.
     // The last UI frame's rects protect panels against bone selection.
-    let pointer = ctx.input(|i| {
-        if i.pointer.primary_clicked() { i.pointer.interact_pos() } else { None }
-    }).filter(|pos| {
-        !session.ui_rects.iter().any(|r| r.contains(*pos))
-            && !session.float_rects.values().any(|r| {
-                egui::Rect::from_min_size(
-                    egui::pos2(r[0], r[1]),
-                    egui::vec2(r[2], r[3]),
-                ).contains(*pos)
-            })
-    });
+    let pointer = ctx
+        .input(|i| {
+            if i.pointer.primary_clicked() {
+                i.pointer.interact_pos()
+            } else {
+                None
+            }
+        })
+        .filter(|pos| {
+            !session.ui_rects.iter().any(|r| r.contains(*pos))
+                && !session.float_rects.values().any(|r| {
+                    egui::Rect::from_min_size(egui::pos2(r[0], r[1]), egui::vec2(r[2], r[3]))
+                        .contains(*pos)
+                })
+        });
     let mut closest: Option<(usize, f32)> = None;
     for (a, b) in bone_segments_world(&skin.skeleton, &models, m) {
         if let (Some(sa), Some(sb)) = (
@@ -1168,18 +1172,13 @@ pub fn skeleton_gizmos_ui(ctx: &egui::Context, world: &World, session: &mut Edit
         };
         if let Some(cursor) = pointer {
             let distance = s.distance(cursor);
-            if distance <= 11.0
-                && closest.is_none_or(|(_, best)| distance < best)
-            {
+            if distance <= 11.0 && closest.is_none_or(|(_, best)| distance < best) {
                 closest = Some((i, distance));
             }
         }
         let selected = session.anim_editor.selected_bone == Some(i);
         if selected {
-            painter.circle_stroke(
-                s, 7.0 * ppp,
-                Stroke::new(1.8 * ppp, Color32::WHITE),
-            );
+            painter.circle_stroke(s, 7.0 * ppp, Stroke::new(1.8 * ppp, Color32::WHITE));
             painter.text(
                 s + egui::vec2(8.0, -8.0),
                 Align2::LEFT_BOTTOM,
@@ -1229,21 +1228,26 @@ pub fn skeleton_gizmos_ui(ctx: &egui::Context, world: &World, session: &mut Edit
             }
             if let Some(pole) = ik.pole {
                 let pole_world = m.transform_point3(pole);
-                if let Some(p) = px_to_pt_opt(
-                    crate::editor::to_screen(vp, w, h, pole_world), ppp,
-                ) {
+                if let Some(p) = px_to_pt_opt(crate::editor::to_screen(vp, w, h, pole_world), ppp) {
                     painter.circle_stroke(p, 4.0 * ppp, pole_stroke);
                 }
             }
         }
         // Arbitrary-length CCD goals are visualized separately from
         // analytic two-bone goals; all coordinates are skeleton-local.
-        let multi_stroke = Stroke::new(
-            1.8 * ppp, Color32::from_rgb(180, 125, 255),
-        );
-        for ik in animator.controller.rig_multi_ik.iter().filter(|ik| ik.enabled) {
-            let Some(&tip) = ik.joints.last() else { continue };
-            let Some(end) = models.get(tip as usize) else { continue };
+        let multi_stroke = Stroke::new(1.8 * ppp, Color32::from_rgb(180, 125, 255));
+        for ik in animator
+            .controller
+            .rig_multi_ik
+            .iter()
+            .filter(|ik| ik.enabled)
+        {
+            let Some(&tip) = ik.joints.last() else {
+                continue;
+            };
+            let Some(end) = models.get(tip as usize) else {
+                continue;
+            };
             let goal_world = m.transform_point3(ik.target);
             let end_world = m.transform_point3(end.w_axis.truncate());
             if let (Some(goal), Some(end)) = (
@@ -1256,14 +1260,11 @@ pub fn skeleton_gizmos_ui(ctx: &egui::Context, world: &World, session: &mut Edit
         }
         // Foot targets from the previous resolved Play frame. In Edit,
         // there are no physics contacts, so no misleading grounded marker.
-        let foot_stroke = Stroke::new(
-            1.5 * ppp, Color32::from_rgb(250, 215, 110),
-        );
+        let foot_stroke = Stroke::new(1.5 * ppp, Color32::from_rgb(250, 215, 110));
         for target in animator.controller.foot_targets.iter().flatten() {
             if let Some(point) = px_to_pt_opt(
-                crate::editor::to_screen(
-                    vp, w, h, m.transform_point3(target.point),
-                ), ppp,
+                crate::editor::to_screen(vp, w, h, m.transform_point3(target.point)),
+                ppp,
             ) {
                 painter.circle_stroke(point, 3.5 * ppp, foot_stroke);
             }

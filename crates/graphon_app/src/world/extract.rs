@@ -331,34 +331,53 @@ impl World {
         // Existing GRAPHON_EXTRACT_THREADS is an opt-in; small crowds stay serial.
         let mut parallel_poses: Vec<Option<Vec<graphon_render::anim::LocalTransform>>> = Vec::new();
         if extract_threads > 1 && self.animators.len() >= 24 {
-            let jobs: Vec<_> = self.animators.iter().enumerate().map(|(ai, a)| {
-                if animator_by_instance.get(a.instance).copied() != Some(ai) {
-                    return None;
-                }
-                let object = self.instances.get(a.instance)?;
-                let skin = self.meshes.skin_of(object.instance.mesh)?;
-                let skel = super::anim::pick_skeleton(
-                    a.skeleton_asset
-                        .and_then(|u| self.skeleton_assets.get(&u))
-                        .map(|s| &**s),
-                    &skin.skeleton,
-                );
-                let lod = if self.ragdolls.contains_key(&a.instance) {
-                    graphon_render::anim::AnimationLod::Full
-                } else {
-                    animation_lod_for(self.playing, position, object, a)
-                };
-                Some((&a.controller, skin.clips.as_slice(), skin.blend_spaces.as_slice(), skel, lod, object.id))
-            }).collect();
+            let jobs: Vec<_> = self
+                .animators
+                .iter()
+                .enumerate()
+                .map(|(ai, a)| {
+                    if animator_by_instance.get(a.instance).copied() != Some(ai) {
+                        return None;
+                    }
+                    let object = self.instances.get(a.instance)?;
+                    let skin = self.meshes.skin_of(object.instance.mesh)?;
+                    let skel = super::anim::pick_skeleton(
+                        a.skeleton_asset
+                            .and_then(|u| self.skeleton_assets.get(&u))
+                            .map(|s| &**s),
+                        &skin.skeleton,
+                    );
+                    let lod = if self.ragdolls.contains_key(&a.instance) {
+                        graphon_render::anim::AnimationLod::Full
+                    } else {
+                        animation_lod_for(self.playing, position, object, a)
+                    };
+                    Some((
+                        &a.controller,
+                        skin.clips.as_slice(),
+                        skin.blend_spaces.as_slice(),
+                        skel,
+                        lod,
+                        object.id,
+                    ))
+                })
+                .collect();
             parallel_poses.resize_with(jobs.len(), || None);
             let workers = extract_threads.min(jobs.len().div_ceil(16));
             let chunk_size = jobs.len().div_ceil(workers);
             std::thread::scope(|scope| {
-                for (job_chunk, out_chunk) in jobs.chunks(chunk_size).zip(parallel_poses.chunks_mut(chunk_size)) {
+                for (job_chunk, out_chunk) in jobs
+                    .chunks(chunk_size)
+                    .zip(parallel_poses.chunks_mut(chunk_size))
+                {
                     scope.spawn(move || {
                         for (job, output) in job_chunk.iter().zip(out_chunk.iter_mut()) {
-                            if let Some((controller, clips, spaces, skeleton, lod, entity_id)) = job {
-                                *output = Some(controller.local_pose_lod(clips, spaces, skeleton, *lod, *entity_id));
+                            if let Some((controller, clips, spaces, skeleton, lod, entity_id)) = job
+                            {
+                                *output = Some(
+                                    controller
+                                        .local_pose_lod(clips, spaces, skeleton, *lod, *entity_id),
+                                );
                             }
                         }
                     });
@@ -385,15 +404,22 @@ impl World {
                     );
                     // Поза слоёв (как у evaluate, но с остановкой на locals):
                     // NLA-композиция правит кости до сборки палитры.
-                    let mut merged = parallel_poses.get_mut(ai).and_then(Option::take)
-                        .unwrap_or_else(|| a.controller.local_pose_lod(
-                            &skin.clips, &skin.blend_spaces, skel,
-                            if self.ragdolls.contains_key(&i) {
-                                graphon_render::anim::AnimationLod::Full
-                            } else {
-                                animation_lod_for(self.playing, position, o, a)
-                            }, o.id,
-                        ));
+                    let mut merged = parallel_poses
+                        .get_mut(ai)
+                        .and_then(Option::take)
+                        .unwrap_or_else(|| {
+                            a.controller.local_pose_lod(
+                                &skin.clips,
+                                &skin.blend_spaces,
+                                skel,
+                                if self.ragdolls.contains_key(&i) {
+                                    graphon_render::anim::AnimationLod::Full
+                                } else {
+                                    animation_lod_for(self.playing, position, o, a)
+                                },
+                                o.id,
+                            )
+                        });
                     if let Some(pb) = &a.nla {
                         if let Some(asset) = self.nla_assets.get(&pb.asset) {
                             // Резолвер рантайм-целей ИК-стрипов (мир/сущность/
@@ -428,7 +454,10 @@ impl World {
                             &rd.weights
                         };
                         crate::world::ragdoll::blend_pose_weighted(
-                            &mut merged, rp, rd.blend, weights,
+                            &mut merged,
+                            rp,
+                            rd.blend,
+                            weights,
                         );
                     }
                     skel.skin_matrices_append(&merged, &mut skin_palette);
@@ -1828,7 +1857,8 @@ fn animation_lod_for(
     use graphon_render::anim::AnimationLod;
     let (near_sq, mid_sq, enabled) = animation_lod_config();
     let controller = &animator.controller;
-    if !enabled || !playing
+    if !enabled
+        || !playing
         || animator.nla.is_some()
         || controller.pose_preview.is_some()
         || !controller.modifiers.is_empty()
@@ -1836,9 +1866,10 @@ fn animation_lod_for(
         || !controller.rig_multi_ik.is_empty()
         || !controller.foot_placement.is_empty()
         || !controller.rig_limits.is_empty()
-        || controller.layers().iter().any(|layer| {
-            layer.fade_mode == graphon_render::anim::FadeMode::Inertialize
-        })
+        || controller
+            .layers()
+            .iter()
+            .any(|layer| layer.fade_mode == graphon_render::anim::FadeMode::Inertialize)
     {
         return AnimationLod::Full;
     }
@@ -1858,7 +1889,8 @@ fn animation_lod_config() -> (f32, f32, bool) {
     static CONFIG: std::sync::OnceLock<(f32, f32, bool)> = std::sync::OnceLock::new();
     *CONFIG.get_or_init(|| {
         let meters = |name: &str, default: f32| -> f32 {
-            std::env::var(name).ok()
+            std::env::var(name)
+                .ok()
                 .and_then(|v| v.parse::<f32>().ok())
                 .filter(|v| v.is_finite() && *v >= 1.0)
                 .unwrap_or(default)
@@ -2218,12 +2250,14 @@ mod decal_override_tests {
             .filter(|g| g.uid == uid)
             .collect();
         assert_eq!(entries.len(), 3);
+        // A static 'enabled' param has no uniform row. The two dynamic
+        // params are 'hidden' at 0 and 'strength' at 4 (vec4 rows).
         // Canonical param names: enabled, hidden, strength.
         let find = |strength: f32, enabled: bool| {
             entries
                 .iter()
                 .find(|g| {
-                    g.params_page[8] == strength
+                    g.params_page[4] == strength
                         && g.statics.get("enabled") == Some(&SgParamValue::Bool(enabled))
                 })
                 .copied()
@@ -2232,7 +2266,7 @@ mod decal_override_tests {
         let a = find(0.2, false);
         let b = find(0.8, false);
         let c = find(0.2, true);
-        assert_eq!(a.params_page[4], 0.25); // hidden override ignored
+        assert_eq!(a.params_page[0], 0.25); // hidden override ignored
         assert_eq!(a.identity_hash, b.identity_hash);
         assert_ne!(a.params_key, b.params_key);
         assert_ne!(a.identity_hash, c.identity_hash);

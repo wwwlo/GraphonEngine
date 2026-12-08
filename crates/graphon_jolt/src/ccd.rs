@@ -49,8 +49,7 @@ pub fn hull_speed(b: &Body) -> f32 {
     if w < 1e-6 {
         return b.linear_velocity.length();
     }
-    let bound_r = b.shape.local_bounds().half_extents().length()
-        + b.center_of_mass_offset.length();
+    let bound_r = b.shape.local_bounds().half_extents().length() + b.center_of_mass_offset.length();
     b.linear_velocity.length() + w * bound_r
 }
 
@@ -67,7 +66,10 @@ pub fn speculative_motion(a: &Body, b: &Body, dt: f32) -> Vec3 {
     } else {
         Vec3::ZERO
     };
-    (a.linear_velocity + a.angular_velocity.cross(r - a.rotation * a.center_of_mass_offset)) * dt
+    (a.linear_velocity
+        + a.angular_velocity
+            .cross(r - a.rotation * a.center_of_mass_offset))
+        * dt
 }
 
 /// Обновить гистерезис CCD-режима (проход шага): включение при сдвиге

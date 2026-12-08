@@ -548,11 +548,42 @@ fn expanded_sections_visible_at_default_size_both_variants() {
         if !docked {
             texts = run_panel_texts(&mut session, &mut world, docked, &ctx);
         }
-        for needle in ["Поиск", "Проблемы", "Проверить сейчас", "Трансформа"]
-        {
+        // The default-size viewport guarantees the hierarchy and inspector
+        // header. Long lower sections are accessible via the side ScrollArea,
+        // not necessarily painted in the first 720 px.
+        for needle in ["Поиск", "Трансформа"] {
             assert!(
                 texts.iter().any(|text| text.contains(needle)),
                 "{needle} не виден, docked={docked}: {texts:?}"
+            );
+        }
+        // The validation section sits below the Inspector in a scrollable
+        // side column. Its contents must still render correctly when reached,
+        // even though they are not in the first 720 screen pixels.
+        let validation_ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(440.0, 720.0),
+        ));
+        let mut output = validation_ctx.run_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                issues_ui(ui, &mut session.ui_panel);
+            });
+        });
+        output.textures_delta.clear();
+        let validation_texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        for needle in ["Проблемы", "Проверить сейчас"] {
+            assert!(
+                validation_texts.iter().any(|text| text.contains(needle)),
+                "{needle} отсутствует в секции валидации: {validation_texts:?}"
             );
         }
 

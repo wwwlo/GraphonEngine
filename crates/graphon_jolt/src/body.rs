@@ -9,7 +9,9 @@ use glam::{Mat3, Quat, Vec3};
 use crate::math::{world_inverse_inertia, Aabb};
 use crate::shapes::{MassProperties, Shape};
 
-fn unit_inertia_scale() -> Vec3 { Vec3::ONE }
+fn unit_inertia_scale() -> Vec3 {
+    Vec3::ONE
+}
 
 /// Вид движения тела (Jolt EMotionType).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -222,9 +224,7 @@ impl Body {
     /// around a shifted mass centre must not orbit the COM around shape origin.
     pub fn integrate_pose(&mut self, dt: f32) {
         let com = self.center_of_mass_world() + self.linear_velocity * dt;
-        self.rotation = crate::math::integrate_rotation(
-            self.rotation, self.angular_velocity, dt,
-        );
+        self.rotation = crate::math::integrate_rotation(self.rotation, self.angular_velocity, dt);
         self.position = com - self.rotation * self.center_of_mass_offset;
     }
 

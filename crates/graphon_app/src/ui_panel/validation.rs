@@ -116,12 +116,15 @@ pub(super) fn validate_assets(doc: &UiDocument) -> Vec<UiIssue> {
     let mut resolved = doc.clone();
     let style_issues = graphon_ui::resolve_ui_styles(&mut resolved, &mut |rel| {
         let path = disk_path(rel);
-        let source = std::fs::read_to_string(&path)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let source =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         graphon_ui::UiStyleSheet::from_yaml(&source)
     });
     for style_issue in style_issues {
-        out.push(issue(&style_issue.element, format!("UI style: {}", style_issue.message)));
+        out.push(issue(
+            &style_issue.element,
+            format!("UI style: {}", style_issue.message),
+        ));
     }
     for animation in &doc.animations {
         for (track_index, track) in animation.tracks.iter().enumerate() {

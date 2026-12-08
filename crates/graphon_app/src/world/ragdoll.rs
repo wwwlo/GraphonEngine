@@ -291,7 +291,9 @@ pub(crate) fn build(
         body_of,
         body_mass,
         body_to_bone,
-        bone_bind_local: skeleton.rest_local.iter()
+        bone_bind_local: skeleton
+            .rest_local
+            .iter()
             .map(|lt| Mat4::from_scale_rotation_translation(lt.s, lt.r, lt.t))
             .collect(),
         parents: skeleton.parents.clone(),
@@ -346,7 +348,11 @@ pub(crate) fn deactivate(rd: &mut Ragdoll, phys: &mut ReplayWorld) -> usize {
     rd.recovery_weights.clone_from(&rd.weights);
     rd.recovery_elapsed = 0.0;
     rd.recovery_start_blend = rd.blend;
-    rd.blend = if rd.recovering { rd.recovery_start_blend } else { 0.0 };
+    rd.blend = if rd.recovering {
+        rd.recovery_start_blend
+    } else {
+        0.0
+    };
     n
 }
 
@@ -359,9 +365,9 @@ pub(crate) fn set_joint_weight(
     value: f32,
     bone_world_anim: Option<&[Mat4]>,
 ) -> bool {
-    if joint >= rd.weights.len() || rd.body_of[joint].is_none()
-        || !value.is_finite()
-    { return false; }
+    if joint >= rd.weights.len() || rd.body_of[joint].is_none() || !value.is_finite() {
+        return false;
+    }
     let weight = value.clamp(0.0, 1.0);
     let previously_active = rd.active;
     let previous_weights = rd.weights.clone();
@@ -400,11 +406,7 @@ pub(crate) fn set_joint_weight(
 
 /// Move kinematic bones to the animated pose before the physics solver.
 /// This keeps partially simulated chains attached to a moving character.
-pub(crate) fn follow_animation(
-    rd: &Ragdoll,
-    bone_world_anim: &[Mat4],
-    phys: &mut ReplayWorld,
-) {
+pub(crate) fn follow_animation(rd: &Ragdoll, bone_world_anim: &[Mat4], phys: &mut ReplayWorld) {
     for (j, &body) in rd.body_of.iter().enumerate() {
         let (Some(id), Some(&bone)) = (body, bone_world_anim.get(j)) else {
             continue;
@@ -418,7 +420,9 @@ pub(crate) fn follow_animation(
 /// Keep the physics result for the full recovery interval. A smoothstep
 /// weight prevents the sudden pose snap of the former immediate deactivation.
 pub(crate) fn advance_recovery(rd: &mut Ragdoll, dt: f32) -> bool {
-    if !rd.recovering { return false; }
+    if !rd.recovering {
+        return false;
+    }
     rd.recovery_elapsed += dt.max(0.0);
     let t = (rd.recovery_elapsed / RECOVERY_SEC).clamp(0.0, 1.0);
     let eased = t * t * (3.0 - 2.0 * t);
@@ -435,8 +439,14 @@ pub(crate) fn advance_recovery(rd: &mut Ragdoll, dt: f32) -> bool {
 /// Effective visual influence of the root bone; root motion is suppressed
 /// only for the physically controlled share of the character.
 pub(crate) fn root_motion_scale(rd: &Ragdoll) -> f32 {
-    if !rd.active && !rd.recovering { return 1.0; }
-    let weights = if rd.recovering { &rd.recovery_weights } else { &rd.weights };
+    if !rd.active && !rd.recovering {
+        return 1.0;
+    }
+    let weights = if rd.recovering {
+        &rd.recovery_weights
+    } else {
+        &rd.weights
+    };
     1.0 - (weights.first().copied().unwrap_or(0.0) * rd.blend).clamp(0.0, 1.0)
 }
 
@@ -476,10 +486,7 @@ pub(crate) fn blend_pose(anim: &mut [LocalTransform], phys: &[LocalTransform], w
 
 /// Position of the simulated root joint in world space. Used to move
 /// the animation actor to the fallen body before transitioning to get-up.
-pub(crate) fn simulated_root_position(
-    rd: &Ragdoll,
-    phys: &ReplayWorld,
-) -> Option<(usize, Vec3)> {
+pub(crate) fn simulated_root_position(rd: &Ragdoll, phys: &ReplayWorld) -> Option<(usize, Vec3)> {
     let root = rd.parents.iter().position(|parent| *parent < 0)?;
     let body = rd.body_of.get(root).copied().flatten()?;
     let pose = phys.body_transform(body)? * rd.body_to_bone[root];
@@ -917,8 +924,13 @@ mod tests {
             world.ragdolls.values().next().expect("кукла").recovering,
             "после Ragdoll должна сохраняться физическая поза на переход"
         );
-        for _ in 0..40 { world.update(1.0 / 60.0); }
-        assert!(world.ragdoll_poses.is_empty(), "после восстановления физическая поза снята");
+        for _ in 0..40 {
+            world.update(1.0 / 60.0);
+        }
+        assert!(
+            world.ragdoll_poses.is_empty(),
+            "после восстановления физическая поза снята"
+        );
         world.stop_play();
     }
 
@@ -984,7 +996,9 @@ mod tests {
         world.update(dt);
         let fade = world.ragdolls.values().next().expect("кукла").blend;
         assert!(fade > 0.0 && fade < 1.0, "поза ещё плавно возвращается");
-        for _ in 0..40 { world.update(dt); }
+        for _ in 0..40 {
+            world.update(dt);
+        }
         assert_eq!(world.ragdolls.values().next().expect("кукла").blend, 0.0);
         world.stop_play();
     }
@@ -1113,9 +1127,17 @@ mod tests {
         assert!(rd.active);
         rd.blend = 1.0;
         assert_eq!(rd.weights, vec![0.0, 0.0, 0.8]);
-        assert_eq!(root_motion_scale(&rd), 1.0, "upper-body physics must preserve locomotion");
+        assert_eq!(
+            root_motion_scale(&rd),
+            1.0,
+            "upper-body physics must preserve locomotion"
+        );
         assert!(set_joint_weight(&mut rd, &mut phys, 0, 1.0, Some(&worlds)));
-        assert_eq!(root_motion_scale(&rd), 0.0, "simulated root owns actor movement");
+        assert_eq!(
+            root_motion_scale(&rd),
+            0.0,
+            "simulated root owns actor movement"
+        );
         assert!(set_joint_weight(&mut rd, &mut phys, 0, 0.0, Some(&worlds)));
         assert_eq!(root_motion_scale(&rd), 1.0);
         assert!(set_joint_weight(&mut rd, &mut phys, 2, 0.0, Some(&worlds)));
@@ -1132,14 +1154,32 @@ mod tests {
     #[test]
     fn per_joint_blending_leaves_uncontrolled_bones_animated() {
         let mut animated = vec![
-            LocalTransform { t: Vec3::ZERO, ..Default::default() },
-            LocalTransform { t: Vec3::Y, ..Default::default() },
-            LocalTransform { t: Vec3::Y * 2.0, ..Default::default() },
+            LocalTransform {
+                t: Vec3::ZERO,
+                ..Default::default()
+            },
+            LocalTransform {
+                t: Vec3::Y,
+                ..Default::default()
+            },
+            LocalTransform {
+                t: Vec3::Y * 2.0,
+                ..Default::default()
+            },
         ];
         let physics = vec![
-            LocalTransform { t: Vec3::X, ..Default::default() },
-            LocalTransform { t: Vec3::X, ..Default::default() },
-            LocalTransform { t: Vec3::X, ..Default::default() },
+            LocalTransform {
+                t: Vec3::X,
+                ..Default::default()
+            },
+            LocalTransform {
+                t: Vec3::X,
+                ..Default::default()
+            },
+            LocalTransform {
+                t: Vec3::X,
+                ..Default::default()
+            },
         ];
         blend_pose_weighted(&mut animated, &physics, 1.0, &[0.0, 0.5, 1.0]);
         assert_eq!(animated[0].t, Vec3::ZERO);
@@ -1159,7 +1199,7 @@ mod tests {
         assert_eq!(rd.blend, 1.0);
         let mut prev = rd.blend;
         for _ in 0..40 {
-            advance_recovery(&mut rd, 1.0/60.0);
+            advance_recovery(&mut rd, 1.0 / 60.0);
             assert!(rd.blend <= prev + 1e-6);
             prev = rd.blend;
         }
@@ -1181,8 +1221,11 @@ mod tests {
             sections: Vec::new(),
             clip_tags: Vec::new(),
         };
-        let mesh = std::sync::Arc::make_mut(&mut world.meshes)
-            .push_skinned("partial-rig".into(), graphon_render::mesh::cube(), skin);
+        let mesh = std::sync::Arc::make_mut(&mut world.meshes).push_skinned(
+            "partial-rig".into(),
+            graphon_render::mesh::cube(),
+            skin,
+        );
         world.instances[0].instance.mesh = mesh;
         world.instances[0].ragdoll = true;
         world.start_play();
@@ -1194,10 +1237,11 @@ mod tests {
         assert_eq!(world.ragdoll_bone_weight(actor, "a"), Some(1.0));
         assert_eq!(world.ragdoll_bone_weight(actor, "b"), Some(1.0));
         assert_eq!(world.ragdoll_bone_weight(actor, "root"), Some(0.0));
-        for _ in 0..5 { world.update(1.0 / 60.0); }
+        for _ in 0..5 {
+            world.update(1.0 / 60.0);
+        }
         assert_eq!(world.set_ragdoll_subtree_weight(actor, "a", 0.0), 2);
         assert!(world.ragdolls.get(&0).unwrap().recovering);
         world.stop_play();
     }
-
 }

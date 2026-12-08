@@ -1699,11 +1699,13 @@ impl EditorSession {
         after: crate::skeleton_editor::RigSnapshot,
     ) {
         self.merge_push(
-            |c| matches!(c, Command::AnimRig {
+            |c| {
+                matches!(c, Command::AnimRig {
                 entity_id: id,
                 gesture: g,
                 ..
-            } if *id == entity_id && *g == gesture),
+            } if *id == entity_id && *g == gesture)
+            },
             |c| {
                 if let Command::AnimRig { after: slot, .. } = c {
                     *slot = after.clone();

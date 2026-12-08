@@ -383,11 +383,14 @@ fn retarget_ui(
     target_mesh: graphon_render::mesh::MeshId,
     skinned: &[(usize, graphon_render::mesh::MeshId)],
 ) {
-    let sources: Vec<_> = skinned.iter()
+    let sources: Vec<_> = skinned
+        .iter()
         .filter(|(index, mesh)| *index != target_index && *mesh != target_mesh)
         .map(|(index, mesh)| (*index, *mesh, world.instances[*index].name.clone()))
         .collect();
-    if sources.is_empty() { return; }
+    if sources.is_empty() {
+        return;
+    }
     ui.collapsing("Retargeting · перенос клипов", |ui| {
         let previous = session.anim_retarget_source;
         session.anim_retarget_source = previous
@@ -395,10 +398,14 @@ fn retarget_ui(
             .or_else(|| sources.first().map(|(i, _, _)| *i));
         ui.horizontal(|ui| {
             ui.label("Исходный персонаж:");
-            let label = sources.iter().find(|(i, _, _)| Some(*i) == session.anim_retarget_source)
-                .map(|(_, _, n)| n.as_str()).unwrap_or("—");
+            let label = sources
+                .iter()
+                .find(|(i, _, _)| Some(*i) == session.anim_retarget_source)
+                .map(|(_, _, n)| n.as_str())
+                .unwrap_or("—");
             egui::ComboBox::from_id_salt(("retarget_source", target_index))
-                .selected_text(label).show_ui(ui, |ui| {
+                .selected_text(label)
+                .show_ui(ui, |ui| {
                     for (i, _, name) in &sources {
                         ui.selectable_value(&mut session.anim_retarget_source, Some(*i), name);
                     }
@@ -407,48 +414,77 @@ fn retarget_ui(
         if previous != session.anim_retarget_source {
             session.anim_retarget_overrides.clear();
         }
-        let Some((_, source_mesh, _)) = sources.iter()
+        let Some((_, source_mesh, _)) = sources
+            .iter()
             .find(|(i, _, _)| Some(*i) == session.anim_retarget_source)
-        else { return };
-        let Some(source) = world.meshes.skin_of(*source_mesh) else { return };
-        let Some(target) = world.meshes.skin_of(target_mesh) else { return };
+        else {
+            return;
+        };
+        let Some(source) = world.meshes.skin_of(*source_mesh) else {
+            return;
+        };
+        let Some(target) = world.meshes.skin_of(target_mesh) else {
+            return;
+        };
         let source_skeleton = source.skeleton.clone();
         let target_skeleton = target.skeleton.clone();
         let auto = graphon_render::anim::RetargetMap::auto(&source_skeleton, &target_skeleton);
         if let Ok(map) = &auto {
-            ui.small(format!("Автокарта: {} / {} костей, масштаб {:.3}",
-                map.mapped_joints(), target_skeleton.num_joints(), map.translation_scale));
+            ui.small(format!(
+                "Автокарта: {} / {} костей, масштаб {:.3}",
+                map.mapped_joints(),
+                target_skeleton.num_joints(),
+                map.translation_scale
+            ));
         } else {
             ui.small("Кости не совпадают: задайте ручную карту.");
         }
-        ui.collapsing("Карта костей (целевая → исходная)", |ui| {
-            for (ti, name) in target_skeleton.names.iter().enumerate() {
-                let current = session.anim_retarget_overrides.get(name).cloned()
-                    .or_else(|| auto.as_ref().ok()
-                        .and_then(|map| map.source_for_target(ti))
-                        .and_then(|si| source_skeleton.names.get(si).cloned()));
-                ui.horizontal(|ui| {
-                    ui.label(name);
-                    egui::ComboBox::from_id_salt(("retarget_joint", target_index, ti))
-                        .selected_text(current.as_deref().unwrap_or("—"))
-                        .show_ui(ui, |ui| {
-                            for source_name in &source_skeleton.names {
-                                if ui.selectable_label(
-                                    current.as_deref() == Some(source_name.as_str()), source_name
-                                ).clicked() {
-                                    session.anim_retarget_overrides
-                                        .insert(name.clone(), source_name.clone());
+        ui.collapsing(
+            "Карта костей (целевая → исходная)",
+            |ui| {
+                for (ti, name) in target_skeleton.names.iter().enumerate() {
+                    let current =
+                        session
+                            .anim_retarget_overrides
+                            .get(name)
+                            .cloned()
+                            .or_else(|| {
+                                auto.as_ref()
+                                    .ok()
+                                    .and_then(|map| map.source_for_target(ti))
+                                    .and_then(|si| source_skeleton.names.get(si).cloned())
+                            });
+                    ui.horizontal(|ui| {
+                        ui.label(name);
+                        egui::ComboBox::from_id_salt(("retarget_joint", target_index, ti))
+                            .selected_text(current.as_deref().unwrap_or("—"))
+                            .show_ui(ui, |ui| {
+                                for source_name in &source_skeleton.names {
+                                    if ui
+                                        .selectable_label(
+                                            current.as_deref() == Some(source_name.as_str()),
+                                            source_name,
+                                        )
+                                        .clicked()
+                                    {
+                                        session
+                                            .anim_retarget_overrides
+                                            .insert(name.clone(), source_name.clone());
+                                    }
                                 }
-                            }
-                        });
-                });
-            }
-            if ui.button("Сбросить карту").clicked() {
-                session.anim_retarget_overrides.clear();
-            }
-        });
-        let overrides: Vec<(String, String)> = session.anim_retarget_overrides.iter()
-            .map(|(target, source)| (source.clone(), target.clone())).collect();
+                            });
+                    });
+                }
+                if ui.button("Сбросить карту").clicked() {
+                    session.anim_retarget_overrides.clear();
+                }
+            },
+        );
+        let overrides: Vec<(String, String)> = session
+            .anim_retarget_overrides
+            .iter()
+            .map(|(target, source)| (source.clone(), target.clone()))
+            .collect();
         if ui.button("Перенести клипы и сохранить .gean").clicked() {
             match world.retarget_clips_to_instance(*source_mesh, target_index, &overrides) {
                 Ok(indices) => {
@@ -461,11 +497,22 @@ fn retarget_ui(
                         }
                     }
                     if errors.is_empty() {
-                        session.add_toast(crate::toast::Kind::Success, format!(
-                            "Retarget: {} клипов, сохранено .gean: {written}", indices.len()));
+                        session.add_toast(
+                            crate::toast::Kind::Success,
+                            format!(
+                                "Retarget: {} клипов, сохранено .gean: {written}",
+                                indices.len()
+                            ),
+                        );
                     } else {
-                        session.add_toast(crate::toast::Kind::Warn, format!(
-                            "Retarget: {} клипов, сохранено {written}: {}", indices.len(), errors.join("; ")));
+                        session.add_toast(
+                            crate::toast::Kind::Warn,
+                            format!(
+                                "Retarget: {} клипов, сохранено {written}: {}",
+                                indices.len(),
+                                errors.join("; ")
+                            ),
+                        );
                     }
                 }
                 Err(e) => session.add_toast(crate::toast::Kind::Warn, format!("Retarget: {e}")),
@@ -2587,9 +2634,15 @@ mod tests {
         world.animators[0].machine.as_mut().unwrap().current = Some("Run".into());
         // Второй скин-объект — новая сворачиваемая секция Retargeting
         // обязана оставаться видимой в floating и dock.
-        let source_skin = world.meshes.skin_of(world.animators[0].mesh).unwrap().clone();
+        let source_skin = world
+            .meshes
+            .skin_of(world.animators[0].mesh)
+            .unwrap()
+            .clone();
         let source_mesh = std::sync::Arc::make_mut(&mut world.meshes).push_skinned(
-            "source-rig".into(), graphon_render::mesh::cube(), source_skin,
+            "source-rig".into(),
+            graphon_render::mesh::cube(),
+            source_skin,
         );
         let mut source_actor = world.instances[0].clone();
         source_actor.id = crate::scene::new_scene_id();
