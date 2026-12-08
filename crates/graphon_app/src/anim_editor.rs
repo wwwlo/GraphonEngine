@@ -34,6 +34,12 @@ pub struct AnimEditorState {
     pub sel_channel: Option<(u16, graphon_render::anim::ChannelTarget)>,
     /// Выбранный ключ в выбранном канале (индекс во временах).
     pub sel_key: Option<usize>,
+    /// Selected skeleton joint shared with interactive viewport overlay.
+    pub selected_bone: Option<usize>,
+    /// Local TRS draft; only the explicit key action writes to the clip.
+    pub pose_draft: Option<crate::skeleton_editor::PoseDraft>,
+    /// Morph target weights draft for the current clip and playhead.
+    pub morph_draft: Option<crate::skeleton_editor::MorphDraft>,
     /// Фильтр треков dope-sheet по имени кости.
     pub track_filter: String,
     /// Буфер имени новой кривой.
@@ -66,6 +72,9 @@ impl Default for AnimEditorState {
             sel_curve: None,
             sel_channel: None,
             sel_key: None,
+            selected_bone: None,
+            pose_draft: None,
+            morph_draft: None,
             track_filter: String::new(),
             new_curve_name: String::new(),
             new_clip: None,
@@ -94,7 +103,7 @@ impl AnimEditorState {
     }
 
     /// Свежий жест для дискретной операции / начала drag'а.
-    fn fresh_gesture(&mut self) -> u64 {
+    pub(crate) fn fresh_gesture(&mut self) -> u64 {
         self.gesture += 1;
         self.last_control = None;
         self.gesture
@@ -321,6 +330,7 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         .min(clip_count.saturating_sub(1));
     session.anim_events_clip = Some(chosen);
 
+    crate::skeleton_editor::panel_ui(ui, world, session, obj, mesh, chosen);
     timeline_ui(ui, world, session, obj, mesh, chosen);
     clips_ui(ui, world, session, obj, mesh, &clips_info);
     dope_ui(ui, world, session, obj, mesh, chosen);
@@ -1657,7 +1667,7 @@ fn key_editor_ui(
         }
     }
     if is_weights {
-        ui.label("Морф-веса редактируются в источнике (sidecar).");
+        ui.label("Весовые ключи редактируются в разделе «Морф-ключи».");
     }
 }
 
