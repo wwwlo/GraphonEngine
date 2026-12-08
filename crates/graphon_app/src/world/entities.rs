@@ -234,7 +234,11 @@ impl World {
         match (slot, value) {
             (EntitySlot::Object(i), EntityValue::Object(v)) => {
                 if let Some(s) = self.instances.get_mut(i) {
+                    let mesh_changed = s.instance.mesh != v.instance.mesh;
                     *s = v;
+                    if mesh_changed {
+                        self.ensure_animator(i);
+                    }
                 }
             }
             (EntitySlot::Light(i), EntityValue::Light(v)) => {
@@ -292,7 +296,12 @@ impl World {
     pub(crate) fn ensure_animator(&mut self, idx: usize) {
         let Some(object) = self.instances.get(idx) else { return };
         let mesh = object.instance.mesh;
-        let Some(skin) = self.meshes.skin_of(mesh) else { return };
+        let Some(skin) = self.meshes.skin_of(mesh) else {
+            // A mesh reassignment can turn an animated object into a static
+            // object. Keeping the old controller would apply an alien palette.
+            self.animators.retain(|a| a.instance != idx);
+            return;
+        };
         if self.animators.iter().any(|a| a.instance == idx && a.mesh == mesh) {
             return;
         }
