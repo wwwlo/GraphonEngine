@@ -361,7 +361,10 @@ fn rule_fields(kind: &str) -> Vec<String> {
         .into_iter().map(|(name, _)| name).collect()
 }
 
-fn rule_ui(ui: &mut egui::Ui, rule: &mut UiStyleRule, available: &[(String, UiValue)], kind: &str) {
+fn rule_ui(
+    ui: &mut egui::Ui, rule: &mut UiStyleRule,
+    available: &[(String, UiValue)], kind: &str, paint_only: bool,
+) {
     let paths: Vec<String> = rule.0.keys().cloned().collect();
     let mut remove = None;
     for path in paths {
@@ -376,6 +379,10 @@ fn rule_ui(ui: &mut egui::Ui, rule: &mut UiStyleRule, available: &[(String, UiVa
     if let Some(path) = remove { rule.0.remove(&path); }
     ui.menu_button("＋ Property", |ui| {
         for path in rule_fields(kind) {
+            if paint_only
+                && !matches!(default_value_for_path(&path), Some(UiValue::Color(_))) {
+                continue;
+            }
             if !rule.0.contains_key(&path) && ui.button(&path).clicked() {
                 // Pick the actual component field default, preserving its type.
                 let value = default_value_for_path(&path).unwrap_or(UiValue::F32(0.0));
@@ -512,6 +519,7 @@ fn component_map_ui(
     ui: &mut egui::Ui, map: &mut BTreeMap<String, UiStyleRule>,
     component: &str, query: &str, selected: &mut String,
     tokens: &[(String, UiValue)], allowed_names: &[&str],
+    paint_only: bool,
 ) {
     if allowed_names.is_empty() {
         if ui.small_button("＋ Variant").clicked() {
@@ -540,7 +548,7 @@ fn component_map_ui(
             }
         });
     if let Some(rule) = map.get_mut(selected) {
-        rule_ui(ui, rule, tokens, component);
+        rule_ui(ui, rule, tokens, component, paint_only);
         if ui.small_button("Удалить вариант").clicked() {
             map.remove(selected);
             selected.clear();
@@ -563,21 +571,21 @@ fn components_ui(
     // serialized groups or mark a previously saved stylesheet as dirty.
     ui.label("Semantic variants");
     let mut variants = sheet.variants.get(component).cloned().unwrap_or_default();
-    component_map_ui(ui, &mut variants, component, query, selected, tokens, &[]);
+    component_map_ui(ui, &mut variants, component, query, selected, tokens, &[], false);
     if variants.is_empty() { sheet.variants.remove(component); }
     else { sheet.variants.insert(component.clone(), variants); }
     ui.separator();
     ui.label("Size variants");
     let mut sizes = sheet.sizes.get(component).cloned().unwrap_or_default();
     component_map_ui(ui, &mut sizes, component, query, size_selected, tokens,
-        &["small", "medium", "large"]);
+        &["small", "medium", "large"], false);
     if sizes.is_empty() { sheet.sizes.remove(component); }
     else { sheet.sizes.insert(component.clone(), sizes); }
     ui.separator();
     ui.label("Shared interaction states");
     let mut states = sheet.states.get(component).cloned().unwrap_or_default();
     component_map_ui(ui, &mut states, component, query, state_selected, tokens,
-        &["normal", "hover", "pressed", "focused", "disabled", "selected", "checked"]);
+        &["normal", "hover", "pressed", "focused", "disabled", "selected", "checked"], true);
     if states.is_empty() { sheet.states.remove(component); }
     else { sheet.states.insert(component.clone(), states); }
     ui.separator();
@@ -594,7 +602,7 @@ fn components_ui(
             .and_then(|variants| variants.get(selected)).cloned().unwrap_or_default();
         component_map_ui(ui, &mut state_rules,
             component, query, variant_state_selected, tokens,
-            &["normal", "hover", "pressed", "focused", "disabled", "selected", "checked"]);
+            &["normal", "hover", "pressed", "focused", "disabled", "selected", "checked"], true);
         if state_rules.is_empty() {
             if let Some(variants) = sheet.variant_states.get_mut(component) {
                 variants.remove(selected);
