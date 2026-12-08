@@ -1188,6 +1188,10 @@ pub struct ScrollView {
     pub scroll_x: f32,
     #[serde(default)]
     pub scroll_y: f32,
+    /// Runtime-only full collection extent: off-screen rows still contribute
+    /// to scrollbar size and clamping without instantiating their widgets.
+    #[serde(skip)]
+    pub virtual_content: [f32; 2],
     /// Шаг колеса на линию, px.
     #[serde(default = "default_wheel_step")]
     pub wheel_step: f32,
@@ -1215,6 +1219,7 @@ impl Default for ScrollView {
         Self {
             scroll_x: 0.0,
             scroll_y: 0.0,
+            virtual_content: [0.0; 2],
             wheel_step: default_wheel_step(),
             bar_width: 6.0,
             bar_track: default_bar_track(),
@@ -1251,12 +1256,16 @@ pub struct CollectionView {
     /// Placeholder shown when the collection is empty.
     #[serde(default = "default_collection_empty_text")]
     pub empty_text: String,
+    /// Extra rows before and after the viewport; bounded recycled widget pool.
+    #[serde(default = "default_collection_overscan")]
+    pub overscan_rows: u16,
     /// Pixels of viewport padding [left, top, right, bottom].
     #[serde(default)]
     pub padding: [f32; 4],
 }
 
 fn default_collection_empty_text() -> String { "Нет элементов".to_string() }
+fn default_collection_overscan() -> u16 { 2 }
 
 impl Default for CollectionView {
     fn default() -> Self {
@@ -1267,6 +1276,7 @@ impl Default for CollectionView {
             selection_mode: CollectionSelectionMode::Single,
             selected_keys: Vec::new(),
             empty_text: default_collection_empty_text(),
+            overscan_rows: default_collection_overscan(),
             padding: [0.0; 4],
         }
     }
