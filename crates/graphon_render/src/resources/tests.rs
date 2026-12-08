@@ -180,7 +180,7 @@ fn sg_shadow_template_bindings_match_layouts() {
 #[test]
 fn shadow_graph_region_layout() {
     let mesh_count = 7u64;
-    let base = cull_shadow_graph_words_base(mesh_count);
+    let base = cull_shadow_graph_words_base(mesh_count, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64);
     let size_words = cull_buffer_size(mesh_count, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) / 4;
     for slot in 0..MAX_SHADOW_GRAPH_DRAWS as u64 {
         let off = cull_shadow_graph_slot_bytes(mesh_count, slot as usize, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) as u64 / 4;
