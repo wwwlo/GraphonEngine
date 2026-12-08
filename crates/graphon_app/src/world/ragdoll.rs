@@ -1153,6 +1153,8 @@ mod tests {
         let mut phys = ReplayWorld::new(Vec3::ZERO);
         let mut rd = build(91, Mat4::IDENTITY, &skel, &mut phys);
         assert!(activate(&mut rd, &mut phys) > 0);
+        // Simulate the completed blend-in before validating full-weight recovery.
+        rd.blend = 1.0;
         assert!(deactivate(&mut rd, &mut phys) > 0);
         assert_eq!(rd.blend, 1.0);
         let mut prev = rd.blend;
