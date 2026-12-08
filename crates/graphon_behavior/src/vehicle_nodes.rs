@@ -139,6 +139,8 @@ const VEHICLE_OUT: &[BgPort] = &[
 // VehicleController's physical calibration and remain omitted from old .geb
 // assets until explicitly changed. No dynamic string allocation in FixedPre.
 const VEHICLE_PARAMS: &[BgParamSpec] = &[
+    BgParamSpec::with_default("idle.sleep", BgParamType::Bool, BgParamDefault::Bool(false))
+        .with_label("Park idle vehicle"),
     BgParamSpec::with_default("config.asset", BgParamType::Str, BgParamDefault::Str(""))
         .with_label("VehicleConfig (.gevc)")
         .with_hint("vehicle_configs/vehicle_test.gevc"),
@@ -904,8 +906,92 @@ const WHEEL_PARAM_KEYS: [[&str; 10]; 4] = [
 struct VehicleNodeRuntime {
     dynamics: VehicleWheelDynamics,
     asset_path: String,
-    asset: Option<(VehicleConfig, VehicleController)>,
+    asset: Option<(f32, VehicleController)>,
+    idle: VehicleIdle,
     mass_applied_to: u64,
+}
+
+#[derive(Default)]
+struct VehicleIdle {
+    quiet_seconds: f32,
+    probe_in: f32,
+    contacts: Option<[(u64, f32, Vec3); 4]>,
+}
+
+impl VehicleIdle {
+    fn can_skip(
+        &mut self,
+        host: &mut dyn crate::BgHost,
+        controller: &VehicleController,
+        target: u64,
+        dt: f32,
+    ) -> bool {
+        let Some(contacts) = self.contacts else {
+            return false;
+        };
+        if host.vehicle_body_sleeping(target) {
+            self.probe_in -= dt;
+            if self.probe_in > 0.0 {
+                return true;
+            }
+            self.probe_in = 0.5;
+            if let Some(body) = host.physics_body_state(target) {
+                let hits = host.physics_raycast_batch(controller.suspension_queries(body, target));
+                if hits
+                    .into_iter()
+                    .zip(contacts)
+                    .all(|(hit, (id, distance, normal))| {
+                        hit.is_some_and(|hit| {
+                            hit.target == id
+                                && (hit.dist - distance).abs() <= 0.01
+                                && hit.normal.dot(normal) >= 0.999
+                        })
+                    })
+                {
+                    return true;
+                }
+            }
+        }
+        if host.vehicle_body_sleeping(target) {
+            host.vehicle_wake_body(target);
+        }
+        *self = Self::default();
+        false
+    }
+
+    fn observe(
+        &mut self,
+        host: &mut dyn crate::BgHost,
+        target: u64,
+        dt: f32,
+        step: &VehicleStepResult,
+    ) {
+        let quiet = step.state.body.linear_velocity.length_squared() < 0.03_f32.powi(2)
+            && step.state.body.angular_velocity.length_squared() < 0.03_f32.powi(2)
+            && step.wheels.iter().all(|wheel| {
+                wheel.load_bearing
+                    && wheel.angular_velocity.abs() < 0.1
+                    && wheel.contact.is_some_and(|hit| hit.normal.y >= 0.995)
+            });
+        if !quiet {
+            self.quiet_seconds = 0.0;
+            return;
+        }
+        self.quiet_seconds += dt;
+        if self.quiet_seconds < 1.0 {
+            return;
+        }
+        self.quiet_seconds = 0.0;
+        let contacts = step.wheels.map(|wheel| {
+            let hit = wheel.contact.expect("load-bearing wheel on level ground");
+            (hit.target, hit.dist, hit.normal)
+        });
+        if host.vehicle_try_park(target, contacts.map(|contact| contact.0)) {
+            self.contacts = Some(contacts);
+            // Stagger support checks across the fleet.
+            self.probe_in = 0.25 + (target % 16) as f32 / 60.0;
+        }
+    }
 }
 
 fn controller_from_node(node: &BgNode) -> VehicleController {
@@ -1356,9 +1442,113 @@ impl BgNodeDef for VehicleControllerStep {
         VEHICLE_OUT
     }
 
+    fn bake(&self, node: &BgNode) -> Result<Option<Arc<dyn std::any::Any + Send + Sync>>, String> {
+        Ok(Some(Arc::new(controller_from_node(node))))
+    }
+
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let target = own_or(cx.self_id, cx.eval_in_entity(4));
         let controls_enabled = cx.eval_in_bool(5);
+        // A nonempty config path is authoritative: missing or invalid assets
+        // fail closed rather than silently driving with unrelated defaults.
+        // Per-instance script_params.vehicle_config overrides the shared
+        // graph's config.asset, enabling independent cars with the same .geb.
+        let asset_path = cx
+            .plan
+            .graph
+            .var_slot("vehicle_config")
+            .and_then(|slot| cx.rt.vars.get(slot))
+            .and_then(|value| match value {
+                BgValue::Str(path) if !path.is_empty() => Some(path.as_str()),
+                _ => None,
+            })
+            .unwrap_or_else(|| node.param_str("config.asset"));
+        let changed = cx
+            .rt
+            .local_ref::<VehicleNodeRuntime>(cx.node)
+            .is_none_or(|runtime| runtime.asset_path != asset_path);
+        if changed {
+            let asset_path = asset_path.to_owned();
+            let runtime = cx.rt.local_entry(cx.node, VehicleNodeRuntime::default);
+            runtime.asset_path = asset_path;
+            runtime.idle = VehicleIdle::default();
+            let asset_path = runtime.asset_path.as_str();
+            if !asset_path.is_empty() {
+                runtime.mass_applied_to = 0;
+                runtime.asset = cx
+                    .host
+                    .vehicle_config_source(asset_path)
+                    .and_then(|source| match VehicleConfig::parse(&source) {
+                        Ok(asset) => Some(asset),
+                        Err(error) => {
+                            log::warn!("VehicleConfig {asset_path}: {error}");
+                            None
+                        }
+                    })
+                    .and_then(|asset| {
+                        let unknown = asset.parameters.keys().find(|key| {
+                            !VEHICLE_PARAMS.iter().any(|spec| spec.name == key.as_str())
+                        });
+                        if let Some(key) = unknown {
+                            log::warn!("VehicleConfig {asset_path}: unknown parameter {key}");
+                            return None;
+                        }
+                        let configured = controller_from_node(&asset.applied_to(node));
+                        let positions = configured.wheels.map(|w| w.local_position.to_array());
+                        if let Err(error) = asset.check_wheel_geometry(positions) {
+                            log::warn!("VehicleConfig {asset_path}: {error}");
+                            return None;
+                        }
+                        Some((asset.mass_kg, configured))
+                    });
+                if runtime.asset.is_none() {
+                    log::warn!("VehicleConfig {asset_path} could not be loaded or validated");
+                }
+            } else {
+                runtime.asset = None;
+                runtime.mass_applied_to = 0;
+            }
+        }
+        let runtime = cx.rt.local_entry(cx.node, VehicleNodeRuntime::default);
+        let (controller, configured_mass) = if runtime.asset_path.is_empty() {
+            (cx.baked::<VehicleController>().copied(), None)
+        } else {
+            runtime.asset.map_or((None, None), |(mass, configured)| {
+                (Some(configured), Some(mass))
+            })
+        };
+        let Some(controller) = controller else {
+            cx.next();
+            return;
+        };
+        if let Some(mass) = configured_mass {
+            let runtime = cx.rt.local_entry(cx.node, VehicleNodeRuntime::default);
+            if runtime.mass_applied_to != target {
+                if !cx.host.physics_set_body_mass(target, mass) {
+                    // A host without physical mass support must not pretend
+                    // the config has been applied to the live chassis.
+                    cx.next();
+                    return;
+                }
+                cx.rt
+                    .local_entry(cx.node, VehicleNodeRuntime::default)
+                    .mass_applied_to = target;
+            }
+        }
+        let allow_idle = !controls_enabled && node.param_bool("idle.sleep", false);
+        let runtime = cx.rt.local_entry(cx.node, VehicleNodeRuntime::default);
+        if !allow_idle || runtime.dynamics.entity != target {
+            if controls_enabled && runtime.idle.contacts.is_some() {
+                cx.host.vehicle_wake_body(target);
+            }
+            runtime.idle = VehicleIdle::default();
+        } else if runtime
+            .idle
+            .can_skip(cx.host, &controller, target, cx.frame.dt)
+        {
+            cx.next();
+            return;
+        }
         // Old graphs keep connected ports; opt-in reads standard action/axis
         // names from the same BgFrame used by keyboard and gamepad.
         let use_actions = node.param_bool("input.use_actions", false);
@@ -1408,84 +1598,6 @@ impl BgNodeDef for VehicleControllerStep {
         } else {
             handbrake.clamp(0.0, 1.0)
         };
-        // A nonempty config path is authoritative: missing or invalid assets
-        // fail closed rather than silently driving with unrelated defaults.
-        // Per-instance script_params.vehicle_config overrides the shared
-        // graph's config.asset, enabling independent cars with the same .geb.
-        let instance_asset = if cx.plan.graph.var_slot("vehicle_config").is_some() {
-            cx.rt.get_var_str(cx.plan, "vehicle_config")
-        } else {
-            String::new()
-        };
-        let asset_path = if instance_asset.is_empty() {
-            node.param_str("config.asset")
-        } else {
-            &instance_asset
-        };
-        let (controller, configured_mass) = if asset_path.is_empty() {
-            (Some(controller_from_node(node)), None)
-        } else {
-            let runtime = cx.rt.local_entry(cx.node, VehicleNodeRuntime::default);
-            if runtime.asset_path != asset_path {
-                runtime.asset_path = asset_path.to_string();
-                runtime.mass_applied_to = 0;
-                runtime.asset = cx
-                    .host
-                    .vehicle_config_source(asset_path)
-                    .and_then(|source| match VehicleConfig::parse(&source) {
-                        Ok(asset) => Some(asset),
-                        Err(error) => {
-                            log::warn!("VehicleConfig {asset_path}: {error}");
-                            None
-                        }
-                    })
-                    .and_then(|asset| {
-                        let unknown = asset.parameters.keys().find(|key| {
-                            !VEHICLE_PARAMS.iter().any(|spec| spec.name == key.as_str())
-                        });
-                        if let Some(key) = unknown {
-                            log::warn!("VehicleConfig {asset_path}: unknown parameter {key}");
-                            return None;
-                        }
-                        let configured = controller_from_node(&asset.applied_to(node));
-                        let positions = configured.wheels.map(|w| w.local_position.to_array());
-                        if let Err(error) = asset.check_wheel_geometry(positions) {
-                            log::warn!("VehicleConfig {asset_path}: {error}");
-                            return None;
-                        }
-                        Some((asset, configured))
-                    });
-                if runtime.asset.is_none() {
-                    log::warn!("VehicleConfig {asset_path} could not be loaded or validated");
-                }
-            }
-            runtime
-                .asset
-                .as_ref()
-                .map_or((None, None), |(asset, configured)| {
-                    (Some(*configured), Some(asset.mass_kg))
-                })
-        };
-        let Some(controller) = controller else {
-            cx.set_payload::<Option<VehicleStepResult>>(None);
-            cx.next();
-            return;
-        };
-        if let Some(mass) = configured_mass {
-            let runtime = cx.rt.local_entry(cx.node, VehicleNodeRuntime::default);
-            if runtime.mass_applied_to != target {
-                if !cx.host.physics_set_body_mass(target, mass) {
-                    // A host without physical mass support must not pretend
-                    // the config has been applied to the live chassis.
-                    cx.set_payload::<Option<VehicleStepResult>>(None);
-                    cx.next();
-                    return;
-                }
-                cx.rt
-                    .local_entry(cx.node, VehicleNodeRuntime::default)
-                    .mass_applied_to = target;
-            }
-        }
         let visual_entities: [u64; 4] = std::array::from_fn(|i| {
             let override_id = cx.eval_in_entity(8 + i as u32);
             if override_id != 0 {
@@ -1538,7 +1650,7 @@ impl BgNodeDef for VehicleControllerStep {
             dynamics.shift_down_held = down;
             if selector != GearSelector::Automatic || !use_actions || !controls_enabled {
                 dynamics.selector = selector;
-            } else if (up_edge ^ down_edge) {
+            } else if up_edge ^ down_edge {
                 if dynamics.selector != GearSelector::Manual {
                     dynamics.requested_gear = dynamics.gear;
                 }
@@ -1556,6 +1668,12 @@ impl BgNodeDef for VehicleControllerStep {
             )
         };
         if let Some(step) = result {
+            if allow_idle {
+                cx.rt
+                    .local_entry(cx.node, VehicleNodeRuntime::default)
+                    .idle
+                    .observe(cx.host, target, cx.frame.dt, &step);
+            }
             // Snapshot input and force results after the solver has finished;
             // keep the host call separate from mutable runtime borrow.
             let (filtered_input, filtered_handbrake) = {
@@ -1583,7 +1701,14 @@ impl BgNodeDef for VehicleControllerStep {
             });
             cx.host.vehicle_wheel_visuals(target, visuals);
         }
-        cx.set_payload::<Option<VehicleStepResult>>(result);
+        if cx
+            .plan
+            .incoming_data
+            .values()
+            .any(|edge| edge.from_node == cx.node && edge.from_port != 0)
+        {
+            cx.set_payload(result);
+        }
         cx.next();
     }
 
@@ -1715,7 +1840,7 @@ mod tests {
     #[test]
     fn vehicle_node_exposes_wheel_tire_steering_and_powertrain_parameters() {
         let def = VehicleControllerStep;
-        assert_eq!(def.params().len(), 1 + 4 * 10 + 10 + 23 + 5 + 16 + 10 + 4);
+        assert_eq!(def.params().len(), 2 + 4 * 10 + 10 + 23 + 5 + 16 + 10 + 4);
         assert_eq!(
             def.outputs().len(),
             4 + 4 * 5 + 4 * 2 + 5 + 4 * 4 + 4 * 6 + 1 + 7

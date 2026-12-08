@@ -2905,7 +2905,7 @@ fn vehicle_character_test_scene_loads_and_compiles() {
             && car
                 .behavior_graph
                 .iter()
-                .any(|b| b.path == "behaviors/vehicle_test_drive.geb")
+                .any(|b| b.path == "behaviors/vehicle_controller.geb")
     );
     assert!(car.children.len() == 4, "four visual wheels");
     for tag in [
@@ -2963,7 +2963,7 @@ fn vehicle_character_test_scene_loads_and_compiles() {
         }
     }
 
-    let geb = std::fs::read_to_string(assets.join("behaviors/vehicle_test_drive.geb")).unwrap();
+    let geb = std::fs::read_to_string(assets.join("behaviors/vehicle_controller.geb")).unwrap();
     let graph = BehaviorGraph::from_geb_str(&geb).unwrap();
     let vehicle_node = graph
         .nodes
@@ -2972,8 +2972,8 @@ fn vehicle_character_test_scene_loads_and_compiles() {
         .expect("vehicle controller node");
     assert_eq!(
         vehicle_node.params.len(),
-        5,
-        "graph has only asset path and input settings"
+        6,
+        "graph has only asset path, input and idle settings"
     );
     assert_eq!(
         vehicle_node.param_str("config.asset"),
@@ -3162,7 +3162,7 @@ fn vehicle_character_test_drive_moves_chassis_in_play() {
         crate::scene::SceneData::from_ges_str(&ges, &crate::asset_ids::AssetRegistry::empty())
             .expect("convert test-course scene");
     let graph_src =
-        std::fs::read_to_string(assets.join("behaviors/vehicle_test_drive.geb")).unwrap();
+        std::fs::read_to_string(assets.join("behaviors/vehicle_controller.geb")).unwrap();
     let graph = BehaviorGraph::from_geb_str(&graph_src).unwrap();
     let map_src = std::fs::read_to_string(assets.join("input/vehicle_test.geim")).unwrap();
     let map = InputMapAsset::from_geim_str(&map_src).unwrap();
@@ -3229,7 +3229,7 @@ fn vehicle_character_test_idle_suspension_remains_stable() {
         crate::scene::SceneData::from_ges_str(&ges, &crate::asset_ids::AssetRegistry::empty())
             .expect("vehicle track scene");
     let graph_src =
-        std::fs::read_to_string(assets.join("behaviors/vehicle_test_drive.geb")).unwrap();
+        std::fs::read_to_string(assets.join("behaviors/vehicle_controller.geb")).unwrap();
     let graph = BehaviorGraph::from_geb_str(&graph_src).unwrap();
     let map_src = std::fs::read_to_string(assets.join("input/vehicle_test.geim")).unwrap();
     let input = InputManager::new(InputMapAsset::from_geim_str(&map_src).unwrap());
@@ -9993,5 +9993,150 @@ fn behavior_serial_parallel_stress() {
         let parallel = run(count, true);
         assert_eq!(serial.0, parallel.0, "determinism at {count} instances");
         println!("instances={count},speedup={:.3}", serial.1 / parallel.1);
+    }
+}
+
+#[test]
+fn vehicle_fleet_fixed_scheduler_scaling() {
+    use glam::Vec3;
+    use winit::keyboard::KeyCode;
+    fn run(count: usize, parallel: bool) -> Vec<Vec3> {
+        use crate::behavior_graph::BgHost;
+        use crate::input_map::{InputManager, InputMapAsset};
+
+        const GRAPH: u64 = 8100465171032472;
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let text =
+            std::fs::read_to_string(assets.join("scenes/vehicle_character_test.ges")).unwrap();
+        let scene =
+            crate::scene::SceneData::from_ges_str(&text, &crate::asset_ids::AssetRegistry::empty())
+                .unwrap();
+        let graph = BehaviorGraph::from_geb_str(
+            &std::fs::read_to_string(assets.join("behaviors/vehicle_controller.geb")).unwrap(),
+        )
+        .unwrap();
+        let mut world = World::from_scene(&scene);
+        let chassis = world.instances.iter().find(|o| o.id == 40).unwrap().clone();
+        let wheels: Vec<_> = world
+            .instances
+            .iter()
+            .filter(|o| o.parent == Some(40))
+            .cloned()
+            .collect();
+        let mut floor = world.instances.iter().find(|o| o.id == 2).unwrap().clone();
+        floor.local = glam::Mat4::from_scale_rotation_translation(
+            Vec3::new(220.0, 0.2, 220.0),
+            glam::Quat::IDENTITY,
+            Vec3::new(0.0, -0.1, 0.0),
+        );
+        floor.instance.transform = floor.local;
+        world.instances = vec![floor];
+        world.behavior_graphs.insert(GRAPH, graph);
+        let ids: Vec<_> = (0..count).map(|i| 10_000 + i as u64 * 8).collect();
+        for (i, &id) in ids.iter().enumerate() {
+            let mut car = chassis.clone();
+            car.id = id;
+            car.behavior_graph = vec![GRAPH];
+            car.local.w_axis.x = (i % 16) as f32 * 7.0 - 52.0;
+            car.local.w_axis.z = (i / 16) as f32 * 7.0 - 52.0;
+            car.instance.transform = car.local;
+            world.instances.push(car);
+            for (wheel_index, wheel) in wheels.iter().enumerate() {
+                let mut wheel = wheel.clone();
+                wheel.id = id + wheel_index as u64 + 1;
+                wheel.parent = Some(id);
+                world.instances.push(wheel);
+            }
+        }
+        assert!(world.set_behavior_worker_threads(4));
+        world.start_play();
+        world.behavior_multithreading = parallel;
+        world.behavior_force_parallel = parallel;
+        // A worker-eligible Fixed graph shares the same scheduler and tick.
+        for &id in &ids {
+            attach_graph(&mut world, id, &fixed_interval_graph(0.0));
+            assert!(world.add_tag(id, "vehicle.occupied"));
+        }
+        let mut input = InputManager::new(InputMapAsset::default_map());
+        let tick = |world: &mut World, input: &InputManager| {
+            world.play_update(input.state(), 1.0 / 60.0);
+            world.update(1.0 / 60.0);
+        };
+        let measure = |world: &mut World, input: &InputManager| {
+            let mut samples = [0.0_f64; 32];
+            let mut serial = [0.0_f32; 32];
+            for (sample, serial_sample) in samples.iter_mut().zip(&mut serial) {
+                let start = std::time::Instant::now();
+                tick(world, input);
+                *sample = start.elapsed().as_secs_f64() * 1000.0;
+                *serial_sample = world.behavior_serial_wall_ms;
+            }
+            samples.sort_by(f64::total_cmp);
+            serial.sort_by(f32::total_cmp);
+            (samples[16], serial[16])
+        };
+        for _ in 0..120 {
+            tick(&mut world, &input);
+        }
+        let active = measure(&mut world, &input);
+        assert!(ids
+            .iter()
+            .all(|id| world.vehicle_telemetry[id].grounded_wheels == 4));
+        assert_eq!(world.behavior_parallel_jobs > 0, parallel);
+        for &id in &ids {
+            assert!(world.remove_tag(id, "vehicle.occupied"));
+        }
+        for _ in 0..160 {
+            tick(&mut world, &input);
+        }
+        assert!(ids
+            .iter()
+            .all(|&id| BgHost::vehicle_body_sleeping(&world, id)));
+        world.vehicle_telemetry.clear();
+        let parked = measure(&mut world, &input);
+        assert!(
+            world.vehicle_telemetry.is_empty(),
+            "parked cars ran the full controller"
+        );
+
+        let driver = ids[0];
+        let before = BgHost::physics_body_state(&world, driver).unwrap().position;
+        assert!(world.add_tag(driver, "vehicle.occupied"));
+        input.set_key(KeyCode::KeyW, true);
+        for _ in 0..45 {
+            tick(&mut world, &input);
+        }
+        assert!(!BgHost::vehicle_body_sleeping(&world, driver));
+        assert!(
+            BgHost::physics_body_state(&world, driver)
+                .unwrap()
+                .position
+                .z
+                < before.z - 0.1
+        );
+        assert!(ids[1..]
+            .iter()
+            .all(|&id| BgHost::vehicle_body_sleeping(&world, id)));
+        let poses = ids
+            .iter()
+            .map(|&id| BgHost::physics_body_state(&world, id).unwrap().position)
+            .collect();
+        if count == 16 && !parallel {
+            BgHost::destroy_entity(&mut world, 2);
+            for _ in 0..45 {
+                tick(&mut world, &input);
+            }
+            assert!(!BgHost::vehicle_body_sleeping(&world, ids[1]));
+        }
+        println!(
+            "cars={count} wheels={} workers={parallel} active_play_ms={:.3} parked_play_ms={:.3} active_serial_behavior_ms={:.3} parked_serial_behavior_ms={:.3}",
+            4 * count, active.0, parked.0, active.1, parked.1,
+        );
+        poses
+    }
+    for count in [16, 64, 256] {
+        let serial = run(count, false);
+        let parallel = run(count, true);
+        assert_eq!(serial, parallel);
     }
 }

@@ -97,7 +97,7 @@ fn stage23_vehicle_proving_ground_contains_all_drive_zones() {
 fn run_vehicle_for_render_fps(render_fps: u32) -> (Vec3, Vec3) {
     let scene = load_course();
     let source =
-        std::fs::read_to_string(assets().join("behaviors/vehicle_test_drive.geb")).unwrap();
+        std::fs::read_to_string(assets().join("behaviors/vehicle_controller.geb")).unwrap();
     let graph = BehaviorGraph::from_geb_str(&source).unwrap();
     assert_eq!(
         graph.compile(&bg_registry()).unwrap().schedule,

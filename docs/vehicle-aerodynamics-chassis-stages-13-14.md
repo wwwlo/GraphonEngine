@@ -15,7 +15,7 @@ force at zero velocity. It contributes inside the tire's friction circle.
 `tire.rolling_resistance` is now the dimensionless coefficient `Crr`
 (default `0.015`), not the former N/(m/s) linear rolling damper. Authored
 `.geb` assets using the old coefficient must be migrated. The repository's
-`assets/behaviors/vehicle_test_drive.geb` was migrated to `0.015`.
+`assets/behaviors/vehicle_controller.geb` was migrated to `0.015`.
 
 **Quadratic aerodynamic drag and downforce**:
 

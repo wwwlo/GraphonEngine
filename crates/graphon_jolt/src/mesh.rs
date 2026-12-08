@@ -217,8 +217,13 @@ impl TriMesh {
         }
         let mut best: Option<(f32, Vec3)> = None;
         let mut limit = max_t;
-        let mut stack = vec![self.root];
-        while let Some(ni) = stack.pop() {
+        // split_node halves a u32-indexed triangle set at every level.
+        let mut stack = [0; u32::BITS as usize + 1];
+        stack[0] = self.root;
+        let mut pending = 1;
+        while pending != 0 {
+            pending -= 1;
+            let ni = stack[pending];
             let node = &self.nodes[ni as usize];
             if !ray_hits_aabb(origin, dir, &node.bounds, limit) {
                 continue;
@@ -235,8 +240,9 @@ impl TriMesh {
                     }
                 }
             } else {
-                stack.push(node.left);
-                stack.push(node.right);
+                stack[pending] = node.left;
+                stack[pending + 1] = node.right;
+                pending += 2;
             }
         }
         best

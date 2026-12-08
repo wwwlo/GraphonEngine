@@ -1736,6 +1736,9 @@ pub struct World {
     /// Previous-local матрицы fixed-сущностей. Снимаются на каждом шаге,
     /// даже если граф не вызвал setter и `prev_transform` не изменился.
     play_fixed_previous: HashMap<u64, Mat4>,
+    fixed_objects: HashMap<u64, usize>,
+    fixed_wheel_meshes: HashMap<u64, [u64; 4]>,
+    fixed_wheel_tags_version: Option<u64>,
     /// Stage 15: two fixed snapshots per wheel; evaluated at render alpha.
     play_vehicle_wheel_visuals: HashMap<u64, WheelVisualInterpolation>,
     /// Серийник render-кадра и кэш интерполированных model-матриц: предыдущий
@@ -2382,6 +2385,47 @@ pub(crate) fn bg_event_of(ev: &GameEvent) -> crate::behavior_graph::BgEvent {
 // Развязка ядра: интерпретатор и все дефы graphon_behavior зовут мир
 // только через trait; World — конкретная реализация, downcast'а нет.
 
+const VEHICLE_WHEEL_TAGS: [&str; 4] = [
+    "vehicle.wheel.lf",
+    "vehicle.wheel.rf",
+    "vehicle.wheel.lr",
+    "vehicle.wheel.rr",
+];
+
+impl World {
+    fn fixed_object_index(&self, id: u64) -> Option<usize> {
+        self.fixed_objects.get(&id).copied().filter(|&index| {
+            self.instances
+                .get(index)
+                .is_some_and(|object| object.id == id)
+        })
+    }
+
+    fn vehicle_object_index(&self, id: u64) -> Option<usize> {
+        self.fixed_object_index(id)
+            .or_else(|| self.instances.iter().position(|object| object.id == id))
+    }
+
+    fn index_fixed_objects(&mut self) {
+        self.fixed_objects.clear();
+        self.fixed_wheel_meshes.clear();
+        self.fixed_wheel_tags_version = Some(self.tag_version);
+        for (index, object) in self.instances.iter().enumerate() {
+            self.fixed_objects.insert(object.id, index);
+            if let Some(parent) = object.parent.filter(|_| object.physics.is_none()) {
+                for (wheel, tag) in VEHICLE_WHEEL_TAGS.iter().enumerate() {
+                    if object.tags.iter().any(|value| value == tag) {
+                        let ids = self.fixed_wheel_meshes.entry(parent).or_default();
+                        if ids[wheel] == 0 {
+                            ids[wheel] = object.id;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl crate::behavior_graph::BgHost for World {
     fn vehicle_report(&mut self, report: graphon_behavior::vehicle_debug::VehicleTelemetry) {
         if self.playing && report.chassis != 0 {
@@ -2773,22 +2817,30 @@ impl crate::behavior_graph::BgHost for World {
     }
 
     fn vehicle_wheel_mesh(&self, chassis: u64, index: usize) -> u64 {
-        const TAGS: [&str; 4] = [
-            "vehicle.wheel.lf",
-            "vehicle.wheel.rf",
-            "vehicle.wheel.lr",
-            "vehicle.wheel.rr",
-        ];
-        let Some(tag) = TAGS.get(index) else {
+        let Some(tag) = VEHICLE_WHEEL_TAGS.get(index) else {
             return 0;
         };
+        let matches = |obj: &WorldObject| {
+            obj.parent == Some(chassis)
+                && obj.physics.is_none()
+                && obj.tags.iter().any(|value| value == tag)
+        };
+        if self.behavior_fixed_active && self.fixed_wheel_tags_version == Some(self.tag_version) {
+            let Some(ids) = self.fixed_wheel_meshes.get(&chassis) else {
+                return 0;
+            };
+            let id = ids[index];
+            if id == 0
+                || self
+                    .fixed_object_index(id)
+                    .is_some_and(|i| matches(&self.instances[i]))
+            {
+                return id;
+            }
+        }
         self.instances
             .iter()
-            .find(|obj| {
-                obj.parent == Some(chassis)
-                    && obj.physics.is_none()
-                    && obj.tags.iter().any(|t| t == tag)
-            })
+            .find(|obj| matches(obj))
             .map_or(0, |obj| obj.id)
     }
 
@@ -2800,18 +2852,15 @@ impl crate::behavior_graph::BgHost for World {
         if self.play_physics.is_none() || chassis == 0 {
             return 0;
         }
-        let Some(chassis_world) = self
-            .instances
-            .iter()
-            .find(|object| object.id == chassis)
-            .map(|object| object.instance.transform)
-        else {
+        let Some(chassis_index) = self.vehicle_object_index(chassis) else {
             return 0;
         };
+        let chassis_world = self.instances[chassis_index].instance.transform;
         let chassis_scale = chassis_world.to_scale_rotation_translation().0;
         if !chassis_scale.is_finite() || chassis_scale.abs().min_element() < 1e-4 {
             return 0;
         }
+        let sleeping = self.vehicle_body_sleeping(chassis);
         let mut applied = 0u8;
         for (i, pose) in poses.into_iter().enumerate() {
             if pose.entity == 0
@@ -2825,8 +2874,9 @@ impl crate::behavior_graph::BgHost for World {
             {
                 continue;
             }
-            let Some(index) = self.instances.iter().position(|o| {
-                o.id == pose.entity && o.parent == Some(chassis) && o.physics.is_none()
+            let Some(index) = self.vehicle_object_index(pose.entity).filter(|&index| {
+                let object = &self.instances[index];
+                object.parent == Some(chassis) && object.physics.is_none()
             }) else {
                 continue;
             };
@@ -2867,10 +2917,13 @@ impl crate::behavior_graph::BgHost for World {
                     entry.previous.spin -= offset;
                 }
             }
+            if sleeping {
+                entry.previous = entry.current;
+            }
             self.instances[index].local = entry.local(1.0);
             applied += 1;
         }
-        if applied != 0 {
+        if applied != 0 && !self.behavior_fixed_active {
             self.recompute_hierarchy();
         }
         applied
@@ -3089,6 +3142,14 @@ impl crate::behavior_graph::BgHost for World {
 
     fn has_tag(&self, id: u64, tag: &str, include_children: bool) -> bool {
         // Метод-вызов: свойственный World::has_tag приоритетнее трейтового.
+        if self.behavior_fixed_active {
+            if let Some(index) = self.fixed_object_index(id) {
+                return self.instances[index]
+                    .tags
+                    .iter()
+                    .any(|value| crate::project::tag_matches(tag, value, include_children));
+            }
+        }
         self.has_tag(id, tag, include_children)
     }
 
@@ -3188,6 +3249,29 @@ impl crate::behavior_graph::BgHost for World {
     }
 
     // ─── Физические узлы Behavior (только реальный Play-world) ──────────
+    fn vehicle_body_sleeping(&self, id: u64) -> bool {
+        self.play_physics
+            .as_ref()
+            .is_some_and(|physics| physics.is_sleeping(id))
+    }
+
+    fn vehicle_wake_body(&mut self, id: u64) {
+        if let Some(physics) = self.play_physics.as_mut() {
+            if physics.is_sleeping(id) {
+                physics.wake_body(id);
+            }
+        }
+    }
+
+    fn vehicle_try_park(&mut self, id: u64, supports: [u64; 4]) -> bool {
+        self.play_physics.as_mut().is_some_and(|physics| {
+            supports
+                .into_iter()
+                .all(|body| physics.body_kind(body) == Some(graphon_physics::BodyKind::Static))
+                && physics.sleep_body(id)
+        })
+    }
+
     fn physics_body_state(&self, id: u64) -> Option<graphon_behavior::BgPhysicsBodyState> {
         let p = self.play_physics.as_ref()?;
         let (linear_velocity, angular_velocity) = p.body_velocities(id)?;
@@ -3249,15 +3333,11 @@ impl crate::behavior_graph::BgHost for World {
 
     fn physics_surface(&self, id: u64) -> Option<graphon_behavior::BgPhysicsSurface> {
         let (friction, restitution) = self.play_physics.as_ref()?.body_surface(id)?;
-        let material = self
-            .instances
-            .iter()
-            .find(|object| object.id == id)
-            .map_or(0, |object| object.instance.material_asset);
-        let (long, lat) = self
-            .instances
-            .iter()
-            .find(|object| object.id == id)
+        let object = self
+            .vehicle_object_index(id)
+            .map(|index| &self.instances[index]);
+        let material = object.map_or(0, |object| object.instance.material_asset);
+        let (long, lat) = object
             .and_then(|object| object.physics)
             .map_or((friction, friction), |body| body.vehicle_grip(friction));
         Some(graphon_behavior::BgPhysicsSurface {

@@ -292,28 +292,39 @@ impl BroadTree {
         if self.root == NULL {
             return;
         }
-        let mut stack = vec![(self.root, 0x0f_u8)];
-        while let Some((ni, parent_mask)) = stack.pop() {
-            let n = &self.nodes[ni as usize];
-            let mut mask = 0_u8;
-            for ray in 0..4 {
-                let bit = 1_u8 << ray;
-                if parent_mask & bit != 0
-                    && ray_hits_aabb(origins[ray], dirs[ray], &n.aabb, max_t[ray])
-                {
-                    mask |= bit;
+        let mut index = self.root;
+        loop {
+            let node = &self.nodes[index as usize];
+            let mask = (0..4).fold(0_u8, |mask, ray| {
+                mask | (u8::from(ray_hits_aabb(
+                    origins[ray],
+                    dirs[ray],
+                    &node.aabb,
+                    max_t[ray],
+                )) << ray)
+            });
+            if mask != 0 {
+                if !node.is_leaf {
+                    // Child bounds are contained in the parent. Walk right
+                    // first, preserving the previous equal-distance hit order.
+                    index = node.child2;
+                    continue;
                 }
-            }
-            if mask == 0 {
-                continue;
-            }
-            if n.is_leaf {
-                if !f(n.child1, mask) {
+                if !f(node.child1, mask) {
                     return;
                 }
-            } else {
-                stack.push((n.child1, mask));
-                stack.push((n.child2, mask));
+            }
+            loop {
+                let parent = self.nodes[index as usize].parent;
+                if parent == NULL {
+                    return;
+                }
+                let branch = &self.nodes[parent as usize];
+                if branch.child2 == index {
+                    index = branch.child1;
+                    break;
+                }
+                index = parent;
             }
         }
     }

@@ -704,28 +704,27 @@ impl World {
                 // Один id→local по инстансам за fixed-проход вместо
                 // entity_local_parent_of (поиск по id) на каждый fixed-граф.
                 // Записи по одной на граф, дубликаты допустимы — как раньше.
-                let locals: std::collections::HashMap<u64, Mat4> =
-                    self.instances.iter().map(|o| (o.id, o.local)).collect();
-                let previous: Vec<(u64, Mat4)> = self
-                    .play_bg
-                    .iter()
-                    .filter(|p| {
-                        matches!(
-                            p.plan.schedule,
-                            crate::behavior_graph::BgSchedule::Fixed
-                                | crate::behavior_graph::BgSchedule::FixedPre
-                        )
-                    })
-                    .filter_map(|p| {
-                        locals
-                            .get(&p.entity)
-                            .copied()
-                            // Не-инстанс сущность (свет/камера/пустышка) — редкий путь.
-                            .or_else(|| self.entity_local_parent_of(p.entity).map(|(l, _)| l))
-                            .map(|local| (p.entity, local))
-                    })
-                    .collect();
-                self.play_fixed_previous.extend(previous);
+                self.index_fixed_objects();
+                let mut previous = std::mem::take(&mut self.play_fixed_previous);
+                previous.extend(
+                    self.play_bg
+                        .iter()
+                        .filter(|p| {
+                            matches!(
+                                p.plan.schedule,
+                                crate::behavior_graph::BgSchedule::Fixed
+                                    | crate::behavior_graph::BgSchedule::FixedPre
+                            )
+                        })
+                        .filter_map(|p| {
+                            self.fixed_object_index(p.entity)
+                                .map(|index| self.instances[index].local)
+                                // Не-инстанс сущность (свет/камера/пустышка) — редкий путь.
+                                .or_else(|| self.entity_local_parent_of(p.entity).map(|(l, _)| l))
+                                .map(|local| (p.entity, local))
+                        }),
+                );
+                self.play_fixed_previous = previous;
             }
             // Один latched ввод и одна шина событий для обеих фаз.
             // PrePhysics кладёт силы до solver, PostPhysics видит шаг после него.
@@ -812,13 +811,13 @@ impl World {
         }
         for id in ids {
             let Some(&m) = poses.get(&id) else { continue };
-            let parent = self
-                .instances
-                .iter()
-                .find(|o| o.id == id)
-                .and_then(|o| o.parent);
+            let Some(index) = self.vehicle_object_index(id) else {
+                continue;
+            };
+            let parent = self.instances[index].parent;
             let parent_world = parent.map(|p| self.world_after(p, &poses));
-            if let Some(o) = self.instances.iter_mut().find(|o| o.id == id) {
+            {
+                let o = &mut self.instances[index];
                 o.instance.prev_transform = o.instance.transform;
                 match parent_world {
                     // Корень: local = мировая. Ребёнок: local = мир_родителя⁻¹

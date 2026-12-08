@@ -1121,6 +1121,16 @@ pub trait BgHost {
     }
 
     /// Физическое состояние в Play (не трансформ сцены).
+    fn vehicle_body_sleeping(&self, _id: u64) -> bool {
+        false
+    }
+
+    fn vehicle_wake_body(&mut self, _id: u64) {}
+
+    fn vehicle_try_park(&mut self, _id: u64, _supports: [u64; BG_PHYSICS_BATCH_RAYS]) -> bool {
+        false
+    }
+
     fn physics_body_state(&self, _id: u64) -> Option<BgPhysicsBodyState> {
         None
     }

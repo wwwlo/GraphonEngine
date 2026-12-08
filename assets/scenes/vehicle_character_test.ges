@@ -1065,7 +1065,7 @@ nodes:
     size: [0.86, 0.60, 1.55]
   behavior_graph:
   - uid: 8100465171032472
-    path: behaviors/vehicle_test_drive.geb
+    path: behaviors/vehicle_controller.geb
   - uid: 4941533195085410028
     path: behaviors/vehicle_possession.geb
   tags:

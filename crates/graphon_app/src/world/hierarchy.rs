@@ -144,6 +144,7 @@ impl World {
     /// Прыгун пропускается — его transform/prev пишет update().
     /// Неизвестный родитель и циклы — корень с warn.
     pub fn recompute_hierarchy(&mut self) {
+        self.fixed_wheel_tags_version = None;
         // Единая иерархия всех 9 пулов (v2): резолв идёт по плоскому списку
         // узлов, а результаты пишутся обратно по kind. Владеющие копии —
         // заёмов нет.

@@ -1395,6 +1395,28 @@ pub struct VehicleStepResult {
 }
 
 impl VehicleController {
+    pub(crate) fn suspension_queries(
+        &self,
+        body: BgPhysicsBodyState,
+        entity: u64,
+    ) -> [BgPhysicsRayQuery; WHEEL_COUNT] {
+        self.wheels.map(|wheel| {
+            let local = wheel.local_position;
+            BgPhysicsRayQuery {
+                origin: body.position + body.right * local.x + body.up * local.y
+                    - body.forward * local.z,
+                dir: -body.up,
+                max_dist: if wheel.valid() {
+                    wheel.ray_length()
+                } else {
+                    0.0
+                },
+                mask: self.collision_mask,
+                exclude: entity,
+            }
+        })
+    }
+
     /// Run one fixed pre-physics vehicle step.
     ///
     /// The only write operation performed by this method is
@@ -1485,14 +1507,13 @@ impl VehicleController {
         let left_x = front[0].local_position.x.min(front[1].local_position.x);
         let right_x = front[0].local_position.x.max(front[1].local_position.x);
         let mut wheels = [WheelState::default(); WHEEL_COUNT];
-        let mut ray_queries = [BgPhysicsRayQuery::default(); WHEEL_COUNT];
+        let ray_queries = self.suspension_queries(state.body, entity);
 
         for (index, config) in self.wheels.into_iter().enumerate() {
             // Basis comes from live Rigidbody state rather than a scaled
             // render Mat4. Unscaled local offsets stay in physical metres.
             let local = config.local_position;
-            let anchor = state.body.position + state.body.right * local.x + state.body.up * local.y
-                - state.body.forward * local.z;
+            let anchor = ray_queries[index].origin;
             wheels[index] = WheelState {
                 index,
                 front: local.z < 0.0,
@@ -1512,15 +1533,6 @@ impl VehicleController {
                 },
                 ..Default::default()
             };
-            if config.valid() {
-                ray_queries[index] = BgPhysicsRayQuery {
-                    origin: anchor,
-                    dir: -state.body.up,
-                    max_dist: config.ray_length(),
-                    mask: self.collision_mask,
-                    exclude: entity,
-                };
-            }
         }
 
         // One public Behavior API call for all four suspension contacts.
@@ -1637,6 +1649,17 @@ impl VehicleController {
                 .esc_torques(state, steering_angle, &self.wheels, self.brakes)
         };
         let corner_mass = state.body.mass / WHEEL_COUNT as f32;
+        let lateral_stop_speed = self.tire_model.reference_speed.max(0.05);
+        let lateral_stop = state.speed < lateral_stop_speed;
+        let inverse_inertia = lateral_stop
+            .then(|| host.physics_mass_properties(entity))
+            .flatten()
+            .map(|props| props.local_inverse_inertia)
+            .filter(|inertia| inertia.is_finite() && inertia.min_element() >= 0.0);
+        let com = if com.is_finite() { com } else { Vec3::ZERO };
+        let com_world = state.body.position + state.body.right * com.x + state.body.up * com.y
+            - state.body.forward * com.z;
+
         let engine = self
             .drivetrain
             .step(&self.wheels, dynamics, input, state.forward_speed, dt);
@@ -1810,12 +1833,33 @@ impl VehicleController {
             wheel.lateral_friction_limit = lateral_limit;
 
             // Anisotropy comes from the hit's road material, not ESC.
-            let (fx_requested, fy) = self.tire_model.forces_anisotropic(
+            let (fx_requested, mut fy) = self.tire_model.forces_anisotropic(
                 slip_ratio,
                 slip_angle,
                 friction_limit,
                 lateral_limit,
             );
+            if lateral_stop {
+                // A stiff brush becomes an explicit spring near zero slip.
+                // Bound the lateral impulse by the patch's effective mass,
+                // sharing the stopping impulse across the four contacts.
+                let effective_mass = inverse_inertia.map_or(state.body.mass * 0.25, |inertia| {
+                    let arm = (hit.point - com_world).cross(wheel.contact_right);
+                    let local_arm = Vec3::new(
+                        arm.dot(state.body.right),
+                        arm.dot(state.body.up),
+                        arm.dot(state.body.forward),
+                    );
+                    (state.body.mass.recip() + (local_arm * local_arm).dot(inertia)).recip()
+                });
+                let limit = effective_mass * wheel.lateral_speed.abs() / (dt * WHEEL_COUNT as f32);
+                // Blend out the bound at the edge of the low-speed range.
+                let blend = (state.forward_speed.abs() / lateral_stop_speed)
+                    .clamp(0.0, 1.0)
+                    .powi(2);
+                let limit = limit + blend * (lateral_limit - limit).max(0.0);
+                fy = fy.clamp(-limit, limit);
+            }
             // Contact cannot remove more longitudinal rotor slip in one step
             // than the wheel's angular momentum permits. Without this bound,
             // even tiny open-differential torque produces unrealistically large

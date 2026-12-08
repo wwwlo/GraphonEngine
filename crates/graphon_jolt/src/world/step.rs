@@ -396,7 +396,12 @@ impl PhysicsSystem {
             return false;
         }
         b.force += force;
-        self.wake_island_of(id);
+        if b.sleeping {
+            self.wake_island_of(id);
+        } else {
+            // Awake bodies are outside the sleeping-island records.
+            b.sleep_steps = 0;
+        }
         true
     }
 
@@ -410,7 +415,12 @@ impl PhysicsSystem {
             return false;
         }
         b.torque += torque;
-        self.wake_island_of(id);
+        if b.sleeping {
+            self.wake_island_of(id);
+        } else {
+            // Awake bodies are outside the sleeping-island records.
+            b.sleep_steps = 0;
+        }
         true
     }
 
