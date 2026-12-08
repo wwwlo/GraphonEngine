@@ -703,6 +703,8 @@ impl World {
         let mut camera_visibility: Vec<u8> = Vec::new();
         let scatter_models = self.parallel_scatter_models(extract_threads);
         let scatter_view_proj = proj * view;
+        let scatter_camera_culling =
+            std::env::var("GRAPHON_SCATTER_CULL").as_deref() != Ok("0");
         let render_models = self.play_render_models();
         let mut render_cache = self.play_render_cache.borrow_mut();
         if render_cache.serial != self.play_render_serial {
@@ -914,6 +916,7 @@ impl World {
                 let models = scatter_models.get(&(i, GRASS_MODEL_LAYER));
                 let visibility = models
                     .as_ref()
+                    .filter(|_| scatter_camera_culling)
                     .map(|set| scatter_camera_visibility(set, scatter_view_proj));
                 for (pi, p) in field.points.iter().enumerate() {
                     let model = models.as_ref().map_or_else(
@@ -1013,6 +1016,7 @@ impl World {
                     let models = scatter_models.get(&(i, li));
                     let visibility = models
                         .as_ref()
+                        .filter(|_| scatter_camera_culling)
                         .map(|set| scatter_camera_visibility(set, scatter_view_proj));
                     for (pi, p) in layer.points.iter().enumerate() {
                         // Вариант из точки; битый индекс — первый вариант
@@ -1851,6 +1855,17 @@ fn build_scatter_model_set(
 /// All indices stay in their authoring order; shadows/GI/probes still receive
 /// every instance regardless of this main-camera visibility mask.
 fn scatter_camera_visibility(set: &ScatterModelSet, view_proj: Mat4) -> Vec<u8> {
+    // Opt-out for reproducible A/B benchmark against per-point culling.
+    // Both paths produce identical masks; no GPU/scene-format change.
+    if std::env::var("GRAPHON_SCATTER_CLUSTER").as_deref() == Ok("0") {
+        let frustum = graphon_render::passes::cull::Frustum::from_view_proj(view_proj);
+        return set.point_bounds.iter().map(|bounds| {
+            u8::from(frustum.contains_sphere(
+                Vec3::new(bounds[0], bounds[1], bounds[2]),
+                bounds[3],
+            ))
+        }).collect();
+    }
     scatter_camera_visibility_with_stats(set, view_proj).0
 }
 
