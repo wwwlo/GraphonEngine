@@ -3081,6 +3081,10 @@ fn vehicle_public_behavior_api_covers_full_wheel_solver_surface() {
     let dir_roundtrip =
         BgHost::world_to_local_direction(&world, vehicle, world_dir).expect("direction to local");
     assert!((dir_roundtrip - local_dir).length() < 1e-4);
+    assert!(
+        (world_dir.length() - local_dir.length()).abs() < 1e-4,
+        "direction transform must ignore the chassis non-uniform scale"
+    );
 
     let wheel_local_before =
         BgHost::entity_local_transform(&world, wheel).expect("visual wheel local transform");
@@ -3157,6 +3161,35 @@ fn vehicle_public_behavior_api_covers_full_wheel_solver_surface() {
     assert_eq!(world.behavior_debug_draw[1].kind, BehaviorDebugPrimitiveKind::Force);
     assert_eq!(world.behavior_debug_draw[2].kind, BehaviorDebugPrimitiveKind::Contact);
 
+    world.stop_play();
+}
+
+#[test]
+fn behavior_debug_draw_zero_duration_survives_first_viewport_frame() {
+    use crate::behavior_graph::BgHost;
+
+    let mut world = World::from_scene(&crate::scene::SceneData::empty());
+    world.start_play();
+    BgHost::debug_draw_ray(
+        &mut world,
+        glam::Vec3::ZERO,
+        glam::Vec3::NEG_Z,
+        1.0,
+        glam::Vec3::ONE,
+        0.0,
+    );
+    assert_eq!(world.behavior_debug_draw.len(), 1);
+    world.update(1.0 / 60.0);
+    assert_eq!(
+        world.behavior_debug_draw.len(),
+        1,
+        "duration=0 is a one-frame debug primitive"
+    );
+    world.update(1.0 / 60.0);
+    assert!(
+        world.behavior_debug_draw.is_empty(),
+        "one-frame debug primitive expires on the next update"
+    );
     world.stop_play();
 }
 
