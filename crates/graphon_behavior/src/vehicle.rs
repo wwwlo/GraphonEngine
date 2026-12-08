@@ -626,6 +626,9 @@ mod tests {
         ground: bool,
         single_rays: usize,
         batch_calls: usize,
+        surface_heights: [Option<f32>; WHEEL_COUNT],
+        surface_normals: [Vec3; WHEEL_COUNT],
+        last_queries: [BgPhysicsRayQuery; WHEEL_COUNT],
     }
 
     impl MockHost {
@@ -645,6 +648,9 @@ mod tests {
                 ground: true,
                 single_rays: 0,
                 batch_calls: 0,
+                surface_heights: [Some(0.0); WHEEL_COUNT],
+                surface_normals: [Vec3::Y; WHEEL_COUNT],
+                last_queries: [BgPhysicsRayQuery::default(); WHEEL_COUNT],
             }
         }
     }
@@ -754,28 +760,34 @@ mod tests {
             queries: [crate::host::BgPhysicsRayQuery; crate::host::BG_PHYSICS_BATCH_RAYS],
         ) -> [Option<crate::host::BgPhysicsRayHit>; crate::host::BG_PHYSICS_BATCH_RAYS] {
             self.batch_calls += 1;
+            self.last_queries = queries;
             std::array::from_fn(|i| {
                 let query = queries[i];
+                let surface_y = self.surface_heights[i]?;
                 if !self.ground
                     || query.exclude != 1
                     || query.dir.y >= -0.5
-                    || query.origin.y <= 0.0
+                    || !query.origin.is_finite()
+                    || query.max_dist <= 0.0
+                    || query.origin.y <= surface_y
                 {
                     return None;
                 }
                 let dir = query.dir.normalize_or_zero();
-                let dist = query.origin.y / -dir.y;
-                (dist <= query.max_dist).then_some(crate::host::BgPhysicsRayHit {
-                    target: 99,
-                    dist,
-                    point: query.origin + dir * dist,
-                    normal: Vec3::Y,
-                    surface: crate::host::BgPhysicsSurface {
-                        material: 7,
-                        friction: 0.9,
-                        restitution: 0.0,
+                let dist = (query.origin.y - surface_y) / -dir.y;
+                (dist >= 0.0 && dist <= query.max_dist).then_some(
+                    crate::host::BgPhysicsRayHit {
+                        target: 99,
+                        dist,
+                        point: query.origin + dir * dist,
+                        normal: self.surface_normals[i],
+                        surface: crate::host::BgPhysicsSurface {
+                            material: 7,
+                            friction: 0.9,
+                            restitution: 0.0,
+                        },
                     },
-                })
+                )
             })
         }
     }
@@ -806,6 +818,182 @@ mod tests {
             assert!(force.is_finite() && force.length_squared() > 0.0);
             assert!(point.y.abs() < 1e-4, "force is not at ground contact: {point:?}");
         }
+    }
+
+
+    #[test]
+    fn four_wheels_have_independent_contacts_and_travel_limits() {
+        let mut controller = VehicleController::default();
+        controller.wheels[0].local_position.x -= 0.25;
+        controller.wheels[1].radius = 0.40;
+        controller.wheels[1].max_compression = 0.18;
+        controller.wheels[2].max_droop = 0.10;
+
+        let mut host = MockHost::new();
+        host.surface_heights = [Some(0.0), Some(0.14), None, Some(-0.30)];
+        host.surface_normals[1] = Vec3::new(0.0, 0.8, 0.6).normalize();
+        let result = controller
+            .fixed_pre_step(&mut host, 1, VehicleInput::default(), 1.0 / 60.0)
+            .expect("valid chassis");
+
+        assert_eq!(host.batch_calls, 1);
+        assert_eq!(host.single_rays, 0);
+        assert_eq!(result.grounded_wheels, 2);
+        assert_eq!(result.applied_wheels, 2);
+        assert!(result.wheels[0].grounded);
+        assert!(result.wheels[1].grounded);
+        assert!(!result.wheels[2].grounded);
+        assert!(!result.wheels[3].grounded);
+        assert!(result.wheels[2].contact.is_none());
+        assert!(result.wheels[3].contact.is_some(), "ray contact at droop with zero load");
+        assert_eq!(result.wheels[3].normal_load, 0.0);
+        assert_eq!(result.wheels[3].applied_force, Vec3::ZERO);
+        assert!(
+            (result.wheels[0].anchor_world.x + 1.15).abs() < 1e-4,
+            "per-wheel local mount offset must be used"
+        );
+        assert!(
+            (result.wheels[1].compression - 0.18).abs() < 1e-5,
+            "compression must saturate at its wheel-specific bump stop"
+        );
+        assert!(
+            (result.wheels[1].contact.unwrap().normal - host.surface_normals[1]).length()
+                < 1e-5
+        );
+        for (i, config) in controller.wheels.iter().enumerate() {
+            assert_eq!(host.last_queries[i].exclude, 1, "chassis self-filter");
+            assert_eq!(host.last_queries[i].mask, u16::MAX);
+            assert!(
+                (host.last_queries[i].max_dist
+                    - (config.radius + config.suspension_rest_length + config.max_droop))
+                    .abs()
+                    < 1e-5
+            );
+        }
+    }
+
+    #[test]
+    fn steering_drive_and_brakes_are_per_wheel() {
+        let mut controller = VehicleController::default();
+        controller.wheels[0].driven = false;
+        controller.wheels[1].brake = false;
+        controller.wheels[2].steer = true;
+        let mut host = MockHost::new();
+
+        let drive = controller
+            .fixed_pre_step(
+                &mut host,
+                1,
+                VehicleInput {
+                    throttle: 1.0,
+                    brake: 0.0,
+                    steer: 0.5,
+                },
+                1.0 / 60.0,
+            )
+            .unwrap();
+        assert_eq!(drive.wheels[0].steer_angle, drive.wheels[1].steer_angle);
+        assert!(drive.wheels[2].steer_angle.abs() > 0.01);
+        assert_eq!(drive.wheels[3].steer_angle, 0.0);
+        assert!(
+            drive.wheels[0].applied_force.dot(Vec3::NEG_Z).abs() < 1e-4,
+            "non-driven wheel must not get engine force"
+        );
+        assert!(drive.wheels[1].applied_force.dot(Vec3::NEG_Z) > 0.0);
+
+        host.contact_forces.clear();
+        host.body.linear_velocity = Vec3::NEG_Z * 2.0;
+        let braking = controller
+            .fixed_pre_step(
+                &mut host,
+                1,
+                VehicleInput {
+                    throttle: 0.0,
+                    brake: 1.0,
+                    steer: 0.0,
+                },
+                1.0 / 60.0,
+            )
+            .unwrap();
+        // Non-braked wheel has only rolling resistance, not brake force.
+        let braked = braking.wheels[0].applied_force.dot(Vec3::Z);
+        let non_braked = braking.wheels[1].applied_force.dot(Vec3::Z);
+        assert!(braked > non_braked * 5.0, "braking must honor wheel flags");
+    }
+
+    #[test]
+    fn signed_suspension_damping_clamps_and_unloads() {
+        let suspension = Suspension::default();
+        let wheel = WheelConfig::default();
+        let corner_mass = 6.25;
+        let (spring_compress, damper_compress, force_compress) =
+            suspension.normal_load(wheel, corner_mass, 0.05, -0.5);
+        let (spring_extend, damper_extend, force_extend) =
+            suspension.normal_load(wheel, corner_mass, 0.05, 0.5);
+        assert!((spring_compress - wheel.spring_rate * 0.05).abs() < 1e-5);
+        assert_eq!(spring_compress, spring_extend);
+        assert!(damper_compress > 0.0);
+        assert!(damper_extend < 0.0);
+        assert!(force_compress > force_extend);
+        assert_eq!(suspension.normal_load(wheel, corner_mass, 0.0, -5.0).2, 0.0);
+        assert_eq!(suspension.normal_load(wheel, corner_mass, 0.05, 15.0).2, 0.0);
+        let extreme = suspension.normal_load(wheel, corner_mass, 0.40, -10000.0);
+        let upper = corner_mass * 9.81 * suspension.max_load_factor;
+        assert!((extreme.2 - upper).abs() < 1e-4);
+        let extreme_rates = WheelConfig {
+            spring_rate: f32::MAX,
+            damper_rate: f32::MAX,
+            ..wheel
+        };
+        let runaway = suspension.normal_load(extreme_rates, corner_mass, 0.40, -f32::MAX);
+        assert!(runaway.2.is_finite() && runaway.2 <= upper);
+    }
+
+    #[test]
+    fn landing_and_road_height_step_settle_without_perpetual_oscillation() {
+        // Vertical rigid-body integration around the public BgHost wheel
+        // controller. All four forces are emitted through ground patches.
+        // Ground rises at one corner halfway through the run.
+        let controller = VehicleController::default();
+        let mut host = MockHost::new();
+        let mass = host.body.mass;
+        let dt = 1.0 / 120.0;
+        let mut height = 1.80_f32;
+        let mut velocity = 0.0_f32;
+        let mut saw_airborne = false;
+        let mut saw_landing = false;
+        let mut final_heights = Vec::new();
+
+        for step in 0..1200 {
+            if step == 600 {
+                host.surface_heights[0] = Some(0.10);
+            }
+            host.body.position.y = height;
+            host.body.linear_velocity = Vec3::Y * velocity;
+            host.contact_forces.clear();
+            let result = controller
+                .fixed_pre_step(&mut host, 1, VehicleInput::default(), dt)
+                .unwrap();
+            saw_airborne |= result.grounded_wheels == 0;
+            saw_landing |= result.grounded_wheels > 0;
+            let support: f32 = host.contact_forces.iter().map(|(f, _)| f.y).sum();
+            assert!(support.is_finite());
+            velocity += (support / mass - 9.81) * dt;
+            height += velocity * dt;
+            if step >= 1080 {
+                final_heights.push(height);
+            }
+        }
+
+        assert!(saw_airborne && saw_landing, "vehicle must fall and contact ground");
+        assert!(velocity.abs() < 0.07, "suspension still oscillates: {velocity}");
+        let min = final_heights.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = final_heights.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!(max - min < 0.04, "undamped residual bounce: {}", max - min);
+        assert!(height > 0.9 && height < 1.3, "invalid resting height: {height}");
+        assert_eq!(host.forbidden_centre_writes, 0);
+        assert_eq!(host.single_rays, 0);
+        assert_eq!(host.batch_calls, 1200);
     }
 
     #[test]
