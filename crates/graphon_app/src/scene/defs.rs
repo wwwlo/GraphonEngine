@@ -2908,6 +2908,9 @@ pub struct GesCanvas {
     /// Optional typed schema asset, relative to assets/; empty is legacy inference.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub view_model: String,
+    /// Reusable item templates hosted by elements inside this canvas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub item_templates: Vec<graphon_ui::UiItemTemplateMount>,
 }
 
 pub(crate) fn is_zero_i32(v: &i32) -> bool {
@@ -2953,6 +2956,8 @@ pub struct SceneCanvas {
     pub bindings: Vec<CanvasBinding>,
     /// Optional .guivm schema to validate bound values before rendering.
     pub view_model: String,
+    /// Item presenters use stable ItemIds from a list-valued ViewModel property.
+    pub item_templates: Vec<graphon_ui::UiItemTemplateMount>,
 }
 
 impl Default for SceneCanvas {
@@ -2962,6 +2967,7 @@ impl Default for SceneCanvas {
             order: 0,
             bindings: Vec::new(),
             view_model: String::new(),
+            item_templates: Vec::new(),
         }
     }
 }
