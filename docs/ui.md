@@ -549,6 +549,78 @@ world-канвас, полный геймпад-инпут.
 progress_bar.value, повторный тик кеш-стабилен, stop сбрасывает; round-trip
 bindings; страж — опоры «+ биндинг» снизу секции).
 
+## Динамический UI — этапы 3–4: коллекции и шаблоны элементов (12-08)
+
+**Этап 3, Observable Collections.** `UiObservableCollection` сохраняет
+идентификаторы `UiItemId(u64)` независимо от индекса элемента. Изменения
+`Insert`, `Remove`, `Move`, `Update`, `UpdateField` и `Reset`
+пишутся в ограниченный журнал `UiCollectionDelta {revision, change}`.
+`changes_since` возвращает `None` при потере истории: потребитель
+пересогласует список по ключам. `UpdateField` проверяет тип исходного
+поля. `transaction(commands)` валидирует пакет целиком; при ошибке
+прежние данные и ревизии не меняются. Обычная одиночная операция меняет
+только соответствующий элемент без копирования всей коллекции.
+
+`UiViewModelInstance::collection("items")` читает list-свойство,
+`mutate_collection` и `mutate_collection_transaction` изменяют его.
+`UiViewModelRegistry::queue_collection(UiCollectionMessage)` принимает
+команды ECS; `World::sync_ui_bindings` исполняет их после Behavior-таков.
+Для Behavior зарегистрирована нода **UI: изменить коллекцию**
+(`ui-collection-mutate`): параметры `collection`, `action`,
+`field`; порты `item_key` (Entity/u64), `index`, `value (YAML)`.
+Она отправляет команды через `BgHost::ui_collection_command` в ту же
+очередь, не связывая `graphon_behavior` с рендером. `item_key` нельзя
+передавать как f32 (большие u64 теряют точность).
+
+**Этап 4, Item Templates.** `UiItemTemplate` — `.guit` YAML-ассет с
+`elements`, `bindings` (`path`, `source: item.name` /
+`item.icon` / `item.count`) и `nested` (путь другого `.guit` +
+`parent`). Одна библиотека `UiItemTemplateLibrary` загружается один раз
+при пересборке UI, имена экземпляров `#<entity>/<host>/@<ItemId>/<element>`
+стабильны. `UiItemPresenter` обновляет затронутую строку по журналу,
+переставляет корни по `row_step` и переиспользует неизменённые
+поддеревья даже при Reset с сохранёнными ключами. `Style`/классы
+из шаблона применяются при загрузке, шрифты и картинки кешируются.
+Событие виджета получает `data.item_key` и `data.item_collection`
+в дополнение к прежнему `data.path`.
+
+Схема `assets/ui/viewmodels/inventory.guivm`:
+
+```yaml
+version: 1
+name: Inventory
+properties:
+  items:
+    type: list
+    default: []
+```
+
+В канвасе сущности (сериализация `.ges`):
+
+```yaml
+canvas:
+  doc: {path: ui/inventory_canvas.gui}
+  view_model: ui/viewmodels/inventory.guivm
+  item_templates:
+    - collection: items
+      host: inventory
+      template: ui/templates/inventory_slot.guit
+      row_step: 38.0
+```
+
+Контейнер `inventory` объявляется один раз в `.gui`; вложенные
+шаблоны и биндинги предметов — в `.guit`. Пример:
+`assets/ui/templates/inventory_slot.guit`, вложенный шаблон
+`count_badge.guit`. Значения для вставки в Behavior:
+`{name: 'Sword', icon: '', count: 2}` (YAML-объект), `item_key` —
+уникальный стабильный ID предмета.
+
+**Граница этапов:** пока экземпляры создаются для всех записей
+коллекции. `ListView/GridView`, recycling viewport-виджетов и
+виртуализация 10 000 элементов относятся к следующим этапам.
+`row_step` сейчас задаёт вертикальную расстановку корней; это не
+виртуализированный layout.
+
 ## Динамический UI, очередь 2 — Typed ViewModel + Two-Way Binding (12-08)
 
 - `UiViewModelSchema` читает .guivm (`version: 1`, name и properties:
