@@ -1035,7 +1035,10 @@ fn run_grass_shadow_stress(
             variant: 0,
         })
         .collect();
-    let host = world.instances.get_mut(1).expect("point-shadow scene cube host");
+    let host = world
+        .instances
+        .get_mut(1)
+        .expect("point-shadow scene cube host");
     host.grass = Some(GesGrassField { points });
     host.instance.cast_shadows = true;
     world.shadows_enabled = true;
