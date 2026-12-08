@@ -22,6 +22,7 @@ mod atlas;
 mod binding;
 mod batch;
 mod layout;
+mod item_template;
 mod model;
 mod msdf;
 mod observable;
@@ -57,4 +58,9 @@ pub use view_model::{
 pub use observable::{
     UiCollectionChange, UiCollectionCommand, UiCollectionDelta, UiCollectionItem,
     UiCollectionMessage, UiCollectionQueue, UiItemId, UiObservableCollection,
+};
+
+pub use item_template::{
+    resolve_item_field, UiItemDataContext, UiItemFieldBinding, UiItemPresenter,
+    UiItemTemplate, UiItemTemplateLibrary, UiItemTemplateMount, UiNestedItemTemplate,
 };
