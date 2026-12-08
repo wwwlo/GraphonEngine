@@ -99,7 +99,7 @@ impl UiVmValue {
         match (self, target) {
             (Self::Bool(v), UiValue::Bool(_)) => Ok(UiValue::Bool(*v)),
             (Self::Float(v), UiValue::F32(_)) => Ok(UiValue::F32(*v)),
-            (Self::Int(v), UiValue::F32(_)) if (*v as f32) as i64 == *v => {
+            (Self::Int(v), UiValue::F32(_)) if (-16_777_216..=16_777_216).contains(v) => {
                 Ok(UiValue::F32(*v as f32))
             }
             (Self::String(v), UiValue::Str(_)) => Ok(UiValue::Str(v.clone())),
