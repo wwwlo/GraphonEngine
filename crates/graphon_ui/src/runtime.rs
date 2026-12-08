@@ -258,6 +258,22 @@ impl UiRuntime {
             .find_map(|presenter| presenter.context_for_path(path))
     }
 
+    pub fn item_context_for_event(&self, event: &UiEvent) -> Option<UiItemDataContext> {
+        if let Some(context) = self.item_context_for_path(&event.path) {
+            return Some(context);
+        }
+        let id = UiItemId(event.value.as_deref()?.parse().ok()?);
+        self.item_presenters.iter()
+            .find(|presenter| presenter.is_native_view()
+                && presenter.host_name() == event.path
+                && presenter.root_for(id).is_some())
+            .map(|presenter| UiItemDataContext {
+                owner: presenter.owner(),
+                collection: presenter.property().to_string(),
+                item_key: id,
+            })
+    }
+
     pub fn view_models(&self) -> &UiViewModelRegistry {
         &self.view_models
     }
@@ -747,6 +763,7 @@ impl UiRuntime {
         }
         self.ensure_layout();
         if down {
+            self.pressed_collection = self.collection_hit([x, y]);
             self.pressed = self.hit([x, y]);
             // TextInput: клик по полю начинает/продолжает редактирование
             // (каретка под x), клик мимо — коммит+blur.
@@ -808,6 +825,14 @@ impl UiRuntime {
                 }
             }
             let released_on = self.hit([x, y]);
+            let released_collection = self.collection_hit([x, y]);
+            if let Some((presenter, id)) = self.pressed_collection.take() {
+                if released_collection == Some((presenter, id))
+                    && !self.edit.is_some()
+                {
+                    self.select_collection_item(presenter, id);
+                }
+            }
             if released_on.is_some() && released_on == self.pressed {
                 let i = released_on.unwrap();
                 // Виджеты тоглятся до Click: Change уходит раньше клика.
@@ -1349,6 +1374,9 @@ impl UiRuntime {
         // Активное редактирование — всё в поле.
         if self.edit.is_some() {
             return self.edit_key(key);
+        }
+        if self.collection_navigation(key) {
+            return true;
         }
         // Фокус на TextInput, редактирование не начато: редактирующая
         // клавиша/пробел начинает его (каретка в конец) и тут же работает.
@@ -2006,6 +2034,7 @@ impl UiRuntime {
         }
         self.ensure_layout();
         let mut builder = BatchBuilder::new();
+        let selected_roots = self.selected_collection_roots();
         let white = self.atlas.white_uv();
         let laid = self.laid.as_ref().unwrap();
 
@@ -2016,6 +2045,7 @@ impl UiRuntime {
             idxs: &[usize],
             clip: Option<UiRect>,
             white: [f32; 4],
+            selected_roots: &HashSet<String>,
         ) {
             for &i in idxs {
                 let mut el = rt.doc.elements[i].clone();
@@ -2073,12 +2103,15 @@ impl UiRuntime {
                 for c in &el.components {
                     emit_component(rt, builder, &el, &l, c, clip_now, white);
                 }
+                if selected_roots.contains(&el.name) {
+                    builder.push(l.rect, white, [0.26, 0.48, 0.85, 0.28], clip_now);
+                }
                 let children = rt.laid.as_ref().unwrap().children[i].clone();
-                walk(rt, builder, &children, clip_now, white);
+                walk(rt, builder, &children, clip_now, white, selected_roots);
             }
         }
         let roots = laid.roots.clone();
-        walk(self, &mut builder, &roots, None, white);
+        walk(self, &mut builder, &roots, None, white, &selected_roots);
         self.emit_tooltip(&mut builder);
         // Фейд смены сцены (11-20): поверх всего, в т.ч. тултипа. Альфа
         // зажата до 0.998 — иначе ровно чёрная точка свопа уходила бы в
@@ -2550,6 +2583,8 @@ fn is_interactive(e: &UiElement) -> bool {
                     | Component::Tabs(_)
                     | Component::TextInput(_)
                     | Component::Dropdown(_)
+                    | Component::ListView(_)
+                    | Component::GridView(_)
             )
         })
 }
