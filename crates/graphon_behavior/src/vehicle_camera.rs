@@ -247,4 +247,65 @@ mod tests {
         let b = damping(5.0, 1.0 / 120.0);
         assert!((1.0-a-(1.0-b).powi(2)).abs() < 1e-5);
     }
+    use crate::host::{BgEvent, BgRayHit};
+    use crate::model::BgValue;
+    use std::collections::BTreeMap;
+
+    struct Mock {
+        obstacle_dist: Option<f32>,
+        rays: usize,
+        wrong_exclusion: bool,
+    }
+
+    impl BgHost for Mock {
+        fn post_event(&mut self, _: BgEvent) {}
+        fn entity_position(&self, _: u64) -> Option<Vec3> { None }
+        fn find_by_tag(&self, tag: &str, _: bool) -> Vec<u64> {
+            if tag == "vehicle.occupied" { vec![40, 50] } else { vec![] }
+        }
+        fn has_tag(&self, id: u64, tag: &str, _: bool) -> bool {
+            tag == "vehicle.occupied" && (id == 40 || id == 50)
+        }
+        fn entity_parent(&self, id: u64) -> Option<u64> {
+            if id == 1001 { Some(40) } else if id == 1002 { Some(50) } else { None }
+        }
+        fn set_enabled(&mut self, _: u64, _: bool) {}
+        fn translate(&mut self, _: u64, _: Vec3) {}
+        fn rotate_deg(&mut self, _: u64, _: Vec3) {}
+        fn set_position(&mut self, _: u64, _: Vec3) {}
+        fn camera_look_at(&mut self, _: Vec3, _: Vec3) {}
+        fn move_character(&mut self, _: u64, _: Vec3, _: f32, _: f32, _: f32) -> Option<bool> { None }
+        fn spawn_script_object(&mut self, _: &str, _: Vec3, _: bool, _: Option<&str>, _: &BTreeMap<String, BgValue>) -> u64 { 0 }
+        fn spawn_light(&mut self, _: Vec3, _: Vec3, _: f32, _: f32) -> u64 { 0 }
+        fn destroy_entity(&mut self, _: u64) {}
+        fn physics_raycast(&mut self, origin: Vec3, dir: Vec3, max: f32, _: u16, exclude: u64) -> Option<BgRayHit> {
+            self.rays += 1;
+            self.wrong_exclusion |= exclude != 40;
+            let dist = self.obstacle_dist?;
+            (dist <= max).then(|| BgRayHit {
+                target: 77, dist, point: origin + dir * dist, normal: Vec3::Z,
+            })
+        }
+    }
+
+    #[test]
+    fn collision_limits_camera_boom_and_ignores_chassis() {
+        let mut host = Mock { obstacle_dist: Some(2.0), rays: 0, wrong_exclusion: false };
+        let eye = clipped_eye(&mut host, Vec3::ZERO, Vec3::NEG_Z * 6.0, 40, 0.25, 0.15);
+        assert!((eye.length() - 1.85).abs() < 1e-4);
+        assert_eq!(host.rays, 5);
+        assert!(!host.wrong_exclusion);
+        host.obstacle_dist = None;
+        let clear = clipped_eye(&mut host, Vec3::ZERO, Vec3::NEG_Z * 6.0, 40, 0.25, 0.15);
+        assert_eq!(clear, Vec3::NEG_Z * 6.0);
+    }
+
+    #[test]
+    fn separate_child_cameras_bind_to_their_own_car() {
+        let host = Mock { obstacle_dist: None, rays: 0, wrong_exclusion: false };
+        assert_eq!(chassis_for(&host, 1001, "vehicle.occupied"), Some(40));
+        assert_eq!(chassis_for(&host, 1002, "vehicle.occupied"), Some(50));
+        assert_eq!(chassis_for(&host, 1003, "vehicle.occupied"), None);
+    }
+
 }
