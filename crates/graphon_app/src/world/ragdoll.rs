@@ -44,6 +44,8 @@ const MASS_MAX: f32 = 3.0;
 /// вес бленда 0→1 за это время — поза костей из анимации в extract
 /// плавно перетекает в физ-позу (иначе мгновенная подмена скачком).
 pub(crate) const BLEND_IN_SEC: f32 = 0.25;
+/// Smooth transition from the frozen physical pose back to animation.
+pub(crate) const RECOVERY_SEC: f32 = 0.5;
 
 /// Лимиты сустава куклы по категории кости (Jolt-подобная таблица
 /// человеческого рэгдолла): (ключ в имени кости, swing-конус °,
@@ -121,6 +123,16 @@ pub(crate) struct Ragdoll {
     /// Вес подмены аним-позы физ-позой (0..1; при активации растёт
     /// до 1 за BLEND_IN_SEC — blended-переход анимация→кукла).
     pub blend: f32,
+    /// Per-joint physics influence. Zero-weight joints stay kinematic and
+    /// follow animation; child dynamic bodies remain jointed to them.
+    pub weights: Vec<f32>,
+    /// True while the frozen physics pose fades back to animation.
+    pub recovering: bool,
+    /// The weights at the moment recovery began.
+    pub recovery_weights: Vec<f32>,
+    pub recovery_elapsed: f32,
+    /// Stable semantic names used by partial-body control.
+    pub names: Vec<String>,
     /// Мировые позы костей аниматора прошлого кадра (time_s) — перенос
     /// импульса при активации: скорость кости = (now − prev)/dt. Пишется
     /// каждый кадр Play (update), пока жива кукла.
@@ -275,11 +287,18 @@ pub(crate) fn build(
         body_of,
         body_mass,
         body_to_bone,
-        bone_bind_local: skeleton.model_pose(&skeleton.rest_local),
+        bone_bind_local: skeleton.rest_local.iter()
+            .map(|lt| Mat4::from_scale_rotation_translation(lt.s, lt.r, lt.t))
+            .collect(),
         parents: skeleton.parents.clone(),
         pose: skeleton.rest_local.clone(),
         active: false,
         blend: 0.0,
+        weights: vec![0.0; n],
+        recovering: false,
+        recovery_weights: vec![0.0; n],
+        recovery_elapsed: 0.0,
+        names: skeleton.names.clone(),
         prev_bone_worlds: None,
     }
 }
@@ -297,6 +316,9 @@ pub(crate) fn activate(rd: &mut Ragdoll, phys: &mut ReplayWorld) -> usize {
     }
     rd.active = n > 0;
     rd.blend = 0.0;
+    rd.recovering = false;
+    rd.recovery_elapsed = 0.0;
+    rd.weights.fill(1.0);
     n
 }
 
@@ -315,8 +337,108 @@ pub(crate) fn deactivate(rd: &mut Ragdoll, phys: &mut ReplayWorld) -> usize {
         }
     }
     rd.active = false;
-    rd.blend = 0.0;
+    rd.recovering = n > 0 && rd.weights.iter().any(|&w| w > 0.0);
+    rd.recovery_weights.clone_from(&rd.weights);
+    rd.recovery_elapsed = 0.0;
+    rd.blend = if rd.recovering { 1.0 } else { 0.0 };
     n
+}
+
+/// Partial ragdoll activation. A body with zero influence is driven by
+/// the animation every physics step, not left at its bind pose.
+pub(crate) fn set_joint_weight(
+    rd: &mut Ragdoll,
+    phys: &mut ReplayWorld,
+    joint: usize,
+    value: f32,
+    bone_world_anim: Option<&[Mat4]>,
+) -> bool {
+    if joint >= rd.weights.len() || !value.is_finite() { return false; }
+    let weight = value.clamp(0.0, 1.0);
+    let was = rd.weights[joint] > 1e-4;
+    let now = weight > 1e-4;
+    if let Some(id) = rd.body_of[joint] {
+        if was != now {
+            if now {
+                if let Some(bones) = bone_world_anim {
+                    if let Some(&pose) = bones.get(joint) {
+                        phys.teleport_body(id, pose * rd.body_to_bone[joint].inverse());
+                    }
+                }
+                phys.set_body_kind(id, BodyKind::Dynamic, rd.body_mass[joint]);
+            } else {
+                phys.set_body_kind(id, BodyKind::Kinematic, 0.0);
+            }
+        }
+    }
+    rd.weights[joint] = weight;
+    rd.active = rd.weights.iter().any(|&w| w > 1e-4);
+    if rd.active {
+        rd.recovering = false;
+        rd.blend = rd.blend.max(0.0);
+    }
+    true
+}
+
+/// Move kinematic bones to the animated pose before the physics solver.
+/// This keeps partially simulated chains attached to a moving character.
+pub(crate) fn follow_animation(
+    rd: &Ragdoll,
+    bone_world_anim: &[Mat4],
+    phys: &mut ReplayWorld,
+) {
+    for (j, &body) in rd.body_of.iter().enumerate() {
+        let (Some(id), Some(&bone)) = (body, bone_world_anim.get(j)) else {
+            continue;
+        };
+        if !rd.active || rd.weights[j] <= 1e-4 {
+            phys.set_kinematic_pose(id, bone * rd.body_to_bone[j].inverse());
+        }
+    }
+}
+
+/// Keep the physics result for the full recovery interval. A smoothstep
+/// weight prevents the sudden pose snap of the former immediate deactivation.
+pub(crate) fn advance_recovery(rd: &mut Ragdoll, dt: f32) -> bool {
+    if !rd.recovering { return false; }
+    rd.recovery_elapsed += dt.max(0.0);
+    let t = (rd.recovery_elapsed / RECOVERY_SEC).clamp(0.0, 1.0);
+    let eased = t * t * (3.0 - 2.0 * t);
+    rd.blend = 1.0 - eased;
+    if t >= 1.0 {
+        rd.recovering = false;
+        rd.blend = 0.0;
+        rd.weights.fill(0.0);
+        return true;
+    }
+    false
+}
+
+/// Effective visual influence of the root bone; root motion is suppressed
+/// only for the physically controlled share of the character.
+pub(crate) fn root_motion_scale(rd: &Ragdoll) -> f32 {
+    if !rd.active && !rd.recovering { return 1.0; }
+    let weights = if rd.recovering { &rd.recovery_weights } else { &rd.weights };
+    1.0 - (weights.first().copied().unwrap_or(0.0) * rd.blend).clamp(0.0, 1.0)
+}
+
+/// Blend each bone independently (including attached unbodied bones).
+pub(crate) fn blend_pose_weighted(
+    anim: &mut [LocalTransform],
+    phys: &[LocalTransform],
+    blend: f32,
+    joint_weights: &[f32],
+) {
+    for ((a, p), weight) in anim.iter_mut().zip(phys).zip(joint_weights) {
+        let amount = (blend * *weight).clamp(0.0, 1.0);
+        if amount >= 1.0 {
+            *a = *p;
+        } else if amount > 0.0 {
+            a.t = a.t.lerp(p.t, amount);
+            a.r = a.r.slerp(p.r, amount);
+            a.s = a.s.lerp(p.s, amount);
+        }
+    }
 }
 
 /// Взвешенная подмена анимационной позы физ-позой (blended-переход
