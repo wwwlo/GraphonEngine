@@ -594,6 +594,112 @@ mod tests {
         );
     }
 
+    fn native_runtime(doc: &str, count: u64) -> UiRuntime {
+        use crate::{UiCollectionCommand, UiCollectionItem, UiViewModelSchema};
+        let document: UiDocument = serde_yaml_ng::from_str(doc).unwrap();
+        let host = document.elements[0].name.clone();
+        let (_, layout) = UiCollectionLayout::from_element(&document.elements[0]).unwrap();
+        let mut runtime = UiRuntime::new(document, CosmicFonts::new());
+        runtime.set_viewport([320.0, 240.0]);
+        runtime.view_models_mut().register(0, UiViewModelSchema::from_yaml(
+            "name: Inventory\nproperties:\n  items: {type: list, default: []}\n"
+        ).unwrap()).unwrap();
+        for n in 1..=count {
+            runtime.view_models_mut().instance_mut(0).unwrap().mutate_collection(
+                "items",
+                UiCollectionCommand::Insert {
+                    index: (n - 1) as usize,
+                    item: UiCollectionItem {
+                        id: UiItemId(n),
+                        value: item(n, &format!("Item {n}"), n as i64).value,
+                    },
+                },
+            ).unwrap();
+        }
+        let presenter = UiItemPresenter::from_collection_view(
+            0, host, layout, library(),
+        ).unwrap();
+        runtime.install_item_presenter(presenter).unwrap();
+        let (errors, _) = runtime.sync_item_templates();
+        assert!(errors.is_empty(), "{errors:?}");
+        runtime
+    }
+
+    #[test]
+    fn list_view_selects_keys_scrolls_and_keyboard_navigates() {
+        use crate::{UiEventKind, UiNavKey, Component};
+        let mut runtime = native_runtime(
+            "version: 1\nelements:\n  - name: inventory\n    transform: {offsets: [0, 0, 240, 100]}\n    components:\n      - list_view: {items_source: items, item_template: inventory_slot, row_height: 30, spacing: 2}\n",
+            8,
+        );
+        assert!(runtime.doc().elements[0].components.iter().any(|c| matches!(c, Component::ScrollView(_))));
+        runtime.on_mouse_button(0, true, 10.0, 10.0);
+        runtime.on_mouse_button(0, false, 10.0, 10.0);
+        assert!(runtime.take_events().iter().any(|e|
+            e.kind == UiEventKind::Change && e.path == "inventory"
+                && e.value.as_deref() == Some("1") && e.index == Some(0)
+        ));
+        assert_eq!(runtime.item_context_for_event(&crate::UiEvent {
+            kind: UiEventKind::Change,
+            path: "inventory".into(),
+            value: Some("1".into()),
+            index: Some(0),
+        }).unwrap().item_key, UiItemId(1));
+        assert!(runtime.on_key(UiNavKey::ArrowDown));
+        assert!(runtime.take_events().iter().any(|e|
+            e.kind == UiEventKind::Change && e.value.as_deref() == Some("2")
+        ));
+        assert!(runtime.on_key(UiNavKey::End));
+        assert!(runtime.take_events().iter().any(|e|
+            e.kind == UiEventKind::Change && e.value.as_deref() == Some("8")
+        ));
+        assert!(runtime.doc().elements[0].components.iter().any(|c|
+            matches!(c, Component::ScrollView(scroll) if scroll.scroll_y > 0.0)
+        ));
+        let selection = runtime.doc().elements[0].components.iter().find_map(|c| match c {
+            Component::ListView(view) => Some(view.collection.selected_keys.clone()),
+            _ => None,
+        }).unwrap();
+        assert_eq!(selection, vec![8]);
+    }
+
+    #[test]
+    fn grid_view_wraps_navigation_and_reflows_on_resize() {
+        use crate::{UiEventKind, UiNavKey, Component};
+        let mut runtime = native_runtime(
+            "version: 1\nelements:\n  - name: inventory\n    transform: {anchor_min: [0, 0], anchor_max: [1, 0], offsets: [0, 0, 0, 120]}\n    components:\n      - grid_view: {items_source: items, item_template: inventory_slot, columns: 0, cell_width: 100, cell_height: 40, spacing: 6}\n",
+            4,
+        );
+        let second = runtime.doc().find("inventory/@2/root").unwrap();
+        let third = runtime.doc().find("inventory/@3/root").unwrap();
+        assert_eq!(runtime.layout_rect(second).unwrap().x, 106.0);
+        assert_eq!(runtime.layout_rect(third).unwrap().y, 46.0);
+        runtime.on_mouse_button(0, true, 115.0, 10.0);
+        runtime.on_mouse_button(0, false, 115.0, 10.0);
+        assert!(runtime.take_events().iter().any(|event|
+            event.kind == UiEventKind::Change && event.value.as_deref() == Some("2")
+        ));
+        assert!(runtime.on_key(UiNavKey::ArrowDown));
+        assert!(runtime.take_events().iter().any(|event|
+            event.kind == UiEventKind::Change && event.value.as_deref() == Some("4")
+        ));
+        runtime.set_viewport([110.0, 240.0]);
+        assert_eq!(runtime.layout_rect(second).unwrap().x, 0.0);
+        assert_eq!(runtime.layout_rect(second).unwrap().y, 46.0);
+        assert!(runtime.doc().elements[0].components.iter().any(|component|
+            matches!(component, Component::GridView(view) if view.collection.selected_keys == vec![4])
+        ));
+    }
+
+    #[test]
+    fn collection_component_yaml_round_trip() {
+        let doc = "version: 1\nelements:\n  - name: list\n    components:\n      - list_view: {items_source: items, item_template: inventory_slot, row_height: 32, selection_mode: multiple}\n  - name: grid\n    components:\n      - grid_view: {items_source: items, item_template: inventory_slot, columns: 3, cell_width: 90, cell_height: 48}\n";
+        let parsed: UiDocument = serde_yaml_ng::from_str(doc).unwrap();
+        let serialized = serde_yaml_ng::to_string(&parsed).unwrap();
+        let reparsed: UiDocument = serde_yaml_ng::from_str(&serialized).unwrap();
+        assert_eq!(parsed, reparsed);
+    }
+
     #[test]
     fn rejects_recursive_nested_templates() {
         let mut registry = UiItemTemplateLibrary::default();
