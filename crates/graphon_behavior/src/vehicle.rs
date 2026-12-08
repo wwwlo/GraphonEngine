@@ -2372,6 +2372,19 @@ mod tests {
         assert!(awd.wheels[0].drive_torque > awd.wheels[2].drive_torque * 2.0);
         assert_eq!(awd.wheels[0].drive_torque, awd.wheels[1].drive_torque);
         assert_eq!(awd.wheels[2].drive_torque, awd.wheels[3].drive_torque);
+
+        controller.drivetrain.awd_front_split = 1.0;
+        let front_only = controller.fixed_pre_step(
+            &mut MockHost::new(), 1, input, dt,
+        ).unwrap();
+        assert!(front_only.wheels[0].drive_torque > 0.0);
+        assert_eq!(front_only.wheels[2].drive_torque, 0.0);
+        controller.drivetrain.awd_front_split = 0.0;
+        let rear_only = controller.fixed_pre_step(
+            &mut MockHost::new(), 1, input, dt,
+        ).unwrap();
+        assert_eq!(rear_only.wheels[0].drive_torque, 0.0);
+        assert!(rear_only.wheels[2].drive_torque > 0.0);
     }
 
     #[test]
