@@ -109,7 +109,8 @@ impl BgNodeDef for PhysicsRaycastBatch {
         let max_dist = cx.eval_in_f32(9);
         let mask = cx.eval_in_f32(10);
         let exclude = own_or(cx.self_id, cx.eval_in_entity(11));
-        let queries = std::array::from_fn(|i| BgPhysicsRayQuery {
+        let queries: [BgPhysicsRayQuery; BG_PHYSICS_BATCH_RAYS] =
+            std::array::from_fn(|i| BgPhysicsRayQuery {
             origin: v3(cx.eval_in_vec3(1 + (i as u32) * 2)),
             dir: v3(cx.eval_in_vec3(2 + (i as u32) * 2)),
             max_dist,
@@ -118,8 +119,8 @@ impl BgNodeDef for PhysicsRaycastBatch {
             } else {
                 0
             },
-            exclude,
-        });
+                exclude,
+            });
         let hits = cx.host.physics_raycast_batch(queries);
         cx.set_payload::<[Option<BgPhysicsRayHit>; BG_PHYSICS_BATCH_RAYS]>(hits);
         cx.next();
