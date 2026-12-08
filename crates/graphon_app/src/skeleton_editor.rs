@@ -168,8 +168,24 @@ fn pose_ui(
             }
         });
     }
+    // Preview goes through LayeredAnimator::local_pose, so the skinned mesh
+    // and skeleton overlay show the same constrained/IK-resolved result.
+    if !world.playing {
+        let next = session.anim_editor.pose_draft.as_ref()
+            .map(|draft| (joint as u16, draft.local));
+        if let Some(animator) = world.animators.iter_mut().find(|a| a.instance == obj) {
+            if animator.controller.pose_preview != next {
+                animator.controller.pose_preview = next;
+                world.touch();
+            }
+        }
+    }
     if let Some(local) = write {
         save_pose(session, world, obj, mesh, clip, joint, time, local);
+        if let Some(animator) = world.animators.iter_mut().find(|a| a.instance == obj) {
+            animator.controller.pose_preview = None;
+        }
+        session.anim_editor.pose_draft = None;
     }
 }
 
