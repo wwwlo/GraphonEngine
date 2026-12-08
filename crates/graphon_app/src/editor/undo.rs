@@ -366,6 +366,14 @@ pub(crate) enum Command {
         clip: graphon_render::anim::Clip,
         tags: Vec<String>,
     },
+    /// Joint limits and IK chains are scene authoring, unlike .gean clips.
+    /// Stable entity id keeps Undo independent of compacted instance indices.
+    AnimRig {
+        entity_id: u64,
+        gesture: u64,
+        before: crate::skeleton_editor::RigSnapshot,
+        after: crate::skeleton_editor::RigSnapshot,
+    },
     /// Порядок детей одного родителя (v2, реордер дерева): None — корни.
     /// before/after — полный явный список (id; снимок после resolve —
     /// undo/redo подменяет список целиком).
@@ -551,7 +559,7 @@ fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Resu
                 // чужую сущность/за границу списка (паника в World::update).
                 if undo {
                     remove_at(&mut world.instances, idx, "индекс")?;
-                    world.note_instance_removed(idx);
+                    world.note_instance_removed(idx, obj.id);
                 } else {
                     insert_at(&mut world.instances, idx, obj, "индекс")?;
                     world.note_instance_inserted(idx);
@@ -567,7 +575,7 @@ fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Resu
                     world.note_instance_inserted(idx);
                 } else {
                     remove_at(&mut world.instances, idx, "индекс")?;
-                    world.note_instance_removed(idx);
+                    world.note_instance_removed(idx, obj.id);
                 }
                 world.tag_version += 1;
             }
@@ -1234,6 +1242,14 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             }
             world.touch();
         }
+        Command::AnimRig {
+            entity_id,
+            gesture: _,
+            ref before,
+            ref after,
+        } => {
+            (if undo { before } else { after }).restore(world, entity_id)?;
+        }
         Command::AnimClip {
             mesh,
             clip,
@@ -1666,6 +1682,35 @@ impl EditorSession {
             || Command::AnimClip {
                 mesh,
                 clip,
+                gesture,
+                before: before.clone(),
+                after: after.clone(),
+            },
+        );
+    }
+
+    /// Store a single rig authoring change; repeated drag frames for the
+    /// same actor and gesture merge into one undo step.
+    pub(crate) fn push_anim_rig(
+        &mut self,
+        entity_id: u64,
+        gesture: u64,
+        before: crate::skeleton_editor::RigSnapshot,
+        after: crate::skeleton_editor::RigSnapshot,
+    ) {
+        self.merge_push(
+            |c| matches!(c, Command::AnimRig {
+                entity_id: id,
+                gesture: g,
+                ..
+            } if *id == entity_id && *g == gesture),
+            |c| {
+                if let Command::AnimRig { after: slot, .. } = c {
+                    *slot = after.clone();
+                }
+            },
+            || Command::AnimRig {
+                entity_id,
                 gesture,
                 before: before.clone(),
                 after: after.clone(),
@@ -2988,6 +3033,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         ScatterStroke { paint: false, .. } => "Расселение: вырывание слоя".into(),
         ScatterFill { .. } => "Расселение: заливка слоя".into(),
         ScatterModify { .. } => "Расселение: правка точек".into(),
+        AnimRig { .. } => "Риг: ограничения и IK".into(),
         AnimClip { .. } => "Правка клипа анимации".into(),
         AnimClipAdd { .. } => "Новый клип анимации".into(),
         AnimClipRemove { .. } => "Удаление клипа анимации".into(),

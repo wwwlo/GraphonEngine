@@ -39,6 +39,269 @@ use glam::{Quat, Vec3};
 
 use crate::anim::{LocalTransform, Skeleton};
 
+/// Authorable joint rotation envelope, expressed in degrees relative to the
+/// skeleton's rest-local rotation. Limits run after procedural IK so the
+/// final skinning pose cannot escape the configured range.
+#[derive(Clone, Debug)]
+pub struct JointAngleLimit {
+    pub joint: u16,
+    pub min_deg: Vec3,
+    pub max_deg: Vec3,
+    pub enabled: bool,
+}
+
+/// An authored, local-space two-bone target independent of runtime entities.
+/// The chain must be exactly parent -> child -> child; invalid chains are
+/// skipped rather than affecting an unrelated part of the skeleton.
+#[derive(Clone, Debug)]
+pub struct AuthoredIkChain {
+    pub joints: [u16; 3],
+    pub target: Vec3,
+    pub pole: Option<Vec3>,
+    pub weight: f32,
+    pub enabled: bool,
+}
+
+/// Deterministic cyclic-coordinate-descent IK for arbitrarily long,
+/// parent-connected skeletal chains. Several chains can share joints:
+/// solve them in authored order, always from the latest composed pose.
+#[derive(Clone, Debug)]
+pub struct MultiChainIk {
+    pub joints: Vec<u16>,
+    /// End-effector goal in skeleton/model coordinates.
+    pub target: Vec3,
+    pub weight: f32,
+    pub iterations: u8,
+    pub tolerance: f32,
+    pub enabled: bool,
+}
+
+/// Returns false for empty/disconnected chains. Non-contiguous bone ids
+/// are fine, as long as each chain entry is the direct parent of the next.
+pub fn valid_ik_chain(skeleton: &Skeleton, chain: &[u16]) -> bool {
+    chain.len() >= 2 && chain.len() <= skeleton.num_joints()
+        && chain.iter().all(|&id| (id as usize) < skeleton.num_joints())
+        && chain.windows(2).all(|pair| {
+            skeleton.parents[pair[1] as usize] == pair[0] as i32
+        })
+}
+
+/// CCD rotates each ancestor around its world-space pivot toward the
+/// current goal. It never writes translations/rest transforms and uses
+/// a bounded iteration count even with unreachable targets.
+pub fn solve_multi_chain_ccd(
+    local: &mut [LocalTransform],
+    skeleton: &Skeleton,
+    chain: &[u16],
+    target: Vec3,
+    weight: f32,
+    iterations: u8,
+    tolerance: f32,
+) -> bool {
+    if !valid_ik_chain(skeleton, chain) || local.len() < skeleton.num_joints()
+        || !target.is_finite() || !weight.is_finite()
+        || weight <= 0.0
+    {
+        return false;
+    }
+    let indices: Vec<usize> = chain.iter().map(|&j| j as usize).collect();
+    let original: Vec<Quat> = indices.iter()
+        .take(indices.len() - 1).map(|&j| local[j].r).collect();
+    let tip = *indices.last().expect("checked non-empty chain");
+    let tol_sq = if tolerance.is_finite() {
+        tolerance.clamp(1e-4, 1.0).powi(2)
+    } else { 1e-4 };
+    for _ in 0..iterations.clamp(1, 32) {
+        let models = skeleton.model_pose(local);
+        if (models[tip].w_axis.truncate() - target).length_squared() <= tol_sq {
+            break;
+        }
+        // The effector itself has no positional leverage: rotate ancestors
+        // from the closest joint back to the root.
+        for &joint in indices.iter().rev().skip(1) {
+            let models = skeleton.model_pose(local);
+            let pivot = models[joint].w_axis.truncate();
+            let effector = models[tip].w_axis.truncate() - pivot;
+            let goal = target - pivot;
+            if effector.length_squared() <= 1e-10 || goal.length_squared() <= 1e-10 {
+                continue;
+            }
+            let delta = Quat::from_rotation_arc(
+                effector.normalize(), goal.normalize()
+            );
+            if !delta.is_finite() { continue; }
+            let parent = skeleton.parents[joint];
+            let parent_rotation = if parent < 0 {
+                Quat::IDENTITY
+            } else {
+                models[parent as usize].to_scale_rotation_translation().1
+            };
+            let local_delta = parent_rotation.inverse() * delta * parent_rotation;
+            local[joint].r = (local_delta * local[joint].r).normalize();
+        }
+    }
+    // A partial-strength chain blends from the original joint rotations.
+    let amount = weight.clamp(0.0, 1.0);
+    if amount < 1.0 {
+        for (&joint, &start) in indices.iter().take(original.len()).zip(&original) {
+            local[joint].r = start.slerp(local[joint].r, amount);
+        }
+    }
+    true
+}
+
+pub fn apply_multi_chain_ik(
+    local: &mut [LocalTransform],
+    skeleton: &Skeleton,
+    chains: &[MultiChainIk],
+) {
+    for chain in chains.iter().filter(|c| c.enabled) {
+        solve_multi_chain_ccd(
+            local, skeleton, &chain.joints, chain.target,
+            chain.weight, chain.iterations, chain.tolerance,
+        );
+    }
+}
+
+/// A grounded three-joint leg with a raycast target obtained in World.
+/// Runtime state stores targets in skeleton space, rather than rewriting
+/// authored clip keys. Normal is used to align the foot on sloping terrain.
+#[derive(Clone, Debug)]
+pub struct FootPlacementChain {
+    pub joints: [u16; 3],
+    pub offset: f32,
+    pub max_step: f32,
+    pub slope_limit_deg: f32,
+    pub weight: f32,
+    pub smoothing: f32,
+    pub align_to_ground: f32,
+    pub pelvis_weight: f32,
+    pub enabled: bool,
+}
+
+/// World-resolved frame target in skeleton/model space.
+#[derive(Clone, Copy, Debug)]
+pub struct FootPlacementTarget {
+    pub point: Vec3,
+    pub normal: Vec3,
+    pub weight: f32,
+}
+
+pub fn apply_foot_placement(
+    local: &mut [LocalTransform],
+    skeleton: &Skeleton,
+    feet: &[FootPlacementChain],
+    targets: &[Option<FootPlacementTarget>],
+) {
+    if feet.is_empty() || feet.len() != targets.len() { return; }
+    // A shared pelvis correction is evaluated once for both legs so
+    // ordering does not double-apply hip displacement.
+    let models = skeleton.model_pose(local);
+    let mut pelvis_delta = 0.0f32;
+    let mut pelvis_factor = 0.0f32;
+    for (foot, target) in feet.iter().zip(targets).filter(|(f, _)| f.enabled) {
+        let (Some(target), Some(end)) =
+            (target, models.get(foot.joints[2] as usize)) else { continue };
+        let delta = target.point.y - end.w_axis.y;
+        pelvis_delta = pelvis_delta.min(delta);
+        pelvis_factor = pelvis_factor.max(foot.pelvis_weight.clamp(0.0, 1.0));
+    }
+    if pelvis_factor > 0.0 {
+        // Root of the first chain defines the pelvis reference; if rigs
+        // have a shared true root, prefer it (bone 0).
+        if let Some(root) = local.first_mut() {
+            root.t.y += pelvis_delta.clamp(-0.3, 0.0) * pelvis_factor;
+        }
+    }
+    for (foot, target) in feet.iter().zip(targets) {
+        let Some(target) = target else { continue };
+        if !foot.enabled { continue; }
+        let amount = foot.weight.clamp(0.0, 1.0) * target.weight.clamp(0.0, 1.0);
+        if amount <= 1e-4 { continue; }
+        let indices = &foot.joints;
+        let [a,b,c] = indices.map(|j| j as usize);
+        if c >= skeleton.num_joints() || b >= skeleton.num_joints()
+            || a >= skeleton.num_joints()
+            || skeleton.parents[b] != a as i32 || skeleton.parents[c] != b as i32
+        { continue; }
+        two_bone_ik(local, skeleton, indices, target.point, None, amount);
+        let normal = target.normal.normalize_or_zero();
+        let align = amount * foot.align_to_ground.clamp(0.0, 1.0);
+        if normal.length_squared() > 0.5 && align > 1e-4 {
+            let models = skeleton.model_pose(local);
+            let current_up = models[c].to_scale_rotation_translation().1 * Vec3::Y;
+            let correction = Quat::from_rotation_arc(current_up, normal);
+            let parent_rot = models[b].to_scale_rotation_translation().1;
+            let new_rot = parent_rot.inverse() * correction * parent_rot * local[c].r;
+            local[c].r = local[c].r.slerp(new_rot, align).normalize();
+        }
+    }
+}
+
+pub fn apply_joint_angle_limits(
+    local: &mut [LocalTransform],
+    rest: &[LocalTransform],
+    limits: &[JointAngleLimit],
+) {
+    for limit in limits.iter().filter(|l| l.enabled) {
+        let j = limit.joint as usize;
+        let (Some(pose), Some(bind)) = (local.get_mut(j), rest.get(j)) else {
+            continue;
+        };
+        if !limit.min_deg.is_finite() || !limit.max_deg.is_finite() {
+            continue;
+        }
+        let relative = bind.r.inverse() * pose.r;
+        if !relative.is_finite() {
+            continue;
+        }
+        let (x, y, z) = relative.to_euler(glam::EulerRot::XYZ);
+        let deg = Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees());
+        let lower = limit.min_deg.min(limit.max_deg);
+        let upper = limit.min_deg.max(limit.max_deg);
+        let fixed_deg = deg.clamp(lower, upper);
+        let fixed = Vec3::new(
+            fixed_deg.x.to_radians(),
+            fixed_deg.y.to_radians(),
+            fixed_deg.z.to_radians(),
+        );
+        pose.r = (bind.r * Quat::from_euler(
+            glam::EulerRot::XYZ,
+            fixed.x,
+            fixed.y,
+            fixed.z,
+        )).normalize();
+    }
+}
+
+pub fn apply_authored_ik(
+    local: &mut [LocalTransform],
+    skeleton: &Skeleton,
+    chains: &[AuthoredIkChain],
+) {
+    for ik in chains.iter().filter(|ik| ik.enabled && ik.weight > 0.0) {
+        let [root, middle, tip] = ik.joints.map(|i| i as usize);
+        if root >= skeleton.num_joints()
+            || middle >= skeleton.num_joints()
+            || tip >= skeleton.num_joints()
+            || skeleton.parents[middle] != root as i32
+            || skeleton.parents[tip] != middle as i32
+            || !ik.target.is_finite()
+            || ik.pole.is_some_and(|p| !p.is_finite())
+        {
+            continue;
+        }
+        two_bone_ik(
+            local,
+            skeleton,
+            &ik.joints,
+            ik.target,
+            ik.pole,
+            ik.weight.clamp(0.0, 1.0),
+        );
+    }
+}
+
 /// Рантайм-состояние поз-модификатора (см. модульную доку).
 #[derive(Clone, Debug, Default)]
 pub struct PoseState {
@@ -813,4 +1076,158 @@ mod tests {
         let ang = axis_x.y.atan2(axis_x.x);
         assert!((ang - 0.1).abs() < 1e-3, "угол {ang} вместо лимита 0.1");
     }
+    #[test]
+    fn authored_joint_limit_clamps_relative_to_rest_pose() {
+        let skel = leg_skeleton();
+        let mut pose = skel.rest_local.clone();
+        let joint = 1usize;
+        pose[joint].r = pose[joint].r * Quat::from_rotation_z(1.1);
+        apply_joint_angle_limits(
+            &mut pose,
+            &skel.rest_local,
+            &[JointAngleLimit {
+                joint: joint as u16,
+                min_deg: Vec3::splat(-20.0),
+                max_deg: Vec3::splat(20.0),
+                enabled: true,
+            }],
+        );
+        let relative = skel.rest_local[joint].r.inverse() * pose[joint].r;
+        let (_, _, z) = relative.to_euler(glam::EulerRot::XYZ);
+        assert!(z.to_degrees().abs() <= 20.01);
+    }
+
+    #[test]
+    fn authored_ik_reaches_model_space_target_and_ignores_invalid_chains() {
+        let skel = leg_skeleton();
+        let mut pose = skel.rest_local.clone();
+        let target = Vec3::new(0.7, 1.4, 0.0);
+        let before = end_pos(&skel, &pose).distance(target);
+        apply_authored_ik(
+            &mut pose,
+            &skel,
+            &[AuthoredIkChain {
+                joints: [0, 1, 2],
+                target,
+                pole: Some(Vec3::new(0.0, 1.0, 1.0)),
+                weight: 1.0,
+                enabled: true,
+            }],
+        );
+        assert!(end_pos(&skel, &pose).distance(target) < before);
+        let saved = pose.clone();
+        apply_authored_ik(
+            &mut pose,
+            &skel,
+            &[AuthoredIkChain {
+                joints: [1, 0, 2],
+                target,
+                pole: None,
+                weight: 1.0,
+                enabled: true,
+            }],
+        );
+        assert_eq!(pose, saved, "non-parent IK chain must not change the pose");
+    }
+
+    #[test]
+    fn multi_chain_ccd_reaches_four_joint_target_without_changing_bone_lengths() {
+        let skel = Skeleton {
+            name: "multi".into(),
+            parents: vec![-1, 0, 1, 2],
+            names: vec!["root".into(), "shoulder".into(), "elbow".into(), "hand".into()],
+            rest_local: vec![
+                LocalTransform::default(),
+                LocalTransform { t: Vec3::Y, ..Default::default() },
+                LocalTransform { t: Vec3::Y, ..Default::default() },
+                LocalTransform { t: Vec3::Y, ..Default::default() },
+            ],
+            inverse_binds: vec![Mat4::IDENTITY; 4],
+        };
+        let mut pose = skel.rest_local.clone();
+        let target = Vec3::new(1.0, 2.2, 0.3);
+        let before = skel.model_pose(&pose)[3].w_axis.truncate().distance(target);
+        assert!(solve_multi_chain_ccd(
+            &mut pose, &skel, &[0, 1, 2, 3], target, 1.0, 32, 0.005
+        ));
+        let after = skel.model_pose(&pose)[3].w_axis.truncate().distance(target);
+        assert!(after < before * 0.3, "CCD did not converge: {before} -> {after}");
+        for j in 1..4 {
+            assert_eq!(pose[j].t, skel.rest_local[j].t, "no bone stretching");
+        }
+        let untouched = pose.clone();
+        assert!(!solve_multi_chain_ccd(
+            &mut pose, &skel, &[0, 2, 3], target, 1.0, 8, 0.01,
+        ));
+        assert_eq!(pose, untouched, "disconnected chain must be ignored");
+    }
+
+    #[test]
+    fn multi_chain_weight_zero_and_partial_strength() {
+        let skel = leg_skeleton();
+        let rest = skel.rest_local.clone();
+        let target = Vec3::new(1.0, -0.5, 0.0);
+        let mut full = rest.clone();
+        let mut half = rest.clone();
+        apply_multi_chain_ik(&mut full, &skel, &[MultiChainIk {
+            joints: vec![0, 1, 2],
+            target,
+            weight: 1.0,
+            iterations: 16,
+            tolerance: 0.01,
+            enabled: true,
+        }]);
+        apply_multi_chain_ik(&mut half, &skel, &[MultiChainIk {
+            joints: vec![0, 1, 2],
+            target,
+            weight: 0.5,
+            iterations: 16,
+            tolerance: 0.01,
+            enabled: true,
+        }]);
+        let base_distance = skel.model_pose(&rest)[2].w_axis.truncate().distance(target);
+        let half_distance = skel.model_pose(&half)[2].w_axis.truncate().distance(target);
+        let full_distance = skel.model_pose(&full)[2].w_axis.truncate().distance(target);
+        assert!(full_distance < half_distance && half_distance < base_distance);
+        let mut zero = rest.clone();
+        assert!(!solve_multi_chain_ccd(
+            &mut zero, &skel, &[0, 1, 2], target, 0.0, 16, 0.01,
+        ));
+        assert_eq!(zero, rest);
+    }
+
+    #[test]
+    fn foot_placement_follows_ground_and_respects_disabled_chain() {
+        let skel = leg_skeleton();
+        let original = skel.rest_local.clone();
+        let foot = FootPlacementChain {
+            joints: [0, 1, 2],
+            offset: 0.0,
+            max_step: 0.4,
+            slope_limit_deg: 50.0,
+            weight: 1.0,
+            smoothing: 12.0,
+            align_to_ground: 0.5,
+            pelvis_weight: 0.0,
+            enabled: true,
+        };
+        let target = FootPlacementTarget {
+            point: Vec3::new(0.35, -1.7, 0.0),
+            normal: Vec3::new(0.0, 0.95, 0.31).normalize(),
+            weight: 1.0,
+        };
+        let mut pose = original.clone();
+        let before = skel.model_pose(&pose)[2].w_axis.truncate().distance(target.point);
+        apply_foot_placement(&mut pose, &skel, &[foot.clone()], &[Some(target)]);
+        let after = skel.model_pose(&pose)[2].w_axis.truncate().distance(target.point);
+        assert!(after < before, "foot did not approach detected ground");
+        let mut inactive = original.clone();
+        apply_foot_placement(
+            &mut inactive, &skel,
+            &[FootPlacementChain { enabled: false, ..foot }],
+            &[Some(target)],
+        );
+        assert_eq!(inactive, original);
+    }
+
 }

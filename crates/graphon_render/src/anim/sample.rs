@@ -92,6 +92,131 @@ impl Clip {
     }
 }
 
+/// Reduce redundant animation keys before building a runtime clip asset.
+/// Endpoints and Step discontinuities are preserved. For Linear channels,
+/// every removed key must lie within `tolerance` of interpolation between
+/// retained keys (translation/scale in local units, rotation in radians).
+impl Clip {
+    pub fn reduce_redundant_keys(&mut self, tolerance: f32) -> usize {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return 0;
+        }
+        let mut removed = 0;
+        for channel in &mut self.channels {
+            let count = channel.times.len();
+            let matches_count = match &channel.values {
+                ChannelValues::Vec3(values) => values.len() == count,
+                ChannelValues::Quat(values) => values.len() == count,
+                ChannelValues::Weights(values) => values.len() == count,
+            };
+            let values_finite = match &channel.values {
+                ChannelValues::Vec3(v) => v.iter().all(|value| value.is_finite()),
+                ChannelValues::Quat(v) => v.iter().all(|value| value.is_finite()),
+                ChannelValues::Weights(v) => v.iter().flatten().all(|value| value.is_finite()),
+            };
+            if count < 2 || !matches_count || !values_finite
+                || channel.times.iter().any(|t| !t.is_finite())
+                || channel.times.windows(2).any(|w| w[0] >= w[1])
+            {
+                continue;
+            }
+
+            let mut keep = vec![0usize];
+            match channel.interp {
+                Interpolation::Step => {
+                    for index in 1..count {
+                        if !channel_keys_equal(channel, *keep.last().unwrap(), index) {
+                            keep.push(index);
+                        }
+                    }
+                }
+                Interpolation::Linear => {
+                    // Ramer-Douglas-Peucker in the channel interpolation metric:
+                    // a linear track collapses in one pass rather than O(n²).
+                    keep.push(count - 1);
+                    let mut segments = vec![(0, count - 1)];
+                    while let Some((start, end)) = segments.pop() {
+                        let worst = ((start + 1)..end)
+                            .map(|index| (index, channel_interpolation_error(channel, start, end, index)))
+                            .max_by(|a, b| a.1.total_cmp(&b.1));
+                        if let Some((index, error)) = worst {
+                            if error > tolerance {
+                                keep.push(index);
+                                segments.push((start, index));
+                                segments.push((index, end));
+                            }
+                        }
+                    }
+                    keep.sort_unstable();
+                }
+            }
+            if keep.len() == count {
+                continue;
+            }
+            removed += count - keep.len();
+            let mut flags = vec![false; count];
+            for index in keep {
+                flags[index] = true;
+            }
+            channel.times = std::mem::take(&mut channel.times)
+                .into_iter().enumerate()
+                .filter_map(|(i, v)| flags[i].then_some(v)).collect();
+            match &mut channel.values {
+                ChannelValues::Vec3(values) => {
+                    *values = std::mem::take(values).into_iter().enumerate()
+                        .filter_map(|(i, v)| flags[i].then_some(v)).collect();
+                }
+                ChannelValues::Quat(values) => {
+                    *values = std::mem::take(values).into_iter().enumerate()
+                        .filter_map(|(i, v)| flags[i].then_some(v)).collect();
+                }
+                ChannelValues::Weights(values) => {
+                    *values = std::mem::take(values).into_iter().enumerate()
+                        .filter_map(|(i, v)| flags[i].then_some(v)).collect();
+                }
+            }
+        }
+        removed
+    }
+}
+
+fn channel_keys_equal(channel: &Channel, a: usize, b: usize) -> bool {
+    // STEP edges are semantic discontinuities, not approximate keyframes.
+    // Only collapse bit-identical values, even when the linear tolerance
+    // permits larger visual errors.
+    match &channel.values {
+        ChannelValues::Vec3(v) => v[a] == v[b],
+        ChannelValues::Quat(v) => v[a] == v[b],
+        ChannelValues::Weights(v) => v[a] == v[b],
+    }
+}
+
+fn channel_interpolation_error(channel: &Channel, start: usize, end: usize, index: usize) -> f32 {
+    let alpha = (channel.times[index] - channel.times[start])
+        / (channel.times[end] - channel.times[start]);
+    match &channel.values {
+        ChannelValues::Vec3(values) => values[start].lerp(values[end], alpha)
+            .distance(values[index]),
+        ChannelValues::Quat(values) => {
+            let predicted = values[start].slerp(values[end], alpha);
+            2.0 * predicted.dot(values[index]).abs().clamp(0.0, 1.0).acos()
+        }
+        ChannelValues::Weights(values) => {
+            let a = &values[start];
+            let b = &values[end];
+            let current = &values[index];
+            (0..a.len().max(b.len()).max(current.len()))
+                .map(|i| {
+                    let first = a.get(i).copied().unwrap_or(0.0);
+                    let last = b.get(i).copied().unwrap_or(0.0);
+                    (first + (last - first) * alpha
+                        - current.get(i).copied().unwrap_or(0.0)).abs()
+                })
+                .fold(0.0, f32::max)
+        }
+    }
+}
+
 /// Значение vec3-канала в момент t (кламп за краями ключей). Канал с
 /// одним ключом держит его значение везде (ключ «в позе» редактора, 53).
 pub(crate) fn sample_vec3(values: &[Vec3], times: &[f32], t: f32, interp: Interpolation) -> Vec3 {
@@ -168,27 +293,52 @@ pub(crate) fn sample_f32(values: &[f32], times: &[f32], t: f32) -> f32 {
 /// в один вектор (клип с несколькими морф-каналами — аддитивные
 /// contributions, MVP ограничивается обычным случаем одного канала).
 pub fn clip_morphs_at(clip: &Clip, t: f32) -> Vec<f32> {
-    let mut out: Vec<f32> = Vec::new();
-    for ch in &clip.channels {
-        if ch.target != ChannelTarget::MorphWeights {
+    let mut out = Vec::new();
+    clip_morphs_at_into(clip, t, &mut out);
+    out
+}
+
+/// Reuse an existing buffer and accumulate morph channels without allocating
+/// a temporary array for each channel.
+pub fn clip_morphs_at_into(clip: &Clip, t: f32, out: &mut Vec<f32>) {
+    out.clear();
+    for channel in &clip.channels {
+        if channel.target != ChannelTarget::MorphWeights || channel.times.is_empty() {
             continue;
         }
-        if ch.times.is_empty() {
+        let ChannelValues::Weights(values) = &channel.values else {
             continue;
-        }
-        let vals = match &ch.values {
-            ChannelValues::Weights(w) => w,
-            _ => continue,
         };
-        let v = sample_weights(vals, &ch.times, t, ch.interp);
-        if v.len() > out.len() {
-            out.resize(v.len(), 0.0);
+        if values.is_empty() {
+            continue;
         }
-        for (o, w) in out.iter_mut().zip(v) {
-            *o += w;
+        let len = values.iter().map(Vec::len).max().unwrap_or(0);
+        out.resize(out.len().max(len), 0.0);
+        let at = |key: usize, index: usize| {
+            values.get(key).and_then(|v| v.get(index)).copied().unwrap_or(0.0)
+        };
+        if values.len() < 2 {
+            for (index, weight) in out.iter_mut().take(len).enumerate() {
+                *weight += at(0, index);
+            }
+            continue;
+        }
+        match channel.interp {
+            Interpolation::Step => {
+                let key = step_index(&channel.times, t);
+                for (index, weight) in out.iter_mut().take(len).enumerate() {
+                    *weight += at(key, index);
+                }
+            }
+            Interpolation::Linear => {
+                let (key, alpha) = key_segment(&channel.times, t);
+                for (index, weight) in out.iter_mut().take(len).enumerate() {
+                    let first = at(key, index);
+                    *weight += first + (at(key + 1, index) - first) * alpha;
+                }
+            }
         }
     }
-    out
 }
 
 /// Индекс ключа для Step: последний ключ с временем <= t (первый за краем).

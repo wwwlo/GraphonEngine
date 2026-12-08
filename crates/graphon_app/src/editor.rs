@@ -288,6 +288,8 @@ pub fn test_session() -> EditorSession {
         grass_gesture: 0,
         scatter_noise_cache: Default::default(),
         anim_object: None,
+        anim_retarget_source: None,
+        anim_retarget_overrides: Default::default(),
         anim_fade: 0.4,
         anim_events_clip: None,
         anim_editor: Default::default(),

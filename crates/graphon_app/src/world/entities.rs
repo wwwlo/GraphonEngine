@@ -234,7 +234,15 @@ impl World {
         match (slot, value) {
             (EntitySlot::Object(i), EntityValue::Object(v)) => {
                 if let Some(s) = self.instances.get_mut(i) {
+                    let identity_changed = s.id != v.id;
+                    let binding_changed = s.instance.mesh != v.instance.mesh || identity_changed;
                     *s = v;
+                    if binding_changed {
+                        if identity_changed {
+                            self.animators.retain(|a| a.instance != i);
+                        }
+                        self.ensure_animator(i);
+                    }
                 }
             }
             (EntitySlot::Light(i), EntityValue::Light(v)) => {
@@ -287,31 +295,91 @@ impl World {
     }
 
     /// Аниматоры — индексные: `Animator.instance` — слот в `instances`.
-    /// Структурные мутации списка сдвигают слоты; без компенсации аниматор
-    /// едет на чужую сущность (тихо) или за границу списка — паника в
-    /// World::update (play.rs индексирует instances[animator.instance] без
-    /// гварда). Эталон пересбора — multiscene.rs remove_nodes; пересбор
-    /// здесь нельзя — убьёт живой плейбек/NLA-назначения. Вызов обязателен
-    /// на КАЖДОЙ мутации списка instances (optimistic-apply редактора,
-    /// replay undo/redo, runtime-destroy).
+    /// Создать аниматор скелетного объекта без зависимости от порядка
+    /// вызовов UI/Undo. Повторный вызов не сбрасывает действующий playback.
+    pub(crate) fn ensure_animator(&mut self, idx: usize) {
+        let Some(object) = self.instances.get(idx) else { return };
+        let mesh = object.instance.mesh;
+        let Some(skin) = self.meshes.skin_of(mesh) else {
+            // A mesh reassignment can turn an animated object into a static
+            // object. Keeping the old controller would apply an alien palette.
+            self.animators.retain(|a| a.instance != idx);
+            return;
+        };
+        if self.animators.iter().any(|a| a.instance == idx && a.mesh == mesh) {
+            return;
+        }
+        self.animators.retain(|a| a.instance != idx);
+        let mut controller = LayeredAnimator::new(skin.skeleton.rest_local.clone());
+        controller.set_modifiers(skin.modifiers.clone());
+        if !skin.clips.is_empty() {
+            controller.play_on(0, 0, 0.5);
+        }
+        self.animators.push(Animator {
+            instance: idx,
+            mesh,
+            controller,
+            nla: None,
+            machine: None,
+            skeleton_asset: None,
+        });
+    }
+
+    /// Копия настроек и плейбека исходного скин-объекта для Duplicate.
+    /// У новой сущности собственный контроллер, но те же назначения.
+    pub(crate) fn duplicate_animator(&mut self, source: usize, target: usize) {
+        let Some(mut copy) = self.animators.iter().find(|a| a.instance == source).cloned() else {
+            return;
+        };
+        if self.instances.get(target).is_none_or(|o| o.instance.mesh != copy.mesh) {
+            return;
+        }
+        copy.instance = target;
+        self.animators.retain(|a| a.instance != target);
+        self.animators.push(copy);
+    }
+
+    /// Вызвать ПОСЛЕ вставки объекта. Поддерживает Undo, Redo,
+    /// вставку из буфера и обычный spawn. История привязана к id,
+    /// поэтому при смене индексов не восстанавливается чужой Animator.
     pub(crate) fn note_instance_inserted(&mut self, idx: usize) {
         for a in &mut self.animators {
             if a.instance >= idx {
                 a.instance += 1;
             }
         }
+        self.skeleton_warned = self.skeleton_warned.drain()
+            .map(|(i, uid)| (if i >= idx { i + 1 } else { i }, uid))
+            .collect();
+        if let Some(obj) = self.instances.get(idx) {
+            if let Some(mut saved) = self.animator_undo_cache.remove(&obj.id) {
+                if saved.mesh == obj.instance.mesh && self.meshes.skin_of(saved.mesh).is_some() {
+                    saved.instance = idx;
+                    self.animators.push(saved);
+                    return;
+                }
+            }
+        }
+        self.ensure_animator(idx);
     }
 
-    /// Пара к note_instance_inserted для удаления. Аниматор удалённой
-    /// сущности теряется (снимок WorldObject аниматор не несёт) — undo
-    /// вернёт меш без аниматора, как после перезагрузки сцены.
-    pub(crate) fn note_instance_removed(&mut self, idx: usize) {
-        self.animators.retain(|a| a.instance != idx);
+    /// Вызвать ПОСЛЕ удаления. id берётся из удалённого WorldObject:
+    /// по текущему индексу в instances его уже нет.
+    pub(crate) fn note_instance_removed(&mut self, idx: usize, removed_id: u64) {
+        if let Some(pos) = self.animators.iter().position(|a| a.instance == idx) {
+            let removed = self.animators.remove(pos);
+            if !self.playing {
+                self.animator_undo_cache.insert(removed_id, removed);
+            }
+        }
         for a in &mut self.animators {
             if a.instance > idx {
                 a.instance -= 1;
             }
         }
+        self.skeleton_warned = self.skeleton_warned.drain()
+            .filter_map(|(i, uid)| (i != idx).then_some((if i > idx { i - 1 } else { i }, uid)))
+            .collect();
     }
 
     /// Вставка сущности по слоту (undo/redo структурных команд).
@@ -371,7 +439,7 @@ impl World {
                     self.play_vehicle_wheel_visuals.remove(&removed.id);
                     self.play_vehicle_wheel_visuals
                         .retain(|_, visual| visual.chassis != removed.id);
-                    self.note_instance_removed(i);
+                    self.note_instance_removed(i, removed.id);
                     Some(EntityValue::Object(removed))
                 } else {
                     None
@@ -443,5 +511,105 @@ impl World {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod animator_lifecycle_tests {
+    use super::*;
+    use std::sync::Arc;
+    use graphon_render::anim::{Clip, LocalTransform, Skeleton};
+    use graphon_render::mesh::SkinAsset;
+
+    fn rigged_world() -> World {
+        let mut world = World::from_scene(&SceneData::demo());
+        let rest = vec![LocalTransform::default(), LocalTransform::default()];
+        let skin = SkinAsset {
+            joints: vec![[0, 0, 0, 0]],
+            weights: vec![[1.0, 0.0, 0.0, 0.0]],
+            skeleton: Arc::new(Skeleton {
+                name: "test".into(),
+                parents: vec![-1, 0],
+                names: vec!["root".into(), "tip".into()],
+                rest_local: rest,
+                inverse_binds: vec![Mat4::IDENTITY; 2],
+            }),
+            clips: Arc::new(vec![Clip {
+                name: "walk".into(),
+                duration: 1.0,
+                channels: vec![],
+                events: vec![],
+                root_motion: false,
+                sync_group: None,
+                curves: vec![],
+            }]),
+            modifiers: vec![],
+            blend_spaces: vec![],
+            sections: vec![],
+            clip_tags: vec![vec![]],
+        };
+        let mesh = Arc::make_mut(&mut world.meshes)
+            .push_skinned("lifecycle-test".into(), graphon_render::mesh::cube(), skin);
+        world.instances[0].instance.mesh = mesh;
+        world.ensure_animator(0);
+        world
+    }
+
+    #[test]
+    fn deleted_object_undo_restores_animator_runtime_state() {
+        let mut world = rigged_world();
+        let id = world.instances[0].id;
+        world.animators.iter_mut().find(|a| a.instance == 0).unwrap().controller.root_motion = true;
+        let removed = world.remove_entity(EntitySlot::Object(0)).unwrap();
+        assert!(world.animators.iter().all(|a| a.instance < world.instances.len()));
+        world.insert_entity(EntitySlot::Object(0), removed);
+        let restored = world.animators.iter().find(|a| a.instance == 0).unwrap();
+        assert!(restored.controller.root_motion);
+        assert!(restored.controller.layers()[0].controller.active_clips().len() > 0);
+        assert!(world.animator_undo_cache.get(&id).is_none());
+    }
+
+    #[test]
+    fn inserting_before_skinned_object_shifts_animator_and_duplicate_is_independent() {
+        let mut world = rigged_world();
+        let mesh = world.instances[0].instance.mesh;
+        let original_id = world.instances[0].id;
+        let mut copy = world.instances[0].clone();
+        copy.id = crate::scene::new_scene_id();
+        world.insert_entity(EntitySlot::Object(0), EntityValue::Object(copy));
+        assert_eq!(world.animators.iter().filter(|a| a.mesh == mesh).count(), 2);
+        let old_index = world.instances.iter().position(|o| o.id == original_id).unwrap();
+        assert_eq!(old_index, 1);
+        assert!(world.animators.iter().any(|a| a.instance == old_index));
+        world.duplicate_animator(old_index, 0);
+        assert!(world.animators.iter().any(|a| a.instance == 0));
+        assert_eq!(world.animators.iter().filter(|a| a.mesh == mesh).count(), 2);
+    }
+
+    #[test]
+    fn changing_mesh_rebinds_and_removes_incompatible_animator() {
+        let mut world = rigged_world();
+        let rigged = world.instances[0].instance.mesh;
+        let slot = EntitySlot::Object(0);
+        let mut changed = match world.get_entity(slot).unwrap() {
+            EntityValue::Object(o) => o,
+            _ => unreachable!(),
+        };
+        changed.instance.mesh = graphon_render::mesh::MeshId::CUBE;
+        world.set_entity(slot, EntityValue::Object(changed.clone()));
+        assert!(world.animators.iter().all(|a| a.instance != 0));
+        changed.instance.mesh = rigged;
+        world.set_entity(slot, EntityValue::Object(changed));
+        assert_eq!(world.animators.iter().filter(|a| a.instance == 0).count(), 1);
+    }
+
+    #[test]
+    fn runtime_removal_does_not_accumulate_undo_animators() {
+        let mut world = rigged_world();
+        let id = world.instances[0].id;
+        world.playing = true;
+        let removed = world.remove_entity(EntitySlot::Object(0));
+        assert!(removed.is_some());
+        assert!(!world.animator_undo_cache.contains_key(&id));
     }
 }
