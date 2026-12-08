@@ -1061,6 +1061,7 @@ fn shape_vehicle_axis(raw: f32, deadzone: f32, exponent: f32, signed: bool) -> f
 fn smooth_vehicle_axis(from: f32, to: f32, speed: f32, dt: f32) -> f32 {
     let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
     let rate = if speed.is_finite() { speed.clamp(0.0, 50.0) } else { 12.0 };
+    if rate == 0.0 { return to; } // 0 disables filtering, not input itself.
     from + (to - from) * (1.0 - (-rate * dt).exp())
 }
 
@@ -1347,6 +1348,7 @@ mod tests {
         let analog = shape_vehicle_axis(0.7, 0.1, 1.5, true);
         assert!(analog > 0.0 && analog < 1.0);
         assert_eq!(shape_vehicle_axis(-0.7, 0.1, 1.5, false), 0.0);
+        assert_eq!(smooth_vehicle_axis(0.0, 1.0, 0.0, 1.0 / 60.0), 1.0);
         let s = smooth_vehicle_axis(0.0, 1.0, 12.0, 1.0 / 60.0);
         assert!(s > 0.0 && s < 1.0);
         assert!(smooth_vehicle_axis(s, 1.0, 12.0, 1.0 / 60.0) > s);
