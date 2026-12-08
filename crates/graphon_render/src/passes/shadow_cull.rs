@@ -3,11 +3,10 @@
 //! аргументов shadow_cull-буфера. Объёмы — каскады CSM (с 38d ещё грани
 //! точечных). Теневые пассы рисуют draw_indexed_indirect по этим спискам.
 
-use crate::snapshot::MAX_INSTANCES;
 use crate::stage::{FrameContext, CULL_WORKGROUP};
 
 pub fn run(ctx: &mut FrameContext) {
-    let instances = ctx.snapshot.instances.len().min(MAX_INSTANCES) as u32;
+    let instances = ctx.snapshot.instances.len() as u32;
 
     if instances == 0 {
         ctx.note_skip("нет инстансов");
