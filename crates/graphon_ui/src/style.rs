@@ -10,6 +10,22 @@ use std::sync::Arc;
 
 pub const DEFAULT_UI_STYLE_SHEET: &str = "ui_styles/default.gstyle";
 
+/// Canonical asset-relative .gstyle key. No filesystem traversal or absolute
+/// paths are allowed, including Windows separators in cross-platform files.
+pub fn normalize_ui_style_path(raw: &str) -> Result<String, String> {
+    let path = if raw.is_empty() { DEFAULT_UI_STYLE_SHEET } else { raw };
+    let normalized = path.replace('\\', "/");
+    let relative = normalized.strip_prefix("assets/").unwrap_or(&normalized);
+    if relative.is_empty()
+        || relative.starts_with('/')
+        || relative.contains(':')
+        || !relative.ends_with(".gstyle")
+        || relative.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+        return Err(format!("invalid style sheet path: {raw}"));
+    }
+    Ok(relative.to_string())
+}
+
 fn style_version() -> u32 { 1 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -206,6 +222,16 @@ pub fn resolve_ui_styles(
     doc: &mut UiDocument,
     loader: &mut dyn FnMut(&str) -> Result<UiStyleSheet, String>,
 ) -> Vec<UiStyleIssue> {
+    resolve_ui_styles_with_theme(doc, loader, None)
+}
+
+/// Resolve with an optional runtime-wide theme. An explicit per-element
+/// theme wins; sheets lacking a global theme fall back to their base tokens.
+pub fn resolve_ui_styles_with_theme(
+    doc: &mut UiDocument,
+    loader: &mut dyn FnMut(&str) -> Result<UiStyleSheet, String>,
+    global_theme: Option<&str>,
+) -> Vec<UiStyleIssue> {
     let mut issues = Vec::new();
     let mut sheets: HashMap<String, Result<UiStyleSheet, String>> = HashMap::new();
     let mut themed_sheets: HashMap<(String, String), Result<UiStyleSheet, String>> = HashMap::new();
@@ -223,12 +249,14 @@ pub fn resolve_ui_styles(
             });
         }
         for binding in bindings {
-            let path = if binding.sheet.is_empty() {
-                DEFAULT_UI_STYLE_SHEET
-            } else {
-                &binding.sheet
+            let path = match normalize_ui_style_path(&binding.sheet) {
+                Ok(path) => path,
+                Err(message) => {
+                    issues.push(UiStyleIssue { element: element.name.clone(), message });
+                    continue;
+                }
             };
-            let loaded = sheets.entry(path.to_owned()).or_insert_with(|| loader(path));
+            let loaded = sheets.entry(path.clone()).or_insert_with(|| loader(&path));
             let sheet = match loaded {
                 Ok(sheet) => sheet,
                 Err(err) => {
@@ -246,12 +274,25 @@ pub fn resolve_ui_styles(
                 });
                 continue;
             }
-            let sheet = if binding.theme.is_empty() {
+            let effective_theme = if !binding.theme.is_empty() {
+                binding.theme.as_str()
+            } else {
+                global_theme.unwrap_or_default()
+            };
+            // A global theme may not exist in every sheet (plugins/mods
+            // often ship only a base palette). Keep the sheet's base style.
+            let effective_theme = if binding.theme.is_empty()
+                && !sheet.themes.contains_key(effective_theme) {
+                ""
+            } else {
+                effective_theme
+            };
+            let sheet = if effective_theme.is_empty() {
                 sheet
             } else {
                 let themed = themed_sheets
-                    .entry((path.to_owned(), binding.theme.clone()))
-                    .or_insert_with(|| sheet.with_theme(&binding.theme));
+                    .entry((path.clone(), effective_theme.to_string()))
+                    .or_insert_with(|| sheet.with_theme(effective_theme));
                 match themed {
                     Ok(sheet) => sheet,
                     Err(err) => {
@@ -451,7 +492,7 @@ fn styleable(component: &str, field: &str) -> bool {
 
 /// Apply an explicitly whitelisted presentation property without mutating
 /// content, user values, layout anchors, animation paths or event bindings.
-fn apply_property(
+pub(crate) fn apply_property(
     components: &mut [Component], path: &str, value: &UiValue,
 ) -> Result<(), String> {
     let (kind, field) = path.split_once('.')
@@ -1007,7 +1048,7 @@ elements:
       - style: {}
       - checkbox: { text: "I agree", checked: true }
 "#).unwrap();
-        let issues = resolve_ui_styles(&mut doc, &mut |_| Ok(sheet));
+        let issues = resolve_ui_styles(&mut doc, &mut |_| Ok(sheet.clone()));
         assert!(issues.is_empty(), "{issues:?}");
         let mut rendered = doc.elements[0].clone();
         apply_ui_visual_state(&mut rendered, "checked");
@@ -1033,7 +1074,7 @@ elements:
       - style: { variants: { button: primary }, disabled: true }
       - button: { text: "Start" }
 "#).unwrap();
-        let issues = resolve_ui_styles(&mut doc, &mut |_| Ok(sheet));
+        let issues = resolve_ui_styles(&mut doc, &mut |_| Ok(sheet.clone()));
         assert_eq!(issues.iter().filter(|issue|
             issue.message.contains("paint colors only")).count(), 2);
         let mut visual = doc.elements[0].clone();
@@ -1070,7 +1111,7 @@ elements:
         let reread: UiDocument = serde_yaml_ng::from_str(&encoded).unwrap();
         assert_eq!(authored, reread, "new .gui metadata must survive save/load");
         let mut runtime = authored.clone();
-        let issues = resolve_ui_styles(&mut runtime, &mut |_| Ok(sheet));
+        let issues = resolve_ui_styles(&mut runtime, &mut |_| Ok(sheet.clone()));
         assert!(issues.is_empty(), "{issues:?}");
         let Component::Button(button) = &runtime.elements[0].components[1] else { panic!("button") };
         assert_eq!(button.size, 22.0);
