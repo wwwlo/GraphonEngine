@@ -581,6 +581,23 @@ mod animator_lifecycle_tests {
     }
 
     #[test]
+    fn changing_mesh_rebinds_and_removes_incompatible_animator() {
+        let mut world = rigged_world();
+        let rigged = world.instances[0].instance.mesh;
+        let slot = EntitySlot::Object(0);
+        let mut changed = match world.get_entity(slot).unwrap() {
+            EntityValue::Object(o) => o,
+            _ => unreachable!(),
+        };
+        changed.instance.mesh = graphon_render::mesh::MeshId::CUBE;
+        world.set_entity(slot, EntityValue::Object(changed.clone()));
+        assert!(world.animators.iter().all(|a| a.instance != 0));
+        changed.instance.mesh = rigged;
+        world.set_entity(slot, EntityValue::Object(changed));
+        assert_eq!(world.animators.iter().filter(|a| a.instance == 0).count(), 1);
+    }
+
+    #[test]
     fn runtime_removal_does_not_accumulate_undo_animators() {
         let mut world = rigged_world();
         let id = world.instances[0].id;
