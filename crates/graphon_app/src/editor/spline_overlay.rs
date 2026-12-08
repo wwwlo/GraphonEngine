@@ -5,7 +5,7 @@
 //! editor panels remain authoritative for pointer input.
 
 use super::*;
-use crate::editor::gizmo::{push_drag_edit, to_screen};
+use crate::editor::gizmo::{push_drag_edit, snap, to_screen};
 
 const POINT_HIT_PX: f32 = 10.0;
 
@@ -28,7 +28,11 @@ pub(crate) struct SplineDrag {
     pub(crate) idx: usize,
     pub(crate) handle: SplineHandle,
     pub(crate) before: EntityValue,
-    pub(crate) plane_point: Vec3,
+    /// World-space endpoint at gesture start.
+    pub(crate) world0: Vec3,
+    /// Ray/drag-plane hit at capture time. Keeping this separately from
+    /// world0 makes dragging relative and prevents a click-offset jump.
+    pub(crate) hit0_world: Vec3,
     pub(crate) plane_normal: Vec3,
 }
 
@@ -244,6 +248,20 @@ fn hovered_handle(
     best.map(|(_, handle, screen)| (gi, handle, screen))
 }
 
+fn ray_plane_hit(
+    ro: Vec3,
+    rd: Vec3,
+    plane_point: Vec3,
+    plane_normal: Vec3,
+) -> Option<Vec3> {
+    let denominator = rd.dot(plane_normal);
+    if denominator.abs() <= 1e-6 {
+        return None;
+    }
+    let t = (plane_point - ro).dot(plane_normal) / denominator;
+    (t > 0.0).then_some(ro + rd * t)
+}
+
 fn point_segment_distance(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
     let ab = b - a;
     let len2 = ab.length_sq();
@@ -378,16 +396,31 @@ pub(crate) fn spline_interact_ui(
                         SplineHandle::In(_) => Vec3::from_array(point.in_handle),
                         SplineHandle::Out(_) => Vec3::from_array(point.out_handle),
                     };
-                let plane_point = group.transform.transform_point3(local);
-                let mut plane_normal = (view.eye - plane_point).normalize_or_zero();
+                let world0 = group.transform.transform_point3(local);
+                let mut plane_normal = (view.eye - world0).normalize_or_zero();
                 if plane_normal.length_squared() < 0.5 {
                     plane_normal = Vec3::Z;
                 }
+                let hit0_world = ctx
+                    .input(|i| i.pointer.latest_pos())
+                    .and_then(|pointer| {
+                        let (fov, near, far) = world.view_params();
+                        let (ro, rd) = world.screen_ray(
+                            (pointer.x * view.ppp, pointer.y * view.ppp),
+                            (view.w as u32, view.h as u32),
+                            fov,
+                            near,
+                            far,
+                        );
+                        ray_plane_hit(ro, rd, world0, plane_normal)
+                    })
+                    .unwrap_or(world0);
                 session.spline_drag = Some(SplineDrag {
                     idx: gi,
                     handle,
                     before,
-                    plane_point,
+                    world0,
+                    hit0_world,
                     plane_normal,
                 });
             }
@@ -399,51 +432,58 @@ pub(crate) fn spline_interact_ui(
                 let Some(drag) = session.spline_drag.as_ref() else {
                     return;
                 };
+                let idx = drag.idx;
+                let handle = drag.handle;
+                let world0 = drag.world0;
+                let hit0_world = drag.hit0_world;
+                let plane_normal = drag.plane_normal;
+                let ctrl = ctx.input(|i| i.modifiers.ctrl);
+                let grid_step = session.grid_step;
                 let point = (pointer.x * view.ppp, pointer.y * view.ppp);
                 let (fov, near, far) = world.view_params();
                 let (ro, rd) =
                     world.screen_ray(point, (view.w as u32, view.h as u32), fov, near, far);
-                let denominator = rd.dot(drag.plane_normal);
-                if denominator.abs() > 1e-6 {
-                    let t = (drag.plane_point - ro).dot(drag.plane_normal) / denominator;
-                    if t > 0.0 {
-                        let hit = ro + rd * t;
-                        let idx = drag.idx;
-                        let handle = drag.handle;
-                        let mut changed = false;
-                        if let Some(group) = world.groups.get_mut(idx) {
-                            if group.transform.determinant().abs() <= 1e-8 {
-                                return;
-                            }
-                            let local_from_world = group.transform.inverse();
-                            let local_hit = local_from_world.transform_point3(hit);
-                            if !local_hit.is_finite() {
-                                return;
-                            }
-                            if let Some(spline) = group.spline.as_mut() {
-                                if let Some(control) = spline.points.get_mut(handle.point()) {
-                                    match handle {
-                                        SplineHandle::Point(_) => {
-                                            control.position = local_hit.to_array();
-                                        }
-                                        SplineHandle::In(_) => {
-                                            control.in_handle =
-                                                (local_hit - Vec3::from_array(control.position))
-                                                    .to_array();
-                                        }
-                                        SplineHandle::Out(_) => {
-                                            control.out_handle =
-                                                (local_hit - Vec3::from_array(control.position))
-                                                    .to_array();
-                                        }
+                if let Some(hit) = ray_plane_hit(ro, rd, world0, plane_normal) {
+                    let delta = hit - hit0_world;
+                    let delta = Vec3::new(
+                        snap(delta.x, ctrl, grid_step),
+                        snap(delta.y, ctrl, grid_step),
+                        snap(delta.z, ctrl, grid_step),
+                    );
+                    let target_world = world0 + delta;
+                    let mut changed = false;
+                    if let Some(group) = world.groups.get_mut(idx) {
+                        if group.transform.determinant().abs() <= 1e-8 {
+                            return;
+                        }
+                        let local_from_world = group.transform.inverse();
+                        let local_hit = local_from_world.transform_point3(target_world);
+                        if !local_hit.is_finite() {
+                            return;
+                        }
+                        if let Some(spline) = group.spline.as_mut() {
+                            if let Some(control) = spline.points.get_mut(handle.point()) {
+                                match handle {
+                                    SplineHandle::Point(_) => {
+                                        control.position = local_hit.to_array();
                                     }
-                                    changed = true;
+                                    SplineHandle::In(_) => {
+                                        control.in_handle =
+                                            (local_hit - Vec3::from_array(control.position))
+                                                .to_array();
+                                    }
+                                    SplineHandle::Out(_) => {
+                                        control.out_handle =
+                                            (local_hit - Vec3::from_array(control.position))
+                                                .to_array();
+                                    }
                                 }
+                                changed = true;
                             }
                         }
-                        if changed {
-                            world.touch();
-                        }
+                    }
+                    if changed {
+                        world.touch();
                     }
                 }
             }
@@ -461,9 +501,9 @@ pub(crate) fn spline_interact_ui(
 
             if response.hovered() && session.spline_drag.is_none() {
                 response.on_hover_text(match handle {
-                    SplineHandle::Point(_) => "Spline point: drag — перемещение",
-                    SplineHandle::In(_) => "Bezier handle in: drag",
-                    SplineHandle::Out(_) => "Bezier handle out: drag",
+                    SplineHandle::Point(_) => "Spline point: drag — перемещение; Ctrl — сетка",
+                    SplineHandle::In(_) => "Bezier handle in: drag; Ctrl — сетка",
+                    SplineHandle::Out(_) => "Bezier handle out: drag; Ctrl — сетка",
                 });
             }
         });
@@ -472,6 +512,20 @@ pub(crate) fn spline_interact_ui(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ray_plane_hit_is_relative_drag_basis() {
+        let plane_point = Vec3::new(1.0, 2.0, 3.0);
+        let hit = ray_plane_hit(
+            Vec3::new(1.0, 2.0, 10.0),
+            -Vec3::Z,
+            plane_point,
+            Vec3::Z,
+        )
+        .unwrap();
+        assert!(hit.abs_diff_eq(plane_point, 1e-6));
+        assert!(ray_plane_hit(Vec3::ZERO, Vec3::X, plane_point, Vec3::Z).is_none());
+    }
 
     #[test]
     fn point_segment_hit_distance_is_stable() {
