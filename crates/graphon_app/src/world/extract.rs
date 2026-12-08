@@ -1810,8 +1810,9 @@ fn animation_lod_for(
     animator: &Animator,
 ) -> graphon_render::anim::AnimationLod {
     use graphon_render::anim::AnimationLod;
+    let (near_sq, mid_sq, enabled) = animation_lod_config();
     let controller = &animator.controller;
-    if !playing
+    if !enabled || !playing
         || animator.nla.is_some()
         || controller.pose_preview.is_some()
         || !controller.modifiers.is_empty()
@@ -1824,13 +1825,30 @@ fn animation_lod_for(
     }
     let delta = object.instance.transform.w_axis.truncate() - camera;
     let distance_sq = delta.length_squared();
-    if distance_sq < 20.0 * 20.0 {
+    if distance_sq < near_sq {
         AnimationLod::Full
-    } else if distance_sq < 50.0 * 50.0 {
+    } else if distance_sq < mid_sq {
         AnimationLod::Half
     } else {
         AnimationLod::Quarter
     }
+}
+
+/// Read once: environment toggles never add per-actor string parsing.
+fn animation_lod_config() -> (f32, f32, bool) {
+    static CONFIG: std::sync::OnceLock<(f32, f32, bool)> = std::sync::OnceLock::new();
+    *CONFIG.get_or_init(|| {
+        let meters = |name: &str, default: f32| -> f32 {
+            std::env::var(name).ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .filter(|v| v.is_finite() && *v >= 1.0)
+                .unwrap_or(default)
+        };
+        let near = meters("GRAPHON_ANIM_LOD_NEAR", 20.0);
+        let mid = meters("GRAPHON_ANIM_LOD_MID", 50.0).max(near);
+        let enabled = std::env::var("GRAPHON_ANIM_LOD").as_deref() != Ok("0");
+        (near * near, mid * mid, enabled)
+    })
 }
 
 /// Число scoped workers для чистых чанков extract. По умолчанию прежний
