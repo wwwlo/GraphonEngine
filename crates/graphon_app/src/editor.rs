@@ -152,6 +152,7 @@ pub fn test_session() -> EditorSession {
         ui_rects: Vec::new(),
         ui_hole_px: None,
         collider_drag: None,
+        spline_drag: None,
         shader_editor_open: false,
         shader_editing: None,
         shader_close_pending: false,
