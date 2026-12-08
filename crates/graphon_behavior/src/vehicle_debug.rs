@@ -63,6 +63,8 @@ impl VehicleTelemetry {
             speed_mps: step.state.speed,
             forward_speed_mps: step.state.forward_speed,
             rpm: step.engine_rpm,
+            peak_longitudinal_slip: config.tire_model.peak_slip_ratio,
+            peak_lateral_slip_rad: config.tire_model.peak_slip_angle,
             gear: step.gear.display_index(),
             throttle: step.throttle_applied,
             brake: input.brake,
