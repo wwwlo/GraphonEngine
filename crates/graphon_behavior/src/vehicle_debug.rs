@@ -79,6 +79,7 @@ impl VehicleTelemetry {
                     anchor_world: w.anchor_world,
                     contact_point: w.contact.map_or(Vec3::ZERO, |c| c.point),
                     contact_normal: w.contact.map_or(Vec3::Y, |c| c.normal),
+                    ray_direction: -step.state.body.up,
                     contact_forward: w.contact_forward,
                     contact_right: w.contact_right,
                     ray_length: cfg.radius + cfg.suspension_rest_length + cfg.max_droop,
