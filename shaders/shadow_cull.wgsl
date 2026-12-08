@@ -17,7 +17,8 @@
 //   [4 .. 4+mesh_count+1)  section_base — префикс теневых слотов по мешам
 //   [args_base ..)    indirect-аргументы (объём v, слот s): {indexCount,
 //                     instanceCount, firstIndex, baseVertex, firstInstance, паддинг×3}
-//   [list_base ..)    списки по 128 слов на (объём, слот), 256 Б-выравнивание
+//   [5+mesh_count ..) префиксы списков по слотам, включая финальный stride
+//   [list_base ..)    плотно упакованные списки по реальным кастерам
 // Слоты меша — реальные секции (кап 128) + последний whole-слот (весь
 // уровень): whole-mesh кастеры (SG, сэнтинел u32::MAX в params4.x) и секции
 // сверх капа попадают в него, секции 0..n-1 — в свои.
@@ -30,7 +31,6 @@
 
 const MAX_VOLUMES: u32 = 40u;
 const ARGS_STRIDE: u32 = 8u;
-const LIST_CAP: u32 = 128u; // resources::SHADOW_LIST_CAP
 const LIST_ALIGN: u32 = 64u; // 256 Б — шаг динамических offset'ов
 
 // Строки матрицы (WGSL-матрицы колоночно-мажорные) для Gribb-Hartmann.
@@ -81,7 +81,13 @@ fn cs_shadow_cull(@builtin(global_invocation_id) gid: vec3u) {
     let center = inst.bounds.xyz;
     let radius = inst.bounds.w;
     let volumes = atomicLoad(&shadow_cull[0]);
-    let args_base = (4u + mesh_count + 1u + LIST_ALIGN - 1u) & ~(LIST_ALIGN - 1u);
+    // Runtime prefix table reserves exactly the number of eligible casters
+    // per mesh/section slot. The last prefix is the aligned volume stride.
+    let prefix_base = 5u + mesh_count;
+    let list_start = atomicLoad(&shadow_cull[prefix_base + slot]);
+    let list_end = atomicLoad(&shadow_cull[prefix_base + slot + 1u]);
+    let volume_stride = atomicLoad(&shadow_cull[prefix_base + total]);
+    let args_base = (6u + mesh_count + total + LIST_ALIGN - 1u) & ~(LIST_ALIGN - 1u);
     let list_base = (args_base + MAX_VOLUMES * total * ARGS_STRIDE + LIST_ALIGN - 1u)
         & ~(LIST_ALIGN - 1u);
     for (var v = 0u; v < volumes; v++) {
@@ -96,8 +102,11 @@ fn cs_shadow_cull(@builtin(global_invocation_id) gid: vec3u) {
         planes[5] = row(m, 3) - row(m, 2);
         var outside = false;
         for (var p = 0; p < 6; p++) {
-            if (dot(planes[p].xyz, center) + planes[p].w < -radius) {
+            // Orthographic cascade matrices do not have unit-length rows.
+            // Account for their scale, as in the main-camera GPU culler.
+            if (dot(planes[p].xyz, center) + planes[p].w < -radius * length(planes[p].xyz)) {
                 outside = true;
+                break;
             }
         }
         if (outside) {
@@ -106,14 +115,16 @@ fn cs_shadow_cull(@builtin(global_invocation_id) gid: vec3u) {
         // У каскадов Z-пэд (csm.rs) уже покрывает кастеров над/за сценой;
         // для 90°-граней точечных пирамида near..radius — та же математика.
         let args = args_base + (v * total + slot) * ARGS_STRIDE;
-        let list = list_base + (v * total + slot) * LIST_CAP;
-        // instanceCount аргумента — счётчик компакции: атомарное добавление
-        // даёт и слот в списке, и финальное число инстансов. Страховка от
-        // переполнения капа списка (256 кастеров одного меша-секции в
-        // одном объёме) — лишние отбрасываются, не портя соседний слот.
+        let list = list_base + v * volume_stride + list_start;
+        // Prefix counts were computed conservatively for all non-SG shadow
+        // casters. Volume rejection can only reduce the final count.
         let s = atomicAdd(&shadow_cull[args + 1u], 1u);
-        if (s < LIST_CAP) {
+        if (s < list_end - list_start) {
             atomicStore(&shadow_cull[list + s], i);
+        } else {
+            // Defensive clamp: an unexpected CPU/GPU eligibility mismatch
+            // must not produce an indirect draw reading past the list.
+            atomicMin(&shadow_cull[args + 1u], list_end - list_start);
         }
     }
 }
