@@ -71,6 +71,11 @@ pub struct LayeredAnimator {
     /// Поз-модификаторы (этапы 32a–32b): aim/look/IK/feetlock — пост-пасс
     /// в evaluate.
     pub modifiers: Vec<crate::pose_mod::PoseModifier>,
+    /// Editable, per-character two-bone chains (skeleton-local targets).
+    /// Applied after imported modifiers and before joint-angle limits.
+    pub rig_ik: Vec<crate::pose_mod::AuthoredIkChain>,
+    /// Author-controlled rotation envelopes around rest-local orientations.
+    pub rig_limits: Vec<crate::pose_mod::JointAngleLimit>,
     /// Состояния модификаторов, параллельно `modifiers` (сглаживание —
     /// [`crate::pose_mod::PoseState`]). RefCell — evaluate остаётся `&self`
     /// (extract — чистый снапшот); аниматор живёт в мире на главном потоке.
@@ -119,6 +124,8 @@ impl LayeredAnimator {
             frame_events: Vec::new(),
             frame_curves: Vec::new(),
             modifiers: Vec::new(),
+            rig_ik: Vec::new(),
+            rig_limits: Vec::new(),
             mod_states: std::cell::RefCell::new(Vec::new()),
             last_dt: 0.0,
             root_motion: true,
@@ -1019,31 +1026,35 @@ impl LayeredAnimator {
     /// Пост-пасс поз-модификаторов (32a) поверх слитой позы; общая часть
     /// `evaluate` и `local_pose`.
     pub(crate) fn apply_modifiers(&self, merged: &mut [LocalTransform], skeleton: &Skeleton) {
-        if self.modifiers.is_empty() {
-            return;
-        }
-        let dt = self.last_dt;
-        let mut states = self.mod_states.borrow_mut();
-        for (m, s) in self.modifiers.iter().zip(states.iter_mut()) {
-            m.apply(s, merged, skeleton, dt);
-        }
-        // Кэш стоп для FeetLock (32b): позиция концевых джойнтов ПОСЛЕ
-        // пост-пасса — берётся resolve_target-ом для захвата пина.
-        if self
-            .modifiers
-            .iter()
-            .any(|m| matches!(m, crate::pose_mod::PoseModifier::FeetLock(_)))
-        {
-            let models = skeleton.model_pose(merged);
+        if !self.modifiers.is_empty() {
+            let dt = self.last_dt;
+            let mut states = self.mod_states.borrow_mut();
             for (m, s) in self.modifiers.iter().zip(states.iter_mut()) {
-                if let crate::pose_mod::PoseModifier::FeetLock(fm) = m {
-                    s.end_skel = fm
-                        .chain
-                        .last()
-                        .and_then(|&j| models.get(j as usize))
-                        .map(|mm| mm.w_axis.truncate());
+                m.apply(s, merged, skeleton, dt);
+            }
+            // FeetLock caches the effector position after imported modifiers.
+            if self
+                .modifiers
+                .iter()
+                .any(|m| matches!(m, crate::pose_mod::PoseModifier::FeetLock(_)))
+            {
+                let models = skeleton.model_pose(merged);
+                for (m, s) in self.modifiers.iter().zip(states.iter_mut()) {
+                    if let crate::pose_mod::PoseModifier::FeetLock(fm) = m {
+                        s.end_skel = fm
+                            .chain
+                            .last()
+                            .and_then(|&j| models.get(j as usize))
+                            .map(|mm| mm.w_axis.truncate());
+                    }
                 }
             }
         }
+        crate::pose_mod::apply_authored_ik(merged, skeleton, &self.rig_ik);
+        crate::pose_mod::apply_joint_angle_limits(
+            merged,
+            &skeleton.rest_local,
+            &self.rig_limits,
+        );
     }
 }
