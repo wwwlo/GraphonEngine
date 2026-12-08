@@ -8,7 +8,7 @@ use super::*;
 fn shadow_cull_layout_slots_are_unique() {
     let mesh_count = 3u64;
     let total_slots = 104u64; // Sponza: 103 секции + whole
-    let size_words = shadow_cull_buffer_size(mesh_count, total_slots) / 4;
+    let size_words = shadow_cull_buffer_size(mesh_count, total_slots, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) / 4;
     let mut seen = std::collections::HashSet::new();
     for v in 0..4u64 {
         for slot in 0..total_slots {
@@ -39,7 +39,7 @@ fn shadow_section_bases_preserve_slots_above_initial_capacity() {
     assert_eq!(bases[9], total);
 
     let mesh_count = 9u64;
-    let size = shadow_cull_buffer_size(mesh_count, total as u64);
+    let size = shadow_cull_buffer_size(mesh_count, total as u64, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64);
     for v in 0..MAX_SHADOW_VOLUMES {
         let last_args = shadow_args_bytes(v, total as u64 - 1, mesh_count, total as u64);
         assert!(last_args + CULL_ARGS_STRIDE * 4 <= size);
@@ -56,7 +56,7 @@ fn shadow_section_bases_cross_initial_capacity_without_gaps() {
         assert_eq!(total as u64, count);
         assert_eq!(bases.len(), count as usize + 1);
         assert!(bases.windows(2).all(|w| w[1] == w[0] + 1));
-        let size = shadow_cull_buffer_size(count, total as u64);
+        let size = shadow_cull_buffer_size(count, total as u64, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64);
         let list = shadow_list_bytes(0, count - 1, count, count) as u64;
         assert!(list + SHADOW_LIST_CAP * 4 <= size);
     }
@@ -181,9 +181,9 @@ fn sg_shadow_template_bindings_match_layouts() {
 fn shadow_graph_region_layout() {
     let mesh_count = 7u64;
     let base = cull_shadow_graph_words_base(mesh_count);
-    let size_words = cull_buffer_size(mesh_count) / 4;
+    let size_words = cull_buffer_size(mesh_count, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) / 4;
     for slot in 0..MAX_SHADOW_GRAPH_DRAWS as u64 {
-        let off = cull_shadow_graph_slot_bytes(mesh_count, slot as usize) as u64 / 4;
+        let off = cull_shadow_graph_slot_bytes(mesh_count, slot as usize, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) as u64 / 4;
         assert!(off >= base, "теневой слот {slot} до базы региона");
         assert!(
             off + GRAPH_SLOT_ENTRIES <= size_words,
@@ -193,7 +193,7 @@ fn shadow_graph_region_layout() {
     }
     // Граф-регион не залезает в теневой.
     assert!(
-        cull_graph_words_base(mesh_count) + MAX_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES <= base,
+        cull_graph_words_base(mesh_count, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) + MAX_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES <= base,
         "граф-слоты пересекают теневой регион"
     );
     assert_eq!(
@@ -218,18 +218,18 @@ fn shadow_graph_region_layout() {
 #[test]
 fn shadow_sg_cull_binding_fits_tail_slots() {
     let mesh_count = 7u64;
-    let size = cull_buffer_size(mesh_count);
+    let size = cull_buffer_size(mesh_count, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64);
     assert_eq!(GRAPH_SLOT_BYTES, GRAPH_SLOT_ENTRIES * 4);
     for slot in [0usize, 63, 64, 65, 127] {
-        let offset = cull_shadow_graph_slot_bytes(mesh_count, slot) as u64;
+        let offset = cull_shadow_graph_slot_bytes(mesh_count, slot, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) as u64;
         assert!(
             offset + GRAPH_SLOT_BYTES <= size,
             "слот {slot}: binding за концом буфера"
         );
     }
-    let old_window = crate::snapshot::MAX_INSTANCES as u64 * 4;
-    let offset64 = cull_shadow_graph_slot_bytes(mesh_count, 64) as u64;
-    let offset65 = cull_shadow_graph_slot_bytes(mesh_count, 65) as u64;
+    let old_window = crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64 * 4;
+    let offset64 = cull_shadow_graph_slot_bytes(mesh_count, 64, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) as u64;
+    let offset65 = cull_shadow_graph_slot_bytes(mesh_count, 65, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) as u64;
     // Регион MaterialPass добавил хвост: прежнее 64-КиБ окно и его сосед
     // теперь помещаются, но биндинг по-прежнему не должен выходить за буфер.
     assert!(offset64 + old_window <= size);
