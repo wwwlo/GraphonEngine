@@ -176,7 +176,8 @@ impl EditorSession {
         let Some(idx) = world.cameras.len().checked_sub(1) else {
             return;
         };
-        world.cameras[idx].name = format!("Cinematic Camera {}", self.spawned + 1);
+        self.spawned += 1;
+        world.cameras[idx].name = format!("Cinematic Camera {}", self.spawned);
         if let Some(Command::CameraAdd {
             idx: add_idx,
             node,
