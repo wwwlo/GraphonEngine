@@ -1,0 +1,33 @@
+name: Animation feature validation
+
+on:
+  push:
+    branches:
+      - feature/animator-lifecycle-retargeting-20261208
+
+permissions:
+  contents: read
+
+jobs:
+  animation:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure Rust
+        run: |
+          rustup default stable
+          rustup component add rustfmt
+      - name: Check formatting
+        continue-on-error: true
+        run: cargo fmt --all -- --check
+      - name: Retargeting unit tests
+        run: cargo test --locked -p graphon_render --lib retarget
+      - name: Animator lifecycle tests
+        run: cargo test --locked -p graphon_app --lib animator_lifecycle
+      - name: Animation integration tests
+        run: cargo test --locked -p graphon_app --lib retarget_clips_to_instance
+      - name: Editor layout guard
+        run: cargo test --locked -p graphon_app --lib anim_panel_visible_headless
+      - name: Debug build
+        run: cargo build --locked
