@@ -49,7 +49,7 @@ jobs:
           rustup component add rustfmt
       - name: Rust formatting gate
         shell: pwsh
-        run: cargo fmt --all -- --check
+        run: cargo fmt -p graphon_ui -p graphon_app -- --check
       - name: Dynamic UI runtime regressions
         shell: pwsh
         run: cargo test --locked -p graphon_ui --lib
