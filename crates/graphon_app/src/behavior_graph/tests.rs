@@ -2907,7 +2907,7 @@ fn vehicle_character_test_scene_loads_and_compiles() {
                 .iter()
                 .any(|b| b.path == "behaviors/vehicle_controller.geb")
     );
-    assert!(car.children.len() == 4, "four visual wheels");
+    assert_eq!(car.children.iter().filter(|n| n.mesh.is_some()).count(), 4);
     for tag in [
         "vehicle.wheel.lf",
         "vehicle.wheel.rf",

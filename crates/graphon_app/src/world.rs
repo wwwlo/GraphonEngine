@@ -2969,6 +2969,10 @@ impl crate::behavior_graph::BgHost for World {
         self.bg_set_position(id, pos);
     }
 
+    fn vehicle_camera_chassis_transform(&self, chassis: u64) -> Option<Mat4> {
+        self.play_camera_render_models.get(&chassis).copied()
+    }
+
     fn vehicle_camera_look_at(&mut self, eye: glam::Vec3, at: glam::Vec3) {
         self.play_cam_manual = false;
         self.bg_camera_look_at(eye, at);

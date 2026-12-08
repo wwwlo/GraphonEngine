@@ -1143,6 +1143,22 @@ nodes:
         checker: false
         transmission: 0.0
         ior: 1.5
+  - id: 1001
+    name: 'Камера автомобиля'
+    kind: camera
+    tags: [vehicle.camera]
+    transform:
+      pos: [0.0, 5.714286, 2.0]
+      rot_x: -0.4
+    camera:
+      fov: 65.0
+      near: 0.1
+      far: 180.0
+      fly: false
+      active: false
+    behavior_graph:
+    - uid: 5210613160172998579
+      path: behaviors/vehicle_chase_camera.geb
 - id: 10
   name: Игрок — полоса препятствий
   kind: mesh
@@ -1221,22 +1237,6 @@ nodes:
       path: behaviors/first_person.geb
     - uid: 8530201927465011397
       path: behaviors/fps_camera_polish.geb
-- id: 1001
-  name: 'Камера автомобиля'
-  kind: camera
-  tags: [vehicle.camera]
-  transform:
-    pos: [-10.0, 4.25, 30.5]
-    rot_x: -0.4
-  camera:
-    fov: 65.0
-    near: 0.1
-    far: 180.0
-    fly: false
-    active: false
-  behavior_graph:
-  - uid: 5210613160172998579
-    path: behaviors/vehicle_chase_camera.geb
 - id: 1000
   name: 'Камера общего плана — выбрать в редакторе'
   kind: camera

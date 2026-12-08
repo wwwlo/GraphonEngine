@@ -40,7 +40,7 @@ const PARAMS: &[BgParamSpec] = &[
         BgParamType::F32,
         BgParamDefault::F32(9.0),
     )
-    .with_label("Position damping (1/s)")
+    .with_label("Boom extension and look-ahead damping (1/s)")
     .with_range(0.0, 50.0),
     BgParamSpec::with_default(
         "smooth.rotation",
@@ -123,8 +123,8 @@ const PARAMS: &[BgParamSpec] = &[
 struct ChaseState {
     chassis: u64,
     initialized: bool,
-    position: Vec3,
-    focus: Vec3,
+    arm_distance: f32,
+    aim_offset: Vec3,
     yaw: f32,
     pitch: f32,
     orbit: OrbitState,
@@ -138,11 +138,18 @@ struct OrbitState {
 }
 
 impl OrbitState {
-    fn advance(&mut self, delta: Vec2, dt: f32, hold: f32, return_rate: f32, pitch_limit: f32) {
+    fn advance(
+        &mut self,
+        delta: Vec2,
+        dt: f32,
+        hold: f32,
+        return_rate: f32,
+        pitch_bounds: (f32, f32),
+    ) {
         if delta != Vec2::ZERO {
             self.angles += delta;
             self.angles.x = wrap_angle(self.angles.x);
-            self.angles.y = self.angles.y.clamp(-pitch_limit, pitch_limit);
+            self.angles.y = self.angles.y.clamp(pitch_bounds.0, pitch_bounds.1);
             self.hold_remaining = hold;
         } else {
             let return_dt = (dt - self.hold_remaining).max(0.0);
@@ -197,6 +204,19 @@ fn damping(rate: f32, dt: f32) -> f32 {
 
 fn smooth_angle(from: f32, to: f32, alpha: f32) -> f32 {
     from + wrap_angle(to - from) * alpha
+}
+
+fn orbit_offset(yaw: f32, pitch: f32, distance: f32) -> Vec3 {
+    let (sin, cos) = pitch.sin_cos();
+    Quat::from_rotation_y(yaw) * Vec3::new(0.0, sin, cos) * distance
+}
+
+fn recover_boom(previous: f32, safe: f32, alpha: f32) -> f32 {
+    if safe <= previous {
+        safe
+    } else {
+        previous + (safe - previous) * alpha
+    }
 }
 
 /// A child camera follows only its own car, not another occupied car.
@@ -319,18 +339,21 @@ impl BgNodeDef for VehicleChaseCamera {
             return;
         }
         let dt = cx.frame.dt.clamp(0.0, 0.1);
-        let horizontal_forward = Vec3::new(body.forward.x, 0.0, body.forward.z).normalize_or_zero();
-        let fallback = if horizontal_forward.length_squared() < 1e-6 {
-            Vec3::NEG_Z
+        let rendered = cx
+            .host
+            .vehicle_camera_chassis_transform(chassis)
+            .filter(|m| m.is_finite());
+        let position = rendered.map_or(body.position, |pose| pose.w_axis.truncate());
+        let forward = rendered.map_or(body.forward, |pose| -pose.z_axis.truncate());
+        let heading = if forward.x * forward.x + forward.z * forward.z > 1e-6 {
+            (-forward.x).atan2(-forward.z)
         } else {
-            horizontal_forward
+            0.0
         };
-        let heading = (-fallback.x).atan2(-fallback.z);
         let speed = body.linear_velocity.length();
         let ahead = (body.linear_velocity * param(node, "look_ahead.time", 0.25, 0.0, 1.5))
             .clamp_length_max(param(node, "look_ahead.max", 3.0, 0.0, 12.0));
-        let wanted_focus =
-            body.position + Vec3::Y * param(node, "focus.height", 0.65, -2.0, 5.0) + ahead;
+        let pivot = position + Vec3::Y * param(node, "focus.height", 0.65, -2.0, 5.0);
         let pos_rate = param(node, "smooth.position", 9.0, 0.0, 50.0);
         let rot_rate = param(node, "smooth.rotation", 6.0, 0.0, 50.0);
         let orbit_speed = param(node, "orbit.speed_deg", 110.0, 0.0, 360.0).to_radians();
@@ -342,6 +365,15 @@ impl BgNodeDef for VehicleChaseCamera {
         let arm = param(node, "arm.length", 6.5, 1.0, 20.0);
         let height = param(node, "arm.height", 2.0, 0.0, 8.0);
         let base_pitch = param(node, "arm.pitch_deg", 8.0, -35.0, 65.0).to_radians();
+        // Preserve the authored neutral boom position, then orbit that offset
+        // at a constant radius about the actual chassis pivot.
+        let neutral_boom = Vec2::new(arm * base_pitch.cos(), height + arm * base_pitch.sin());
+        let radius = neutral_boom.length();
+        let neutral_pitch = neutral_boom
+            .y
+            .atan2(neutral_boom.x)
+            .clamp(-pitch_limit, pitch_limit);
+
         let base_fov = param(node, "fov.base", 62.0, 30.0, 110.0);
         let fast_fov = param(node, "fov.fast", 78.0, 30.0, 110.0);
         let fov_speed = param(node, "fov.speed", 30.0, 1.0, 100.0);
@@ -351,43 +383,41 @@ impl BgNodeDef for VehicleChaseCamera {
             *state = ChaseState {
                 initialized: true,
                 chassis,
-                focus: wanted_focus,
-                yaw: heading,
-                pitch: base_pitch,
+                arm_distance: radius,
+                aim_offset: ahead,
+                pitch: neutral_pitch,
                 fov: target_fov,
                 ..ChaseState::default()
             };
-            let forward = Quat::from_rotation_y(state.yaw) * Vec3::NEG_Z;
-            state.position = wanted_focus - forward * (arm * base_pitch.cos())
-                + Vec3::Y * (height + arm * base_pitch.sin());
         }
-        state
-            .orbit
-            .advance(delta, dt, orbit_hold, orbit_return, pitch_limit);
-        state.yaw = smooth_angle(
-            state.yaw,
-            heading + state.orbit.angles.x,
-            damping(rot_rate, dt),
+        state.orbit.advance(
+            delta,
+            dt,
+            orbit_hold,
+            orbit_return,
+            (-pitch_limit - neutral_pitch, pitch_limit - neutral_pitch),
         );
-        state.pitch += ((base_pitch + state.orbit.angles.y).clamp(-pitch_limit, pitch_limit)
-            - state.pitch)
-            * damping(rot_rate, dt);
-        state.focus = state.focus.lerp(wanted_focus, damping(pos_rate, dt));
-        let forward = Quat::from_rotation_y(state.yaw) * Vec3::NEG_Z;
-        let wanted_eye = state.focus - forward * (arm * state.pitch.cos())
-            + Vec3::Y * (height + arm * state.pitch.sin());
-        let candidate = state.position.lerp(wanted_eye, damping(pos_rate, dt));
-        let safe_eye = clipped_eye(
+        let turn_alpha = damping(rot_rate, dt);
+        state.yaw = smooth_angle(state.yaw, state.orbit.angles.x, turn_alpha);
+        let wanted_pitch = (neutral_pitch + state.orbit.angles.y).clamp(-pitch_limit, pitch_limit);
+        state.pitch += (wanted_pitch - state.pitch) * turn_alpha;
+        let offset = orbit_offset(heading + state.yaw, state.pitch, radius);
+        let limit = clipped_eye(
             cx.host,
-            state.focus,
-            candidate,
+            pivot,
+            pivot + offset,
             chassis,
             param(node, "collision.radius", 0.25, 0.0, 0.75),
             param(node, "collision.margin", 0.18, 0.02, 0.8),
         );
-        state.position = safe_eye;
+        let safe_distance = (limit - pivot).length().min(radius);
+        let extend_alpha = damping(pos_rate, dt);
+        state.arm_distance = recover_boom(state.arm_distance, safe_distance, extend_alpha);
+        state.aim_offset = state.aim_offset.lerp(ahead, extend_alpha);
+        let safe_eye = pivot + offset * (state.arm_distance / radius);
         state.fov += (target_fov - state.fov) * damping(rot_rate, dt);
-        cx.host.vehicle_camera_look_at(safe_eye, state.focus);
+        cx.host
+            .vehicle_camera_look_at(safe_eye, pivot + state.aim_offset);
         cx.host.set_camera_fov(cx.self_id, state.fov);
         cx.next();
     }
@@ -400,6 +430,25 @@ pub fn vehicle_camera_defs() -> Vec<Arc<dyn BgNodeDef>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn orbit_preserves_chassis_relative_distance_at_any_angle() {
+        let radius = 7.0;
+        for yaw in [-3.1, -1.6, 0.0, 1.6, 3.1] {
+            for pitch in [-0.95, 0.0, 0.95] {
+                assert!((orbit_offset(yaw, pitch, radius).length() - radius).abs() < 1e-5);
+            }
+        }
+        let heading = 0.8;
+        let turn = 1.4;
+        let attached = orbit_offset(heading + turn, 0.3, radius);
+        assert!(attached.abs_diff_eq(
+            Quat::from_rotation_y(heading) * orbit_offset(turn, 0.3, radius),
+            1e-5
+        ));
+        assert_eq!(recover_boom(6.0, 2.0, 0.2), 2.0);
+        assert!(recover_boom(2.0, 6.0, 0.2) < 6.0);
+    }
+
     #[test]
     fn angle_short_way_across_wrap() {
         let a = smooth_angle(179f32.to_radians(), -179f32.to_radians(), 0.5);
@@ -454,12 +503,12 @@ mod tests {
     #[test]
     fn orbit_holds_then_recenters_and_limits_pitch() {
         let mut orbit = OrbitState::default();
-        orbit.advance(Vec2::new(0.7, 2.0), 0.1, 0.6, 1.0, 0.8);
+        orbit.advance(Vec2::new(0.7, 2.0), 0.1, 0.6, 1.0, (-0.8, 0.8));
         let held = orbit.angles;
         assert_eq!(held.y, 0.8);
-        orbit.advance(Vec2::ZERO, 0.5, 0.6, 1.0, 0.8);
+        orbit.advance(Vec2::ZERO, 0.5, 0.6, 1.0, (-0.8, 0.8));
         assert_eq!(held, orbit.angles);
-        orbit.advance(Vec2::ZERO, 0.2, 0.6, 1.0, 0.8);
+        orbit.advance(Vec2::ZERO, 0.2, 0.6, 1.0, (-0.8, 0.8));
         assert!(orbit.angles.abs_diff_eq(held * (-0.1_f32).exp(), 1e-6));
     }
 

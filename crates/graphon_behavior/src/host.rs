@@ -578,6 +578,11 @@ pub trait BgHost {
         self.camera_look_at(eye, at);
     }
 
+    /// Interpolated chassis transform for the camera's render-frame orbit.
+    fn vehicle_camera_chassis_transform(&self, _chassis: u64) -> Option<glam::Mat4> {
+        None
+    }
+
     /// Вертикальный FOV камеры-сущности в градусах.
     fn camera_fov(&self, _id: u64) -> Option<f32> {
         None

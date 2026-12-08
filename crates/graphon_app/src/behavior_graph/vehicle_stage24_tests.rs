@@ -80,7 +80,7 @@ fn stage23_vehicle_proving_ground_contains_all_drive_zones() {
         .behavior_graph
         .iter()
         .any(|b| b.path == "behaviors/vehicle_possession.geb"));
-    assert_eq!(car.children.len(), 4);
+    assert_eq!(car.children.iter().filter(|n| n.mesh.is_some()).count(), 4);
     let character = scene.nodes.iter().find(|n| n.id == 10).unwrap();
     assert!(character
         .behavior_graph
@@ -90,7 +90,10 @@ fn stage23_vehicle_proving_ground_contains_all_drive_zones() {
         .children
         .iter()
         .any(|child| child.camera.as_ref().is_some_and(|cam| cam.active)));
-    assert!(scene.nodes.iter().any(|n| n.id == 1001));
+    assert!(car
+        .children
+        .iter()
+        .any(|n| n.id == 1001 && n.camera.is_some()));
     assert!(scene.nodes.iter().any(|n| n.id == 1000));
 }
 
@@ -215,6 +218,7 @@ fn vehicle_chase_camera_accepts_mouse_after_possession() {
 
     const CHASE_CAMERA: u64 = 1001;
     assert_eq!(BgHost::active_camera(&world), CHASE_CAMERA);
+    assert_eq!(BgHost::entity_parent(&world, CHASE_CAMERA), Some(VEHICLE));
     let eye = |world: &World| BgHost::camera_pose(world, CHASE_CAMERA).unwrap().0;
     let initial_eye = eye(&world);
     input.state_mut().look = (180.0, -60.0);
@@ -225,8 +229,27 @@ fn vehicle_chase_camera_accepts_mouse_after_possession() {
     let orbited_eye = eye(&world);
     assert!(orbited_eye.is_finite() && orbited_eye.x > initial_eye.x + 0.5);
 
-    for _ in 0..240 {
+    for _ in 0..150 {
         tick(&mut world, &mut input);
     }
-    assert!(eye(&world).distance(initial_eye) < orbited_eye.distance(initial_eye) * 0.4);
+    let held_eye = eye(&world);
+    assert!(held_eye.distance(orbited_eye) < 0.3);
+    let initial_car = BgHost::physics_body_state(&world, VEHICLE)
+        .unwrap()
+        .position;
+    let delta = Vec3::new(0.0, 5.0, 0.0);
+    assert!(BgHost::teleport(
+        &mut world,
+        VEHICLE,
+        initial_car + delta,
+        true
+    ));
+    for _ in 0..3 {
+        tick(&mut world, &mut input);
+    }
+    let car_delta = BgHost::physics_body_state(&world, VEHICLE)
+        .unwrap()
+        .position
+        - initial_car;
+    assert!((eye(&world) - held_eye).abs_diff_eq(car_delta, 0.4));
 }
