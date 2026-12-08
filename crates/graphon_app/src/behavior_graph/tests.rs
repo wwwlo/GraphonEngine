@@ -2901,8 +2901,8 @@ fn vehicle_character_test_scene_loads_and_compiles() {
         .expect("vehicle controller node");
     assert_eq!(
         vehicle_node.params.len(),
-        73,
-        "40 wheel, 10 tire/assist, 5 steering and 18 powertrain parameters must persist"
+        83,
+        "legacy 73 parameters plus ten stage 13/14 aero, mass and anti-roll settings"
     );
     for key in [
         "tire.friction",
@@ -2938,6 +2938,16 @@ fn vehicle_character_test_scene_loads_and_compiles() {
         "gearbox.downshift_rpm",
         "gearbox.shift_duration",
         "gearbox.direction_change_speed",
+        "aero.air_density",
+        "aero.drag_coefficient",
+        "aero.frontal_area",
+        "aero.downforce_coefficient",
+        "aero.downforce_area",
+        "aero.center_local",
+        "chassis.center_of_mass_offset",
+        "chassis.inertia_scale",
+        "suspension.front_anti_roll_rate",
+        "suspension.rear_anti_roll_rate",
     ] {
         assert!(vehicle_node.params.contains_key(key), "missing {key}");
     }
