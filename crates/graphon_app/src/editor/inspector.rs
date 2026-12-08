@@ -30,6 +30,8 @@ pub(crate) fn inspect_group(
     // остаётся без секции (UI навешивается объектом или DnD из браузера).
     let mut canvas = before.canvas.clone();
     let mut dirty_canvas = false;
+    let mut spline = before.spline.clone();
+    let mut dirty_spline = false;
 
     // Сущность префаб-инстанса: бейдж + revert (тот же механизм, что у
     // объектов — слоты обобщены).
@@ -57,7 +59,9 @@ pub(crate) fn inspect_group(
     dirty_name |= name_edit_ui(ui, &mut name_edit);
     type_id_rows_ui(
         ui,
-        if before.canvas.is_some() {
+        if before.spline.is_some() {
+            "Сплайн"
+        } else if before.canvas.is_some() {
             "Канвас"
         } else {
             type_label_of(EntitySlot::Group(gi))
@@ -85,9 +89,14 @@ pub(crate) fn inspect_group(
         let guis = gui_assets_of(world);
         canvas_section_ui(ui, &guis, &mut canvas, &mut dirty_canvas);
     }
+    if let Some(component) = spline.as_mut() {
+        section_ui(ui, "grp_spline", "Сплайн", |ui| {
+            dirty_spline |= spline_component_ui(ui, component, before.transform);
+        });
+    }
     dirty_tags = tags_edit_section(ui, world, &mut tags);
 
-    if !dirty_name && !dirty_transform && !dirty_tags && !dirty_canvas {
+    if !dirty_name && !dirty_transform && !dirty_tags && !dirty_canvas && !dirty_spline {
         return;
     }
     let mut after = before.clone();
@@ -99,6 +108,9 @@ pub(crate) fn inspect_group(
     }
     if dirty_canvas {
         after.canvas = canvas;
+    }
+    if dirty_spline {
+        after.spline = spline;
     }
     if dirty_transform {
         let rot_rad = vec3(
@@ -138,6 +150,7 @@ mod inspect_world;
 mod object;
 mod object_material;
 mod script_section;
+mod spline;
 #[cfg(test)]
 mod tests;
 mod vehicle;
@@ -149,6 +162,7 @@ pub(crate) use inspect_world::*;
 pub(crate) use object::*;
 pub(crate) use object_material::*;
 pub(crate) use script_section::*;
+pub(crate) use spline::*;
 pub(crate) use vehicle::*;
 pub(crate) use widgets::*;
 
