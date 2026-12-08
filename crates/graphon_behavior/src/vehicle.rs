@@ -326,29 +326,292 @@ pub struct VehicleWheelDynamics {
     pub last_radii: [f32; WHEEL_COUNT],
     /// Filtered steering command, shared across wheel toe geometry.
     pub steer_input: f32,
+    pub engine_rpm: f32,
+    pub throttle_applied: f32,
+    pub gear: TransmissionGear,
+    pub selector: GearSelector,
+    pub shift_remaining: f32,
+}
+
+/// Gear state actually engaged by the automatic gearbox.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TransmissionGear {
+    Reverse,
+    Neutral,
+    #[default]
+    Forward1,
+    Forward2,
+    Forward3,
+    Forward4,
+    Forward5,
+}
+
+impl TransmissionGear {
+    pub fn display_index(self) -> i32 {
+        match self {
+            Self::Reverse => -1,
+            Self::Neutral => 0,
+            Self::Forward1 => 1,
+            Self::Forward2 => 2,
+            Self::Forward3 => 3,
+            Self::Forward4 => 4,
+            Self::Forward5 => 5,
+        }
+    }
+
+    fn from_forward(index: usize) -> Self {
+        match index {
+            1 => Self::Forward1,
+            2 => Self::Forward2,
+            3 => Self::Forward3,
+            4 => Self::Forward4,
+            _ => Self::Forward5,
+        }
+    }
+}
+
+/// Gear request. Automatic infers R from negative gas only near a stop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GearSelector {
+    #[default]
+    Automatic,
+    Drive,
+    Neutral,
+    Reverse,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Drivetrain {
-    pub max_drive_force: f32,
+    /// Engine torque at the peak of its three-segment torque curve (N*m).
+    pub peak_torque_nm: f32,
+    pub idle_rpm: f32,
+    pub peak_torque_rpm: f32,
+    pub redline_rpm: f32,
+    /// Five forward ratios, ordered from low to high vehicle speed.
+    pub forward_ratios: [f32; 5],
+    /// Positive absolute reverse gear ratio; sign is applied by the gearbox.
+    pub reverse_ratio: f32,
+    pub final_drive: f32,
+    pub efficiency: f32,
+    pub throttle_response: f32,
+    /// Engine RPM moves toward clutch/wheel synchronization at this rate.
+    pub clutch_response: f32,
+    pub upshift_rpm: f32,
+    pub downshift_rpm: f32,
+    pub shift_duration: f32,
+    /// Max vehicle speed for engaging the opposite direction (m/s).
+    pub direction_change_speed: f32,
 }
 
 impl Default for Drivetrain {
     fn default() -> Self {
         Self {
-            // Matches the old test controller's total engine force, but the
-            // force is now split between grounded wheel contact patches.
-            max_drive_force: 450.0,
+            // Small 25 kg test chassis; torque, gearing and grip—not a force
+            // constant—define the acceleration and terminal speed.
+            peak_torque_nm: 22.0,
+            idle_rpm: 850.0,
+            peak_torque_rpm: 3500.0,
+            redline_rpm: 6600.0,
+            forward_ratios: [3.3, 2.2, 1.52, 1.12, 0.84],
+            reverse_ratio: 3.15,
+            final_drive: 3.7,
+            efficiency: 0.86,
+            throttle_response: 6.0,
+            clutch_response: 14.0,
+            upshift_rpm: 5300.0,
+            downshift_rpm: 2000.0,
+            shift_duration: 0.30,
+            direction_change_speed: 0.75,
         }
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct EngineStep {
+    wheel_torque: f32,
+    engine_torque: f32,
+    gear_ratio: f32,
+    throttle: f32,
+    brake_override: f32,
+}
+
 impl Drivetrain {
-    fn force_per_grounded_wheel(self, throttle: f32, grounded_wheels: usize) -> f32 {
-        if grounded_wheels == 0 {
+    fn ratio(self, gear: TransmissionGear) -> f32 {
+        let gear_ratio = match gear {
+            TransmissionGear::Reverse => -self.reverse_ratio,
+            TransmissionGear::Neutral => 0.0,
+            TransmissionGear::Forward1 => self.forward_ratios[0],
+            TransmissionGear::Forward2 => self.forward_ratios[1],
+            TransmissionGear::Forward3 => self.forward_ratios[2],
+            TransmissionGear::Forward4 => self.forward_ratios[3],
+            TransmissionGear::Forward5 => self.forward_ratios[4],
+        };
+        gear_ratio * self.final_drive.max(0.0)
+    }
+
+    /// Three-segment piecewise linear torque curve: usable idle torque,
+    /// high midrange torque, then a soft falloff and a hard redline cut.
+    fn torque_at_rpm(self, rpm: f32) -> f32 {
+        if !rpm.is_finite() || rpm >= self.redline_rpm {
+            return 0.0;
+        }
+        let idle = self.idle_rpm.max(100.0);
+        let peak = self.peak_torque_rpm.clamp(idle + 1.0, self.redline_rpm - 1.0);
+        let normalized = if rpm <= peak {
+            let t = ((rpm - idle) / (peak - idle)).clamp(0.0, 1.0);
+            0.68 + 0.32 * t
+        } else {
+            let t = ((rpm - peak) / (self.redline_rpm - peak)).clamp(0.0, 1.0);
+            1.0 - 0.75 * t
+        };
+        normalized * self.peak_torque_nm.max(0.0)
+    }
+
+    fn step(
+        self,
+        wheel_configs: &[WheelConfig; WHEEL_COUNT],
+        dynamics: &mut VehicleWheelDynamics,
+        input: VehicleInput,
+        forward_speed: f32,
+        dt: f32,
+    ) -> EngineStep {
+        let stop_speed = self.direction_change_speed.max(0.05);
+        let desired = match dynamics.selector {
+            GearSelector::Neutral => TransmissionGear::Neutral,
+            GearSelector::Drive => TransmissionGear::Forward1,
+            GearSelector::Reverse => TransmissionGear::Reverse,
+            GearSelector::Automatic if input.throttle < -0.01 => TransmissionGear::Reverse,
+            GearSelector::Automatic => TransmissionGear::Forward1,
+        };
+        let direction_change = matches!(
+            (dynamics.gear, desired),
+            (TransmissionGear::Reverse, TransmissionGear::Forward1)
+                | (TransmissionGear::Forward1, TransmissionGear::Reverse)
+                | (TransmissionGear::Forward2, TransmissionGear::Reverse)
+                | (TransmissionGear::Forward3, TransmissionGear::Reverse)
+                | (TransmissionGear::Forward4, TransmissionGear::Reverse)
+                | (TransmissionGear::Forward5, TransmissionGear::Reverse)
+        );
+        let can_change_direction = forward_speed.abs() <= stop_speed;
+        let mut brake_override = 0.0;
+        if direction_change && !can_change_direction {
+            // Do not instantaneously slam the drivetrain into R at speed:
+            // negative throttle requests braking until a near-stop.
+            brake_override = if desired == TransmissionGear::Reverse {
+                (-input.throttle).max(0.0)
+            } else {
+                input.throttle.max(0.0)
+            };
+        } else {
+            match desired {
+                TransmissionGear::Neutral | TransmissionGear::Reverse
+                    if dynamics.gear != desired =>
+                {
+                    dynamics.gear = desired;
+                    dynamics.shift_remaining = self.shift_duration.max(0.0);
+                }
+                TransmissionGear::Forward1
+                    if matches!(dynamics.gear, TransmissionGear::Neutral | TransmissionGear::Reverse) =>
+                {
+                    dynamics.gear = TransmissionGear::Forward1;
+                    dynamics.shift_remaining = self.shift_duration.max(0.0);
+                }
+                _ => {}
+            }
+        }
+
+        let throttle_target = match dynamics.gear {
+            TransmissionGear::Reverse => (-input.throttle).max(0.0),
+            TransmissionGear::Neutral => input.throttle.abs(),
+            _ => input.throttle.max(0.0),
+        };
+        // At the instant of reversing input against current gear, cut engine
+        // torque until it is safe to change direction.
+        let throttle_target = if direction_change && !can_change_direction {
             0.0
         } else {
-            throttle * self.max_drive_force.max(0.0) / grounded_wheels as f32
+            throttle_target
+        };
+        let blend = 1.0 - (-self.throttle_response.max(0.1) * dt).exp();
+        dynamics.throttle_applied +=
+            (throttle_target - dynamics.throttle_applied) * blend.clamp(0.0, 1.0);
+        dynamics.shift_remaining = (dynamics.shift_remaining - dt).max(0.0);
+
+        let driven = wheel_configs
+            .iter()
+            .enumerate()
+            .filter(|(_, config)| config.valid() && config.driven)
+            .collect::<Vec<_>>();
+        let count = driven.len();
+        let mean_wheel_rpm = if count == 0 {
+            0.0
+        } else {
+            driven
+                .iter()
+                .map(|(i, _)| dynamics.angular_speeds[*i].abs())
+                .sum::<f32>()
+                * (60.0 / std::f32::consts::TAU)
+                / count as f32
+        };
+
+        // A low-speed clutch slips to keep idle RPM; otherwise engine RPM
+        // is coupled to driven-wheel RPM through the engaged gear/final drive.
+        let ratio = self.ratio(dynamics.gear);
+        let free_rev = self.idle_rpm
+            + dynamics.throttle_applied * (self.redline_rpm - self.idle_rpm) * 0.68;
+        let rpm_target = if ratio == 0.0 || dynamics.shift_remaining > 0.0 {
+            free_rev
+        } else {
+            (mean_wheel_rpm * ratio.abs())
+                .max(self.idle_rpm + 300.0 * dynamics.throttle_applied)
+        };
+        if dynamics.engine_rpm <= 0.0 || !dynamics.engine_rpm.is_finite() {
+            dynamics.engine_rpm = self.idle_rpm;
+        }
+        let response = if ratio == 0.0 {
+            self.throttle_response
+        } else {
+            self.clutch_response
+        };
+        dynamics.engine_rpm +=
+            (rpm_target - dynamics.engine_rpm) * (1.0 - (-response.max(0.1) * dt).exp());
+        dynamics.engine_rpm = dynamics.engine_rpm.clamp(self.idle_rpm, self.redline_rpm + 300.0);
+
+        // Separate thresholds and the shift timer give true RPM hysteresis,
+        // preventing a gear from flipping on successive FixedPre ticks.
+        if dynamics.shift_remaining <= 0.0
+            && matches!(dynamics.gear, TransmissionGear::Forward1
+                | TransmissionGear::Forward2 | TransmissionGear::Forward3
+                | TransmissionGear::Forward4 | TransmissionGear::Forward5)
+        {
+            let index = dynamics.gear.display_index() as usize;
+            if dynamics.engine_rpm >= self.upshift_rpm && index < 5 {
+                dynamics.gear = TransmissionGear::from_forward(index + 1);
+                dynamics.shift_remaining = self.shift_duration.max(dt);
+            } else if dynamics.engine_rpm <= self.downshift_rpm && index > 1 {
+                dynamics.gear = TransmissionGear::from_forward(index - 1);
+                dynamics.shift_remaining = self.shift_duration.max(dt);
+            }
+        }
+
+        let rpm = dynamics.engine_rpm;
+        let engine_torque = self.torque_at_rpm(rpm) * dynamics.throttle_applied;
+        let gear_ratio = self.ratio(dynamics.gear);
+        let wheel_torque = if count == 0
+            || dynamics.shift_remaining > 0.0
+            || brake_override > 0.0
+        {
+            0.0
+        } else {
+            engine_torque * gear_ratio * self.efficiency.clamp(0.0, 1.0)
+                / count as f32
+        };
+        EngineStep {
+            wheel_torque,
+            engine_torque,
+            gear_ratio,
+            throttle: dynamics.throttle_applied,
+            brake_override,
         }
     }
 }
