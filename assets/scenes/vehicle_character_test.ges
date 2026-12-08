@@ -1198,6 +1198,7 @@ nodes:
   - id: 11
     name: Глаза FPS
     kind: camera
+    tags: [player.camera]
     transform:
       pos:
       - 0.0
@@ -1219,6 +1220,7 @@ nodes:
 - id: 1001
   name: 'Камера автомобиля'
   kind: camera
+  tags: [vehicle.camera]
   transform:
     pos: [-10.0, 4.25, 30.5]
     rot_x: -0.4

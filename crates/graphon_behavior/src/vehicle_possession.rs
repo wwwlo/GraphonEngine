@@ -63,8 +63,11 @@ fn camera_for(host: &dyn BgHost, owner: u64, tag: &str) -> Option<u64> {
     cameras.iter().copied()
         .find(|&id| host.entity_parent(id) == Some(owner) && host.camera_pose(id).is_some())
         .or_else(|| {
-            (cameras.len() == 1 && host.camera_pose(cameras[0]).is_some())
-                .then_some(cameras[0])
+            if cameras.len() == 1 && host.camera_pose(cameras[0]).is_some() {
+                Some(cameras[0])
+            } else {
+                None
+            }
         })
 }
 

@@ -14,8 +14,8 @@ nodes:
     params: {"tag":"vehicle.occupied"}
   - id: 4
     pos: [960.0, 0.0]
-    kind: constant-entity
-    params: {"value":40}
+    kind: find-by-tag
+    params: {"tag":"vehicle.occupied"}
   - id: 5
     pos: [1200.0, 0.0]
     kind: physics-body-state

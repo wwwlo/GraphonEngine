@@ -1,4 +1,5 @@
 version: 1
+# One set of named actions/axes for digital keyboard and analog gamepad.
 actions:
 - name: jump
   bindings: [Space]
@@ -7,9 +8,15 @@ actions:
 - name: crouch
   bindings: [ControlLeft, ControlRight]
 - name: interact
-  bindings: [KeyE]
+  bindings: [KeyE, PadWest]
 - name: vehicle_exit
-  bindings: [KeyF]
+  bindings: [KeyF, PadEast]
+- name: vehicle_handbrake
+  bindings: [Space, PadSouth]
+- name: vehicle_shift_up
+  bindings: [KeyR, PadRightTrigger]
+- name: vehicle_shift_down
+  bindings: [KeyQ, PadLeftTrigger]
 - name: fire
   bindings: [MouseLeft]
 - name: reload
@@ -27,11 +34,11 @@ axes:
   positive: [Space]
   negative: [ControlLeft, ControlRight]
 - name: vehicle_throttle
-  positive: [ArrowUp]
-  negative: [ArrowDown]
-- name: vehicle_steer
-  positive: [ArrowRight]
-  negative: [ArrowLeft]
-- name: vehicle_brake
-  positive: [Space]
+  positive: [KeyW, ArrowUp, PadAxisRightZ]
   negative: []
+- name: vehicle_brake
+  positive: [KeyS, ArrowDown, PadAxisLeftZ]
+  negative: []
+- name: vehicle_steer
+  positive: [KeyD, ArrowRight, PadAxisLeftStickX]
+  negative: [KeyA, ArrowLeft, PadAxisLeftStickX]

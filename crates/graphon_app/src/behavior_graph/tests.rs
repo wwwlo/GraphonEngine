@@ -2879,6 +2879,19 @@ fn vehicle_character_test_scene_loads_and_compiles() {
     assert!(map.axis("move_forward").is_some());
     assert!(map.action("jump").is_some());
     assert!(map.action("vehicle_exit").is_some());
+    for name in ["vehicle_handbrake", "vehicle_shift_up", "vehicle_shift_down"] {
+        assert!(map.action(name).is_some(), "missing action {name}");
+    }
+    let mut manager = crate::input_map::InputManager::new(map);
+    manager.set_pad_axis(gilrs::Axis::RightZ, 0.7);
+    manager.set_pad_axis(gilrs::Axis::LeftZ, 0.45);
+    manager.set_pad_axis(gilrs::Axis::LeftStickX, -0.65);
+    assert!((manager.state().axis("vehicle_throttle") - 0.7).abs() < 1e-4);
+    assert!((manager.state().axis("vehicle_brake") - 0.45).abs() < 1e-4);
+    assert!((manager.state().axis("vehicle_steer") + 0.65).abs() < 1e-4);
+    manager.set_key(winit::keyboard::KeyCode::KeyD, true);
+    assert_eq!(manager.state().axis("vehicle_steer"), 0.35);
+    manager.set_key(winit::keyboard::KeyCode::KeyD, false);
     for path in ["vehicle_possession.geb", "vehicle_chase_camera.geb"] {
         let source = std::fs::read_to_string(assets.join("behaviors").join(path)).unwrap();
         let graph = BehaviorGraph::from_geb_str(&source).unwrap();
@@ -2901,8 +2914,8 @@ fn vehicle_character_test_scene_loads_and_compiles() {
         .expect("vehicle controller node");
     assert_eq!(
         vehicle_node.params.len(),
-        83,
-        "legacy 73 parameters plus ten stage 13/14 aero, mass and anti-roll settings"
+        87,
+        "legacy 83 parameters plus four stage 17 input shaping settings"
     );
     for key in [
         "tire.friction",
@@ -2948,6 +2961,10 @@ fn vehicle_character_test_scene_loads_and_compiles() {
         "chassis.inertia_scale",
         "suspension.front_anti_roll_rate",
         "suspension.rear_anti_roll_rate",
+        "input.use_actions",
+        "input.deadzone",
+        "input.response_curve",
+        "input.smoothing",
     ] {
         assert!(vehicle_node.params.contains_key(key), "missing {key}");
     }

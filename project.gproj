@@ -11,6 +11,8 @@ tags:
 - player
 - vehicle
 - vehicle.occupied
+- vehicle.camera
+- player.camera
 - player.combat
 - viewmodel
 - target
