@@ -268,6 +268,22 @@ impl UiRuntime {
         errors
     }
 
+    fn wants_binding_input(&self, element: &str) -> bool {
+        self.bindings.iter().any(|binding| {
+            binding.element == element
+                && binding.spec.mode == crate::UiBindingMode::TwoWay
+                && binding.spec.trigger == crate::UiBindingTrigger::PropertyChanged
+        })
+    }
+
+    fn wants_binding_blur(&self, element: &str) -> bool {
+        self.bindings.iter().any(|binding| {
+            binding.element == element
+                && binding.spec.mode == crate::UiBindingMode::TwoWay
+                && binding.spec.trigger == crate::UiBindingTrigger::OnFocusLost
+        })
+    }
+
     /// Reassert the authoritative model after a failed reverse write.
     pub fn restore_binding_event(&mut self, path: &str) -> Vec<String> {
         for binding in &mut self.bindings {
@@ -627,12 +643,14 @@ impl UiRuntime {
                 value: Some(value.clone()),
                 index: None,
             });
-            self.events.push(UiEvent {
-                kind: UiEventKind::FocusLost,
-                path: el.name.clone(),
-                value: Some(value),
-                index: None,
-            });
+            if self.wants_binding_blur(&el.name) {
+                self.events.push(UiEvent {
+                    kind: UiEventKind::FocusLost,
+                    path: el.name.clone(),
+                    value: Some(value),
+                    index: None,
+                });
+            }
         }
         self.dirty = true;
     }
@@ -885,12 +903,14 @@ impl UiRuntime {
             let caret = e.caret.min(t.value.len());
             t.value.insert_str(caret, &clean);
             e.caret = caret + clean.len();
-            self.events.push(UiEvent {
-                kind: UiEventKind::Input,
-                path: el.name.clone(),
-                value: Some(t.value.clone()),
-                index: None,
-            });
+            if self.wants_binding_input(&el.name) {
+                self.events.push(UiEvent {
+                    kind: UiEventKind::Input,
+                    path: el.name.clone(),
+                    value: Some(t.value.clone()),
+                    index: None,
+                });
+            }
         }
         self.dirty = true;
         true
@@ -947,7 +967,10 @@ impl UiRuntime {
         }
         let after = slider_value_string(&self.doc.elements[i])
             .or_else(|| scrollbar_value_string(&self.doc.elements[i]));
-        if after.is_some() && after != before {
+        if after.is_some()
+            && after != before
+            && self.wants_binding_input(&self.doc.elements[i].name)
+        {
             self.events.push(UiEvent {
                 kind: UiEventKind::Input,
                 path: self.doc.elements[i].name.clone(),
@@ -1247,14 +1270,16 @@ impl UiRuntime {
         let edit_idx = e.idx;
         self.edit = Some(e);
         if changed {
-            self.events.push(UiEvent {
-                kind: UiEventKind::Input,
-                path: self.doc.elements[edit_idx].name.clone(),
-                value: self.doc.elements[edit_idx].components.iter().find_map(|c| {
-                    if let Component::TextInput(t) = c { Some(t.value.clone()) } else { None }
-                }),
-                index: None,
-            });
+            if self.wants_binding_input(&self.doc.elements[edit_idx].name) {
+                self.events.push(UiEvent {
+                    kind: UiEventKind::Input,
+                    path: self.doc.elements[edit_idx].name.clone(),
+                    value: self.doc.elements[edit_idx].components.iter().find_map(|c| {
+                        if let Component::TextInput(t) = c { Some(t.value.clone()) } else { None }
+                    }),
+                    index: None,
+                });
+            }
             self.dirty = true;
         }
         true
