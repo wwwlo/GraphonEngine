@@ -761,10 +761,22 @@ impl PanelState {
 
     /// Пересобрать transient runtime из текущего авторского документа.
     fn refresh_preview_runtime(&mut self) {
-        let Some(doc) = self.runtime.as_ref().map(|rt| rt.doc().clone()) else {
+        let Some(mut doc) = self.runtime.as_ref().map(|rt| rt.doc().clone()) else {
             self.preview_runtime = None;
             return;
         };
+        // Match World::rebuild_ui: recursively expand referenced GUI fragments
+        // before indexing styles. This includes nested Style components whose
+        // stylesheet is absent from the outer authored .gui.
+        let mut fragments = std::collections::HashMap::new();
+        doc.expand_fragments(&mut |rel| {
+            fragments.entry(rel.to_string()).or_insert_with(|| {
+                let text = std::fs::read_to_string(crate::world::ui::on_disk(rel))
+                    .map_err(|e| format!("{rel}: {e}"))?;
+                serde_yaml_ng::from_str::<graphon_ui::UiDocument>(&text)
+                    .map_err(|e| format!("{rel}: {e}"))
+            }).clone()
+        });
         // Retain a style session on the transient Preview runtime. A theme
         // switch changes only visual fields, preserving input, focus and UI
         // animation state without touching the authoring .gui / Undo.
