@@ -202,10 +202,10 @@ pub fn resolve_ui_styles(
 
             // Defaults are retained. The static cascade is variant -> ordered
             // classes -> local overrides; dynamic runtime state remains last.
-            let mut merged = BTreeMap::<String, UiStyleExpression>::new();
+            let mut cascade = Vec::<(String, UiStyleExpression)>::new();
             for (component, variant) in &binding.variants {
                 match sheet.variants.get(component).and_then(|v| v.get(variant)) {
-                    Some(rule) => merged.extend(rule.0.clone()),
+                    Some(rule) => cascade.extend(rule.0.iter().map(|(key, value)| (key.clone(), value.clone()))),
                     None => issues.push(UiStyleIssue {
                         element: element.name.clone(),
                         message: format!("unknown variant {component}/{variant}"),
@@ -214,15 +214,15 @@ pub fn resolve_ui_styles(
             }
             for class in &binding.classes {
                 match sheet.classes.get(class) {
-                    Some(rule) => merged.extend(rule.0.clone()),
+                    Some(rule) => cascade.extend(rule.0.iter().map(|(key, value)| (key.clone(), value.clone()))),
                     None => issues.push(UiStyleIssue {
                         element: element.name.clone(),
                         message: format!("unknown style class {class}"),
                     }),
                 }
             }
-            merged.extend(binding.overrides);
-            for (property, expr) in merged {
+            cascade.extend(binding.overrides);
+            for (property, expr) in cascade {
                 let value = match expr {
                     UiStyleExpression::Literal(value) => Ok(value),
                     UiStyleExpression::Token { token } => sheet.token_value(&token),
