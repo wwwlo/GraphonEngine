@@ -379,12 +379,23 @@ fn morph_ui(
             });
         }
         if let Some(draft) = session.anim_editor.morph_draft.as_mut() {
+            let mut changed = reset;
             egui::ScrollArea::vertical().id_salt(("morph_edit", obj))
                 .max_height(180.0).show(ui, |ui| {
                     for (name, weight) in names.iter().zip(&mut draft.weights) {
-                        ui.add(egui::Slider::new(weight, 0.0..=1.0).text(name));
+                        changed |= ui.add(
+                            egui::Slider::new(weight, 0.0..=1.0).text(name)
+                        ).changed();
                     }
                 });
+            // A non-destructive viewport preview: clip keys change only
+            // when the user explicitly chooses "Record morph key".
+            if changed && !world.playing {
+                if let Some(actor) = world.instances.get_mut(obj) {
+                    actor.instance.morph_weights = draft.weights.clone();
+                    world.touch();
+                }
+            }
         }
         if ui.button("Записать морф-ключ").clicked() {
             if let Some(weights) = session.anim_editor.morph_draft.as_ref().map(|d| d.weights.clone()) {
