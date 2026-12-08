@@ -244,7 +244,7 @@ impl ContactShadows {
         );
         let excluded_casters = device.create_buffer(&BufferDescriptor {
             label: Some("contact shadow excluded casters"),
-            size: ((MAX_INSTANCES + 1) * 4) as u64,
+            size: (INITIAL_INSTANCE_CAPACITY as u64 + 1) * 4,
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -397,6 +397,23 @@ impl ContactShadows {
         &self.params
     }
 
+    /// Non-caster hash table grows with the scene, without truncating entries.
+    pub(crate) fn ensure_excluded_capacity(&mut self, device: &Device, count: u64) {
+        let bytes = (count + 1) * 4;
+        if bytes <= self.excluded_casters.size() {
+            return;
+        }
+        self.excluded_casters = device.create_buffer(&BufferDescriptor {
+            label: Some("contact shadow excluded casters"),
+            size: bytes,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // The old trace bind group references the previous buffer.
+        self.targets = None;
+        self.filter.invalidate();
+    }
+
     pub(crate) fn excluded_casters(&self) -> &Buffer {
         &self.excluded_casters
     }
@@ -408,7 +425,7 @@ impl ContactShadows {
             return vec![0];
         }
         let mut flags = std::collections::BTreeMap::new();
-        for inst in snapshot.instances.iter().take(MAX_INSTANCES) {
+        for inst in &snapshot.instances {
             let hash = crate::stage::object_id_hash(inst.object_id);
             flags
                 .entry(hash)
