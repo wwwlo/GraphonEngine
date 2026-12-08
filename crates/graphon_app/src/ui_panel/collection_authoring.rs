@@ -229,6 +229,7 @@ impl CollectionAuthoringState {
         let template = self.template.as_ref().ok_or("Нет открытого шаблона")?;
         template.validate()?;
         validate_target_properties(template, sample_item(&self.sample_yaml).as_ref())?;
+        validate_dependencies(&self.path, template)?;
         let source = serde_yaml_ng::to_string(template).map_err(|e| e.to_string())?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -258,6 +259,18 @@ pub(super) fn sample_items(text: &str) -> Result<Vec<UiVmValue>, String> {
 
 fn sample_item(yaml: &str) -> Option<UiVmValue> {
     sample_items(yaml).ok().and_then(|items| items.into_iter().next())
+}
+
+fn validate_dependencies(rel: &str, template: &UiItemTemplate) -> Result<(), String> {
+    let mut library = graphon_ui::UiItemTemplateLibrary::default();
+    let mut visiting = std::collections::HashSet::from([rel.to_string()]);
+    for nested in &template.nested {
+        asset_path(&nested.template)?;
+        crate::world::ui::load_item_template_asset(
+            &nested.template, &mut library, &mut visiting, "",
+        ).map_err(|error| format!("Вложенный шаблон '{}': {error}", nested.template))?;
+    }
+    Ok(())
 }
 
 fn validate_target_properties(
@@ -1160,4 +1173,5 @@ mod tests {
             }
             output.textures_delta.clear();
         }
-    }}
+    }
+}
