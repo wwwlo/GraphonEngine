@@ -2924,12 +2924,18 @@ pub(crate) fn is_default_ui_lang(v: &str) -> bool {
 /// `path` — «элемент.компонент.поле» внутри документа канваса (префикс
 /// `#<id>/` ставит синхронизатор). Значение читается каждый кадр после
 /// тиков графов; тип BgValue конвертируется в UiValue по типу.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct CanvasBinding {
     /// Имя переменной графа сущности-носителя («hp», «score»…).
     pub var: String,
     /// Путь свойства («bar.progress_bar.value», «title.text.value»…).
     pub path: String,
+    /// Legacy files remain one-way without an explicit mode.
+    #[serde(default, skip_serializing_if = "graphon_ui::UiBindingMode::is_one_way")]
+    pub mode: graphon_ui::UiBindingMode,
+    /// The point at which interactive input writes back to the Behavior variable.
+    #[serde(default, skip_serializing_if = "graphon_ui::UiBindingTrigger::is_on_commit")]
+    pub update_trigger: graphon_ui::UiBindingTrigger,
 }
 
 /// Игровой UI канваса — авторская модель (Этап 3/4): rel-путь .gui +
