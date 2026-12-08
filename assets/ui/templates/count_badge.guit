@@ -1,0 +1,9 @@
+name: count_badge
+elements:
+  - name: badge
+    transform:
+      offsets: [150, 0, 192, 30]
+    components:
+      - text: {value: "0"}
+bindings:
+  - {path: badge.text.value, source: item.count}
