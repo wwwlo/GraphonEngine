@@ -1960,47 +1960,19 @@ impl Renderer {
             resources::shadow_mesh_slots(asset.surface_count())
         });
         let (section_base, total_slots) = resources::shadow_section_bases(mesh_slots);
-        // Shadow-caster eligibility must mirror cs_shadow_cull exactly:
-        // base pass, shadow flag, non-SG, and a valid mesh/section slot.
-        // Count ONCE for all CSM cascades and point-light faces; each volume
-        // is only a subset, so no slot can overflow its reserved prefix.
-        let mut slot_counts = vec![0u32; total_slots as usize];
-        for inst in snapshot.instances.iter().take(self.resources.instance_capacity as usize) {
-            if !inst.cast_shadows || !inst.material.base_pass || inst.material.shader != 0 {
-                continue;
-            }
-            let mesh = inst.mesh.0 as usize;
-            if mesh >= mesh_count {
-                continue;
-            }
-            let base = section_base[mesh];
-            let local = inst.section.min(section_base[mesh + 1] - base - 1);
-            let slot = (base + local) as usize;
-            slot_counts[slot] = slot_counts[slot]
-                .checked_add(1)
-                .expect("shadow caster slot count exceeds u32");
-        }
+        // One CPU traversal computes the full eligible population for
+        // every shadow mesh/section slot. See the pure helper regression tests.
+        let slot_counts = resources::shadow_caster_counts(
+            &snapshot.instances[..snapshot.instances.len().min(self.resources.instance_capacity as usize)],
+            &section_base,
+        );
         let (slot_prefix, max_binding_words) = resources::shadow_list_prefix(&slot_counts);
         let volume_list_words = u64::from(*slot_prefix.last().unwrap_or(&0));
         self.resources.ensure_shadow_cull_capacity(
             device, mesh_count as u64, total_slots as u64,
             volume_list_words, max_binding_words,
         );
-        // Draw only mesh/section slots that actually have eligible casters.
-        // The list is built once, instead of rescanning every instance for
-        // each shadow cascade and six faces per point light.
-        let mut live_draw_pairs: Vec<(u32, Vec<u32>)> = Vec::new();
-        for mesh in 0..mesh_count {
-            let base = section_base[mesh] as usize;
-            let end = section_base[mesh + 1] as usize;
-            let locals: Vec<u32> = (base..end)
-                .filter(|&slot| slot_counts[slot] != 0)
-                .map(|slot| (slot - base) as u32)
-                .collect();
-            if !locals.is_empty() {
-                live_draw_pairs.push((mesh as u32, locals));
-            }
-        }
+        let live_draw_pairs = resources::shadow_live_pairs(&section_base, &slot_counts);
         uploads.write_buffer(
             self.resources.point_face_vp_buffer(),
             0,
