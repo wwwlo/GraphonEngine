@@ -94,7 +94,7 @@ impl AnimEditorState {
     /// Жест контрола: пока трогаем один и тот же контрол (поле ввода),
     /// жест прежний — merge_push сольёт правки в одну команду. Новый
     /// контрол — новый жест.
-    fn gesture_for(&mut self, control: u64) -> u64 {
+    pub(crate) fn gesture_for(&mut self, control: u64) -> u64 {
         if self.last_control != Some(control) {
             self.gesture += 1;
             self.last_control = Some(control);
