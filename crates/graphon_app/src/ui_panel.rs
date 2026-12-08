@@ -8612,7 +8612,6 @@ mod tests {
             for needle in [
                 "Palette",    // searchable widget palette heading
                 "Containers", // expanded category
-                "Controls",   // expanded category
                 "Контейнер",  // container in the first category
                 "Правка",     // preview toggle
                 "Превью",     // preview toggle
@@ -8620,6 +8619,18 @@ mod tests {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),
                     "подпись «{needle}» пропала из кадра (docked={docked}): {texts:?}"
+                );
+            }
+            // With a scrollable palette, categories below the expanded
+            // Containers list are not guaranteed to be in the first viewport.
+            // Filtering by category brings Controls into view and also checks
+            // the palette's category search path.
+            session.ui_panel.palette_search = "Controls".into();
+            let filtered_texts = run(&mut session, &mut world);
+            for needle in ["Controls", "Кнопка"] {
+                assert!(
+                    filtered_texts.iter().any(|t| t.contains(needle)),
+                    "подпись «{needle}» не найдена при фильтре Controls (docked={docked}): {filtered_texts:?}"
                 );
             }
         }
