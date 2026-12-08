@@ -3042,6 +3042,124 @@ fn behavior_physics_bridge_force_at_point_and_masked_raycast() {
     .is_none());
 }
 
+#[test]
+fn vehicle_public_behavior_api_covers_full_wheel_solver_surface() {
+    use crate::behavior_graph::{
+        BgHost, BgPhysicsRayQuery, BG_PHYSICS_BATCH_RAYS,
+    };
+    use crate::world::BehaviorDebugPrimitiveKind;
+
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let ges = std::fs::read_to_string(assets.join("scenes/vehicle_character_test.ges")).unwrap();
+    let scene =
+        crate::scene::SceneData::from_ges_str(&ges, &crate::asset_ids::AssetRegistry::empty())
+            .expect("vehicle test scene");
+    let mut world = World::from_scene(&scene);
+    world.start_play();
+
+    let vehicle = 40_u64;
+    let wheel = 900_u64;
+    let state = BgHost::physics_body_state(&world, vehicle).expect("vehicle physics");
+    let mass = BgHost::physics_mass_properties(&world, vehicle).expect("mass properties");
+    assert!(mass.mass > 0.0);
+    assert!(
+        mass.local_inertia.min_element() > 0.0,
+        "dynamic chassis inertia must be exposed: {:?}",
+        mass.local_inertia
+    );
+
+    let local_point = glam::vec3(0.35, -0.2, 0.8);
+    let world_point =
+        BgHost::local_to_world_point(&world, vehicle, local_point).expect("local -> world point");
+    let roundtrip =
+        BgHost::world_to_local_point(&world, vehicle, world_point).expect("world -> local point");
+    assert!((roundtrip - local_point).length() < 1e-4);
+
+    let local_dir = glam::vec3(0.2, 0.0, -1.0);
+    let world_dir =
+        BgHost::local_to_world_direction(&world, vehicle, local_dir).expect("direction to world");
+    let dir_roundtrip =
+        BgHost::world_to_local_direction(&world, vehicle, world_dir).expect("direction to local");
+    assert!((dir_roundtrip - local_dir).length() < 1e-4);
+
+    let wheel_local_before =
+        BgHost::entity_local_transform(&world, wheel).expect("visual wheel local transform");
+    let wheel_local_after =
+        glam::Mat4::from_translation(glam::vec3(0.0, 0.05, 0.0)) * wheel_local_before;
+    assert!(BgHost::set_entity_local_transform(
+        &mut world,
+        wheel,
+        wheel_local_after
+    ));
+    let wheel_local_readback =
+        BgHost::entity_local_transform(&world, wheel).expect("wheel local readback");
+    assert!(
+        (wheel_local_readback.w_axis.truncate() - wheel_local_after.w_axis.truncate()).length()
+            < 1e-5
+    );
+
+    let offsets = [
+        (-0.65_f32, 0.75_f32),
+        (0.65, 0.75),
+        (-0.65, -0.75),
+        (0.65, -0.75),
+    ];
+    let queries: [BgPhysicsRayQuery; BG_PHYSICS_BATCH_RAYS] =
+        std::array::from_fn(|i| BgPhysicsRayQuery {
+            origin: state.position
+                + state.right * offsets[i].0
+                + state.forward * offsets[i].1
+                + state.up * 0.4,
+            dir: -state.up,
+            max_dist: 3.0,
+            mask: u16::MAX,
+            exclude: vehicle,
+        });
+    let hits = BgHost::physics_raycast_batch(&mut world, queries);
+    assert!(hits.iter().all(Option::is_some), "all four wheel rays hit track");
+    for hit in hits.into_iter().flatten() {
+        assert!(hit.normal.is_finite() && hit.normal.length() > 0.9);
+        assert!(hit.surface.friction > 0.0, "surface friction is public");
+        let expected_material = world
+            .instances
+            .iter()
+            .find(|object| object.id == hit.target)
+            .map_or(0, |object| object.instance.material_asset);
+        assert_eq!(hit.surface.material, expected_material);
+    }
+
+    BgHost::debug_draw_ray(
+        &mut world,
+        state.position,
+        -state.up,
+        1.0,
+        glam::Vec3::ONE,
+        0.5,
+    );
+    BgHost::debug_draw_force(
+        &mut world,
+        state.position,
+        state.forward * 100.0,
+        0.01,
+        glam::Vec3::ONE,
+        0.5,
+    );
+    BgHost::debug_draw_contact(
+        &mut world,
+        state.position,
+        state.up,
+        0.25,
+        glam::Vec3::ONE,
+        0.5,
+    );
+    assert_eq!(world.behavior_debug_draw.len(), 3);
+    assert_eq!(world.behavior_debug_draw[0].kind, BehaviorDebugPrimitiveKind::Ray);
+    assert_eq!(world.behavior_debug_draw[1].kind, BehaviorDebugPrimitiveKind::Force);
+    assert_eq!(world.behavior_debug_draw[2].kind, BehaviorDebugPrimitiveKind::Contact);
+
+    world.stop_play();
+}
+
 /// End-to-end: a physical force emitted by a PrePhysics .geb graph affects
 /// the SAME solver step, rather than being delayed until the next frame.
 #[test]
