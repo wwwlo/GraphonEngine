@@ -677,6 +677,7 @@ impl SceneData {
                     order: k.order,
                     bindings: k.bindings.clone(),
                     view_model: k.view_model.clone(),
+                    item_templates: k.item_templates.clone(),
                 }),
             };
             let mut node = Some(node);
@@ -1516,6 +1517,7 @@ pub(crate) fn tree_node(
                     order: c.order,
                     bindings: c.bindings.clone(),
                     view_model: c.view_model.clone(),
+                    item_templates: c.item_templates.clone(),
                 }),
                 enabled: o.enabled,
                 animation: o.animation.clone(),
@@ -1630,6 +1632,7 @@ pub(crate) fn tree_node(
                     order: c.order,
                     bindings: c.bindings.clone(),
                     view_model: c.view_model.clone(),
+                    item_templates: c.item_templates.clone(),
                 }),
             }
         }
@@ -1775,6 +1778,7 @@ pub(crate) fn walk_nodes(
                         order: c.order,
                         bindings: c.bindings.clone(),
                     view_model: c.view_model.clone(),
+                    item_templates: c.item_templates.clone(),
                     }),
                 });
                 walk_nodes(
@@ -1846,6 +1850,7 @@ pub(crate) fn walk_nodes(
                         order: c.order,
                         bindings: c.bindings.clone(),
                     view_model: c.view_model.clone(),
+                    item_templates: c.item_templates.clone(),
                     }),
                     enabled: n.enabled,
                     animation: n.animation.clone(),
@@ -2163,6 +2168,7 @@ pub(crate) fn walk_nodes(
                         order: c.order,
                         bindings: c.bindings.clone(),
                     view_model: c.view_model.clone(),
+                    item_templates: c.item_templates.clone(),
                     }),
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);
