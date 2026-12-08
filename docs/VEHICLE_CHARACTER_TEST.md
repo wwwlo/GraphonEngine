@@ -122,6 +122,67 @@ fused batch, но результаты хранятся независимо в 
 аномальных сил и детерминированную вертикальную симуляцию приземления
 с локальным подъёмом покрытия.
 
+## Этап 5 — скорость контактного пятна
+
+В каждом колесе измеряются три мировые скорости через публичный Behavior API:
+
+- `Vchassis_contact = physics_velocity_at_point(vehicle, hit.point)`, то
+  есть `Vlinear + omega_body × (hit.point - body.position)`;
+- `Vsurface = physics_velocity_at_point(hit.target, hit.point)` для
+  движущейся/кинематической платформы, ноль для неподвижной поверхности;
+- `Vrelative = Vchassis_contact - Vsurface`.
+
+Из направления конкретного подруливаемого колеса строятся касательные
+`wheel_forward` и `wheel_right` в плоскости `hit.normal`.
+`v_long = dot(Vrelative, wheel_forward)`, `v_lat = dot(Vrelative, wheel_right)`.
+Поэтому поворот Rigidbody меняет контактную скорость левого и правого
+колеса, а движущаяся платформа корректно вычитается из скорости кузова.
+Демпфер подвески отдельно измеряет скорость **в точке её крепления**,
+что не смешивает vertical damper velocity и planar tire slip velocity.
+
+## Этап 6 — brush-like модель шин
+
+Каждое колесо имеет персистентную угловую скорость `omega_wheel` в
+`VehicleWheelDynamics` (локальное состояние Behavior-нод). Двигатель
+прикладывает вращающий момент к приводным колёсам; тормоз прикладывает
+противодействующий момент, не переводя его напрямую в силу кузова.
+Сила контакта создаёт противоположный момент `-Fx * radius`.
+В воздухе колёса свободно раскручиваются, но не ускоряют шасси.
+
+```text
+v_roll = omega_wheel * radius
+slip_ratio = (v_roll - v_long) / max(|v_roll|, |v_long|, reference_speed)
+slip_angle = atan2(v_lat, max(|v_long|, reference_speed))
+mu = tire.friction * hit.surface.friction
+limit = mu * Fz
+
+Fx_request =  limit * brush(slip_ratio, peak_slip_ratio)
+Fy_request = -limit * brush(slip_angle, peak_slip_angle)
+
+(Fx, Fy) = clamp_length((Fx_request + Frolling, Fy_request), limit)
+```
+
+`brush` плавно увеличивает силу до максимума при заданном slip, после
+пика снижает сцепление к `sliding_grip` (скольжение). Круг сцепления
+одновременно ограничивает продольную и поперечную силу; резкий газ
+сокращает запас бокового сцепления, а занос/блокировка колеса создают
+измеримый slip. `surface.friction=0` даёт нулевое сцепление, а не
+неявное восстановление значения сухого асфальта. Физический коэффициент
+берётся из colliders/physics material поверхности, а `tire.friction`
+определяет дополнительный коэффициент шин.
+
+Для настройки в `vehicle_test_drive.geb` доступны параметры
+`tire.friction`, `tire.peak_slip_ratio`, `tire.peak_slip_angle`,
+`tire.sliding_grip`, `tire.rolling_resistance`,
+`tire.wheel_inertia_factor`, `tire.reference_speed`,
+`tire.max_angular_speed`, `assist.traction_control`,
+`assist.stability_assist`. В конец списка выходов Behavior-ноды
+добавлены четыре пары `slip ratio/slip angle` без сдвига прежних портов.
+
+Регрессионные тесты проверяют дифференциальную скорость пятен при yaw,
+движение/вращение поверхности, различие коэффициентов покрытий,
+пробуксовку в воздухе, тормозной slip и жёсткий предел `mu*Fz`.
+
 ## Запуск
 
 В редакторе GraphonEngine откройте
