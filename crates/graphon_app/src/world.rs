@@ -3305,9 +3305,6 @@ impl crate::behavior_graph::BgHost for World {
     }
 
     fn remove_tag(&mut self, id: u64, tag: &str) {
-        if tag == "vehicle.occupied" {
-            self.vehicle_drivetrain_commands.remove(&id);
-        }
         self.remove_tag(id, tag);
     }
 

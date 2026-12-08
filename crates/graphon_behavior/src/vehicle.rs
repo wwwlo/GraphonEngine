@@ -3412,6 +3412,40 @@ mod tests {
     }
 
     #[test]
+    fn locked_differential_couples_airborne_and_grounded_rotors() {
+        let mut controller = VehicleController::default();
+        controller.drivetrain.drive_layout = DriveLayout::Rwd;
+        controller.assist.tcs_enabled = false;
+        let input = VehicleInput {
+            throttle: 1.0,
+            brake: 0.0,
+            steer: 0.0,
+        };
+        let dt = 1.0 / 60.0;
+        let mut open_host = MockHost::new();
+        open_host.surface_heights[2] = None;
+        let open = controller.fixed_pre_step(&mut open_host, 1, input, dt).unwrap();
+        controller.drivetrain.differential = DifferentialMode::Locked;
+        let mut host = MockHost::new();
+        host.surface_heights[2] = None;
+        let mut dynamics = VehicleWheelDynamics::default();
+        let mut result = controller.fixed_pre_step_with_dynamics(
+            &mut host, 1, input, dt, &mut dynamics,
+        ).unwrap();
+        assert_eq!(result.wheels[2].angular_velocity, result.wheels[3].angular_velocity);
+        assert!(result.wheels[3].drive_torque > open.wheels[3].drive_torque);
+        for _ in 0..30 {
+            result = controller.fixed_pre_step_with_dynamics(
+                &mut host, 1, input, dt, &mut dynamics,
+            ).unwrap();
+            assert_eq!(result.wheels[2].angular_velocity, result.wheels[3].angular_velocity);
+        }
+        assert!(!result.wheels[2].load_bearing);
+        assert_eq!(result.wheels[2].applied_force, Vec3::ZERO);
+        assert!(result.wheels[3].tire_fx > 0.0);
+    }
+
+    #[test]
     fn drivetrain_controls_keep_authored_configuration_and_independent_state() {
         let config = VehicleController::default();
         let mut controls = DrivetrainControls::default();

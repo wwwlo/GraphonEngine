@@ -1560,6 +1560,7 @@ impl BgNodeDef for VehicleControllerStep {
         let runtime = cx.rt.local_entry(cx.node, VehicleNodeRuntime::default);
         if runtime.controls_target != target {
             runtime.controls_target = target;
+            runtime.idle = VehicleIdle::default();
             runtime.driver_controls = DrivetrainControls::default();
             runtime.toggle_held = [false; 3];
         }

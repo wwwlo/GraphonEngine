@@ -36,6 +36,10 @@ pub(super) struct VehicleHudState {
     diff_label: String,
     park_label: String,
     selector_label: String,
+    awd_active: bool,
+    diff_locked: bool,
+    park_active: bool,
+    selected_gear: Option<i32>,
 }
 
 fn nonnegative_display(value: f32) -> i64 {
@@ -78,6 +82,10 @@ impl VehicleHudState {
             state.tcs_active = report.wheels.iter().any(|wheel| wheel.tcs_cut > 0.01);
             state.esc_active = report.esc_brake_total > 0.01;
             state.awd_available = report.awd_available;
+            state.awd_active = report.drive_layout == DriveLayout::Awd;
+            state.diff_locked = report.differential == DifferentialMode::Locked;
+            state.park_active = report.parking_brake;
+            state.selected_gear = if report.automatic { None } else { Some(report.requested_gear) };
             state.drive_label = match report.drive_layout {
                 DriveLayout::Awd => "AWD",
                 DriveLayout::Fwd => "FWD",
@@ -126,7 +134,8 @@ impl VehicleHudState {
     }
 
     pub(super) fn publish(&self, registry: &mut UiViewModelRegistry, owner: u64) {
-        use UiVmValue::{Bool, Float, Int, String as Text};
+        use UiVmValue::{Bool, Color, Float, Int, String as Text};
+        let button_color = |active| Color(if active { [0.34, 0.48, 0.28, 1.0] } else { [0.12, 0.17, 0.16, 1.0] });
         let handbrake_label = if self.handbrake {
             "РУЧНИК: ВКЛ"
         } else {
@@ -167,6 +176,17 @@ impl VehicleHudState {
             ("diff_label", Text(self.diff_label.clone())),
             ("park_label", Text(self.park_label.clone())),
             ("selector_label", Text(self.selector_label.clone())),
+            ("awd_color", button_color(self.awd_active)),
+            ("diff_color", button_color(self.diff_locked)),
+            ("park_color", button_color(self.park_active)),
+            ("gear_auto_color", button_color(self.has_telemetry && self.selected_gear == None)),
+            ("gear_reverse_color", button_color(self.has_telemetry && self.selected_gear == Some(-1))),
+            ("gear_neutral_color", button_color(self.has_telemetry && self.selected_gear == Some(0))),
+            ("gear_one_color", button_color(self.has_telemetry && self.selected_gear == Some(1))),
+            ("gear_two_color", button_color(self.has_telemetry && self.selected_gear == Some(2))),
+            ("gear_three_color", button_color(self.has_telemetry && self.selected_gear == Some(3))),
+            ("gear_four_color", button_color(self.has_telemetry && self.selected_gear == Some(4))),
+            ("gear_five_color", button_color(self.has_telemetry && self.selected_gear == Some(5))),
         ];
         for (name, value) in values {
             if let Err(error) = registry.set(owner, name, value) {
@@ -333,6 +353,19 @@ mod tests {
 
         world.instances[first].tags.push("vehicle.occupied".into());
         world.sync_ui_bindings();
+        let click = graphon_ui::UiEvent {
+            kind: graphon_ui::UiEventKind::Click,
+            path: format!("#{owner}/gear_reverse"),
+            value: None,
+            index: None,
+        };
+        assert!(handle_event(&mut world, &click));
+        assert_eq!(
+            graphon_behavior::BgHost::vehicle_take_drivetrain_commands(&mut world, first_id),
+            vec![DrivetrainCommand::SelectGear(TransmissionGear::Reverse)],
+        );
+        assert!(graphon_behavior::BgHost::vehicle_take_drivetrain_commands(&mut world, first_id).is_empty());
+        assert!(!world.vehicle_drivetrain_commands.contains_key(&second_id));
         assert_property(&world, owner, "hud.visible", UiValue::Bool(true));
         assert_property(&world, owner, "speed.text.value", UiValue::Str("36".into()));
         assert_property(&world, owner, "gear.text.value", UiValue::Str("2".into()));
@@ -358,9 +391,12 @@ mod tests {
         assert_property(&world, owner, "speed.text.value", UiValue::Str("18".into()));
         assert_property(&world, owner, "gear.text.value", UiValue::Str("R".into()));
 
-        world.instances[second]
-            .tags
-            .retain(|tag| tag != "vehicle.occupied");
+        assert!(handle_event(&mut world, &click));
+        assert!(world.vehicle_drivetrain_commands.contains_key(&second_id));
+        assert!(world.remove_tag(second_id, "vehicle.occupied"));
+        assert!(!world.vehicle_drivetrain_commands.contains_key(&second_id));
+        assert!(handle_event(&mut world, &click));
+        assert!(world.vehicle_drivetrain_commands.is_empty());
         world.sync_ui_bindings();
         assert_property(&world, owner, "hud.visible", UiValue::Bool(false));
         world.instances[first].tags.push("vehicle.occupied".into());

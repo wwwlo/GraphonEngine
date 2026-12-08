@@ -2399,3 +2399,14 @@ nodes:
     - {var: diff_label, path: diff_status.text.value}
     - {var: park_label, path: park_status.text.value}
     - {var: selector_label, path: selector_status.text.value}
+    - {var: awd_color, path: toggle_awd.button.normal}
+    - {var: diff_color, path: toggle_diff.button.normal}
+    - {var: park_color, path: toggle_park.button.normal}
+    - {var: gear_auto_color, path: gear_auto.button.normal}
+    - {var: gear_reverse_color, path: gear_reverse.button.normal}
+    - {var: gear_neutral_color, path: gear_neutral.button.normal}
+    - {var: gear_one_color, path: gear_one.button.normal}
+    - {var: gear_two_color, path: gear_two.button.normal}
+    - {var: gear_three_color, path: gear_three.button.normal}
+    - {var: gear_four_color, path: gear_four.button.normal}
+    - {var: gear_five_color, path: gear_five.button.normal}

@@ -1681,6 +1681,9 @@ impl World {
         if tags.len() == before {
             return false;
         }
+        if tag == "vehicle.occupied" {
+            self.vehicle_drivetrain_commands.remove(&id);
+        }
         self.tag_version += 1;
         true
     }

@@ -23,3 +23,14 @@ properties:
   diff_label: {type: string, default: ""}
   park_label: {type: string, default: ""}
   selector_label: {type: string, default: ""}
+  awd_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  diff_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  park_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  gear_auto_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  gear_reverse_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  gear_neutral_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  gear_one_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  gear_two_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  gear_three_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  gear_four_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  gear_five_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
