@@ -353,8 +353,12 @@ pub(crate) fn set_joint_weight(
     value: f32,
     bone_world_anim: Option<&[Mat4]>,
 ) -> bool {
-    if joint >= rd.weights.len() || !value.is_finite() { return false; }
+    if joint >= rd.weights.len() || rd.body_of[joint].is_none()
+        || !value.is_finite()
+    { return false; }
     let weight = value.clamp(0.0, 1.0);
+    let previously_active = rd.active;
+    let previous_weights = rd.weights.clone();
     let was = rd.weights[joint] > 1e-4;
     let now = weight > 1e-4;
     if let Some(id) = rd.body_of[joint] {
@@ -374,8 +378,16 @@ pub(crate) fn set_joint_weight(
     rd.weights[joint] = weight;
     rd.active = rd.weights.iter().any(|&w| w > 1e-4);
     if rd.active {
+        if !previously_active {
+            rd.blend = 0.0;
+        }
         rd.recovering = false;
-        rd.blend = rd.blend.max(0.0);
+        rd.recovery_elapsed = 0.0;
+    } else if previously_active {
+        rd.recovery_weights = previous_weights;
+        rd.recovering = true;
+        rd.recovery_elapsed = 0.0;
+        rd.blend = 1.0;
     }
     true
 }
