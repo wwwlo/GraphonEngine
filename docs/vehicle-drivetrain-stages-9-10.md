@@ -97,3 +97,14 @@ airborne angle integration, target-change reset and hard-brake lock/recovery.
 Still separate from these two stages: ABS, traction-control calibration,
 a physically constrained centre differential, shaft elasticity, per-wheel
 visual mesh binding and full vehicle-on-track acceptance tests.
+
+## Locked axle (Drivetrain Controls)
+
+`differential.mode: 2` enables a locked driven axle. Unlike LSD it does not
+cap torque at the weaker wheel; a discrete angular-momentum projection
+couples the two driven rotor speeds at each fixed-step boundary, including
+an airborne wheel. Tire forces still obey per-contact friction limits.
+This is a split-step raycast approximation, not a fully implicit mechanical
+constraint solver or a locked centre transfer case. Runtime toggles select
+AWD/RWD only for authored AWD configurations with both axles equipped;
+otherwise the authored drive layout is preserved.

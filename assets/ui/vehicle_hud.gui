@@ -1,12 +1,12 @@
 version: 1
-# Read-only gameplay overlay, authored in the existing UI Editor.
+# Gameplay overlay, authored in the existing UI Editor.
 elements:
   - name: hud
     visible: false
     transform:
       anchor_min: [1, 1]
       anchor_max: [1, 1]
-      offsets: [-330, -220, -18, -18]
+      offsets: [-330, -360, -18, -18]
     components:
       - panel: {color: [0.035, 0.045, 0.05, 0.88], corner_radius: 5}
   - name: vehicle_name
@@ -89,3 +89,83 @@ elements:
     transform: {offsets: [14, 173, 298, 193]}
     components:
       - text: {value: "", size: 13, color: [0.67, 0.73, 0.72, 1]}
+  - name: drive_status
+    parent: readings
+    transform: {offsets: [14, 198, 106, 218]}
+    components:
+      - text: {value: "", size: 12, color: [0.83, 0.88, 0.86, 1]}
+  - name: diff_status
+    parent: readings
+    transform: {offsets: [110, 198, 200, 218]}
+    components:
+      - text: {value: "", size: 12, color: [0.83, 0.88, 0.86, 1]}
+  - name: park_status
+    parent: readings
+    transform: {offsets: [206, 198, 298, 218]}
+    components:
+      - text: {value: "", size: 12, color: [0.83, 0.88, 0.86, 1]}
+  - name: toggle_awd
+    parent: readings
+    transform: {offsets: [14, 220, 106, 247]}
+    components:
+      - button: {text: "AWD [Z]", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+  - name: toggle_diff
+    parent: readings
+    transform: {offsets: [110, 220, 202, 247]}
+    components:
+      - button: {text: "LOCK [X]", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+  - name: toggle_park
+    parent: readings
+    transform: {offsets: [206, 220, 298, 247]}
+    components:
+      - button: {text: "PARK [P]", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+  - name: selector_status
+    parent: readings
+    transform: {offsets: [14, 252, 296, 272]}
+    components:
+      - text: {value: "", size: 12, color: [0.83, 0.88, 0.86, 1]}
+  - name: gear_auto
+    parent: readings
+    transform: {offsets: [14, 274, 46, 301]}
+    components:
+      - button: {text: "A", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+  - name: gear_reverse
+    parent: readings
+    transform: {offsets: [50, 274, 82, 301]}
+    components:
+      - button: {text: "R", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+  - name: gear_neutral
+    parent: readings
+    transform: {offsets: [86, 274, 118, 301]}
+    components:
+      - button: {text: "N", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+  - name: gear_one
+    parent: readings
+    transform: {offsets: [122, 274, 154, 301]}
+    components:
+      - button: {text: "1", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+  - name: gear_two
+    parent: readings
+    transform: {offsets: [158, 274, 190, 301]}
+    components:
+      - button: {text: "2", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+  - name: gear_three
+    parent: readings
+    transform: {offsets: [194, 274, 226, 301]}
+    components:
+      - button: {text: "3", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+  - name: gear_four
+    parent: readings
+    transform: {offsets: [230, 274, 262, 301]}
+    components:
+      - button: {text: "4", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+  - name: gear_five
+    parent: readings
+    transform: {offsets: [266, 274, 298, 301]}
+    components:
+      - button: {text: "5", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+  - name: resume_camera
+    parent: readings
+    transform: {offsets: [14, 309, 298, 336]}
+    components:
+      - button: {text: "Камера / Esc: курсор", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}

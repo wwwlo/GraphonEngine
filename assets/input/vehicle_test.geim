@@ -17,6 +17,12 @@ actions:
   bindings: [KeyR, PadRightTrigger]
 - name: vehicle_shift_down
   bindings: [KeyQ, PadLeftTrigger]
+- name: vehicle_toggle_awd
+  bindings: [KeyZ]
+- name: vehicle_toggle_diff_lock
+  bindings: [KeyX]
+- name: vehicle_toggle_parking_brake
+  bindings: [KeyP]
 - name: fire
   bindings: [MouseLeft]
 - name: reload

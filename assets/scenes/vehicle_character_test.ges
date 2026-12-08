@@ -2394,3 +2394,8 @@ nodes:
     - {var: handbrake_label, path: handbrake.text.value}
     - {var: contacts_label, path: contacts.text.value}
     - {var: assists_label, path: assists.text.value}
+    - {var: awd_available, path: toggle_awd.visible}
+    - {var: drive_label, path: drive_status.text.value}
+    - {var: diff_label, path: diff_status.text.value}
+    - {var: park_label, path: park_status.text.value}
+    - {var: selector_label, path: selector_status.text.value}

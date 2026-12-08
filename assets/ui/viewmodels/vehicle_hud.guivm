@@ -18,3 +18,8 @@ properties:
   tcs_active: {type: bool, default: false}
   esc_active: {type: bool, default: false}
   assists_label: {type: string, default: ""}
+  awd_available: {type: bool, default: false}
+  drive_label: {type: string, default: ""}
+  diff_label: {type: string, default: ""}
+  park_label: {type: string, default: ""}
+  selector_label: {type: string, default: ""}

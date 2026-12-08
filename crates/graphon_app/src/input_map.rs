@@ -132,6 +132,18 @@ impl InputMapAsset {
                     ],
                 },
                 InputAction {
+                    name: "vehicle_toggle_awd".into(),
+                    bindings: vec![Binding::Key(KeyCode::KeyZ)],
+                },
+                InputAction {
+                    name: "vehicle_toggle_diff_lock".into(),
+                    bindings: vec![Binding::Key(KeyCode::KeyX)],
+                },
+                InputAction {
+                    name: "vehicle_toggle_parking_brake".into(),
+                    bindings: vec![Binding::Key(KeyCode::KeyP)],
+                },
+                InputAction {
                     name: "fire".into(),
                     bindings: vec![Binding::Mouse(MouseButton::Left)],
                 },
@@ -560,6 +572,9 @@ mod tests {
             "vehicle_handbrake",
             "vehicle_shift_up",
             "vehicle_shift_down",
+            "vehicle_toggle_awd",
+            "vehicle_toggle_diff_lock",
+            "vehicle_toggle_parking_brake",
             "fire",
             "reload",
             "pause",
@@ -656,6 +671,9 @@ mod tests {
                 "vehicle_handbrake",
                 "vehicle_shift_up",
                 "vehicle_shift_down",
+                "vehicle_toggle_awd",
+                "vehicle_toggle_diff_lock",
+                "vehicle_toggle_parking_brake",
                 "fire",
                 "reload",
                 "pause",
