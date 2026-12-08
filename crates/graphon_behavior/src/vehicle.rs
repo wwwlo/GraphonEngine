@@ -1,0 +1,678 @@
+//! Four-contact-patch vehicle dynamics used by Behavior.
+//!
+//! The controller is deliberately host-agnostic: Behavior remains the top-level
+//! scheduler, while this module only consumes the physics bridge exposed by
+//! `BgHost`. It never applies a force or torque at the chassis centre. Every
+//! force that can control the vehicle is emitted through a wheel contact patch.
+
+use crate::host::{BgHost, BgPhysicsBodyState, BgRayHit};
+use glam::{Quat, Vec3};
+
+pub const WHEEL_COUNT: usize = 4;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VehicleInput {
+    pub throttle: f32,
+    pub brake: f32,
+    pub steer: f32,
+}
+
+impl VehicleInput {
+    pub fn sanitized(self) -> Self {
+        Self {
+            throttle: finite_or_zero(self.throttle).clamp(-1.0, 1.0),
+            brake: finite_or_zero(self.brake).clamp(0.0, 1.0),
+            steer: finite_or_zero(self.steer).clamp(-1.0, 1.0),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct VehicleState {
+    pub body: BgPhysicsBodyState,
+    pub speed: f32,
+    pub forward_speed: f32,
+    pub lateral_speed: f32,
+    pub yaw_rate: f32,
+}
+
+impl VehicleState {
+    fn from_body(body: BgPhysicsBodyState) -> Option<Self> {
+        if body.mass <= 0.0
+            || !body.mass.is_finite()
+            || !body.position.is_finite()
+            || !body.linear_velocity.is_finite()
+            || !body.angular_velocity.is_finite()
+        {
+            return None;
+        }
+        let forward = safe_dir(body.forward, Vec3::NEG_Z);
+        let right = safe_dir(body.right, Vec3::X);
+        let up = safe_dir(body.up, Vec3::Y);
+        Some(Self {
+            speed: body.linear_velocity.length(),
+            forward_speed: body.linear_velocity.dot(forward),
+            lateral_speed: body.linear_velocity.dot(right),
+            yaw_rate: body.angular_velocity.dot(up),
+            body: BgPhysicsBodyState {
+                forward,
+                right,
+                up,
+                ..body
+            },
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WheelState {
+    pub index: usize,
+    pub front: bool,
+    pub anchor_world: Vec3,
+    pub contact: Option<BgRayHit>,
+    pub suspension_length: f32,
+    pub compression: f32,
+    pub normal_load: f32,
+    pub relative_velocity: Vec3,
+    pub longitudinal_speed: f32,
+    pub lateral_speed: f32,
+    pub steer_angle: f32,
+    pub applied_force: Vec3,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Suspension {
+    pub rest_length: f32,
+    pub travel: f32,
+    pub wheel_radius: f32,
+    pub natural_frequency_hz: f32,
+    pub damping_ratio: f32,
+    pub max_load_factor: f32,
+}
+
+impl Default for Suspension {
+    fn default() -> Self {
+        Self {
+            rest_length: 1.0,
+            travel: 0.40,
+            wheel_radius: 0.30,
+            natural_frequency_hz: 2.2,
+            damping_ratio: 0.72,
+            max_load_factor: 4.0,
+        }
+    }
+}
+
+impl Suspension {
+    fn ray_length(self) -> f32 {
+        (self.rest_length + self.travel + self.wheel_radius).max(0.05)
+    }
+
+    fn sample_length(self, hit_distance: f32) -> (f32, f32) {
+        let min_length = (self.rest_length - self.travel).max(0.0);
+        let max_length = self.rest_length + self.travel;
+        let length = (hit_distance - self.wheel_radius).clamp(min_length, max_length);
+        let compression = (self.rest_length - length).max(0.0);
+        (length, compression)
+    }
+
+    fn normal_load(self, corner_mass: f32, compression: f32, suspension_velocity: f32) -> f32 {
+        if compression <= 0.0 || corner_mass <= 0.0 {
+            return 0.0;
+        }
+        let omega = std::f32::consts::TAU * self.natural_frequency_hz.max(0.1);
+        let spring = corner_mass * omega * omega;
+        let damper = 2.0 * self.damping_ratio.max(0.0) * corner_mass * omega;
+        let force = spring * compression - damper * suspension_velocity;
+        let max_force = corner_mass * 9.81 * self.max_load_factor.max(1.0);
+        force.clamp(0.0, max_force)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TireModel {
+    pub friction: f32,
+    pub lateral_response: f32,
+    pub rolling_resistance: f32,
+}
+
+impl Default for TireModel {
+    fn default() -> Self {
+        Self {
+            friction: 1.15,
+            lateral_response: 8.0,
+            rolling_resistance: 1.5,
+        }
+    }
+}
+
+impl TireModel {
+    fn lateral_force(self, corner_mass: f32, lateral_speed: f32, response_scale: f32) -> f32 {
+        -lateral_speed * corner_mass * self.lateral_response.max(0.0) * response_scale
+    }
+
+    fn rolling_force(self, longitudinal_speed: f32) -> f32 {
+        -longitudinal_speed * self.rolling_resistance.max(0.0)
+    }
+
+    fn friction_limit(self, normal_load: f32) -> f32 {
+        self.friction.max(0.0) * normal_load.max(0.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Drivetrain {
+    pub max_drive_force: f32,
+}
+
+impl Default for Drivetrain {
+    fn default() -> Self {
+        Self {
+            // Matches the old test controller's total engine force, but the
+            // force is now split between grounded wheel contact patches.
+            max_drive_force: 450.0,
+        }
+    }
+}
+
+impl Drivetrain {
+    fn force_per_grounded_wheel(self, throttle: f32, grounded_wheels: usize) -> f32 {
+        if grounded_wheels == 0 {
+            0.0
+        } else {
+            throttle * self.max_drive_force.max(0.0) / grounded_wheels as f32
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Brakes {
+    pub max_brake_force: f32,
+    pub dead_speed: f32,
+}
+
+impl Default for Brakes {
+    fn default() -> Self {
+        Self {
+            max_brake_force: 700.0,
+            dead_speed: 0.08,
+        }
+    }
+}
+
+impl Brakes {
+    fn force_per_grounded_wheel(
+        self,
+        brake: f32,
+        longitudinal_speed: f32,
+        grounded_wheels: usize,
+    ) -> f32 {
+        if grounded_wheels == 0 || brake <= 0.0 || longitudinal_speed.abs() <= self.dead_speed {
+            0.0
+        } else {
+            -longitudinal_speed.signum()
+                * brake
+                * self.max_brake_force.max(0.0)
+                / grounded_wheels as f32
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Steering {
+    pub max_angle_rad: f32,
+    pub speed_reduction: f32,
+}
+
+impl Default for Steering {
+    fn default() -> Self {
+        Self {
+            max_angle_rad: 32.0_f32.to_radians(),
+            speed_reduction: 0.035,
+        }
+    }
+}
+
+impl Steering {
+    fn front_angle(self, steer: f32, speed: f32) -> f32 {
+        // Positive input is "right". With +Y as up and -Z as forward, a
+        // negative yaw rotates the wheel forward vector toward +X.
+        -steer * self.max_angle_rad / (1.0 + speed.abs() * self.speed_reduction.max(0.0))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct VehicleAssist {
+    /// How aggressively drive force is reduced when lateral grip is already used.
+    pub traction_control: f32,
+    /// Extra rear lateral response as yaw rate grows. This produces a restoring
+    /// moment only through the rear tire contact patches.
+    pub stability_assist: f32,
+}
+
+impl Default for VehicleAssist {
+    fn default() -> Self {
+        Self {
+            traction_control: 0.65,
+            stability_assist: 0.35,
+        }
+    }
+}
+
+impl VehicleAssist {
+    fn drive_scale(self, lateral_request: f32, friction_limit: f32) -> f32 {
+        if friction_limit <= f32::EPSILON {
+            return 0.0;
+        }
+        let lateral_usage = (lateral_request.abs() / friction_limit).clamp(0.0, 1.0);
+        (1.0 - self.traction_control.clamp(0.0, 1.0) * lateral_usage).clamp(0.0, 1.0)
+    }
+
+    fn lateral_response_scale(self, front: bool, yaw_rate: f32) -> f32 {
+        if front {
+            1.0
+        } else {
+            1.0 + self.stability_assist.max(0.0) * yaw_rate.abs().min(2.0)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct VehicleController {
+    pub track_width: f32,
+    pub wheel_base: f32,
+    pub mount_height: f32,
+    pub collision_mask: u16,
+    pub suspension: Suspension,
+    pub tire_model: TireModel,
+    pub drivetrain: Drivetrain,
+    pub brakes: Brakes,
+    pub steering: Steering,
+    pub assist: VehicleAssist,
+}
+
+impl Default for VehicleController {
+    fn default() -> Self {
+        Self {
+            // World-space geometry of the test chassis. These values match the
+            // four visual wheel centres in vehicle_character_test.ges.
+            track_width: 1.80,
+            wheel_base: 2.30,
+            mount_height: 0.15,
+            collision_mask: u16::MAX,
+            suspension: Suspension::default(),
+            tire_model: TireModel::default(),
+            drivetrain: Drivetrain::default(),
+            brakes: Brakes::default(),
+            steering: Steering::default(),
+            assist: VehicleAssist::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct VehicleStepResult {
+    pub state: VehicleState,
+    pub wheels: [WheelState; WHEEL_COUNT],
+    pub grounded_wheels: u8,
+    pub applied_wheels: u8,
+    pub total_force: Vec3,
+}
+
+impl VehicleController {
+    /// Run one fixed pre-physics vehicle step.
+    ///
+    /// The only write operation performed by this method is
+    /// `physics_apply_force_at_point` at a wheel contact returned by raycast.
+    /// No chassis-centre force and no direct chassis torque are used.
+    pub fn fixed_pre_step(
+        self,
+        host: &mut dyn BgHost,
+        entity: u64,
+        input: VehicleInput,
+        dt: f32,
+    ) -> Option<VehicleStepResult> {
+        if !dt.is_finite() || dt <= 0.0 {
+            return None;
+        }
+        let input = input.sanitized();
+        let state = VehicleState::from_body(host.physics_body_state(entity)?)?;
+        let half_track = self.track_width.max(0.05) * 0.5;
+        let half_base = self.wheel_base.max(0.05) * 0.5;
+        // LF, RF, LR, RR. z below is distance along the vehicle forward axis.
+        let mounts = [
+            (-half_track, half_base, true),
+            (half_track, half_base, true),
+            (-half_track, -half_base, false),
+            (half_track, -half_base, false),
+        ];
+        let mut wheels = [WheelState::default(); WHEEL_COUNT];
+
+        for (index, (x, z_forward, front)) in mounts.into_iter().enumerate() {
+            let anchor = state.body.position
+                + state.body.right * x
+                + state.body.up * self.mount_height
+                + state.body.forward * z_forward;
+            let steer_angle = if front {
+                self.steering.front_angle(input.steer, state.speed)
+            } else {
+                0.0
+            };
+            let mut wheel = WheelState {
+                index,
+                front,
+                anchor_world: anchor,
+                steer_angle,
+                ..Default::default()
+            };
+            if let Some(hit) = host.physics_raycast(
+                anchor,
+                -state.body.up,
+                self.suspension.ray_length(),
+                self.collision_mask,
+                entity,
+            ) {
+                let (length, compression) = self.suspension.sample_length(hit.dist);
+                wheel.contact = Some(hit);
+                wheel.suspension_length = length;
+                wheel.compression = compression;
+                let chassis_velocity = host
+                    .physics_velocity_at_point(entity, hit.point)
+                    .unwrap_or(state.body.linear_velocity);
+                let surface_velocity = if hit.target == 0 || hit.target == entity {
+                    Vec3::ZERO
+                } else {
+                    host.physics_velocity_at_point(hit.target, hit.point)
+                        .unwrap_or(Vec3::ZERO)
+                };
+                wheel.relative_velocity = chassis_velocity - surface_velocity;
+            }
+            wheels[index] = wheel;
+        }
+
+        let grounded_wheels = wheels.iter().filter(|w| w.contact.is_some()).count();
+        let corner_mass = state.body.mass / WHEEL_COUNT as f32;
+        let drive_per_wheel = self
+            .drivetrain
+            .force_per_grounded_wheel(input.throttle, grounded_wheels);
+        let mut applied_wheels = 0u8;
+        let mut total_force = Vec3::ZERO;
+
+        for wheel in &mut wheels {
+            let Some(hit) = wheel.contact else {
+                continue;
+            };
+            let normal = safe_dir(hit.normal, state.body.up);
+            let suspension_velocity = wheel.relative_velocity.dot(state.body.up);
+            let normal_load =
+                self.suspension
+                    .normal_load(corner_mass, wheel.compression, suspension_velocity);
+            wheel.normal_load = normal_load;
+            if normal_load <= f32::EPSILON {
+                continue;
+            }
+
+            let wheel_forward = if wheel.front {
+                Quat::from_axis_angle(state.body.up, wheel.steer_angle) * state.body.forward
+            } else {
+                state.body.forward
+            };
+            let mut contact_forward = project_on_plane(wheel_forward, normal).normalize_or_zero();
+            if contact_forward.length_squared() <= f32::EPSILON {
+                contact_forward = safe_dir(state.body.forward, Vec3::NEG_Z);
+            }
+            let mut contact_right = contact_forward.cross(normal).normalize_or_zero();
+            if contact_right.length_squared() <= f32::EPSILON {
+                contact_right = safe_dir(state.body.right, Vec3::X);
+            }
+
+            wheel.longitudinal_speed = wheel.relative_velocity.dot(contact_forward);
+            wheel.lateral_speed = wheel.relative_velocity.dot(contact_right);
+
+            let response_scale = self
+                .assist
+                .lateral_response_scale(wheel.front, state.yaw_rate);
+            let lateral_request = self.tire_model.lateral_force(
+                corner_mass,
+                wheel.lateral_speed,
+                response_scale,
+            );
+            let friction_limit = self.tire_model.friction_limit(normal_load);
+            let drive_scale = self.assist.drive_scale(lateral_request, friction_limit);
+            let brake_force = self.brakes.force_per_grounded_wheel(
+                input.brake,
+                wheel.longitudinal_speed,
+                grounded_wheels,
+            );
+            let longitudinal_request = drive_per_wheel * drive_scale
+                + brake_force
+                + self.tire_model.rolling_force(wheel.longitudinal_speed);
+
+            let horizontal_request =
+                contact_forward * longitudinal_request + contact_right * lateral_request;
+            let horizontal_force = clamp_length(horizontal_request, friction_limit);
+            let force = normal * normal_load + horizontal_force;
+            if force.is_finite() && host.physics_apply_force_at_point(entity, force, hit.point) {
+                wheel.applied_force = force;
+                total_force += force;
+                applied_wheels = applied_wheels.saturating_add(1);
+            }
+        }
+
+        Some(VehicleStepResult {
+            state,
+            wheels,
+            grounded_wheels: grounded_wheels.min(u8::MAX as usize) as u8,
+            applied_wheels,
+            total_force,
+        })
+    }
+}
+
+fn finite_or_zero(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+fn safe_dir(v: Vec3, fallback: Vec3) -> Vec3 {
+    let n = v.normalize_or_zero();
+    if n.length_squared() > f32::EPSILON {
+        n
+    } else {
+        fallback
+    }
+}
+
+fn project_on_plane(v: Vec3, normal: Vec3) -> Vec3 {
+    v - normal * v.dot(normal)
+}
+
+fn clamp_length(v: Vec3, max_length: f32) -> Vec3 {
+    let max_length = max_length.max(0.0);
+    let len2 = v.length_squared();
+    if len2 > max_length * max_length && len2 > f32::EPSILON {
+        v * (max_length / len2.sqrt())
+    } else {
+        v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::BgEvent;
+    use std::collections::BTreeMap;
+
+    struct MockHost {
+        body: BgPhysicsBodyState,
+        contact_forces: Vec<(Vec3, Vec3)>,
+        forbidden_centre_writes: usize,
+        ground: bool,
+    }
+
+    impl MockHost {
+        fn new() -> Self {
+            Self {
+                body: BgPhysicsBodyState {
+                    position: Vec3::new(0.0, 1.05, 0.0),
+                    linear_velocity: Vec3::ZERO,
+                    angular_velocity: Vec3::ZERO,
+                    mass: 25.0,
+                    forward: Vec3::NEG_Z,
+                    right: Vec3::X,
+                    up: Vec3::Y,
+                },
+                contact_forces: Vec::new(),
+                forbidden_centre_writes: 0,
+                ground: true,
+            }
+        }
+    }
+
+    impl BgHost for MockHost {
+        fn post_event(&mut self, _ev: BgEvent) {}
+        fn entity_position(&self, id: u64) -> Option<Vec3> {
+            (id == 1).then_some(self.body.position)
+        }
+        fn translate(&mut self, _id: u64, _delta: Vec3) {}
+        fn rotate_deg(&mut self, _id: u64, _delta_deg: Vec3) {}
+        fn set_enabled(&mut self, _id: u64, _on: bool) {}
+        fn set_position(&mut self, _id: u64, _pos: Vec3) {}
+        fn camera_look_at(&mut self, _eye: Vec3, _at: Vec3) {}
+        fn move_character(
+            &mut self,
+            _id: u64,
+            _delta: Vec3,
+            _radius: f32,
+            _half_height: f32,
+            _dt: f32,
+        ) -> Option<bool> {
+            None
+        }
+        fn spawn_script_object(
+            &mut self,
+            _mesh: &str,
+            _pos: Vec3,
+            _collider: bool,
+            _script: Option<&str>,
+            _params: &BTreeMap<String, crate::model::BgValue>,
+        ) -> u64 {
+            0
+        }
+        fn spawn_light(
+            &mut self,
+            _pos: Vec3,
+            _color: Vec3,
+            _intensity: f32,
+            _radius: f32,
+        ) -> u64 {
+            0
+        }
+        fn destroy_entity(&mut self, _id: u64) {}
+
+        fn physics_body_state(&self, id: u64) -> Option<BgPhysicsBodyState> {
+            (id == 1).then_some(self.body)
+        }
+
+        fn physics_velocity_at_point(&self, id: u64, point: Vec3) -> Option<Vec3> {
+            if id == 1 {
+                Some(
+                    self.body.linear_velocity
+                        + self
+                            .body
+                            .angular_velocity
+                            .cross(point - self.body.position),
+                )
+            } else if id == 99 {
+                Some(Vec3::ZERO)
+            } else {
+                None
+            }
+        }
+
+        fn physics_apply_force(&mut self, _id: u64, _force: Vec3) -> bool {
+            self.forbidden_centre_writes += 1;
+            false
+        }
+
+        fn physics_apply_torque(&mut self, _id: u64, _torque: Vec3) -> bool {
+            self.forbidden_centre_writes += 1;
+            false
+        }
+
+        fn physics_apply_force_at_point(&mut self, id: u64, force: Vec3, point: Vec3) -> bool {
+            if id != 1 || !force.is_finite() || !point.is_finite() {
+                return false;
+            }
+            self.contact_forces.push((force, point));
+            true
+        }
+
+        fn physics_raycast(
+            &mut self,
+            origin: Vec3,
+            dir: Vec3,
+            max_dist: f32,
+            _mask: u16,
+            exclude: u64,
+        ) -> Option<BgRayHit> {
+            if !self.ground || exclude != 1 || dir.y >= -0.5 || origin.y <= 0.0 {
+                return None;
+            }
+            let dist = origin.y / -dir.y;
+            (dist <= max_dist).then_some(BgRayHit {
+                target: 99,
+                dist,
+                point: origin + dir * dist,
+                normal: Vec3::Y,
+            })
+        }
+    }
+
+    #[test]
+    fn controller_writes_only_four_contact_patches() {
+        let mut host = MockHost::new();
+        let result = VehicleController::default()
+            .fixed_pre_step(
+                &mut host,
+                1,
+                VehicleInput {
+                    throttle: 1.0,
+                    brake: 0.0,
+                    steer: 0.45,
+                },
+                1.0 / 60.0,
+            )
+            .expect("dynamic body");
+
+        assert_eq!(result.grounded_wheels, 4);
+        assert_eq!(result.applied_wheels, 4);
+        assert_eq!(host.contact_forces.len(), 4);
+        assert_eq!(host.forbidden_centre_writes, 0);
+        for (force, point) in &host.contact_forces {
+            assert!(force.is_finite() && force.length_squared() > 0.0);
+            assert!(point.y.abs() < 1e-4, "force is not at ground contact: {point:?}");
+        }
+    }
+
+    #[test]
+    fn airborne_vehicle_receives_no_control_force() {
+        let mut host = MockHost::new();
+        host.ground = false;
+        let result = VehicleController::default()
+            .fixed_pre_step(
+                &mut host,
+                1,
+                VehicleInput {
+                    throttle: 1.0,
+                    brake: 1.0,
+                    steer: 1.0,
+                },
+                1.0 / 60.0,
+            )
+            .unwrap();
+        assert_eq!(result.grounded_wheels, 0);
+        assert_eq!(result.applied_wheels, 0);
+        assert!(host.contact_forces.is_empty());
+        assert_eq!(host.forbidden_centre_writes, 0);
+    }
+}
