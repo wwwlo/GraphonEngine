@@ -434,13 +434,7 @@ macro_rules! debug_draw_node {
     };
 }
 
-debug_draw_node!(
-    DebugDrawRay,
-    "debug-draw-ray",
-    "Debug: луч",
-    DEBUG_RAY_IN,
-    debug_draw_ray
-);
+debug_draw_node!(DebugDrawRay, "debug-draw-ray", "Debug: луч", DEBUG_RAY_IN, debug_draw_ray);
 debug_draw_node!(
     DebugDrawForce,
     "debug-draw-force",
