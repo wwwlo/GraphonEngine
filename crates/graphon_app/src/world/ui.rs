@@ -289,15 +289,18 @@ impl World {
         let writes = self.ui.borrow().as_ref()
             .map(|ui| ui.binding_writes_for_event(event))
             .unwrap_or_default();
+        let mut rejected = false;
         for write in writes {
             let write = match write {
                 Ok(write) => write,
                 Err(error) => {
+                    rejected = true;
                     log::warn!("UI two-way binding: {error}");
                     continue;
                 }
             };
             let Some(current) = self.bg_var(write.owner, &write.source) else {
+                rejected = true;
                 log::warn!("UI binding #{}.{}: Behavior variable not found", write.owner, write.source);
                 continue;
             };
@@ -313,6 +316,7 @@ impl World {
                 _ => None,
             };
             let Some(converted) = converted else {
+                rejected = true;
                 log::warn!("UI binding #{}.{}: incompatible widget and Behavior types", write.owner, write.source);
                 continue;
             };
@@ -324,6 +328,15 @@ impl World {
                     if let Err(error) = ui.view_models_mut().ingest(write.owner, &write.source, write.value) {
                         log::warn!("ViewModel write: {error}");
                     }
+                }
+            } else {
+                rejected = true;
+            }
+        }
+        if rejected {
+            if let Some(ui) = self.ui.borrow_mut().as_mut() {
+                for error in ui.restore_binding_event(&event.path) {
+                    log::warn!("UI binding recovery: {error}");
                 }
             }
         }
