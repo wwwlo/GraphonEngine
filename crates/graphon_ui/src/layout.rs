@@ -158,7 +158,10 @@ pub fn layout(
             extent[1] = extent[1].max(r.y + r.h - view.y);
             stack.extend(children[c].iter().copied());
         }
-        rects[i].content = [extent[0].max(0.0), extent[1].max(0.0)];
+        rects[i].content = [
+            extent[0].max(sv.virtual_content[0]).max(0.0),
+            extent[1].max(sv.virtual_content[1]).max(0.0),
+        ];
         let (dx, dy) = (-sv.scroll_x, -sv.scroll_y);
         if dx == 0.0 && dy == 0.0 {
             continue;
