@@ -1414,6 +1414,8 @@ impl FrameResources {
             cull_capacity: INITIAL_MESH_CAPACITY,
             shadow_cull_capacity: INITIAL_MESH_CAPACITY,
             shadow_cull_slot_capacity: INITIAL_SHADOW_SLOT_CAPACITY,
+            shadow_cull_list_capacity: INITIAL_SHADOW_LIST_WORDS,
+            shadow_cull_binding_words: SHADOW_LIST_CAP,
             shadow_slot_lod: Vec::new(),
             shadow_volume_vps,
             point_face_vp_buffer,
@@ -1429,6 +1431,8 @@ impl FrameResources {
             frame_cull_offsets: Vec::new(),
             frame_cull_counts: Vec::new(),
             frame_shadow_slots: Vec::new(),
+            frame_shadow_list_prefix: Vec::new(),
+            frame_shadow_draw_pairs: Vec::new(),
             frame_shadow_total: 0,
             surface_variants: Vec::new(),
             volume_runtime,
@@ -3001,7 +3005,12 @@ impl FrameResources {
         // 38d добавит грани точечных без переезда региона.
         let shadow_cull_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("shadow cull buffer"),
-            size: shadow_cull_buffer_size(INITIAL_MESH_CAPACITY, INITIAL_SHADOW_SLOT_CAPACITY),
+            size: shadow_cull_buffer_size(
+                INITIAL_MESH_CAPACITY,
+                INITIAL_SHADOW_SLOT_CAPACITY,
+                INITIAL_SHADOW_LIST_WORDS,
+                SHADOW_LIST_CAP,
+            ),
             usage: BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -3045,6 +3054,7 @@ impl FrameResources {
                     &material_sampler,
                     &shadow_time_buffer,
                     blue_noise,
+                    SHADOW_LIST_CAP,
                     i,
                 )
             })
@@ -3077,6 +3087,7 @@ impl FrameResources {
                     &material_sampler,
                     &shadow_time_buffer,
                     blue_noise,
+                    SHADOW_LIST_CAP,
                     i,
                 )
             })
