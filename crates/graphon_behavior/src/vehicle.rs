@@ -141,9 +141,25 @@ pub struct WheelState {
     pub spring_force: f32,
     pub damper_force: f32,
     pub normal_load: f32,
+    /// Rigidbody velocity at this wheel's actual contact point (includes omega x r).
+    pub chassis_contact_velocity: Vec3,
+    /// Ground/platform velocity at the same world point.
+    pub surface_velocity: Vec3,
+    /// Chassis contact velocity minus surface velocity.
     pub relative_velocity: Vec3,
+    /// Slip-frame velocity along the steered, ground-projected wheel axis.
     pub longitudinal_speed: f32,
     pub lateral_speed: f32,
+    /// (wheel_angular_speed * radius - longitudinal_speed) / reference speed.
+    pub slip_ratio: f32,
+    /// Signed lateral slip angle in radians.
+    pub slip_angle: f32,
+    /// Wheel angular speed (rad/s), persisted per Behavior instance.
+    pub angular_speed: f32,
+    /// Tire forces in ground-tangent local axes after the friction ellipse.
+    pub tire_fx: f32,
+    pub tire_fy: f32,
+    pub friction_limit: f32,
     pub steer_angle: f32,
     pub applied_force: Vec3,
 }
@@ -194,43 +210,113 @@ impl Suspension {
     }
 }
 
+/// Stable piecewise/brush-like tire curve, with combined-slip friction ellipse.
 #[derive(Clone, Copy, Debug)]
 pub struct TireModel {
+    /// Tire compound multiplier on top of the hit's physics-material friction.
     pub friction: f32,
-    pub lateral_response: f32,
+    /// Slip ratio at peak longitudinal grip (typically 10-18%).
+    pub peak_slip_ratio: f32,
+    /// Lateral slip angle at peak grip, in radians (typically 6-10 degrees).
+    pub peak_slip_angle: f32,
+    /// Remaining grip once the tire is sliding (0..1, smaller = stronger skid).
+    pub sliding_grip: f32,
+    /// Rolling resistance applied through the same contact patch, N/(m/s).
     pub rolling_resistance: f32,
+    /// Wheel rotational inertia as a fraction of corner_mass * radius^2.
+    pub wheel_inertia_factor: f32,
+    /// Regularization of slip at low ground speeds, m/s.
+    pub reference_speed: f32,
+    /// Upper bound for simulated wheel angular speed, rad/s.
+    pub max_angular_speed: f32,
 }
 
 impl Default for TireModel {
     fn default() -> Self {
         Self {
             friction: 1.15,
-            lateral_response: 8.0,
+            peak_slip_ratio: 0.12,
+            peak_slip_angle: 0.12,
+            sliding_grip: 0.72,
             rolling_resistance: 1.5,
+            wheel_inertia_factor: 0.6,
+            reference_speed: 0.5,
+            max_angular_speed: 300.0,
         }
     }
 }
 
 impl TireModel {
-    fn lateral_force(self, corner_mass: f32, lateral_speed: f32, response_scale: f32) -> f32 {
-        -lateral_speed * corner_mass * self.lateral_response.max(0.0) * response_scale
+    /// Peak grip with smooth rise (2t-t^2), followed by an asymptotic
+    /// decay toward sliding grip. Unlike a linear damper this can skid.
+    fn brush_response(self, slip: f32, peak: f32) -> f32 {
+        if !slip.is_finite() {
+            return 0.0;
+        }
+        let t = (slip.abs() / peak.max(0.001)).min(1.0e6);
+        let magnitude = if t <= 1.0 {
+            t * (2.0 - t)
+        } else {
+            let slide = self.sliding_grip.clamp(0.0, 1.0);
+            let beyond = t - 1.0;
+            slide + (1.0 - slide) / (1.0 + beyond * beyond)
+        };
+        slip.signum() * magnitude
+    }
+
+    fn slip_ratio(self, angular_speed: f32, radius: f32, longitudinal_speed: f32) -> f32 {
+        let rolling_speed = angular_speed * radius;
+        let reference = self
+            .reference_speed
+            .max(0.05)
+            .max(rolling_speed.abs())
+            .max(longitudinal_speed.abs());
+        ((rolling_speed - longitudinal_speed) / reference).clamp(-10.0, 10.0)
+    }
+
+    fn slip_angle(self, longitudinal_speed: f32, lateral_speed: f32) -> f32 {
+        lateral_speed.atan2(longitudinal_speed.abs().max(self.reference_speed.max(0.05)))
+    }
+
+    fn friction_limit(self, normal_load: f32, surface_friction: f32) -> f32 {
+        // A zero-friction surface must not silently revert to dry pavement.
+        // material==0 denotes the inline physics material; its coefficient
+        // is still conveyed in hit.surface.friction.
+        if !normal_load.is_finite() || !surface_friction.is_finite() {
+            return 0.0;
+        }
+        let mu = self.friction.clamp(0.0, 4.0) * surface_friction.clamp(0.0, 4.0);
+        (mu * normal_load.max(0.0)).max(0.0)
+    }
+
+    /// Independent Fx/Fy demands limited by a combined-slip friction circle.
+    /// A finite sliding plateau remains beyond the slip peak.
+    fn forces(self, slip_ratio: f32, slip_angle: f32, load_limit: f32) -> (f32, f32) {
+        if !load_limit.is_finite() || load_limit <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let fx = load_limit * self.brush_response(slip_ratio, self.peak_slip_ratio);
+        let fy = -load_limit * self.brush_response(slip_angle, self.peak_slip_angle);
+        let demand = Vec3::new(fx, fy, 0.0);
+        let limited = clamp_length(demand, load_limit);
+        (limited.x, limited.y)
     }
 
     fn rolling_force(self, longitudinal_speed: f32) -> f32 {
         -longitudinal_speed * self.rolling_resistance.max(0.0)
     }
 
-    fn friction_limit(self, normal_load: f32, surface_friction: f32) -> f32 {
-        // Physics surface friction is part of the public ray-hit contract.
-        // Unknown/legacy hosts report 0; preserve the former tire-only model
-        // in that case instead of making the vehicle completely frictionless.
-        let surface = if surface_friction > 0.0 {
-            surface_friction
-        } else {
-            1.0
-        };
-        self.friction.max(0.0) * surface * normal_load.max(0.0)
+    fn inertia(self, corner_mass: f32, radius: f32) -> f32 {
+        (corner_mass * radius * radius * self.wheel_inertia_factor.max(0.05)).max(0.01)
     }
+}
+
+/// Persistent per-wheel angular velocities, isolated per Behavior node/vehicle.
+/// This is stored in BgRuntime.local rather than in a global World subsystem.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VehicleWheelDynamics {
+    pub angular_speeds: [f32; WHEEL_COUNT],
+    pub initialized: [bool; WHEEL_COUNT],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -274,19 +360,14 @@ impl Default for Brakes {
 }
 
 impl Brakes {
-    fn force_per_grounded_wheel(
-        self,
-        brake: f32,
-        longitudinal_speed: f32,
-        grounded_wheels: usize,
-    ) -> f32 {
-        if grounded_wheels == 0 || brake <= 0.0 || longitudinal_speed.abs() <= self.dead_speed {
+    /// Braking torque magnitude per equipped wheel. Applied to wheel rotation,
+    /// never directly as a chassis force (which would bypass slip).
+    fn torque_per_wheel(self, brake: f32, radius: f32, braked_wheels: usize) -> f32 {
+        if braked_wheels == 0 {
             0.0
         } else {
-            -longitudinal_speed.signum()
-                * brake
-                * self.max_brake_force.max(0.0)
-                / grounded_wheels as f32
+            brake.clamp(0.0, 1.0) * self.max_brake_force.max(0.0) * radius
+                / braked_wheels as f32
         }
     }
 }
