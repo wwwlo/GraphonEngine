@@ -3,7 +3,7 @@
 use crate::{collection_extent, visible_grid_indices, visible_items, UiVisibleRange};
 use crate::{
     CollectionView, GridView, ListView, UiCollectionChange, UiElement, UiItemId,
-    UiObservableCollection, UiRuntime, UiValue, UiVmValue,
+    UiObservableCollection, UiRuntime, UiVmValue,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
