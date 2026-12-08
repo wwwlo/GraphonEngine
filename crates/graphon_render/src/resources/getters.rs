@@ -347,7 +347,7 @@ impl FrameResources {
 
     /// Byte offset of GPU-generated late dispatch (x,y,z).
     pub fn late_cull_dispatch_offset(&self) -> u64 {
-        (cull_phase_words_base(self.frame_mesh_count) + 4) * 4
+        (cull_phase_words_base(self.frame_mesh_count, self.instance_capacity) + 4) * 4
     }
 
     /// Группа forward-пасса стекла.
