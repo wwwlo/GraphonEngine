@@ -310,6 +310,47 @@ fn rename_element(template: &mut UiItemTemplate, old: &str, new: &str) -> Result
     Ok(())
 }
 
+fn reparent_element(
+    template: &mut UiItemTemplate, child: &str, parent: &str,
+) -> Result<(), String> {
+    let child_idx = template.elements.iter().position(|element| element.name == child)
+        .ok_or("Элемент не найден")?;
+    if template.elements[child_idx].parent.is_none() {
+        return Err("Корень шаблона нельзя переподчинить".into());
+    }
+    let mut current = Some(parent);
+    for _ in 0..=template.elements.len() {
+        let Some(name) = current else { break; };
+        if name == child { return Err("Переподчинение создаст цикл".into()); }
+        let element = template.elements.iter().find(|element| element.name == name)
+            .ok_or("Родитель не найден")?;
+        current = element.parent.as_deref();
+    }
+    if current.is_some() {
+        return Err("Некорректная иерархия шаблона".into());
+    }
+    let moved = template.elements.remove(child_idx);
+    let insert = template.elements.iter().position(|element| element.name == parent)
+        .ok_or("Родитель не найден")? + 1;
+    let mut moved = moved;
+    moved.parent = Some(parent.to_string());
+    template.elements.insert(insert, moved);
+    // Reorder all descendants after their parent to preserve the same
+    // parent-first contract consumed by the item-template runtime.
+    let mut ordered = Vec::with_capacity(template.elements.len());
+    let mut remaining = std::mem::take(&mut template.elements);
+    while !remaining.is_empty() {
+        let available: std::collections::HashSet<_> = ordered.iter()
+            .map(|element: &UiElement| element.name.clone()).collect();
+        let Some(index) = remaining.iter().position(|element|
+            element.parent.as_ref().is_none_or(|parent| available.contains(parent))
+        ) else { return Err("Невозможно построить дерево без циклов".into()); };
+        ordered.push(remaining.remove(index));
+    }
+    template.elements = ordered;
+    Ok(())
+}
+
 fn binding_targets(template: &UiItemTemplate) -> Vec<String> {
     let mut paths = Vec::new();
     for element in &template.elements {
@@ -498,15 +539,37 @@ fn selected_fields(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
         }
     });
     let mut delete = false;
+    let current_parent = template.elements[index].parent.clone();
+    let parents: Vec<_> = template.elements.iter().map(|element| element.name.clone()).collect();
+    let mut next_parent: Option<String> = None;
     ui.horizontal(|ui| {
         ui.label("Родитель");
-        ui.weak(template.elements[index].parent.as_deref().unwrap_or("(корень)"));
-        if template.elements[index].parent.is_some()
-            && ui.small_button("Удалить элемент").clicked()
-        {
-            delete = true;
+        if let Some(parent) = &current_parent {
+            egui::ComboBox::from_id_salt(("guit_parent", &original_name))
+                .selected_text(parent)
+                .show_ui(ui, |ui| {
+                    for candidate in &parents {
+                        if candidate != &original_name &&
+                            ui.selectable_label(candidate == parent, candidate).clicked()
+                        {
+                            next_parent = Some(candidate.clone());
+                        }
+                    }
+                });
+            if ui.small_button("Удалить элемент").clicked() { delete = true; }
+        } else {
+            ui.weak("(корень)");
         }
     });
+    if let Some(parent) = next_parent {
+        state.checkpoint();
+        if let Some(template) = state.template.as_mut() {
+            if let Err(error) = reparent_element(template, &original_name, &parent) {
+                state.error = Some(error);
+            }
+        }
+        return;
+    }
     if delete {
         state.checkpoint();
         if let Some(template) = state.template.as_mut() {
