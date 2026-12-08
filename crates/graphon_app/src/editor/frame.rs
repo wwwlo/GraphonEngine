@@ -144,6 +144,7 @@ impl EditorUi {
                 spawned: 0,
                 gizmo_drag: None,
                 collider_drag: None,
+                spline_drag: None,
                 undo: Vec::new(),
                 redo: Vec::new(),
                 fps_ema: 0.0,
