@@ -122,6 +122,56 @@ impl VehicleTelemetry {
 mod tests {
     use super::*;
     #[test]
+    fn fixed_step_report_preserves_wheel_forces_and_independent_input() {
+        use crate::host::BgPhysicsBodyState;
+        use crate::vehicle::{VehicleState, WheelState, TransmissionGear};
+        let controller = VehicleController::default();
+        let mut wheels = [WheelState::default(); 4];
+        wheels[0].grounded = true;
+        wheels[0].load_bearing = true;
+        wheels[0].normal_load = 140.0;
+        wheels[0].tire_fx = 65.0;
+        wheels[0].tire_fy = -32.0;
+        wheels[0].friction_limit = 160.0;
+        wheels[0].lateral_friction_limit = 150.0;
+        wheels[0].slip_ratio = 0.17;
+        wheels[0].slip_angle = -0.10;
+        wheels[0].abs_pressure = 0.70;
+        wheels[0].tcs_cut = 0.25;
+        wheels[0].angular_speed = std::f32::consts::TAU * 10.0;
+        let result = VehicleStepResult {
+            state: VehicleState {
+                body: BgPhysicsBodyState {
+                    mass: 25.0, forward: Vec3::NEG_Z, right: Vec3::X, up: Vec3::Y,
+                    ..Default::default()
+                },
+                speed: 12.0, forward_speed: 11.0, lateral_speed: 1.0, yaw_rate: 0.0,
+            },
+            wheels, grounded_wheels: 1, applied_wheels: 1,
+            total_force: Vec3::ZERO, steer_input: 0.3,
+            gear: TransmissionGear::Forward2, gear_ratio: 2.2,
+            engine_rpm: 3300.0, engine_torque: 20.0, throttle_applied: 0.8,
+            esc_brake_total: 0.0, aerodynamic_drag: Vec3::ZERO,
+            aerodynamic_downforce: Vec3::ZERO, aerodynamic_applied: false,
+        };
+        let report = VehicleTelemetry::from_step(42, &result, &controller,
+            VehicleInput { throttle: 0.8, brake: 0.2, steer: 0.3 }, 0.1);
+        assert_eq!(report.chassis, 42);
+        assert_eq!(report.gear, 2);
+        assert_eq!(report.rpm, 3300.0);
+        assert_eq!(report.brake, 0.2);
+        assert_eq!(report.grounded_wheels, 1);
+        assert!((report.wheels[0].wheel_rpm - 600.0).abs() < 0.001);
+        assert_eq!(report.wheels[0].fx, 65.0);
+        assert_eq!(report.wheels[0].fy, -32.0);
+        assert_eq!(report.wheels[0].normal_load, 140.0);
+        assert_eq!(report.wheels[0].longitudinal_slip, 0.17);
+        assert_eq!(report.wheels[0].abs_pressure, 0.70);
+        assert_eq!(report.wheels[0].tcs_cut, 0.25);
+        assert_eq!(report.wheels[0].ray_direction, Vec3::NEG_Y);
+    }
+
+    #[test]
     fn grip_usage_detects_saturated_ellipse_and_airborne_wheels() {
         let mut w = VehicleWheelTelemetry {
             load_bearing: true, fx: 30.0, fy: 40.0,
