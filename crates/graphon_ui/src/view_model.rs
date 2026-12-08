@@ -90,6 +90,10 @@ impl UiVmValue {
                 Ok(UiValue::F32(*v as f32))
             }
             (Self::String(v), UiValue::Str(_)) => Ok(UiValue::Str(v.clone())),
+            (Self::Float(v), UiValue::Str(_)) if v.is_finite() =>
+                Ok(UiValue::Str(v.to_string())),
+            (Self::Int(v), UiValue::Str(_)) => Ok(UiValue::Str(v.to_string())),
+            (Self::Bool(v), UiValue::Str(_)) => Ok(UiValue::Str(v.to_string())),
             (Self::Color(v), UiValue::Color(_)) => Ok(UiValue::Color(*v)),
             (Self::Vec3(v), UiValue::Color(_)) => {
                 Ok(UiValue::Color([v[0], v[1], v[2], 1.0]))
@@ -106,6 +110,19 @@ impl UiVmValue {
             (UiValue::F32(v), UiVmType::Int) if v.is_finite() && v.fract() == 0.0
                 && v >= i64::MIN as f32 && v < i64::MAX as f32 => Self::Int(v as i64),
             (UiValue::Str(v), UiVmType::String | UiVmType::Enum) => Self::String(v),
+            (UiValue::Str(v), UiVmType::Float) => {
+                let parsed = v.parse::<f32>().map_err(|_| format!("invalid float '{v}'"))?;
+                if !parsed.is_finite() {
+                    return Err("non-finite float".into());
+                }
+                Self::Float(parsed)
+            }
+            (UiValue::Str(v), UiVmType::Int) => {
+                Self::Int(v.parse::<i64>().map_err(|_| format!("invalid integer '{v}'"))?)
+            }
+            (UiValue::Str(v), UiVmType::Bool) => {
+                Self::Bool(v.parse::<bool>().map_err(|_| format!("invalid boolean '{v}'"))?)
+            }
             (UiValue::Color(v), UiVmType::Color) => Self::Color(v),
             (UiValue::Color(v), UiVmType::Vec3) => Self::Vec3([v[0], v[1], v[2]]),
             (other, ty) => return Err(format!("UI {:?} incompatible with ViewModel {ty:?}", other)),
@@ -412,5 +429,13 @@ mod tests {
         assert_eq!(UiVmValue::Float(2.5).to_ui(&UiValue::F32(0.0)).unwrap(), UiValue::F32(2.5));
         assert_eq!(UiVmValue::from_ui(UiValue::Color([0.1, 0.2, 0.3, 1.0]), UiVmType::Vec3).unwrap(), UiVmValue::Vec3([0.1, 0.2, 0.3]));
         assert!(UiVmValue::from_ui(UiValue::Str("invalid".into()), UiVmType::Float).is_err());
+        assert_eq!(
+            UiVmValue::from_ui(UiValue::Str("42".into()), UiVmType::Int).unwrap(),
+            UiVmValue::Int(42)
+        );
+        assert_eq!(
+            UiVmValue::Float(1.25).to_ui(&UiValue::Str(String::new())).unwrap(),
+            UiValue::Str("1.25".into())
+        );
     }
 }
