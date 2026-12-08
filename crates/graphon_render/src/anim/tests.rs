@@ -440,14 +440,14 @@ fn feet_lock_contacts_window_and_pins() {
     anim.update(&[clip.clone()], &[], 0.6, &SyncGroups::default());
     anim.resolve_targets(&Mat4::IDENTITY, |_: u64| None::<Vec3>, |_: Vec3| Some(0.0));
     assert!(
-        anim.mod_states.borrow()[0].pin_world.is_some(),
+        anim.mod_states.lock().unwrap()[0].pin_world.is_some(),
         "пин в контакте"
     );
     // 1.3 сек — окно кончилось: пин сброшен.
     anim.update(&[clip.clone()], &[], 0.7, &SyncGroups::default());
     anim.resolve_targets(&Mat4::IDENTITY, |_: u64| None::<Vec3>, |_: Vec3| Some(0.0));
     assert!(
-        anim.mod_states.borrow()[0].pin_world.is_none(),
+        anim.mod_states.lock().unwrap()[0].pin_world.is_none(),
         "пин вне контакта"
     );
 }
