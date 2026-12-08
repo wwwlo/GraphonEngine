@@ -1468,4 +1468,95 @@ themes:
         assert_eq!(sheet.token_usage("brand"), 3);
     }
 
+
+    #[test]
+    fn production_sheet_rules_validate_across_all_themes() {
+        let sheet = UiStyleSheet::from_yaml(
+            include_str!("../../../assets/ui_styles/default.gstyle")).unwrap();
+        assert!(sheet.validate_all_rules().is_ok(),
+            "{:?}", sheet.validate_all_rules());
+    }
+
+    #[test]
+    fn unused_invalid_rules_are_rejected_before_publication() {
+        let mut sheet = UiStyleSheet::default();
+        sheet.classes.insert("bad_unused".into(), UiStyleRule(
+            BTreeMap::from([("button.text".into(),
+                UiStyleExpression::Literal(UiValue::Str("overwritten".into())))])));
+        let errors = sheet.validate_all_rules().unwrap_err().join("\n");
+        assert!(errors.contains("button.text"));
+        assert!(errors.contains("not styleable"));
+        sheet.classes.clear();
+        sheet.states.insert("button".into(), BTreeMap::from([
+            ("focussed".into(), UiStyleRule::default()),
+        ]));
+        assert!(sheet.validate_all_rules().unwrap_err()
+            .iter().any(|issue| issue.contains("unknown state")));
+    }
+
+    #[test]
+    fn style_asset_paths_are_canonical_and_cannot_escape_assets() {
+        assert_eq!(normalize_ui_style_path("").unwrap(), DEFAULT_UI_STYLE_SHEET);
+        assert_eq!(normalize_ui_style_path("assets/ui_styles/button.gstyle").unwrap(),
+            "ui_styles/button.gstyle");
+        for bad in [
+            "../secret.gstyle", "ui_styles/../../secret.gstyle",
+            "C:\\secret.gstyle", "/tmp/file.gstyle",
+            "assets//ui_styles/foo.gstyle", "foo.gui",
+        ] {
+            assert!(normalize_ui_style_path(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn legacy_migration_is_opt_in_idempotent_and_preserves_inline_values() {
+        let palette = BTreeMap::from([
+            ("accent".to_string(), [0.21, 0.43, 0.81, 1.0]),
+        ]);
+        let mut sheet = UiStyleSheet::default();
+        let first = sheet.import_legacy_palette(&palette);
+        assert_eq!(first.created, 1);
+        assert_eq!(first.mapping["accent"], "legacy.accent");
+        let again = sheet.import_legacy_palette(&palette);
+        assert_eq!(again.created, 0);
+        assert_eq!(again.reused, 1);
+        let mut doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: old_button
+    components:
+      - button:
+          text: "Old UI"
+          normal: [0.21, 0.43, 0.81, 1.0]
+"#).unwrap();
+        let authored = doc.clone();
+        let changed = link_legacy_ui_colors(
+            &mut doc, DEFAULT_UI_STYLE_SHEET, &palette, &first.mapping,
+        );
+        assert_eq!(changed, 1);
+        assert_eq!(link_legacy_ui_colors(
+            &mut doc, DEFAULT_UI_STYLE_SHEET, &palette, &first.mapping), 0);
+        assert_eq!(doc.version, 1);
+        let Component::Button(before) = &authored.elements[0].components[0]
+            else { panic!("button") };
+        let Component::Button(now) = &doc.elements[0].components[0]
+            else { panic!("button") };
+        assert_eq!(before, now, "migration preserves original inline values");
+        let stored = serde_yaml_ng::to_string(&doc).unwrap();
+        let reloaded: UiDocument = serde_yaml_ng::from_str(&stored).unwrap();
+        assert_eq!(doc, reloaded);
+        sheet.tokens.get_mut("legacy.accent").unwrap().value =
+            Some(UiValue::Color([0.75, 0.35, 0.15, 1.0]));
+        let mut runtime = doc.clone();
+        let issues = resolve_ui_styles(&mut runtime, &mut |_| Ok(sheet.clone()));
+        assert!(issues.is_empty(), "{issues:?}");
+        let Component::Button(b) = &runtime.elements[0].components[0]
+            else { panic!("button") };
+        assert_eq!(b.normal, [0.75, 0.35, 0.15, 1.0]);
+        let Component::Button(b) = &doc.elements[0].components[0]
+            else { panic!("button") };
+        assert_eq!(b.normal, [0.21, 0.43, 0.81, 1.0]);
+    }
+
+
 }
