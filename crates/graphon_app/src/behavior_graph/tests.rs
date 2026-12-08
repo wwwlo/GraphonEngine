@@ -2859,7 +2859,10 @@ fn vehicle_wheel_mesh_tags_bind_independently_on_two_cars() {
     }
     doc.nodes.push(second);
     let cloned_yaml = serde_yaml_ng::to_string(&doc).unwrap();
-    let scene = SceneData::from_ges_str(&cloned_yaml, &AssetRegistry::empty()).unwrap();
+    let scene = crate::scene::SceneData::from_ges_str(
+        &cloned_yaml,
+        &crate::asset_ids::AssetRegistry::empty(),
+    ).unwrap();
     let world = World::from_scene(&scene);
     for (i, (first, second)) in [(900, 910), (902, 912), (901, 911), (903, 913)]
         .iter().copied().enumerate()
