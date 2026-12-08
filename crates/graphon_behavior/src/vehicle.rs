@@ -2027,6 +2027,26 @@ mod tests {
         assert_eq!(dyn_state.gear, TransmissionGear::Neutral);
         assert_eq!(neutral.gear_ratio, 0.0);
         assert_eq!(neutral.wheel_torque, 0.0, "neutral must never transmit motor torque");
+
+        // Explicit Reverse acts as a gear selection. The pedal controls
+        // engine torque by magnitude; it need not remain negative.
+        let mut manual_reverse = VehicleWheelDynamics {
+            selector: GearSelector::Reverse,
+            gear: TransmissionGear::Reverse,
+            engine_rpm: engine.idle_rpm,
+            ..Default::default()
+        };
+        let mut manual_torque = 0.0;
+        for _ in 0..30 {
+            manual_torque = engine.step(
+                &configs,
+                &mut manual_reverse,
+                VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 },
+                0.0,
+                1.0 / 60.0,
+            ).wheel_torque;
+        }
+        assert!(manual_torque < 0.0, "manual R should accept positive pedal");
     }
 
     #[test]
