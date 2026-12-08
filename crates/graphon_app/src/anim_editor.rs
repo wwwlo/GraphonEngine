@@ -307,6 +307,7 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
     ui.separator();
     ui.label(skeleton_info);
     ui.add(egui::Slider::new(&mut session.anim_fade, 0.0..=2.0).text("фейд, с"));
+    retarget_ui(ui, world, session, obj, mesh, &skinned);
     ui.separator();
 
     let clip_count = clips_info.len();
@@ -335,6 +336,106 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
     );
     // Этап E: отладка машины выбранного объекта.
     machine_debug_ui(ui, world, obj);
+}
+
+/// Редакторская карта костей и пакетный импорт retargeted .gean.
+fn retarget_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    target_index: usize,
+    target_mesh: graphon_render::mesh::MeshId,
+    skinned: &[(usize, graphon_render::mesh::MeshId)],
+) {
+    let sources: Vec<_> = skinned.iter()
+        .filter(|(index, mesh)| *index != target_index && *mesh != target_mesh)
+        .map(|(index, mesh)| (*index, *mesh, world.instances[*index].name.clone()))
+        .collect();
+    if sources.is_empty() { return; }
+    ui.collapsing("Retargeting · перенос клипов", |ui| {
+        let previous = session.anim_retarget_source;
+        session.anim_retarget_source = previous
+            .filter(|index| sources.iter().any(|(i, _, _)| i == index))
+            .or_else(|| sources.first().map(|(i, _, _)| *i));
+        ui.horizontal(|ui| {
+            ui.label("Исходный персонаж:");
+            let label = sources.iter().find(|(i, _, _)| Some(*i) == session.anim_retarget_source)
+                .map(|(_, _, n)| n.as_str()).unwrap_or("—");
+            egui::ComboBox::from_id_salt(("retarget_source", target_index))
+                .selected_text(label).show_ui(ui, |ui| {
+                    for (i, _, name) in &sources {
+                        ui.selectable_value(&mut session.anim_retarget_source, Some(*i), name);
+                    }
+                });
+        });
+        if previous != session.anim_retarget_source {
+            session.anim_retarget_overrides.clear();
+        }
+        let Some((_, source_mesh, _)) = sources.iter()
+            .find(|(i, _, _)| Some(*i) == session.anim_retarget_source)
+        else { return };
+        let Some(source) = world.meshes.skin_of(*source_mesh) else { return };
+        let Some(target) = world.meshes.skin_of(target_mesh) else { return };
+        let source_skeleton = source.skeleton.clone();
+        let target_skeleton = target.skeleton.clone();
+        let auto = graphon_render::anim::RetargetMap::auto(&source_skeleton, &target_skeleton);
+        if let Ok(map) = &auto {
+            ui.small(format!("Автокарта: {} / {} костей, масштаб {:.3}",
+                map.mapped_joints(), target_skeleton.num_joints(), map.translation_scale));
+        } else {
+            ui.small("Кости не совпадают: задайте ручную карту.");
+        }
+        ui.collapsing("Карта костей (целевая → исходная)", |ui| {
+            for (ti, name) in target_skeleton.names.iter().enumerate() {
+                let current = session.anim_retarget_overrides.get(name).cloned()
+                    .or_else(|| auto.as_ref().ok()
+                        .and_then(|map| map.source_for_target(ti))
+                        .and_then(|si| source_skeleton.names.get(si).cloned()));
+                ui.horizontal(|ui| {
+                    ui.label(name);
+                    egui::ComboBox::from_id_salt(("retarget_joint", target_index, ti))
+                        .selected_text(current.as_deref().unwrap_or("—"))
+                        .show_ui(ui, |ui| {
+                            for source_name in &source_skeleton.names {
+                                if ui.selectable_label(
+                                    current.as_deref() == Some(source_name.as_str()), source_name
+                                ).clicked() {
+                                    session.anim_retarget_overrides
+                                        .insert(name.clone(), source_name.clone());
+                                }
+                            }
+                        });
+                });
+            }
+            if ui.button("Сбросить карту").clicked() {
+                session.anim_retarget_overrides.clear();
+            }
+        });
+        let overrides: Vec<(String, String)> = session.anim_retarget_overrides.iter()
+            .map(|(target, source)| (source.clone(), target.clone())).collect();
+        if ui.button("Перенести клипы и сохранить .gean").clicked() {
+            match world.retarget_clips_to_instance(*source_mesh, target_index, &overrides) {
+                Ok(indices) => {
+                    let mut written = 0;
+                    let mut errors = Vec::new();
+                    for clip in &indices {
+                        match world.save_clip_gean(target_index, *clip) {
+                            Ok(_) => written += 1,
+                            Err(e) => errors.push(e),
+                        }
+                    }
+                    if errors.is_empty() {
+                        session.add_toast(crate::toast::Kind::Success, format!(
+                            "Retarget: {} клипов, сохранено .gean: {written}", indices.len()));
+                    } else {
+                        session.add_toast(crate::toast::Kind::Warn, format!(
+                            "Retarget: {} клипов, сохранено {written}: {}", indices.len(), errors.join("; ")));
+                    }
+                }
+                Err(e) => session.add_toast(crate::toast::Kind::Warn, format!("Retarget: {e}")),
+            }
+        }
+    });
 }
 
 /// ── Этап E: отладка анимационной машины (.geam) объекта ──────────────────
