@@ -32,6 +32,26 @@ const VEHICLE_OUT: &[BgPort] = &[
     data_out("выполнено", BgType::Bool),
     data_out("колёс на земле", BgType::F32),
     data_out("скорость, м/с", BgType::F32),
+    data_out("LF: нагружено", BgType::Bool),
+    data_out("LF: контакт", BgType::Vec3),
+    data_out("LF: normal", BgType::Vec3),
+    data_out("LF: compression, м", BgType::F32),
+    data_out("LF: load, Н", BgType::F32),
+    data_out("RF: нагружено", BgType::Bool),
+    data_out("RF: контакт", BgType::Vec3),
+    data_out("RF: normal", BgType::Vec3),
+    data_out("RF: compression, м", BgType::F32),
+    data_out("RF: load, Н", BgType::F32),
+    data_out("LR: нагружено", BgType::Bool),
+    data_out("LR: контакт", BgType::Vec3),
+    data_out("LR: normal", BgType::Vec3),
+    data_out("LR: compression, м", BgType::F32),
+    data_out("LR: load, Н", BgType::F32),
+    data_out("RR: нагружено", BgType::Bool),
+    data_out("RR: контакт", BgType::Vec3),
+    data_out("RR: normal", BgType::Vec3),
+    data_out("RR: compression, м", BgType::F32),
+    data_out("RR: load, Н", BgType::F32),
 ];
 
 // Each wheel has independent, editable node parameters. They default to
@@ -355,6 +375,20 @@ impl BgNodeDef for VehicleControllerStep {
             .payload::<Option<VehicleStepResult>>()
             .copied()
             .flatten();
+        if (4..24).contains(&port) {
+            let wheel_index = ((port - 4) / 5) as usize;
+            let field = (port - 4) % 5;
+            let wheel = result.map(|state| state.wheels[wheel_index]);
+            let contact = wheel.and_then(|state| state.contact);
+            return Some(match field {
+                0 => BgValue::Bool(wheel.is_some_and(|state| state.grounded)),
+                1 => BgValue::Vec3(contact.map_or(Vec3::ZERO, |hit| hit.point).to_array()),
+                2 => BgValue::Vec3(contact.map_or(Vec3::ZERO, |hit| hit.normal).to_array()),
+                3 => BgValue::F32(wheel.map_or(0.0, |state| state.compression)),
+                4 => BgValue::F32(wheel.map_or(0.0, |state| state.normal_load)),
+                _ => return None,
+            });
+        }
         Some(match port {
             1 => BgValue::Bool(result.is_some()),
             2 => BgValue::F32(result.map_or(0.0, |r| r.grounded_wheels as f32)),
@@ -378,6 +412,7 @@ mod tests {
     fn vehicle_node_exposes_all_forty_per_wheel_parameters() {
         let def = VehicleControllerStep;
         assert_eq!(def.params().len(), 4 * 10);
+        assert_eq!(def.outputs().len(), 4 + 4 * 5);
         let node = def.default_node(9, [0.0, 0.0]);
         let config = controller_from_node(&node);
         assert!(config.wheels[0].steer && config.wheels[1].steer);
