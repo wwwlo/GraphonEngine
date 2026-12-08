@@ -2,7 +2,7 @@ name: GraphonEngine CI
 
 on:
   push:
-    branches: [master, fix/physics-stability-2026-12-07]
+    branches: [master, fix/physics-stability-2026-12-07, fix/dynamic-instance-capacity-20261208]
   workflow_dispatch:
     inputs:
       vgsf_gpu:
@@ -80,6 +80,24 @@ jobs:
             git commit -m "style(physics): apply rustfmt"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             git push origin HEAD:fix/physics-stability-2026-12-07
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Format dynamic instance branch
+        if: github.ref == 'refs/heads/fix/dynamic-instance-capacity-20261208'
+        run: cargo fmt --all
+
+      - name: Commit dynamic instance branch formatting
+        if: github.ref == 'refs/heads/fix/dynamic-instance-capacity-20261208'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add crates
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 1) {
+            git commit -m "style(render): format dynamic instance capacity"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git push origin HEAD:fix/dynamic-instance-capacity-20261208
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
