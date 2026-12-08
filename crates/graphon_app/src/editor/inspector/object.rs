@@ -544,6 +544,10 @@ pub(crate) fn inspect_object(
             script_behaviors_section(ui, world, session, idx, &mut edits);
         },
     );
+    // VehicleConfig editing is authored here, with per-entity scene override.
+    let vehicle_object = edits.before.clone();
+    vehicle_section_ui(ui, world, &vehicle_object, &mut edits);
+
     // Игровой UI (канвас .gui): секция видна только когда канвас есть
     // («＋Canvas»-объект или DnD .gui из браузера); правки идут в общий
     // apply с rebuild_ui.
