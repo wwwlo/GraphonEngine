@@ -20,8 +20,8 @@
 - Типы портов: `exec / f32 / bool / vec3 / entity / str`. Строгая
   типизация (без сплатов), проверка — на компиляции и в коннектах панели.
 - Реестр: `core_registry()` включает scene-spline data nodes (`spline-length`, `spline-sample-distance`, `spline-sample-normalized`, `spline-closest-point`) наряду с остальными яровыми дефами (события/поток/переменные/
-  данные/математика, мир-операции и чтения поверх `BgHost`, звук 4,
-  анимация 21, связь графов, физика 7 и PrePhysics) + домен app 53 = 179;
+  данные/математика, мир-операции и чтения поверх `BgHost`, звук,
+  анимация, связь графов, физика и PrePhysics) + доменные ноды app;
   состав фиксирует `combat_tests::registry_core_plus_domain_count`.
 - Файл `.geb` — YAML (`serde_yaml_ng`), канонический писатель (узлы по
   id, рёбра по назначению) — byte-stable диффы. v2: узел несёт карту
