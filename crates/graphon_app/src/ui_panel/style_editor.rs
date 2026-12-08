@@ -511,12 +511,24 @@ fn classes_ui(ui: &mut egui::Ui, sheet: &mut UiStyleSheet, query: &str, tokens: 
 fn component_map_ui(
     ui: &mut egui::Ui, map: &mut BTreeMap<String, UiStyleRule>,
     component: &str, query: &str, selected: &mut String,
-    tokens: &[(String, UiValue)],
+    tokens: &[(String, UiValue)], allowed_names: &[&str],
 ) {
-    if ui.small_button("＋ Variant").clicked() {
-        let name = unique_rule_name(map, "variant");
-        map.insert(name.clone(), UiStyleRule::default());
-        *selected = name;
+    if allowed_names.is_empty() {
+        if ui.small_button("＋ Variant").clicked() {
+            let name = unique_rule_name(map, "variant");
+            map.insert(name.clone(), UiStyleRule::default());
+            *selected = name;
+        }
+    } else {
+        ui.menu_button("＋ Rule", |ui| {
+            for name in allowed_names {
+                if !map.contains_key(*name) && ui.button(*name).clicked() {
+                    map.insert((*name).to_string(), UiStyleRule::default());
+                    *selected = (*name).to_string();
+                    ui.close();
+                }
+            }
+        });
     }
     let names = map.keys().cloned().collect::<Vec<_>>();
     egui::ComboBox::from_id_salt(ui.next_auto_id())
@@ -551,19 +563,21 @@ fn components_ui(
     // serialized groups or mark a previously saved stylesheet as dirty.
     ui.label("Semantic variants");
     let mut variants = sheet.variants.get(component).cloned().unwrap_or_default();
-    component_map_ui(ui, &mut variants, component, query, selected, tokens);
+    component_map_ui(ui, &mut variants, component, query, selected, tokens, &[]);
     if variants.is_empty() { sheet.variants.remove(component); }
     else { sheet.variants.insert(component.clone(), variants); }
     ui.separator();
     ui.label("Size variants");
     let mut sizes = sheet.sizes.get(component).cloned().unwrap_or_default();
-    component_map_ui(ui, &mut sizes, component, query, size_selected, tokens);
+    component_map_ui(ui, &mut sizes, component, query, size_selected, tokens,
+        &["small", "medium", "large"]);
     if sizes.is_empty() { sheet.sizes.remove(component); }
     else { sheet.sizes.insert(component.clone(), sizes); }
     ui.separator();
     ui.label("Shared interaction states");
     let mut states = sheet.states.get(component).cloned().unwrap_or_default();
-    component_map_ui(ui, &mut states, component, query, state_selected, tokens);
+    component_map_ui(ui, &mut states, component, query, state_selected, tokens,
+        &["normal", "hover", "pressed", "focused", "disabled", "selected", "checked"]);
     if states.is_empty() { sheet.states.remove(component); }
     else { sheet.states.insert(component.clone(), states); }
     ui.separator();
@@ -579,7 +593,8 @@ fn components_ui(
         let mut state_rules = sheet.variant_states.get(component)
             .and_then(|variants| variants.get(selected)).cloned().unwrap_or_default();
         component_map_ui(ui, &mut state_rules,
-            component, query, variant_state_selected, tokens);
+            component, query, variant_state_selected, tokens,
+            &["normal", "hover", "pressed", "focused", "disabled", "selected", "checked"]);
         if state_rules.is_empty() {
             if let Some(variants) = sheet.variant_states.get_mut(component) {
                 variants.remove(selected);
