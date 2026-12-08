@@ -234,20 +234,6 @@ impl World {
             item_mounts.retain(|(id, mount)| {
                 !native_hosts.contains(format!("#{id}/{}", mount.host).as_str())
             });
-            // A collection viewport owns clipping and scrolling. Leave any
-            // explicitly configured ScrollView untouched.
-            for (_, host, _) in &native_views {
-                if let Some(index) = runtime.doc().find(host) {
-                    let element = &mut runtime.doc_mut().elements[index];
-                    if !element.components.iter().any(|component|
-                        matches!(component, graphon_ui::Component::ScrollView(_)))
-                    {
-                        element.components.push(graphon_ui::Component::ScrollView(
-                            graphon_ui::ScrollView::default()
-                        ));
-                    }
-                }
-            }
             for spec in specs {
                 if let Err(error) = runtime.install_binding(spec) {
                     log::warn!("UI binding: {error}");
