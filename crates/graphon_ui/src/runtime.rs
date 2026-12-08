@@ -3386,9 +3386,13 @@ fn emit_component(
             };
             emit_nine_slice(rt, builder, rect, slot, ns, clip);
         }
+        Component::ListView(view) => {
+            emit_collection_empty(rt, builder, el, rect, &view.collection, clip);
+        }
+        Component::GridView(view) => {
+            emit_collection_empty(rt, builder, el, rect, &view.collection, clip);
+        }
         Component::Canvas(_)
-        | Component::ListView(_)
-        | Component::GridView(_)
         | Component::LayoutBox(_)
         | Component::ClipRect(_)
         | Component::Tooltip(_)
@@ -3397,6 +3401,29 @@ fn emit_component(
         | Component::Fragment(_)
         | Component::Style(_) => {}
     }
+}
+
+fn emit_collection_empty(
+    runtime: &mut UiRuntime,
+    builder: &mut BatchBuilder,
+    element: &UiElement,
+    rect: UiRect,
+    collection: &CollectionView,
+    clip: Option<UiRect>,
+) {
+    if collection.empty_text.is_empty() { return; }
+    let empty = runtime.item_presenters.iter()
+        .find(|presenter| presenter.is_native_view() && presenter.host_name() == element.name)
+        .and_then(|presenter| runtime.view_models.instance(presenter.owner())
+            .and_then(|model| model.collection(presenter.property())))
+        .is_none_or(|items| items.is_empty());
+    if !empty { return; }
+    let label = runtime.fonts.layout("default", 14.0, &collection.empty_text, None);
+    emit_glyphs(
+        runtime, builder, &label,
+        [rect.x + collection.padding[0] + 8.0, rect.y + collection.padding[1] + 8.0],
+        [0.72, 0.74, 0.78, 0.9], clip,
+    );
 }
 
 /// Сторона SDF-плашки четверть-диска для скруглённых углов Panel (px).
