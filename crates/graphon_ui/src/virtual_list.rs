@@ -282,17 +282,8 @@ mod tests {
         assert!(visible_items(100, 1, 0.0, 10.0, 0.0, 0.0, 100.0, 1).is_empty());
         assert!(visible_items(100, 1, -10.0, 20.0, 0.0, 0.0, 100.0, 1).is_empty());
         assert!(
-            visible_grid_indices(
-                100,
-                10,
-                [0.0, 20.0],
-                4.0,
-                [0.0; 4],
-                [0.0; 2],
-                [100.0; 2],
-                1,
-            )
-            .is_empty()
+            visible_grid_indices(100, 10, [0.0, 20.0], 4.0, [0.0; 4], [0.0; 2], [100.0; 2], 1,)
+                .is_empty()
         );
         assert_eq!(
             collection_extent(usize::MAX, 1, [f32::MAX; 2], 0.0, [0.0; 4]),
