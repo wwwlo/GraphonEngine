@@ -759,6 +759,7 @@ impl VehicleController {
             }
             dynamics.angular_speeds[index] = omega_next;
             dynamics.slip_ratios[index] = slip_ratio;
+            wheel.angular_speed = omega_next;
         }
 
         Some(VehicleStepResult {
@@ -813,6 +814,9 @@ mod tests {
         batch_calls: usize,
         surface_heights: [Option<f32>; WHEEL_COUNT],
         surface_normals: [Vec3; WHEEL_COUNT],
+        surface_frictions: [f32; WHEEL_COUNT],
+        platform_velocity: Vec3,
+        platform_angular_velocity: Vec3,
         last_queries: [BgPhysicsRayQuery; WHEEL_COUNT],
     }
 
@@ -835,6 +839,9 @@ mod tests {
                 batch_calls: 0,
                 surface_heights: [Some(0.0); WHEEL_COUNT],
                 surface_normals: [Vec3::Y; WHEEL_COUNT],
+                surface_frictions: [0.9; WHEEL_COUNT],
+                platform_velocity: Vec3::ZERO,
+                platform_angular_velocity: Vec3::ZERO,
                 last_queries: [BgPhysicsRayQuery::default(); WHEEL_COUNT],
             }
         }
@@ -895,7 +902,10 @@ mod tests {
                             .cross(point - self.body.position),
                 )
             } else if id == 99 {
-                Some(Vec3::ZERO)
+                Some(
+                    self.platform_velocity
+                        + self.platform_angular_velocity.cross(point - Vec3::ZERO),
+                )
             } else {
                 None
             }
@@ -968,7 +978,7 @@ mod tests {
                         normal: self.surface_normals[i],
                         surface: crate::host::BgPhysicsSurface {
                             material: 7,
-                            friction: 0.9,
+                            friction: self.surface_frictions[i],
                             restitution: 0.0,
                         },
                     },
