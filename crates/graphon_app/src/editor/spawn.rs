@@ -65,6 +65,26 @@ impl EditorSession {
         world.touch();
     }
 
+    /// Маркер цели для cinematic-камер/Sequence look-at. Это обычный
+    /// GroupNode, поэтому его можно привязывать в существующие camera tracks.
+    pub fn add_camera_target(&mut self, world: &mut World, at_px: (f32, f32)) {
+        self.add_group(world, at_px);
+        let Some(idx) = world.groups.len().checked_sub(1) else {
+            return;
+        };
+        world.groups[idx].name = format!("Camera Target {}", self.spawned);
+        if let Some(Command::GroupAdd {
+            idx: add_idx,
+            node,
+        }) = self.undo.last_mut()
+        {
+            if *add_idx == idx {
+                *node = world.groups[idx].clone();
+            }
+        }
+        world.touch();
+    }
+
     /// Создать сущность Canvas (игровой UI, «как в Unity»): пустышка-носитель
     /// с компонентом SceneCanvas (space=screen, док не назначен). .gui
     /// выбирается в инспекторе выделенного. Кнопка «canvas» в ленте
@@ -146,6 +166,28 @@ impl EditorSession {
             crate::toast::Kind::Success,
             format!("Камера «{}» создана", world.cameras[idx].name),
         );
+    }
+
+    /// Камера для Sequence/Cinematics. Базовая camera runtime уже содержит
+    /// все необходимые параметры; preset только даёт явное имя и открывает
+    /// окно таймлайна, не создавая параллельный тип камеры.
+    pub fn add_cinematic_camera(&mut self, world: &mut World, at_px: (f32, f32)) {
+        self.add_camera(world, at_px);
+        let Some(idx) = world.cameras.len().checked_sub(1) else {
+            return;
+        };
+        world.cameras[idx].name = format!("Cinematic Camera {}", self.spawned + 1);
+        if let Some(Command::CameraAdd {
+            idx: add_idx,
+            node,
+        }) = self.undo.last_mut()
+        {
+            if *add_idx == idx {
+                *node = world.cameras[idx].clone();
+            }
+        }
+        self.sequence_open = true;
+        world.touch();
     }
 
     /// Создать пост-вольюм (локальный пост, UE PostProcessVolume) в точке
@@ -242,6 +284,20 @@ impl EditorSession {
                 world.reflection_probe_nodes[idx].name
             ),
         );
+    }
+
+    /// Adaptive Light Probe Volume по габаритам текущей статики. Это запись
+    /// World settings, а не EntitySlot: существующий probe inspector/baker
+    /// редактирует и запекает тот же runtime-компонент.
+    pub fn add_probe_volume(&mut self, world: &mut World) {
+        let before = world.probe_volume_entries();
+        let volume = crate::probe_panel::new_volume(world);
+        world.probe_volumes.push(volume);
+        self.probe_selected = world.probe_volumes.len() - 1;
+        world.touch();
+        self.push_probe_volume(before, world.probe_volume_entries());
+        self.select_world();
+        self.add_toast(crate::toast::Kind::Success, "Объём световых проб создан");
     }
 
     /// Точка дропа под прицелом `at_px`: (точка, мировая нормаль
