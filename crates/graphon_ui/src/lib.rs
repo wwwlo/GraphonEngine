@@ -24,6 +24,7 @@ mod batch;
 mod layout;
 mod model;
 mod msdf;
+mod observable;
 mod render;
 mod runtime;
 mod style;
@@ -51,4 +52,9 @@ pub use binding::{UiBindingMode, UiBindingSpec, UiBindingTrigger, UiBindingWrite
 pub use view_model::{
     UiDataContext, UiViewModelInstance, UiViewModelRegistry, UiViewModelSchema, UiVmChange,
     UiVmProperty, UiVmPropertyId, UiVmSubscription, UiVmType, UiVmValue,
+};
+
+pub use observable::{
+    UiCollectionChange, UiCollectionCommand, UiCollectionDelta, UiCollectionItem,
+    UiCollectionMessage, UiCollectionQueue, UiItemId, UiObservableCollection,
 };
