@@ -164,6 +164,7 @@ mod render_prefs;
 mod save_data;
 pub(crate) mod sequence;
 mod surface;
+mod spline;
 pub(crate) mod ui;
 mod view_filter;
 
