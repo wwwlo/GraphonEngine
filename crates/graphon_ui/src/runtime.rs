@@ -224,6 +224,16 @@ impl UiRuntime {
             if b.spec.mode == crate::UiBindingMode::OneTime && b.last_version.is_some() {
                 continue;
             }
+            // An active TextInput owns its edit buffer until commit/blur.
+            // Do not replace partial numeric input ("1.") with normalized
+            // model text ("1") while the user is still typing.
+            if b.spec.mode == crate::UiBindingMode::TwoWay
+                && self.edit.as_ref().is_some_and(|edit| {
+                    self.doc.elements[edit.idx].name == b.element
+                })
+            {
+                continue;
+            }
             let Some(vm) = self.view_models.instance(b.spec.owner) else {
                 continue;
             };
