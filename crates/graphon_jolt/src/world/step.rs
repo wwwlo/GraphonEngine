@@ -327,6 +327,25 @@ impl PhysicsSystem {
         true
     }
 
+    /// Change dynamic body mass without changing collider, COM, pose or velocity.
+    /// Preserves the inertia shape and authored inertia multipliers.
+    pub fn set_body_mass(&mut self, id: BodyId, mass: f32) -> bool {
+        if !mass.is_finite() || !(1.0..=100_000.0).contains(&mass) {
+            return false;
+        }
+        let Some(body) = self.body_mut(id) else { return false; };
+        if body.motion_type != MotionType::Dynamic || body.inverse_mass <= 0.0 {
+            return false;
+        }
+        let old_mass = 1.0 / body.inverse_mass;
+        let inertia_factor = old_mass / mass;
+        body.inverse_mass = 1.0 / mass;
+        body.local_inverse_inertia *= inertia_factor;
+        body.update_derived(Vec3::ZERO);
+        self.wake_island_of(id);
+        true
+    }
+
     /// Change the *physical* COM and per-axis inertia without changing the
     /// collider's world transform. Applied only to live dynamic bodies.
     /// This is a persistent mass-property edit, not a corrective torque.
