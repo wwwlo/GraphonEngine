@@ -239,11 +239,12 @@ impl World {
                 let mut visited = std::collections::HashSet::new();
                 for (_, mount) in &item_mounts {
                     if let Err(error) = load_item_template_asset(
-                        &mount.template, &mut library, &mut visited,
+                        &mount.template, &mut library, &mut visited, &self.ui_theme_override,
                     ) {
                         log::warn!("UI item template '{}': {error}", mount.template);
                     }
                 }
+                preload_item_template_fonts(&mut runtime, &library);
                 let library = std::sync::Arc::new(library);
                 for (id, mount) in item_mounts {
                     let host = format!("#{id}/{}", mount.host);
@@ -435,6 +436,7 @@ fn load_item_template_asset(
     rel: &str,
     library: &mut graphon_ui::UiItemTemplateLibrary,
     visiting: &mut std::collections::HashSet<String>,
+    theme: &str,
 ) -> Result<(), String> {
     if library.template(rel).is_some() {
         return Ok(());
@@ -447,11 +449,76 @@ fn load_item_template_asset(
     let mut template = graphon_ui::UiItemTemplate::from_yaml(&source)?;
     template.name = rel.to_string();
     for child in &template.nested {
-        load_item_template_asset(&child.template, library, visiting)?;
+        load_item_template_asset(&child.template, library, visiting, theme)?;
     }
+    // Resolve stylesheet classes/variants once for the cached definition,
+    // rather than separately for every live row.
+    let doc = graphon_ui::UiDocument {
+        version: 1,
+        params: Vec::new(),
+        animations: Vec::new(),
+        elements: template.elements.clone(),
+    };
+    let (_, styled, issues) = graphon_ui::UiStyleSession::compile(
+        doc,
+        &mut |style_rel| {
+            let source = std::fs::read_to_string(on_disk(style_rel))
+                .map_err(|error| error.to_string())?;
+            let style = graphon_ui::UiStyleSheet::from_yaml(&source)?;
+            style.validate_all_rules().map_err(|errors| errors.join("; "))?;
+            Ok(style)
+        },
+        theme,
+    );
+    for issue in issues {
+        log::warn!("UI item template {} [{}]: {}", rel, issue.element, issue.message);
+    }
+    template.elements = styled.elements;
     library.register(template)?;
     visiting.remove(rel);
     Ok(())
+}
+
+fn preload_item_template_fonts(
+    runtime: &mut graphon_ui::UiRuntime,
+    library: &graphon_ui::UiItemTemplateLibrary,
+) {
+    let mut keys = std::collections::BTreeSet::new();
+    for template in library.all_templates() {
+        for element in &template.elements {
+            for component in &element.components {
+                if let Some(key) = component_font(component) {
+                    keys.insert(key.to_string());
+                }
+            }
+        }
+    }
+    for key in keys {
+        if runtime.fonts_mut().has_font(&key) {
+            continue;
+        }
+        let font_file = if key == "default" {
+            "roboto-regular.ttf".to_string()
+        } else {
+            format!("{key}.ttf")
+        };
+        match std::fs::read(font_disk_path(&font_file)) {
+            Ok(data) => {
+                if let Err(error) = runtime.fonts_mut().add_font(&key, data) {
+                    log::warn!("UI template font {key}: {error}");
+                }
+            }
+            Err(error) => log::warn!("UI template font {key}: {error}"),
+        }
+        let gtex = font_disk_path(&format!("{key}.gtex"));
+        if gtex.is_file() {
+            if let Some(font) = crate::tex_codec::read_gtex_font(&gtex)
+                .and_then(|(img, data)| msdf_font_from_gtex(&img, &data))
+            {
+                runtime.fonts_mut().add_msdf_font(&key, font);
+            }
+        }
+    }
 }
 
 /// Загрузить/пересобрать UI-рантайм из rel-пути `.gui` (assets-root).
