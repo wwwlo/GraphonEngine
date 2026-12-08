@@ -208,7 +208,7 @@ fn finish_drag(
 
 /// Время playhead для ключей: приведённого клипа, если он играет, иначе
 /// позиция последнего скруббинга.
-fn playhead_t(
+pub(crate) fn playhead_t(
     world: &World,
     session: &EditorSession,
     obj: usize,
@@ -233,15 +233,21 @@ fn playhead_t(
 pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     let skinned = world.skinned_instances();
     if skinned.is_empty() {
+        crate::skeleton_editor::clear_previews(world, session);
+        session.anim_object = None;
         ui.label("Скин-объектов нет: откройте сцену с glTF-скелетом");
         return;
     }
     // Выбор объекта: прежний выбор, отвалившийся после
     // удаления/загрузки сцены, заменяется первым живым.
+    let previously_selected = session.anim_object;
     session.anim_object = session
         .anim_object
         .filter(|i| skinned.iter().any(|(idx, _)| idx == i))
         .or_else(|| skinned.first().map(|(i, _)| *i));
+    if previously_selected != session.anim_object {
+        crate::skeleton_editor::clear_previews(world, session);
+    }
     for (idx, _) in &skinned {
         let name = &world.instances[*idx].name;
         if ui
@@ -249,6 +255,7 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
             .clicked()
         {
             if session.anim_object != Some(*idx) {
+                crate::skeleton_editor::clear_previews(world, session);
                 session.anim_retarget_source = None;
                 session.anim_retarget_overrides.clear();
             }
