@@ -67,6 +67,19 @@ impl UiVmValue {
         )
     }
 
+    /// Values must be finite even when they arrive from a Behavior graph or YAML.
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Self::Float(value) => value.is_finite(),
+            Self::Color(values) => values.iter().all(|value| value.is_finite()),
+            Self::Vec2(values) => values.iter().all(|value| value.is_finite()),
+            Self::Vec3(values) => values.iter().all(|value| value.is_finite()),
+            Self::List(values) => values.iter().all(Self::is_valid),
+            Self::Object(values) => values.values().all(Self::is_valid),
+            _ => true,
+        }
+    }
+
     pub fn default_for(ty: UiVmType) -> Self {
         match ty {
             UiVmType::Bool => Self::Bool(false),
@@ -177,7 +190,7 @@ impl UiViewModelSchema {
                 return Err(format!("ViewModel: invalid property name '{name}'"));
             }
             if let Some(default) = &property.default {
-                if !default.matches_type(property.ty) {
+                if !default.matches_type(property.ty) || !default.is_valid() {
                     return Err(format!("ViewModel '{name}': expected {:?}, got {:?}", property.ty, default.ty()));
                 }
             }
@@ -269,7 +282,7 @@ impl UiViewModelInstance {
             return Err(format!("ViewModel '{}': unknown property '{name}'", self.schema.name));
         };
         let slot = &mut self.slots[id.0];
-        if !value.matches_type(slot.ty) {
+        if !value.matches_type(slot.ty) || !value.is_valid() {
             return Err(format!("ViewModel '{name}': expected {:?}, got {:?}", slot.ty, value.ty()));
         }
         if slot.value == value {
@@ -412,6 +425,18 @@ mod tests {
         assert_eq!(subscription.poll(&registry), None);
         registry.clear(42);
         assert_eq!(subscription.poll(&registry), None);
+    }
+
+    #[test]
+    fn invalid_non_finite_model_data_is_rejected() {
+        let mut registry = UiViewModelRegistry::default();
+        assert!(registry.ingest(1, "speed", UiVmValue::Float(f32::NAN)).is_err()
+            || !registry.instance(1).unwrap().get("speed").unwrap().is_valid());
+        let schema = UiViewModelSchema::from_yaml(
+            "name: Character\nproperties:\n  speed: {type: float}\n"
+        ).unwrap();
+        let mut model = UiViewModelInstance::new(schema).unwrap();
+        assert!(model.set("speed", UiVmValue::Float(f32::INFINITY)).is_err());
     }
 
     #[test]
