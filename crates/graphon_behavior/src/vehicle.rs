@@ -501,6 +501,10 @@ impl Drivetrain {
             let on_axle = match self.drive_layout {
                 DriveLayout::Fwd => i < 2,
                 DriveLayout::Rwd => i >= 2,
+                // A zero/one axle split must not couple engine RPM to wheels
+                // receiving no torque at the opposite end of the chassis.
+                DriveLayout::Awd if self.awd_front_split <= 0.0 => i >= 2,
+                DriveLayout::Awd if self.awd_front_split >= 1.0 => i < 2,
                 DriveLayout::Awd => true,
             };
             on_axle && configs[i].valid() && configs[i].driven
@@ -1343,7 +1347,6 @@ impl VehicleController {
             let omega_unbraked = (omega_before + (drive_torque - reaction) * dt / inertia)
                 .clamp(-max_omega, max_omega);
             let mut omega_next = brake_spin(omega_unbraked);
-            let rolling_omega = wheel.longitudinal_speed / radius;
             // Do not overshoot the rolling speed during a single explicit
             // step: contact friction cannot reverse slip in one instant.
             let error_before = omega_predicted - rolling_omega;
