@@ -1,0 +1,115 @@
+# Off-road AWD: taller tires, long travel, stronger suspension and stable low-speed gearing.
+# Tuning is selected per chassis by script_params.vehicle_config.
+version: 1
+mass_kg: 60.0
+wheelbase: 2.65
+front_track: 2.00
+rear_track: 2.00
+parameters:
+  wheel_lf.local_position: [-1.000, 0.18, -1.325]
+  wheel_lf.radius: 0.37
+  wheel_lf.suspension_rest_length: 1.00
+  wheel_lf.max_compression: 0.45
+  wheel_lf.max_droop: 0.50
+  wheel_lf.spring_rate: 2200.0
+  wheel_lf.damper_rate: 230.0
+  wheel_lf.steer: true
+  wheel_lf.driven: true
+  wheel_lf.brake: true
+  wheel_rf.local_position: [1.000, 0.18, -1.325]
+  wheel_rf.radius: 0.37
+  wheel_rf.suspension_rest_length: 1.00
+  wheel_rf.max_compression: 0.45
+  wheel_rf.max_droop: 0.50
+  wheel_rf.spring_rate: 2200.0
+  wheel_rf.damper_rate: 230.0
+  wheel_rf.steer: true
+  wheel_rf.driven: true
+  wheel_rf.brake: true
+  wheel_lr.local_position: [-1.000, 0.18, 1.325]
+  wheel_lr.radius: 0.37
+  wheel_lr.suspension_rest_length: 1.00
+  wheel_lr.max_compression: 0.45
+  wheel_lr.max_droop: 0.50
+  wheel_lr.spring_rate: 2200.0
+  wheel_lr.damper_rate: 230.0
+  wheel_lr.steer: false
+  wheel_lr.driven: true
+  wheel_lr.brake: true
+  wheel_rr.local_position: [1.000, 0.18, 1.325]
+  wheel_rr.radius: 0.37
+  wheel_rr.suspension_rest_length: 1.00
+  wheel_rr.max_compression: 0.45
+  wheel_rr.max_droop: 0.50
+  wheel_rr.spring_rate: 2200.0
+  wheel_rr.damper_rate: 230.0
+  wheel_rr.steer: false
+  wheel_rr.driven: true
+  wheel_rr.brake: true
+  tire.friction: 1.07
+  tire.peak_slip_ratio: 0.12
+  tire.peak_slip_angle: 0.10
+  tire.sliding_grip: 0.90
+  tire.rolling_resistance: 0.024
+  tire.wheel_inertia_factor: 0.60
+  tire.reference_speed: 0.50
+  tire.max_angular_speed: 300.0
+  assist.traction_control: 0.85
+  assist.stability_assist: 0.55
+  # Keep keyboard steering below the dry-road cornering budget at speed;
+  # low-speed turning and deliberately sliding on ice remain possible.
+  steering.max_angle_deg: 32.0
+  steering.min_angle_deg: 6.0
+  steering.speed_reference: 10.0
+  steering.max_lateral_accel: 4.8
+  steering.input_rate: 4.5
+  steering.return_rate: 5.0
+  engine.peak_torque_nm: 50.0
+  engine.idle_rpm: 850.0
+  engine.peak_torque_rpm: 3500.0
+  engine.redline_rpm: 6600.0
+  engine.throttle_response: 6.0
+  engine.clutch_response: 14.0
+  gearbox.ratio_1: 3.30
+  gearbox.ratio_2: 2.20
+  gearbox.ratio_3: 1.52
+  gearbox.ratio_4: 1.12
+  gearbox.ratio_5: 0.84
+  gearbox.reverse_ratio: 3.15
+  gearbox.final_drive: 4.30
+  gearbox.efficiency: 0.86
+  gearbox.upshift_rpm: 5300.0
+  gearbox.downshift_rpm: 2000.0
+  gearbox.shift_duration: 0.30
+  gearbox.direction_change_speed: 0.75
+  drivetrain.layout: 2.0
+  drivetrain.awd_front_split: 0.50
+  differential.mode: 1.0
+  differential.lsd_bias: 3.0
+  differential.lsd_preload_nm: 12.0
+  brakes.front_bias: 0.60
+  brakes.handbrake_force: 850.0
+  brakes.handbrake_axle: 1.0
+  engine.engine_braking_nm: 1.8
+  assist.abs_enabled: true
+  assist.abs_target_slip: 0.15
+  assist.abs_min_speed: 1.5
+  assist.abs_release_rate: 18.0
+  assist.abs_apply_rate: 8.0
+  assist.tcs_enabled: true
+  assist.tcs_target_slip: 0.12
+  assist.tcs_response: 15.0
+  assist.esc_enabled: true
+  assist.esc_min_speed: 2.0
+  assist.esc_yaw_deadband: 0.08
+  assist.esc_max_brake_fraction: 0.45
+  aero.air_density: 1.225
+  aero.drag_coefficient: 0.52
+  aero.frontal_area: 1.10
+  aero.downforce_coefficient: 0.10
+  aero.downforce_area: 0.75
+  aero.center_local: [0.0, 0.1, 0.0]
+  chassis.center_of_mass_offset: [0.0, -0.26, 0.0]
+  chassis.inertia_scale: [1.2, 1.0, 1.2]
+  suspension.front_anti_roll_rate: 600.0
+  suspension.rear_anti_roll_rate: 520.0
