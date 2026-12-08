@@ -119,7 +119,6 @@ pub fn run(ctx: &mut FrameContext) {
         return; // без солнца атлас не нужен (volume_count = 0 — списки пусты)
     }
 
-    let mesh_count = ctx.snapshot.meshes.len();
     // Число каскадов кадра (настройка 1..4; ставится рядом с compute_csm).
     for cascade in 0..ctx.shadow_cascade_count {
         let stamp = ctx.gpu_stamp(format!("shadow cascade {cascade}"));
@@ -170,9 +169,7 @@ pub fn run(ctx: &mut FrameContext) {
         // Слоты меша (41c, без капа 4): пары (меш, локальная секция) из
         // инстансов кадра — только существующие секции рисуют дро; пасс
         // маппит их в слоты той же таблицей, что cs_shadow_cull.
-        let pairs = ctx
-            .resources
-            .shadow_draw_pairs(&ctx.snapshot.instances, mesh_count);
+        let pairs = ctx.resources.shadow_draw_pairs();
         let (section_base, total_slots) = ctx.resources.frame_shadow_slots();
         for (mesh_i, locals) in &pairs {
             let gpu = ctx.resources.mesh(MeshId(*mesh_i as u32));
