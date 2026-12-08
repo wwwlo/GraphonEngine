@@ -98,9 +98,9 @@
   раз на следующем render frame; UI-события доходят до обеих фаз.
 - **Физические узлы:** `physics-body-state` (позиция, скорость,
   угловая скорость, масса и нормализованные оси кузова forward -Z,
-  right +X, up +Y), `physics-point-velocity` (скорость точки
+  right +X, up +Y), `physics-point-velocity` / `physics-velocity-at-point` (скорость точки
   с учётом вращения), `physics-apply-force`, `physics-apply-torque`,
-  `physics-apply-impulse`, `physics-force-at-point` (сила в мировой
+  `physics-apply-impulse`, `physics-force-at-point` / `physics-apply-force-at-point` (сила в мировой
   точке и момент от плеча), `physics-raycast`. Raycast append-only выдаёт
   target/distance/point/normal плюс UID материала, runtime friction и
   restitution поверхности. `physics-raycast-batch` принимает четыре пары
