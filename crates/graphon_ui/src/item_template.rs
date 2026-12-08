@@ -990,6 +990,50 @@ mod tests {
     }
 
     #[test]
+    fn wide_grid_recycles_only_visible_columns_and_rows() {
+        let mut runtime = native_runtime(
+            "version: 1\nelements:\n  - name: inventory\n    transform: {offsets: [0, 0, 120, 100]}\n    components:\n      - grid_view: {items_source: items, item_template: inventory_slot, columns: 1000, cell_width: 40, cell_height: 40, overscan_rows: 1}\n",
+            10_000,
+        );
+        let before = runtime.virtualization_stats("inventory").unwrap();
+        assert!(before.materialized_items <= 20, "{before:?}");
+        let initial_slots = runtime.doc().elements.len();
+        let host = runtime.doc().find("inventory").unwrap();
+        let scroll = runtime.doc().elements[host].components.iter().find_map(|component|
+            match component {
+                Component::ScrollView(scroll) => Some(scroll.virtual_content),
+                _ => None,
+            }
+        ).unwrap();
+        assert_eq!(scroll, [40_000.0, 400.0]);
+        if let Some(Component::ScrollView(scroll)) = runtime.doc_mut().elements[host]
+            .components.iter_mut().find(|c| matches!(c, Component::ScrollView(_)))
+        {
+            scroll.scroll_x = 20_000.0;
+        }
+        runtime.invalidate();
+        let (errors, _) = runtime.sync_item_templates();
+        assert!(errors.is_empty(), "{errors:?}");
+        let distant = runtime.virtualization_stats("inventory").unwrap();
+        assert!(distant.materialized_items <= 25, "{distant:?}");
+        assert!(runtime.doc().elements.len() <= initial_slots + 20);
+        assert!(runtime.doc().find("inventory/@501/root").is_some());
+        assert_eq!(runtime.get_property("inventory/@501/title.text.value"),
+            Ok(UiValue::Str("Item 501".into())));
+        assert!(runtime.doc().find("inventory/@1/root").is_none());
+        if let Some(Component::ScrollView(scroll)) = runtime.doc_mut().elements[host]
+            .components.iter_mut().find(|c| matches!(c, Component::ScrollView(_)))
+        {
+            scroll.scroll_x = 0.0;
+        }
+        runtime.invalidate();
+        let (errors, _) = runtime.sync_item_templates();
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(runtime.doc().find("inventory/@1/root").is_some());
+        assert!(runtime.doc().elements.len() <= initial_slots + 20);
+    }
+
+    #[test]
     fn recycled_widget_resets_interactive_state_and_rebinds_item_context() {
         let mut runtime = native_runtime(
             "version: 1\nelements:\n  - name: inventory\n    transform: {offsets: [0, 0, 120, 40]}\n    components:\n      - list_view: {items_source: items, item_template: interactive_slot, row_height: 50, overscan_rows: 0}\n",
