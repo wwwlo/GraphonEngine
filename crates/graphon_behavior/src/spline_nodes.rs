@@ -326,19 +326,35 @@ pub fn spline_defs() -> Vec<Arc<dyn BgNodeDef>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::{BgEvent, BgHost};
-    use crate::model::BgValue;
-    struct Host;
+    use crate::host::{BgEvent, BgFrame, BgHost};
+    use crate::model::{BehaviorGraph, BgValue};
+    use crate::runtime::BgRuntime;
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    struct Host {
+        revision: Cell<u64>,
+        distance_calls: Cell<u32>,
+    }
 
     impl BgHost for Host {
         fn post_event(&mut self, _ev: BgEvent) {}
         fn entity_position(&self, _id: u64) -> Option<glam::Vec3> {
             None
         }
+        fn spline_revision(&self, id: u64) -> u64 {
+            if id == 7 {
+                self.revision.get()
+            } else {
+                0
+            }
+        }
         fn spline_length(&self, id: u64) -> Option<f32> {
             (id == 7).then_some(12.0)
         }
         fn spline_sample_distance(&self, id: u64, distance: f32) -> Option<BgSplineSample> {
+            self.distance_calls
+                .set(self.distance_calls.get().saturating_add(1));
             (id == 7).then_some(BgSplineSample {
                 position: glam::Vec3::new(distance, 1.0, 2.0),
                 tangent: glam::Vec3::X,
@@ -401,10 +417,51 @@ mod tests {
 
     #[test]
     fn host_contract_returns_world_space_sample() {
-        let host = Host;
+        let host = Host::default();
         assert_eq!(host.spline_length(7), Some(12.0));
         let sample = host.spline_sample_distance(7, 3.0).unwrap();
         assert_eq!(sample.position, glam::Vec3::new(3.0, 1.0, 2.0));
         assert_eq!(sample.normalized, 0.25);
+    }
+
+    #[test]
+    fn multi_output_sample_reuses_host_result_until_revision_changes() {
+        let mut graph = BehaviorGraph::new("spline-cache");
+        graph.nodes.push(BgNode {
+            id: 1,
+            pos: [0.0, 0.0],
+            kind: "spline-sample-distance".into(),
+            params: Default::default(),
+        });
+        let plan = graph.compile(&crate::core_registry()).unwrap();
+        let mut rt = BgRuntime::from_graph(&graph);
+        let frame = BgFrame {
+            dt: 1.0 / 60.0,
+            play_time: 0.0,
+            root_plan_uid: plan.plan_uid,
+            input: &crate::testutil::IDLE,
+            events: &[],
+            trace: false,
+            debug: None,
+        };
+        let host = Host::default();
+        host.revision.set(11);
+
+        for port in [0, 1, 4, 7] {
+            crate::cx::eval_out(&plan, &mut rt, &frame, &host, 7, 1, port).unwrap();
+        }
+        assert_eq!(
+            host.distance_calls.get(),
+            1,
+            "все output pins одного read должны делить sample"
+        );
+
+        host.revision.set(12);
+        crate::cx::eval_out(&plan, &mut rt, &frame, &host, 7, 1, 0).unwrap();
+        assert_eq!(
+            host.distance_calls.get(),
+            2,
+            "смена transform/geometry revision обязана инвалидировать cache"
+        );
     }
 }
