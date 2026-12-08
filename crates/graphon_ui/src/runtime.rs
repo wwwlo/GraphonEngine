@@ -207,6 +207,10 @@ impl UiRuntime {
 
     /// Structural template changes shift indices used by input/focus state.
     /// Reset only on insert/remove; ordinary item updates retain interaction.
+    pub(crate) fn invalidate_template_resources(&mut self) {
+        self.template_structure_dirty = true;
+    }
+
     pub(crate) fn invalidate_template_structure(&mut self) {
         self.template_structure_dirty = true;
         self.hover = None;
