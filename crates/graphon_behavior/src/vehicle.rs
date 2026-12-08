@@ -145,6 +145,9 @@ pub struct WheelState {
     pub chassis_contact_velocity: Vec3,
     /// Ground/platform velocity at the same world point.
     pub surface_velocity: Vec3,
+    /// Orthonormal wheel axes projected to the measured contact plane.
+    pub contact_forward: Vec3,
+    pub contact_right: Vec3,
     /// Chassis contact velocity minus surface velocity.
     pub relative_velocity: Vec3,
     /// Slip-frame velocity along the steered, ground-projected wheel axis.
@@ -316,6 +319,7 @@ impl TireModel {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct VehicleWheelDynamics {
     pub angular_speeds: [f32; WHEEL_COUNT],
+    pub slip_ratios: [f32; WHEEL_COUNT],
     pub initialized: [bool; WHEEL_COUNT],
 }
 
@@ -414,12 +418,11 @@ impl Default for VehicleAssist {
 }
 
 impl VehicleAssist {
-    fn drive_scale(self, lateral_request: f32, friction_limit: f32) -> f32 {
-        if friction_limit <= f32::EPSILON {
-            return 0.0;
-        }
-        let lateral_usage = (lateral_request.abs() / friction_limit).clamp(0.0, 1.0);
-        (1.0 - self.traction_control.clamp(0.0, 1.0) * lateral_usage).clamp(0.0, 1.0)
+    fn drive_scale(self, previous_slip_ratio: f32) -> f32 {
+        // A gradual torque-only traction intervention. It must not bypass
+        // the brush model or inject a force straight into the chassis.
+        let excessive_spin = ((previous_slip_ratio.abs() - 0.12) / 0.88).clamp(0.0, 1.0);
+        1.0 - self.traction_control.clamp(0.0, 1.0) * excessive_spin
     }
 
     fn lateral_response_scale(self, front: bool, yaw_rate: f32) -> f32 {
@@ -501,6 +504,22 @@ impl VehicleController {
         input: VehicleInput,
         dt: f32,
     ) -> Option<VehicleStepResult> {
+        // Convenience/stateless entry point for tools and isolated tests.
+        // Behavior uses the persistent state entry point below.
+        let mut dynamics = VehicleWheelDynamics::default();
+        self.fixed_pre_step_with_dynamics(host, entity, input, dt, &mut dynamics)
+    }
+
+    /// Stateful fixed-step entry point for actual driving: spin and slip
+    /// history belong to the Behavior instance, not to the render scene.
+    pub fn fixed_pre_step_with_dynamics(
+        self,
+        host: &mut dyn BgHost,
+        entity: u64,
+        input: VehicleInput,
+        dt: f32,
+        dynamics: &mut VehicleWheelDynamics,
+    ) -> Option<VehicleStepResult> {
         if !dt.is_finite() || dt <= 0.0 {
             return None;
         }
@@ -580,7 +599,27 @@ impl VehicleController {
                 host.physics_velocity_at_point(hit.target, hit.point)
                     .unwrap_or(Vec3::ZERO)
             };
+            wheel.chassis_contact_velocity = contact_velocity;
+            wheel.surface_velocity = surface_velocity;
             wheel.relative_velocity = contact_velocity - surface_velocity;
+            let normal = safe_dir(hit.normal, state.body.up);
+            let wheel_forward = if self.wheels[index].steer {
+                Quat::from_axis_angle(state.body.up, wheel.steer_angle) * state.body.forward
+            } else {
+                state.body.forward
+            };
+            let mut contact_forward = project_on_plane(wheel_forward, normal).normalize_or_zero();
+            if contact_forward.length_squared() <= f32::EPSILON {
+                contact_forward = safe_dir(state.body.forward, Vec3::NEG_Z);
+            }
+            let mut contact_right = contact_forward.cross(normal).normalize_or_zero();
+            if contact_right.length_squared() <= f32::EPSILON {
+                contact_right = safe_dir(state.body.right, Vec3::X);
+            }
+            wheel.contact_forward = contact_forward;
+            wheel.contact_right = contact_right;
+            wheel.longitudinal_speed = wheel.relative_velocity.dot(contact_forward);
+            wheel.lateral_speed = wheel.relative_velocity.dot(contact_right);
             wheel.suspension_velocity =
                 (attachment_velocity - surface_velocity).dot(state.body.up);
             let (spring, damper, load) = self.suspension.normal_load(
