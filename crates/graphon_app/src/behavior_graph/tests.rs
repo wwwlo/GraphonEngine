@@ -4605,6 +4605,7 @@ elements:
 "#;
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        view_model: String::new(),
         doc: "ui/test_click.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -4702,6 +4703,7 @@ elements:
         id: gid,
         name: "меню".into(),
         canvas: Some(crate::scene::SceneCanvas {
+            view_model: String::new(),
             doc: "ui/test_group.gui".into(),
             order: 0,
             bindings: Vec::new(),
@@ -4777,6 +4779,7 @@ elements:
     let (mut world, obj_id) = world_with_object();
     // Второй объект с МЕНЬШИМ order (должен перекрывать первый).
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        view_model: String::new(),
         doc: "ui/order_a.gui".into(),
         order: 5,
         bindings: Vec::new(),
@@ -4790,6 +4793,7 @@ elements:
         id: other,
         name: "верхний".into(),
         canvas: Some(crate::scene::SceneCanvas {
+            view_model: String::new(),
             doc: "ui/order_b.gui".into(),
             order: -1,
             bindings: Vec::new(),
@@ -4833,11 +4837,13 @@ elements:
 "#;
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        view_model: String::new(),
         doc: "ui/bind.gui".into(),
         order: 0,
         bindings: vec![crate::scene::CanvasBinding {
             var: "hp".into(),
             path: "bar.progress_bar.value".into(),
+            ..Default::default()
         }],
     });
     world.apply_ui_source_str("ui/bind.gui", gui).unwrap();
@@ -4906,6 +4912,7 @@ elements:
 "#;
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        view_model: String::new(),
         doc: "ui/img47.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -7613,6 +7620,7 @@ animations:
 "#;
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        view_model: String::new(),
         doc: "ui/anim.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -7685,6 +7693,7 @@ elements:
 "#;
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        view_model: String::new(),
         doc: "ui/nav.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -7768,6 +7777,7 @@ elements:
 "#;
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        view_model: String::new(),
         doc: "ui/change.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -7897,6 +7907,7 @@ elements:
 "#;
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        view_model: String::new(),
         doc: "ui/widgets.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -8081,6 +8092,7 @@ elements:
 "#;
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        view_model: String::new(),
         doc: "ui/nav.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -8167,6 +8179,7 @@ elements:
 "#;
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        view_model: String::new(),
         doc: "ui/input.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -8262,6 +8275,7 @@ animations:
 "#;
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        view_model: String::new(),
         doc: "ui/anim_ev.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -8358,6 +8372,7 @@ elements:
 "#;
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        view_model: String::new(),
         doc: "ui/wave1.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -8570,6 +8585,7 @@ elements:
 "#;
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        view_model: String::new(),
         doc: "ui/load_menu.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -8754,6 +8770,7 @@ elements:
 "#;
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        view_model: String::new(),
         doc: "ui/click_menu.gui".into(),
         order: 0,
         bindings: Vec::new(),
