@@ -802,7 +802,6 @@ impl World {
             ui_theme_override: String::new(),
             ui: std::cell::RefCell::new(None),
             ui_src: std::collections::BTreeMap::new(),
-            ui_binding_cache: std::collections::HashMap::new(),
             ui_input_mode: super::UiInputMode::default(),
             probe_volumes: scene
                 .probe_volumes
