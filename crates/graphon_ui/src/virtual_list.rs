@@ -69,6 +69,49 @@ pub fn visible_items(
     }
 }
 
+/// Enumerate only cells intersecting the two-dimensional viewport plus
+/// overscan on both axes. Important when a GridView declares many columns:
+/// materializing all columns of every visible row is not virtualization.
+pub fn visible_grid_indices(
+    count: usize,
+    columns: usize,
+    cell: [f32; 2],
+    spacing: f32,
+    padding: [f32; 4],
+    scroll: [f32; 2],
+    viewport: [f32; 2],
+    overscan: usize,
+) -> Vec<usize> {
+    if count == 0 || !viewport[0].is_finite() || viewport[0] <= 0.0
+        || !viewport[1].is_finite() || viewport[1] <= 0.0
+        || cell[0] + spacing <= 0.0
+    {
+        return Vec::new();
+    }
+    let columns = columns.max(1);
+    let rows = visible_items(
+        count, columns, cell[1], spacing, padding[1],
+        scroll[1], viewport[1], overscan,
+    );
+    let pitch = cell[0] + spacing;
+    let x = (scroll[0].max(0.0) - padding[0]).max(0.0);
+    let x_end = (scroll[0].max(0.0) + viewport[0] - padding[0]).max(0.0);
+    let first_col = ((x / pitch).floor() as usize)
+        .saturating_sub(overscan).min(columns);
+    let end_col = ((x_end / pitch).ceil() as usize)
+        .saturating_add(overscan).min(columns);
+    let mut result = Vec::new();
+    for row in rows.start / columns..rows.end.div_ceil(columns) {
+        for col in first_col..end_col {
+            let index = row.saturating_mul(columns).saturating_add(col);
+            if index < count {
+                result.push(index);
+            }
+        }
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,6 +145,18 @@ mod tests {
         let deserialized: crate::ScrollView = serde_yaml_ng::from_str(&serialized).unwrap();
         assert_eq!(deserialized.scroll_y, 120.0);
         assert_eq!(deserialized.virtual_content, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn grid_virtualizes_columns_as_well_as_rows() {
+        let visible = visible_grid_indices(
+            10_000, 1_000, [40.0, 40.0], 0.0, [0.0; 4],
+            [20_000.0, 160.0], [120.0, 90.0], 1,
+        );
+        assert!(!visible.is_empty());
+        assert!(visible.len() <= 30, "expected a small rectangle: {visible:?}");
+        assert!(visible.iter().all(|index| index % 1_000 >= 499 && index % 1_000 <= 504));
+        assert!(visible.iter().all(|index| index / 1_000 >= 3 && index / 1_000 <= 7));
     }
 
     #[test]
