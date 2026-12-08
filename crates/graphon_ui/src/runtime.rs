@@ -74,6 +74,8 @@ struct TextEdit {
 
 pub struct UiRuntime {
     doc: UiDocument,
+    /// Pre-style author document and dependency-indexed style snapshots.
+    style_session: Option<crate::style_runtime::UiStyleSession>,
     fonts: CosmicFonts,
     atlas: Atlas,
     vp: [f32; 2],
@@ -138,6 +140,7 @@ impl UiRuntime {
     pub fn new(doc: UiDocument, fonts: CosmicFonts) -> Self {
         Self {
             doc,
+            style_session: None,
             fonts,
             atlas: Atlas::new(Self::ATLAS_SIZE),
             vp: [0.0; 2],
@@ -185,6 +188,48 @@ impl UiRuntime {
 
     pub fn doc(&self) -> &UiDocument {
         &self.doc
+    }
+
+    /// Retain the authoring UI for non-destructive theme switching and hot reload.
+    pub fn install_style_session(&mut self, session: crate::UiStyleSession) {
+        self.style_session = Some(session);
+    }
+
+    pub fn style_theme(&self) -> Option<&str> {
+        self.style_session.as_ref().map(|session| session.theme())
+    }
+
+    pub fn set_style_theme(&mut self, name: &str) -> Result<crate::UiStyleUpdate, String> {
+        let Some(mut session) = self.style_session.take() else {
+            return Err("UI style runtime is not initialized".into());
+        };
+        let report = session.set_theme(&mut self.doc, name);
+        self.style_session = Some(session);
+        if let Ok(ref update) = report { self.apply_style_damage(update); }
+        report
+    }
+
+    pub fn reload_style_sheet(
+        &mut self, rel: &str, sheet: crate::UiStyleSheet,
+    ) -> Result<crate::UiStyleUpdate, String> {
+        let Some(mut session) = self.style_session.take() else {
+            return Err("UI style runtime is not initialized".into());
+        };
+        let report = session.reload_sheet(&mut self.doc, rel, sheet);
+        self.style_session = Some(session);
+        if let Ok(ref update) = report { self.apply_style_damage(update); }
+        report
+    }
+
+    pub fn uses_style_sheet(&self, rel: &str) -> bool {
+        self.style_session.as_ref().is_some_and(|session| session.uses_sheet(rel))
+    }
+
+    fn apply_style_damage(&mut self, update: &crate::UiStyleUpdate) {
+        if update.changed_properties > 0 {
+            self.dirty = true;
+            if update.layout_changed { self.laid = None; }
+        }
     }
 
     /// Мутабельный доступ к документу (панель-дизайнер). После правок
