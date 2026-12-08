@@ -4369,3 +4369,38 @@ elements:
     assert!(rt.hit_test(190.0, 170.0));
 }
 
+
+
+#[test]
+fn variant_visual_states_reach_actual_ui_bake() {
+    let source = include_str!("../../../assets/ui_styles/default.gstyle");
+    let sheet = UiStyleSheet::from_yaml(source).unwrap();
+    let mut doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: action
+    transform: { offsets: [100, 100, 260, 145] }
+    components:
+      - style: { variants: { button: primary }, size_variants: { button: medium } }
+      - button: { text: "Launch" }
+"#).unwrap();
+    let issues = resolve_ui_styles(&mut doc, &mut |_| Ok(sheet.clone()));
+    assert!(issues.is_empty(), "{issues:?}");
+    let mut rt = runtime_with_font(doc);
+    let has_color = |rt: &mut UiRuntime, expected: [f32; 4]| {
+        rt.bake().verts.iter().any(|v| v.color == expected && v.extra == [0.0; 2])
+    };
+
+    assert!(has_color(&mut rt, [0.20, 0.48, 0.95, 1.0]), "normal token must reach renderer");
+    rt.on_key(UiNavKey::Tab);
+    assert!(has_color(&mut rt, [0.35, 0.62, 1.0, 1.0]), "focused palette must reach renderer");
+    rt.on_mouse_move(150.0, 120.0);
+    assert!(has_color(&mut rt, [0.30, 0.58, 1.0, 1.0]), "hover color must remain functional");
+    rt.on_mouse_button(0, true, 150.0, 120.0);
+    assert!(has_color(&mut rt, [0.12, 0.31, 0.78, 1.0]), "pressed palette must reach renderer");
+
+    rt.set_property("action.style.disabled", UiValue::Bool(true)).unwrap();
+    assert!(has_color(&mut rt, [0.22, 0.25, 0.30, 0.55]), "disabled palette must reach renderer");
+    assert!(!rt.hit_test(150.0, 120.0), "disabled state must block pointer input");
+}
+
