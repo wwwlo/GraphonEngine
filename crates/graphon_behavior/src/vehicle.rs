@@ -887,7 +887,7 @@ impl VehicleController {
             .filtered_input(dynamics.steer_input, input.steer, dt);
         let steering_angle = self
             .steering
-            .central_angle(dynamics.steer_input, state.forward_speed);
+            .central_angle(dynamics.steer_input, state.speed);
         let front = [self.wheels[0], self.wheels[1]];
         let rear = [self.wheels[2], self.wheels[3]];
         let front_z = (front[0].local_position.z + front[1].local_position.z) * 0.5;
