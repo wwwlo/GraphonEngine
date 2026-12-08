@@ -356,6 +356,219 @@ impl EditorSession {
         );
     }
 
+    /// Доработать только что созданный mesh-object и сохранить пресет как
+    /// часть той же структурной Add-команды. Так Create-пресеты остаются
+    /// одним шагом undo вместо цепочки «создать → настроить».
+    fn patch_spawned_object(
+        &mut self,
+        world: &mut World,
+        idx: usize,
+        patch: impl FnOnce(&mut WorldObject),
+    ) {
+        let Some(before) = world.instances.get(idx).cloned() else {
+            return;
+        };
+        patch(&mut world.instances[idx]);
+        let after = world.instances[idx].clone();
+
+        let mut folded_into_add = false;
+        if let Some(Command::Add {
+            idx: add_idx,
+            obj,
+        }) = self.undo.last_mut()
+        {
+            if *add_idx == idx {
+                *obj = after.clone();
+                folded_into_add = true;
+            }
+        }
+        if !folded_into_add {
+            self.push(Command::Edit {
+                idx,
+                before,
+                after,
+            });
+        }
+        world.touch();
+    }
+
+    /// Физический примитив из меню Create. Объект сразу получает настоящий
+    /// BodyParams и потому работает с инспектором, collider gizmo,
+    /// сериализацией .ges и Play-физикой без промежуточной настройки.
+    pub fn add_physics_primitive(
+        &mut self,
+        world: &mut World,
+        at_px: (f32, f32),
+        mesh: &str,
+        kind: graphon_physics::BodyKind,
+        collider: graphon_physics::ColliderKind,
+        sensor: bool,
+        label: &str,
+    ) {
+        self.add_object(world, at_px, mesh);
+        let Some(idx) = world.instances.len().checked_sub(1) else {
+            return;
+        };
+        let lift = match collider {
+            graphon_physics::ColliderKind::Box => 0.5,
+            graphon_physics::ColliderKind::Sphere => 1.0,
+            graphon_physics::ColliderKind::Capsule => 0.9,
+            graphon_physics::ColliderKind::Cylinder
+            | graphon_physics::ColliderKind::Cone => 0.5,
+            graphon_physics::ColliderKind::Hull
+            | graphon_physics::ColliderKind::Mesh => 0.0,
+        };
+        let name = format!("{label} {}", self.spawned);
+        self.patch_spawned_object(world, idx, |obj| {
+            obj.name = name;
+            obj.physics = Some(graphon_physics::BodyParams {
+                kind,
+                collider,
+                sensor,
+                ..Default::default()
+            });
+            if lift > 0.0 {
+                let t = Mat4::from_translation(Vec3::Y * lift);
+                obj.local = t * obj.local;
+                obj.instance.transform = t * obj.instance.transform;
+                obj.instance.prev_transform = obj.instance.transform;
+            }
+        });
+    }
+
+    /// Sensor/Trigger volume: статический box-sensor. Геометрия остаётся
+    /// видимой в Edit для удобного масштабирования, а Play-физика не
+    /// оказывает сопротивления и продолжает генерировать contact events.
+    pub fn add_trigger_volume(&mut self, world: &mut World, at_px: (f32, f32)) {
+        self.add_physics_primitive(
+            world,
+            at_px,
+            "cube",
+            graphon_physics::BodyKind::Static,
+            graphon_physics::ColliderKind::Box,
+            true,
+            "Trigger Volume",
+        );
+    }
+
+    /// Готовый Character Controller: kinematic capsule + существующий
+    /// fps_controller.geb. Это именно рабочая runtime-сущность, а не
+    /// редакторский маркер.
+    pub fn add_character_controller(&mut self, world: &mut World, at_px: (f32, f32)) {
+        self.add_physics_primitive(
+            world,
+            at_px,
+            "cylinder",
+            graphon_physics::BodyKind::Kinematic,
+            graphon_physics::ColliderKind::Capsule,
+            false,
+            "Character Controller",
+        );
+        let Some(idx) = world.instances.len().checked_sub(1) else {
+            return;
+        };
+        match world.load_behavior_graph("behaviors/fps_controller.geb") {
+            Ok(uid) => {
+                self.patch_spawned_object(world, idx, |obj| {
+                    if !obj.behavior_graph.contains(&uid) {
+                        obj.behavior_graph.push(uid);
+                    }
+                });
+            }
+            Err(e) => {
+                log::warn!("Character Controller: fps_controller.geb: {e}");
+                self.add_toast(
+                    crate::toast::Kind::Warn,
+                    format!("Character Controller создан без fps_controller: {e}"),
+                );
+            }
+        }
+    }
+
+    /// Геометрия-источник NavMesh. nav_source уже поддерживается bake-
+    /// пайплайном и не участвует в render/GI/physics как обычный объект.
+    pub fn add_navmesh_source(
+        &mut self,
+        world: &mut World,
+        at_px: (f32, f32),
+        mesh: &str,
+    ) {
+        self.add_object(world, at_px, mesh);
+        let Some(idx) = world.instances.len().checked_sub(1) else {
+            return;
+        };
+        let label = if mesh == "plane" {
+            "NavMesh Source Plane"
+        } else {
+            "NavMesh Source Volume"
+        };
+        let name = format!("{label} {}", self.spawned);
+        self.patch_spawned_object(world, idx, |obj| {
+            obj.name = name;
+            obj.nav_source = true;
+            obj.physics = None;
+        });
+        self.navmesh_window_open = true;
+    }
+
+    /// Поверхность-хост для Foliage/Scatter. Сразу создаёт настоящий
+    /// ScatterHost с дефолтным типом травы и слоем, открывает инструмент
+    /// расселения и оставляет всё в одной undo-команде.
+    pub fn add_scatter_host(&mut self, world: &mut World, at_px: (f32, f32)) {
+        self.add_object(world, at_px, "plane");
+        let Some(idx) = world.instances.len().checked_sub(1) else {
+            return;
+        };
+        let name = format!("Scatter / Foliage {}", self.spawned);
+        self.patch_spawned_object(world, idx, |obj| {
+            obj.name = name;
+            obj.scatter = Some(crate::world::ScatterHost {
+                types: vec![crate::world::default_grass_type()],
+                layers: vec![Default::default()],
+            });
+            let scale = Mat4::from_scale(vec3(8.0, 1.0, 8.0));
+            obj.local *= scale;
+            obj.instance.transform *= scale;
+            obj.instance.prev_transform = obj.instance.transform;
+        });
+        self.tool = crate::editor::brush::Tool::Scatter;
+        self.scatter_window_open = true;
+    }
+
+    /// Быстрый Water Surface: plane + штатный water.gmat. Материал
+    /// назначается прямо в снимок Add, поэтому undo удаляет объект одним
+    /// шагом и не оставляет отдельной MaterialAssign-команды.
+    pub fn add_water_surface(&mut self, world: &mut World, at_px: (f32, f32)) {
+        self.add_object(world, at_px, "plane");
+        let Some(idx) = world.instances.len().checked_sub(1) else {
+            return;
+        };
+        let material = match world.load_material_asset("materials/вода/water.gmat") {
+            Ok(uid) => Some(uid),
+            Err(e) => {
+                log::warn!("Water Surface: water.gmat: {e}");
+                self.add_toast(
+                    crate::toast::Kind::Warn,
+                    format!("Water Surface создан с дефолтным материалом: {e}"),
+                );
+                None
+            }
+        };
+        let name = format!("Water Surface {}", self.spawned);
+        self.patch_spawned_object(world, idx, |obj| {
+            obj.name = name;
+            let scale = Mat4::from_scale(vec3(8.0, 1.0, 8.0));
+            obj.local *= scale;
+            obj.instance.transform *= scale;
+            obj.instance.prev_transform = obj.instance.transform;
+            obj.instance.cast_shadows = false;
+            if let Some(uid) = material {
+                obj.instance.material_asset = uid;
+                obj.instance.surface_mats.clear();
+            }
+        });
+    }
+
     /// Спавн меша через луч из точки экрана (этап 9: Content Browser —
     /// двойной клик = центр, DnD = точка дропа; координаты физ. пиксели).
     /// Мимо земли (луч в небо) — перед камерой. Пивот — точно в точке
