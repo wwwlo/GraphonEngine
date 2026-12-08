@@ -5152,6 +5152,57 @@ fn canvas_item_template_uses_stable_keys_and_behavior_collection_queue() {
         vec![101, 100]);
 }
 
+#[test]
+fn native_list_and_grid_views_mount_and_track_behavior_items() {
+    use graphon_behavior::BgHost;
+    for (doc, kind) in [
+        ("ui/inventory_list.gui", "list_view"),
+        ("ui/inventory_grid.gui", "grid_view"),
+    ] {
+        let (mut world, entity) = world_with_object();
+        world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+            doc: doc.into(),
+            view_model: "ui/viewmodels/inventory.guivm".into(),
+            ..Default::default()
+        });
+        // The native component declares its source/template itself. There is
+        // intentionally no legacy SceneCanvas.item_templates entry.
+        world.load_ui_source(doc).unwrap();
+        world.playing = true;
+        world.ui_collection_command(
+            entity, "items", "insert", 70, 0, "",
+            "{name: 'Sword', count: 2, icon: ''}",
+        ).unwrap();
+        world.ui_collection_command(
+            entity, "items", "insert", 71, 1, "",
+            "{name: 'Shield', count: 1, icon: ''}",
+        ).unwrap();
+        world.play_bg_tick(1.0 / 60.0);
+        let ui = world.ui.borrow();
+        let runtime = ui.as_ref().unwrap();
+        let host = format!("#{entity}/inventory");
+        let element = runtime.doc().find(&host).expect("native view host");
+        let has_component = runtime.doc().elements[element].components.iter().any(|component|
+            match (kind, component) {
+                ("list_view", graphon_ui::Component::ListView(_)) => true,
+                ("grid_view", graphon_ui::Component::GridView(_)) => true,
+                _ => false,
+            });
+        assert!(has_component, "{kind} must deserialize");
+        assert_eq!(
+            runtime.get_property(&format!("{host}/@70/title.text.value")),
+            Ok(graphon_ui::UiValue::Str("Sword".into()))
+        );
+        assert_eq!(
+            runtime.get_property(&format!("{host}/@71/title.text.value")),
+            Ok(graphon_ui::UiValue::Str("Shield".into()))
+        );
+        assert!(runtime.doc().elements[element].components.iter().any(|component|
+            matches!(component, graphon_ui::Component::ScrollView(_))
+        ));
+    }
+}
+
 /// Image (Этап 4.7): rebuild_ui грузит PNG из assets в UI-атлас, квад печётся
 /// со слотом UV; битый путь — квад молча пропускается (WARN разово).
 #[test]
