@@ -278,6 +278,46 @@ impl BroadTree {
         }
     }
 
+    /// Fused-обход четырьмя лучами. Дерево broad phase обходится один
+    /// раз; на каждом узле хранится 4-битная маска лучей, чьи интервалы
+    /// пересекают AABB. Это основной hot path raycast-подвески: четыре
+    /// колеса не создают четыре независимых обхода дерева.
+    pub fn ray_traverse4(
+        &self,
+        origins: [Vec3; 4],
+        dirs: [Vec3; 4],
+        max_t: [f32; 4],
+        mut f: impl FnMut(u32, u8) -> bool,
+    ) {
+        if self.root == NULL {
+            return;
+        }
+        let mut stack = vec![(self.root, 0x0f_u8)];
+        while let Some((ni, parent_mask)) = stack.pop() {
+            let n = &self.nodes[ni as usize];
+            let mut mask = 0_u8;
+            for ray in 0..4 {
+                let bit = 1_u8 << ray;
+                if parent_mask & bit != 0
+                    && ray_hits_aabb(origins[ray], dirs[ray], &n.aabb, max_t[ray])
+                {
+                    mask |= bit;
+                }
+            }
+            if mask == 0 {
+                continue;
+            }
+            if n.is_leaf {
+                if !f(n.child1, mask) {
+                    return;
+                }
+            } else {
+                stack.push((n.child1, mask));
+                stack.push((n.child2, mask));
+            }
+        }
+    }
+
     /// Обход боксом (запросы форм: персонаж, рейкасты-подобные).
     /// Тестовый дамп всех узлов (индекс, leaf, aabb, parent, children).
     #[cfg(test)]
