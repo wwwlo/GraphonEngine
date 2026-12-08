@@ -135,6 +135,7 @@ pub fn run(ctx: &mut FrameContext) {
             &ctx.resources,
             &mut pass,
             crate::passes::shadow::point_sg_vp_index(face),
+            volume,
             true,
         );
         // Particle casters: alpha-only depth (линейная дистанция/радиус).
