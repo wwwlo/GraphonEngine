@@ -634,19 +634,11 @@ impl VehicleController {
             wheel.load_bearing = load > f32::EPSILON;
         }
 
-        // Geometric contact and actual wheel support are distinct: a ray
-        // may see the ground at full droop with zero normal load.
+        // Fz is independent of the tire model. A ray can hit at full
+        // droop with no load; that wheel cannot produce any tire force.
         let grounded_wheels = wheels.iter().filter(|w| w.grounded).count();
-        let driven_wheels = wheels
-            .iter()
-            .enumerate()
-            .filter(|(i, w)| w.load_bearing && self.wheels[*i].driven)
-            .count();
-        let braked_wheels = wheels
-            .iter()
-            .enumerate()
-            .filter(|(i, w)| w.load_bearing && self.wheels[*i].brake)
-            .count();
+        let driven_wheels = self.wheels.iter().filter(|w| w.valid() && w.driven).count();
+        let braked_wheels = self.wheels.iter().filter(|w| w.valid() && w.brake).count();
         let corner_mass = state.body.mass / WHEEL_COUNT as f32;
         let drive_per_wheel = self
             .drivetrain
@@ -654,76 +646,119 @@ impl VehicleController {
         let mut applied_wheels = 0u8;
         let mut total_force = Vec3::ZERO;
 
-        for wheel in &mut wheels {
+        for (index, wheel) in wheels.iter_mut().enumerate() {
+            let config = self.wheels[index];
+            if !config.valid() {
+                dynamics.initialized[index] = false;
+                dynamics.angular_speeds[index] = 0.0;
+                dynamics.slip_ratios[index] = 0.0;
+                continue;
+            }
+            let radius = config.radius;
+            let surface_speed = if wheel.grounded {
+                wheel.longitudinal_speed
+            } else {
+                state.forward_speed
+            };
+            // Initial rolling condition avoids an artificial full skid when
+            // entering Play at nonzero vehicle/platform speed. Thereafter
+            // wheel rotation is integrated independently of the chassis.
+            if !dynamics.initialized[index] || !dynamics.angular_speeds[index].is_finite() {
+                dynamics.angular_speeds[index] = surface_speed / radius;
+                dynamics.slip_ratios[index] = 0.0;
+                dynamics.initialized[index] = true;
+            }
+            let inertia = self.tire_model.inertia(corner_mass, radius);
+            let drive_torque = if config.driven {
+                drive_per_wheel * radius * self.assist.drive_scale(dynamics.slip_ratios[index])
+            } else {
+                0.0
+            };
+            // Integrate motor torque first, then the brake torque opposing
+            // rotation. Braking cannot reverse the wheel by itself.
+            let max_omega = self.tire_model.max_angular_speed.max(1.0);
+            let omega_driven = (dynamics.angular_speeds[index] + drive_torque * dt / inertia)
+                .clamp(-max_omega, max_omega);
+            let brake_torque = if config.brake {
+                self.brakes.torque_per_wheel(input.brake, radius, braked_wheels)
+            } else {
+                0.0
+            };
+            let brake_step = (brake_torque * dt / inertia).max(0.0);
+            let omega_predicted = omega_driven.signum()
+                * (omega_driven.abs() - brake_step).max(0.0);
+            wheel.angular_speed = omega_predicted;
+
+            // Airborne or fully unloaded wheel: free-spin the rotor but do
+            // not push the chassis, even if a ray reaches the surface.
+            if !wheel.load_bearing {
+                dynamics.angular_speeds[index] = omega_predicted;
+                dynamics.slip_ratios[index] = 0.0;
+                continue;
+            }
             let Some(hit) = wheel.contact else {
                 continue;
             };
-            let config = self.wheels[wheel.index];
             let normal_load = wheel.normal_load;
-            if !wheel.load_bearing {
-                continue;
-            }
-            let normal = safe_dir(hit.normal, state.body.up);
-
-            let wheel_forward = if config.steer {
-                Quat::from_axis_angle(state.body.up, wheel.steer_angle) * state.body.forward
-            } else {
-                state.body.forward
-            };
-            let mut contact_forward = project_on_plane(wheel_forward, normal).normalize_or_zero();
-            if contact_forward.length_squared() <= f32::EPSILON {
-                contact_forward = safe_dir(state.body.forward, Vec3::NEG_Z);
-            }
-            let mut contact_right = contact_forward.cross(normal).normalize_or_zero();
-            if contact_right.length_squared() <= f32::EPSILON {
-                contact_right = safe_dir(state.body.right, Vec3::X);
-            }
-
-            wheel.longitudinal_speed = wheel.relative_velocity.dot(contact_forward);
-            wheel.lateral_speed = wheel.relative_velocity.dot(contact_right);
+            let friction_limit = self
+                .tire_model
+                .friction_limit(normal_load, hit.surface.friction);
+            let slip_ratio = self
+                .tire_model
+                .slip_ratio(omega_predicted, radius, wheel.longitudinal_speed);
+            let slip_angle = self
+                .tire_model
+                .slip_angle(wheel.longitudinal_speed, wheel.lateral_speed);
+            wheel.slip_ratio = slip_ratio;
+            wheel.slip_angle = slip_angle;
+            wheel.friction_limit = friction_limit;
 
             let response_scale = self
                 .assist
                 .lateral_response_scale(wheel.front, state.yaw_rate);
-            let lateral_request = self.tire_model.lateral_force(
-                corner_mass,
-                wheel.lateral_speed,
-                response_scale,
-            );
-            let friction_limit = self
+            let (fx, fy) = self
                 .tire_model
-                .friction_limit(normal_load, hit.surface.friction);
-            let drive_scale = self.assist.drive_scale(lateral_request, friction_limit);
-            let brake_force = if config.brake {
-                self.brakes.force_per_grounded_wheel(
-                    input.brake,
-                    wheel.longitudinal_speed,
-                    braked_wheels,
-                )
-            } else {
-                0.0
-            };
-            let drive_force = if config.driven {
-                drive_per_wheel * drive_scale
-            } else {
-                0.0
-            };
-            let longitudinal_request = drive_force
-                + brake_force
-                + self.tire_model.rolling_force(wheel.longitudinal_speed);
+                .forces(slip_ratio, slip_angle * response_scale, friction_limit);
+            // Rolling resistance competes for the SAME friction budget.
+            let tire_force = clamp_length(
+                Vec3::new(
+                    fx + self.tire_model.rolling_force(wheel.longitudinal_speed),
+                    fy,
+                    0.0,
+                ),
+                friction_limit,
+            );
+            wheel.tire_fx = tire_force.x;
+            wheel.tire_fy = tire_force.y;
+            let force = state.body.up * normal_load
+                + wheel.contact_forward * wheel.tire_fx
+                + wheel.contact_right * wheel.tire_fy;
 
-            let horizontal_request =
-                contact_forward * longitudinal_request + contact_right * lateral_request;
-            let horizontal_force = clamp_length(horizontal_request, friction_limit);
-            // Spring/damper reaction acts along the chassis suspension axis,
-            // not along an arbitrarily tilted surface normal. Tires are
-            // projected onto the contact tangent plane independently.
-            let force = state.body.up * normal_load + horizontal_force;
-            if force.is_finite() && host.physics_apply_force_at_point(entity, force, hit.point) {
+            // Both the suspension force and the coupled tire force act at
+            // the measured patch. Never apply a direct chassis torque.
+            let applied = force.is_finite()
+                && host.physics_apply_force_at_point(entity, force, hit.point);
+            if applied {
                 wheel.applied_force = force;
                 total_force += force;
                 applied_wheels = applied_wheels.saturating_add(1);
             }
+
+            // The equal-and-opposite tire torque changes wheel spin. Use
+            // contact reaction only if the host accepted the chassis force.
+            let reaction = if applied { wheel.tire_fx } else { 0.0 };
+            let mut omega_next = (omega_predicted - reaction * radius * dt / inertia)
+                .clamp(-max_omega, max_omega);
+            let rolling_omega = wheel.longitudinal_speed / radius;
+            // Do not overshoot the rolling speed during a single explicit
+            // step: contact friction cannot reverse slip in one instant.
+            let error_before = omega_predicted - rolling_omega;
+            let error_after = omega_next - rolling_omega;
+            if error_before != 0.0 && error_before.signum() != error_after.signum() {
+                omega_next = rolling_omega.clamp(-max_omega, max_omega);
+            }
+            dynamics.angular_speeds[index] = omega_next;
+            dynamics.slip_ratios[index] = slip_ratio;
         }
 
         Some(VehicleStepResult {
