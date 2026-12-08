@@ -57,7 +57,14 @@ pub fn visible_items(
     viewport_height: f32,
     overscan_rows: usize,
 ) -> UiVisibleRange {
-    if count == 0 || !viewport_height.is_finite() || viewport_height <= 0.0 {
+    if count == 0
+        || !row_height.is_finite()
+        || !spacing.is_finite()
+        || !top_padding.is_finite()
+        || !scroll_y.is_finite()
+        || !viewport_height.is_finite()
+        || viewport_height <= 0.0
+    {
         return UiVisibleRange::default();
     }
     let columns = columns.max(1);
@@ -99,7 +106,12 @@ pub fn visible_grid_indices(
         || viewport[0] <= 0.0
         || !viewport[1].is_finite()
         || viewport[1] <= 0.0
+        || !cell.iter().all(|v| v.is_finite())
+        || !padding.iter().all(|v| v.is_finite())
+        || !scroll.iter().all(|v| v.is_finite())
+        || !spacing.is_finite()
         || cell[0] + spacing <= 0.0
+        || cell[1] + spacing <= 0.0
     {
         return Vec::new();
     }
@@ -210,4 +222,37 @@ mod tests {
             [132.0, 72.0]
         );
     }
+    #[test]
+    fn rejects_non_finite_viewport_parameters_without_materializing_items() {
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(visible_items(10_000, 1, 24.0, 0.0, 0.0, invalid, 240.0, 2).is_empty());
+            assert!(visible_items(10_000, 1, 24.0, 0.0, invalid, 0.0, 240.0, 2).is_empty());
+            assert!(visible_items(10_000, 1, invalid, 0.0, 0.0, 0.0, 240.0, 2).is_empty());
+            assert!(visible_grid_indices(
+                10_000, 100, [24.0, 24.0], 0.0, [0.0; 4],
+                [invalid, 0.0], [240.0, 240.0], 2,
+            ).is_empty());
+            assert!(visible_grid_indices(
+                10_000, 100, [24.0, 24.0], invalid, [0.0; 4],
+                [0.0; 2], [240.0; 2], 2,
+            ).is_empty());
+        }
+    }
+
+    #[test]
+    fn virtualized_windows_remain_bounded_at_collection_edges() {
+        let start = visible_items(100_000, 1, 20.0, 0.0, 0.0, 0.0, 100.0, 2);
+        assert_eq!(start, UiVisibleRange { start: 0, end: 7 });
+        let end = visible_items(100_000, 1, 20.0, 0.0, 0.0, 1_999_900.0, 100.0, 2);
+        assert_eq!(end.end, 100_000);
+        assert!(end.len() <= 9);
+        let grid = visible_grid_indices(
+            100_000, 1_000, [20.0; 2], 0.0, [0.0; 4],
+            [19_900.0, 1_900.0], [80.0; 2], 1,
+        );
+        assert!(!grid.is_empty());
+        assert!(grid.len() <= 42, "2D virtualization exceeded budget: {}", grid.len());
+        assert!(grid.iter().all(|&index| index < 100_000));
+    }
+
 }
