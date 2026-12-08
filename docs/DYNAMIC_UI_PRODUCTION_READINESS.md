@@ -8,16 +8,19 @@ ListView/GridView, item templates, and virtualized presentation in GraphonEngine
 From the repository root, with the feature branch checked out:
 
 ```sh
-cargo test -p graphon_ui
-cargo test -p graphon_app ui
+cargo fmt --all -- --check
+cargo test --locked -p graphon_ui --lib
+cargo test --locked -p graphon_app --lib ui_panel::
+cargo check --locked -p graphon_app
 ```
 
-The second command filters tests by name; it is **not** a substitute for the
-complete application test suite. For pre-release validation also run:
+The application command intentionally targets the UI editor/authoring suite.
+For a release candidate, also run the complete workspace suite; clippy is an
+additional gate on machines where the configured Rust toolchain provides it:
 
 ```sh
-cargo test --workspace
-cargo clippy -p graphon_ui --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo clippy --locked -p graphon_ui --all-targets -- -D warnings
 ```
 
 ## Invariants and regressions
@@ -26,16 +29,23 @@ cargo clippy -p graphon_ui --all-targets -- -D warnings
 | --- | --- |
 | Typed ViewModel | Schema rejects unsupported version, mismatched type and non-finite numeric defaults |
 | Two-way binding | UI changes propagate to the correct owner/property without echo loops or stale subscriptions |
+| Owner lifecycle | Recreating an owner advances its ViewModel generation; stale subscriptions and cached bindings cannot attach to the replacement instance |
+| Deferred mutations | Destroying an owner purges its queued collection batches before an entity id can be reused |
 | Observable collections | Insert/move/remove/update preserve stable ItemIds; invalid commands do not change state or revision |
 | Atomic updates | A failed multi-command transaction rolls back every command |
 | Journal retention | Stale subscriber receiving `None` from `changes_since` performs a full resync, never silently skips changes |
 | ListView/GridView | Empty collection, partial final row and selection after reorder remain well-defined |
 | Virtualization | Scrollbar extent represents the full collection, while realized widget count is bounded by viewport and overscan |
-| Invalid geometry | NaN/infinite scrolling, spacing, padding and cell sizes must never materialize arbitrary items |
-| Editor authoring | Template/source changes survive .gui save and reload; preview edits do not mutate authored data |
+| Invalid geometry | NaN/infinite/overflowing extents and non-positive cell geometry fail closed; they never poison ScrollView limits or materialize arbitrary items |
+| Editor authoring | Template/source changes round-trip, authoring history is independent of .gui Undo, and preview edits do not mutate authored data |
 
 Automated regressions are in `crates/graphon_ui/src/observable.rs`,
-`crates/graphon_ui/src/virtual_list.rs` and the existing runtime/editor test modules.
+`view_model.rs`, `binding.rs`, `virtual_list.rs`, `item_template.rs`,
+`tests.rs`, and the UI editor tests in
+`crates/graphon_app/src/ui_panel/collection_authoring.rs`. Coverage includes
+journal eviction/full resync, owner recreation, bounded 10k-item virtualization,
+2D GridView recycling, selection identity, authoring round-trips, unsaved
+template preview, and narrow/wide authoring layout guards.
 
 ## Manual acceptance scenarios
 
@@ -52,7 +62,8 @@ Automated regressions are in `crates/graphon_ui/src/observable.rs`,
    overscan. Record `UiRuntime::virtualization_stats(host)` for active and
    free widgets while scrolling; the active pool must not grow with total count.
 6. Destroy/recreate the owning canvas during Play, then rebind ViewModels.
-   Confirm no dangling callbacks and no old selection state leaks to a new owner.
+   Confirm no dangling callbacks, deferred mutations or old selection state leak
+   to the new owner. The generation isolation itself is covered automatically.
 
 ## Failure handling
 
@@ -60,8 +71,9 @@ Automated regressions are in `crates/graphon_ui/src/observable.rs`,
   should log the owner, property, command and validation error.
 - A missed collection journal revision means *full resynchronization*, not
   continued incremental replay.
-- Empty and invalid viewports realize no item cells. Input and rendering
-  must not depend on NaN-to-integer casts.
+- Empty and invalid viewports realize no item cells. Invalid or overflowing
+  collection extents collapse to a zero runtime extent instead of propagating
+  NaN/Inf into ScrollView limits.
 - Item templates are assets: a missing/invalid path should produce an
   editor-visible error and leave the document editable rather than crash.
 
