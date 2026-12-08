@@ -2287,7 +2287,7 @@ mod tests {
             .flat_map(|chunk| chunk.indices.iter().copied())
             .collect();
         indices.sort_unstable();
-        assert_eq!(indices, [0, 1, 2, 3]);
+        assert_eq!(indices, vec![0, 1, 2, 3]);
     }
 
     #[test]
