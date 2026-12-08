@@ -2993,7 +2993,7 @@ fn vehicle_character_test_scene_loads_and_compiles() {
     let source = std::fs::read_to_string(assets.join("vehicle_configs/vehicle_test.gevc")).unwrap();
     let config = graphon_behavior::vehicle_config::VehicleConfig::parse(&source).unwrap();
     assert_eq!(config.mass_kg, 25.0);
-    assert_eq!(config.parameters.len(), 104);
+    assert_eq!(config.parameters.len(), 105);
     for key in [
         "tire.friction",
         "tire.peak_slip_ratio",
