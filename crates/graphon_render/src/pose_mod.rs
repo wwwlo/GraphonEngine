@@ -900,4 +900,58 @@ mod tests {
         let ang = axis_x.y.atan2(axis_x.x);
         assert!((ang - 0.1).abs() < 1e-3, "угол {ang} вместо лимита 0.1");
     }
+    #[test]
+    fn authored_joint_limit_clamps_relative_to_rest_pose() {
+        let skel = leg_skeleton();
+        let mut pose = skel.rest_local.clone();
+        let joint = 1usize;
+        pose[joint].r = pose[joint].r * Quat::from_rotation_z(1.1);
+        apply_joint_angle_limits(
+            &mut pose,
+            &skel.rest_local,
+            &[JointAngleLimit {
+                joint: joint as u16,
+                min_deg: Vec3::splat(-20.0),
+                max_deg: Vec3::splat(20.0),
+                enabled: true,
+            }],
+        );
+        let relative = skel.rest_local[joint].r.inverse() * pose[joint].r;
+        let (_, _, z) = relative.to_euler(glam::EulerRot::XYZ);
+        assert!(z.to_degrees().abs() <= 20.01);
+    }
+
+    #[test]
+    fn authored_ik_reaches_model_space_target_and_ignores_invalid_chains() {
+        let skel = leg_skeleton();
+        let mut pose = skel.rest_local.clone();
+        let target = Vec3::new(0.7, 1.4, 0.0);
+        let before = end_pos(&skel, &pose).distance(target);
+        apply_authored_ik(
+            &mut pose,
+            &skel,
+            &[AuthoredIkChain {
+                joints: [0, 1, 2],
+                target,
+                pole: Some(Vec3::new(0.0, 1.0, 1.0)),
+                weight: 1.0,
+                enabled: true,
+            }],
+        );
+        assert!(end_pos(&skel, &pose).distance(target) < before);
+        let saved = pose.clone();
+        apply_authored_ik(
+            &mut pose,
+            &skel,
+            &[AuthoredIkChain {
+                joints: [1, 0, 2],
+                target,
+                pole: None,
+                weight: 1.0,
+                enabled: true,
+            }],
+        );
+        assert_eq!(pose, saved, "non-parent IK chain must not change the pose");
+    }
+
 }
