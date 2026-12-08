@@ -45,6 +45,7 @@ pub struct ArcLengthTable {
 struct ArcEntry {
     u: f32,
     distance: f32,
+    tangent: Vec3,
     /// Rotation-minimizing up vector before author roll is applied.
     up: Vec3,
 }
@@ -63,12 +64,14 @@ impl ArcLengthTable {
         if !previous.is_finite() {
             return Self::default();
         }
+        let fallback_forward = world.transform_vector3(Vec3::Z);
         let mut previous_tangent =
-            tangent_or_fallback(world.transform_vector3(start_derivative), Vec3::Z);
+            tangent_or_fallback(world.transform_vector3(start_derivative), fallback_forward);
         let (_, mut previous_up) = frame(previous_tangent, up_hint, 0.0);
         entries.push(ArcEntry {
             u: 0.0,
             distance: 0.0,
+            tangent: previous_tangent,
             up: previous_up,
         });
 
@@ -96,17 +99,21 @@ impl ArcLengthTable {
                         previous_tangent
                     },
                 );
-                let up =
-                    transport_up(previous_tangent, tangent, previous_up, up_hint);
+                let up = transport_up(previous_tangent, tangent, previous_up, up_hint);
                 entries.push(ArcEntry {
                     u,
                     distance: total,
+                    tangent,
                     up,
                 });
                 previous = position;
                 previous_tangent = tangent;
                 previous_up = up;
             }
+        }
+
+        if spline.closed && total > 1e-6 && entries.len() > 2 {
+            close_frame_loop(&mut entries, total, up_hint);
         }
         Self { entries, total }
     }
@@ -450,7 +457,7 @@ fn sample_world_u(
         tangent = (b - a).normalize_or_zero();
     }
     if tangent.length_squared() < 0.5 || !tangent.is_finite() {
-        tangent = Vec3::Z;
+        tangent = tangent_or_fallback(world.transform_vector3(Vec3::Z), Vec3::Z);
     }
     let up_hint = world.transform_vector3(Vec3::Y);
     let base_up = table.up_at_u(u, tangent, up_hint);
@@ -497,6 +504,27 @@ fn orthogonal_up(tangent: Vec3, candidate: Vec3, fallback_hint: Vec3) -> Vec3 {
         };
     }
     (hint - tangent * hint.dot(tangent)).normalize_or_zero()
+}
+
+fn close_frame_loop(entries: &mut [ArcEntry], total: f32, up_hint: Vec3) {
+    let Some(first) = entries.first().copied() else {
+        return;
+    };
+    let Some(last) = entries.last().copied() else {
+        return;
+    };
+    let tangent = tangent_or_fallback(last.tangent, first.tangent);
+    let from = orthogonal_up(tangent, last.up, up_hint);
+    let to = orthogonal_up(tangent, first.up, up_hint);
+    let seam_angle = tangent.dot(from.cross(to)).atan2(from.dot(to));
+    if !seam_angle.is_finite() || seam_angle.abs() <= 1e-6 {
+        return;
+    }
+    for entry in entries.iter_mut().skip(1) {
+        let weight = (entry.distance / total).clamp(0.0, 1.0);
+        let q = Quat::from_axis_angle(entry.tangent, seam_angle * weight);
+        entry.up = orthogonal_up(entry.tangent, q * entry.up, up_hint);
+    }
 }
 
 fn transport_up(previous: Vec3, tangent: Vec3, up: Vec3, up_hint: Vec3) -> Vec3 {
@@ -771,6 +799,27 @@ mod tests {
             assert!(sample.up.dot(sample.tangent).abs() < 1e-4);
             previous = sample.up;
         }
+    }
+
+    #[test]
+    fn closed_smooth_path_has_no_frame_seam() {
+        let spline = SceneSpline {
+            interpolation: SplineInterpolation::CatmullRom,
+            closed: true,
+            points: vec![
+                point3(3.0, 0.0, 0.0),
+                point3(0.0, 2.0, 3.0),
+                point3(-3.0, 0.0, 0.0),
+                point3(0.0, -2.0, -3.0),
+            ],
+            ..Default::default()
+        };
+        let a = sample_world_normalized(&spline, Mat4::IDENTITY, 0.0).unwrap();
+        let b = sample_world_normalized(&spline, Mat4::IDENTITY, 1.0).unwrap();
+        assert!(a.position.abs_diff_eq(b.position, 1e-5));
+        assert!(a.tangent.dot(b.tangent) > 0.999);
+        assert!(a.up.dot(b.up) > 0.999);
+        assert!(a.right.dot(b.right) > 0.999);
     }
 
     #[test]
