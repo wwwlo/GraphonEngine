@@ -5,9 +5,7 @@
 //! как обычный Behavior-план без доступа к внутренностям приложения.
 
 use crate::cx::{own_or, EvalCx, ExecCx};
-use crate::host::{
-    BgPhysicsRayHit, BgPhysicsRayQuery, BG_PHYSICS_BATCH_RAYS,
-};
+use crate::host::{BgPhysicsRayHit, BgPhysicsRayQuery, BG_PHYSICS_BATCH_RAYS};
 use crate::model::{data_in, data_out, BgNode, BgPort, BgType, BgValue, EXEC_IN, EXEC_NEXT};
 use crate::registry::{BgNodeAccess, BgNodeCategory, BgNodeDef};
 use glam::{Mat4, Vec3};
@@ -33,13 +31,25 @@ fn v3(v: [f32; 3]) -> Vec3 {
 const BATCH_IN: &[BgPort] = &[
     EXEC_IN,
     data_in("луч 0: начало", BgValue::Vec3([0.0, 0.0, 0.0])),
-    data_in("луч 0: направление", BgValue::Vec3([0.0, -1.0, 0.0])),
+    data_in(
+        "луч 0: направление",
+        BgValue::Vec3([0.0, -1.0, 0.0]),
+    ),
     data_in("луч 1: начало", BgValue::Vec3([0.0, 0.0, 0.0])),
-    data_in("луч 1: направление", BgValue::Vec3([0.0, -1.0, 0.0])),
+    data_in(
+        "луч 1: направление",
+        BgValue::Vec3([0.0, -1.0, 0.0]),
+    ),
     data_in("луч 2: начало", BgValue::Vec3([0.0, 0.0, 0.0])),
-    data_in("луч 2: направление", BgValue::Vec3([0.0, -1.0, 0.0])),
+    data_in(
+        "луч 2: направление",
+        BgValue::Vec3([0.0, -1.0, 0.0]),
+    ),
     data_in("луч 3: начало", BgValue::Vec3([0.0, 0.0, 0.0])),
-    data_in("луч 3: направление", BgValue::Vec3([0.0, -1.0, 0.0])),
+    data_in(
+        "луч 3: направление",
+        BgValue::Vec3([0.0, -1.0, 0.0]),
+    ),
     data_in("длина, м", BgValue::F32(2.0)),
     data_in("маска слоёв", BgValue::F32(65535.0)),
     data_in("исключить (0 = себя)", BgValue::Entity(0)),
@@ -47,7 +57,6 @@ const BATCH_IN: &[BgPort] = &[
 
 const BATCH_OUT: &[BgPort] = &[
     EXEC_NEXT,
-    // wheel 0
     data_out("0: попал", BgType::Bool),
     data_out("0: тело", BgType::Entity),
     data_out("0: расстояние", BgType::F32),
@@ -56,7 +65,6 @@ const BATCH_OUT: &[BgPort] = &[
     data_out("0: материал uid", BgType::Entity),
     data_out("0: трение", BgType::F32),
     data_out("0: упругость", BgType::F32),
-    // wheel 1
     data_out("1: попал", BgType::Bool),
     data_out("1: тело", BgType::Entity),
     data_out("1: расстояние", BgType::F32),
@@ -65,7 +73,6 @@ const BATCH_OUT: &[BgPort] = &[
     data_out("1: материал uid", BgType::Entity),
     data_out("1: трение", BgType::F32),
     data_out("1: упругость", BgType::F32),
-    // wheel 2
     data_out("2: попал", BgType::Bool),
     data_out("2: тело", BgType::Entity),
     data_out("2: расстояние", BgType::F32),
@@ -74,7 +81,6 @@ const BATCH_OUT: &[BgPort] = &[
     data_out("2: материал uid", BgType::Entity),
     data_out("2: трение", BgType::F32),
     data_out("2: упругость", BgType::F32),
-    // wheel 3
     data_out("3: попал", BgType::Bool),
     data_out("3: тело", BgType::Entity),
     data_out("3: расстояние", BgType::F32),
@@ -86,45 +92,53 @@ const BATCH_OUT: &[BgPort] = &[
 ];
 
 pub struct PhysicsRaycastBatch;
+
 impl BgNodeDef for PhysicsRaycastBatch {
     fn kind_id(&self) -> &'static str {
         "physics-raycast-batch"
     }
+
     fn title(&self) -> &'static str {
         "Физика: 4 луча одним batch"
     }
+
     fn category(&self) -> BgNodeCategory {
         BgNodeCategory::Actions
     }
+
     fn access(&self) -> BgNodeAccess {
         READ
     }
+
     fn inputs(&self) -> &'static [BgPort] {
         BATCH_IN
     }
+
     fn outputs(&self) -> &'static [BgPort] {
         BATCH_OUT
     }
+
     fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
         let max_dist = cx.eval_in_f32(9);
         let mask = cx.eval_in_f32(10);
         let exclude = own_or(cx.self_id, cx.eval_in_entity(11));
         let queries: [BgPhysicsRayQuery; BG_PHYSICS_BATCH_RAYS] =
             std::array::from_fn(|i| BgPhysicsRayQuery {
-            origin: v3(cx.eval_in_vec3(1 + (i as u32) * 2)),
-            dir: v3(cx.eval_in_vec3(2 + (i as u32) * 2)),
-            max_dist,
-            mask: if mask.is_finite() {
-                mask.clamp(0.0, 65535.0) as u16
-            } else {
-                0
-            },
+                origin: v3(cx.eval_in_vec3(1 + (i as u32) * 2)),
+                dir: v3(cx.eval_in_vec3(2 + (i as u32) * 2)),
+                max_dist,
+                mask: if mask.is_finite() {
+                    mask.clamp(0.0, 65535.0) as u16
+                } else {
+                    0
+                },
                 exclude,
             });
         let hits = cx.host.physics_raycast_batch(queries);
         cx.set_payload::<[Option<BgPhysicsRayHit>; BG_PHYSICS_BATCH_RAYS]>(hits);
         cx.next();
     }
+
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         if port == 0 {
             return None;
@@ -166,25 +180,32 @@ const MASS_OUT: &[BgPort] = &[
 ];
 
 pub struct PhysicsMassProperties;
+
 impl BgNodeDef for PhysicsMassProperties {
     fn kind_id(&self) -> &'static str {
         "physics-mass-properties"
     }
+
     fn title(&self) -> &'static str {
         "Физика: масса и inertia"
     }
+
     fn category(&self) -> BgNodeCategory {
         BgNodeCategory::Data
     }
+
     fn access(&self) -> BgNodeAccess {
         READ
     }
+
     fn inputs(&self) -> &'static [BgPort] {
         MASS_IN
     }
+
     fn outputs(&self) -> &'static [BgPort] {
         MASS_OUT
     }
+
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         let target = own_or(cx.self_id, cx.eval_in_entity(0));
         let props = cx.host.physics_mass_properties(target);
@@ -218,25 +239,32 @@ const TRANSFORM_VEC_OUT: &[BgPort] = &[
 macro_rules! transform_vec_node {
     ($name:ident, $kind:literal, $title:literal, $method:ident) => {
         pub struct $name;
+
         impl BgNodeDef for $name {
             fn kind_id(&self) -> &'static str {
                 $kind
             }
+
             fn title(&self) -> &'static str {
                 $title
             }
+
             fn category(&self) -> BgNodeCategory {
                 BgNodeCategory::Data
             }
+
             fn access(&self) -> BgNodeAccess {
                 READ
             }
+
             fn inputs(&self) -> &'static [BgPort] {
                 TRANSFORM_VEC_IN
             }
+
             fn outputs(&self) -> &'static [BgPort] {
                 TRANSFORM_VEC_OUT
             }
+
             fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
                 let target = own_or(cx.self_id, cx.eval_in_entity(0));
                 let value = v3(cx.eval_in_vec3(1));
@@ -290,25 +318,32 @@ const SET_LOCAL_IN: &[BgPort] = &[
 const SET_LOCAL_OUT: &[BgPort] = &[EXEC_NEXT, data_out("применено", BgType::Bool)];
 
 pub struct SetLocalTransform;
+
 impl BgNodeDef for SetLocalTransform {
     fn kind_id(&self) -> &'static str {
         "set-local-transform"
     }
+
     fn title(&self) -> &'static str {
         "Transform: задать local"
     }
+
     fn category(&self) -> BgNodeCategory {
         BgNodeCategory::Actions
     }
+
     fn access(&self) -> BgNodeAccess {
         WRITE
     }
+
     fn inputs(&self) -> &'static [BgPort] {
         SET_LOCAL_IN
     }
+
     fn outputs(&self) -> &'static [BgPort] {
         SET_LOCAL_OUT
     }
+
     fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
         let position = v3(cx.eval_in_vec3(1));
         let rotation_deg = v3(cx.eval_in_vec3(2));
@@ -333,6 +368,7 @@ impl BgNodeDef for SetLocalTransform {
         cx.set_payload(applied);
         cx.next();
     }
+
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         (port == 1).then(|| BgValue::Bool(cx.payload::<bool>().copied().unwrap_or(false)))
     }
@@ -368,65 +404,69 @@ const DEBUG_CONTACT_IN: &[BgPort] = &[
 ];
 const DEBUG_OUT: &[BgPort] = &[EXEC_NEXT];
 
-pub struct DebugDrawRay;
-impl BgNodeDef for DebugDrawRay {
-    fn kind_id(&self) -> &'static str { "debug-draw-ray" }
-    fn title(&self) -> &'static str { "Debug: луч" }
-    fn category(&self) -> BgNodeCategory { BgNodeCategory::Actions }
-    fn access(&self) -> BgNodeAccess { WRITE }
-    fn inputs(&self) -> &'static [BgPort] { DEBUG_RAY_IN }
-    fn outputs(&self) -> &'static [BgPort] { DEBUG_OUT }
-    fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
-        let origin = v3(cx.eval_in_vec3(1));
-        let dir = v3(cx.eval_in_vec3(2));
-        let length = cx.eval_in_f32(3);
-        let color = v3(cx.eval_in_vec3(4));
-        let duration = cx.eval_in_f32(5);
-        cx.host
-            .debug_draw_ray(origin, dir, length, color, duration);
-        cx.next();
-    }
+macro_rules! debug_draw_node {
+    ($name:ident, $kind:literal, $title:literal, $inputs:ident, $method:ident) => {
+        pub struct $name;
+
+        impl BgNodeDef for $name {
+            fn kind_id(&self) -> &'static str {
+                $kind
+            }
+
+            fn title(&self) -> &'static str {
+                $title
+            }
+
+            fn category(&self) -> BgNodeCategory {
+                BgNodeCategory::Actions
+            }
+
+            fn access(&self) -> BgNodeAccess {
+                WRITE
+            }
+
+            fn inputs(&self) -> &'static [BgPort] {
+                $inputs
+            }
+
+            fn outputs(&self) -> &'static [BgPort] {
+                DEBUG_OUT
+            }
+
+            fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
+                let first = v3(cx.eval_in_vec3(1));
+                let second = v3(cx.eval_in_vec3(2));
+                let amount = cx.eval_in_f32(3);
+                let color = v3(cx.eval_in_vec3(4));
+                let duration = cx.eval_in_f32(5);
+                cx.host.$method(first, second, amount, color, duration);
+                cx.next();
+            }
+        }
+    };
 }
 
-pub struct DebugDrawForce;
-impl BgNodeDef for DebugDrawForce {
-    fn kind_id(&self) -> &'static str { "debug-draw-force" }
-    fn title(&self) -> &'static str { "Debug: сила" }
-    fn category(&self) -> BgNodeCategory { BgNodeCategory::Actions }
-    fn access(&self) -> BgNodeAccess { WRITE }
-    fn inputs(&self) -> &'static [BgPort] { DEBUG_FORCE_IN }
-    fn outputs(&self) -> &'static [BgPort] { DEBUG_OUT }
-    fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
-        let point = v3(cx.eval_in_vec3(1));
-        let force = v3(cx.eval_in_vec3(2));
-        let scale = cx.eval_in_f32(3);
-        let color = v3(cx.eval_in_vec3(4));
-        let duration = cx.eval_in_f32(5);
-        cx.host
-            .debug_draw_force(point, force, scale, color, duration);
-        cx.next();
-    }
-}
-
-pub struct DebugDrawContact;
-impl BgNodeDef for DebugDrawContact {
-    fn kind_id(&self) -> &'static str { "debug-draw-contact" }
-    fn title(&self) -> &'static str { "Debug: контакт" }
-    fn category(&self) -> BgNodeCategory { BgNodeCategory::Actions }
-    fn access(&self) -> BgNodeAccess { WRITE }
-    fn inputs(&self) -> &'static [BgPort] { DEBUG_CONTACT_IN }
-    fn outputs(&self) -> &'static [BgPort] { DEBUG_OUT }
-    fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
-        let point = v3(cx.eval_in_vec3(1));
-        let normal = v3(cx.eval_in_vec3(2));
-        let size = cx.eval_in_f32(3);
-        let color = v3(cx.eval_in_vec3(4));
-        let duration = cx.eval_in_f32(5);
-        cx.host
-            .debug_draw_contact(point, normal, size, color, duration);
-        cx.next();
-    }
-}
+debug_draw_node!(
+    DebugDrawRay,
+    "debug-draw-ray",
+    "Debug: луч",
+    DEBUG_RAY_IN,
+    debug_draw_ray
+);
+debug_draw_node!(
+    DebugDrawForce,
+    "debug-draw-force",
+    "Debug: сила",
+    DEBUG_FORCE_IN,
+    debug_draw_force
+);
+debug_draw_node!(
+    DebugDrawContact,
+    "debug-draw-contact",
+    "Debug: контакт",
+    DEBUG_CONTACT_IN,
+    debug_draw_contact
+);
 
 pub fn vehicle_api_defs() -> Vec<Arc<dyn BgNodeDef>> {
     vec![
