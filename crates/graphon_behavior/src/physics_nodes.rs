@@ -230,6 +230,10 @@ const RAY_OUT: &[BgPort] = &[
     data_out("расстояние, м", BgType::F32),
     data_out("точка", BgType::Vec3),
     data_out("нормаль", BgType::Vec3),
+    // Append-only: старые графы сохраняют индексы 0..5.
+    data_out("материал uid", BgType::Entity),
+    data_out("трение", BgType::F32),
+    data_out("упругость", BgType::F32),
 ];
 pub struct PhysicsRaycast;
 impl BgNodeDef for PhysicsRaycast {
@@ -278,12 +282,18 @@ impl BgNodeDef for PhysicsRaycast {
     }
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         let hit = cx.payload::<Option<BgRayHit>>().and_then(|h| *h);
+        let surface = hit
+            .and_then(|h| cx.host.physics_surface(h.target))
+            .unwrap_or_default();
         Some(match port {
             1 => BgValue::Bool(hit.is_some()),
             2 => BgValue::Entity(hit.map_or(0, |h| h.target)),
             3 => BgValue::F32(hit.map_or(0.0, |h| h.dist)),
             4 => BgValue::Vec3(hit.map_or(Vec3::ZERO, |h| h.point).to_array()),
             5 => BgValue::Vec3(hit.map_or(Vec3::ZERO, |h| h.normal).to_array()),
+            6 => BgValue::Entity(surface.material),
+            7 => BgValue::F32(surface.friction),
+            8 => BgValue::F32(surface.restitution),
             _ => return None,
         })
     }
