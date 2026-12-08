@@ -374,6 +374,8 @@ pub(crate) mod tests {
                 weight: 0.8,
                 enabled: true,
             }],
+            multi_ik: Vec::new(),
+            feet: Vec::new(),
         });
         let yaml = scene.to_ges_string(None).unwrap();
         assert!(yaml.contains("ik_chains:"));
