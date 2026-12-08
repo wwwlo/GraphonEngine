@@ -234,9 +234,13 @@ impl World {
         match (slot, value) {
             (EntitySlot::Object(i), EntityValue::Object(v)) => {
                 if let Some(s) = self.instances.get_mut(i) {
-                    let binding_changed = s.instance.mesh != v.instance.mesh || s.id != v.id;
+                    let identity_changed = s.id != v.id;
+                    let binding_changed = s.instance.mesh != v.instance.mesh || identity_changed;
                     *s = v;
                     if binding_changed {
+                        if identity_changed {
+                            self.animators.retain(|a| a.instance != i);
+                        }
                         self.ensure_animator(i);
                     }
                 }
