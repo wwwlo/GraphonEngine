@@ -170,6 +170,8 @@ pub struct PanelState {
     /// Интерактивное превью (2v волна 2): ввод канваса живёт в отдельном
     /// runtime, правки авторского документа заблокированы.
     preview: bool,
+    /// UI Preview theme is transient and never serialized into .gui.
+    preview_theme: String,
     /// Группа текущей непрерывной правки для undo (0 — дискретная команда).
     edit_group: u64,
     /// Сохранённый YAML: dirty вычисляется сравнением, а не липким флагом.
@@ -655,6 +657,7 @@ impl Default for PanelState {
             font_options: Vec::new(),
             resources_dirty: false,
             preview: false,
+            preview_theme: String::new(),
             edit_group: 0,
             saved_text: String::new(),
             external_conflict: false,
@@ -758,14 +761,30 @@ impl PanelState {
 
     /// Пересобрать transient runtime из текущего авторского документа.
     fn refresh_preview_runtime(&mut self) {
-        let Some(mut doc) = self.runtime.as_ref().map(|rt| rt.doc().clone()) else {
+        let Some(doc) = self.runtime.as_ref().map(|rt| rt.doc().clone()) else {
             self.preview_runtime = None;
             return;
         };
-        // Resolve styles only on the transient copy. Authoring/Undo retains
-        // token links and does not accidentally save baked RGBA values.
-        crate::world::ui::apply_ui_styles(&mut doc);
-        self.preview_runtime = Some(designer_runtime(doc, self.resolution));
+        // Retain a style session on the transient Preview runtime. A theme
+        // switch changes only visual fields, preserving input, focus and UI
+        // animation state without touching the authoring .gui / Undo.
+        let (session, styled, issues) = graphon_ui::UiStyleSession::compile(
+            doc,
+            &mut |rel| {
+                let text = std::fs::read_to_string(crate::world::ui::on_disk(rel))
+                    .map_err(|e| format!("{rel}: {e}"))?;
+                let sheet = graphon_ui::UiStyleSheet::from_yaml(&text)?;
+                sheet.validate_all_rules().map_err(|e| e.join("; "))?;
+                Ok(sheet)
+            },
+            &self.preview_theme,
+        );
+        for issue in issues {
+            log::warn!("UI style Preview [{}]: {}", issue.element, issue.message);
+        }
+        let mut rt = designer_runtime(styled, self.resolution);
+        rt.install_style_session(session);
+        self.preview_runtime = Some(rt);
     }
 
     /// Refresh the interactive preview when a linked style sheet changes.
@@ -786,10 +805,25 @@ impl PanelState {
                 }
             }))
         });
-        if used {
+        if used || self.preview_runtime.as_ref().is_some_and(|rt| rt.uses_style_sheet(rel)) {
             self.issues_dirty = true;
             if self.preview || self.anim_preview {
-                self.refresh_preview_runtime();
+                if let Some(rt) = self.preview_runtime.as_mut() {
+                    let result = (|| {
+                        let text = std::fs::read_to_string(crate::world::ui::on_disk(rel))
+                            .map_err(|e| e.to_string())?;
+                        let sheet = graphon_ui::UiStyleSheet::from_yaml(&text)?;
+                        rt.reload_style_sheet(rel, sheet)
+                    })();
+                    match result {
+                        Ok(report) => {
+                            if report.resources_changed {
+                                crate::world::ui::load_runtime_style_resources(rt);
+                            }
+                        }
+                        Err(e) => self.load_error = Some(format!("UI style '{rel}': {e}")),
+                    }
+                }
             }
         }
     }
@@ -1609,6 +1643,28 @@ fn body_ui(
         let c2 = ui.selectable_value(&mut preview, true, "Превью").changed();
         if c1 || c2 {
             panel.set_preview(preview);
+        }
+        if panel.preview {
+            panel.style_editor.ensure_loaded();
+            let names: Vec<String> = panel.style_editor.selected_sheet()
+                .map(|sheet| sheet.themes.keys().cloned().collect()).unwrap_or_default();
+            let mut next = panel.preview_theme.clone();
+            egui::ComboBox::from_id_salt("ui_preview_global_theme")
+                .selected_text(if next.is_empty() { "Theme: Base" } else { &next })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut next, String::new(), "Base");
+                    for name in names {
+                        ui.selectable_value(&mut next, name.clone(), &name);
+                    }
+                });
+            if next != panel.preview_theme {
+                if let Some(rt) = panel.preview_runtime.as_mut() {
+                    match rt.set_style_theme(&next) {
+                        Ok(_) => panel.preview_theme = next,
+                        Err(err) => panel.load_error = Some(format!("UI Theme: {err}")),
+                    }
+                }
+            }
         }
         ui.weak(format!("зум {:.0}%", panel.zoom * 100.0));
         // Превью разрешения (волна 2): раскладка/бейк под выбранный
