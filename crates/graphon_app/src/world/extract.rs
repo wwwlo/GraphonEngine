@@ -252,6 +252,7 @@ impl World {
         let own_local = if direct_world.is_none() {
             self.play_vehicle_wheel_visuals
                 .get(&id)
+                .filter(|visual| parent == Some(visual.chassis))
                 .map(|visual| visual.local(alpha))
                 .or_else(|| {
                     fixed.then(|| {

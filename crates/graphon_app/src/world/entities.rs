@@ -367,9 +367,12 @@ impl World {
         match slot {
             EntitySlot::Object(i) => {
                 if i < self.instances.len() {
-                    let v = EntityValue::Object(self.instances.remove(i));
+                    let removed = self.instances.remove(i);
+                    self.play_vehicle_wheel_visuals.remove(&removed.id);
+                    self.play_vehicle_wheel_visuals
+                        .retain(|_, visual| visual.chassis != removed.id);
                     self.note_instance_removed(i);
-                    Some(v)
+                    Some(EntityValue::Object(removed))
                 } else {
                     None
                 }
