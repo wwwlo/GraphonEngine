@@ -776,24 +776,33 @@ fn gesk_resample_hz() -> Option<f32> {
         .filter(|hz| *hz > 0.0)
 }
 
-/// Клипы для записи .gesk: с редукцией, если задана env-опция.
+/// Clips for .gesk/.gean conversion. Optional resampling and key
+/// reduction happen on a copy: source/editor keys stay untouched.
 fn clips_for_write(clips: &[graphon_render::anim::Clip]) -> Vec<graphon_render::anim::Clip> {
-    match gesk_resample_hz() {
-        Some(hz) => {
-            let reduced: Vec<_> = clips.iter().map(|c| c.resampled(hz)).collect();
-            let before: usize = clips
-                .iter()
-                .map(|c| c.channels.iter().map(|ch| ch.times.len()).sum::<usize>())
-                .sum();
-            let after: usize = reduced
-                .iter()
-                .map(|c| c.channels.iter().map(|ch| ch.times.len()).sum::<usize>())
-                .sum();
-            log::info!("gem: редукция ключей {hz} Гц — {before} → {after} ключей");
-            reduced
-        }
-        None => clips.to_vec(),
+    let hz = gesk_resample_hz();
+    let tolerance = std::env::var("GRAPHON_GESK_KEY_TOLERANCE").ok()
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0);
+    if hz.is_none() && tolerance.is_none() {
+        return clips.to_vec();
     }
+
+    let before: usize = clips.iter()
+        .map(|c| c.channels.iter().map(|ch| ch.times.len()).sum::<usize>())
+        .sum();
+    let mut optimized: Vec<_> = clips.iter().map(|clip| {
+        hz.map(|rate| clip.resampled(rate)).unwrap_or_else(|| clip.clone())
+    }).collect();
+    if let Some(tol) = tolerance {
+        for clip in &mut optimized {
+            clip.reduce_redundant_keys(tol);
+        }
+    }
+    let after: usize = optimized.iter()
+        .map(|c| c.channels.iter().map(|ch| ch.times.len()).sum::<usize>())
+        .sum();
+    log::info!("gem: сжатие ключей {before} → {after}, resample={hz:?}, tolerance={tolerance:?}");
+    optimized
 }
 
 /// Бленд-спейс из sidecar `<stem>.bspace.yaml` рядом с ИСТОЧНИКОМ (32d).
