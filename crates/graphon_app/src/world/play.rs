@@ -3012,9 +3012,11 @@ impl World {
             let _ = executor.drain_ready();
         }
         self.process_nav_requests();
-        self.play_time_s += dt;
+        // Expire before advancing play time so duration=0 means "draw for
+        // this frame" rather than disappearing before the viewport paints it.
         self.behavior_debug_draw
             .retain(|primitive| primitive.expires_at >= self.play_time_s);
+        self.play_time_s += dt;
         // Фейд смены сцены (11-20): тикаем ДО графов — на чёрной точке
         // Out ставим scene_load_request, тот же тик его дренирует (своп
         // под полным чёрным), фаза In проявляет уже новую сцену. Мир
