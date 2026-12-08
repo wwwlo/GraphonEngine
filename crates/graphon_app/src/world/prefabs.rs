@@ -1141,6 +1141,7 @@ impl World {
                     .collect(),
                 script_params: t.script_params.clone(),
                 canvas: t.canvas.clone(),
+                spline: t.spline.clone(),
             }));
         }
         if let Some(t) = inst
