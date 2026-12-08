@@ -19,7 +19,7 @@
   `nav.rs`, восприятие `perception.rs`, мост v1→v2 `migrate.rs`).
 - Типы портов: `exec / f32 / bool / vec3 / entity / str`. Строгая
   типизация (без сплатов), проверка — на компиляции и в коннектах панели.
-- Реестр: `core_registry()` = 126 яровых дефов (события/поток/переменные/
+- Реестр: `core_registry()` включает scene-spline data nodes (`spline-length`, `spline-sample-distance`, `spline-sample-normalized`, `spline-closest-point`) наряду с остальными яровыми дефами (события/поток/переменные/
   данные/математика, мир-операции и чтения поверх `BgHost`, звук 4,
   анимация 21, связь графов, физика 7 и PrePhysics) + домен app 53 = 179;
   состав фиксирует `combat_tests::registry_core_plus_domain_count`.
