@@ -2644,6 +2644,7 @@ mod tests {
             behavior_graph: Vec::new(),
             script_params: Default::default(),
             canvas: None,
+            spline: None,
         });
         world.recompute_hierarchy();
     }
