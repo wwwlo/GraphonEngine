@@ -4269,10 +4269,12 @@ mod ui_doc_tests {
                 crate::scene::CanvasBinding {
                     var: "hp".into(),
                     path: "bar.progress_bar.value".into(),
+                ..Default::default(),
                 },
                 crate::scene::CanvasBinding {
                     var: "title".into(),
                     path: "title.text.value".into(),
+                ..Default::default(),
                 },
             ],
         });
