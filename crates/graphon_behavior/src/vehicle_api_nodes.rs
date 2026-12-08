@@ -137,7 +137,7 @@ impl BgNodeDef for PhysicsRaycastBatch {
         let hit = cx
             .payload::<[Option<BgPhysicsRayHit>; BG_PHYSICS_BATCH_RAYS]>()
             .and_then(|hits| hits[wheel]);
-        let surface = hit.map_or_default(|h| h.surface);
+        let surface = hit.map_or(Default::default(), |h| h.surface);
         Some(match field {
             0 => BgValue::Bool(hit.is_some()),
             1 => BgValue::Entity(hit.map_or(0, |h| h.target)),
@@ -310,7 +310,12 @@ impl BgNodeDef for SetLocalTransform {
     }
     fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
         let position = v3(cx.eval_in_vec3(1));
-        let rotation = v3(cx.eval_in_vec3(2)).to_radians();
+        let rotation_deg = v3(cx.eval_in_vec3(2));
+        let rotation = Vec3::new(
+            rotation_deg.x.to_radians(),
+            rotation_deg.y.to_radians(),
+            rotation_deg.z.to_radians(),
+        );
         let scale = v3(cx.eval_in_vec3(3));
         let target = own_or(cx.self_id, cx.eval_in_entity(4));
         let finite = position.is_finite() && rotation.is_finite() && scale.is_finite();
