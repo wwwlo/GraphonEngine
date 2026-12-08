@@ -481,6 +481,7 @@ impl World {
             behavior_serial_jobs: 0,
             behavior_parallel_wall_ms: 0.0,
             behavior_serial_wall_ms: 0.0,
+            behavior_debug_draw: Vec::new(),
             bg_grounded: std::collections::HashMap::new(),
             bg_ground_entity: std::collections::HashMap::new(),
             footsteps: super::footsteps::FootstepRuntime::default(),
