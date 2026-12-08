@@ -2,6 +2,7 @@
 //! Possession is authoritative; editor selection and unoccupied reports are not.
 use super::World;
 use crate::scene::SceneCanvas;
+use graphon_behavior::vehicle::{DifferentialMode, DriveLayout, DrivetrainCommand, TransmissionGear};
 use graphon_behavior::vehicle_debug::VehicleTelemetry;
 use graphon_ui::{UiViewModelRegistry, UiVmValue};
 
@@ -30,6 +31,11 @@ pub(super) struct VehicleHudState {
     abs_active: bool,
     tcs_active: bool,
     esc_active: bool,
+    awd_available: bool,
+    drive_label: String,
+    diff_label: String,
+    park_label: String,
+    selector_label: String,
 }
 
 fn nonnegative_display(value: f32) -> i64 {
@@ -71,6 +77,32 @@ impl VehicleHudState {
             state.abs_active = report.wheels.iter().any(|wheel| wheel.abs_pressure < 0.99);
             state.tcs_active = report.wheels.iter().any(|wheel| wheel.tcs_cut > 0.01);
             state.esc_active = report.esc_brake_total > 0.01;
+            state.awd_available = report.awd_available;
+            state.drive_label = match report.drive_layout {
+                DriveLayout::Awd => "AWD",
+                DriveLayout::Fwd => "FWD",
+                DriveLayout::Rwd => "RWD",
+            }.into();
+            state.diff_label = match report.differential {
+                DifferentialMode::Open => "OPEN",
+                DifferentialMode::LimitedSlip => "LSD",
+                DifferentialMode::Locked => "LOCKED",
+            }.into();
+            state.park_label = if report.parking_brake { "PARK: ON" } else { "PARK: OFF" }.into();
+            state.selector_label = if report.automatic {
+                "AUTO".into()
+            } else {
+                let requested = match report.requested_gear {
+                    -1 => "R".into(),
+                    0 => "N".into(),
+                    gear => gear.to_string(),
+                };
+                if report.gear == report.requested_gear {
+                    format!("MANUAL {requested}")
+                } else {
+                    format!("Запрошено: {requested}")
+                }
+            };
         }
         state
     }
@@ -130,6 +162,11 @@ impl VehicleHudState {
             ("tcs_active", Bool(self.tcs_active)),
             ("esc_active", Bool(self.esc_active)),
             ("assists_label", Text(assists)),
+            ("awd_available", Bool(self.awd_available)),
+            ("drive_label", Text(self.drive_label.clone())),
+            ("diff_label", Text(self.diff_label.clone())),
+            ("park_label", Text(self.park_label.clone())),
+            ("selector_label", Text(self.selector_label.clone())),
         ];
         for (name, value) in values {
             if let Err(error) = registry.set(owner, name, value) {
@@ -137,6 +174,59 @@ impl VehicleHudState {
             }
         }
     }
+}
+
+/// Only clicks from the reserved HUD canvas become commands. The target
+/// is the occupied live chassis, never the editor selection or canvas id.
+pub(super) fn handle_event(world: &mut World, event: &graphon_ui::UiEvent) -> bool {
+    if event.kind != graphon_ui::UiEventKind::Click || !world.playing {
+        return false;
+    }
+    let Some((head, path)) = event.path.split_once('/') else {
+        return false;
+    };
+    let Some(owner) = head.strip_prefix('#').and_then(|id| id.parse::<u64>().ok()) else {
+        return false;
+    };
+    if !world.canvas_of(owner).is_some_and(owns_canvas) {
+        return false;
+    }
+    let command = match path {
+        "toggle_awd" => DrivetrainCommand::ToggleAwd,
+        "toggle_diff" => DrivetrainCommand::ToggleDiffLock,
+        "toggle_park" => DrivetrainCommand::ToggleParkingBrake,
+        "gear_auto" => DrivetrainCommand::Automatic,
+        "gear_reverse" => DrivetrainCommand::SelectGear(TransmissionGear::Reverse),
+        "gear_neutral" => DrivetrainCommand::SelectGear(TransmissionGear::Neutral),
+        "gear_one" => DrivetrainCommand::SelectGear(TransmissionGear::Forward1),
+        "gear_two" => DrivetrainCommand::SelectGear(TransmissionGear::Forward2),
+        "gear_three" => DrivetrainCommand::SelectGear(TransmissionGear::Forward3),
+        "gear_four" => DrivetrainCommand::SelectGear(TransmissionGear::Forward4),
+        "gear_five" => DrivetrainCommand::SelectGear(TransmissionGear::Forward5),
+        "resume_camera" => {
+            if world.instances.iter().any(|object| {
+                object.enabled && object.tags.iter().any(|tag| tag == "vehicle.occupied")
+            }) {
+                world.cursor_capture_request = Some(true);
+            }
+            return true;
+        }
+        _ => return false,
+    };
+    let mut occupied = world.instances.iter().filter(|object| {
+        object.enabled && object.tags.iter().any(|tag| tag == "vehicle.occupied")
+    });
+    let Some(chassis) = occupied.next().map(|object| object.id) else {
+        return true;
+    };
+    if occupied.next().is_some() || !world.vehicle_telemetry.contains_key(&chassis) {
+        return true;
+    }
+    let queue = world.vehicle_drivetrain_commands.entry(chassis).or_default();
+    if queue.len() < 32 {
+        queue.push(command);
+    }
+    true
 }
 
 #[cfg(test)]
@@ -156,6 +246,12 @@ mod tests {
             peak_longitudinal_slip: 0.12,
             peak_lateral_slip_rad: 0.10,
             gear,
+            requested_gear: gear,
+            automatic: true,
+            awd_available: true,
+            drive_layout: DriveLayout::Awd,
+            differential: DifferentialMode::Open,
+            parking_brake: false,
             throttle: 0.75,
             brake: 0.25,
             steer: 0.0,

@@ -2070,6 +2070,7 @@ impl World {
         }
         self.playing = true;
         self.vehicle_telemetry.clear();
+        self.vehicle_drivetrain_commands.clear();
         // Edit-only skeleton drafts must never leak into gameplay poses.
         for animator in &mut self.animators {
             animator.controller.pose_preview = None;
@@ -2390,6 +2391,7 @@ impl World {
         self.play_frame_event_base = 0;
         self.behavior_debug_draw.clear();
         self.vehicle_telemetry.clear();
+        self.vehicle_drivetrain_commands.clear();
         self.play_fixed_input_state.release_all();
         self.bg_grounded.clear();
         self.bg_ground_entity.clear();
@@ -3389,6 +3391,9 @@ impl World {
                 .map(|rt| rt.take_events())
                 .unwrap_or_default();
             for ev in ui_events {
+                if self.handle_vehicle_hud_event(&ev) {
+                    continue;
+                }
                 // Commit widget input before Behavior runs this frame. Input and
                 // FocusLost are binding-only signals; legacy EV_UI_* stay stable.
                 self.apply_ui_binding_event(&ev);
@@ -4601,6 +4606,8 @@ impl World {
         // (камера/эмиттер/декаль) остаётся целью — inner вернул false.
         if removed || !self.entity_exists(id) {
             self.bg_forget_entity(id);
+            self.vehicle_telemetry.remove(&id);
+            self.vehicle_drivetrain_commands.remove(&id);
         }
         removed
     }

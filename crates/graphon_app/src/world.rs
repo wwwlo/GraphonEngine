@@ -1610,6 +1610,8 @@ pub struct World {
     /// Values are not inferred by the editor and cannot diverge from tire forces.
     pub vehicle_telemetry:
         std::collections::HashMap<u64, graphon_behavior::vehicle_debug::VehicleTelemetry>,
+    pub(crate) vehicle_drivetrain_commands:
+        std::collections::HashMap<u64, Vec<graphon_behavior::vehicle::DrivetrainCommand>>,
     /// grounded последнего шага персонажа (bg_move_character пишет,
     /// character_grounded отвечает IsGrounded-нода behavior-графа).
     pub(crate) bg_grounded: std::collections::HashMap<u64, bool>,
@@ -2452,6 +2454,18 @@ impl crate::behavior_graph::BgHost for World {
         }
     }
 
+    fn vehicle_take_drivetrain_commands(
+        &mut self,
+        chassis: u64,
+    ) -> Vec<graphon_behavior::vehicle::DrivetrainCommand> {
+        let commands = self.vehicle_drivetrain_commands.remove(&chassis).unwrap_or_default();
+        if self.playing && self.has_tag(chassis, "vehicle.occupied", false) {
+            commands
+        } else {
+            Vec::new()
+        }
+    }
+
     fn vehicle_config_source(&self, relative: &str) -> Option<String> {
         use std::path::{Component, Path, PathBuf};
         let rel = Path::new(relative);
@@ -3291,6 +3305,9 @@ impl crate::behavior_graph::BgHost for World {
     }
 
     fn remove_tag(&mut self, id: u64, tag: &str) {
+        if tag == "vehicle.occupied" {
+            self.vehicle_drivetrain_commands.remove(&id);
+        }
         self.remove_tag(id, tag);
     }
 

@@ -435,6 +435,10 @@ impl World {
         }
     }
 
+    pub(crate) fn handle_vehicle_hud_event(&mut self, event: &graphon_ui::UiEvent) -> bool {
+        vehicle_hud::handle_event(self, event)
+    }
+
     /// The UI has changed: write to the authoritative Behavior variable
     /// before allowing the ViewModel revision to advance.
     pub(crate) fn apply_ui_binding_event(&mut self, event: &graphon_ui::UiEvent) {
