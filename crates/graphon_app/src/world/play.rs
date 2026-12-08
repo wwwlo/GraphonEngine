@@ -1976,6 +1976,7 @@ impl World {
         self.play_camera_render_models.clear();
         self.play_camera_bg_events.clear();
         self.play_camera_skip_events = 0;
+        self.play_vehicle_wheel_visuals.clear();
         self.play_fixed_previous = self
             .play_bg
             .iter()
@@ -2050,6 +2051,7 @@ impl World {
         self.play_camera_bg_events.clear();
         self.play_camera_skip_events = 0;
         self.play_fixed_previous.clear();
+        self.play_vehicle_wheel_visuals.clear();
         self.ragdolls.clear();
         self.ragdoll_poses.clear();
         self.play_bg.clear();

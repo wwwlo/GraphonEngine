@@ -249,11 +249,18 @@ impl World {
         } else {
             None
         };
-        let own_local = if direct_world.is_none() && fixed {
-            Some(interpolate(
-                self.play_fixed_previous.get(&id).copied().unwrap_or(local),
-                local,
-            ))
+        let own_local = if direct_world.is_none() {
+            self.play_vehicle_wheel_visuals
+                .get(&id)
+                .map(|visual| visual.local(alpha))
+                .or_else(|| {
+                    fixed.then(|| {
+                        interpolate(
+                            self.play_fixed_previous.get(&id).copied().unwrap_or(local),
+                            local,
+                        )
+                    })
+                })
         } else {
             None
         };

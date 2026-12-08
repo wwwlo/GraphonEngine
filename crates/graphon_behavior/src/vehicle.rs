@@ -2032,6 +2032,8 @@ mod tests {
                             material: 7,
                             friction: self.surface_frictions[i],
                             restitution: 0.0,
+                            vehicle_grip_longitudinal: None,
+                            vehicle_grip_lateral: None,
                         },
                     },
                 )
