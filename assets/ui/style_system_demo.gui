@@ -41,6 +41,8 @@ elements:
       offsets: [290, 100, 520, 154]
     components:
       - style:
+          # Pinned light theme wins over runtime-wide Dark/High Contrast.
+          theme: light
           variants: { button: secondary }
           size_variants: { button: medium }
           selected: true
