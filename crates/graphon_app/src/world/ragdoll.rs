@@ -1163,4 +1163,37 @@ mod tests {
         assert!(!rd.recovering);
     }
 
+    #[test]
+    fn world_partial_ragdoll_api_controls_named_subtrees() {
+        let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
+        let skel = test_skeleton();
+        let skin = graphon_render::mesh::SkinAsset {
+            joints: vec![[0, 0, 0, 0]],
+            weights: vec![[1.0; 4]],
+            skeleton: std::sync::Arc::new(skel),
+            clips: std::sync::Arc::new(Vec::new()),
+            modifiers: Vec::new(),
+            blend_spaces: Vec::new(),
+            sections: Vec::new(),
+            clip_tags: Vec::new(),
+        };
+        let mesh = std::sync::Arc::make_mut(&mut world.meshes)
+            .push_skinned("partial-rig".into(), graphon_render::mesh::cube(), skin);
+        world.instances[0].instance.mesh = mesh;
+        world.instances[0].ragdoll = true;
+        world.start_play();
+        let actor = world.instances[0].id;
+        assert!(world.set_ragdoll_bone_weight(actor, "b", 0.6));
+        assert_eq!(world.ragdoll_bone_weight(actor, "b"), Some(0.6));
+        assert_eq!(world.ragdoll_bone_weight(actor, "root"), Some(0.0));
+        assert_eq!(world.set_ragdoll_subtree_weight(actor, "a", 1.0), 2);
+        assert_eq!(world.ragdoll_bone_weight(actor, "a"), Some(1.0));
+        assert_eq!(world.ragdoll_bone_weight(actor, "b"), Some(1.0));
+        assert_eq!(world.ragdoll_bone_weight(actor, "root"), Some(0.0));
+        for _ in 0..5 { world.update(1.0 / 60.0); }
+        assert_eq!(world.set_ragdoll_subtree_weight(actor, "a", 0.0), 2);
+        assert!(world.ragdolls.get(&0).unwrap().recovering);
+        world.stop_play();
+    }
+
 }
