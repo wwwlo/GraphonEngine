@@ -176,6 +176,7 @@ fn pose_ui(
 fn constraints_ui(
     ui: &mut egui::Ui,
     world: &mut World,
+    session: &mut EditorSession,
     obj: usize,
     joint: usize,
 ) {
@@ -184,7 +185,7 @@ fn constraints_ui(
     };
     let existing = animator.controller.rig_limits.iter()
         .find(|l| l.joint as usize == joint).cloned();
-    let mut limit = existing.unwrap_or(JointAngleLimit {
+    let mut limit = existing.clone().unwrap_or(JointAngleLimit {
         joint: joint as u16,
         min_deg: Vec3::splat(-180.0),
         max_deg: Vec3::splat(180.0),
@@ -195,6 +196,8 @@ fn constraints_ui(
         changed |= vec3_editor(ui, &mut limit.min_deg, 0.5, "Минимум, °");
         changed |= vec3_editor(ui, &mut limit.max_deg, 0.5, "Максимум, °");
         if changed {
+            let entity_id = world.instances[obj].id;
+            let before = RigSnapshot::from_world(world, entity_id);
             limit.min_deg = limit.min_deg.clamp(Vec3::splat(-180.0), Vec3::splat(180.0));
             limit.max_deg = limit.max_deg.clamp(Vec3::splat(-180.0), Vec3::splat(180.0));
             if let Some(animator) = world.animators.iter_mut().find(|a| a.instance == obj) {
@@ -202,11 +205,27 @@ fn constraints_ui(
                 animator.controller.rig_limits.push(limit.clone());
                 world.touch();
             }
+            if let (Some(before), Some(after)) =
+                (before, RigSnapshot::from_world(world, entity_id))
+            {
+                let gesture = session.anim_editor.gesture_for(
+                    0xD00_0000 ^ (joint as u64),
+                );
+                session.push_anim_rig(entity_id, gesture, before, after);
+            }
         }
         if existing.is_some() && ui.button("Удалить ограничение").clicked() {
+            let id = world.instances[obj].id;
+            let before = RigSnapshot::from_world(world, id);
             if let Some(animator) = world.animators.iter_mut().find(|a| a.instance == obj) {
                 animator.controller.rig_limits.retain(|l| l.joint as usize != joint);
                 world.touch();
+            }
+            if let (Some(before), Some(after)) =
+                (before, RigSnapshot::from_world(world, id))
+            {
+                let gesture = session.anim_editor.fresh_gesture();
+                session.push_anim_rig(id, gesture, before, after);
             }
         }
     });
@@ -252,9 +271,17 @@ fn ik_ui(
             skeleton.names[chain[2] as usize]));
         if existing.is_none() {
             if ui.button("Создать IK-цепочку").clicked() {
+                let id = world.instances[obj].id;
+                let before = RigSnapshot::from_world(world, id);
                 if let Some(a) = world.animators.iter_mut().find(|a| a.instance == obj) {
                     a.controller.rig_ik.push(ik);
                     world.touch();
+                }
+                if let (Some(before), Some(after)) =
+                    (before, RigSnapshot::from_world(world, id))
+                {
+                    let gesture = session.anim_editor.fresh_gesture();
+                    session.push_anim_rig(id, gesture, before, after);
                 }
             }
             return;
@@ -266,20 +293,38 @@ fn ik_ui(
         ik.pole = Some(pole);
         changed |= ui.add(egui::Slider::new(&mut ik.weight, 0.0..=1.0).text("Вес")).changed();
         if changed && ik.target.is_finite() && pole.is_finite() {
+            let id = world.instances[obj].id;
+            let before = RigSnapshot::from_world(world, id);
             if let Some(a) = world.animators.iter_mut().find(|a| a.instance == obj) {
                 if let Some(slot) = a.controller.rig_ik.get_mut(existing.unwrap()) {
                     *slot = ik.clone();
                     world.touch();
                 }
             }
+            if let (Some(before), Some(after)) =
+                (before, RigSnapshot::from_world(world, id))
+            {
+                let gesture = session.anim_editor.gesture_for(
+                    0xD10_0000 ^ (joint as u64),
+                );
+                session.push_anim_rig(id, gesture, before, after);
+            }
         }
         let mut bake = false;
         ui.horizontal(|ui| {
             bake = ui.button("Запечь IK в ключи").clicked();
             if ui.button("Удалить IK").clicked() {
+                let id = world.instances[obj].id;
+                let before = RigSnapshot::from_world(world, id);
                 if let Some(a) = world.animators.iter_mut().find(|a| a.instance == obj) {
                     a.controller.rig_ik.remove(existing.unwrap());
                     world.touch();
+                }
+                if let (Some(before), Some(after)) =
+                    (before, RigSnapshot::from_world(world, id))
+                {
+                    let gesture = session.anim_editor.fresh_gesture();
+                    session.push_anim_rig(id, gesture, before, after);
                 }
             }
         });
@@ -497,7 +542,7 @@ pub fn panel_ui(
             ui, world, session, obj, mesh, clip_idx, chosen, time,
             entity_id, &skeleton, &clip,
         );
-        constraints_ui(ui, world, obj, chosen);
+        constraints_ui(ui, world, session, obj, chosen);
         ik_ui(
             ui, world, session, obj, mesh, clip_idx, time,
             chosen, &skeleton, &clip,
