@@ -648,6 +648,9 @@ impl World {
         // результат — обратно в трансформы корневых объектов (prev = старый
         // кадр, velocity/TAA честные).
         self.play_physics_step(dt);
+        // Ground checks use the latest physics body positions, not the
+        // previous frame's collision snapshot.
+        self.update_foot_placements(dt);
         // Camera LateUpdate читает те же render-позы целей, которые уйдут
         // в extract: follow не отстаёт от интерполированного персонажа.
         self.play_camera_render_models = self.play_render_models();
@@ -854,6 +857,107 @@ impl World {
         }
         // Начатые столкновения — выше, до синка: шину геймплея (этап 23)
         // скрипты читают на СЛЕДУЮЩЕМ тике (шкип идёт до физики).
+    }
+
+    /// Ground-aware feet: raycast the physics world first, then fall back
+    /// to the static mesh BVH where no collider exists. Targets are stored
+    /// in skeleton coordinates and smoothed across variable frame time;
+    /// neither animation clips nor rest skeletons are mutated.
+    pub(crate) fn update_foot_placements(&mut self, dt: f32) {
+        if !self.playing { return; }
+        let instances = &self.instances;
+        let meshes = &self.meshes;
+        let ragdolls = &self.ragdolls;
+        let bound_skeletons = &self.skeleton_assets;
+        let physics = &mut self.play_physics;
+        for animator in &mut self.animators {
+            let idx = animator.instance;
+            let Some(actor) = instances.get(idx) else { continue };
+            let Some(skin) = meshes.skin_of(animator.mesh) else { continue };
+            if animator.controller.foot_placement.is_empty() { continue; }
+            let skel = super::anim::pick_skeleton(
+                animator.skeleton_asset
+                    .and_then(|id| bound_skeletons.get(&id))
+                    .map(|s| &**s),
+                &skin.skeleton,
+            );
+            let pose = animator.controller.local_pose(
+                &skin.clips, &skin.blend_spaces, skel,
+            );
+            let models = skel.model_pose(&pose);
+            let world = actor.instance.transform;
+            let inv = world.inverse();
+            let mask = 0xFFFF;
+            let feet = &animator.controller.foot_placement;
+            let previous = &animator.controller.foot_targets;
+            let mut next = Vec::with_capacity(feet.len());
+            for (fi, foot) in feet.iter().enumerate() {
+                let old = previous.get(fi).copied().flatten();
+                let modeled = models.get(foot.joints[2] as usize);
+                let simulated = ragdolls.get(&idx).is_some_and(|rd| {
+                    rd.active && rd.weights
+                        .get(foot.joints[2] as usize).copied().unwrap_or(0.0) > 0.5
+                });
+                let fresh = if foot.enabled && !simulated {
+                    modeled.and_then(|m| {
+                        let head = world.transform_point3(m.w_axis.truncate());
+                        let rise = foot.max_step.max(0.05);
+                        let origin = head + Vec3::Y * rise;
+                        let maximum = rise * 2.0;
+                        let physics_hit = physics.as_mut().and_then(|phys| {
+                            phys.cast_ray_masked_ex(
+                                origin, Vec3::NEG_Y, maximum, mask, Some(actor.id),
+                            )
+                        }).and_then(|(hit_id, toi, normal)| {
+                            // Physics ragdoll bodies are never walkable.
+                            if hit_id & 0xFFFF_0000_0000_0000 == 0x5247_0000_0000_0000
+                                || !normal.is_finite()
+                            {
+                                return None;
+                            }
+                            Some((origin.y - toi, normal.normalize_or_zero()))
+                        });
+                        let (ground_y, normal) = physics_hit.or_else(|| {
+                            floor_below_except(instances, meshes, idx, origin)
+                                .map(|y| (y, Vec3::Y))
+                        })?;
+                        let slope = foot.slope_limit_deg.clamp(0.0, 89.0);
+                        if normal.y < slope.to_radians().cos()
+                            || (ground_y - head.y).abs() > rise + 1e-3
+                        {
+                            return None;
+                        }
+                        let point_world = Vec3::new(head.x, ground_y + foot.offset, head.z);
+                        Some(graphon_render::pose_mod::FootPlacementTarget {
+                            point: inv.transform_point3(point_world),
+                            normal: inv.transform_vector3(normal).normalize_or_zero(),
+                            weight: 1.0,
+                        })
+                    })
+                } else { None };
+                let rate = 1.0 - (-foot.smoothing.max(0.1) * dt.max(0.0)).exp();
+                let value = match (old, fresh) {
+                    (Some(mut before), Some(current)) => {
+                        before.point = before.point.lerp(current.point, rate);
+                        before.normal = before.normal.lerp(current.normal, rate)
+                            .normalize_or_zero();
+                        before.weight = (before.weight + rate).min(1.0);
+                        Some(before)
+                    }
+                    (None, Some(mut current)) => {
+                        current.weight = rate;
+                        Some(current)
+                    }
+                    (Some(mut before), None) => {
+                        before.weight = (before.weight - rate).max(0.0);
+                        (before.weight > 0.01).then_some(before)
+                    }
+                    (None, None) => None,
+                };
+                next.push(value);
+            }
+            animator.controller.foot_targets = next;
+        }
     }
 
     /// Активация/деактивация ragdoll-куклы (В2-15) по id ноды. Активация:
