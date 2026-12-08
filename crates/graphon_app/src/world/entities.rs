@@ -545,7 +545,7 @@ mod animator_lifecycle_tests {
         let mut world = rigged_world();
         let id = world.instances[0].id;
         world.animators.iter_mut().find(|a| a.instance == 0).unwrap().controller.root_motion = true;
-        let removed = world.remove_entity(EntitySlot::Object(id)).unwrap();
+        let removed = world.remove_entity(EntitySlot::Object(0)).unwrap();
         assert!(world.animators.iter().all(|a| a.instance < world.instances.len()));
         world.insert_entity(EntitySlot::Object(0), removed);
         let restored = world.animators.iter().find(|a| a.instance == 0).unwrap();
@@ -576,7 +576,7 @@ mod animator_lifecycle_tests {
         let mut world = rigged_world();
         let id = world.instances[0].id;
         world.playing = true;
-        let removed = world.remove_entity(EntitySlot::Object(id));
+        let removed = world.remove_entity(EntitySlot::Object(0));
         assert!(removed.is_some());
         assert!(!world.animator_undo_cache.contains_key(&id));
     }
