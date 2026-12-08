@@ -235,7 +235,7 @@ wheel_angular_acceleration = (Twheel - Fx*radius - Tbrake) / wheel_inertia
 
 | Значение | Режим |
 | --- | --- |
-| `-1` | принудительный Reverse |
+| `-1` | принудительный Reverse (положительный газ тоже даёт тягу назад) |
 | `0` | Automatic (отрицательный газ запрашивает Reverse) |
 | `1` | Drive |
 | `2` | Neutral (нулевой момент на колёса, свободный газ двигателя) |
