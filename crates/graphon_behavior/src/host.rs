@@ -383,6 +383,19 @@ pub enum BgDetailedNavPathResult {
     Pending,
 }
 
+/// Универсальный world-space сэмпл scene spline для Behavior API.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BgSplineSample {
+    pub position: glam::Vec3,
+    pub tangent: glam::Vec3,
+    pub right: glam::Vec3,
+    pub up: glam::Vec3,
+    pub distance: f32,
+    pub normalized: f32,
+    pub scale: f32,
+    pub roll: f32,
+}
+
 pub trait BgHost {
     /// Schedule owned work; workers must never borrow the world.
     fn submit_async(
@@ -415,6 +428,26 @@ pub trait BgHost {
     fn entity_targetable(&self, _id: u64) -> bool {
         true
     }
+
+    /// Scene-level spline API. Entity must be a GroupNode with spline
+    /// component. Defaults keep third-party/test hosts source-compatible.
+    fn spline_length(&self, _id: u64) -> Option<f32> {
+        None
+    }
+    fn spline_sample_distance(&self, _id: u64, _distance: f32) -> Option<BgSplineSample> {
+        None
+    }
+    fn spline_sample_normalized(&self, _id: u64, _normalized: f32) -> Option<BgSplineSample> {
+        None
+    }
+    fn spline_closest(
+        &self,
+        _id: u64,
+        _point: glam::Vec3,
+    ) -> Option<(BgSplineSample, f32)> {
+        None
+    }
+
     /// Текущий объект взаимодействия по лучу камеры; 0 — нет цели.
     fn focused_interactable(&self) -> u64 {
         0
