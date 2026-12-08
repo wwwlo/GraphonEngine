@@ -3844,6 +3844,10 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
             "bar_track" => color_field!(&mut b.bar_track),
             "bar_handle" => color_field!(&mut b.bar_handle),
         }),
+        ("list_view", Component::ListView(view)) if field == "selected_key" =>
+            selected_key_field(&mut view.collection, value),
+        ("grid_view", Component::GridView(view)) if field == "selected_key" =>
+            selected_key_field(&mut view.collection, value),
         ("radio_button", Component::RadioButton(b)) => field!(b, {
             "checked" => bool_field!(&mut b.checked),
             "text" => str_field!(&mut b.text),
@@ -3949,6 +3953,35 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
     }
 }
 
+fn selected_key_field(view: &mut CollectionView, value: &UiValue) -> bool {
+    if view.selection_mode == CollectionSelectionMode::None { return false; }
+    match value {
+        UiValue::Str(value) => {
+            if value.is_empty() {
+                view.selected_keys.clear();
+                return true;
+            }
+            if let Ok(key) = value.parse::<u64>() {
+                if key == 0 { return false; }
+                view.selected_keys = vec![key];
+                return true;
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn collection_field(view: &CollectionView, field: &str) -> Option<UiValue> {
+    match field {
+        "selected_key" => Some(UiValue::Str(
+            view.selected_keys.last().map(|key| key.to_string()).unwrap_or_default()
+        )),
+        "selected_count" => Some(UiValue::F32(view.selected_keys.len() as f32)),
+        _ => None,
+    }
+}
+
 fn get_component_field(c: &Component, comp: &str, field: &str) -> Option<UiValue> {
     match (comp, c) {
         ("style", Component::Style(b)) => match field {
@@ -4032,6 +4065,8 @@ fn get_component_field(c: &Component, comp: &str, field: &str) -> Option<UiValue
             "bar_handle" => Some(UiValue::Color(b.bar_handle)),
             _ => None,
         },
+        ("list_view", Component::ListView(view)) => collection_field(&view.collection, field),
+        ("grid_view", Component::GridView(view)) => collection_field(&view.collection, field),
         ("radio_button", Component::RadioButton(b)) => match field {
             "checked" => Some(UiValue::Bool(b.checked)),
             "text" => Some(UiValue::Str(b.text.clone())),
