@@ -17,6 +17,7 @@ pub(super) struct CollectionAuthoringState {
     undo: Vec<UiItemTemplate>,
     redo: Vec<UiItemTemplate>,
     pub sample_yaml: String,
+    sample_cache: Result<Vec<UiVmValue>, String>,
     pub error: Option<String>,
     notice: Option<String>,
     saved_path: Option<String>,
@@ -36,6 +37,7 @@ impl Default for CollectionAuthoringState {
             baseline: String::new(), selected: String::new(),
             undo: Vec::new(), redo: Vec::new(),
             sample_yaml: EXAMPLE_ITEMS.into(),
+            sample_cache: sample_items(EXAMPLE_ITEMS),
             error: None, notice: None, saved_path: None,
             drag_name: None, drag_baseline: None,
             sample_dirty: false,
@@ -243,7 +245,8 @@ impl CollectionAuthoringState {
         let path = asset_path(&self.path)?;
         let template = self.template.as_ref().ok_or("Нет открытого шаблона")?;
         template.validate()?;
-        validate_target_properties(template, sample_item(&self.sample_yaml).as_ref())?;
+        validate_target_properties(template,
+            self.sample_cache.as_ref().ok().and_then(|items| items.first()))?;
         validate_dependencies(&self.path, template)?;
         let source = serde_yaml_ng::to_string(template).map_err(|e| e.to_string())?;
         if let Some(parent) = path.parent() {
@@ -270,10 +273,6 @@ pub(super) fn sample_items(text: &str) -> Result<Vec<UiVmValue>, String> {
     } else {
         Err("Ожидается YAML-список объектов (начните строку с -)".into())
     }
-}
-
-fn sample_item(yaml: &str) -> Option<UiVmValue> {
-    sample_items(yaml).ok().and_then(|items| items.into_iter().next())
 }
 
 fn validate_dependencies(rel: &str, template: &UiItemTemplate) -> Result<(), String> {
@@ -518,7 +517,7 @@ fn template_canvas(
         egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
         egui::StrokeKind::Inside);
     let Some(template) = state.template.as_ref() else { return; };
-    let sample = sample_item(&state.sample_yaml);
+    let sample = state.sample_cache.as_ref().ok().and_then(|items| items.first());
     let origin = canvas.min + egui::vec2(14.0, 16.0);
     let view = egui::Rect::from_min_size(origin, canvas.size() - egui::vec2(28.0, 32.0));
     let rects = element_rects(template, view);
@@ -544,7 +543,7 @@ fn template_canvas(
                 1.0, ui.visuals().selection.stroke.color,
             );
         }
-        let label = binding_label(template, element, sample.as_ref());
+        let label = binding_label(template, element, sample);
         painter.text(rect.left_top() + egui::vec2(4.0, 3.0),
             egui::Align2::LEFT_TOP, label, egui::FontId::proportional(11.0),
             ui.visuals().text_color());
@@ -794,8 +793,8 @@ fn binding_editor(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
     let targets = binding_targets(template);
     let before = state.template.clone();
     let mut sources = vec!["item_key".to_string()];
-    if let Some(example) = sample_item(&state.sample_yaml) {
-        sample_field_paths(&example, "item", &mut sources);
+    if let Some(example) = state.sample_cache.as_ref().ok().and_then(|items| items.first()) {
+        sample_field_paths(example, "item", &mut sources);
     }
     ui.separator();
     ui.label(egui::RichText::new("Привязки item.*").strong());
@@ -926,9 +925,10 @@ fn details_ui(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
     if ui.add(egui::TextEdit::multiline(&mut state.sample_yaml)
         .desired_rows(5).desired_width(f32::INFINITY)).changed()
     {
+        state.sample_cache = sample_items(&state.sample_yaml);
         state.sample_dirty = true;
     }
-    match sample_items(&state.sample_yaml) {
+    match &state.sample_cache {
         Ok(items) => { ui.weak(format!("Записей для предпросмотра: {}", items.len())); }
         Err(error) => { ui.colored_label(ui.visuals().error_fg_color, error); }
     }
