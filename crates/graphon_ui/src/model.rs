@@ -735,6 +735,8 @@ pub enum Component {
     /// вставляются с префиксом `#<имя слота>/`. В рантайме не дошедший
     /// до раскрытия компонент — пустой контейнер (битый файл/цикл).
     Fragment(Fragment),
+    /// Author-time style links; no visual output or runtime state of its own.
+    Style(crate::style::UiStyleBinding),
 }
 
 impl serde::Serialize for Component {
@@ -762,6 +764,7 @@ impl serde::Serialize for Component {
             Component::ScrollBar(c) => ("scroll_bar", serde_yaml_ng::to_value(c)),
             Component::RichText(c) => ("rich_text", serde_yaml_ng::to_value(c)),
             Component::Fragment(c) => ("fragment", serde_yaml_ng::to_value(c)),
+            Component::Style(c) => ("style", serde_yaml_ng::to_value(c)),
         };
         let value = value.map_err(serde::ser::Error::custom)?;
         let mut m = s.serialize_map(Some(1))?;
@@ -835,6 +838,9 @@ impl<'de> serde::Deserialize<'de> for Component {
                     }
                     "fragment" => {
                         Component::Fragment(from_value(&value).map_err(A::Error::custom)?)
+                    }
+                    "style" => {
+                        Component::Style(from_value(&value).map_err(A::Error::custom)?)
                     }
                     other => {
                         return Err(A::Error::custom(format!("неизвестный компонент '{other}'")))
