@@ -309,6 +309,76 @@ const VEHICLE_PARAMS: &[BgParamSpec] = &[
         BgParamDefault::Bool(true),
     )
     .with_label("RR brake"),
+    BgParamSpec::with_default(
+        "tire.friction",
+        BgParamType::F32,
+        BgParamDefault::F32(1.1),
+    )
+    .with_label("friction multiplier")
+    .with_range(0.0, 4.0),
+    BgParamSpec::with_default(
+        "tire.peak_slip_ratio",
+        BgParamType::F32,
+        BgParamDefault::F32(0.1),
+    )
+    .with_label("longitudinal peak slip")
+    .with_range(0.0, 2.0),
+    BgParamSpec::with_default(
+        "tire.peak_slip_angle",
+        BgParamType::F32,
+        BgParamDefault::F32(0.1),
+    )
+    .with_label("lateral peak angle rad")
+    .with_range(0.0, 1.0),
+    BgParamSpec::with_default(
+        "tire.sliding_grip",
+        BgParamType::F32,
+        BgParamDefault::F32(0.7),
+    )
+    .with_label("sliding grip fraction")
+    .with_range(0.0, 1.0),
+    BgParamSpec::with_default(
+        "tire.rolling_resistance",
+        BgParamType::F32,
+        BgParamDefault::F32(1.5),
+    )
+    .with_label("rolling resistance")
+    .with_range(0.0, 100.0),
+    BgParamSpec::with_default(
+        "tire.wheel_inertia_factor",
+        BgParamType::F32,
+        BgParamDefault::F32(0.6),
+    )
+    .with_label("wheel inertia factor")
+    .with_range(0.1, 10.0),
+    BgParamSpec::with_default(
+        "tire.reference_speed",
+        BgParamType::F32,
+        BgParamDefault::F32(0.5),
+    )
+    .with_label("slip regularization m/s")
+    .with_range(0.1, 5.0),
+    BgParamSpec::with_default(
+        "tire.max_angular_speed",
+        BgParamType::F32,
+        BgParamDefault::F32(300.0),
+    )
+    .with_label("max wheel angular speed")
+    .with_range(10.0, 2000.0),
+    BgParamSpec::with_default(
+        "assist.traction_control",
+        BgParamType::F32,
+        BgParamDefault::F32(0.7),
+    )
+    .with_label("traction control")
+    .with_range(0.0, 1.0),
+    BgParamSpec::with_default(
+        "assist.stability_assist",
+        BgParamType::F32,
+        BgParamDefault::F32(0.3),
+    )
+    .with_label("stability response")
+    .with_range(0.0, 4.0),
 ];
 
 const WHEEL_PARAM_KEYS: [[&str; 10]; 4] = [
@@ -377,6 +447,42 @@ fn controller_from_node(node: &BgNode) -> VehicleController {
         wheel.driven = node.param_bool(keys[8], wheel.driven);
         wheel.brake = node.param_bool(keys[9], wheel.brake);
     }
+    fn setting(node: &BgNode, key: &str, fallback: f32, min: f32, max: f32) -> f32 {
+        let authored = node.param_f32(key, fallback);
+        if authored.is_finite() {
+            authored.clamp(min, max)
+        } else {
+            fallback
+        }
+    }
+    let tire = &mut controller.tire_model;
+    tire.friction = setting(node, "tire.friction", tire.friction, 0.0, 4.0);
+    tire.peak_slip_ratio = setting(
+        node, "tire.peak_slip_ratio", tire.peak_slip_ratio, 0.01, 2.0
+    );
+    tire.peak_slip_angle = setting(
+        node, "tire.peak_slip_angle", tire.peak_slip_angle, 0.01, 1.0
+    );
+    tire.sliding_grip = setting(node, "tire.sliding_grip", tire.sliding_grip, 0.0, 1.0);
+    tire.rolling_resistance = setting(
+        node, "tire.rolling_resistance", tire.rolling_resistance, 0.0, 100.0
+    );
+    tire.wheel_inertia_factor = setting(
+        node, "tire.wheel_inertia_factor", tire.wheel_inertia_factor, 0.05, 10.0
+    );
+    tire.reference_speed = setting(
+        node, "tire.reference_speed", tire.reference_speed, 0.05, 5.0
+    );
+    tire.max_angular_speed = setting(
+        node, "tire.max_angular_speed", tire.max_angular_speed, 10.0, 2000.0
+    );
+    let assist = &mut controller.assist;
+    assist.traction_control = setting(
+        node, "assist.traction_control", assist.traction_control, 0.0, 1.0
+    );
+    assist.stability_assist = setting(
+        node, "assist.stability_assist", assist.stability_assist, 0.0, 4.0
+    );
     controller
 }
 
@@ -494,7 +600,7 @@ mod tests {
     #[test]
     fn vehicle_node_exposes_all_forty_per_wheel_parameters() {
         let def = VehicleControllerStep;
-        assert_eq!(def.params().len(), 4 * 10);
+        assert_eq!(def.params().len(), 4 * 10 + 10);
         assert_eq!(def.outputs().len(), 4 + 4 * 5 + 4 * 2);
         let node = def.default_node(9, [0.0, 0.0]);
         let config = controller_from_node(&node);
@@ -525,5 +631,17 @@ mod tests {
         assert_eq!(config.wheels[2].local_position, Vec3::new(-0.8, 0.2, 1.0));
         assert!(!config.wheels[3].brake);
         assert_eq!(config.wheels[3].spring_rate, 1200.0);
+        edited.params.insert(
+            "tire.sliding_grip".to_string(),
+            BgParamValue::F32(0.55),
+        );
+        edited.params.insert(
+            "tire.peak_slip_ratio".to_string(),
+            BgParamValue::F32(0.18),
+        );
+        let config = controller_from_node(&edited);
+        assert!((config.tire_model.sliding_grip - 0.55).abs() < 1e-5);
+        assert!((config.tire_model.peak_slip_ratio - 0.18).abs() < 1e-5);
+        assert_eq!(config.tire_model.friction, 1.15);
     }
 }
