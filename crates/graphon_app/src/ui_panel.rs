@@ -161,6 +161,8 @@ pub struct PanelState {
     palette_variant: String,
     palette_size: String,
     palette_kind: KindTemplate,
+    palette_favorites_only: bool,
+    palette_favorites_loaded: bool,
     /// Ключи TTF из assets/fonts, читаются один раз на документ.
     font_options: Vec<String>,
     /// После смены texture/font/easing обновить runtime один раз после UI.
@@ -648,6 +650,8 @@ impl Default for PanelState {
             palette_variant: String::new(),
             palette_size: String::new(),
             palette_kind: KindTemplate::Button,
+            palette_favorites_only: false,
+            palette_favorites_loaded: false,
             font_options: Vec::new(),
             resources_dirty: false,
             preview: false,
@@ -1888,28 +1892,115 @@ fn ui_color_edit(ui: &mut egui::Ui, themes: &[(String, [f32; 4])], c: &mut [f32;
 /// видимой области канваса. Родитель — как у add_element (выделение →
 /// первый canvas). Панель — слева, чтобы не съедать высоту правой колонки.
 fn palette_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
-    let mut clicked: Option<KindTemplate> = None;
+    let mut clicked: Option<PaletteDrag> = None;
     let mut insert_template: Option<usize> = None;
     egui::Panel::left("ui_palette_bar")
         .frame(egui::Frame::NONE)
         .resizable(false)
-        .exact_size(110.0)
+        .exact_size(210.0)
         .show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("ui_palette_scroll")
                 .show(ui, |ui| {
+                    if !panel.palette_favorites_loaded {
+                        load_palette_favorites(panel);
+                    }
+                    panel.style_editor.ensure_loaded();
+                    ui.strong("Palette");
+                    ui.add(egui::TextEdit::singleline(&mut panel.palette_search)
+                        .desired_width(176.0).hint_text("Поиск компонентов"));
+                    ui.checkbox(&mut panel.palette_favorites_only, "Избранное");
                     ui.separator();
-                    ui.weak("Виджеты");
-                    ui.add_space(2.0);
-                    for tpl in KindTemplate::ALL {
-                        let resp = ui.dnd_drag_source(
-                            egui::Id::new(("ui_palette_item", tpl)),
-                            tpl,
-                            |ui| ui.small_button(tpl.label()),
-                        );
-                        if resp.inner.clicked() {
-                            clicked = Some(tpl);
-                        }
+                    ui.weak("Preset for:");
+                    egui::ComboBox::from_id_salt("ui_palette_preset_kind")
+                        .selected_text(panel.palette_kind.label())
+                        .show_ui(ui, |ui| {
+                            for tpl in KindTemplate::ALL {
+                                if tpl.component_kind().is_some()
+                                    && ui.selectable_value(&mut panel.palette_kind, tpl, tpl.label()).clicked()
+                                {
+                                    panel.palette_variant.clear();
+                                    panel.palette_size.clear();
+                                }
+                            }
+                        });
+                    let chosen_kind = panel.palette_kind.component_kind().unwrap_or("button");
+                    let variants: Vec<String> = panel.style_editor.selected_sheet()
+                        .and_then(|sheet| sheet.variants.get(chosen_kind))
+                        .map(|v| v.keys().cloned().collect()).unwrap_or_default();
+                    let sizes: Vec<String> = panel.style_editor.selected_sheet()
+                        .and_then(|sheet| sheet.sizes.get(chosen_kind))
+                        .map(|v| v.keys().cloned().collect()).unwrap_or_default();
+                    egui::ComboBox::from_id_salt("ui_palette_variant")
+                        .selected_text(if panel.palette_variant.is_empty() {
+                            "Style: default" } else { &panel.palette_variant })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut panel.palette_variant, String::new(), "Default");
+                            for name in &variants {
+                                ui.selectable_value(&mut panel.palette_variant, name.clone(), name);
+                            }
+                        });
+                    egui::ComboBox::from_id_salt("ui_palette_size")
+                        .selected_text(if panel.palette_size.is_empty() {
+                            "Size: default" } else { &panel.palette_size })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut panel.palette_size, String::new(), "Default");
+                            for name in &sizes {
+                                ui.selectable_value(&mut panel.palette_size, name.clone(), name);
+                            }
+                        });
+                    ui.weak("Выберите preset, затем перетащите компонент");
+                    ui.separator();
+                    for category in ["Containers", "Controls", "Indicators", "Text", "Media"] {
+                        egui::CollapsingHeader::new(category)
+                            .id_salt(("ui_palette_group", category))
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                for tpl in KindTemplate::ALL {
+                                    if tpl.category() != category
+                                        || (panel.palette_favorites_only
+                                            && !panel.palette_favorites.contains(&tpl))
+                                        || (!panel.palette_search.is_empty()
+                                            && !tpl.label().to_lowercase().contains(
+                                                &panel.palette_search.to_lowercase()))
+                                    {
+                                        continue;
+                                    }
+                                    let payload = palette_drag_for(panel, tpl);
+                                    ui.horizontal(|ui| {
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(23.0, 23.0), egui::Sense::hover());
+                                        ui.painter().rect_filled(rect.shrink(2.0), 4.0,
+                                            crate::theme::ACCENT.gamma_multiply(0.24));
+                                        ui.painter().text(rect.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            tpl.label().chars().next().unwrap_or(' ').to_string(),
+                                            egui::FontId::proportional(12.0),
+                                            crate::theme::ACCENT);
+                                        let resp = ui.dnd_drag_source(
+                                            egui::Id::new(("ui_palette_item", tpl)), payload.clone(),
+                                            |ui| ui.small_button(tpl.label()),
+                                        );
+                                        if resp.inner.clicked() { clicked = Some(payload); }
+                                        if ui.small_button(if panel.palette_favorites.contains(&tpl) {
+                                            "★" } else { "☆" })
+                                            .on_hover_text("Избранное").clicked()
+                                        {
+                                            if !panel.palette_favorites.remove(&tpl) {
+                                                panel.palette_favorites.insert(tpl);
+                                            }
+                                            save_palette_favorites(panel);
+                                        }
+                                        if ui.small_button("⋯")
+                                            .on_hover_text("Настроить preset").clicked()
+                                        {
+                                            panel.palette_kind = tpl;
+                                            panel.palette_variant.clear();
+                                            panel.palette_size.clear();
+                                        }
+                                    });
+                                }
+                            });
                     }
                     // Шаблоны пользователя: вставка из кеша (сохранение — ПКМ
                     // по элементу дерева «Сохранить как шаблон»).
@@ -1992,7 +2083,7 @@ fn palette_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
                     }
                 });
         });
-    if let Some(tpl) = clicked {
+    if let Some(payload) = clicked {
         // Центр видимой области канваса в дизайн-координатах (пока
         // канвас не лейаутился — центр референс-разрешения).
         let center = panel
@@ -2009,7 +2100,7 @@ fn palette_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
                 panel.resolution[0] * 0.5,
                 panel.resolution[1] * 0.5,
             ));
-        add_element(panel, None, tpl, Some([center.x, center.y]));
+        add_palette_item(panel, None, &payload, Some([center.x, center.y]));
         return true;
     }
     if let Some(i) = insert_template {
