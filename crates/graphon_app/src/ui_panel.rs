@@ -7414,6 +7414,81 @@ fn upsert_ui_param(
 }
 
 #[cfg(test)]
+mod style_authoring_tests {
+    use super::*;
+
+    #[test]
+    fn snap_uses_design_pixels_and_can_be_disabled() {
+        assert_eq!(snap_palette_pos([13.0, 27.0], 8.0), [16.0, 24.0]);
+        assert_eq!(snap_palette_pos([13.0, 27.0], 0.0), [13.0, 27.0]);
+        assert_eq!(snap_palette_pos([-13.0, -27.0], 8.0), [-16.0, -24.0]);
+    }
+
+    #[test]
+    fn palette_parent_skips_selected_non_container_and_finds_canvas() {
+        let doc: graphon_ui::UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: root
+    components:
+      - canvas: {}
+  - name: group
+    parent: root
+    components:
+      - panel: {}
+  - name: action
+    parent: group
+    components:
+      - button: { text: Press }
+"#).unwrap();
+        assert_eq!(preferred_ui_parent(&doc, Some("action")).as_deref(), Some("group"));
+        assert_eq!(preferred_ui_parent(&doc, Some("root")).as_deref(), Some("root"));
+        assert_eq!(preferred_ui_parent(&doc, Some("missing")).as_deref(), Some("root"));
+    }
+
+    #[test]
+    fn canvas_drop_uses_parent_local_offsets_and_attaches_one_style() {
+        let doc: graphon_ui::UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: parent
+    transform: { offsets: [400, 300, 800, 600] }
+    components:
+      - panel: {}
+"#).unwrap();
+        let mut rt = graphon_ui::UiRuntime::new(doc, graphon_ui::CosmicFonts::new());
+        rt.set_viewport([1920.0, 1080.0]);
+        let mut panel = PanelState::default();
+        panel.runtime = Some(rt);
+        let payload = PaletteDrag {
+            tpl: KindTemplate::Button,
+            sheet: "ui_styles/default.gstyle".into(),
+            variant: Some("primary".into()), size: Some("large".into()),
+        };
+        drop_palette_item(&mut panel, &payload, Some("parent"), [500.0, 340.0]);
+        let child = panel.selected.first().unwrap().clone();
+        let rt = panel.runtime.as_ref().unwrap();
+        let idx = rt.doc().find(&child).unwrap();
+        let inserted = &rt.doc().elements[idx];
+        assert_eq!(inserted.parent.as_deref(), Some("parent"));
+        assert!(((inserted.transform.offsets[0]
+                    + inserted.transform.offsets[2]) * 0.5 - 100.0).abs() < 0.01);
+        assert!(((inserted.transform.offsets[1]
+                    + inserted.transform.offsets[3]) * 0.5 - 40.0).abs() < 0.01);
+        let styles: Vec<_> = inserted.components.iter().filter_map(|component| {
+            if let graphon_ui::Component::Style(style) = component { Some(style) }
+            else { None }
+        }).collect();
+        assert_eq!(styles.len(), 1);
+        assert_eq!(styles[0].variants["button"], "primary");
+        assert_eq!(styles[0].size_variants["button"], "large");
+        let text = serde_yaml_ng::to_string(rt.doc()).unwrap();
+        let read_back: graphon_ui::UiDocument = serde_yaml_ng::from_str(&text).unwrap();
+        assert_eq!(read_back.elements[idx], *inserted);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
