@@ -114,6 +114,44 @@ impl BgNodeDef for PhysicsPointVelocity {
     }
 }
 
+/// Canonical public alias. The historical node kind
+/// `physics-point-velocity` remains registered for existing .geb assets.
+pub struct PhysicsVelocityAtPoint;
+impl BgNodeDef for PhysicsVelocityAtPoint {
+    fn kind_id(&self) -> &'static str {
+        "physics-velocity-at-point"
+    }
+    fn title(&self) -> &'static str {
+        "Физика: скорость в точке"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn access(&self) -> BgNodeAccess {
+        READ
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        POINT_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        POINT_OUT
+    }
+    fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let target = own_or(cx.self_id, cx.eval_in_entity(0));
+        let point = vector(cx.eval_in_vec3(1));
+        let velocity = if point.is_finite() {
+            cx.host.physics_velocity_at_point(target, point)
+        } else {
+            None
+        };
+        Some(match port {
+            0 => BgValue::Vec3(velocity.unwrap_or(Vec3::ZERO).to_array()),
+            1 => BgValue::Bool(velocity.is_some()),
+            _ => return None,
+        })
+    }
+}
+
 const VECTOR_IN: &[BgPort] = &[
     EXEC_IN,
     data_in("вектор мира", BgValue::Vec3([0.0, 0.0, 0.0])),
@@ -184,6 +222,43 @@ pub struct PhysicsForceAtPoint;
 impl BgNodeDef for PhysicsForceAtPoint {
     fn kind_id(&self) -> &'static str {
         "physics-force-at-point"
+    }
+    fn title(&self) -> &'static str {
+        "Физика: сила в точке"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Actions
+    }
+    fn access(&self) -> BgNodeAccess {
+        WRITE
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        FORCE_POINT_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        WRITE_OUT
+    }
+    fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
+        let force = vector(cx.eval_in_vec3(1));
+        let point = vector(cx.eval_in_vec3(2));
+        let target = own_or(cx.self_id, cx.eval_in_entity(3));
+        let applied = force.is_finite()
+            && point.is_finite()
+            && cx.host.physics_apply_force_at_point(target, force, point);
+        cx.set_payload(applied);
+        cx.next();
+    }
+    fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        (port == 1).then(|| BgValue::Bool(cx.payload::<bool>().copied().unwrap_or(false)))
+    }
+}
+
+/// Canonical public alias. The historical node kind
+/// `physics-force-at-point` remains registered for existing .geb assets.
+pub struct PhysicsApplyForceAtPoint;
+impl BgNodeDef for PhysicsApplyForceAtPoint {
+    fn kind_id(&self) -> &'static str {
+        "physics-apply-force-at-point"
     }
     fn title(&self) -> &'static str {
         "Физика: сила в точке"
@@ -303,10 +378,12 @@ pub fn physics_defs() -> Vec<Arc<dyn BgNodeDef>> {
     vec![
         Arc::new(PhysicsBodyState),
         Arc::new(PhysicsPointVelocity),
+        Arc::new(PhysicsVelocityAtPoint),
         Arc::new(PhysicsApplyForce),
         Arc::new(PhysicsApplyTorque),
         Arc::new(PhysicsApplyImpulse),
         Arc::new(PhysicsForceAtPoint),
+        Arc::new(PhysicsApplyForceAtPoint),
         Arc::new(PhysicsRaycast),
     ]
 }
