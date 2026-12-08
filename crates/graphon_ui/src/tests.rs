@@ -4304,6 +4304,13 @@ elements:
     rt.on_mouse_button(0, false, 150.0, 120.0);
     let events = rt.take_events();
     assert!(events.iter().any(|e| e.kind == UiEventKind::Click && e.path == "off"));
+
+    // A widget disabled between mouse down and mouse up must not deliver
+    // a delayed Click event (and must discard any in-progress drag).
+    rt.on_mouse_button(0, true, 150.0, 120.0);
+    rt.set_property("off.style.disabled", UiValue::Bool(true)).unwrap();
+    rt.on_mouse_button(0, false, 150.0, 120.0);
+    assert!(rt.take_events().iter().all(|e| e.kind != UiEventKind::Click));
 }
 
 #[test]
