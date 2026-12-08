@@ -3491,6 +3491,40 @@ mod tests {
     }
 
     #[test]
+    fn manual_gear_request_bypasses_automatic_upshift_rules() {
+        let drive = Drivetrain::default();
+        let wheels = [WheelConfig::default(); WHEEL_COUNT];
+        let mut state = VehicleWheelDynamics {
+            gear: TransmissionGear::Forward1,
+            requested_gear: TransmissionGear::Forward3,
+            selector: GearSelector::Manual,
+            ..Default::default()
+        };
+        let _ = drive.step(&wheels, &mut state, VehicleInput {
+            throttle: 0.5, ..Default::default()
+        }, 0.0, 1.0 / 60.0);
+        assert_eq!(state.gear, TransmissionGear::Forward3);
+        assert!(state.shift_remaining > 0.0);
+    }
+
+    #[test]
+    fn unsafe_manual_reverse_is_blocked_until_near_stop() {
+        let drive = Drivetrain::default();
+        let wheels = [WheelConfig::default(); WHEEL_COUNT];
+        let mut state = VehicleWheelDynamics {
+            gear: TransmissionGear::Forward1,
+            requested_gear: TransmissionGear::Reverse,
+            selector: GearSelector::Manual,
+            ..Default::default()
+        };
+        let result = drive.step(&wheels, &mut state, VehicleInput {
+            throttle: 0.8, ..Default::default()
+        }, 15.0, 1.0 / 60.0);
+        assert_eq!(state.gear, TransmissionGear::Forward1);
+        assert_eq!(result.wheel_torque, 0.0);
+    }
+
+    #[test]
     fn airborne_vehicle_receives_no_control_force() {
         let mut host = MockHost::new();
         host.ground = false;

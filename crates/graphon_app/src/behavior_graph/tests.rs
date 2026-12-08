@@ -2842,6 +2842,33 @@ fn dynamic_body_for_behavior_test(world: &mut World, id: u64) {
 
 /// Load the real test-course assets, verify controllers, possession and axis map,
 /// a dynamic car, and compile the vehicle PrePhysics graph.
+/// Two chassis can use exactly the same Behavior graph and wheel tags:
+/// wheel mesh lookup is scoped to the current chassis, not global entity IDs.
+#[test]
+fn vehicle_wheel_mesh_tags_bind_independently_on_two_cars() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/scenes/vehicle_character_test.ges");
+    let source = std::fs::read_to_string(path).unwrap();
+    let mut doc: crate::scene::GesDocument = serde_yaml_ng::from_str(&source).unwrap();
+    let mut second = doc.nodes.iter().find(|node| node.id == 40).unwrap().clone();
+    second.id = 50;
+    second.name = "Вторая тестовая машина".to_string();
+    second.transform.pos[0] += 20.0;
+    for child in &mut second.children {
+        child.id += 10;
+    }
+    doc.nodes.push(second);
+    let cloned_yaml = serde_yaml_ng::to_string(&doc).unwrap();
+    let scene = SceneData::from_ges_str(&cloned_yaml, &AssetRegistry::empty()).unwrap();
+    let world = World::from_scene(&scene);
+    for (i, (first, second)) in [(900, 910), (902, 912), (901, 911), (903, 913)]
+        .iter().copied().enumerate()
+    {
+        assert_eq!(graphon_behavior::BgHost::vehicle_wheel_mesh(&world, 40, i), first);
+        assert_eq!(graphon_behavior::BgHost::vehicle_wheel_mesh(&world, 50, i), second);
+    }
+}
+
 #[test]
 fn vehicle_character_test_scene_loads_and_compiles() {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");

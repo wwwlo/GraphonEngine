@@ -159,12 +159,18 @@ impl BgNodeDef for VehiclePossession {
                     safe_exit(cx.host, car, player, side, front, radius, half_height),
                     player_cam,
                 ) {
-                    if cx.host.teleport(player, position, true) {
-                        cx.host.set_enabled(player, true);
-                        if cx.host.activate_camera(cam) {
+                    // Switch camera first. If it is unavailable (e.g. a
+                    // timeline owns camera cuts), never move the driver.
+                    // Failed teleport restores the active vehicle camera.
+                    let old_cam = cx.host.active_camera();
+                    if cx.host.activate_camera(cam) {
+                        if cx.host.teleport(player, position, true) {
+                            cx.host.set_enabled(player, true);
                             cx.host.remove_tag(car, OCCUPIED);
                             let state = cx.rt.local_entry(cx.node, Possession::default);
                             *state = Possession::default();
+                        } else if old_cam != 0 {
+                            cx.host.activate_camera(old_cam);
                         }
                     }
                 }
