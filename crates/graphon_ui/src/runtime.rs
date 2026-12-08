@@ -2,6 +2,8 @@
 //! Живёт на стороне мира (main thread); GPU ничего не знает о модели.
 
 use crate::atlas::{Atlas, AtlasKey};
+use crate::binding::{UiBindingSpec, UiBindingWrite, UiCompiledBinding};
+use crate::view_model::{UiViewModelRegistry, UiVmValue};
 use crate::batch::{BatchBuilder, RenderFrame};
 use crate::layout::{layout, LayoutResult, UiRect};
 use crate::model::*;
@@ -25,6 +27,10 @@ pub struct UiEvent {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiEventKind {
+    /// Intermediate interactive edit; routed to PropertyChanged bindings only.
+    Input,
+    /// TextInput commit due to blur; routed to OnFocusLost bindings only.
+    FocusLost,
     /// Указатель вошёл на интерактивный элемент.
     Hover,
     /// Отпускание ЛКМ над тем же элементом, что и нажатие.
@@ -74,6 +80,8 @@ struct TextEdit {
 
 pub struct UiRuntime {
     doc: UiDocument,
+    view_models: UiViewModelRegistry,
+    bindings: Vec<UiCompiledBinding>,
     /// Pre-style author document and dependency-indexed style snapshots.
     style_session: Option<crate::style_runtime::UiStyleSession>,
     fonts: CosmicFonts,
@@ -140,6 +148,8 @@ impl UiRuntime {
     pub fn new(doc: UiDocument, fonts: CosmicFonts) -> Self {
         Self {
             doc,
+            view_models: UiViewModelRegistry::default(),
+            bindings: Vec::new(),
             style_session: None,
             fonts,
             atlas: Atlas::new(Self::ATLAS_SIZE),
@@ -188,6 +198,84 @@ impl UiRuntime {
 
     pub fn doc(&self) -> &UiDocument {
         &self.doc
+    }
+
+    pub fn view_models(&self) -> &UiViewModelRegistry {
+        &self.view_models
+    }
+
+    pub fn view_models_mut(&mut self) -> &mut UiViewModelRegistry {
+        &mut self.view_models
+    }
+
+    /// Compile property paths once on UI rebuild, never on a per-frame binding tick.
+    pub fn install_binding(&mut self, spec: UiBindingSpec) -> Result<(), String> {
+        let target = self.get_property(&spec.path)?;
+        self.bindings.push(UiCompiledBinding::compile(spec, target)?);
+        Ok(())
+    }
+
+    /// Apply only properties whose ViewModel revisions changed. A single source
+    /// may target many controls; each binding tracks its own revision.
+    pub fn sync_view_model_bindings(&mut self) -> Vec<String> {
+        let mut errors = Vec::new();
+        for index in 0..self.bindings.len() {
+            let b = &self.bindings[index];
+            if b.spec.mode == crate::UiBindingMode::OneTime && b.last_version.is_some() {
+                continue;
+            }
+            let Some(vm) = self.view_models.instance(b.spec.owner) else {
+                continue;
+            };
+            let Some(source) = vm.get(&b.spec.source) else {
+                continue;
+            };
+            let version = vm.property_version(&b.spec.source).unwrap_or(0);
+            if b.last_version == Some(version) {
+                continue;
+            }
+            let source = source.clone();
+            let path = b.spec.path.clone();
+            let target = b.target.clone();
+            let new_value = match source.to_ui(&target) {
+                Ok(value) => value,
+                Err(err) => {
+                    errors.push(format!("{path}: {err}"));
+                    continue;
+                }
+            };
+            let result = if self.get_property(&path).as_ref() == Ok(&new_value) {
+                Ok(())
+            } else {
+                self.set_property(&path, new_value)
+            };
+            if let Err(err) = result {
+                errors.push(format!("{path}: {err}"));
+            } else {
+                self.bindings[index].last_version = Some(version);
+            }
+        }
+        errors
+    }
+
+    /// Read live widget values using the compiled property paths. The World
+    /// validates and commits these writes to Behavior *before* feeding them
+    /// back into the ViewModel; failed writes do not corrupt authoritative state.
+    pub fn binding_writes_for_event(&self, event: &UiEvent) -> Vec<Result<UiBindingWrite, String>> {
+        self.bindings
+            .iter()
+            .filter(|binding| binding.accepts_event(event.kind, &event.path))
+            .map(|binding| {
+                let spec = &binding.spec;
+                let vm = self.view_models.instance(spec.owner)
+                    .ok_or_else(|| format!("no ViewModel for entity {}", spec.owner))?;
+                let source_type = vm.schema().properties.get(&spec.source)
+                    .ok_or_else(|| format!("unknown ViewModel property '{}'", spec.source))?.ty;
+                let value = self.get_property(&spec.path)?;
+                let value = binding.convert_input(value, source_type)?;
+                Ok(UiBindingWrite { owner: spec.owner, source: spec.source.clone(), value })
+            })
+            .collect()
     }
 
     /// Retain the authoring UI for non-destructive theme switching and hot reload.
@@ -516,8 +604,13 @@ impl UiRuntime {
             self.events.push(UiEvent {
                 kind: UiEventKind::Change,
                 path: el.name.clone(),
+                value: Some(value.clone()),
+                index: None,
+            });
+            self.events.push(UiEvent {
+                kind: UiEventKind::FocusLost,
+                path: el.name.clone(),
                 value: Some(value),
-
                 index: None,
             });
         }
@@ -772,6 +865,12 @@ impl UiRuntime {
             let caret = e.caret.min(t.value.len());
             t.value.insert_str(caret, &clean);
             e.caret = caret + clean.len();
+            self.events.push(UiEvent {
+                kind: UiEventKind::Input,
+                path: el.name.clone(),
+                value: Some(t.value.clone()),
+                index: None,
+            });
         }
         self.dirty = true;
         true
@@ -819,10 +918,22 @@ impl UiRuntime {
 
     /// Drag активного ползунка: Slider шагает по x, ScrollBar — по своей оси.
     fn drag_to(&mut self, i: usize, x: f32, y: f32) {
+        let before = slider_value_string(&self.doc.elements[i])
+            .or_else(|| scrollbar_value_string(&self.doc.elements[i]));
         if has_scrollbar(&self.doc.elements[i]) {
             self.scrollbar_drag_to(i, x, y);
         } else {
             self.slider_drag_to(i, x);
+        }
+        let after = slider_value_string(&self.doc.elements[i])
+            .or_else(|| scrollbar_value_string(&self.doc.elements[i]));
+        if after.is_some() && after != before {
+            self.events.push(UiEvent {
+                kind: UiEventKind::Input,
+                path: self.doc.elements[i].name.clone(),
+                value: after,
+                index: None,
+            });
         }
     }
 
@@ -1113,8 +1224,17 @@ impl UiRuntime {
                 }
             }
         }
+        let edit_idx = e.idx;
         self.edit = Some(e);
         if changed {
+            self.events.push(UiEvent {
+                kind: UiEventKind::Input,
+                path: self.doc.elements[edit_idx].name.clone(),
+                value: self.doc.elements[edit_idx].components.iter().find_map(|c| {
+                    if let Component::TextInput(t) = c { Some(t.value.clone()) } else { None }
+                }),
+                index: None,
+            });
             self.dirty = true;
         }
         true
