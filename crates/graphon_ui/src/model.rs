@@ -694,6 +694,10 @@ pub enum Component {
     /// скроллит ближайший ScrollView (UiRuntime::on_mouse_wheel); полосы
     /// рисуются при bar_width > 0.
     ScrollView(ScrollView),
+    /// Data-driven list, with native selection and a template per keyed item.
+    ListView(ListView),
+    /// Data-driven row-major grid, with keyboard/gamepad cell navigation.
+    GridView(GridView),
     /// Радиокнопка: тогл в пределах `group` (взаимоисключение), Change со
     /// значением "true".
     RadioButton(RadioButton),
@@ -752,6 +756,8 @@ impl serde::Serialize for Component {
             Component::ProgressBar(c) => ("progress_bar", serde_yaml_ng::to_value(c)),
             Component::Slider(c) => ("slider", serde_yaml_ng::to_value(c)),
             Component::ScrollView(c) => ("scroll_view", serde_yaml_ng::to_value(c)),
+            Component::ListView(c) => ("list_view", serde_yaml_ng::to_value(c)),
+            Component::GridView(c) => ("grid_view", serde_yaml_ng::to_value(c)),
             Component::RadioButton(c) => ("radio_button", serde_yaml_ng::to_value(c)),
             Component::Tabs(c) => ("tabs", serde_yaml_ng::to_value(c)),
             Component::TextInput(c) => ("text_input", serde_yaml_ng::to_value(c)),
@@ -808,6 +814,12 @@ impl<'de> serde::Deserialize<'de> for Component {
                     "slider" => Component::Slider(from_value(&value).map_err(A::Error::custom)?),
                     "scroll_view" => {
                         Component::ScrollView(from_value(&value).map_err(A::Error::custom)?)
+                    }
+                    "list_view" => {
+                        Component::ListView(from_value(&value).map_err(A::Error::custom)?)
+                    }
+                    "grid_view" => {
+                        Component::GridView(from_value(&value).map_err(A::Error::custom)?)
                     }
                     "radio_button" => {
                         Component::RadioButton(from_value(&value).map_err(A::Error::custom)?)
@@ -1207,6 +1219,86 @@ impl Default for ScrollView {
             bar_width: 6.0,
             bar_track: default_bar_track(),
             bar_handle: default_bar_handle(),
+        }
+    }
+}
+
+/// Stable-key selection. Multi mode toggles keys on repeated activation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionSelectionMode {
+    None,
+    #[default]
+    Single,
+    Multiple,
+}
+
+/// Common retained selection state of data-driven collection widgets.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CollectionView {
+    /// Typed list-valued ViewModel property in this canvas owner.
+    pub items_source: String,
+    /// Relative .guit asset; loaded once per UI rebuild.
+    pub item_template: String,
+    /// Item field containing an application stable key (optional). The
+    /// observable collection's ItemId remains authoritative at runtime.
+    #[serde(default)]
+    pub key_field: String,
+    #[serde(default)]
+    pub selection_mode: CollectionSelectionMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected_keys: Vec<u64>,
+    /// Pixels of viewport padding [left, top, right, bottom].
+    #[serde(default)]
+    pub padding: [f32; 4],
+}
+
+/// ListView lays out items top-to-bottom, inside its own scroll viewport.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ListView {
+    #[serde(flatten)]
+    pub collection: CollectionView,
+    #[serde(default = "default_collection_cell")]
+    pub row_height: f32,
+    #[serde(default)]
+    pub spacing: f32,
+}
+
+fn default_collection_cell() -> f32 { 40.0 }
+
+impl Default for ListView {
+    fn default() -> Self {
+        Self {
+            collection: CollectionView::default(),
+            row_height: default_collection_cell(),
+            spacing: 0.0,
+        }
+    }
+}
+
+/// GridView uses either fixed columns or a width-derived count (columns=0).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GridView {
+    #[serde(flatten)]
+    pub collection: CollectionView,
+    #[serde(default)]
+    pub columns: u16,
+    #[serde(default = "default_collection_cell")]
+    pub cell_width: f32,
+    #[serde(default = "default_collection_cell")]
+    pub cell_height: f32,
+    #[serde(default)]
+    pub spacing: f32,
+}
+
+impl Default for GridView {
+    fn default() -> Self {
+        Self {
+            collection: CollectionView::default(),
+            columns: 0,
+            cell_width: default_collection_cell(),
+            cell_height: default_collection_cell(),
+            spacing: 0.0,
         }
     }
 }
