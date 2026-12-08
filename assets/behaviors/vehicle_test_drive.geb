@@ -74,7 +74,8 @@ nodes:
     tire.peak_slip_ratio: 0.12
     tire.peak_slip_angle: 0.12
     tire.sliding_grip: 0.72
-    tire.rolling_resistance: 1.5
+    # Rolling coefficient Crr, not an old speed-proportional damper.
+    tire.rolling_resistance: 0.015
     tire.wheel_inertia_factor: 0.60
     tire.reference_speed: 0.50
     tire.max_angular_speed: 300.0
@@ -103,6 +104,19 @@ nodes:
     gearbox.downshift_rpm: 2000.0
     gearbox.shift_duration: 0.30
     gearbox.direction_change_speed: 0.75
+    # Stage 13: quadratic aerodynamic loads and authored aero centre.
+    aero.air_density: 1.225
+    aero.drag_coefficient: 0.40
+    aero.frontal_area: 0.75
+    aero.downforce_coefficient: 0.10
+    aero.downforce_area: 0.75
+    aero.center_local: [0.0, 0.1, 0.0]
+    # Stage 14: physically lowered mass centre, inertia multipliers,
+    # and independent anti-roll stiffness per axle (N/m).
+    chassis.center_of_mass_offset: [0.0, -0.18, 0.0]
+    chassis.inertia_scale: [1.2, 1.0, 1.2]
+    suspension.front_anti_roll_rate: 450.0
+    suspension.rear_anti_roll_rate: 380.0
 edges:
 - { from_node: 1, from_port: 0, to_node: 7, to_port: 0 }
 - { from_node: 2, from_port: 0, to_node: 7, to_port: 5 }
