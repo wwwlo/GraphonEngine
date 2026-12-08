@@ -21,6 +21,8 @@ nodes:
     collision.radius: 0.25
     collision.margin: 0.18
     orbit.speed_deg: 110.0
+    orbit.mouse_deg_per_px: 0.22
+    orbit.return_delay: 0.65
     orbit.return_rate: 0.6
     orbit.max_pitch_deg: 55.0
     fov.base: 62.0

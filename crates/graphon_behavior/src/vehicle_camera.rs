@@ -2,10 +2,10 @@
 //! State is local to the Behavior instance and is never shared between cars.
 
 use crate::cx::ExecCx;
-use crate::host::BgHost;
+use crate::host::{BgHost, BgInput};
 use crate::model::{BgNode, BgParamDefault, BgParamSpec, BgParamType, BgPort, EXEC_IN, EXEC_NEXT};
 use crate::registry::{BgNodeAccess, BgNodeCategory, BgNodeDef};
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 use std::sync::Arc;
 
 const ACCESS: BgNodeAccess = BgNodeAccess {
@@ -78,7 +78,7 @@ const PARAMS: &[BgParamSpec] = &[
         BgParamType::F32,
         BgParamDefault::F32(110.0),
     )
-    .with_label("Right stick orbit speed")
+    .with_label("Keyboard / right stick orbit speed (deg/s)")
     .with_range(0.0, 360.0),
     BgParamSpec::with_default(
         "orbit.return_rate",
@@ -94,6 +94,20 @@ const PARAMS: &[BgParamSpec] = &[
     )
     .with_label("Orbit pitch limit")
     .with_range(5.0, 80.0),
+    BgParamSpec::with_default(
+        "orbit.mouse_deg_per_px",
+        BgParamType::F32,
+        BgParamDefault::F32(0.22),
+    )
+    .with_label("Mouse sensitivity (deg/px)")
+    .with_range(0.0, 2.0),
+    BgParamSpec::with_default(
+        "orbit.return_delay",
+        BgParamType::F32,
+        BgParamDefault::F32(0.65),
+    )
+    .with_label("Delay before recentering (s)")
+    .with_range(0.0, 5.0),
     BgParamSpec::with_default("fov.base", BgParamType::F32, BgParamDefault::F32(62.0))
         .with_label("Low-speed FOV (deg)")
         .with_range(30.0, 110.0),
@@ -113,9 +127,55 @@ struct ChaseState {
     focus: Vec3,
     yaw: f32,
     pitch: f32,
-    orbit_yaw: f32,
-    orbit_pitch: f32,
+    orbit: OrbitState,
     fov: f32,
+}
+
+#[derive(Default)]
+struct OrbitState {
+    angles: Vec2,
+    hold_remaining: f32,
+}
+
+impl OrbitState {
+    fn advance(&mut self, delta: Vec2, dt: f32, hold: f32, return_rate: f32, pitch_limit: f32) {
+        if delta != Vec2::ZERO {
+            self.angles += delta;
+            self.angles.x = wrap_angle(self.angles.x);
+            self.angles.y = self.angles.y.clamp(-pitch_limit, pitch_limit);
+            self.hold_remaining = hold;
+        } else {
+            let return_dt = (dt - self.hold_remaining).max(0.0);
+            self.hold_remaining = (self.hold_remaining - dt).max(0.0);
+            if return_rate > 0.0 {
+                self.angles *= 1.0 - damping(return_rate, return_dt);
+            }
+        }
+    }
+}
+
+fn wrap_angle(angle: f32) -> f32 {
+    (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+}
+
+fn orbit_delta(input: &dyn BgInput, dt: f32, axis_speed: f32, mouse_speed: f32) -> Vec2 {
+    let stick = |name| {
+        let value = input.axis(name);
+        if value.is_finite() && value.abs() > 0.1 {
+            value.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    let finite = |value: f32| if value.is_finite() { value } else { 0.0 };
+    let (dx, dy) = input.look();
+    // Mouse input is displacement for this frame; named axes are rates.
+    let mouse = Vec2::new(finite(dx), -finite(dy)) * mouse_speed;
+    let axes = Vec2::new(
+        stick("vehicle_camera_orbit_x"),
+        stick("vehicle_camera_orbit_y"),
+    );
+    mouse + axes * (axis_speed * dt)
 }
 
 fn param(node: &BgNode, name: &str, fallback: f32, min: f32, max: f32) -> f32 {
@@ -136,9 +196,7 @@ fn damping(rate: f32, dt: f32) -> f32 {
 }
 
 fn smooth_angle(from: f32, to: f32, alpha: f32) -> f32 {
-    let delta =
-        (to - from + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-    from + delta * alpha
+    from + wrap_angle(to - from) * alpha
 }
 
 /// A child camera follows only its own car, not another occupied car.
@@ -278,16 +336,9 @@ impl BgNodeDef for VehicleChaseCamera {
         let orbit_speed = param(node, "orbit.speed_deg", 110.0, 0.0, 360.0).to_radians();
         let orbit_return = param(node, "orbit.return_rate", 0.6, 0.0, 10.0);
         let pitch_limit = param(node, "orbit.max_pitch_deg", 55.0, 5.0, 80.0).to_radians();
-        let axis_x = cx
-            .frame
-            .input
-            .axis("vehicle_camera_orbit_x")
-            .clamp(-1.0, 1.0);
-        let axis_y = cx
-            .frame
-            .input
-            .axis("vehicle_camera_orbit_y")
-            .clamp(-1.0, 1.0);
+        let mouse_speed = param(node, "orbit.mouse_deg_per_px", 0.22, 0.0, 2.0).to_radians();
+        let orbit_hold = param(node, "orbit.return_delay", 0.65, 0.0, 5.0);
+        let delta = orbit_delta(cx.frame.input, dt, orbit_speed, mouse_speed);
         let arm = param(node, "arm.length", 6.5, 1.0, 20.0);
         let height = param(node, "arm.height", 2.0, 0.0, 8.0);
         let base_pitch = param(node, "arm.pitch_deg", 8.0, -35.0, 65.0).to_radians();
@@ -310,19 +361,15 @@ impl BgNodeDef for VehicleChaseCamera {
             state.position = wanted_focus - forward * (arm * base_pitch.cos())
                 + Vec3::Y * (height + arm * base_pitch.sin());
         }
-        if axis_x.is_finite() && axis_x.abs() > 0.1 {
-            state.orbit_yaw += axis_x * orbit_speed * dt;
-        } else {
-            state.orbit_yaw *= 1.0 - damping(orbit_return, dt);
-        }
-        if axis_y.is_finite() && axis_y.abs() > 0.1 {
-            state.orbit_pitch += axis_y * orbit_speed * dt;
-        } else {
-            state.orbit_pitch *= 1.0 - damping(orbit_return, dt);
-        }
-        state.orbit_pitch = state.orbit_pitch.clamp(-pitch_limit, pitch_limit);
-        state.yaw = smooth_angle(state.yaw, heading + state.orbit_yaw, damping(rot_rate, dt));
-        state.pitch += ((base_pitch + state.orbit_pitch).clamp(-pitch_limit, pitch_limit)
+        state
+            .orbit
+            .advance(delta, dt, orbit_hold, orbit_return, pitch_limit);
+        state.yaw = smooth_angle(
+            state.yaw,
+            heading + state.orbit.angles.x,
+            damping(rot_rate, dt),
+        );
+        state.pitch += ((base_pitch + state.orbit.angles.y).clamp(-pitch_limit, pitch_limit)
             - state.pitch)
             * damping(rot_rate, dt);
         state.focus = state.focus.lerp(wanted_focus, damping(pos_rate, dt));
@@ -364,6 +411,58 @@ mod tests {
         let b = damping(5.0, 1.0 / 120.0);
         assert!((1.0 - a - (1.0 - b).powi(2)).abs() < 1e-5);
     }
+    #[test]
+    fn mouse_orbit_uses_pixels_and_stick_orbit_uses_time() {
+        struct Input {
+            look: (f32, f32),
+            axis: f32,
+        }
+        impl BgInput for Input {
+            fn look(&self) -> (f32, f32) {
+                self.look
+            }
+            fn axis(&self, name: &str) -> f32 {
+                if name == "vehicle_camera_orbit_x" {
+                    self.axis
+                } else {
+                    0.0
+                }
+            }
+        }
+        let input = Input {
+            look: (20.0, -10.0),
+            axis: 0.0,
+        };
+        let single = orbit_delta(&input, 1.0 / 30.0, 2.0, 0.01);
+        let half = Input {
+            look: (10.0, -5.0),
+            axis: 0.0,
+        };
+        assert_eq!(single, 2.0 * orbit_delta(&half, 1.0 / 60.0, 2.0, 0.01));
+        assert!(single.x > 0.0 && single.y > 0.0);
+        let stick = Input {
+            look: (f32::NAN, f32::INFINITY),
+            axis: 1.0,
+        };
+        let expected = 1.0 / 15.0;
+        assert_eq!(
+            orbit_delta(&stick, 1.0 / 30.0, 2.0, 0.01),
+            Vec2::new(expected, 0.0)
+        );
+    }
+
+    #[test]
+    fn orbit_holds_then_recenters_and_limits_pitch() {
+        let mut orbit = OrbitState::default();
+        orbit.advance(Vec2::new(0.7, 2.0), 0.1, 0.6, 1.0, 0.8);
+        let held = orbit.angles;
+        assert_eq!(held.y, 0.8);
+        orbit.advance(Vec2::ZERO, 0.5, 0.6, 1.0, 0.8);
+        assert_eq!(held, orbit.angles);
+        orbit.advance(Vec2::ZERO, 0.2, 0.6, 1.0, 0.8);
+        assert!(orbit.angles.abs_diff_eq(held * (-0.1_f32).exp(), 1e-6));
+    }
+
     use crate::host::{BgEvent, BgRayHit};
     use crate::model::BgValue;
     use std::collections::BTreeMap;

@@ -162,3 +162,71 @@ fn stage24_real_play_fixed_physics_matches_30_60_120_render_fps() {
         );
     }
 }
+
+#[test]
+fn vehicle_chase_camera_accepts_mouse_after_possession() {
+    let root = assets();
+    let registry = AssetRegistry::scan(&root);
+    let source = std::fs::read_to_string(root.join("scenes/vehicle_character_test.ges")).unwrap();
+    let mut scene = SceneData::from_ges_str(&source, &registry).unwrap();
+    // Cargo tests run from the crate directory. Resolve the authored graph
+    // references against the repository assets without changing process CWD.
+    for path in scene
+        .objects
+        .iter_mut()
+        .flat_map(|object| &mut object.behavior_graph)
+        .chain(
+            scene
+                .cameras
+                .iter_mut()
+                .flat_map(|camera| &mut camera.behavior_graph),
+        )
+    {
+        *path = root
+            .join(path.strip_prefix("assets/").unwrap_or(path))
+            .to_string_lossy()
+            .into_owned();
+    }
+    let mut world = World::from_scene(&scene);
+    let player = world
+        .instances
+        .iter_mut()
+        .find(|object| object.id == 10)
+        .unwrap();
+    player.local.w_axis = Vec3::new(-7.0, 1.2, 24.0).extend(1.0);
+    player.instance.transform = player.local;
+    world.recompute_hierarchy();
+    world.start_play();
+
+    let map = std::fs::read_to_string(root.join("input/vehicle_test.geim")).unwrap();
+    let mut input = InputManager::new(InputMapAsset::from_geim_str(&map).unwrap());
+    let tick = |world: &mut World, input: &mut InputManager| {
+        let dt = 1.0 / 60.0;
+        world.play_update(input.state(), dt);
+        world.update(dt);
+        input.end_frame();
+    };
+    for _ in 0..105 {
+        tick(&mut world, &mut input);
+    }
+    input.set_key(KeyCode::KeyE, true);
+    tick(&mut world, &mut input);
+    input.set_key(KeyCode::KeyE, false);
+
+    const CHASE_CAMERA: u64 = 1001;
+    assert_eq!(BgHost::active_camera(&world), CHASE_CAMERA);
+    let eye = |world: &World| BgHost::camera_pose(world, CHASE_CAMERA).unwrap().0;
+    let initial_eye = eye(&world);
+    input.state_mut().look = (180.0, -60.0);
+    tick(&mut world, &mut input);
+    for _ in 0..30 {
+        tick(&mut world, &mut input);
+    }
+    let orbited_eye = eye(&world);
+    assert!(orbited_eye.is_finite() && orbited_eye.x > initial_eye.x + 0.5);
+
+    for _ in 0..240 {
+        tick(&mut world, &mut input);
+    }
+    assert!(eye(&world).distance(initial_eye) < orbited_eye.distance(initial_eye) * 0.4);
+}
