@@ -112,9 +112,15 @@ pub(crate) fn spline_overlay_ui(
             continue;
         }
 
-        // Control points and Bezier handles are visible only for the selected
-        // spline, keeping large levels readable.
-        for point in &spline.points {
+        // Control points, runtime frame and Bezier handles are visible only
+        // for the selected spline, keeping large levels readable.
+        let frame_table = crate::spline::ArcLengthTable::build(spline, group.transform);
+        let point_denominator = if spline.closed {
+            spline.points.len()
+        } else {
+            spline.points.len().saturating_sub(1)
+        };
+        for (point_index, point) in spline.points.iter().enumerate() {
             let local = Vec3::from_array(point.position);
             let wp = group.transform.transform_point3(local);
             let Some(sp) = to_screen(view.vp, view.w, view.h, wp) else {
@@ -127,6 +133,30 @@ pub(crate) fn spline_overlay_ui(
                 6.0,
                 egui::Stroke::new(1.0, egui::Color32::WHITE),
             );
+
+            let u = if point_denominator == 0 {
+                0.0
+            } else {
+                point_index as f32 / point_denominator as f32
+            };
+            if let Some(sample) =
+                frame_table.sample_normalized(spline, group.transform, u)
+            {
+                let axis_len = (0.55 * sample.scale.max(0.25)).min(3.0);
+                for (dir, color) in [
+                    (sample.tangent, crate::theme::PIN_ENTITY),
+                    (sample.right, crate::theme::AXIS_X),
+                    (sample.up, crate::theme::AXIS_Y),
+                ] {
+                    let end_world = sample.position + dir * axis_len;
+                    if let Some(end) = to_screen(view.vp, view.w, view.h, end_world) {
+                        painter.line_segment(
+                            [sp, end / view.ppp],
+                            egui::Stroke::new(1.3, color),
+                        );
+                    }
+                }
+            }
 
             if matches!(
                 spline.interpolation,
