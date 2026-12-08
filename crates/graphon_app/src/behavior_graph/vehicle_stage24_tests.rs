@@ -227,7 +227,10 @@ fn vehicle_chase_camera_accepts_mouse_after_possession() {
         tick(&mut world, &mut input);
     }
     let orbited_eye = eye(&world);
-    assert!(orbited_eye.is_finite() && orbited_eye.x > initial_eye.x + 0.5);
+    assert!(
+        orbited_eye.is_finite() && orbited_eye.x < initial_eye.x - 0.5,
+        "inverted horizontal orbit should move the chase camera left"
+    );
 
     for _ in 0..150 {
         tick(&mut world, &mut input);
