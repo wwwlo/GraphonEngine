@@ -1439,10 +1439,11 @@ mod tests {
     #[test]
     fn vehicle_node_exposes_wheel_tire_steering_and_powertrain_parameters() {
         let def = VehicleControllerStep;
-        assert_eq!(def.params().len(), 4 * 10 + 10 + 23 + 5 + 16 + 10 + 4);
+        assert_eq!(def.params().len(), 1 + 4 * 10 + 10 + 23 + 5 + 16 + 10 + 4);
         assert_eq!(def.outputs().len(), 4 + 4 * 5 + 4 * 2 + 5 + 4 * 4 + 4 * 6 + 1 + 7);
         assert_eq!(def.inputs().len(), 12);
         let node = def.default_node(9, [0.0, 0.0]);
+        assert_eq!(node.param_str("config.asset"), "");
         let config = controller_from_node(&node);
         assert!(config.wheels[0].steer && config.wheels[1].steer);
         assert!(!config.wheels[2].steer && !config.wheels[3].steer);
