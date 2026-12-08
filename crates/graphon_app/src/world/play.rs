@@ -905,17 +905,35 @@ impl World {
                         let origin = head + Vec3::Y * rise;
                         let maximum = rise * 2.0;
                         let physics_hit = physics.as_mut().and_then(|phys| {
-                            phys.cast_ray_masked_ex(
-                                origin, Vec3::NEG_Y, maximum, mask, Some(actor.id),
-                            )
-                        }).and_then(|(hit_id, toi, normal)| {
-                            // Physics ragdoll bodies are never walkable.
-                            if hit_id & 0xFFFF_0000_0000_0000 == 0x5247_0000_0000_0000
-                                || !normal.is_finite()
-                            {
-                                return None;
+                            let mut ray_start = origin;
+                            let mut remaining = maximum;
+                            // One excluded entity id is not enough for
+                            // skeletons with many ragdoll rigid bodies.
+                            // Advance past their shapes and keep searching
+                            // the same ray for the actual walkable surface.
+                            for _ in 0..8 {
+                                if remaining <= 1e-3 { break; }
+                                let Some((hit_id, toi, normal)) = phys.cast_ray_masked_ex(
+                                    ray_start, Vec3::NEG_Y, remaining, mask, Some(actor.id),
+                                ) else { break };
+                                if !toi.is_finite() || toi < 0.0 { break; }
+                                if hit_id & 0xFFFF_0000_0000_0000
+                                    == 0x5247_0000_0000_0000
+                                {
+                                    let advance = (toi + 0.015).min(remaining);
+                                    ray_start -= Vec3::Y * advance;
+                                    remaining -= advance;
+                                    continue;
+                                }
+                                if normal.is_finite() {
+                                    return Some((
+                                        ray_start.y - toi,
+                                        normal.normalize_or_zero(),
+                                    ));
+                                }
+                                break;
                             }
-                            Some((origin.y - toi, normal.normalize_or_zero()))
+                            None
                         });
                         let (ground_y, normal) = physics_hit.or_else(|| {
                             foot_surface_below_except(instances, meshes, idx, origin)
