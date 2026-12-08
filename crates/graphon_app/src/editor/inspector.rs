@@ -149,6 +149,7 @@ pub(crate) use inspect_world::*;
 pub(crate) use object::*;
 pub(crate) use object_material::*;
 pub(crate) use script_section::*;
+pub(crate) use vehicle::*;
 pub(crate) use widgets::*;
 
 /// радиус через слот; полный список правок — панель «Освещение».
