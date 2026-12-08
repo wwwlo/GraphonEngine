@@ -1,6 +1,8 @@
 version: 2
 name: vehicle_test_drive
-vars: []
+vars:
+- name: vehicle_config
+  value: vehicle_configs/vehicle_test.gevc
 nodes:
 - id: 1
   pos: [0.0, 0.0]
