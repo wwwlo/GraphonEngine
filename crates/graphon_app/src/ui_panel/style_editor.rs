@@ -25,6 +25,9 @@ pub(super) struct StyleEditorState {
     query: String,
     component: String,
     variant: String,
+    size_choice: String,
+    state_choice: String,
+    variant_state_choice: String,
     theme: String,
     pub property_filter: String,
     stamp: Option<std::time::SystemTime>,
@@ -45,6 +48,9 @@ impl Default for StyleEditorState {
             query: String::new(),
             component: "button".into(),
             variant: String::new(),
+            size_choice: String::new(),
+            state_choice: String::new(),
+            variant_state_choice: String::new(),
             theme: String::new(),
             property_filter: String::new(),
             stamp: None,
@@ -213,7 +219,10 @@ pub(super) fn show(ui: &mut egui::Ui, state: &mut StyleEditorState) {
     ui.add(egui::TextEdit::singleline(&mut state.query)
         .hint_text("Поиск по стилям").desired_width(250.0));
     let before = state.snapshot();
-    let StyleEditorState { sheet, tab, query, component, variant, theme, .. } = state;
+    let StyleEditorState {
+        sheet, tab, query, component, variant,
+        size_choice, state_choice, variant_state_choice, theme, ..
+    } = state;
     if let Some(sheet) = sheet.as_mut() {
         let token_names: Vec<(String, UiValue)> = sheet.tokens.keys()
             .filter_map(|name| sheet.token_value(name).ok().map(|value| (name.clone(), value)))
@@ -221,7 +230,8 @@ pub(super) fn show(ui: &mut egui::Ui, state: &mut StyleEditorState) {
         match *tab {
             0 => tokens_ui(ui, sheet, query),
             1 => classes_ui(ui, sheet, query, &token_names),
-            2 => components_ui(ui, sheet, query, component, variant, &token_names),
+            2 => components_ui(ui, sheet, query, component, variant,
+                size_choice, state_choice, variant_state_choice, &token_names),
             _ => themes_ui(ui, sheet, query, theme),
         }
     }
@@ -520,7 +530,9 @@ fn component_map_ui(
 
 fn components_ui(
     ui: &mut egui::Ui, sheet: &mut UiStyleSheet, query: &str,
-    component: &mut String, selected: &mut String, tokens: &[(String, UiValue)],
+    component: &mut String, selected: &mut String,
+    size_selected: &mut String, state_selected: &mut String,
+    variant_state_selected: &mut String, tokens: &[(String, UiValue)],
 ) {
     egui::ComboBox::from_id_salt("style_component_kind")
         .selected_text(component.as_str())
@@ -532,17 +544,14 @@ fn components_ui(
         component, query, selected, tokens);
     ui.separator();
     ui.label("Size variants");
-    let mut size_sel = String::new();
     component_map_ui(ui, sheet.sizes.entry(component.clone()).or_default(),
-        component, query, &mut size_sel, tokens);
+        component, query, size_selected, tokens);
     ui.separator();
     ui.label("Shared interaction states");
-    let mut state_sel = String::new();
     component_map_ui(ui, sheet.states.entry(component.clone()).or_default(),
-        component, query, &mut state_sel, tokens);
+        component, query, state_selected, tokens);
     ui.separator();
     ui.label("Variant-specific state rules");
-    let mut variant_sel = String::new();
     egui::ComboBox::from_id_salt("ui_variant_states_target")
         .selected_text(if selected.is_empty() { "Select variant above" } else { selected })
         .show_ui(ui, |ui| {
@@ -554,7 +563,7 @@ fn components_ui(
         component_map_ui(ui,
             sheet.variant_states.entry(component.clone())
                 .or_default().entry(selected.clone()).or_default(),
-            component, query, &mut variant_sel, tokens);
+            component, query, variant_state_selected, tokens);
     }
 }
 
