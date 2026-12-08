@@ -76,6 +76,9 @@ pub(crate) fn spline_overlay_ui(
     painter.set_clip_rect(view.rect);
 
     for (gi, group) in world.groups.iter().enumerate() {
+        if !world.visible_in_editor(group.id) {
+            continue;
+        }
         let Some(spline) = group.spline.as_ref() else {
             continue;
         };
