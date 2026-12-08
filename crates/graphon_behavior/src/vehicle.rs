@@ -1362,9 +1362,15 @@ impl VehicleController {
         let rear_handbrake = self.wheels[2..4].iter().filter(|w| w.valid()).count();
         let driven = self.drivetrain.driven_mask(&self.wheels);
         let driven_count = driven.iter().filter(|&&active| active).count().max(1);
-        let esc_torques = self.assist.esc_torques(
-            state, steering_angle, &self.wheels, self.brakes,
-        );
+        // Deliberate handbrake maneuvers must not trigger counter-steering
+        // ESC interventions while rear (or configured front) wheels are locked.
+        let esc_torques = if finite_or_zero(handbrake) > 0.05 {
+            [0.0; WHEEL_COUNT]
+        } else {
+            self.assist.esc_torques(
+                state, steering_angle, &self.wheels, self.brakes,
+            )
+        };
         let corner_mass = state.body.mass / WHEEL_COUNT as f32;
         let engine = self.drivetrain.step(
             &self.wheels,
@@ -2855,6 +2861,39 @@ mod tests {
             assert_eq!(second.wheels[0].angular_velocity, 0.0,
                 "brake torque must never reverse wheel spin");
         }
+    }
+
+    #[test]
+    fn handbrake_turn_reduces_rear_cornering_grip_without_direct_yaw_torque() {
+        let mut controller = VehicleController::default();
+        controller.drivetrain.engine_braking_nm = 0.0;
+        controller.assist.esc_enabled = true;
+        controller.assist.stability_assist = 1.0;
+        controller.assist.esc_yaw_deadband = 0.0;
+        let mut host_a = MockHost::new();
+        let mut host_b = MockHost::new();
+        for host in [&mut host_a, &mut host_b] {
+            host.body.linear_velocity = Vec3::NEG_Z * 8.0;
+            host.body.angular_velocity = Vec3::Y * 0.8;
+        }
+        let dt = 1.0 / 60.0;
+        let input = VehicleInput { throttle: 0.0, brake: 0.0, steer: 0.6 };
+        let normal = controller.fixed_pre_step_with_controls(
+            &mut host_a, 1, input, 0.0, dt, &mut VehicleWheelDynamics::default(),
+        ).unwrap();
+        let handbrake = controller.fixed_pre_step_with_controls(
+            &mut host_b, 1, input, 1.0, dt, &mut VehicleWheelDynamics::default(),
+        ).unwrap();
+        assert!(normal.esc_brake_total > 0.0);
+        assert_eq!(handbrake.esc_brake_total, 0.0,
+            "ESC must not cancel an intentional handbrake turn");
+        assert_eq!(handbrake.wheels[0].handbrake_torque, 0.0);
+        assert!(handbrake.wheels[2].handbrake_torque > 0.0);
+        assert!(handbrake.wheels[2].tire_fy.abs()
+            < normal.wheels[2].tire_fy.abs(),
+            "handbrake rear longitudinal slip must consume combined tire grip");
+        assert_eq!(host_a.forbidden_centre_writes, 0);
+        assert_eq!(host_b.forbidden_centre_writes, 0);
     }
 
     #[test]
