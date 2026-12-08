@@ -14,7 +14,7 @@ use glam::{Mat4, Quat, Vec3};
 use graphon_jolt::body::{BodySettings, MotionType};
 use graphon_jolt::mesh::TriMesh;
 use graphon_jolt::shapes::{CompoundChild, Shape};
-use graphon_jolt::world::{BodyId, PhysicsSystem};
+use graphon_jolt::world::{BodyId, PhysicsSystem, QueryFilter};
 
 use crate::{BakedShape, BodyKind, BodyParams, ColliderKind, JointKind, FRICTION};
 
@@ -1048,6 +1048,26 @@ impl PhysicsWorldJolt {
         })
     }
 
+    /// Физические свойства поверхности runtime-тела.
+    pub fn body_surface(&self, id: u64) -> Option<(f32, f32)> {
+        let body = self.sys.body(*self.ids.get(&id)?)?;
+        Some((body.friction, body.restitution))
+    }
+
+    /// Масса и диагональ тензора инерции в локальном пространстве тела.
+    /// Для static/kinematic возвращаются нули, как и для body_mass.
+    pub fn body_mass_properties(&self, id: u64) -> Option<(f32, Vec3, Vec3)> {
+        let body = self.sys.body(*self.ids.get(&id)?)?;
+        let mass = if body.inverse_mass > 0.0 {
+            1.0 / body.inverse_mass
+        } else {
+            0.0
+        };
+        let inverse = body.local_inverse_inertia;
+        let inertia = inverse.map(|v| if v > 0.0 { 1.0 / v } else { 0.0 });
+        Some((mass, inertia, inverse))
+    }
+
     /// Скорость мировой точки тела: v + omega × r.
     pub fn body_velocity_at_point(&self, id: u64, point: Vec3) -> Option<Vec3> {
         if !point.is_finite() {
@@ -1105,6 +1125,29 @@ impl PhysicsWorldJolt {
         let (hit, t, n) = self.sys.cast_ray(origin, dir, max_toi, exclude, mask)?;
         let author = self.sys.body(hit)?.user_id;
         Some((author, t, n))
+    }
+
+    /// Fused batch raycast для четырёх лучей. В отличие от четырёх
+    /// вызовов `cast_ray_masked_ex`, ядро обходит BroadTree один раз.
+    pub fn cast_ray_batch4_masked_ex(
+        &mut self,
+        rays: [(Vec3, Vec3, f32, u16, Option<u64>); 4],
+    ) -> [Option<(u64, f32, Vec3)>; 4] {
+        let origins = std::array::from_fn(|i| rays[i].0);
+        let dirs = std::array::from_fn(|i| rays[i].1);
+        let max_toi = std::array::from_fn(|i| rays[i].2);
+        let filters = std::array::from_fn(|i| {
+            let exclude = rays[i].4.and_then(|id| self.ids.get(&id).copied());
+            QueryFilter::new(rays[i].3, exclude, false)
+        });
+        let hits = self.sys.cast_ray_batch4(origins, dirs, max_toi, filters);
+        std::array::from_fn(|i| {
+            hits[i].and_then(|(body, t, normal)| {
+                self.sys
+                    .body(body)
+                    .map(|b| (b.user_id, t, normal))
+            })
+        })
     }
 
     pub fn body_ids(&self) -> &[u64] {
