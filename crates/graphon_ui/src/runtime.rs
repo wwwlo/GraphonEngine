@@ -2736,7 +2736,8 @@ fn emit_component(
         | Component::Tooltip(_)
         // Слот фрагмента: раскрывается миром до рантайма; дошедший сюда
         // (битый файл/цикл) — пустой контейнер.
-        | Component::Fragment(_) => {}
+        | Component::Fragment(_)
+        | Component::Style(_) => {}
     }
 }
 
