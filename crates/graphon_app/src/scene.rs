@@ -374,11 +374,30 @@ pub(crate) mod tests {
                 weight: 0.8,
                 enabled: true,
             }],
-            multi_ik: Vec::new(),
-            feet: Vec::new(),
+            multi_ik: vec![crate::scene::GesMultiIk {
+                bones: vec!["hip".into(), "spine".into(), "shoulder".into(), "hand".into()],
+                target: [0.2, 1.4, 0.3],
+                weight: 0.9,
+                iterations: 16,
+                tolerance: 0.005,
+                enabled: true,
+            }],
+            feet: vec![crate::scene::GesFootPlacement {
+                bones: ["hip".into(), "knee".into(), "foot".into()],
+                offset: 0.02,
+                max_step: 0.4,
+                slope_limit_deg: 48.0,
+                weight: 1.0,
+                smoothing: 12.0,
+                align_to_ground: 0.8,
+                pelvis_weight: 0.5,
+                enabled: true,
+            }],
         });
         let yaml = scene.to_ges_string(None).unwrap();
         assert!(yaml.contains("ik_chains:"));
+        assert!(yaml.contains("multi_ik:"));
+        assert!(yaml.contains("feet:"));
         assert!(yaml.contains("limits:"));
         let loaded = SceneData::from_ges_str(&yaml, &AssetRegistry::empty()).unwrap();
         assert_eq!(loaded.objects[0].animation, scene.objects[0].animation);
