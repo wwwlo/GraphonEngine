@@ -1110,22 +1110,54 @@ mod tests {
             let ctx = egui::Context::default();
             let mut state = CollectionAuthoringState::default();
             state.open_path("ui/templates/authoring_guard_new.guit");
+            let render = |state: &mut CollectionAuthoringState| {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO, egui::vec2(width, 1200.0),
+                ));
+                let mut output = ctx.run_ui(raw, |_ctx| { show(&ctx, state); });
+                let texts = output.shapes.iter().filter_map(|shape|
+                    match &shape.shape {
+                        egui::epaint::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                        _ => None,
+                    }).collect::<Vec<_>>();
+                output.textures_delta.clear();
+                texts
+            };
+            // egui Window first frame measures its content rather than
+            // painting all children; inspect the second stable frame.
+            let _ = render(&mut state);
+            let visible = render(&mut state);
+            for label in ["Иерархия", "Макет шаблона", "Сохранить .guit"] {
+                assert!(visible.iter().any(|text| text.contains(label)),
+                    "{label} hidden at {width}: {visible:?}");
+            }
+
+            // Tail of the properties pane is scrollable in the real window.
+            // Test its full content separately in a tall viewport.
+            let details_ctx = egui::Context::default();
             let mut raw = egui::RawInput::default();
             raw.screen_rect = Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO, egui::vec2(width, 1200.0)));
-            let mut output = ctx.run_ui(raw, |_ui| { show(&ctx, &mut state); });
-            let texts: Vec<_> = output.shapes.iter().filter_map(|shape|
+                egui::Pos2::ZERO, egui::vec2(width, 1200.0),
+            ));
+            let mut output = details_ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_max_width(width.min(440.0));
+                    details_ui(ui, &mut state);
+                });
+            });
+            let details: Vec<_> = output.shapes.iter().filter_map(|shape| {
                 match &shape.shape {
                     egui::epaint::Shape::Text(text) => Some(text.galley.job.text.clone()),
                     _ => None,
-                }).collect();
-            for label in ["Иерархия", "Макет шаблона", "Привязки item.*",
-                "Тестовые данные", "Сохранить .guit"]
+                }
+            }).collect();
+            for label in ["Свойства элемента", "Привязки item.*",
+                "Тестовые данные", "Вложенные шаблоны"]
             {
-                assert!(texts.iter().any(|t| t.contains(label)),
-                    "{label} not visible at {width}: {texts:?}");
+                assert!(details.iter().any(|text| text.contains(label)),
+                    "{label} missing at {width}: {details:?}");
             }
             output.textures_delta.clear();
         }
-    }
-}
+    }}
