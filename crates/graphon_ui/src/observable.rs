@@ -56,6 +56,17 @@ impl UiObservableCollection {
         Ok(Self { items, revision: 0, journal: VecDeque::new(), next_id })
     }
 
+    /// Replace the source list while keeping revisions monotonic for subscribers.
+    pub fn reset_values(&mut self, values: Vec<UiVmValue>) -> Result<Option<UiCollectionDelta>, String> {
+        let start = self.next_id;
+        let mut items = Vec::with_capacity(values.len());
+        for (index, value) in values.into_iter().enumerate() {
+            let id = start.checked_add(index as u64).ok_or("collection item id exhausted")?;
+            items.push(UiCollectionItem { id: UiItemId(id), value });
+        }
+        self.apply(UiCollectionCommand::Reset { items })
+    }
+
     pub fn from_values(values: Vec<UiVmValue>) -> Result<Self, String> {
         let items = values.into_iter().enumerate()
             .map(|(index, value)| UiCollectionItem {
