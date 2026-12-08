@@ -524,6 +524,15 @@ impl ReplayWorld {
             .cast_ray_masked_ex(origin, dir, max_toi, mask, exclude)
     }
 
+    /// Four-ray fused query is read-only despite the adapter's &mut API.
+    /// It must be available through ReplayWorld without DerefMut.
+    pub fn cast_ray_batch4_masked_ex(
+        &mut self,
+        rays: [(Vec3, Vec3, f32, u16, Option<u64>); 4],
+    ) -> [Option<(u64, f32, Vec3)>; 4] {
+        self.inner.cast_ray_batch4_masked_ex(rays)
+    }
+
     pub fn move_character(
         &mut self,
         id: u64,
