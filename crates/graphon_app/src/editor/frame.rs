@@ -409,10 +409,9 @@ impl EditorUi {
                     // ПКМ над плавающим окном (шейдер-граф, рендер-граф…) —
                     // egui: без гейта приложение поверх окна открывало меню
                     // сцены и захватывало курсор (луч world.probe летит
-                    // сквозь Area). Ловушку драга гизмо исключаем: она
-                    // интерактивная и живёт под курсором у ручек — гейтить
-                    // её значило бы глотать орбиту у гизмо. Над прочим
-                    // вьюпортом Area нет — орбита не глотается.
+                    // сквозь Area). Интерактивные traps transform/collider/
+                    // spline-гизмо исключаем: они обслуживают ЛКМ во
+                    // viewport и не должны глотать ПКМ-орбиту.
                     self.ctx
                         .input(|i| i.pointer.latest_pos())
                         .is_some_and(|p| pointer_over_blocking_egui_area(&self.ctx, p))
@@ -421,7 +420,7 @@ impl EditorUi {
                     // egui: скролл списка или пан холста, камера молчит.
                     // Плавающие окна не входят в ui_rects доков — без этой
                     // ветки колесо над окном шейдер-графа зумило камеру.
-                    // Над вьюпортом Area нет — колесо всегда камере.
+                    // Viewport traps (включая spline) здесь исключены.
                     self.ctx
                         .input(|i| i.pointer.latest_pos())
                         .is_some_and(|p| pointer_over_blocking_egui_area(&self.ctx, p))
@@ -1229,7 +1228,7 @@ mod tests {
         let ids = viewport_overlay_area_ids();
         let frame = |raw: egui::RawInput| {
             let mut full = ctx.run_ui(raw, |ctx| {
-                for (i, id) in ids.into_iter().enumerate() {
+                for (i, id) in ids.iter().copied().enumerate() {
                     let x = 100.0 + i as f32 * 60.0;
                     egui::Area::new(id)
                         .order(egui::Order::Middle)
