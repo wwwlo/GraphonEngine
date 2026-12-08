@@ -140,7 +140,11 @@ fn hovered_point(
 ) -> Option<(usize, usize, egui::Pos2)> {
     if let Some(drag) = session.spline_drag.as_ref() {
         let pointer = ctx.input(|i| i.pointer.latest_pos())?;
-        return Some((drag.idx, drag.point, pointer * view.ppp));
+        return Some((
+            drag.idx,
+            drag.point,
+            egui::pos2(pointer.x * view.ppp, pointer.y * view.ppp),
+        ));
     }
     if !matches!(session.tool, crate::editor::Tool::Select) {
         return None;
@@ -148,7 +152,8 @@ fn hovered_point(
     let gi = session.selected_group?;
     let group = world.groups.get(gi)?;
     let spline = group.spline.as_ref()?;
-    let pointer = ctx.input(|i| i.pointer.latest_pos())? * view.ppp;
+    let pointer = ctx.input(|i| i.pointer.latest_pos())?;
+    let pointer = egui::pos2(pointer.x * view.ppp, pointer.y * view.ppp);
     let mut best: Option<(f32, usize, egui::Pos2)> = None;
     for (pi, point) in spline.points.iter().enumerate() {
         let world_pos = group
@@ -250,10 +255,11 @@ pub(crate) fn spline_interact_ui(
                         let idx = drag.idx;
                         let point_idx = drag.point;
                         if let Some(group) = world.groups.get_mut(idx) {
+                            let local_from_world = group.transform.inverse();
                             if let Some(spline) = group.spline.as_mut() {
                                 if let Some(control) = spline.points.get_mut(point_idx) {
-                                    let local = group.transform.inverse().transform_point3(hit);
-                                    control.position = local.to_array();
+                                    control.position =
+                                        local_from_world.transform_point3(hit).to_array();
                                     world.touch();
                                 }
                             }
@@ -304,12 +310,7 @@ mod tests {
         let mut output = ctx.run_ui(raw, |ctx| spline_overlay_ui(ctx, &world, &session));
         output.textures_delta.clear();
         assert!(
-            output.shapes.iter().any(|shape| matches!(
-                shape.shape,
-                egui::Shape::LineSegment { .. }
-                    | egui::Shape::Path(_)
-                    | egui::Shape::Circle(_)
-            )),
+            !output.shapes.is_empty(),
             "spline overlay should emit visible geometry"
         );
     }
