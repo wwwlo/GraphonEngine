@@ -2315,10 +2315,41 @@ pub struct GesAnimLayer {
 /// Анимация меш-ноды (этап 31c): стартовые слои (снизу вверх). None —
 /// дефолтный автоплей первого клипа; пустой список слоёв = «ничего не
 /// играть» (бинд-поза).
+/// Rotation limits stored with an object's animation data. Bone names
+/// survive import reorderings; degrees are relative to the rest pose.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesBoneLimit {
+    pub bone: String,
+    pub min_deg: [f32; 3],
+    pub max_deg: [f32; 3],
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+}
+
+/// Authored two-bone IK chain. Target and pole are positions in the
+/// character's skeleton/model space, not world-space coordinates.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesIkChain {
+    pub root: String,
+    pub middle: String,
+    pub tip: String,
+    pub target: [f32; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pole: Option<[f32; 3]>,
+    #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
+    pub weight: f32,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct GesAnim {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<GesAnimLayer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<GesBoneLimit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ik_chains: Vec<GesIkChain>,
 }
 
 /// Дефолт скорости слоя — 1.0 (serde default-функция).
