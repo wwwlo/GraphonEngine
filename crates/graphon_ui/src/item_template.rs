@@ -333,6 +333,13 @@ impl UiItemPresenter {
             return Ok(());
         }
         let deltas = self.revision.and_then(|revision| collection.changes_since(revision));
+        // Field updates do not alter ordering: leave every other row's
+        // transform and layout untouched.
+        let needs_align = deltas.as_ref().map_or(true, |changes| {
+            changes.iter().any(|delta| {
+                !matches!(&delta.change, UiCollectionChange::Update { .. })
+            })
+        });
         // Reconcile against final state, not intermediate commands. An item can
         // be inserted and removed (or updated repeatedly) in the same frame.
         let mut dirty_keys = Vec::new();
@@ -369,7 +376,9 @@ impl UiItemPresenter {
                 (None, None) => {}
             }
         }
-        self.align_roots(runtime, collection);
+        if needs_align {
+            self.align_roots(runtime, collection);
+        }
         self.revision = Some(collection.revision());
         Ok(())
     }
