@@ -443,7 +443,7 @@ impl VehicleController {
         }
 
         // One public Behavior API call for all four suspension contacts.
-        // World overrides this with a fused single BroadTree traversal.
+        // The application host overrides this with a fused single BroadTree traversal.
         let ray_hits = host.physics_raycast_batch(ray_queries);
         for (index, hit) in ray_hits.into_iter().enumerate() {
             let Some(hit) = hit else {
