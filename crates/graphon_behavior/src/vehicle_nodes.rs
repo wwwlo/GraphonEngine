@@ -10,8 +10,8 @@ use crate::model::{
 };
 use crate::registry::{BgNodeAccess, BgNodeCategory, BgNodeDef};
 use crate::vehicle::{
-    DifferentialMode, DriveLayout, GearSelector, VehicleController, VehicleInput,
-    VehicleStepResult, VehicleWheelDynamics,
+    DifferentialMode, DriveLayout, GearSelector, HandbrakeAxle, VehicleController,
+    VehicleInput, VehicleStepResult, VehicleWheelDynamics,
 };
 use glam::Vec3;
 use std::sync::Arc;
@@ -32,6 +32,8 @@ const VEHICLE_IN: &[BgPort] = &[
     data_in("управление разрешено", BgValue::Bool(true)),
     // -1=R, 0=automatic, 1=D, 2=N. Append-only input index 6.
     data_in("селектор КПП (-1=R, 0=A, 1=D, 2=N)", BgValue::F32(0.0)),
+    // Append-only input 7. Existing driving graphs keep handbrake released.
+    data_in("ручник (0..1)", BgValue::F32(0.0)),
 ];
 
 const VEHICLE_OUT: &[BgPort] = &[
@@ -90,6 +92,32 @@ const VEHICLE_OUT: &[BgPort] = &[
     data_out("RR: rotation angle, рад", BgType::F32),
     data_out("RR: drive torque, Н·м", BgType::F32),
     data_out("RR: brake torque, Н·м", BgType::F32),
+    // Append-only stage 11/12 feedback, 6 fields for each wheel.
+    data_out("LF: service brake, Н·м", BgType::F32),
+    data_out("LF: handbrake, Н·м", BgType::F32),
+    data_out("LF: engine braking, Н·м", BgType::F32),
+    data_out("LF: ESC brake, Н·м", BgType::F32),
+    data_out("LF: ABS pressure", BgType::F32),
+    data_out("LF: TCS cut", BgType::F32),
+    data_out("RF: service brake, Н·м", BgType::F32),
+    data_out("RF: handbrake, Н·м", BgType::F32),
+    data_out("RF: engine braking, Н·м", BgType::F32),
+    data_out("RF: ESC brake, Н·м", BgType::F32),
+    data_out("RF: ABS pressure", BgType::F32),
+    data_out("RF: TCS cut", BgType::F32),
+    data_out("LR: service brake, Н·м", BgType::F32),
+    data_out("LR: handbrake, Н·м", BgType::F32),
+    data_out("LR: engine braking, Н·м", BgType::F32),
+    data_out("LR: ESC brake, Н·м", BgType::F32),
+    data_out("LR: ABS pressure", BgType::F32),
+    data_out("LR: TCS cut", BgType::F32),
+    data_out("RR: service brake, Н·м", BgType::F32),
+    data_out("RR: handbrake, Н·м", BgType::F32),
+    data_out("RR: engine braking, Н·м", BgType::F32),
+    data_out("RR: ESC brake, Н·м", BgType::F32),
+    data_out("RR: ABS pressure", BgType::F32),
+    data_out("RR: TCS cut", BgType::F32),
+    data_out("ESC: requested total, Н·м", BgType::F32),
 ];
 
 // Each wheel has independent, editable node parameters. They default to
@@ -603,6 +631,70 @@ const VEHICLE_PARAMS: &[BgParamSpec] = &[
     )
     .with_label("limited-slip preload N*m")
     .with_range(0.0, 250.0),
+    BgParamSpec::with_default(
+        "brakes.front_bias", BgParamType::F32, BgParamDefault::F32(0.60),
+    )
+    .with_label("service brake front fraction").with_range(0.0, 1.0),
+    BgParamSpec::with_default(
+        "brakes.handbrake_force", BgParamType::F32, BgParamDefault::F32(650.0),
+    )
+    .with_label("handbrake force N").with_range(0.0, 4000.0),
+    BgParamSpec::with_default(
+        "brakes.handbrake_axle", BgParamType::F32, BgParamDefault::F32(1.0),
+    )
+    .with_label("handbrake axle (0=front 1=rear)").with_range(0.0, 1.0),
+    BgParamSpec::with_default(
+        "engine.engine_braking_nm", BgParamType::F32, BgParamDefault::F32(1.8),
+    )
+    .with_label("engine braking crank torque Nm").with_range(0.0, 300.0),
+    BgParamSpec::with_default(
+        "assist.abs_enabled", BgParamType::Bool, BgParamDefault::Bool(false),
+    )
+    .with_label("ABS enabled"),
+    BgParamSpec::with_default(
+        "assist.abs_target_slip", BgParamType::F32, BgParamDefault::F32(0.15),
+    )
+    .with_label("ABS slip limit").with_range(0.02, 0.95),
+    BgParamSpec::with_default(
+        "assist.abs_min_speed", BgParamType::F32, BgParamDefault::F32(1.5),
+    )
+    .with_label("ABS minimum speed m/s").with_range(0.0, 20.0),
+    BgParamSpec::with_default(
+        "assist.abs_release_rate", BgParamType::F32, BgParamDefault::F32(18.0),
+    )
+    .with_label("ABS pressure release per s").with_range(0.0, 100.0),
+    BgParamSpec::with_default(
+        "assist.abs_apply_rate", BgParamType::F32, BgParamDefault::F32(8.0),
+    )
+    .with_label("ABS pressure reapply per s").with_range(0.0, 100.0),
+    BgParamSpec::with_default(
+        "assist.tcs_enabled", BgParamType::Bool, BgParamDefault::Bool(false),
+    )
+    .with_label("TCS enabled"),
+    BgParamSpec::with_default(
+        "assist.tcs_target_slip", BgParamType::F32, BgParamDefault::F32(0.15),
+    )
+    .with_label("TCS positive wheelspin target").with_range(0.01, 1.0),
+    BgParamSpec::with_default(
+        "assist.tcs_response", BgParamType::F32, BgParamDefault::F32(15.0),
+    )
+    .with_label("TCS torque response per s").with_range(0.1, 100.0),
+    BgParamSpec::with_default(
+        "assist.esc_enabled", BgParamType::Bool, BgParamDefault::Bool(false),
+    )
+    .with_label("ESC enabled"),
+    BgParamSpec::with_default(
+        "assist.esc_min_speed", BgParamType::F32, BgParamDefault::F32(2.0),
+    )
+    .with_label("ESC minimum speed m/s").with_range(0.0, 30.0),
+    BgParamSpec::with_default(
+        "assist.esc_yaw_deadband", BgParamType::F32, BgParamDefault::F32(0.12),
+    )
+    .with_label("ESC yaw rate deadband rad/s").with_range(0.0, 2.0),
+    BgParamSpec::with_default(
+        "assist.esc_max_brake_fraction", BgParamType::F32, BgParamDefault::F32(0.65),
+    )
+    .with_label("ESC max wheel brake fraction").with_range(0.0, 1.0),
 ];
 
 const WHEEL_PARAM_KEYS: [[&str; 10]; 4] = [
@@ -707,6 +799,50 @@ fn controller_from_node(node: &BgNode) -> VehicleController {
     assist.stability_assist = setting(
         node, "assist.stability_assist", assist.stability_assist, 0.0, 4.0
     );
+    assist.abs_enabled = node.param_bool("assist.abs_enabled", assist.abs_enabled);
+    assist.tcs_enabled = node.param_bool("assist.tcs_enabled", assist.tcs_enabled);
+    assist.esc_enabled = node.param_bool("assist.esc_enabled", assist.esc_enabled);
+    assist.abs_target_slip = setting(
+        node, "assist.abs_target_slip", assist.abs_target_slip, 0.02, 0.95,
+    );
+    assist.abs_min_speed = setting(
+        node, "assist.abs_min_speed", assist.abs_min_speed, 0.0, 20.0,
+    );
+    assist.abs_release_rate = setting(
+        node, "assist.abs_release_rate", assist.abs_release_rate, 0.0, 100.0,
+    );
+    assist.abs_apply_rate = setting(
+        node, "assist.abs_apply_rate", assist.abs_apply_rate, 0.0, 100.0,
+    );
+    assist.tcs_target_slip = setting(
+        node, "assist.tcs_target_slip", assist.tcs_target_slip, 0.01, 1.0,
+    );
+    assist.tcs_response = setting(
+        node, "assist.tcs_response", assist.tcs_response, 0.1, 100.0,
+    );
+    assist.esc_min_speed = setting(
+        node, "assist.esc_min_speed", assist.esc_min_speed, 0.0, 30.0,
+    );
+    assist.esc_yaw_deadband = setting(
+        node, "assist.esc_yaw_deadband", assist.esc_yaw_deadband, 0.0, 2.0,
+    );
+    assist.esc_max_brake_fraction = setting(
+        node, "assist.esc_max_brake_fraction",
+        assist.esc_max_brake_fraction, 0.0, 1.0,
+    );
+    let brakes = &mut controller.brakes;
+    brakes.front_bias = setting(
+        node, "brakes.front_bias", brakes.front_bias, 0.0, 1.0,
+    );
+    brakes.handbrake_force = setting(
+        node, "brakes.handbrake_force", brakes.handbrake_force, 0.0, 4000.0,
+    );
+    brakes.handbrake_axle =
+        if setting(node, "brakes.handbrake_axle", 1.0, 0.0, 1.0) < 0.5 {
+            HandbrakeAxle::Front
+        } else {
+            HandbrakeAxle::Rear
+        };
     let steering = &mut controller.steering;
     steering.max_angle_rad = setting(
         node, "steering.max_angle_deg", 32.0, 5.0, 75.0
@@ -723,6 +859,9 @@ fn controller_from_node(node: &BgNode) -> VehicleController {
     let drivetrain = &mut controller.drivetrain;
     drivetrain.peak_torque_nm = setting(
         node, "engine.peak_torque_nm", drivetrain.peak_torque_nm, 0.0, 2000.0
+    );
+    drivetrain.engine_braking_nm = setting(
+        node, "engine.engine_braking_nm", drivetrain.engine_braking_nm, 0.0, 300.0,
     );
     drivetrain.idle_rpm = setting(node, "engine.idle_rpm", drivetrain.idle_rpm, 100.0, 2500.0);
     drivetrain.redline_rpm = setting(
@@ -843,6 +982,7 @@ impl BgNodeDef for VehicleControllerStep {
             VehicleInput::default()
         };
         let controller = controller_from_node(node);
+        let handbrake = cx.eval_in_f32(7);
         let selector_input = cx.eval_in_f32(6);
         let selector = if selector_input <= -0.5 {
             GearSelector::Reverse
@@ -860,10 +1000,11 @@ impl BgNodeDef for VehicleControllerStep {
                 .rt
                 .local_entry(cx.node, VehicleWheelDynamics::default);
             dynamics.selector = selector;
-            controller.fixed_pre_step_with_dynamics(
+            controller.fixed_pre_step_with_controls(
                 cx.host,
                 target,
                 input,
+                if cx.frame.dt > 0.0 { handbrake } else { 0.0 },
                 cx.frame.dt,
                 dynamics,
             )
@@ -877,6 +1018,22 @@ impl BgNodeDef for VehicleControllerStep {
             .payload::<Option<VehicleStepResult>>()
             .copied()
             .flatten();
+        if port == 77 {
+            return Some(BgValue::F32(result.map_or(0.0, |s| s.esc_brake_total)));
+        }
+        if (53..77).contains(&port) {
+            let wheel_index = ((port - 53) / 6) as usize;
+            let wheel = result.map(|state| state.wheels[wheel_index]);
+            return Some(BgValue::F32(match (port - 53) % 6 {
+                0 => wheel.map_or(0.0, |w| w.service_brake_torque),
+                1 => wheel.map_or(0.0, |w| w.handbrake_torque),
+                2 => wheel.map_or(0.0, |w| w.engine_brake_torque),
+                3 => wheel.map_or(0.0, |w| w.esc_brake_torque),
+                4 => wheel.map_or(1.0, |w| w.abs_pressure),
+                5 => wheel.map_or(0.0, |w| w.tcs_cut),
+                _ => return None,
+            }));
+        }
         if (37..53).contains(&port) {
             let wheel_index = ((port - 37) / 4) as usize;
             let wheel = result.map(|state| state.wheels[wheel_index]);
@@ -943,9 +1100,9 @@ mod tests {
     #[test]
     fn vehicle_node_exposes_wheel_tire_steering_and_powertrain_parameters() {
         let def = VehicleControllerStep;
-        assert_eq!(def.params().len(), 4 * 10 + 10 + 23 + 5);
-        assert_eq!(def.outputs().len(), 4 + 4 * 5 + 4 * 2 + 5 + 4 * 4);
-        assert_eq!(def.inputs().len(), 7);
+        assert_eq!(def.params().len(), 4 * 10 + 10 + 23 + 5 + 16);
+        assert_eq!(def.outputs().len(), 4 + 4 * 5 + 4 * 2 + 5 + 4 * 4 + 4 * 6 + 1);
+        assert_eq!(def.inputs().len(), 8);
         let node = def.default_node(9, [0.0, 0.0]);
         let config = controller_from_node(&node);
         assert!(config.wheels[0].steer && config.wheels[1].steer);
@@ -1022,5 +1179,34 @@ mod tests {
         assert_eq!(config.drivetrain.drive_layout, DriveLayout::Rwd);
         assert_eq!(config.drivetrain.differential, DifferentialMode::LimitedSlip);
         assert_eq!(config.drivetrain.lsd_torque_bias_ratio, 4.5);
+        assert_eq!(config.brakes.front_bias, 0.60);
+        assert_eq!(config.brakes.handbrake_axle, HandbrakeAxle::Rear);
+        assert!(!config.assist.abs_enabled);
+        assert!(!config.assist.tcs_enabled);
+        assert!(!config.assist.esc_enabled);
+        edited.params.insert(
+            "brakes.front_bias".to_string(),
+            BgParamValue::F32(0.75),
+        );
+        edited.params.insert(
+            "brakes.handbrake_axle".to_string(),
+            BgParamValue::F32(0.0),
+        );
+        edited.params.insert(
+            "assist.abs_enabled".to_string(),
+            BgParamValue::Bool(true),
+        );
+        edited.params.insert(
+            "assist.tcs_enabled".to_string(),
+            BgParamValue::Bool(true),
+        );
+        edited.params.insert(
+            "assist.esc_enabled".to_string(),
+            BgParamValue::Bool(true),
+        );
+        let config = controller_from_node(&edited);
+        assert_eq!(config.brakes.front_bias, 0.75);
+        assert_eq!(config.brakes.handbrake_axle, HandbrakeAxle::Front);
+        assert!(config.assist.abs_enabled && config.assist.tcs_enabled && config.assist.esc_enabled);
     }
 }
