@@ -405,7 +405,7 @@ fn jolt_batch4_raycast_matches_four_single_casts() {
 
     let (friction, restitution) = world.body_surface(7).expect("surface properties");
     assert!((friction - 0.83).abs() < 1e-6);
-    assert_eq!(restitution, crate::FRICTION * 0.0);
+    assert_eq!(restitution, 0.0);
 }
 
 /// Луч из собственного тела: без exclude бьёт себя (t=0), с exclude —
