@@ -9,7 +9,7 @@ use crate::model::{
     EXEC_IN, EXEC_NEXT,
 };
 use crate::registry::{BgNodeAccess, BgNodeCategory, BgNodeDef};
-use crate::vehicle::{VehicleController, VehicleInput, VehicleStepResult};
+use crate::vehicle::{VehicleController, VehicleInput, VehicleStepResult, VehicleWheelDynamics};
 use glam::Vec3;
 use std::sync::Arc;
 
@@ -54,6 +54,15 @@ const VEHICLE_OUT: &[BgPort] = &[
     data_out("RR: normal", BgType::Vec3),
     data_out("RR: compression, м", BgType::F32),
     data_out("RR: load, Н", BgType::F32),
+    // Append-only telemetry: existing output port indices never change.
+    data_out("LF: slip ratio", BgType::F32),
+    data_out("LF: slip angle, rad", BgType::F32),
+    data_out("RF: slip ratio", BgType::F32),
+    data_out("RF: slip angle, rad", BgType::F32),
+    data_out("LR: slip ratio", BgType::F32),
+    data_out("LR: slip angle, rad", BgType::F32),
+    data_out("RR: slip ratio", BgType::F32),
+    data_out("RR: slip angle, rad", BgType::F32),
 ];
 
 // Each wheel has independent, editable node parameters. They default to
@@ -417,7 +426,20 @@ impl BgNodeDef for VehicleControllerStep {
             VehicleInput::default()
         };
         let controller = controller_from_node(node);
-        let result = controller.fixed_pre_step(cx.host, target, input, cx.frame.dt);
+        let result = {
+            // Local to the owning Behavior graph node, not a global map:
+            // persists across fixed ticks and resets when Play restarts.
+            let dynamics = cx
+                .rt
+                .local_entry(cx.node, VehicleWheelDynamics::default);
+            controller.fixed_pre_step_with_dynamics(
+                cx.host,
+                target,
+                input,
+                cx.frame.dt,
+                dynamics,
+            )
+        };
         cx.set_payload::<Option<VehicleStepResult>>(result);
         cx.next();
     }
@@ -427,6 +449,15 @@ impl BgNodeDef for VehicleControllerStep {
             .payload::<Option<VehicleStepResult>>()
             .copied()
             .flatten();
+        if (24..32).contains(&port) {
+            let wheel_index = ((port - 24) / 2) as usize;
+            let wheel = result.map(|state| state.wheels[wheel_index]);
+            return Some(BgValue::F32(if (port - 24) % 2 == 0 {
+                wheel.map_or(0.0, |w| w.slip_ratio)
+            } else {
+                wheel.map_or(0.0, |w| w.slip_angle)
+            }));
+        }
         if (4..24).contains(&port) {
             let wheel_index = ((port - 4) / 5) as usize;
             let field = (port - 4) % 5;
@@ -464,7 +495,7 @@ mod tests {
     fn vehicle_node_exposes_all_forty_per_wheel_parameters() {
         let def = VehicleControllerStep;
         assert_eq!(def.params().len(), 4 * 10);
-        assert_eq!(def.outputs().len(), 4 + 4 * 5);
+        assert_eq!(def.outputs().len(), 4 + 4 * 5 + 4 * 2);
         let node = def.default_node(9, [0.0, 0.0]);
         let config = controller_from_node(&node);
         assert!(config.wheels[0].steer && config.wheels[1].steer);
