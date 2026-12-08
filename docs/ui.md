@@ -549,6 +549,87 @@ world-канвас, полный геймпад-инпут.
 progress_bar.value, повторный тик кеш-стабилен, stop сбрасывает; round-trip
 bindings; страж — опоры «+ биндинг» снизу секции).
 
+## Динамический UI — этап 5: рабочие ListView/GridView (12-08)
+
+Нативные компоненты `list_view` и `grid_view` теперь объявляются
+непосредственно на UI-элементе `.gui`. Для игрового рантайма
+`World::rebuild_ui` определяет источник `items_source`, компилирует
+`item_template` из `.guit` (включая nested templates/styles), создаёт
+`UiItemPresenter` и добавляет `ScrollView`, если он не был задан явно.
+`SceneCanvas.item_templates` для таких элементов **не нужен**. Legacy
+ручные mounts продолжают работать, но одно и то же место не монтируется
+повторно. `.guivm` со свойством `type: list` назначается на Canvas
+сущности в Inspector.
+
+Пример **ListView** (`assets/ui/inventory_list.gui`):
+
+```yaml
+- name: inventory
+  transform:
+    offsets: [40, 40, 340, 420]
+  components:
+    - list_view:
+        items_source: items
+        item_template: ui/templates/inventory_slot.guit
+        row_height: 38
+        spacing: 2
+        padding: [6, 6, 6, 6]
+        selection_mode: single
+        empty_text: "Нет элементов"
+```
+
+Пример **GridView** (`assets/ui/inventory_grid.gui`):
+
+```yaml
+- name: inventory
+  transform:
+    offsets: [40, 40, 420, 400]
+  components:
+    - grid_view:
+        items_source: items
+        item_template: ui/templates/inventory_grid_card.guit
+        columns: 0
+        cell_width: 110
+        cell_height: 96
+        spacing: 8
+        selection_mode: multiple
+```
+
+`columns: 0` рассчитывает число колонок по доступной ширине и
+`cell_width + spacing`. При изменении viewport GridView перекладывает
+корни по строкам без пересоздания объектов. `ListView` кладёт элементы
+сверху вниз; оба поддерживают clipping, колесо мыши и автопрокрутку до
+выбранного элемента. Порядок задаётся коллекцией, а имя экземпляра
+`#<entity>/inventory/@<ItemId>/root` сохраняется при Move/Update.
+
+Выбор `none / single / multiple` сохраняется как `selected_keys` в
+транзиентном документе рантайма. Клик по элементу и стрелки
+`Up/Down` (для Grid также `Left/Right`) работают с мышью, клавиатурой
+и gamepad через существующий `UiNavKey`. `Home/End` выбирают
+первый/последний элемент, `Enter/Space` отправляют `Click`.
+Изменение выбора — `UiEventKind::Change` от имени самого view с
+`value = ItemId`, `index = позиция`; в Behavior приходят
+`data.item_key` и `data.item_collection`. Событие Click от строки
+также сохраняет ItemId. `view.list_view.selected_key` /
+`view.grid_view.selected_key` доступны для property binding и Behavior
+как строка (`u64` не проходит через f32). Счётчик —
+`selected_count` (только чтение). `multiple` переключает состояние
+выбранного ключа при повторном клике.
+
+Необязательный `key_field: id` использует уникальное int/string-поле
+каждого объекта для стабильных `ItemId` при **массовом присвоении**
+`UiVmValue::List` (в том числе после сортировки). Если ключ не указан,
+коллекция сама генерирует ID. Операции `UiCollectionCommand` по-прежнему
+передают `UiItemId` явно. Нулевые/повторяющиеся ключи отклоняются.
+
+UI Editor: `ListView` и `GridView` доступны в палитре, добавлении
+компонента и Inspector, где редактируются источник, `.guit`,
+размеры, число колонок, выбор, отступы и пустое состояние.
+
+**Граница этапа 5:** пока все записи коллекции имеют собственные
+retained-экземпляры. Создание только видимых строк, recycling и overscan
+переходят в этап 6 — виртуализацию, и не заявлены как готовые здесь.
+
 ## Динамический UI — этапы 3–4: коллекции и шаблоны элементов (12-08)
 
 **Этап 3, Observable Collections.** `UiObservableCollection` сохраняет
