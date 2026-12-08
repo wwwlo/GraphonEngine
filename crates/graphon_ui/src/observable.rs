@@ -583,14 +583,19 @@ mod tests {
                 id: UiItemId(1),
                 field: "count".into(),
                 value: UiVmValue::Int(count as i64),
-            }).unwrap();
+            })
+            .unwrap();
         }
         assert!(c.changes_since(0).is_none(), "stale subscribers must reset");
         assert!(c.changes_since(c.revision() + 1).is_none());
         let recent = c.changes_since(c.revision() - 2).unwrap();
         assert_eq!(recent.len(), 2);
         assert!(recent.iter().all(|change| matches!(
-            &change.change, UiCollectionChange::Update { id: UiItemId(1), .. }
+            &change.change,
+            UiCollectionChange::Update {
+                id: UiItemId(1),
+                ..
+            }
         )));
     }
 
@@ -605,12 +610,15 @@ mod tests {
             ("name.nested", UiVmValue::Int(1)),
             ("", UiVmValue::Int(1)),
         ] {
-            assert!(c.apply(UiCollectionCommand::UpdateField {
-                id: UiItemId(9), field: field.into(), value,
-            }).is_err());
+            assert!(c
+                .apply(UiCollectionCommand::UpdateField {
+                    id: UiItemId(9),
+                    field: field.into(),
+                    value,
+                })
+                .is_err());
             assert_eq!(c.revision(), revision);
             assert_eq!(c.items(), before);
         }
     }
-
 }
