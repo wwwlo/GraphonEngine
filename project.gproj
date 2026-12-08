@@ -12,6 +12,10 @@ tags:
 - vehicle
 - vehicle.occupied
 - vehicle.camera
+- vehicle.wheel.lf
+- vehicle.wheel.rf
+- vehicle.wheel.lr
+- vehicle.wheel.rr
 - player.camera
 - player.combat
 - viewmodel

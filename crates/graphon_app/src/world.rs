@@ -2723,6 +2723,21 @@ impl crate::behavior_graph::BgHost for World {
         true
     }
 
+    fn vehicle_wheel_mesh(&self, chassis: u64, index: usize) -> u64 {
+        const TAGS: [&str; 4] = [
+            "vehicle.wheel.lf",
+            "vehicle.wheel.rf",
+            "vehicle.wheel.lr",
+            "vehicle.wheel.rr",
+        ];
+        let Some(tag) = TAGS.get(index) else { return 0; };
+        self.instances.iter()
+            .find(|obj| obj.parent == Some(chassis)
+                && obj.physics.is_none()
+                && obj.tags.iter().any(|t| t == tag))
+            .map_or(0, |obj| obj.id)
+    }
+
     fn vehicle_wheel_visuals(
         &mut self,
         chassis: u64,

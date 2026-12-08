@@ -1073,6 +1073,7 @@ nodes:
   children:
   - id: 900
     name: 'Колесо Л перед'
+    tags: [vehicle.wheel.lf]
     kind: mesh
     transform:
       pos: [-0.525, -1.100, -0.355]
@@ -1090,6 +1091,7 @@ nodes:
         ior: 1.5
   - id: 901
     name: 'Колесо Л зад'
+    tags: [vehicle.wheel.lr]
     kind: mesh
     transform:
       pos: [-0.525, -1.100, 0.355]
@@ -1107,6 +1109,7 @@ nodes:
         ior: 1.5
   - id: 902
     name: 'Колесо П перед'
+    tags: [vehicle.wheel.rf]
     kind: mesh
     transform:
       pos: [0.525, -1.100, -0.355]
@@ -1124,6 +1127,7 @@ nodes:
         ior: 1.5
   - id: 903
     name: 'Колесо П зад'
+    tags: [vehicle.wheel.rr]
     kind: mesh
     transform:
       pos: [0.525, -1.100, 0.355]

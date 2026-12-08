@@ -1155,8 +1155,11 @@ impl BgNodeDef for VehicleControllerStep {
             handbrake.clamp(0.0, 1.0)
         };
         let controller = controller_from_node(node);
-        let visual_entities: [u64; 4] =
-            std::array::from_fn(|i| cx.eval_in_entity(8 + i as u32));
+        let visual_entities: [u64; 4] = std::array::from_fn(|i| {
+            let override_id = cx.eval_in_entity(8 + i as u32);
+            if override_id != 0 { override_id }
+            else { cx.host.vehicle_wheel_mesh(target, i) }
+        });
         let visual_mounts = controller.wheels;
         let selector_input = cx.eval_in_f32(6);
         let selector = if selector_input <= -0.5 {

@@ -2869,6 +2869,13 @@ fn vehicle_character_test_scene_loads_and_compiles() {
                 .any(|b| b.path == "behaviors/vehicle_test_drive.geb")
     );
     assert!(car.children.len() == 4, "four visual wheels");
+    for tag in [
+        "vehicle.wheel.lf", "vehicle.wheel.rf",
+        "vehicle.wheel.lr", "vehicle.wheel.rr",
+    ] {
+        assert!(car.children.iter().any(|child| child.tags.iter().any(|t| t == tag)),
+            "wheel auto-binding tag absent: {tag}");
+    }
     assert!(scene.nodes.iter().filter(|n| n.physics.is_some()).count() >= 20);
 
     let input = std::fs::read_to_string(assets.join("input/vehicle_test.geim")).unwrap();

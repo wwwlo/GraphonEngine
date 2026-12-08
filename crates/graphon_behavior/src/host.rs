@@ -495,6 +495,12 @@ pub trait BgHost {
         false
     }
 
+    /// Resolve a visual wheel among direct child meshes by its conventional
+    /// LF/RF/LR/RR tag. Explicit Entity ports still override this discovery.
+    fn vehicle_wheel_mesh(&self, _chassis: u64, _index: usize) -> u64 {
+        0
+    }
+
     /// Main-thread fixed-step wheel mesh pose submission. Hosts without wheel
     /// visualization support can keep the default; physics remains unaffected.
     fn vehicle_wheel_visuals(
