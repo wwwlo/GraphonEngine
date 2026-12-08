@@ -227,6 +227,7 @@ pub struct UiItemPresenter {
     instances: HashMap<UiItemId, UiItemInstance>,
     /// Invisible retained subtrees available for immediate rebinding.
     recycled: Vec<UiItemInstance>,
+    next_pool_slot: u64,
     visible_range: UiVisibleRange,
     revision: Option<u64>,
 }
@@ -256,6 +257,7 @@ impl UiItemPresenter {
             last_width: 0.0,
             instances: HashMap::new(),
             recycled: Vec::new(),
+            next_pool_slot: 0,
             visible_range: UiVisibleRange::default(),
             revision: None,
         })
@@ -404,14 +406,29 @@ impl UiItemPresenter {
     }
 
     fn release_to_pool(&mut self, runtime: &mut UiRuntime, id: UiItemId) {
-        let Some(instance) = self.instances.remove(&id) else { return; };
-        for element in &instance.template_elements {
-            if let Some(index) = runtime.doc().find(&element.name) {
-                runtime.doc_mut().elements[index].visible = false;
+        let Some(mut instance) = self.instances.remove(&id) else { return; };
+        let source = format!("{}/@{}/", self.host, id.0);
+        let target = format!("{}/__virtual_pool__{}/", self.host, self.next_pool_slot);
+        self.next_pool_slot = self.next_pool_slot.wrapping_add(1);
+        // Detach the identity from the authoring document. Recycled slots
+        // must not be addressable by a stale @ItemId property path.
+        for original in &mut instance.template_elements {
+            if let Some(index) = runtime.doc().find(&original.name) {
+                let name = original.name.replacen(&source, &target, 1);
+                let parent = original.parent.as_ref()
+                    .map(|parent| parent.replacen(&source, &target, 1));
+                let element = &mut runtime.doc_mut().elements[index];
+                element.name = name.clone();
+                element.parent = parent.clone();
+                element.visible = false;
+                original.name = name;
+                original.parent = parent;
             }
         }
-        // The indices and component storage are retained. The renderer,
-        // hit-test and scroll extents skip hidden elements.
+        instance.root = instance.root.replacen(&source, &target, 1);
+        for binding in &mut instance.bindings {
+            binding.path = binding.path.replacen(&source, &target, 1);
+        }
         runtime.invalidate_template_structure();
         self.recycled.push(instance);
     }
@@ -428,14 +445,9 @@ impl UiItemPresenter {
             return self.mount_item(runtime, id, value);
         };
         let mut instance = self.recycled.swap_remove(position);
-        let old_prefix = instance.root.split("/@").next()
+        let source = instance.root.rsplit_once('/')
+            .map(|(namespace, _)| format!("{namespace}/"))
             .ok_or("recycled item has no namespace")?;
-        let old_key = instance.root.strip_prefix(old_prefix)
-            .and_then(|path| path.strip_prefix("/@"))
-            .and_then(|path| path.split_once('/'))
-            .map(|(key, _)| key.to_string())
-            .ok_or("recycled item has no ItemId")?;
-        let source = format!("{old_prefix}/@{old_key}/");
         let target = format!("{}/@{}/", self.host, id.0);
         // Rebind existing element slots, rather than allocate a new subtree.
         // Names and parent links change together; original component defaults
