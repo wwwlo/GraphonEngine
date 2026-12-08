@@ -883,12 +883,27 @@ impl UiRuntime {
                 self.check_radio(i);
                 self.activate_tab(i, x);
                 self.click_dropdown(i, y);
+                let collection_value = if self.doc.elements[i].components.iter()
+                    .any(|c| matches!(c, Component::ListView(_) | Component::GridView(_)))
+                {
+                    released_collection.and_then(|(pi, id)| {
+                        (self.item_presenters[pi].host_name() == self.doc.elements[i].name)
+                            .then_some(id.0.to_string())
+                    })
+                } else {
+                    None
+                };
                 self.events.push(UiEvent {
                     kind: UiEventKind::Click,
                     path: self.doc.elements[i].name.clone(),
-                    value: click_label(&self.doc.elements[i]),
-
-                    index: None,
+                    value: collection_value.or_else(|| click_label(&self.doc.elements[i])),
+                    index: released_collection.and_then(|(pi, id)| {
+                        let presenter = &self.item_presenters[pi];
+                        self.view_models.instance(presenter.owner())
+                            .and_then(|vm| vm.collection(presenter.property()))
+                            .and_then(|collection| collection.index_of(id))
+                            .and_then(|index| u32::try_from(index).ok())
+                    }),
                 });
             }
             self.pressed = None;
