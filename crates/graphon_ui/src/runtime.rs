@@ -4,7 +4,7 @@
 use crate::atlas::{Atlas, AtlasKey};
 use crate::binding::{UiBindingSpec, UiBindingWrite, UiCompiledBinding};
 use crate::item_template::{UiCollectionLayout, UiItemDataContext, UiItemPresenter};
-use crate::UiItemId;
+use crate::{UiCollectionChange, UiItemId};
 use std::collections::HashSet;
 use crate::view_model::{UiViewModelRegistry, UiVmValue};
 use crate::batch::{BatchBuilder, RenderFrame};
@@ -267,10 +267,19 @@ impl UiRuntime {
                 }
             }
         }
-        let data_changed = self.item_presenters.iter().any(|presenter| {
-            self.view_models.instance(presenter.owner())
+        let selection_may_change = self.item_presenters.iter().any(|presenter| {
+            if !presenter.is_native_view() { return false; }
+            let Some(collection) = self.view_models.instance(presenter.owner())
                 .and_then(|model| model.collection(presenter.property()))
-                .is_some_and(|collection| presenter.synced_revision() != Some(collection.revision()))
+            else { return false };
+            let Some(since) = presenter.synced_revision() else { return true };
+            match collection.changes_since(since) {
+                Some(changes) => changes.iter().any(|delta|
+                    matches!(&delta.change, UiCollectionChange::Remove { .. }
+                        | UiCollectionChange::Reset)
+                ),
+                None => true, // dropped journal history: reconcile selected IDs
+            }
         });
         let focused_name = self.focus.and_then(|index| self.doc.elements.get(index))
             .map(|element| element.name.clone());
@@ -290,7 +299,7 @@ impl UiRuntime {
         if self.template_structure_dirty {
             self.focus = focused_name.and_then(|name| self.doc.find(&name));
         }
-        if data_changed {
+        if selection_may_change {
             self.prune_collection_selection();
         }
         (errors, self.template_structure_dirty)
