@@ -1865,6 +1865,179 @@ mod tests {
     }
 
     #[test]
+    fn ackermann_inner_outer_angles_reverse_with_turn_direction() {
+        let steer = Steering::default();
+        let lf = Vec3::new(-0.9, 0.15, -1.15);
+        let rf = Vec3::new(0.9, 0.15, -1.15);
+        let right_l = steer.wheel_angle(-0.45, lf, -1.15, 1.15, -0.9, 0.9);
+        let right_r = steer.wheel_angle(-0.45, rf, -1.15, 1.15, -0.9, 0.9);
+        assert!(right_r.abs() > right_l.abs(), "inside wheel must turn more");
+        assert!(right_l < 0.0 && right_r < 0.0);
+        let left_l = steer.wheel_angle(0.45, lf, -1.15, 1.15, -0.9, 0.9);
+        let left_r = steer.wheel_angle(0.45, rf, -1.15, 1.15, -0.9, 0.9);
+        assert!(left_l.abs() > left_r.abs(), "left wheel is inside in left turn");
+        assert!(left_l > 0.0 && left_r > 0.0);
+        assert_eq!(steer.wheel_angle(0.0, lf, -1.15, 1.15, -0.9, 0.9), 0.0);
+    }
+
+    #[test]
+    fn steering_is_smoothed_returns_to_center_and_tapers_with_speed() {
+        let steer = Steering::default();
+        assert!(steer.max_angle(0.0) > steer.max_angle(18.0));
+        assert!(steer.max_angle(18.0) > steer.max_angle(60.0));
+        assert!(steer.max_angle(60.0) >= steer.min_angle_rad);
+        let dt = 1.0 / 60.0;
+        let mut current = 0.0;
+        let first = steer.filtered_input(current, 1.0, dt);
+        assert!(first > 0.0 && first < 1.0);
+        for _ in 0..60 {
+            current = steer.filtered_input(current, 1.0, dt);
+        }
+        assert!((current - 1.0).abs() < 1e-5);
+        for _ in 0..60 {
+            current = steer.filtered_input(current, 0.0, dt);
+        }
+        assert_eq!(current, 0.0, "return to center must converge to zero");
+        // No steering torque is written directly to the Rigidbody; an input
+        // changes only the tire basis in the solver.
+        let mut host = MockHost::new();
+        host.body.linear_velocity = Vec3::NEG_Z * 3.0;
+        let mut dyn_state = VehicleWheelDynamics::default();
+        let result = VehicleController::default().fixed_pre_step_with_dynamics(
+            &mut host,
+            1,
+            VehicleInput { throttle: 0.0, brake: 0.0, steer: 1.0 },
+            dt,
+            &mut dyn_state,
+        ).unwrap();
+        assert!(result.wheels[0].steer_angle < 0.0);
+        assert!(result.wheels[1].steer_angle < result.wheels[0].steer_angle);
+        assert!(result.wheels[0].tire_fy.abs() > 0.0);
+        assert_eq!(host.forbidden_centre_writes, 0);
+    }
+
+    #[test]
+    fn torque_curve_idle_peak_redline_and_gear_speed_dependence() {
+        let engine = Drivetrain::default();
+        let peak = engine.torque_at_rpm(engine.peak_torque_rpm);
+        assert!((peak - engine.peak_torque_nm).abs() < 1e-5);
+        assert!(engine.torque_at_rpm(engine.idle_rpm) < peak);
+        assert!(engine.torque_at_rpm(engine.redline_rpm - 10.0) < peak);
+        assert_eq!(engine.torque_at_rpm(engine.redline_rpm), 0.0);
+        assert_eq!(engine.torque_at_rpm(engine.redline_rpm + 1000.0), 0.0);
+        assert!(engine.ratio(TransmissionGear::Reverse) < 0.0);
+        assert_eq!(engine.ratio(TransmissionGear::Neutral), 0.0);
+        assert!(engine.ratio(TransmissionGear::Forward1)
+            > engine.ratio(TransmissionGear::Forward5));
+        // Mechanical redline speed = circumference * wheel revolutions/s.
+        let speed_at_redline = |gear: TransmissionGear, radius: f32| {
+            (engine.redline_rpm / engine.ratio(gear).abs())
+                * std::f32::consts::TAU * radius / 60.0
+        };
+        let first = speed_at_redline(TransmissionGear::Forward1, 0.3);
+        let fifth = speed_at_redline(TransmissionGear::Forward5, 0.3);
+        assert!(first > 5.0 && first < fifth);
+        assert!((speed_at_redline(TransmissionGear::Forward1, 0.6) - 2.0 * first).abs()
+            < 1e-4);
+    }
+
+    #[test]
+    fn automatic_upshift_downshift_hysteresis_and_clutch_disengagement() {
+        let engine = Drivetrain::default();
+        let configs = VehicleController::default().wheels;
+        let mut dyn_state = VehicleWheelDynamics {
+            gear: TransmissionGear::Forward1,
+            engine_rpm: 6000.0,
+            throttle_applied: 1.0,
+            angular_speeds: [52.0; WHEEL_COUNT],
+            initialized: [true; WHEEL_COUNT],
+            ..Default::default()
+        };
+        let first = engine.step(
+            &configs, &mut dyn_state,
+            VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 }, 12.0, 1.0 / 60.0,
+        );
+        assert_eq!(dyn_state.gear, TransmissionGear::Forward2);
+        assert!(dyn_state.shift_remaining > 0.0);
+        assert_eq!(first.wheel_torque, 0.0, "clutch must disengage during shift");
+        for _ in 0..6 {
+            let _ = engine.step(
+                &configs, &mut dyn_state,
+                VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 }, 12.0, 1.0 / 60.0,
+            );
+            assert_eq!(dyn_state.gear, TransmissionGear::Forward2,
+                "hysteresis must not change gears during shift timeout");
+        }
+        assert!(engine.upshift_rpm > engine.downshift_rpm);
+        let mut down = VehicleWheelDynamics {
+            gear: TransmissionGear::Forward3,
+            engine_rpm: 1000.0,
+            angular_speeds: [4.0; WHEEL_COUNT],
+            ..Default::default()
+        };
+        let _ = engine.step(&configs, &mut down, VehicleInput::default(), 1.0, 1.0 / 60.0);
+        assert_eq!(down.gear, TransmissionGear::Forward2);
+        assert!(down.shift_remaining > 0.0);
+    }
+
+    #[test]
+    fn reverse_neutral_and_direction_interlock() {
+        let engine = Drivetrain::default();
+        let configs = VehicleController::default().wheels;
+        let mut dyn_state = VehicleWheelDynamics::default();
+        let gas_back = VehicleInput { throttle: -1.0, brake: 0.0, steer: 0.0 };
+
+        let guarded = engine.step(&configs, &mut dyn_state, gas_back, 8.0, 1.0 / 60.0);
+        assert_eq!(dyn_state.gear, TransmissionGear::Forward1);
+        assert_eq!(guarded.wheel_torque, 0.0);
+        assert!(guarded.brake_override > 0.0);
+
+        let _ = engine.step(&configs, &mut dyn_state, gas_back, 0.0, 1.0 / 60.0);
+        assert_eq!(dyn_state.gear, TransmissionGear::Reverse);
+        let mut reverse_torque = 0.0;
+        for _ in 0..35 {
+            reverse_torque = engine.step(
+                &configs, &mut dyn_state, gas_back, 0.0, 1.0 / 60.0,
+            ).wheel_torque;
+        }
+        assert!(reverse_torque < 0.0, "reverse gear must deliver negative wheel torque");
+        dyn_state.selector = GearSelector::Neutral;
+        let neutral = engine.step(
+            &configs, &mut dyn_state,
+            VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 }, 0.0, 1.0 / 60.0,
+        );
+        assert_eq!(dyn_state.gear, TransmissionGear::Neutral);
+        assert_eq!(neutral.gear_ratio, 0.0);
+        assert_eq!(neutral.wheel_torque, 0.0, "neutral must never transmit motor torque");
+    }
+
+    #[test]
+    fn higher_gear_reduces_wheel_torque_at_same_engine_rpm() {
+        let engine = Drivetrain::default();
+        let configs = VehicleController::default().wheels;
+        let source = VehicleWheelDynamics {
+            engine_rpm: engine.peak_torque_rpm,
+            throttle_applied: 1.0,
+            angular_speeds: [30.0; WHEEL_COUNT],
+            shift_remaining: 0.0,
+            ..Default::default()
+        };
+        let mut first = VehicleWheelDynamics {
+            gear: TransmissionGear::Forward1,
+            ..source
+        };
+        let mut fifth = VehicleWheelDynamics {
+            gear: TransmissionGear::Forward5,
+            ..source
+        };
+        let input = VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 };
+        let low = engine.step(&configs, &mut first, input, 8.0, 1.0 / 120.0);
+        let high = engine.step(&configs, &mut fifth, input, 8.0, 1.0 / 120.0);
+        assert!(low.wheel_torque > high.wheel_torque);
+        assert!(high.wheel_torque > 0.0);
+    }
+
+    #[test]
     fn airborne_vehicle_receives_no_control_force() {
         let mut host = MockHost::new();
         host.ground = false;
