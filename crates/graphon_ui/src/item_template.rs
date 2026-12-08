@@ -6,7 +6,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use crate::{collection_extent, visible_items, UiVisibleRange};
+use crate::{collection_extent, visible_grid_indices, visible_items, UiVisibleRange};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -224,6 +224,7 @@ pub struct UiItemPresenter {
     library: Arc<UiItemTemplateLibrary>,
     last_columns: usize,
     last_width: f32,
+    last_scroll_x: f32,
     instances: HashMap<UiItemId, UiItemInstance>,
     /// Invisible retained subtrees available for immediate rebinding.
     recycled: Vec<UiItemInstance>,
@@ -255,6 +256,7 @@ impl UiItemPresenter {
             library,
             last_columns: 1,
             last_width: 0.0,
+            last_scroll_x: 0.0,
             instances: HashMap::new(),
             recycled: Vec::new(),
             next_pool_slot: 0,
@@ -507,17 +509,26 @@ impl UiItemPresenter {
         let layout_changed = columns != self.last_columns || rect.w != self.last_width;
         if self.revision == Some(collection.revision())
             && visible == self.visible_range && !layout_changed
+            && scroll[0] == self.last_scroll_x
         {
             return Ok(());
         }
-        let wanted: HashSet<_> = collection.items()[visible.indices()]
-            .iter().map(|item| item.id).collect();
+        let visible_indices: Vec<usize> = match &self.layout {
+            UiCollectionLayout::Grid(_) => visible_grid_indices(
+                collection.len(), columns, cell, spacing, padding,
+                scroll, [rect.w, rect.h], overscan,
+            ),
+            _ => visible.indices().collect(),
+        };
+        let wanted: HashSet<_> = visible_indices.iter()
+            .map(|&index| collection.items()[index].id).collect();
         let departed: Vec<_> = self.instances.keys()
             .filter(|id| !wanted.contains(id)).copied().collect();
         for id in departed {
             self.release_to_pool(runtime, id);
         }
-        for item in &collection.items()[visible.indices()] {
+        for &index in &visible_indices {
+            let item = &collection.items()[index];
             if self.instances.contains_key(&item.id) {
                 if self.instances.get(&item.id).is_some_and(|instance| instance.value != item.value) {
                     self.refresh_item(runtime, item.id, &item.value)?;
@@ -527,7 +538,7 @@ impl UiItemPresenter {
             }
         }
         let mut moved = false;
-        for index in visible.indices() {
+        for &index in &visible_indices {
             let id = collection.items()[index].id;
             let Some(instance) = self.instances.get(&id) else { continue; };
             let Some(element_index) = runtime.doc().find(&instance.root) else { continue; };
@@ -542,6 +553,7 @@ impl UiItemPresenter {
         self.visible_range = visible;
         self.last_columns = columns;
         self.last_width = rect.w;
+        self.last_scroll_x = scroll[0];
         self.revision = Some(collection.revision());
         Ok(())
     }
