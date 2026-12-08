@@ -9,6 +9,34 @@ const MAX_DELTAS: usize = 4096;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct UiItemId(pub u64);
 
+fn item_key_from_field(value: &UiVmValue, field: &str) -> Result<UiItemId, String> {
+    let mut node = value;
+    for segment in field.split('.') {
+        node = match node {
+            UiVmValue::Object(fields) => fields.get(segment)
+                .ok_or_else(|| format!("collection key_field '{field}' not found"))?,
+            _ => return Err(format!("collection key_field '{field}' requires object values")),
+        };
+    }
+    let id = match node {
+        UiVmValue::Int(id) if *id > 0 => *id as u64,
+        UiVmValue::String(value) if !value.is_empty() => {
+            if let Ok(id) = value.parse::<u64>() { id } else {
+                // Deterministic FNV-1a, independent of Rust's randomized HashMap seed.
+                let mut hash = 0xcbf29ce484222325_u64;
+                for byte in value.as_bytes() {
+                    hash ^= *byte as u64;
+                    hash = hash.wrapping_mul(0x100000001b3);
+                }
+                hash
+            }
+        }
+        _ => return Err(format!("collection key_field '{field}' must be an int or string")),
+    };
+    if id == 0 { return Err("collection item keys cannot be zero".into()); }
+    Ok(UiItemId(id))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiCollectionItem {
     pub id: UiItemId,
@@ -46,6 +74,7 @@ pub struct UiObservableCollection {
     revision: u64,
     journal: VecDeque<UiCollectionDelta>,
     next_id: u64,
+    key_field: Option<String>,
 }
 
 impl UiObservableCollection {
@@ -53,16 +82,43 @@ impl UiObservableCollection {
         Self::validate_items(&items)?;
         let next_id = items.iter().map(|item| item.id.0).max().unwrap_or(0)
             .checked_add(1).ok_or("collection item id exhausted")?;
-        Ok(Self { items, revision: 0, journal: VecDeque::new(), next_id })
+        Ok(Self { items, revision: 0, journal: VecDeque::new(), next_id, key_field: None })
     }
 
-    /// Replace the source list while keeping revisions monotonic for subscribers.
+    /// Configure an explicit stable key used when a plain List value is
+    /// replaced. Explicit Insert/Update commands still carry authoritative ids.
+    pub fn set_key_field(&mut self, field: &str) -> Result<bool, String> {
+        if field.trim().is_empty() {
+            self.key_field = None;
+            return Ok(false);
+        }
+        if self.key_field.as_deref() == Some(field) {
+            return Ok(false);
+        }
+        let items: Vec<_> = self.items.iter().map(|item| {
+            Ok(UiCollectionItem {
+                id: item_key_from_field(&item.value, field)?,
+                value: item.value.clone(),
+            })
+        }).collect::<Result<_, String>>()?;
+        Self::validate_items(&items)?;
+        let changed = self.apply(UiCollectionCommand::Reset { items })?.is_some();
+        self.key_field = Some(field.to_owned());
+        Ok(changed)
+    }
+
+    /// Replace plain List data while preserving stable keys declared by
+    /// key_field; without one allocate fresh ids for a source replacement.
     pub fn reset_values(&mut self, values: Vec<UiVmValue>) -> Result<Option<UiCollectionDelta>, String> {
         let start = self.next_id;
         let mut items = Vec::with_capacity(values.len());
         for (index, value) in values.into_iter().enumerate() {
-            let id = start.checked_add(index as u64).ok_or("collection item id exhausted")?;
-            items.push(UiCollectionItem { id: UiItemId(id), value });
+            let id = if let Some(field) = &self.key_field {
+                item_key_from_field(&value, field)?
+            } else {
+                UiItemId(start.checked_add(index as u64).ok_or("collection item id exhausted")?)
+            };
+            items.push(UiCollectionItem { id, value });
         }
         self.apply(UiCollectionCommand::Reset { items })
     }
@@ -283,6 +339,24 @@ mod tests {
                 ("count".into(), UiVmValue::Int(count)),
             ])),
         }
+    }
+
+    #[test]
+    fn key_field_survives_bulk_reorder_and_rejects_duplicate_values() {
+        let mut collection = UiObservableCollection::new(Vec::new()).unwrap();
+        collection.set_key_field("id").unwrap();
+        let data = |id: i64| UiVmValue::Object(BTreeMap::from([
+            ("id".to_string(), UiVmValue::Int(id)),
+            ("name".to_string(), UiVmValue::String(format!("Item {id}"))),
+        ]));
+        collection.reset_values(vec![data(44), data(18)]).unwrap();
+        assert_eq!(collection.items().iter().map(|item| item.id.0).collect::<Vec<_>>(), vec![44, 18]);
+        collection.reset_values(vec![data(18), data(44)]).unwrap();
+        assert_eq!(collection.items().iter().map(|item| item.id.0).collect::<Vec<_>>(), vec![18, 44]);
+        let version = collection.revision();
+        assert!(collection.reset_values(vec![data(18), data(18)]).is_err());
+        assert_eq!(collection.revision(), version);
+        assert_eq!(collection.items()[1].id.0, 44);
     }
 
     #[test]
