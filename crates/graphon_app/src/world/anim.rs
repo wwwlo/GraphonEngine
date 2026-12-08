@@ -1935,4 +1935,48 @@ mod tests {
         assert_eq!(weights, vec![0.8, 0.6]);
     }
 
+    #[test]
+    fn skeleton_rig_undo_redo_is_keyed_by_entity_identity() {
+        let (mut world, instance) = mannequin_world();
+        let entity_id = world.instances[instance].id;
+        let before = crate::skeleton_editor::RigSnapshot::from_world(&world, entity_id).unwrap();
+        world.animators[0].controller.rig_limits.push(
+            graphon_render::pose_mod::JointAngleLimit {
+                joint: 1,
+                min_deg: Vec3::splat(-10.0),
+                max_deg: Vec3::splat(10.0),
+                enabled: true,
+            }
+        );
+        let after = crate::skeleton_editor::RigSnapshot::from_world(&world, entity_id).unwrap();
+        let mut session = crate::editor::test_session();
+        session.push_anim_rig(entity_id, 1, before, after);
+        session.undo(&mut world);
+        assert!(world.animators[0].controller.rig_limits.is_empty());
+        session.redo(&mut world);
+        assert_eq!(world.animators[0].controller.rig_limits.len(), 1);
+    }
+
+    #[test]
+    fn pose_preview_changes_extracted_local_pose_without_altering_clip() {
+        let (mut world, instance) = mannequin_world();
+        let initial_count = world.meshes.skin_of(world.instances[instance].instance.mesh)
+            .unwrap().clips[0].channels.len();
+        world.animators[0].controller.pose_preview = Some((
+            1,
+            graphon_render::anim::LocalTransform {
+                t: Vec3::new(1.0, 0.5, 0.0),
+                ..Default::default()
+            },
+        ));
+        let preview = world.anim_local_pose(instance).unwrap();
+        assert!(preview[1].t.abs_diff_eq(Vec3::new(1.0, 0.5, 0.0), 1e-5));
+        assert_eq!(
+            world.meshes.skin_of(world.instances[instance].instance.mesh)
+                .unwrap().clips[0].channels.len(),
+            initial_count,
+            "preview must not create clip keys",
+        );
+    }
+
 }
