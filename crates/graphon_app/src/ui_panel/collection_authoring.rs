@@ -510,6 +510,7 @@ fn template_canvas(
     let rects = element_rects(template, view);
     let mut chosen = None;
     let mut movement: Option<(String, egui::Vec2, bool)> = None;
+    let mut finished_drag = None;
     for (index, rect) in rects.iter().enumerate() {
         let element = &template.elements[index];
         if !element.visible { continue; }
@@ -566,9 +567,7 @@ fn template_canvas(
         }
         if drag_stopped {
             state.drag_name = None;
-            if let Some(baseline) = state.drag_baseline.take() {
-                state.record_edit(baseline);
-            }
+            finished_drag = state.drag_baseline.take();
         }
         if body.hovered() || body.dragged() || resizing
             || resize.as_ref().is_some_and(|response| response.hovered())
@@ -576,6 +575,7 @@ fn template_canvas(
             break;
         }
     }
+    if let Some(before) = finished_drag { state.record_edit(before); }
     if let Some(chosen) = chosen { state.selected = chosen; }
     if let Some((name, delta, resize)) = movement {
         if let Some(element) = state.template.as_mut().and_then(|template|
@@ -638,8 +638,10 @@ fn binding_label(template: &UiItemTemplate, element: &UiElement, sample: Option<
 }
 
 fn selected_fields(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
-    let Some(template) = state.template.as_ref() else { return; };
-    let Some(index) = template.elements.iter().position(|el| el.name == state.selected) else { return; };
+    let Some(index) = state.template.as_ref()
+        .and_then(|template| template.elements.iter()
+            .position(|element| element.name == state.selected))
+    else { return; };
     let original_name = state.selected.clone();
     let mut rename = original_name.clone();
     ui.horizontal(|ui| {
@@ -655,8 +657,9 @@ fn selected_fields(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
         }
     });
     let mut delete = false;
-    let current_parent = template.elements[index].parent.clone();
-    let parents: Vec<_> = template.elements.iter().map(|element| element.name.clone()).collect();
+    let current_parent = state.template.as_ref().unwrap().elements[index].parent.clone();
+    let parents: Vec<_> = state.template.as_ref().unwrap().elements.iter()
+        .map(|element| element.name.clone()).collect();
     let mut next_parent: Option<String> = None;
     ui.horizontal(|ui| {
         ui.label("Родитель");
