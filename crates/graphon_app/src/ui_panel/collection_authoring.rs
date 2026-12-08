@@ -803,9 +803,10 @@ fn binding_editor(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
     let mut updated = false;
     if let Some(template) = state.template.as_mut() {
         for (index, binding) in template.bindings.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 egui::ComboBox::from_id_salt(("guit_binding", index))
-                    .selected_text(&binding.path).width(160.0)
+                    .selected_text(binding.path.rsplit('.').next().unwrap_or(&binding.path))
+                    .width(130.0)
                     .show_ui(ui, |ui| {
                         for path in &targets {
                             updated |= ui.selectable_value(&mut binding.path,
@@ -813,7 +814,7 @@ fn binding_editor(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
                         }
                     });
                 updated |= ui.add(egui::TextEdit::singleline(&mut binding.source)
-                    .desired_width(125.0)).changed();
+                    .desired_width(115.0)).changed();
                 ui.menu_button("⋯", |ui| {
                     for source in &sources {
                         if ui.button(source).clicked() {
@@ -943,12 +944,13 @@ pub(super) fn show(ctx: &egui::Context, state: &mut CollectionAuthoringState) {
         .default_size([850.0, 670.0])
         .resizable(true)
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Шаблон");
-                ui.strong(&state.path);
+                ui.label(state.path.rsplit('/').next().unwrap_or(&state.path))
+                    .on_hover_text(&state.path);
                 if state.dirty() { ui.weak("● не сохранено"); }
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(!state.undo.is_empty(), egui::Button::new("↶ Отменить")).clicked() {
                     state.undo();
                 }
