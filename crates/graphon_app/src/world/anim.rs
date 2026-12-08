@@ -30,6 +30,58 @@ pub(crate) fn same_layout(
 }
 
 impl World {
+    /// Запечь все клипы одного скин-меша под скелет другого.
+    /// Автоподбор поддерживает распространённые humanoid-имена,
+    /// а overrides содержит пары (source_bone, target_bone).
+    /// Возвращаются индексы добавленных клипов. Исходный ассет не
+    /// модифицируется, а ошибки проверяются до записи (atomic batch).
+    pub fn retarget_clips_to_instance(
+        &mut self,
+        source_mesh: MeshId,
+        target_instance: usize,
+        overrides: &[(String, String)],
+    ) -> Result<Vec<usize>, String> {
+        let target_mesh = self.instances.get(target_instance)
+            .ok_or("целевой объект не найден")?.instance.mesh;
+        if source_mesh == target_mesh {
+            return Err("нужны два разных меша; клипы уже принадлежат этому скелету".into());
+        }
+        let source_skin = self.meshes.skin_of(source_mesh)
+            .ok_or("у исходного меша нет скелета")?;
+        let source_skeleton = source_skin.skeleton.clone();
+        let source_clips = source_skin.clips.clone();
+        if source_clips.is_empty() {
+            return Err("у исходного меша нет клипов".into());
+        }
+        let target_skin = self.meshes.skin_of(target_mesh)
+            .ok_or("у целевого меша нет скелета")?;
+        let target_skeleton = target_skin.skeleton.clone();
+        let source_name = self.meshes.name_of(source_mesh).to_owned();
+        let map = graphon_render::anim::RetargetMap::with_overrides(
+            &source_skeleton, &target_skeleton, overrides
+        )?;
+        let mut existing: std::collections::HashSet<String> = target_skin.clips.iter()
+            .map(|c| c.name.to_lowercase()).collect();
+        let mut staged = Vec::new();
+        for clip in source_clips.iter() {
+            let name = format!("{} [RT {}]", clip.name, source_skeleton.name);
+            if existing.contains(&name.to_lowercase()) { continue; }
+            let mut out = map.retarget_clip(&source_skeleton, &target_skeleton, clip)
+                .map_err(|e| format!("{} ({source_name}): {e}", clip.name))?;
+            out.name = name;
+            existing.insert(out.name.to_lowercase());
+            staged.push(out);
+        }
+        let mut indices = Vec::with_capacity(staged.len());
+        let library = std::sync::Arc::make_mut(&mut self.meshes);
+        for clip in staged {
+            indices.push(library.skin_push_clip(target_mesh, clip, Vec::new())
+                .ok_or("потерян скин целевого меша")?);
+        }
+        self.touch();
+        Ok(indices)
+    }
+
     /// Плейбек-переключатели из env (этап 13d; вызывается только из new()).
     /// GRAPHON_ANIM=0 — весь скин в бинд-позу; GRAPHON_ANIM_CLIP=Имя —
     /// играть названный клип вместо первого (фототесты, A/B).
