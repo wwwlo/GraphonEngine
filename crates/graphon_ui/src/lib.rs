@@ -19,6 +19,7 @@
 //! median-триселект в шейдере и CPU-растре.
 
 mod atlas;
+mod binding;
 mod batch;
 mod layout;
 mod model;
@@ -29,6 +30,7 @@ mod style;
 mod style_runtime;
 mod text;
 mod validation;
+mod view_model;
 
 pub use atlas::{Atlas, AtlasDelta, AtlasKey};
 pub use batch::{RenderBatch, RenderFrame, UiVertex};
@@ -44,3 +46,9 @@ pub use validation::{UiIssue, UiIssueSeverity};
 
 #[cfg(test)]
 mod tests;
+
+pub use binding::{UiBindingMode, UiBindingSpec, UiBindingTrigger, UiBindingWrite};
+pub use view_model::{
+    UiDataContext, UiViewModelInstance, UiViewModelRegistry, UiViewModelSchema, UiVmChange,
+    UiVmProperty, UiVmPropertyId, UiVmSubscription, UiVmType, UiVmValue,
+};
