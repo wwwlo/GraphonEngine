@@ -183,6 +183,25 @@ pub fn world_length(spline: &SceneSpline, world: Mat4) -> f32 {
     ArcLengthTable::build(spline, world).total_length()
 }
 
+/// Дешёвая позиция по геометрическому параметру 0..1 без построения
+/// arc-length table. Предназначена для viewport tessellation/picking, где
+/// distance/frame не нужны и таблица на каждый визуальный сэмпл дала бы O(N²).
+pub fn world_position_normalized(
+    spline: &SceneSpline,
+    world: Mat4,
+    normalized: f32,
+) -> Option<Vec3> {
+    let segments = segment_count(spline);
+    if segments == 0 {
+        return spline
+            .points
+            .first()
+            .map(|point| world.transform_point3(Vec3::from_array(point.position)));
+    }
+    let (segment, t) = segment_param(spline, normalized);
+    Some(world.transform_point3(eval_local_segment(spline, segment, t).0))
+}
+
 /// Сэмпл по нормализованному параметру. Для closed 0 и 1 — одна точка.
 pub fn sample_world_normalized(
     spline: &SceneSpline,
@@ -474,6 +493,27 @@ mod tests {
         let s = sample_world_distance(&spline, world, 1.0).unwrap();
         assert!((s.position.x - 1.0).abs() < 1e-4);
         assert!(s.tangent.dot(Vec3::X) > 0.999);
+    }
+
+    #[test]
+    fn cheap_position_matches_full_normalized_sample() {
+        let spline = SceneSpline {
+            interpolation: SplineInterpolation::CatmullRom,
+            points: vec![
+                point3(0.0, 0.0, 0.0),
+                point3(1.0, 2.0, 0.0),
+                point3(3.0, 1.0, 0.0),
+                point3(5.0, 0.0, 0.0),
+            ],
+            ..Default::default()
+        };
+        let world =
+            Mat4::from_scale_rotation_translation(Vec3::new(2.0, 1.0, 0.5), Quat::from_rotation_y(0.4), Vec3::new(3.0, 1.0, -2.0));
+        for u in [0.0, 0.13, 0.5, 0.91, 1.0] {
+            let cheap = world_position_normalized(&spline, world, u).unwrap();
+            let full = sample_world_normalized(&spline, world, u).unwrap().position;
+            assert!(cheap.abs_diff_eq(full, 1e-5), "u={u}: {cheap:?} != {full:?}");
+        }
     }
 
     #[test]
