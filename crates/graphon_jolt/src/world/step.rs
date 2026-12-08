@@ -327,6 +327,36 @@ impl PhysicsSystem {
         true
     }
 
+    /// Change the *physical* COM and per-axis inertia without changing the
+    /// collider's world transform. Applied only to live dynamic bodies.
+    /// This is a persistent mass-property edit, not a corrective torque.
+    pub fn set_mass_distribution(
+        &mut self, id: BodyId, local_com: Vec3, inertia_scale: Vec3,
+    ) -> bool {
+        if !local_com.is_finite() || !inertia_scale.is_finite()
+            || inertia_scale.min_element() < 0.05
+            || inertia_scale.max_element() > 20.0
+        {
+            return false;
+        }
+        let Some(b) = self.body_mut(id) else { return false; };
+        if b.motion_type != MotionType::Dynamic {
+            return false;
+        }
+        let previous_center = b.center_of_mass_world();
+        let base_inverse_inertia = b.local_inverse_inertia * b.inertia_scale;
+        b.center_of_mass_offset = local_com;
+        b.inertia_scale = inertia_scale;
+        b.local_inverse_inertia = base_inverse_inertia / inertia_scale;
+        // Preserve world-space velocity at the original chassis origin when
+        // moving the mass centre of a spinning body.
+        let movement = b.center_of_mass_world() - previous_center;
+        b.linear_velocity += b.angular_velocity.cross(movement);
+        b.update_derived(Vec3::ZERO);
+        self.wake_island_of(id);
+        true
+    }
+
     /// Приложить силу к динамическому телу на текущий шаг (накопительно).
     /// Канальная семантика: интегратор тратит силу и обнуляет — вызывать
     /// каждый шаг, как ввод управления. false — тела нет/не dynamic.
@@ -1193,8 +1223,7 @@ impl PhysicsSystem {
                 if !meshes.is_empty() && crate::ccd::needs_ccd(body, dt) {
                     crate::ccd::integrate_with_mesh_clamp(body, dt, &self.tree, &meshes);
                 } else {
-                    body.position += body.linear_velocity * dt;
-                    body.rotation = integrate_rotation(body.rotation, body.angular_velocity, dt);
+                    body.integrate_pose(dt);
                 }
             }
         }
@@ -1647,8 +1676,7 @@ impl PhysicsSystem {
                             continue;
                         }
                         if b.motion_type == MotionType::Dynamic && !b.sleeping {
-                            b.position += b.linear_velocity * dt;
-                            b.rotation = integrate_rotation(b.rotation, b.angular_velocity, dt);
+                            b.integrate_pose(dt);
                         }
                     }
                     let joint_refs: Vec<&JointData> = work.joints.iter().collect();
