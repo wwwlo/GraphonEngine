@@ -21,6 +21,7 @@ pub(super) struct StyleEditorState {
     undo: Vec<String>,
     redo: Vec<String>,
     pub error: Option<String>,
+    notice: Option<String>,
     tab: usize,
     query: String,
     component: String,
@@ -45,6 +46,7 @@ impl Default for StyleEditorState {
             undo: Vec::new(),
             redo: Vec::new(),
             error: None,
+            notice: None,
             tab: 0,
             query: String::new(),
             component: "button".into(),
@@ -144,7 +146,8 @@ impl StyleEditorState {
         let path = asset_path(&self.path)?;
         let serialized = self.snapshot();
         // Validate ALL token aliases and theme token types before writing.
-        UiStyleSheet::from_yaml(&serialized)?;
+        UiStyleSheet::from_yaml(&serialized)?
+            .validate_all_rules().map_err(|e| e.join("; "))?;
         // Refuse to overwrite a newer external file without explicit reload.
         if self.stamp.is_some_and(|old| std::fs::metadata(&path)
             .and_then(|m| m.modified()).is_ok_and(|new| new > old)) {
@@ -179,7 +182,10 @@ impl StyleEditorState {
     pub fn selected_sheet(&self) -> Option<&UiStyleSheet> { self.sheet.as_ref() }
 }
 
-pub(super) fn show(ui: &mut egui::Ui, state: &mut StyleEditorState) {
+pub(super) fn show(
+    ui: &mut egui::Ui, state: &mut StyleEditorState,
+    mut runtime: Option<&mut graphon_ui::UiRuntime>,
+) -> bool {
     state.ensure_loaded();
     state.check_external();
     ui.horizontal(|ui| {
@@ -230,6 +236,9 @@ pub(super) fn show(ui: &mut egui::Ui, state: &mut StyleEditorState) {
     if let Some(err) = &state.error {
         ui.colored_label(ui.visuals().warn_fg_color, err);
     }
+    if let Some(message) = &state.notice {
+        ui.weak(message);
+    }
     ui.horizontal_wrapped(|ui| {
         for (i, title) in ["Tokens", "Classes", "Components", "Themes"].iter().enumerate() {
             ui.selectable_value(&mut state.tab, i, *title);
@@ -255,6 +264,59 @@ pub(super) fn show(ui: &mut egui::Ui, state: &mut StyleEditorState) {
         }
     }
     state.record(before);
+    let mut gui_changed = false;
+    ui.collapsing("Migration: ui_theme.yaml → .gstyle", |ui| {
+        ui.weak("Opt-in: original .gui RGBA values remain intact as fallbacks.");
+        if ui.small_button("Import legacy swatches as tokens").clicked() {
+            match read_legacy_palette() {
+                Ok(colors) => {
+                    let before = state.snapshot();
+                    if let Some(sheet) = state.sheet.as_mut() {
+                        let report = sheet.import_legacy_palette(&colors);
+                        state.notice = Some(format!(
+                            "Imported {} tokens, reused {}, conflicts {}, rejected {}",
+                            report.created, report.reused, report.conflicts, report.rejected,
+                        ));
+                    }
+                    state.record(before);
+                }
+                Err(error) => state.error = Some(error),
+            }
+        }
+        if let Some(rt) = runtime.as_deref_mut() {
+            if ui.small_button("Bind matching colors in current .gui").clicked() {
+                match read_legacy_palette() {
+                    Ok(colors) => {
+                        let before = state.snapshot();
+                        if let Some(sheet) = state.sheet.as_mut() {
+                            let report = sheet.import_legacy_palette(&colors);
+                            let count = graphon_ui::link_legacy_ui_colors(
+                                rt.doc_mut(), &state.path, &colors, &report.mapping,
+                            );
+                            if count > 0 {
+                                rt.invalidate();
+                                gui_changed = true;
+                            }
+                            state.notice = Some(format!(
+                                "Linked {count} style properties; {} tokens added",
+                                report.created,
+                            ));
+                        }
+                        state.record(before);
+                    }
+                    Err(error) => state.error = Some(error),
+                }
+            }
+        }
+    });
+    gui_changed
+}
+
+fn read_legacy_palette() -> Result<BTreeMap<String, [f32; 4]>, String> {
+    let path = theme_file();
+    let src = std::fs::read_to_string(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    serde_yaml_ng::from_str(&src).map_err(|e| format!("legacy UI theme: {e}"))
 }
 
 fn kind_default(kind: UiTokenType) -> UiValue {
