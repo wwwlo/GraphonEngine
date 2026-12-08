@@ -1477,6 +1477,9 @@ fn show_core(
     // The .guit editor saves an independent asset, never an .gui Undo
     // snapshot. Rebuild the world only after an explicit template save.
     collection_authoring::show(ui.ctx(), &mut session.ui_panel.collection_authoring);
+    if session.ui_panel.collection_authoring.take_sample_dirty() && session.ui_panel.preview {
+        session.ui_panel.refresh_preview_runtime();
+    }
     if let Some(path) = session.ui_panel.collection_authoring.take_saved() {
         session.ui_panel.issues_dirty = true;
         world.rebuild_ui();
