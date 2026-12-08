@@ -681,6 +681,7 @@ impl World {
             scene_version: scene_serial,
             instances,
             animators: Vec::new(),
+            animator_undo_cache: HashMap::new(),
             anim_events: Vec::new(),
             anim_curves: Vec::new(),
             sync_groups: SyncGroups::default(),
