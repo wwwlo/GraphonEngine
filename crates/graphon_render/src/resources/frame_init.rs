@@ -633,8 +633,10 @@ impl FrameResources {
         // GPU-буферы мешей создаются ЛЕНИВО из библиотеки снапшота
         // (ensure_meshes) — к первому кадру процедурные и файловые залиты
         // одинаково.
-        let meshes: HashMap<MeshId, GpuMesh> = HashMap::new();
+        let meshes: HashMap<MeshId, std::sync::Arc<GpuMesh>> = HashMap::new();
         let mesh_gens: HashMap<MeshId, u64> = HashMap::new();
+        let mesh_geometry_fingerprints: HashMap<MeshId, u64> = HashMap::new();
+        let gpu_intern_candidates: HashMap<u64, Vec<MeshId>> = HashMap::new();
 
         // Распаковка пучков: литерал ниже остаётся единой картой полей
         // FrameResources.
@@ -1472,6 +1474,8 @@ impl FrameResources {
             point_shadow_atlas_view,
             meshes,
             mesh_gens,
+            mesh_geometry_fingerprints,
+            gpu_intern_candidates,
             linear_sampler,
             comparison_sampler,
             sg_user_white: None,

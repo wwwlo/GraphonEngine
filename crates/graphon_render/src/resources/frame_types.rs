@@ -1158,7 +1158,14 @@ pub struct FrameResources {
     /// Сетка фрокселей (x, y, slices).
     pub fog_grid: (u32, u32, u32),
 
-    pub meshes: HashMap<MeshId, GpuMesh>,
+    /// One Arc per *distinct GPU geometry*. Many MeshIds and many scene
+    /// instances may refer to exactly the same vertex/index/skin buffers.
+    pub meshes: HashMap<MeshId, std::sync::Arc<GpuMesh>>,
+    /// Cached byte fingerprints (only recomputed on mesh-generation change).
+    pub(crate) mesh_geometry_fingerprints: HashMap<MeshId, u64>,
+    /// Fingerprint -> candidate MeshIds; exact CPU comparison prevents hash
+    /// collisions from reusing unrelated GPU buffers.
+    pub(crate) gpu_intern_candidates: HashMap<u64, Vec<MeshId>>,
     /// Поколения мешей, залитые в GPU (этап 15c): несовпадение с
     /// библиотекой — буферы пересоздаются (реимпорт меша на месте).
     pub(crate) mesh_gens: HashMap<MeshId, u64>,

@@ -4946,37 +4946,106 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
         })
     }
 
-    /// (файловые) меши заливаются при первом появлении, дальше — кэш по id.
-    /// Реимпорт (этап 15c): выросло поколение меша — буферы пересоздаются.
+    /// Upload each distinct geometric payload only once. An instance still
+    /// references its original MeshId, so transforms, material overrides,
+    /// ray tracing, sections and collision metadata remain independent.
+    ///
+    /// An asset reimport/paint changes generation and triggers a new content
+    /// lookup: the edited mesh gets new buffers, while unchanged linked
+    /// instances continue using their original shared allocation.
     pub fn ensure_meshes(&mut self, device: &Device, library: &MeshLibrary) {
-        for i in 0..library.len() {
+        // Scene switches can reduce the mesh library. Reclaim old GPU
+        // handles and fingerprints instead of retaining the high-water mark
+        // of every scene opened by the editor.
+        let live_count = library.len();
+        if self.mesh_gens.len() > live_count {
+            self.meshes.retain(|id, _| (id.0 as usize) < live_count);
+            self.mesh_gens.retain(|id, _| (id.0 as usize) < live_count);
+            self.mesh_geometry_fingerprints
+                .retain(|id, _| (id.0 as usize) < live_count);
+            self.gpu_intern_candidates.retain(|_, ids| {
+                ids.retain(|id| (id.0 as usize) < live_count);
+                !ids.is_empty()
+            });
+        }
+        for i in 0..live_count {
             let id = MeshId(i as u32);
             let asset = library.asset(id);
-            let uploaded = self.mesh_gens.get(&id).copied();
-            if uploaded == Some(asset.generation) {
+            if self.mesh_gens.get(&id).copied() == Some(asset.generation) {
                 continue;
             }
-            let gpu = match &asset.skin {
-                // Скин-меш (этап 13c): + вторая vertex-запись JOINTS/WEIGHTS.
-                // Уровни у скинов не собираются (49b) — только LOD0.
-                Some(skin) => {
-                    asset
-                        .cpu
-                        .build_skinned(skin, device, &format!("mesh {}", asset.name))
+
+            // A stable content hash is only computed when a mesh generation
+            // changes, never for every grass/tree instance or every frame.
+            let fingerprint = asset.gpu_geometry_fingerprint();
+            let shared = self
+                .gpu_intern_candidates
+                .get(&fingerprint)
+                .and_then(|candidates| {
+                    candidates.iter().copied().find_map(|other| {
+                        if other == id
+                            || self.mesh_gens.get(&other).copied()
+                                != library.try_asset(other).map(|a| a.generation)
+                        {
+                            return None;
+                        }
+                        let other_asset = library.try_asset(other)?;
+                        if !asset.same_gpu_geometry(other_asset) {
+                            return None; // defend against content-hash collisions
+                        }
+                        self.meshes.get(&other).cloned()
+                    })
+                });
+
+            let (gpu, reused) = match shared {
+                Some(gpu) => (gpu, true),
+                None => {
+                    let built = match &asset.skin {
+                        // Skin buffers include JOINTS/WEIGHTS; skeleton/clip
+                        // state remains per-entity, not shared through this.
+                        Some(skin) => {
+                            asset
+                                .cpu
+                                .build_skinned(skin, device, &format!("mesh {}", asset.name))
+                        }
+                        None if asset.lods.is_empty() => {
+                            asset.cpu.build(device, &format!("mesh {}", asset.name))
+                        }
+                        None => CpuMesh::build_with_lods(
+                            &asset.cpu,
+                            &asset.lods,
+                            device,
+                            &format!("mesh {}", asset.name),
+                        ),
+                    };
+                    (std::sync::Arc::new(built), false)
                 }
-                None if asset.lods.is_empty() => {
-                    asset.cpu.build(device, &format!("mesh {}", asset.name))
-                }
-                // Многоуровневый (49d): уровни конкатенируются с ребейзом.
-                None => CpuMesh::build_with_lods(
-                    &asset.cpu,
-                    &asset.lods,
-                    device,
-                    &format!("mesh {}", asset.name),
-                ),
             };
+            // Remove the previous lookup entry when this MeshId changes
+            // content, or a hot-reload could match a stale old candidate.
+            if let Some(old) = self.mesh_geometry_fingerprints.insert(id, fingerprint) {
+                let empty = if let Some(candidates) = self.gpu_intern_candidates.get_mut(&old) {
+                    candidates.retain(|candidate| *candidate != id);
+                    candidates.is_empty()
+                } else {
+                    false
+                };
+                if empty {
+                    self.gpu_intern_candidates.remove(&old);
+                }
+            }
+            self.gpu_intern_candidates
+                .entry(fingerprint)
+                .or_default()
+                .push(id);
             self.meshes.insert(id, gpu);
             self.mesh_gens.insert(id, asset.generation);
+            if reused {
+                log::debug!(
+                    "mesh {} shares GPU geometry with an existing mesh",
+                    asset.name
+                );
+            }
         }
     }
 
@@ -4989,7 +5058,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
     /// инстанс с cast_shadows может ссылаться на меш вне плана (тени
     /// зеркала, Э4, идут по инстансам, а не по draw-листам).
     pub fn mesh_opt(&self, id: MeshId) -> Option<&GpuMesh> {
-        self.meshes.get(&id)
+        self.meshes.get(&id).map(std::sync::Arc::as_ref)
     }
 
     /// Состояние тесселяции меша; None — меш не теселируется в этом кадре.
