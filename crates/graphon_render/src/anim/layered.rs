@@ -86,8 +86,8 @@ pub struct LayeredAnimator {
     /// scene animation key; cleared when Play starts.
     pub pose_preview: Option<(u16, LocalTransform)>,
     /// Состояния модификаторов, параллельно `modifiers` (сглаживание —
-    /// [`crate::pose_mod::PoseState`]). RefCell — evaluate остаётся `&self`
-    /// (extract — чистый снапшот); аниматор живёт в мире на главном потоке.
+    /// [`crate::pose_mod::PoseState`]). Mutex делает отдельные аниматоры
+    /// доступными scoped pose-workers из `extract(&self)`.
     pub(crate) mod_states: std::sync::Mutex<Vec<crate::pose_mod::PoseState>>,
     /// Шаг кадра из последнего `update` (модификаторам нужен dt в evaluate).
     pub(crate) last_dt: f32,
@@ -108,8 +108,8 @@ pub struct LayeredAnimator {
     /// каждый кадр из фактического перемещения.
     pub auto_speed: f32,
     /// Слитые морф-веса последнего [`LayeredAnimator::evaluate`] (51d):
-    /// Обернут в RefCell — evaluate остаётся `&self` (extract — чистый
-    /// снапшот), как mod_states. Мир кладёт их в `Vec<f32>` инстанса.
+    /// Mutex: evaluate остаётся `&self` и безопасен для pose-workers.
+    /// Мир кладёт их в `Vec<f32>` инстанса.
     pub(crate) morph_frame: std::sync::Mutex<Vec<f32>>,
     /// Кэш поз слоёв между evaluate (51e): по инерциализационным слоям —
     /// предыдущая поза (снимок «откуда» переключения). Растёт лениво.
@@ -1000,6 +1000,8 @@ impl LayeredAnimator {
     ) -> Vec<LocalTransform> {
         let interval = lod.interval();
         if interval == 1 {
+            // A near character must never reuse an old distant pose later.
+            self.lod_cache.lock().unwrap().pose.clear();
             return self.local_pose(clips, spaces, skeleton);
         }
         {
