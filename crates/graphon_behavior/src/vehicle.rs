@@ -507,11 +507,7 @@ impl Drivetrain {
         if direction_blocked {
             // Do not instantaneously slam the drivetrain into R at speed:
             // negative throttle requests braking until a near-stop.
-            brake_override = if desired == TransmissionGear::Reverse {
-                (-input.throttle).max(0.0)
-            } else {
-                input.throttle.max(0.0)
-            };
+            brake_override = input.throttle.abs();
         } else {
             match desired {
                 TransmissionGear::Neutral | TransmissionGear::Reverse
@@ -534,6 +530,9 @@ impl Drivetrain {
         }
 
         let throttle_target = match dynamics.gear {
+            TransmissionGear::Reverse if dynamics.selector == GearSelector::Reverse => {
+                input.throttle.abs()
+            }
             TransmissionGear::Reverse => (-input.throttle).max(0.0),
             TransmissionGear::Neutral => input.throttle.abs(),
             _ => input.throttle.max(0.0),
