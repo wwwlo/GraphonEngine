@@ -451,10 +451,13 @@ elements:
 
     rt.view_models_mut().clear(7);
     rt.view_models_mut().register(7, schema()).unwrap();
+    rt.view_models_mut()
+        .set(7, "caption", UiVmValue::String("replacement".into()))
+        .unwrap();
     assert!(rt.sync_view_model_bindings().is_empty());
     assert_eq!(
         rt.get_property("title.text.value"),
-        Ok(UiValue::Str("default".into()))
+        Ok(UiValue::Str("replacement".into()))
     );
 }
 
