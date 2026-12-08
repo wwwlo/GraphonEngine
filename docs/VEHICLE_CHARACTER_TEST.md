@@ -66,6 +66,58 @@ Wheel solver не обращается к `World` или внутренним т
 ABS/TCS более высокого уровня и настройка параметров из инспектора относятся
 к следующим этапам.
 
+## Этап 3 — четыре независимых колеса
+
+`vehicle-controller` хранит в `vehicle_test_drive.geb` отдельные настройки
+четырёх колёс: `wheel_lf.*`, `wheel_rf.*`, `wheel_lr.*`, `wheel_rr.*`.
+Каждое имеет `local_position` (в метрах относительно физического базиса
+кузова, без mesh scale), `radius`, `suspension_rest_length`,
+`max_compression`, `max_droop`, `spring_rate`, `damper_rate`,
+`steer`, `driven` и `brake`. Их можно менять отдельно в настройках
+Behavior-ноды и сохранять в `.geb`.
+
+Для каждого колеса origin = `body.position + body.right*x + body.up*y -
+body.forward*z`, направление луча = `-body.up`, длина луча =
+`radius + suspension_rest_length + max_droop`. Коллайдер кузова
+исключается (`exclude=vehicle_entity`). Четыре луча выполняются за один
+fused batch, но результаты хранятся независимо в `WheelState[4]`:
+`contact`, `grounded`, `suspension_length`, `compression`,
+`suspension_velocity`, `normal_load` и `applied_force`.
+При промахе подвеска уходит в полный droop, compression = 0 и
+`grounded=false`. Геометрический hit без положительной нагрузки тоже
+не считается опорным колесом.
+
+В Behavior-ноду добавлены 20 диагностических выходов (по 5 на колесо):
+`grounded`, точка контакта, normal, compression и normal load. Первые
+четыре старых выхода не изменены.
+
+## Этап 4 — Raycast Suspension
+
+На каждом FixedPre шаге, для отдельного колеса:
+
+- `x = max(0, rest_length - clamp(hit_distance - radius, rest - max_compression, rest + max_droop))`;
+- `v = dot(Vchassis_at_attachment - Vground_at_contact, body.up)`:
+  **отрицательное** `v` означает сжатие, положительное — разжатие;
+- `Fspring = spring_rate * x`, `Fdamper = -damper_rate * v`;
+- `Fnormal = clamp(Fspring + Fdamper, 0, (mass/4)*9.81*max_load_factor)`.
+
+Пружина и демпфер не создают тягу у полностью разгруженного колеса
+(`compression=0`). Отрицательная результирующая сила отсекается;
+экстремальные слагаемые ограничиваются до суммирования, чтобы не получить
+нечисловую силу после удара. Нормальная реакция действует вдоль оси
+подвески `body.up`, а силы шины — в касательной плоскости контакта.
+Все силы передаются в `physics_apply_force_at_point(entity, force, hit.point)`,
+никогда не в центр кузова. Тяга и торможение распределяются только между
+колёсами с положительной нагрузкой и соответствующими флагами.
+
+Настройка по умолчанию для тестового кузова (25 кг): каждое колесо имеет
+`spring_rate=1200 Н/м`, `damper_rate=140 Н·с/м`, `radius=0.30 м`,
+`rest_length=1.0 м`, `max_compression=0.40 м`, `max_droop=0.40 м`.
+Проверки включают неодинаковую высоту/normal четырёх контактов,
+полный отбой, раздельный привод и тормоза, знак демпфирования, ограничение
+аномальных сил и детерминированную вертикальную симуляцию приземления
+с локальным подъёмом покрытия.
+
 ## Запуск
 
 В редакторе GraphonEngine откройте
