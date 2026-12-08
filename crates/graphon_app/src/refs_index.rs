@@ -183,6 +183,17 @@ impl RefsIndex {
                 .collect();
             register_uses(&mut index, &rel, uses);
         }
+        // Item templates (.guit) may include nested templates and images.
+        let mut item_templates = Vec::new();
+        walk_item_templates(root, "", &mut item_templates);
+        for rel in item_templates {
+            let Ok(source) = std::fs::read_to_string(root.join(&rel)) else { continue; };
+            let uses: Vec<String> = asset_strings_from_yaml(&source)
+                .iter()
+                .filter_map(|path| asset_rel_from_key(path))
+                .collect();
+            register_uses(&mut index, &rel, uses);
+        }
         // Последовательности (.geseq): звуки событий — типизированный
         // разбор модели, а не строковая эвристика: формат известен.
         let mut sequences = Vec::new();
@@ -345,6 +356,11 @@ impl RefsIndex {
             {
                 for path in [&canvas.doc, &canvas.view_model] {
                     if let Some(asset) = asset_rel_from_key(path) {
+                        uses.push(asset);
+                    }
+                }
+                for mount in &canvas.item_templates {
+                    if let Some(asset) = asset_rel_from_key(&mount.template) {
                         uses.push(asset);
                     }
                 }
@@ -590,6 +606,23 @@ fn walk_behavior_graphs(root: &Path, rel: &str, out: &mut Vec<String>) {
     }
 }
 
+/// Collect reusable item templates so their nested assets enter the build graph.
+fn walk_item_templates(root: &Path, rel: &str, out: &mut Vec<String>) {
+    let dir = root.join(rel);
+    let Ok(read) = std::fs::read_dir(dir) else { return; };
+    for entry in read.flatten() {
+        let Ok(kind) = entry.file_type() else { continue; };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') { continue; }
+        let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+        if kind.is_dir() {
+            walk_item_templates(root, &path, out);
+        } else if path.ends_with(".guit") {
+            out.push(path);
+        }
+    }
+}
+
 /// Обход дерева: только .geseq — звуки событий последовательности (Б2).
 fn walk_sequences(root: &Path, rel: &str, out: &mut Vec<String>) {
     let dir = if rel.is_empty() {
@@ -638,10 +671,10 @@ fn register_uses(index: &mut RefsIndex, rel: &str, mut uses: Vec<String>) {
 /// ссылок нод: ложные срабатывания для сборщика безвредны (файла нет —
 /// предупреждение), а новые типы нод (LoadScene и пр.) покрываются сразу.
 fn asset_strings_from_yaml(text: &str) -> Vec<String> {
-    const EXTS: [&str; 26] = [
+    const EXTS: [&str; 29] = [
         ".png", ".jpg", ".jpeg", ".tga", ".exr", ".hdr", ".wav", ".ogg", ".mp3", ".flac", ".glb",
         ".gltf", ".blend", ".gem", ".ges", ".gesp", ".gsg", ".gmat", ".gdm", ".geb", ".gsf",
-        ".wgsl", ".gean", ".gskel", ".gesk", ".geseq",
+        ".wgsl", ".gean", ".gskel", ".gesk", ".geseq", ".gui", ".guivm", ".guit",
     ];
     fn walk(v: &serde_yaml_ng::Value, out: &mut Vec<String>) {
         match v {
