@@ -1906,7 +1906,7 @@ fn gi_key_mix(key: &mut u64, value: u64) {
 pub(crate) fn gi_proxy_key(snapshot: &RenderSnapshot) -> u64 {
     let mut key = 0xCBF2_9CE4_8422_2325u64;
     gi_key_mix(&mut key, snapshot.scene_serial);
-    let count = snapshot.instances.len().min(MAX_INSTANCES);
+    let count = snapshot.instances.len();
     gi_key_mix(&mut key, count as u64);
     for instance in snapshot.instances.iter().take(count) {
         if !instance.material.base_pass || (instance.sectioned && instance.section != 0) {
@@ -1991,7 +1991,7 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
         )
     };
 
-    for inst in snapshot.instances.iter().take(MAX_INSTANCES) {
+    for inst in snapshot.instances.iter() {
         // Секции (41c): прокси — один на объект, дубли секций пропускаются.
         if !inst.material.base_pass || (inst.sectioned && inst.section != 0) {
             continue;
@@ -2012,7 +2012,7 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
         });
     }
 
-    for inst in snapshot.instances.iter().take(MAX_INSTANCES) {
+    for inst in snapshot.instances.iter() {
         // Секции (41c): прокси — один на объект, дубли секций пропускаются.
         if !inst.material.base_pass || (inst.sectioned && inst.section != 0) {
             continue;
