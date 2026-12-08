@@ -5,7 +5,7 @@
 //! `BgHost`. It never applies a force or torque at the chassis centre. Every
 //! force that can control the vehicle is emitted through a wheel contact patch.
 
-use crate::host::{BgHost, BgPhysicsBodyState, BgPhysicsRayHit, BgPhysicsRayQuery};
+use crate::host::{BgHost, BgPhysicsBodyState, BgPhysicsRayHit, BgPhysicsRayQuery, BgPhysicsSurface};
 use glam::{Quat, Vec3};
 
 pub const WHEEL_COUNT: usize = 4;
@@ -179,6 +179,7 @@ pub struct WheelState {
     pub tire_fx: f32,
     pub tire_fy: f32,
     pub friction_limit: f32,
+    pub lateral_friction_limit: f32,
     pub steer_angle: f32,
     /// Signed contribution of anti-roll coupling to this wheel load (N).
     pub anti_roll_force: f32,
@@ -341,17 +342,27 @@ impl TireModel {
         (mu * normal_load.max(0.0)).max(0.0)
     }
 
-    /// Independent Fx/Fy demands limited by a combined-slip friction circle.
-    /// A finite sliding plateau remains beyond the slip peak.
+    /// Legacy isotropic brush for hosts without directional grip.
     fn forces(self, slip_ratio: f32, slip_angle: f32, load_limit: f32) -> (f32, f32) {
-        if !load_limit.is_finite() || load_limit <= 0.0 {
-            return (0.0, 0.0);
-        }
-        let fx = load_limit * self.brush_response(slip_ratio, self.peak_slip_ratio);
-        let fy = -load_limit * self.brush_response(slip_angle, self.peak_slip_angle);
-        let demand = Vec3::new(fx, fy, 0.0);
-        let limited = clamp_length(demand, load_limit);
-        (limited.x, limited.y)
+        self.forces_anisotropic(slip_ratio, slip_angle, load_limit, load_limit)
+    }
+
+    /// Directional tire brush with combined-slip friction ellipse.
+    fn forces_anisotropic(
+        self, slip_ratio: f32, slip_angle: f32, longitudinal_limit: f32, lateral_limit: f32,
+    ) -> (f32, f32) {
+        let fx = longitudinal_limit.max(0.0)
+            * self.brush_response(slip_ratio, self.peak_slip_ratio);
+        let fy = -lateral_limit.max(0.0)
+            * self.brush_response(slip_angle, self.peak_slip_angle);
+        tire_friction_ellipse(fx, fy, longitudinal_limit, lateral_limit)
+    }
+
+    fn surface_limits(self, normal_load: f32, surface: BgPhysicsSurface) -> (f32, f32) {
+        (
+            self.friction_limit(normal_load, surface.vehicle_grip_longitudinal.unwrap_or(surface.friction)),
+            self.friction_limit(normal_load, surface.vehicle_grip_lateral.unwrap_or(surface.friction)),
+        )
     }
 
     fn rolling_force(self, longitudinal_speed: f32, normal_load: f32) -> f32 {
@@ -365,6 +376,18 @@ impl TireModel {
     fn inertia(self, corner_mass: f32, radius: f32) -> f32 {
         (corner_mass * radius * radius * self.wheel_inertia_factor.max(0.05)).max(0.01)
     }
+}
+
+/// Elliptical combined-slip constraint with independent directional limits.
+/// Zero grip on either axis strictly prohibits force on that axis.
+fn tire_friction_ellipse(fx: f32, fy: f32, long_limit: f32, lat_limit: f32) -> (f32, f32) {
+    let long_limit = if long_limit.is_finite() { long_limit.max(0.0) } else { 0.0 };
+    let lat_limit = if lat_limit.is_finite() { lat_limit.max(0.0) } else { 0.0 };
+    let fx = if long_limit > 0.0 && fx.is_finite() { fx } else { 0.0 };
+    let fy = if lat_limit > 0.0 && fy.is_finite() { fy } else { 0.0 };
+    let norm = (fx / long_limit.max(1e-10)).hypot(fy / lat_limit.max(1e-10));
+    let scale = if norm > 1.0 { 1.0 / norm } else { 1.0 };
+    (fx * scale, fy * scale)
 }
 
 /// Persistent per-wheel angular velocities, isolated per Behavior node/vehicle.
@@ -591,7 +614,9 @@ impl Drivetrain {
         }
         let capacity = |i: usize| {
             let wheel = wheels[i];
-            let friction = wheel.contact.map_or(0.0, |hit| hit.surface.friction);
+            let friction = wheel.contact.map_or(0.0, |hit| {
+                hit.surface.vehicle_grip_longitudinal.unwrap_or(hit.surface.friction)
+            });
             tire.friction_limit(wheel.normal_load, friction) * configs[i].radius
         };
         let mut caps = [capacity(left), capacity(right)];
@@ -1675,9 +1700,9 @@ impl VehicleController {
                 continue;
             };
             let normal_load = wheel.normal_load;
-            let friction_limit = self
+            let (friction_limit, lateral_limit) = self
                 .tire_model
-                .friction_limit(normal_load, hit.surface.friction);
+                .surface_limits(normal_load, hit.surface);
             let slip_ratio = self
                 .tire_model
                 .slip_ratio(omega_predicted, radius, wheel.longitudinal_speed);
@@ -1687,12 +1712,12 @@ impl VehicleController {
             wheel.slip_ratio = slip_ratio;
             wheel.slip_angle = slip_angle;
             wheel.friction_limit = friction_limit;
+            wheel.lateral_friction_limit = lateral_limit;
 
-            // No artificial lateral-grip multiplier: ESC works exclusively
-            // through its chosen brake caliper and the contact force solver.
+            // Anisotropy comes from the hit's road material, not ESC.
             let (fx_requested, fy) = self
                 .tire_model
-                .forces(slip_ratio, slip_angle, friction_limit);
+                .forces_anisotropic(slip_ratio, slip_angle, friction_limit, lateral_limit);
             // Contact cannot remove more longitudinal rotor slip in one step
             // than the wheel's angular momentum permits. Without this bound,
             // even tiny open-differential torque produces unrealistically large
@@ -1707,18 +1732,16 @@ impl VehicleController {
             };
             // Rolling resistance is dissipative and competes for the same
             // combined-slip friction budget as the brush force.
-            let tire_force = clamp_length(
-                Vec3::new(
-                    fx + self.tire_model.rolling_force(
-                        wheel.longitudinal_speed, normal_load,
-                    ),
-                    fy,
-                    0.0,
+            let (tire_fx, tire_fy) = tire_friction_ellipse(
+                fx + self.tire_model.rolling_force(
+                    wheel.longitudinal_speed, normal_load,
                 ),
+                fy,
                 friction_limit,
+                lateral_limit,
             );
-            wheel.tire_fx = tire_force.x;
-            wheel.tire_fy = tire_force.y;
+            wheel.tire_fx = tire_fx;
+            wheel.tire_fy = tire_fy;
             let force = state.body.up * normal_load
                 + wheel.contact_forward * wheel.tire_fx
                 + wheel.contact_right * wheel.tire_fy;

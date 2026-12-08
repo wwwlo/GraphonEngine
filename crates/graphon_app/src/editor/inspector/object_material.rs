@@ -1946,6 +1946,35 @@ pub(crate) fn physics_rows_ui(
                 0.01,
             );
             dirty |= drag_opt_f32(ui, "Упругость", &mut params.restitution, 0.0, 0.01);
+            egui::ComboBox::from_label("Покрытие для шин")
+                .selected_text(params.vehicle_surface.label())
+                .show_ui(ui, |ui| {
+                    for surface in graphon_physics::VehicleSurface::ALL {
+                        dirty |= ui.selectable_value(
+                            &mut params.vehicle_surface, surface, surface.label()
+                        ).changed();
+                    }
+                });
+            let (default_long, default_lat) = params.vehicle_surface.grip(
+                params.friction.unwrap_or(graphon_physics::FRICTION)
+            );
+            dirty |= drag_opt_f32(
+                ui, "Сцепление шин продольное", &mut params.vehicle_grip_longitudinal,
+                default_long, 0.01,
+            );
+            dirty |= drag_opt_f32(
+                ui, "Сцепление шин поперечное", &mut params.vehicle_grip_lateral,
+                default_lat, 0.01,
+            );
+            for value in [
+                &mut params.vehicle_grip_longitudinal,
+                &mut params.vehicle_grip_lateral,
+            ] {
+                if let Some(grip) = value.as_mut() {
+                    let safe = if grip.is_finite() { grip.clamp(0.0, 4.0) } else { 0.0 };
+                    if *grip != safe { *grip = safe; dirty = true; }
+                }
+            }
             // Сенсор/триггер: события столкновений fire, сопротивления нет.
             ui.horizontal(|ui| {
                 ui.label("Сенсор");
