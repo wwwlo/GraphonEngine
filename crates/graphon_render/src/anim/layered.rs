@@ -141,7 +141,7 @@ impl AnimationLod {
 struct AnimationLodCache {
     frame: u64,
     pose: Vec<LocalTransform>,
-    skeleton_name: String,
+    skeleton_ptr: usize,
 }
 
 // Duplicate/undo must get independent caches; sharing them would couple poses
@@ -1008,7 +1008,7 @@ impl LayeredAnimator {
             let mut cache = self.lod_cache.lock().unwrap();
             cache.frame = cache.frame.wrapping_add(1);
             if cache.pose.len() == skeleton.num_joints()
-                && cache.skeleton_name == skeleton.name
+                && cache.skeleton_ptr == skeleton as *const Skeleton as usize
                 && (cache.frame.wrapping_add(entity_id) % interval) != 0
             {
                 return cache.pose.clone();
@@ -1017,7 +1017,7 @@ impl LayeredAnimator {
         let pose = self.local_pose(clips, spaces, skeleton);
         let mut cache = self.lod_cache.lock().unwrap();
         cache.pose.clone_from(&pose);
-        cache.skeleton_name.clone_from(&skeleton.name);
+        cache.skeleton_ptr = skeleton as *const Skeleton as usize;
         pose
     }
 
