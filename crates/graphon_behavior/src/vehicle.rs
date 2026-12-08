@@ -1259,6 +1259,161 @@ mod tests {
     }
 
     #[test]
+    fn yaw_produces_different_left_and_right_contact_velocities() {
+        let mut host = MockHost::new();
+        host.body.angular_velocity = Vec3::Y * 2.0;
+        let result = VehicleController::default()
+            .fixed_pre_step(&mut host, 1, VehicleInput::default(), 1.0 / 60.0)
+            .unwrap();
+        let lf = result.wheels[0];
+        let rf = result.wheels[1];
+        // v(point) = v_com + omega cross r. The two sides have opposite
+        // longitudinal velocities under pure yaw (the COM has zero velocity).
+        assert!((lf.longitudinal_speed + 1.8).abs() < 1e-4);
+        assert!((rf.longitudinal_speed - 1.8).abs() < 1e-4);
+        assert!((lf.chassis_contact_velocity - rf.chassis_contact_velocity).length() > 3.0);
+        assert!((lf.relative_velocity - lf.chassis_contact_velocity).length() < 1e-5);
+        assert_ne!(lf.slip_angle, rf.slip_angle);
+        assert_eq!(host.batch_calls, 1);
+        assert_eq!(host.single_rays, 0);
+    }
+
+    #[test]
+    fn moving_and_rotating_platform_velocities_are_subtracted_per_wheel() {
+        let controller = VehicleController::default();
+        let mut host = MockHost::new();
+        host.body.linear_velocity = Vec3::NEG_Z * 4.0;
+        let static_ground = controller
+            .fixed_pre_step(&mut host, 1, VehicleInput::default(), 1.0 / 60.0)
+            .unwrap();
+        host.platform_velocity = Vec3::NEG_Z * 2.5;
+        let translated_ground = controller
+            .fixed_pre_step(&mut host, 1, VehicleInput::default(), 1.0 / 60.0)
+            .unwrap();
+        for index in 0..WHEEL_COUNT {
+            let stationary = static_ground.wheels[index];
+            let moving = translated_ground.wheels[index];
+            assert!(
+                (moving.longitudinal_speed - (stationary.longitudinal_speed - 2.5)).abs()
+                    < 1e-4
+            );
+            assert!((moving.surface_velocity - host.platform_velocity).length() < 1e-5);
+            assert!((moving.chassis_contact_velocity - stationary.chassis_contact_velocity)
+                .length() < 1e-5);
+        }
+        host.platform_angular_velocity = Vec3::Y;
+        let rotating_ground = controller
+            .fixed_pre_step(&mut host, 1, VehicleInput::default(), 1.0 / 60.0)
+            .unwrap();
+        assert!(
+            rotating_ground.wheels[0].longitudinal_speed
+                > rotating_ground.wheels[1].longitudinal_speed + 1.0,
+            "platform omega cross contact offset must differ between sides"
+        );
+    }
+
+    #[test]
+    fn brush_curve_skids_and_combined_slip_stays_within_friction_circle() {
+        let tire = TireModel::default();
+        let limit = tire.friction_limit(100.0, 0.75);
+        assert!((limit - 86.25).abs() < 1e-4);
+        assert_eq!(tire.friction_limit(100.0, 0.0), 0.0);
+        assert_eq!(tire.forces(1.0, 1.0, 0.0), (0.0, 0.0));
+        let (fx_peak, _) = tire.forces(tire.peak_slip_ratio, 0.0, limit);
+        let (fx_slide, _) = tire.forces(5.0, 0.0, limit);
+        assert!((fx_peak - limit).abs() < 1e-4, "peak must reach mu * Fz");
+        assert!(
+            fx_slide < fx_peak && fx_slide > fx_peak * 0.6,
+            "high slip should retain sliding friction but lose peak grip"
+        );
+        let (fx, fy) = tire.forces(tire.peak_slip_ratio, tire.peak_slip_angle, limit);
+        assert!((fx * fx + fy * fy).sqrt() <= limit + 1e-4);
+        assert!(fx.abs() < limit && fy.abs() < limit, "combined slip trades Fx against Fy");
+        assert!(tire.forces(-0.2, 0.0, limit).0 < 0.0);
+        assert!(tire.forces(0.0, 0.2, limit).1 < 0.0);
+        assert_eq!(tire.forces(0.0, 0.0, limit), (0.0, 0.0));
+    }
+
+    #[test]
+    fn material_friction_controls_each_wheel_grip_without_fallback() {
+        let mut host = MockHost::new();
+        host.surface_frictions = [0.0, 0.12, 0.5, 1.0];
+        let result = VehicleController::default()
+            .fixed_pre_step(
+                &mut host,
+                1,
+                VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 },
+                1.0 / 60.0,
+            )
+            .unwrap();
+        assert_eq!(result.grounded_wheels, 4);
+        assert_eq!(result.applied_wheels, 4);
+        assert_eq!(result.wheels[0].friction_limit, 0.0);
+        assert_eq!(result.wheels[0].tire_fx, 0.0);
+        assert!(result.wheels[1].friction_limit < result.wheels[2].friction_limit);
+        assert!(result.wheels[2].friction_limit < result.wheels[3].friction_limit);
+        for wheel in &result.wheels {
+            let demand = wheel.tire_fx.hypot(wheel.tire_fy);
+            assert!(
+                demand <= wheel.friction_limit + 1e-5,
+                "wheel {} exceeded mu * Fz", wheel.index
+            );
+            assert!(wheel.applied_force.is_finite());
+        }
+    }
+
+    #[test]
+    fn driven_wheels_spin_and_skid_instead_of_instantaneous_chassis_force() {
+        let mut host = MockHost::new();
+        let mut dynamics = VehicleWheelDynamics::default();
+        let controller = VehicleController::default();
+        let input = VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 };
+        host.ground = false;
+        for _ in 0..15 {
+            let result = controller
+                .fixed_pre_step_with_dynamics(&mut host, 1, input, 1.0 / 60.0, &mut dynamics)
+                .unwrap();
+            assert_eq!(result.applied_wheels, 0);
+        }
+        assert!(dynamics.angular_speeds[0] > 1.0, "engine spins airborne wheels");
+        host.ground = true;
+        host.surface_frictions = [0.08; WHEEL_COUNT];
+        let result = controller
+            .fixed_pre_step_with_dynamics(&mut host, 1, input, 1.0 / 60.0, &mut dynamics)
+            .unwrap();
+        assert_eq!(result.applied_wheels, 4);
+        assert!(result.wheels[0].slip_ratio > 0.5, "wheelspin must produce slip");
+        assert!(result.wheels[0].tire_fx > 0.0);
+        assert!(result.wheels[0].tire_fx < result.wheels[0].normal_load * 0.1);
+        assert_eq!(host.forbidden_centre_writes, 0);
+    }
+
+    #[test]
+    fn braking_changes_wheel_rotation_and_generates_negative_longitudinal_slip() {
+        let controller = VehicleController::default();
+        let mut host = MockHost::new();
+        host.body.linear_velocity = Vec3::NEG_Z * 5.0;
+        let mut dynamics = VehicleWheelDynamics::default();
+        let dt = 1.0 / 60.0;
+        let coasting = controller
+            .fixed_pre_step_with_dynamics(&mut host, 1, VehicleInput::default(), dt, &mut dynamics)
+            .unwrap();
+        let initial_omega = coasting.wheels[0].angular_speed;
+        let braking = controller
+            .fixed_pre_step_with_dynamics(
+                &mut host,
+                1,
+                VehicleInput { throttle: 0.0, brake: 1.0, steer: 0.0 },
+                dt,
+                &mut dynamics,
+            )
+            .unwrap();
+        assert!(braking.wheels[0].slip_ratio < -0.05, "braking must slip/lock the wheel");
+        assert!(braking.wheels[0].tire_fx < 0.0, "braking force opposes motion");
+        assert!(braking.wheels[0].angular_speed < initial_omega);
+    }
+
+    #[test]
     fn airborne_vehicle_receives_no_control_force() {
         let mut host = MockHost::new();
         host.ground = false;
