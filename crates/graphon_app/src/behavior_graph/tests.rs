@@ -2996,6 +2996,30 @@ fn vehicle_character_test_scene_loads_and_compiles() {
         }
     });
     config.check_wheel_geometry(mounts).unwrap();
+    // One compiled graph supports two independent chassis configurations
+    // using the existing per-entity .ges script_params override.
+    let mut default_runtime = graphon_behavior::BgRuntime::from_graph(&graph);
+    let config_var_plan = graph.compile(&bg_registry()).unwrap();
+    assert_eq!(
+        default_runtime.get_var_str(&config_var_plan, "vehicle_config"),
+        "vehicle_configs/vehicle_test.gevc"
+    );
+    let sport_path = "vehicle_configs/vehicle_sport.gevc";
+    let overrides = std::collections::BTreeMap::from([
+        ("vehicle_config".to_string(), graphon_behavior::BgValue::Str(sport_path.into()))
+    ]);
+    let mut sport_runtime = graphon_behavior::BgRuntime::from_graph_with(&graph, &overrides);
+    assert_eq!(
+        sport_runtime.get_var_str(&config_var_plan, "vehicle_config"),
+        sport_path
+    );
+    let sport_source = std::fs::read_to_string(assets.join(sport_path)).unwrap();
+    let sport = graphon_behavior::vehicle_config::VehicleConfig::parse(&sport_source).unwrap();
+    assert_eq!(sport.mass_kg, 38.0);
+    assert_eq!(sport.wheelbase, config.wheelbase);
+    assert_eq!(sport.parameters.len(), config.parameters.len());
+    assert_ne!(sport.parameters.get("engine.peak_torque_nm"), config.parameters.get("engine.peak_torque_nm"));
+
     for prefix in ["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"] {
         for setting in [
             "local_position", "radius", "suspension_rest_length",
