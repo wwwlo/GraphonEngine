@@ -526,11 +526,12 @@ impl UiViewModelRegistry {
         generation
     }
 
-    fn generation(&self, owner: u64) -> Option<u64> {
-        self.instances
-            .contains_key(&owner)
-            .then(|| self.generations.get(&owner).copied())
-            .flatten()
+    pub(crate) fn generation(&self, owner: u64) -> Option<u64> {
+        if self.instances.contains_key(&owner) {
+            self.generations.get(&owner).copied()
+        } else {
+            None
+        }
     }
 
     pub fn register(&mut self, owner: u64, schema: UiViewModelSchema) -> Result<(), String> {
