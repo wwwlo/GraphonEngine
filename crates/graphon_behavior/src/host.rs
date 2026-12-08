@@ -1162,6 +1162,16 @@ pub trait BgHost {
         None
     }
 
+    /// Continuous camera-sphere sweep along a displacement. Returns
+    /// Some(Some(toi)) on obstruction (toi is a 0..1 fraction), Some(None)
+    /// on a clear path, or None when unsupported by this host.
+    fn physics_camera_sphere_cast(
+        &mut self, _origin: glam::Vec3, _radius: f32,
+        _displacement: glam::Vec3, _exclude: u64,
+    ) -> Option<Option<f32>> {
+        None
+    }
+
     /// Exact capsule occupancy query used by vehicle exit candidates.
     /// The caller supplies both occupant and chassis to ignore. None means
     /// unsupported; exit must fail closed rather than teleport into geometry.
