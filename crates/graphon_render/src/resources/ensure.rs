@@ -650,8 +650,8 @@ impl FrameResources {
                 &self.material_sampler,
                 &self.shadow_time_buffer,
                 &self.blue_noise_view,
-                cascade,
-            )
+                SHADOW_LIST_CAP,
+                cascade,)
         });
         self.planar_shadow_vp_groups = groups;
     }
@@ -838,8 +838,8 @@ impl FrameResources {
                     &self.material_sampler,
                     &self.shadow_time_buffer,
                     &self.blue_noise_view,
-                    i,
-                )
+                    self.shadow_cull_binding_words,
+                    i,)
             })
             .collect();
         self.rebuild_shadow_sg_vp_groups(device);
@@ -5534,8 +5534,8 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                         &self.material_sampler,
                         &self.shadow_time_buffer,
                         &self.blue_noise_view,
-                        i,
-                    )
+                        self.shadow_cull_binding_words,
+                        i,)
                 })
                 .collect();
             self.point_face_vp_groups = (0..POINT_FACE_TOTAL)
@@ -5551,8 +5551,8 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                         &self.material_sampler,
                         &self.shadow_time_buffer,
                         &self.blue_noise_view,
-                        i,
-                    )
+                        self.shadow_cull_binding_words,
+                        i,)
                 })
                 .collect();
             // Теневые SG-группы биндят оба view (цветной + data) — тоже.
