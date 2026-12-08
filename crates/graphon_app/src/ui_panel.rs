@@ -2038,6 +2038,10 @@ fn palette_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
                                             && !panel.palette_favorites.contains(&tpl))
                                         || (!panel.palette_search.is_empty()
                                             && !tpl.label().to_lowercase().contains(
+                                                &panel.palette_search.to_lowercase())
+                                            && !format!("{tpl:?}").to_lowercase().contains(
+                                                &panel.palette_search.to_lowercase())
+                                            && !tpl.category().to_lowercase().contains(
                                                 &panel.palette_search.to_lowercase()))
                                     {
                                         continue;
