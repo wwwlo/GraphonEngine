@@ -1449,6 +1449,7 @@ impl FrameResources {
             glass_graph_draws: Vec::new(),
             forward_graph_draws: Vec::new(),
             shadow_graph_draws: Vec::new(),
+            shadow_graph_volume_mask: Vec::new(),
             bgl_shadow_vp,
             bgl_shadow_sg_vp,
             bgl_shadow_sg_geom,
