@@ -43,6 +43,28 @@ impl EditorSession {
         );
     }
 
+    /// Пустая gameplay-сущность для назначения .geb. Использует тот же
+    /// GroupNode, что обычная пустышка, но имеет явное имя в Hierarchy.
+    /// Переименование складывается в исходный GroupAdd — один шаг undo.
+    pub fn add_behavior_entity(&mut self, world: &mut World, at_px: (f32, f32)) {
+        self.add_group(world, at_px);
+        let Some(idx) = world.groups.len().checked_sub(1) else {
+            return;
+        };
+        let name = format!("Behavior Entity {}", self.spawned);
+        world.groups[idx].name = name;
+        if let Some(Command::GroupAdd {
+            idx: add_idx,
+            node,
+        }) = self.undo.last_mut()
+        {
+            if *add_idx == idx {
+                *node = world.groups[idx].clone();
+            }
+        }
+        world.touch();
+    }
+
     /// Создать сущность Canvas (игровой UI, «как в Unity»): пустышка-носитель
     /// с компонентом SceneCanvas (space=screen, док не назначен). .gui
     /// выбирается в инспекторе выделенного. Кнопка «canvas» в ленте
@@ -531,7 +553,7 @@ impl EditorSession {
             obj.instance.transform *= scale;
             obj.instance.prev_transform = obj.instance.transform;
         });
-        self.tool = crate::editor::brush::Tool::Scatter;
+        self.tool = Tool::Scatter;
         self.scatter_window_open = true;
     }
 
