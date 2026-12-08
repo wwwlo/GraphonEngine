@@ -69,6 +69,23 @@ fn sample_value(sample: BgSplineSample, port: u32) -> Option<BgValue> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ScalarSampleCache {
+    revision: u64,
+    entity: u64,
+    input_bits: u32,
+    sample: BgSplineSample,
+}
+
+#[derive(Clone, Copy)]
+struct ClosestSampleCache {
+    revision: u64,
+    entity: u64,
+    point_bits: [u32; 3],
+    sample: BgSplineSample,
+    distance_to_curve: f32,
+}
+
 pub struct SplineLength;
 
 impl BgNodeDef for SplineLength {
@@ -129,15 +146,38 @@ impl BgNodeDef for SplineSampleDistance {
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         let id = entity(cx, 0);
         let distance = cx.eval_in_f32(1);
-        let sample = match cx.host.spline_sample_distance(id, distance) {
-            Some(sample) => sample,
-            None => {
-                cx.rt.warn_once(
-                    "spline-distance",
-                    format!("сплайн: сущность {id} не содержит spline"),
-                );
-                BgSplineSample::default()
+        let revision = cx.host.spline_revision(id);
+        let input_bits = distance.to_bits();
+        let cached = (revision != 0)
+            .then(|| cx.payload::<ScalarSampleCache>().copied())
+            .flatten()
+            .filter(|cache| {
+                cache.revision == revision
+                    && cache.entity == id
+                    && cache.input_bits == input_bits
+            });
+        let sample = if let Some(cache) = cached {
+            cache.sample
+        } else {
+            let sample = match cx.host.spline_sample_distance(id, distance) {
+                Some(sample) => sample,
+                None => {
+                    cx.rt.warn_once(
+                        "spline-distance",
+                        format!("сплайн: сущность {id} не содержит spline"),
+                    );
+                    BgSplineSample::default()
+                }
+            };
+            if revision != 0 {
+                cx.set_payload(ScalarSampleCache {
+                    revision,
+                    entity: id,
+                    input_bits,
+                    sample,
+                });
             }
+            sample
         };
         sample_value(sample, port)
     }
@@ -167,15 +207,38 @@ impl BgNodeDef for SplineSampleNormalized {
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         let id = entity(cx, 0);
         let normalized = cx.eval_in_f32(1);
-        let sample = match cx.host.spline_sample_normalized(id, normalized) {
-            Some(sample) => sample,
-            None => {
-                cx.rt.warn_once(
-                    "spline-normalized",
-                    format!("сплайн: сущность {id} не содержит spline"),
-                );
-                BgSplineSample::default()
+        let revision = cx.host.spline_revision(id);
+        let input_bits = normalized.to_bits();
+        let cached = (revision != 0)
+            .then(|| cx.payload::<ScalarSampleCache>().copied())
+            .flatten()
+            .filter(|cache| {
+                cache.revision == revision
+                    && cache.entity == id
+                    && cache.input_bits == input_bits
+            });
+        let sample = if let Some(cache) = cached {
+            cache.sample
+        } else {
+            let sample = match cx.host.spline_sample_normalized(id, normalized) {
+                Some(sample) => sample,
+                None => {
+                    cx.rt.warn_once(
+                        "spline-normalized",
+                        format!("сплайн: сущность {id} не содержит spline"),
+                    );
+                    BgSplineSample::default()
+                }
+            };
+            if revision != 0 {
+                cx.set_payload(ScalarSampleCache {
+                    revision,
+                    entity: id,
+                    input_bits,
+                    sample,
+                });
             }
+            sample
         };
         sample_value(sample, port)
     }
@@ -205,15 +268,40 @@ impl BgNodeDef for SplineClosestPoint {
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         let id = entity(cx, 0);
         let p = cx.eval_in_vec3(1);
-        let (sample, to_curve) = match cx.host.spline_closest(id, glam::Vec3::from_array(p)) {
-            Some(value) => value,
-            None => {
-                cx.rt.warn_once(
-                    "spline-closest",
-                    format!("сплайн: сущность {id} не содержит spline"),
-                );
-                (BgSplineSample::default(), 0.0)
+        let revision = cx.host.spline_revision(id);
+        let point_bits = p.map(f32::to_bits);
+        let cached = (revision != 0)
+            .then(|| cx.payload::<ClosestSampleCache>().copied())
+            .flatten()
+            .filter(|cache| {
+                cache.revision == revision
+                    && cache.entity == id
+                    && cache.point_bits == point_bits
+            });
+        let (sample, to_curve) = if let Some(cache) = cached {
+            (cache.sample, cache.distance_to_curve)
+        } else {
+            let (sample, to_curve) =
+                match cx.host.spline_closest(id, glam::Vec3::from_array(p)) {
+                    Some(value) => value,
+                    None => {
+                        cx.rt.warn_once(
+                            "spline-closest",
+                            format!("сплайн: сущность {id} не содержит spline"),
+                        );
+                        (BgSplineSample::default(), 0.0)
+                    }
+                };
+            if revision != 0 {
+                cx.set_payload(ClosestSampleCache {
+                    revision,
+                    entity: id,
+                    point_bits,
+                    sample,
+                    distance_to_curve: to_curve,
+                });
             }
+            (sample, to_curve)
         };
         match port {
             0 => Some(BgValue::Vec3(sample.position.to_array())),
