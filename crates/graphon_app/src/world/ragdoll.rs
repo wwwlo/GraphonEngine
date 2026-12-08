@@ -908,9 +908,11 @@ mod tests {
             "Delay созрел → Ragdoll(выкл): кукла выключена"
         );
         assert!(
-            world.ragdoll_poses.is_empty(),
-            "запись поз вынесена — анимация снова главная"
+            world.ragdolls.values().next().expect("кукла").recovering,
+            "после Ragdoll должна сохраняться физическая поза на переход"
         );
+        for _ in 0..40 { world.update(1.0 / 60.0); }
+        assert!(world.ragdoll_poses.is_empty(), "после восстановления физическая поза снята");
         world.stop_play();
     }
 
@@ -969,8 +971,14 @@ mod tests {
             1.0,
             "после BLEND_IN_SEC вес сидит на чистой физике"
         );
-        // Деактивация сбрасывает вес — повторная активация снова плавная.
+        // Deactivation freezes the physical pose then fades it back to
+        // animation; there must be no instantaneous snap at t=0.
         assert!(world.set_ragdoll_active(node_id, false) >= 2, "деактивация");
+        assert_eq!(world.ragdolls.values().next().expect("кукла").blend, 1.0);
+        world.update(dt);
+        let fade = world.ragdolls.values().next().expect("кукла").blend;
+        assert!(fade > 0.0 && fade < 1.0, "поза ещё плавно возвращается");
+        for _ in 0..40 { world.update(dt); }
         assert_eq!(world.ragdolls.values().next().expect("кукла").blend, 0.0);
         world.stop_play();
     }
