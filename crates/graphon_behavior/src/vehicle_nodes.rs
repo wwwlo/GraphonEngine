@@ -1169,7 +1169,18 @@ impl BgNodeDef for VehicleControllerStep {
         };
         // A nonempty config path is authoritative: missing or invalid assets
         // fail closed rather than silently driving with unrelated defaults.
-        let asset_path = node.param_str("config.asset");
+        // Per-instance script_params.vehicle_config overrides the shared
+        // graph's config.asset, enabling independent cars with the same .geb.
+        let instance_asset = if cx.plan.graph.var_slot("vehicle_config").is_some() {
+            cx.rt.get_var_str(cx.plan, "vehicle_config")
+        } else {
+            String::new()
+        };
+        let asset_path = if instance_asset.is_empty() {
+            node.param_str("config.asset")
+        } else {
+            &instance_asset
+        };
         let (controller, configured_mass) = if asset_path.is_empty() {
             (Some(controller_from_node(node)), None)
         } else {
