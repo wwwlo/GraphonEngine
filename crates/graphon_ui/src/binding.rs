@@ -49,6 +49,7 @@ pub(crate) struct UiCompiledBinding {
     pub spec: UiBindingSpec,
     pub element: String,
     pub target: UiValue,
+    pub last_generation: Option<u64>,
     pub last_version: Option<u64>,
 }
 
@@ -65,6 +66,7 @@ impl UiCompiledBinding {
             spec,
             element,
             target,
+            last_generation: None,
             last_version: None,
         })
     }
