@@ -526,6 +526,8 @@ mod tests {
         contact_forces: Vec<(Vec3, Vec3)>,
         forbidden_centre_writes: usize,
         ground: bool,
+        single_rays: usize,
+        batch_calls: usize,
     }
 
     impl MockHost {
@@ -543,6 +545,8 @@ mod tests {
                 contact_forces: Vec::new(),
                 forbidden_centre_writes: 0,
                 ground: true,
+                single_rays: 0,
+                batch_calls: 0,
             }
         }
     }
@@ -633,16 +637,47 @@ mod tests {
             max_dist: f32,
             _mask: u16,
             exclude: u64,
-        ) -> Option<BgRayHit> {
+        ) -> Option<crate::host::BgRayHit> {
+            self.single_rays += 1;
             if !self.ground || exclude != 1 || dir.y >= -0.5 || origin.y <= 0.0 {
                 return None;
             }
             let dist = origin.y / -dir.y;
-            (dist <= max_dist).then_some(BgRayHit {
+            (dist <= max_dist).then_some(crate::host::BgRayHit {
                 target: 99,
                 dist,
                 point: origin + dir * dist,
                 normal: Vec3::Y,
+            })
+        }
+
+        fn physics_raycast_batch(
+            &mut self,
+            queries: [crate::host::BgPhysicsRayQuery; crate::host::BG_PHYSICS_BATCH_RAYS],
+        ) -> [Option<crate::host::BgPhysicsRayHit>; crate::host::BG_PHYSICS_BATCH_RAYS] {
+            self.batch_calls += 1;
+            std::array::from_fn(|i| {
+                let query = queries[i];
+                if !self.ground
+                    || query.exclude != 1
+                    || query.dir.y >= -0.5
+                    || query.origin.y <= 0.0
+                {
+                    return None;
+                }
+                let dir = query.dir.normalize_or_zero();
+                let dist = query.origin.y / -dir.y;
+                (dist <= query.max_dist).then_some(crate::host::BgPhysicsRayHit {
+                    target: 99,
+                    dist,
+                    point: query.origin + dir * dist,
+                    normal: Vec3::Y,
+                    surface: crate::host::BgPhysicsSurface {
+                        material: 7,
+                        friction: 0.9,
+                        restitution: 0.0,
+                    },
+                })
             })
         }
     }
@@ -667,6 +702,8 @@ mod tests {
         assert_eq!(result.applied_wheels, 4);
         assert_eq!(host.contact_forces.len(), 4);
         assert_eq!(host.forbidden_centre_writes, 0);
+        assert_eq!(host.batch_calls, 1, "four wheels must use one batch request");
+        assert_eq!(host.single_rays, 0, "vehicle solver must not issue four single rays");
         for (force, point) in &host.contact_forces {
             assert!(force.is_finite() && force.length_squared() > 0.0);
             assert!(point.y.abs() < 1e-4, "force is not at ground contact: {point:?}");
@@ -693,5 +730,7 @@ mod tests {
         assert_eq!(result.applied_wheels, 0);
         assert!(host.contact_forces.is_empty());
         assert_eq!(host.forbidden_centre_writes, 0);
+        assert_eq!(host.batch_calls, 1);
+        assert_eq!(host.single_rays, 0);
     }
 }
