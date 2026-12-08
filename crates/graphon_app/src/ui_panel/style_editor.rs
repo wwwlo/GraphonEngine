@@ -904,6 +904,111 @@ fn token_for_property(path: &str, value: &UiValue) -> UiStyleToken {
     UiStyleToken { kind, value: Some(value.clone()), reference: None }
 }
 
+/// Bulk style authoring for multi-selection. A new style metadata component is
+/// attached only to elements edited by the user; original component data is kept.
+pub(super) fn multi_inspector(
+    ui: &mut egui::Ui, rt: &mut graphon_ui::UiRuntime,
+    names: &[String], editor: &mut StyleEditorState,
+) -> bool {
+    editor.ensure_loaded();
+    let Some(sheet) = editor.sheet.as_ref() else { return false };
+    let mut changed = false;
+    egui::CollapsingHeader::new("Style bindings — selection")
+        .id_salt("ui_style_multi")
+        .default_open(false)
+        .show(ui, |ui| {
+            let all_disabled = names.iter().all(|name| {
+                rt.doc().find(name).is_some_and(|i| graphon_ui::ui_element_disabled(
+                    &rt.doc().elements[i]))
+            });
+            let mut disabled = all_disabled;
+            if ui.checkbox(&mut disabled, "Disabled all").changed() {
+                bulk_style(rt, names, |binding| binding.disabled = disabled);
+                changed = true;
+            }
+            ui.menu_button("Add class to selection", |ui| {
+                for class in sheet.classes.keys() {
+                    if ui.button(class).clicked() {
+                        bulk_style(rt, names, |binding| {
+                            if !binding.classes.contains(class) {
+                                binding.classes.push(class.clone());
+                            }
+                        });
+                        changed = true;
+                        ui.close();
+                    }
+                }
+            });
+            ui.menu_button("Remove class from selection", |ui| {
+                for class in sheet.classes.keys() {
+                    if ui.button(class).clicked() {
+                        bulk_style(rt, names, |binding| {
+                            binding.classes.retain(|c| c != class);
+                        });
+                        changed = true;
+                        ui.close();
+                    }
+                }
+            });
+            // A shared primary component type is a safe batch target; mixed
+            // selections never get a variant for an unrelated component.
+            let common_kind = names.iter().filter_map(|name| rt.doc().find(name))
+                .filter_map(|idx| {
+                    graphon_ui::ui_style_property_values(&rt.doc().elements[idx])
+                        .into_iter().next()
+                        .and_then(|(path, _)| path.split_once('.')
+                            .map(|(kind, _)| kind.to_string()))
+                })
+                .fold(None::<String>, |acc, kind| match acc {
+                    None => Some(kind), Some(previous) if previous == kind => Some(previous),
+                    _ => Some(String::new()),
+                }).filter(|kind| !kind.is_empty());
+            if let Some(kind) = common_kind {
+                for (title, choices, is_size) in [
+                    ("Apply variant", sheet.variants.get(&kind), false),
+                    ("Apply size", sheet.sizes.get(&kind), true),
+                ] {
+                    ui.menu_button(title, |ui| {
+                        if let Some(choices) = choices {
+                            for choice in choices.keys() {
+                                if ui.button(choice).clicked() {
+                                    bulk_style(rt, names, |binding| {
+                                        let map = if is_size {
+                                            &mut binding.size_variants
+                                        } else { &mut binding.variants };
+                                        map.insert(kind.clone(), choice.clone());
+                                    });
+                                    changed = true;
+                                    ui.close();
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        });
+    if changed { rt.invalidate(); }
+    changed
+}
+
+fn bulk_style(
+    rt: &mut graphon_ui::UiRuntime, names: &[String],
+    mut action: impl FnMut(&mut graphon_ui::UiStyleBinding),
+) {
+    for name in names {
+        let Some(index) = rt.doc().find(name) else { continue };
+        let element = &mut rt.doc_mut().elements[index];
+        if !element.components.iter().any(|c| matches!(c, graphon_ui::Component::Style(_))) {
+            element.components.push(graphon_ui::Component::Style(Default::default()));
+        }
+        if let Some(graphon_ui::Component::Style(binding)) = element.components.iter_mut()
+            .find(|c| matches!(c, graphon_ui::Component::Style(_)))
+        {
+            action(binding);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
