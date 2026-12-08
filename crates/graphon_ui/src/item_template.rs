@@ -274,6 +274,15 @@ impl UiItemPresenter {
         !matches!(&self.layout, UiCollectionLayout::Legacy { .. })
     }
 
+    pub fn key_field(&self) -> Option<&str> {
+        let field = match &self.layout {
+            UiCollectionLayout::List(config) => &config.collection.key_field,
+            UiCollectionLayout::Grid(config) => &config.collection.key_field,
+            UiCollectionLayout::Legacy { .. } => return None,
+        };
+        (!field.trim().is_empty()).then_some(field.as_str())
+    }
+
     pub fn host_name(&self) -> &str { &self.host }
     pub fn owner(&self) -> u64 { self.context_owner }
     pub fn property(&self) -> &str { &self.property }
