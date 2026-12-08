@@ -23,6 +23,7 @@ pub(super) struct CollectionAuthoringState {
     drag_name: Option<String>,
     drag_baseline: Option<UiItemTemplate>,
     sample_dirty: bool,
+    visual_dirty: bool,
     catalog_loaded: bool,
     templates: Vec<String>,
     list_sources: Vec<(String, String)>,
@@ -38,6 +39,7 @@ impl Default for CollectionAuthoringState {
             error: None, notice: None, saved_path: None,
             drag_name: None, drag_baseline: None,
             sample_dirty: false,
+            visual_dirty: false,
             catalog_loaded: false,
             templates: Vec::new(), list_sources: Vec::new(),
         }
@@ -105,6 +107,7 @@ impl CollectionAuthoringState {
         self.undo.clear();
         self.redo.clear();
         self.drag_baseline = None;
+        self.visual_dirty = true;
         let result = asset_path(rel).and_then(|path| {
             if path.exists() {
                 let content = std::fs::read_to_string(&path)
@@ -134,6 +137,7 @@ impl CollectionAuthoringState {
             self.undo.push(template);
             if self.undo.len() > 64 { self.undo.remove(0); }
             self.redo.clear();
+            self.visual_dirty = true;
         }
     }
 
@@ -142,6 +146,7 @@ impl CollectionAuthoringState {
         self.undo.push(before);
         if self.undo.len() > 64 { self.undo.remove(0); }
         self.redo.clear();
+        self.visual_dirty = true;
     }
 
     fn undo(&mut self) {
@@ -151,6 +156,7 @@ impl CollectionAuthoringState {
                 .map(|element| element.name.clone()).unwrap_or_default();
             self.template = Some(previous);
             self.error = None;
+            self.visual_dirty = true;
         }
     }
 
@@ -161,6 +167,7 @@ impl CollectionAuthoringState {
                 .map(|element| element.name.clone()).unwrap_or_default();
             self.template = Some(next);
             self.error = None;
+            self.visual_dirty = true;
         }
     }
 
@@ -211,6 +218,14 @@ impl CollectionAuthoringState {
     }
 
     pub fn take_saved(&mut self) -> Option<String> { self.saved_path.take() }
+
+    pub fn edited_template(&self) -> Option<(&str, &UiItemTemplate)> {
+        self.template.as_ref().map(|template| (self.path.as_str(), template))
+    }
+
+    pub fn take_visual_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.visual_dirty)
+    }
 
     pub fn save_if_dirty(&mut self) -> Result<bool, String> {
         if self.dirty() {
