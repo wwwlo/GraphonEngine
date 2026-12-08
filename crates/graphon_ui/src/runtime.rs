@@ -3321,6 +3321,8 @@ fn emit_component(
             emit_nine_slice(rt, builder, rect, slot, ns, clip);
         }
         Component::Canvas(_)
+        | Component::ListView(_)
+        | Component::GridView(_)
         | Component::LayoutBox(_)
         | Component::ClipRect(_)
         | Component::Tooltip(_)
