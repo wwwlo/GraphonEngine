@@ -343,9 +343,11 @@ pub const INITIAL_SHADOW_SLOT_CAPACITY: u64 = 1024;
 /// whole-диапазон (весь уровень): туда падают whole-mesh кастеры (SG) и
 /// секции сверх капа.
 pub const MAX_SHADOW_SECTIONS_PER_MESH: usize = 128;
-/// Ёмкость списка кастеров на (объём, слот), слов u32 (512 Б; шаг кратен
-/// 256 Б — динамические offset'ы биндинга живы).
+/// Initial binding window for a shadow list. Unlike the old per-slot cap,
+/// this is NOT a draw limit: real list spans grow to the caster population.
 pub const SHADOW_LIST_CAP: u64 = 128;
+/// Initial reservation of aligned list words per volume; grows geometrically.
+pub const INITIAL_SHADOW_LIST_WORDS: u64 = 1024;
 /// Теневые слоты меша: реальные секции (кап 128) + whole-слот.
 pub fn shadow_mesh_slots(surface_count: usize) -> u64 {
     (surface_count.min(MAX_SHADOW_SECTIONS_PER_MESH) as u64) + 1
@@ -367,49 +369,88 @@ pub(crate) fn shadow_section_bases(mesh_slots: impl IntoIterator<Item = u64>) ->
     let total = bases.last().copied().expect("префикс не пуст");
     (bases, total)
 }
-/// Раскладка shadow_cull-буфера (зеркалит shaders/shadow_cull.wgsl):
-/// заголовок [0]=volume_count, [1]=live, [2]=mesh_count, [3]=total_slots,
-/// дальше таблица section_base (префикс теневых слотов по мешам,
-/// mesh_count+1 слов), 256Б-выровненные indirect-аргументы (по 8 слов на
-/// (объём, слот)), за ними 256Б-выровненные списки кастеров. Слот меша —
-/// секция со своим диапазоном индексов и материалами; whole-слот — весь
-/// уровень (пер-section тени листвы 41c + whole-mesh кастеры).
-/// Слово section_base меша m в заголовке.
+/// Shadow-cull buffer layout (word offsets; mirrored in shadow_cull.wgsl):
+/// [0..4]: volumes, instances, meshes, slots.
+/// [4..5+meshes): section bases, [5+meshes..6+meshes+slots):
+/// aligned per-slot list prefixes (last element is per-volume stride).
+/// Then 40 volumes of indirect arguments and densely packed, aligned lists.
+/// Each list has capacity for every possible shadow-casting instance in the
+/// corresponding mesh/section slot. No 128-caster truncation or GPU OOB draw.
 pub fn shadow_section_base_word(mesh: u64) -> u64 {
     4 + mesh
 }
-/// Слово-база аргументов: конец заголовка с таблицей баз, выравнивание
-/// до UNIFORM_SLOT_BYTES (64 слова).
-pub fn shadow_args_base(mesh_count: u64) -> u64 {
-    (4 + mesh_count + 1).next_multiple_of(UNIFORM_SLOT_BYTES / 4)
+pub fn shadow_slot_prefix_word(mesh_count: u64, slot: u64) -> u64 {
+    5 + mesh_count + slot
 }
-/// Слово-слот indirect-аргумента (объём v, слот s): объём-мажорные блоки
-/// по total_slots — уникальность (v, slot) при любом числе слотов.
+/// Return prefix offsets in words, aligned to dynamic storage binding offsets.
+/// Empty slots reserve no list words; a trailing buffer guard covers the binding
+/// size of an empty last slot.
+pub fn shadow_list_prefix(counts: &[u32]) -> (Vec<u32>, u64) {
+    let mut prefix = Vec::with_capacity(counts.len() + 1);
+    prefix.push(0u32);
+    let mut count = 0u64;
+    let mut max_slot = SHADOW_LIST_CAP;
+    for &live in counts {
+        let span = u64::from(live).next_multiple_of(UNIFORM_SLOT_BYTES / 4);
+        count = count.checked_add(span).expect("shadow list prefix overflow");
+        prefix.push(u32::try_from(count).expect("shadow list exceeds u32 offsets"));
+        max_slot = max_slot.max(span);
+    }
+    (prefix, max_slot)
+}
+/// The header now stores both mesh section bases and per-slot list prefixes.
+pub fn shadow_args_base(mesh_count: u64, total_slots: u64) -> u64 {
+    (6 + mesh_count + total_slots).next_multiple_of(UNIFORM_SLOT_BYTES / 4)
+}
 pub fn shadow_args_slot(v: u64, slot: u64, mesh_count: u64, total_slots: u64) -> u64 {
-    shadow_args_base(mesh_count) + (v * total_slots + slot) * CULL_ARGS_STRIDE
+    shadow_args_base(mesh_count, total_slots)
+        + (v * total_slots + slot) * CULL_ARGS_STRIDE
 }
-/// Слово-база списков: конец аргументов ВСЕХ 40 объёмов, выравнивание до
-/// UNIFORM_SLOT_BYTES (64 слова).
 pub fn shadow_list_base(mesh_count: u64, total_slots: u64) -> u64 {
-    (shadow_args_base(mesh_count) + MAX_SHADOW_VOLUMES * total_slots * CULL_ARGS_STRIDE)
+    (shadow_args_base(mesh_count, total_slots)
+        + MAX_SHADOW_VOLUMES * total_slots * CULL_ARGS_STRIDE)
         .next_multiple_of(UNIFORM_SLOT_BYTES / 4)
 }
-/// Слово-смещение списка (объём v, слот s).
-pub fn shadow_list_slot(v: u64, slot: u64, mesh_count: u64, total_slots: u64) -> u64 {
-    shadow_list_base(mesh_count, total_slots) + (v * total_slots + slot) * SHADOW_LIST_CAP
+/// Absolute list word offset; offsets within each volume depend on the exact
+/// caster population rather than 128 words for every possible slot.
+pub fn shadow_list_slot(
+    v: u64,
+    slot: u64,
+    mesh_count: u64,
+    total_slots: u64,
+    prefix: &[u32],
+) -> u64 {
+    debug_assert_eq!(prefix.len(), total_slots as usize + 1);
+    shadow_list_base(mesh_count, total_slots)
+        + v * u64::from(prefix[total_slots as usize])
+        + u64::from(prefix[slot as usize])
 }
-/// Байт-смещение indirect-аргумента (для draw_indexed_indirect).
 pub fn shadow_args_bytes(v: u64, slot: u64, mesh_count: u64, total_slots: u64) -> u64 {
     shadow_args_slot(v, slot, mesh_count, total_slots) * 4
 }
-/// Байт-смещение списка (динамический offset биндинга b2 vs_shadow).
-pub fn shadow_list_bytes(v: u64, slot: u64, mesh_count: u64, total_slots: u64) -> u32 {
-    (shadow_list_slot(v, slot, mesh_count, total_slots) * 4) as u32
+pub fn shadow_list_bytes(
+    v: u64,
+    slot: u64,
+    mesh_count: u64,
+    total_slots: u64,
+    prefix: &[u32],
+) -> u32 {
+    u32::try_from(shadow_list_slot(v, slot, mesh_count, total_slots, prefix) * 4)
+        .expect("shadow list dynamic binding offset exceeds u32")
 }
-/// Аргументы и списки всех объёмов на выделенные ёмкости мешей и слотов.
-pub fn shadow_cull_buffer_size(mesh_capacity: u64, slot_capacity: u64) -> u64 {
+/// Reserve for all 40 volumes, plus one full bind window for an empty trailing
+/// slot. Capacity is maintained independently for mesh/slots and list words.
+pub fn shadow_cull_buffer_size(
+    mesh_capacity: u64,
+    slot_capacity: u64,
+    volume_list_capacity: u64,
+    max_binding_words: u64,
+) -> u64 {
     let slots = slot_capacity.max(INITIAL_SHADOW_SLOT_CAPACITY);
-    (shadow_list_base(mesh_capacity, slots) + MAX_SHADOW_VOLUMES * slots * SHADOW_LIST_CAP) * 4
+    (shadow_list_base(mesh_capacity, slots)
+        + MAX_SHADOW_VOLUMES * volume_list_capacity
+        + max_binding_words)
+        * 4
 }
 /// Размер буфера списка SSR-промахов (фаза 5c): слово 0 — счётчик, далее
 /// пиксель на слово. Вместимость — ровно пикселей внутреннего кадра:
