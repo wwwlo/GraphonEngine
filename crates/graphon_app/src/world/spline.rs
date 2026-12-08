@@ -58,10 +58,19 @@ mod tests {
     #[test]
     fn world_api_uses_composed_group_transform() {
         let mut world = World::from_scene(&crate::scene::SceneData::empty());
+        let parent_id = 92000;
         let spline_id = 92001;
+        world.groups.push(crate::world::GroupNode {
+            id: parent_id,
+            name: "Spline Parent".into(),
+            local: Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0)),
+            transform: Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0)),
+            ..Default::default()
+        });
         world.groups.push(crate::world::GroupNode {
             id: spline_id,
             name: "Spline".into(),
+            parent: Some(parent_id),
             local: Mat4::from_translation(Vec3::new(10.0, 2.0, -3.0)),
             transform: Mat4::from_translation(Vec3::new(10.0, 2.0, -3.0)),
             spline: Some(crate::scene::SceneSpline {
@@ -84,12 +93,12 @@ mod tests {
 
         assert!((world.spline_length(spline_id).unwrap() - 4.0).abs() < 1e-4);
         let sample = world.spline_sample_distance(spline_id, 1.5).unwrap();
-        assert!(sample.position.abs_diff_eq(Vec3::new(11.5, 2.0, -3.0), 1e-4));
+        assert!(sample.position.abs_diff_eq(Vec3::new(16.5, 2.0, -3.0), 1e-4));
 
         let closest = world
-            .spline_closest(spline_id, Vec3::new(12.0, 4.0, -3.0))
+            .spline_closest(spline_id, Vec3::new(17.0, 4.0, -3.0))
             .unwrap();
-        assert!(closest.sample.position.abs_diff_eq(Vec3::new(12.0, 2.0, -3.0), 0.02));
+        assert!(closest.sample.position.abs_diff_eq(Vec3::new(17.0, 2.0, -3.0), 0.02));
         assert!((closest.distance_to_curve - 2.0).abs() < 0.02);
     }
 }
