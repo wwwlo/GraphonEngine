@@ -97,6 +97,10 @@ mod tests {
     fn config_roundtrip_and_reject_bad_mass() {
         let data = "version: 1\nmass_kg: 25.0\nwheelbase: 2.3\nfront_track: 1.8\nrear_track: 1.8\nparameters:\n  wheel_lf.radius: 0.3\n  tire.friction: 1.2\n";
         let cfg = VehicleConfig::parse(data).unwrap();
+        let saved = cfg.to_yaml().unwrap();
+        let reloaded = VehicleConfig::parse(&saved).unwrap();
+        assert_eq!(reloaded.parameters, cfg.parameters);
+        assert_eq!(reloaded.mass_kg, cfg.mass_kg);
         assert_eq!(cfg.mass_kg, 25.0);
         assert!(cfg.check_wheel_geometry([
             [-0.9, 0.0, -1.15], [0.9, 0.0, -1.15],
