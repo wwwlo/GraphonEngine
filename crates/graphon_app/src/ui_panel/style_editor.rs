@@ -985,6 +985,7 @@ pub(super) fn multi_inspector(
 ) -> bool {
     editor.ensure_loaded();
     let Some(sheet) = editor.sheet.as_ref() else { return false };
+    let sheet_path = editor.path.clone();
     let mut changed = false;
     egui::CollapsingHeader::new("Style bindings — selection")
         .id_salt("ui_style_multi")
@@ -996,13 +997,13 @@ pub(super) fn multi_inspector(
             });
             let mut disabled = all_disabled;
             if ui.checkbox(&mut disabled, "Disabled all").changed() {
-                bulk_style(rt, names, |binding| binding.disabled = disabled);
+                bulk_style(rt, names, &sheet_path, |binding| binding.disabled = disabled);
                 changed = true;
             }
             ui.menu_button("Add class to selection", |ui| {
                 for class in sheet.classes.keys() {
                     if ui.button(class).clicked() {
-                        bulk_style(rt, names, |binding| {
+                        bulk_style(rt, names, &sheet_path, |binding| {
                             if !binding.classes.contains(class) {
                                 binding.classes.push(class.clone());
                             }
@@ -1015,7 +1016,7 @@ pub(super) fn multi_inspector(
             ui.menu_button("Remove class from selection", |ui| {
                 for class in sheet.classes.keys() {
                     if ui.button(class).clicked() {
-                        bulk_style(rt, names, |binding| {
+                        bulk_style(rt, names, &sheet_path, |binding| {
                             binding.classes.retain(|c| c != class);
                         });
                         changed = true;
@@ -1045,7 +1046,7 @@ pub(super) fn multi_inspector(
                         if let Some(choices) = choices {
                             for choice in choices.keys() {
                                 if ui.button(choice).clicked() {
-                                    bulk_style(rt, names, |binding| {
+                                    bulk_style(rt, names, &sheet_path, |binding| {
                                         let map = if is_size {
                                             &mut binding.size_variants
                                         } else { &mut binding.variants };
@@ -1065,14 +1066,16 @@ pub(super) fn multi_inspector(
 }
 
 fn bulk_style(
-    rt: &mut graphon_ui::UiRuntime, names: &[String],
+    rt: &mut graphon_ui::UiRuntime, names: &[String], sheet_path: &str,
     mut action: impl FnMut(&mut graphon_ui::UiStyleBinding),
 ) {
     for name in names {
         let Some(index) = rt.doc().find(name) else { continue };
         let element = &mut rt.doc_mut().elements[index];
         if !element.components.iter().any(|c| matches!(c, graphon_ui::Component::Style(_))) {
-            element.components.push(graphon_ui::Component::Style(Default::default()));
+            let mut binding = graphon_ui::UiStyleBinding::default();
+            binding.sheet = sheet_path.to_string();
+            element.components.push(graphon_ui::Component::Style(binding));
         }
         if let Some(graphon_ui::Component::Style(binding)) = element.components.iter_mut()
             .find(|c| matches!(c, graphon_ui::Component::Style(_)))
