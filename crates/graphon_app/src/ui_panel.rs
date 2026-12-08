@@ -1887,6 +1887,71 @@ fn ui_color_edit(ui: &mut egui::Ui, themes: &[(String, [f32; 4])], c: &mut [f32;
     changed
 }
 
+/// Palette favorites are document-independent editor preferences.
+fn palette_favorites_path() -> std::path::PathBuf {
+    crate::world::ui::ui_assets_root().join("ui_palette_favorites.yaml")
+}
+
+fn load_palette_favorites(panel: &mut PanelState) {
+    panel.palette_favorites_loaded = true;
+    if let Ok(src) = std::fs::read_to_string(palette_favorites_path()) {
+        if let Ok(names) = serde_yaml_ng::from_str::<Vec<String>>(&src) {
+            panel.palette_favorites = KindTemplate::ALL.into_iter()
+                .filter(|tpl| names.iter().any(|name| name == &format!("{tpl:?}")))
+                .collect();
+        }
+    }
+}
+
+fn save_palette_favorites(panel: &PanelState) {
+    let names: Vec<String> = KindTemplate::ALL.into_iter()
+        .filter(|tpl| panel.palette_favorites.contains(tpl))
+        .map(|tpl| format!("{tpl:?}")).collect();
+    if let Ok(src) = serde_yaml_ng::to_string(&names) {
+        if let Err(e) = std::fs::write(palette_favorites_path(), src) {
+            log::warn!("UI palette favorites: {e}");
+        }
+    }
+}
+
+fn palette_drag_for(panel: &PanelState, tpl: KindTemplate) -> PaletteDrag {
+    let configured = panel.palette_kind == tpl;
+    PaletteDrag {
+        tpl,
+        variant: (configured && !panel.palette_variant.is_empty())
+            .then(|| panel.palette_variant.clone()),
+        size: (configured && !panel.palette_size.is_empty())
+            .then(|| panel.palette_size.clone()),
+        sheet: panel.style_editor.path.clone(),
+    }
+}
+
+/// A palette drop is a single authoring command: create the widget, attach
+/// style metadata, then invalidate. The outer UI document snapshot records
+/// the entire insertion (including style links) as one Undo action.
+fn add_palette_item(
+    panel: &mut PanelState, parent: Option<&str>,
+    payload: &PaletteDrag, pos: Option<[f32; 2]>,
+) {
+    add_element(panel, parent, payload.tpl, pos);
+    let Some(kind) = payload.tpl.component_kind() else { return };
+    if payload.variant.is_none() && payload.size.is_none() { return; }
+    let Some(name) = panel.selected.first().cloned() else { return };
+    let Some(rt) = panel.runtime.as_mut() else { return };
+    let Some(index) = rt.doc().find(&name) else { return };
+    let mut binding = graphon_ui::UiStyleBinding::default();
+    binding.sheet = payload.sheet.clone();
+    if let Some(variant) = &payload.variant {
+        binding.variants.insert(kind.into(), variant.clone());
+    }
+    if let Some(size) = &payload.size {
+        binding.size_variants.insert(kind.into(), size.clone());
+    }
+    rt.doc_mut().elements[index]
+        .components.push(graphon_ui::Component::Style(binding));
+    rt.invalidate();
+}
+
 /// Палитра виджетов (2v): вертикальная панель слева от канваса.
 /// Drag&Drop на канвас ставит элемент в точку отпускания; клик — в центр
 /// видимой области канваса. Родитель — как у add_element (выделение →
