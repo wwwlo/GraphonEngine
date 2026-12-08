@@ -356,7 +356,7 @@ fn compatible_field(target: &Value, value: &Value) -> bool {
 
 fn styleable(component: &str, field: &str) -> bool {
     let general = matches!(field,
-        "color" | "font" | "size" | "normal" | "hover" | "pressed" |
+        "color" | "font" | "size" | "normal" | "hover" | "pressed" | "active" |
         "text_color" | "corner_radius" | "glow" | "letter_spacing" |
         "fill" | "back" | "handle" | "image" | "hover_image" |
         "pressed_image" | "tint" | "blur_radius" | "refraction_strength" |
