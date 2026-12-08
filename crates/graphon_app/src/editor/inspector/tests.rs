@@ -606,6 +606,7 @@ mod canvas_section_guard {
             id: crate::scene::new_scene_id(),
             name: "меню-группа".into(),
             canvas: Some(crate::scene::SceneCanvas {
+                view_model: String::new(),
                 doc: "ui/demo.gui".into(),
                 order: 0,
                 bindings: vec![crate::scene::CanvasBinding {
@@ -635,6 +636,7 @@ mod canvas_section_guard {
             behavior_graph: Vec::new(),
             script_params: Default::default(),
             canvas: Some(crate::scene::SceneCanvas {
+                view_model: String::new(),
                 doc: "ui/demo.gui".into(),
                 order: 1,
                 bindings: Vec::new(),
