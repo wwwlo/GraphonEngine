@@ -1,285 +1,40 @@
 version: 2
 name: vehicle_test_drive
-vars:
-- name: engine_force
-  value: 450.0
-- name: linear_drag
-  value: -22.0
-- name: steer_torque
-  value: -34.0
-- name: angular_drag
-  value: -38.0
+vars: []
 nodes:
 - id: 1
-  pos:
-  - 0.0
-  - 0.0
+  pos: [0.0, 0.0]
   kind: on-pre-physics
 - id: 2
-  pos:
-  - 230.0
-  - 0.0
-  kind: physics-raycast
-- id: 3
-  pos:
-  - 465.0
-  - 0.0
-  kind: branch
-- id: 4
-  pos:
-  - 700.0
-  - 0.0
-  kind: physics-apply-force
-- id: 5
-  pos:
-  - 940.0
-  - 0.0
-  kind: physics-apply-force
-- id: 6
-  pos:
-  - 1180.0
-  - 0.0
-  kind: physics-apply-torque
-- id: 7
-  pos:
-  - 1420.0
-  - 0.0
-  kind: physics-apply-torque
-- id: 8
-  pos:
-  - 0.0
-  - 280.0
-  kind: physics-body-state
-- id: 9
-  pos:
-  - 5.0
-  - 460.0
-  kind: axis-input
-  params:
-    axis: vehicle_throttle
-- id: 10
-  pos:
-  - 0.0
-  - 635.0
-  kind: axis-input
-  params:
-    axis: vehicle_steer
-- id: 11
-  pos:
-  - 230.0
-  - 460.0
-  kind: get-var
-  params:
-    var: engine_force
-- id: 12
-  pos:
-  - 460.0
-  - 460.0
-  kind: multiply
-- id: 13
-  pos:
-  - 670.0
-  - 455.0
-  kind: vec3-scale
-- id: 14
-  pos:
-  - 720.0
-  - 630.0
-  kind: get-var
-  params:
-    var: linear_drag
-- id: 15
-  pos:
-  - 930.0
-  - 625.0
-  kind: vec3-scale
-- id: 16
-  pos:
-  - 220.0
-  - 645.0
-  kind: get-var
-  params:
-    var: steer_torque
-- id: 17
-  pos:
-  - 190.0
-  - 800.0
-  kind: vec3-length
-- id: 18
-  pos:
-  - 400.0
-  - 795.0
-  kind: clamp
-- id: 19
-  pos:
-  - 460.0
-  - 645.0
-  kind: multiply
-- id: 20
-  pos:
-  - 670.0
-  - 795.0
-  kind: multiply
-- id: 21
-  pos:
-  - 925.0
-  - 795.0
-  kind: make-vec3
-- id: 22
-  pos:
-  - 1190.0
-  - 620.0
-  kind: get-var
-  params:
-    var: angular_drag
-- id: 23
-  pos:
-  - 1400.0
-  - 635.0
-  kind: vec3-scale
-- id: 24
-  pos:
-  - 240.0
-  - 940.0
-  kind: constant-scalar
-  params:
-    value: 0.0
-- id: 25
-  pos:
-  - 450.0
-  - 940.0
-  kind: constant-scalar
-  params:
-    value: 8.0
-- id: 26
-  pos: [0.0, 1150.0]
+  pos: [230.0, 0.0]
   kind: has-tag
   params:
     tag: vehicle.occupied
-- id: 27
-  pos: [230.0, 1150.0]
+- id: 3
+  pos: [460.0, 0.0]
   kind: branch
-- id: 28
-  pos: [940.0, 1150.0]
-  kind: branch
+- id: 4
+  pos: [230.0, 220.0]
+  kind: axis-input
+  params:
+    axis: vehicle_throttle
+- id: 5
+  pos: [460.0, 220.0]
+  kind: axis-input
+  params:
+    axis: vehicle_brake
+- id: 6
+  pos: [690.0, 220.0]
+  kind: axis-input
+  params:
+    axis: vehicle_steer
+- id: 7
+  pos: [700.0, 0.0]
+  kind: vehicle-controller
 edges:
-- { from_node: 1, from_port: 0, to_node: 27, to_port: 0 }
-- { from_node: 26, from_port: 0, to_node: 27, to_port: 1 }
-- { from_node: 27, from_port: 0, to_node: 2, to_port: 0 }
-- { from_node: 27, from_port: 1, to_node: 5, to_port: 0 }
-- from_node: 8
-  from_port: 1
-  to_node: 2
-  to_port: 1
-- from_node: 2
-  from_port: 0
-  to_node: 3
-  to_port: 0
-- from_node: 2
-  from_port: 1
-  to_node: 3
-  to_port: 1
-- from_node: 3
-  from_port: 0
-  to_node: 4
-  to_port: 0
-- from_node: 4
-  from_port: 0
-  to_node: 5
-  to_port: 0
-- from_node: 3
-  from_port: 1
-  to_node: 5
-  to_port: 0
-- { from_node: 5, from_port: 0, to_node: 28, to_port: 0 }
-- { from_node: 26, from_port: 0, to_node: 28, to_port: 1 }
-- { from_node: 28, from_port: 0, to_node: 6, to_port: 0 }
-- { from_node: 28, from_port: 1, to_node: 7, to_port: 0 }
-- from_node: 6
-  from_port: 0
-  to_node: 7
-  to_port: 0
-- from_node: 9
-  from_port: 0
-  to_node: 12
-  to_port: 0
-- from_node: 11
-  from_port: 0
-  to_node: 12
-  to_port: 1
-- from_node: 8
-  from_port: 5
-  to_node: 13
-  to_port: 0
-- from_node: 12
-  from_port: 0
-  to_node: 13
-  to_port: 1
-- from_node: 13
-  from_port: 0
-  to_node: 4
-  to_port: 1
-- from_node: 8
-  from_port: 2
-  to_node: 15
-  to_port: 0
-- from_node: 14
-  from_port: 0
-  to_node: 15
-  to_port: 1
-- from_node: 15
-  from_port: 0
-  to_node: 5
-  to_port: 1
-- from_node: 10
-  from_port: 0
-  to_node: 19
-  to_port: 0
-- from_node: 16
-  from_port: 0
-  to_node: 19
-  to_port: 1
-- from_node: 8
-  from_port: 2
-  to_node: 17
-  to_port: 0
-- from_node: 17
-  from_port: 0
-  to_node: 18
-  to_port: 0
-- from_node: 24
-  from_port: 0
-  to_node: 18
-  to_port: 1
-- from_node: 25
-  from_port: 0
-  to_node: 18
-  to_port: 2
-- from_node: 19
-  from_port: 0
-  to_node: 20
-  to_port: 0
-- from_node: 18
-  from_port: 0
-  to_node: 20
-  to_port: 1
-- from_node: 20
-  from_port: 0
-  to_node: 21
-  to_port: 1
-- from_node: 21
-  from_port: 0
-  to_node: 6
-  to_port: 1
-- from_node: 8
-  from_port: 3
-  to_node: 23
-  to_port: 0
-- from_node: 22
-  from_port: 0
-  to_node: 23
-  to_port: 1
-- from_node: 23
-  from_port: 0
-  to_node: 7
-  to_port: 1
+- { from_node: 1, from_port: 0, to_node: 3, to_port: 0 }
+- { from_node: 2, from_port: 0, to_node: 3, to_port: 1 }
+- { from_node: 3, from_port: 0, to_node: 7, to_port: 0 }
+- { from_node: 4, from_port: 0, to_node: 7, to_port: 1 }
+- { from_node: 5, from_port: 0, to_node: 7, to_port: 2 }
+- { from_node: 6, from_port: 0, to_node: 7, to_port: 3 }
