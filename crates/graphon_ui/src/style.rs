@@ -544,6 +544,40 @@ pub fn ui_style_property_source(
 }
 
 impl UiStyleSheet {
+    /// Number of direct references to a design token across all style rules,
+    /// aliases and theme token overrides. Useful before deleting/renaming it.
+    pub fn token_usage(&self, name: &str) -> usize {
+        fn rule_count(rule: &UiStyleRule, name: &str) -> usize {
+            rule.0.values().filter(|expr| matches!(
+                expr, UiStyleExpression::Token { token } if token == name
+            )).count()
+        }
+        let mut count = self.tokens.values().filter(|token|
+            token.reference.as_deref() == Some(name)).count();
+        count += self.classes.values().map(|rule| rule_count(rule, name)).sum::<usize>();
+        for variants in self.variants.values() {
+            count += variants.values().map(|rule| rule_count(rule, name)).sum::<usize>();
+        }
+        for sizes in self.sizes.values() {
+            count += sizes.values().map(|rule| rule_count(rule, name)).sum::<usize>();
+        }
+        for states in self.states.values() {
+            count += states.values().map(|rule| rule_count(rule, name)).sum::<usize>();
+        }
+        for variants in self.variant_states.values() {
+            for states in variants.values() {
+                count += states.values().map(|rule| rule_count(rule, name)).sum::<usize>();
+            }
+        }
+        for overrides in self.themes.values() {
+            count += overrides.values().filter(|token|
+                token.reference.as_deref() == Some(name)).count();
+        }
+        count
+    }
+}
+
+impl UiStyleSheet {
     /// Rename an existing token and migrate references throughout the sheet.
     /// No serialized .gui changes are necessary for in-sheet usage.
     pub fn rename_token(&mut self, from: &str, to: &str) -> Result<(), String> {
