@@ -2626,6 +2626,48 @@ impl crate::behavior_graph::BgHost for World {
         rt.set_property(path, value)
     }
 
+    fn ui_collection_command(
+        &mut self,
+        entity: u64,
+        property: &str,
+        action: &str,
+        item_key: u64,
+        index: usize,
+        field: &str,
+        payload: &str,
+    ) -> Result<(), String> {
+        use graphon_ui::{UiCollectionCommand as Command, UiCollectionItem, UiItemId, UiVmValue};
+        let parse = || serde_yaml_ng::from_str::<UiVmValue>(payload)
+            .map_err(|error| format!("UI collection value: {error}"));
+        let key = UiItemId(item_key);
+        let command = match action {
+            "insert" => Command::Insert {
+                index,
+                item: UiCollectionItem { id: key, value: parse()? },
+            },
+            "remove" => Command::Remove { id: key },
+            "move" => Command::Move { id: key, index },
+            "update" => Command::Update { id: key, value: parse()? },
+            "update_field" => Command::UpdateField {
+                id: key, field: field.to_string(), value: parse()?,
+            },
+            _ => return Err(format!("unknown UI collection action '{action}'")),
+        };
+        let mut ui = self.ui.borrow_mut();
+        let runtime = ui.as_mut().ok_or("UI runtime is not loaded")?;
+        if runtime.view_models().instance(entity)
+            .and_then(|model| model.collection(property)).is_none()
+        {
+            return Err(format!("UI collection #{entity}.{property} not found"));
+        }
+        runtime.view_models_mut().queue_collection(graphon_ui::UiCollectionMessage {
+            owner: entity,
+            property: property.to_string(),
+            commands: vec![command],
+        });
+        Ok(())
+    }
+
     /// Нода «UI: пункты списка»: маршрутизация — как в ui_set_property
     /// (канвас сущности префиксом `#<id>/`).
     fn ui_set_dropdown_options(
