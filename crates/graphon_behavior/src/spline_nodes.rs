@@ -152,9 +152,7 @@ impl BgNodeDef for SplineSampleDistance {
             .then(|| cx.payload::<ScalarSampleCache>().copied())
             .flatten()
             .filter(|cache| {
-                cache.revision == revision
-                    && cache.entity == id
-                    && cache.input_bits == input_bits
+                cache.revision == revision && cache.entity == id && cache.input_bits == input_bits
             });
         let sample = if let Some(cache) = cached {
             cache.sample
@@ -213,9 +211,7 @@ impl BgNodeDef for SplineSampleNormalized {
             .then(|| cx.payload::<ScalarSampleCache>().copied())
             .flatten()
             .filter(|cache| {
-                cache.revision == revision
-                    && cache.entity == id
-                    && cache.input_bits == input_bits
+                cache.revision == revision && cache.entity == id && cache.input_bits == input_bits
             });
         let sample = if let Some(cache) = cached {
             cache.sample
@@ -274,24 +270,21 @@ impl BgNodeDef for SplineClosestPoint {
             .then(|| cx.payload::<ClosestSampleCache>().copied())
             .flatten()
             .filter(|cache| {
-                cache.revision == revision
-                    && cache.entity == id
-                    && cache.point_bits == point_bits
+                cache.revision == revision && cache.entity == id && cache.point_bits == point_bits
             });
         let (sample, to_curve) = if let Some(cache) = cached {
             (cache.sample, cache.distance_to_curve)
         } else {
-            let (sample, to_curve) =
-                match cx.host.spline_closest(id, glam::Vec3::from_array(p)) {
-                    Some(value) => value,
-                    None => {
-                        cx.rt.warn_once(
-                            "spline-closest",
-                            format!("сплайн: сущность {id} не содержит spline"),
-                        );
-                        (BgSplineSample::default(), 0.0)
-                    }
-                };
+            let (sample, to_curve) = match cx.host.spline_closest(id, glam::Vec3::from_array(p)) {
+                Some(value) => value,
+                None => {
+                    cx.rt.warn_once(
+                        "spline-closest",
+                        format!("сплайн: сущность {id} не содержит spline"),
+                    );
+                    (BgSplineSample::default(), 0.0)
+                }
+            };
             if revision != 0 {
                 cx.set_payload(ClosestSampleCache {
                     revision,

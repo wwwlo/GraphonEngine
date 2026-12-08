@@ -8,10 +8,7 @@ use super::World;
 
 impl World {
     /// Spline component + composed world transform of its group entity.
-    pub fn spline_component(
-        &self,
-        id: u64,
-    ) -> Option<(&crate::scene::SceneSpline, glam::Mat4)> {
+    pub fn spline_component(&self, id: u64) -> Option<(&crate::scene::SceneSpline, glam::Mat4)> {
         let group = self.groups.iter().find(|group| group.id == id)?;
         Some((group.spline.as_ref()?, group.transform))
     }
@@ -48,11 +45,7 @@ impl World {
         crate::spline::sample_world_normalized(spline, transform, normalized)
     }
 
-    pub fn spline_closest(
-        &self,
-        id: u64,
-        point: Vec3,
-    ) -> Option<crate::spline::SplineClosest> {
+    pub fn spline_closest(&self, id: u64, point: Vec3) -> Option<crate::spline::SplineClosest> {
         let (spline, transform) = self.spline_component(id)?;
         crate::spline::closest_world(spline, transform, point)
     }
@@ -101,22 +94,25 @@ mod tests {
 
         assert!((world.spline_length(spline_id).unwrap() - 4.0).abs() < 1e-4);
         let revision = world.spline_revision(spline_id).unwrap();
-        world.groups[0].local =
-            Mat4::from_translation(Vec3::new(6.0, 0.0, 0.0));
+        world.groups[0].local = Mat4::from_translation(Vec3::new(6.0, 0.0, 0.0));
         world.recompute_hierarchy();
         assert_ne!(world.spline_revision(spline_id).unwrap(), revision);
         // Restore expected parent transform for the remaining assertions.
-        world.groups[0].local =
-            Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0));
+        world.groups[0].local = Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0));
         world.recompute_hierarchy();
 
         let sample = world.spline_sample_distance(spline_id, 1.5).unwrap();
-        assert!(sample.position.abs_diff_eq(Vec3::new(16.5, 2.0, -3.0), 1e-4));
+        assert!(sample
+            .position
+            .abs_diff_eq(Vec3::new(16.5, 2.0, -3.0), 1e-4));
 
         let closest = world
             .spline_closest(spline_id, Vec3::new(17.0, 4.0, -3.0))
             .unwrap();
-        assert!(closest.sample.position.abs_diff_eq(Vec3::new(17.0, 2.0, -3.0), 0.02));
+        assert!(closest
+            .sample
+            .position
+            .abs_diff_eq(Vec3::new(17.0, 2.0, -3.0), 0.02));
         assert!((closest.distance_to_curve - 2.0).abs() < 0.02);
     }
 }

@@ -2,17 +2,17 @@
 //! Живёт на стороне мира (main thread); GPU ничего не знает о модели.
 
 use crate::atlas::{Atlas, AtlasKey};
+use crate::batch::{BatchBuilder, RenderFrame};
 use crate::binding::{UiBindingSpec, UiBindingWrite, UiCompiledBinding};
 use crate::item_template::{UiCollectionLayout, UiItemDataContext, UiItemPresenter};
-use crate::{UiCollectionChange, UiItemId};
-use std::collections::HashSet;
-use crate::view_model::{UiViewModelRegistry, UiVmValue};
-use crate::batch::{BatchBuilder, RenderFrame};
 use crate::layout::{layout, LayoutResult, UiRect};
 use crate::model::*;
 use crate::text::CosmicFonts;
+use crate::view_model::{UiViewModelRegistry, UiVmValue};
+use crate::{UiCollectionChange, UiItemId};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
 /// Событие UI для шины .geb (app маппит в BgEvent EV_UI_*).
@@ -236,16 +236,30 @@ impl UiRuntime {
     }
 
     pub fn install_item_presenter(&mut self, presenter: UiItemPresenter) -> Result<(), String> {
-        let host = self.doc.find(presenter.host_name())
+        let host = self
+            .doc
+            .find(presenter.host_name())
             .ok_or_else(|| format!("item template host '{}' not found", presenter.host_name()))?;
-        if presenter.is_native_view() && !self.doc.elements[host].components.iter()
-            .any(|component| matches!(component, Component::ScrollView(_)))
+        if presenter.is_native_view()
+            && !self.doc.elements[host]
+                .components
+                .iter()
+                .any(|component| matches!(component, Component::ScrollView(_)))
         {
-            self.doc.elements[host].components.push(Component::ScrollView(ScrollView::default()));
+            self.doc.elements[host]
+                .components
+                .push(Component::ScrollView(ScrollView::default()));
             self.invalidate();
         }
-        if self.item_presenters.iter().any(|existing| existing.host_name() == presenter.host_name()) {
-            return Err(format!("duplicate item presenter '{}'", presenter.host_name()));
+        if self
+            .item_presenters
+            .iter()
+            .any(|existing| existing.host_name() == presenter.host_name())
+        {
+            return Err(format!(
+                "duplicate item presenter '{}'",
+                presenter.host_name()
+            ));
         }
         self.item_presenters.push(presenter);
         Ok(())
@@ -260,33 +274,49 @@ impl UiRuntime {
     pub fn sync_item_templates(&mut self) -> (Vec<String>, bool) {
         let mut errors = Vec::new();
         for presenter in &self.item_presenters {
-            let Some(key_field) = presenter.key_field() else { continue; };
+            let Some(key_field) = presenter.key_field() else {
+                continue;
+            };
             if let Some(model) = self.view_models.instance_mut(presenter.owner()) {
-                if let Err(error) = model.set_collection_key_field(presenter.property(), key_field) {
+                if let Err(error) = model.set_collection_key_field(presenter.property(), key_field)
+                {
                     errors.push(format!("{}: {error}", presenter.host_name()));
                 }
             }
         }
         let selection_may_change = self.item_presenters.iter().any(|presenter| {
-            if !presenter.is_native_view() { return false; }
-            let Some(collection) = self.view_models.instance(presenter.owner())
+            if !presenter.is_native_view() {
+                return false;
+            }
+            let Some(collection) = self
+                .view_models
+                .instance(presenter.owner())
                 .and_then(|model| model.collection(presenter.property()))
-            else { return false };
-            let Some(since) = presenter.synced_revision() else { return true };
+            else {
+                return false;
+            };
+            let Some(since) = presenter.synced_revision() else {
+                return true;
+            };
             match collection.changes_since(since) {
-                Some(changes) => changes.iter().any(|delta|
-                    matches!(&delta.change, UiCollectionChange::Remove { .. }
-                        | UiCollectionChange::Reset)
-                ),
+                Some(changes) => changes.iter().any(|delta| {
+                    matches!(
+                        &delta.change,
+                        UiCollectionChange::Remove { .. } | UiCollectionChange::Reset
+                    )
+                }),
                 None => true, // dropped journal history: reconcile selected IDs
             }
         });
-        let focused_name = self.focus.and_then(|index| self.doc.elements.get(index))
+        let focused_name = self
+            .focus
+            .and_then(|index| self.doc.elements.get(index))
             .map(|element| element.name.clone());
         let models = std::mem::take(&mut self.view_models);
         let mut presenters = std::mem::take(&mut self.item_presenters);
         for presenter in &mut presenters {
-            if let Some(collection) = models.instance(presenter.owner())
+            if let Some(collection) = models
+                .instance(presenter.owner())
                 .and_then(|model| model.collection(presenter.property()))
             {
                 if let Err(error) = presenter.sync(self, collection) {
@@ -308,17 +338,28 @@ impl UiRuntime {
     fn prune_collection_selection(&mut self) {
         let mut valid = Vec::new();
         for presenter in &self.item_presenters {
-            if !presenter.is_native_view() { continue; }
-            let keys = self.view_models.instance(presenter.owner())
+            if !presenter.is_native_view() {
+                continue;
+            }
+            let keys = self
+                .view_models
+                .instance(presenter.owner())
                 .and_then(|model| model.collection(presenter.property()))
-                .map(|collection| collection.items().iter()
-                    .map(|item| item.id.0).collect::<HashSet<_>>());
+                .map(|collection| {
+                    collection
+                        .items()
+                        .iter()
+                        .map(|item| item.id.0)
+                        .collect::<HashSet<_>>()
+                });
             if let Some(keys) = keys {
                 valid.push((presenter.host_name().to_owned(), keys));
             }
         }
         for (host, keys) in valid {
-            let Some(index) = self.doc.find(&host) else { continue; };
+            let Some(index) = self.doc.find(&host) else {
+                continue;
+            };
             let mut changed = false;
             for component in &mut self.doc.elements[index].components {
                 let config = match component {
@@ -330,12 +371,15 @@ impl UiRuntime {
                 config.selected_keys.retain(|key| keys.contains(key));
                 changed |= before != config.selected_keys.len();
             }
-            if changed { self.dirty = true; }
+            if changed {
+                self.dirty = true;
+            }
         }
     }
 
     pub fn item_context_for_path(&self, path: &str) -> Option<UiItemDataContext> {
-        self.item_presenters.iter()
+        self.item_presenters
+            .iter()
             .find_map(|presenter| presenter.context_for_path(path))
     }
 
@@ -344,10 +388,13 @@ impl UiRuntime {
             return Some(context);
         }
         let id = UiItemId(event.value.as_deref()?.parse().ok()?);
-        self.item_presenters.iter()
-            .find(|presenter| presenter.is_native_view()
-                && presenter.host_name() == event.path
-                && presenter.root_for(id).is_some())
+        self.item_presenters
+            .iter()
+            .find(|presenter| {
+                presenter.is_native_view()
+                    && presenter.host_name() == event.path
+                    && presenter.root_for(id).is_some()
+            })
             .map(|presenter| UiItemDataContext {
                 owner: presenter.owner(),
                 collection: presenter.property().to_string(),
@@ -357,11 +404,16 @@ impl UiRuntime {
 
     /// Observe the bounded widget working set, including pooled subtrees.
     pub fn virtualization_stats(&self, host: &str) -> Option<UiVirtualizationStats> {
-        let presenter = self.item_presenters.iter()
+        let presenter = self
+            .item_presenters
+            .iter()
             .find(|presenter| presenter.is_native_view() && presenter.host_name() == host)?;
-        let total_items = self.view_models.instance(presenter.owner())
+        let total_items = self
+            .view_models
+            .instance(presenter.owner())
             .and_then(|model| model.collection(presenter.property()))
-            .map(|collection| collection.len()).unwrap_or(0);
+            .map(|collection| collection.len())
+            .unwrap_or(0);
         Some(UiVirtualizationStats {
             total_items,
             materialized_items: presenter.instance_count(),
@@ -381,16 +433,23 @@ impl UiRuntime {
     fn collection_hit(&self, point: [f32; 2]) -> Option<(usize, UiItemId)> {
         let laid = self.laid.as_ref()?;
         for (pi, presenter) in self.item_presenters.iter().enumerate().rev() {
-            if !presenter.is_native_view() { continue; }
-            let Some(host_idx) = self.doc.find(presenter.host_name()) else { continue; };
-            if !self.doc.elements[host_idx].visible || !self.input_enabled(host_idx)
-                || !laid.rects[host_idx].rect.contains(point) {
+            if !presenter.is_native_view() {
+                continue;
+            }
+            let Some(host_idx) = self.doc.find(presenter.host_name()) else {
+                continue;
+            };
+            if !self.doc.elements[host_idx].visible
+                || !self.input_enabled(host_idx)
+                || !laid.rects[host_idx].rect.contains(point)
+            {
                 continue;
             }
             for (id, root) in presenter.roots() {
-                let Some(idx) = self.doc.find(root) else { continue; };
-                if laid.rects[idx].rect.contains(point)
-                    && self.clip_chain_allows(laid, idx, point)
+                let Some(idx) = self.doc.find(root) else {
+                    continue;
+                };
+                if laid.rects[idx].rect.contains(point) && self.clip_chain_allows(laid, idx, point)
                 {
                     return Some((pi, id));
                 }
@@ -402,33 +461,48 @@ impl UiRuntime {
     fn collection_config_mut(&mut self, pi: usize) -> Option<(usize, &mut CollectionView)> {
         let host = self.item_presenters.get(pi)?.host_name().to_owned();
         let index = self.doc.find(&host)?;
-        let config = self.doc.elements[index].components.iter_mut().find_map(|component| {
-            match component {
+        let config = self.doc.elements[index]
+            .components
+            .iter_mut()
+            .find_map(|component| match component {
                 Component::ListView(view) => Some(&mut view.collection),
                 Component::GridView(view) => Some(&mut view.collection),
                 _ => None,
-            }
-        })?;
+            })?;
         Some((index, config))
     }
 
     /// Select a stable item key; state is retained in the native widget.
     fn select_collection_item(&mut self, pi: usize, id: UiItemId) -> bool {
-        let Some(presenter) = self.item_presenters.get(pi) else { return false; };
+        let Some(presenter) = self.item_presenters.get(pi) else {
+            return false;
+        };
         let owner = presenter.owner();
         let source = presenter.property().to_string();
-        let Some(index) = self.view_models.instance(owner)
+        let Some(index) = self
+            .view_models
+            .instance(owner)
             .and_then(|vm| vm.collection(&source))
             .and_then(|collection| collection.index_of(id))
-        else { return false };
-        let Some((host, config)) = self.collection_config_mut(pi) else { return false; };
-        if config.selection_mode == CollectionSelectionMode::None { return false; }
+        else {
+            return false;
+        };
+        let Some((host, config)) = self.collection_config_mut(pi) else {
+            return false;
+        };
+        if config.selection_mode == CollectionSelectionMode::None {
+            return false;
+        }
         let changed = match config.selection_mode {
             CollectionSelectionMode::None => false,
             CollectionSelectionMode::Single => {
                 let selected = vec![id.0];
-                if config.selected_keys == selected { false }
-                else { config.selected_keys = selected; true }
+                if config.selected_keys == selected {
+                    false
+                } else {
+                    config.selected_keys = selected;
+                    true
+                }
             }
             CollectionSelectionMode::Multiple => {
                 if let Some(position) = config.selected_keys.iter().position(|key| *key == id.0) {
@@ -455,13 +529,23 @@ impl UiRuntime {
 
     fn scroll_collection_item_into_view(&mut self, pi: usize, id: UiItemId) {
         self.ensure_layout();
-        let Some(presenter) = self.item_presenters.get(pi) else { return; };
-        let Some(host) = self.doc.find(presenter.host_name()) else { return; };
-        let Some(index) = self.view_models.instance(presenter.owner())
+        let Some(presenter) = self.item_presenters.get(pi) else {
+            return;
+        };
+        let Some(host) = self.doc.find(presenter.host_name()) else {
+            return;
+        };
+        let Some(index) = self
+            .view_models
+            .instance(presenter.owner())
             .and_then(|model| model.collection(presenter.property()))
             .and_then(|collection| collection.index_of(id))
-        else { return; };
-        let Some(laid) = &self.laid else { return; };
+        else {
+            return;
+        };
+        let Some(laid) = &self.laid else {
+            return;
+        };
         let viewport = laid.rects[host].rect;
         let columns = presenter.column_count(viewport.w);
         // Off-screen selected items have no widget yet. Use index geometry
@@ -469,20 +553,36 @@ impl UiRuntime {
         let offsets = presenter.item_offsets(index, columns, viewport.w);
         let width = offsets[2] - offsets[0];
         let height = offsets[3] - offsets[1];
-        let (min_x, min_y, max_x, max_y) =
-            (offsets[0], offsets[1], offsets[0] + width, offsets[1] + height);
+        let (min_x, min_y, max_x, max_y) = (
+            offsets[0],
+            offsets[1],
+            offsets[0] + width,
+            offsets[1] + height,
+        );
         let max_scroll_x = (laid.rects[host].content[0] - viewport.w).max(0.0);
         let max_scroll_y = (laid.rects[host].content[1] - viewport.h).max(0.0);
-        let Some(Component::ScrollView(scroll)) = self.doc.elements[host].components.iter_mut()
+        let Some(Component::ScrollView(scroll)) = self.doc.elements[host]
+            .components
+            .iter_mut()
             .find(|component| matches!(component, Component::ScrollView(_)))
-        else { return; };
+        else {
+            return;
+        };
         let prior = [scroll.scroll_x, scroll.scroll_y];
-        let new_x = if min_x < prior[0] { min_x }
-            else if max_x > prior[0] + viewport.w { max_x - viewport.w }
-            else { prior[0] };
-        let new_y = if min_y < prior[1] { min_y }
-            else if max_y > prior[1] + viewport.h { max_y - viewport.h }
-            else { prior[1] };
+        let new_x = if min_x < prior[0] {
+            min_x
+        } else if max_x > prior[0] + viewport.w {
+            max_x - viewport.w
+        } else {
+            prior[0]
+        };
+        let new_y = if min_y < prior[1] {
+            min_y
+        } else if max_y > prior[1] + viewport.h {
+            max_y - viewport.h
+        } else {
+            prior[1]
+        };
         scroll.scroll_x = new_x.clamp(0.0, max_scroll_x);
         scroll.scroll_y = new_y.clamp(0.0, max_scroll_y);
         if prior != [scroll.scroll_x, scroll.scroll_y] {
@@ -492,38 +592,58 @@ impl UiRuntime {
     }
 
     fn collection_navigation(&mut self, key: UiNavKey) -> bool {
-        let Some(host) = self.focus else { return false; };
+        let Some(host) = self.focus else {
+            return false;
+        };
         let Some(pi) = self.item_presenters.iter().position(|presenter| {
             presenter.is_native_view() && self.doc.find(presenter.host_name()) == Some(host)
-        }) else { return false };
+        }) else {
+            return false;
+        };
         let presenter = &self.item_presenters[pi];
-        let Some(collection) = self.view_models.instance(presenter.owner())
-            .and_then(|vm| vm.collection(presenter.property())) else { return false };
+        let Some(collection) = self
+            .view_models
+            .instance(presenter.owner())
+            .and_then(|vm| vm.collection(presenter.property()))
+        else {
+            return false;
+        };
         let size = collection.len();
-        if size == 0 { return false; }
+        if size == 0 {
+            return false;
+        }
         let view = &self.doc.elements[host];
-        let selected = view.components.iter().find_map(|component| match component {
-            Component::ListView(list) => list.collection.selected_keys.last().copied(),
-            Component::GridView(grid) => grid.collection.selected_keys.last().copied(),
-            _ => None,
-        });
+        let selected = view
+            .components
+            .iter()
+            .find_map(|component| match component {
+                Component::ListView(list) => list.collection.selected_keys.last().copied(),
+                Component::GridView(grid) => grid.collection.selected_keys.last().copied(),
+                _ => None,
+            });
         let from = selected.and_then(|id| collection.index_of(UiItemId(id)));
-        let columns = view.components.iter().find_map(|component| match component {
-            Component::GridView(_) => {
-                let w = self.laid.as_ref().map(|laid| laid.rects[host].rect.w).unwrap_or(0.0);
-                UiCollectionLayout::from_element(view).map(|(_, layout)| layout.column_count(w))
-            }
-            _ => None,
-        }).unwrap_or(1);
+        let columns = view
+            .components
+            .iter()
+            .find_map(|component| match component {
+                Component::GridView(_) => {
+                    let w = self
+                        .laid
+                        .as_ref()
+                        .map(|laid| laid.rects[host].rect.w)
+                        .unwrap_or(0.0);
+                    UiCollectionLayout::from_element(view).map(|(_, layout)| layout.column_count(w))
+                }
+                _ => None,
+            })
+            .unwrap_or(1);
         let destination = match key {
             UiNavKey::Home => 0,
             UiNavKey::End => size - 1,
             UiNavKey::ArrowDown => from.map(|i| (i + columns).min(size - 1)).unwrap_or(0),
             UiNavKey::ArrowUp => from.map(|i| i.saturating_sub(columns)).unwrap_or(0),
-            UiNavKey::ArrowRight if columns > 1 =>
-                from.map(|i| (i + 1).min(size - 1)).unwrap_or(0),
-            UiNavKey::ArrowLeft if columns > 1 =>
-                from.map(|i| i.saturating_sub(1)).unwrap_or(0),
+            UiNavKey::ArrowRight if columns > 1 => from.map(|i| (i + 1).min(size - 1)).unwrap_or(0),
+            UiNavKey::ArrowLeft if columns > 1 => from.map(|i| i.saturating_sub(1)).unwrap_or(0),
             UiNavKey::Enter | UiNavKey::Space => {
                 if let Some(id) = selected {
                     self.events.push(UiEvent {
@@ -545,8 +665,12 @@ impl UiRuntime {
     fn selected_collection_roots(&self) -> HashSet<String> {
         let mut selected = HashSet::new();
         for presenter in &self.item_presenters {
-            if !presenter.is_native_view() { continue; }
-            let Some(host) = self.doc.find(presenter.host_name()) else { continue; };
+            if !presenter.is_native_view() {
+                continue;
+            }
+            let Some(host) = self.doc.find(presenter.host_name()) else {
+                continue;
+            };
             for component in &self.doc.elements[host].components {
                 let keys = match component {
                     Component::ListView(list) => &list.collection.selected_keys,
@@ -557,8 +681,8 @@ impl UiRuntime {
                     if let Some(root) = presenter.root_for(UiItemId(*key)) {
                         selected.insert(root.to_string());
                     }
+                }
             }
-        }
         }
         selected
     }
@@ -566,7 +690,8 @@ impl UiRuntime {
     /// Compile property paths once on UI rebuild, never on a per-frame binding tick.
     pub fn install_binding(&mut self, spec: UiBindingSpec) -> Result<(), String> {
         let target = self.get_property(&spec.path)?;
-        self.bindings.push(UiCompiledBinding::compile(spec, target)?);
+        self.bindings
+            .push(UiCompiledBinding::compile(spec, target)?);
         Ok(())
     }
 
@@ -583,9 +708,10 @@ impl UiRuntime {
             // Do not replace partial numeric input ("1.") with normalized
             // model text ("1") while the user is still typing.
             if b.spec.mode == crate::UiBindingMode::TwoWay
-                && self.edit.as_ref().is_some_and(|edit| {
-                    self.doc.elements[edit.idx].name == b.element
-                })
+                && self
+                    .edit
+                    .as_ref()
+                    .is_some_and(|edit| self.doc.elements[edit.idx].name == b.element)
             {
                 continue;
             }
@@ -658,13 +784,23 @@ impl UiRuntime {
             .filter(|binding| binding.accepts_event(event.kind, &event.path))
             .map(|binding| {
                 let spec = &binding.spec;
-                let vm = self.view_models.instance(spec.owner)
+                let vm = self
+                    .view_models
+                    .instance(spec.owner)
                     .ok_or_else(|| format!("no ViewModel for entity {}", spec.owner))?;
-                let source_type = vm.schema().properties.get(&spec.source)
-                    .ok_or_else(|| format!("unknown ViewModel property '{}'", spec.source))?.ty;
+                let source_type = vm
+                    .schema()
+                    .properties
+                    .get(&spec.source)
+                    .ok_or_else(|| format!("unknown ViewModel property '{}'", spec.source))?
+                    .ty;
                 let value = self.get_property(&spec.path)?;
                 let value = binding.convert_input(value, source_type)?;
-                Ok(UiBindingWrite { owner: spec.owner, source: spec.source.clone(), value })
+                Ok(UiBindingWrite {
+                    owner: spec.owner,
+                    source: spec.source.clone(),
+                    value,
+                })
             })
             .collect()
     }
@@ -742,25 +878,31 @@ impl UiRuntime {
     /// Full virtual scroll extent, independent of materialized children.
     /// Clamps scroll after collection shrink/viewport resize.
     pub(crate) fn set_virtual_collection_extent(
-        &mut self, host: &str, content: [f32; 2],
+        &mut self,
+        host: &str,
+        content: [f32; 2],
     ) -> Option<[f32; 2]> {
         let index = self.doc.find(host)?;
         let rect = self.layout_rect(index)?;
-        let scroll = self.doc.elements[index].components.iter_mut().find_map(|component| {
-            match component {
+        let scroll = self.doc.elements[index]
+            .components
+            .iter_mut()
+            .find_map(|component| match component {
                 Component::ScrollView(scroll) => Some(scroll),
                 _ => None,
-            }
-        })?;
+            })?;
         let limit_x = (content[0] - rect.w).max(0.0);
         let limit_y = (content[1] - rect.h).max(0.0);
         let changed = scroll.virtual_content != content
-            || scroll.scroll_x > limit_x || scroll.scroll_y > limit_y;
+            || scroll.scroll_x > limit_x
+            || scroll.scroll_y > limit_y;
         scroll.virtual_content = content;
         scroll.scroll_x = scroll.scroll_x.clamp(0.0, limit_x);
         scroll.scroll_y = scroll.scroll_y.clamp(0.0, limit_y);
         let offset = [scroll.scroll_x, scroll.scroll_y];
-        if changed { self.invalidate(); }
+        if changed {
+            self.invalidate();
+        }
         Some(offset)
     }
 
@@ -958,9 +1100,7 @@ impl UiRuntime {
             let released_on = self.hit([x, y]);
             let released_collection = self.collection_hit([x, y]);
             if let Some((presenter, id)) = self.pressed_collection.take() {
-                if released_collection == Some((presenter, id))
-                    && !self.edit.is_some()
-                {
+                if released_collection == Some((presenter, id)) && !self.edit.is_some() {
                     self.select_collection_item(presenter, id);
                 }
             }
@@ -971,7 +1111,9 @@ impl UiRuntime {
                 self.check_radio(i);
                 self.activate_tab(i, x);
                 self.click_dropdown(i, y);
-                let collection_value = if self.doc.elements[i].components.iter()
+                let collection_value = if self.doc.elements[i]
+                    .components
+                    .iter()
                     .any(|c| matches!(c, Component::ListView(_) | Component::GridView(_)))
                 {
                     released_collection.and_then(|(pi, id)| {
@@ -987,7 +1129,8 @@ impl UiRuntime {
                     value: collection_value.or_else(|| click_label(&self.doc.elements[i])),
                     index: released_collection.and_then(|(pi, id)| {
                         let presenter = &self.item_presenters[pi];
-                        self.view_models.instance(presenter.owner())
+                        self.view_models
+                            .instance(presenter.owner())
                             .and_then(|vm| vm.collection(presenter.property()))
                             .and_then(|collection| collection.index_of(id))
                             .and_then(|index| u32::try_from(index).ok())
@@ -1691,7 +1834,11 @@ impl UiRuntime {
                     kind: UiEventKind::Input,
                     path: self.doc.elements[edit_idx].name.clone(),
                     value: self.doc.elements[edit_idx].components.iter().find_map(|c| {
-                        if let Component::TextInput(t) = c { Some(t.value.clone()) } else { None }
+                        if let Component::TextInput(t) = c {
+                            Some(t.value.clone())
+                        } else {
+                            None
+                        }
                     }),
                     index: None,
                 });
@@ -2625,9 +2772,9 @@ impl UiRuntime {
             self.laid = None;
             self.dirty = true;
             // Keep the materialized range in step with the wheel.
-            if self.item_presenters.iter().any(|presenter|
+            if self.item_presenters.iter().any(|presenter| {
                 presenter.is_native_view() && self.doc.find(presenter.host_name()) == Some(i)
-            ) {
+            }) {
                 let _ = self.sync_item_templates();
             }
             return true;
@@ -3497,18 +3644,36 @@ fn emit_collection_empty(
     collection: &CollectionView,
     clip: Option<UiRect>,
 ) {
-    if collection.empty_text.is_empty() { return; }
-    let empty = runtime.item_presenters.iter()
+    if collection.empty_text.is_empty() {
+        return;
+    }
+    let empty = runtime
+        .item_presenters
+        .iter()
         .find(|presenter| presenter.is_native_view() && presenter.host_name() == element.name)
-        .and_then(|presenter| runtime.view_models.instance(presenter.owner())
-            .and_then(|model| model.collection(presenter.property())))
+        .and_then(|presenter| {
+            runtime
+                .view_models
+                .instance(presenter.owner())
+                .and_then(|model| model.collection(presenter.property()))
+        })
         .is_none_or(|items| items.is_empty());
-    if !empty { return; }
-    let label = runtime.fonts.layout("default", 14.0, &collection.empty_text, None);
+    if !empty {
+        return;
+    }
+    let label = runtime
+        .fonts
+        .layout("default", 14.0, &collection.empty_text, None);
     emit_glyphs(
-        runtime, builder, &label,
-        [rect.x + collection.padding[0] + 8.0, rect.y + collection.padding[1] + 8.0],
-        [0.72, 0.74, 0.78, 0.9], clip,
+        runtime,
+        builder,
+        &label,
+        [
+            rect.x + collection.padding[0] + 8.0,
+            rect.y + collection.padding[1] + 8.0,
+        ],
+        [0.72, 0.74, 0.78, 0.9],
+        clip,
     );
 }
 
@@ -3980,10 +4145,12 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
             "bar_track" => color_field!(&mut b.bar_track),
             "bar_handle" => color_field!(&mut b.bar_handle),
         }),
-        ("list_view", Component::ListView(view)) if field == "selected_key" =>
-            selected_key_field(&mut view.collection, value),
-        ("grid_view", Component::GridView(view)) if field == "selected_key" =>
-            selected_key_field(&mut view.collection, value),
+        ("list_view", Component::ListView(view)) if field == "selected_key" => {
+            selected_key_field(&mut view.collection, value)
+        }
+        ("grid_view", Component::GridView(view)) if field == "selected_key" => {
+            selected_key_field(&mut view.collection, value)
+        }
         ("radio_button", Component::RadioButton(b)) => field!(b, {
             "checked" => bool_field!(&mut b.checked),
             "text" => str_field!(&mut b.text),
@@ -4090,7 +4257,9 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
 }
 
 fn selected_key_field(view: &mut CollectionView, value: &UiValue) -> bool {
-    if view.selection_mode == CollectionSelectionMode::None { return false; }
+    if view.selection_mode == CollectionSelectionMode::None {
+        return false;
+    }
     match value {
         UiValue::Str(value) => {
             if value.is_empty() {
@@ -4098,7 +4267,9 @@ fn selected_key_field(view: &mut CollectionView, value: &UiValue) -> bool {
                 return true;
             }
             if let Ok(key) = value.parse::<u64>() {
-                if key == 0 { return false; }
+                if key == 0 {
+                    return false;
+                }
                 view.selected_keys = vec![key];
                 return true;
             }
@@ -4111,7 +4282,10 @@ fn selected_key_field(view: &mut CollectionView, value: &UiValue) -> bool {
 fn collection_field(view: &CollectionView, field: &str) -> Option<UiValue> {
     match field {
         "selected_key" => Some(UiValue::Str(
-            view.selected_keys.last().map(|key| key.to_string()).unwrap_or_default()
+            view.selected_keys
+                .last()
+                .map(|key| key.to_string())
+                .unwrap_or_default(),
         )),
         "selected_count" => Some(UiValue::F32(view.selected_keys.len() as f32)),
         _ => None,

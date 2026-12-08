@@ -270,28 +270,40 @@ fn native_collection_inspector_fields_visible_at_small_and_large_widths() {
         let mut collection = graphon_ui::CollectionView::default();
         let mut raw = egui::RawInput::default();
         raw.screen_rect = Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO, egui::vec2(width, 900.0),
+            egui::Pos2::ZERO,
+            egui::vec2(width, 900.0),
         ));
         let mut output = ctx.run_ui(raw, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.set_max_width(320.0);
                 collection_view_fields(
-                    ui, &mut collection, &mut collection_authoring::CollectionAuthoringState::default(),
+                    ui,
+                    &mut collection,
+                    &mut collection_authoring::CollectionAuthoringState::default(),
                 );
             });
         });
-        let labels: Vec<_> = output.shapes.iter().filter_map(|shape| {
-            match &shape.shape {
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
                 egui::epaint::Shape::Text(text) => Some(text.galley.job.text.clone()),
                 _ => None,
-            }
-        }).collect();
+            })
+            .collect();
         for required in [
-            "Данные", "Шаблон элемента", "Поле стабильного ключа",
-            "Подпись пустого списка", "Запас невидимых строк", "Выбор", "Снизу",
+            "Данные",
+            "Шаблон элемента",
+            "Поле стабильного ключа",
+            "Подпись пустого списка",
+            "Запас невидимых строк",
+            "Выбор",
+            "Снизу",
         ] {
-            assert!(labels.iter().any(|label| label.contains(required)),
-                "UI editor: '{required}' hidden at width {width}: {labels:?}");
+            assert!(
+                labels.iter().any(|label| label.contains(required)),
+                "UI editor: '{required}' hidden at width {width}: {labels:?}"
+            );
         }
         output.textures_delta.clear();
     }

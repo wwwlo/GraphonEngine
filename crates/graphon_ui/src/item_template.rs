@@ -1,12 +1,12 @@
 //! Data-context item templates for retained UI, independent of list virtualization.
 //! Each ItemId owns a stable subtree. Insert/update/move preserve other instances.
+use crate::{collection_extent, visible_grid_indices, visible_items, UiVisibleRange};
 use crate::{
-    UiCollectionChange, UiItemId, UiObservableCollection, UiRuntime, UiVmValue, UiValue,
-    UiElement, CollectionView, ListView, GridView,
+    CollectionView, GridView, ListView, UiCollectionChange, UiElement, UiItemId,
+    UiObservableCollection, UiRuntime, UiValue, UiVmValue,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use crate::{collection_extent, visible_grid_indices, visible_items, UiVisibleRange};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -48,12 +48,17 @@ impl UiItemTemplate {
         let mut names = HashSet::<String>::new();
         let mut roots = 0;
         for element in &self.elements {
-            if element.name.is_empty() || element.name.contains('/') || !names.insert(element.name.clone()) {
+            if element.name.is_empty()
+                || element.name.contains('/')
+                || !names.insert(element.name.clone())
+            {
                 return Err("item template has missing, invalid or duplicate element names".into());
             }
             if let Some(parent) = &element.parent {
                 if !names.contains(parent) {
-                    return Err(format!("item template parent '{parent}' must precede its child"));
+                    return Err(format!(
+                        "item template parent '{parent}' must precede its child"
+                    ));
                 }
             } else {
                 roots += 1;
@@ -66,10 +71,13 @@ impl UiItemTemplate {
             let Some((element, _)) = binding.path.split_once('.') else {
                 return Err(format!("invalid item binding '{}'", binding.path));
             };
-            if !names.contains(element) ||
-                !(binding.source == "item_key" || binding.source.starts_with("item."))
+            if !names.contains(element)
+                || !(binding.source == "item_key" || binding.source.starts_with("item."))
             {
-                return Err(format!("invalid item binding '{}' <- '{}'", binding.path, binding.source));
+                return Err(format!(
+                    "invalid item binding '{}' <- '{}'",
+                    binding.path, binding.source
+                ));
             }
         }
         for slot in &self.nested {
@@ -93,7 +101,8 @@ impl UiItemTemplateLibrary {
         if self.templates.contains_key(&template.name) {
             return Err(format!("duplicate item template '{}'", template.name));
         }
-        self.templates.insert(template.name.clone(), Arc::new(template));
+        self.templates
+            .insert(template.name.clone(), Arc::new(template));
         Ok(())
     }
 
@@ -106,11 +115,17 @@ impl UiItemTemplateLibrary {
     }
 
     pub fn validate_nested(&self, name: &str) -> Result<(), String> {
-        fn visit(library: &UiItemTemplateLibrary, name: &str, stack: &mut Vec<String>) -> Result<(), String> {
+        fn visit(
+            library: &UiItemTemplateLibrary,
+            name: &str,
+            stack: &mut Vec<String>,
+        ) -> Result<(), String> {
             if stack.iter().any(|entry| entry == name) {
                 return Err(format!("recursive item template '{name}'"));
             }
-            let template = library.template(name).ok_or_else(|| format!("unknown template '{name}'"))?;
+            let template = library
+                .template(name)
+                .ok_or_else(|| format!("unknown template '{name}'"))?;
             stack.push(name.to_string());
             for nested in &template.nested {
                 visit(library, &nested.template, stack)?;
@@ -176,32 +191,55 @@ impl UiCollectionLayout {
             Self::Legacy { .. } | Self::List(_) => 1,
             Self::Grid(grid) if grid.columns > 0 => grid.columns as usize,
             Self::Grid(grid) => {
-                let usable = (width - grid.collection.padding[0] - grid.collection.padding[2]).max(0.0);
+                let usable =
+                    (width - grid.collection.padding[0] - grid.collection.padding[2]).max(0.0);
                 let pitch = (grid.cell_width + grid.spacing.max(0.0)).max(1.0);
                 ((usable + grid.spacing.max(0.0)) / pitch).floor().max(1.0) as usize
             }
         }
     }
 
-    pub fn item_offsets(&self, index: usize, columns: usize, width: f32, origin: [f32; 4]) -> [f32; 4] {
+    pub fn item_offsets(
+        &self,
+        index: usize,
+        columns: usize,
+        width: f32,
+        origin: [f32; 4],
+    ) -> [f32; 4] {
         let (x, y, w, h) = match self {
-            Self::Legacy { row_step } => (0.0, index as f32 * row_step, origin[2] - origin[0], origin[3] - origin[1]),
+            Self::Legacy { row_step } => (
+                0.0,
+                index as f32 * row_step,
+                origin[2] - origin[0],
+                origin[3] - origin[1],
+            ),
             Self::List(list) => {
                 let p = list.collection.padding;
-                (p[0], p[1] + index as f32 * (list.row_height + list.spacing),
-                    (width - p[0] - p[2]).max(0.0), list.row_height)
+                (
+                    p[0],
+                    p[1] + index as f32 * (list.row_height + list.spacing),
+                    (width - p[0] - p[2]).max(0.0),
+                    list.row_height,
+                )
             }
             Self::Grid(grid) => {
                 let p = grid.collection.padding;
                 let col = index % columns.max(1);
                 let row = index / columns.max(1);
-                (p[0] + col as f32 * (grid.cell_width + grid.spacing),
-                 p[1] + row as f32 * (grid.cell_height + grid.spacing),
-                 grid.cell_width, grid.cell_height)
+                (
+                    p[0] + col as f32 * (grid.cell_width + grid.spacing),
+                    p[1] + row as f32 * (grid.cell_height + grid.spacing),
+                    grid.cell_width,
+                    grid.cell_height,
+                )
             }
         };
-        [origin[0] + x, origin[1] + y,
-         origin[0] + x + w, origin[1] + y + h]
+        [
+            origin[0] + x,
+            origin[1] + y,
+            origin[0] + x + w,
+            origin[1] + y + h,
+        ]
     }
 }
 
@@ -272,28 +310,54 @@ impl UiItemPresenter {
         library: Arc<UiItemTemplateLibrary>,
     ) -> Result<Self, String> {
         let (source, template) = match &layout {
-            UiCollectionLayout::List(config) => (&config.collection.items_source, &config.collection.item_template),
-            UiCollectionLayout::Grid(config) => (&config.collection.items_source, &config.collection.item_template),
+            UiCollectionLayout::List(config) => (
+                &config.collection.items_source,
+                &config.collection.item_template,
+            ),
+            UiCollectionLayout::Grid(config) => (
+                &config.collection.items_source,
+                &config.collection.item_template,
+            ),
             UiCollectionLayout::Legacy { .. } => return Err("expected ListView or GridView".into()),
         };
         if source.trim().is_empty() || template.trim().is_empty() {
             return Err("collection view requires items_source and item_template".into());
         }
         let (width, height, spacing, padding) = match &layout {
-            UiCollectionLayout::List(config) =>
-                (1.0, config.row_height, config.spacing, config.collection.padding),
-            UiCollectionLayout::Grid(config) =>
-                (config.cell_width, config.cell_height, config.spacing, config.collection.padding),
+            UiCollectionLayout::List(config) => (
+                1.0,
+                config.row_height,
+                config.spacing,
+                config.collection.padding,
+            ),
+            UiCollectionLayout::Grid(config) => (
+                config.cell_width,
+                config.cell_height,
+                config.spacing,
+                config.collection.padding,
+            ),
             UiCollectionLayout::Legacy { .. } => unreachable!(),
         };
-        if !width.is_finite() || width <= 0.0 ||
-            !height.is_finite() || height <= 0.0 ||
-            !spacing.is_finite() || spacing < 0.0 ||
-            padding.iter().any(|value| !value.is_finite() || *value < 0.0)
+        if !width.is_finite()
+            || width <= 0.0
+            || !height.is_finite()
+            || height <= 0.0
+            || !spacing.is_finite()
+            || spacing < 0.0
+            || padding
+                .iter()
+                .any(|value| !value.is_finite() || *value < 0.0)
         {
             return Err("collection view requires positive finite cell sizes and nonnegative spacing/padding".into());
         }
-        let mut presenter = Self::new(owner, source.to_string(), host, template.to_string(), 0.0, library)?;
+        let mut presenter = Self::new(
+            owner,
+            source.to_string(),
+            host,
+            template.to_string(),
+            0.0,
+            library,
+        )?;
         presenter.layout = layout;
         Ok(presenter)
     }
@@ -311,13 +375,27 @@ impl UiItemPresenter {
         (!field.trim().is_empty()).then_some(field.as_str())
     }
 
-    pub fn host_name(&self) -> &str { &self.host }
-    pub fn owner(&self) -> u64 { self.context_owner }
-    pub fn property(&self) -> &str { &self.property }
-    pub fn instance_count(&self) -> usize { self.instances.len() }
-    pub fn pool_size(&self) -> usize { self.recycled.len() }
-    pub fn visible_range(&self) -> UiVisibleRange { self.visible_range }
-    pub fn synced_revision(&self) -> Option<u64> { self.revision }
+    pub fn host_name(&self) -> &str {
+        &self.host
+    }
+    pub fn owner(&self) -> u64 {
+        self.context_owner
+    }
+    pub fn property(&self) -> &str {
+        &self.property
+    }
+    pub fn instance_count(&self) -> usize {
+        self.instances.len()
+    }
+    pub fn pool_size(&self) -> usize {
+        self.recycled.len()
+    }
+    pub fn visible_range(&self) -> UiVisibleRange {
+        self.visible_range
+    }
+    pub fn synced_revision(&self) -> Option<u64> {
+        self.revision
+    }
 
     pub fn item_offsets(&self, index: usize, columns: usize, width: f32) -> [f32; 4] {
         self.layout.item_offsets(index, columns, width, [0.0; 4])
@@ -328,18 +406,24 @@ impl UiItemPresenter {
     }
 
     pub fn roots(&self) -> impl Iterator<Item = (UiItemId, &str)> {
-        self.instances.iter().map(|(id, instance)| (*id, instance.root.as_str()))
+        self.instances
+            .iter()
+            .map(|(id, instance)| (*id, instance.root.as_str()))
     }
 
     pub fn root_for(&self, id: UiItemId) -> Option<&str> {
-        self.instances.get(&id).map(|instance| instance.root.as_str())
+        self.instances
+            .get(&id)
+            .map(|instance| instance.root.as_str())
     }
 
     pub fn context_for_path(&self, path: &str) -> Option<UiItemDataContext> {
         let prefix = format!("{}/@", self.host);
         let suffix = path.strip_prefix(&prefix)?;
         let (key, remainder) = suffix.split_once('/')?;
-        if remainder.is_empty() { return None; }
+        if remainder.is_empty() {
+            return None;
+        }
         let id = UiItemId(key.parse().ok()?);
         self.instances.contains_key(&id).then(|| UiItemDataContext {
             owner: self.context_owner,
@@ -356,9 +440,14 @@ impl UiItemPresenter {
         namespace: &str,
         parent: &str,
     ) -> Result<String, String> {
-        let template = self.library.template(template_name)
+        let template = self
+            .library
+            .template(template_name)
             .ok_or_else(|| format!("unknown template '{template_name}'"))?;
-        let root = template.elements.iter().find(|element| element.parent.is_none())
+        let root = template
+            .elements
+            .iter()
+            .find(|element| element.parent.is_none())
             .ok_or("template missing root")?;
         let root_name = format!("{namespace}/{}", root.name);
         for element in &template.elements {
@@ -378,37 +467,66 @@ impl UiItemPresenter {
         }
         for (index, nested) in template.nested.iter().enumerate() {
             let child_parent = format!("{namespace}/{}", nested.parent);
-            self.emit_elements(output, bindings, &nested.template,
-                &format!("{namespace}/nested{index}"), &child_parent)?;
+            self.emit_elements(
+                output,
+                bindings,
+                &nested.template,
+                &format!("{namespace}/nested{index}"),
+                &child_parent,
+            )?;
         }
         Ok(root_name)
     }
 
-    fn mount_item(&mut self, runtime: &mut UiRuntime, id: UiItemId, value: &UiVmValue) -> Result<(), String> {
+    fn mount_item(
+        &mut self,
+        runtime: &mut UiRuntime,
+        id: UiItemId,
+        value: &UiVmValue,
+    ) -> Result<(), String> {
         let namespace = format!("{}/@{}", self.host, id.0);
         let mut elements = Vec::new();
         let mut bindings = Vec::new();
         let root = self.emit_elements(
-            &mut elements, &mut bindings, &self.template_name, &namespace, &self.host,
+            &mut elements,
+            &mut bindings,
+            &self.template_name,
+            &namespace,
+            &self.host,
         )?;
-        let offsets = elements.iter().find(|element| element.name == root)
-            .ok_or("template root was not instantiated")?.transform.offsets;
-        if elements.iter().any(|element| runtime.doc().find(&element.name).is_some()) {
+        let offsets = elements
+            .iter()
+            .find(|element| element.name == root)
+            .ok_or("template root was not instantiated")?
+            .transform
+            .offsets;
+        if elements
+            .iter()
+            .any(|element| runtime.doc().find(&element.name).is_some())
+        {
             return Err(format!("template instance '{namespace}' already exists"));
         }
         let template_elements = elements.clone();
         runtime.doc_mut().elements.extend(elements);
         runtime.invalidate_template_structure();
-        self.instances.insert(id, UiItemInstance {
+        self.instances.insert(
             id,
-            root, root_offsets: offsets, bindings, value: value.clone(),
-            template_elements,
-        });
+            UiItemInstance {
+                id,
+                root,
+                root_offsets: offsets,
+                bindings,
+                value: value.clone(),
+                template_elements,
+            },
+        );
         self.refresh_item(runtime, id, value)
     }
 
     fn release_to_pool(&mut self, runtime: &mut UiRuntime, id: UiItemId) {
-        let Some(mut instance) = self.instances.remove(&id) else { return; };
+        let Some(mut instance) = self.instances.remove(&id) else {
+            return;
+        };
         let source = format!("{}/@{}/", self.host, id.0);
         let target = format!("{}/__virtual_pool__{}/", self.host, self.next_pool_slot);
         self.next_pool_slot = self.next_pool_slot.wrapping_add(1);
@@ -417,7 +535,9 @@ impl UiItemPresenter {
         for original in &mut instance.template_elements {
             if let Some(index) = runtime.doc().find(&original.name) {
                 let name = original.name.replacen(&source, &target, 1);
-                let parent = original.parent.as_ref()
+                let parent = original
+                    .parent
+                    .as_ref()
                     .map(|parent| parent.replacen(&source, &target, 1));
                 let element = &mut runtime.doc_mut().elements[index];
                 element.name = name.clone();
@@ -436,18 +556,30 @@ impl UiItemPresenter {
     }
 
     fn reuse_from_pool(
-        &mut self, runtime: &mut UiRuntime, id: UiItemId,
-        value: &UiVmValue, wanted: &HashSet<UiItemId>,
+        &mut self,
+        runtime: &mut UiRuntime,
+        id: UiItemId,
+        value: &UiVmValue,
+        wanted: &HashSet<UiItemId>,
     ) -> Result<(), String> {
         // Never rebind a pooled ItemId which the current window still
         // needs: that would create a duplicate path on a later iteration.
-        let candidate = self.recycled.iter().position(|item| item.id == id)
-            .or_else(|| self.recycled.iter().position(|item| !wanted.contains(&item.id)));
+        let candidate = self
+            .recycled
+            .iter()
+            .position(|item| item.id == id)
+            .or_else(|| {
+                self.recycled
+                    .iter()
+                    .position(|item| !wanted.contains(&item.id))
+            });
         let Some(position) = candidate else {
             return self.mount_item(runtime, id, value);
         };
         let mut instance = self.recycled.swap_remove(position);
-        let source = instance.root.rsplit_once('/')
+        let source = instance
+            .root
+            .rsplit_once('/')
             .map(|(namespace, _)| format!("{namespace}/"))
             .ok_or("recycled item has no namespace")?;
         let target = format!("{}/@{}/", self.host, id.0);
@@ -455,10 +587,14 @@ impl UiItemPresenter {
         // Names and parent links change together; original component defaults
         // discard stale Input/Checkbox/Button state from a former item.
         for original in &mut instance.template_elements {
-            let index = runtime.doc().find(&original.name)
+            let index = runtime
+                .doc()
+                .find(&original.name)
                 .ok_or_else(|| format!("recycled node '{}' missing", original.name))?;
             let next_name = original.name.replacen(&source, &target, 1);
-            let next_parent = original.parent.as_ref()
+            let next_parent = original
+                .parent
+                .as_ref()
                 .map(|parent| parent.replacen(&source, &target, 1));
             let element = &mut runtime.doc_mut().elements[index];
             // Reset the *entire* widget, including transforms, visual state
@@ -480,57 +616,92 @@ impl UiItemPresenter {
     }
 
     fn sync_virtual(
-        &mut self, runtime: &mut UiRuntime, collection: &UiObservableCollection,
+        &mut self,
+        runtime: &mut UiRuntime,
+        collection: &UiObservableCollection,
     ) -> Result<(), String> {
-        let host = runtime.doc().find(&self.host)
+        let host = runtime
+            .doc()
+            .find(&self.host)
             .ok_or("collection viewport host missing")?;
-        let rect = runtime.layout_rect(host).ok_or("collection viewport has no layout")?;
+        let rect = runtime
+            .layout_rect(host)
+            .ok_or("collection viewport has no layout")?;
         let columns = self.layout.column_count(rect.w);
         let (cell, spacing, padding, overscan) = match &self.layout {
             UiCollectionLayout::List(config) => (
-                [rect.w - config.collection.padding[0] - config.collection.padding[2],
-                    config.row_height],
-                config.spacing, config.collection.padding,
+                [
+                    rect.w - config.collection.padding[0] - config.collection.padding[2],
+                    config.row_height,
+                ],
+                config.spacing,
+                config.collection.padding,
                 config.collection.overscan_rows.min(32) as usize,
             ),
             UiCollectionLayout::Grid(config) => (
-                [config.cell_width, config.cell_height], config.spacing,
-                config.collection.padding, config.collection.overscan_rows.min(32) as usize,
+                [config.cell_width, config.cell_height],
+                config.spacing,
+                config.collection.padding,
+                config.collection.overscan_rows.min(32) as usize,
             ),
             UiCollectionLayout::Legacy { .. } => unreachable!(),
         };
         let extent = collection_extent(collection.len(), columns, cell, spacing, padding);
-        let scroll = runtime.set_virtual_collection_extent(&self.host, extent)
+        let scroll = runtime
+            .set_virtual_collection_extent(&self.host, extent)
             .ok_or("collection viewport requires ScrollView")?;
         let visible = visible_items(
-            collection.len(), columns, cell[1], spacing, padding[1],
-            scroll[1], rect.h, overscan,
+            collection.len(),
+            columns,
+            cell[1],
+            spacing,
+            padding[1],
+            scroll[1],
+            rect.h,
+            overscan,
         );
         let layout_changed = columns != self.last_columns || rect.w != self.last_width;
         if self.revision == Some(collection.revision())
-            && visible == self.visible_range && !layout_changed
+            && visible == self.visible_range
+            && !layout_changed
             && scroll[0] == self.last_scroll_x
         {
             return Ok(());
         }
         let visible_indices: Vec<usize> = match &self.layout {
             UiCollectionLayout::Grid(_) => visible_grid_indices(
-                collection.len(), columns, cell, spacing, padding,
-                scroll, [rect.w, rect.h], overscan,
+                collection.len(),
+                columns,
+                cell,
+                spacing,
+                padding,
+                scroll,
+                [rect.w, rect.h],
+                overscan,
             ),
             _ => visible.indices().collect(),
         };
-        let wanted: HashSet<_> = visible_indices.iter()
-            .map(|&index| collection.items()[index].id).collect();
-        let departed: Vec<_> = self.instances.keys()
-            .filter(|id| !wanted.contains(id)).copied().collect();
+        let wanted: HashSet<_> = visible_indices
+            .iter()
+            .map(|&index| collection.items()[index].id)
+            .collect();
+        let departed: Vec<_> = self
+            .instances
+            .keys()
+            .filter(|id| !wanted.contains(id))
+            .copied()
+            .collect();
         for id in departed {
             self.release_to_pool(runtime, id);
         }
         for &index in &visible_indices {
             let item = &collection.items()[index];
             if self.instances.contains_key(&item.id) {
-                if self.instances.get(&item.id).is_some_and(|instance| instance.value != item.value) {
+                if self
+                    .instances
+                    .get(&item.id)
+                    .is_some_and(|instance| instance.value != item.value)
+                {
                     self.refresh_item(runtime, item.id, &item.value)?;
                 }
             } else {
@@ -540,16 +711,24 @@ impl UiItemPresenter {
         let mut moved = false;
         for &index in &visible_indices {
             let id = collection.items()[index].id;
-            let Some(instance) = self.instances.get(&id) else { continue; };
-            let Some(element_index) = runtime.doc().find(&instance.root) else { continue; };
-            let offsets = self.layout.item_offsets(index, columns, rect.w, instance.root_offsets);
+            let Some(instance) = self.instances.get(&id) else {
+                continue;
+            };
+            let Some(element_index) = runtime.doc().find(&instance.root) else {
+                continue;
+            };
+            let offsets = self
+                .layout
+                .item_offsets(index, columns, rect.w, instance.root_offsets);
             let root = &mut runtime.doc_mut().elements[element_index];
             if root.transform.offsets != offsets {
                 root.transform.offsets = offsets;
                 moved = true;
             }
         }
-        if moved { runtime.invalidate(); }
+        if moved {
+            runtime.invalidate();
+        }
         self.visible_range = visible;
         self.last_columns = columns;
         self.last_width = rect.w;
@@ -573,7 +752,9 @@ impl UiItemPresenter {
                 resolve_item_field(value, &binding.source).cloned()
             };
             let Some(source) = source else {
-                error.get_or_insert_with(|| format!("item {}: source '{}' not found", id.0, binding.source));
+                error.get_or_insert_with(|| {
+                    format!("item {}: source '{}' not found", id.0, binding.source)
+                });
                 continue;
             };
             let target = runtime.get_property(&binding.path)?;
@@ -599,19 +780,33 @@ impl UiItemPresenter {
         }
     }
 
-    fn align_roots(&self, runtime: &mut UiRuntime, collection: &UiObservableCollection, columns: usize, width: f32) {
+    fn align_roots(
+        &self,
+        runtime: &mut UiRuntime,
+        collection: &UiObservableCollection,
+        columns: usize,
+        width: f32,
+    ) {
         let mut moved = false;
         for (index, item) in collection.items().iter().enumerate() {
-            let Some(instance) = self.instances.get(&item.id) else { continue; };
-            let Some(idx) = runtime.doc().find(&instance.root) else { continue; };
-            let positions = self.layout.item_offsets(index, columns, width, instance.root_offsets);
+            let Some(instance) = self.instances.get(&item.id) else {
+                continue;
+            };
+            let Some(idx) = runtime.doc().find(&instance.root) else {
+                continue;
+            };
+            let positions = self
+                .layout
+                .item_offsets(index, columns, width, instance.root_offsets);
             let root = &mut runtime.doc_mut().elements[idx];
             if root.transform.offsets != positions {
                 root.transform.offsets = positions;
                 moved = true;
             }
         }
-        if moved { runtime.invalidate(); }
+        if moved {
+            runtime.invalidate();
+        }
     }
 
     /// Retains subtrees with unchanged ItemId, even after a Reset.
@@ -624,29 +819,35 @@ impl UiItemPresenter {
         if self.is_native_view() {
             return self.sync_virtual(runtime, collection);
         }
-        let width = runtime.doc().find(&self.host)
+        let width = runtime
+            .doc()
+            .find(&self.host)
             .and_then(|index| runtime.layout_rect(index))
             .map(|rect| rect.w)
             .unwrap_or(0.0);
         let columns = self.layout.column_count(width);
-        let layout_changed = columns != self.last_columns
-            || (self.is_native_view() && self.last_width != width);
+        let layout_changed =
+            columns != self.last_columns || (self.is_native_view() && self.last_width != width);
         if self.revision == Some(collection.revision()) && !layout_changed {
             return Ok(());
         }
-        let deltas = self.revision.and_then(|revision| collection.changes_since(revision));
+        let deltas = self
+            .revision
+            .and_then(|revision| collection.changes_since(revision));
         // Field updates do not alter ordering: leave every other row's
         // transform and layout untouched.
         let needs_align = deltas.as_ref().map_or(true, |changes| {
-            changes.iter().any(|delta| {
-                !matches!(&delta.change, UiCollectionChange::Update { .. })
-            })
+            changes
+                .iter()
+                .any(|delta| !matches!(&delta.change, UiCollectionChange::Update { .. }))
         });
         // Reconcile against final state, not intermediate commands. An item can
         // be inserted and removed (or updated repeatedly) in the same frame.
         let mut dirty_keys = Vec::new();
         if let Some(changes) = deltas.as_ref().filter(|changes| {
-            !changes.iter().any(|change| matches!(&change.change, UiCollectionChange::Reset))
+            !changes
+                .iter()
+                .any(|change| matches!(&change.change, UiCollectionChange::Reset))
         }) {
             for delta in changes {
                 let key = match &delta.change {
@@ -656,20 +857,25 @@ impl UiItemPresenter {
                     | UiCollectionChange::Move { id, .. } => *id,
                     UiCollectionChange::Reset => unreachable!(),
                 };
-                if !dirty_keys.contains(&key) { dirty_keys.push(key); }
+                if !dirty_keys.contains(&key) {
+                    dirty_keys.push(key);
+                }
             }
         } else {
             dirty_keys.extend(self.instances.keys().copied());
             for item in collection.items() {
-                if !dirty_keys.contains(&item.id) { dirty_keys.push(item.id); }
+                if !dirty_keys.contains(&item.id) {
+                    dirty_keys.push(item.id);
+                }
             }
         }
         dirty_keys.sort();
         for id in dirty_keys {
             let item = collection.get(id);
-            let existing = self.instances.get(&id).map(|instance| {
-                item.is_some_and(|item| instance.value == item.value)
-            });
+            let existing = self
+                .instances
+                .get(&id)
+                .map(|instance| item.is_some_and(|item| instance.value == item.value));
             match (item, existing) {
                 (Some(_), Some(true)) => {}
                 (Some(item), Some(false)) => self.refresh_item(runtime, id, &item.value)?,
@@ -691,7 +897,9 @@ impl UiItemPresenter {
 /// Source paths traverse object fields. ItemId is independent of index/order.
 pub fn resolve_item_field<'a>(item: &'a UiVmValue, source: &str) -> Option<&'a UiVmValue> {
     let path = source.strip_prefix("item.")?;
-    if path.is_empty() { return None; }
+    if path.is_empty() {
+        return None;
+    }
     let mut value = item;
     for segment in path.split('.') {
         value = match value {
@@ -735,36 +943,61 @@ mod tests {
     #[test]
     fn stable_instances_and_nested_item_context_survive_mutations() {
         let doc: UiDocument = serde_yaml_ng::from_str(
-            "version: 1\nelements:\n  - name: inventory\n    components:\n      - panel: {}\n"
-        ).unwrap();
+            "version: 1\nelements:\n  - name: inventory\n    components:\n      - panel: {}\n",
+        )
+        .unwrap();
         let mut runtime = UiRuntime::new(doc, CosmicFonts::new());
         let mut collection = UiObservableCollection::new(vec![item(1, "Sword", 2)]).unwrap();
         let mut presenter = UiItemPresenter::new(
-            42, "inventory", "inventory", "inventory_slot", 32.0, library(),
-        ).unwrap();
+            42,
+            "inventory",
+            "inventory",
+            "inventory_slot",
+            32.0,
+            library(),
+        )
+        .unwrap();
         presenter.sync(&mut runtime, &collection).unwrap();
         let root = "inventory/@1/root";
         assert!(runtime.doc().find(root).is_some());
-        assert_eq!(runtime.get_property("inventory/@1/title.text.value"),
-            Ok(UiValue::Str("Sword".into())));
-        assert_eq!(runtime.get_property("inventory/@1/nested0/badge.text.value"),
-            Ok(UiValue::Str("2".into())));
+        assert_eq!(
+            runtime.get_property("inventory/@1/title.text.value"),
+            Ok(UiValue::Str("Sword".into()))
+        );
+        assert_eq!(
+            runtime.get_property("inventory/@1/nested0/badge.text.value"),
+            Ok(UiValue::Str("2".into()))
+        );
         let stable = runtime.doc().find(root).unwrap();
-        collection.apply(UiCollectionCommand::Insert {
-            index: 0, item: item(2, "Shield", 1),
-        }).unwrap();
+        collection
+            .apply(UiCollectionCommand::Insert {
+                index: 0,
+                item: item(2, "Shield", 1),
+            })
+            .unwrap();
         presenter.sync(&mut runtime, &collection).unwrap();
-        assert_eq!(runtime.doc().find(root), Some(stable),
-            "insert does not recreate or reorder the existing item");
-        collection.apply(UiCollectionCommand::UpdateField {
-            id: UiItemId(1), field: "count".into(), value: UiVmValue::Int(5),
-        }).unwrap();
+        assert_eq!(
+            runtime.doc().find(root),
+            Some(stable),
+            "insert does not recreate or reorder the existing item"
+        );
+        collection
+            .apply(UiCollectionCommand::UpdateField {
+                id: UiItemId(1),
+                field: "count".into(),
+                value: UiVmValue::Int(5),
+            })
+            .unwrap();
         presenter.sync(&mut runtime, &collection).unwrap();
-        assert_eq!(runtime.get_property("inventory/@1/nested0/badge.text.value"),
-            Ok(UiValue::Str("5".into())));
+        assert_eq!(
+            runtime.get_property("inventory/@1/nested0/badge.text.value"),
+            Ok(UiValue::Str("5".into()))
+        );
         let context = presenter.context_for_path("inventory/@1/title").unwrap();
         assert_eq!(context.item_key, UiItemId(1));
-        collection.apply(UiCollectionCommand::Remove { id: UiItemId(2) }).unwrap();
+        collection
+            .apply(UiCollectionCommand::Remove { id: UiItemId(2) })
+            .unwrap();
         presenter.sync(&mut runtime, &collection).unwrap();
         assert!(runtime.doc().find("inventory/@2/root").is_none());
     }
@@ -772,30 +1005,45 @@ mod tests {
     #[test]
     fn item_move_and_reset_reuse_keyed_ui_subtrees() {
         let doc: UiDocument = serde_yaml_ng::from_str(
-            "version: 1\nelements:\n  - name: inventory\n    components:\n      - panel: {}\n"
-        ).unwrap();
+            "version: 1\nelements:\n  - name: inventory\n    components:\n      - panel: {}\n",
+        )
+        .unwrap();
         let mut runtime = UiRuntime::new(doc, CosmicFonts::new());
-        let mut collection = UiObservableCollection::new(vec![
-            item(10, "Apple", 1), item(20, "Bread", 3)
-        ]).unwrap();
-        let mut presenter = UiItemPresenter::new(
-            7, "items", "inventory", "inventory_slot", 40.0, library(),
-        ).unwrap();
+        let mut collection =
+            UiObservableCollection::new(vec![item(10, "Apple", 1), item(20, "Bread", 3)]).unwrap();
+        let mut presenter =
+            UiItemPresenter::new(7, "items", "inventory", "inventory_slot", 40.0, library())
+                .unwrap();
         presenter.sync(&mut runtime, &collection).unwrap();
         let root = "inventory/@10/root";
         let initial_index = runtime.doc().find(root).unwrap();
-        assert_eq!(runtime.doc().elements[initial_index].transform.offsets[1], 0.0);
-        collection.apply(UiCollectionCommand::Move { id: UiItemId(10), index: 1 })
+        assert_eq!(
+            runtime.doc().elements[initial_index].transform.offsets[1],
+            0.0
+        );
+        collection
+            .apply(UiCollectionCommand::Move {
+                id: UiItemId(10),
+                index: 1,
+            })
             .unwrap();
         presenter.sync(&mut runtime, &collection).unwrap();
         assert_eq!(runtime.doc().find(root), Some(initial_index));
-        assert_eq!(runtime.doc().elements[initial_index].transform.offsets[1], 40.0);
-        collection.apply(UiCollectionCommand::Reset {
-            items: vec![item(10, "Apple", 5), item(20, "Bread", 3)]
-        }).unwrap();
+        assert_eq!(
+            runtime.doc().elements[initial_index].transform.offsets[1],
+            40.0
+        );
+        collection
+            .apply(UiCollectionCommand::Reset {
+                items: vec![item(10, "Apple", 5), item(20, "Bread", 3)],
+            })
+            .unwrap();
         presenter.sync(&mut runtime, &collection).unwrap();
         assert_eq!(runtime.doc().find(root), Some(initial_index));
-        assert_eq!(runtime.doc().elements[initial_index].transform.offsets[1], 0.0);
+        assert_eq!(
+            runtime.doc().elements[initial_index].transform.offsets[1],
+            0.0
+        );
         assert_eq!(
             runtime.get_property("inventory/@10/nested0/badge.text.value"),
             Ok(UiValue::Str("5".into()))
@@ -809,17 +1057,26 @@ mod tests {
         let (_, layout) = UiCollectionLayout::from_element(&document.elements[0]).unwrap();
         let mut runtime = UiRuntime::new(document, CosmicFonts::new());
         runtime.set_viewport([320.0, 240.0]);
-        runtime.view_models_mut().register(0, UiViewModelSchema::from_yaml(
-            "name: Inventory\nproperties:\n  items: {type: list, default: []}\n"
-        ).unwrap()).unwrap();
+        runtime
+            .view_models_mut()
+            .register(
+                0,
+                UiViewModelSchema::from_yaml(
+                    "name: Inventory\nproperties:\n  items: {type: list, default: []}\n",
+                )
+                .unwrap(),
+            )
+            .unwrap();
         let values = (1..=count)
             .map(|n| item(n, &format!("Item {n}"), n as i64).value)
             .collect();
-        runtime.view_models_mut().instance_mut(0).unwrap()
-            .set("items", UiVmValue::List(values)).unwrap();
-        let presenter = UiItemPresenter::from_collection_view(
-            0, host, layout, library(),
-        ).unwrap();
+        runtime
+            .view_models_mut()
+            .instance_mut(0)
+            .unwrap()
+            .set("items", UiVmValue::List(values))
+            .unwrap();
+        let presenter = UiItemPresenter::from_collection_view(0, host, layout, library()).unwrap();
         runtime.install_item_presenter(presenter).unwrap();
         let (errors, _) = runtime.sync_item_templates();
         assert!(errors.is_empty(), "{errors:?}");
@@ -833,34 +1090,53 @@ mod tests {
             "version: 1\nelements:\n  - name: inventory\n    transform: {offsets: [0, 0, 240, 100]}\n    components:\n      - list_view: {items_source: items, item_template: inventory_slot, row_height: 30, spacing: 2}\n",
             8,
         );
-        assert!(runtime.doc().elements[0].components.iter().any(|c| matches!(c, Component::ScrollView(_))));
+        assert!(runtime.doc().elements[0]
+            .components
+            .iter()
+            .any(|c| matches!(c, Component::ScrollView(_))));
         runtime.on_mouse_button(0, true, 10.0, 10.0);
         runtime.on_mouse_button(0, false, 10.0, 10.0);
-        assert!(runtime.take_events().iter().any(|e|
-            e.kind == UiEventKind::Change && e.path == "inventory"
-                && e.value.as_deref() == Some("1") && e.index == Some(0)
-        ));
-        assert_eq!(runtime.item_context_for_event(&crate::UiEvent {
-            kind: UiEventKind::Change,
-            path: "inventory".into(),
-            value: Some("1".into()),
-            index: Some(0),
-        }).unwrap().item_key, UiItemId(1));
+        assert!(runtime
+            .take_events()
+            .iter()
+            .any(|e| e.kind == UiEventKind::Change
+                && e.path == "inventory"
+                && e.value.as_deref() == Some("1")
+                && e.index == Some(0)));
+        assert_eq!(
+            runtime
+                .item_context_for_event(&crate::UiEvent {
+                    kind: UiEventKind::Change,
+                    path: "inventory".into(),
+                    value: Some("1".into()),
+                    index: Some(0),
+                })
+                .unwrap()
+                .item_key,
+            UiItemId(1)
+        );
         assert!(runtime.on_key(UiNavKey::ArrowDown));
-        assert!(runtime.take_events().iter().any(|e|
-            e.kind == UiEventKind::Change && e.value.as_deref() == Some("2")
-        ));
+        assert!(runtime
+            .take_events()
+            .iter()
+            .any(|e| e.kind == UiEventKind::Change && e.value.as_deref() == Some("2")));
         assert!(runtime.on_key(UiNavKey::End));
-        assert!(runtime.take_events().iter().any(|e|
-            e.kind == UiEventKind::Change && e.value.as_deref() == Some("8")
-        ));
-        assert!(runtime.doc().elements[0].components.iter().any(|c|
-            matches!(c, Component::ScrollView(scroll) if scroll.scroll_y > 0.0)
-        ));
-        let selection = runtime.doc().elements[0].components.iter().find_map(|c| match c {
-            Component::ListView(view) => Some(view.collection.selected_keys.clone()),
-            _ => None,
-        }).unwrap();
+        assert!(runtime
+            .take_events()
+            .iter()
+            .any(|e| e.kind == UiEventKind::Change && e.value.as_deref() == Some("8")));
+        assert!(runtime.doc().elements[0]
+            .components
+            .iter()
+            .any(|c| matches!(c, Component::ScrollView(scroll) if scroll.scroll_y > 0.0)));
+        let selection = runtime.doc().elements[0]
+            .components
+            .iter()
+            .find_map(|c| match c {
+                Component::ListView(view) => Some(view.collection.selected_keys.clone()),
+                _ => None,
+            })
+            .unwrap();
         assert_eq!(selection, vec![8]);
     }
 
@@ -878,22 +1154,32 @@ mod tests {
         click(&mut runtime, 12.0);
         click(&mut runtime, 45.0);
         click(&mut runtime, 12.0);
-        let selected = runtime.doc().elements[0].components.iter().find_map(|component| {
-            if let Component::ListView(view) = component {
-                Some(view.collection.selected_keys.clone())
-            } else {
-                None
-            }
-        }).unwrap();
+        let selected = runtime.doc().elements[0]
+            .components
+            .iter()
+            .find_map(|component| {
+                if let Component::ListView(view) = component {
+                    Some(view.collection.selected_keys.clone())
+                } else {
+                    None
+                }
+            })
+            .unwrap();
         assert_eq!(selected, vec![2]);
-        assert_eq!(runtime.get_property("inventory.list_view.selected_key"),
-            Ok(UiValue::Str("2".into())));
-        assert_eq!(runtime.get_property("inventory.list_view.selected_count"),
-            Ok(UiValue::F32(1.0)));
+        assert_eq!(
+            runtime.get_property("inventory.list_view.selected_key"),
+            Ok(UiValue::Str("2".into()))
+        );
+        assert_eq!(
+            runtime.get_property("inventory.list_view.selected_count"),
+            Ok(UiValue::F32(1.0))
+        );
         assert!(runtime.on_key(UiNavKey::Enter));
-        assert!(runtime.take_events().iter().any(|event|
-            event.kind == crate::UiEventKind::Click && event.value.as_deref() == Some("2")
-        ));
+        assert!(runtime
+            .take_events()
+            .iter()
+            .any(|event| event.kind == crate::UiEventKind::Click
+                && event.value.as_deref() == Some("2")));
     }
 
     #[test]
@@ -904,18 +1190,34 @@ mod tests {
         );
         runtime.on_mouse_button(0, true, 10.0, 10.0);
         runtime.on_mouse_button(0, false, 10.0, 10.0);
-        runtime.view_models_mut().instance_mut(0).unwrap().mutate_collection(
-            "items", UiCollectionCommand::Move { id: UiItemId(1), index: 2 }
-        ).unwrap();
+        runtime
+            .view_models_mut()
+            .instance_mut(0)
+            .unwrap()
+            .mutate_collection(
+                "items",
+                UiCollectionCommand::Move {
+                    id: UiItemId(1),
+                    index: 2,
+                },
+            )
+            .unwrap();
         runtime.sync_item_templates();
-        assert_eq!(runtime.get_property("inventory.list_view.selected_key"),
-            Ok(UiValue::Str("1".into())));
-        runtime.view_models_mut().instance_mut(0).unwrap().mutate_collection(
-            "items", UiCollectionCommand::Remove { id: UiItemId(1) }
-        ).unwrap();
+        assert_eq!(
+            runtime.get_property("inventory.list_view.selected_key"),
+            Ok(UiValue::Str("1".into()))
+        );
+        runtime
+            .view_models_mut()
+            .instance_mut(0)
+            .unwrap()
+            .mutate_collection("items", UiCollectionCommand::Remove { id: UiItemId(1) })
+            .unwrap();
         runtime.sync_item_templates();
-        assert_eq!(runtime.get_property("inventory.list_view.selected_key"),
-            Ok(UiValue::Str(String::new())));
+        assert_eq!(
+            runtime.get_property("inventory.list_view.selected_key"),
+            Ok(UiValue::Str(String::new()))
+        );
     }
 
     #[test]
@@ -932,13 +1234,15 @@ mod tests {
         assert_eq!(runtime.layout_rect(third).unwrap().y, 46.0);
         runtime.on_mouse_button(0, true, 115.0, 10.0);
         runtime.on_mouse_button(0, false, 115.0, 10.0);
-        assert!(runtime.take_events().iter().any(|event|
-            event.kind == UiEventKind::Change && event.value.as_deref() == Some("2")
-        ));
+        assert!(runtime
+            .take_events()
+            .iter()
+            .any(|event| event.kind == UiEventKind::Change && event.value.as_deref() == Some("2")));
         assert!(runtime.on_key(UiNavKey::ArrowDown));
-        assert!(runtime.take_events().iter().any(|event|
-            event.kind == UiEventKind::Change && event.value.as_deref() == Some("4")
-        ));
+        assert!(runtime
+            .take_events()
+            .iter()
+            .any(|event| event.kind == UiEventKind::Change && event.value.as_deref() == Some("4")));
         runtime.set_viewport([110.0, 240.0]);
         assert_eq!(runtime.layout_rect(second).unwrap().x, 0.0);
         assert_eq!(runtime.layout_rect(second).unwrap().y, 46.0);
@@ -966,14 +1270,18 @@ mod tests {
         assert_eq!(before.total_items, 10_000);
         assert!(before.materialized_items <= 8, "{before:?}");
         let node_count = runtime.doc().elements.len();
-        let slots: Vec<_> = (0..runtime.doc().elements.len()).filter(|&idx| {
-            runtime.doc().elements[idx].name.ends_with("/root")
-                && runtime.doc().elements[idx].name.starts_with("inventory/@")
-        }).collect();
+        let slots: Vec<_> = (0..runtime.doc().elements.len())
+            .filter(|&idx| {
+                runtime.doc().elements[idx].name.ends_with("/root")
+                    && runtime.doc().elements[idx].name.starts_with("inventory/@")
+            })
+            .collect();
 
         let index = runtime.doc().find("inventory").unwrap();
         if let Some(Component::ScrollView(scroll)) = runtime.doc_mut().elements[index]
-            .components.iter_mut().find(|c| matches!(c, Component::ScrollView(_)))
+            .components
+            .iter_mut()
+            .find(|c| matches!(c, Component::ScrollView(_)))
         {
             scroll.scroll_y = 32.0 * 5_000.0;
         }
@@ -991,15 +1299,20 @@ mod tests {
             runtime.get_property("inventory/@5001/title.text.value"),
             Ok(UiValue::Str("Item 5001".into()))
         );
-        assert_eq!(runtime.get_property("inventory/@5001/nested0/badge.text.value"),
+        assert_eq!(
+            runtime.get_property("inventory/@5001/nested0/badge.text.value"),
             Ok(UiValue::Str("5001".into()))
         );
-        let reused_slots: Vec<_> = (0..runtime.doc().elements.len()).filter(|&idx| {
-            runtime.doc().elements[idx].name.ends_with("/root")
-                && runtime.doc().elements[idx].name.starts_with("inventory/@")
-        }).collect();
-        assert!(slots.iter().all(|index| reused_slots.contains(index)),
-            "recycled roots must reuse the original flat document slots");
+        let reused_slots: Vec<_> = (0..runtime.doc().elements.len())
+            .filter(|&idx| {
+                runtime.doc().elements[idx].name.ends_with("/root")
+                    && runtime.doc().elements[idx].name.starts_with("inventory/@")
+            })
+            .collect();
+        assert!(
+            slots.iter().all(|index| reused_slots.contains(index)),
+            "recycled roots must reuse the original flat document slots"
+        );
         // Keyboard selection of an item that has never been materialized.
         runtime.on_mouse_button(0, true, 10.0, 10.0);
         runtime.on_mouse_button(0, false, 10.0, 10.0);
@@ -1021,15 +1334,19 @@ mod tests {
         assert!(before.materialized_items <= 20, "{before:?}");
         let initial_slots = runtime.doc().elements.len();
         let host = runtime.doc().find("inventory").unwrap();
-        let scroll = runtime.doc().elements[host].components.iter().find_map(|component|
-            match component {
+        let scroll = runtime.doc().elements[host]
+            .components
+            .iter()
+            .find_map(|component| match component {
                 Component::ScrollView(scroll) => Some(scroll.virtual_content),
                 _ => None,
-            }
-        ).unwrap();
+            })
+            .unwrap();
         assert_eq!(scroll, [40_000.0, 400.0]);
         if let Some(Component::ScrollView(scroll)) = runtime.doc_mut().elements[host]
-            .components.iter_mut().find(|c| matches!(c, Component::ScrollView(_)))
+            .components
+            .iter_mut()
+            .find(|c| matches!(c, Component::ScrollView(_)))
         {
             scroll.scroll_x = 20_000.0;
         }
@@ -1040,11 +1357,15 @@ mod tests {
         assert!(distant.materialized_items <= 25, "{distant:?}");
         assert!(runtime.doc().elements.len() <= initial_slots + 20);
         assert!(runtime.doc().find("inventory/@501/root").is_some());
-        assert_eq!(runtime.get_property("inventory/@501/title.text.value"),
-            Ok(UiValue::Str("Item 501".into())));
+        assert_eq!(
+            runtime.get_property("inventory/@501/title.text.value"),
+            Ok(UiValue::Str("Item 501".into()))
+        );
         assert!(runtime.doc().find("inventory/@1/root").is_none());
         if let Some(Component::ScrollView(scroll)) = runtime.doc_mut().elements[host]
-            .components.iter_mut().find(|c| matches!(c, Component::ScrollView(_)))
+            .components
+            .iter_mut()
+            .find(|c| matches!(c, Component::ScrollView(_)))
         {
             scroll.scroll_x = 0.0;
         }
@@ -1065,7 +1386,9 @@ mod tests {
         assert!(!runtime.take_template_resources_dirty());
         let old_index = runtime.doc().find("inventory/@1/toggle").unwrap();
         if let Some(Component::CheckBox(checkbox)) = runtime.doc_mut().elements[old_index]
-            .components.iter_mut().find(|component| matches!(component, Component::CheckBox(_)))
+            .components
+            .iter_mut()
+            .find(|component| matches!(component, Component::CheckBox(_)))
         {
             checkbox.checked = true;
         }
@@ -1077,17 +1400,27 @@ mod tests {
         assert!(runtime.take_template_resources_dirty());
         assert!(!runtime.take_template_resources_dirty());
         let next_index = runtime.doc().find("inventory/@2/toggle").unwrap();
-        assert_eq!(next_index, old_index, "recycler must use the existing widget slot");
-        assert!(runtime.doc().elements[next_index].components.iter().any(|component|
-            matches!(component, Component::CheckBox(checkbox) if !checkbox.checked)
+        assert_eq!(
+            next_index, old_index,
+            "recycler must use the existing widget slot"
+        );
+        assert!(runtime.doc().elements[next_index].components.iter().any(
+            |component| matches!(component, Component::CheckBox(checkbox) if !checkbox.checked)
         ));
         assert_eq!(
-            runtime.item_context_for_path("inventory/@2/toggle").unwrap().item_key,
+            runtime
+                .item_context_for_path("inventory/@2/toggle")
+                .unwrap()
+                .item_key,
             UiItemId(2),
         );
-        assert!(runtime.item_context_for_path("inventory/@1/toggle").is_none());
-        assert!(runtime.doc().find("inventory/@1/toggle").is_none(),
-            "a recycled widget must not be reachable by its previous ItemId path");
+        assert!(runtime
+            .item_context_for_path("inventory/@1/toggle")
+            .is_none());
+        assert!(
+            runtime.doc().find("inventory/@1/toggle").is_none(),
+            "a recycled widget must not be reachable by its previous ItemId path"
+        );
     }
 
     #[test]
@@ -1103,7 +1436,9 @@ mod tests {
         assert!(narrow.materialized_items <= 6, "{narrow:?}");
         let host = runtime.doc().find("inventory").unwrap();
         if let Some(Component::ScrollView(sv)) = runtime.doc_mut().elements[host]
-            .components.iter_mut().find(|c| matches!(c, Component::ScrollView(_)))
+            .components
+            .iter_mut()
+            .find(|c| matches!(c, Component::ScrollView(_)))
         {
             sv.scroll_y = 46.0 * 9_900.0;
         }
@@ -1118,23 +1453,26 @@ mod tests {
         let values = (1..=20)
             .map(|n| item(n, &format!("Item {n}"), n as i64).value)
             .collect();
-        runtime.view_models_mut().instance_mut(0).unwrap()
-            .set("items", UiVmValue::List(values)).unwrap();
+        runtime
+            .view_models_mut()
+            .instance_mut(0)
+            .unwrap()
+            .set("items", UiVmValue::List(values))
+            .unwrap();
         let (errors, _) = runtime.sync_item_templates();
         assert!(errors.is_empty(), "{errors:?}");
         let shrunk = runtime.virtualization_stats("inventory").unwrap();
         assert_eq!(shrunk.total_items, 20);
         assert!(shrunk.materialized_items <= 6);
         assert!(shrunk.visible_range.end == 20, "{shrunk:?}");
-        let limit = runtime.doc().elements[host].components.iter().find_map(|component|
-            match component {
-                Component::ScrollView(scroll) => Some((
-                    scroll.scroll_y,
-                    scroll.virtual_content[1],
-                )),
+        let limit = runtime.doc().elements[host]
+            .components
+            .iter()
+            .find_map(|component| match component {
+                Component::ScrollView(scroll) => Some((scroll.scroll_y, scroll.virtual_content[1])),
                 _ => None,
-            }
-        ).unwrap();
+            })
+            .unwrap();
         assert!(limit.0 <= limit.1 - 100.0 + 0.001);
     }
 

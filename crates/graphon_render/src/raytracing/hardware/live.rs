@@ -394,9 +394,10 @@ impl LiveHardwareScene {
     }
 
     pub(crate) fn new(device: &wgpu::Device, layout: wgpu::BindGroupLayout) -> Self {
-        let max_instances = device.limits().max_tlas_instance_count.min(
-            crate::snapshot::INITIAL_INSTANCE_CAPACITY as u32,
-        );
+        let max_instances = device
+            .limits()
+            .max_tlas_instance_count
+            .min(crate::snapshot::INITIAL_INSTANCE_CAPACITY as u32);
         let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
             label: Some("live native RT TLAS"),
             max_instances,

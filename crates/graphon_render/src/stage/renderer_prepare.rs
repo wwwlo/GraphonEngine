@@ -1331,8 +1331,7 @@ impl Renderer {
         // Only the main camera may use the cached grass/scatter hierarchy.
         // Generated shader graphs are safe only without vertex deformation;
         // other paths retain their existing per-instance culling behaviour.
-        let cluster_camera_cull =
-            std::env::var("GRAPHON_SCATTER_CULL").as_deref() != Ok("0")
+        let cluster_camera_cull = std::env::var("GRAPHON_SCATTER_CULL").as_deref() != Ok("0")
             && !snapshot.planar.enabled
             && self.resources.probe_capture_slot < 0
             && !snapshot.occlusion.two_phase
@@ -1342,19 +1341,23 @@ impl Renderer {
             .iter()
             .filter(|_| cluster_camera_cull)
             .filter(|graph| graph.code.is_none() && !graph.graph.has_vertex_output())
-            .map(|graph| (
-                graph.uid,
-                crate::shader_graph::ShaderGraph::static_hash_of(&graph.statics),
-            ))
+            .map(|graph| {
+                (
+                    graph.uid,
+                    crate::shader_graph::ShaderGraph::static_hash_of(&graph.statics),
+                )
+            })
             .collect();
         let geometry_pass_materials: std::collections::HashSet<_> = snapshot
             .material_pipelines
             .iter()
             .filter(|_| cluster_camera_cull)
-            .filter(|pipeline| pipeline.passes.iter().any(|pass| {
-                pass.error.is_none()
-                    && pass.layout.execution == crate::material_pass::PassExecution::Geometry
-            }))
+            .filter(|pipeline| {
+                pipeline.passes.iter().any(|pass| {
+                    pass.error.is_none()
+                        && pass.layout.execution == crate::material_pass::PassExecution::Geometry
+                })
+            })
             .map(|pipeline| pipeline.uid)
             .collect();
         for instance in snapshot.instances.iter().take(instance_count) {

@@ -163,8 +163,8 @@ mod reflection_probe;
 mod render_prefs;
 mod save_data;
 pub(crate) mod sequence;
-mod surface;
 mod spline;
+mod surface;
 pub(crate) mod ui;
 mod view_filter;
 
@@ -2654,34 +2654,49 @@ impl crate::behavior_graph::BgHost for World {
         payload: &str,
     ) -> Result<(), String> {
         use graphon_ui::{UiCollectionCommand as Command, UiCollectionItem, UiItemId, UiVmValue};
-        let parse = || serde_yaml_ng::from_str::<UiVmValue>(payload)
-            .map_err(|error| format!("UI collection value: {error}"));
+        let parse = || {
+            serde_yaml_ng::from_str::<UiVmValue>(payload)
+                .map_err(|error| format!("UI collection value: {error}"))
+        };
         let key = UiItemId(item_key);
         let command = match action {
             "insert" => Command::Insert {
                 index,
-                item: UiCollectionItem { id: key, value: parse()? },
+                item: UiCollectionItem {
+                    id: key,
+                    value: parse()?,
+                },
             },
             "remove" => Command::Remove { id: key },
             "move" => Command::Move { id: key, index },
-            "update" => Command::Update { id: key, value: parse()? },
+            "update" => Command::Update {
+                id: key,
+                value: parse()?,
+            },
             "update_field" => Command::UpdateField {
-                id: key, field: field.to_string(), value: parse()?,
+                id: key,
+                field: field.to_string(),
+                value: parse()?,
             },
             _ => return Err(format!("unknown UI collection action '{action}'")),
         };
         let mut ui = self.ui.borrow_mut();
         let runtime = ui.as_mut().ok_or("UI runtime is not loaded")?;
-        if runtime.view_models().instance(entity)
-            .and_then(|model| model.collection(property)).is_none()
+        if runtime
+            .view_models()
+            .instance(entity)
+            .and_then(|model| model.collection(property))
+            .is_none()
         {
             return Err(format!("UI collection #{entity}.{property} not found"));
         }
-        runtime.view_models_mut().queue_collection(graphon_ui::UiCollectionMessage {
-            owner: entity,
-            property: property.to_string(),
-            commands: vec![command],
-        });
+        runtime
+            .view_models_mut()
+            .queue_collection(graphon_ui::UiCollectionMessage {
+                owner: entity,
+                property: property.to_string(),
+                commands: vec![command],
+            });
         Ok(())
     }
 

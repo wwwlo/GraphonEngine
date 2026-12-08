@@ -187,7 +187,9 @@ impl RefsIndex {
         let mut item_templates = Vec::new();
         walk_item_templates(root, "", &mut item_templates);
         for rel in item_templates {
-            let Ok(source) = std::fs::read_to_string(root.join(&rel)) else { continue; };
+            let Ok(source) = std::fs::read_to_string(root.join(&rel)) else {
+                continue;
+            };
             let uses: Vec<String> = asset_strings_from_yaml(&source)
                 .iter()
                 .filter_map(|path| asset_rel_from_key(path))
@@ -609,12 +611,22 @@ fn walk_behavior_graphs(root: &Path, rel: &str, out: &mut Vec<String>) {
 /// Collect reusable item templates so their nested assets enter the build graph.
 fn walk_item_templates(root: &Path, rel: &str, out: &mut Vec<String>) {
     let dir = root.join(rel);
-    let Ok(read) = std::fs::read_dir(dir) else { return; };
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in read.flatten() {
-        let Ok(kind) = entry.file_type() else { continue; };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') { continue; }
-        let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = if rel.is_empty() {
+            name
+        } else {
+            format!("{rel}/{name}")
+        };
         if kind.is_dir() {
             walk_item_templates(root, &path, out);
         } else if path.ends_with(".guit") {
@@ -844,7 +856,8 @@ nodes:
         std::fs::write(
             t.0.join("scenes/main.ges"),
             scene.to_ges_string(None).unwrap(),
-        ).unwrap();
+        )
+        .unwrap();
         let index = RefsIndex::build(&t.0);
         for dependency in [
             "ui/hud.gui",
@@ -852,7 +865,10 @@ nodes:
             "ui/viewmodels/inventory.guivm",
             "ui/templates/inventory_slot.guit",
         ] {
-            assert_eq!(index.users_of(dependency), &["scenes/main.ges".to_string()][..]);
+            assert_eq!(
+                index.users_of(dependency),
+                &["scenes/main.ges".to_string()][..]
+            );
         }
     }
 
@@ -863,9 +879,11 @@ nodes:
         std::fs::write(t.0.join("ui/templates/slot.guit"),
             "name: slot\nelements:\n  - name: root\nnested:\n  - {parent: root, template: ui/templates/badge.guit}\n"
         ).unwrap();
-        std::fs::write(t.0.join("ui/templates/badge.guit"),
-            "name: badge\nelements:\n  - name: root\n"
-        ).unwrap();
+        std::fs::write(
+            t.0.join("ui/templates/badge.guit"),
+            "name: badge\nelements:\n  - name: root\n",
+        )
+        .unwrap();
         let index = RefsIndex::build(&t.0);
         assert_eq!(
             index.uses_of("ui/templates/slot.guit"),

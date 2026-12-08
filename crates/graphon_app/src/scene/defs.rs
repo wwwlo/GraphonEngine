@@ -3035,7 +3035,10 @@ pub struct CanvasBinding {
     #[serde(default, skip_serializing_if = "graphon_ui::UiBindingMode::is_one_way")]
     pub mode: graphon_ui::UiBindingMode,
     /// The point at which interactive input writes back to the Behavior variable.
-    #[serde(default, skip_serializing_if = "graphon_ui::UiBindingTrigger::is_on_commit")]
+    #[serde(
+        default,
+        skip_serializing_if = "graphon_ui::UiBindingTrigger::is_on_commit"
+    )]
     pub update_trigger: graphon_ui::UiBindingTrigger,
 }
 

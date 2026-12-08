@@ -445,11 +445,7 @@ pub trait BgHost {
     fn spline_sample_normalized(&self, _id: u64, _normalized: f32) -> Option<BgSplineSample> {
         None
     }
-    fn spline_closest(
-        &self,
-        _id: u64,
-        _point: glam::Vec3,
-    ) -> Option<(BgSplineSample, f32)> {
+    fn spline_closest(&self, _id: u64, _point: glam::Vec3) -> Option<(BgSplineSample, f32)> {
         None
     }
 

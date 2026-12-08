@@ -54,11 +54,7 @@ impl EditorSession {
         };
         let name = format!("Behavior Entity {}", self.spawned);
         world.groups[idx].name = name;
-        if let Some(Command::GroupAdd {
-            idx: add_idx,
-            node,
-        }) = self.undo.last_mut()
-        {
+        if let Some(Command::GroupAdd { idx: add_idx, node }) = self.undo.last_mut() {
             if *add_idx == idx {
                 *node = world.groups[idx].clone();
             }
@@ -74,11 +70,7 @@ impl EditorSession {
             return;
         };
         world.groups[idx].name = format!("Camera Target {}", self.spawned);
-        if let Some(Command::GroupAdd {
-            idx: add_idx,
-            node,
-        }) = self.undo.last_mut()
-        {
+        if let Some(Command::GroupAdd { idx: add_idx, node }) = self.undo.last_mut() {
             if *add_idx == idx {
                 *node = world.groups[idx].clone();
             }
@@ -96,11 +88,7 @@ impl EditorSession {
         };
         world.groups[idx].name = format!("Spline {}", self.spawned);
         world.groups[idx].spline = Some(crate::scene::SceneSpline::default());
-        if let Some(Command::GroupAdd {
-            idx: add_idx,
-            node,
-        }) = self.undo.last_mut()
-        {
+        if let Some(Command::GroupAdd { idx: add_idx, node }) = self.undo.last_mut() {
             if *add_idx == idx {
                 *node = world.groups[idx].clone();
             }
@@ -202,11 +190,7 @@ impl EditorSession {
         };
         self.spawned += 1;
         world.cameras[idx].name = format!("Cinematic Camera {}", self.spawned);
-        if let Some(Command::CameraAdd {
-            idx: add_idx,
-            node,
-        }) = self.undo.last_mut()
-        {
+        if let Some(Command::CameraAdd { idx: add_idx, node }) = self.undo.last_mut() {
             if *add_idx == idx {
                 *node = world.cameras[idx].clone();
             }
@@ -475,22 +459,14 @@ impl EditorSession {
         let after = world.instances[idx].clone();
 
         let mut folded_into_add = false;
-        if let Some(Command::Add {
-            idx: add_idx,
-            obj,
-        }) = self.undo.last_mut()
-        {
+        if let Some(Command::Add { idx: add_idx, obj }) = self.undo.last_mut() {
             if *add_idx == idx {
                 *obj = after.clone();
                 folded_into_add = true;
             }
         }
         if !folded_into_add {
-            self.push(Command::Edit {
-                idx,
-                before,
-                after,
-            });
+            self.push(Command::Edit { idx, before, after });
         }
         world.touch();
     }
@@ -516,10 +492,8 @@ impl EditorSession {
             graphon_physics::ColliderKind::Box => 0.5,
             graphon_physics::ColliderKind::Sphere => 1.0,
             graphon_physics::ColliderKind::Capsule => 0.9,
-            graphon_physics::ColliderKind::Cylinder
-            | graphon_physics::ColliderKind::Cone => 0.5,
-            graphon_physics::ColliderKind::Hull
-            | graphon_physics::ColliderKind::Mesh => 0.0,
+            graphon_physics::ColliderKind::Cylinder | graphon_physics::ColliderKind::Cone => 0.5,
+            graphon_physics::ColliderKind::Hull | graphon_physics::ColliderKind::Mesh => 0.0,
         };
         let name = format!("{label} {}", self.spawned);
         self.patch_spawned_object(world, idx, |obj| {
@@ -590,12 +564,7 @@ impl EditorSession {
 
     /// Геометрия-источник NavMesh. nav_source уже поддерживается bake-
     /// пайплайном и не участвует в render/GI/physics как обычный объект.
-    pub fn add_navmesh_source(
-        &mut self,
-        world: &mut World,
-        at_px: (f32, f32),
-        mesh: &str,
-    ) {
+    pub fn add_navmesh_source(&mut self, world: &mut World, at_px: (f32, f32), mesh: &str) {
         self.add_object(world, at_px, mesh);
         let Some(idx) = world.instances.len().checked_sub(1) else {
             return;

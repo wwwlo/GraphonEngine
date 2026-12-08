@@ -451,12 +451,7 @@ impl VertexDisplacement {
             .collect();
         let mut used = HashSet::new();
         let stride = crate::resources::INSTANCE_RECORD_SIZE as usize / 4;
-        for (i, inst) in snapshot
-            .instances
-            .iter()
-            
-            .enumerate()
-        {
+        for (i, inst) in snapshot.instances.iter().enumerate() {
             if !inst.material.base_pass {
                 continue;
             }

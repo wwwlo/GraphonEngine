@@ -81,12 +81,24 @@ const COLLECTION_PARAMS: &[BgParamSpec] = &[
 ];
 
 impl BgNodeDef for UiCollectionMutate {
-    fn kind_id(&self) -> &'static str { "ui-collection-mutate" }
-    fn title(&self) -> &'static str { "UI: изменить коллекцию" }
-    fn category(&self) -> BgNodeCategory { BgNodeCategory::Ui }
-    fn inputs(&self) -> &'static [BgPort] { COLLECTION_PORTS }
-    fn outputs(&self) -> &'static [BgPort] { SET_OUT }
-    fn params(&self) -> &'static [BgParamSpec] { COLLECTION_PARAMS }
+    fn kind_id(&self) -> &'static str {
+        "ui-collection-mutate"
+    }
+    fn title(&self) -> &'static str {
+        "UI: изменить коллекцию"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Ui
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        COLLECTION_PORTS
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        SET_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        COLLECTION_PARAMS
+    }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let item_key = cx.eval_in_entity(1);
         let index = cx.eval_in_f32(2);
@@ -94,11 +106,15 @@ impl BgNodeDef for UiCollectionMutate {
         let collection = node.param_str_or("collection", "items");
         let action = node.param_str_or("action", "insert");
         let field = node.param_str_or("field", "");
-        if index.is_finite() && index >= 0.0 && index.fract() == 0.0
-            && index <= usize::MAX as f32
-        {
+        if index.is_finite() && index >= 0.0 && index.fract() == 0.0 && index <= usize::MAX as f32 {
             if let Err(error) = cx.host.ui_collection_command(
-                cx.self_id, &collection, &action, item_key, index as usize, &field, &value,
+                cx.self_id,
+                &collection,
+                &action,
+                item_key,
+                index as usize,
+                &field,
+                &value,
             ) {
                 log::warn!("ui-collection-mutate {collection}: {error}");
             }

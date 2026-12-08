@@ -1257,16 +1257,25 @@ pub struct CollectionView {
     #[serde(default = "default_collection_empty_text")]
     pub empty_text: String,
     /// Extra rows before and after the viewport; bounded recycled widget pool.
-    #[serde(default = "default_collection_overscan", skip_serializing_if = "is_default_collection_overscan")]
+    #[serde(
+        default = "default_collection_overscan",
+        skip_serializing_if = "is_default_collection_overscan"
+    )]
     pub overscan_rows: u16,
     /// Pixels of viewport padding [left, top, right, bottom].
     #[serde(default)]
     pub padding: [f32; 4],
 }
 
-fn default_collection_empty_text() -> String { "Нет элементов".to_string() }
-fn default_collection_overscan() -> u16 { 2 }
-fn is_default_collection_overscan(value: &u16) -> bool { *value == default_collection_overscan() }
+fn default_collection_empty_text() -> String {
+    "Нет элементов".to_string()
+}
+fn default_collection_overscan() -> u16 {
+    2
+}
+fn is_default_collection_overscan(value: &u16) -> bool {
+    *value == default_collection_overscan()
+}
 
 impl Default for CollectionView {
     fn default() -> Self {
@@ -1294,7 +1303,9 @@ pub struct ListView {
     pub spacing: f32,
 }
 
-fn default_collection_cell() -> f32 { 40.0 }
+fn default_collection_cell() -> f32 {
+    40.0
+}
 
 impl Default for ListView {
     fn default() -> Self {

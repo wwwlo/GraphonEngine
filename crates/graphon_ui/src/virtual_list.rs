@@ -10,9 +10,15 @@ pub struct UiVisibleRange {
 }
 
 impl UiVisibleRange {
-    pub fn indices(self) -> Range<usize> { self.start..self.end }
-    pub fn len(self) -> usize { self.end.saturating_sub(self.start) }
-    pub fn is_empty(self) -> bool { self.start == self.end }
+    pub fn indices(self) -> Range<usize> {
+        self.start..self.end
+    }
+    pub fn len(self) -> usize {
+        self.end.saturating_sub(self.start)
+    }
+    pub fn is_empty(self) -> bool {
+        self.start == self.end
+    }
 }
 
 /// Full extent includes non-materialized items so scrollbar thumb and wheel
@@ -24,15 +30,18 @@ pub fn collection_extent(
     spacing: f32,
     padding: [f32; 4],
 ) -> [f32; 2] {
-    if count == 0 { return [padding[0] + padding[2], padding[1] + padding[3]]; }
+    if count == 0 {
+        return [padding[0] + padding[2], padding[1] + padding[3]];
+    }
     let columns = columns.max(1);
     let used_columns = count.min(columns);
     let rows = count.div_ceil(columns);
     [
-        padding[0] + padding[2] + used_columns as f32 * cell[0]
+        padding[0]
+            + padding[2]
+            + used_columns as f32 * cell[0]
             + used_columns.saturating_sub(1) as f32 * spacing,
-        padding[1] + padding[3] + rows as f32 * cell[1]
-            + rows.saturating_sub(1) as f32 * spacing,
+        padding[1] + padding[3] + rows as f32 * cell[1] + rows.saturating_sub(1) as f32 * spacing,
     ]
 }
 
@@ -59,10 +68,13 @@ pub fn visible_items(
     }
     let top = (scroll_y.max(0.0) - top_padding).max(0.0);
     let end = (scroll_y.max(0.0) + viewport_height - top_padding).max(0.0);
-    let first = ((top / pitch).floor() as usize).saturating_sub(overscan_rows).min(rows);
+    let first = ((top / pitch).floor() as usize)
+        .saturating_sub(overscan_rows)
+        .min(rows);
     // Includes an intersecting partial row; end is exclusive.
     let last = ((end / pitch).ceil() as usize)
-        .saturating_add(overscan_rows).min(rows);
+        .saturating_add(overscan_rows)
+        .min(rows);
     UiVisibleRange {
         start: first.saturating_mul(columns).min(count),
         end: last.saturating_mul(columns).min(count),
@@ -82,24 +94,35 @@ pub fn visible_grid_indices(
     viewport: [f32; 2],
     overscan: usize,
 ) -> Vec<usize> {
-    if count == 0 || !viewport[0].is_finite() || viewport[0] <= 0.0
-        || !viewport[1].is_finite() || viewport[1] <= 0.0
+    if count == 0
+        || !viewport[0].is_finite()
+        || viewport[0] <= 0.0
+        || !viewport[1].is_finite()
+        || viewport[1] <= 0.0
         || cell[0] + spacing <= 0.0
     {
         return Vec::new();
     }
     let columns = columns.max(1);
     let rows = visible_items(
-        count, columns, cell[1], spacing, padding[1],
-        scroll[1], viewport[1], overscan,
+        count,
+        columns,
+        cell[1],
+        spacing,
+        padding[1],
+        scroll[1],
+        viewport[1],
+        overscan,
     );
     let pitch = cell[0] + spacing;
     let x = (scroll[0].max(0.0) - padding[0]).max(0.0);
     let x_end = (scroll[0].max(0.0) + viewport[0] - padding[0]).max(0.0);
     let first_col = ((x / pitch).floor() as usize)
-        .saturating_sub(overscan).min(columns);
+        .saturating_sub(overscan)
+        .min(columns);
     let end_col = ((x_end / pitch).ceil() as usize)
-        .saturating_add(overscan).min(columns);
+        .saturating_add(overscan)
+        .min(columns);
     let mut result = Vec::new();
     for row in rows.start / columns..rows.end.div_ceil(columns) {
         for col in first_col..end_col {
@@ -120,8 +143,10 @@ mod tests {
         let v = visible_items(10_000, 1, 32.0, 0.0, 0.0, 16_000.0, 320.0, 2);
         assert!(v.start > 400);
         assert!(v.len() <= 15, "{v:?}");
-        assert_eq!(collection_extent(10_000, 1, [200.0, 32.0], 0.0, [0.0; 4]),
-            [200.0, 320_000.0]);
+        assert_eq!(
+            collection_extent(10_000, 1, [200.0, 32.0], 0.0, [0.0; 4]),
+            [200.0, 320_000.0]
+        );
     }
 
     #[test]
@@ -150,22 +175,39 @@ mod tests {
     #[test]
     fn grid_virtualizes_columns_as_well_as_rows() {
         let visible = visible_grid_indices(
-            10_000, 1_000, [40.0, 40.0], 0.0, [0.0; 4],
-            [20_000.0, 160.0], [120.0, 90.0], 1,
+            10_000,
+            1_000,
+            [40.0, 40.0],
+            0.0,
+            [0.0; 4],
+            [20_000.0, 160.0],
+            [120.0, 90.0],
+            1,
         );
         assert!(!visible.is_empty());
-        assert!(visible.len() <= 30, "expected a small rectangle: {visible:?}");
-        assert!(visible.iter().all(|index| index % 1_000 >= 499 && index % 1_000 <= 504));
-        assert!(visible.iter().all(|index| index / 1_000 >= 3 && index / 1_000 <= 7));
+        assert!(
+            visible.len() <= 30,
+            "expected a small rectangle: {visible:?}"
+        );
+        assert!(visible
+            .iter()
+            .all(|index| index % 1_000 >= 499 && index % 1_000 <= 504));
+        assert!(visible
+            .iter()
+            .all(|index| index / 1_000 >= 3 && index / 1_000 <= 7));
     }
 
     #[test]
     fn padding_partial_rows_and_empty_state() {
-        assert_eq!(visible_items(0, 3, 32.0, 0.0, 0.0, 0.0, 300.0, 2),
-            UiVisibleRange::default());
+        assert_eq!(
+            visible_items(0, 3, 32.0, 0.0, 0.0, 0.0, 300.0, 2),
+            UiVisibleRange::default()
+        );
         let v = visible_items(12, 3, 20.0, 0.0, 4.0, 0.0, 21.0, 0);
         assert_eq!(v, UiVisibleRange { start: 0, end: 3 });
-        assert_eq!(collection_extent(7, 3, [40.0, 20.0], 4.0, [2.0; 4]),
-            [132.0, 72.0]);
+        assert_eq!(
+            collection_extent(7, 3, [40.0, 20.0], 4.0, [2.0; 4]),
+            [132.0, 72.0]
+        );
     }
 }

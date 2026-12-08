@@ -45,7 +45,9 @@ pub(crate) fn spline_component_ui(
             });
     });
 
-    dirty |= ui.checkbox(&mut spline.closed, "Замкнутый контур").changed();
+    dirty |= ui
+        .checkbox(&mut spline.closed, "Замкнутый контур")
+        .changed();
     ui.horizontal(|ui| {
         ui.label("Точность длины");
         let mut samples = spline.samples_per_segment as u32;
@@ -79,15 +81,12 @@ pub(crate) fn spline_component_ui(
                 let position = match spline.points.as_slice() {
                     [] => [0.0, 0.0, 0.0],
                     [last] => {
-                        let p =
-                            glam::Vec3::from_array(last.position) + glam::Vec3::X * 3.0;
+                        let p = glam::Vec3::from_array(last.position) + glam::Vec3::X * 3.0;
                         p.to_array()
                     }
                     points => {
-                        let last =
-                            glam::Vec3::from_array(points[points.len() - 1].position);
-                        let prev =
-                            glam::Vec3::from_array(points[points.len() - 2].position);
+                        let last = glam::Vec3::from_array(points[points.len() - 1].position);
+                        let prev = glam::Vec3::from_array(points[points.len() - 2].position);
                         let direction = (last - prev).normalize_or_zero();
                         let direction = if direction.length_squared() > 0.5 {
                             direction
@@ -296,14 +295,10 @@ fn insert_point_after(spline: &mut crate::scene::SceneSpline, index: usize) {
     // the point itself away from the authored path.
     let segments = crate::spline::segment_count(spline).max(1);
     let u = (index as f32 + 0.5) / segments as f32;
-    let position = crate::spline::world_position_normalized(
-        spline,
-        glam::Mat4::IDENTITY,
-        u,
-    )
-    .unwrap_or_else(|| {
-        glam::Vec3::from_array(a.position).lerp(glam::Vec3::from_array(b.position), 0.5)
-    });
+    let position = crate::spline::world_position_normalized(spline, glam::Mat4::IDENTITY, u)
+        .unwrap_or_else(|| {
+            glam::Vec3::from_array(a.position).lerp(glam::Vec3::from_array(b.position), 0.5)
+        });
     spline.points.insert(
         index + 1,
         SplinePoint {

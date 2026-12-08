@@ -1831,8 +1831,8 @@ pub(crate) fn walk_nodes(
                         doc: asset_key_into(reg, &c.doc, &mut out.warnings),
                         order: c.order,
                         bindings: c.bindings.clone(),
-                    view_model: c.view_model.clone(),
-                    item_templates: c.item_templates.clone(),
+                        view_model: c.view_model.clone(),
+                        item_templates: c.item_templates.clone(),
                     }),
                     enabled: n.enabled,
                     animation: n.animation.clone(),
@@ -2149,8 +2149,8 @@ pub(crate) fn walk_nodes(
                         doc: asset_key_into(reg, &c.doc, &mut out.warnings),
                         order: c.order,
                         bindings: c.bindings.clone(),
-                    view_model: c.view_model.clone(),
-                    item_templates: c.item_templates.clone(),
+                        view_model: c.view_model.clone(),
+                        item_templates: c.item_templates.clone(),
                     }),
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);

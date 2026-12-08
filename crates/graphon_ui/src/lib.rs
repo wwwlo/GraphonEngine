@@ -19,10 +19,10 @@
 //! median-триселект в шейдере и CPU-растре.
 
 mod atlas;
-mod binding;
 mod batch;
-mod layout;
+mod binding;
 mod item_template;
+mod layout;
 mod model;
 mod msdf;
 mod observable;

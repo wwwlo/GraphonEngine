@@ -805,7 +805,9 @@ impl PanelState {
             rt.install_style_session(session);
         }
         collection_authoring::install_sample_collections(
-            &mut rt, &self.preview_theme, &self.collection_authoring.sample_yaml,
+            &mut rt,
+            &self.preview_theme,
+            &self.collection_authoring.sample_yaml,
             self.collection_authoring.edited_template(),
         );
         self.preview_runtime = Some(rt);
@@ -1239,11 +1241,9 @@ impl EditorSession {
         self.ui_panel.dirty
             || self.ui_panel.style_editor.dirty()
             || self.ui_panel.collection_authoring.dirty()
-            || self
-                .ui_stash
-                .values()
-                .any(|state| state.dirty || state.style_editor.dirty()
-                    || state.collection_authoring.dirty())
+            || self.ui_stash.values().any(|state| {
+                state.dirty || state.style_editor.dirty() || state.collection_authoring.dirty()
+            })
     }
 
     /// Сохранить активный документ и синхронизировать rel вкладки после
@@ -1311,7 +1311,8 @@ impl EditorSession {
 
     /// false — хотя бы один документ не записался; закрытие отменяется.
     pub fn save_all_dirty_ui(&mut self, world: &mut World) -> bool {
-        if (self.ui_panel.dirty || self.ui_panel.style_editor.dirty()
+        if (self.ui_panel.dirty
+            || self.ui_panel.style_editor.dirty()
             || self.ui_panel.collection_authoring.dirty())
             && self.save_active_ui(world).is_err()
         {
@@ -1320,8 +1321,9 @@ impl EditorSession {
         let dirty: Vec<String> = self
             .ui_stash
             .iter()
-            .filter(|(_, state)| state.dirty || state.style_editor.dirty()
-                || state.collection_authoring.dirty())
+            .filter(|(_, state)| {
+                state.dirty || state.style_editor.dirty() || state.collection_authoring.dirty()
+            })
             .map(|(rel, _)| rel.clone())
             .collect();
         for rel in dirty {
@@ -1415,14 +1417,13 @@ fn show_core(
         .iter()
         .map(|t| {
             if session.ui_panel.loaded.as_deref() == Some(t.as_str()) {
-                session.ui_panel.dirty || session.ui_panel.style_editor.dirty()
-                        || session.ui_panel.collection_authoring.dirty()
+                session.ui_panel.dirty
+                    || session.ui_panel.style_editor.dirty()
+                    || session.ui_panel.collection_authoring.dirty()
             } else {
-                session
-                    .ui_stash
-                    .get(t)
-                    .is_some_and(|s| s.dirty || s.style_editor.dirty()
-                        || s.collection_authoring.dirty())
+                session.ui_stash.get(t).is_some_and(|s| {
+                    s.dirty || s.style_editor.dirty() || s.collection_authoring.dirty()
+                })
             }
         })
         .collect();
@@ -1430,12 +1431,18 @@ fn show_core(
     let panel = &mut session.ui_panel;
     // Load collection asset pickers outside the egui rendering callbacks;
     // subsequent frames reuse the cached catalog until explicit refresh.
-    if !panel.preview && panel.runtime.as_ref().is_some_and(|rt| {
-        rt.doc().elements.iter().any(|element| element.components.iter().any(|component|
-            matches!(component,
-                graphon_ui::Component::ListView(_) | graphon_ui::Component::GridView(_))
-        ))
-    }) {
+    if !panel.preview
+        && panel.runtime.as_ref().is_some_and(|rt| {
+            rt.doc().elements.iter().any(|element| {
+                element.components.iter().any(|component| {
+                    matches!(
+                        component,
+                        graphon_ui::Component::ListView(_) | graphon_ui::Component::GridView(_)
+                    )
+                })
+            })
+        })
+    {
         panel.collection_authoring.ensure_catalog();
     }
     let before = panel.doc_text();
@@ -1511,7 +1518,10 @@ fn show_core(
         if session.ui_panel.preview {
             session.ui_panel.refresh_preview_runtime();
         }
-        session.add_toast(crate::toast::Kind::Success, format!("UI шаблон сохранён: {path}"));
+        session.add_toast(
+            crate::toast::Kind::Success,
+            format!("UI шаблон сохранён: {path}"),
+        );
     }
 
     // Сохранение и undo — после последнего заёма panel (add_toast мутирует
@@ -1626,14 +1636,15 @@ fn show_core(
             TabReq::Switch(rel) => session.ui_editing = Some(rel),
             TabReq::Close(rel) => {
                 let dirty = if session.ui_panel.loaded.as_deref() == Some(rel.as_str()) {
-                    session.ui_panel.dirty || session.ui_panel.style_editor.dirty()
+                    session.ui_panel.dirty
+                        || session.ui_panel.style_editor.dirty()
                         || session.ui_panel.collection_authoring.dirty()
                 } else {
-                    session
-                        .ui_stash
-                        .get(&rel)
-                        .is_some_and(|state| state.dirty || state.style_editor.dirty()
-                            || state.collection_authoring.dirty())
+                    session.ui_stash.get(&rel).is_some_and(|state| {
+                        state.dirty
+                            || state.style_editor.dirty()
+                            || state.collection_authoring.dirty()
+                    })
                 };
                 if dirty {
                     session.ui_close_pending = Some(crate::editor::UiCloseAction::Tab(rel));
@@ -4042,7 +4053,9 @@ impl KindTemplate {
         match self {
             Self::Panel => [220.0, 120.0],
             Self::GlassPanel => [300.0, 180.0],
-            Self::Container | Self::Scroll | Self::Clip | Self::ListView | Self::GridView => [260.0, 180.0],
+            Self::Container | Self::Scroll | Self::Clip | Self::ListView | Self::GridView => {
+                [260.0, 180.0]
+            }
             Self::Button | Self::List | Self::Input => [220.0, 52.0],
             Self::Image | Self::NineSlice => [160.0, 120.0],
             _ => [180.0, 48.0],
@@ -6548,19 +6561,22 @@ fn inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
 
     // Native collection templates have a dedicated visual .guit editor.
     // Its asset history is independent of the authored .gui document.
-    if let Some(path) = rt.doc().elements[idx].components.iter().find_map(|component| {
-        match component {
-            graphon_ui::Component::ListView(view) =>
-                Some(view.collection.item_template.as_str()),
-            graphon_ui::Component::GridView(view) =>
-                Some(view.collection.item_template.as_str()),
+    if let Some(path) = rt.doc().elements[idx]
+        .components
+        .iter()
+        .find_map(|component| match component {
+            graphon_ui::Component::ListView(view) => Some(view.collection.item_template.as_str()),
+            graphon_ui::Component::GridView(view) => Some(view.collection.item_template.as_str()),
             _ => None,
-        }
-    }) {
+        })
+    {
         let path = path.to_string();
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(!path.trim().is_empty(),
-                egui::Button::new("Редактировать шаблон .guit"))
+            if ui
+                .add_enabled(
+                    !path.trim().is_empty(),
+                    egui::Button::new("Редактировать шаблон .guit"),
+                )
                 .on_disabled_hover_text("Сначала укажите путь к шаблону")
                 .clicked()
             {
@@ -6598,21 +6614,31 @@ fn collection_view_fields(
 ) -> bool {
     let mut changed = false;
     ui.label("Данные — типизированное list-свойство ViewModel");
-    changed |= ui.text_edit_singleline(&mut config.items_source)
-        .on_hover_text("Имя list-свойства .guivm, например items").changed();
+    changed |= ui
+        .text_edit_singleline(&mut config.items_source)
+        .on_hover_text("Имя list-свойства .guivm, например items")
+        .changed();
     ui.label("Шаблон элемента — путь к .guit от assets/");
-    changed |= ui.text_edit_singleline(&mut config.item_template)
-        .on_hover_text("Один .guit используется всеми ячейками").changed();
+    changed |= ui
+        .text_edit_singleline(&mut config.item_template)
+        .on_hover_text("Один .guit используется всеми ячейками")
+        .changed();
     changed |= collection_authoring::connection_picker(ui, config, catalog);
     ui.label("Поле стабильного ключа (необязательно)");
-    changed |= ui.text_edit_singleline(&mut config.key_field)
-        .on_hover_text("Путь к id в объекте для массовой замены List; например id").changed();
+    changed |= ui
+        .text_edit_singleline(&mut config.key_field)
+        .on_hover_text("Путь к id в объекте для массовой замены List; например id")
+        .changed();
     ui.label("Подпись пустого списка");
     changed |= ui.text_edit_singleline(&mut config.empty_text).changed();
     ui.horizontal(|ui| {
         ui.label("Запас невидимых строк");
-        changed |= ui.add(egui::DragValue::new(&mut config.overscan_rows)
-            .range(0..=32).speed(1.0))
+        changed |= ui
+            .add(
+                egui::DragValue::new(&mut config.overscan_rows)
+                    .range(0..=32)
+                    .speed(1.0),
+            )
             .on_hover_text("Дополнительные строки до и после видимой области для плавной прокрутки")
             .changed();
     });
@@ -6626,15 +6652,23 @@ fn collection_view_fields(
                     (graphon_ui::CollectionSelectionMode::Single, "Один элемент"),
                     (graphon_ui::CollectionSelectionMode::Multiple, "Несколько"),
                 ] {
-                    changed |= ui.selectable_value(&mut config.selection_mode, mode, label).changed();
+                    changed |= ui
+                        .selectable_value(&mut config.selection_mode, mode, label)
+                        .changed();
                 }
             });
     });
     ui.small("Ключи элементов — стабильные ItemId из ObservableCollection");
-    for (axis, label) in config.padding.iter_mut().zip(["Слева", "Сверху", "Справа", "Снизу"]) {
+    for (axis, label) in config
+        .padding
+        .iter_mut()
+        .zip(["Слева", "Сверху", "Справа", "Снизу"])
+    {
         ui.horizontal(|ui| {
             ui.label(label);
-            changed |= ui.add(egui::DragValue::new(axis).range(0.0..=1000.0).speed(1.0)).changed();
+            changed |= ui
+                .add(egui::DragValue::new(axis).range(0.0..=1000.0).speed(1.0))
+                .changed();
         });
     }
     changed
@@ -6724,10 +6758,16 @@ fn addable_components(
         ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::ListView(_))) {
-        out.push(("ListView", graphon_ui::Component::ListView(graphon_ui::ListView::default())));
+        out.push((
+            "ListView",
+            graphon_ui::Component::ListView(graphon_ui::ListView::default()),
+        ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::GridView(_))) {
-        out.push(("GridView", graphon_ui::Component::GridView(graphon_ui::GridView::default())));
+        out.push((
+            "GridView",
+            graphon_ui::Component::GridView(graphon_ui::GridView::default()),
+        ));
     }
     if !has(|c| matches!(c, graphon_ui::Component::RadioButton(_))) {
         out.push((
@@ -7191,29 +7231,59 @@ fn component_editor(
             changed |= collection_view_fields(ui, &mut view.collection, collection_catalog);
             ui.horizontal(|ui| {
                 ui.label("Высота строки");
-                changed |= ui.add(egui::DragValue::new(&mut view.row_height)
-                    .range(1.0..=1000.0).speed(1.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut view.row_height)
+                            .range(1.0..=1000.0)
+                            .speed(1.0),
+                    )
+                    .changed();
                 ui.label("Интервал");
-                changed |= ui.add(egui::DragValue::new(&mut view.spacing)
-                    .range(0.0..=1000.0).speed(1.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut view.spacing)
+                            .range(0.0..=1000.0)
+                            .speed(1.0),
+                    )
+                    .changed();
             });
         }
         graphon_ui::Component::GridView(view) => {
             changed |= collection_view_fields(ui, &mut view.collection, collection_catalog);
             ui.horizontal(|ui| {
                 ui.label("Колонки (0 = авто)");
-                changed |= ui.add(egui::DragValue::new(&mut view.columns)
-                    .range(0..=128).speed(1.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut view.columns)
+                            .range(0..=128)
+                            .speed(1.0),
+                    )
+                    .changed();
             });
             ui.horizontal(|ui| {
                 ui.label("Ячейка");
-                changed |= ui.add(egui::DragValue::new(&mut view.cell_width)
-                    .range(1.0..=2000.0).speed(1.0)).changed();
-                changed |= ui.add(egui::DragValue::new(&mut view.cell_height)
-                    .range(1.0..=2000.0).speed(1.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut view.cell_width)
+                            .range(1.0..=2000.0)
+                            .speed(1.0),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut view.cell_height)
+                            .range(1.0..=2000.0)
+                            .speed(1.0),
+                    )
+                    .changed();
                 ui.label("Интервал");
-                changed |= ui.add(egui::DragValue::new(&mut view.spacing)
-                    .range(0.0..=1000.0).speed(1.0)).changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut view.spacing)
+                            .range(0.0..=1000.0)
+                            .speed(1.0),
+                    )
+                    .changed();
             });
         }
         graphon_ui::Component::RadioButton(r) => {

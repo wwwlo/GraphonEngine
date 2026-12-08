@@ -65,11 +65,7 @@ fn view(ctx: &egui::Context, world: &World) -> Option<View> {
     })
 }
 
-pub(crate) fn spline_overlay_ui(
-    ctx: &egui::Context,
-    world: &World,
-    session: &EditorSession,
-) {
+pub(crate) fn spline_overlay_ui(ctx: &egui::Context, world: &World, session: &EditorSession) {
     if world.playing {
         return;
     }
@@ -98,7 +94,7 @@ pub(crate) fn spline_overlay_ui(
         if segments > 0 {
             let count = (segments
                 .saturating_mul(spline.samples_per_segment.clamp(4, 256) as usize))
-                .clamp(8, 2048);
+            .clamp(8, 2048);
             let mut previous: Option<egui::Pos2> = None;
             for step in 0..=count {
                 let u = step as f32 / count as f32;
@@ -132,20 +128,14 @@ pub(crate) fn spline_overlay_ui(
             };
             let sp = sp / view.ppp;
             painter.circle_filled(sp, 4.0, crate::theme::PIN_ENTITY);
-            painter.circle_stroke(
-                sp,
-                6.0,
-                egui::Stroke::new(1.0, egui::Color32::WHITE),
-            );
+            painter.circle_stroke(sp, 6.0, egui::Stroke::new(1.0, egui::Color32::WHITE));
 
             let u = if point_denominator == 0 {
                 0.0
             } else {
                 point_index as f32 / point_denominator as f32
             };
-            if let Some(sample) =
-                frame_table.sample_normalized(spline, group.transform, u)
-            {
+            if let Some(sample) = frame_table.sample_normalized(spline, group.transform, u) {
                 let axis_len = (0.55 * sample.scale.max(0.25)).min(3.0);
                 for (dir, color) in [
                     (sample.tangent, crate::theme::PIN_ENTITY),
@@ -154,10 +144,7 @@ pub(crate) fn spline_overlay_ui(
                 ] {
                     let end_world = sample.position + dir * axis_len;
                     if let Some(end) = to_screen(view.vp, view.w, view.h, end_world) {
-                        painter.line_segment(
-                            [sp, end / view.ppp],
-                            egui::Stroke::new(1.3, color),
-                        );
+                        painter.line_segment([sp, end / view.ppp], egui::Stroke::new(1.3, color));
                     }
                 }
             }
@@ -167,8 +154,9 @@ pub(crate) fn spline_overlay_ui(
                 crate::scene::SplineInterpolation::Bezier
             ) {
                 for handle in [point.in_handle, point.out_handle] {
-                    let wh =
-                        group.transform.transform_point3(local + Vec3::from_array(handle));
+                    let wh = group
+                        .transform
+                        .transform_point3(local + Vec3::from_array(handle));
                     let Some(sh) = to_screen(view.vp, view.w, view.h, wh) else {
                         continue;
                     };
@@ -215,9 +203,7 @@ fn hovered_handle(
             return;
         };
         let distance = pointer.distance(screen);
-        if distance <= POINT_HIT_PX * view.ppp
-            && best.is_none_or(|(old, _, _)| distance < old)
-        {
+        if distance <= POINT_HIT_PX * view.ppp && best.is_none_or(|(old, _, _)| distance < old) {
             best = Some((distance, handle, screen));
         }
     };
@@ -248,12 +234,7 @@ fn hovered_handle(
     best.map(|(_, handle, screen)| (gi, handle, screen))
 }
 
-fn ray_plane_hit(
-    ro: Vec3,
-    rd: Vec3,
-    plane_point: Vec3,
-    plane_normal: Vec3,
-) -> Option<Vec3> {
+fn ray_plane_hit(ro: Vec3, rd: Vec3, plane_point: Vec3, plane_normal: Vec3) -> Option<Vec3> {
     let denominator = rd.dot(plane_normal);
     if denominator.abs() <= 1e-6 {
         return None;
@@ -297,8 +278,7 @@ fn hovered_curve(
         if segments == 0 {
             continue;
         }
-        let count = (segments
-            .saturating_mul(spline.samples_per_segment.clamp(4, 256) as usize))
+        let count = (segments.saturating_mul(spline.samples_per_segment.clamp(4, 256) as usize))
             .clamp(8, 1024);
         let mut previous: Option<egui::Pos2> = None;
         for step in 0..=count {
@@ -346,8 +326,7 @@ pub(crate) fn spline_interact_ui(
             .order(egui::Order::Middle)
             .fixed_pos(trap.min)
             .show(ctx, |ui| {
-                let (_, response) =
-                    ui.allocate_exact_size(trap.size(), egui::Sense::click());
+                let (_, response) = ui.allocate_exact_size(trap.size(), egui::Sense::click());
                 if response.clicked() {
                     session.select_entity_slot(world, EntitySlot::Group(gi));
                     session.extra_selected.clear();
@@ -369,8 +348,7 @@ pub(crate) fn spline_interact_ui(
         .order(egui::Order::Middle)
         .fixed_pos(trap.min)
         .show(ctx, |ui| {
-            let (_, response) =
-                ui.allocate_exact_size(trap.size(), egui::Sense::click_and_drag());
+            let (_, response) = ui.allocate_exact_size(trap.size(), egui::Sense::click_and_drag());
 
             if response.clicked() {
                 session.select_entity_slot(world, EntitySlot::Group(gi));
@@ -468,14 +446,14 @@ pub(crate) fn spline_interact_ui(
                                         control.position = local_hit.to_array();
                                     }
                                     SplineHandle::In(_) => {
-                                        control.in_handle =
-                                            (local_hit - Vec3::from_array(control.position))
-                                                .to_array();
+                                        control.in_handle = (local_hit
+                                            - Vec3::from_array(control.position))
+                                        .to_array();
                                     }
                                     SplineHandle::Out(_) => {
-                                        control.out_handle =
-                                            (local_hit - Vec3::from_array(control.position))
-                                                .to_array();
+                                        control.out_handle = (local_hit
+                                            - Vec3::from_array(control.position))
+                                        .to_array();
                                     }
                                 }
                                 changed = true;
@@ -490,12 +468,7 @@ pub(crate) fn spline_interact_ui(
 
             if response.drag_stopped() {
                 if let Some(drag) = session.spline_drag.take() {
-                    push_drag_edit(
-                        session,
-                        world,
-                        EntitySlot::Group(drag.idx),
-                        drag.before,
-                    );
+                    push_drag_edit(session, world, EntitySlot::Group(drag.idx), drag.before);
                 }
             }
 
@@ -516,13 +489,7 @@ mod tests {
     #[test]
     fn ray_plane_hit_is_relative_drag_basis() {
         let plane_point = Vec3::new(1.0, 2.0, 3.0);
-        let hit = ray_plane_hit(
-            Vec3::new(1.0, 2.0, 10.0),
-            -Vec3::Z,
-            plane_point,
-            Vec3::Z,
-        )
-        .unwrap();
+        let hit = ray_plane_hit(Vec3::new(1.0, 2.0, 10.0), -Vec3::Z, plane_point, Vec3::Z).unwrap();
         assert!(hit.abs_diff_eq(plane_point, 1e-6));
         assert!(ray_plane_hit(Vec3::ZERO, Vec3::X, plane_point, Vec3::Z).is_none());
     }

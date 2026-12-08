@@ -551,7 +551,7 @@ fn main() {
         );
         let h = graphon_render::resources::CULL_PHASE_HEADER_WORDS as usize;
         let cap = (phase.len() - graphon_render::resources::CULL_PHASE_HEADER_WORDS as usize)
-        / graphon_render::resources::CULL_PHASE_ARRAYS as usize;
+            / graphon_render::resources::CULL_PHASE_ARRAYS as usize;
         assert_eq!(
             phase[h + 2 * cap + red],
             5,

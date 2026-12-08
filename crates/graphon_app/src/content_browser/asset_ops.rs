@@ -485,7 +485,7 @@ pub(crate) fn assign_drag_to_slot(
             let before = world.get_entity(slot);
             let canvas = crate::scene::SceneCanvas {
                 view_model: String::new(),
-            item_templates: Vec::new(),
+                item_templates: Vec::new(),
                 doc: drag.key.clone(),
                 order: 0,
                 bindings: Vec::new(),

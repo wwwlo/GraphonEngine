@@ -313,7 +313,7 @@ pub(crate) fn canvas_section_ui(
             ) {
                 *canvas = Some(crate::scene::SceneCanvas {
                     view_model: String::new(),
-            item_templates: Vec::new(),
+                    item_templates: Vec::new(),
                     doc: drag.rel,
                     order: canvas.as_ref().map(|c| c.order).unwrap_or(0),
                     bindings: Vec::new(),
@@ -323,7 +323,7 @@ pub(crate) fn canvas_section_ui(
             if picked != current {
                 *canvas = Some(crate::scene::SceneCanvas {
                     view_model: String::new(),
-            item_templates: Vec::new(),
+                    item_templates: Vec::new(),
                     doc: picked,
                     order: canvas.as_ref().map(|c| c.order).unwrap_or(0),
                     bindings: Vec::new(),
@@ -399,8 +399,11 @@ pub(crate) fn canvas_section_ui(
             }
             ui.separator();
             ui.small("ViewModel (.guivm)");
-            if ui.text_edit_singleline(&mut c.view_model)
-                .on_hover_text("Путь к схеме типов относительно assets/; пусто — автоматическая схема")
+            if ui
+                .text_edit_singleline(&mut c.view_model)
+                .on_hover_text(
+                    "Путь к схеме типов относительно assets/; пусто — автоматическая схема",
+                )
                 .changed()
             {
                 *dirty = true;
@@ -415,26 +418,35 @@ pub(crate) fn canvas_section_ui(
                     }
                 });
                 ui.small("Свойство List / контейнер .gui / файл .guit");
-                if ui.text_edit_singleline(&mut mount.collection)
-                    .on_hover_text("Имя list-свойства ViewModel").changed()
+                if ui
+                    .text_edit_singleline(&mut mount.collection)
+                    .on_hover_text("Имя list-свойства ViewModel")
+                    .changed()
                 {
                     *dirty = true;
                 }
-                if ui.text_edit_singleline(&mut mount.host)
-                    .on_hover_text("Имя элемента-контейнера из .gui").changed()
+                if ui
+                    .text_edit_singleline(&mut mount.host)
+                    .on_hover_text("Имя элемента-контейнера из .gui")
+                    .changed()
                 {
                     *dirty = true;
                 }
-                if ui.text_edit_singleline(&mut mount.template)
-                    .on_hover_text("Путь к .guit относительно assets/").changed()
+                if ui
+                    .text_edit_singleline(&mut mount.template)
+                    .on_hover_text("Путь к .guit относительно assets/")
+                    .changed()
                 {
                     *dirty = true;
                 }
                 ui.horizontal(|ui| {
                     ui.label("Шаг, px");
-                    if ui.add(egui::DragValue::new(&mut mount.row_step)
-                        .range(0.0..=10000.0)
-                        .speed(1.0))
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut mount.row_step)
+                                .range(0.0..=10000.0)
+                                .speed(1.0),
+                        )
                         .changed()
                     {
                         *dirty = true;

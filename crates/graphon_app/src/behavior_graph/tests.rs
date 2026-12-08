@@ -4606,7 +4606,7 @@ elements:
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
         view_model: String::new(),
-            item_templates: Vec::new(),
+        item_templates: Vec::new(),
         doc: "ui/test_click.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -4782,7 +4782,7 @@ elements:
     // Второй объект с МЕНЬШИМ order (должен перекрывать первый).
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
         view_model: String::new(),
-            item_templates: Vec::new(),
+        item_templates: Vec::new(),
         doc: "ui/order_a.gui".into(),
         order: 5,
         bindings: Vec::new(),
@@ -4842,7 +4842,7 @@ elements:
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
         view_model: String::new(),
-            item_templates: Vec::new(),
+        item_templates: Vec::new(),
         doc: "ui/bind.gui".into(),
         order: 0,
         bindings: vec![crate::scene::CanvasBinding {
@@ -4921,15 +4921,24 @@ elements:
         ],
         ..Default::default()
     });
-    world.apply_ui_source_str("ui/multi_binding.gui", gui).unwrap();
+    world
+        .apply_ui_source_str("ui/multi_binding.gui", gui)
+        .unwrap();
     world.playing = true;
     let mut graph = BehaviorGraph::new("multi");
-    graph.vars = vec![BgVar { name: "hp".into(), value: BgValue::F32(0.35) }];
+    graph.vars = vec![BgVar {
+        name: "hp".into(),
+        value: BgValue::F32(0.35),
+    }];
     attach_graph(&mut world, entity, &graph);
     world.play_bg_tick(1.0 / 60.0);
     for name in ["first", "second"] {
         assert_eq!(
-            world.ui.borrow().as_ref().unwrap()
+            world
+                .ui
+                .borrow()
+                .as_ref()
+                .unwrap()
                 .get_property(&format!("#{entity}/{name}.progress_bar.value")),
             Ok(graphon_ui::UiValue::F32(0.35))
         );
@@ -4938,7 +4947,11 @@ elements:
     world.play_bg_tick(1.0 / 60.0);
     for name in ["first", "second"] {
         assert_eq!(
-            world.ui.borrow().as_ref().unwrap()
+            world
+                .ui
+                .borrow()
+                .as_ref()
+                .unwrap()
                 .get_property(&format!("#{entity}/{name}.progress_bar.value")),
             Ok(graphon_ui::UiValue::F32(0.8))
         );
@@ -4983,8 +4996,14 @@ elements:
     world.playing = true;
     let mut graph = BehaviorGraph::new("two_way");
     graph.vars = vec![
-        BgVar { name: "live_value".into(), value: BgValue::F32(0.0) },
-        BgVar { name: "committed_value".into(), value: BgValue::F32(0.0) },
+        BgVar {
+            name: "live_value".into(),
+            value: BgValue::F32(0.0),
+        },
+        BgVar {
+            name: "committed_value".into(),
+            value: BgValue::F32(0.0),
+        },
     ];
     attach_graph(&mut world, entity, &graph);
     world.play_bg_tick(1.0 / 60.0);
@@ -5003,8 +5022,11 @@ elements:
         rt.on_mouse_button(0, true, 150.0, 55.0);
     }
     world.play_bg_tick(1.0 / 60.0);
-    assert_eq!(world.bg_var_f32(entity, "committed_value"), Some(0.0),
-        "OnCommit does not write during drag");
+    assert_eq!(
+        world.bg_var_f32(entity, "committed_value"),
+        Some(0.0),
+        "OnCommit does not write during drag"
+    );
     {
         let mut ui = world.ui.borrow_mut();
         ui.as_mut().unwrap().on_mouse_button(0, false, 150.0, 55.0);
@@ -5033,17 +5055,25 @@ elements:
         }],
         ..Default::default()
     });
-    world.apply_ui_source_str("ui/schema_binding.gui", gui).unwrap();
+    world
+        .apply_ui_source_str("ui/schema_binding.gui", gui)
+        .unwrap();
     world.playing = true;
     let mut graph = BehaviorGraph::new("typed");
-    graph.vars = vec![BgVar { name: "volume".into(), value: BgValue::F32(0.8) }];
+    graph.vars = vec![BgVar {
+        name: "volume".into(),
+        value: BgValue::F32(0.8),
+    }];
     attach_graph(&mut world, entity, &graph);
     world.play_bg_tick(1.0 / 60.0);
     let ui = world.ui.borrow();
     let rt = ui.as_ref().unwrap();
     let model = rt.view_models().instance(entity).unwrap();
     assert_eq!(model.schema().name, "Settings");
-    assert_eq!(model.get("volume"), Some(&graphon_ui::UiVmValue::Float(0.8)));
+    assert_eq!(
+        model.get("volume"),
+        Some(&graphon_ui::UiVmValue::Float(0.8))
+    );
 }
 
 #[test]
@@ -5068,7 +5098,9 @@ elements:
         }],
         ..Default::default()
     });
-    world.apply_ui_source_str("ui/standalone_vm.gui", gui).unwrap();
+    world
+        .apply_ui_source_str("ui/standalone_vm.gui", gui)
+        .unwrap();
     world.playing = true;
     world.play_bg_tick(1.0 / 60.0);
     {
@@ -5083,8 +5115,15 @@ elements:
     }
     world.play_bg_tick(1.0 / 60.0);
     assert_eq!(
-        world.ui.borrow().as_ref().unwrap()
-            .view_models().instance(entity).unwrap().get("volume"),
+        world
+            .ui
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .view_models()
+            .instance(entity)
+            .unwrap()
+            .get("volume"),
         Some(&graphon_ui::UiVmValue::Float(0.5))
     );
 }
@@ -5107,10 +5146,17 @@ fn canvas_item_template_uses_stable_keys_and_behavior_collection_queue() {
     });
     world.load_ui_source("ui/inventory_canvas.gui").unwrap();
     world.playing = true;
-    world.ui_collection_command(
-        entity, "items", "insert", 100, 0, "",
-        "{name: 'Sword', count: 2, icon: ''}",
-    ).unwrap();
+    world
+        .ui_collection_command(
+            entity,
+            "items",
+            "insert",
+            100,
+            0,
+            "",
+            "{name: 'Sword', count: 2, icon: ''}",
+        )
+        .unwrap();
     world.play_bg_tick(1.0 / 60.0);
     {
         let ui = world.ui.borrow();
@@ -5120,36 +5166,63 @@ fn canvas_item_template_uses_stable_keys_and_behavior_collection_queue() {
             Ok(graphon_ui::UiValue::Str("Sword".into()))
         );
         assert_eq!(
-            runtime.get_property(&format!("#{entity}/inventory/@100/nested0/badge.text.value")),
+            runtime.get_property(&format!(
+                "#{entity}/inventory/@100/nested0/badge.text.value"
+            )),
             Ok(graphon_ui::UiValue::Str("2".into()))
         );
-        let item = runtime.item_context_for_path(
-            &format!("#{entity}/inventory/@100/title"),
-        ).unwrap();
+        let item = runtime
+            .item_context_for_path(&format!("#{entity}/inventory/@100/title"))
+            .unwrap();
         assert_eq!(item.item_key, graphon_ui::UiItemId(100));
         assert_eq!(item.collection, "items");
     }
-    world.ui_collection_command(
-        entity, "items", "update_field", 100, 0, "count", "5",
-    ).unwrap();
+    world
+        .ui_collection_command(entity, "items", "update_field", 100, 0, "count", "5")
+        .unwrap();
     world.play_bg_tick(1.0 / 60.0);
     assert_eq!(
-        world.ui.borrow().as_ref().unwrap()
-            .get_property(&format!("#{entity}/inventory/@100/nested0/badge.text.value")),
+        world.ui.borrow().as_ref().unwrap().get_property(&format!(
+            "#{entity}/inventory/@100/nested0/badge.text.value"
+        )),
         Ok(graphon_ui::UiValue::Str("5".into()))
     );
-    world.ui_collection_command(
-        entity, "items", "insert", 101, 0, "",
-        "{name: 'Shield', count: 1, icon: ''}",
-    ).unwrap();
+    world
+        .ui_collection_command(
+            entity,
+            "items",
+            "insert",
+            101,
+            0,
+            "",
+            "{name: 'Shield', count: 1, icon: ''}",
+        )
+        .unwrap();
     world.play_bg_tick(1.0 / 60.0);
     let ui = world.ui.borrow();
     let rt = ui.as_ref().unwrap();
-    assert!(rt.doc().find(&format!("#{entity}/inventory/@100/root")).is_some());
-    assert!(rt.doc().find(&format!("#{entity}/inventory/@101/root")).is_some());
-    let collection = rt.view_models().instance(entity).unwrap().collection("items").unwrap();
-    assert_eq!(collection.items().iter().map(|item| item.id.0).collect::<Vec<_>>(),
-        vec![101, 100]);
+    assert!(rt
+        .doc()
+        .find(&format!("#{entity}/inventory/@100/root"))
+        .is_some());
+    assert!(rt
+        .doc()
+        .find(&format!("#{entity}/inventory/@101/root"))
+        .is_some());
+    let collection = rt
+        .view_models()
+        .instance(entity)
+        .unwrap()
+        .collection("items")
+        .unwrap();
+    assert_eq!(
+        collection
+            .items()
+            .iter()
+            .map(|item| item.id.0)
+            .collect::<Vec<_>>(),
+        vec![101, 100]
+    );
 }
 
 #[test]
@@ -5169,25 +5242,42 @@ fn native_list_and_grid_views_mount_and_track_behavior_items() {
         // intentionally no legacy SceneCanvas.item_templates entry.
         world.load_ui_source(doc).unwrap();
         world.playing = true;
-        world.ui_collection_command(
-            entity, "items", "insert", 70, 0, "",
-            "{name: 'Sword', count: 2, icon: ''}",
-        ).unwrap();
-        world.ui_collection_command(
-            entity, "items", "insert", 71, 1, "",
-            "{name: 'Shield', count: 1, icon: ''}",
-        ).unwrap();
+        world
+            .ui_collection_command(
+                entity,
+                "items",
+                "insert",
+                70,
+                0,
+                "",
+                "{name: 'Sword', count: 2, icon: ''}",
+            )
+            .unwrap();
+        world
+            .ui_collection_command(
+                entity,
+                "items",
+                "insert",
+                71,
+                1,
+                "",
+                "{name: 'Shield', count: 1, icon: ''}",
+            )
+            .unwrap();
         world.play_bg_tick(1.0 / 60.0);
         let ui = world.ui.borrow();
         let runtime = ui.as_ref().unwrap();
         let host = format!("#{entity}/inventory");
         let element = runtime.doc().find(&host).expect("native view host");
-        let has_component = runtime.doc().elements[element].components.iter().any(|component|
-            match (kind, component) {
-                ("list_view", graphon_ui::Component::ListView(_)) => true,
-                ("grid_view", graphon_ui::Component::GridView(_)) => true,
-                _ => false,
-            });
+        let has_component =
+            runtime.doc().elements[element]
+                .components
+                .iter()
+                .any(|component| match (kind, component) {
+                    ("list_view", graphon_ui::Component::ListView(_)) => true,
+                    ("grid_view", graphon_ui::Component::GridView(_)) => true,
+                    _ => false,
+                });
         assert!(has_component, "{kind} must deserialize");
         assert_eq!(
             runtime.get_property(&format!("{host}/@70/title.text.value")),
@@ -5197,9 +5287,10 @@ fn native_list_and_grid_views_mount_and_track_behavior_items() {
             runtime.get_property(&format!("{host}/@71/title.text.value")),
             Ok(graphon_ui::UiValue::Str("Shield".into()))
         );
-        assert!(runtime.doc().elements[element].components.iter().any(|component|
-            matches!(component, graphon_ui::Component::ScrollView(_))
-        ));
+        assert!(runtime.doc().elements[element]
+            .components
+            .iter()
+            .any(|component| matches!(component, graphon_ui::Component::ScrollView(_))));
     }
 }
 
@@ -5231,7 +5322,7 @@ elements:
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
         view_model: String::new(),
-            item_templates: Vec::new(),
+        item_templates: Vec::new(),
         doc: "ui/img47.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -7940,7 +8031,7 @@ animations:
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
         view_model: String::new(),
-            item_templates: Vec::new(),
+        item_templates: Vec::new(),
         doc: "ui/anim.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -8014,7 +8105,7 @@ elements:
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
         view_model: String::new(),
-            item_templates: Vec::new(),
+        item_templates: Vec::new(),
         doc: "ui/nav.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -8099,7 +8190,7 @@ elements:
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
         view_model: String::new(),
-            item_templates: Vec::new(),
+        item_templates: Vec::new(),
         doc: "ui/change.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -8230,7 +8321,7 @@ elements:
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
         view_model: String::new(),
-            item_templates: Vec::new(),
+        item_templates: Vec::new(),
         doc: "ui/widgets.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -8416,7 +8507,7 @@ elements:
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
         view_model: String::new(),
-            item_templates: Vec::new(),
+        item_templates: Vec::new(),
         doc: "ui/nav.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -8504,7 +8595,7 @@ elements:
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
         view_model: String::new(),
-            item_templates: Vec::new(),
+        item_templates: Vec::new(),
         doc: "ui/input.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -8601,7 +8692,7 @@ animations:
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
         view_model: String::new(),
-            item_templates: Vec::new(),
+        item_templates: Vec::new(),
         doc: "ui/anim_ev.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -8699,7 +8790,7 @@ elements:
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
         view_model: String::new(),
-            item_templates: Vec::new(),
+        item_templates: Vec::new(),
         doc: "ui/wave1.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -8913,7 +9004,7 @@ elements:
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
         view_model: String::new(),
-            item_templates: Vec::new(),
+        item_templates: Vec::new(),
         doc: "ui/load_menu.gui".into(),
         order: 0,
         bindings: Vec::new(),
@@ -9099,7 +9190,7 @@ elements:
     let (mut world, obj_id) = world_with_object();
     world.instances[0].canvas = Some(crate::scene::SceneCanvas {
         view_model: String::new(),
-            item_templates: Vec::new(),
+        item_templates: Vec::new(),
         doc: "ui/click_menu.gui".into(),
         order: 0,
         bindings: Vec::new(),

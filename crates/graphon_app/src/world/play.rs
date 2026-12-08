@@ -3414,7 +3414,10 @@ impl World {
                 );
                 // Stable collection item identity survives Insert, Remove and Move.
                 // Keep it a string: f32 event numbers cannot represent every u64 key.
-                if let Some(context) = self.ui.borrow().as_ref()
+                if let Some(context) = self
+                    .ui
+                    .borrow()
+                    .as_ref()
                     .and_then(|runtime| runtime.item_context_for_event(&ev))
                 {
                     data.insert(

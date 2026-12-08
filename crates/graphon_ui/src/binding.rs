@@ -14,7 +14,9 @@ pub enum UiBindingMode {
 }
 
 impl UiBindingMode {
-    pub fn is_one_way(&self) -> bool { *self == Self::OneWay }
+    pub fn is_one_way(&self) -> bool {
+        *self == Self::OneWay
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,7 +29,9 @@ pub enum UiBindingTrigger {
 }
 
 impl UiBindingTrigger {
-    pub fn is_on_commit(&self) -> bool { *self == Self::OnCommit }
+    pub fn is_on_commit(&self) -> bool {
+        *self == Self::OnCommit
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -52,9 +56,17 @@ impl UiCompiledBinding {
     pub fn compile(spec: UiBindingSpec, target: UiValue) -> Result<Self, String> {
         let element = spec.path.split('.').next().unwrap_or("").to_string();
         if spec.source.trim().is_empty() || element.is_empty() || spec.path == element {
-            return Err(format!("invalid UI binding '{}' -> '{}'", spec.source, spec.path));
+            return Err(format!(
+                "invalid UI binding '{}' -> '{}'",
+                spec.source, spec.path
+            ));
         }
-        Ok(Self { spec, element, target, last_version: None })
+        Ok(Self {
+            spec,
+            element,
+            target,
+            last_version: None,
+        })
     }
 
     pub fn accepts_event(&self, kind: crate::UiEventKind, path: &str) -> bool {
@@ -70,7 +82,11 @@ impl UiCompiledBinding {
         }
     }
 
-    pub fn convert_input(&self, value: UiValue, source_type: UiVmType) -> Result<UiVmValue, String> {
+    pub fn convert_input(
+        &self,
+        value: UiValue,
+        source_type: UiVmType,
+    ) -> Result<UiVmValue, String> {
         UiVmValue::from_ui(value, source_type)
     }
 }

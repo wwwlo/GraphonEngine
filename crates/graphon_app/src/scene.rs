@@ -3230,7 +3230,10 @@ nodes:
                 canvas: None,
             })
             .collect();
-        assert!(scene.validate().is_ok(), "30k объектов не должны отклоняться валидатором");
+        assert!(
+            scene.validate().is_ok(),
+            "30k объектов не должны отклоняться валидатором"
+        );
 
         scene.objects.clear();
         scene.lights = (0..=MAX_POINT_LIGHTS)
@@ -4262,13 +4265,11 @@ color_over_lifetime:
         let mut back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(back.groups[0].spline, scene.groups[0].spline);
         assert_eq!(
-            back.groups[0].behavior_graph,
-            scene.groups[0].behavior_graph,
+            back.groups[0].behavior_graph, scene.groups[0].behavior_graph,
             "Behavior на spline-group обязан переживать сохранение"
         );
         assert_eq!(
-            back.groups[0].script_params,
-            scene.groups[0].script_params,
+            back.groups[0].script_params, scene.groups[0].script_params,
             "per-instance Behavior params spline-group не должны теряться"
         );
         assert_eq!(back.to_ges_string(None).unwrap(), text);
@@ -4353,12 +4354,12 @@ mod ui_doc_tests {
                 crate::scene::CanvasBinding {
                     var: "hp".into(),
                     path: "bar.progress_bar.value".into(),
-                ..Default::default()
+                    ..Default::default()
                 },
                 crate::scene::CanvasBinding {
                     var: "title".into(),
                     path: "title.text.value".into(),
-                ..Default::default()
+                    ..Default::default()
                 },
             ],
         });
@@ -4376,7 +4377,7 @@ mod ui_doc_tests {
             script_params: Default::default(),
             canvas: Some(crate::scene::SceneCanvas {
                 view_model: String::new(),
-            item_templates: Vec::new(),
+                item_templates: Vec::new(),
                 doc: "ui/menu.gui".into(),
                 order: -1,
                 bindings: Vec::new(),
@@ -4423,7 +4424,10 @@ mod ui_doc_tests {
         assert_eq!(canvas.view_model, "ui/viewmodels/inventory.guivm");
         assert_eq!(canvas.item_templates.len(), 1);
         assert_eq!(canvas.item_templates[0].collection, "items");
-        assert_eq!(canvas.item_templates[0].template, "ui/templates/inventory_slot.guit");
+        assert_eq!(
+            canvas.item_templates[0].template,
+            "ui/templates/inventory_slot.guit"
+        );
         let group = back.groups.iter().find(|g| g.id == 991).expect("пустышка");
         assert_eq!(
             group.canvas.as_ref().map(|c| (c.doc.as_str(), c.order)),

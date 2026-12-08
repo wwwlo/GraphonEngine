@@ -732,8 +732,7 @@ impl World {
         let mut camera_visibility: Vec<u8> = Vec::new();
         let scatter_models = self.parallel_scatter_models(extract_threads);
         let scatter_view_proj = proj * view;
-        let scatter_camera_culling =
-            std::env::var("GRAPHON_SCATTER_CULL").as_deref() != Ok("0");
+        let scatter_camera_culling = std::env::var("GRAPHON_SCATTER_CULL").as_deref() != Ok("0");
         let render_models = self.play_render_models();
         let mut render_cache = self.play_render_cache.borrow_mut();
         if render_cache.serial != self.play_render_serial {
@@ -1888,12 +1887,15 @@ fn scatter_camera_visibility(set: &ScatterModelSet, view_proj: Mat4) -> Vec<u8> 
     // Both paths produce identical masks; no GPU/scene-format change.
     if std::env::var("GRAPHON_SCATTER_CLUSTER").as_deref() == Ok("0") {
         let frustum = graphon_render::passes::cull::Frustum::from_view_proj(view_proj);
-        return set.point_bounds.iter().map(|bounds| {
-            u8::from(frustum.contains_sphere(
-                Vec3::new(bounds[0], bounds[1], bounds[2]),
-                bounds[3],
-            ))
-        }).collect();
+        return set
+            .point_bounds
+            .iter()
+            .map(|bounds| {
+                u8::from(
+                    frustum.contains_sphere(Vec3::new(bounds[0], bounds[1], bounds[2]), bounds[3]),
+                )
+            })
+            .collect();
     }
     scatter_camera_visibility_with_stats(set, view_proj).0
 }
@@ -2282,12 +2284,16 @@ mod tests {
         for eye in [Vec3::new(0.0, 12.0, 25.0), Vec3::new(70.0, 8.0, -20.0)] {
             let view = Mat4::look_at_rh(eye, Vec3::new(0.0, 0.0, -15.0), Vec3::Y);
             let proj = glam::camera::rh::proj::directx::perspective(
-                70f32.to_radians(), 16.0 / 9.0, 0.1, 120.0,
+                70f32.to_radians(),
+                16.0 / 9.0,
+                0.1,
+                120.0,
             );
             let vp = proj * view;
             let (visibility, stats) = scatter_camera_visibility_with_stats(&set, vp);
             let frustum = Frustum::from_view_proj(vp);
-            let expected: Vec<u8> = set.point_bounds
+            let expected: Vec<u8> = set
+                .point_bounds
                 .iter()
                 .map(|b| u8::from(frustum.contains_sphere(Vec3::new(b[0], b[1], b[2]), b[3])))
                 .collect();
@@ -2308,14 +2314,17 @@ mod tests {
                 variant: 0,
             })
             .collect();
-        let models = points.iter()
+        let models = points
+            .iter()
             .map(|p| Mat4::from_translation(Vec3::from_array(p.pos)))
             .collect();
         let set = build_scatter_model_set(&points, models, &library, |_| {
             graphon_render::mesh::MeshId::BLADE
         });
         assert_eq!(set.parents.len(), 4);
-        let mut indices: Vec<_> = set.chunks.iter()
+        let mut indices: Vec<_> = set
+            .chunks
+            .iter()
             .flat_map(|chunk| chunk.indices.iter().copied())
             .collect();
         indices.sort_unstable();

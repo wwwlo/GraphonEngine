@@ -258,7 +258,11 @@ pub fn revision_key(spline: &SceneSpline, world: Mat4) -> u64 {
         mix(&mut hash, point.scale.to_bits() as u64);
     }
     // Zero is reserved by BgHost for "revision unavailable / do not cache".
-    if hash == 0 { 1 } else { hash }
+    if hash == 0 {
+        1
+    } else {
+        hash
+    }
 }
 
 /// Число геометрических сегментов.
@@ -390,11 +394,7 @@ pub fn sample_world_distance(
 
 /// Ближайшая точка к world-space позиции. Сначала используется та же
 /// arc-table, затем локально уточняется параметр тернарным поиском.
-pub fn closest_world(
-    spline: &SceneSpline,
-    world: Mat4,
-    point: Vec3,
-) -> Option<SplineClosest> {
+pub fn closest_world(spline: &SceneSpline, world: Mat4, point: Vec3) -> Option<SplineClosest> {
     if !matrix_is_finite(world) || !spline_is_finite(spline) || !point.is_finite() {
         return None;
     }
@@ -459,7 +459,11 @@ pub fn closest_world(
 }
 
 fn finite_or_zero(value: f32) -> f32 {
-    if value.is_finite() { value } else { 0.0 }
+    if value.is_finite() {
+        value
+    } else {
+        0.0
+    }
 }
 
 fn matrix_is_finite(matrix: Mat4) -> bool {
@@ -509,7 +513,9 @@ fn sample_world_u(
     let (segment, t) = segment_param(spline, u);
     let (local_pos, local_derivative, roll, scale) = eval_local_segment(spline, segment, t);
     let position = world.transform_point3(local_pos);
-    let mut tangent = world.transform_vector3(local_derivative).normalize_or_zero();
+    let mut tangent = world
+        .transform_vector3(local_derivative)
+        .normalize_or_zero();
     if tangent.length_squared() < 0.5 || !tangent.is_finite() {
         // Дегенеративные соседние точки: берём секущую вокруг параметра.
         let eps = 1.0 / (segments as f32 * 1024.0);
@@ -610,12 +616,7 @@ fn transport_up(previous: Vec3, tangent: Vec3, up: Vec3, up_hint: Vec3) -> Vec3 
     orthogonal_up(tangent, transported, up_hint)
 }
 
-fn frame_from_up(
-    tangent: Vec3,
-    up: Vec3,
-    up_hint: Vec3,
-    roll: f32,
-) -> (Vec3, Vec3) {
+fn frame_from_up(tangent: Vec3, up: Vec3, up_hint: Vec3, roll: f32) -> (Vec3, Vec3) {
     let tangent = tangent_or_fallback(tangent, Vec3::Z);
     let mut up = orthogonal_up(tangent, up, up_hint);
     let mut right = up.cross(tangent).normalize_or_zero();
@@ -681,11 +682,7 @@ fn point(spline: &SceneSpline, index: isize) -> SplinePoint {
     spline.points[i]
 }
 
-fn eval_local_segment(
-    spline: &SceneSpline,
-    segment: usize,
-    t: f32,
-) -> (Vec3, Vec3, f32, f32) {
+fn eval_local_segment(spline: &SceneSpline, segment: usize, t: f32) -> (Vec3, Vec3, f32, f32) {
     let t = t.clamp(0.0, 1.0);
     let a = point(spline, segment as isize);
     let b = point(spline, segment as isize + 1);
@@ -714,9 +711,10 @@ fn eval_local_segment(
             let c1 = p1 + Vec3::from_array(a.out_handle);
             let c2 = p2 + Vec3::from_array(b.in_handle);
             let mt = 1.0 - t;
-            let position =
-                p1 * (mt * mt * mt) + c1 * (3.0 * mt * mt * t) + c2 * (3.0 * mt * t * t)
-                    + p2 * (t * t * t);
+            let position = p1 * (mt * mt * mt)
+                + c1 * (3.0 * mt * mt * t)
+                + c2 * (3.0 * mt * t * t)
+                + p2 * (t * t * t);
             let derivative = (c1 - p1) * (3.0 * mt * mt)
                 + (c2 - c1) * (6.0 * mt * t)
                 + (p2 - c2) * (3.0 * t * t);
@@ -761,10 +759,7 @@ mod tests {
         let a = revision_key(&spline, Mat4::IDENTITY);
         spline.points[1].position[0] = 3.0;
         let b = revision_key(&spline, Mat4::IDENTITY);
-        let c = revision_key(
-            &spline,
-            Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0)),
-        );
+        let c = revision_key(&spline, Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0)));
         assert_ne!(a, 0);
         assert_ne!(a, b);
         assert_ne!(b, c);
@@ -804,7 +799,10 @@ mod tests {
         for u in [0.0, 0.13, 0.5, 0.91, 1.0] {
             let cheap = world_position_normalized(&spline, world, u).unwrap();
             let full = sample_world_normalized(&spline, world, u).unwrap().position;
-            assert!(cheap.abs_diff_eq(full, 1e-5), "u={u}: {cheap:?} != {full:?}");
+            assert!(
+                cheap.abs_diff_eq(full, 1e-5),
+                "u={u}: {cheap:?} != {full:?}"
+            );
         }
     }
 
@@ -943,10 +941,22 @@ mod tests {
         assert!(closest_world(&spline, Mat4::IDENTITY, Vec3::splat(f32::NAN)).is_none());
 
         let invalid = Mat4::from_cols_array(&[
-            f32::NAN, 0.0, 0.0, 0.0,
-            0.0, 1.0, 0.0, 0.0,
-            0.0, 0.0, 1.0, 0.0,
-            0.0, 0.0, 0.0, 1.0,
+            f32::NAN,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
         ]);
         assert!(sample_world_normalized(&spline, invalid, 0.5).is_none());
         assert!(world_bounds(&spline, invalid).is_none());

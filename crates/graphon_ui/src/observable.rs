@@ -13,15 +13,22 @@ fn item_key_from_field(value: &UiVmValue, field: &str) -> Result<UiItemId, Strin
     let mut node = value;
     for segment in field.split('.') {
         node = match node {
-            UiVmValue::Object(fields) => fields.get(segment)
+            UiVmValue::Object(fields) => fields
+                .get(segment)
                 .ok_or_else(|| format!("collection key_field '{field}' not found"))?,
-            _ => return Err(format!("collection key_field '{field}' requires object values")),
+            _ => {
+                return Err(format!(
+                    "collection key_field '{field}' requires object values"
+                ))
+            }
         };
     }
     let id = match node {
         UiVmValue::Int(id) if *id > 0 => *id as u64,
         UiVmValue::String(value) if !value.is_empty() => {
-            if let Ok(id) = value.parse::<u64>() { id } else {
+            if let Ok(id) = value.parse::<u64>() {
+                id
+            } else {
                 // Deterministic FNV-1a, independent of Rust's randomized HashMap seed.
                 let mut hash = 0xcbf29ce484222325_u64;
                 for byte in value.as_bytes() {
@@ -31,9 +38,15 @@ fn item_key_from_field(value: &UiVmValue, field: &str) -> Result<UiItemId, Strin
                 hash
             }
         }
-        _ => return Err(format!("collection key_field '{field}' must be an int or string")),
+        _ => {
+            return Err(format!(
+                "collection key_field '{field}' must be an int or string"
+            ))
+        }
     };
-    if id == 0 { return Err("collection item keys cannot be zero".into()); }
+    if id == 0 {
+        return Err("collection item keys cannot be zero".into());
+    }
     Ok(UiItemId(id))
 }
 
@@ -45,20 +58,50 @@ pub struct UiCollectionItem {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiCollectionCommand {
-    Insert { index: usize, item: UiCollectionItem },
-    Remove { id: UiItemId },
-    Move { id: UiItemId, index: usize },
-    Update { id: UiItemId, value: UiVmValue },
-    UpdateField { id: UiItemId, field: String, value: UiVmValue },
-    Reset { items: Vec<UiCollectionItem> },
+    Insert {
+        index: usize,
+        item: UiCollectionItem,
+    },
+    Remove {
+        id: UiItemId,
+    },
+    Move {
+        id: UiItemId,
+        index: usize,
+    },
+    Update {
+        id: UiItemId,
+        value: UiVmValue,
+    },
+    UpdateField {
+        id: UiItemId,
+        field: String,
+        value: UiVmValue,
+    },
+    Reset {
+        items: Vec<UiCollectionItem>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiCollectionChange {
-    Insert { index: usize, id: UiItemId },
-    Remove { index: usize, id: UiItemId },
-    Move { from: usize, to: usize, id: UiItemId },
-    Update { index: usize, id: UiItemId },
+    Insert {
+        index: usize,
+        id: UiItemId,
+    },
+    Remove {
+        index: usize,
+        id: UiItemId,
+    },
+    Move {
+        from: usize,
+        to: usize,
+        id: UiItemId,
+    },
+    Update {
+        index: usize,
+        id: UiItemId,
+    },
     Reset,
 }
 
@@ -80,9 +123,20 @@ pub struct UiObservableCollection {
 impl UiObservableCollection {
     pub fn new(items: Vec<UiCollectionItem>) -> Result<Self, String> {
         Self::validate_items(&items)?;
-        let next_id = items.iter().map(|item| item.id.0).max().unwrap_or(0)
-            .checked_add(1).ok_or("collection item id exhausted")?;
-        Ok(Self { items, revision: 0, journal: VecDeque::new(), next_id, key_field: None })
+        let next_id = items
+            .iter()
+            .map(|item| item.id.0)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or("collection item id exhausted")?;
+        Ok(Self {
+            items,
+            revision: 0,
+            journal: VecDeque::new(),
+            next_id,
+            key_field: None,
+        })
     }
 
     /// Configure an explicit stable key used when a plain List value is
@@ -95,12 +149,16 @@ impl UiObservableCollection {
         if self.key_field.as_deref() == Some(field) {
             return Ok(false);
         }
-        let items: Vec<_> = self.items.iter().map(|item| {
-            Ok(UiCollectionItem {
-                id: item_key_from_field(&item.value, field)?,
-                value: item.value.clone(),
+        let items: Vec<_> = self
+            .items
+            .iter()
+            .map(|item| {
+                Ok(UiCollectionItem {
+                    id: item_key_from_field(&item.value, field)?,
+                    value: item.value.clone(),
+                })
             })
-        }).collect::<Result<_, String>>()?;
+            .collect::<Result<_, String>>()?;
         Self::validate_items(&items)?;
         let changed = self.apply(UiCollectionCommand::Reset { items })?.is_some();
         self.key_field = Some(field.to_owned());
@@ -109,14 +167,21 @@ impl UiObservableCollection {
 
     /// Replace plain List data while preserving stable keys declared by
     /// key_field; without one allocate fresh ids for a source replacement.
-    pub fn reset_values(&mut self, values: Vec<UiVmValue>) -> Result<Option<UiCollectionDelta>, String> {
+    pub fn reset_values(
+        &mut self,
+        values: Vec<UiVmValue>,
+    ) -> Result<Option<UiCollectionDelta>, String> {
         let start = self.next_id;
         let mut items = Vec::with_capacity(values.len());
         for (index, value) in values.into_iter().enumerate() {
             let id = if let Some(field) = &self.key_field {
                 item_key_from_field(&value, field)?
             } else {
-                UiItemId(start.checked_add(index as u64).ok_or("collection item id exhausted")?)
+                UiItemId(
+                    start
+                        .checked_add(index as u64)
+                        .ok_or("collection item id exhausted")?,
+                )
             };
             items.push(UiCollectionItem { id, value });
         }
@@ -124,11 +189,14 @@ impl UiObservableCollection {
     }
 
     pub fn from_values(values: Vec<UiVmValue>) -> Result<Self, String> {
-        let items = values.into_iter().enumerate()
+        let items = values
+            .into_iter()
+            .enumerate()
             .map(|(index, value)| UiCollectionItem {
                 id: UiItemId(index as u64 + 1),
                 value,
-            }).collect();
+            })
+            .collect();
         Self::new(items)
     }
 
@@ -158,17 +226,29 @@ impl UiObservableCollection {
 
     pub fn next_id(&mut self) -> Result<UiItemId, String> {
         let id = UiItemId(self.next_id);
-        self.next_id = self.next_id.checked_add(1).ok_or("collection item id exhausted")?;
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or("collection item id exhausted")?;
         Ok(id)
     }
 
     pub fn changes_since(&self, revision: u64) -> Option<Vec<UiCollectionDelta>> {
-        if revision > self.revision || self.journal.front()
-            .is_some_and(|delta| revision < delta.revision.saturating_sub(1))
+        if revision > self.revision
+            || self
+                .journal
+                .front()
+                .is_some_and(|delta| revision < delta.revision.saturating_sub(1))
         {
             return None;
         }
-        Some(self.journal.iter().filter(|delta| delta.revision > revision).cloned().collect())
+        Some(
+            self.journal
+                .iter()
+                .filter(|delta| delta.revision > revision)
+                .cloned()
+                .collect(),
+        )
     }
 
     fn validate_items(items: &[UiCollectionItem]) -> Result<(), String> {
@@ -186,7 +266,10 @@ impl UiObservableCollection {
 
     fn emit(&mut self, change: UiCollectionChange) -> UiCollectionDelta {
         self.revision = self.revision.wrapping_add(1).max(1);
-        let delta = UiCollectionDelta { revision: self.revision, change };
+        let delta = UiCollectionDelta {
+            revision: self.revision,
+            change,
+        };
         self.journal.push_back(delta.clone());
         if self.journal.len() > MAX_DELTAS {
             self.journal.pop_front();
@@ -194,10 +277,15 @@ impl UiObservableCollection {
         delta
     }
 
-    pub fn apply(&mut self, command: UiCollectionCommand) -> Result<Option<UiCollectionDelta>, String> {
+    pub fn apply(
+        &mut self,
+        command: UiCollectionCommand,
+    ) -> Result<Option<UiCollectionDelta>, String> {
         let change = match command {
             UiCollectionCommand::Insert { index, item } => {
-                if index > self.len() || item.id.0 == 0 || self.get(item.id).is_some()
+                if index > self.len()
+                    || item.id.0 == 0
+                    || self.get(item.id).is_some()
                     || !item.value.is_valid()
                 {
                     return Err("collection insert: invalid index, duplicate id or value".into());
@@ -222,7 +310,11 @@ impl UiObservableCollection {
                 }
                 let item = self.items.remove(from);
                 self.items.insert(index, item);
-                UiCollectionChange::Move { from, to: index, id }
+                UiCollectionChange::Move {
+                    from,
+                    to: index,
+                    id,
+                }
             }
             UiCollectionCommand::Update { id, value } => {
                 let index = self.index_of(id).ok_or("collection update: missing id")?;
@@ -244,15 +336,16 @@ impl UiObservableCollection {
                 let parts: Vec<_> = field.split('.').collect();
                 for part in &parts[..parts.len() - 1] {
                     target = match target {
-                        UiVmValue::Object(map) => {
-                            map.get_mut(*part).ok_or("collection field: missing parent")?
-                        }
+                        UiVmValue::Object(map) => map
+                            .get_mut(*part)
+                            .ok_or("collection field: missing parent")?,
                         _ => return Err("collection field: parent is not an object".into()),
                     };
                 }
                 match target {
                     UiVmValue::Object(map) => {
-                        let old = map.get_mut(parts[parts.len() - 1])
+                        let old = map
+                            .get_mut(parts[parts.len() - 1])
                             .ok_or("collection field: unknown field")?;
                         if old.ty() != value.ty() {
                             return Err("collection field: type mismatch".into());
@@ -272,7 +365,12 @@ impl UiObservableCollection {
                     return Ok(None);
                 }
                 self.next_id = self.next_id.max(
-                    items.iter().map(|item| item.id.0).max().unwrap_or(0).saturating_add(1)
+                    items
+                        .iter()
+                        .map(|item| item.id.0)
+                        .max()
+                        .unwrap_or(0)
+                        .saturating_add(1),
                 );
                 self.items = items;
                 UiCollectionChange::Reset
@@ -345,14 +443,30 @@ mod tests {
     fn key_field_survives_bulk_reorder_and_rejects_duplicate_values() {
         let mut collection = UiObservableCollection::new(Vec::new()).unwrap();
         collection.set_key_field("id").unwrap();
-        let data = |id: i64| UiVmValue::Object(BTreeMap::from([
-            ("id".to_string(), UiVmValue::Int(id)),
-            ("name".to_string(), UiVmValue::String(format!("Item {id}"))),
-        ]));
+        let data = |id: i64| {
+            UiVmValue::Object(BTreeMap::from([
+                ("id".to_string(), UiVmValue::Int(id)),
+                ("name".to_string(), UiVmValue::String(format!("Item {id}"))),
+            ]))
+        };
         collection.reset_values(vec![data(44), data(18)]).unwrap();
-        assert_eq!(collection.items().iter().map(|item| item.id.0).collect::<Vec<_>>(), vec![44, 18]);
+        assert_eq!(
+            collection
+                .items()
+                .iter()
+                .map(|item| item.id.0)
+                .collect::<Vec<_>>(),
+            vec![44, 18]
+        );
         collection.reset_values(vec![data(18), data(44)]).unwrap();
-        assert_eq!(collection.items().iter().map(|item| item.id.0).collect::<Vec<_>>(), vec![18, 44]);
+        assert_eq!(
+            collection
+                .items()
+                .iter()
+                .map(|item| item.id.0)
+                .collect::<Vec<_>>(),
+            vec![18, 44]
+        );
         let version = collection.revision();
         assert!(collection.reset_values(vec![data(18), data(18)]).is_err());
         assert_eq!(collection.revision(), version);
@@ -363,30 +477,61 @@ mod tests {
     fn stable_ids_and_incremental_deltas() {
         let mut c = UiObservableCollection::new(vec![item(1, 1), item(2, 2)]).unwrap();
         let initial = c.revision();
-        c.apply(UiCollectionCommand::Insert { index: 1, item: item(3, 3) }).unwrap();
+        c.apply(UiCollectionCommand::Insert {
+            index: 1,
+            item: item(3, 3),
+        })
+        .unwrap();
         c.apply(UiCollectionCommand::UpdateField {
-            id: UiItemId(2), field: "count".into(), value: UiVmValue::Int(5)
-        }).unwrap();
-        c.apply(UiCollectionCommand::Move { id: UiItemId(1), index: 2 }).unwrap();
-        assert_eq!(c.items().iter().map(|x| x.id.0).collect::<Vec<_>>(), vec![3, 2, 1]);
+            id: UiItemId(2),
+            field: "count".into(),
+            value: UiVmValue::Int(5),
+        })
+        .unwrap();
+        c.apply(UiCollectionCommand::Move {
+            id: UiItemId(1),
+            index: 2,
+        })
+        .unwrap();
+        assert_eq!(
+            c.items().iter().map(|x| x.id.0).collect::<Vec<_>>(),
+            vec![3, 2, 1]
+        );
         assert_eq!(c.changes_since(initial).unwrap().len(), 3);
-        assert!(matches!(&c.changes_since(1).unwrap()[0].change, UiCollectionChange::Update { id: UiItemId(2), .. }));
+        assert!(matches!(
+            &c.changes_since(1).unwrap()[0].change,
+            UiCollectionChange::Update {
+                id: UiItemId(2),
+                ..
+            }
+        ));
         assert_eq!(c.get(UiItemId(2)).unwrap().value, item(2, 5).value);
-        assert!(c.apply(UiCollectionCommand::Insert { index: 0, item: item(2, 9) }).is_err());
+        assert!(c
+            .apply(UiCollectionCommand::Insert {
+                index: 0,
+                item: item(2, 9)
+            })
+            .is_err());
     }
 
     #[test]
     fn transaction_rolls_back_invalid_commands() {
         let mut c = UiObservableCollection::new(vec![item(10, 4)]).unwrap();
         let commands = vec![
-            UiCollectionCommand::Insert { index: 1, item: item(11, 5) },
+            UiCollectionCommand::Insert {
+                index: 1,
+                item: item(11, 5),
+            },
             UiCollectionCommand::Remove { id: UiItemId(999) },
         ];
         assert!(c.transaction(&commands).is_err());
         assert_eq!(c.len(), 1);
         assert_eq!(c.revision(), 0);
         let mut good = commands;
-        good[1] = UiCollectionCommand::Update { id: UiItemId(10), value: item(10, 8).value };
+        good[1] = UiCollectionCommand::Update {
+            id: UiItemId(10),
+            value: item(10, 8).value,
+        };
         assert_eq!(c.transaction(&good).unwrap().len(), 2);
         assert_eq!(c.revision(), 2);
     }
@@ -394,9 +539,13 @@ mod tests {
     #[test]
     fn queue_preserves_owner_and_batch_boundary() {
         let mut q = UiCollectionQueue::default();
-        q.push(UiCollectionMessage { owner: 42, property: "inventory".into(), commands: vec![
-            UiCollectionCommand::Reset { items: vec![item(1, 2)] }
-        ] });
+        q.push(UiCollectionMessage {
+            owner: 42,
+            property: "inventory".into(),
+            commands: vec![UiCollectionCommand::Reset {
+                items: vec![item(1, 2)],
+            }],
+        });
         assert_eq!(q.len(), 1);
         let messages: Vec<_> = q.drain().collect();
         assert_eq!(messages[0].owner, 42);

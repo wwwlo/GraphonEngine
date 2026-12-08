@@ -659,21 +659,31 @@ mod tests {
         assert_eq!(resources::cull_list_base(mm), 832);
         assert_eq!(
             resources::cull_graph_words_base(mm, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64),
-            832 + resources::cull_compact_words(mm, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64)
+            832 + resources::cull_compact_words(
+                mm,
+                crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64
+            )
         );
         assert_eq!(resources::cull_args_slot(2, 1), (2 * lod + 1) * 8);
         // Слот выровнен на 256 Б (динамические offset'ы биндинга cull).
         for slot in 0..resources::MAX_GRAPH_DRAWS {
             assert_eq!(
-                resources::cull_graph_slot_bytes(mm, slot, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) % 256,
+                resources::cull_graph_slot_bytes(
+                    mm,
+                    slot,
+                    crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64
+                ) % 256,
                 0,
                 "slot={slot}: смещение не выровнено"
             );
         }
         assert_eq!(
             resources::cull_buffer_size(mm, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64),
-            (resources::cull_camera_graph_list_base(mm, true, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64)
-                + resources::MAX_CAMERA_CULL_DRAWS as u64 * resources::GRAPH_SLOT_ENTRIES
+            (resources::cull_camera_graph_list_base(
+                mm,
+                true,
+                crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64
+            ) + resources::MAX_CAMERA_CULL_DRAWS as u64 * resources::GRAPH_SLOT_ENTRIES
                 + crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64)
                 * 4
         );
@@ -688,7 +698,11 @@ mod tests {
                 let last = counts.len() - 1;
                 counts[last] = crate::snapshot::INITIAL_INSTANCE_CAPACITY as u32 - 66;
             }
-            let offsets = resources::cull_compact_ranges(n, &counts, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64);
+            let offsets = resources::cull_compact_ranges(
+                n,
+                &counts,
+                crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64,
+            );
             let mut end = base;
             for (&offset, &count) in offsets.iter().zip(&counts) {
                 let offset = u64::from(offset);
@@ -698,11 +712,20 @@ mod tests {
                     end = offset + u64::from(count);
                 }
             }
-            assert!(end <= resources::cull_graph_words_base(n, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64));
+            assert!(
+                end <= resources::cull_graph_words_base(
+                    n,
+                    crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64
+                )
+            );
         }
         // Заголовок входит в буфер: размер слов ≥ конца аргументов.
         for n in [1u64, 8, 100] {
-            assert!(resources::cull_buffer_size(n, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) / 4 >= resources::cull_header_args_words(n));
+            assert!(
+                resources::cull_buffer_size(n, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64)
+                    / 4
+                    >= resources::cull_header_args_words(n)
+            );
         }
     }
 }

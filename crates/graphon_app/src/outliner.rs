@@ -2556,25 +2556,21 @@ mod tests {
         assert!(session.selected_world, "APV открывается через узел «Мир»");
 
         session.add_cinematic_camera(&mut world, (10.0, 10.0));
-        assert!(
-            world
-                .cameras
-                .last()
-                .unwrap()
-                .name
-                .starts_with("Cinematic Camera")
-        );
+        assert!(world
+            .cameras
+            .last()
+            .unwrap()
+            .name
+            .starts_with("Cinematic Camera"));
         assert!(session.sequence_open);
 
         session.add_camera_target(&mut world, (10.0, 10.0));
-        assert!(
-            world
-                .groups
-                .last()
-                .unwrap()
-                .name
-                .starts_with("Camera Target")
-        );
+        assert!(world
+            .groups
+            .last()
+            .unwrap()
+            .name
+            .starts_with("Camera Target"));
 
         let groups = world.groups.len();
         let history = session.undo.len();
@@ -2584,7 +2580,11 @@ mod tests {
         assert!(spline_group.name.starts_with("Spline"));
         assert_eq!(spline_group.spline.as_ref().unwrap().points.len(), 3);
         assert!(world.spline_length(spline_group.id).unwrap() > 5.9);
-        assert_eq!(session.undo.len(), history + 1, "Spline preset = один undo-шаг");
+        assert_eq!(
+            session.undo.len(),
+            history + 1,
+            "Spline preset = один undo-шаг"
+        );
         assert_eq!(session.selected_group, Some(world.groups.len() - 1));
         session.undo(&mut world);
         assert_eq!(world.groups.len(), groups);

@@ -725,7 +725,10 @@ impl Renderer {
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(
             self.resources.cull_buffer(),
-            resources::cull_phase_words_base(self.resources.frame_mesh_count, self.resources.instance_capacity) * 4,
+            resources::cull_phase_words_base(
+                self.resources.frame_mesh_count,
+                self.resources.instance_capacity,
+            ) * 4,
             &staging,
             0,
             size,

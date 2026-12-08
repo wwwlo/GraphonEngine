@@ -1242,7 +1242,6 @@ impl RaySceneCache {
         for (index, inst) in snapshot
             .instances
             .iter()
-            
             .enumerate()
             .filter(|(_, i)| i.material.base_pass)
         {
@@ -1318,7 +1317,6 @@ impl RaySceneCache {
         for (index, inst) in snapshot
             .instances
             .iter()
-            
             .enumerate()
             .filter(|(_, i)| i.material.base_pass)
         {
@@ -1594,7 +1592,6 @@ impl RaySceneCache {
         for (index, inst) in snapshot
             .instances
             .iter()
-            
             .enumerate()
             .filter(|(_, inst)| inst.material.base_pass)
         {
@@ -1794,7 +1791,6 @@ impl RaySceneCache {
         for (index, inst) in snapshot
             .instances
             .iter()
-            
             .enumerate()
             .filter(|(_, i)| i.material.base_pass)
         {
@@ -1846,7 +1842,6 @@ impl RaySceneCache {
         snapshot
             .instances
             .iter()
-            
             .enumerate()
             .filter(|(_, inst)| inst.material.base_pass)
             .filter_map(|(index, inst)| {
@@ -1872,7 +1867,6 @@ impl RaySceneCache {
         snapshot
             .instances
             .iter()
-            
             .enumerate()
             .map(|(index, inst)| {
                 if !inst.material.base_pass {
@@ -1911,7 +1905,6 @@ impl RaySceneCache {
         snapshot
             .instances
             .iter()
-            
             .enumerate()
             .map(|(index, inst)| {
                 if !generated_vertex_graphs
@@ -2268,7 +2261,6 @@ pub(crate) fn occlusion_gpu_bounds_needed(snapshot: &RenderSnapshot) -> bool {
     snapshot
         .instances
         .iter()
-        
         .filter(|inst| inst.material.base_pass)
         .any(|inst| {
             let graph = graphs.get(&(inst.material.shader, inst.material.sg_statics_key));

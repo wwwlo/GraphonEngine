@@ -1,10 +1,10 @@
 //! Typed, render-neutral UI state. Owners are scene entity ids (0 = global).
 //! No widget or Behavior state is stored in this module.
-use crate::UiValue;
 use crate::observable::{
     UiCollectionChange, UiCollectionCommand, UiCollectionDelta, UiCollectionMessage,
     UiCollectionQueue, UiObservableCollection,
 };
+use crate::UiValue;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -107,15 +107,16 @@ impl UiVmValue {
                 Ok(UiValue::F32(*v as f32))
             }
             (Self::String(v), UiValue::Str(_)) => Ok(UiValue::Str(v.clone())),
-            (Self::Float(v), UiValue::Str(_)) if v.is_finite() =>
-                Ok(UiValue::Str(v.to_string())),
+            (Self::Float(v), UiValue::Str(_)) if v.is_finite() => Ok(UiValue::Str(v.to_string())),
             (Self::Int(v), UiValue::Str(_)) => Ok(UiValue::Str(v.to_string())),
             (Self::Bool(v), UiValue::Str(_)) => Ok(UiValue::Str(v.to_string())),
             (Self::Color(v), UiValue::Color(_)) => Ok(UiValue::Color(*v)),
-            (Self::Vec3(v), UiValue::Color(_)) => {
-                Ok(UiValue::Color([v[0], v[1], v[2], 1.0]))
-            }
-            _ => Err(format!("ViewModel {:?} incompatible with UI {:?}", self.ty(), target)),
+            (Self::Vec3(v), UiValue::Color(_)) => Ok(UiValue::Color([v[0], v[1], v[2], 1.0])),
+            _ => Err(format!(
+                "ViewModel {:?} incompatible with UI {:?}",
+                self.ty(),
+                target
+            )),
         }
     }
 
@@ -124,25 +125,37 @@ impl UiVmValue {
         let v = match (value, source_type) {
             (UiValue::Bool(v), UiVmType::Bool) => Self::Bool(v),
             (UiValue::F32(v), UiVmType::Float) if v.is_finite() => Self::Float(v),
-            (UiValue::F32(v), UiVmType::Int) if v.is_finite() && v.fract() == 0.0
-                && v >= i64::MIN as f32 && v < i64::MAX as f32 => Self::Int(v as i64),
+            (UiValue::F32(v), UiVmType::Int)
+                if v.is_finite()
+                    && v.fract() == 0.0
+                    && v >= i64::MIN as f32
+                    && v < i64::MAX as f32 =>
+            {
+                Self::Int(v as i64)
+            }
             (UiValue::Str(v), UiVmType::String | UiVmType::Enum) => Self::String(v),
             (UiValue::Str(v), UiVmType::Float) => {
-                let parsed = v.parse::<f32>().map_err(|_| format!("invalid float '{v}'"))?;
+                let parsed = v
+                    .parse::<f32>()
+                    .map_err(|_| format!("invalid float '{v}'"))?;
                 if !parsed.is_finite() {
                     return Err("non-finite float".into());
                 }
                 Self::Float(parsed)
             }
-            (UiValue::Str(v), UiVmType::Int) => {
-                Self::Int(v.parse::<i64>().map_err(|_| format!("invalid integer '{v}'"))?)
-            }
-            (UiValue::Str(v), UiVmType::Bool) => {
-                Self::Bool(v.parse::<bool>().map_err(|_| format!("invalid boolean '{v}'"))?)
-            }
+            (UiValue::Str(v), UiVmType::Int) => Self::Int(
+                v.parse::<i64>()
+                    .map_err(|_| format!("invalid integer '{v}'"))?,
+            ),
+            (UiValue::Str(v), UiVmType::Bool) => Self::Bool(
+                v.parse::<bool>()
+                    .map_err(|_| format!("invalid boolean '{v}'"))?,
+            ),
             (UiValue::Color(v), UiVmType::Color) => Self::Color(v),
             (UiValue::Color(v), UiVmType::Vec3) => Self::Vec3([v[0], v[1], v[2]]),
-            (other, ty) => return Err(format!("UI {:?} incompatible with ViewModel {ty:?}", other)),
+            (other, ty) => {
+                return Err(format!("UI {:?} incompatible with ViewModel {ty:?}", other))
+            }
         };
         Ok(v)
     }
@@ -171,7 +184,11 @@ pub struct UiViewModelSchema {
 
 impl UiViewModelSchema {
     pub fn empty(name: impl Into<String>) -> Self {
-        Self { version: 1, name: name.into(), properties: BTreeMap::new() }
+        Self {
+            version: 1,
+            name: name.into(),
+            properties: BTreeMap::new(),
+        }
     }
 
     pub fn from_yaml(yaml: &str) -> Result<Self, String> {
@@ -195,7 +212,11 @@ impl UiViewModelSchema {
             }
             if let Some(default) = &property.default {
                 if !default.matches_type(property.ty) || !default.is_valid() {
-                    return Err(format!("ViewModel '{name}': expected {:?}, got {:?}", property.ty, default.ty()));
+                    return Err(format!(
+                        "ViewModel '{name}': expected {:?}, got {:?}",
+                        property.ty,
+                        default.ty()
+                    ));
                 }
             }
         }
@@ -245,9 +266,14 @@ impl UiViewModelInstance {
         };
         for (name, prop) in &instance.schema.properties {
             let id = UiVmPropertyId(instance.slots.len());
-            let default = prop.default.clone().unwrap_or_else(|| UiVmValue::default_for(prop.ty));
+            let default = prop
+                .default
+                .clone()
+                .unwrap_or_else(|| UiVmValue::default_for(prop.ty));
             if let UiVmValue::List(items) = &default {
-                instance.collections.insert(id, UiObservableCollection::from_values(items.clone())?);
+                instance
+                    .collections
+                    .insert(id, UiObservableCollection::from_values(items.clone())?);
             }
             instance.names.insert(name.clone(), id);
             instance.slots.push(Slot {
@@ -276,11 +302,15 @@ impl UiViewModelInstance {
     }
 
     pub fn get(&self, name: &str) -> Option<&UiVmValue> {
-        self.id(name).and_then(|id| self.slots.get(id.0)).map(|s| &s.value)
+        self.id(name)
+            .and_then(|id| self.slots.get(id.0))
+            .map(|s| &s.value)
     }
 
     pub fn property_version(&self, name: &str) -> Option<u64> {
-        self.id(name).and_then(|id| self.slots.get(id.0)).map(|s| s.version)
+        self.id(name)
+            .and_then(|id| self.slots.get(id.0))
+            .map(|s| s.version)
     }
 
     pub fn version(&self) -> u64 {
@@ -289,24 +319,36 @@ impl UiViewModelInstance {
 
     pub fn set(&mut self, name: &str, value: UiVmValue) -> Result<bool, String> {
         let Some(id) = self.id(name) else {
-            return Err(format!("ViewModel '{}': unknown property '{name}'", self.schema.name));
+            return Err(format!(
+                "ViewModel '{}': unknown property '{name}'",
+                self.schema.name
+            ));
         };
         let slot = &mut self.slots[id.0];
         if !value.matches_type(slot.ty) || !value.is_valid() {
-            return Err(format!("ViewModel '{name}': expected {:?}, got {:?}", slot.ty, value.ty()));
+            return Err(format!(
+                "ViewModel '{name}': expected {:?}, got {:?}",
+                slot.ty,
+                value.ty()
+            ));
         }
         if slot.value == value {
             return Ok(false);
         }
         if let UiVmValue::List(items) = &value {
-            let collection = self.collections.get_mut(&id)
+            let collection = self
+                .collections
+                .get_mut(&id)
                 .ok_or("list property has no observable collection")?;
             collection.reset_values(items.clone())?;
         }
         self.version = self.version.wrapping_add(1).max(1);
         slot.value = value;
         slot.version = self.version;
-        self.journal.push_back(UiVmChange { property: id, version: self.version });
+        self.journal.push_back(UiVmChange {
+            property: id,
+            version: self.version,
+        });
         if self.journal.len() > JOURNAL_LIMIT {
             self.journal.pop_front();
         }
@@ -318,15 +360,26 @@ impl UiViewModelInstance {
             return self.set(name, value);
         }
         if !self.dynamic || name.trim().is_empty() || name.contains('.') || !value.is_valid() {
-            return Err(format!("ViewModel '{}': undeclared property '{name}'", self.schema.name));
+            return Err(format!(
+                "ViewModel '{}': undeclared property '{name}'",
+                self.schema.name
+            ));
         }
         let id = UiVmPropertyId(self.slots.len());
         let ty = value.ty();
-        self.schema.properties.insert(name.to_string(), UiVmProperty { ty, default: None });
+        self.schema
+            .properties
+            .insert(name.to_string(), UiVmProperty { ty, default: None });
         self.names.insert(name.to_string(), id);
-        self.slots.push(Slot { name: name.to_string(), ty, value: UiVmValue::default_for(ty), version: 0 });
+        self.slots.push(Slot {
+            name: name.to_string(),
+            ty,
+            value: UiVmValue::default_for(ty),
+            version: 0,
+        });
         if ty == UiVmType::List {
-            self.collections.insert(id, UiObservableCollection::new(Vec::new())?);
+            self.collections
+                .insert(id, UiObservableCollection::new(Vec::new())?);
         }
         self.set(name, value)
     }
@@ -337,7 +390,10 @@ impl UiViewModelInstance {
 
     pub fn set_collection_key_field(&mut self, name: &str, field: &str) -> Result<(), String> {
         let id = self.id(name).ok_or("unknown collection property")?;
-        let collection = self.collections.get_mut(&id).ok_or("property is not a collection")?;
+        let collection = self
+            .collections
+            .get_mut(&id)
+            .ok_or("property is not a collection")?;
         if collection.set_key_field(field)? {
             self.mark_changed(id);
         }
@@ -350,7 +406,10 @@ impl UiViewModelInstance {
         command: UiCollectionCommand,
     ) -> Result<Option<UiCollectionDelta>, String> {
         let id = self.id(name).ok_or("unknown collection property")?;
-        let collection = self.collections.get_mut(&id).ok_or("property is not a collection")?;
+        let collection = self
+            .collections
+            .get_mut(&id)
+            .ok_or("property is not a collection")?;
         let delta = collection.apply(command)?;
         if let Some(delta) = &delta {
             let UiVmValue::List(values) = &mut self.slots[id.0].value else {
@@ -360,7 +419,9 @@ impl UiViewModelInstance {
                 UiCollectionChange::Insert { index, id: item_id } => {
                     values.insert(index, collection.get(item_id).unwrap().value.clone());
                 }
-                UiCollectionChange::Remove { index, .. } => { values.remove(index); }
+                UiCollectionChange::Remove { index, .. } => {
+                    values.remove(index);
+                }
                 UiCollectionChange::Move { from, to, .. } => {
                     let value = values.remove(from);
                     values.insert(to, value);
@@ -369,7 +430,11 @@ impl UiViewModelInstance {
                     values[index] = collection.get(item_id).unwrap().value.clone();
                 }
                 UiCollectionChange::Reset => {
-                    *values = collection.items().iter().map(|item| item.value.clone()).collect();
+                    *values = collection
+                        .items()
+                        .iter()
+                        .map(|item| item.value.clone())
+                        .collect();
                 }
             }
             self.mark_changed(id);
@@ -385,11 +450,18 @@ impl UiViewModelInstance {
         commands: &[UiCollectionCommand],
     ) -> Result<Vec<UiCollectionDelta>, String> {
         let id = self.id(name).ok_or("unknown collection property")?;
-        let collection = self.collections.get_mut(&id).ok_or("property is not a collection")?;
+        let collection = self
+            .collections
+            .get_mut(&id)
+            .ok_or("property is not a collection")?;
         let deltas = collection.transaction(commands)?;
         if !deltas.is_empty() {
             self.slots[id.0].value = UiVmValue::List(
-                collection.items().iter().map(|item| item.value.clone()).collect()
+                collection
+                    .items()
+                    .iter()
+                    .map(|item| item.value.clone())
+                    .collect(),
             );
             self.mark_changed(id);
         }
@@ -399,7 +471,10 @@ impl UiViewModelInstance {
     fn mark_changed(&mut self, id: UiVmPropertyId) {
         self.version = self.version.wrapping_add(1).max(1);
         self.slots[id.0].version = self.version;
-        self.journal.push_back(UiVmChange { property: id, version: self.version });
+        self.journal.push_back(UiVmChange {
+            property: id,
+            version: self.version,
+        });
         if self.journal.len() > JOURNAL_LIMIT {
             self.journal.pop_front();
         }
@@ -407,10 +482,20 @@ impl UiViewModelInstance {
 
     /// None means the requested history has fallen outside the bounded journal.
     pub fn changes_since(&self, version: u64) -> Option<Vec<UiVmChange>> {
-        if self.journal.front().is_some_and(|change| version < change.version.saturating_sub(1)) {
+        if self
+            .journal
+            .front()
+            .is_some_and(|change| version < change.version.saturating_sub(1))
+        {
             return None;
         }
-        Some(self.journal.iter().filter(|c| c.version > version).cloned().collect())
+        Some(
+            self.journal
+                .iter()
+                .filter(|c| c.version > version)
+                .cloned()
+                .collect(),
+        )
     }
 
     pub fn property_name(&self, id: UiVmPropertyId) -> Option<&str> {
@@ -443,13 +528,17 @@ impl UiViewModelRegistry {
     }
 
     pub fn set(&mut self, owner: u64, name: &str, value: UiVmValue) -> Result<bool, String> {
-        self.instances.get_mut(&owner)
-            .ok_or_else(|| format!("no ViewModel for entity {owner}"))?.set(name, value)
+        self.instances
+            .get_mut(&owner)
+            .ok_or_else(|| format!("no ViewModel for entity {owner}"))?
+            .set(name, value)
     }
 
     /// Compatibility bridge for legacy CanvasBinding sources without a .guivm schema.
     pub fn ingest(&mut self, owner: u64, name: &str, value: UiVmValue) -> Result<bool, String> {
-        self.instances.entry(owner).or_insert_with(|| UiViewModelInstance::dynamic(owner))
+        self.instances
+            .entry(owner)
+            .or_insert_with(|| UiViewModelInstance::dynamic(owner))
             .ensure_and_set(name, value)
     }
 
@@ -461,12 +550,18 @@ impl UiViewModelRegistry {
     /// Each message represents one atomic transaction.
     pub fn flush_collection_commands(&mut self) -> Vec<Result<usize, String>> {
         let commands: Vec<_> = self.collection_queue.drain().collect();
-        commands.into_iter().map(|message| {
-            let model = self.instances.get_mut(&message.owner)
-                .ok_or_else(|| format!("no ViewModel for entity {}", message.owner))?;
-            model.mutate_collection_transaction(&message.property, &message.commands)
-                .map(|changes| changes.len())
-        }).collect()
+        commands
+            .into_iter()
+            .map(|message| {
+                let model = self
+                    .instances
+                    .get_mut(&message.owner)
+                    .ok_or_else(|| format!("no ViewModel for entity {}", message.owner))?;
+                model
+                    .mutate_collection_transaction(&message.property, &message.commands)
+                    .map(|changes| changes.len())
+            })
+            .collect()
     }
 
     pub fn clear(&mut self, owner: u64) {
@@ -490,14 +585,20 @@ impl UiVmSubscription {
     pub fn new(owner: u64, name: &str, models: &UiViewModelRegistry) -> Option<Self> {
         let instance = models.instance(owner)?;
         let property = instance.id(name)?;
-        Some(Self { owner, property, version: instance.version() })
+        Some(Self {
+            owner,
+            property,
+            version: instance.version(),
+        })
     }
 
     /// No retained callbacks or references: dropping the handle unsubscribes.
     pub fn poll(&mut self, models: &UiViewModelRegistry) -> Option<UiVmValue> {
         let instance = models.instance(self.owner)?;
         let slot = instance.slots.get(self.property.0)?;
-        if slot.version <= self.version { return None; }
+        if slot.version <= self.version {
+            return None;
+        }
         self.version = slot.version;
         Some(slot.value.clone())
     }
@@ -510,69 +611,133 @@ mod tests {
     #[test]
     fn view_model_key_field_preserves_selection_identity_on_sort() {
         let schema = UiViewModelSchema::from_yaml(
-            "name: Inventory\nproperties:\n  items: {type: list, default: []}\n"
-        ).unwrap();
+            "name: Inventory\nproperties:\n  items: {type: list, default: []}\n",
+        )
+        .unwrap();
         let mut model = UiViewModelInstance::new(schema).unwrap();
         model.set_collection_key_field("items", "id").unwrap();
-        let item = |id: i64| UiVmValue::Object(BTreeMap::from([
-            ("id".to_string(), UiVmValue::Int(id)),
-            ("label".to_string(), UiVmValue::String(format!("Item {id}"))),
-        ]));
-        model.set("items", UiVmValue::List(vec![item(13), item(51)])).unwrap();
+        let item = |id: i64| {
+            UiVmValue::Object(BTreeMap::from([
+                ("id".to_string(), UiVmValue::Int(id)),
+                ("label".to_string(), UiVmValue::String(format!("Item {id}"))),
+            ]))
+        };
+        model
+            .set("items", UiVmValue::List(vec![item(13), item(51)]))
+            .unwrap();
         assert_eq!(model.collection("items").unwrap().items()[0].id.0, 13);
-        model.set("items", UiVmValue::List(vec![item(51), item(13)])).unwrap();
+        model
+            .set("items", UiVmValue::List(vec![item(51), item(13)]))
+            .unwrap();
         assert_eq!(model.collection("items").unwrap().items()[0].id.0, 51);
-        assert!(model.collection("items").unwrap().get(crate::UiItemId(13)).is_some());
+        assert!(model
+            .collection("items")
+            .unwrap()
+            .get(crate::UiItemId(13))
+            .is_some());
     }
 
     #[test]
     fn list_mutations_update_one_item_and_preserve_ids() {
         use crate::{UiCollectionCommand as Command, UiCollectionItem, UiItemId};
         let schema = UiViewModelSchema::from_yaml(
-            "name: Inventory\nproperties:\n  items: {type: list, default: []}\n"
-        ).unwrap();
+            "name: Inventory\nproperties:\n  items: {type: list, default: []}\n",
+        )
+        .unwrap();
         let mut model = UiViewModelInstance::new(schema).unwrap();
         let item = |id, name: &str| UiCollectionItem {
             id: UiItemId(id),
             value: UiVmValue::String(name.into()),
         };
-        model.mutate_collection("items", Command::Insert {
-            index: 0, item: item(100, "Sword")
-        }).unwrap();
-        model.mutate_collection("items", Command::Insert {
-            index: 1, item: item(101, "Potion")
-        }).unwrap();
+        model
+            .mutate_collection(
+                "items",
+                Command::Insert {
+                    index: 0,
+                    item: item(100, "Sword"),
+                },
+            )
+            .unwrap();
+        model
+            .mutate_collection(
+                "items",
+                Command::Insert {
+                    index: 1,
+                    item: item(101, "Potion"),
+                },
+            )
+            .unwrap();
         let since = model.collection("items").unwrap().revision();
-        model.mutate_collection("items", Command::Update {
-            id: UiItemId(101), value: UiVmValue::String("Mega Potion".into())
-        }).unwrap();
-        assert_eq!(model.get("items"), Some(&UiVmValue::List(vec![
-            UiVmValue::String("Sword".into()),
-            UiVmValue::String("Mega Potion".into()),
-        ])));
-        let changes = model.collection("items").unwrap().changes_since(since).unwrap();
+        model
+            .mutate_collection(
+                "items",
+                Command::Update {
+                    id: UiItemId(101),
+                    value: UiVmValue::String("Mega Potion".into()),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            model.get("items"),
+            Some(&UiVmValue::List(vec![
+                UiVmValue::String("Sword".into()),
+                UiVmValue::String("Mega Potion".into()),
+            ]))
+        );
+        let changes = model
+            .collection("items")
+            .unwrap()
+            .changes_since(since)
+            .unwrap();
         assert_eq!(changes.len(), 1);
-        assert!(matches!(&changes[0].change,
-            crate::UiCollectionChange::Update { id: UiItemId(101), .. }));
+        assert!(matches!(
+            &changes[0].change,
+            crate::UiCollectionChange::Update {
+                id: UiItemId(101),
+                ..
+            }
+        ));
     }
 
     #[test]
     fn registry_drain_preserves_atomic_message_boundaries() {
-        use crate::{UiCollectionCommand as Command, UiCollectionItem, UiCollectionMessage, UiItemId};
+        use crate::{
+            UiCollectionCommand as Command, UiCollectionItem, UiCollectionMessage, UiItemId,
+        };
         let mut models = UiViewModelRegistry::default();
-        models.register(42, UiViewModelSchema::from_yaml(
-            "name: Player\nproperties:\n  items: {type: list, default: []}\n"
-        ).unwrap()).unwrap();
+        models
+            .register(
+                42,
+                UiViewModelSchema::from_yaml(
+                    "name: Player\nproperties:\n  items: {type: list, default: []}\n",
+                )
+                .unwrap(),
+            )
+            .unwrap();
         models.queue_collection(UiCollectionMessage {
-            owner: 42, property: "items".into(), commands: vec![
-                Command::Insert { index: 0, item: UiCollectionItem {
-                    id: UiItemId(10), value: UiVmValue::Int(1)
-                }},
+            owner: 42,
+            property: "items".into(),
+            commands: vec![
+                Command::Insert {
+                    index: 0,
+                    item: UiCollectionItem {
+                        id: UiItemId(10),
+                        value: UiVmValue::Int(1),
+                    },
+                },
                 Command::Remove { id: UiItemId(999) },
             ],
         });
         assert!(models.flush_collection_commands()[0].is_err());
-        assert_eq!(models.instance(42).unwrap().collection("items").unwrap().len(), 0);
+        assert_eq!(
+            models
+                .instance(42)
+                .unwrap()
+                .collection("items")
+                .unwrap()
+                .len(),
+            0
+        );
     }
 
     #[test]
@@ -607,11 +772,13 @@ mod tests {
     #[test]
     fn invalid_non_finite_model_data_is_rejected() {
         let mut registry = UiViewModelRegistry::default();
-        assert!(registry.ingest(1, "speed", UiVmValue::Float(f32::NAN)).is_err());
+        assert!(registry
+            .ingest(1, "speed", UiVmValue::Float(f32::NAN))
+            .is_err());
         assert_eq!(registry.instance(1).unwrap().get("speed"), None);
-        let schema = UiViewModelSchema::from_yaml(
-            "name: Character\nproperties:\n  speed: {type: float}\n"
-        ).unwrap();
+        let schema =
+            UiViewModelSchema::from_yaml("name: Character\nproperties:\n  speed: {type: float}\n")
+                .unwrap();
         let mut model = UiViewModelInstance::new(schema).unwrap();
         assert!(model.set("speed", UiVmValue::Float(f32::INFINITY)).is_err());
     }
@@ -619,24 +786,38 @@ mod tests {
     #[test]
     fn legacy_ingest_wont_add_unknown_fields_to_declared_schema() {
         let mut registry = UiViewModelRegistry::default();
-        registry.register(10, UiViewModelSchema::from_yaml(
-            "name: Actor\nproperties:\n  hp: {type: float}\n"
-        ).unwrap()).unwrap();
-        assert!(registry.ingest(10, "unknown", UiVmValue::Bool(true)).is_err());
+        registry
+            .register(
+                10,
+                UiViewModelSchema::from_yaml("name: Actor\nproperties:\n  hp: {type: float}\n")
+                    .unwrap(),
+            )
+            .unwrap();
+        assert!(registry
+            .ingest(10, "unknown", UiVmValue::Bool(true))
+            .is_err());
         assert!(registry.ingest(10, "hp", UiVmValue::Float(9.0)).unwrap());
     }
 
     #[test]
     fn ui_conversion_is_checked_in_both_directions() {
-        assert_eq!(UiVmValue::Float(2.5).to_ui(&UiValue::F32(0.0)).unwrap(), UiValue::F32(2.5));
-        assert_eq!(UiVmValue::from_ui(UiValue::Color([0.1, 0.2, 0.3, 1.0]), UiVmType::Vec3).unwrap(), UiVmValue::Vec3([0.1, 0.2, 0.3]));
+        assert_eq!(
+            UiVmValue::Float(2.5).to_ui(&UiValue::F32(0.0)).unwrap(),
+            UiValue::F32(2.5)
+        );
+        assert_eq!(
+            UiVmValue::from_ui(UiValue::Color([0.1, 0.2, 0.3, 1.0]), UiVmType::Vec3).unwrap(),
+            UiVmValue::Vec3([0.1, 0.2, 0.3])
+        );
         assert!(UiVmValue::from_ui(UiValue::Str("invalid".into()), UiVmType::Float).is_err());
         assert_eq!(
             UiVmValue::from_ui(UiValue::Str("42".into()), UiVmType::Int).unwrap(),
             UiVmValue::Int(42)
         );
         assert_eq!(
-            UiVmValue::Float(1.25).to_ui(&UiValue::Str(String::new())).unwrap(),
+            UiVmValue::Float(1.25)
+                .to_ui(&UiValue::Str(String::new()))
+                .unwrap(),
             UiValue::Str("1.25".into())
         );
     }

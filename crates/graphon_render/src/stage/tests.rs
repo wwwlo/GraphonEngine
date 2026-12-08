@@ -2051,8 +2051,16 @@ mod tests_41c {
             &mut bounds,
         );
         assert_eq!(records.len(), record_floats);
-        assert_eq!(records[3 * 16 + 7 * 4], -1.0, "params5.x rejects camera draw");
-        assert_eq!(records[3 * 16 + 2 * 4 + 3], 1.0, "params2.w preserves shadow cast");
+        assert_eq!(
+            records[3 * 16 + 7 * 4],
+            -1.0,
+            "params5.x rejects camera draw"
+        );
+        assert_eq!(
+            records[3 * 16 + 2 * 4 + 3],
+            1.0,
+            "params2.w preserves shadow cast"
+        );
         write_instance_records(
             &instances[1..2],
             &library,

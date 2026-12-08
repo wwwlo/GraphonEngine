@@ -271,25 +271,36 @@ fn thirty_thousand_grass_instances_survive_camera_cluster_culling() {
     let mut scene = SceneData::demo();
     scene.objects.truncate(1);
     scene.objects[0].grass = Some(GesGrassField {
-        points: (0..30_000).map(|i| GesGrassPoint {
-            pos: [
-                (i % 300) as f32 * 0.8 - 120.0,
-                0.0,
-                (i / 300) as f32 * 0.8 - 40.0,
-            ],
-            normal: [0.0, 1.0, 0.0],
-            scale: 1.0,
-            variant: 0,
-        }).collect(),
+        points: (0..30_000)
+            .map(|i| GesGrassPoint {
+                pos: [
+                    (i % 300) as f32 * 0.8 - 120.0,
+                    0.0,
+                    (i / 300) as f32 * 0.8 - 40.0,
+                ],
+                normal: [0.0, 1.0, 0.0],
+                scale: 1.0,
+                variant: 0,
+            })
+            .collect(),
     });
     let mut world = World::from_scene(&scene);
     world.set_free_camera(Vec3::new(0.0, 10.0, 25.0), Vec3::ZERO);
     let snap = world.extract(16.0 / 9.0, 60.0, 0.1, 100.0);
     let blade = graphon_render::mesh::MeshId::BLADE;
-    assert_eq!(snap.instances.iter().filter(|s| s.mesh == blade).count(), 30_000);
+    assert_eq!(
+        snap.instances.iter().filter(|s| s.mesh == blade).count(),
+        30_000
+    );
     assert_eq!(snap.instances.len(), snap.camera_visibility.len());
-    assert!(snap.camera_visibility.contains(&0), "offscreen grass remains available to shadows");
-    assert!(snap.camera_visibility.contains(&1), "nearby grass remains camera-visible");
+    assert!(
+        snap.camera_visibility.contains(&0),
+        "offscreen grass remains available to shadows"
+    );
+    assert!(
+        snap.camera_visibility.contains(&1),
+        "nearby grass remains camera-visible"
+    );
     let second = world.extract(16.0 / 9.0, 60.0, 0.1, 100.0);
     assert_eq!(snap.camera_visibility, second.camera_visibility);
     assert_eq!(

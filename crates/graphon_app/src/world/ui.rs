@@ -219,7 +219,9 @@ impl World {
             let mut native_views = Vec::new();
             for element in &runtime.doc().elements {
                 if let Some((_, layout)) = graphon_ui::UiCollectionLayout::from_element(element) {
-                    let owner = element.name.strip_prefix('#')
+                    let owner = element
+                        .name
+                        .strip_prefix('#')
                         .and_then(|path| path.split_once('/'))
                         .and_then(|(id, _)| id.parse::<u64>().ok())
                         .unwrap_or(0);
@@ -228,12 +230,12 @@ impl World {
             }
             // Native view configuration takes priority over legacy manual
             // mounts. Do not mount two presenters into the same host.
-            let native_hosts: std::collections::HashSet<String> = native_views.iter()
+            let native_hosts: std::collections::HashSet<String> = native_views
+                .iter()
                 .map(|(_, host, _)| host.clone())
                 .collect();
-            item_mounts.retain(|(id, mount)| {
-                !native_hosts.contains(&format!("#{id}/{}", mount.host))
-            });
+            item_mounts
+                .retain(|(id, mount)| !native_hosts.contains(&format!("#{id}/{}", mount.host)));
             for spec in specs {
                 if let Err(error) = runtime.install_binding(spec) {
                     log::warn!("UI binding: {error}");
@@ -259,21 +261,29 @@ impl World {
                 let mut visited = std::collections::HashSet::new();
                 for (_, mount) in &item_mounts {
                     if let Err(error) = load_item_template_asset(
-                        &mount.template, &mut library, &mut visited, &self.ui_theme_override,
+                        &mount.template,
+                        &mut library,
+                        &mut visited,
+                        &self.ui_theme_override,
                     ) {
                         log::warn!("UI item template '{}': {error}", mount.template);
                     }
                 }
                 for (_, host, layout) in &native_views {
                     let template = match layout {
-                        graphon_ui::UiCollectionLayout::List(config) =>
-                            &config.collection.item_template,
-                        graphon_ui::UiCollectionLayout::Grid(config) =>
-                            &config.collection.item_template,
+                        graphon_ui::UiCollectionLayout::List(config) => {
+                            &config.collection.item_template
+                        }
+                        graphon_ui::UiCollectionLayout::Grid(config) => {
+                            &config.collection.item_template
+                        }
                         graphon_ui::UiCollectionLayout::Legacy { .. } => continue,
                     };
                     if let Err(error) = load_item_template_asset(
-                        template, &mut library, &mut visited, &self.ui_theme_override,
+                        template,
+                        &mut library,
+                        &mut visited,
+                        &self.ui_theme_override,
                     ) {
                         log::warn!("UI collection view '{host}': {error}");
                     }
@@ -283,7 +293,11 @@ impl World {
                 for (id, mount) in item_mounts {
                     let host = format!("#{id}/{}", mount.host);
                     let presenter = graphon_ui::UiItemPresenter::new(
-                        id, mount.collection, host, mount.template, mount.row_step,
+                        id,
+                        mount.collection,
+                        host,
+                        mount.template,
+                        mount.row_step,
                         std::sync::Arc::clone(&library),
                     );
                     match presenter {
@@ -297,7 +311,10 @@ impl World {
                 }
                 for (id, host, layout) in native_views {
                     match graphon_ui::UiItemPresenter::from_collection_view(
-                        id, host.clone(), layout, std::sync::Arc::clone(&library),
+                        id,
+                        host.clone(),
+                        layout,
+                        std::sync::Arc::clone(&library),
                     ) {
                         Ok(presenter) => {
                             if let Err(error) = runtime.install_item_presenter(presenter) {
@@ -405,7 +422,10 @@ impl World {
     /// The UI has changed: write to the authoritative Behavior variable
     /// before allowing the ViewModel revision to advance.
     pub(crate) fn apply_ui_binding_event(&mut self, event: &graphon_ui::UiEvent) {
-        let writes = self.ui.borrow().as_ref()
+        let writes = self
+            .ui
+            .borrow()
+            .as_ref()
             .map(|ui| ui.binding_writes_for_event(event))
             .unwrap_or_default();
         let mut rejected = false;
@@ -421,8 +441,10 @@ impl World {
             let Some(current) = self.bg_var(write.owner, &write.source) else {
                 // A declared ViewModel may be an independent source (e.g. UI
                 // settings). Behavior ownership is optional, not mandatory.
-                let result = self.ui.borrow_mut().as_mut()
-                    .map(|ui| ui.view_models_mut().set(write.owner, &write.source, write.value));
+                let result = self.ui.borrow_mut().as_mut().map(|ui| {
+                    ui.view_models_mut()
+                        .set(write.owner, &write.source, write.value)
+                });
                 match result {
                     Some(Ok(_)) => {}
                     Some(Err(error)) => {
@@ -434,24 +456,35 @@ impl World {
                 continue;
             };
             let converted = match (&current, &write.value) {
-                (crate::behavior_graph::BgValue::F32(_), graphon_ui::UiVmValue::Float(v)) =>
-                    Some(crate::behavior_graph::BgValue::F32(*v)),
+                (crate::behavior_graph::BgValue::F32(_), graphon_ui::UiVmValue::Float(v)) => {
+                    Some(crate::behavior_graph::BgValue::F32(*v))
+                }
                 (crate::behavior_graph::BgValue::F32(_), graphon_ui::UiVmValue::Int(v))
                     if (-16_777_216..=16_777_216).contains(v) =>
-                    Some(crate::behavior_graph::BgValue::F32(*v as f32)),
-                (crate::behavior_graph::BgValue::Str(_), graphon_ui::UiVmValue::String(v)) =>
-                    Some(crate::behavior_graph::BgValue::Str(v.clone())),
-                (crate::behavior_graph::BgValue::Bool(_), graphon_ui::UiVmValue::Bool(v)) =>
-                    Some(crate::behavior_graph::BgValue::Bool(*v)),
-                (crate::behavior_graph::BgValue::Vec3(_), graphon_ui::UiVmValue::Vec3(v)) =>
-                    Some(crate::behavior_graph::BgValue::Vec3(*v)),
-                (crate::behavior_graph::BgValue::Vec3(_), graphon_ui::UiVmValue::Color(v)) =>
-                    Some(crate::behavior_graph::BgValue::Vec3([v[0], v[1], v[2]])),
+                {
+                    Some(crate::behavior_graph::BgValue::F32(*v as f32))
+                }
+                (crate::behavior_graph::BgValue::Str(_), graphon_ui::UiVmValue::String(v)) => {
+                    Some(crate::behavior_graph::BgValue::Str(v.clone()))
+                }
+                (crate::behavior_graph::BgValue::Bool(_), graphon_ui::UiVmValue::Bool(v)) => {
+                    Some(crate::behavior_graph::BgValue::Bool(*v))
+                }
+                (crate::behavior_graph::BgValue::Vec3(_), graphon_ui::UiVmValue::Vec3(v)) => {
+                    Some(crate::behavior_graph::BgValue::Vec3(*v))
+                }
+                (crate::behavior_graph::BgValue::Vec3(_), graphon_ui::UiVmValue::Color(v)) => {
+                    Some(crate::behavior_graph::BgValue::Vec3([v[0], v[1], v[2]]))
+                }
                 _ => None,
             };
             let Some(converted) = converted else {
                 rejected = true;
-                log::warn!("UI binding #{}.{}: incompatible widget and Behavior types", write.owner, write.source);
+                log::warn!(
+                    "UI binding #{}.{}: incompatible widget and Behavior types",
+                    write.owner,
+                    write.source
+                );
                 continue;
             };
             if current == converted {
@@ -459,7 +492,10 @@ impl World {
             }
             if self.bg_set_var(write.owner, &write.source, converted) {
                 if let Some(ui) = self.ui.borrow_mut().as_mut() {
-                    if let Err(error) = ui.view_models_mut().ingest(write.owner, &write.source, write.value) {
+                    if let Err(error) =
+                        ui.view_models_mut()
+                            .ingest(write.owner, &write.source, write.value)
+                    {
                         log::warn!("ViewModel write: {error}");
                     }
                 }
@@ -491,8 +527,8 @@ pub(crate) fn load_item_template_asset(
     if !visiting.insert(rel.to_string()) {
         return Err(format!("recursive item-template asset '{rel}'"));
     }
-    let source = std::fs::read_to_string(on_disk(rel))
-        .map_err(|error| format!("{rel}: {error}"))?;
+    let source =
+        std::fs::read_to_string(on_disk(rel)).map_err(|error| format!("{rel}: {error}"))?;
     let mut template = graphon_ui::UiItemTemplate::from_yaml(&source)?;
     template.name = rel.to_string();
     for child in &template.nested {
@@ -509,16 +545,23 @@ pub(crate) fn load_item_template_asset(
     let (_, styled, issues) = graphon_ui::UiStyleSession::compile(
         doc,
         &mut |style_rel| {
-            let source = std::fs::read_to_string(on_disk(style_rel))
-                .map_err(|error| error.to_string())?;
+            let source =
+                std::fs::read_to_string(on_disk(style_rel)).map_err(|error| error.to_string())?;
             let style = graphon_ui::UiStyleSheet::from_yaml(&source)?;
-            style.validate_all_rules().map_err(|errors| errors.join("; "))?;
+            style
+                .validate_all_rules()
+                .map_err(|errors| errors.join("; "))?;
             Ok(style)
         },
         theme,
     );
     for issue in issues {
-        log::warn!("UI item template {} [{}]: {}", rel, issue.element, issue.message);
+        log::warn!(
+            "UI item template {} [{}]: {}",
+            rel,
+            issue.element,
+            issue.message
+        );
     }
     template.elements = styled.elements;
     library.register(template)?;
@@ -870,7 +913,11 @@ pub(crate) fn load_doc_images(runtime: &mut graphon_ui::UiRuntime) {
         }
     }
     for rel in image_rels {
-        if runtime.atlas().uv(&graphon_ui::AtlasKey::Image(rel.clone())).is_some() {
+        if runtime
+            .atlas()
+            .uv(&graphon_ui::AtlasKey::Image(rel.clone()))
+            .is_some()
+        {
             continue;
         }
         match load_ui_image(&rel) {
