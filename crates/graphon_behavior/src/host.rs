@@ -431,6 +431,11 @@ pub trait BgHost {
 
     /// Scene-level spline API. Entity must be a GroupNode with spline
     /// component. Defaults keep third-party/test hosts source-compatible.
+    /// Non-zero content/transform fingerprint enables per-tick read caching
+    /// in spline data nodes. Zero means "revision unavailable: do not cache".
+    fn spline_revision(&self, _id: u64) -> u64 {
+        0
+    }
     fn spline_length(&self, _id: u64) -> Option<f32> {
         None
     }
