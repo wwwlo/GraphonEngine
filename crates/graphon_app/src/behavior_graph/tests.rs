@@ -5089,6 +5089,69 @@ elements:
     );
 }
 
+#[test]
+fn canvas_item_template_uses_stable_keys_and_behavior_collection_queue() {
+    use graphon_behavior::BgHost;
+
+    let (mut world, entity) = world_with_object();
+    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        doc: "ui/inventory_canvas.gui".into(),
+        view_model: "ui/viewmodels/inventory.guivm".into(),
+        item_templates: vec![graphon_ui::UiItemTemplateMount {
+            collection: "items".into(),
+            host: "inventory".into(),
+            template: "ui/templates/inventory_slot.guit".into(),
+            row_step: 38.0,
+        }],
+        ..Default::default()
+    });
+    world.load_ui_source("ui/inventory_canvas.gui").unwrap();
+    world.playing = true;
+    world.ui_collection_command(
+        entity, "items", "insert", 100, 0, "",
+        "{name: 'Sword', count: 2, icon: ''}",
+    ).unwrap();
+    world.play_bg_tick(1.0 / 60.0);
+    {
+        let ui = world.ui.borrow();
+        let runtime = ui.as_ref().unwrap();
+        assert_eq!(
+            runtime.get_property(&format!("#{entity}/inventory/@100/title.text.value")),
+            Ok(graphon_ui::UiValue::Str("Sword".into()))
+        );
+        assert_eq!(
+            runtime.get_property(&format!("#{entity}/inventory/@100/nested0/badge.text.value")),
+            Ok(graphon_ui::UiValue::Str("2".into()))
+        );
+        let item = runtime.item_context_for_path(
+            &format!("#{entity}/inventory/@100/title"),
+        ).unwrap();
+        assert_eq!(item.item_key, graphon_ui::UiItemId(100));
+        assert_eq!(item.collection, "items");
+    }
+    world.ui_collection_command(
+        entity, "items", "update_field", 100, 0, "count", "5",
+    ).unwrap();
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(
+        world.ui.borrow().as_ref().unwrap()
+            .get_property(&format!("#{entity}/inventory/@100/nested0/badge.text.value")),
+        Ok(graphon_ui::UiValue::Str("5".into()))
+    );
+    world.ui_collection_command(
+        entity, "items", "insert", 101, 0, "",
+        "{name: 'Shield', count: 1, icon: ''}",
+    ).unwrap();
+    world.play_bg_tick(1.0 / 60.0);
+    let ui = world.ui.borrow();
+    let rt = ui.as_ref().unwrap();
+    assert!(rt.doc().find(&format!("#{entity}/inventory/@100/root")).is_some());
+    assert!(rt.doc().find(&format!("#{entity}/inventory/@101/root")).is_some());
+    let collection = rt.view_models().instance(entity).unwrap().collection("items").unwrap();
+    assert_eq!(collection.items().iter().map(|item| item.id.0).collect::<Vec<_>>(),
+        vec![101, 100]);
+}
+
 /// Image (Этап 4.7): rebuild_ui грузит PNG из assets в UI-атлас, квад печётся
 /// со слотом UV; битый путь — квад молча пропускается (WARN разово).
 #[test]
