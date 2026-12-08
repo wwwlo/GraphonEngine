@@ -98,8 +98,8 @@ pub(crate) fn spline_overlay_ui(
             let mut previous: Option<egui::Pos2> = None;
             for step in 0..=count {
                 let u = step as f32 / count as f32;
-                let screen = crate::spline::sample_world_normalized(spline, group.transform, u)
-                    .and_then(|sample| to_screen(view.vp, view.w, view.h, sample.position))
+                let screen = crate::spline::world_position_normalized(spline, group.transform, u)
+                    .and_then(|position| to_screen(view.vp, view.w, view.h, position))
                     .map(|p| p / view.ppp);
                 if let (Some(a), Some(b)) = (previous, screen) {
                     painter.line_segment([a, b], stroke);
@@ -255,8 +255,8 @@ fn hovered_curve(
         let mut previous: Option<egui::Pos2> = None;
         for step in 0..=count {
             let u = step as f32 / count as f32;
-            let current = crate::spline::sample_world_normalized(spline, group.transform, u)
-                .and_then(|sample| to_screen(view.vp, view.w, view.h, sample.position));
+            let current = crate::spline::world_position_normalized(spline, group.transform, u)
+                .and_then(|position| to_screen(view.vp, view.w, view.h, position));
             if let (Some(a), Some(b)) = (previous, current) {
                 let d = point_segment_distance(pointer_px, a, b);
                 if d <= threshold && best.is_none_or(|(old, _, _)| d < old) {
