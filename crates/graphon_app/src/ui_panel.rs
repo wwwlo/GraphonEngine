@@ -783,7 +783,9 @@ impl PanelState {
             log::warn!("UI style Preview [{}]: {}", issue.element, issue.message);
         }
         let mut rt = designer_runtime(styled, self.resolution);
-        rt.install_style_session(session);
+        if session.has_styles() {
+            rt.install_style_session(session);
+        }
         self.preview_runtime = Some(rt);
     }
 
