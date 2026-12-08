@@ -1,0 +1,18 @@
+version: 1
+elements:
+  - name: inventory
+    transform:
+      anchor_min: [0, 0]
+      anchor_max: [0, 0]
+      offsets: [40, 40, 420, 400]
+    components:
+      - panel: {}
+      - grid_view:
+          items_source: items
+          item_template: ui/templates/inventory_grid_card.guit
+          columns: 0
+          cell_width: 110
+          cell_height: 96
+          spacing: 8
+          padding: [8, 8, 8, 8]
+          selection_mode: single
