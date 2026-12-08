@@ -240,6 +240,23 @@ fn alpha_cut(object: Object, sg_alpha: f32, world: vec3f) {
     }
 }
 
+// Stable conservative coverage for the occlusion MAX hierarchy. Hashed alpha
+// is stochastic in the color pass, so only texels that are fully opaque for
+// every hash phase may become occluders. Cutout keeps its exact threshold.
+// Mesh-blend/fade is excluded by the caller because it depends on scene depth.
+fn occlusion_alpha_cut(object: Object, coverage: f32) {
+    if (object.params3.w <= 0.0) {
+        return;
+    }
+    if (object.params6.y > 0.5) {
+        if (coverage < 1.0) {
+            discard;
+        }
+    } else if (coverage < object.params3.w) {
+        discard;
+    }
+}
+
 struct SgSurfaceVals {
     coverage: f32,
     albedo: vec3f,

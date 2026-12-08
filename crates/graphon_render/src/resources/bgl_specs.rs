@@ -2671,7 +2671,7 @@ mod tests {
         ("bgl_shadow_march", 4),
         ("bgl_shadow_taa", 4),
         ("bgl_shadow_blur", 2),
-        ("bgl_gi_trace", 8),
+        ("bgl_gi_trace", 9),
         ("bgl_ssr_fallback", 14),
         ("bgl_gi_apply", 13),
         (
