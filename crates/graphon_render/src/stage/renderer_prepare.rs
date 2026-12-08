@@ -1328,6 +1328,32 @@ impl Renderer {
         record_inputs.reserve(instance_count);
         self.last_instance_ids.clear();
         self.last_instance_ids.reserve(instance_count);
+        // Only the main camera may use the cached grass/scatter hierarchy.
+        // Generated shader graphs are safe only without vertex deformation;
+        // other paths retain their existing per-instance culling behaviour.
+        let cluster_camera_cull =
+            std::env::var("GRAPHON_SCATTER_CULL").as_deref() != Ok("0")
+            && !snapshot.planar.enabled
+            && self.resources.probe_capture_slot < 0
+            && !snapshot.occlusion.two_phase;
+        let static_graphs: std::collections::HashSet<_> = snapshot
+            .surface_graphs
+            .iter()
+            .filter(|graph| graph.code.is_none() && !graph.graph.has_vertex_output())
+            .map(|graph| (
+                graph.uid,
+                crate::shader_graph::ShaderGraph::static_hash_of(&graph.statics),
+            ))
+            .collect();
+        let geometry_pass_materials: std::collections::HashSet<_> = snapshot
+            .material_pipelines
+            .iter()
+            .filter(|pipeline| pipeline.passes.iter().any(|pass| {
+                pass.error.is_none()
+                    && pass.layout.execution == crate::material_pass::PassExecution::Geometry
+            }))
+            .map(|pipeline| pipeline.uid)
+            .collect();
         for instance in snapshot.instances.iter().take(instance_count) {
             let moved =
                 self.prev_models.insert(instance.object_id, instance.model) != Some(instance.model);
@@ -1355,6 +1381,17 @@ impl Renderer {
                 moved: moved || morph_base != 0 || snapshot.meshes.skin_of(instance.mesh).is_some(),
                 bounds_inflate: bounds_inflate + morph_inflate * scale,
                 tess_stage2,
+                camera_rejected: cluster_camera_cull
+                    && snapshot.camera_visibility.get(record_inputs.len()) == Some(&0)
+                    && snapshot.meshes.skin_of(instance.mesh).is_none()
+                    && instance.morph_weights.is_empty()
+                    && instance.material.tess.is_none()
+                    && !geometry_pass_materials.contains(&instance.material.material_asset)
+                    && (instance.material.shader == 0
+                        || static_graphs.contains(&(
+                            instance.material.shader,
+                            instance.material.sg_statics_key,
+                        ))),
             });
         }
         write_instance_records(
