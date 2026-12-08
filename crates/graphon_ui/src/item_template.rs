@@ -327,14 +327,14 @@ impl UiItemPresenter {
         // be inserted and removed (or updated repeatedly) in the same frame.
         let mut dirty_keys = Vec::new();
         if let Some(changes) = deltas.as_ref().filter(|changes| {
-            !changes.iter().any(|change| matches!(change.change, UiCollectionChange::Reset))
+            !changes.iter().any(|change| matches!(&change.change, UiCollectionChange::Reset))
         }) {
             for delta in changes {
-                let key = match delta.change {
+                let key = match &delta.change {
                     UiCollectionChange::Insert { id, .. }
                     | UiCollectionChange::Remove { id, .. }
                     | UiCollectionChange::Update { id, .. }
-                    | UiCollectionChange::Move { id, .. } => id,
+                    | UiCollectionChange::Move { id, .. } => *id,
                     UiCollectionChange::Reset => unreachable!(),
                 };
                 if !dirty_keys.contains(&key) { dirty_keys.push(key); }
