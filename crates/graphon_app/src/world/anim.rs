@@ -465,10 +465,45 @@ impl World {
                 enabled: ik.enabled,
             })
         }).collect::<Vec<_>>();
-        if layers.is_empty() && limits.is_empty() && ik_chains.is_empty() {
+        let multi_ik = animator.controller.rig_multi_ik.iter().filter_map(|ik| {
+            let bones = ik.joints.iter().map(|j| {
+                skin.skeleton.names.get(*j as usize).cloned()
+            }).collect::<Option<Vec<_>>>()?;
+            Some(crate::scene::GesMultiIk {
+                bones,
+                target: ik.target.to_array(),
+                weight: ik.weight,
+                iterations: ik.iterations,
+                tolerance: ik.tolerance,
+                enabled: ik.enabled,
+            })
+        }).collect::<Vec<_>>();
+        let feet = animator.controller.foot_placement.iter().filter_map(|foot| {
+            let name = |j| skin.skeleton.names.get(j as usize).cloned();
+            Some(crate::scene::GesFootPlacement {
+                bones: [
+                    name(foot.joints[0])?,
+                    name(foot.joints[1])?,
+                    name(foot.joints[2])?,
+                ],
+                offset: foot.offset,
+                max_step: foot.max_step,
+                slope_limit_deg: foot.slope_limit_deg,
+                weight: foot.weight,
+                smoothing: foot.smoothing,
+                align_to_ground: foot.align_to_ground,
+                pelvis_weight: foot.pelvis_weight,
+                enabled: foot.enabled,
+            })
+        }).collect::<Vec<_>>();
+        if layers.is_empty() && limits.is_empty() && ik_chains.is_empty()
+            && multi_ik.is_empty() && feet.is_empty()
+        {
             None
         } else {
-            Some(crate::scene::GesAnim { layers, limits, ik_chains })
+            Some(crate::scene::GesAnim {
+                layers, limits, ik_chains, multi_ik, feet,
+            })
         }
     }
 
@@ -539,6 +574,61 @@ impl World {
                 enabled: entry.enabled,
             })
         }).collect();
+        animator.controller.rig_multi_ik = anim.multi_ik.iter().filter_map(|entry| {
+            let joints = entry.bones.iter().map(|name| {
+                skeleton.joint_index_of(name).map(|j| j as u16)
+            }).collect::<Option<Vec<_>>>()?;
+            if !graphon_render::pose_mod::valid_ik_chain(skeleton, &joints) {
+                log::warn!("multi IK: разорванная цепочка {:?}", entry.bones);
+                return None;
+            }
+            if !entry.weight.is_finite() || !entry.tolerance.is_finite()
+                || !Vec3::from_array(entry.target).is_finite()
+            {
+                return None;
+            }
+            Some(graphon_render::pose_mod::MultiChainIk {
+                joints,
+                target: Vec3::from_array(entry.target),
+                weight: entry.weight.clamp(0.0, 1.0),
+                iterations: entry.iterations.clamp(1, 32),
+                tolerance: entry.tolerance.clamp(1e-4, 1.0),
+                enabled: entry.enabled,
+            })
+        }).collect();
+        animator.controller.foot_placement = anim.feet.iter().filter_map(|entry| {
+            let names = &entry.bones;
+            let ids = [
+                skeleton.joint_index_of(&names[0])?,
+                skeleton.joint_index_of(&names[1])?,
+                skeleton.joint_index_of(&names[2])?,
+            ];
+            if skeleton.parents[ids[1]] != ids[0] as i32
+                || skeleton.parents[ids[2]] != ids[1] as i32
+                || !entry.offset.is_finite()
+                || !entry.max_step.is_finite()
+                || !entry.slope_limit_deg.is_finite()
+                || !entry.weight.is_finite()
+                || !entry.smoothing.is_finite()
+                || !entry.align_to_ground.is_finite()
+                || !entry.pelvis_weight.is_finite()
+            {
+                return None;
+            }
+            Some(graphon_render::pose_mod::FootPlacementChain {
+                joints: ids.map(|id| id as u16),
+                offset: entry.offset.clamp(-0.2, 0.2),
+                max_step: entry.max_step.clamp(0.05, 2.0),
+                slope_limit_deg: entry.slope_limit_deg.clamp(0.0, 89.0),
+                weight: entry.weight.clamp(0.0, 1.0),
+                smoothing: entry.smoothing.clamp(0.1, 60.0),
+                align_to_ground: entry.align_to_ground.clamp(0.0, 1.0),
+                pelvis_weight: entry.pelvis_weight.clamp(0.0, 1.0),
+                enabled: entry.enabled,
+            })
+        }).collect();
+        animator.controller.foot_targets =
+            vec![None; animator.controller.foot_placement.len()];
         // A rig-only animation node must not stop default clip playback.
         if !anim.layers.is_empty() {
             animator.controller.stop_all(0.0);
