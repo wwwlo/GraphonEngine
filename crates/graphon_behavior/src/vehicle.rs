@@ -1022,6 +1022,10 @@ pub struct Steering {
     pub min_angle_rad: f32,
     /// Characteristic speed (m/s) at which the wheel angle starts declining.
     pub speed_reference: f32,
+    /// Maximum commanded lateral acceleration (m/s²). At high speed,
+    /// limits front-wheel curvature before it exceeds the tire grip budget.
+    /// Set to zero to disable the cap for deliberate drift setups.
+    pub max_lateral_accel: f32,
     /// Change rate of normalized steering input, units per second.
     pub input_rate: f32,
     /// Return-to-center rate while steering input is released, units per second.
@@ -1034,6 +1038,7 @@ impl Default for Steering {
             max_angle_rad: 32.0_f32.to_radians(),
             min_angle_rad: 8.0_f32.to_radians(),
             speed_reference: 12.0,
+            max_lateral_accel: 7.0,
             input_rate: 7.0,
             return_rate: 4.0,
         }
@@ -1061,8 +1066,17 @@ impl Steering {
 
     /// Positive input steers right. Graphon uses -Z as forward, so right
     /// steering is negative yaw about world/local +Y.
-    fn central_angle(self, input: f32, forward_speed: f32) -> f32 {
-        -input * self.max_angle(forward_speed)
+    /// A fixed high-speed angle alone can demand many g of cornering force:
+    /// cap the requested curvature to a configurable lateral acceleration.
+    fn central_angle(self, input: f32, forward_speed: f32, wheelbase: f32) -> f32 {
+        let mut angle = self.max_angle(forward_speed);
+        if self.max_lateral_accel.is_finite() && self.max_lateral_accel > 0.0 {
+            let speed_sq = forward_speed * forward_speed;
+            if speed_sq > 0.01 {
+                angle = angle.min((self.max_lateral_accel * wheelbase.max(0.1) / speed_sq).atan());
+            }
+        }
+        -input * angle
     }
 
     /// Ackermann for a front-steered axle; geometrical inner/outer angle
@@ -1497,13 +1511,15 @@ impl VehicleController {
         dynamics.steer_input = self
             .steering
             .filtered_input(dynamics.steer_input, input.steer, dt);
-        let steering_angle = self
-            .steering
-            .central_angle(dynamics.steer_input, state.speed);
         let front = [self.wheels[0], self.wheels[1]];
         let rear = [self.wheels[2], self.wheels[3]];
         let front_z = (front[0].local_position.z + front[1].local_position.z) * 0.5;
         let rear_z = (rear[0].local_position.z + rear[1].local_position.z) * 0.5;
+        let steering_angle = self.steering.central_angle(
+            dynamics.steer_input,
+            state.forward_speed,
+            (rear_z - front_z).abs(),
+        );
         let left_x = front[0].local_position.x.min(front[1].local_position.x);
         let right_x = front[0].local_position.x.max(front[1].local_position.x);
         let mut wheels = [WheelState::default(); WHEEL_COUNT];
@@ -2709,6 +2725,70 @@ mod tests {
             );
             assert!(wheel.angular_speed.abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn high_speed_steering_limits_commanded_lateral_acceleration() {
+        let steer = Steering::default();
+        let wheelbase = 2.3;
+        assert!(
+            (steer.central_angle(1.0, 0.0, wheelbase).abs() - steer.max_angle(0.0)).abs() < 1e-6,
+            "parking manoeuvres must retain the full steering range"
+        );
+        for speed in [6.0_f32, 12.0, 25.0] {
+            let angle = steer.central_angle(1.0, speed, wheelbase).abs();
+            let requested_lateral_accel = speed * speed * angle.tan() / wheelbase;
+            assert!(
+                requested_lateral_accel <= steer.max_lateral_accel + 1e-4,
+                "{speed} m/s steering demands {requested_lateral_accel} m/s²"
+            );
+            assert!(
+                (steer.central_angle(-1.0, -speed, wheelbase) - angle).abs() < 1e-6,
+                "reverse and opposite steering must use the same physical limit"
+            );
+        }
+        let unrestricted = Steering {
+            max_lateral_accel: 0.0,
+            ..steer
+        };
+        assert!(
+            unrestricted.central_angle(1.0, 25.0, wheelbase).abs()
+                > steer.central_angle(1.0, 25.0, wheelbase).abs(),
+            "a drift setup must be able to disable the speed-based curvature cap"
+        );
+    }
+
+    #[test]
+    fn full_vehicle_step_respects_high_speed_steering_limit() {
+        let controller = VehicleController::default();
+        let mut host = MockHost::new();
+        host.body.linear_velocity = Vec3::NEG_Z * 20.0;
+        let mut dynamics = VehicleWheelDynamics {
+            entity: 1,
+            steer_input: 1.0,
+            ..VehicleWheelDynamics::default()
+        };
+        let result = controller
+            .fixed_pre_step_with_dynamics(
+                &mut host,
+                1,
+                VehicleInput {
+                    steer: 1.0,
+                    ..VehicleInput::default()
+                },
+                1.0 / 60.0,
+                &mut dynamics,
+            )
+            .unwrap();
+        let wheelbase = 2.3;
+        let angle_cap = (controller.steering.max_lateral_accel * wheelbase / 400.0).atan();
+        assert!(
+            result.wheels[1].steer_angle.abs() <= angle_cap + 1e-5,
+            "inside-wheel Ackermann steering must obey the grip-aware cap"
+        );
+        assert!(result.wheels[0].tire_fy.abs() > 0.0);
+        assert!(result.wheels[1].tire_fy.abs() > 0.0);
+        assert_eq!(host.forbidden_centre_writes, 0);
     }
 
     #[test]
