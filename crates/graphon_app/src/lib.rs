@@ -68,6 +68,7 @@ pub mod sg_palette;
 pub mod shader_graph_panel;
 pub mod skeleton_editor;
 pub mod sky_env;
+pub mod spline;
 pub mod speedtree;
 pub mod tag_ops;
 pub mod tex_codec;
