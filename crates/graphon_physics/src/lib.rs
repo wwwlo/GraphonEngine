@@ -233,6 +233,52 @@ pub fn derived_size(collider: ColliderKind, scale: Vec3) -> [f32; 3] {
     }
 }
 
+#[cfg(test)]
+mod vehicle_surface_tests {
+    use super::{BodyParams, VehicleSurface};
+
+    #[test]
+    fn asphalt_and_ice_have_visibly_different_tire_grip() {
+        let pavement = BodyParams {
+            vehicle_surface: VehicleSurface::Asphalt,
+            ..Default::default()
+        };
+        let ice = BodyParams {
+            vehicle_surface: VehicleSurface::Ice,
+            ..Default::default()
+        };
+        let (p_long, p_lat) = pavement.vehicle_grip(0.2);
+        let (i_long, i_lat) = ice.vehicle_grip(0.2);
+        assert!(p_long > 8.0 * i_long);
+        assert!(p_lat > 8.0 * i_lat);
+    }
+
+    #[test]
+    fn explicit_directional_grip_does_not_change_collider_friction() {
+        let body = BodyParams {
+            friction: Some(0.3),
+            vehicle_surface: VehicleSurface::Dirt,
+            vehicle_grip_longitudinal: Some(0.8),
+            vehicle_grip_lateral: Some(0.25),
+            ..Default::default()
+        };
+        assert_eq!(body.vehicle_grip(0.3), (0.8, 0.25));
+        assert_eq!(body.friction, Some(0.3));
+        assert_eq!(BodyParams::default().vehicle_grip(0.2), (0.2, 0.2));
+    }
+
+    #[test]
+    fn zero_grip_override_is_not_replaced_by_default() {
+        let ice = BodyParams {
+            vehicle_surface: VehicleSurface::Ice,
+            vehicle_grip_longitudinal: Some(0.0),
+            vehicle_grip_lateral: Some(f32::NAN),
+            ..Default::default()
+        };
+        assert_eq!(ice.vehicle_grip(0.9), (0.0, 0.0));
+    }
+}
+
 // glam-типы в публичном API (трансформы Mat4/Vec3 — как во всём движке).
 use glam::Vec3;
 

@@ -59,6 +59,40 @@ impl WheelVisualInterpolation {
     }
 }
 
+#[cfg(test)]
+mod vehicle_visual_interpolation_tests {
+    use super::{Quat, Vec3, WheelVisualFrame, WheelVisualInterpolation};
+
+    #[test]
+    fn wheel_center_and_rotation_interpolate_between_fixed_ticks() {
+        let visual = WheelVisualInterpolation {
+            chassis: 1,
+            scale: Vec3::ONE,
+            base_rotation: Quat::IDENTITY,
+            previous: WheelVisualFrame {
+                center: Vec3::new(-0.9, -0.5, -1.2),
+                yaw: 0.0,
+                spin: 6.1,
+            },
+            current: WheelVisualFrame {
+                center: Vec3::new(-0.9, -0.3, -1.2),
+                yaw: -0.4,
+                spin: 7.3,
+            },
+        };
+        let a = visual.local(0.0);
+        let mid = visual.local(0.5);
+        let b = visual.local(1.0);
+        assert!((a.w_axis.y + 0.5).abs() < 1e-6);
+        assert!((mid.w_axis.y + 0.4).abs() < 1e-6);
+        assert!((b.w_axis.y + 0.3).abs() < 1e-6);
+        // Spin advances a full 1.2 radians, even when wrapped angles cross 2π.
+        let expected = Quat::from_rotation_y(-0.2) * Quat::from_rotation_x(6.7);
+        let actual = mid.to_scale_rotation_translation().1;
+        assert!(actual.dot(expected).abs() > 0.99999);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PlayRenderCache {
     serial: u64,

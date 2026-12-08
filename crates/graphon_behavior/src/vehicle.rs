@@ -1858,6 +1858,7 @@ mod tests {
         surface_heights: [Option<f32>; WHEEL_COUNT],
         surface_normals: [Vec3; WHEEL_COUNT],
         surface_frictions: [f32; WHEEL_COUNT],
+        surface_vehicle_grips: [(Option<f32>, Option<f32>); WHEEL_COUNT],
         platform_velocity: Vec3,
         platform_angular_velocity: Vec3,
         last_queries: [BgPhysicsRayQuery; WHEEL_COUNT],
@@ -1884,6 +1885,7 @@ mod tests {
                 surface_heights: [Some(0.0); WHEEL_COUNT],
                 surface_normals: [Vec3::Y; WHEEL_COUNT],
                 surface_frictions: [0.9; WHEEL_COUNT],
+                surface_vehicle_grips: [(None, None); WHEEL_COUNT],
                 platform_velocity: Vec3::ZERO,
                 platform_angular_velocity: Vec3::ZERO,
                 last_queries: [BgPhysicsRayQuery::default(); WHEEL_COUNT],
@@ -2032,8 +2034,8 @@ mod tests {
                             material: 7,
                             friction: self.surface_frictions[i],
                             restitution: 0.0,
-                            vehicle_grip_longitudinal: None,
-                            vehicle_grip_lateral: None,
+                            vehicle_grip_longitudinal: self.surface_vehicle_grips[i].0,
+                            vehicle_grip_lateral: self.surface_vehicle_grips[i].1,
                         },
                     },
                 )
@@ -3431,6 +3433,38 @@ mod tests {
         ).unwrap();
         assert_eq!(host.mass_updates.len(), 2);
         assert_eq!(host.forbidden_centre_writes, 0);
+    }
+
+    #[test]
+    fn anisotropic_ellipse_respects_both_tire_axes() {
+        let (fx, fy) = tire_friction_ellipse(90.0, 90.0, 100.0, 50.0);
+        let squared = (fx / 100.0).powi(2) + (fy / 50.0).powi(2);
+        assert!((squared - 1.0).abs() < 1e-5);
+        assert_eq!(tire_friction_ellipse(30.0, 25.0, 0.0, 50.0).0, 0.0);
+        assert_eq!(tire_friction_ellipse(30.0, 25.0, 50.0, 0.0).1, 0.0);
+    }
+
+    #[test]
+    fn same_vehicle_has_less_contact_grip_on_ice_than_asphalt() {
+        let mut asphalt = MockHost::new();
+        asphalt.body.linear_velocity = Vec3::new(2.0, 0.0, -12.0);
+        asphalt.surface_vehicle_grips = [(Some(1.0), Some(1.0)); WHEEL_COUNT];
+        let mut ice = MockHost::new();
+        ice.body.linear_velocity = asphalt.body.linear_velocity;
+        ice.surface_vehicle_grips = [(Some(0.09), Some(0.075)); WHEEL_COUNT];
+        let input = VehicleInput {
+            throttle: 0.5,
+            brake: 0.0,
+            steer: 0.6,
+        };
+        let controller = VehicleController::default();
+        let road = controller.fixed_pre_step(&mut asphalt, 1, input, 1.0 / 60.0).unwrap();
+        let frozen = controller.fixed_pre_step(&mut ice, 1, input, 1.0 / 60.0).unwrap();
+        assert_eq!(road.grounded_wheels, 4);
+        assert_eq!(frozen.grounded_wheels, 4);
+        assert!(road.wheels[0].friction_limit > frozen.wheels[0].friction_limit * 8.0);
+        assert!(road.wheels[0].lateral_friction_limit > frozen.wheels[0].lateral_friction_limit * 8.0);
+        assert!(road.wheels[0].tire_fy.abs() > frozen.wheels[0].tire_fy.abs() * 4.0);
     }
 
     #[test]
