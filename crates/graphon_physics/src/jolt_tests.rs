@@ -367,6 +367,47 @@ fn jolt_raycast_hits_floor() {
         .is_none());
 }
 
+#[test]
+fn jolt_batch4_raycast_matches_four_single_casts() {
+    let mut world = PhysicsWorldJolt::new(Vec3::ZERO);
+    let mut floor_params = BodyParams::default();
+    floor_params.friction = Some(0.83);
+    world.add_body(7, &floor_params, floor(10.0));
+
+    let origins = [
+        Vec3::new(-2.0, 5.0, -2.0),
+        Vec3::new(2.0, 4.0, -2.0),
+        Vec3::new(-2.0, 3.0, 2.0),
+        Vec3::new(50.0, 2.0, 2.0),
+    ];
+    let rays = std::array::from_fn(|i| {
+        (origins[i], Vec3::NEG_Y, 100.0, 0xFFFF, None)
+    });
+    let batch = world.cast_ray_batch4_masked_ex(rays);
+    for i in 0..4 {
+        let single = world.cast_ray_masked_ex(
+            origins[i],
+            Vec3::NEG_Y,
+            100.0,
+            0xFFFF,
+            None,
+        );
+        match (batch[i], single) {
+            (Some((ba, bt, bn)), Some((sa, st, sn))) => {
+                assert_eq!(ba, sa, "ray {i} target");
+                assert!((bt - st).abs() < 1e-5, "ray {i} distance");
+                assert!((bn - sn).length() < 1e-5, "ray {i} normal");
+            }
+            (None, None) => {}
+            other => panic!("batch/single mismatch for ray {i}: {other:?}"),
+        }
+    }
+
+    let (friction, restitution) = world.body_surface(7).expect("surface properties");
+    assert!((friction - 0.83).abs() < 1e-6);
+    assert_eq!(restitution, crate::FRICTION * 0.0);
+}
+
 /// Луч из собственного тела: без exclude бьёт себя (t=0), с exclude —
 /// проходит к цели за ним. Так perceive-LOS не считает свою капсулу стеной.
 #[test]
