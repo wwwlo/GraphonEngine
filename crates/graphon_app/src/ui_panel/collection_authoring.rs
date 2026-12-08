@@ -623,6 +623,54 @@ fn nested_editor(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
     }
 }
 
+fn hierarchy_ui(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
+    ui.heading("Иерархия");
+    let Some(template) = state.template.as_ref() else { return; };
+    let names: Vec<_> = template.elements.iter()
+        .map(|element| (element.name.clone(), element.parent.clone())).collect();
+    for (name, parent) in names {
+        let prefix = if parent.is_some() { "    " } else { "" };
+        let selected = state.selected == name;
+        if ui.selectable_label(selected, format!("{prefix}{name}")).clicked() {
+            state.selected = name;
+        }
+    }
+    ui.menu_button("＋ Элемент", |ui| {
+        for kind in ["Panel", "GlassPanel", "Text", "Image", "NineSlice", "Button", "CheckBox"] {
+            if ui.button(kind).clicked() {
+                state.checkpoint();
+                let selected = state.selected.clone();
+                if let Some(template) = state.template.as_mut() {
+                    state.selected = add_element(template, &selected, kind);
+                }
+                ui.close();
+            }
+        }
+    });
+    ui.separator();
+    ui.heading("Макет шаблона");
+    template_canvas(ui, state);
+}
+
+fn details_ui(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
+    ui.heading("Свойства элемента");
+    selected_fields(ui, state);
+    binding_editor(ui, state);
+    nested_editor(ui, state);
+    ui.separator();
+    ui.heading("Тестовые данные");
+    ui.label("YAML-список объектов; предпросмотр на канвасе использует эти значения.");
+    if ui.add(egui::TextEdit::multiline(&mut state.sample_yaml)
+        .desired_rows(5).desired_width(f32::INFINITY)).changed()
+    {
+        state.sample_dirty = true;
+    }
+    match sample_items(&state.sample_yaml) {
+        Ok(items) => { ui.weak(format!("Записей для предпросмотра: {}", items.len())); }
+        Err(error) => { ui.colored_label(ui.visuals().error_fg_color, error); }
+    }
+}
+
 pub(super) fn show(ctx: &egui::Context, state: &mut CollectionAuthoringState) {
     if !state.open { return; }
     let mut open = true;
@@ -660,55 +708,22 @@ pub(super) fn show(ctx: &egui::Context, state: &mut CollectionAuthoringState) {
             }
             if let Some(notice) = &state.notice { ui.weak(notice); }
             ui.separator();
-            ui.columns(2, |columns| {
-                columns[0].heading("Иерархия");
-                let Some(template) = state.template.as_ref() else { return; };
-                let names: Vec<_> = template.elements.iter()
-                    .map(|element| (element.name.clone(), element.parent.clone())).collect();
-                for (name, parent) in names {
-                    let prefix = if parent.is_some() { "    " } else { "" };
-                    let selected = state.selected == name;
-                    if columns[0].selectable_label(selected, format!("{prefix}{name}")).clicked() {
-                        state.selected = name;
-                    }
-                }
-                columns[0].menu_button("＋ Элемент", |ui| {
-                    for kind in ["Panel", "GlassPanel", "Text", "Image", "NineSlice", "Button", "CheckBox"] {
-                        if ui.button(kind).clicked() {
-                            state.checkpoint();
-                            let selected = state.selected.clone();
-                            if let Some(template) = state.template.as_mut() {
-                                state.selected = add_element(template, &selected, kind);
-                            }
-                            ui.close();
-                        }
-                    }
+            if ui.available_width() >= 650.0 {
+                ui.columns(2, |columns| {
+                    hierarchy_ui(&mut columns[0], state);
+                    egui::ScrollArea::vertical()
+                        .id_salt("guit_visual_inspector")
+                        .show(&mut columns[1], |ui| details_ui(ui, state));
                 });
-                columns[0].separator();
-                columns[0].heading("Макет шаблона");
-                template_canvas(&mut columns[0], state);
-
+            } else {
                 egui::ScrollArea::vertical()
-                    .id_salt("guit_visual_inspector")
-                    .show(&mut columns[1], |ui| {
-                        ui.heading("Свойства элемента");
-                        selected_fields(ui, state);
-                        binding_editor(ui, state);
-                        nested_editor(ui, state);
+                    .id_salt("guit_visual_narrow")
+                    .show(ui, |ui| {
+                        hierarchy_ui(ui, state);
                         ui.separator();
-                        ui.heading("Тестовые данные");
-                        ui.label("YAML-список объектов; предпросмотр на канвасе использует эти значения.");
-                        if ui.add(egui::TextEdit::multiline(&mut state.sample_yaml)
-                            .desired_rows(5).desired_width(f32::INFINITY)).changed()
-                        {
-                            state.sample_dirty = true;
-                        }
-                        match sample_items(&state.sample_yaml) {
-                            Ok(items) => { ui.weak(format!("Записей для предпросмотра: {}", items.len())); }
-                            Err(error) => { ui.colored_label(ui.visuals().error_fg_color, error); }
-                        }
+                        details_ui(ui, state);
                     });
-            });
+            }
             ui.weak("Перетаскивайте прямоугольники на мини-канвасе. Сохранение .guit отдельно от .gui.");
         });
     state.open = open;
