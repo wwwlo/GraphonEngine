@@ -6,6 +6,7 @@ use crate::model::{Component, UiDocument, UiValue};
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::Value;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 pub const DEFAULT_UI_STYLE_SHEET: &str = "ui_styles/default.gstyle";
 
@@ -28,7 +29,7 @@ pub struct UiStyleBinding {
     pub selected: bool,
     /// Resolved paint-only state rules. Transient: never serialized into .gui.
     #[serde(skip)]
-    pub resolved_states: BTreeMap<String, BTreeMap<String, UiValue>>,
+    pub resolved_states: Arc<BTreeMap<String, BTreeMap<String, UiValue>>>,
     /// Explicit local property values, highest static precedence.
     pub overrides: BTreeMap<String, UiStyleExpression>,
 }
@@ -320,7 +321,10 @@ pub fn resolve_ui_styles(
             }
             if let Some(Component::Style(style)) = element.components.iter_mut()
                 .find(|c| matches!(c, Component::Style(_))) {
-                    style.resolved_states = resolved;
+                    // Frames already clone the retained UI element; Arc keeps
+                    // the compiled state palette shared rather than copying
+                    // all its maps and values each frame.
+                    style.resolved_states = Arc::new(resolved);
             }
         }
     }
