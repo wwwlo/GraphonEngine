@@ -551,4 +551,42 @@ mod tests {
         assert_eq!(messages[0].owner, 42);
         assert_eq!(q.len(), 0);
     }
+    #[test]
+    fn bounded_delta_journal_requires_resync_after_eviction() {
+        let mut c = UiObservableCollection::new(vec![item(1, 0)]).unwrap();
+        for count in 1..=MAX_DELTAS + 2 {
+            c.apply(UiCollectionCommand::UpdateField {
+                id: UiItemId(1),
+                field: "count".into(),
+                value: UiVmValue::Int(count as i64),
+            }).unwrap();
+        }
+        assert!(c.changes_since(0).is_none(), "stale subscribers must reset");
+        assert!(c.changes_since(c.revision() + 1).is_none());
+        let recent = c.changes_since(c.revision() - 2).unwrap();
+        assert_eq!(recent.len(), 2);
+        assert!(recent.iter().all(|change| matches!(
+            change.change, UiCollectionChange::Update { id: UiItemId(1), .. }
+        )));
+    }
+
+    #[test]
+    fn invalid_collection_field_updates_leave_data_and_revision_untouched() {
+        let mut c = UiObservableCollection::new(vec![item(9, 2)]).unwrap();
+        let before = c.items().to_vec();
+        let revision = c.revision();
+        for (field, value) in [
+            ("count", UiVmValue::String("wrong type".into())),
+            ("missing", UiVmValue::Int(1)),
+            ("name.nested", UiVmValue::Int(1)),
+            ("", UiVmValue::Int(1)),
+        ] {
+            assert!(c.apply(UiCollectionCommand::UpdateField {
+                id: UiItemId(9), field: field.into(), value,
+            }).is_err());
+            assert_eq!(c.revision(), revision);
+            assert_eq!(c.items(), before);
+        }
+    }
+
 }
