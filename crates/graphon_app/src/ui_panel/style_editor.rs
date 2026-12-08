@@ -371,7 +371,7 @@ fn rule_ui(
         ui.horizontal_wrapped(|ui| {
             ui.label(&path);
             if let Some(expr) = rule.0.get_mut(&path) {
-                expression_ui(ui, expr, available);
+                expression_ui_for_path(ui, &path, expr, available);
             }
             if ui.small_button("✕").clicked() { remove = Some(path.clone()); }
         });
@@ -425,10 +425,22 @@ fn same_type(a: &UiValue, b: &UiValue) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b)
 }
 
+fn expression_ui_for_path(
+    ui: &mut egui::Ui, path: &str,
+    expr: &mut UiStyleExpression, available: &[(String, UiValue)],
+) {
+    let field_default = default_value_for_path(path);
+    let valid: Vec<(String, UiValue)> = available.iter()
+        .filter(|(_, v)| field_default.as_ref().is_none_or(|d| same_type(d, v)))
+        .cloned().collect();
+    expression_ui(ui, expr, &valid, field_default.as_ref());
+}
+
 pub(super) fn expression_ui(
     ui: &mut egui::Ui,
     expr: &mut UiStyleExpression,
     available: &[(String, UiValue)],
+    fallback: Option<&UiValue>,
 ) {
     let mut use_token = matches!(expr, UiStyleExpression::Token { .. });
     if ui.checkbox(&mut use_token, "token").changed() {
@@ -436,7 +448,8 @@ pub(super) fn expression_ui(
             UiStyleExpression::Token { token: available.first()
                 .map(|(key, _)| key.clone()).unwrap_or_default() }
         } else {
-            UiStyleExpression::Literal(UiValue::Color([1.0; 4]))
+            UiStyleExpression::Literal(fallback.cloned()
+                .unwrap_or(UiValue::Color([1.0; 4])))
         };
     }
     match expr {
@@ -499,7 +512,7 @@ fn classes_ui(ui: &mut egui::Ui, sheet: &mut UiStyleSheet, query: &str, tokens: 
                         ui.horizontal_wrapped(|ui| {
                             ui.label(&path);
                             if let Some(expr) = rule.0.get_mut(&path) {
-                                expression_ui(ui, expr, tokens);
+                                expression_ui_for_path(ui, &path, expr, tokens);
                             }
                             if ui.small_button("✕").clicked() { rule.0.remove(&path); }
                         });
