@@ -2,7 +2,7 @@ name: GraphonEngine CI
 
 on:
   push:
-    branches: [master, fix/physics-stability-2026-12-07, feature/ui-style-system]
+    branches: [master, fix/physics-stability-2026-12-07]
   workflow_dispatch:
     inputs:
       vgsf_gpu:
