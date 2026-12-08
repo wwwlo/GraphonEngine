@@ -73,22 +73,35 @@ pub(crate) fn spline_component_ui(
 
     ui.horizontal_wrapped(|ui| {
         if ui.button("＋ Точка").clicked() {
-            let position = match spline.points.as_slice() {
-                [] => [0.0, 0.0, 0.0],
-                [last] => {
-                    let p = glam::Vec3::from_array(last.position) + glam::Vec3::X * 3.0;
-                    p.to_array()
-                }
-                points => {
-                    let last = glam::Vec3::from_array(points[points.len() - 1].position);
-                    let prev = glam::Vec3::from_array(points[points.len() - 2].position);
-                    (last + (last - prev).normalize_or_zero() * 3.0).to_array()
-                }
-            };
-            spline.points.push(SplinePoint {
-                position,
-                ..Default::default()
-            });
+            if spline.closed && spline.points.len() >= 2 {
+                insert_point_after(spline, spline.points.len() - 1);
+            } else {
+                let position = match spline.points.as_slice() {
+                    [] => [0.0, 0.0, 0.0],
+                    [last] => {
+                        let p =
+                            glam::Vec3::from_array(last.position) + glam::Vec3::X * 3.0;
+                        p.to_array()
+                    }
+                    points => {
+                        let last =
+                            glam::Vec3::from_array(points[points.len() - 1].position);
+                        let prev =
+                            glam::Vec3::from_array(points[points.len() - 2].position);
+                        let direction = (last - prev).normalize_or_zero();
+                        let direction = if direction.length_squared() > 0.5 {
+                            direction
+                        } else {
+                            glam::Vec3::X
+                        };
+                        (last + direction * 3.0).to_array()
+                    }
+                };
+                spline.points.push(SplinePoint {
+                    position,
+                    ..Default::default()
+                });
+            }
             dirty = true;
         }
 
