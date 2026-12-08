@@ -13,6 +13,15 @@
 use crate::stage::{FrameContext, CULL_WORKGROUP};
 use glam::{Mat4, Vec3, Vec4, Vec4Swizzles};
 
+/// Conservative classification of a bounding sphere against a view frustum.
+/// Entirely inside clusters need no child/instance plane tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SphereFrustumClass {
+    Outside,
+    Intersecting,
+    Inside,
+}
+
 /// Шесть нормализованных плоскостей Gribb–Hartmann, включая far. Нормали
 /// вычисляются один раз на камеру, поэтому радиус остаётся в мировых единицах.
 #[derive(Clone, Copy)]
@@ -40,9 +49,33 @@ impl Frustum {
     }
 
     pub fn contains_sphere(&self, center: Vec3, radius: f32) -> bool {
-        self.planes
-            .iter()
-            .all(|plane| plane.truncate().dot(center) + plane.w >= -radius)
+        self.classify_sphere(center, radius) != SphereFrustumClass::Outside
+    }
+
+    /// The inside result means the entire sphere is within all six planes.
+    /// Invalid bounds fail open, avoiding camera-dependent popping.
+    pub fn classify_sphere(&self, center: Vec3, radius: f32) -> SphereFrustumClass {
+        if !center.is_finite() || !radius.is_finite() || radius < 0.0 {
+            return SphereFrustumClass::Intersecting;
+        }
+        let mut fully_inside = true;
+        for plane in &self.planes {
+            let distance = plane.truncate().dot(center) + plane.w;
+            if !distance.is_finite() {
+                return SphereFrustumClass::Intersecting;
+            }
+            if distance < -radius {
+                return SphereFrustumClass::Outside;
+            }
+            if distance < radius {
+                fully_inside = false;
+            }
+        }
+        if fully_inside {
+            SphereFrustumClass::Inside
+        } else {
+            SphereFrustumClass::Intersecting
+        }
     }
 }
 
@@ -267,6 +300,26 @@ mod tests {
         let c = vp * Vec3::ZERO.extend(1.0);
         assert!((r.z_center - c.z / c.w).abs() < 1e-6);
         assert!((0.0..1.0).contains(&r.z_center));
+    }
+
+
+    #[test]
+    fn sphere_frustum_classification_is_conservative_for_clusters() {
+        let vp = cam_vp(60.0);
+        let frustum = Frustum::from_view_proj(vp);
+        assert_eq!(
+            frustum.classify_sphere(Vec3::ZERO, 0.05),
+            SphereFrustumClass::Inside
+        );
+        assert_eq!(
+            frustum.classify_sphere(Vec3::new(1_000.0, 0.0, 0.0), 0.1),
+            SphereFrustumClass::Outside
+        );
+        assert_eq!(
+            frustum.classify_sphere(Vec3::ZERO, f32::INFINITY),
+            SphereFrustumClass::Intersecting
+        );
+        assert!(frustum.contains_sphere(Vec3::ZERO, f32::INFINITY));
     }
 
     #[test]
