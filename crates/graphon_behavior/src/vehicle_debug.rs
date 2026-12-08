@@ -8,6 +8,8 @@ pub struct VehicleWheelTelemetry {
     pub anchor_world: Vec3,
     pub contact_point: Vec3,
     pub contact_normal: Vec3,
+    /// Exact suspension direction in world space, including chassis roll/pitch.
+    pub ray_direction: Vec3,
     pub contact_forward: Vec3,
     pub contact_right: Vec3,
     pub ray_length: f32,
