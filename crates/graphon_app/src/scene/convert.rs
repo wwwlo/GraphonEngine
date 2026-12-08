@@ -382,16 +382,10 @@ pub fn decompose_trs(m: Mat4) -> (glam::Vec3, glam::Vec3, glam::Vec3) {
 // ─── SceneData: демо, валидация, файл ────────────────────────────────────
 
 impl SceneData {
-    /// Сцена влезает в капы рендера (snapshot.rs): инстансы/огни/декали.
+    /// Ограничения на огни/декали/частицы; GPU-пул мешей растёт при загрузке.
     /// Меши и текстуры капа не имеют — раскладка рендера растёт с
     /// библиотеками (ensure_cull_capacity / ensure_textures).
     pub fn validate(&self) -> Result<(), String> {
-        if self.objects.len() > MAX_INSTANCES {
-            return Err(format!(
-                "объектов {} — кап рендера {MAX_INSTANCES}",
-                self.objects.len()
-            ));
-        }
         if self.lights.len() > MAX_POINT_LIGHTS {
             return Err(format!(
                 "огней {} — кап рендера {MAX_POINT_LIGHTS}",
@@ -408,27 +402,6 @@ impl SceneData {
             return Err(format!(
                 "партикл-систем {} — кап рендера {MAX_PARTICLE_SYSTEMS}",
                 self.particles.len()
-            ));
-        }
-        // Расселение травы (Э1): кусты едут в общий кап инстансов рядом
-        // с объектами (extract разворачивает точки в инстансы).
-        let grass_total: usize = self
-            .objects
-            .iter()
-            .filter_map(|o| o.grass.as_ref())
-            .map(|g| g.points.len())
-            .sum();
-        // Хосты расселения (Э7): точки слоёв — в тот же кап.
-        let scatter_total: usize = self
-            .objects
-            .iter()
-            .filter_map(|o| o.scatter.as_ref())
-            .map(|h| h.layers.iter().map(|l| l.points.len()).sum::<usize>())
-            .sum();
-        if self.objects.len() + grass_total + scatter_total > MAX_INSTANCES {
-            return Err(format!(
-                "объектов+кустов {} — кап рендера {MAX_INSTANCES}",
-                self.objects.len() + grass_total + scatter_total
             ));
         }
         self.warn_references();
