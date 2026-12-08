@@ -296,8 +296,14 @@ pub(crate) fn spline_interact_ui(
                         let handle = drag.handle;
                         let mut changed = false;
                         if let Some(group) = world.groups.get_mut(idx) {
+                            if group.transform.determinant().abs() <= 1e-8 {
+                                return;
+                            }
                             let local_from_world = group.transform.inverse();
                             let local_hit = local_from_world.transform_point3(hit);
+                            if !local_hit.is_finite() {
+                                return;
+                            }
                             if let Some(spline) = group.spline.as_mut() {
                                 if let Some(control) = spline.points.get_mut(handle.point()) {
                                     match handle {
