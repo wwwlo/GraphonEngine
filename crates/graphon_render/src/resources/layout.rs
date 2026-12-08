@@ -407,7 +407,7 @@ pub fn shadow_list_bytes(v: u64, slot: u64, mesh_count: u64, total_slots: u64) -
     (shadow_list_slot(v, slot, mesh_count, total_slots) * 4) as u32
 }
 /// Аргументы и списки всех объёмов на выделенные ёмкости мешей и слотов.
-pub fn shadow_cull_buffer_size(mesh_capacity: u64, slot_capacity: u64, instance_capacity) -> u64 {
+pub fn shadow_cull_buffer_size(mesh_capacity: u64, slot_capacity: u64) -> u64 {
     let slots = slot_capacity.max(INITIAL_SHADOW_SLOT_CAPACITY);
     (shadow_list_base(mesh_capacity, slots) + MAX_SHADOW_VOLUMES * slots * SHADOW_LIST_CAP) * 4
 }
