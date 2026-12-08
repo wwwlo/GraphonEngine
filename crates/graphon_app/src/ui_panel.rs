@@ -739,10 +739,13 @@ impl PanelState {
 
     /// Пересобрать transient runtime из текущего авторского документа.
     fn refresh_preview_runtime(&mut self) {
-        let Some(doc) = self.runtime.as_ref().map(|rt| rt.doc().clone()) else {
+        let Some(mut doc) = self.runtime.as_ref().map(|rt| rt.doc().clone()) else {
             self.preview_runtime = None;
             return;
         };
+        // Resolve styles only on the transient copy. Authoring/Undo retains
+        // token links and does not accidentally save baked RGBA values.
+        crate::world::ui::apply_ui_styles(&mut doc);
         self.preview_runtime = Some(designer_runtime(doc, self.resolution));
     }
 
@@ -2167,7 +2170,8 @@ fn track_candidates(rt: &graphon_ui::UiRuntime, elem: &str) -> Vec<(&'static str
             graphon_ui::Component::Canvas(_)
             | graphon_ui::Component::LayoutBox(_)
             | graphon_ui::Component::ClipRect(_)
-            | graphon_ui::Component::Fragment(_) => continue,
+            | graphon_ui::Component::Fragment(_)
+            | graphon_ui::Component::Style(_) => continue,
         };
         for (field, label) in fields {
             out.push((label, format!("{elem}.{comp}.{field}")));
@@ -5722,6 +5726,7 @@ fn comp_title(c: &graphon_ui::Component) -> &'static str {
         graphon_ui::Component::ScrollBar(_) => "ScrollBar",
         graphon_ui::Component::RichText(_) => "RichText",
         graphon_ui::Component::Fragment(_) => "Fragment",
+        graphon_ui::Component::Style(_) => "Style",
     }
 }
 
@@ -5849,6 +5854,12 @@ fn addable_components(
         out.push((
             "Fragment",
             graphon_ui::Component::Fragment(graphon_ui::Fragment::default()),
+        ));
+    }
+    if !has(|c| matches!(c, graphon_ui::Component::Style(_))) {
+        out.push((
+            "Style",
+            graphon_ui::Component::Style(graphon_ui::UiStyleBinding::default()),
         ));
     }
     out
@@ -6726,6 +6737,27 @@ fn component_editor(
         }
         graphon_ui::Component::Canvas(_) | graphon_ui::Component::ClipRect(_) => {
             ui.weak("параметров нет");
+        }
+        graphon_ui::Component::Style(binding) => {
+            ui.weak("Style Core: привязки применяются в Play/Preview");
+            ui.horizontal(|ui| {
+                ui.label("Файл .gstyle");
+                changed |= ui.add(egui::TextEdit::singleline(&mut binding.sheet)
+                    .desired_width(185.0).hint_text("ui_styles/default.gstyle")).changed();
+            });
+            let mut classes = binding.classes.join(", ");
+            ui.horizontal(|ui| {
+                ui.label("Классы");
+                if ui.add(egui::TextEdit::singleline(&mut classes)
+                    .desired_width(185.0)).changed() {
+                    binding.classes = classes.split(',').map(str::trim)
+                        .filter(|s| !s.is_empty()).map(str::to_string).collect();
+                    changed = true;
+                }
+            });
+            ui.label(format!("Вариантов: {}, overrides: {}",
+                binding.variants.len(), binding.overrides.len()));
+            ui.weak("Варианты/overrides пока редактируются в .gui (этап C — Inspector)");
         }
         graphon_ui::Component::Fragment(f) => {
             // UI-фрагменты 11-20: путь .gui + значения объявленных
