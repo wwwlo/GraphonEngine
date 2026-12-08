@@ -4350,15 +4350,15 @@ elements:
       - button: { text: "Nested" }
 "#).unwrap();
     let mut rt = runtime_with_font(doc);
-    assert!(!rt.hit_test(150.0, 120.0));
+    assert!(!rt.hit_test(190.0, 170.0));
     assert!(!rt.has_focusable());
     rt.on_key(UiNavKey::Tab);
     assert!(!rt.has_focus());
-    rt.on_mouse_button(0, true, 150.0, 120.0);
-    rt.on_mouse_button(0, false, 150.0, 120.0);
+    rt.on_mouse_button(0, true, 190.0, 170.0);
+    rt.on_mouse_button(0, false, 190.0, 170.0);
     assert!(rt.take_events().is_empty());
     rt.set_property("parent.style.disabled", UiValue::Bool(false)).unwrap();
     assert!(rt.has_focusable());
-    assert!(rt.hit_test(150.0, 120.0));
+    assert!(rt.hit_test(190.0, 170.0));
 }
 
