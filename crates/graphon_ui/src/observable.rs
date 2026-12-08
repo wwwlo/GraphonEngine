@@ -566,7 +566,7 @@ mod tests {
         let recent = c.changes_since(c.revision() - 2).unwrap();
         assert_eq!(recent.len(), 2);
         assert!(recent.iter().all(|change| matches!(
-            change.change, UiCollectionChange::Update { id: UiItemId(1), .. }
+            &change.change, UiCollectionChange::Update { id: UiItemId(1), .. }
         )));
     }
 
