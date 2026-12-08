@@ -2279,6 +2279,16 @@ impl SceneData {
                         g.scale = v
                     }
                 }
+                "spline" => {
+                    if value.is_null() {
+                        g.spline = None;
+                    } else {
+                        match serde_yaml_ng::from_value::<SceneSpline>(value.clone()) {
+                            Ok(v) => g.spline = Some(v),
+                            Err(e) => log::warn!("патч spline: {e}"),
+                        }
+                    }
+                }
                 _ => log::warn!("патч: неизвестное свойство пустышки «{prop}» (id {id})"),
             }
             return;
