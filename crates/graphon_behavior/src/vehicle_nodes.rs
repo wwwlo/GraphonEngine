@@ -1309,13 +1309,16 @@ impl BgNodeDef for VehicleControllerStep {
             )
         };
         if let Some(step) = result {
-            cx.host.vehicle_report(crate::vehicle_debug::VehicleTelemetry::from_step(
-                target,
-                &step,
-                &controller,
-                cx.rt.local_entry(cx.node, VehicleNodeRuntime::default).dynamics.input_filtered,
-                cx.rt.local_entry(cx.node, VehicleNodeRuntime::default).dynamics.handbrake_filtered,
-            ));
+            // Snapshot input and force results after the solver has finished;
+            // keep the host call separate from mutable runtime borrow.
+            let (filtered_input, filtered_handbrake) = {
+                let state = cx.rt.local_entry(cx.node, VehicleNodeRuntime::default);
+                (state.dynamics.input_filtered, state.dynamics.handbrake_filtered)
+            };
+            let report = crate::vehicle_debug::VehicleTelemetry::from_step(
+                target, &step, &controller, filtered_input, filtered_handbrake,
+            );
+            cx.host.vehicle_report(report);
             let visuals = std::array::from_fn(|i| BgVehicleWheelVisual {
                 entity: visual_entities[i],
                 mount: visual_mounts[i].local_position,
