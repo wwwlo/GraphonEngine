@@ -167,6 +167,14 @@ pub struct WheelState {
     pub brake_torque: f32,
     /// Contact reaction torque after host force acceptance (N*m).
     pub tire_reaction_torque: f32,
+    /// Independent braking channels (N*m); ABS acts only on service/ESC.
+    pub service_brake_torque: f32,
+    pub handbrake_torque: f32,
+    pub engine_brake_torque: f32,
+    pub esc_brake_torque: f32,
+    /// ABS pressure fraction and TCS torque reduction fraction, [0, 1].
+    pub abs_pressure: f32,
+    pub tcs_cut: f32,
     /// Tire forces in ground-tangent local axes after the friction ellipse.
     pub tire_fx: f32,
     pub tire_fy: f32,
@@ -335,6 +343,9 @@ pub struct VehicleWheelDynamics {
     /// Integrated wheel rotation angles (radians), independently per wheel.
     pub rotation_angles: [f32; WHEEL_COUNT],
     pub slip_ratios: [f32; WHEEL_COUNT],
+    /// Local feedback state for ABS and TCS, never shared between vehicles.
+    pub abs_pressures: [f32; WHEEL_COUNT],
+    pub tcs_cuts: [f32; WHEEL_COUNT],
     pub initialized: [bool; WHEEL_COUNT],
     pub last_radii: [f32; WHEEL_COUNT],
     /// Filtered steering command, shared across wheel toe geometry.
@@ -436,6 +447,8 @@ pub struct Drivetrain {
     pub lsd_torque_bias_ratio: f32,
     /// Additional clutch torque transfer when one side has negligible grip.
     pub lsd_preload_nm: f32,
+    /// Closed-throttle engine friction, expressed at the crankshaft (N*m).
+    pub engine_braking_nm: f32,
     /// Engine torque at the peak of its three-segment torque curve (N*m).
     pub peak_torque_nm: f32,
     pub idle_rpm: f32,
@@ -466,6 +479,7 @@ impl Default for Drivetrain {
             awd_front_split: 0.5,
             lsd_torque_bias_ratio: 3.0,
             lsd_preload_nm: 12.0,
+            engine_braking_nm: 1.8,
             // Small 25 kg test chassis; torque, gearing and grip—not a force
             // constant—define the acceleration and terminal speed.
             peak_torque_nm: 22.0,
@@ -802,10 +816,25 @@ impl Drivetrain {
     }
 }
 
+/// Handbrake applies a wheel torque on one chosen axle, independent of the
+/// service brake and its front/rear distribution.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HandbrakeAxle {
+    Front,
+    #[default]
+    Rear,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Brakes {
+    /// Total service brake force equivalent at the contact patches (N).
     pub max_brake_force: f32,
     pub dead_speed: f32,
+    /// Fraction of service braking reserved for the front axle.
+    pub front_bias: f32,
+    /// Total handbrake force equivalent at the selected axle (N).
+    pub handbrake_force: f32,
+    pub handbrake_axle: HandbrakeAxle,
 }
 
 impl Default for Brakes {
@@ -813,20 +842,41 @@ impl Default for Brakes {
         Self {
             max_brake_force: 700.0,
             dead_speed: 0.08,
+            front_bias: 0.60,
+            handbrake_force: 650.0,
+            handbrake_axle: HandbrakeAxle::Rear,
         }
     }
 }
 
 impl Brakes {
-    /// Braking torque magnitude per equipped wheel. Applied to wheel rotation,
-    /// never directly as a chassis force (which would bypass slip).
-    fn torque_per_wheel(self, brake: f32, radius: f32, braked_wheels: usize) -> f32 {
-        if braked_wheels == 0 {
-            0.0
-        } else {
-            brake.clamp(0.0, 1.0) * self.max_brake_force.max(0.0) * radius
-                / braked_wheels as f32
+    fn service_torque(
+        self, index: usize, brake: f32, radius: f32, equipped_on_axle: usize,
+    ) -> f32 {
+        if equipped_on_axle == 0 {
+            return 0.0;
         }
+        let axle_share = if index < 2 {
+            self.front_bias.clamp(0.0, 1.0)
+        } else {
+            1.0 - self.front_bias.clamp(0.0, 1.0)
+        };
+        brake.clamp(0.0, 1.0) * self.max_brake_force.max(0.0)
+            * axle_share * radius / equipped_on_axle as f32
+    }
+
+    fn handbrake_torque(
+        self, index: usize, handbrake: f32, radius: f32, equipped_on_axle: usize,
+    ) -> f32 {
+        let on_axle = match self.handbrake_axle {
+            HandbrakeAxle::Front => index < 2,
+            HandbrakeAxle::Rear => index >= 2,
+        };
+        if !on_axle || equipped_on_axle == 0 {
+            return 0.0;
+        }
+        handbrake.clamp(0.0, 1.0) * self.handbrake_force.max(0.0)
+            * radius / equipped_on_axle as f32
     }
 }
 
@@ -914,38 +964,140 @@ impl Steering {
     }
 }
 
+/// Electronic assists only change physical torque requests. The tire solver,
+/// suspension and rigid-body contact patch remain the sole force producers.
 #[derive(Clone, Copy, Debug)]
 pub struct VehicleAssist {
-    /// How aggressively drive force is reduced when lateral grip is already used.
+    pub abs_enabled: bool,
+    pub tcs_enabled: bool,
+    pub esc_enabled: bool,
+    /// TCS drive-torque reduction gain, 0..1 (historical tuning field).
     pub traction_control: f32,
-    /// Extra rear lateral response as yaw rate grows. This produces a restoring
-    /// moment only through the rear tire contact patches.
+    /// ESC yaw error gain (historical tuning field; no lateral-force override).
     pub stability_assist: f32,
+    pub abs_target_slip: f32,
+    pub abs_min_speed: f32,
+    pub abs_release_rate: f32,
+    pub abs_apply_rate: f32,
+    pub tcs_target_slip: f32,
+    pub tcs_response: f32,
+    pub esc_min_speed: f32,
+    pub esc_yaw_deadband: f32,
+    pub esc_max_brake_fraction: f32,
 }
 
 impl Default for VehicleAssist {
     fn default() -> Self {
         Self {
+            // Existing graphs retain the untreated physical model until an
+            // individual electronic assist is explicitly enabled.
+            abs_enabled: false,
+            tcs_enabled: false,
+            esc_enabled: false,
             traction_control: 0.65,
             stability_assist: 0.35,
+            abs_target_slip: 0.15,
+            abs_min_speed: 1.5,
+            abs_release_rate: 18.0,
+            abs_apply_rate: 8.0,
+            tcs_target_slip: 0.15,
+            tcs_response: 15.0,
+            esc_min_speed: 2.0,
+            esc_yaw_deadband: 0.12,
+            esc_max_brake_fraction: 0.65,
         }
     }
 }
 
 impl VehicleAssist {
-    fn drive_scale(self, previous_slip_ratio: f32) -> f32 {
-        // A gradual torque-only traction intervention. It must not bypass
-        // the brush model or inject a force straight into the chassis.
-        let excessive_spin = ((previous_slip_ratio.abs() - 0.12) / 0.88).clamp(0.0, 1.0);
-        1.0 - self.traction_control.clamp(0.0, 1.0) * excessive_spin
+    fn tcs_scale(
+        self, cut: &mut f32, signed_slip: f32, dt: f32,
+    ) -> f32 {
+        if !self.tcs_enabled || self.traction_control <= 0.0 {
+            *cut = 0.0;
+            return 1.0;
+        }
+        let threshold = self.tcs_target_slip.max(0.01);
+        let excess = (signed_slip - threshold).max(0.0);
+        let target = (excess / threshold).clamp(0.0, 1.0)
+            * self.traction_control.clamp(0.0, 1.0);
+        let blend = 1.0 - (-self.tcs_response.max(0.1) * dt).exp();
+        *cut = (*cut + (target - *cut) * blend).clamp(0.0, 1.0);
+        1.0 - *cut
     }
 
-    fn lateral_response_scale(self, front: bool, yaw_rate: f32) -> f32 {
-        if front {
-            1.0
-        } else {
-            1.0 + self.stability_assist.max(0.0) * yaw_rate.abs().min(2.0)
+    fn abs_pressure(
+        self, pressure: &mut f32, slip_in_direction: f32,
+        longitudinal_speed: f32, wheel_speed: f32, radius: f32,
+        inertia: f32, dt: f32, brake_request: f32, unassisted_braking: f32,
+    ) -> f32 {
+        if !self.abs_enabled || brake_request <= 0.0
+            || longitudinal_speed.abs() < self.abs_min_speed.max(0.0)
+        {
+            *pressure = 1.0;
+            return 1.0;
         }
+        let threshold = self.abs_target_slip.clamp(0.02, 0.95);
+        let rate = if slip_in_direction > threshold {
+            -self.abs_release_rate.max(0.0)
+        } else if slip_in_direction < threshold * 0.6 {
+            self.abs_apply_rate.max(0.0)
+        } else {
+            0.0
+        };
+        *pressure = (*pressure + rate * dt).clamp(0.0, 1.0);
+        // Predictive non-lock threshold: do not permit service/ESC torque to
+        // remove all angular momentum in one fixed step. The handbrake and
+        // engine drag deliberately bypass ABS.
+        let direction = longitudinal_speed.signum();
+        let target_speed = (longitudinal_speed.abs() / radius) * (1.0 - threshold);
+        let available = (wheel_speed * direction - target_speed).max(0.0) * inertia / dt;
+        let pressure_cap = ((available - unassisted_braking).max(0.0)
+            / brake_request).clamp(0.0, 1.0);
+        (*pressure).min(pressure_cap)
+    }
+
+    /// Build individual corrective wheel torques for the desired yaw response.
+    /// No chassis torque or transform/velocity write is ever performed.
+    fn esc_torques(
+        self, state: VehicleState, steering_angle: f32,
+        wheels: &[WheelConfig; WHEEL_COUNT], brakes: Brakes,
+    ) -> [f32; WHEEL_COUNT] {
+        let mut result = [0.0; WHEEL_COUNT];
+        if !self.esc_enabled || self.stability_assist <= 0.0
+            || state.forward_speed.abs() < self.esc_min_speed.max(0.0)
+        {
+            return result;
+        }
+        let front_z = (wheels[0].local_position.z + wheels[1].local_position.z) * 0.5;
+        let rear_z = (wheels[2].local_position.z + wheels[3].local_position.z) * 0.5;
+        let wheelbase = (rear_z - front_z).abs().max(0.1);
+        let desired = (state.forward_speed * steering_angle.tan() / wheelbase).clamp(-3.0, 3.0);
+        let error = desired - state.yaw_rate;
+        let beyond_deadband = (error.abs() - self.esc_yaw_deadband.max(0.0)).max(0.0);
+        if beyond_deadband <= 0.0 {
+            return result;
+        }
+        // In forward motion, braking the left tire produces +yaw and the
+        // right tire -yaw. In reverse the sign is inverted.
+        let correction = error.signum() * state.forward_speed.signum();
+        let right = correction < 0.0;
+        let oversteer = desired.abs() <= 0.01 || desired.signum() != error.signum();
+        let index = match (oversteer, right) {
+            (true, false) => 0,   // left front: counter oversteer
+            (true, true) => 1,    // right front
+            (false, false) => 2,  // left rear: reduce understeer
+            (false, true) => 3,   // right rear
+        };
+        if !wheels[index].valid() || !wheels[index].brake {
+            return result;
+        }
+        let strength = (beyond_deadband * self.stability_assist.max(0.0) * 3.0)
+            .clamp(0.0, 1.0);
+        result[index] = strength
+            * self.esc_max_brake_fraction.clamp(0.0, 1.0)
+            * brakes.max_brake_force.max(0.0) * wheels[index].radius / 4.0;
+        result
     }
 }
 
@@ -1010,6 +1162,7 @@ pub struct VehicleStepResult {
     pub engine_rpm: f32,
     pub engine_torque: f32,
     pub throttle_applied: f32,
+    pub esc_brake_total: f32,
 }
 
 impl VehicleController {
@@ -1041,6 +1194,20 @@ impl VehicleController {
         dt: f32,
         dynamics: &mut VehicleWheelDynamics,
     ) -> Option<VehicleStepResult> {
+        self.fixed_pre_step_with_controls(host, entity, input, 0.0, dt, dynamics)
+    }
+
+    /// Additional handbrake input without changing the existing VehicleInput
+    /// struct or the compatibility surface used by older Behavior graphs.
+    pub fn fixed_pre_step_with_controls(
+        self,
+        host: &mut dyn BgHost,
+        entity: u64,
+        input: VehicleInput,
+        handbrake: f32,
+        dt: f32,
+        dynamics: &mut VehicleWheelDynamics,
+    ) -> Option<VehicleStepResult> {
         if !dt.is_finite() || dt <= 0.0 {
             return None;
         }
@@ -1054,6 +1221,7 @@ impl VehicleController {
             *dynamics = VehicleWheelDynamics {
                 entity,
                 selector,
+                abs_pressures: [1.0; WHEEL_COUNT],
                 ..VehicleWheelDynamics::default()
             };
         }
@@ -1188,7 +1356,15 @@ impl VehicleController {
         // Fz is independent of the tire model. A ray can hit at full
         // droop with no load; that wheel cannot produce any tire force.
         let grounded_wheels = wheels.iter().filter(|w| w.grounded).count();
-        let braked_wheels = self.wheels.iter().filter(|w| w.valid() && w.brake).count();
+        let front_braked = self.wheels[0..2].iter().filter(|w| w.valid() && w.brake).count();
+        let rear_braked = self.wheels[2..4].iter().filter(|w| w.valid() && w.brake).count();
+        let front_handbrake = self.wheels[0..2].iter().filter(|w| w.valid()).count();
+        let rear_handbrake = self.wheels[2..4].iter().filter(|w| w.valid()).count();
+        let driven = self.drivetrain.driven_mask(&self.wheels);
+        let driven_count = driven.iter().filter(|&&active| active).count().max(1);
+        let esc_torques = self.assist.esc_torques(
+            state, steering_angle, &self.wheels, self.brakes,
+        );
         let corner_mass = state.body.mass / WHEEL_COUNT as f32;
         let engine = self.drivetrain.step(
             &self.wheels,
@@ -1213,6 +1389,8 @@ impl VehicleController {
                 dynamics.angular_speeds[index] = 0.0;
                 dynamics.rotation_angles[index] = 0.0;
                 dynamics.slip_ratios[index] = 0.0;
+                dynamics.abs_pressures[index] = 1.0;
+                dynamics.tcs_cuts[index] = 0.0;
                 dynamics.last_radii[index] = 0.0;
                 continue;
             }
@@ -1229,6 +1407,8 @@ impl VehicleController {
                 dynamics.angular_speeds[index] = surface_speed / radius;
                 dynamics.rotation_angles[index] = 0.0;
                 dynamics.slip_ratios[index] = 0.0;
+                dynamics.abs_pressures[index] = 1.0;
+                dynamics.tcs_cuts[index] = 0.0;
                 dynamics.initialized[index] = true;
             } else if dynamics.last_radii[index] > 0.0
                 && dynamics.last_radii[index] != radius
@@ -1242,25 +1422,79 @@ impl VehicleController {
                 dynamics.rotation_angles[index] = 0.0;
             }
             let inertia = self.tire_model.inertia(corner_mass, radius);
-            let drive_torque =
-                drive_torques[index] * self.assist.drive_scale(dynamics.slip_ratios[index]);
-            wheel.drive_torque = drive_torque;
-            // Integrate motor torque first, then the brake torque opposing
-            // rotation. Braking cannot reverse the wheel by itself.
             let max_omega = self.tire_model.max_angular_speed.max(1.0);
             let omega_before = dynamics.angular_speeds[index];
-            let omega_driven = (omega_before + drive_torque * dt / inertia)
+            let raw_drive_torque = drive_torques[index];
+            // TCS senses positive driven slip in the direction of transmitted
+            // torque; negative slip from braking must not cut engine power.
+            let prospective = (omega_before + raw_drive_torque * dt / inertia)
                 .clamp(-max_omega, max_omega);
-            let brake_torque = if config.brake {
-                self.brakes.torque_per_wheel(
-                    input.brake.max(engine.brake_override),
-                    radius,
-                    braked_wheels,
+            let observed_slip = if wheel.load_bearing {
+                self.tire_model.slip_ratio(
+                    prospective, radius, wheel.longitudinal_speed,
                 )
             } else {
                 0.0
             };
+            let signed_slip = observed_slip * raw_drive_torque.signum();
+            let drive_torque = raw_drive_torque * self.assist.tcs_scale(
+                &mut dynamics.tcs_cuts[index], signed_slip, dt,
+            );
+            wheel.tcs_cut = dynamics.tcs_cuts[index];
+            wheel.drive_torque = drive_torque;
+            let omega_driven = (omega_before + drive_torque * dt / inertia)
+                .clamp(-max_omega, max_omega);
+            let service = if config.brake {
+                self.brakes.service_torque(
+                    index, input.brake.max(engine.brake_override), radius,
+                    if index < 2 { front_braked } else { rear_braked },
+                )
+            } else {
+                0.0
+            };
+            let hand = self.brakes.handbrake_torque(
+                index, finite_or_zero(handbrake), radius,
+                if self.brakes.handbrake_axle == HandbrakeAxle::Front {
+                    front_handbrake
+                } else {
+                    rear_handbrake
+                },
+            );
+            // Closed-throttle drag is transmitted only through a coupled,
+            // engaged gearbox to driven wheels. It always resists spin.
+            let engine_drag = if driven[index] && engine.gear_ratio != 0.0
+                && dynamics.shift_remaining <= 0.0 {
+                self.drivetrain.engine_braking_nm.max(0.0)
+                    * engine.gear_ratio.abs() * self.drivetrain.efficiency.clamp(0.0, 1.0)
+                    * (1.0 - dynamics.throttle_applied).clamp(0.0, 1.0)
+                    / driven_count as f32
+            } else {
+                0.0
+            };
+            let active_request = service + esc_torques[index];
+            let brake_slip = self.tire_model.slip_ratio(
+                omega_before, radius, wheel.longitudinal_speed,
+            ) * -wheel.longitudinal_speed.signum();
+            let abs_fraction = if wheel.load_bearing {
+                self.assist.abs_pressure(
+                    &mut dynamics.abs_pressures[index], brake_slip,
+                    wheel.longitudinal_speed, omega_driven, radius,
+                    inertia, dt, active_request, hand + engine_drag,
+                )
+            } else {
+                dynamics.abs_pressures[index] = 1.0;
+                1.0
+            };
+            let brake_torque = active_request * abs_fraction + hand + engine_drag;
+            wheel.service_brake_torque = service * abs_fraction;
+            wheel.esc_brake_torque = esc_torques[index] * abs_fraction;
+            wheel.handbrake_torque = hand;
+            wheel.engine_brake_torque = engine_drag;
+            wheel.abs_pressure = abs_fraction;
             wheel.brake_torque = brake_torque;
+            // Braking opposes the signed current wheel rotation, never crosses
+            // through zero. Engine braking and handbrake intentionally bypass
+            // ABS, allowing parking locks and controlled handbrake turns.
             let brake_step = (brake_torque * dt / inertia).max(0.0);
             let brake_spin = |omega: f32| {
                 omega.signum() * (omega.abs() - brake_step).max(0.0)
@@ -1293,12 +1527,11 @@ impl VehicleController {
             wheel.slip_angle = slip_angle;
             wheel.friction_limit = friction_limit;
 
-            let response_scale = self
-                .assist
-                .lateral_response_scale(wheel.front, state.yaw_rate);
+            // No artificial lateral-grip multiplier: ESC works exclusively
+            // through its chosen brake caliper and the contact force solver.
             let (fx_requested, fy) = self
                 .tire_model
-                .forces(slip_ratio, slip_angle * response_scale, friction_limit);
+                .forces(slip_ratio, slip_angle, friction_limit);
             // Contact cannot remove more longitudinal rotor slip in one step
             // than the wheel's angular momentum permits. Without this bound,
             // even tiny open-differential torque produces unrealistically large
@@ -1373,6 +1606,7 @@ impl VehicleController {
             engine_rpm: dynamics.engine_rpm,
             engine_torque: engine.engine_torque,
             throttle_applied: engine.throttle,
+            esc_brake_total: esc_torques.iter().sum(),
         })
     }
 }
