@@ -679,6 +679,7 @@ impl SceneData {
                     view_model: k.view_model.clone(),
                     item_templates: k.item_templates.clone(),
                 }),
+                spline: None,
             };
             let mut node = Some(node);
             if let Some(pid) = c.parent.filter(|p| *p != c.id) {
@@ -991,6 +992,7 @@ impl SceneData {
                 children: Vec::new(),
 
                 canvas: None,
+                spline: None,
             };
             let mut node = Some(node);
             if let Some(pid) = pn.parent {
