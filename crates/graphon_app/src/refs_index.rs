@@ -833,6 +833,12 @@ nodes:
         scene.objects[0].canvas = Some(crate::scene::SceneCanvas {
             doc: "ui/inventory.gui".into(),
             view_model: "ui/viewmodels/inventory.guivm".into(),
+            item_templates: vec![graphon_ui::UiItemTemplateMount {
+                collection: "items".into(),
+                host: "inventory".into(),
+                template: "ui/templates/inventory_slot.guit".into(),
+                row_step: 38.0,
+            }],
             ..Default::default()
         });
         std::fs::write(
@@ -844,9 +850,31 @@ nodes:
             "ui/hud.gui",
             "ui/inventory.gui",
             "ui/viewmodels/inventory.guivm",
+            "ui/templates/inventory_slot.guit",
         ] {
             assert_eq!(index.users_of(dependency), &["scenes/main.ges".to_string()][..]);
         }
+    }
+
+    #[test]
+    fn nested_item_template_asset_is_a_transitive_dependency() {
+        let t = TempDir::new("item_template_refs");
+        std::fs::create_dir_all(t.0.join("ui/templates")).unwrap();
+        std::fs::write(t.0.join("ui/templates/slot.guit"),
+            "name: slot\nelements:\n  - name: root\nnested:\n  - {parent: root, template: ui/templates/badge.guit}\n"
+        ).unwrap();
+        std::fs::write(t.0.join("ui/templates/badge.guit"),
+            "name: badge\nelements:\n  - name: root\n"
+        ).unwrap();
+        let index = RefsIndex::build(&t.0);
+        assert_eq!(
+            index.uses_of("ui/templates/slot.guit"),
+            &["ui/templates/badge.guit".to_string()][..]
+        );
+        assert_eq!(
+            index.users_of("ui/templates/badge.guit"),
+            &["ui/templates/slot.guit".to_string()][..]
+        );
     }
 
     /// asset_rel_from_key: разбор всех форм ключей.
