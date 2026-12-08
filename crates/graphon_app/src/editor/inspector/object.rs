@@ -757,6 +757,8 @@ pub(crate) fn inspect_object_physics(
         physics_section(ui, world, &mut edits);
     });
     joints_section(ui, world, idx);
+    let vehicle_object = edits.before.clone();
+    vehicle_section_ui(ui, world, &vehicle_object, &mut edits);
     edits.apply(world, idx, session);
 }
 
