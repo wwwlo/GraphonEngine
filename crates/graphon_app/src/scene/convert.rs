@@ -676,6 +676,7 @@ impl SceneData {
                     doc: asset_ref(&k.doc, assets),
                     order: k.order,
                     bindings: k.bindings.clone(),
+                    view_model: k.view_model.clone(),
                 }),
             };
             let mut node = Some(node);
@@ -1514,6 +1515,7 @@ pub(crate) fn tree_node(
                     doc: asset_ref(&c.doc, assets),
                     order: c.order,
                     bindings: c.bindings.clone(),
+                    view_model: c.view_model.clone(),
                 }),
                 enabled: o.enabled,
                 animation: o.animation.clone(),
@@ -1627,6 +1629,7 @@ pub(crate) fn tree_node(
                     doc: asset_ref(&c.doc, assets),
                     order: c.order,
                     bindings: c.bindings.clone(),
+                    view_model: c.view_model.clone(),
                 }),
             }
         }
@@ -1771,6 +1774,7 @@ pub(crate) fn walk_nodes(
                         doc: asset_key_into(reg, &c.doc, &mut out.warnings),
                         order: c.order,
                         bindings: c.bindings.clone(),
+                    view_model: c.view_model.clone(),
                     }),
                 });
                 walk_nodes(
@@ -1841,6 +1845,7 @@ pub(crate) fn walk_nodes(
                         doc: asset_key_into(reg, &c.doc, &mut out.warnings),
                         order: c.order,
                         bindings: c.bindings.clone(),
+                    view_model: c.view_model.clone(),
                     }),
                     enabled: n.enabled,
                     animation: n.animation.clone(),
@@ -2157,6 +2162,7 @@ pub(crate) fn walk_nodes(
                         doc: asset_key_into(reg, &c.doc, &mut out.warnings),
                         order: c.order,
                         bindings: c.bindings.clone(),
+                    view_model: c.view_model.clone(),
                     }),
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);
