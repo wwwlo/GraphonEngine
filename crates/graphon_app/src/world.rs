@@ -2999,6 +2999,17 @@ impl crate::behavior_graph::BgHost for World {
         })
     }
 
+    fn physics_set_mass_distribution(
+        &mut self,
+        id: u64,
+        local_com: glam::Vec3,
+        inertia_scale: glam::Vec3,
+    ) -> bool {
+        self.play_physics.as_mut().is_some_and(|p| {
+            p.set_mass_distribution(id, local_com, inertia_scale)
+        })
+    }
+
     fn physics_mass_properties(
         &self,
         id: u64,
