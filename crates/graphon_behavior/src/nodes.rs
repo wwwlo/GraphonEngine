@@ -2644,6 +2644,7 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
     defs.extend(crate::physics_nodes::physics_defs());
     defs.extend(crate::vehicle_api_nodes::vehicle_api_defs());
     defs.extend(crate::vehicle_nodes::vehicle_defs());
+    defs.extend(crate::vehicle_camera::vehicle_camera_defs());
     // Звук и анимация поверх BgHost (декомпозиция доменных видов)
     defs.extend(crate::audio_nodes::audio_defs());
     defs.extend(crate::anim_nodes::anim_defs());
