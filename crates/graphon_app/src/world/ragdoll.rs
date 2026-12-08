@@ -1097,4 +1097,66 @@ mod tests {
         // Снимок одноразовый: повторный вызов ничего не переносит.
         assert_eq!(transfer_impulse(&mut rd, &now, dt, &mut phys), 0);
     }
+    #[test]
+    fn partial_ragdoll_controls_bone_weights_and_root_motion_independently() {
+        let skel = test_skeleton();
+        let mut phys = ReplayWorld::new(Vec3::new(0.0, -9.81, 0.0));
+        let mut rd = build(92, Mat4::IDENTITY, &skel, &mut phys);
+        let worlds = bone_bind_worlds(Mat4::IDENTITY, &skel);
+        assert!(set_joint_weight(&mut rd, &mut phys, 2, 0.8, Some(&worlds)));
+        assert!(rd.active);
+        rd.blend = 1.0;
+        assert_eq!(rd.weights, vec![0.0, 0.0, 0.8]);
+        assert_eq!(root_motion_scale(&rd), 1.0, "upper-body physics must preserve locomotion");
+        assert!(set_joint_weight(&mut rd, &mut phys, 0, 1.0, Some(&worlds)));
+        assert_eq!(root_motion_scale(&rd), 0.0, "simulated root owns actor movement");
+        assert!(set_joint_weight(&mut rd, &mut phys, 0, 0.0, Some(&worlds)));
+        assert_eq!(root_motion_scale(&rd), 1.0);
+        assert!(set_joint_weight(&mut rd, &mut phys, 2, 0.0, Some(&worlds)));
+        assert!(!rd.active);
+        assert!(rd.recovering);
+        assert_eq!(rd.recovery_weights[2], 0.8);
+        assert!(advance_recovery(&mut rd, RECOVERY_SEC * 0.5) == false);
+        assert!(rd.blend > 0.0 && rd.blend < 1.0);
+        assert!(advance_recovery(&mut rd, RECOVERY_SEC));
+        assert_eq!(rd.blend, 0.0);
+        assert!(!rd.recovering);
+    }
+
+    #[test]
+    fn per_joint_blending_leaves_uncontrolled_bones_animated() {
+        let mut animated = vec![
+            LocalTransform { t: Vec3::ZERO, ..Default::default() },
+            LocalTransform { t: Vec3::Y, ..Default::default() },
+            LocalTransform { t: Vec3::Y * 2.0, ..Default::default() },
+        ];
+        let physics = vec![
+            LocalTransform { t: Vec3::X, ..Default::default() },
+            LocalTransform { t: Vec3::X, ..Default::default() },
+            LocalTransform { t: Vec3::X, ..Default::default() },
+        ];
+        blend_pose_weighted(&mut animated, &physics, 1.0, &[0.0, 0.5, 1.0]);
+        assert_eq!(animated[0].t, Vec3::ZERO);
+        assert_eq!(animated[1].t, (Vec3::Y + Vec3::X) * 0.5);
+        assert_eq!(animated[2].t, Vec3::X);
+    }
+
+    #[test]
+    fn recovery_envelope_monotonically_releases_pose() {
+        let skel = test_skeleton();
+        let mut phys = ReplayWorld::new(Vec3::ZERO);
+        let mut rd = build(91, Mat4::IDENTITY, &skel, &mut phys);
+        assert!(activate(&mut rd, &mut phys) > 0);
+        assert!(deactivate(&mut rd, &mut phys) > 0);
+        assert_eq!(rd.blend, 1.0);
+        let mut prev = rd.blend;
+        for _ in 0..40 {
+            advance_recovery(&mut rd, 1.0/60.0);
+            assert!(rd.blend <= prev + 1e-6);
+            prev = rd.blend;
+        }
+        assert_eq!(rd.blend, 0.0);
+        assert!(!rd.recovering);
+    }
+
 }
