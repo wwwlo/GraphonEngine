@@ -1064,7 +1064,11 @@ impl PhysicsWorldJolt {
             0.0
         };
         let inverse = body.local_inverse_inertia;
-        let inertia = inverse.map(|v| if v > 0.0 { 1.0 / v } else { 0.0 });
+        let inertia = Vec3::new(
+            if inverse.x > 0.0 { 1.0 / inverse.x } else { 0.0 },
+            if inverse.y > 0.0 { 1.0 / inverse.y } else { 0.0 },
+            if inverse.z > 0.0 { 1.0 / inverse.z } else { 0.0 },
+        );
         Some((mass, inertia, inverse))
     }
 
