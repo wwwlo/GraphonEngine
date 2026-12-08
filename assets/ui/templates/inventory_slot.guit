@@ -1,0 +1,24 @@
+name: inventory_slot
+elements:
+  - name: root
+    transform:
+      offsets: [0, 0, 260, 34]
+    components:
+      - panel: {}
+  - name: title
+    parent: root
+    transform:
+      offsets: [8, 0, 145, 30]
+    components:
+      - text: {value: "Предмет"}
+  - name: item_icon
+    parent: root
+    transform:
+      offsets: [232, 2, 258, 28]
+    components:
+      - image: {texture: ""}
+bindings:
+  - {path: title.text.value, source: item.name}
+  - {path: item_icon.image.texture, source: item.icon}
+nested:
+  - {template: ui/templates/count_badge.guit, parent: root}
