@@ -1335,9 +1335,10 @@ fn show_core(
         .iter()
         .map(|t| {
             if session.ui_panel.loaded.as_deref() == Some(t.as_str()) {
-                session.ui_panel.dirty
+                session.ui_panel.dirty || session.ui_panel.style_editor.dirty()
             } else {
-                session.ui_stash.get(t).map_or(false, |s| s.dirty)
+                session.ui_stash.get(t)
+                    .is_some_and(|s| s.dirty || s.style_editor.dirty())
             }
         })
         .collect();
