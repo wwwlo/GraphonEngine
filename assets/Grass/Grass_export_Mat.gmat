@@ -14,3 +14,4 @@ fade_distance: 10.0
 params:
   mult: 1.6
   power: 0.5
+  alpha_mip_bias: 0.75

@@ -52,6 +52,18 @@ pub(super) fn resolve_previous_skin_palette(
     resolved
 }
 
+/// Offset projected NDC coordinates without assuming perspective or orthographic
+/// projection. In column-major matrices each clip-space x/y row must receive
+/// the corresponding multiple of the clip-space w row.
+fn projection_with_ndc_jitter(proj: Mat4, jx: f32, jy: f32) -> Mat4 {
+    let mut cols = proj.to_cols_array();
+    for col in cols.chunks_exact_mut(4) {
+        col[0] += jx * col[3];
+        col[1] += jy * col[3];
+    }
+    Mat4::from_cols_array(&cols)
+}
+
 impl Renderer {
     /// Каскады CSM кадра: при активном солнце — fit_cascades; диагностика
     /// (level ≥ 3.5) подменяет матрицы камерой, изолируя теневой пасс от
@@ -428,11 +440,11 @@ impl Renderer {
             } else {
                 (0.0, 0.0)
             };
-        // Сдвиг NDC после перспективного деления: c3.x += jx * c3.w.
-        let mut proj_cols = cam.proj.to_cols_array();
-        proj_cols[12] += jx * proj_cols[15];
-        proj_cols[13] += jy * proj_cols[15];
-        let proj_jittered = Mat4::from_cols_array(&proj_cols);
+        // Apply the NDC shift to *every* projection column: clip.xy += jitter * clip.w.
+        // For perspective projections clip.w comes from column 2 (p[11]), not
+        // column 3 (p[15] = 0). The old code therefore applied no jitter to
+        // perspective cameras, leaving hashed foliage noise unfiltered by TAA.
+        let proj_jittered = projection_with_ndc_jitter(cam.proj, jx, jy);
         let view_proj = proj_jittered * cam.view;
         let inv_view_proj = view_proj.inverse();
 
@@ -2039,5 +2051,40 @@ pub(crate) fn upload_probe_cube(
             );
             offset += bytes as u64;
         }
+    }
+}
+
+#[cfg(test)]
+mod foliage_jitter_tests {
+    use super::*;
+    use glam::Vec4;
+
+    fn assert_ndc_shift(proj: Mat4) {
+        let position = Vec4::new(0.13, -0.21, -4.0, 1.0);
+        let unjittered = proj * position;
+        let jitter = (0.0015, -0.0025);
+        let shifted = projection_with_ndc_jitter(proj, jitter.0, jitter.1) * position;
+        let old_ndc = unjittered.truncate() / unjittered.w;
+        let new_ndc = shifted.truncate() / shifted.w;
+        assert!((new_ndc.x - old_ndc.x - jitter.0).abs() < 1e-6);
+        assert!((new_ndc.y - old_ndc.y - jitter.1).abs() < 1e-6);
+        assert!((new_ndc.z - old_ndc.z).abs() < 1e-6);
+        assert!((shifted.w - unjittered.w).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ndc_jitter_moves_perspective_pixels() {
+        assert_ndc_shift(Mat4::perspective_rh(1.0, 16.0 / 9.0, 0.1, 200.0));
+    }
+
+    #[test]
+    fn ndc_jitter_moves_orthographic_pixels() {
+        assert_ndc_shift(Mat4::orthographic_rh(-8.0, 8.0, -4.5, 4.5, 0.1, 200.0));
+    }
+
+    #[test]
+    fn zero_jitter_preserves_projection() {
+        let projection = Mat4::perspective_rh(0.9, 1.6, 0.1, 100.0);
+        assert_eq!(projection_with_ndc_jitter(projection, 0.0, 0.0), projection);
     }
 }
