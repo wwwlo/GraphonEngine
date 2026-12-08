@@ -49,6 +49,7 @@ mod menus;
 pub mod navmesh_overlay;
 pub mod probe_overlay;
 mod project_window;
+mod spline_overlay;
 mod scatter_window;
 mod scene_io;
 mod scenes;
