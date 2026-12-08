@@ -288,6 +288,5 @@ mod tests {
         let sample = host.spline_sample_distance(7, 3.0).unwrap();
         assert_eq!(sample.position, glam::Vec3::new(3.0, 1.0, 2.0));
         assert_eq!(sample.normalized, 0.25);
-        let _ = BgRuntime::default();
     }
 }
