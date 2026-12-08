@@ -1433,6 +1433,45 @@ mod tests {
     }
 
     #[test]
+    fn steered_tire_forces_turn_chassis_through_patches_not_direct_torque() {
+        let controller = VehicleController::default();
+        let mut host = MockHost::new();
+        host.body.linear_velocity = Vec3::NEG_Z * 5.0;
+        let result = controller
+            .fixed_pre_step(
+                &mut host,
+                1,
+                VehicleInput {
+                    throttle: 0.0,
+                    brake: 0.0,
+                    steer: 0.65,
+                },
+                1.0 / 60.0,
+            )
+            .unwrap();
+        assert_eq!(result.applied_wheels, 4);
+        assert!(result.wheels[0].slip_angle.abs() > 0.01);
+        assert!(result.wheels[1].slip_angle.abs() > 0.01);
+        assert!(result.wheels[0].tire_fy.abs() > 0.01);
+        // Friction-limited tire forces at front wheel offsets must create
+        // a real steering moment instead of calling physics_apply_torque.
+        let yaw_moment: f32 = host
+            .contact_forces
+            .iter()
+            .map(|(force, point)| {
+                (*point - host.body.position).cross(*force).y
+            })
+            .sum();
+        assert!(yaw_moment.abs() > 0.5, "turning moment must come from tire patches");
+        assert_eq!(host.forbidden_centre_writes, 0);
+        for wheel in &result.wheels {
+            let tire_load = (wheel.tire_fx * wheel.tire_fx
+                + wheel.tire_fy * wheel.tire_fy).sqrt();
+            assert!(tire_load <= wheel.friction_limit + 1e-4);
+        }
+    }
+
+    #[test]
     fn persistent_spin_resets_if_behavior_node_changes_target() {
         let mut host = MockHost::new();
         let mut dynamics = VehicleWheelDynamics {
