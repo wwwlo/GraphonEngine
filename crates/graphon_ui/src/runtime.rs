@@ -227,8 +227,16 @@ impl UiRuntime {
     }
 
     pub fn install_item_presenter(&mut self, presenter: UiItemPresenter) -> Result<(), String> {
-        if self.doc.find(&presenter.host_name()).is_none() {
-            return Err(format!("item template host '{}' not found", presenter.host_name()));
+        let host = self.doc.find(presenter.host_name())
+            .ok_or_else(|| format!("item template host '{}' not found", presenter.host_name()))?;
+        if presenter.is_native_view() && !self.doc.elements[host].components.iter()
+            .any(|component| matches!(component, Component::ScrollView(_)))
+        {
+            self.doc.elements[host].components.push(Component::ScrollView(ScrollView::default()));
+            self.invalidate();
+        }
+        if self.item_presenters.iter().any(|existing| existing.host_name() == presenter.host_name()) {
+            return Err(format!("duplicate item presenter '{}'", presenter.host_name()));
         }
         self.item_presenters.push(presenter);
         Ok(())
@@ -236,6 +244,8 @@ impl UiRuntime {
 
     pub fn sync_item_templates(&mut self) -> (Vec<String>, bool) {
         self.template_structure_dirty = false;
+        let focused_name = self.focus.and_then(|index| self.doc.elements.get(index))
+            .map(|element| element.name.clone());
         let models = std::mem::take(&mut self.view_models);
         let mut presenters = std::mem::take(&mut self.item_presenters);
         let mut errors = Vec::new();
@@ -250,7 +260,40 @@ impl UiRuntime {
         }
         self.view_models = models;
         self.item_presenters = presenters;
+        if self.template_structure_dirty {
+            self.focus = focused_name.and_then(|name| self.doc.find(&name));
+        }
+        self.prune_collection_selection();
         (errors, self.template_structure_dirty)
+    }
+
+    fn prune_collection_selection(&mut self) {
+        let mut valid = Vec::new();
+        for presenter in &self.item_presenters {
+            if !presenter.is_native_view() { continue; }
+            let keys = self.view_models.instance(presenter.owner())
+                .and_then(|model| model.collection(presenter.property()))
+                .map(|collection| collection.items().iter()
+                    .map(|item| item.id.0).collect::<HashSet<_>>());
+            if let Some(keys) = keys {
+                valid.push((presenter.host_name().to_owned(), keys));
+            }
+        }
+        for (host, keys) in valid {
+            let Some(index) = self.doc.find(&host) else { continue; };
+            let mut changed = false;
+            for component in &mut self.doc.elements[index].components {
+                let config = match component {
+                    Component::ListView(list) => &mut list.collection,
+                    Component::GridView(grid) => &mut grid.collection,
+                    _ => continue,
+                };
+                let before = config.selected_keys.len();
+                config.selected_keys.retain(|key| keys.contains(key));
+                changed |= before != config.selected_keys.len();
+            }
+            if changed { self.dirty = true; }
+        }
     }
 
     pub fn item_context_for_path(&self, path: &str) -> Option<UiItemDataContext> {
