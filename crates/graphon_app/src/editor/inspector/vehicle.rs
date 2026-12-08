@@ -433,8 +433,9 @@ mod tests {
         let mut cfg = VehicleConfig::parse(&source).unwrap();
         set_dimensions(&mut cfg, 2.75, 1.6, 1.7);
         cfg.check_wheel_geometry(wheel_positions(&cfg).unwrap()).unwrap();
-        let first = &mut cfg.parameters.get_mut("wheel_lf.local_position").unwrap();
-        if let BgParamValue::Vec3(point) = first { point[0] = -0.75; }
+        if let Some(BgParamValue::Vec3(point)) = cfg.parameters.get_mut("wheel_lf.local_position") {
+            point[0] = -0.75;
+        }
         sync_dimensions(&mut cfg).unwrap();
         cfg.check_wheel_geometry(wheel_positions(&cfg).unwrap()).unwrap();
         assert!((cfg.front_track - 1.55).abs() < 0.0001);
