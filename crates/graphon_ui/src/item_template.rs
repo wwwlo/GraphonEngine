@@ -285,6 +285,12 @@ impl UiItemPresenter {
             let value = source.to_ui(&target)?;
             if value != target {
                 runtime.set_property(&binding.path, value)?;
+                if binding.path.ends_with(".image.texture")
+                    || binding.path.ends_with(".nine_slice.texture")
+                    || binding.path.ends_with(".button.image")
+                {
+                    runtime.invalidate_template_resources();
+                }
             }
         }
         instance.value = value.clone();
