@@ -226,6 +226,14 @@ impl World {
                     native_views.push((owner, element.name.clone(), layout));
                 }
             }
+            // Native view configuration takes priority over legacy manual
+            // mounts. Do not mount two presenters into the same host.
+            let native_hosts: std::collections::HashSet<_> = native_views.iter()
+                .map(|(_, host, _)| host.as_str())
+                .collect();
+            item_mounts.retain(|(id, mount)| {
+                !native_hosts.contains(format!("#{id}/{}", mount.host).as_str())
+            });
             // A collection viewport owns clipping and scrolling. Leave any
             // explicitly configured ScrollView untouched.
             for (_, host, _) in &native_views {
