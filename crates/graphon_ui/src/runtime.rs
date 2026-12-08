@@ -684,6 +684,31 @@ impl UiRuntime {
         self.laid.as_ref()?.rects.get(idx).map(|l| l.rect)
     }
 
+    /// Full virtual scroll extent, independent of materialized children.
+    /// Clamps scroll after collection shrink/viewport resize.
+    pub(crate) fn set_virtual_collection_extent(
+        &mut self, host: &str, content: [f32; 2],
+    ) -> Option<[f32; 2]> {
+        let index = self.doc.find(host)?;
+        let rect = self.layout_rect(index)?;
+        let scroll = self.doc.elements[index].components.iter_mut().find_map(|component| {
+            match component {
+                Component::ScrollView(scroll) => Some(scroll),
+                _ => None,
+            }
+        })?;
+        let limit_x = (content[0] - rect.w).max(0.0);
+        let limit_y = (content[1] - rect.h).max(0.0);
+        let changed = scroll.virtual_content != content
+            || scroll.scroll_x > limit_x || scroll.scroll_y > limit_y;
+        scroll.virtual_content = content;
+        scroll.scroll_x = scroll.scroll_x.clamp(0.0, limit_x);
+        scroll.scroll_y = scroll.scroll_y.clamp(0.0, limit_y);
+        let offset = [scroll.scroll_x, scroll.scroll_y];
+        if changed { self.invalidate(); }
+        Some(offset)
+    }
+
     /// Верхний видимый элемент под точкой (любой, не только Button) —
     /// выделение в дизайнере. z = порядок в векторе (поздние выше).
     pub fn element_at(&mut self, p: [f32; 2]) -> Option<usize> {
@@ -2544,6 +2569,12 @@ impl UiRuntime {
             sv.scroll_y = (sv.scroll_y - dy * sv.wheel_step).clamp(0.0, max_y);
             self.laid = None;
             self.dirty = true;
+            // Keep the materialized range in step with the wheel.
+            if self.item_presenters.iter().any(|presenter|
+                presenter.is_native_view() && self.doc.find(presenter.host_name()) == Some(i)
+            ) {
+                let _ = self.sync_item_templates();
+            }
             return true;
         }
         // ScrollBar: шаг wheel_step доли 0..1 по своей оси.
