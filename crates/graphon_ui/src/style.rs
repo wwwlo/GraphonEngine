@@ -24,6 +24,8 @@ pub struct UiStyleBinding {
     pub size_variants: BTreeMap<String, String>,
     /// Disabled widgets are excluded from hit testing, focus, editing and wheel input.
     pub disabled: bool,
+    /// Persistent selected visual state, independent of hover and focus.
+    pub selected: bool,
     /// Resolved paint-only state rules. Transient: never serialized into .gui.
     #[serde(skip)]
     pub resolved_states: BTreeMap<String, BTreeMap<String, UiValue>>,
@@ -401,6 +403,101 @@ fn apply_property(
         return Ok(());
     }
     Err(format!("element has no component {kind}"))
+}
+
+
+/// True for a component explicitly disabled by authored (or runtime) style metadata.
+pub fn ui_element_disabled(element: &crate::model::UiElement) -> bool {
+    element.components.iter().any(|component| matches!(
+        component, Component::Style(style) if style.disabled
+    ))
+}
+
+/// Apply pre-validated, pre-resolved visual state colors to the *frame clone*
+/// of an element, not to the underlying runtime document. No YAML processing,
+/// token lookup or allocation is required on the frame path.
+pub fn apply_ui_visual_state(element: &mut crate::model::UiElement, state: &str) {
+    let Some(i) = element.components.iter()
+        .position(|c| matches!(c, Component::Style(_))) else { return };
+    let (left, rest) = element.components.split_at_mut(i);
+    let Some((Component::Style(style), right)) = rest.split_first_mut() else { return };
+    let Some(properties) = style.resolved_states.get(state) else { return };
+    for (path, value) in properties {
+        let UiValue::Color(color) = value else { continue };
+        let Some((kind, source_field)) = path.split_once('.') else { continue };
+        // A state rule that sets the usual "normal" fill acts on the active
+        // visual slot in legacy components without breaking old hover palettes.
+        let field = if source_field == "normal" {
+            match state {
+                "hover" | "focused" => "hover",
+                "pressed" if kind == "button" => "pressed",
+                "pressed" => "hover",
+                "selected" if kind == "tabs" => "active_color",
+                "selected" if kind == "dropdown" => "active",
+                _ => "normal",
+            }
+        } else {
+            source_field
+        };
+        for component in left.iter_mut().chain(right.iter_mut()) {
+            apply_state_color(component, kind, field, *color);
+        }
+    }
+}
+
+fn apply_state_color(component: &mut Component, kind: &str, field: &str, value: [f32; 4]) {
+    match (kind, component) {
+        ("panel", Component::Panel(c)) => if field == "color" { c.color = value; },
+        ("glass_panel", Component::GlassPanel(c)) => if field == "tint" { c.tint = value; },
+        ("text", Component::Text(c)) => match field {
+            "color" => c.color = value, "glow" => c.glow = value, _ => {}
+        },
+        ("button", Component::Button(c)) => match field {
+            "normal" => c.normal = value, "hover" => c.hover = value,
+            "pressed" => c.pressed = value, "text_color" => c.text_color = value,
+            _ => {}
+        },
+        ("checkbox", Component::CheckBox(c)) => match field {
+            "normal" => c.normal = value, "hover" => c.hover = value,
+            "check" => c.check = value, "text_color" => c.text_color = value, _ => {}
+        },
+        ("radio_button", Component::RadioButton(c)) => match field {
+            "normal" => c.normal = value, "hover" => c.hover = value,
+            "check" => c.check = value, "text_color" => c.text_color = value, _ => {}
+        },
+        ("slider", Component::Slider(c)) => match field {
+            "fill" => c.fill = value, "back" => c.back = value,
+            "handle" => c.handle = value, _ => {}
+        },
+        ("scroll_bar", Component::ScrollBar(c)) => match field {
+            "track" => c.track = value, "handle" => c.handle = value, _ => {}
+        },
+        ("scroll_view", Component::ScrollView(c)) => match field {
+            "bar_track" => c.bar_track = value,
+            "bar_handle" => c.bar_handle = value, _ => {}
+        },
+        ("progress_bar", Component::ProgressBar(c)) => match field {
+            "fill" => c.fill = value, "back" => c.back = value, _ => {}
+        },
+        ("tabs", Component::Tabs(c)) => match field {
+            "normal" => c.normal = value, "hover" => c.hover = value,
+            "active_color" => c.active_color = value,
+            "text_color" => c.text_color = value, _ => {}
+        },
+        ("text_input", Component::TextInput(c)) => match field {
+            "normal" => c.normal = value, "hover" => c.hover = value,
+            "active" => c.active = value, "text_color" => c.text_color = value,
+            "placeholder_color" => c.placeholder_color = value,
+            "caret_color" => c.caret_color = value, _ => {}
+        },
+        ("dropdown", Component::Dropdown(c)) => match field {
+            "normal" => c.normal = value, "hover" => c.hover = value,
+            "active" => c.active = value, "text_color" => c.text_color = value, _ => {}
+        },
+        ("image", Component::Image(c)) => if field == "color" { c.color = value; },
+        ("nine_slice", Component::NineSlice(c)) => if field == "color" { c.color = value; },
+        _ => {}
+    }
 }
 
 #[cfg(test)]
