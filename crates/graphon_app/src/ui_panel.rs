@@ -2559,6 +2559,8 @@ fn track_candidates(rt: &graphon_ui::UiRuntime, elem: &str) -> Vec<(&'static str
             ),
             graphon_ui::Component::RichText(_) => ("rich_text", &[("size", "Кегль RichText")]),
             graphon_ui::Component::Canvas(_)
+            | graphon_ui::Component::ListView(_)
+            | graphon_ui::Component::GridView(_)
             | graphon_ui::Component::LayoutBox(_)
             | graphon_ui::Component::ClipRect(_)
             | graphon_ui::Component::Fragment(_)
