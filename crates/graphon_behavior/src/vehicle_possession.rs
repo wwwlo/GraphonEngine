@@ -206,6 +206,7 @@ mod tests {
     struct Mock {
         player: u64,
         car: u64,
+        other_car: Option<u64>,
         obstacle_right: bool,
         blocked: bool,
     }
@@ -214,11 +215,20 @@ mod tests {
         fn post_event(&mut self, _event: BgEvent) {}
         fn entity_position(&self, id: u64) -> Option<Vec3> {
             if id == self.player { Some(Vec3::new(0.0, 0.0, 0.0)) }
-            else if id == self.car { Some(Vec3::ZERO) }
+            else if id == self.car { Some(Vec3::new(1.0, 0.0, 0.0)) }
+            else if self.other_car == Some(id) { Some(Vec3::new(0.4, 0.0, 0.0)) }
             else { None }
         }
         fn find_by_tag(&self, tag: &str, _: bool) -> Vec<u64> {
-            match tag { "player" => vec![self.player], "vehicle" => vec![self.car], _ => vec![] }
+            match tag {
+                "player" => vec![self.player],
+                "vehicle" => {
+                    let mut cars = vec![self.car];
+                    if let Some(other) = self.other_car { cars.push(other); }
+                    cars
+                }
+                _ => vec![],
+            }
         }
         fn set_enabled(&mut self, _: u64, _: bool) {}
         fn translate(&mut self, _: u64, _: Vec3) {}
@@ -249,8 +259,20 @@ mod tests {
     }
 
     #[test]
+    fn nearest_vehicle_wins_the_same_interact_press() {
+        let host = Mock {
+            player: 10, car: 40, other_car: Some(41), obstacle_right: false,
+            blocked: false,
+        };
+        assert_eq!(nearest_car(&host, 10, "vehicle", 3.5), Some(41));
+        assert_eq!(nearest_car(&host, 10, "vehicle", 0.2), None);
+    }
+
+    #[test]
     fn prefers_second_exit_when_first_capsule_is_obstructed() {
-        let mut host = Mock { player: 10, car: 40, obstacle_right: true, blocked: false };
+        let mut host = Mock {
+            player: 10, car: 40, other_car: None, obstacle_right: true, blocked: false,
+        };
         let exit = safe_exit(&mut host, 40, 10, 2.6, 3.5, 0.35, 0.7).unwrap();
         assert!(exit.x < -2.0);
         host.blocked = true;

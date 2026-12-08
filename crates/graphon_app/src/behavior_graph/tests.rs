@@ -2890,7 +2890,7 @@ fn vehicle_character_test_scene_loads_and_compiles() {
     assert!((manager.state().axis("vehicle_brake") - 0.45).abs() < 1e-4);
     assert!((manager.state().axis("vehicle_steer") + 0.65).abs() < 1e-4);
     manager.set_key(winit::keyboard::KeyCode::KeyD, true);
-    assert_eq!(manager.state().axis("vehicle_steer"), 0.35);
+    assert!((manager.state().axis("vehicle_steer") - 0.35).abs() < 1e-4);
     manager.set_key(winit::keyboard::KeyCode::KeyD, false);
     for path in ["vehicle_possession.geb", "vehicle_chase_camera.geb"] {
         let source = std::fs::read_to_string(assets.join("behaviors").join(path)).unwrap();

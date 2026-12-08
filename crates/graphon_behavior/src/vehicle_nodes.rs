@@ -1135,18 +1135,25 @@ impl BgNodeDef for VehicleControllerStep {
         let deadzone = node.param_f32("input.deadzone", 0.08);
         let response = node.param_f32("input.response_curve", 1.3);
         let smoothing = node.param_f32("input.smoothing", 12.0);
-        let wanted = if controls_enabled {
+        let wanted = if !controls_enabled {
+            VehicleInput::default()
+        } else if use_actions {
             VehicleInput {
                 throttle: shape_vehicle_axis(throttle, deadzone, response, true),
                 brake: shape_vehicle_axis(brake, deadzone, response, false),
                 steer: shape_vehicle_axis(steer, deadzone, response, true),
             }
         } else {
-            VehicleInput::default()
+            // Legacy .geb input ports keep their previous exact semantics.
+            VehicleInput { throttle, brake, steer }.sanitized()
         };
-        let wanted_handbrake = if controls_enabled {
+        let wanted_handbrake = if !controls_enabled {
+            0.0
+        } else if use_actions {
             shape_vehicle_axis(handbrake, deadzone, response, false)
-        } else { 0.0 };
+        } else {
+            handbrake.clamp(0.0, 1.0)
+        };
         let controller = controller_from_node(node);
         let visual_entities: [u64; 4] =
             std::array::from_fn(|i| cx.eval_in_entity(8 + i as u32));
