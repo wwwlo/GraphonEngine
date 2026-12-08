@@ -608,6 +608,7 @@ impl EditorUi {
             colliders_overlay_ui(ctx, world, session);
             // Навмеш — в Edit; живые пути/цели/диагностика ИИ — также в Play.
             crate::editor::navmesh_overlay::navmesh_overlay_ui(ctx, world, session);
+            crate::editor::spline_overlay::spline_overlay_ui(ctx, world, session);
             crate::editor::ai_debug_overlay::ai_debug_overlay_ui(ctx, world, session);
             crate::editor::behavior_debug_overlay::behavior_debug_overlay_ui(ctx, world);
             crate::editor::vehicle_debug_overlay::vehicle_debug_overlay_ui(
@@ -899,6 +900,9 @@ impl EditorUi {
             // ховера ручка коллайдера побеждает (специфичнее оси переноса).
             if matches!(gizmo_node, Some(GizmoNode::Object(_)) if !camera_grabbed) {
                 collider_interact_ui(ctx, world, session);
+            }
+            if !camera_grabbed {
+                crate::editor::spline_overlay::spline_interact_ui(ctx, world, session);
             }
             // ── Плавающие окна (этап 29): открытые и НЕ прикреплённые.
             // Рисуются после всех Areas: окно egui — это Area, в док-блоке
