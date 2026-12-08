@@ -53,5 +53,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p graphon_app --lib cleared_morph_preview_restores_actor_weights
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Multi-chain IK and grounded foot placement
+        run: |
+          cargo test --locked -p graphon_render --lib multi_chain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_render --lib foot_placement
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Partial Ragdoll / recovery / root movement
+        run: |
+          cargo test --locked -p graphon_app --lib partial_ragdoll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib per_joint_blending
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib recovery_envelope
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib blend_in_progresses
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Debug build
         run: cargo build --locked
