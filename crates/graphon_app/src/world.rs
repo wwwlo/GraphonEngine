@@ -519,6 +519,25 @@ pub struct ScatterHost {
     pub layers: Vec<crate::scene::GesScatterLayer>,
 }
 
+/// Примитив отладки, отправленный публичным Behavior API.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BehaviorDebugPrimitiveKind {
+    Ray,
+    Force,
+    Contact,
+}
+
+/// Мировой отладочный отрезок. Рендер/editor overlay может потреблять
+/// этот список без знания о конкретном Behavior-графе.
+#[derive(Clone, Copy, Debug)]
+pub struct BehaviorDebugPrimitive {
+    pub kind: BehaviorDebugPrimitiveKind,
+    pub start: Vec3,
+    pub end: Vec3,
+    pub color: Vec3,
+    pub expires_at: f32,
+}
+
 /// Объект мира: именованная обёртка инстанса. Имя — для панелей и логов,
 /// стабильный `id` (этап 14a) — для иерархии (parent), хозяев эмиттеров
 /// (attach) и сохранения в файл: переживает save/load и переименования.
@@ -1476,6 +1495,8 @@ pub struct World {
     pub behavior_serial_jobs: usize,
     pub behavior_parallel_wall_ms: f32,
     pub behavior_serial_wall_ms: f32,
+    /// Временные world-space debug-примитивы из Behavior API.
+    pub(crate) behavior_debug_draw: Vec<BehaviorDebugPrimitive>,
     /// grounded последнего шага персонажа (bg_move_character пишет,
     /// character_grounded отвечает IsGrounded-нода behavior-графа).
     pub(crate) bg_grounded: std::collections::HashMap<u64, bool>,
