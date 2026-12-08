@@ -650,12 +650,12 @@ impl FrameResources {
                 &self.material_sampler,
                 &self.shadow_time_buffer,
                 &self.blue_noise_view,
+                SHADOW_LIST_CAP,
                 cascade,
             )
         });
         self.planar_shadow_vp_groups = groups;
     }
-
 
     /// Grow instance-dependent GPU resources geometrically. 16K is only the
     /// initial reservation; the actual ceiling follows the device limits.
@@ -716,37 +716,70 @@ impl FrameResources {
         });
 
         self.geometry_group = Self::build_geometry_group(
-            device, &self.bgl_geometry, &self.instances_buffer, &self.cull_buffer,
-            &self.skin_palette_buffer, &self.prev_skin_palette_buffer,
+            device,
+            &self.bgl_geometry,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.skin_palette_buffer,
+            &self.prev_skin_palette_buffer,
         );
         self.rebuild_geometry_sg_group(device);
         self.cull_group = Self::build_cull_group(
-            device, &self.bgl_cull_compute, &self.instances_buffer, &self.cull_buffer,
-            &self.occl_params_buffer, &self.rt.occlusion_hiz.view,
-            &self.occl_counters, &self.occl_stats_buffer, &self.occl_flags,
+            device,
+            &self.bgl_cull_compute,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.occl_params_buffer,
+            &self.rt.occlusion_hiz.view,
+            &self.occl_counters,
+            &self.occl_stats_buffer,
+            &self.occl_flags,
         );
         self.shadow_cull_group = Self::build_shadow_cull_group(
-            device, &self.bgl_shadow_cull, &self.instances_buffer,
-            &self.shadow_cull_buffer, &self.shadow_volume_vps,
+            device,
+            &self.bgl_shadow_cull,
+            &self.instances_buffer,
+            &self.shadow_cull_buffer,
+            &self.shadow_volume_vps,
         );
         self.planar_glass_group = Self::build_planar_glass_group(
-            device, &self.bgl_glass, &self.instances_buffer, &self.cull_buffer,
-            &self.planar_scene_view, &self.planar_reflect_depth,
-            &self.linear_sampler, &self.planar_zero_params_buffer, &self.planar_white_view,
+            device,
+            &self.bgl_glass,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.planar_scene_view,
+            &self.planar_reflect_depth,
+            &self.linear_sampler,
+            &self.planar_zero_params_buffer,
+            &self.planar_white_view,
         );
         self.rebuild_rt_groups(device);
         self.glass_sg_group = Self::build_glass_sg_group(
-            device, &self.bgl_glass_sg, &self.gi_proxy_buffer,
-            &self.sg_preset_samplers, &self.instances_buffer, &self.cull_buffer,
-            &self.rt, &self.linear_sampler, &self.graph_params_buffer,
-            &self.planar_params_buffer, &self.planar_reflect_view,
+            device,
+            &self.bgl_glass_sg,
+            &self.gi_proxy_buffer,
+            &self.sg_preset_samplers,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.rt,
+            &self.linear_sampler,
+            &self.graph_params_buffer,
+            &self.planar_params_buffer,
+            &self.planar_reflect_view,
         );
-        self.contact_shadows.ensure_excluded_capacity(device, capacity);
+        self.contact_shadows
+            .ensure_excluded_capacity(device, capacity);
         true
     }
 
     pub fn ensure_cull_capacity(&mut self, device: &Device, mesh_count: u64) {
-        self.ensure_shadow_cull_capacity(device, mesh_count, self.shadow_cull_slot_capacity);
+        self.ensure_shadow_cull_capacity(
+            device,
+            mesh_count,
+            self.shadow_cull_slot_capacity,
+            self.shadow_cull_list_capacity,
+            self.shadow_cull_binding_words,
+        );
         self.ensure_tess_capacity(device, mesh_count);
         if mesh_count <= self.cull_capacity {
             return;
@@ -835,6 +868,7 @@ impl FrameResources {
                     &self.material_sampler,
                     &self.shadow_time_buffer,
                     &self.blue_noise_view,
+                    self.shadow_cull_binding_words,
                     i,
                 )
             })
@@ -894,41 +928,63 @@ impl FrameResources {
         self.shadow_sg_vp_groups = groups;
     }
 
-    /// Гарантирует вместимость shadow_cull-буфера (38c): библиотека мешей и
-    /// число секций растут независимо. Пересоздаёт буфер вместе с группой
-    /// compute-куллера и группами shadow_vp. Содержимое перезаписывается кадром.
+    /// Grow the shadow argument/compacted-list arena as the caster population
+    /// grows. Per-slot population is bounded by the current frame's eligible
+    /// casters, not a hardcoded 128-instance window.
     pub fn ensure_shadow_cull_capacity(
         &mut self,
         device: &Device,
         mesh_count: u64,
         slot_count: u64,
+        list_words: u64,
+        max_binding_words: u64,
     ) {
-        if mesh_count <= self.shadow_cull_capacity && slot_count <= self.shadow_cull_slot_capacity {
+        if mesh_count <= self.shadow_cull_capacity
+            && slot_count <= self.shadow_cull_slot_capacity
+            && list_words <= self.shadow_cull_list_capacity
+            && max_binding_words <= self.shadow_cull_binding_words
+        {
             return;
         }
-        // Округления не дают пересоздавать буфер на каждый новый меш/секцию.
-        let mesh_capacity = if mesh_count > self.shadow_cull_capacity {
-            (mesh_count + 7) & !7
-        } else {
-            self.shadow_cull_capacity
-        };
-        let slot_capacity = if slot_count > self.shadow_cull_slot_capacity {
-            (slot_count + 127) & !127
-        } else {
-            self.shadow_cull_slot_capacity
-        };
-        log::info!(
-            "shadow_cull-буфер: меши {} → {}, слоты {} → {}",
-            self.shadow_cull_capacity,
-            mesh_capacity,
-            self.shadow_cull_slot_capacity,
-            slot_capacity
+        let mesh_capacity = self.shadow_cull_capacity.max((mesh_count + 7) & !7);
+        let slot_capacity = self
+            .shadow_cull_slot_capacity
+            .max((slot_count + 127) & !127);
+        let list_capacity = self
+            .shadow_cull_list_capacity
+            .max(list_words.next_power_of_two());
+        let binding_words = self
+            .shadow_cull_binding_words
+            .max(max_binding_words.next_power_of_two());
+        let bytes =
+            shadow_cull_buffer_size(mesh_capacity, slot_capacity, list_capacity, binding_words);
+        let limits = device.limits();
+        assert!(
+            bytes <= limits.max_buffer_size
+                && bytes <= u64::from(limits.max_storage_buffer_binding_size)
+                && bytes <= u64::from(u32::MAX),
+            "shadow caster buffer requires {bytes} bytes, beyond GPU storage/dynamic-offset limits"
         );
+        assert!(
+            binding_words * 4 <= u64::from(limits.max_storage_buffer_binding_size),
+            "shadow caster slot binding requires {} bytes, beyond the GPU limit",
+            binding_words * 4
+        );
+        log::info!(
+            "shadow caster pool: meshes {} -> {}, slots {} -> {}, list words/volume {} -> {}, binding {} -> {}",
+            self.shadow_cull_capacity, mesh_capacity,
+            self.shadow_cull_slot_capacity, slot_capacity,
+            self.shadow_cull_list_capacity, list_capacity,
+            self.shadow_cull_binding_words, binding_words,
+        );
+        let mesh_grew = mesh_capacity > self.shadow_cull_capacity;
         self.shadow_cull_capacity = mesh_capacity;
         self.shadow_cull_slot_capacity = slot_capacity;
+        self.shadow_cull_list_capacity = list_capacity;
+        self.shadow_cull_binding_words = binding_words;
         self.shadow_cull_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("shadow cull buffer"),
-            size: shadow_cull_buffer_size(mesh_capacity, slot_capacity),
+            size: bytes,
             usage: BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -955,17 +1011,20 @@ impl FrameResources {
                     &self.material_sampler,
                     &self.shadow_time_buffer,
                     &self.blue_noise_view,
+                    self.shadow_cull_binding_words,
                     i,
                 )
             })
             .collect();
-        // Грани точечных (38d): буфер слотов растёт синхронно, группы граней
-        // биндят оба буфера — пересборка.
-        self.point_face_ids = uniform_buffer(
-            device,
-            "point face ids",
-            POINT_FACE_TOTAL as u64 * mesh_capacity * UNIFORM_SLOT_BYTES,
-        );
+        // Mesh IDs are uniform slots, independent of list capacity: only
+        // grow this buffer when the mesh library itself grows.
+        if mesh_grew {
+            self.point_face_ids = uniform_buffer(
+                device,
+                "point face ids",
+                POINT_FACE_TOTAL as u64 * mesh_capacity * UNIFORM_SLOT_BYTES,
+            );
+        }
         self.point_face_vp_groups = (0..POINT_FACE_TOTAL)
             .map(|i| {
                 Self::build_shadow_vp_group(
@@ -979,6 +1038,7 @@ impl FrameResources {
                     &self.material_sampler,
                     &self.shadow_time_buffer,
                     &self.blue_noise_view,
+                    self.shadow_cull_binding_words,
                     i,
                 )
             })
@@ -5510,6 +5570,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                         &self.material_sampler,
                         &self.shadow_time_buffer,
                         &self.blue_noise_view,
+                        self.shadow_cull_binding_words,
                         i,
                     )
                 })
@@ -5527,6 +5588,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                         &self.material_sampler,
                         &self.shadow_time_buffer,
                         &self.blue_noise_view,
+                        self.shadow_cull_binding_words,
                         i,
                     )
                 })

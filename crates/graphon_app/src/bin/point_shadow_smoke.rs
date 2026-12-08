@@ -1005,6 +1005,77 @@ fn contact_async_smoke(
     println!("CONTACT ASYNC OK: physical RT queue, native TLAS={hardware}, mask parity, changing transforms and divisors");
 }
 
+/// Opt-in Vulkan smoke for large grass populations that used to overflow
+/// the fixed 128-element shadow caster list. The default point-shadow smoke
+/// remains unchanged; set GRAPHON_GRASS_SHADOW_STRESS=30000 explicitly.
+fn run_grass_shadow_stress(
+    world: &mut World,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    target_view: &wgpu::TextureView,
+    count: usize,
+) {
+    use graphon_app::scene::{GesGrassField, GesGrassPoint};
+
+    assert!(count > 0, "stress test requires a nonzero grass population");
+    let cols = 200usize;
+    let rows = count.div_ceil(cols);
+    let points = (0..count)
+        .map(|index| GesGrassPoint {
+            // A compact 5.6 x 4.2 m field is deliberately placed inside the
+            // nearby point light to exercise one heavily populated shadow slot.
+            pos: [
+                ((index % cols) as f32 - cols as f32 * 0.5) * 0.028,
+                0.0,
+                ((index / cols) as f32 - rows as f32 * 0.5) * 0.028,
+            ],
+            normal: [0.0, 1.0, 0.0],
+            scale: 0.25,
+            variant: 0,
+        })
+        .collect();
+    let host = world
+        .instances
+        .get_mut(1)
+        .expect("point-shadow scene cube host");
+    host.grass = Some(GesGrassField { points });
+    host.instance.cast_shadows = true;
+    world.shadows_enabled = true;
+    let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+    let blades = snapshot
+        .instances
+        .iter()
+        .filter(|inst| inst.mesh == MeshId::BLADE)
+        .count();
+    assert_eq!(blades, count, "all grass instances must survive extraction");
+    assert_eq!(snapshot.camera_visibility.len(), snapshot.instances.len());
+    println!(
+        "GRASS SHADOW STRESS: {blades} grass instances; {} total instances",
+        snapshot.instances.len(),
+    );
+    for frame in 0..3 {
+        let start = std::time::Instant::now();
+        let commands = renderer.render(
+            device,
+            queue,
+            &snapshot,
+            target_view,
+            (WIDTH, HEIGHT),
+            false,
+        );
+        queue.submit([commands]);
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("grass shadow GPU queue completion");
+        println!(
+            "GRASS SHADOW STRESS: frame {frame} CPU+GPU wall {:.3} ms",
+            start.elapsed().as_secs_f64() * 1_000.0
+        );
+    }
+    println!("GRASS SHADOW STRESS OK: {blades} grass casters submitted");
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
@@ -1103,6 +1174,19 @@ fn main() {
     let mut world = World::from_scene_in(&scene, &reg);
     world.sun.intensity = 0.0;
     world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
+
+    if let Ok(value) = std::env::var("GRAPHON_GRASS_SHADOW_STRESS") {
+        let count = value.parse::<usize>().expect("positive grass stress count");
+        run_grass_shadow_stress(
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &target_view,
+            count,
+        );
+        return;
+    }
 
     if std::env::var("GRAPHON_VGSF_FORWARD").as_deref() == Ok("1") {
         vgsf_forward::run(&mut world, &device, &queue, &target_view);

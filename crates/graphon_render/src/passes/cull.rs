@@ -48,6 +48,12 @@ impl Frustum {
         Self { planes }
     }
 
+    /// Unit-length frustum planes, shared by CPU cluster culling and the
+    /// normalized planes uploaded to the GPU shadow-cull shader.
+    pub fn planes(&self) -> [Vec4; 6] {
+        self.planes
+    }
+
     pub fn contains_sphere(&self, center: Vec3, radius: f32) -> bool {
         self.classify_sphere(center, radius) != SphereFrustumClass::Outside
     }
@@ -302,6 +308,18 @@ mod tests {
         assert!((0.0..1.0).contains(&r.z_center));
     }
 
+    #[test]
+    fn shadow_plane_export_is_normalized_even_for_projection_scale() {
+        let proj = cam_vp(65.0);
+        let frustum = Frustum::from_view_proj(proj);
+        for (index, plane) in frustum.planes().iter().enumerate() {
+            let length = plane.truncate().length();
+            assert!(
+                (length - 1.0).abs() < 1e-4,
+                "plane {index} must be normalized before uploading to GPU: {length}",
+            );
+        }
+    }
 
     #[test]
     fn sphere_frustum_classification_is_conservative_for_clusters() {

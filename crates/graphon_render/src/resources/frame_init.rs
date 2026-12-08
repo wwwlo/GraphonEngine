@@ -965,6 +965,7 @@ impl FrameResources {
                     &material_sampler,
                     &shadow_time_buffer,
                     &blue_noise_view,
+                    SHADOW_LIST_CAP,
                     cascade,
                 )
             });
@@ -1414,6 +1415,8 @@ impl FrameResources {
             cull_capacity: INITIAL_MESH_CAPACITY,
             shadow_cull_capacity: INITIAL_MESH_CAPACITY,
             shadow_cull_slot_capacity: INITIAL_SHADOW_SLOT_CAPACITY,
+            shadow_cull_list_capacity: INITIAL_SHADOW_LIST_WORDS,
+            shadow_cull_binding_words: SHADOW_LIST_CAP,
             shadow_slot_lod: Vec::new(),
             shadow_volume_vps,
             point_face_vp_buffer,
@@ -1429,6 +1432,8 @@ impl FrameResources {
             frame_cull_offsets: Vec::new(),
             frame_cull_counts: Vec::new(),
             frame_shadow_slots: Vec::new(),
+            frame_shadow_list_prefix: Vec::new(),
+            frame_shadow_draw_pairs: Vec::new(),
             frame_shadow_total: 0,
             surface_variants: Vec::new(),
             volume_runtime,
@@ -1445,6 +1450,7 @@ impl FrameResources {
             glass_graph_draws: Vec::new(),
             forward_graph_draws: Vec::new(),
             shadow_graph_draws: Vec::new(),
+            shadow_graph_volume_mask: Vec::new(),
             bgl_shadow_vp,
             bgl_shadow_sg_vp,
             bgl_shadow_sg_geom,
@@ -3001,14 +3007,22 @@ impl FrameResources {
         // 38d добавит грани точечных без переезда региона.
         let shadow_cull_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("shadow cull buffer"),
-            size: shadow_cull_buffer_size(INITIAL_MESH_CAPACITY, INITIAL_SHADOW_SLOT_CAPACITY),
+            size: shadow_cull_buffer_size(
+                INITIAL_MESH_CAPACITY,
+                INITIAL_SHADOW_SLOT_CAPACITY,
+                INITIAL_SHADOW_LIST_WORDS,
+                SHADOW_LIST_CAP,
+            ),
             usage: BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         // VP теневых объёмов: CPU пишет активные каскады (с 38d — грани)
         // каждый кадр, cs_shadow_cull тестирует сферы против их плоскостей.
-        let shadow_volume_vps =
-            uniform_buffer(device, "shadow volume vps", MAX_SHADOW_VOLUMES * 64);
+        let shadow_volume_vps = uniform_buffer(
+            device,
+            "shadow cull normalized planes",
+            SHADOW_CULL_PLANE_BUFFER_SIZE,
+        );
         let shadow_cull_group = Self::build_shadow_cull_group(
             device,
             &bgl_shadow_cull,
@@ -3045,6 +3059,7 @@ impl FrameResources {
                     &material_sampler,
                     &shadow_time_buffer,
                     blue_noise,
+                    SHADOW_LIST_CAP,
                     i,
                 )
             })
@@ -3077,6 +3092,7 @@ impl FrameResources {
                     &material_sampler,
                     &shadow_time_buffer,
                     blue_noise,
+                    SHADOW_LIST_CAP,
                     i,
                 )
             })

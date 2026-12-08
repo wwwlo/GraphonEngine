@@ -7,7 +7,7 @@
 use super::gbuffer_spec;
 use super::{
     DECAL_STORAGE_MIN_SIZE, FOG_VOLUMES_UNIFORM_SIZE, FRAME_UNIFORM_SIZE, INSTANCE_RECORD_SIZE,
-    LIGHTS_UNIFORM_SIZE, POST_PARAMS_SIZE, SHADOW_LIST_CAP, SHADOW_VP_SIZE, TESS_PARAMS_SIZE,
+    LIGHTS_UNIFORM_SIZE, POST_PARAMS_SIZE, SHADOW_VP_SIZE, TESS_PARAMS_SIZE,
 };
 use wgpu::{
     BindGroupLayoutEntry, BindingType, BufferBindingType, BufferSize, SamplerBindingType,
@@ -730,7 +730,7 @@ pub(super) fn bgl_shadow_vp_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Storage { read_only: true },
                 has_dynamic_offset: true,
-                min_binding_size: BufferSize::new(SHADOW_LIST_CAP * 4),
+                min_binding_size: BufferSize::new(4),
             },
             count: None,
         },
@@ -830,7 +830,7 @@ pub(super) fn bgl_shadow_sg_vp_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Storage { read_only: true },
                 has_dynamic_offset: true,
-                min_binding_size: BufferSize::new(SHADOW_LIST_CAP * 4),
+                min_binding_size: BufferSize::new(4),
             },
             count: None,
         },
@@ -959,7 +959,7 @@ pub(super) fn bgl_shadow_cull_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Uniform,
                 has_dynamic_offset: false,
-                min_binding_size: BufferSize::new(crate::resources::MAX_SHADOW_VOLUMES * 64),
+                min_binding_size: BufferSize::new(crate::resources::SHADOW_CULL_PLANE_BUFFER_SIZE),
             },
             count: None,
         },
