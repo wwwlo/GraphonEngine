@@ -138,6 +138,46 @@ pub fn segment_count(spline: &SceneSpline) -> usize {
     }
 }
 
+/// Описывающая сфера кривой в world space. Использует ту же плотность
+/// дискретизации, что arc-length, поэтому учитывает Bezier/Catmull изгибы,
+/// а не только контрольные точки.
+pub fn world_bounds(spline: &SceneSpline, world: Mat4) -> Option<(Vec3, f32)> {
+    let segments = segment_count(spline);
+    if segments == 0 {
+        return spline.points.first().map(|point| {
+            (world.transform_point3(Vec3::from_array(point.position)), 0.0)
+        });
+    }
+    let steps = spline.samples_per_segment.clamp(4, 256) as usize;
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for segment in 0..segments {
+        for j in 0..=steps {
+            let t = j as f32 / steps as f32;
+            let position = world.transform_point3(eval_local_segment(spline, segment, t).0);
+            if position.is_finite() {
+                min = min.min(position);
+                max = max.max(position);
+            }
+        }
+    }
+    if !min.is_finite() || !max.is_finite() {
+        return None;
+    }
+    let center = (min + max) * 0.5;
+    let mut radius = 0.0f32;
+    for segment in 0..segments {
+        for j in 0..=steps {
+            let t = j as f32 / steps as f32;
+            let position = world.transform_point3(eval_local_segment(spline, segment, t).0);
+            if position.is_finite() {
+                radius = radius.max(position.distance(center));
+            }
+        }
+    }
+    Some((center, radius))
+}
+
 /// Длина кривой в world units.
 pub fn world_length(spline: &SceneSpline, world: Mat4) -> f32 {
     ArcLengthTable::build(spline, world).total_length()
@@ -466,6 +506,22 @@ mod tests {
         };
         let s = sample_world_normalized(&spline, Mat4::IDENTITY, 0.5).unwrap();
         assert!(s.position.y > 1.4);
+    }
+
+    #[test]
+    fn world_bounds_include_curve_bulge() {
+        let mut a = point3(0.0, 0.0, 0.0);
+        a.out_handle = [0.0, 4.0, 0.0];
+        let mut b = point3(2.0, 0.0, 0.0);
+        b.in_handle = [0.0, 4.0, 0.0];
+        let spline = SceneSpline {
+            interpolation: SplineInterpolation::Bezier,
+            points: vec![a, b],
+            ..Default::default()
+        };
+        let (center, radius) = world_bounds(&spline, Mat4::IDENTITY).unwrap();
+        assert!(center.y > 1.0, "center={center:?}");
+        assert!(radius > 1.0);
     }
 
     #[test]
