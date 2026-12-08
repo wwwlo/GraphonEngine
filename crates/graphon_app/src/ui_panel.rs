@@ -4005,6 +4005,104 @@ fn fit_selection(panel: &mut PanelState) {
 
 /// Добавить элемент шаблона; родитель — единственное выделение (иначе корень).
 /// `pos` — центр в дизайн-координатах (drop палитры); None — [0,0] шаблона.
+/// Restrict automatic palette parenting to genuine UI containers.
+/// A selected Button/TextInput cannot silently become an invalid layout parent.
+fn is_ui_container(element: &graphon_ui::UiElement) -> bool {
+    element.components.iter().any(|component| matches!(component,
+        graphon_ui::Component::Canvas(_)
+        | graphon_ui::Component::Panel(_)
+        | graphon_ui::Component::GlassPanel(_)
+        | graphon_ui::Component::LayoutBox(_)
+        | graphon_ui::Component::ClipRect(_)
+        | graphon_ui::Component::ScrollView(_)
+        | graphon_ui::Component::Tabs(_)))
+}
+
+fn preferred_ui_parent(doc: &graphon_ui::UiDocument, requested: Option<&str>) -> Option<String> {
+    let mut current = requested.map(str::to_string);
+    for _ in 0..=doc.elements.len() {
+        let Some(name) = current else { break };
+        let Some(index) = doc.find(&name) else { break };
+        let element = &doc.elements[index];
+        if is_ui_container(element) { return Some(name); }
+        current = element.parent.clone();
+    }
+    doc.elements.iter().find(|element| element.components.iter()
+        .any(|c| matches!(c, graphon_ui::Component::Canvas(_))))
+        .map(|element| element.name.clone())
+}
+
+fn palette_drop_target(panel: &mut PanelState, pos: [f32; 2]) -> Option<String> {
+    let rt = panel.runtime.as_mut()?;
+    for index in (0..rt.doc().elements.len()).rev() {
+        let el = &rt.doc().elements[index];
+        if !el.visible || !is_ui_container(el) { continue; }
+        if rt.layout_rect(index).is_some_and(|rect|
+            pos[0] >= rect.x && pos[0] <= rect.x + rect.w
+            && pos[1] >= rect.y && pos[1] <= rect.y + rect.h) {
+            return Some(rt.doc().elements[index].name.clone());
+        }
+    }
+    None
+}
+
+fn snap_palette_pos(pos: [f32; 2], step: f32) -> [f32; 2] {
+    if step <= 0.0 { pos } else {
+        [(pos[0] / step).round() * step, (pos[1] / step).round() * step]
+    }
+}
+
+/// LayoutBox drop ordering follows the child's screen position, not creation
+/// time; the existing sibling reorder routine preserves subtrees.
+fn palette_layout_insert_index(
+    rt: &mut graphon_ui::UiRuntime, parent: &str, pos: [f32; 2],
+) -> Option<usize> {
+    let index = rt.doc().find(parent)?;
+    let kind = rt.doc().elements[index].components.iter().find_map(|component| {
+        if let graphon_ui::Component::LayoutBox(layout) = component {
+            Some(layout.kind)
+        } else { None }
+    })?;
+    if !matches!(kind, graphon_ui::LayoutKind::Vertical
+                        | graphon_ui::LayoutKind::Horizontal) {
+        return None;
+    }
+    let siblings: Vec<usize> = rt.doc().elements.iter().enumerate()
+        .filter(|(_, el)| el.parent.as_deref() == Some(parent))
+        .map(|(i, _)| i).collect();
+    let mut index = 0;
+    for sibling in siblings {
+        if let Some(rect) = rt.layout_rect(sibling) {
+            let before = match kind {
+                graphon_ui::LayoutKind::Vertical => pos[1] > rect.y + rect.h * 0.5,
+                _ => pos[0] > rect.x + rect.w * 0.5,
+            };
+            if before { index += 1; }
+        }
+    }
+    Some(index)
+}
+
+/// Parent-accurate palette insertion. Canvas and layout positions are in
+/// design pixels, while a child's Transform2D offsets are parent-local.
+fn drop_palette_item(
+    panel: &mut PanelState, payload: &PaletteDrag,
+    parent: Option<&str>, pos: [f32; 2],
+) {
+    let pos = snap_palette_pos(pos, panel.snap_step);
+    let insert = parent.and_then(|name| panel.runtime.as_mut()
+        .and_then(|rt| palette_layout_insert_index(rt, name, pos)));
+    add_palette_item(panel, parent, payload, Some(pos));
+    if let (Some(index), Some(name)) = (insert, panel.selected.first().cloned()) {
+        if let Some(rt) = panel.runtime.as_mut() {
+            if let Err(e) = rt.doc_mut().reorder_subtree(&name, index) {
+                log::warn!("UI palette insert order: {e}");
+            }
+            rt.invalidate();
+        }
+    }
+}
+
 fn add_element(
     panel: &mut PanelState,
     parent: Option<&str>,
@@ -4015,22 +4113,11 @@ fn add_element(
         return;
     }
     // Родитель: явный → единственное выделение → первый canvas.
-    let parent = parent
-        .map(str::to_string)
-        .or_else(|| panel.single_sel())
-        .or_else(|| {
-            panel.runtime.as_ref().and_then(|rt| {
-                rt.doc()
-                    .elements
-                    .iter()
-                    .find(|e| {
-                        e.components
-                            .iter()
-                            .any(|c| matches!(c, graphon_ui::Component::Canvas(_)))
-                    })
-                    .map(|e| e.name.clone())
-            })
-        });
+    let requested = parent.map(str::to_string).or_else(|| panel.single_sel());
+    let parent = panel.runtime.as_ref().and_then(|rt|
+        preferred_ui_parent(rt.doc(), requested.as_deref()));
+    let parent_rect = parent.as_ref().and_then(|name| panel.runtime.as_mut()
+        .and_then(|rt| rt.doc().find(name).and_then(|i| rt.layout_rect(i))));
     let Some(rt) = panel.runtime.as_mut() else {
         return;
     };
@@ -4197,7 +4284,12 @@ fn add_element(
     if let Some([cx, cy]) = pos {
         let w = size[2] - size[0];
         let h = size[3] - size[1];
-        tr.offsets = [cx - w * 0.5, cy - h * 0.5, cx + w * 0.5, cy + h * 0.5];
+        let local_x = cx - parent_rect.map_or(0.0, |rect| rect.x);
+        let local_y = cy - parent_rect.map_or(0.0, |rect| rect.y);
+        tr.offsets = [
+            local_x - w * 0.5, local_y - h * 0.5,
+            local_x + w * 0.5, local_y + h * 0.5,
+        ];
     }
     rt.doc_mut().elements[idx].transform = tr;
     rt.doc_mut().elements[idx].components = comps;
