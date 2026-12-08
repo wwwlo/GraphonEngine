@@ -58,7 +58,7 @@ pub(crate) struct PendingStart {
 /// Аниматор инстанса: слои снизу вверх. Слой 0 — база (создаётся всегда,
 /// не удаляется). Один слой с весом 1 в режиме Overwrite = прежний плоский
 /// стек бит-в-бит.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct LayeredAnimator {
     pub(crate) layers: Vec<AnimLayer>,
     pub(crate) rest: Vec<LocalTransform>,
@@ -88,7 +88,7 @@ pub struct LayeredAnimator {
     /// Состояния модификаторов, параллельно `modifiers` (сглаживание —
     /// [`crate::pose_mod::PoseState`]). RefCell — evaluate остаётся `&self`
     /// (extract — чистый снапшот); аниматор живёт в мире на главном потоке.
-    pub(crate) mod_states: std::cell::RefCell<Vec<crate::pose_mod::PoseState>>,
+    pub(crate) mod_states: std::sync::Mutex<Vec<crate::pose_mod::PoseState>>,
     /// Шаг кадра из последнего `update` (модификаторам нужен dt в evaluate).
     pub(crate) last_dt: f32,
     /// Root motion (32c): двигает ли анимация сущность (тумблер инстанса;
@@ -110,10 +110,69 @@ pub struct LayeredAnimator {
     /// Слитые морф-веса последнего [`LayeredAnimator::evaluate`] (51d):
     /// Обернут в RefCell — evaluate остаётся `&self` (extract — чистый
     /// снапшот), как mod_states. Мир кладёт их в `Vec<f32>` инстанса.
-    pub(crate) morph_frame: std::cell::RefCell<Vec<f32>>,
+    pub(crate) morph_frame: std::sync::Mutex<Vec<f32>>,
     /// Кэш поз слоёв между evaluate (51e): по инерциализационным слоям —
     /// предыдущая поза (снимок «откуда» переключения). Растёт лениво.
-    pub(crate) pose_cache: std::cell::RefCell<Vec<PoseCache>>,
+    pub(crate) pose_cache: std::sync::Mutex<Vec<PoseCache>>,
+    /// Per-instance pose cache; only pose sampling is throttled, not playback.
+    lod_cache: std::sync::Mutex<AnimationLodCache>,
+}
+
+/// Visual update frequency for distant skinned characters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AnimationLod {
+    #[default]
+    Full,
+    Half,
+    Quarter,
+}
+
+impl AnimationLod {
+    fn interval(self) -> u64 {
+        match self {
+            Self::Full => 1,
+            Self::Half => 2,
+            Self::Quarter => 4,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct AnimationLodCache {
+    frame: u64,
+    pose: Vec<LocalTransform>,
+    skeleton_name: String,
+}
+
+// Duplicate/undo must get independent caches; sharing them would couple poses
+// of two different characters.
+impl Clone for LayeredAnimator {
+    fn clone(&self) -> Self {
+        Self {
+            layers: self.layers.clone(),
+            rest: self.rest.clone(),
+            pending: self.pending.clone(),
+            frame_events: self.frame_events.clone(),
+            frame_curves: self.frame_curves.clone(),
+            modifiers: self.modifiers.clone(),
+            rig_ik: self.rig_ik.clone(),
+            rig_multi_ik: self.rig_multi_ik.clone(),
+            foot_placement: self.foot_placement.clone(),
+            foot_targets: self.foot_targets.clone(),
+            rig_limits: self.rig_limits.clone(),
+            pose_preview: self.pose_preview,
+            mod_states: std::sync::Mutex::new(self.mod_states.lock().unwrap().clone()),
+            last_dt: self.last_dt,
+            root_motion: self.root_motion,
+            root_delta: self.root_delta,
+            root_yaw_delta: self.root_yaw_delta,
+            anim_params: self.anim_params,
+            auto_speed: self.auto_speed,
+            morph_frame: std::sync::Mutex::new(self.morph_frame.lock().unwrap().clone()),
+            pose_cache: std::sync::Mutex::new(self.pose_cache.lock().unwrap().clone()),
+            lod_cache: std::sync::Mutex::new(self.lod_cache.lock().unwrap().clone()),
+        }
+    }
 }
 
 impl LayeredAnimator {
@@ -139,15 +198,16 @@ impl LayeredAnimator {
             foot_targets: Vec::new(),
             rig_limits: Vec::new(),
             pose_preview: None,
-            mod_states: std::cell::RefCell::new(Vec::new()),
+            mod_states: std::sync::Mutex::new(Vec::new()),
             last_dt: 0.0,
             root_motion: true,
             root_delta: Vec3::ZERO,
             root_yaw_delta: 0.0,
             anim_params: [0.0; 2],
             auto_speed: 0.0,
-            morph_frame: std::cell::RefCell::new(Vec::new()),
-            pose_cache: std::cell::RefCell::new(Vec::new()),
+            morph_frame: std::sync::Mutex::new(Vec::new()),
+            pose_cache: std::sync::Mutex::new(Vec::new()),
+            lod_cache: std::sync::Mutex::new(AnimationLodCache::default()),
         }
     }
 
@@ -155,7 +215,7 @@ impl LayeredAnimator {
     /// чистые состояния сглаживания.
     pub fn set_modifiers(&mut self, mods: Vec<crate::pose_mod::PoseModifier>) {
         self.mod_states =
-            std::cell::RefCell::new(vec![crate::pose_mod::PoseState::default(); mods.len()]);
+            std::sync::Mutex::new(vec![crate::pose_mod::PoseState::default(); mods.len()]);
         self.modifiers = mods;
     }
 
@@ -169,7 +229,7 @@ impl LayeredAnimator {
         entity_pos: impl Fn(u64) -> Option<Vec3>,
         floor_below: impl Fn(Vec3) -> Option<f32>,
     ) {
-        let mut states = self.mod_states.borrow_mut();
+        let mut states = self.mod_states.lock().unwrap();
         for (m, s) in self.modifiers.iter().zip(states.iter_mut()) {
             m.resolve_target(s, world_inv, &entity_pos, &floor_below);
         }
@@ -192,7 +252,7 @@ impl LayeredAnimator {
     /// нормированы в [0..1], длина соответствует морф-каналам играющих
     /// клипов. Меш репадит до числа морфов нулями.
     pub fn morph_frame(&self) -> Vec<f32> {
-        self.morph_frame.borrow().clone()
+        self.morph_frame.lock().unwrap().clone()
     }
 
     pub fn layers(&self) -> &[AnimLayer] {
@@ -289,7 +349,7 @@ impl LayeredAnimator {
         layer: usize,
         n: usize,
     ) -> Option<(Vec<LocalTransform>, Vec<JointVel>, Option<Vec<bool>>)> {
-        let caches = self.pose_cache.borrow();
+        let caches = self.pose_cache.lock().unwrap();
         let c = caches.get(layer)?;
         let prev = c.prev.as_ref()?;
         (prev.len() == n && c.vel.len() == n)
@@ -308,7 +368,7 @@ impl LayeredAnimator {
         n: usize,
         dt: f32,
     ) -> Vec<JointVel> {
-        let mut caches = self.pose_cache.borrow_mut();
+        let mut caches = self.pose_cache.lock().unwrap();
         if caches.len() <= layer {
             let missing = layer + 1 - caches.len();
             caches.extend((0..missing).map(|_| PoseCache::default()));
@@ -638,7 +698,7 @@ impl LayeredAnimator {
             .iter()
             .any(|m| matches!(m, crate::pose_mod::PoseModifier::FeetLock(_)))
         {
-            let mut states = self.mod_states.borrow_mut();
+            let mut states = self.mod_states.lock().unwrap();
             for (m, s) in self.modifiers.iter().zip(states.iter_mut()) {
                 if let crate::pose_mod::PoseModifier::FeetLock(fm) = m {
                     s.contact = self.feet_contact(fm, clips);
@@ -927,6 +987,38 @@ impl LayeredAnimator {
         merged
     }
 
+    /// Update the visual pose only every N extractions at distance. Character
+    /// timing, sync/events and root motion continue through `update()`.
+    /// The stable entity id staggers work across characters.
+    pub fn local_pose_lod(
+        &self,
+        clips: &[Clip],
+        spaces: &[BlendSpace],
+        skeleton: &Skeleton,
+        lod: AnimationLod,
+        entity_id: u64,
+    ) -> Vec<LocalTransform> {
+        let interval = lod.interval();
+        if interval == 1 {
+            return self.local_pose(clips, spaces, skeleton);
+        }
+        {
+            let mut cache = self.lod_cache.lock().unwrap();
+            cache.frame = cache.frame.wrapping_add(1);
+            if cache.pose.len() == skeleton.num_joints()
+                && cache.skeleton_name == skeleton.name
+                && (cache.frame.wrapping_add(entity_id) % interval) != 0
+            {
+                return cache.pose.clone();
+            }
+        }
+        let pose = self.local_pose(clips, spaces, skeleton);
+        let mut cache = self.lod_cache.lock().unwrap();
+        cache.pose.clone_from(&pose);
+        cache.skeleton_name.clone_from(&skeleton.name);
+        pose
+    }
+
     /// Слияние слоёв (очередь слоя → покрытие → вес/режим), морф-кадр
     /// (51d) и прибивка корня при root motion (32c/33b). Общая часть
     /// `evaluate` и `local_pose`.
@@ -939,11 +1031,9 @@ impl LayeredAnimator {
         let n = skeleton.num_joints();
         let mut merged = self.rest.clone();
         merged.resize(n, LocalTransform::default());
-        // Аддитивные смещения считаются от rest, дополненного до n.
-        let mut rest_n = self.rest.clone();
-        rest_n.resize(n, LocalTransform::default());
+        // Additive layers use the same animator rest pose as before.
         // Морф-кадр (51d) пересчитывается с нуля на каждый evaluate.
-        self.morph_frame.borrow_mut().clear();
+        self.morph_frame.lock().unwrap().clear();
 
         for (li, layer) in self.layers.iter().enumerate() {
             if layer.weight <= 1e-4 {
@@ -1002,7 +1092,7 @@ impl LayeredAnimator {
                         merged[j] = lerp_local(merged[j], pose[j], w);
                     }
                     LayerMode::Additive => {
-                        merged[j] = add_local(merged[j], rest_n[j], pose[j], w);
+                        merged[j] = add_local(merged[j], self.rest.get(j).copied().unwrap_or_default(), pose[j], w);
                     }
                 }
             }
@@ -1010,7 +1100,7 @@ impl LayeredAnimator {
             // (Overwrite — lerp к весам слоя, Additive — прибавка).
             let layer_morphs = layer.controller.morph_weights_frame(clips, spaces);
             if !layer_morphs.is_empty() {
-                let mut mw = self.morph_frame.borrow_mut();
+                let mut mw = self.morph_frame.lock().unwrap();
                 if mw.len() < layer_morphs.len() {
                     mw.resize(layer_morphs.len(), 0.0);
                 }
@@ -1024,7 +1114,7 @@ impl LayeredAnimator {
         }
         // Нормирование (51d): морф-веса пишутся в диапазоне [0, 1].
         {
-            let mut mw = self.morph_frame.borrow_mut();
+            let mut mw = self.morph_frame.lock().unwrap();
             for x in mw.iter_mut() {
                 *x = x.clamp(0.0, 1.0);
             }
@@ -1035,8 +1125,9 @@ impl LayeredAnimator {
         if n > 0
             && (self.root_motion_clip(clips).is_some() || self.root_motion_space(spaces).is_some())
         {
-            merged[0].t.x = rest_n[0].t.x;
-            merged[0].t.z = rest_n[0].t.z;
+            let root_rest = self.rest.first().copied().unwrap_or_default();
+            merged[0].t.x = root_rest.t.x;
+            merged[0].t.z = root_rest.t.z;
         }
         merged
     }
@@ -1046,7 +1137,7 @@ impl LayeredAnimator {
     pub(crate) fn apply_modifiers(&self, merged: &mut [LocalTransform], skeleton: &Skeleton) {
         if !self.modifiers.is_empty() {
             let dt = self.last_dt;
-            let mut states = self.mod_states.borrow_mut();
+            let mut states = self.mod_states.lock().unwrap();
             for (m, s) in self.modifiers.iter().zip(states.iter_mut()) {
                 m.apply(s, merged, skeleton, dt);
             }
