@@ -199,3 +199,88 @@ variants/sizes and Disabled, without having to edit every element.
 The Style Core/Component Variants implementation has not received a
 successful compile run in the current environment; validate the entire
 feature branch before merging to master.
+
+## Iteration D — Production Readiness
+
+### Runtime theme switching
+
+The engine builds an \`UiStyleSession\` from the expanded author document
+after Canvas merging and fragment expansion. The session compiles and caches
+each stylesheet, tracks the elements using it, and retains the original
+source. Runtime values never get baked into the saved \`.gui\`.
+
+\`\`\`rust
+// World API. Available in Play, and retained across Play/Stop snapshots.
+let update = world.set_ui_theme("dark")?;
+assert_eq!(world.ui_theme(), "dark");
+// Return to authored/default styles:
+world.set_ui_theme("")?;
+\`\`\`
+
+Per-element \`style.theme\` has priority over the runtime-wide theme. A sheet
+without the requested global theme gracefully retains its base tokens.
+Unknown theme requests return an error without changing the last good UI.
+The UI Editor's **interactive Preview** has a theme dropdown which calls
+\`UiRuntime::set_style_theme\` on its own transient state. This does not
+mutate the authoring runtime or its Undo history.
+
+### Hot reload and incremental invalidation
+
+\`UiStyleSession\` indexes every compiled stylesheet after nested fragments
+have been expanded. Saving a valid \`.gstyle\` updates only its consumers:
+
+- A change to a token resolves aliases and identifies only classes, variants,
+  size rules, state rules or overrides that reference changed token values.
+- Changed style fields are applied transactionally to affected elements. Live
+  widget values, text edits, animation/Behavior writes, focus and press state
+  remain unchanged.
+- Only typography, dimensions or layout-affecting field updates invalidate
+  layout. Paint-only changes mark the frame dirty but retain layout.
+- Changed texture/font references load additional image/font resources
+  without recreating the existing glyph atlas.
+- No per-frame stylesheet parsing or YAML processing is performed; no whole
+  world/UI rebuild is needed for an ordinary theme or style asset change.
+
+Invalid assets fail validation before publication. The last valid sheet and
+rendered state are retained; diagnostics identify the offending rule/path.
+Validation includes unused classes/variants, all named themes, token aliases,
+invalid properties, invalid numeric values and paint-only state rules. Only
+an explicit \`.gui\` structural change triggers the normal full UI rebuild.
+
+### Legacy migration
+
+Old \`.gui\` files remain supported unchanged, including in-place colors,
+existing UI Theme swatches and animation/Behavior paths. The Style Editor
+provides explicit migration actions under **Migration: ui_theme.yaml → .gstyle**.
+
+**Import** creates new typed \`legacy.*\` tokens from old RGBA swatches,
+idempotently, without overwriting existing tokens. **Bind matching colors**
+adds token overrides only to matching styleable fields; original literal
+values are preserved in each component as fallbacks. Migration leaves
+\`.gui\` at schema version 1. Save both documents after reviewing the diff,
+or Undo the migration to revert it. Invalid swatches are rejected and name
+collisions receive stable suffixes.
+
+### Production regression coverage
+
+\`\`\`powershell
+cargo test --locked -p graphon_ui --lib
+cargo check --locked -p graphon_app
+cargo test --locked -p graphon_app --lib ui_panel::
+cargo fmt --all -- --check
+\`\`\`
+
+Automated tests include typed aliases/cycles, semantic and size cascade,
+all authored state rules, disabled input/focus, computed style sources,
+backward-compatible YAML round trips, migration idempotence, runtime input
+preservation across theme switches, invalid hot-reload rollback, nested
+fragment style dependencies, and a 1,000-element dependency-filter test.
+
+The dedicated \`.github/workflows/ui-style-system.yml\` workflow executes
+the same suite on Windows when GitHub Actions runners are available.
+The 1,000-element test checks *work scaling* (only changed dependents are
+evaluated), not an absolute duration, so it remains deterministic across
+developer machines and CI instances.
+
+**Release gate:** do not merge without a successful full Rust formatter,
+core tests, editor integration tests and a local Play/Preview smoke test.
