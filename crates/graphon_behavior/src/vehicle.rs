@@ -2796,6 +2796,240 @@ mod tests {
     }
 
     #[test]
+    fn service_brake_bias_and_handbrake_axle_are_independent() {
+        let mut controller = VehicleController::default();
+        controller.drivetrain.engine_braking_nm = 0.0;
+        controller.brakes.front_bias = 0.75;
+        let mut host = MockHost::new();
+        host.body.linear_velocity = Vec3::NEG_Z * 6.0;
+        let dt = 1.0 / 60.0;
+        let input = VehicleInput { throttle: 0.0, brake: 1.0, steer: 0.0 };
+        let braking = controller.fixed_pre_step(
+            &mut host, 1, input, dt,
+        ).unwrap();
+        assert!(braking.wheels[0].service_brake_torque
+            > braking.wheels[2].service_brake_torque * 2.9);
+        assert!(braking.wheels[0].service_brake_torque > 0.0);
+        assert_eq!(braking.wheels[0].handbrake_torque, 0.0);
+
+        let input = VehicleInput::default();
+        let mut dynamics = VehicleWheelDynamics::default();
+        let rear = controller.fixed_pre_step_with_controls(
+            &mut host, 1, input, 1.0, dt, &mut dynamics,
+        ).unwrap();
+        assert_eq!(rear.wheels[0].handbrake_torque, 0.0);
+        assert_eq!(rear.wheels[1].handbrake_torque, 0.0);
+        assert!(rear.wheels[2].handbrake_torque > 0.0);
+        assert_eq!(rear.wheels[2].handbrake_torque, rear.wheels[3].handbrake_torque);
+        assert_eq!(rear.wheels[0].service_brake_torque, 0.0);
+
+        controller.brakes.handbrake_axle = HandbrakeAxle::Front;
+        let front = controller.fixed_pre_step_with_controls(
+            &mut host, 1, input, 1.0, dt, &mut VehicleWheelDynamics::default(),
+        ).unwrap();
+        assert!(front.wheels[0].handbrake_torque > 0.0);
+        assert_eq!(front.wheels[2].handbrake_torque, 0.0);
+    }
+
+    #[test]
+    fn service_brake_stops_rotation_without_reversing_it() {
+        let mut controller = VehicleController::default();
+        controller.drivetrain.engine_braking_nm = 0.0;
+        controller.brakes.max_brake_force = 4000.0;
+        let dt = 1.0 / 30.0;
+        for speed in [6.0_f32, -6.0] {
+            let mut host = MockHost::new();
+            host.body.linear_velocity = Vec3::NEG_Z * speed;
+            let mut dynamics = VehicleWheelDynamics::default();
+            let input = VehicleInput { throttle: 0.0, brake: 1.0, steer: 0.0 };
+            let first = controller.fixed_pre_step_with_dynamics(
+                &mut host, 1, input, dt, &mut dynamics,
+            ).unwrap();
+            let wheel = first.wheels[0];
+            assert_eq!(wheel.angular_velocity, 0.0,
+                "service brakes must lock even at the opposite direction: {speed}");
+            assert!(wheel.brake_torque > 0.0);
+            let second = controller.fixed_pre_step_with_dynamics(
+                &mut host, 1, input, dt, &mut dynamics,
+            ).unwrap();
+            assert_eq!(second.wheels[0].angular_velocity, 0.0,
+                "brake torque must never reverse wheel spin");
+        }
+    }
+
+    #[test]
+    fn closed_throttle_engine_braking_requires_engaged_drivetrain() {
+        let mut controller = VehicleController::default();
+        controller.drivetrain.engine_braking_nm = 3.0;
+        controller.drivetrain.drive_layout = DriveLayout::Rwd;
+        let mut host = MockHost::new();
+        host.body.linear_velocity = Vec3::NEG_Z * 5.0;
+        let dt = 1.0 / 60.0;
+        let drive = controller.fixed_pre_step_with_dynamics(
+            &mut host, 1, VehicleInput::default(), dt,
+            &mut VehicleWheelDynamics::default(),
+        ).unwrap();
+        assert_eq!(drive.wheels[0].engine_brake_torque, 0.0);
+        assert!(drive.wheels[2].engine_brake_torque > 0.0);
+
+        let mut neutral_state = VehicleWheelDynamics {
+            selector: GearSelector::Neutral,
+            ..VehicleWheelDynamics::default()
+        };
+        let neutral = controller.fixed_pre_step_with_dynamics(
+            &mut host, 1, VehicleInput::default(), dt, &mut neutral_state,
+        ).unwrap();
+        assert_eq!(neutral.gear, TransmissionGear::Neutral);
+        assert!(neutral.wheels.iter().all(|w| w.engine_brake_torque == 0.0));
+    }
+
+    #[test]
+    fn abs_prevents_persistent_lock_and_can_be_completely_disabled() {
+        let mut controller = VehicleController::default();
+        controller.drivetrain.engine_braking_nm = 0.0;
+        let mut locked_host = MockHost::new();
+        locked_host.body.linear_velocity = Vec3::NEG_Z * 8.0;
+        let mut abs_host = MockHost::new();
+        abs_host.body.linear_velocity = Vec3::NEG_Z * 8.0;
+        let mut locked_state = VehicleWheelDynamics::default();
+        let mut abs_state = VehicleWheelDynamics::default();
+        let input = VehicleInput { throttle: 0.0, brake: 1.0, steer: 0.0 };
+        let dt = 1.0 / 60.0;
+        let mut locked = controller.fixed_pre_step_with_dynamics(
+            &mut locked_host, 1, input, dt, &mut locked_state,
+        ).unwrap();
+        controller.assist.abs_enabled = true;
+        let mut controlled = controller.fixed_pre_step_with_dynamics(
+            &mut abs_host, 1, input, dt, &mut abs_state,
+        ).unwrap();
+        for _ in 0..32 {
+            controller.assist.abs_enabled = false;
+            locked = controller.fixed_pre_step_with_dynamics(
+                &mut locked_host, 1, input, dt, &mut locked_state,
+            ).unwrap();
+            controller.assist.abs_enabled = true;
+            controlled = controller.fixed_pre_step_with_dynamics(
+                &mut abs_host, 1, input, dt, &mut abs_state,
+            ).unwrap();
+        }
+        assert_eq!(locked.wheels[0].angular_velocity, 0.0);
+        assert!(controlled.wheels[0].angular_velocity > 0.0);
+        assert!(controlled.wheels[0].abs_pressure < 1.0);
+        assert!(controlled.wheels[0].brake_torque < locked.wheels[0].brake_torque);
+        assert!(controlled.wheels[0].tire_fx <= 0.0);
+        assert_eq!(locked.wheels[0].abs_pressure, 1.0);
+        assert_eq!(locked_host.forbidden_centre_writes, 0);
+        assert_eq!(abs_host.forbidden_centre_writes, 0);
+    }
+
+    #[test]
+    fn traction_control_reduces_wheelspin_without_chassis_force_injection() {
+        let mut controller = VehicleController::default();
+        controller.drivetrain.engine_braking_nm = 0.0;
+        controller.assist.traction_control = 1.0;
+        let mut raw_host = MockHost::new();
+        let mut tcs_host = MockHost::new();
+        raw_host.surface_frictions = [0.04; WHEEL_COUNT];
+        tcs_host.surface_frictions = [0.04; WHEEL_COUNT];
+        let mut raw_dynamics = VehicleWheelDynamics::default();
+        let mut tcs_dynamics = VehicleWheelDynamics::default();
+        let input = VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 };
+        let dt = 1.0 / 60.0;
+        let mut raw = controller.fixed_pre_step_with_dynamics(
+            &mut raw_host, 1, input, dt, &mut raw_dynamics,
+        ).unwrap();
+        controller.assist.tcs_enabled = true;
+        let mut controlled = controller.fixed_pre_step_with_dynamics(
+            &mut tcs_host, 1, input, dt, &mut tcs_dynamics,
+        ).unwrap();
+        for _ in 0..70 {
+            controller.assist.tcs_enabled = false;
+            raw = controller.fixed_pre_step_with_dynamics(
+                &mut raw_host, 1, input, dt, &mut raw_dynamics,
+            ).unwrap();
+            controller.assist.tcs_enabled = true;
+            controlled = controller.fixed_pre_step_with_dynamics(
+                &mut tcs_host, 1, input, dt, &mut tcs_dynamics,
+            ).unwrap();
+        }
+        assert!(controlled.wheels[0].tcs_cut > 0.10);
+        assert!(controlled.wheels[0].drive_torque < raw.wheels[0].drive_torque);
+        assert!(controlled.wheels[0].angular_velocity < raw.wheels[0].angular_velocity);
+        assert_eq!(raw.wheels[0].tcs_cut, 0.0);
+        assert_eq!(raw_host.forbidden_centre_writes, 0);
+        assert_eq!(tcs_host.forbidden_centre_writes, 0);
+    }
+
+    #[test]
+    fn esc_uses_individual_brake_to_oppose_oversteer_and_reduce_understeer() {
+        let mut controller = VehicleController::default();
+        controller.drivetrain.engine_braking_nm = 0.0;
+        controller.assist.esc_enabled = true;
+        controller.assist.stability_assist = 1.0;
+        controller.assist.esc_yaw_deadband = 0.0;
+        let mut host = MockHost::new();
+        host.body.linear_velocity = Vec3::NEG_Z * 8.0;
+        host.body.angular_velocity = Vec3::Y * -1.5;
+        let oversteer = controller.fixed_pre_step(
+            &mut host, 1, VehicleInput::default(), 1.0 / 60.0,
+        ).unwrap();
+        assert!(oversteer.wheels[0].esc_brake_torque > 0.0);
+        assert_eq!(oversteer.wheels[1].esc_brake_torque, 0.0);
+        assert_eq!(oversteer.wheels[2].esc_brake_torque, 0.0);
+        assert_eq!(oversteer.wheels[3].esc_brake_torque, 0.0);
+
+        host.body.angular_velocity = Vec3::ZERO;
+        let understeer = controller.fixed_pre_step(
+            &mut host, 1,
+            VehicleInput { throttle: 0.0, brake: 0.0, steer: 1.0 },
+            1.0 / 60.0,
+        ).unwrap();
+        assert!(understeer.wheels[3].esc_brake_torque > 0.0);
+        assert_eq!(understeer.wheels[0].esc_brake_torque, 0.0);
+        assert!(understeer.esc_brake_total > 0.0);
+        assert_eq!(host.forbidden_centre_writes, 0);
+
+        controller.assist.esc_enabled = false;
+        let disabled = controller.fixed_pre_step(
+            &mut host, 1,
+            VehicleInput { throttle: 0.0, brake: 0.0, steer: 1.0 },
+            1.0 / 60.0,
+        ).unwrap();
+        assert_eq!(disabled.esc_brake_total, 0.0);
+        assert!(disabled.wheels.iter().all(|w| w.esc_brake_torque == 0.0));
+    }
+
+    #[test]
+    fn disabled_assists_do_not_modify_the_physical_tire_forces() {
+        let mut controller = VehicleController::default();
+        controller.drivetrain.engine_braking_nm = 0.0;
+        assert!(!controller.assist.abs_enabled);
+        assert!(!controller.assist.tcs_enabled);
+        assert!(!controller.assist.esc_enabled);
+        let mut host_a = MockHost::new();
+        let mut host_b = MockHost::new();
+        host_a.body.linear_velocity = Vec3::NEG_Z * 5.0;
+        host_b.body.linear_velocity = Vec3::NEG_Z * 5.0;
+        let mut other = controller;
+        other.assist.traction_control = 0.0;
+        other.assist.stability_assist = 0.0;
+        let input = VehicleInput { throttle: 0.6, brake: 0.2, steer: 0.6 };
+        let a = controller.fixed_pre_step(
+            &mut host_a, 1, input, 1.0 / 60.0,
+        ).unwrap();
+        let b = other.fixed_pre_step(
+            &mut host_b, 1, input, 1.0 / 60.0,
+        ).unwrap();
+        for i in 0..WHEEL_COUNT {
+            assert_eq!(a.wheels[i].drive_torque, b.wheels[i].drive_torque);
+            assert_eq!(a.wheels[i].tire_fx, b.wheels[i].tire_fx);
+            assert_eq!(a.wheels[i].tire_fy, b.wheels[i].tire_fy);
+            assert_eq!(a.wheels[i].brake_torque, b.wheels[i].brake_torque);
+        }
+        assert_eq!(host_a.contact_forces, host_b.contact_forces);
+    }
+
+    #[test]
     fn airborne_vehicle_receives_no_control_force() {
         let mut host = MockHost::new();
         host.ground = false;
