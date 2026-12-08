@@ -440,6 +440,50 @@ pub(crate) fn empty_menu(
             session.add_reflection_probe(world, at_px);
             *chosen = true;
         }
+        if ui.button("Light Probe Volume").clicked() {
+            session.add_probe_volume(world);
+            *chosen = true;
+        }
+    });
+
+    ui.menu_button("VFX", |ui| {
+        if ui.button("Particle System").clicked() {
+            let win = session.browser.win_px;
+            session.spawn_particles_at(
+                world,
+                at_px,
+                (win.0.max(1.0) as u32, win.1.max(1.0) as u32),
+            );
+            *chosen = true;
+        }
+        if ui.button("Decal").clicked() {
+            session.add_decal(world, at_px);
+            *chosen = true;
+        }
+        if ui.button("Fog Volume").clicked() {
+            session.add_fog_volume(world, at_px);
+            *chosen = true;
+        }
+        if ui.button("Post Volume").clicked() {
+            session.add_post_volume(world, at_px);
+            *chosen = true;
+        }
+    });
+
+    ui.menu_button("Cinematics", |ui| {
+        if ui.button("Cinematic Camera").clicked() {
+            session.add_cinematic_camera(world, at_px);
+            *chosen = true;
+        }
+        if ui.button("Camera Target").clicked() {
+            session.add_camera_target(world, at_px);
+            *chosen = true;
+        }
+        ui.separator();
+        if ui.button("Открыть Sequence Editor").clicked() {
+            session.sequence_open = true;
+            *chosen = true;
+        }
     });
 }
 
