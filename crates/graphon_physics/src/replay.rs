@@ -1521,3 +1521,16 @@ pub fn write_replay(path: impl AsRef<Path>, ops: &[Op]) -> io::Result<()> {
 pub fn read_replay(path: impl AsRef<Path>) -> io::Result<Vec<Op>> {
     decode_replay(&std::fs::read(path.as_ref())?)
 }
+
+#[cfg(test)]
+mod vehicle_mass_replay_tests {
+    use super::*;
+
+    #[test]
+    fn mass_update_opcode_roundtrips_with_legacy_replay_format() {
+        let bytes = encode_replay(&[Op::SetBodyMass { id: 7, mass: 38.0 }]);
+        let ops = decode_replay(&bytes).unwrap();
+        assert_eq!(ops.len(), 1);
+        assert!(matches!(&ops[0], Op::SetBodyMass { id: 7, mass } if (*mass - 38.0).abs() < 1e-5));
+    }
+}
