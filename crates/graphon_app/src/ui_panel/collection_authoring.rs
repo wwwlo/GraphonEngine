@@ -352,7 +352,7 @@ fn template_canvas(
     let view = egui::Rect::from_min_size(origin, canvas.size() - egui::vec2(28.0, 32.0));
     let rects = element_rects(template, view);
     let mut chosen = None;
-    let mut movement = None;
+    let mut movement: Option<(String, egui::Vec2, bool)> = None;
     for (index, rect) in rects.iter().enumerate() {
         let element = &template.elements[index];
         if !element.visible { continue; }
@@ -366,6 +366,12 @@ fn template_canvas(
             if is_selected { 2.0 } else { 1.0 },
             if is_selected { ui.visuals().selection.stroke.color } else { egui::Color32::from_gray(125) },
         ), egui::StrokeKind::Inside);
+        if is_selected {
+            painter.rect_filled(
+                egui::Rect::from_center_size(rect.right_bottom(), egui::vec2(10.0, 10.0)),
+                1.0, ui.visuals().selection.stroke.color,
+            );
+        }
         let label = binding_label(template, element, sample.as_ref());
         painter.text(rect.left_top() + egui::vec2(4.0, 3.0),
             egui::Align2::LEFT_TOP, label, egui::FontId::proportional(11.0),
@@ -375,42 +381,58 @@ fn template_canvas(
     for (index, rect) in rects.iter().enumerate().rev() {
         let element = &template.elements[index];
         if !element.visible { continue; }
-        let response = ui.interact(*rect, ui.make_persistent_id(
+        let body = ui.interact(*rect, ui.make_persistent_id(
             ("guit_canvas_item", &state.path, &element.name)), egui::Sense::click_and_drag());
-        if response.clicked() {
-            chosen = Some(element.name.clone());
-        }
-        if response.drag_started() {
+        let handle = egui::Rect::from_center_size(rect.right_bottom(), egui::vec2(14.0, 14.0));
+        let resize = if state.selected == element.name {
+            Some(ui.interact(handle, ui.make_persistent_id(
+                ("guit_resize", &state.path, &element.name)), egui::Sense::click_and_drag()))
+        } else { None };
+        if body.clicked() { chosen = Some(element.name.clone()); }
+        let resizing = resize.as_ref().is_some_and(|response| response.dragged());
+        let drag_started = body.drag_started()
+            || resize.as_ref().is_some_and(|response| response.drag_started());
+        let drag_stopped = body.drag_stopped()
+            || resize.as_ref().is_some_and(|response| response.drag_stopped());
+        if drag_started {
             chosen = Some(element.name.clone());
             if state.drag_name.as_deref() != Some(&element.name) {
                 state.drag_name = Some(element.name.clone());
                 state.drag_baseline = state.template.clone();
             }
         }
-        if response.dragged() {
+        if body.dragged() || resizing {
             let delta = ui.input(|input| input.pointer.delta());
             if delta != egui::Vec2::ZERO {
-                movement = Some((element.name.clone(), delta));
+                movement = Some((element.name.clone(), delta, resizing));
             }
         }
-        if response.drag_stopped() {
+        if drag_stopped {
             state.drag_name = None;
             if let Some(baseline) = state.drag_baseline.take() {
-                if state.template.as_ref() != Some(&baseline) {
-                    state.undo.push(baseline);
-                    state.redo.clear();
-                }
+                state.record_edit(baseline);
             }
         }
-        if response.hovered() || response.dragged() { break; }
+        if body.hovered() || body.dragged() || resizing
+            || resize.as_ref().is_some_and(|response| response.hovered())
+        {
+            break;
+        }
     }
     if let Some(chosen) = chosen { state.selected = chosen; }
-    if let Some((name, delta)) = movement {
+    if let Some((name, delta, resize)) = movement {
         if let Some(element) = state.template.as_mut().and_then(|template|
             template.elements.iter_mut().find(|element| element.name == name))
         {
-            for i in [0, 2] { element.transform.offsets[i] += delta.x; }
-            for i in [1, 3] { element.transform.offsets[i] += delta.y; }
+            if resize {
+                element.transform.offsets[2] =
+                    (element.transform.offsets[2] + delta.x).max(element.transform.offsets[0] + 8.0);
+                element.transform.offsets[3] =
+                    (element.transform.offsets[3] + delta.y).max(element.transform.offsets[1] + 8.0);
+            } else {
+                for i in [0, 2] { element.transform.offsets[i] += delta.x; }
+                for i in [1, 3] { element.transform.offsets[i] += delta.y; }
+            }
         }
     }
 }
