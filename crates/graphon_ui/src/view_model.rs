@@ -285,7 +285,7 @@ impl UiViewModelInstance {
 
     /// None means the requested history has fallen outside the bounded journal.
     pub fn changes_since(&self, version: u64) -> Option<Vec<UiVmChange>> {
-        if version != 0 && self.journal.front().is_some_and(|c| version < c.version.saturating_sub(1)) {
+        if self.journal.front().is_some_and(|change| version < change.version.saturating_sub(1)) {
             return None;
         }
         Some(self.journal.iter().filter(|c| c.version > version).cloned().collect())
