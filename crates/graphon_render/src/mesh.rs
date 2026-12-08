@@ -10,6 +10,7 @@
 //! загружает GPU-буферы по мере появления.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use bevy_mikktspace::{generate_tangents, Geometry, TangentSpace};
@@ -248,7 +249,83 @@ pub struct MeshAsset {
     pub generation: u64,
 }
 
+/// GPU uploads are solely a function of vertex/index bytes, optional
+/// skinned joint/weight bytes and LODs. Material assignments, asset name,
+/// BVH, collision, morph deltas and animations do not change these buffers.
+///
+/// Keep the byte-exact comparison in addition to the hash: a collision must
+/// never cause two unrelated mesh assets to share GPU geometry.
+fn same_cpu_gpu_data(a: &CpuMesh, b: &CpuMesh) -> bool {
+    a.indices == b.indices
+        && a.vertices.len() == b.vertices.len()
+        && a.vertices.iter().zip(&b.vertices).all(|(a, b)| {
+            a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
+        })
+}
+
+fn hash_cpu_gpu_data(cpu: &CpuMesh, hasher: &mut impl Hasher) {
+    cpu.vertices.len().hash(hasher);
+    for vertex in &cpu.vertices {
+        for component in vertex {
+            component.to_bits().hash(hasher);
+        }
+    }
+    cpu.indices.hash(hasher);
+}
+
 impl MeshAsset {
+    /// Content key for GPU *vertex/index/edge/skin* buffers. Independent
+    /// MeshIds with byte-identical mesh data can share one GPU upload.
+    /// Skin/LOD build paths are distinct even when their LOD0 is identical.
+    pub(crate) fn gpu_geometry_fingerprint(&self) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        hash_cpu_gpu_data(&self.cpu, &mut hasher);
+        match &self.skin {
+            Some(skin) => {
+                1u8.hash(&mut hasher);
+                skin.joints.hash(&mut hasher);
+                skin.weights.len().hash(&mut hasher);
+                for weights in &skin.weights {
+                    for weight in weights {
+                        weight.to_bits().hash(&mut hasher);
+                    }
+                }
+            }
+            None => {
+                0u8.hash(&mut hasher);
+                self.lods.len().hash(&mut hasher);
+                for lod in &self.lods {
+                    hash_cpu_gpu_data(&lod.cpu, &mut hasher);
+                }
+            }
+        }
+        hasher.finish()
+    }
+
+    /// Exact guard against hash collisions; intentionally ignores metadata
+    /// that does not affect the buffers built by CpuMesh::build*.
+    pub(crate) fn same_gpu_geometry(&self, other: &Self) -> bool {
+        if !same_cpu_gpu_data(&self.cpu, &other.cpu) {
+            return false;
+        }
+        match (&self.skin, &other.skin) {
+            (Some(a), Some(b)) => {
+                a.joints == b.joints
+                    && a.weights.len() == b.weights.len()
+                    && a.weights.iter().zip(&b.weights).all(|(a, b)| {
+                        a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
+                    })
+            }
+            (None, None) => {
+                self.lods.len() == other.lods.len()
+                    && self.lods.iter().zip(&other.lods).all(|(a, b)| {
+                        same_cpu_gpu_data(&a.cpu, &b.cpu)
+                    })
+            }
+            _ => false,
+        }
+    }
+
     /// Число индексов — статическая часть indirect-аргументов.
     pub fn index_count(&self) -> u32 {
         self.cpu.indices.len() as u32
@@ -1780,6 +1857,56 @@ mod tests {
     /// push_full (загрузка сцены/дроп): k-OBB прокси выводится из BVH —
     /// регрессия «один куб в debug-вью gi_proxy», т.к. load.rs идёт сюда,
     /// а не в replace_full. Без BVH — пусто (fallback на единый AABB).
+    #[test]
+    fn gpu_geometry_interns_identical_meshes_but_not_edited_copies() {
+        let mut library = MeshLibrary::procedural();
+        let tree_a = library.push("file:forest/first.gem#tree".into(), cube());
+        let tree_b = library.push("file:forest/second.gem#tree".into(), cube());
+        let a = library.asset(tree_a);
+        let b = library.asset(tree_b);
+        assert!(a.same_gpu_geometry(b));
+        assert_eq!(a.gpu_geometry_fingerprint(), b.gpu_geometry_fingerprint());
+        assert_ne!(a.generation, b.generation, "distinct asset handles");
+
+        // Vertex paint is per-asset: editing the second source must not
+        // change the first source or keep it in the same GPU intern group.
+        let original = library.asset(tree_a).cpu.vertices[0][12];
+        assert!(library.paint_colors(tree_b, &[(0, [0.2, 0.3, 0.4, 1.0])]));
+        assert_eq!(library.asset(tree_a).cpu.vertices[0][12], original);
+        assert!(!library.asset(tree_a).same_gpu_geometry(library.asset(tree_b)));
+        assert_ne!(
+            library.asset(tree_a).gpu_geometry_fingerprint(),
+            library.asset(tree_b).gpu_geometry_fingerprint(),
+        );
+    }
+
+    #[test]
+    fn gpu_geometry_interning_respects_lod_and_vertex_layout() {
+        let mut library = MeshLibrary::procedural();
+        let plain = library.push("plain_tree".into(), cube());
+        let multi = library.push_full(
+            "lod_tree".into(),
+            LoadedMesh {
+                cpu: cube(),
+                skin: None,
+                morphs: None,
+                bvh: None,
+                surfaces: Vec::new(),
+                lods: vec![MeshLod {
+                    name: "low".into(),
+                    cpu: plane(),
+                    surfaces: Vec::new(),
+                }],
+                cols: Vec::new(),
+            },
+        );
+        assert!(!library.asset(plain).same_gpu_geometry(library.asset(multi)));
+        assert_ne!(
+            library.asset(plain).gpu_geometry_fingerprint(),
+            library.asset(multi).gpu_geometry_fingerprint()
+        );
+    }
+
     #[test]
     fn push_full_derives_obb_k_from_bvh() {
         let cpu = sphere(16, 16);
