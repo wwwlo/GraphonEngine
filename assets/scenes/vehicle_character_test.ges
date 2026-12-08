@@ -21,7 +21,7 @@ nodes:
   kind: mesh
   transform:
     pos: [0.000, 0.000, 0.000]
-    scale: [100.000, 1.000, 100.000]
+    scale: [280.000, 1.000, 280.000]
   mesh:
     source:
       path: procedural:plane
@@ -1239,3 +1239,638 @@ nodes:
     active: false
     speed: 9.0
     sensitivity: 2.2
+
+# Этап 23 — расширенный автополигон. Все элементы — отдельные сущности для Inspector.
+- id: 200
+  name: 'Полигон — соединение с южным поворотом'
+  kind: mesh
+  transform:
+    pos: [-22.000, 0.070, 32.000]
+    scale: [30.000, 0.140, 8.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.180, 0.210, 0.250]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.900
+- id: 201
+  name: 'Полигон — западная испытательная полоса'
+  kind: mesh
+  transform:
+    pos: [-35.000, 0.060, -23.000]
+    scale: [8.000, 0.120, 142.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.180, 0.210, 0.250]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.920
+- id: 202
+  name: 'Торможение — старт 40 м'
+  kind: mesh
+  transform:
+    pos: [-35.000, 0.145, 40.000]
+    scale: [7.600, 0.015, 0.260]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.870, 0.870, 0.810]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 203
+  name: 'Торможение — отметка 30 м'
+  kind: mesh
+  transform:
+    pos: [-35.000, 0.145, 30.000]
+    scale: [7.600, 0.015, 0.220]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.900, 0.690, 0.140]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 204
+  name: 'Торможение — отметка 20 м'
+  kind: mesh
+  transform:
+    pos: [-35.000, 0.145, 20.000]
+    scale: [7.600, 0.015, 0.220]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.900, 0.690, 0.140]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 205
+  name: 'Торможение — стоп-линия'
+  kind: mesh
+  transform:
+    pos: [-35.000, 0.145, 15.000]
+    scale: [7.600, 0.015, 0.380]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.840, 0.230, 0.170]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 206
+  name: 'Покрытие — сухой асфальт mu 0.95'
+  kind: mesh
+  transform:
+    pos: [-35.000, 0.150, 9.000]
+    scale: [7.600, 0.180, 9.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.240, 0.260, 0.270]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.950
+- id: 207
+  name: 'Покрытие — гравий mu 0.48'
+  kind: mesh
+  transform:
+    pos: [-35.000, 0.150, 0.000]
+    scale: [7.600, 0.180, 9.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.430, 0.350, 0.290]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.480
+- id: 208
+  name: 'Покрытие — мокрое mu 0.16'
+  kind: mesh
+  transform:
+    pos: [-35.000, 0.150, -9.000]
+    scale: [7.600, 0.180, 9.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.130, 0.220, 0.290]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.160
+- id: 209
+  name: 'Неровность — малая 0.15 м'
+  kind: mesh
+  transform:
+    pos: [-35.000, 0.220, -18.500]
+    scale: [7.600, 0.280, 0.650]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.900, 0.690, 0.140]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.850
+- id: 210
+  name: 'Неровность — большая 0.27 м'
+  kind: mesh
+  transform:
+    pos: [-35.000, 0.275, -23.000]
+    scale: [7.600, 0.390, 0.650]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.900, 0.690, 0.140]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.850
+- id: 211
+  name: 'Бордюр левый 0.30 м'
+  kind: mesh
+  transform:
+    pos: [-39.250, 0.190, -17.000]
+    scale: [0.440, 0.320, 12.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.700, 0.670, 0.600]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.820
+- id: 212
+  name: 'Бордюр правый 0.30 м'
+  kind: mesh
+  transform:
+    pos: [-30.750, 0.190, -17.000]
+    scale: [0.440, 0.320, 12.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.700, 0.670, 0.600]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.820
+- id: 213
+  name: 'Трамплин — короткий вылет'
+  kind: mesh
+  transform:
+    pos: [-35.000, 0.380, -33.500]
+    scale: [7.600, 0.230, 7.000]
+    rot_x: 0.140
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.340, 0.470, 0.510]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.850
+- id: 214
+  name: 'Уклон — переход перед подъёмом'
+  kind: mesh
+  transform:
+    pos: [-35.000, 0.810, -40.000]
+    scale: [7.600, 0.180, 5.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.420, 0.430, 0.380]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.850
+- id: 215
+  name: 'Крутой подъём — 15 градусов'
+  kind: mesh
+  transform:
+    pos: [-35.000, 2.500, -49.000]
+    scale: [7.600, 0.300, 16.000]
+    rot_x: 0.262
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.420, 0.430, 0.380]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.900
+- id: 216
+  name: 'Уклон — верхняя площадка'
+  kind: mesh
+  transform:
+    pos: [-35.000, 4.270, -61.500]
+    scale: [7.600, 0.220, 10.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.340, 0.440, 0.380]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.900
+- id: 217
+  name: 'Вывешивание — въезд на эстакаду'
+  kind: mesh
+  transform:
+    pos: [-35.000, 4.270, -70.500]
+    scale: [7.600, 0.220, 8.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.340, 0.440, 0.380]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.900
+- id: 218
+  name: 'Вывешивание — только левая колея'
+  kind: mesh
+  transform:
+    pos: [-35.900, 4.270, -77.000]
+    scale: [2.250, 0.220, 5.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.340, 0.440, 0.380]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.900
+- id: 219
+  name: 'Вывешивание — восстановление 4 контактов'
+  kind: mesh
+  transform:
+    pos: [-35.000, 4.270, -84.500]
+    scale: [7.600, 0.220, 10.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.340, 0.440, 0.380]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.900
+- id: 220
+  name: 'Вывешивание — спуск с эстакады'
+  kind: mesh
+  transform:
+    pos: [-35.000, 2.270, -94.500]
+    scale: [7.600, 0.220, 12.000]
+    rot_x: -0.340
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.420, 0.430, 0.380]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.900
+- id: 221
+  name: 'Поворот с виражом — поперечный уклон'
+  kind: mesh
+  transform:
+    pos: [-47.500, 0.550, -103.000]
+    scale: [25.000, 0.220, 10.000]
+    rot_z: -0.040
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.340, 0.470, 0.510]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.900
+- id: 222
+  name: 'Поворот с виражом — выход'
+  kind: mesh
+  transform:
+    pos: [-58.000, 0.240, -94.000]
+    scale: [9.000, 0.220, 10.000]
+    rot_z: -0.035
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.340, 0.470, 0.510]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.900
+- id: 223
+  name: 'Высокая скорость — ровная прямая 145 м'
+  kind: mesh
+  transform:
+    pos: [-58.000, 0.070, -20.000]
+    scale: [9.000, 0.140, 144.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.180, 0.210, 0.250]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.950
+- id: 224
+  name: 'Высокая скорость — разворот к старту'
+  kind: mesh
+  transform:
+    pos: [-46.500, 0.070, 48.000]
+    scale: [29.000, 0.140, 9.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.180, 0.210, 0.250]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.950
+- id: 225
+  name: 'Высокая скорость — осевая -65 м'
+  kind: mesh
+  transform:
+    pos: [-58.000, 0.157, -65.000]
+    scale: [0.180, 0.014, 7.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.870, 0.870, 0.810]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 226
+  name: 'Высокая скорость — осевая -45 м'
+  kind: mesh
+  transform:
+    pos: [-58.000, 0.157, -45.000]
+    scale: [0.180, 0.014, 7.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.870, 0.870, 0.810]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 227
+  name: 'Высокая скорость — осевая -25 м'
+  kind: mesh
+  transform:
+    pos: [-58.000, 0.157, -25.000]
+    scale: [0.180, 0.014, 7.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.870, 0.870, 0.810]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 228
+  name: 'Высокая скорость — осевая -5 м'
+  kind: mesh
+  transform:
+    pos: [-58.000, 0.157, -5.000]
+    scale: [0.180, 0.014, 7.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.870, 0.870, 0.810]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 229
+  name: 'Высокая скорость — осевая 15 м'
+  kind: mesh
+  transform:
+    pos: [-58.000, 0.157, 15.000]
+    scale: [0.180, 0.014, 7.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.870, 0.870, 0.810]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 230
+  name: 'Высокая скорость — осевая 35 м'
+  kind: mesh
+  transform:
+    pos: [-58.000, 0.157, 35.000]
+    scale: [0.180, 0.014, 7.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.870, 0.870, 0.810]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+- id: 231
+  name: 'Высокая скорость — финишная отметка'
+  kind: mesh
+  transform:
+    pos: [-58.000, 0.157, 43.000]
+    scale: [8.600, 0.014, 0.450]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.900, 0.690, 0.140]
+      roughness: 0.82
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
