@@ -536,6 +536,21 @@ impl PhysicsWorldJolt {
         self.sys.apply_torque(body, torque)
     }
 
+    /// Persistent runtime mass properties of a dynamic chassis. The visual
+    /// transform and collider placement are unchanged.
+    pub fn set_mass_distribution(
+        &mut self, id: u64, local_com: Vec3, inertia_scale: Vec3,
+    ) -> bool {
+        let Some(&body) = self.ids.get(&id) else { return false; };
+        self.sys.set_mass_distribution(body, local_com, inertia_scale)
+    }
+
+    /// The physical centre of mass in world space (not the shape origin).
+    pub fn body_center_of_mass_world(&self, id: u64) -> Option<Vec3> {
+        let body = self.sys.body(*self.ids.get(&id)?)?;
+        Some(body.center_of_mass_world())
+    }
+
     /// Мгновенный импульс: Δv = J/m (меняет скорость сразу и навсегда).
     pub fn apply_impulse(&mut self, id: u64, impulse: Vec3) -> bool {
         let Some(&body) = self.ids.get(&id) else {
@@ -1078,7 +1093,9 @@ impl PhysicsWorldJolt {
             return None;
         }
         let b = self.sys.body(*self.ids.get(&id)?)?;
-        Some(b.linear_velocity + b.angular_velocity.cross(point - b.position))
+        Some(b.linear_velocity + b.angular_velocity.cross(
+            point - b.center_of_mass_world(),
+        ))
     }
 
     /// Поза до последнего fixed-step в той же системе, что `body_transform`.
