@@ -399,12 +399,19 @@ cargo build --locked
 Для второй машины:
 1. Скопируйте `vehicle_test.gevc` под новым именем и настройте массу,
    геометрию четырёх `wheel_*.local_position` и другие параметры.
-2. Назначьте **тот же** `vehicle_test_drive.geb` и wheel/camera/possession
-   Behavior на новую машину, а `config.asset` у её экземпляра
-   установите на новую `.gevc`.
+2. Назначьте **тот же** `vehicle_test_drive.geb` и possession/camera
+   Behavior на новую машину. В её `.ges`-ноде задайте
+   `script_params: { vehicle_config: vehicle_configs/vehicle_sport.gevc }`.
+   Это индивидуальный override строковой переменной `vehicle_config`
+   исходного графа; сам `.geb` менять и копировать не требуется.
 3. Граф управления, порты и логика физики остаются неизменными.
 
 Старые `.geb`, у которых нет `config.asset`, продолжают использовать
 параметры на `vehicle-controller` без автоматической миграции.
 Файл `.gevc` обновляется при повторном создании Behavior-runtime;
 горячая перезагрузка без Play restart пока не реализована.
+
+Пример готового альтернативного пресета — `vehicle_configs/vehicle_sport.gevc`
+(масса 38 кг, больший момент, иной grip). При отсутствии `script_params.vehicle_config`
+используется переменная по умолчанию в `.geb`; старые графы без этой
+переменной используют `config.asset` непосредственно из ноды.
