@@ -1250,6 +1250,7 @@ impl World {
             .collect();
         // Стартовые слои из сцены (этап 31c) — см. World::apply_start_animation_layers.
         world.apply_start_animation_layers(scene);
+        world.restore_prefab_animations();
         // NLA-композиции меш-нод (.genla): назначаются аниматору после
         // стартовых слоёв — монтаж оценивается поверх их позы.
         for obj in &scene.objects {
