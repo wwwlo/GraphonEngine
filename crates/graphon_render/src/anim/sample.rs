@@ -109,7 +109,12 @@ impl Clip {
                 ChannelValues::Quat(values) => values.len() == count,
                 ChannelValues::Weights(values) => values.len() == count,
             };
-            if count < 2 || !matches_count
+            let values_finite = match &channel.values {
+                ChannelValues::Vec3(v) => v.iter().all(|value| value.is_finite()),
+                ChannelValues::Quat(v) => v.iter().all(|value| value.is_finite()),
+                ChannelValues::Weights(v) => v.iter().flatten().all(|value| value.is_finite()),
+            };
+            if count < 2 || !matches_count || !values_finite
                 || channel.times.iter().any(|t| !t.is_finite())
                 || channel.times.windows(2).any(|w| w[0] >= w[1])
             {
@@ -120,7 +125,7 @@ impl Clip {
             match channel.interp {
                 Interpolation::Step => {
                     for index in 1..count {
-                        if !channel_keys_equal(channel, *keep.last().unwrap(), index, tolerance) {
+                        if !channel_keys_equal(channel, *keep.last().unwrap(), index) {
                             keep.push(index);
                         }
                     }
@@ -175,19 +180,14 @@ impl Clip {
     }
 }
 
-fn weight_difference(a: &[f32], b: &[f32]) -> f32 {
-    (0..a.len().max(b.len()))
-        .map(|i| (a.get(i).copied().unwrap_or(0.0) - b.get(i).copied().unwrap_or(0.0)).abs())
-        .fold(0.0, f32::max)
-}
-
-fn channel_keys_equal(channel: &Channel, a: usize, b: usize, tol: f32) -> bool {
+fn channel_keys_equal(channel: &Channel, a: usize, b: usize) -> bool {
+    // STEP edges are semantic discontinuities, not approximate keyframes.
+    // Only collapse bit-identical values, even when the linear tolerance
+    // permits larger visual errors.
     match &channel.values {
-        ChannelValues::Vec3(v) => v[a].distance(v[b]) <= tol,
-        ChannelValues::Quat(v) => {
-            2.0 * v[a].dot(v[b]).abs().clamp(0.0, 1.0).acos() <= tol
-        }
-        ChannelValues::Weights(v) => weight_difference(&v[a], &v[b]) <= tol,
+        ChannelValues::Vec3(v) => v[a] == v[b],
+        ChannelValues::Quat(v) => v[a] == v[b],
+        ChannelValues::Weights(v) => v[a] == v[b],
     }
 }
 
