@@ -859,4 +859,41 @@ elements:
     }
 
 
+
+    #[test]
+    fn size_variants_classes_and_overrides_follow_declared_precedence() {
+        let sheet = UiStyleSheet::from_yaml(
+            include_str!("../../../assets/ui_styles/default.gstyle"),
+        ).unwrap();
+        let authored: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: action
+    components:
+      - style:
+          variants: { button: primary }
+          size_variants: { button: large }
+          classes: [rounded]
+          disabled: false
+          selected: true
+          overrides:
+            button.corner_radius: 9.0
+      - button: { text: "OK" }
+"#).unwrap();
+        let encoded = serde_yaml_ng::to_string(&authored).unwrap();
+        let reread: UiDocument = serde_yaml_ng::from_str(&encoded).unwrap();
+        assert_eq!(authored, reread, "new .gui metadata must survive save/load");
+        let mut runtime = authored.clone();
+        let issues = resolve_ui_styles(&mut runtime, &mut |_| Ok(sheet));
+        assert!(issues.is_empty(), "{issues:?}");
+        let Component::Button(button) = &runtime.elements[0].components[1] else { panic!("button") };
+        assert_eq!(button.size, 22.0);
+        assert_eq!(button.corner_radius, 9.0, "local override takes precedence over class and size");
+        let Component::Style(style) = &reread.elements[0].components[0] else { panic!("style") };
+        assert!(style.selected);
+        assert!(!style.disabled);
+        assert_eq!(style.size_variants.get("button").map(String::as_str), Some("large"));
+    }
+
+
 }
