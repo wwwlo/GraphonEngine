@@ -376,13 +376,13 @@ impl BgNodeDef for DebugDrawRay {
     fn inputs(&self) -> &'static [BgPort] { DEBUG_RAY_IN }
     fn outputs(&self) -> &'static [BgPort] { DEBUG_OUT }
     fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
-        cx.host.debug_draw_ray(
-            v3(cx.eval_in_vec3(1)),
-            v3(cx.eval_in_vec3(2)),
-            cx.eval_in_f32(3),
-            v3(cx.eval_in_vec3(4)),
-            cx.eval_in_f32(5),
-        );
+        let origin = v3(cx.eval_in_vec3(1));
+        let dir = v3(cx.eval_in_vec3(2));
+        let length = cx.eval_in_f32(3);
+        let color = v3(cx.eval_in_vec3(4));
+        let duration = cx.eval_in_f32(5);
+        cx.host
+            .debug_draw_ray(origin, dir, length, color, duration);
         cx.next();
     }
 }
@@ -396,13 +396,13 @@ impl BgNodeDef for DebugDrawForce {
     fn inputs(&self) -> &'static [BgPort] { DEBUG_FORCE_IN }
     fn outputs(&self) -> &'static [BgPort] { DEBUG_OUT }
     fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
-        cx.host.debug_draw_force(
-            v3(cx.eval_in_vec3(1)),
-            v3(cx.eval_in_vec3(2)),
-            cx.eval_in_f32(3),
-            v3(cx.eval_in_vec3(4)),
-            cx.eval_in_f32(5),
-        );
+        let point = v3(cx.eval_in_vec3(1));
+        let force = v3(cx.eval_in_vec3(2));
+        let scale = cx.eval_in_f32(3);
+        let color = v3(cx.eval_in_vec3(4));
+        let duration = cx.eval_in_f32(5);
+        cx.host
+            .debug_draw_force(point, force, scale, color, duration);
         cx.next();
     }
 }
@@ -416,13 +416,13 @@ impl BgNodeDef for DebugDrawContact {
     fn inputs(&self) -> &'static [BgPort] { DEBUG_CONTACT_IN }
     fn outputs(&self) -> &'static [BgPort] { DEBUG_OUT }
     fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
-        cx.host.debug_draw_contact(
-            v3(cx.eval_in_vec3(1)),
-            v3(cx.eval_in_vec3(2)),
-            cx.eval_in_f32(3),
-            v3(cx.eval_in_vec3(4)),
-            cx.eval_in_f32(5),
-        );
+        let point = v3(cx.eval_in_vec3(1));
+        let normal = v3(cx.eval_in_vec3(2));
+        let size = cx.eval_in_f32(3);
+        let color = v3(cx.eval_in_vec3(4));
+        let duration = cx.eval_in_f32(5);
+        cx.host
+            .debug_draw_contact(point, normal, size, color, duration);
         cx.next();
     }
 }
