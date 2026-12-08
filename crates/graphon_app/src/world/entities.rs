@@ -287,31 +287,86 @@ impl World {
     }
 
     /// Аниматоры — индексные: `Animator.instance` — слот в `instances`.
-    /// Структурные мутации списка сдвигают слоты; без компенсации аниматор
-    /// едет на чужую сущность (тихо) или за границу списка — паника в
-    /// World::update (play.rs индексирует instances[animator.instance] без
-    /// гварда). Эталон пересбора — multiscene.rs remove_nodes; пересбор
-    /// здесь нельзя — убьёт живой плейбек/NLA-назначения. Вызов обязателен
-    /// на КАЖДОЙ мутации списка instances (optimistic-apply редактора,
-    /// replay undo/redo, runtime-destroy).
+    /// Создать аниматор скелетного объекта без зависимости от порядка
+    /// вызовов UI/Undo. Повторный вызов не сбрасывает действующий playback.
+    pub(crate) fn ensure_animator(&mut self, idx: usize) {
+        let Some(object) = self.instances.get(idx) else { return };
+        let mesh = object.instance.mesh;
+        let Some(skin) = self.meshes.skin_of(mesh) else { return };
+        if self.animators.iter().any(|a| a.instance == idx && a.mesh == mesh) {
+            return;
+        }
+        self.animators.retain(|a| a.instance != idx);
+        let mut controller = LayeredAnimator::new(skin.skeleton.rest_local.clone());
+        controller.set_modifiers(skin.modifiers.clone());
+        if !skin.clips.is_empty() {
+            controller.play_on(0, 0, 0.5);
+        }
+        self.animators.push(Animator {
+            instance: idx,
+            mesh,
+            controller,
+            nla: None,
+            machine: None,
+            skeleton_asset: None,
+        });
+    }
+
+    /// Копия настроек и плейбека исходного скин-объекта для Duplicate.
+    /// У новой сущности собственный контроллер, но те же назначения.
+    pub(crate) fn duplicate_animator(&mut self, source: usize, target: usize) {
+        let Some(mut copy) = self.animators.iter().find(|a| a.instance == source).cloned() else {
+            return;
+        };
+        if self.instances.get(target).is_none_or(|o| o.instance.mesh != copy.mesh) {
+            return;
+        }
+        copy.instance = target;
+        self.animators.retain(|a| a.instance != target);
+        self.animators.push(copy);
+    }
+
+    /// Вызвать ПОСЛЕ вставки объекта. Поддерживает Undo, Redo,
+    /// вставку из буфера и обычный spawn. История привязана к id,
+    /// поэтому при смене индексов не восстанавливается чужой Animator.
     pub(crate) fn note_instance_inserted(&mut self, idx: usize) {
         for a in &mut self.animators {
             if a.instance >= idx {
                 a.instance += 1;
             }
         }
+        self.skeleton_warned = self.skeleton_warned.drain()
+            .map(|(i, uid)| (if i >= idx { i + 1 } else { i }, uid))
+            .collect();
+        if let Some(obj) = self.instances.get(idx) {
+            if let Some(mut saved) = self.animator_undo_cache.remove(&obj.id) {
+                if saved.mesh == obj.instance.mesh && self.meshes.skin_of(saved.mesh).is_some() {
+                    saved.instance = idx;
+                    self.animators.push(saved);
+                    return;
+                }
+            }
+        }
+        self.ensure_animator(idx);
     }
 
-    /// Пара к note_instance_inserted для удаления. Аниматор удалённой
-    /// сущности теряется (снимок WorldObject аниматор не несёт) — undo
-    /// вернёт меш без аниматора, как после перезагрузки сцены.
-    pub(crate) fn note_instance_removed(&mut self, idx: usize) {
-        self.animators.retain(|a| a.instance != idx);
+    /// Вызвать ПОСЛЕ удаления. id берётся из удалённого WorldObject:
+    /// по текущему индексу в instances его уже нет.
+    pub(crate) fn note_instance_removed(&mut self, idx: usize, removed_id: u64) {
+        if let Some(pos) = self.animators.iter().position(|a| a.instance == idx) {
+            let removed = self.animators.remove(pos);
+            if !self.playing {
+                self.animator_undo_cache.insert(removed_id, removed);
+            }
+        }
         for a in &mut self.animators {
             if a.instance > idx {
                 a.instance -= 1;
             }
         }
+        self.skeleton_warned = self.skeleton_warned.drain()
+            .filter_map(|(i, uid)| (i != idx).then_some((if i > idx { i - 1 } else { i }, uid)))
+            .collect();
     }
 
     /// Вставка сущности по слоту (undo/redo структурных команд).
@@ -367,8 +422,9 @@ impl World {
         match slot {
             EntitySlot::Object(i) => {
                 if i < self.instances.len() {
-                    let v = EntityValue::Object(self.instances.remove(i));
-                    self.note_instance_removed(i);
+                    let v = self.instances.remove(i);
+                    self.note_instance_removed(i, v.id);
+                    let v = EntityValue::Object(v);
                     Some(v)
                 } else {
                     None
