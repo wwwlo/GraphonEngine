@@ -660,4 +660,128 @@ elements:
         let Component::Button(button) = &doc.elements[0].components[1] else { panic!("button") };
         assert_eq!(button.text, "Play");
     }
+
+    #[test]
+    fn production_sheet_parses_and_checks_all_tokens() {
+        let src = include_str!("../../../assets/ui_styles/default.gstyle");
+        let sheet = UiStyleSheet::from_yaml(src).expect("default style sheet must be valid");
+        assert!(sheet.variants["button"].contains_key("primary"));
+        assert!(sheet.variants["button"].contains_key("secondary"));
+        assert!(sheet.variants["button"].contains_key("danger"));
+        assert!(sheet.sizes["button"].contains_key("small"));
+        assert!(sheet.sizes["button"].contains_key("medium"));
+        assert!(sheet.sizes["button"].contains_key("large"));
+    }
+
+    #[test]
+    fn semantic_and_size_variants_compose_without_touching_content() {
+        let sheet = UiStyleSheet::from_yaml(include_str!("../../../assets/ui_styles/default.gstyle")).unwrap();
+        let authored: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: action
+    components:
+      - style:
+          variants: { button: danger }
+          size_variants: { button: large }
+      - button: { text: "Delete Profile" }
+"#).unwrap();
+        let mut runtime = authored.clone();
+        let issues = resolve_ui_styles(&mut runtime, &mut |_| Ok(sheet.clone()));
+        assert!(issues.is_empty(), "{issues:?}");
+        let Component::Button(button) = &runtime.elements[0].components[1] else { panic!("button") };
+        assert_eq!(button.text, "Delete Profile");
+        assert_eq!(button.size, 22.0);
+        assert_eq!(button.corner_radius, 16.0);
+        assert_eq!(button.normal, [0.83, 0.15, 0.20, 1.0]);
+        // Original author data retains both variant bindings and the label.
+        let Component::Button(source) = &authored.elements[0].components[1] else { panic!("button") };
+        assert_eq!(source.size, 16.0);
+        assert_eq!(source.text, "Delete Profile");
+    }
+
+    #[test]
+    fn focused_selected_and_disabled_are_frame_only_visuals() {
+        let sheet = UiStyleSheet::from_yaml(include_str!("../../../assets/ui_styles/default.gstyle")).unwrap();
+        let mut doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: action
+    components:
+      - style:
+          variants: { button: primary }
+          size_variants: { button: medium }
+          selected: true
+      - button: { text: "Play" }
+"#).unwrap();
+        let issues = resolve_ui_styles(&mut doc, &mut |_| Ok(sheet.clone()));
+        assert!(issues.is_empty(), "{issues:?}");
+        let base = doc.elements[0].clone();
+        let mut focused = base.clone();
+        apply_ui_visual_state(&mut focused, "focused");
+        let Component::Button(b) = &focused.components[1] else { panic!("button") };
+        assert_eq!(b.hover, [0.35, 0.62, 1.0, 1.0]);
+        let mut selected = base.clone();
+        apply_ui_visual_state(&mut selected, "selected");
+        let Component::Button(b) = &selected.components[1] else { panic!("button") };
+        assert_eq!(b.normal, [0.15, 0.39, 0.88, 1.0]);
+        let mut disabled = base.clone();
+        apply_ui_visual_state(&mut disabled, "disabled");
+        let Component::Button(b) = &disabled.components[1] else { panic!("button") };
+        assert_eq!(b.normal, [0.22, 0.25, 0.30, 0.55]);
+        assert_eq!(b.text_color, [0.63, 0.68, 0.74, 1.0]);
+        assert_eq!(doc.elements[0], base, "paint must not mutate runtime component values");
+        let serialized = serde_yaml_ng::to_string(&doc).unwrap();
+        assert!(!serialized.contains("resolved_states"), "frame state overrides must stay transient");
+    }
+
+    #[test]
+    fn checked_visual_state_applies_to_class_only_widget() {
+        let sheet = UiStyleSheet::from_yaml(include_str!("../../../assets/ui_styles/default.gstyle")).unwrap();
+        let mut doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: agreement
+    components:
+      - style: {}
+      - checkbox: { text: "I agree", checked: true }
+"#).unwrap();
+        let issues = resolve_ui_styles(&mut doc, &mut |_| Ok(sheet));
+        assert!(issues.is_empty(), "{issues:?}");
+        let mut rendered = doc.elements[0].clone();
+        apply_ui_visual_state(&mut rendered, "checked");
+        let Component::CheckBox(b) = &rendered.components[1] else { panic!("checkbox") };
+        assert_eq!(b.check, [0.20, 0.48, 0.95, 1.0]);
+        assert!(b.checked);
+    }
+
+    #[test]
+    fn invalid_state_rules_cannot_override_geometry_or_content() {
+        let mut sheet = UiStyleSheet::from_yaml(include_str!("../../../assets/ui_styles/default.gstyle")).unwrap();
+        let state = sheet.variant_states.get_mut("button").unwrap()
+            .get_mut("primary").unwrap().get_mut("disabled").unwrap();
+        state.0.insert("button.size".into(),
+            UiStyleExpression::Literal(UiValue::F32(256.0)));
+        state.0.insert("button.text".into(),
+            UiStyleExpression::Literal(UiValue::Str("BAD".into())));
+        let mut doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: start
+    components:
+      - style: { variants: { button: primary }, disabled: true }
+      - button: { text: "Start" }
+"#).unwrap();
+        let issues = resolve_ui_styles(&mut doc, &mut |_| Ok(sheet));
+        assert_eq!(issues.iter().filter(|issue|
+            issue.message.contains("paint colors only")).count(), 2);
+        let mut visual = doc.elements[0].clone();
+        apply_ui_visual_state(&mut visual, "disabled");
+        let Component::Button(button) = &visual.components[1] else { panic!("button") };
+        assert_eq!(button.text, "Start");
+        assert_eq!(button.size, 16.0);
+        assert!(ui_element_disabled(&visual));
+    }
+
+
 }
