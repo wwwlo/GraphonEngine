@@ -5905,6 +5905,23 @@ fn component_editor(
     resources_dirty: &mut bool,
 ) -> bool {
     let mut changed = false;
+    let style_kinds: Vec<&'static str> = rt.doc().elements[idx].components.iter()
+        .filter_map(|c| match c {
+            graphon_ui::Component::Button(_) => Some("button"),
+            graphon_ui::Component::Panel(_) => Some("panel"),
+            graphon_ui::Component::GlassPanel(_) => Some("glass_panel"),
+            graphon_ui::Component::Text(_) => Some("text"),
+            graphon_ui::Component::TextInput(_) => Some("text_input"),
+            graphon_ui::Component::Dropdown(_) => Some("dropdown"),
+            graphon_ui::Component::Tabs(_) => Some("tabs"),
+            graphon_ui::Component::CheckBox(_) => Some("checkbox"),
+            graphon_ui::Component::RadioButton(_) => Some("radio_button"),
+            graphon_ui::Component::Slider(_) => Some("slider"),
+            graphon_ui::Component::ScrollBar(_) => Some("scroll_bar"),
+            graphon_ui::Component::ProgressBar(_) => Some("progress_bar"),
+            graphon_ui::Component::Image(_) => Some("image"),
+            _ => None,
+        }).collect();
     let Some(comp) = rt.doc_mut().elements[idx].components.get_mut(ci) else {
         return false;
     };
@@ -6781,9 +6798,41 @@ fn component_editor(
                     changed = true;
                 }
             });
-            ui.label(format!("Вариантов: {}, overrides: {}",
-                binding.variants.len(), binding.overrides.len()));
-            ui.weak("Варианты/overrides пока редактируются в .gui (этап C — Inspector)");
+            ui.horizontal(|ui| {
+                changed |= ui.checkbox(&mut binding.disabled, "Disabled").changed();
+                changed |= ui.checkbox(&mut binding.selected, "Selected").changed();
+            });
+            for kind in &style_kinds {
+                ui.label(format!("{} — варианты", kind));
+                ui.horizontal(|ui| {
+                    ui.label("Тип");
+                    let mut variant = binding.variants.get(*kind).cloned().unwrap_or_default();
+                    if ui.add(egui::TextEdit::singleline(&mut variant)
+                        .desired_width(135.0).hint_text("primary / secondary / danger")).changed() {
+                        if variant.trim().is_empty() {
+                            binding.variants.remove(*kind);
+                        } else {
+                            binding.variants.insert((*kind).to_string(), variant.trim().to_string());
+                        }
+                        changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Размер");
+                    let mut size = binding.size_variants.get(*kind).cloned().unwrap_or_default();
+                    if ui.add(egui::TextEdit::singleline(&mut size)
+                        .desired_width(135.0).hint_text("small / medium / large")).changed() {
+                        if size.trim().is_empty() {
+                            binding.size_variants.remove(*kind);
+                        } else {
+                            binding.size_variants.insert((*kind).to_string(), size.trim().to_string());
+                        }
+                        changed = true;
+                    }
+                });
+            }
+            ui.label(format!("Локальные overrides: {}", binding.overrides.len()));
+            ui.weak("Названия вариантов должны совпадать с определениями в .gstyle.");
         }
         graphon_ui::Component::Fragment(f) => {
             // UI-фрагменты 11-20: путь .gui + значения объявленных
