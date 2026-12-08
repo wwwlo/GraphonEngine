@@ -754,4 +754,62 @@ mod tests {
         assert_eq!(chain_for_tip(&[-1, 0, 1, 2], 1), None);
         assert_eq!(chain_for_tip(&[-1, 0, 1, 2], 99), None);
     }
+
+    #[test]
+    fn curve_graph_edits_xyz_components_and_keeps_quaternions_normalized() {
+        use graphon_render::anim::{Channel, Interpolation};
+        let mut clip = Clip {
+            name: "test".into(),
+            duration: 1.0,
+            channels: vec![
+                Channel {
+                    joint: 1, target: ChannelTarget::Translation,
+                    interp: Interpolation::Linear, times: vec![0.0, 1.0],
+                    values: ChannelValues::Vec3(vec![Vec3::ZERO, Vec3::ONE]),
+                },
+                Channel {
+                    joint: 1, target: ChannelTarget::Rotation,
+                    interp: Interpolation::Linear, times: vec![0.0, 1.0],
+                    values: ChannelValues::Quat(vec![Quat::IDENTITY, Quat::IDENTITY]),
+                },
+            ],
+            events: vec![],
+            root_motion: false,
+            sync_group: None,
+            curves: vec![],
+        };
+        assert!(set_curve_axis_value(
+            &mut clip, 1, ChannelTarget::Translation, 1, 0, 2.5
+        ));
+        assert!(set_curve_axis_value(
+            &mut clip, 1, ChannelTarget::Rotation, 1, 2, 45.0
+        ));
+        assert!(!set_curve_axis_value(
+            &mut clip, 1, ChannelTarget::Rotation, 1, 3, 10.0
+        ));
+        let ChannelValues::Vec3(values) = &clip.channels[0].values else { panic!("translation") };
+        assert_eq!(values[1], Vec3::new(2.5, 1.0, 1.0));
+        let ChannelValues::Quat(values) = &clip.channels[1].values else { panic!("rotation") };
+        assert!((values[1].length() - 1.0).abs() < 1e-5);
+        let (_, _, z) = values[1].to_euler(EulerRot::XYZ);
+        assert!((z.to_degrees() - 45.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn cleared_morph_preview_restores_actor_weights() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let id = world.instances[0].id;
+        world.instances[0].instance.morph_weights = vec![0.9];
+        let mut session = crate::editor::test_session();
+        session.anim_editor.morph_draft = Some(MorphDraft {
+            entity_id: id,
+            clip: 0,
+            time: 0.0,
+            weights: vec![0.9],
+            original_weights: vec![0.2],
+        });
+        clear_previews(&mut world, &mut session);
+        assert_eq!(world.instances[0].instance.morph_weights, vec![0.2]);
+        assert!(session.anim_editor.morph_draft.is_none());
+    }
 }
