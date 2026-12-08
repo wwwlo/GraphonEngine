@@ -832,6 +832,22 @@ pub trait BgHost {
         Err("игровой UI недоступен".to_string())
     }
 
+    /// Queue a keyed collection mutation for the UI synchronization phase.
+    /// The payload is a YAML scalar/object encoded as a string so the
+    /// gameplay core remains independent of graphon_ui and its data model.
+    fn ui_collection_command(
+        &mut self,
+        _entity: u64,
+        _property: &str,
+        _action: &str,
+        _item_key: u64,
+        _index: usize,
+        _field: &str,
+        _payload: &str,
+    ) -> Result<(), String> {
+        Err("UI observable collections unavailable".into())
+    }
+
     /// Прочитать свойство элемента UI (маршрутизация — как в ui_set_property).
     fn ui_get_property(&self, _entity: u64, _path: &str) -> Option<BgValue> {
         None
