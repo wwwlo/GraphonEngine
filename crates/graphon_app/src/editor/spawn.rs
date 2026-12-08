@@ -106,6 +106,7 @@ impl EditorSession {
             behavior_graph: Vec::new(),
             script_params: Default::default(),
             canvas: Some(crate::scene::SceneCanvas::default()),
+            spline: None,
         };
         let idx = world.groups.len();
         world.groups.push(node.clone());
