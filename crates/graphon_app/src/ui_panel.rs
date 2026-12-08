@@ -6521,6 +6521,11 @@ fn collection_view_fields(ui: &mut egui::Ui, config: &mut graphon_ui::Collection
     ui.label("Шаблон элемента — путь к .guit от assets/");
     changed |= ui.text_edit_singleline(&mut config.item_template)
         .on_hover_text("Один .guit используется всеми ячейками").changed();
+    ui.label("Поле стабильного ключа (необязательно)");
+    changed |= ui.text_edit_singleline(&mut config.key_field)
+        .on_hover_text("Путь к id в объекте для массовой замены List; например id").changed();
+    ui.label("Подпись пустого списка");
+    changed |= ui.text_edit_singleline(&mut config.empty_text).changed();
     ui.horizontal(|ui| {
         ui.label("Выбор");
         egui::ComboBox::from_id_salt(("ui_collection_mode", ui.next_auto_id()))
