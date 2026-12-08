@@ -854,10 +854,11 @@ mod tests {
     use crate::registry::BgNodeDef;
 
     #[test]
-    fn vehicle_node_exposes_all_forty_per_wheel_parameters() {
+    fn vehicle_node_exposes_wheel_tire_steering_and_powertrain_parameters() {
         let def = VehicleControllerStep;
-        assert_eq!(def.params().len(), 4 * 10 + 10);
-        assert_eq!(def.outputs().len(), 4 + 4 * 5 + 4 * 2);
+        assert_eq!(def.params().len(), 4 * 10 + 10 + 23);
+        assert_eq!(def.outputs().len(), 4 + 4 * 5 + 4 * 2 + 5);
+        assert_eq!(def.inputs().len(), 7);
         let node = def.default_node(9, [0.0, 0.0]);
         let config = controller_from_node(&node);
         assert!(config.wheels[0].steer && config.wheels[1].steer);
@@ -899,5 +900,23 @@ mod tests {
         assert!((config.tire_model.sliding_grip - 0.55).abs() < 1e-5);
         assert!((config.tire_model.peak_slip_ratio - 0.18).abs() < 1e-5);
         assert_eq!(config.tire_model.friction, 1.15);
+        assert!((config.steering.max_angle_rad.to_degrees() - 32.0).abs() < 1e-4);
+        assert_eq!(config.drivetrain.peak_torque_nm, 22.0);
+        edited.params.insert(
+            "steering.max_angle_deg".to_string(),
+            BgParamValue::F32(45.0),
+        );
+        edited.params.insert(
+            "gearbox.final_drive".to_string(),
+            BgParamValue::F32(4.2),
+        );
+        edited.params.insert(
+            "engine.peak_torque_nm".to_string(),
+            BgParamValue::F32(30.0),
+        );
+        let config = controller_from_node(&edited);
+        assert!((config.steering.max_angle_rad.to_degrees() - 45.0).abs() < 1e-4);
+        assert_eq!(config.drivetrain.final_drive, 4.2);
+        assert_eq!(config.drivetrain.peak_torque_nm, 30.0);
     }
 }
