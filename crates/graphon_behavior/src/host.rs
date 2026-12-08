@@ -1118,6 +1118,16 @@ pub trait BgHost {
         None
     }
 
+    /// Configure true physical centre of mass and inertia tensor scaling
+    /// on the live dynamic rigidbody. Unsupported hosts return false.
+    /// No chassis force/torque is injected; this changes mass properties.
+    fn physics_set_mass_distribution(
+        &mut self, _id: u64, _local_com: glam::Vec3,
+        _inertia_scale: glam::Vec3,
+    ) -> bool {
+        false
+    }
+
     /// Масса + локальная диагональ тензора инерции.
     fn physics_mass_properties(&self, id: u64) -> Option<BgPhysicsMassProperties> {
         self.physics_body_state(id).map(|state| BgPhysicsMassProperties {
