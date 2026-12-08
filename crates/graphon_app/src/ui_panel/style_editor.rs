@@ -656,6 +656,24 @@ fn themes_ui(ui: &mut egui::Ui, sheet: &mut UiStyleSheet, query: &str, selected:
                 ui.selectable_value(selected, name.clone(), name);
             }
         });
+    if !selected.is_empty() {
+        let mut next = selected.clone();
+        ui.horizontal(|ui| {
+            ui.label("Rename theme");
+            let edit = ui.add(egui::TextEdit::singleline(&mut next).desired_width(140.0));
+            if edit.lost_focus()
+                && next != *selected
+                && !next.trim().is_empty()
+                && !sheet.themes.contains_key(next.trim())
+            {
+                if let Some(tokens) = sheet.themes.remove(selected) {
+                    let name = next.trim().to_string();
+                    sheet.themes.insert(name.clone(), tokens);
+                    *selected = name;
+                }
+            }
+        });
+    }
     let base = sheet.tokens.clone();
     if let Some(overrides) = sheet.themes.get_mut(selected) {
         ui.label("Override base tokens for selected theme");
