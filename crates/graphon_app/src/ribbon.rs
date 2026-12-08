@@ -1804,7 +1804,7 @@ pub fn ribbon_popup_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
                             )
                             .clicked()
                         {
-                            session.add_group(world, at);
+                            session.add_behavior_entity(world, at);
                             chosen = true;
                         }
                         if ui
