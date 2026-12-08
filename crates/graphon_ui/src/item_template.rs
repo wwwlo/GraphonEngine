@@ -357,9 +357,13 @@ impl UiItemPresenter {
         }
         dirty_keys.sort();
         for id in dirty_keys {
-            match (collection.get(id), self.instances.get(&id)) {
-                (Some(item), Some(instance)) if instance.value == item.value => {}
-                (Some(item), Some(_)) => self.refresh_item(runtime, id, &item.value)?,
+            let item = collection.get(id);
+            let existing = self.instances.get(&id).map(|instance| {
+                item.is_some_and(|item| instance.value == item.value)
+            });
+            match (item, existing) {
+                (Some(_), Some(true)) => {}
+                (Some(item), Some(false)) => self.refresh_item(runtime, id, &item.value)?,
                 (Some(item), None) => self.mount_item(runtime, id, &item.value)?,
                 (None, Some(_)) => self.remove_item(runtime, id),
                 (None, None) => {}
