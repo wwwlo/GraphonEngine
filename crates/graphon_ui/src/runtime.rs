@@ -84,6 +84,7 @@ pub struct UiRuntime {
     view_models: UiViewModelRegistry,
     bindings: Vec<UiCompiledBinding>,
     item_presenters: Vec<UiItemPresenter>,
+    template_structure_dirty: bool,
     /// Pre-style author document and dependency-indexed style snapshots.
     style_session: Option<crate::style_runtime::UiStyleSession>,
     fonts: CosmicFonts,
@@ -153,6 +154,7 @@ impl UiRuntime {
             view_models: UiViewModelRegistry::default(),
             bindings: Vec::new(),
             item_presenters: Vec::new(),
+            template_structure_dirty: false,
             style_session: None,
             fonts,
             atlas: Atlas::new(Self::ATLAS_SIZE),
@@ -206,6 +208,7 @@ impl UiRuntime {
     /// Structural template changes shift indices used by input/focus state.
     /// Reset only on insert/remove; ordinary item updates retain interaction.
     pub(crate) fn invalidate_template_structure(&mut self) {
+        self.template_structure_dirty = true;
         self.hover = None;
         self.pressed = None;
         self.drag = None;
@@ -222,7 +225,8 @@ impl UiRuntime {
         Ok(())
     }
 
-    pub fn sync_item_templates(&mut self) -> Vec<String> {
+    pub fn sync_item_templates(&mut self) -> (Vec<String>, bool) {
+        self.template_structure_dirty = false;
         let models = std::mem::take(&mut self.view_models);
         let mut presenters = std::mem::take(&mut self.item_presenters);
         let mut errors = Vec::new();
@@ -237,7 +241,7 @@ impl UiRuntime {
         }
         self.view_models = models;
         self.item_presenters = presenters;
-        errors
+        (errors, self.template_structure_dirty)
     }
 
     pub fn item_context_for_path(&self, path: &str) -> Option<UiItemDataContext> {
