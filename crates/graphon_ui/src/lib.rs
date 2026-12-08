@@ -61,6 +61,6 @@ pub use observable::{
 };
 
 pub use item_template::{
-    resolve_item_field, UiItemDataContext, UiItemFieldBinding, UiItemPresenter,
+    resolve_item_field, UiCollectionLayout, UiItemDataContext, UiItemFieldBinding, UiItemPresenter,
     UiItemTemplate, UiItemTemplateLibrary, UiItemTemplateMount, UiNestedItemTemplate,
 };
