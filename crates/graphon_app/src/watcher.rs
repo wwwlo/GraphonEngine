@@ -140,7 +140,11 @@ fn map_event(event: &notify::Event, root: &Path) -> Vec<AssetEvent> {
                     ));
                     continue;
                 }
-            } else if crate::asset_ids::meta_kind_of(&name).is_some() {
+            } else if crate::asset_ids::meta_kind_of(&name).is_some()
+                || name.ends_with(".gstyle")
+            {
+                // UI style sheets are data dependencies, not yet classified
+                // as separate browser asset kinds.
                 out.push(AssetEvent::Changed(rel));
                 continue;
             }
