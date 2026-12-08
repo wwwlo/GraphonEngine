@@ -4263,6 +4263,7 @@ mod ui_doc_tests {
             "дефолт (без канваса) не пишется — golden/старые сцены не трогаем"
         );
         scene.objects[0].canvas = Some(crate::scene::SceneCanvas {
+            view_model: String::new(),
             doc: "ui/hud.gui".into(),
             order: 5,
             bindings: vec![
@@ -4291,12 +4292,14 @@ mod ui_doc_tests {
             behavior_graph: Vec::new(),
             script_params: Default::default(),
             canvas: Some(crate::scene::SceneCanvas {
+                view_model: String::new(),
                 doc: "ui/menu.gui".into(),
                 order: -1,
                 bindings: Vec::new(),
             }),
         });
         scene.cameras[0].canvas = Some(crate::scene::SceneCanvas {
+            view_model: String::new(),
             doc: "ui/cam.gui".into(),
             order: 0,
             bindings: Vec::new(),
