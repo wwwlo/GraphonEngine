@@ -4258,3 +4258,76 @@ elements:
         .iter()
         .all(|v| v.effect == [24.0, 1.5, 2.0, 0.6]));
 }
+
+
+#[test]
+fn style_disabled_blocks_pointer_focus_click_and_runtime_activation() {
+    let doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: off
+    transform: { offsets: [100, 100, 220, 140] }
+    components:
+      - style: { disabled: true }
+      - button: { text: "Disabled" }
+  - name: on
+    transform: { offsets: [300, 100, 420, 140] }
+    components:
+      - style: {}
+      - button: { text: "Enabled" }
+"#).unwrap();
+    let mut rt = runtime_with_font(doc);
+    assert!(!rt.hit_test(150.0, 120.0));
+    rt.on_mouse_move(150.0, 120.0);
+    rt.on_mouse_button(0, true, 150.0, 120.0);
+    rt.on_mouse_button(0, false, 150.0, 120.0);
+    assert!(rt.take_events().is_empty(), "disabled button must never emit UI events");
+    assert!(rt.hit_test(350.0, 120.0));
+    rt.on_key(UiNavKey::Tab);
+    assert!(rt.has_focus(), "enabled button should receive keyboard focus");
+    rt.on_key(UiNavKey::Enter);
+    let events = rt.take_events();
+    assert_eq!(events.iter().filter(|event| event.kind == UiEventKind::Click).count(), 1);
+    assert_eq!(events.last().unwrap().path, "on");
+
+    rt.set_property("on.style.disabled", UiValue::Bool(true)).unwrap();
+    assert_eq!(rt.get_property("on.style.disabled").unwrap(), UiValue::Bool(true));
+    assert!(!rt.has_focus(), "disabling focused widget must evict focus immediately");
+    assert!(!rt.has_focusable(), "both buttons are now disabled");
+    assert!(!rt.hit_test(350.0, 120.0));
+    rt.on_key(UiNavKey::Enter);
+    assert!(rt.take_events().is_empty());
+
+    rt.set_property("off.style.disabled", UiValue::Bool(false)).unwrap();
+    rt.on_mouse_move(150.0, 120.0);
+    rt.on_mouse_button(0, true, 150.0, 120.0);
+    rt.on_mouse_button(0, false, 150.0, 120.0);
+    let events = rt.take_events();
+    assert!(events.iter().any(|e| e.kind == UiEventKind::Click && e.path == "off"));
+}
+
+#[test]
+fn style_disabling_edited_input_cancels_edit_without_emitting_change() {
+    let doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: input
+    transform: { offsets: [100, 100, 320, 140] }
+    components:
+      - style: {}
+      - text_input: { value: "Hello" }
+"#).unwrap();
+    let mut rt = runtime_with_font(doc);
+    rt.on_mouse_button(0, true, 150.0, 120.0);
+    assert!(rt.has_text_edit());
+    rt.take_events();
+    rt.set_property("input.style.disabled", UiValue::Bool(true)).unwrap();
+    assert!(!rt.has_text_edit());
+    assert!(!rt.has_focus());
+    assert!(!rt.on_text_input("blocked"));
+    rt.on_mouse_button(0, false, 150.0, 120.0);
+    assert!(rt.take_events().is_empty());
+    assert_eq!(rt.get_property("input.text_input.value").unwrap(),
+        UiValue::Str("Hello".into()));
+}
+
