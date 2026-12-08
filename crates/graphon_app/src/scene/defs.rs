@@ -2905,6 +2905,9 @@ pub struct GesCanvas {
     /// элементов. Пусто — не пишется.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bindings: Vec<CanvasBinding>,
+    /// Optional typed schema asset, relative to assets/; empty is legacy inference.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub view_model: String,
 }
 
 pub(crate) fn is_zero_i32(v: &i32) -> bool {
@@ -2948,6 +2951,8 @@ pub struct SceneCanvas {
     pub order: i32,
     /// Data-binding — как в файле, см. [`CanvasBinding`].
     pub bindings: Vec<CanvasBinding>,
+    /// Optional .guivm schema to validate bound values before rendering.
+    pub view_model: String,
 }
 
 impl Default for SceneCanvas {
@@ -2956,6 +2961,7 @@ impl Default for SceneCanvas {
             doc: String::new(),
             order: 0,
             bindings: Vec::new(),
+            view_model: String::new(),
         }
     }
 }
