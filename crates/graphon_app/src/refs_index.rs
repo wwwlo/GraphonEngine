@@ -329,6 +329,26 @@ impl RefsIndex {
                     uses.push(asset);
                 }
             }
+            // UI documents and typed ViewModel schemas are runtime build
+            // dependencies even when their paths have no registered UID.
+            for path in &scene.ui_doc {
+                if let Some(asset) = asset_rel_from_key(path) {
+                    uses.push(asset);
+                }
+            }
+            for canvas in scene
+                .objects
+                .iter()
+                .filter_map(|node| node.canvas.as_ref())
+                .chain(scene.groups.iter().filter_map(|node| node.canvas.as_ref()))
+                .chain(scene.cameras.iter().filter_map(|node| node.canvas.as_ref()))
+            {
+                for path in [&canvas.doc, &canvas.view_model] {
+                    if let Some(asset) = asset_rel_from_key(path) {
+                        uses.push(asset);
+                    }
+                }
+            }
             for key in scene.audio_buffer_refs() {
                 if let Some(asset) = asset_rel_from_key(key) {
                     uses.push(asset);
@@ -768,6 +788,32 @@ nodes:
         // uses_of: main использует три ассета, house — ни одного.
         assert_eq!(index.uses_of("scenes/main.ges").len(), 3);
         assert!(index.uses_of("prefabs/house.gesp").is_empty());
+    }
+
+    /// Scene canvases carry .guivm assets into player build closure.
+    #[test]
+    fn typed_canvas_schema_is_indexed_for_runtime_build() {
+        let t = TempDir::new("canvas_view_model");
+        std::fs::create_dir_all(t.0.join("scenes")).unwrap();
+        let mut scene = crate::scene::SceneData::demo();
+        scene.ui_doc = Some("ui/hud.gui".into());
+        scene.objects[0].canvas = Some(crate::scene::SceneCanvas {
+            doc: "ui/inventory.gui".into(),
+            view_model: "ui/viewmodels/inventory.guivm".into(),
+            ..Default::default()
+        });
+        std::fs::write(
+            t.0.join("scenes/main.ges"),
+            scene.to_ges_string(None).unwrap(),
+        ).unwrap();
+        let index = RefsIndex::build(&t.0);
+        for dependency in [
+            "ui/hud.gui",
+            "ui/inventory.gui",
+            "ui/viewmodels/inventory.guivm",
+        ] {
+            assert_eq!(index.users_of(dependency), &["scenes/main.ges".to_string()][..]);
+        }
     }
 
     /// asset_rel_from_key: разбор всех форм ключей.
