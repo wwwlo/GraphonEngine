@@ -1869,4 +1869,70 @@ mod tests {
         assert!(world.retarget_clips_to_instance(source_mesh, instance, &[]).unwrap().is_empty());
     }
 
+    #[test]
+    fn skeleton_author_keys_local_trs_and_rest_relative_limits() {
+        let (mut world, instance) = mannequin_world();
+        let pose = graphon_render::anim::LocalTransform {
+            t: Vec3::new(0.0, 0.6, 0.0),
+            r: glam::Quat::from_rotation_z(1.0),
+            s: Vec3::ONE,
+        };
+        world.key_joint_transform(instance, 0, 1, 0.5, pose).unwrap();
+        let mesh = world.instances[instance].instance.mesh;
+        let clip = &world.meshes.skin_of(mesh).unwrap().clips[0];
+        let mut sampled = world.meshes.skin_of(mesh).unwrap().skeleton.rest_local.clone();
+        clip.sample(0.5, &mut sampled);
+        assert!(sampled[1].t.abs_diff_eq(pose.t, 1e-5));
+        assert!(sampled[1].r.dot(pose.r).abs() > 0.999);
+        let mut obj = crate::scene::author_object(&world, instance).unwrap();
+        obj.animation = Some(crate::scene::GesAnim {
+            layers: Vec::new(),
+            limits: vec![crate::scene::GesBoneLimit {
+                bone: "кончик".into(),
+                min_deg: [-15.0; 3],
+                max_deg: [15.0; 3],
+                enabled: true,
+            }],
+            ik_chains: Vec::new(),
+        });
+        world.apply_object_start_animation(instance, &obj);
+        assert_eq!(world.animators[0].controller.rig_limits.len(), 1);
+        assert_eq!(world.animation_snapshot(instance).unwrap().limits,
+            obj.animation.unwrap().limits);
+    }
+
+    #[test]
+    fn authored_morph_keys_replace_at_same_time() {
+        let (mut world, instance) = mannequin_world();
+        let skin = world.meshes.skin_of(world.instances[instance].instance.mesh).unwrap().clone();
+        let mesh = std::sync::Arc::make_mut(&mut world.meshes).push_full(
+            "morph-test".into(),
+            graphon_render::mesh::LoadedMesh {
+                cpu: graphon_render::mesh::cube(),
+                skin: Some(skin),
+                morphs: Some(std::sync::Arc::new(graphon_render::mesh::MorphTargets {
+                    names: vec!["smile".into(), "blink".into()],
+                    deltas: vec![vec![], vec![]],
+                    normal_deltas: vec![vec![], vec![]],
+                    tangent_deltas: vec![vec![], vec![]],
+                })),
+                bvh: None,
+                surfaces: Vec::new(),
+                lods: Vec::new(),
+                cols: Vec::new(),
+            },
+        );
+        world.instances[instance].instance.mesh = mesh;
+        world.ensure_animator(instance);
+        world.key_morph_weights(instance, 0, 0.25, &[0.2, 0.4]).unwrap();
+        world.key_morph_weights(instance, 0, 0.25, &[0.8, 0.6]).unwrap();
+        let clip = &world.meshes.skin_of(mesh).unwrap().clips[0];
+        let channel = clip.channels.iter()
+            .find(|c| c.target == graphon_render::anim::ChannelTarget::MorphWeights)
+            .unwrap();
+        assert_eq!(channel.times, vec![0.25]);
+        let weights = graphon_render::anim::clip_morphs_at(clip, 0.25);
+        assert_eq!(weights, vec![0.8, 0.6]);
+    }
+
 }
