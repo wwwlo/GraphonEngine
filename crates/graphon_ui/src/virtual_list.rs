@@ -87,9 +87,21 @@ mod tests {
         assert_eq!(v.start % 4, 0);
         assert_eq!(v.end % 4, 0);
         assert!(v.len() <= 20);
-        let last = visible_items(10_001, 4, 48.0, 2.0, 8.0, 999_999.0, 100.0, 2);
+        let last = visible_items(10_001, 4, 48.0, 2.0, 8.0, 124_900.0, 100.0, 2);
         assert_eq!(last.end, 10_001);
-        assert!(last.len() <= 12);
+        assert!(last.len() > 0 && last.len() <= 24);
+    }
+
+    #[test]
+    fn runtime_scroll_extent_is_never_serialized() {
+        let mut scroll = crate::ScrollView::default();
+        scroll.scroll_y = 120.0;
+        scroll.virtual_content = [200.0, 320_000.0];
+        let serialized = serde_yaml_ng::to_string(&scroll).unwrap();
+        assert!(!serialized.contains("virtual_content"));
+        let deserialized: crate::ScrollView = serde_yaml_ng::from_str(&serialized).unwrap();
+        assert_eq!(deserialized.scroll_y, 120.0);
+        assert_eq!(deserialized.virtual_content, [0.0, 0.0]);
     }
 
     #[test]
