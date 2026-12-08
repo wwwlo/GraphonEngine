@@ -3918,6 +3918,8 @@ enum KindTemplate {
     Container,
     Clip,
     Scroll,
+    ListView,
+    GridView,
     Radio,
     Tabs,
     Input,
@@ -3950,6 +3952,8 @@ impl KindTemplate {
             | Self::Container
             | Self::Clip
             | Self::Scroll
+            | Self::ListView
+            | Self::GridView
             | Self::Fragment => "Containers",
             Self::Text | Self::RichText | Self::Tooltip => "Text",
             Self::Image | Self::NineSlice => "Media",
@@ -3969,6 +3973,8 @@ impl KindTemplate {
             Self::Progress => Some("progress_bar"),
             Self::Slider => Some("slider"),
             Self::Scroll => Some("scroll_view"),
+            Self::ListView => Some("list_view"),
+            Self::GridView => Some("grid_view"),
             Self::ScrollBar => Some("scroll_bar"),
             Self::Radio => Some("radio_button"),
             Self::Tabs => Some("tabs"),
@@ -3986,7 +3992,7 @@ impl KindTemplate {
         match self {
             Self::Panel => [220.0, 120.0],
             Self::GlassPanel => [300.0, 180.0],
-            Self::Container | Self::Scroll | Self::Clip => [260.0, 180.0],
+            Self::Container | Self::Scroll | Self::Clip | Self::ListView | Self::GridView => [260.0, 180.0],
             Self::Button | Self::List | Self::Input => [220.0, 52.0],
             Self::Image | Self::NineSlice => [160.0, 120.0],
             _ => [180.0, 48.0],
@@ -3994,7 +4000,7 @@ impl KindTemplate {
     }
 
     /// Все шаблоны — порядок палитры (19 вариантов match add_element).
-    const ALL: [KindTemplate; 20] = [
+    const ALL: [KindTemplate; 22] = [
         KindTemplate::Panel,
         KindTemplate::GlassPanel,
         KindTemplate::Text,
@@ -4007,6 +4013,8 @@ impl KindTemplate {
         KindTemplate::Container,
         KindTemplate::Clip,
         KindTemplate::Scroll,
+        KindTemplate::ListView,
+        KindTemplate::GridView,
         KindTemplate::ScrollBar,
         KindTemplate::Radio,
         KindTemplate::Tabs,
@@ -4028,6 +4036,8 @@ impl KindTemplate {
             KindTemplate::Container => "Контейнер",
             KindTemplate::Clip => "Обрезка",
             KindTemplate::Scroll => "Скролл",
+            KindTemplate::ListView => "ListView",
+            KindTemplate::GridView => "GridView",
             KindTemplate::Radio => "Радио",
             KindTemplate::Tabs => "Вкладки",
             KindTemplate::Input => "Поле ввода",
@@ -4252,6 +4262,8 @@ fn is_ui_container(element: &graphon_ui::UiElement) -> bool {
                 | graphon_ui::Component::LayoutBox(_)
                 | graphon_ui::Component::ClipRect(_)
                 | graphon_ui::Component::ScrollView(_)
+                | graphon_ui::Component::ListView(_)
+                | graphon_ui::Component::GridView(_)
                 | graphon_ui::Component::Tabs(_)
         )
     })
@@ -4531,6 +4543,33 @@ fn add_element(
             vec![graphon_ui::Component::ScrollView(
                 graphon_ui::ScrollView::default(),
             )],
+        ),
+        KindTemplate::ListView => (
+            "list_view",
+            [0.0, 0.0, 280.0, 220.0],
+            vec![graphon_ui::Component::ListView(graphon_ui::ListView {
+                collection: graphon_ui::CollectionView {
+                    items_source: "items".into(),
+                    item_template: "ui/templates/inventory_slot.guit".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })],
+        ),
+        KindTemplate::GridView => (
+            "grid_view",
+            [0.0, 0.0, 320.0, 220.0],
+            vec![graphon_ui::Component::GridView(graphon_ui::GridView {
+                collection: graphon_ui::CollectionView {
+                    items_source: "items".into(),
+                    item_template: "ui/templates/inventory_grid_card.guit".into(),
+                    ..Default::default()
+                },
+                columns: 0,
+                cell_width: 100.0,
+                cell_height: 96.0,
+                spacing: 6.0,
+            })],
         ),
         KindTemplate::Radio => (
             "radio",
@@ -6485,6 +6524,8 @@ fn comp_title(c: &graphon_ui::Component) -> &'static str {
         graphon_ui::Component::ProgressBar(_) => "ProgressBar",
         graphon_ui::Component::Slider(_) => "Slider",
         graphon_ui::Component::ScrollView(_) => "ScrollView",
+        graphon_ui::Component::ListView(_) => "ListView",
+        graphon_ui::Component::GridView(_) => "GridView",
         graphon_ui::Component::RadioButton(_) => "RadioButton",
         graphon_ui::Component::Tabs(_) => "Tabs",
         graphon_ui::Component::TextInput(_) => "TextInput",
@@ -6554,6 +6595,12 @@ fn addable_components(
             "ScrollView",
             graphon_ui::Component::ScrollView(graphon_ui::ScrollView::default()),
         ));
+    }
+    if !has(|c| matches!(c, graphon_ui::Component::ListView(_))) {
+        out.push(("ListView", graphon_ui::Component::ListView(graphon_ui::ListView::default())));
+    }
+    if !has(|c| matches!(c, graphon_ui::Component::GridView(_))) {
+        out.push(("GridView", graphon_ui::Component::GridView(graphon_ui::GridView::default())));
     }
     if !has(|c| matches!(c, graphon_ui::Component::RadioButton(_))) {
         out.push((
