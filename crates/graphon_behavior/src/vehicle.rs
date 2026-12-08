@@ -1172,10 +1172,13 @@ impl Aerodynamics {
             return (Vec3::ZERO, Vec3::ZERO);
         }
         let v2 = air_velocity_relative.length_squared();
-        if v2 <= 1e-10 {
+        if !v2.is_finite() || v2 <= 1e-10 {
             return (Vec3::ZERO, Vec3::ZERO);
         }
         let dynamic_pressure = 0.5 * self.air_density.clamp(0.0, 3.0) * v2;
+        if !dynamic_pressure.is_finite() {
+            return (Vec3::ZERO, Vec3::ZERO);
+        }
         let drag = -air_velocity_relative.normalize_or_zero() * dynamic_pressure
             * self.drag_coefficient.clamp(0.0, 4.0)
             * self.frontal_area.clamp(0.0, 25.0);
