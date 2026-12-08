@@ -1181,6 +1181,23 @@ mod tests {
     }
 
     #[test]
+    fn preview_uses_unsaved_template_binding_without_writing_the_asset() {
+        let path = "ui/templates/inventory_slot.guit";
+        let disk_before = std::fs::read_to_string(crate::world::ui::on_disk(path)).unwrap();
+        let mut edited = UiItemTemplate::from_yaml(&disk_before).unwrap();
+        let binding = edited.bindings.iter_mut()
+            .find(|binding| binding.path == "title.text.value").unwrap();
+        binding.source = "item.count".into();
+        let source = "version: 1\nelements:\n  - name: inventory\n    transform: {offsets: [0, 0, 300, 180]}\n    components:\n      - list_view: {items_source: items, item_template: ui/templates/inventory_slot.guit, row_height: 38}\n";
+        let doc = serde_yaml_ng::from_str::<graphon_ui::UiDocument>(source).unwrap();
+        let mut runtime = super::super::designer_runtime(doc, [400.0, 240.0]);
+        install_sample_collections(&mut runtime, "", EXAMPLE_ITEMS, Some((path, &edited)));
+        assert_eq!(runtime.get_property("inventory/@1/title.text.value"),
+            Ok(graphon_ui::UiValue::Str("2".into())));
+        assert_eq!(disk_before, std::fs::read_to_string(crate::world::ui::on_disk(path)).unwrap());
+    }
+
+    #[test]
     fn authoring_panel_fields_remain_visible_on_narrow_and_wide_windows() {
         for width in [340.0, 1600.0] {
             let ctx = egui::Context::default();
