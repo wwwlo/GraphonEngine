@@ -489,11 +489,11 @@ impl UiItemPresenter {
                 [rect.w - config.collection.padding[0] - config.collection.padding[2],
                     config.row_height],
                 config.spacing, config.collection.padding,
-                config.collection.overscan_rows as usize,
+                config.collection.overscan_rows.min(32) as usize,
             ),
             UiCollectionLayout::Grid(config) => (
                 [config.cell_width, config.cell_height], config.spacing,
-                config.collection.padding, config.collection.overscan_rows as usize,
+                config.collection.padding, config.collection.overscan_rows.min(32) as usize,
             ),
             UiCollectionLayout::Legacy { .. } => unreachable!(),
         };
