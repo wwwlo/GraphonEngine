@@ -4404,3 +4404,45 @@ elements:
     assert!(!rt.hit_test(150.0, 120.0), "disabled state must block pointer input");
 }
 
+
+
+#[test]
+fn disabled_scrollview_does_not_consume_wheel_input() {
+    let doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: scroll
+    transform: { offsets: [100, 100, 300, 240] }
+    components:
+      - style: { disabled: true }
+      - scroll_view: {}
+"#).unwrap();
+    let mut rt = runtime_with_font(doc);
+    assert!(!rt.on_mouse_wheel(0.0, -1.0, 150.0, 120.0));
+    rt.set_property("scroll.style.disabled", UiValue::Bool(false)).unwrap();
+    assert!(rt.on_mouse_wheel(0.0, -1.0, 150.0, 120.0));
+}
+
+#[test]
+fn disabling_open_dropdown_closes_popup() {
+    let doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: menu
+    transform: { offsets: [100, 100, 300, 170] }
+    components:
+      - style: {}
+      - dropdown: { options: ["One", "Two"] }
+"#).unwrap();
+    let mut rt = runtime_with_font(doc);
+    rt.on_mouse_button(0, true, 150.0, 110.0);
+    rt.on_mouse_button(0, false, 150.0, 110.0);
+    let is_open = |rt: &UiRuntime| rt.doc().elements[0].components.iter().any(|c| {
+        matches!(c, Component::Dropdown(d) if d.open)
+    });
+    assert!(is_open(&rt));
+    rt.set_property("menu.style.disabled", UiValue::Bool(true)).unwrap();
+    assert!(!is_open(&rt));
+    assert!(!rt.hit_test(150.0, 110.0));
+}
+
