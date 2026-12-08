@@ -89,7 +89,6 @@ pub struct Renderer {
     pub(crate) resources: FrameResources,
     pub(crate) frame_index: u64,
     directional_sh_requested: bool,
-    pub(crate) warned_instances: bool,
     /// Активные грани точечных теней кадра (38d): selection × 6 граней.
     pub(crate) shadow_point_faces: usize,
     /// Число каскадов CSM кадра (настройка 1..=4; 0 — солнца нет). Ставится
@@ -393,7 +392,6 @@ impl Renderer {
             frame_index: 0,
             directional_sh_requested: std::env::var("GRAPHON_GI_DIRECTIONAL_SH").as_deref()
                 == Ok("1"),
-            warned_instances: false,
             lod_state: std::collections::HashMap::new(),
             prev_models: std::collections::HashMap::new(),
             prev_decal_models: std::collections::HashMap::new(),
@@ -1732,13 +1730,6 @@ impl Renderer {
             // init зануляет depth_pyramid (BufferCopy) — прежняя пирамида
             // невалидна до пересборки стадией depth_pyramid в этом кадре.
             self.pyramid_valid = false;
-        }
-        if snapshot.instances.len() > self.resources.instance_capacity as usize && !self.warned_instances {
-            log::warn!(
-                "инстансов {} > пула {self.resources.instance_capacity as usize}, лишние обрезаны",
-                snapshot.instances.len()
-            );
-            self.warned_instances = true;
         }
 
         // Смена источника вида (35c) или мира целиком (загрузка/новая сцена —
