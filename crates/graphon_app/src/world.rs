@@ -2378,6 +2378,12 @@ pub(crate) fn bg_event_of(ev: &GameEvent) -> crate::behavior_graph::BgEvent {
 // только через trait; World — конкретная реализация, downcast'а нет.
 
 impl crate::behavior_graph::BgHost for World {
+    fn vehicle_report(&mut self, report: graphon_behavior::vehicle_debug::VehicleTelemetry) {
+        if self.playing && report.chassis != 0 {
+            self.vehicle_telemetry.insert(report.chassis, report);
+        }
+    }
+
     fn vehicle_config_source(&self, relative: &str) -> Option<String> {
         use std::path::{Component, Path, PathBuf};
         let rel = Path::new(relative);
