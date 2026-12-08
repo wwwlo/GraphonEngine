@@ -85,9 +85,11 @@ body.forward*z`, направление луча = `-body.up`, длина луч
 fused batch, но результаты хранятся независимо в `WheelState[4]`:
 `contact`, `grounded`, `suspension_length`, `compression`,
 `suspension_velocity`, `normal_load` и `applied_force`.
-При промахе подвеска уходит в полный droop, compression = 0 и
-`grounded=false`. Геометрический hit без положительной нагрузки тоже
-не считается опорным колесом.
+При промахе подвеска уходит в полный droop, compression = 0,
+`grounded=false` и `load_bearing=false`. При hit, даже без нагрузки,
+`grounded=true`; отдельный флаг `load_bearing=false` запрещает передачу
+силы шин. Таким образом факт контакта и способность нести нагрузку не
+смешиваются.
 
 В Behavior-ноду добавлены 20 диагностических выходов (по 5 на колесо):
 `grounded`, точка контакта, normal, compression и normal load. Первые
