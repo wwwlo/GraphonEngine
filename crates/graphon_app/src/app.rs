@@ -933,9 +933,11 @@ impl App {
                         let gone = !std::path::Path::new(crate::content_browser::ROOT)
                             .join(&rel)
                             .is_file();
+                        let mut reimport_ok = !gone;
                         if !gone {
                             if let Err(e) = self.world.reimport_asset(&rel) {
                                 log::warn!("{e}");
+                                reimport_ok = false;
                             }
                         }
                         // Карта ввода .geim: мир её не кэширует (данные) —
@@ -947,6 +949,9 @@ impl App {
                         if let Some(editor) = &mut self.editor {
                             editor.session.browser.invalidate_asset(&rel);
                             editor.session.refs_dirty = true;
+                            if reimport_ok && rel.ends_with(".gstyle") {
+                                editor.session.ui_panel.on_style_asset_changed(&rel);
+                            }
                             if let Some(uid) = sg_uid {
                                 let key = format!("sgpreview:{uid}");
                                 editor.session.browser.thumbs.remove(&key);
