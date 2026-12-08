@@ -20,6 +20,13 @@ pub struct UiStyleBinding {
     pub classes: Vec<String>,
     /// Component type -> variant name, such as button -> primary.
     pub variants: BTreeMap<String, String>,
+    /// Independent size variants (button -> small), composed after semantic variants.
+    pub size_variants: BTreeMap<String, String>,
+    /// Disabled widgets are excluded from hit testing, focus, editing and wheel input.
+    pub disabled: bool,
+    /// Resolved paint-only state rules. Transient: never serialized into .gui.
+    #[serde(skip)]
+    pub resolved_states: BTreeMap<String, BTreeMap<String, UiValue>>,
     /// Explicit local property values, highest static precedence.
     pub overrides: BTreeMap<String, UiStyleExpression>,
 }
@@ -33,6 +40,12 @@ pub struct UiStyleSheet {
     pub classes: BTreeMap<String, UiStyleRule>,
     /// Component type -> variant name -> property rule.
     pub variants: BTreeMap<String, BTreeMap<String, UiStyleRule>>,
+    /// Independent size rules: component -> small/medium/large -> properties.
+    pub sizes: BTreeMap<String, BTreeMap<String, UiStyleRule>>,
+    /// Shared visual states: component -> normal/hover/pressed/focused/disabled/selected/checked.
+    pub states: BTreeMap<String, BTreeMap<String, UiStyleRule>>,
+    /// Additional state rules scoped to semantic component variants.
+    pub variant_states: BTreeMap<String, BTreeMap<String, BTreeMap<String, UiStyleRule>>>,
 }
 
 impl Default for UiStyleSheet {
@@ -42,6 +55,9 @@ impl Default for UiStyleSheet {
             tokens: BTreeMap::new(),
             classes: BTreeMap::new(),
             variants: BTreeMap::new(),
+            sizes: BTreeMap::new(),
+            states: BTreeMap::new(),
+            variant_states: BTreeMap::new(),
         }
     }
 }
@@ -212,6 +228,17 @@ pub fn resolve_ui_styles(
                     }),
                 }
             }
+            for (component, size) in &binding.size_variants {
+                match sheet.sizes.get(component).and_then(|sizes| sizes.get(size)) {
+                    Some(rule) => cascade.extend(
+                        rule.0.iter().map(|(key, value)| (key.clone(), value.clone())),
+                    ),
+                    None => issues.push(UiStyleIssue {
+                        element: element.name.clone(),
+                        message: format!("unknown size variant {component}/{size}"),
+                    }),
+                }
+            }
             for class in &binding.classes {
                 match sheet.classes.get(class) {
                     Some(rule) => cascade.extend(rule.0.iter().map(|(key, value)| (key.clone(), value.clone()))),
@@ -223,10 +250,7 @@ pub fn resolve_ui_styles(
             }
             cascade.extend(binding.overrides);
             for (property, expr) in cascade {
-                let value = match expr {
-                    UiStyleExpression::Literal(value) => Ok(value),
-                    UiStyleExpression::Token { token } => sheet.token_value(&token),
-                };
+                let value = expression_value(sheet, &expr);
                 let result = value.and_then(|v| apply_property(&mut element.components, &property, &v));
                 if let Err(message) = result {
                     issues.push(UiStyleIssue {
@@ -235,9 +259,88 @@ pub fn resolve_ui_styles(
                     });
                 }
             }
+            // Runtime state rules affect *paint only*, never text, layout,
+            // user values, hit geometry or event routing. Build them once.
+            let mut state_rules: BTreeMap<String, Vec<(String, UiStyleExpression)>> =
+                BTreeMap::new();
+            for component in binding.variants.keys().chain(binding.size_variants.keys()) {
+                if let Some(states) = sheet.states.get(component) {
+                    for (state, rule) in states {
+                        state_rules.entry(state.clone()).or_default()
+                            .extend(rule.0.iter().map(|(path, expr)| (path.clone(), expr.clone())));
+                    }
+                }
+            }
+            for (component, variant) in &binding.variants {
+                if let Some(states) = sheet.variant_states.get(component)
+                    .and_then(|variants| variants.get(variant)) {
+                    for (state, rule) in states {
+                        state_rules.entry(state.clone()).or_default()
+                            .extend(rule.0.iter().map(|(path, expr)| (path.clone(), expr.clone())));
+                    }
+                }
+            }
+            let mut resolved = BTreeMap::new();
+            for (state, entries) in state_rules {
+                if !matches!(state.as_str(),
+                    "normal" | "hover" | "pressed" | "focused" |
+                    "disabled" | "selected" | "checked") {
+                    issues.push(UiStyleIssue {
+                        element: element.name.clone(),
+                        message: format!("unknown visual state {state}"),
+                    });
+                    continue;
+                }
+                let mut compiled = BTreeMap::new();
+                for (property, expression) in entries {
+                    let result = expression_value(sheet, &expression).and_then(|value| {
+                        if !state_color_property(&property) {
+                            return Err("state rules support paint colors only".into());
+                        }
+                        // Reuse component schema validation without modifying
+                        // the authored or statically resolved live component.
+                        let mut probe = element.components.clone();
+                        apply_property(&mut probe, &property, &value)?;
+                        Ok(value)
+                    });
+                    match result {
+                        Ok(value) => { compiled.insert(property, value); }
+                        Err(message) => issues.push(UiStyleIssue {
+                            element: element.name.clone(),
+                            message: format!("{state}: {property}: {message}"),
+                        }),
+                    }
+                }
+                resolved.insert(state, compiled);
+            }
+            if let Some(Component::Style(style)) = element.components.iter_mut()
+                .find(|c| matches!(c, Component::Style(_))) {
+                    style.resolved_states = resolved;
+            }
         }
     }
     issues
+}
+
+fn expression_value(
+    sheet: &UiStyleSheet, expression: &UiStyleExpression,
+) -> Result<UiValue, String> {
+    match expression {
+        UiStyleExpression::Literal(value) => Ok(value.clone()),
+        UiStyleExpression::Token { token } => sheet.token_value(token),
+    }
+}
+
+/// State rules must never change intrinsic sizes, animation values or text.
+/// This set is intentionally narrower than static styleable properties.
+fn state_color_property(path: &str) -> bool {
+    let Some((kind, field)) = path.split_once('.') else { return false; };
+    if matches!(kind, "canvas" | "fragment" | "style") { return false; }
+    matches!(field,
+        "color" | "normal" | "hover" | "pressed" | "active" | "active_color" |
+        "text_color" | "placeholder_color" | "caret_color" | "check" |
+        "fill" | "back" | "handle" | "track" | "bar_track" |
+        "bar_handle" | "tint" | "glow")
 }
 
 fn compatible_field(target: &Value, value: &Value) -> bool {
