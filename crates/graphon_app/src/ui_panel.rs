@@ -4901,6 +4901,54 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
         }
     }
 
+    // Ghost preview and drop-target outline. Payload is immutable from the
+    // moment dragging begins. Escape is handled by egui's DnD plugin.
+    if !panel.preview {
+        if let Some(payload) = egui::DragAndDrop::payload::<PaletteDrag>(ui.ctx()) {
+            if let Some(pointer) = ui.input(|i| i.pointer.latest_pos()) {
+                if canvas_frame.contains(pointer)
+                    && !ui.input(|i| i.key_pressed(egui::Key::Escape))
+                {
+                    let design = snap_palette_pos([
+                        (pointer.x - panel.origin.x) / panel.zoom,
+                        (pointer.y - panel.origin.y) / panel.zoom,
+                    ], panel.snap_step);
+                    let parent = palette_drop_target(panel, design);
+                    let ghost_size = payload.tpl.ghost_size();
+                    let rect = egui::Rect::from_center_size(
+                        panel.origin + egui::vec2(design[0], design[1]) * panel.zoom,
+                        egui::vec2(ghost_size[0] * panel.zoom,
+                                   ghost_size[1] * panel.zoom),
+                    );
+                    let painter = ui.painter().with_clip_rect(canvas_rect);
+                    painter.rect_filled(rect, 5.0,
+                        crate::theme::ACCENT.gamma_multiply(0.20));
+                    painter.rect_stroke(rect, 5.0,
+                        egui::Stroke::new(1.6, crate::theme::ACCENT),
+                        egui::StrokeKind::Inside);
+                    painter.text(rect.center(), egui::Align2::CENTER_CENTER,
+                        payload.tpl.label(), egui::FontId::proportional(12.0),
+                        crate::theme::ACCENT);
+                    if let Some(name) = parent {
+                        if let Some(rt) = panel.runtime.as_mut() {
+                            if let Some(bounds) = rt.doc().find(&name)
+                                .and_then(|i| rt.layout_rect(i))
+                            {
+                                let area = egui::Rect::from_min_size(
+                                    panel.origin + egui::vec2(bounds.x, bounds.y) * panel.zoom,
+                                    egui::vec2(bounds.w, bounds.h) * panel.zoom,
+                                );
+                                painter.rect_stroke(area, 1.0,
+                                    egui::Stroke::new(2.0, crate::theme::ACCENT),
+                                    egui::StrokeKind::Inside);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // В превью канвас — «игровой»: без гизмо/rubber-band и без правок
     // (выделение/драг/marquee/D&D-палитры/Ctrl+D — всё только в правке).
     if !panel.preview {
@@ -4983,12 +5031,17 @@ fn canvas_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
     // panel (дальше уходим в &mut — E0502, ловушка из памяти проекта).
     let (origin, zoom) = (panel.origin, panel.zoom);
     let design_pos = |p: egui::Pos2| egui::pos2((p.x - origin.x) / zoom, (p.y - origin.y) / zoom);
-    // Drop палитры: виджет в точку отпускания (дизайн-координаты).
-    if let Some(tpl) = resp.dnd_release_payload::<KindTemplate>() {
-        if let Some(p) = resp.interact_pointer_pos() {
-            let d = design_pos(p);
-            add_element(panel, None, *tpl, Some([d.x, d.y]));
-            *changed = true;
+    // Drop palette item: hit-test nested containers in design coordinates,
+    // convert to parent-local offsets, snap and reorder LayoutBox children.
+    if let Some(payload) = resp.dnd_release_payload::<PaletteDrag>() {
+        if let Some(p) = resp.interact_pointer_pos().filter(|p| canvas_frame.contains(*p)) {
+            if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                let d = design_pos(p);
+                let snapped = snap_palette_pos([d.x, d.y], panel.snap_step);
+                let target = palette_drop_target(panel, snapped);
+                drop_palette_item(panel, &payload, target.as_deref(), snapped);
+                *changed = true;
+            }
         }
     }
     // Курсоры ручек: единичное выделение — ресайз/anchor, мульти — группа.
