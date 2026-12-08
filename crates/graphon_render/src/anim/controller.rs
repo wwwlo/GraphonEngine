@@ -928,53 +928,55 @@ impl AnimationController {
     /// сэмплов спейсов бленд их каналов `MorphWeights`. Длина — максимум
     /// по каналам; нет морфов — пусто.
     pub fn morph_weights_frame(&self, clips: &[Clip], spaces: &[BlendSpace]) -> Vec<f32> {
-        let mut sources: Vec<(f32, Vec<f32>)> = Vec::new();
-        for a in &self.active {
-            if a.weight <= 1e-4 {
+        let mut out = Vec::new();
+        let mut scratch = Vec::new();
+        let mut total = 0.0f32;
+        // A clip may have multiple morph channels. Sum them into scratch
+        // first, then weight the whole clip exactly once.
+        let mut accumulate = |clip: &Clip, time: f32, weight: f32| {
+            clip_morphs_at_into(clip, time, &mut scratch);
+            if scratch.is_empty() {
+                return;
+            }
+            total += weight;
+            out.resize(out.len().max(scratch.len()), 0.0);
+            for (dst, src) in out.iter_mut().zip(&scratch) {
+                *dst += src * weight;
+            }
+        };
+        for active in &self.active {
+            if active.weight <= 1e-4 {
                 continue;
             }
-            if let Some(clip) = clips.get(a.clip) {
-                let w = clip_morphs_at(clip, a.time);
-                if !w.is_empty() {
-                    sources.push((a.weight, w));
-                }
+            if let Some(clip) = clips.get(active.clip) {
+                accumulate(clip, active.time, active.weight);
             }
         }
-        for s in &self.active_spaces {
-            if s.weight <= 1e-4 {
+        for active in &self.active_spaces {
+            if active.weight <= 1e-4 {
                 continue;
             }
-            let Some(bs) = spaces.get(s.space) else {
+            let Some(space) = spaces.get(active.space) else {
                 continue;
             };
-            for (i, sw) in s.sample_weights.iter().enumerate() {
-                if *sw <= 1e-4 {
+            for (i, sample_weight) in active.sample_weights.iter().enumerate() {
+                if *sample_weight <= 1e-4 {
                     continue;
                 }
-                let Some(sample) = bs.samples.get(i) else {
+                let Some(sample) = space.samples.get(i) else {
                     continue;
                 };
                 let Some(clip) = clips.get(sample.clip) else {
                     continue;
                 };
-                let t = s.phase * clip.duration;
-                let w = clip_morphs_at(clip, t);
-                if !w.is_empty() {
-                    sources.push((s.weight * *sw, w));
-                }
+                accumulate(clip, active.phase * clip.duration, active.weight * *sample_weight);
             }
         }
-        let total: f32 = sources.iter().map(|(w, _)| *w).sum();
         if total <= 1e-6 {
             return Vec::new();
         }
-        let n = sources.iter().map(|(_, w)| w.len()).max().unwrap_or(0);
-        let mut out = vec![0.0f32; n];
-        for (w, v) in &sources {
-            let w = w / total;
-            for (i, x) in v.iter().enumerate() {
-                out[i] += x * w;
-            }
+        for weight in &mut out {
+            *weight /= total;
         }
         out
     }
