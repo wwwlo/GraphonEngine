@@ -14,7 +14,6 @@ use crate::body::{Body, BodySettings, MotionType};
 use crate::broad::BroadTree;
 use crate::island::build_islands;
 use crate::jobs::JobPool;
-use crate::math::integrate_rotation;
 use crate::narrow::{collide_bodies, ContactManifold};
 use crate::shapes::Shape;
 use crate::solver::{
