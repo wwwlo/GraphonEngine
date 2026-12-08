@@ -687,6 +687,9 @@ mod canvas_section_guard {
             "биндинги: переменная графа → свойство",
             "bar.progress_bar.value",
             "+ биндинг",
+            "ViewModel (.guivm)",
+            "Шаблоны элементов (.guit)",
+            "+ шаблон",
         ] {
             let texts = run(&mut world, &mut session);
             assert!(
