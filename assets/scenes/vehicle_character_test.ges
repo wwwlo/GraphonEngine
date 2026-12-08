@@ -1,6 +1,6 @@
 scene:
   version: 1
-  name: 'Тест: автомобиль, персонаж и трасса'
+  name: 'Тест: автомобили, персонаж и трасса'
 settings:
   camera:
     orbit_radius: 46.0
@@ -1158,6 +1158,495 @@ nodes:
       active: false
     behavior_graph:
     - uid: 5210613160172998579
+      path: behaviors/vehicle_chase_camera.geb
+
+# Стоянка пресетов автомобилей: доступна с южного соединительного участка.
+- id: 303
+  name: 'Стоянка — три разных автомобиля'
+  kind: mesh
+  transform:
+    pos: [-16.500, 0.060, 44.000]
+    scale: [23.000, 0.140, 14.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.23, 0.25, 0.27]
+      roughness: 0.86
+      metalness: 0
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: static
+    collider: box
+    friction: 0.90
+    vehicle_surface: asphalt
+- id: 300
+  name: 'Спорткупе — RWD/AWD, высокий момент'
+  kind: mesh
+  transform:
+    pos: [-24.000, 1.050, 44.000]
+    scale: [1.800, 0.470, 3.000]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.83, 0.12, 0.11]
+      roughness: 0.35
+      metalness: 0.18
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: dynamic
+    collider: box
+    mass: 38
+    friction: 0.55
+    size: [0.90, 0.50, 1.50]
+  behavior_graph:
+  - uid: 8100465171032473
+    path: behaviors/vehicle_controller.geb
+  - uid: 4941533195085410030
+    path: behaviors/vehicle_possession.geb
+  script_params:
+    vehicle_config: vehicle_configs/vehicle_sport.gevc
+  tags:
+  - vehicle
+  children:
+  - id: 3000
+    name: 'Колесо Л перед'
+    tags: [vehicle.wheel.lf]
+    kind: mesh
+    transform:
+      pos: [-0.5, -1.5, -0.383]
+      scale: [0.072, 0.638, 0.100]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.92
+        metalness: 0
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 3001
+    name: 'Колесо Л зад'
+    tags: [vehicle.wheel.lr]
+    kind: mesh
+    transform:
+      pos: [-0.5, -1.5, 0.383]
+      scale: [0.072, 0.638, 0.100]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.92
+        metalness: 0
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 3002
+    name: 'Колесо П перед'
+    tags: [vehicle.wheel.rf]
+    kind: mesh
+    transform:
+      pos: [0.5, -1.5, -0.383]
+      scale: [0.072, 0.638, 0.100]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.92
+        metalness: 0
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 3003
+    name: 'Колесо П зад'
+    tags: [vehicle.wheel.rr]
+    kind: mesh
+    transform:
+      pos: [0.5, -1.5, 0.383]
+      scale: [0.072, 0.638, 0.100]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.92
+        metalness: 0
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 3005
+    name: 'Кабина — спорткупе'
+    kind: mesh
+    transform:
+      pos: [0, 0.62, 0]
+      scale: [0.72, 0.54, 0.43]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.09, 0.16, 0.22]
+        roughness: 0.36
+        metalness: 0.12
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 3006
+    name: 'Спойлер — спорткупе'
+    kind: mesh
+    transform:
+      pos: [0, 0.48, 0.44]
+      scale: [0.92, 0.11, 0.08]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.14, 0.14, 0.16]
+        roughness: 0.36
+        metalness: 0.35
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 3004
+    name: 'Камера автомобиля'
+    kind: camera
+    tags: [vehicle.camera]
+    transform:
+      pos: [0.0, 5.714286, 2.0]
+      rot_x: -0.4
+    camera:
+      fov: 65.0
+      near: 0.1
+      far: 180.0
+      fly: false
+      active: false
+    behavior_graph:
+    - uid: 5210613160172998580
+      path: behaviors/vehicle_chase_camera.geb
+- id: 301
+  name: 'Внедорожник — AWD, длинноходная подвеска'
+  kind: mesh
+  transform:
+    pos: [-16.000, 1.200, 44.000]
+    scale: [1.900, 0.750, 3.600]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.79, 0.56, 0.12]
+      roughness: 0.35
+      metalness: 0.18
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: dynamic
+    collider: box
+    mass: 60
+    friction: 0.55
+    size: [0.95, 0.75, 1.80]
+  behavior_graph:
+  - uid: 8100465171032474
+    path: behaviors/vehicle_controller.geb
+  - uid: 4941533195085410031
+    path: behaviors/vehicle_possession.geb
+  script_params:
+    vehicle_config: vehicle_configs/vehicle_offroad.gevc
+  tags:
+  - vehicle
+  children:
+  - id: 3010
+    name: 'Колесо Л перед'
+    tags: [vehicle.wheel.lf]
+    kind: mesh
+    transform:
+      pos: [-0.526, -1.11, -0.368]
+      scale: [0.072, 0.493, 0.103]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.92
+        metalness: 0
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 3011
+    name: 'Колесо Л зад'
+    tags: [vehicle.wheel.lr]
+    kind: mesh
+    transform:
+      pos: [-0.526, -1.11, 0.368]
+      scale: [0.072, 0.493, 0.103]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.92
+        metalness: 0
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 3012
+    name: 'Колесо П перед'
+    tags: [vehicle.wheel.rf]
+    kind: mesh
+    transform:
+      pos: [0.526, -1.11, -0.368]
+      scale: [0.072, 0.493, 0.103]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.92
+        metalness: 0
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 3013
+    name: 'Колесо П зад'
+    tags: [vehicle.wheel.rr]
+    kind: mesh
+    transform:
+      pos: [0.526, -1.11, 0.368]
+      scale: [0.072, 0.493, 0.103]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.92
+        metalness: 0
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 3015
+    name: 'Кабина — внедорожник'
+    kind: mesh
+    transform:
+      pos: [0, 0.72, 0]
+      scale: [0.88, 0.84, 0.64]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.09, 0.16, 0.22]
+        roughness: 0.36
+        metalness: 0.12
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 3016
+    name: 'Левый рейлинг'
+    kind: mesh
+    transform:
+      pos: [-0.41, 1.18, 0]
+      scale: [0.09, 0.1, 0.65]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.11, 0.12, 0.13]
+        roughness: 0.36
+        metalness: 0.45
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 3017
+    name: 'Правый рейлинг'
+    kind: mesh
+    transform:
+      pos: [0.41, 1.18, 0]
+      scale: [0.09, 0.1, 0.65]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.11, 0.12, 0.13]
+        roughness: 0.36
+        metalness: 0.45
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 3014
+    name: 'Камера автомобиля'
+    kind: camera
+    tags: [vehicle.camera]
+    transform:
+      pos: [0.0, 5.714286, 2.0]
+      rot_x: -0.4
+    camera:
+      fov: 65.0
+      near: 0.1
+      far: 180.0
+      fly: false
+      active: false
+    behavior_graph:
+    - uid: 5210613160172998581
+      path: behaviors/vehicle_chase_camera.geb
+- id: 302
+  name: 'Компакт — FWD, лёгкий городской'
+  kind: mesh
+  transform:
+    pos: [-8.000, 1.000, 44.000]
+    scale: [1.550, 0.550, 2.700]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.15, 0.63, 0.34]
+      roughness: 0.35
+      metalness: 0.18
+      emissive: 0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+  physics:
+    body: dynamic
+    collider: box
+    mass: 18
+    friction: 0.55
+    size: [0.775, 0.55, 1.35]
+  behavior_graph:
+  - uid: 8100465171032475
+    path: behaviors/vehicle_controller.geb
+  - uid: 4941533195085410032
+    path: behaviors/vehicle_possession.geb
+  script_params:
+    vehicle_config: vehicle_configs/vehicle_compact.gevc
+  tags:
+  - vehicle
+  children:
+  - id: 3020
+    name: 'Колесо Л перед'
+    tags: [vehicle.wheel.lf]
+    kind: mesh
+    transform:
+      pos: [-0.5, -1.31, -0.361]
+      scale: [0.082, 0.509, 0.104]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.92
+        metalness: 0
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 3021
+    name: 'Колесо Л зад'
+    tags: [vehicle.wheel.lr]
+    kind: mesh
+    transform:
+      pos: [-0.5, -1.31, 0.361]
+      scale: [0.082, 0.509, 0.104]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.92
+        metalness: 0
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 3022
+    name: 'Колесо П перед'
+    tags: [vehicle.wheel.rf]
+    kind: mesh
+    transform:
+      pos: [0.5, -1.31, -0.361]
+      scale: [0.082, 0.509, 0.104]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.92
+        metalness: 0
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 3023
+    name: 'Колесо П зад'
+    tags: [vehicle.wheel.rr]
+    kind: mesh
+    transform:
+      pos: [0.5, -1.31, 0.361]
+      scale: [0.082, 0.509, 0.104]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.92
+        metalness: 0
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 3025
+    name: 'Кабина — компакт'
+    kind: mesh
+    transform:
+      pos: [0, 0.62, 0]
+      scale: [0.73, 0.72, 0.44]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.09, 0.16, 0.22]
+        roughness: 0.36
+        metalness: 0.12
+        emissive: 0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  - id: 3024
+    name: 'Камера автомобиля'
+    kind: camera
+    tags: [vehicle.camera]
+    transform:
+      pos: [0.0, 5.714286, 2.0]
+      rot_x: -0.4
+    camera:
+      fov: 65.0
+      near: 0.1
+      far: 180.0
+      fly: false
+      active: false
+    behavior_graph:
+    - uid: 5210613160172998582
       path: behaviors/vehicle_chase_camera.geb
 - id: 10
   name: Игрок — полоса препятствий
