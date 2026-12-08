@@ -121,11 +121,18 @@ impl CollectionAuthoringState {
     }
 
     fn checkpoint(&mut self) {
-        if let Some(template) = &self.template {
-            self.undo.push(template.clone());
+        if let Some(template) = self.template.clone() {
+            self.undo.push(template);
             if self.undo.len() > 64 { self.undo.remove(0); }
             self.redo.clear();
         }
+    }
+
+    fn record_edit(&mut self, before: UiItemTemplate) {
+        if self.template.as_ref() == Some(&before) { return; }
+        self.undo.push(before);
+        if self.undo.len() > 64 { self.undo.remove(0); }
+        self.redo.clear();
     }
 
     fn undo(&mut self) {
@@ -489,6 +496,7 @@ fn selected_fields(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
         }
         return;
     }
+    let before = state.template.clone();
     let mut updated = false;
     if let Some(element) = state.template.as_mut()
         .and_then(|template| template.elements.get_mut(index))
@@ -543,12 +551,15 @@ fn selected_fields(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
             }
         }
     }
-    if updated { state.redo.clear(); }
+    if updated {
+        if let Some(before) = before { state.record_edit(before); }
+    }
 }
 
 fn binding_editor(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
     let Some(template) = state.template.as_ref() else { return; };
     let targets = binding_targets(template);
+    let before = state.template.clone();
     ui.separator();
     ui.label(egui::RichText::new("Привязки item.*").strong());
     ui.weak("Цель → поле текущего элемента; изменения сохраняются в .guit");
@@ -589,10 +600,13 @@ fn binding_editor(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
             }
         });
     }
-    if updated { state.redo.clear(); }
+    if updated {
+        if let Some(before) = before { state.record_edit(before); }
+    }
 }
 
 fn nested_editor(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
+    let before = state.template.clone();
     ui.separator();
     ui.label(egui::RichText::new("Вложенные шаблоны").strong());
     let mut remove = None;
@@ -621,6 +635,7 @@ fn nested_editor(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
             });
         }
     }
+    if let Some(before) = before { state.record_edit(before); }
 }
 
 fn hierarchy_ui(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
