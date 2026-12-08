@@ -335,6 +335,15 @@ impl UiViewModelInstance {
         self.collections.get(&self.id(name)?)
     }
 
+    pub fn set_collection_key_field(&mut self, name: &str, field: &str) -> Result<(), String> {
+        let id = self.id(name).ok_or("unknown collection property")?;
+        let collection = self.collections.get_mut(&id).ok_or("property is not a collection")?;
+        if collection.set_key_field(field)? {
+            self.mark_changed(id);
+        }
+        Ok(())
+    }
+
     pub fn mutate_collection(
         &mut self,
         name: &str,
