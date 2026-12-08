@@ -10,7 +10,6 @@
 //! cs_cull; матем его решений продублирован ниже чистыми функциями —
 //! юнит-тесты гоняют их без GPU (зеркало cull.wgsl, менять — синхронно).
 
-use crate::snapshot::MAX_INSTANCES;
 use crate::stage::{FrameContext, CULL_WORKGROUP};
 use glam::{Mat4, Vec3, Vec4, Vec4Swizzles};
 
@@ -124,7 +123,7 @@ pub fn front_depth(center: Vec3, radius: f32, _cam_pos: Vec3, vp: Mat4) -> Optio
 }
 
 pub fn run(ctx: &mut FrameContext) {
-    let instances = ctx.snapshot.instances.len().min(MAX_INSTANCES) as u32;
+    let instances = ctx.snapshot.instances.len() as u32;
 
     if instances == 0 {
         ctx.note_skip("нет инстансов");
