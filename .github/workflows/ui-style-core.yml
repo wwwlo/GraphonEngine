@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ui-style-core-\${{ github.ref }}
+  group: ui-style-core-feature
   cancel-in-progress: true
 
 jobs:
