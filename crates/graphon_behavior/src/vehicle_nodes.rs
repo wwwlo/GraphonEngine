@@ -673,7 +673,7 @@ fn controller_from_node(node: &BgNode) -> VehicleController {
     );
     drivetrain.idle_rpm = setting(node, "engine.idle_rpm", drivetrain.idle_rpm, 100.0, 2500.0);
     drivetrain.redline_rpm = setting(
-        node, "engine.redline_rpm", drivetrain.redline_rpm, drivetrain.idle_rpm + 100.0, 14000.0
+        node, "engine.redline_rpm", drivetrain.redline_rpm, drivetrain.idle_rpm + 500.0, 14000.0
     );
     drivetrain.peak_torque_rpm = setting(
         node, "engine.peak_torque_rpm", drivetrain.peak_torque_rpm,
