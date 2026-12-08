@@ -858,6 +858,8 @@ pub struct FrameResources {
     /// рисуются теневыми SG-пайплайнами в shadow.rs/point_shadow.rs после
     /// indirect-цикла; cs_shadow_cull SG-инстансы из списков отсекает.
     pub(crate) shadow_graph_draws: Vec<GraphDraw>,
+    /// Per-SG shadow draw conservative visibility (bit per active volume).
+    pub(crate) shadow_graph_volume_mask: Vec<u64>,
     pub ssr_miss_buffer: Buffer,
     /// Path tracer: накопитель sum/count (слот = пиксель, 16 байт).
     /// Накопители webray-трассировщика: ping-pong (паритет frame_index % 2).
