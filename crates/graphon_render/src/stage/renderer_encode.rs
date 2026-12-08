@@ -2620,3 +2620,43 @@ mod material_pass_order_tests {
         assert_eq!(items.iter().map(|x| x.5).collect::<Vec<_>>(), vec![1, 3, 2]);
     }
 }
+
+
+#[cfg(test)]
+mod shadow_group_tests {
+    use super::*;
+
+    #[test]
+    fn sg_shadow_groups_skip_only_wholly_off_volume_bounds() {
+        let view_near = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y);
+        let view_far = Mat4::look_at_rh(
+            Vec3::new(100.0, 0.0, 5.0),
+            Vec3::new(100.0, 0.0, 0.0),
+            Vec3::Y,
+        );
+        let proj = glam::camera::rh::proj::directx::perspective(
+            60f32.to_radians(), 1.0, 0.1, 50.0,
+        );
+        let frustums = [
+            crate::passes::cull::Frustum::from_view_proj(proj * view_near),
+            crate::passes::cull::Frustum::from_view_proj(proj * view_far),
+        ];
+        assert_eq!(
+            shadow_graph_volume_mask(Some((Vec3::ZERO, 0.5)), &frustums),
+            0b01,
+        );
+        assert_eq!(
+            shadow_graph_volume_mask(
+                Some((Vec3::new(100.0, 0.0, 0.0), 0.5)),
+                &frustums,
+            ),
+            0b10,
+        );
+        assert_eq!(
+            shadow_graph_volume_mask(None, &frustums),
+            0b11,
+            "unknown displaced geometry must remain in all shadow volumes",
+        );
+        assert_eq!(shadow_graph_volume_mask(Some((Vec3::ZERO, 0.5)), &[]), 0);
+    }
+}
