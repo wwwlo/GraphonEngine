@@ -64,14 +64,80 @@ impl VehicleState {
     }
 }
 
+/// Independent physical wheel parameters in unscaled chassis-local metres.
+/// Local -Z is forward, +X is right, +Y is the suspension up axis.
+#[derive(Clone, Copy, Debug)]
+pub struct WheelConfig {
+    pub local_position: Vec3,
+    pub radius: f32,
+    pub suspension_rest_length: f32,
+    pub max_compression: f32,
+    pub max_droop: f32,
+    pub spring_rate: f32,
+    pub damper_rate: f32,
+    pub steer: bool,
+    pub driven: bool,
+    pub brake: bool,
+}
+
+impl WheelConfig {
+    fn valid(self) -> bool {
+        self.local_position.is_finite()
+            && self.radius.is_finite()
+            && self.radius > 0.0
+            && self.suspension_rest_length.is_finite()
+            && self.suspension_rest_length >= 0.0
+            && self.max_compression.is_finite()
+            && self.max_compression >= 0.0
+            && self.max_droop.is_finite()
+            && self.max_droop >= 0.0
+            && self.spring_rate.is_finite()
+            && self.spring_rate >= 0.0
+            && self.damper_rate.is_finite()
+            && self.damper_rate >= 0.0
+    }
+
+    /// The ray reaches the wheel's fully extended position plus its radius.
+    fn ray_length(self) -> f32 {
+        self.radius + self.suspension_rest_length + self.max_droop
+    }
+}
+
+impl Default for WheelConfig {
+    fn default() -> Self {
+        // At a 25 kg chassis, 4 * (1200 N/m) supports gravity with roughly
+        // 5.1 cm of compression; 140 N*s/m is near critical corner damping.
+        Self {
+            local_position: Vec3::ZERO,
+            radius: 0.30,
+            suspension_rest_length: 1.0,
+            max_compression: 0.40,
+            max_droop: 0.40,
+            spring_rate: 1200.0,
+            damper_rate: 140.0,
+            steer: false,
+            driven: true,
+            brake: true,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WheelState {
     pub index: usize,
     pub front: bool,
     pub anchor_world: Vec3,
+    /// A valid geometric ray contact; can be Some when the spring is unloaded.
     pub contact: Option<BgPhysicsRayHit>,
+    /// A wheel carries load only when the non-negative spring/damper result is > 0.
+    pub grounded: bool,
     pub suspension_length: f32,
     pub compression: f32,
+    /// Positive when the mounting point moves away from the contact surface.
+    /// Negative when the suspension compresses.
+    pub suspension_velocity: f32,
+    pub spring_force: f32,
+    pub damper_force: f32,
     pub normal_load: f32,
     pub relative_velocity: Vec3,
     pub longitudinal_speed: f32,
@@ -80,52 +146,47 @@ pub struct WheelState {
     pub applied_force: Vec3,
 }
 
+/// Shared suspension safety limiter; travel and spring/damper rates are per wheel.
 #[derive(Clone, Copy, Debug)]
 pub struct Suspension {
-    pub rest_length: f32,
-    pub travel: f32,
-    pub wheel_radius: f32,
-    pub natural_frequency_hz: f32,
-    pub damping_ratio: f32,
+    /// Maximum supported wheel load as a factor of the static corner weight.
     pub max_load_factor: f32,
 }
 
 impl Default for Suspension {
     fn default() -> Self {
         Self {
-            rest_length: 1.0,
-            travel: 0.40,
-            wheel_radius: 0.30,
-            natural_frequency_hz: 2.2,
-            damping_ratio: 0.72,
             max_load_factor: 4.0,
         }
     }
 }
 
 impl Suspension {
-    fn ray_length(self) -> f32 {
-        (self.rest_length + self.travel + self.wheel_radius).max(0.05)
-    }
-
-    fn sample_length(self, hit_distance: f32) -> (f32, f32) {
-        let min_length = (self.rest_length - self.travel).max(0.0);
-        let max_length = self.rest_length + self.travel;
-        let length = (hit_distance - self.wheel_radius).clamp(min_length, max_length);
-        let compression = (self.rest_length - length).max(0.0);
+    fn sample_length(self, config: WheelConfig, hit_distance: f32) -> (f32, f32) {
+        let min_length = (config.suspension_rest_length - config.max_compression).max(0.0);
+        let max_length = config.suspension_rest_length + config.max_droop;
+        let length = (hit_distance - config.radius).clamp(min_length, max_length);
+        let compression = (config.suspension_rest_length - length).max(0.0);
         (length, compression)
     }
 
-    fn normal_load(self, corner_mass: f32, compression: f32, suspension_velocity: f32) -> f32 {
-        if compression <= 0.0 || corner_mass <= 0.0 {
-            return 0.0;
+    fn normal_load(
+        self,
+        config: WheelConfig,
+        corner_mass: f32,
+        compression: f32,
+        suspension_velocity: f32,
+    ) -> (f32, f32, f32) {
+        if compression <= 0.0 || corner_mass <= 0.0 || !suspension_velocity.is_finite() {
+            return (0.0, 0.0, 0.0);
         }
-        let omega = std::f32::consts::TAU * self.natural_frequency_hz.max(0.1);
-        let spring = corner_mass * omega * omega;
-        let damper = 2.0 * self.damping_ratio.max(0.0) * corner_mass * omega;
-        let force = spring * compression - damper * suspension_velocity;
-        let max_force = corner_mass * 9.81 * self.max_load_factor.max(1.0);
-        force.clamp(0.0, max_force)
+        // x = rest_length - current_length, so dx/dt = -velocity_along_up.
+        // F_spring = k*x, F_damper = c*dx/dt (signed).
+        let spring = config.spring_rate * compression;
+        let damper = -config.damper_rate * suspension_velocity;
+        let max_force = corner_mass * 9.81 * self.max_load_factor.max(1.0).min(100.0);
+        let force = (spring + damper).clamp(0.0, max_force);
+        (spring, damper, force)
     }
 }
 
@@ -287,9 +348,7 @@ impl VehicleAssist {
 
 #[derive(Clone, Copy, Debug)]
 pub struct VehicleController {
-    pub track_width: f32,
-    pub wheel_base: f32,
-    pub mount_height: f32,
+    pub wheels: [WheelConfig; WHEEL_COUNT],
     pub collision_mask: u16,
     pub suspension: Suspension,
     pub tire_model: TireModel,
@@ -302,11 +361,14 @@ pub struct VehicleController {
 impl Default for VehicleController {
     fn default() -> Self {
         Self {
-            // World-space geometry of the test chassis. These values match the
-            // four visual wheel centres in vehicle_character_test.ges.
-            track_width: 1.80,
-            wheel_base: 2.30,
-            mount_height: 0.15,
+            // LF, RF, LR, RR. Metre offsets mirror the test chassis wheel
+            // centres, after removing parent mesh scale.
+            wheels: [
+                WheelConfig { local_position: Vec3::new(-0.90, 0.15, -1.15), steer: true, ..WheelConfig::default() },
+                WheelConfig { local_position: Vec3::new(0.90, 0.15, -1.15), steer: true, ..WheelConfig::default() },
+                WheelConfig { local_position: Vec3::new(-0.90, 0.15, 1.15), ..WheelConfig::default() },
+                WheelConfig { local_position: Vec3::new(0.90, 0.15, 1.15), ..WheelConfig::default() },
+            ],
             collision_mask: u16::MAX,
             suspension: Suspension::default(),
             tire_model: TireModel::default(),
@@ -345,42 +407,37 @@ impl VehicleController {
         }
         let input = input.sanitized();
         let state = VehicleState::from_body(host.physics_body_state(entity)?)?;
-        let half_track = self.track_width.max(0.05) * 0.5;
-        let half_base = self.wheel_base.max(0.05) * 0.5;
-        // LF, RF, LR, RR. z below is distance along the vehicle forward axis.
-        let mounts = [
-            (-half_track, half_base, true),
-            (half_track, half_base, true),
-            (-half_track, -half_base, false),
-            (half_track, -half_base, false),
-        ];
         let mut wheels = [WheelState::default(); WHEEL_COUNT];
         let mut ray_queries = [BgPhysicsRayQuery::default(); WHEEL_COUNT];
 
-        for (index, (x, z_forward, front)) in mounts.into_iter().enumerate() {
+        for (index, config) in self.wheels.into_iter().enumerate() {
+            // Basis comes from live Rigidbody state rather than a scaled
+            // render Mat4. Unscaled local offsets stay in physical metres.
+            let local = config.local_position;
             let anchor = state.body.position
-                + state.body.right * x
-                + state.body.up * self.mount_height
-                + state.body.forward * z_forward;
-            let steer_angle = if front {
-                self.steering.front_angle(input.steer, state.speed)
-            } else {
-                0.0
-            };
+                + state.body.right * local.x
+                + state.body.up * local.y
+                - state.body.forward * local.z;
             wheels[index] = WheelState {
                 index,
-                front,
+                front: config.steer,
                 anchor_world: anchor,
-                steer_angle,
+                steer_angle: if config.steer {
+                    self.steering.front_angle(input.steer, state.speed)
+                } else {
+                    0.0
+                },
                 ..Default::default()
             };
-            ray_queries[index] = BgPhysicsRayQuery {
-                origin: anchor,
-                dir: -state.body.up,
-                max_dist: self.suspension.ray_length(),
-                mask: self.collision_mask,
-                exclude: entity,
-            };
+            if config.valid() {
+                ray_queries[index] = BgPhysicsRayQuery {
+                    origin: anchor,
+                    dir: -state.body.up,
+                    max_dist: config.ray_length(),
+                    mask: self.collision_mask,
+                    exclude: entity,
+                };
+            }
         }
 
         // One public Behavior API call for all four suspension contacts.
@@ -391,7 +448,7 @@ impl VehicleController {
                 continue;
             };
             let wheel = &mut wheels[index];
-            let (length, compression) = self.suspension.sample_length(hit.dist);
+            let (length, compression) = self.suspension.sample_length(self.wheels[index], hit.dist);
             wheel.contact = Some(hit);
             wheel.suspension_length = length;
             wheel.compression = compression;
