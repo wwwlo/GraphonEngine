@@ -37,7 +37,9 @@ fn scripted_world() -> ReplayWorld {
     let sized_box = BodyParams {
         size: Some([0.4, 1.5, 0.4]),
         ..dyn_box
-    };
+    ,
+            ..Default::default()
+};
     w.add_body(
         6,
         &sized_box,

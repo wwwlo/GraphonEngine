@@ -223,7 +223,9 @@ pub(crate) fn build(
             size: Some([radius, half_height, 0.0]),
             collision_layer: 0,
             sensor: false,
-        };
+        
+            ..Default::default()
+};
         let id = bone_body_id(node_id, j);
         phys.add_body(id, &params, body_world);
         body_of[j] = Some(id);
