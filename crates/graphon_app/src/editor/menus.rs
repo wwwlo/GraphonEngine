@@ -269,6 +269,178 @@ pub(crate) fn empty_menu(
         session.spawn_particles_at(world, at_px, (win.0.max(1.0) as u32, win.1.max(1.0) as u32));
         *chosen = true;
     }
+
+    ui.separator();
+    ui.menu_button("Физика", |ui| {
+        use graphon_physics::{BodyKind, ColliderKind};
+
+        ui.weak("Static");
+        if ui.button("Box Collider").clicked() {
+            session.add_physics_primitive(
+                world,
+                at_px,
+                "cube",
+                BodyKind::Static,
+                ColliderKind::Box,
+                false,
+                "Static Box",
+            );
+            *chosen = true;
+        }
+        if ui.button("Sphere Collider").clicked() {
+            session.add_physics_primitive(
+                world,
+                at_px,
+                "sphere",
+                BodyKind::Static,
+                ColliderKind::Sphere,
+                false,
+                "Static Sphere",
+            );
+            *chosen = true;
+        }
+        if ui.button("Capsule Collider").clicked() {
+            session.add_physics_primitive(
+                world,
+                at_px,
+                "cylinder",
+                BodyKind::Static,
+                ColliderKind::Capsule,
+                false,
+                "Static Capsule",
+            );
+            *chosen = true;
+        }
+
+        ui.separator();
+        ui.weak("Dynamic");
+        if ui.button("Dynamic Box").clicked() {
+            session.add_physics_primitive(
+                world,
+                at_px,
+                "cube",
+                BodyKind::Dynamic,
+                ColliderKind::Box,
+                false,
+                "Dynamic Box",
+            );
+            *chosen = true;
+        }
+        if ui.button("Dynamic Sphere").clicked() {
+            session.add_physics_primitive(
+                world,
+                at_px,
+                "sphere",
+                BodyKind::Dynamic,
+                ColliderKind::Sphere,
+                false,
+                "Dynamic Sphere",
+            );
+            *chosen = true;
+        }
+        if ui.button("Dynamic Capsule").clicked() {
+            session.add_physics_primitive(
+                world,
+                at_px,
+                "cylinder",
+                BodyKind::Dynamic,
+                ColliderKind::Capsule,
+                false,
+                "Dynamic Capsule",
+            );
+            *chosen = true;
+        }
+
+        ui.separator();
+        ui.weak("Kinematic / Sensor");
+        if ui.button("Kinematic Box").clicked() {
+            session.add_physics_primitive(
+                world,
+                at_px,
+                "cube",
+                BodyKind::Kinematic,
+                ColliderKind::Box,
+                false,
+                "Kinematic Box",
+            );
+            *chosen = true;
+        }
+        if ui.button("Kinematic Capsule").clicked() {
+            session.add_physics_primitive(
+                world,
+                at_px,
+                "cylinder",
+                BodyKind::Kinematic,
+                ColliderKind::Capsule,
+                false,
+                "Kinematic Capsule",
+            );
+            *chosen = true;
+        }
+        if ui.button("Trigger Volume").clicked() {
+            session.add_trigger_volume(world, at_px);
+            *chosen = true;
+        }
+    });
+
+    ui.menu_button("Игровое", |ui| {
+        if ui.button("Character Controller").clicked() {
+            session.add_character_controller(world, at_px);
+            *chosen = true;
+        }
+        if ui
+            .button("Behavior Entity")
+            .on_hover_text("Пустышка-хост для .geb")
+            .clicked()
+        {
+            session.add_group(world, at_px);
+            *chosen = true;
+        }
+        if ui.button("Trigger Volume").clicked() {
+            session.add_trigger_volume(world, at_px);
+            *chosen = true;
+        }
+    });
+
+    ui.menu_button("Навигация", |ui| {
+        if ui.button("NavMesh Source — Plane").clicked() {
+            session.add_navmesh_source(world, at_px, "plane");
+            *chosen = true;
+        }
+        if ui.button("NavMesh Source — Volume").clicked() {
+            session.add_navmesh_source(world, at_px, "cube");
+            *chosen = true;
+        }
+        ui.separator();
+        if ui.button("Открыть окно «Навмеш»").clicked() {
+            session.navmesh_window_open = true;
+            *chosen = true;
+        }
+    });
+
+    ui.menu_button("Среда", |ui| {
+        if ui.button("Water Surface").clicked() {
+            session.add_water_surface(world, at_px);
+            *chosen = true;
+        }
+        if ui.button("Scatter / Foliage").clicked() {
+            session.add_scatter_host(world, at_px);
+            *chosen = true;
+        }
+        ui.separator();
+        if ui.button("Post Volume").clicked() {
+            session.add_post_volume(world, at_px);
+            *chosen = true;
+        }
+        if ui.button("Fog Volume").clicked() {
+            session.add_fog_volume(world, at_px);
+            *chosen = true;
+        }
+        if ui.button("Reflection Probe").clicked() {
+            session.add_reflection_probe(world, at_px);
+            *chosen = true;
+        }
+    });
 }
 
 /// Мир родителя пустышки (объект или пустышка) для локализации правки.
