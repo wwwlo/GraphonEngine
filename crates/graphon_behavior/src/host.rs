@@ -1096,6 +1096,18 @@ pub trait BgHost {
 
     // ─── Физика/эффекты ──────────────────────────────────────────────────
 
+    /// Resolve a project-relative .gevc asset. Hosts may reject invalid paths.
+    /// The caller caches and parses the result only once per Behavior instance.
+    fn vehicle_config_source(&self, _relative: &str) -> Option<String> {
+        None
+    }
+
+    /// Set true dynamic-body mass, retaining its COM and inertia configuration.
+    /// False means unsupported or non-dynamic; no silent physics fallback.
+    fn physics_set_body_mass(&mut self, _id: u64, _mass_kg: f32) -> bool {
+        false
+    }
+
     /// Физическое состояние в Play (не трансформ сцены).
     fn physics_body_state(&self, _id: u64) -> Option<BgPhysicsBodyState> {
         None
