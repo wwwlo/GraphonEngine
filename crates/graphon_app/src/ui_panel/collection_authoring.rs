@@ -993,12 +993,57 @@ pub(super) fn show(ctx: &egui::Context, state: &mut CollectionAuthoringState) {
     state.open = open;
 }
 
+fn load_preview_template(
+    path: &str,
+    override_asset: Option<(&str, &UiItemTemplate)>,
+    library: &mut graphon_ui::UiItemTemplateLibrary,
+    visiting: &mut std::collections::HashSet<String>,
+    theme: &str,
+) -> Result<(), String> {
+    if library.template(path).is_some() { return Ok(()); }
+    let Some((_, authored)) = override_asset.filter(|(rel, _)| *rel == path) else {
+        return crate::world::ui::load_item_template_asset(path, library, visiting, theme);
+    };
+    authored.validate()?;
+    let mut template = authored.clone();
+    template.name = path.to_string();
+    if !visiting.insert(path.to_string()) {
+        return Err(format!("recursive preview template '{path}'"));
+    }
+    for nested in &template.nested {
+        load_preview_template(&nested.template, override_asset, library, visiting, theme)?;
+    }
+    let doc = graphon_ui::UiDocument {
+        version: 1, params: Vec::new(), elements: template.elements.clone(),
+        animations: Vec::new(),
+    };
+    let (_, styled, issues) = graphon_ui::UiStyleSession::compile(
+        doc,
+        &mut |style_path| {
+            let text = std::fs::read_to_string(crate::world::ui::on_disk(style_path))
+                .map_err(|error| error.to_string())?;
+            let style = graphon_ui::UiStyleSheet::from_yaml(&text)?;
+            style.validate_all_rules().map_err(|errors| errors.join("; "))?;
+            Ok(style)
+        },
+        theme,
+    );
+    for issue in issues {
+        log::warn!("UI preview template {} [{}]: {}", path, issue.element, issue.message);
+    }
+    template.elements = styled.elements;
+    library.register(template)?;
+    visiting.remove(path);
+    Ok(())
+}
+
 /// Populate the genuine retained UI Preview with typed, transient
 /// collection data. The authored .gui and its Undo snapshot are unchanged.
 pub(super) fn install_sample_collections(
     runtime: &mut graphon_ui::UiRuntime,
     theme: &str,
     sample: &str,
+    edited: Option<(&str, &UiItemTemplate)>,
 ) {
     let views: Vec<_> = runtime.doc().elements.iter().filter_map(|element| {
         graphon_ui::UiCollectionLayout::from_element(element)
@@ -1034,8 +1079,8 @@ pub(super) fn install_sample_collections(
             ty: graphon_ui::UiVmType::List,
             default: Some(graphon_ui::UiVmValue::List(items.clone())),
         });
-        if let Err(error) = crate::world::ui::load_item_template_asset(
-            template, &mut library, &mut visited, theme,
+        if let Err(error) = load_preview_template(
+            template, edited, &mut library, &mut visited, theme,
         ) {
             log::warn!("UI demo template {template}: {error}");
         }
@@ -1123,7 +1168,7 @@ mod tests {
         let document: graphon_ui::UiDocument = serde_yaml_ng::from_str(source).unwrap();
         let authored = document.clone();
         let mut runtime = super::super::designer_runtime(document, [700.0, 300.0]);
-        install_sample_collections(&mut runtime, "", EXAMPLE_ITEMS);
+        install_sample_collections(&mut runtime, "", EXAMPLE_ITEMS, None);
         assert_eq!(runtime.get_property("inventory/@1/title.text.value"),
             Ok(graphon_ui::UiValue::Str("Меч".into())));
         assert_eq!(runtime.get_property("grid/@2/title.text.value"),
