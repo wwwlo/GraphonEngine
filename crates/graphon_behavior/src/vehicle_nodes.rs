@@ -972,7 +972,8 @@ impl BgNodeDef for VehicleControllerStep {
         let throttle = cx.eval_in_f32(1);
         let brake = cx.eval_in_f32(2);
         let steer = cx.eval_in_f32(3);
-        let input = if cx.eval_in_bool(5) {
+        let controls_enabled = cx.eval_in_bool(5);
+        let input = if controls_enabled {
             VehicleInput {
                 throttle,
                 brake,
@@ -982,7 +983,7 @@ impl BgNodeDef for VehicleControllerStep {
             VehicleInput::default()
         };
         let controller = controller_from_node(node);
-        let handbrake = cx.eval_in_f32(7);
+        let handbrake = if controls_enabled { cx.eval_in_f32(7) } else { 0.0 };
         let selector_input = cx.eval_in_f32(6);
         let selector = if selector_input <= -0.5 {
             GearSelector::Reverse
@@ -1004,7 +1005,7 @@ impl BgNodeDef for VehicleControllerStep {
                 cx.host,
                 target,
                 input,
-                if cx.frame.dt > 0.0 { handbrake } else { 0.0 },
+                handbrake,
                 cx.frame.dt,
                 dynamics,
             )
