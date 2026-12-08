@@ -31,6 +31,47 @@ nodes:
 - id: 7
   pos: [700.0, 0.0]
   kind: vehicle-controller
+  params:
+    wheel_lf.local_position: [-0.9, 0.15, -1.15]
+    wheel_lf.radius: 0.30
+    wheel_lf.suspension_rest_length: 1.0
+    wheel_lf.max_compression: 0.40
+    wheel_lf.max_droop: 0.40
+    wheel_lf.spring_rate: 1200.0
+    wheel_lf.damper_rate: 140.0
+    wheel_lf.steer: true
+    wheel_lf.driven: true
+    wheel_lf.brake: true
+    wheel_rf.local_position: [0.9, 0.15, -1.15]
+    wheel_rf.radius: 0.30
+    wheel_rf.suspension_rest_length: 1.0
+    wheel_rf.max_compression: 0.40
+    wheel_rf.max_droop: 0.40
+    wheel_rf.spring_rate: 1200.0
+    wheel_rf.damper_rate: 140.0
+    wheel_rf.steer: true
+    wheel_rf.driven: true
+    wheel_rf.brake: true
+    wheel_lr.local_position: [-0.9, 0.15, 1.15]
+    wheel_lr.radius: 0.30
+    wheel_lr.suspension_rest_length: 1.0
+    wheel_lr.max_compression: 0.40
+    wheel_lr.max_droop: 0.40
+    wheel_lr.spring_rate: 1200.0
+    wheel_lr.damper_rate: 140.0
+    wheel_lr.steer: false
+    wheel_lr.driven: true
+    wheel_lr.brake: true
+    wheel_rr.local_position: [0.9, 0.15, 1.15]
+    wheel_rr.radius: 0.30
+    wheel_rr.suspension_rest_length: 1.0
+    wheel_rr.max_compression: 0.40
+    wheel_rr.max_droop: 0.40
+    wheel_rr.spring_rate: 1200.0
+    wheel_rr.damper_rate: 140.0
+    wheel_rr.steer: false
+    wheel_rr.driven: true
+    wheel_rr.brake: true
 edges:
 - { from_node: 1, from_port: 0, to_node: 3, to_port: 0 }
 - { from_node: 2, from_port: 0, to_node: 3, to_port: 1 }
