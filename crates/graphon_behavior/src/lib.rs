@@ -50,9 +50,9 @@ pub use host::{
     EV_MACHINE_MARKER, EV_UI_ANIM_EVENT, EV_UI_CHANGE, EV_UI_CLICK, EV_UI_HOVER,
 };
 pub use vehicle::{
-    Brakes, DifferentialMode, DriveLayout, Drivetrain, GearSelector, Steering, Suspension,
-    TireModel, TransmissionGear, VehicleAssist, VehicleController, VehicleInput, VehicleState,
-    VehicleStepResult, VehicleWheelDynamics, WheelConfig, WheelState, WHEEL_COUNT,
+    Brakes, DifferentialMode, DriveLayout, Drivetrain, GearSelector, HandbrakeAxle, Steering,
+    Suspension, TireModel, TransmissionGear, VehicleAssist, VehicleController, VehicleInput,
+    VehicleState, VehicleStepResult, VehicleWheelDynamics, WheelConfig, WheelState, WHEEL_COUNT,
 };
 pub use model::{
     data_in, data_out, effective_tick_interval, exec_port, normalize_tick_interval, BehaviorGraph,
