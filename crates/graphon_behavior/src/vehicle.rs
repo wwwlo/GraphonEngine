@@ -2086,6 +2086,39 @@ mod tests {
     }
 
     #[test]
+    fn full_solver_acceleration_responds_to_gear_ratio_and_clutch_efficiency() {
+        let input = VehicleInput {
+            throttle: 1.0,
+            brake: 0.0,
+            steer: 0.0,
+        };
+        let standard = VehicleController::default();
+        let mut tall_gear = standard;
+        tall_gear.drivetrain.final_drive = 1.2;
+        let mut disconnected = standard;
+        disconnected.drivetrain.efficiency = 0.0;
+
+        let mut host_a = MockHost::new();
+        let mut host_b = MockHost::new();
+        let mut host_c = MockHost::new();
+        let a = standard.fixed_pre_step(&mut host_a, 1, input, 1.0 / 60.0).unwrap();
+        let b = tall_gear.fixed_pre_step(&mut host_b, 1, input, 1.0 / 60.0).unwrap();
+        let c = disconnected.fixed_pre_step(&mut host_c, 1, input, 1.0 / 60.0).unwrap();
+
+        assert!(a.wheels[0].drive_torque > b.wheels[0].drive_torque);
+        assert!(b.wheels[0].drive_torque > 0.0);
+        assert_eq!(c.wheels[0].drive_torque, 0.0);
+        assert!(a.wheels[0].tire_fx > b.wheels[0].tire_fx);
+        assert!(b.wheels[0].tire_fx > 0.0);
+        assert_eq!(c.wheels[0].tire_fx, 0.0);
+        assert!(a.engine_rpm >= standard.drivetrain.idle_rpm);
+        assert!(a.engine_torque > 0.0);
+        assert_eq!(host_a.forbidden_centre_writes, 0);
+        assert_eq!(host_b.forbidden_centre_writes, 0);
+        assert_eq!(host_c.forbidden_centre_writes, 0);
+    }
+
+    #[test]
     fn airborne_vehicle_receives_no_control_force() {
         let mut host = MockHost::new();
         host.ground = false;
