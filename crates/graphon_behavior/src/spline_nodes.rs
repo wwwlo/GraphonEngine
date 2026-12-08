@@ -92,7 +92,14 @@ impl BgNodeDef for SplineLength {
     }
     fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         let id = entity(cx, 0);
-        Some(BgValue::F32(cx.host.spline_length(id).unwrap_or(0.0)))
+        match cx.host.spline_length(id) {
+            Some(length) => Some(BgValue::F32(length)),
+            None => {
+                cx.rt
+                    .warn_once("spline-length", format!("сплайн: сущность {id} не содержит spline"));
+                Some(BgValue::F32(0.0))
+            }
+        }
     }
 }
 
@@ -120,10 +127,16 @@ impl BgNodeDef for SplineSampleDistance {
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         let id = entity(cx, 0);
         let distance = cx.eval_in_f32(1);
-        let sample = cx
-            .host
-            .spline_sample_distance(id, distance)
-            .unwrap_or_default();
+        let sample = match cx.host.spline_sample_distance(id, distance) {
+            Some(sample) => sample,
+            None => {
+                cx.rt.warn_once(
+                    "spline-distance",
+                    format!("сплайн: сущность {id} не содержит spline"),
+                );
+                BgSplineSample::default()
+            }
+        };
         sample_value(sample, port)
     }
 }
@@ -152,10 +165,16 @@ impl BgNodeDef for SplineSampleNormalized {
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         let id = entity(cx, 0);
         let normalized = cx.eval_in_f32(1);
-        let sample = cx
-            .host
-            .spline_sample_normalized(id, normalized)
-            .unwrap_or_default();
+        let sample = match cx.host.spline_sample_normalized(id, normalized) {
+            Some(sample) => sample,
+            None => {
+                cx.rt.warn_once(
+                    "spline-normalized",
+                    format!("сплайн: сущность {id} не содержит spline"),
+                );
+                BgSplineSample::default()
+            }
+        };
         sample_value(sample, port)
     }
 }
@@ -184,10 +203,16 @@ impl BgNodeDef for SplineClosestPoint {
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         let id = entity(cx, 0);
         let p = cx.eval_in_vec3(1);
-        let (sample, to_curve) = cx
-            .host
-            .spline_closest(id, glam::Vec3::from_array(p))
-            .unwrap_or_default();
+        let (sample, to_curve) = match cx.host.spline_closest(id, glam::Vec3::from_array(p)) {
+            Some(value) => value,
+            None => {
+                cx.rt.warn_once(
+                    "spline-closest",
+                    format!("сплайн: сущность {id} не содержит spline"),
+                );
+                (BgSplineSample::default(), 0.0)
+            }
+        };
         match port {
             0 => Some(BgValue::Vec3(sample.position.to_array())),
             1 => Some(BgValue::Vec3(sample.tangent.to_array())),
