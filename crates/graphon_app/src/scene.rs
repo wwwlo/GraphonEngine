@@ -1729,7 +1729,9 @@ nodes:
             restitution: Some(0.4),
             size: None,
             sensor: false,
-        });
+        
+            ..Default::default()
+});
         // Гравитация не по умолчанию — секция появляется.
         s.physics.gravity = [0.0, -3.0, 0.0];
         let text = s.to_ges_string(None).unwrap();
