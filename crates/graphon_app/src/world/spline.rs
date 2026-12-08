@@ -16,6 +16,14 @@ impl World {
         Some((group.spline.as_ref()?, group.transform))
     }
 
+    /// Fingerprint of authored spline + composed world transform.
+    /// Used by Behavior to reuse one sample across several output pins while
+    /// still invalidating immediately after hierarchy/runtime movement.
+    pub fn spline_revision(&self, id: u64) -> Option<u64> {
+        let (spline, transform) = self.spline_component(id)?;
+        Some(crate::spline::revision_key(spline, transform))
+    }
+
     /// World-space arc length. Non-uniform group scale is accounted for.
     pub fn spline_length(&self, id: u64) -> Option<f32> {
         let (spline, transform) = self.spline_component(id)?;
@@ -92,6 +100,16 @@ mod tests {
         world.recompute_hierarchy();
 
         assert!((world.spline_length(spline_id).unwrap() - 4.0).abs() < 1e-4);
+        let revision = world.spline_revision(spline_id).unwrap();
+        world.groups[0].local =
+            Mat4::from_translation(Vec3::new(6.0, 0.0, 0.0));
+        world.recompute_hierarchy();
+        assert_ne!(world.spline_revision(spline_id).unwrap(), revision);
+        // Restore expected parent transform for the remaining assertions.
+        world.groups[0].local =
+            Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0));
+        world.recompute_hierarchy();
+
         let sample = world.spline_sample_distance(spline_id, 1.5).unwrap();
         assert!(sample.position.abs_diff_eq(Vec3::new(16.5, 2.0, -3.0), 1e-4));
 
