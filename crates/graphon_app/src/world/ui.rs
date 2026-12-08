@@ -214,6 +214,32 @@ impl World {
                     collect(camera.id, canvas);
                 }
             }
+            // Native ListView/GridView components declare their collection and
+            // template directly inside .gui; no manual canvas mount required.
+            let mut native_views = Vec::new();
+            for element in &runtime.doc().elements {
+                if let Some((_, layout)) = graphon_ui::UiCollectionLayout::from_element(element) {
+                    let owner = element.name.strip_prefix('#')
+                        .and_then(|path| path.split_once('/'))
+                        .and_then(|(id, _)| id.parse::<u64>().ok())
+                        .unwrap_or(0);
+                    native_views.push((owner, element.name.clone(), layout));
+                }
+            }
+            // A collection viewport owns clipping and scrolling. Leave any
+            // explicitly configured ScrollView untouched.
+            for (_, host, _) in &native_views {
+                if let Some(index) = runtime.doc().find(host) {
+                    let element = &mut runtime.doc_mut().elements[index];
+                    if !element.components.iter().any(|component|
+                        matches!(component, graphon_ui::Component::ScrollView(_)))
+                    {
+                        element.components.push(graphon_ui::Component::ScrollView(
+                            graphon_ui::ScrollView::default()
+                        ));
+                    }
+                }
+            }
             for spec in specs {
                 if let Err(error) = runtime.install_binding(spec) {
                     log::warn!("UI binding: {error}");
@@ -234,7 +260,7 @@ impl World {
             }
             // Template assets are cached by file path and shared across
             // all instances. A nested template references another .guit path.
-            if !item_mounts.is_empty() {
+            if !item_mounts.is_empty() || !native_views.is_empty() {
                 let mut library = graphon_ui::UiItemTemplateLibrary::default();
                 let mut visited = std::collections::HashSet::new();
                 for (_, mount) in &item_mounts {
@@ -242,6 +268,20 @@ impl World {
                         &mount.template, &mut library, &mut visited, &self.ui_theme_override,
                     ) {
                         log::warn!("UI item template '{}': {error}", mount.template);
+                    }
+                }
+                for (_, host, layout) in &native_views {
+                    let template = match layout {
+                        graphon_ui::UiCollectionLayout::List(config) =>
+                            &config.collection.item_template,
+                        graphon_ui::UiCollectionLayout::Grid(config) =>
+                            &config.collection.item_template,
+                        graphon_ui::UiCollectionLayout::Legacy { .. } => continue,
+                    };
+                    if let Err(error) = load_item_template_asset(
+                        template, &mut library, &mut visited, &self.ui_theme_override,
+                    ) {
+                        log::warn!("UI collection view '{host}': {error}");
                     }
                 }
                 preload_item_template_fonts(&mut runtime, &library);
@@ -259,6 +299,18 @@ impl World {
                             }
                         }
                         Err(error) => log::warn!("UI item presenter #{id}: {error}"),
+                    }
+                }
+                for (id, host, layout) in native_views {
+                    match graphon_ui::UiItemPresenter::from_collection_view(
+                        id, host.clone(), layout, std::sync::Arc::clone(&library),
+                    ) {
+                        Ok(presenter) => {
+                            if let Err(error) = runtime.install_item_presenter(presenter) {
+                                log::warn!("UI collection view {host}: {error}");
+                            }
+                        }
+                        Err(error) => log::warn!("UI collection view {host}: {error}"),
                     }
                 }
                 for error in runtime.sync_item_templates().0 {
