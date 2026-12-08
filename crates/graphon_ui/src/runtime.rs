@@ -1378,6 +1378,15 @@ impl UiRuntime {
                 "'{path}': компонент '{comp}' или поле '{field}' не найдены"
             ));
         }
+        if comp == "style" && field == "disabled" && matches!(value, UiValue::Bool(true)) {
+            // Dynamic disabling must evict stale focus, press and edit state:
+            // a disabled widget cannot emit Click/Change on a later release.
+            if self.hover == Some(idx) { self.hover = None; }
+            if self.focus == Some(idx) { self.focus = None; }
+            if self.pressed == Some(idx) { self.pressed = None; }
+            if self.drag == Some(idx) { self.drag = None; }
+            if self.edit.as_ref().is_some_and(|e| e.idx == idx) { self.edit = None; }
+        }
         self.laid = None;
         self.dirty = true;
         Ok(())
@@ -1499,9 +1508,38 @@ impl UiRuntime {
             white: [f32; 4],
         ) {
             for &i in idxs {
-                let el = rt.doc.elements[i].clone();
+                let mut el = rt.doc.elements[i].clone();
                 if !el.visible {
                     continue;
+                }
+                // State visuals are baked into the already-cloned render element.
+                // Content, values and interactive state remain in rt.doc.
+                crate::style::apply_ui_visual_state(&mut el, "normal");
+                let checked = el.components.iter().any(|c| matches!(
+                    c,
+                    Component::CheckBox(b) if b.checked
+                ) || matches!(c, Component::RadioButton(b) if b.checked));
+                let selected = el.components.iter().any(|c| matches!(
+                    c, Component::Style(b) if b.selected
+                ) || matches!(c, Component::Tabs(t) if !t.labels.is_empty())
+                  || matches!(c, Component::Dropdown(d) if !d.options.is_empty()));
+                if checked {
+                    crate::style::apply_ui_visual_state(&mut el, "checked");
+                }
+                if selected {
+                    crate::style::apply_ui_visual_state(&mut el, "selected");
+                }
+                if rt.focus == Some(i) {
+                    crate::style::apply_ui_visual_state(&mut el, "focused");
+                }
+                if rt.hover == Some(i) {
+                    crate::style::apply_ui_visual_state(&mut el, "hover");
+                }
+                if rt.pressed == Some(i) {
+                    crate::style::apply_ui_visual_state(&mut el, "pressed");
+                }
+                if crate::style::ui_element_disabled(&el) {
+                    crate::style::apply_ui_visual_state(&mut el, "disabled");
                 }
                 let l = rt.laid.as_ref().unwrap().rects[i];
                 if l.rect.w <= 0.0 || l.rect.h <= 0.0 {
@@ -1840,6 +1878,7 @@ impl UiRuntime {
         let laid = self.laid.as_ref()?;
         for (i, e) in self.doc.elements.iter().enumerate().rev() {
             if !e.visible
+                || crate::style::ui_element_disabled(e)
                 || !e
                     .components
                     .iter()
@@ -1922,6 +1961,7 @@ impl UiRuntime {
         let laid = self.laid.as_ref()?;
         for (i, e) in self.doc.elements.iter().enumerate().rev() {
             if !e.visible
+                || crate::style::ui_element_disabled(e)
                 || !e
                     .components
                     .iter()
@@ -1984,7 +2024,7 @@ fn click_label(e: &UiElement) -> Option<String> {
 /// в фокусной навигации (порядок документа = табуляция). ScrollView скроллится
 /// колесом без фокуса (scroll_hit) — в список не входит.
 fn is_interactive(e: &UiElement) -> bool {
-    e.components.iter().any(|c| {
+    !crate::style::ui_element_disabled(e) && e.components.iter().any(|c| {
         matches!(
             c,
             Component::Button(_)
@@ -3135,6 +3175,10 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
         };
     }
     match (comp, c) {
+        ("style", Component::Style(b)) => field!(b, {
+            "disabled" => bool_field!(&mut b.disabled),
+            "selected" => bool_field!(&mut b.selected),
+        }),
         ("text", Component::Text(b)) => field!(b, {
             "value" => str_field!(&mut b.value),
             "size" => f32_field!(&mut b.size),
@@ -3310,6 +3354,11 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
 
 fn get_component_field(c: &Component, comp: &str, field: &str) -> Option<UiValue> {
     match (comp, c) {
+        ("style", Component::Style(b)) => match field {
+            "disabled" => Some(UiValue::Bool(b.disabled)),
+            "selected" => Some(UiValue::Bool(b.selected)),
+            _ => None,
+        },
         ("text", Component::Text(b)) => match field {
             "value" => Some(UiValue::Str(b.value.clone())),
             "size" => Some(UiValue::F32(b.size)),
