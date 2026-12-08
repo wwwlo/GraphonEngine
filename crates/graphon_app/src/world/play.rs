@@ -2060,6 +2060,7 @@ impl World {
         self.play_fixed_events.clear();
         self.play_frame_event_base = 0;
         self.behavior_debug_draw.clear();
+        self.vehicle_telemetry.clear();
         self.play_fixed_input_state.release_all();
         self.bg_grounded.clear();
         self.bg_ground_entity.clear();
