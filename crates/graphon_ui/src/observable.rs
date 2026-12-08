@@ -187,12 +187,12 @@ impl UiObservableCollection {
                 let mut target = &mut self.items[index].value;
                 let parts: Vec<_> = field.split('.').collect();
                 for part in &parts[..parts.len() - 1] {
-                    match target {
+                    target = match target {
                         UiVmValue::Object(map) => {
-                            target = map.get_mut(*part).ok_or("collection field: missing parent")?;
+                            map.get_mut(*part).ok_or("collection field: missing parent")?
                         }
                         _ => return Err("collection field: parent is not an object".into()),
-                    }
+                    };
                 }
                 match target {
                     UiVmValue::Object(map) => {
