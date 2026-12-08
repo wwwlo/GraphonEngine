@@ -66,26 +66,6 @@ Wheel solver не обращается к `World` или внутренним т
 ABS/TCS более высокого уровня и настройка параметров из инспектора относятся
 к следующим этапам.
 
-## Этап 2 — публичный Behavior API
-
-Wheel solver больше не требует доступа к внутренностям `World`. Публичный
-`BgHost` предоставляет fused `physics_raycast_batch` на четыре луча,
-surface metadata (normal/material UID/friction/restitution),
-`physics_mass_properties`, преобразования local/world для точек и направлений,
-запись local transform дочернего wheel mesh и debug draw ray/force/contact.
-
-`VehicleController` использует ровно один batch-запрос подвески на fixed step.
-На уровне Jolt четыре луча проходят broad-phase одним обходом дерева с 4-битной
-маской лучей на узел; это не обёртка над четырьмя независимыми raycast.
-
-Behavior-ноды для ручной реализации того же solver:
-`physics-raycast-batch`, `physics-mass-properties`,
-`local-to-world-point`, `world-to-local-point`,
-`local-to-world-direction`, `world-to-local-direction`,
-`set-local-transform`, `debug-draw-ray`, `debug-draw-force`,
-`debug-draw-contact`. Обычный `physics-raycast` дополнительно выдаёт
-material UID, friction и restitution append-only выходами.
-
 ## Запуск
 
 В редакторе GraphonEngine откройте
