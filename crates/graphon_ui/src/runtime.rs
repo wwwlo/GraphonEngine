@@ -1076,10 +1076,24 @@ impl UiRuntime {
     /// клавиши у игры, если табулировать нечего).
     pub fn has_focusable(&mut self) -> bool {
         self.ensure_layout();
-        self.doc
-            .elements
-            .iter()
-            .any(|e| e.visible && is_interactive(e))
+        self.doc.elements.iter().enumerate()
+            .any(|(i, e)| e.visible && is_interactive(e) && self.input_enabled(i))
+    }
+
+    /// Disabled is inherited from containers. A disabled panel cannot
+    /// accidentally leave interactive descendants reachable by Tab or mouse.
+    fn input_enabled(&self, mut idx: usize) -> bool {
+        for _ in 0..=self.doc.elements.len() {
+            let Some(element) = self.doc.elements.get(idx) else { return false };
+            if crate::style::ui_element_disabled(element) {
+                return false;
+            }
+            let Some(parent) = element.parent.as_deref() else { return true };
+            let Some(next) = self.doc.find(parent) else { return true };
+            idx = next;
+        }
+        // Defensive cycle guard for malformed parent references.
+        false
     }
 
     /// Следующая/предыдущая видимая кнопка по порядку документа (цикл).
@@ -1104,7 +1118,7 @@ impl UiRuntime {
             idx = (idx + dir).rem_euclid(count as isize);
             let i = idx as usize;
             let e = &self.doc.elements[i];
-            if e.visible && is_interactive(e) {
+            if e.visible && is_interactive(e) && self.input_enabled(i) {
                 self.focus = Some(i);
                 return;
             }
@@ -1379,13 +1393,14 @@ impl UiRuntime {
             ));
         }
         if comp == "style" && field == "disabled" && matches!(value, UiValue::Bool(true)) {
-            // Dynamic disabling must evict stale focus, press and edit state:
-            // a disabled widget cannot emit Click/Change on a later release.
-            if self.hover == Some(idx) { self.hover = None; }
-            if self.focus == Some(idx) { self.focus = None; }
-            if self.pressed == Some(idx) { self.pressed = None; }
-            if self.drag == Some(idx) { self.drag = None; }
-            if self.edit.as_ref().is_some_and(|e| e.idx == idx) { self.edit = None; }
+            // Evict any active descendant of a newly disabled container.
+            if self.hover.is_some_and(|i| !self.input_enabled(i)) { self.hover = None; }
+            if self.focus.is_some_and(|i| !self.input_enabled(i)) { self.focus = None; }
+            if self.pressed.is_some_and(|i| !self.input_enabled(i)) { self.pressed = None; }
+            if self.drag.is_some_and(|i| !self.input_enabled(i)) { self.drag = None; }
+            if self.edit.as_ref().is_some_and(|e| !self.input_enabled(e.idx)) {
+                self.edit = None;
+            }
         }
         self.laid = None;
         self.dirty = true;
@@ -1538,7 +1553,7 @@ impl UiRuntime {
                 if rt.pressed == Some(i) {
                     crate::style::apply_ui_visual_state(&mut el, "pressed");
                 }
-                if crate::style::ui_element_disabled(&el) {
+                if !rt.input_enabled(i) {
                     crate::style::apply_ui_visual_state(&mut el, "disabled");
                 }
                 let l = rt.laid.as_ref().unwrap().rects[i];
@@ -1843,7 +1858,7 @@ impl UiRuntime {
     fn hit(&self, p: [f32; 2]) -> Option<usize> {
         let laid = self.laid.as_ref()?;
         for (i, e) in self.doc.elements.iter().enumerate().rev() {
-            if !e.visible || !is_interactive(e) {
+            if !e.visible || !is_interactive(e) || !self.input_enabled(i) {
                 continue;
             }
             let mut rect = laid.rects[i].rect;
@@ -1878,7 +1893,7 @@ impl UiRuntime {
         let laid = self.laid.as_ref()?;
         for (i, e) in self.doc.elements.iter().enumerate().rev() {
             if !e.visible
-                || crate::style::ui_element_disabled(e)
+                || !self.input_enabled(i)
                 || !e
                     .components
                     .iter()
@@ -1961,7 +1976,7 @@ impl UiRuntime {
         let laid = self.laid.as_ref()?;
         for (i, e) in self.doc.elements.iter().enumerate().rev() {
             if !e.visible
-                || crate::style::ui_element_disabled(e)
+                || !self.input_enabled(i)
                 || !e
                     .components
                     .iter()
