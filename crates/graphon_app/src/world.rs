@@ -38,6 +38,9 @@ pub(crate) struct WheelVisualFrame {
 pub(crate) struct WheelVisualInterpolation {
     chassis: u64,
     scale: Vec3,
+    /// The chassis render mesh may have a non-uniform authored scale, while
+    /// the physics wheel mounts and radius use unscaled metres.
+    parent_scale: Vec3,
     base_rotation: Quat,
     previous: WheelVisualFrame,
     current: WheelVisualFrame,
@@ -49,13 +52,17 @@ impl WheelVisualInterpolation {
         let center = self.previous.center.lerp(self.current.center, alpha);
         let yaw = self.previous.yaw + (self.current.yaw - self.previous.yaw) * alpha;
         let spin = self.previous.spin + (self.current.spin - self.previous.spin) * alpha;
-        Mat4::from_scale_rotation_translation(
-            self.scale,
-            Quat::from_rotation_y(yaw)
-                * Quat::from_rotation_x(spin)
-                * self.base_rotation,
-            center,
-        )
+        // Inverse parent scale converts unscaled physics positions into
+        // the mesh child's authored local space, while cancelling unwanted
+        // non-uniform scaling of the rotated wheel itself.
+        Mat4::from_scale(self.parent_scale.recip())
+            * Mat4::from_scale_rotation_translation(
+                self.scale,
+                Quat::from_rotation_y(yaw)
+                    * Quat::from_rotation_x(spin)
+                    * self.base_rotation,
+                center,
+            )
     }
 }
 
@@ -64,10 +71,36 @@ mod vehicle_visual_interpolation_tests {
     use super::{Quat, Vec3, WheelVisualFrame, WheelVisualInterpolation};
 
     #[test]
+    fn non_uniform_chassis_scale_does_not_displace_wheel_contact() {
+        let scale = Vec3::new(1.72, 0.56, 3.25);
+        let visual = WheelVisualInterpolation {
+            chassis: 1,
+            scale: Vec3::splat(0.35),
+            parent_scale: scale,
+            base_rotation: Quat::IDENTITY,
+            previous: WheelVisualFrame {
+                center: Vec3::new(-0.9, -0.75, -1.15),
+                yaw: 0.2,
+                spin: 0.0,
+            },
+            current: WheelVisualFrame {
+                center: Vec3::new(-0.9, -0.75, -1.15),
+                yaw: 0.2,
+                spin: 1.0,
+            },
+        };
+        let world = super::Mat4::from_scale(scale) * visual.local(0.5);
+        assert!(world.w_axis.truncate().distance(Vec3::new(-0.9, -0.75, -1.15)) < 1e-5);
+        let x = world.transform_vector3(Vec3::X);
+        assert!((x.length() - 0.35).abs() < 1e-5);
+    }
+
+    #[test]
     fn wheel_center_and_rotation_interpolate_between_fixed_ticks() {
         let visual = WheelVisualInterpolation {
             chassis: 1,
             scale: Vec3::ONE,
+            parent_scale: Vec3::ONE,
             base_rotation: Quat::IDENTITY,
             previous: WheelVisualFrame {
                 center: Vec3::new(-0.9, -0.5, -1.2),
@@ -2698,6 +2731,18 @@ impl crate::behavior_graph::BgHost for World {
         if self.play_physics.is_none() || chassis == 0 {
             return 0;
         }
+        let Some(chassis_world) = self
+            .instances
+            .iter()
+            .find(|object| object.id == chassis)
+            .map(|object| object.instance.transform)
+        else {
+            return 0;
+        };
+        let chassis_scale = chassis_world.to_scale_rotation_translation().0;
+        if !chassis_scale.is_finite() || chassis_scale.abs().min_element() < 1e-4 {
+            return 0;
+        }
         let mut applied = 0u8;
         for (i, pose) in poses.into_iter().enumerate() {
             if pose.entity == 0 || pose.entity == chassis
@@ -2725,7 +2770,8 @@ impl crate::behavior_graph::BgHost for World {
                     self.instances[index].local.to_scale_rotation_translation();
                 WheelVisualInterpolation {
                     chassis,
-                    scale,
+                    scale: scale * chassis_scale,
+                    parent_scale: chassis_scale,
                     base_rotation,
                     previous: initial,
                     current: initial,
@@ -2735,7 +2781,12 @@ impl crate::behavior_graph::BgHost for World {
                 let (scale, base_rotation, _) =
                     self.instances[index].local.to_scale_rotation_translation();
                 *entry = WheelVisualInterpolation {
-                    chassis, scale, base_rotation, previous: initial, current: initial,
+                    chassis,
+                    scale: scale * chassis_scale,
+                    parent_scale: chassis_scale,
+                    base_rotation,
+                    previous: initial,
+                    current: initial,
                 };
             } else {
                 entry.previous = entry.current;

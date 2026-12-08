@@ -117,9 +117,35 @@ nodes:
     chassis.inertia_scale: [1.2, 1.0, 1.2]
     suspension.front_anti_roll_rate: 450.0
     suspension.rear_anti_roll_rate: 380.0
+# Stage 15: each wheel has its own mesh ID; fixed-step physics animates
+# these four direct child entities with render-time interpolation.
+- id: 20
+  pos: [930.0, 170.0]
+  kind: constant-entity
+  params:
+    value: 900
+- id: 21
+  pos: [930.0, 300.0]
+  kind: constant-entity
+  params:
+    value: 902
+- id: 22
+  pos: [930.0, 430.0]
+  kind: constant-entity
+  params:
+    value: 901
+- id: 23
+  pos: [930.0, 560.0]
+  kind: constant-entity
+  params:
+    value: 903
 edges:
 - { from_node: 1, from_port: 0, to_node: 7, to_port: 0 }
 - { from_node: 2, from_port: 0, to_node: 7, to_port: 5 }
 - { from_node: 4, from_port: 0, to_node: 7, to_port: 1 }
 - { from_node: 5, from_port: 0, to_node: 7, to_port: 2 }
 - { from_node: 6, from_port: 0, to_node: 7, to_port: 3 }
+- { from_node: 20, from_port: 0, to_node: 7, to_port: 8 }
+- { from_node: 21, from_port: 0, to_node: 7, to_port: 9 }
+- { from_node: 22, from_port: 0, to_node: 7, to_port: 10 }
+- { from_node: 23, from_port: 0, to_node: 7, to_port: 11 }
