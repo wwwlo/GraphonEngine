@@ -2644,6 +2644,23 @@ pub enum GesColliderKind {
     Mesh,
 }
 
+/// Tire grip type in the .ges physics payload.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GesVehicleSurface {
+    #[default]
+    Generic,
+    Asphalt,
+    WetAsphalt,
+    Dirt,
+    Gravel,
+    Grass,
+    Ice,
+}
+pub(crate) fn is_generic_vehicle_surface(value: &GesVehicleSurface) -> bool {
+    *value == GesVehicleSurface::Generic
+}
+
 /// Физика ноды в файле (этап 22): вид тела + коллайдер + масса. Дефолты
 /// не пишутся: `physics: {body: dynamic}` = динамический бокс 1 кг.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -2659,6 +2676,12 @@ pub struct GesPhysics {
     /// Трение коллайдера. None не пишется (глобальный дефолт движка, 52b).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub friction: Option<f32>,
+    #[serde(default, skip_serializing_if = "is_generic_vehicle_surface")]
+    pub vehicle_surface: GesVehicleSurface,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vehicle_grip_longitudinal: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vehicle_grip_lateral: Option<f32>,
     /// Упругость отскока 0..1 (None не пишется — без отскока, 52b).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restitution: Option<f32>,
@@ -2681,6 +2704,9 @@ impl Default for GesPhysics {
             collider: GesColliderKind::default(),
             mass: 1.0,
             friction: None,
+            vehicle_surface: GesVehicleSurface::Generic,
+            vehicle_grip_longitudinal: None,
+            vehicle_grip_lateral: None,
             restitution: None,
             size: None,
             sensor: false,

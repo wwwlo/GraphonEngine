@@ -109,6 +109,11 @@ pub enum Op {
         local_com: Vec3,
         inertia_scale: Vec3,
     },
+    /// Opcode 26: persistent dynamic chassis mass from VehicleConfig.
+    SetBodyMass {
+        id: u64,
+        mass: f32,
+    },
     ApplyForce {
         id: u64,
         force: Vec3,
@@ -393,13 +398,26 @@ impl ReplayWorld {
         ok
     }
 
-    /// Update the real Jolt mass properties and record it for replay.
-    pub fn set_mass_distribution(
-        &mut self, id: u64, local_com: Vec3, inertia_scale: Vec3,
-    ) -> bool {
-        let ok = self.inner.set_mass_distribution(id, local_com, inertia_scale);
+    /// Set authored chassis mass. Replay records an explicit operation so it is deterministic.
+    pub fn set_body_mass(&mut self, id: u64, mass: f32) -> bool {
+        let ok = self.inner.set_body_mass(id, mass);
         if ok {
-            self.record(Op::SetMassDistribution { id, local_com, inertia_scale });
+            self.record(Op::SetBodyMass { id, mass });
+        }
+        ok
+    }
+
+    /// Update the real Jolt mass properties and record it for replay.
+    pub fn set_mass_distribution(&mut self, id: u64, local_com: Vec3, inertia_scale: Vec3) -> bool {
+        let ok = self
+            .inner
+            .set_mass_distribution(id, local_com, inertia_scale);
+        if ok {
+            self.record(Op::SetMassDistribution {
+                id,
+                local_com,
+                inertia_scale,
+            });
         }
         ok
     }
@@ -707,7 +725,14 @@ pub fn replay(ops: &[Op]) -> Result<usize, ReplayDivergence> {
             Op::SetBodyKind { id, kind, mass } => {
                 world.set_body_kind(*id, *kind, *mass);
             }
-            Op::SetMassDistribution { id, local_com, inertia_scale } => {
+            Op::SetBodyMass { id, mass } => {
+                world.set_body_mass(*id, *mass);
+            }
+            Op::SetMassDistribution {
+                id,
+                local_com,
+                inertia_scale,
+            } => {
                 world.set_mass_distribution(*id, *local_com, *inertia_scale);
             }
             Op::ApplyForce { id, force } => {
@@ -1068,7 +1093,16 @@ fn encode_op(buf: &mut Vec<u8>, op: &Op) {
             );
             push_f32(buf, *mass);
         }
-        Op::SetMassDistribution { id, local_com, inertia_scale } => {
+        Op::SetBodyMass { id, mass } => {
+            push_u8(buf, 26);
+            push_u64(buf, *id);
+            push_f32(buf, *mass);
+        }
+        Op::SetMassDistribution {
+            id,
+            local_com,
+            inertia_scale,
+        } => {
             push_u8(buf, 25);
             push_u64(buf, *id);
             push_vec3(buf, *local_com);
@@ -1216,6 +1250,11 @@ fn read_params(r: &mut Reader) -> io::Result<BodyParams> {
         collider,
         mass,
         friction,
+        // Existing replay v3-v5 body records do not encode tire-road
+        // coefficients. Preserve the legacy Generic fallback on decode.
+        vehicle_surface: crate::VehicleSurface::Generic,
+        vehicle_grip_longitudinal: None,
+        vehicle_grip_lateral: None,
         restitution,
         size,
         collision_layer,
@@ -1426,6 +1465,10 @@ fn decode_op(r: &mut Reader) -> io::Result<Op> {
             lin: r.vec3()?,
             ang: r.vec3()?,
         },
+        26 => Op::SetBodyMass {
+            id: r.u64()?,
+            mass: r.f32()?,
+        },
         25 => Op::SetMassDistribution {
             id: r.u64()?,
             local_com: r.vec3()?,
@@ -1494,4 +1537,17 @@ pub fn write_replay(path: impl AsRef<Path>, ops: &[Op]) -> io::Result<()> {
 /// Загрузка потока опов из файла `.grpl`.
 pub fn read_replay(path: impl AsRef<Path>) -> io::Result<Vec<Op>> {
     decode_replay(&std::fs::read(path.as_ref())?)
+}
+
+#[cfg(test)]
+mod vehicle_mass_replay_tests {
+    use super::*;
+
+    #[test]
+    fn mass_update_opcode_roundtrips_with_legacy_replay_format() {
+        let bytes = encode_replay(&[Op::SetBodyMass { id: 7, mass: 38.0 }]);
+        let ops = decode_replay(&bytes).unwrap();
+        assert_eq!(ops.len(), 1);
+        assert!(matches!(&ops[0], Op::SetBodyMass { id: 7, mass } if (*mass - 38.0).abs() < 1e-5));
+    }
 }

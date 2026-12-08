@@ -1745,6 +1745,7 @@ impl World {
             return;
         }
         self.playing = true;
+        self.vehicle_telemetry.clear();
         self.reset_play_controls();
         self.interaction_focus = None;
         // Ручной взгляд — новая сессия: скриптовые камеры снова ведут.
@@ -1976,6 +1977,7 @@ impl World {
         self.play_camera_render_models.clear();
         self.play_camera_bg_events.clear();
         self.play_camera_skip_events = 0;
+        self.play_vehicle_wheel_visuals.clear();
         self.play_fixed_previous = self
             .play_bg
             .iter()
@@ -2050,6 +2052,7 @@ impl World {
         self.play_camera_bg_events.clear();
         self.play_camera_skip_events = 0;
         self.play_fixed_previous.clear();
+        self.play_vehicle_wheel_visuals.clear();
         self.ragdolls.clear();
         self.ragdoll_poses.clear();
         self.play_bg.clear();
@@ -2057,6 +2060,7 @@ impl World {
         self.play_fixed_events.clear();
         self.play_frame_event_base = 0;
         self.behavior_debug_draw.clear();
+        self.vehicle_telemetry.clear();
         self.play_fixed_input_state.release_all();
         self.bg_grounded.clear();
         self.bg_ground_entity.clear();

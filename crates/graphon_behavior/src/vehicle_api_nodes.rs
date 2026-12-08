@@ -77,6 +77,15 @@ const BATCH_OUT: &[BgPort] = &[
     data_out("3: материал uid", BgType::Entity),
     data_out("3: трение", BgType::F32),
     data_out("3: упругость", BgType::F32),
+    // Append-only road grip telemetry; existing 1..32 port indexes are stable.
+    data_out("0: продольное сцепление шин", BgType::F32),
+    data_out("0: боковое сцепление шин", BgType::F32),
+    data_out("1: продольное сцепление шин", BgType::F32),
+    data_out("1: боковое сцепление шин", BgType::F32),
+    data_out("2: продольное сцепление шин", BgType::F32),
+    data_out("2: боковое сцепление шин", BgType::F32),
+    data_out("3: продольное сцепление шин", BgType::F32),
+    data_out("3: боковое сцепление шин", BgType::F32),
 ];
 
 pub struct PhysicsRaycastBatch;
@@ -130,6 +139,19 @@ impl BgNodeDef for PhysicsRaycastBatch {
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         if port == 0 {
             return None;
+        }
+        if (33..41).contains(&port) {
+            let wheel = ((port - 33) / 2) as usize;
+            let surface = cx
+                .payload::<[Option<BgPhysicsRayHit>; BG_PHYSICS_BATCH_RAYS]>()
+                .and_then(|hits| hits[wheel])
+                .map_or(Default::default(), |hit| hit.surface);
+            let grip = if (port - 33) % 2 == 0 {
+                surface.vehicle_grip_longitudinal
+            } else {
+                surface.vehicle_grip_lateral
+            };
+            return Some(BgValue::F32(grip.unwrap_or(surface.friction)));
         }
         let offset = port - 1;
         let wheel = (offset / 8) as usize;
@@ -434,7 +456,13 @@ macro_rules! debug_draw_node {
     };
 }
 
-debug_draw_node!(DebugDrawRay, "debug-draw-ray", "Debug: луч", DEBUG_RAY_IN, debug_draw_ray);
+debug_draw_node!(
+    DebugDrawRay,
+    "debug-draw-ray",
+    "Debug: луч",
+    DEBUG_RAY_IN,
+    debug_draw_ray
+);
 debug_draw_node!(
     DebugDrawForce,
     "debug-draw-force",

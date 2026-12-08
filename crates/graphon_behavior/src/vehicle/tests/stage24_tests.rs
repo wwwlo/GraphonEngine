@@ -8,7 +8,8 @@ const STEP: f32 = 1.0 / 120.0;
 
 fn equilibrium_height(controller: &VehicleController, mass: f32) -> f32 {
     let wheel = controller.wheels[0];
-    wheel.radius + wheel.suspension_rest_length - wheel.local_position.y
+    wheel.radius + wheel.suspension_rest_length
+        - wheel.local_position.y
         - mass * 9.81 / (WHEEL_COUNT as f32 * wheel.spring_rate)
 }
 
@@ -25,10 +26,7 @@ fn step(
 }
 
 fn contact_force(host: &MockHost) -> Vec3 {
-    host.contact_forces
-        .iter()
-        .map(|(force, _)| *force)
-        .sum()
+    host.contact_forces.iter().map(|(force, _)| *force).sum()
 }
 
 fn advance_horizontal(host: &mut MockHost) {
@@ -99,15 +97,23 @@ fn stage24_symmetric_straight_acceleration_no_lateral_drift() {
             &mut host,
             controller,
             &mut dynamics,
-            VehicleInput { throttle: 1.0, ..Default::default() },
+            VehicleInput {
+                throttle: 1.0,
+                ..Default::default()
+            },
         );
         assert_eq!(result.grounded_wheels, 4);
         assert!((result.wheels[0].tire_fx - result.wheels[1].tire_fx).abs() < 1e-4);
         assert!((result.wheels[2].tire_fx - result.wheels[3].tire_fx).abs() < 1e-4);
-        let yaw_torque: f32 = host.contact_forces.iter()
+        let yaw_torque: f32 = host
+            .contact_forces
+            .iter()
             .map(|(force, point)| (*point - host.body.position).cross(*force).y)
             .sum();
-        assert!(yaw_torque.abs() < 1e-3, "unexpected straight-line yaw torque {yaw_torque}");
+        assert!(
+            yaw_torque.abs() < 1e-3,
+            "unexpected straight-line yaw torque {yaw_torque}"
+        );
         advance_horizontal(&mut host);
     }
     assert!(host.body.linear_velocity.z < -0.2);
@@ -121,11 +127,20 @@ fn stage24_steering_left_right_symmetry() {
     let steering = |direction: f32| {
         let mut host = MockHost::new();
         host.body.linear_velocity = Vec3::NEG_Z * 7.0;
-        let result = controller.fixed_pre_step(
-            &mut host, 1,
-            VehicleInput { steer: direction, ..Default::default() }, STEP,
-        ).unwrap();
-        let yaw_torque: f32 = host.contact_forces.iter()
+        let result = controller
+            .fixed_pre_step(
+                &mut host,
+                1,
+                VehicleInput {
+                    steer: direction,
+                    ..Default::default()
+                },
+                STEP,
+            )
+            .unwrap();
+        let yaw_torque: f32 = host
+            .contact_forces
+            .iter()
             .map(|(force, point)| (*point - host.body.position).cross(*force).y)
             .sum();
         (result, yaw_torque, contact_force(&host).x)
@@ -151,11 +166,18 @@ fn braking_distance(surface_friction: f32) -> (f32, f32) {
     let mut speed = 8.0_f32;
     let mut distance = 0.0_f32;
     for _ in 0..1800 {
-        if speed <= 0.08 { break; }
+        if speed <= 0.08 {
+            break;
+        }
         host.body.linear_velocity = Vec3::NEG_Z * speed;
         step(
-            &mut host, controller, &mut dynamics,
-            VehicleInput { brake: 1.0, ..Default::default() },
+            &mut host,
+            controller,
+            &mut dynamics,
+            VehicleInput {
+                brake: 1.0,
+                ..Default::default()
+            },
         );
         let braking_acceleration = contact_force(&host).z / host.body.mass;
         speed = (speed - braking_acceleration * STEP).max(0.0);
@@ -168,10 +190,22 @@ fn braking_distance(surface_friction: f32) -> (f32, f32) {
 fn stage24_braking_distance_depends_on_surface_grip() {
     let (dry_distance, dry_remaining_speed) = braking_distance(0.95);
     let (wet_distance, wet_remaining_speed) = braking_distance(0.16);
-    assert!(dry_remaining_speed < 0.1, "dry road failed to stop: {dry_remaining_speed}");
-    assert!(wet_remaining_speed < 0.1, "wet road failed to stop: {wet_remaining_speed}");
-    assert!(dry_distance < 25.0, "unreasonably long dry stopping distance {dry_distance}");
-    assert!(wet_distance > dry_distance + 2.0, "grip did not affect braking: dry={dry_distance} wet={wet_distance}");
+    assert!(
+        dry_remaining_speed < 0.1,
+        "dry road failed to stop: {dry_remaining_speed}"
+    );
+    assert!(
+        wet_remaining_speed < 0.1,
+        "wet road failed to stop: {wet_remaining_speed}"
+    );
+    assert!(
+        dry_distance < 25.0,
+        "unreasonably long dry stopping distance {dry_distance}"
+    );
+    assert!(
+        wet_distance > dry_distance + 2.0,
+        "grip did not affect braking: dry={dry_distance} wet={wet_distance}"
+    );
 }
 
 #[test]
@@ -180,11 +214,18 @@ fn stage24_combined_grip_never_exceeds_friction_circle() {
     let mut host = MockHost::new();
     host.body.linear_velocity = Vec3::new(2.0, 0.0, -6.0);
     host.surface_frictions = [0.16; WHEEL_COUNT];
-    let result = controller.fixed_pre_step(
-        &mut host, 1,
-        VehicleInput { throttle: 1.0, steer: 0.8, ..Default::default() },
-        STEP,
-    ).unwrap();
+    let result = controller
+        .fixed_pre_step(
+            &mut host,
+            1,
+            VehicleInput {
+                throttle: 1.0,
+                steer: 0.8,
+                ..Default::default()
+            },
+            STEP,
+        )
+        .unwrap();
     for wheel in &result.wheels {
         let combined = wheel.tire_fx.hypot(wheel.tire_fy);
         assert!(combined <= wheel.friction_limit + 1e-3);
@@ -198,20 +239,35 @@ fn stage24_airborne_wheel_has_no_traction_or_suspension_force() {
     let controller = VehicleController::default();
     let mut host = MockHost::new();
     host.surface_heights[1] = None;
-    let result = controller.fixed_pre_step(
-        &mut host, 1,
-        VehicleInput { throttle: 1.0, brake: 0.4, ..Default::default() },
-        STEP,
-    ).unwrap();
+    let result = controller
+        .fixed_pre_step(
+            &mut host,
+            1,
+            VehicleInput {
+                throttle: 1.0,
+                brake: 0.4,
+                ..Default::default()
+            },
+            STEP,
+        )
+        .unwrap();
     assert_eq!(result.grounded_wheels, 3);
     assert!(!result.wheels[1].load_bearing);
     assert_eq!(result.wheels[1].applied_force, Vec3::ZERO);
     assert_eq!(result.wheels[1].normal_load, 0.0);
     assert_eq!(host.contact_forces.len(), 3);
     host.ground = false;
-    let fully_airborne = controller.fixed_pre_step(
-        &mut host, 1, VehicleInput { throttle: 1.0, ..Default::default() }, STEP,
-    ).unwrap();
+    let fully_airborne = controller
+        .fixed_pre_step(
+            &mut host,
+            1,
+            VehicleInput {
+                throttle: 1.0,
+                ..Default::default()
+            },
+            STEP,
+        )
+        .unwrap();
     assert_eq!(fully_airborne.applied_wheels, 0);
     assert!(!fully_airborne.aerodynamic_applied);
 }
@@ -230,7 +286,12 @@ fn stage24_landing_stability_after_freefall() {
     for tick in 0..960 {
         host.body.position.y = height;
         host.body.linear_velocity = Vec3::Y * vertical_speed;
-        let result = step(&mut host, controller, &mut dynamics, VehicleInput::default());
+        let result = step(
+            &mut host,
+            controller,
+            &mut dynamics,
+            VehicleInput::default(),
+        );
         airborne |= result.grounded_wheels == 0;
         landed |= result.grounded_wheels == 4;
         vertical_speed += (contact_force(&host).y / host.body.mass - 9.81) * STEP;
@@ -252,16 +313,25 @@ fn stage24_moving_ground_subtracts_contact_velocity() {
     let mut host = MockHost::new();
     host.platform_velocity = Vec3::NEG_Z * 4.0;
     host.body.linear_velocity = Vec3::NEG_Z * 4.0;
-    let on_platform = controller.fixed_pre_step(
-        &mut host, 1, VehicleInput::default(), STEP
-    ).unwrap();
-    assert!(on_platform.wheels.iter().all(|w| w.relative_velocity.length() < 1e-4));
-    assert!(on_platform.wheels.iter().all(|w| w.longitudinal_speed.abs() < 1e-4));
+    let on_platform = controller
+        .fixed_pre_step(&mut host, 1, VehicleInput::default(), STEP)
+        .unwrap();
+    assert!(on_platform
+        .wheels
+        .iter()
+        .all(|w| w.relative_velocity.length() < 1e-4));
+    assert!(on_platform
+        .wheels
+        .iter()
+        .all(|w| w.longitudinal_speed.abs() < 1e-4));
     host.platform_velocity = Vec3::ZERO;
-    let stationary_surface = controller.fixed_pre_step(
-        &mut host, 1, VehicleInput::default(), STEP
-    ).unwrap();
-    assert!(stationary_surface.wheels.iter().all(|w| (w.longitudinal_speed - 4.0).abs() < 1e-4));
+    let stationary_surface = controller
+        .fixed_pre_step(&mut host, 1, VehicleInput::default(), STEP)
+        .unwrap();
+    assert!(stationary_surface
+        .wheels
+        .iter()
+        .all(|w| (w.longitudinal_speed - 4.0).abs() < 1e-4));
 }
 
 #[test]
@@ -270,10 +340,17 @@ fn stage24_open_vs_limited_slip_differential_with_lifted_wheel() {
     controller.drivetrain.drive_layout = DriveLayout::Rwd;
     let mut host = MockHost::new();
     host.surface_heights[2] = None;
-    let input = VehicleInput { throttle: 1.0, ..Default::default() };
-    let open = controller.fixed_pre_step(&mut host, 1, input, STEP).unwrap();
+    let input = VehicleInput {
+        throttle: 1.0,
+        ..Default::default()
+    };
+    let open = controller
+        .fixed_pre_step(&mut host, 1, input, STEP)
+        .unwrap();
     controller.drivetrain.differential = DifferentialMode::LimitedSlip;
-    let locked = controller.fixed_pre_step(&mut host, 1, input, STEP).unwrap();
+    let locked = controller
+        .fixed_pre_step(&mut host, 1, input, STEP)
+        .unwrap();
     assert_eq!(open.wheels[2].drive_torque, open.wheels[3].drive_torque);
     assert!(locked.wheels[3].drive_torque > open.wheels[3].drive_torque);
     assert!(locked.wheels[3].drive_torque > locked.wheels[2].drive_torque);
@@ -294,11 +371,19 @@ fn fixed_step_trajectory(render_hz: usize) -> Vec<[u32; 6]> {
         while accumulator + 1e-10 >= fixed {
             accumulator -= fixed;
             host.contact_forces.clear();
-            let result = controller.fixed_pre_step_with_dynamics(
-                &mut host, 1,
-                VehicleInput { throttle: 0.7, steer: 0.0, ..Default::default() },
-                fixed as f32, &mut dynamics,
-            ).unwrap();
+            let result = controller
+                .fixed_pre_step_with_dynamics(
+                    &mut host,
+                    1,
+                    VehicleInput {
+                        throttle: 0.7,
+                        steer: 0.0,
+                        ..Default::default()
+                    },
+                    fixed as f32,
+                    &mut dynamics,
+                )
+                .unwrap();
             let acceleration = contact_force(&host) / host.body.mass;
             host.body.linear_velocity.z += acceleration.z * fixed as f32;
             host.body.position.z += host.body.linear_velocity.z * fixed as f32;
@@ -319,7 +404,11 @@ fn fixed_step_trajectory(render_hz: usize) -> Vec<[u32; 6]> {
 fn stage24_fixed_step_reproducible_across_runs_and_render_fps() {
     let baseline = fixed_step_trajectory(60);
     assert_eq!(baseline.len(), 180);
-    assert_eq!(baseline, fixed_step_trajectory(60), "two runs must match bit-for-bit");
+    assert_eq!(
+        baseline,
+        fixed_step_trajectory(60),
+        "two runs must match bit-for-bit"
+    );
     for fps in [30, 120, 144] {
         assert_eq!(
             baseline,

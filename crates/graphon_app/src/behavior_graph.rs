@@ -33,14 +33,14 @@ pub use graphon_behavior::{
     BgDetailedNavPath, BgDetailedNavPathResult, BgEdge, BgError, BgEvent, BgFiredInfo, BgFrame,
     BgHalt, BgHost, BgInput, BgInstanceSnapshot, BgLocalHost, BgNavPathResult, BgNode,
     BgNodeAccess, BgNodeCategory, BgNodeDef, BgNodeRegistry, BgOffMeshTraversal, BgParamDefault,
-    BgParamOptions, BgParamSpec, BgParamType, BgParamValue, BgPerfStats, BgPlan, BgPort,
-    BgPhysicsMassProperties, BgPhysicsRayHit, BgPhysicsRayQuery, BgPhysicsSurface, BgRayHit,
-    BgResume, BgResumeMode, BgRuntime, BgSchedule, BgSigPort, BgSignatureResolver, BgSnapshotHost,
+    BgParamOptions, BgParamSpec, BgParamType, BgParamValue, BgPerfStats, BgPhysicsMassProperties,
+    BgPhysicsRayHit, BgPhysicsRayQuery, BgPhysicsSurface, BgPlan, BgPort, BgRayHit, BgResume,
+    BgResumeMode, BgRuntime, BgSchedule, BgSigPort, BgSignatureResolver, BgSnapshotHost,
     BgStackFrame, BgSuspend, BgTrace, BgTraceEvent, BgTraceEventKind, BgType, BgValue, BgVar,
     BgWatchEntry, BgWorldSnapshot, EvalCx, ExecCx, GraphSignature, NoSignatures,
-    BG_PHYSICS_BATCH_RAYS, BG_STEP_LIMIT,
-    BG_TRACE_EVENTS, BG_VERSION, EV_ANIM, EV_COLLISION_START, EV_COLLISION_STOP, EV_DAMAGE,
-    EV_DEATH, EV_MACHINE_ANIM_EVENT, EV_MACHINE_FINISHED, EV_MACHINE_MARKER, EXEC_IN, EXEC_NEXT,
+    BG_PHYSICS_BATCH_RAYS, BG_STEP_LIMIT, BG_TRACE_EVENTS, BG_VERSION, EV_ANIM, EV_COLLISION_START,
+    EV_COLLISION_STOP, EV_DAMAGE, EV_DEATH, EV_MACHINE_ANIM_EVENT, EV_MACHINE_FINISHED,
+    EV_MACHINE_MARKER, EXEC_IN, EXEC_NEXT,
 };
 
 // ─── Реестр нод ──────────────────────────────────────────────────────────

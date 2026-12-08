@@ -190,6 +190,23 @@ pub struct BgPhysicsSurface {
     pub material: u64,
     pub friction: f32,
     pub restitution: f32,
+    /// None means legacy collider friction for that axis.
+    pub vehicle_grip_longitudinal: Option<f32>,
+    pub vehicle_grip_lateral: Option<f32>,
+}
+
+/// Wheel mesh pose submitted once per fixed physics tick by the vehicle graph.
+/// The mesh must be a non-physics direct child of the specified chassis.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BgVehicleWheelVisual {
+    pub entity: u64,
+    pub mount: glam::Vec3,
+    pub suspension_length: f32,
+    pub steer_angle: f32,
+    /// Wrapped physics phase, used for initialization only.
+    pub rotation_angle: f32,
+    /// Exact signed spin advancement per fixed tick: avoids 2π wrap artifacts.
+    pub spin_delta: f32,
 }
 
 /// Один луч публичного physics batch API.
@@ -478,6 +495,22 @@ pub trait BgHost {
         false
     }
 
+    /// Resolve a visual wheel among direct child meshes by its conventional
+    /// LF/RF/LR/RR tag. Explicit Entity ports still override this discovery.
+    fn vehicle_wheel_mesh(&self, _chassis: u64, _index: usize) -> u64 {
+        0
+    }
+
+    /// Main-thread fixed-step wheel mesh pose submission. Hosts without wheel
+    /// visualization support can keep the default; physics remains unaffected.
+    fn vehicle_wheel_visuals(
+        &mut self,
+        _chassis: u64,
+        _poses: [BgVehicleWheelVisual; BG_PHYSICS_BATCH_RAYS],
+    ) -> u8 {
+        0
+    }
+
     fn local_to_world_point(&self, id: u64, point: glam::Vec3) -> Option<glam::Vec3> {
         let transform = self.entity_world_transform(id)?;
         point.is_finite().then(|| transform.transform_point3(point))
@@ -539,6 +572,12 @@ pub trait BgHost {
     }
     /// Поставить игровую камеру «смотреть из точки на цель».
     fn camera_look_at(&mut self, eye: glam::Vec3, at: glam::Vec3);
+    /// Vehicle camera always applies its collision-resolved eye exactly;
+    /// the editor's manual fly/orbit override must not move this eye.
+    fn vehicle_camera_look_at(&mut self, eye: glam::Vec3, at: glam::Vec3) {
+        self.camera_look_at(eye, at);
+    }
+
     /// Вертикальный FOV камеры-сущности в градусах.
     fn camera_fov(&self, _id: u64) -> Option<f32> {
         None
@@ -1065,6 +1104,22 @@ pub trait BgHost {
 
     // ─── Физика/эффекты ──────────────────────────────────────────────────
 
+    /// One immutable fixed-step report per chassis, scoped to the current
+    /// Play session. Hosts without debug UI can ignore it.
+    fn vehicle_report(&mut self, _report: crate::vehicle_debug::VehicleTelemetry) {}
+
+    /// Resolve a project-relative .gevc asset. Hosts may reject invalid paths.
+    /// The caller caches and parses the result only once per Behavior instance.
+    fn vehicle_config_source(&self, _relative: &str) -> Option<String> {
+        None
+    }
+
+    /// Set true dynamic-body mass, retaining its COM and inertia configuration.
+    /// False means unsupported or non-dynamic; no silent physics fallback.
+    fn physics_set_body_mass(&mut self, _id: u64, _mass_kg: f32) -> bool {
+        false
+    }
+
     /// Физическое состояние в Play (не трансформ сцены).
     fn physics_body_state(&self, _id: u64) -> Option<BgPhysicsBodyState> {
         None
@@ -1113,6 +1168,33 @@ pub trait BgHost {
         None
     }
 
+    /// Continuous camera-sphere sweep along a displacement. Returns
+    /// Some(Some(toi)) on obstruction (toi is a 0..1 fraction), Some(None)
+    /// on a clear path, or None when unsupported by this host.
+    fn physics_camera_sphere_cast(
+        &mut self,
+        _origin: glam::Vec3,
+        _radius: f32,
+        _displacement: glam::Vec3,
+        _exclude: u64,
+    ) -> Option<Option<f32>> {
+        None
+    }
+
+    /// Exact capsule occupancy query used by vehicle exit candidates.
+    /// The caller supplies both occupant and chassis to ignore. None means
+    /// unsupported; exit must fail closed rather than teleport into geometry.
+    fn physics_exit_capsule_clear(
+        &self,
+        _center: glam::Vec3,
+        _radius: f32,
+        _half_height: f32,
+        _occupant: u64,
+        _chassis: u64,
+    ) -> Option<bool> {
+        None
+    }
+
     /// Свойства поверхности физического тела.
     fn physics_surface(&self, _id: u64) -> Option<BgPhysicsSurface> {
         None
@@ -1122,7 +1204,9 @@ pub trait BgHost {
     /// on the live dynamic rigidbody. Unsupported hosts return false.
     /// No chassis force/torque is injected; this changes mass properties.
     fn physics_set_mass_distribution(
-        &mut self, _id: u64, _local_com: glam::Vec3,
+        &mut self,
+        _id: u64,
+        _local_com: glam::Vec3,
         _inertia_scale: glam::Vec3,
     ) -> bool {
         false
@@ -1130,10 +1214,11 @@ pub trait BgHost {
 
     /// Масса + локальная диагональ тензора инерции.
     fn physics_mass_properties(&self, id: u64) -> Option<BgPhysicsMassProperties> {
-        self.physics_body_state(id).map(|state| BgPhysicsMassProperties {
-            mass: state.mass,
-            ..Default::default()
-        })
+        self.physics_body_state(id)
+            .map(|state| BgPhysicsMassProperties {
+                mass: state.mass,
+                ..Default::default()
+            })
     }
 
     /// Расширенная версия одиночного raycast с surface metadata.

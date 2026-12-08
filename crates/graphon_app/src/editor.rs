@@ -57,6 +57,7 @@ mod session;
 mod settings_window;
 pub(crate) mod spawn;
 pub(crate) mod undo;
+pub mod vehicle_debug_overlay;
 mod widgets;
 pub(crate) mod windows;
 

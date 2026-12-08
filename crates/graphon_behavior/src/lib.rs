@@ -32,7 +32,11 @@ pub mod save;
 pub mod testutil;
 pub mod vehicle;
 pub mod vehicle_api_nodes;
+pub mod vehicle_camera;
+pub mod vehicle_config;
+pub mod vehicle_debug;
 pub mod vehicle_nodes;
+pub mod vehicle_possession;
 pub mod world_read_nodes;
 
 #[cfg(test)]
@@ -44,16 +48,10 @@ pub use host::{
     BgCharacterMove, BgCharacterSettings, BgCommand, BgDetailedNavPath, BgDetailedNavPathResult,
     BgEvent, BgFrame, BgHost, BgInput, BgLocalHost, BgNavPathResult, BgOffMeshTraversal,
     BgPhysicsBodyState, BgPhysicsMassProperties, BgPhysicsRayHit, BgPhysicsRayQuery,
-    BgPhysicsSurface, BgSlotClaim, BgSnapshotHost, BgWorldSnapshot, BG_PHYSICS_BATCH_RAYS,
-    EV_ANIM, EV_COLLISION_START,
-    EV_COLLISION_STOP, EV_DAMAGE, EV_DEATH, EV_MACHINE_ANIM_EVENT, EV_MACHINE_FINISHED,
-    EV_MACHINE_MARKER, EV_UI_ANIM_EVENT, EV_UI_CHANGE, EV_UI_CLICK, EV_UI_HOVER,
-};
-pub use vehicle::{
-    Aerodynamics, Brakes, ChassisMass, DifferentialMode, DriveLayout, Drivetrain, GearSelector,
-    HandbrakeAxle, Steering, Suspension, TireModel, TransmissionGear, VehicleAssist,
-    VehicleController, VehicleInput, VehicleState, VehicleStepResult, VehicleWheelDynamics,
-    WheelConfig, WheelState, WHEEL_COUNT,
+    BgPhysicsSurface, BgSlotClaim, BgSnapshotHost, BgVehicleWheelVisual, BgWorldSnapshot,
+    BG_PHYSICS_BATCH_RAYS, EV_ANIM, EV_COLLISION_START, EV_COLLISION_STOP, EV_DAMAGE, EV_DEATH,
+    EV_MACHINE_ANIM_EVENT, EV_MACHINE_FINISHED, EV_MACHINE_MARKER, EV_UI_ANIM_EVENT, EV_UI_CHANGE,
+    EV_UI_CLICK, EV_UI_HOVER,
 };
 pub use model::{
     data_in, data_out, effective_tick_interval, exec_port, normalize_tick_interval, BehaviorGraph,
@@ -73,3 +71,9 @@ pub use runtime::{
     BG_TRACE_EVENTS,
 };
 pub use save::{apply_runtime_save, save_runtime, BgLocalSave, BgRuntimeSave};
+pub use vehicle::{
+    Aerodynamics, Brakes, ChassisMass, DifferentialMode, DriveLayout, Drivetrain, GearSelector,
+    HandbrakeAxle, Steering, Suspension, TireModel, TransmissionGear, VehicleAssist,
+    VehicleController, VehicleInput, VehicleState, VehicleStepResult, VehicleWheelDynamics,
+    WheelConfig, WheelState, WHEEL_COUNT,
+};

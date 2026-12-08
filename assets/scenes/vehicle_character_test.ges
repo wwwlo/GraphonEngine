@@ -36,8 +36,9 @@ nodes:
   physics:
     body: static
     collider: box
+    vehicle_surface: grass
 - id: 2
-  name: 'Западная прямая — старт автомобиля'
+  name: 'Западная прямая — старт автомобиля (асфальт)'
   kind: mesh
   transform:
     pos: [-10.000, 0.060, 0.000]
@@ -57,6 +58,7 @@ nodes:
     body: static
     collider: box
     friction: 0.87
+    vehicle_surface: asphalt
 - id: 3
   name: 'Северный поворот'
   kind: mesh
@@ -78,8 +80,9 @@ nodes:
     body: static
     collider: box
     friction: 0.87
+    vehicle_surface: dirt
 - id: 4
-  name: 'Восточная прямая — возврат'
+  name: 'Восточная прямая — возврат (лёд)'
   kind: mesh
   transform:
     pos: [10.000, 0.060, 0.000]
@@ -88,8 +91,8 @@ nodes:
     source:
       path: procedural:cube
     material:
-      albedo: [0.18, 0.20, 0.23]
-      roughness: 0.82
+      albedo: [0.57, 0.73, 0.82]
+      roughness: 0.20
       metalness: 0
       emissive: 0
       checker: false
@@ -99,6 +102,7 @@ nodes:
     body: static
     collider: box
     friction: 0.87
+    vehicle_surface: ice
 - id: 5
   name: 'Южный поворот — финиш'
   kind: mesh
@@ -120,6 +124,7 @@ nodes:
     body: static
     collider: box
     friction: 0.87
+    vehicle_surface: gravel
 - id: 100
   name: 'Разметка запад 1'
   kind: mesh
@@ -1061,17 +1066,18 @@ nodes:
   behavior_graph:
   - uid: 8100465171032472
     path: behaviors/vehicle_test_drive.geb
-  - uid: 8100465171032473
+  - uid: 4941533195085410028
     path: behaviors/vehicle_possession.geb
   tags:
   - vehicle
   children:
   - id: 900
     name: 'Колесо Л перед'
+    tags: [vehicle.wheel.lf]
     kind: mesh
     transform:
-      pos: [-0.525, -0.270, -0.355]
-      scale: [0.280, 0.840, 0.145]
+      pos: [-0.525, -1.100, -0.355]
+      scale: [0.070, 0.536, 0.092]
     mesh:
       source:
         path: procedural:sphere
@@ -1085,10 +1091,11 @@ nodes:
         ior: 1.5
   - id: 901
     name: 'Колесо Л зад'
+    tags: [vehicle.wheel.lr]
     kind: mesh
     transform:
-      pos: [-0.525, -0.270, 0.355]
-      scale: [0.280, 0.840, 0.145]
+      pos: [-0.525, -1.100, 0.355]
+      scale: [0.070, 0.536, 0.092]
     mesh:
       source:
         path: procedural:sphere
@@ -1102,10 +1109,11 @@ nodes:
         ior: 1.5
   - id: 902
     name: 'Колесо П перед'
+    tags: [vehicle.wheel.rf]
     kind: mesh
     transform:
-      pos: [0.525, -0.270, -0.355]
-      scale: [0.280, 0.840, 0.145]
+      pos: [0.525, -1.100, -0.355]
+      scale: [0.070, 0.536, 0.092]
     mesh:
       source:
         path: procedural:sphere
@@ -1119,10 +1127,11 @@ nodes:
         ior: 1.5
   - id: 903
     name: 'Колесо П зад'
+    tags: [vehicle.wheel.rr]
     kind: mesh
     transform:
-      pos: [0.525, -0.270, 0.355]
-      scale: [0.280, 0.840, 0.145]
+      pos: [0.525, -1.100, 0.355]
+      scale: [0.070, 0.536, 0.092]
     mesh:
       source:
         path: procedural:sphere
@@ -1193,6 +1202,7 @@ nodes:
   - id: 11
     name: Глаза FPS
     kind: camera
+    tags: [player.camera]
     transform:
       pos:
       - 0.0
@@ -1214,6 +1224,7 @@ nodes:
 - id: 1001
   name: 'Камера автомобиля'
   kind: camera
+  tags: [vehicle.camera]
   transform:
     pos: [-10.0, 4.25, 30.5]
     rot_x: -0.4
@@ -1224,7 +1235,7 @@ nodes:
     fly: false
     active: false
   behavior_graph:
-  - uid: 8100465171032474
+  - uid: 5210613160172998579
     path: behaviors/vehicle_chase_camera.geb
 - id: 1000
   name: 'Камера общего плана — выбрать в редакторе'

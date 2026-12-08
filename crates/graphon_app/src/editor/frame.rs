@@ -607,6 +607,11 @@ impl EditorUi {
             crate::editor::navmesh_overlay::navmesh_overlay_ui(ctx, world, session);
             crate::editor::ai_debug_overlay::ai_debug_overlay_ui(ctx, world, session);
             crate::editor::behavior_debug_overlay::behavior_debug_overlay_ui(ctx, world);
+            crate::editor::vehicle_debug_overlay::vehicle_debug_overlay_ui(
+                ctx,
+                world,
+                session.selected,
+            );
             // Объём световых проб (APV): каркас бокса сетки + точки проб;
             // вызов здесь — не повторять гэп оверлея навмеша (модуль есть,
             // тогл есть, а вызова в кадре не было).

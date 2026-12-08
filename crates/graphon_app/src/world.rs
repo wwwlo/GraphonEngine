@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
-use glam::{vec3, Mat4, Vec3};
+use glam::{vec3, Mat4, Quat, Vec3};
 
 use graphon_gfx::{OutputDepth, VSync};
 use graphon_render::anim::{
@@ -24,6 +24,111 @@ use crate::asset_ids::AssetRegistry;
 use crate::scene::{new_scene_id, GesNode, GesPatch, GesRef, SceneData, DEFAULT_SCENE_PATH};
 
 pub(crate) const PLAY_FIXED_DT: f32 = 1.0 / 60.0;
+
+/// Per-wheel transform, stored independently of the chassis rigid body.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WheelVisualFrame {
+    pub center: Vec3,
+    pub yaw: f32,
+    /// Unwrapped wheel rotation around local +X.
+    pub spin: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WheelVisualInterpolation {
+    chassis: u64,
+    scale: Vec3,
+    /// The chassis render mesh may have a non-uniform authored scale, while
+    /// the physics wheel mounts and radius use unscaled metres.
+    parent_scale: Vec3,
+    base_rotation: Quat,
+    previous: WheelVisualFrame,
+    current: WheelVisualFrame,
+}
+
+impl WheelVisualInterpolation {
+    pub(crate) fn local(&self, alpha: f32) -> Mat4 {
+        let alpha = alpha.clamp(0.0, 1.0);
+        let center = self.previous.center.lerp(self.current.center, alpha);
+        let yaw = self.previous.yaw + (self.current.yaw - self.previous.yaw) * alpha;
+        let spin = self.previous.spin + (self.current.spin - self.previous.spin) * alpha;
+        // Inverse parent scale converts unscaled physics positions into
+        // the mesh child's authored local space, while cancelling unwanted
+        // non-uniform scaling of the rotated wheel itself.
+        Mat4::from_scale(self.parent_scale.recip())
+            * Mat4::from_scale_rotation_translation(
+                self.scale,
+                Quat::from_rotation_y(yaw) * Quat::from_rotation_x(spin) * self.base_rotation,
+                center,
+            )
+    }
+}
+
+#[cfg(test)]
+mod vehicle_visual_interpolation_tests {
+    use super::{Quat, Vec3, WheelVisualFrame, WheelVisualInterpolation};
+
+    #[test]
+    fn non_uniform_chassis_scale_does_not_displace_wheel_contact() {
+        let scale = Vec3::new(1.72, 0.56, 3.25);
+        let visual = WheelVisualInterpolation {
+            chassis: 1,
+            scale: Vec3::splat(0.35),
+            parent_scale: scale,
+            base_rotation: Quat::IDENTITY,
+            previous: WheelVisualFrame {
+                center: Vec3::new(-0.9, -0.75, -1.15),
+                yaw: 0.2,
+                spin: 0.0,
+            },
+            current: WheelVisualFrame {
+                center: Vec3::new(-0.9, -0.75, -1.15),
+                yaw: 0.2,
+                spin: 1.0,
+            },
+        };
+        let world = super::Mat4::from_scale(scale) * visual.local(0.5);
+        assert!(
+            world
+                .w_axis
+                .truncate()
+                .distance(Vec3::new(-0.9, -0.75, -1.15))
+                < 1e-5
+        );
+        let x = world.transform_vector3(Vec3::X);
+        assert!((x.length() - 0.35).abs() < 1e-5);
+    }
+
+    #[test]
+    fn wheel_center_and_rotation_interpolate_between_fixed_ticks() {
+        let visual = WheelVisualInterpolation {
+            chassis: 1,
+            scale: Vec3::ONE,
+            parent_scale: Vec3::ONE,
+            base_rotation: Quat::IDENTITY,
+            previous: WheelVisualFrame {
+                center: Vec3::new(-0.9, -0.5, -1.2),
+                yaw: 0.0,
+                spin: 6.1,
+            },
+            current: WheelVisualFrame {
+                center: Vec3::new(-0.9, -0.3, -1.2),
+                yaw: -0.4,
+                spin: 7.3,
+            },
+        };
+        let a = visual.local(0.0);
+        let mid = visual.local(0.5);
+        let b = visual.local(1.0);
+        assert!((a.w_axis.y + 0.5).abs() < 1e-6);
+        assert!((mid.w_axis.y + 0.4).abs() < 1e-6);
+        assert!((b.w_axis.y + 0.3).abs() < 1e-6);
+        // Spin advances a full 1.2 radians, even when wrapped angles cross 2π.
+        let expected = Quat::from_rotation_y(-0.2) * Quat::from_rotation_x(6.7);
+        let actual = mid.to_scale_rotation_translation().1;
+        assert!(actual.dot(expected).abs() > 0.99999);
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct PlayRenderCache {
@@ -1497,6 +1602,10 @@ pub struct World {
     pub behavior_serial_wall_ms: f32,
     /// Временные world-space debug-примитивы из Behavior API.
     pub(crate) behavior_debug_draw: Vec<BehaviorDebugPrimitive>,
+    /// Latest immutable fixed-step report for each chassis (Play only).
+    /// Values are not inferred by the editor and cannot diverge from tire forces.
+    pub vehicle_telemetry:
+        std::collections::HashMap<u64, graphon_behavior::vehicle_debug::VehicleTelemetry>,
     /// grounded последнего шага персонажа (bg_move_character пишет,
     /// character_grounded отвечает IsGrounded-нода behavior-графа).
     pub(crate) bg_grounded: std::collections::HashMap<u64, bool>,
@@ -1627,6 +1736,8 @@ pub struct World {
     /// Previous-local матрицы fixed-сущностей. Снимаются на каждом шаге,
     /// даже если граф не вызвал setter и `prev_transform` не изменился.
     play_fixed_previous: HashMap<u64, Mat4>,
+    /// Stage 15: two fixed snapshots per wheel; evaluated at render alpha.
+    play_vehicle_wheel_visuals: HashMap<u64, WheelVisualInterpolation>,
     /// Серийник render-кадра и кэш интерполированных model-матриц: предыдущий
     /// кадр нужен velocity/TAA, повторный extract того же кадра его не двигает.
     play_render_serial: u64,
@@ -2272,6 +2383,47 @@ pub(crate) fn bg_event_of(ev: &GameEvent) -> crate::behavior_graph::BgEvent {
 // только через trait; World — конкретная реализация, downcast'а нет.
 
 impl crate::behavior_graph::BgHost for World {
+    fn vehicle_report(&mut self, report: graphon_behavior::vehicle_debug::VehicleTelemetry) {
+        if self.playing && report.chassis != 0 {
+            self.vehicle_telemetry.insert(report.chassis, report);
+        }
+    }
+
+    fn vehicle_config_source(&self, relative: &str) -> Option<String> {
+        use std::path::{Component, Path, PathBuf};
+        let rel = Path::new(relative);
+        if rel.is_absolute()
+            || rel.extension().and_then(|v| v.to_str()) != Some("gevc")
+            || rel.components().any(|c| !matches!(c, Component::Normal(_)))
+        {
+            return None;
+        }
+        let roots = [
+            PathBuf::from("assets"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"),
+        ];
+        for root in roots {
+            let Ok(root) = root.canonicalize() else {
+                continue;
+            };
+            let Ok(candidate) = root.join(rel).canonicalize() else {
+                continue;
+            };
+            if candidate.starts_with(&root) {
+                if let Ok(source) = std::fs::read_to_string(candidate) {
+                    return Some(source);
+                }
+            }
+        }
+        None
+    }
+
+    fn physics_set_body_mass(&mut self, id: u64, mass_kg: f32) -> bool {
+        self.play_physics
+            .as_mut()
+            .is_some_and(|p| p.set_body_mass(id, mass_kg))
+    }
+
     fn submit_async(
         &mut self,
         work: graphon_behavior::async_task::BgAsyncWork,
@@ -2615,8 +2767,113 @@ impl crate::behavior_graph::BgHost for World {
             return false;
         };
         object.local = local;
+        self.play_vehicle_wheel_visuals.remove(&id);
         self.recompute_hierarchy();
         true
+    }
+
+    fn vehicle_wheel_mesh(&self, chassis: u64, index: usize) -> u64 {
+        const TAGS: [&str; 4] = [
+            "vehicle.wheel.lf",
+            "vehicle.wheel.rf",
+            "vehicle.wheel.lr",
+            "vehicle.wheel.rr",
+        ];
+        let Some(tag) = TAGS.get(index) else {
+            return 0;
+        };
+        self.instances
+            .iter()
+            .find(|obj| {
+                obj.parent == Some(chassis)
+                    && obj.physics.is_none()
+                    && obj.tags.iter().any(|t| t == tag)
+            })
+            .map_or(0, |obj| obj.id)
+    }
+
+    fn vehicle_wheel_visuals(
+        &mut self,
+        chassis: u64,
+        poses: [graphon_behavior::BgVehicleWheelVisual; graphon_behavior::BG_PHYSICS_BATCH_RAYS],
+    ) -> u8 {
+        if self.play_physics.is_none() || chassis == 0 {
+            return 0;
+        }
+        let Some(chassis_world) = self
+            .instances
+            .iter()
+            .find(|object| object.id == chassis)
+            .map(|object| object.instance.transform)
+        else {
+            return 0;
+        };
+        let chassis_scale = chassis_world.to_scale_rotation_translation().0;
+        if !chassis_scale.is_finite() || chassis_scale.abs().min_element() < 1e-4 {
+            return 0;
+        }
+        let mut applied = 0u8;
+        for (i, pose) in poses.into_iter().enumerate() {
+            if pose.entity == 0
+                || pose.entity == chassis
+                || poses[..i].iter().any(|other| other.entity == pose.entity)
+                || !pose.mount.is_finite()
+                || !pose.suspension_length.is_finite()
+                || !pose.steer_angle.is_finite()
+                || !pose.rotation_angle.is_finite()
+                || !pose.spin_delta.is_finite()
+            {
+                continue;
+            }
+            let Some(index) = self.instances.iter().position(|o| {
+                o.id == pose.entity && o.parent == Some(chassis) && o.physics.is_none()
+            }) else {
+                continue;
+            };
+            let initial = WheelVisualFrame {
+                center: pose.mount - Vec3::Y * pose.suspension_length.max(0.0),
+                yaw: pose.steer_angle,
+                spin: pose.rotation_angle,
+            };
+            let (scale, base_rotation, _) =
+                self.instances[index].local.to_scale_rotation_translation();
+            let baseline = WheelVisualInterpolation {
+                chassis,
+                scale: scale * chassis_scale,
+                parent_scale: chassis_scale,
+                base_rotation,
+                previous: initial,
+                current: initial,
+            };
+            let entry = self
+                .play_vehicle_wheel_visuals
+                .entry(pose.entity)
+                .or_insert(baseline);
+            if entry.chassis != chassis {
+                *entry = baseline;
+            } else {
+                entry.previous = entry.current;
+                entry.current = WheelVisualFrame {
+                    center: initial.center,
+                    yaw: initial.yaw,
+                    spin: entry.previous.spin + pose.spin_delta,
+                };
+                // Preserve adjacent phases for interpolation while avoiding
+                // accumulated f32 precision loss during long drive sessions.
+                if entry.current.spin.abs() > 10_000.0 {
+                    let offset = (entry.current.spin / std::f32::consts::TAU).round()
+                        * std::f32::consts::TAU;
+                    entry.current.spin -= offset;
+                    entry.previous.spin -= offset;
+                }
+            }
+            self.instances[index].local = entry.local(1.0);
+            applied += 1;
+        }
+        if applied != 0 {
+            self.recompute_hierarchy();
+        }
+        applied
     }
 
     /// Годится ли сущность в цель: существует, включена и имеет позицию.
@@ -2657,6 +2914,11 @@ impl crate::behavior_graph::BgHost for World {
 
     fn set_position(&mut self, id: u64, pos: glam::Vec3) {
         self.bg_set_position(id, pos);
+    }
+
+    fn vehicle_camera_look_at(&mut self, eye: glam::Vec3, at: glam::Vec3) {
+        self.play_cam_manual = false;
+        self.bg_camera_look_at(eye, at);
     }
 
     fn camera_look_at(&mut self, eye: glam::Vec3, at: glam::Vec3) {
@@ -2992,10 +3254,18 @@ impl crate::behavior_graph::BgHost for World {
             .iter()
             .find(|object| object.id == id)
             .map_or(0, |object| object.instance.material_asset);
+        let (long, lat) = self
+            .instances
+            .iter()
+            .find(|object| object.id == id)
+            .and_then(|object| object.physics)
+            .map_or((friction, friction), |body| body.vehicle_grip(friction));
         Some(graphon_behavior::BgPhysicsSurface {
             material,
             friction,
             restitution,
+            vehicle_grip_longitudinal: Some(long),
+            vehicle_grip_lateral: Some(lat),
         })
     }
 
@@ -3005,9 +3275,9 @@ impl crate::behavior_graph::BgHost for World {
         local_com: glam::Vec3,
         inertia_scale: glam::Vec3,
     ) -> bool {
-        self.play_physics.as_mut().is_some_and(|p| {
-            p.set_mass_distribution(id, local_com, inertia_scale)
-        })
+        self.play_physics
+            .as_mut()
+            .is_some_and(|p| p.set_mass_distribution(id, local_com, inertia_scale))
     }
 
     fn physics_mass_properties(
@@ -3021,6 +3291,64 @@ impl crate::behavior_graph::BgHost for World {
             local_inertia,
             local_inverse_inertia,
         })
+    }
+
+    fn physics_exit_capsule_clear(
+        &self,
+        center: glam::Vec3,
+        radius: f32,
+        half_height: f32,
+        occupant: u64,
+        chassis: u64,
+    ) -> Option<bool> {
+        if !center.is_finite()
+            || !radius.is_finite()
+            || !half_height.is_finite()
+            || radius <= 0.0
+            || half_height < 0.0
+            || chassis == 0
+        {
+            return Some(false);
+        }
+        let physics = self.play_physics.as_ref()?;
+        let hits = physics.overlap_capsule(
+            center,
+            radius,
+            half_height,
+            glam::Quat::IDENTITY,
+            u16::MAX,
+            false,
+            Some(chassis),
+        );
+        Some(
+            hits.into_iter()
+                .all(|(id, depth)| id == occupant || id == chassis || depth <= 1e-4),
+        )
+    }
+
+    fn physics_camera_sphere_cast(
+        &mut self,
+        origin: glam::Vec3,
+        radius: f32,
+        displacement: glam::Vec3,
+        exclude: u64,
+    ) -> Option<Option<f32>> {
+        if !origin.is_finite() || !displacement.is_finite() || !radius.is_finite() || radius <= 0.0
+        {
+            return None;
+        }
+        let world = self.play_physics.as_ref()?;
+        Some(
+            world
+                .shape_cast_sphere(
+                    origin,
+                    radius,
+                    displacement,
+                    u16::MAX,
+                    (exclude != 0).then_some(exclude),
+                )
+                .map(|(_, toi, _, _)| toi),
+        )
     }
 
     fn physics_raycast(
@@ -3059,15 +3387,14 @@ impl crate::behavior_graph::BgHost for World {
         &mut self,
         queries: [graphon_behavior::BgPhysicsRayQuery; graphon_behavior::BG_PHYSICS_BATCH_RAYS],
     ) -> [Option<graphon_behavior::BgPhysicsRayHit>; graphon_behavior::BG_PHYSICS_BATCH_RAYS] {
-        let valid: [bool; graphon_behavior::BG_PHYSICS_BATCH_RAYS] =
-            std::array::from_fn(|i| {
-                let query = queries[i];
-                query.origin.is_finite()
-                    && query.dir.is_finite()
-                    && query.max_dist.is_finite()
-                    && query.max_dist > 0.0
-                    && query.dir.length_squared() > 1e-16
-            });
+        let valid: [bool; graphon_behavior::BG_PHYSICS_BATCH_RAYS] = std::array::from_fn(|i| {
+            let query = queries[i];
+            query.origin.is_finite()
+                && query.dir.is_finite()
+                && query.max_dist.is_finite()
+                && query.max_dist > 0.0
+                && query.dir.length_squared() > 1e-16
+        });
         let directions: [glam::Vec3; graphon_behavior::BG_PHYSICS_BATCH_RAYS] =
             std::array::from_fn(|i| {
                 if valid[i] {

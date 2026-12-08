@@ -4,15 +4,17 @@
 //! action intended to live under `on-pre-physics` / `BgSchedule::FixedPre`.
 
 use crate::cx::{own_or, EvalCx, ExecCx};
+use crate::host::BgVehicleWheelVisual;
 use crate::model::{
     data_in, data_out, BgNode, BgParamDefault, BgParamSpec, BgParamType, BgPort, BgType, BgValue,
     EXEC_IN, EXEC_NEXT,
 };
 use crate::registry::{BgNodeAccess, BgNodeCategory, BgNodeDef};
 use crate::vehicle::{
-    DifferentialMode, DriveLayout, GearSelector, HandbrakeAxle, VehicleController,
-    VehicleInput, VehicleStepResult, VehicleWheelDynamics,
+    DifferentialMode, DriveLayout, GearSelector, HandbrakeAxle, VehicleController, VehicleInput,
+    VehicleStepResult, VehicleWheelDynamics,
 };
+use crate::vehicle_config::VehicleConfig;
 use glam::Vec3;
 use std::sync::Arc;
 
@@ -34,6 +36,11 @@ const VEHICLE_IN: &[BgPort] = &[
     data_in("селектор КПП (-1=R, 0=A, 1=D, 2=N)", BgValue::F32(0.0)),
     // Append-only input 7. Existing driving graphs keep handbrake released.
     data_in("ручник (0..1)", BgValue::F32(0.0)),
+    // Append-only stage 15 bindings: connect direct child mesh entity ports.
+    data_in("LF mesh (ребёнок кузова)", BgValue::Entity(0)),
+    data_in("RF mesh (ребёнок кузова)", BgValue::Entity(0)),
+    data_in("LR mesh (ребёнок кузова)", BgValue::Entity(0)),
+    data_in("RR mesh (ребёнок кузова)", BgValue::Entity(0)),
 ];
 
 const VEHICLE_OUT: &[BgPort] = &[
@@ -132,6 +139,9 @@ const VEHICLE_OUT: &[BgPort] = &[
 // VehicleController's physical calibration and remain omitted from old .geb
 // assets until explicitly changed. No dynamic string allocation in FixedPre.
 const VEHICLE_PARAMS: &[BgParamSpec] = &[
+    BgParamSpec::with_default("config.asset", BgParamType::Str, BgParamDefault::Str(""))
+        .with_label("VehicleConfig (.gevc)")
+        .with_hint("vehicle_configs/vehicle_test.gevc"),
     BgParamSpec::with_default(
         "wheel_lf.local_position",
         BgParamType::Vec3,
@@ -372,13 +382,9 @@ const VEHICLE_PARAMS: &[BgParamSpec] = &[
         BgParamDefault::Bool(true),
     )
     .with_label("RR brake"),
-    BgParamSpec::with_default(
-        "tire.friction",
-        BgParamType::F32,
-        BgParamDefault::F32(1.15),
-    )
-    .with_label("friction multiplier")
-    .with_range(0.0, 4.0),
+    BgParamSpec::with_default("tire.friction", BgParamType::F32, BgParamDefault::F32(1.15))
+        .with_label("friction multiplier")
+        .with_range(0.0, 4.0),
     BgParamSpec::with_default(
         "tire.peak_slip_ratio",
         BgParamType::F32,
@@ -442,7 +448,6 @@ const VEHICLE_PARAMS: &[BgParamSpec] = &[
     )
     .with_label("stability response")
     .with_range(0.0, 4.0),
-
     BgParamSpec::with_default(
         "steering.max_angle_deg",
         BgParamType::F32,
@@ -640,114 +645,208 @@ const VEHICLE_PARAMS: &[BgParamSpec] = &[
     .with_label("limited-slip preload N*m")
     .with_range(0.0, 250.0),
     BgParamSpec::with_default(
-        "brakes.front_bias", BgParamType::F32, BgParamDefault::F32(0.60),
+        "brakes.front_bias",
+        BgParamType::F32,
+        BgParamDefault::F32(0.60),
     )
-    .with_label("service brake front fraction").with_range(0.0, 1.0),
+    .with_label("service brake front fraction")
+    .with_range(0.0, 1.0),
     BgParamSpec::with_default(
-        "brakes.handbrake_force", BgParamType::F32, BgParamDefault::F32(650.0),
+        "brakes.handbrake_force",
+        BgParamType::F32,
+        BgParamDefault::F32(650.0),
     )
-    .with_label("handbrake force N").with_range(0.0, 4000.0),
+    .with_label("handbrake force N")
+    .with_range(0.0, 4000.0),
     BgParamSpec::with_default(
-        "brakes.handbrake_axle", BgParamType::F32, BgParamDefault::F32(1.0),
+        "brakes.handbrake_axle",
+        BgParamType::F32,
+        BgParamDefault::F32(1.0),
     )
-    .with_label("handbrake axle (0=front 1=rear)").with_range(0.0, 1.0),
+    .with_label("handbrake axle (0=front 1=rear)")
+    .with_range(0.0, 1.0),
     BgParamSpec::with_default(
-        "engine.engine_braking_nm", BgParamType::F32, BgParamDefault::F32(1.8),
+        "engine.engine_braking_nm",
+        BgParamType::F32,
+        BgParamDefault::F32(1.8),
     )
-    .with_label("engine braking crank torque Nm").with_range(0.0, 300.0),
+    .with_label("engine braking crank torque Nm")
+    .with_range(0.0, 300.0),
     BgParamSpec::with_default(
-        "assist.abs_enabled", BgParamType::Bool, BgParamDefault::Bool(false),
+        "assist.abs_enabled",
+        BgParamType::Bool,
+        BgParamDefault::Bool(false),
     )
     .with_label("ABS enabled"),
     BgParamSpec::with_default(
-        "assist.abs_target_slip", BgParamType::F32, BgParamDefault::F32(0.15),
+        "assist.abs_target_slip",
+        BgParamType::F32,
+        BgParamDefault::F32(0.15),
     )
-    .with_label("ABS slip limit").with_range(0.02, 0.95),
+    .with_label("ABS slip limit")
+    .with_range(0.02, 0.95),
     BgParamSpec::with_default(
-        "assist.abs_min_speed", BgParamType::F32, BgParamDefault::F32(1.5),
+        "assist.abs_min_speed",
+        BgParamType::F32,
+        BgParamDefault::F32(1.5),
     )
-    .with_label("ABS minimum speed m/s").with_range(0.0, 20.0),
+    .with_label("ABS minimum speed m/s")
+    .with_range(0.0, 20.0),
     BgParamSpec::with_default(
-        "assist.abs_release_rate", BgParamType::F32, BgParamDefault::F32(18.0),
+        "assist.abs_release_rate",
+        BgParamType::F32,
+        BgParamDefault::F32(18.0),
     )
-    .with_label("ABS pressure release per s").with_range(0.0, 100.0),
+    .with_label("ABS pressure release per s")
+    .with_range(0.0, 100.0),
     BgParamSpec::with_default(
-        "assist.abs_apply_rate", BgParamType::F32, BgParamDefault::F32(8.0),
+        "assist.abs_apply_rate",
+        BgParamType::F32,
+        BgParamDefault::F32(8.0),
     )
-    .with_label("ABS pressure reapply per s").with_range(0.0, 100.0),
+    .with_label("ABS pressure reapply per s")
+    .with_range(0.0, 100.0),
     BgParamSpec::with_default(
-        "assist.tcs_enabled", BgParamType::Bool, BgParamDefault::Bool(false),
+        "assist.tcs_enabled",
+        BgParamType::Bool,
+        BgParamDefault::Bool(false),
     )
     .with_label("TCS enabled"),
     BgParamSpec::with_default(
-        "assist.tcs_target_slip", BgParamType::F32, BgParamDefault::F32(0.15),
+        "assist.tcs_target_slip",
+        BgParamType::F32,
+        BgParamDefault::F32(0.15),
     )
-    .with_label("TCS positive wheelspin target").with_range(0.01, 1.0),
+    .with_label("TCS positive wheelspin target")
+    .with_range(0.01, 1.0),
     BgParamSpec::with_default(
-        "assist.tcs_response", BgParamType::F32, BgParamDefault::F32(15.0),
+        "assist.tcs_response",
+        BgParamType::F32,
+        BgParamDefault::F32(15.0),
     )
-    .with_label("TCS torque response per s").with_range(0.1, 100.0),
+    .with_label("TCS torque response per s")
+    .with_range(0.1, 100.0),
     BgParamSpec::with_default(
-        "assist.esc_enabled", BgParamType::Bool, BgParamDefault::Bool(false),
+        "assist.esc_enabled",
+        BgParamType::Bool,
+        BgParamDefault::Bool(false),
     )
     .with_label("ESC enabled"),
     BgParamSpec::with_default(
-        "assist.esc_min_speed", BgParamType::F32, BgParamDefault::F32(2.0),
+        "assist.esc_min_speed",
+        BgParamType::F32,
+        BgParamDefault::F32(2.0),
     )
-    .with_label("ESC minimum speed m/s").with_range(0.0, 30.0),
+    .with_label("ESC minimum speed m/s")
+    .with_range(0.0, 30.0),
     BgParamSpec::with_default(
-        "assist.esc_yaw_deadband", BgParamType::F32, BgParamDefault::F32(0.12),
+        "assist.esc_yaw_deadband",
+        BgParamType::F32,
+        BgParamDefault::F32(0.12),
     )
-    .with_label("ESC yaw rate deadband rad/s").with_range(0.0, 2.0),
+    .with_label("ESC yaw rate deadband rad/s")
+    .with_range(0.0, 2.0),
     BgParamSpec::with_default(
-        "assist.esc_max_brake_fraction", BgParamType::F32, BgParamDefault::F32(0.65),
+        "assist.esc_max_brake_fraction",
+        BgParamType::F32,
+        BgParamDefault::F32(0.65),
     )
-    .with_label("ESC max wheel brake fraction").with_range(0.0, 1.0),
+    .with_label("ESC max wheel brake fraction")
+    .with_range(0.0, 1.0),
     BgParamSpec::with_default(
-        "aero.air_density", BgParamType::F32, BgParamDefault::F32(1.225),
+        "aero.air_density",
+        BgParamType::F32,
+        BgParamDefault::F32(1.225),
     )
-    .with_label("air density kg/m3").with_range(0.0, 3.0),
+    .with_label("air density kg/m3")
+    .with_range(0.0, 3.0),
     BgParamSpec::with_default(
-        "aero.drag_coefficient", BgParamType::F32, BgParamDefault::F32(0.40),
+        "aero.drag_coefficient",
+        BgParamType::F32,
+        BgParamDefault::F32(0.40),
     )
-    .with_label("aerodynamic Cd").with_range(0.0, 4.0),
+    .with_label("aerodynamic Cd")
+    .with_range(0.0, 4.0),
     BgParamSpec::with_default(
-        "aero.frontal_area", BgParamType::F32, BgParamDefault::F32(0.75),
+        "aero.frontal_area",
+        BgParamType::F32,
+        BgParamDefault::F32(0.75),
     )
-    .with_label("aero frontal area m2").with_range(0.0, 25.0),
+    .with_label("aero frontal area m2")
+    .with_range(0.0, 25.0),
     BgParamSpec::with_default(
-        "aero.downforce_coefficient", BgParamType::F32, BgParamDefault::F32(0.10),
+        "aero.downforce_coefficient",
+        BgParamType::F32,
+        BgParamDefault::F32(0.10),
     )
-    .with_label("aero downforce Cl").with_range(0.0, 4.0),
+    .with_label("aero downforce Cl")
+    .with_range(0.0, 4.0),
     BgParamSpec::with_default(
-        "aero.downforce_area", BgParamType::F32, BgParamDefault::F32(0.75),
+        "aero.downforce_area",
+        BgParamType::F32,
+        BgParamDefault::F32(0.75),
     )
-    .with_label("aero downforce area m2").with_range(0.0, 25.0),
+    .with_label("aero downforce area m2")
+    .with_range(0.0, 25.0),
     BgParamSpec::with_default(
-        "aero.center_local", BgParamType::Vec3,
+        "aero.center_local",
+        BgParamType::Vec3,
         BgParamDefault::Vec3([0.0, 0.1, 0.0]),
     )
     .with_label("aero centre in local metres"),
     BgParamSpec::with_default(
-        "chassis.center_of_mass_offset", BgParamType::Vec3,
+        "chassis.center_of_mass_offset",
+        BgParamType::Vec3,
         BgParamDefault::Vec3([0.0, 0.0, 0.0]),
     )
     .with_label("physical COM offset metres"),
     BgParamSpec::with_default(
-        "chassis.inertia_scale", BgParamType::Vec3,
+        "chassis.inertia_scale",
+        BgParamType::Vec3,
         BgParamDefault::Vec3([1.0, 1.0, 1.0]),
     )
     .with_label("local inertia XYZ multipliers"),
     BgParamSpec::with_default(
-        "suspension.front_anti_roll_rate", BgParamType::F32,
+        "suspension.front_anti_roll_rate",
+        BgParamType::F32,
         BgParamDefault::F32(450.0),
     )
-    .with_label("front anti-roll N/m").with_range(0.0, 10000.0),
+    .with_label("front anti-roll N/m")
+    .with_range(0.0, 10000.0),
     BgParamSpec::with_default(
-        "suspension.rear_anti_roll_rate", BgParamType::F32,
+        "suspension.rear_anti_roll_rate",
+        BgParamType::F32,
         BgParamDefault::F32(380.0),
     )
-    .with_label("rear anti-roll N/m").with_range(0.0, 10000.0),
+    .with_label("rear anti-roll N/m")
+    .with_range(0.0, 10000.0),
+    BgParamSpec::with_default(
+        "input.use_actions",
+        BgParamType::Bool,
+        BgParamDefault::Bool(false),
+    )
+    .with_label("Read named vehicle axes/actions"),
+    BgParamSpec::with_default(
+        "input.deadzone",
+        BgParamType::F32,
+        BgParamDefault::F32(0.08),
+    )
+    .with_label("Vehicle input deadzone")
+    .with_range(0.0, 0.5),
+    BgParamSpec::with_default(
+        "input.response_curve",
+        BgParamType::F32,
+        BgParamDefault::F32(1.3),
+    )
+    .with_label("Vehicle input exponent")
+    .with_range(0.2, 4.0),
+    BgParamSpec::with_default(
+        "input.smoothing",
+        BgParamType::F32,
+        BgParamDefault::F32(12.0),
+    )
+    .with_label("Vehicle input response / s")
+    .with_range(0.0, 50.0),
 ];
 
 const WHEEL_PARAM_KEYS: [[&str; 10]; 4] = [
@@ -801,6 +900,14 @@ const WHEEL_PARAM_KEYS: [[&str; 10]; 4] = [
     ],
 ];
 
+#[derive(Default)]
+struct VehicleNodeRuntime {
+    dynamics: VehicleWheelDynamics,
+    asset_path: String,
+    asset: Option<(VehicleConfig, VehicleController)>,
+    mass_applied_to: u64,
+}
+
 fn controller_from_node(node: &BgNode) -> VehicleController {
     let mut controller = VehicleController::default();
     for (wheel, keys) in controller.wheels.iter_mut().zip(WHEEL_PARAM_KEYS.iter()) {
@@ -826,153 +933,253 @@ fn controller_from_node(node: &BgNode) -> VehicleController {
     }
     let suspension = &mut controller.suspension;
     suspension.front_anti_roll_rate = setting(
-        node, "suspension.front_anti_roll_rate",
-        suspension.front_anti_roll_rate, 0.0, 10000.0,
+        node,
+        "suspension.front_anti_roll_rate",
+        suspension.front_anti_roll_rate,
+        0.0,
+        10000.0,
     );
     suspension.rear_anti_roll_rate = setting(
-        node, "suspension.rear_anti_roll_rate",
-        suspension.rear_anti_roll_rate, 0.0, 10000.0,
+        node,
+        "suspension.rear_anti_roll_rate",
+        suspension.rear_anti_roll_rate,
+        0.0,
+        10000.0,
     );
     let aero = &mut controller.aerodynamics;
-    aero.air_density = setting(
-        node, "aero.air_density", aero.air_density, 0.0, 3.0,
-    );
+    aero.air_density = setting(node, "aero.air_density", aero.air_density, 0.0, 3.0);
     aero.drag_coefficient = setting(
-        node, "aero.drag_coefficient", aero.drag_coefficient, 0.0, 4.0,
+        node,
+        "aero.drag_coefficient",
+        aero.drag_coefficient,
+        0.0,
+        4.0,
     );
-    aero.frontal_area = setting(
-        node, "aero.frontal_area", aero.frontal_area, 0.0, 25.0,
-    );
+    aero.frontal_area = setting(node, "aero.frontal_area", aero.frontal_area, 0.0, 25.0);
     aero.downforce_coefficient = setting(
-        node, "aero.downforce_coefficient", aero.downforce_coefficient, 0.0, 4.0,
+        node,
+        "aero.downforce_coefficient",
+        aero.downforce_coefficient,
+        0.0,
+        4.0,
     );
-    aero.downforce_area = setting(
-        node, "aero.downforce_area", aero.downforce_area, 0.0, 25.0,
-    );
-    let authored_center = Vec3::from_array(
-        node.param_vec3("aero.center_local", aero.center_local.to_array()),
-    );
+    aero.downforce_area = setting(node, "aero.downforce_area", aero.downforce_area, 0.0, 25.0);
+    let authored_center =
+        Vec3::from_array(node.param_vec3("aero.center_local", aero.center_local.to_array()));
     if authored_center.is_finite() {
         aero.center_local = authored_center.clamp(Vec3::splat(-20.0), Vec3::splat(20.0));
     }
     let mass = &mut controller.chassis_mass;
-    let authored_com = Vec3::from_array(
-        node.param_vec3("chassis.center_of_mass_offset", mass.center_of_mass_offset.to_array()),
-    );
+    let authored_com = Vec3::from_array(node.param_vec3(
+        "chassis.center_of_mass_offset",
+        mass.center_of_mass_offset.to_array(),
+    ));
     if authored_com.is_finite() {
         mass.center_of_mass_offset = authored_com.clamp(Vec3::splat(-20.0), Vec3::splat(20.0));
     }
-    let authored_inertia = Vec3::from_array(
-        node.param_vec3("chassis.inertia_scale", mass.inertia_scale.to_array()),
-    );
+    let authored_inertia =
+        Vec3::from_array(node.param_vec3("chassis.inertia_scale", mass.inertia_scale.to_array()));
     if authored_inertia.is_finite() {
         mass.inertia_scale = authored_inertia.clamp(Vec3::splat(0.05), Vec3::splat(20.0));
     }
     let tire = &mut controller.tire_model;
     tire.friction = setting(node, "tire.friction", tire.friction, 0.0, 4.0);
     tire.peak_slip_ratio = setting(
-        node, "tire.peak_slip_ratio", tire.peak_slip_ratio, 0.01, 2.0
+        node,
+        "tire.peak_slip_ratio",
+        tire.peak_slip_ratio,
+        0.01,
+        2.0,
     );
     tire.peak_slip_angle = setting(
-        node, "tire.peak_slip_angle", tire.peak_slip_angle, 0.01, 1.0
+        node,
+        "tire.peak_slip_angle",
+        tire.peak_slip_angle,
+        0.01,
+        1.0,
     );
     tire.sliding_grip = setting(node, "tire.sliding_grip", tire.sliding_grip, 0.0, 1.0);
     tire.rolling_resistance = setting(
-        node, "tire.rolling_resistance", tire.rolling_resistance, 0.0, 0.2
+        node,
+        "tire.rolling_resistance",
+        tire.rolling_resistance,
+        0.0,
+        0.2,
     );
     tire.wheel_inertia_factor = setting(
-        node, "tire.wheel_inertia_factor", tire.wheel_inertia_factor, 0.05, 10.0
+        node,
+        "tire.wheel_inertia_factor",
+        tire.wheel_inertia_factor,
+        0.05,
+        10.0,
     );
     tire.reference_speed = setting(
-        node, "tire.reference_speed", tire.reference_speed, 0.05, 5.0
+        node,
+        "tire.reference_speed",
+        tire.reference_speed,
+        0.05,
+        5.0,
     );
     tire.max_angular_speed = setting(
-        node, "tire.max_angular_speed", tire.max_angular_speed, 10.0, 2000.0
+        node,
+        "tire.max_angular_speed",
+        tire.max_angular_speed,
+        10.0,
+        2000.0,
     );
     let assist = &mut controller.assist;
     assist.traction_control = setting(
-        node, "assist.traction_control", assist.traction_control, 0.0, 1.0
+        node,
+        "assist.traction_control",
+        assist.traction_control,
+        0.0,
+        1.0,
     );
     assist.stability_assist = setting(
-        node, "assist.stability_assist", assist.stability_assist, 0.0, 4.0
+        node,
+        "assist.stability_assist",
+        assist.stability_assist,
+        0.0,
+        4.0,
     );
     assist.abs_enabled = node.param_bool("assist.abs_enabled", assist.abs_enabled);
     assist.tcs_enabled = node.param_bool("assist.tcs_enabled", assist.tcs_enabled);
     assist.esc_enabled = node.param_bool("assist.esc_enabled", assist.esc_enabled);
     assist.abs_target_slip = setting(
-        node, "assist.abs_target_slip", assist.abs_target_slip, 0.02, 0.95,
+        node,
+        "assist.abs_target_slip",
+        assist.abs_target_slip,
+        0.02,
+        0.95,
     );
     assist.abs_min_speed = setting(
-        node, "assist.abs_min_speed", assist.abs_min_speed, 0.0, 20.0,
+        node,
+        "assist.abs_min_speed",
+        assist.abs_min_speed,
+        0.0,
+        20.0,
     );
     assist.abs_release_rate = setting(
-        node, "assist.abs_release_rate", assist.abs_release_rate, 0.0, 100.0,
+        node,
+        "assist.abs_release_rate",
+        assist.abs_release_rate,
+        0.0,
+        100.0,
     );
     assist.abs_apply_rate = setting(
-        node, "assist.abs_apply_rate", assist.abs_apply_rate, 0.0, 100.0,
+        node,
+        "assist.abs_apply_rate",
+        assist.abs_apply_rate,
+        0.0,
+        100.0,
     );
     assist.tcs_target_slip = setting(
-        node, "assist.tcs_target_slip", assist.tcs_target_slip, 0.01, 1.0,
+        node,
+        "assist.tcs_target_slip",
+        assist.tcs_target_slip,
+        0.01,
+        1.0,
     );
-    assist.tcs_response = setting(
-        node, "assist.tcs_response", assist.tcs_response, 0.1, 100.0,
-    );
+    assist.tcs_response = setting(node, "assist.tcs_response", assist.tcs_response, 0.1, 100.0);
     assist.esc_min_speed = setting(
-        node, "assist.esc_min_speed", assist.esc_min_speed, 0.0, 30.0,
+        node,
+        "assist.esc_min_speed",
+        assist.esc_min_speed,
+        0.0,
+        30.0,
     );
     assist.esc_yaw_deadband = setting(
-        node, "assist.esc_yaw_deadband", assist.esc_yaw_deadband, 0.0, 2.0,
+        node,
+        "assist.esc_yaw_deadband",
+        assist.esc_yaw_deadband,
+        0.0,
+        2.0,
     );
     assist.esc_max_brake_fraction = setting(
-        node, "assist.esc_max_brake_fraction",
-        assist.esc_max_brake_fraction, 0.0, 1.0,
+        node,
+        "assist.esc_max_brake_fraction",
+        assist.esc_max_brake_fraction,
+        0.0,
+        1.0,
     );
     let brakes = &mut controller.brakes;
-    brakes.front_bias = setting(
-        node, "brakes.front_bias", brakes.front_bias, 0.0, 1.0,
-    );
+    brakes.front_bias = setting(node, "brakes.front_bias", brakes.front_bias, 0.0, 1.0);
     brakes.handbrake_force = setting(
-        node, "brakes.handbrake_force", brakes.handbrake_force, 0.0, 4000.0,
+        node,
+        "brakes.handbrake_force",
+        brakes.handbrake_force,
+        0.0,
+        4000.0,
     );
-    brakes.handbrake_axle =
-        if setting(node, "brakes.handbrake_axle", 1.0, 0.0, 1.0) < 0.5 {
-            HandbrakeAxle::Front
-        } else {
-            HandbrakeAxle::Rear
-        };
+    brakes.handbrake_axle = if setting(node, "brakes.handbrake_axle", 1.0, 0.0, 1.0) < 0.5 {
+        HandbrakeAxle::Front
+    } else {
+        HandbrakeAxle::Rear
+    };
     let steering = &mut controller.steering;
-    steering.max_angle_rad = setting(
-        node, "steering.max_angle_deg", 32.0, 5.0, 75.0
-    ).to_radians();
-    steering.min_angle_rad = setting(
-        node, "steering.min_angle_deg", 8.0, 0.0, 45.0
-    ).to_radians().min(steering.max_angle_rad);
+    steering.max_angle_rad = setting(node, "steering.max_angle_deg", 32.0, 5.0, 75.0).to_radians();
+    steering.min_angle_rad = setting(node, "steering.min_angle_deg", 8.0, 0.0, 45.0)
+        .to_radians()
+        .min(steering.max_angle_rad);
     steering.speed_reference = setting(
-        node, "steering.speed_reference", steering.speed_reference, 0.5, 100.0
+        node,
+        "steering.speed_reference",
+        steering.speed_reference,
+        0.5,
+        100.0,
     );
     steering.input_rate = setting(node, "steering.input_rate", steering.input_rate, 0.1, 50.0);
-    steering.return_rate = setting(node, "steering.return_rate", steering.return_rate, 0.1, 50.0);
+    steering.return_rate = setting(
+        node,
+        "steering.return_rate",
+        steering.return_rate,
+        0.1,
+        50.0,
+    );
 
     let drivetrain = &mut controller.drivetrain;
     drivetrain.peak_torque_nm = setting(
-        node, "engine.peak_torque_nm", drivetrain.peak_torque_nm, 0.0, 2000.0
+        node,
+        "engine.peak_torque_nm",
+        drivetrain.peak_torque_nm,
+        0.0,
+        2000.0,
     );
     drivetrain.engine_braking_nm = setting(
-        node, "engine.engine_braking_nm", drivetrain.engine_braking_nm, 0.0, 300.0,
+        node,
+        "engine.engine_braking_nm",
+        drivetrain.engine_braking_nm,
+        0.0,
+        300.0,
     );
     drivetrain.idle_rpm = setting(node, "engine.idle_rpm", drivetrain.idle_rpm, 100.0, 2500.0);
     drivetrain.redline_rpm = setting(
-        node, "engine.redline_rpm", drivetrain.redline_rpm, drivetrain.idle_rpm + 500.0, 14000.0
+        node,
+        "engine.redline_rpm",
+        drivetrain.redline_rpm,
+        drivetrain.idle_rpm + 500.0,
+        14000.0,
     );
     drivetrain.peak_torque_rpm = setting(
-        node, "engine.peak_torque_rpm", drivetrain.peak_torque_rpm,
-        drivetrain.idle_rpm + 1.0, drivetrain.redline_rpm - 1.0
+        node,
+        "engine.peak_torque_rpm",
+        drivetrain.peak_torque_rpm,
+        drivetrain.idle_rpm + 1.0,
+        drivetrain.redline_rpm - 1.0,
     );
     drivetrain.throttle_response = setting(
-        node, "engine.throttle_response", drivetrain.throttle_response, 0.1, 50.0
+        node,
+        "engine.throttle_response",
+        drivetrain.throttle_response,
+        0.1,
+        50.0,
     );
     drivetrain.clutch_response = setting(
-        node, "engine.clutch_response", drivetrain.clutch_response, 0.1, 80.0
+        node,
+        "engine.clutch_response",
+        drivetrain.clutch_response,
+        0.1,
+        80.0,
     );
     for (i, ratio) in drivetrain.forward_ratios.iter_mut().enumerate() {
         let key = [
@@ -985,27 +1192,47 @@ fn controller_from_node(node: &BgNode) -> VehicleController {
         *ratio = setting(node, key, *ratio, 0.1, 10.0);
     }
     drivetrain.reverse_ratio = setting(
-        node, "gearbox.reverse_ratio", drivetrain.reverse_ratio, 0.1, 10.0
+        node,
+        "gearbox.reverse_ratio",
+        drivetrain.reverse_ratio,
+        0.1,
+        10.0,
     );
     drivetrain.final_drive = setting(
-        node, "gearbox.final_drive", drivetrain.final_drive, 0.1, 10.0
+        node,
+        "gearbox.final_drive",
+        drivetrain.final_drive,
+        0.1,
+        10.0,
     );
-    drivetrain.efficiency = setting(
-        node, "gearbox.efficiency", drivetrain.efficiency, 0.0, 1.0
-    );
+    drivetrain.efficiency = setting(node, "gearbox.efficiency", drivetrain.efficiency, 0.0, 1.0);
     drivetrain.upshift_rpm = setting(
-        node, "gearbox.upshift_rpm", drivetrain.upshift_rpm,
-        drivetrain.idle_rpm + 200.0, drivetrain.redline_rpm - 1.0
+        node,
+        "gearbox.upshift_rpm",
+        drivetrain.upshift_rpm,
+        drivetrain.idle_rpm + 200.0,
+        drivetrain.redline_rpm - 1.0,
     );
     drivetrain.downshift_rpm = setting(
-        node, "gearbox.downshift_rpm", drivetrain.downshift_rpm,
-        drivetrain.idle_rpm, drivetrain.upshift_rpm - 1.0
+        node,
+        "gearbox.downshift_rpm",
+        drivetrain.downshift_rpm,
+        drivetrain.idle_rpm,
+        drivetrain.upshift_rpm - 1.0,
     );
     drivetrain.shift_duration = setting(
-        node, "gearbox.shift_duration", drivetrain.shift_duration, 0.01, 2.0
+        node,
+        "gearbox.shift_duration",
+        drivetrain.shift_duration,
+        0.01,
+        2.0,
     );
     drivetrain.direction_change_speed = setting(
-        node, "gearbox.direction_change_speed", drivetrain.direction_change_speed, 0.01, 5.0
+        node,
+        "gearbox.direction_change_speed",
+        drivetrain.direction_change_speed,
+        0.01,
+        5.0,
     );
     let layout = setting(node, "drivetrain.layout", 2.0, 0.0, 2.0);
     drivetrain.drive_layout = if layout < 0.5 {
@@ -1016,21 +1243,86 @@ fn controller_from_node(node: &BgNode) -> VehicleController {
         DriveLayout::Awd
     };
     drivetrain.awd_front_split = setting(
-        node, "drivetrain.awd_front_split", drivetrain.awd_front_split, 0.0, 1.0
+        node,
+        "drivetrain.awd_front_split",
+        drivetrain.awd_front_split,
+        0.0,
+        1.0,
     );
-    drivetrain.differential =
-        if setting(node, "differential.mode", 0.0, 0.0, 1.0) >= 0.5 {
-            DifferentialMode::LimitedSlip
-        } else {
-            DifferentialMode::Open
-        };
+    drivetrain.differential = if setting(node, "differential.mode", 0.0, 0.0, 1.0) >= 0.5 {
+        DifferentialMode::LimitedSlip
+    } else {
+        DifferentialMode::Open
+    };
     drivetrain.lsd_torque_bias_ratio = setting(
-        node, "differential.lsd_bias", drivetrain.lsd_torque_bias_ratio, 1.0, 20.0
+        node,
+        "differential.lsd_bias",
+        drivetrain.lsd_torque_bias_ratio,
+        1.0,
+        20.0,
     );
     drivetrain.lsd_preload_nm = setting(
-        node, "differential.lsd_preload_nm", drivetrain.lsd_preload_nm, 0.0, 250.0
+        node,
+        "differential.lsd_preload_nm",
+        drivetrain.lsd_preload_nm,
+        0.0,
+        250.0,
     );
     controller
+}
+
+/// Shape joystick/trigger values without degrading the digital end points.
+/// Deadzone is remapped so an analog value of 1 always stays 1.
+fn shape_vehicle_axis(raw: f32, deadzone: f32, exponent: f32, signed: bool) -> f32 {
+    let v = if raw.is_finite() {
+        raw.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    let v = if signed { v } else { v.max(0.0) };
+    let deadzone = if deadzone.is_finite() {
+        deadzone.clamp(0.0, 0.5)
+    } else {
+        0.08
+    };
+    let exponent = if exponent.is_finite() {
+        exponent.clamp(0.2, 4.0)
+    } else {
+        1.3
+    };
+    let t = ((v.abs() - deadzone).max(0.0) / (1.0 - deadzone)).clamp(0.0, 1.0);
+    v.signum() * t.powf(exponent)
+}
+
+fn smooth_vehicle_axis(from: f32, to: f32, speed: f32, dt: f32) -> f32 {
+    let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+    let rate = if speed.is_finite() {
+        speed.clamp(0.0, 50.0)
+    } else {
+        12.0
+    };
+    if rate == 0.0 {
+        return to;
+    } // 0 disables filtering, not input itself.
+    from + (to - from) * (1.0 - (-rate * dt).exp())
+}
+
+/// Move one position on the R/N/1..5 manual shifter track.
+fn manual_shift(
+    current: crate::vehicle::TransmissionGear,
+    direction: i32,
+) -> crate::vehicle::TransmissionGear {
+    use crate::vehicle::TransmissionGear;
+    let index = (current.display_index() + direction).clamp(-1, 5);
+    match index {
+        -1 => TransmissionGear::Reverse,
+        0 => TransmissionGear::Neutral,
+        1 => TransmissionGear::Forward1,
+        2 => TransmissionGear::Forward2,
+        3 => TransmissionGear::Forward3,
+        4 => TransmissionGear::Forward4,
+        _ => TransmissionGear::Forward5,
+    }
 }
 
 pub struct VehicleControllerStep;
@@ -1066,21 +1358,143 @@ impl BgNodeDef for VehicleControllerStep {
 
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let target = own_or(cx.self_id, cx.eval_in_entity(4));
-        let throttle = cx.eval_in_f32(1);
-        let brake = cx.eval_in_f32(2);
-        let steer = cx.eval_in_f32(3);
         let controls_enabled = cx.eval_in_bool(5);
-        let input = if controls_enabled {
+        // Old graphs keep connected ports; opt-in reads standard action/axis
+        // names from the same BgFrame used by keyboard and gamepad.
+        let use_actions = node.param_bool("input.use_actions", false);
+        let (throttle, brake, steer, handbrake) = if use_actions {
+            (
+                cx.frame.input.axis("vehicle_throttle"),
+                cx.frame.input.axis("vehicle_brake"),
+                cx.frame.input.axis("vehicle_steer"),
+                if cx.frame.input.action_down("vehicle_handbrake") {
+                    1.0
+                } else {
+                    0.0
+                },
+            )
+        } else {
+            (
+                cx.eval_in_f32(1),
+                cx.eval_in_f32(2),
+                cx.eval_in_f32(3),
+                cx.eval_in_f32(7),
+            )
+        };
+        let deadzone = node.param_f32("input.deadzone", 0.08);
+        let response = node.param_f32("input.response_curve", 1.3);
+        let smoothing = node.param_f32("input.smoothing", 12.0);
+        let wanted = if !controls_enabled {
+            VehicleInput::default()
+        } else if use_actions {
+            VehicleInput {
+                throttle: shape_vehicle_axis(throttle, deadzone, response, true),
+                brake: shape_vehicle_axis(brake, deadzone, response, false),
+                steer: shape_vehicle_axis(steer, deadzone, response, true),
+            }
+        } else {
+            // Legacy .geb input ports keep their previous exact semantics.
             VehicleInput {
                 throttle,
                 brake,
                 steer,
             }
-        } else {
-            VehicleInput::default()
+            .sanitized()
         };
-        let controller = controller_from_node(node);
-        let handbrake = if controls_enabled { cx.eval_in_f32(7) } else { 0.0 };
+        let wanted_handbrake = if !controls_enabled {
+            0.0
+        } else if use_actions {
+            shape_vehicle_axis(handbrake, deadzone, response, false)
+        } else {
+            handbrake.clamp(0.0, 1.0)
+        };
+        // A nonempty config path is authoritative: missing or invalid assets
+        // fail closed rather than silently driving with unrelated defaults.
+        // Per-instance script_params.vehicle_config overrides the shared
+        // graph's config.asset, enabling independent cars with the same .geb.
+        let instance_asset = if cx.plan.graph.var_slot("vehicle_config").is_some() {
+            cx.rt.get_var_str(cx.plan, "vehicle_config")
+        } else {
+            String::new()
+        };
+        let asset_path = if instance_asset.is_empty() {
+            node.param_str("config.asset")
+        } else {
+            &instance_asset
+        };
+        let (controller, configured_mass) = if asset_path.is_empty() {
+            (Some(controller_from_node(node)), None)
+        } else {
+            let runtime = cx.rt.local_entry(cx.node, VehicleNodeRuntime::default);
+            if runtime.asset_path != asset_path {
+                runtime.asset_path = asset_path.to_string();
+                runtime.mass_applied_to = 0;
+                runtime.asset = cx
+                    .host
+                    .vehicle_config_source(asset_path)
+                    .and_then(|source| match VehicleConfig::parse(&source) {
+                        Ok(asset) => Some(asset),
+                        Err(error) => {
+                            log::warn!("VehicleConfig {asset_path}: {error}");
+                            None
+                        }
+                    })
+                    .and_then(|asset| {
+                        let unknown = asset.parameters.keys().find(|key| {
+                            !VEHICLE_PARAMS.iter().any(|spec| spec.name == key.as_str())
+                        });
+                        if let Some(key) = unknown {
+                            log::warn!("VehicleConfig {asset_path}: unknown parameter {key}");
+                            return None;
+                        }
+                        let configured = controller_from_node(&asset.applied_to(node));
+                        let positions = configured.wheels.map(|w| w.local_position.to_array());
+                        if let Err(error) = asset.check_wheel_geometry(positions) {
+                            log::warn!("VehicleConfig {asset_path}: {error}");
+                            return None;
+                        }
+                        Some((asset, configured))
+                    });
+                if runtime.asset.is_none() {
+                    log::warn!("VehicleConfig {asset_path} could not be loaded or validated");
+                }
+            }
+            runtime
+                .asset
+                .as_ref()
+                .map_or((None, None), |(asset, configured)| {
+                    (Some(*configured), Some(asset.mass_kg))
+                })
+        };
+        let Some(controller) = controller else {
+            cx.set_payload::<Option<VehicleStepResult>>(None);
+            cx.next();
+            return;
+        };
+        if let Some(mass) = configured_mass {
+            let runtime = cx.rt.local_entry(cx.node, VehicleNodeRuntime::default);
+            if runtime.mass_applied_to != target {
+                if !cx.host.physics_set_body_mass(target, mass) {
+                    // A host without physical mass support must not pretend
+                    // the config has been applied to the live chassis.
+                    cx.set_payload::<Option<VehicleStepResult>>(None);
+                    cx.next();
+                    return;
+                }
+                cx.rt
+                    .local_entry(cx.node, VehicleNodeRuntime::default)
+                    .mass_applied_to = target;
+            }
+        }
+        let visual_entities: [u64; 4] = std::array::from_fn(|i| {
+            let override_id = cx.eval_in_entity(8 + i as u32);
+            if override_id != 0 {
+                override_id
+            } else {
+                cx.host.vehicle_wheel_mesh(target, i)
+            }
+        });
+        let visual_mounts = controller.wheels;
         let selector_input = cx.eval_in_f32(6);
         let selector = if selector_input <= -0.5 {
             GearSelector::Reverse
@@ -1094,36 +1508,99 @@ impl BgNodeDef for VehicleControllerStep {
         let result = {
             // Local to the owning Behavior graph node, not a global map:
             // persists across fixed ticks and resets when Play restarts.
-            let dynamics = cx
-                .rt
-                .local_entry(cx.node, VehicleWheelDynamics::default);
-            dynamics.selector = selector;
+            let dynamics = cx.rt.local_entry(cx.node, VehicleNodeRuntime::default);
+            let dynamics = &mut dynamics.dynamics;
+            // Disabled driver controls release immediately; do not retain
+            // residual throttle after exiting a vehicle.
+            let smoothing = if controls_enabled { smoothing } else { 0.0 };
+            let filter = |old, new| {
+                if !controls_enabled || !use_actions {
+                    new
+                } else {
+                    smooth_vehicle_axis(old, new, smoothing, cx.frame.dt)
+                }
+            };
+            dynamics.input_filtered.throttle =
+                filter(dynamics.input_filtered.throttle, wanted.throttle);
+            dynamics.input_filtered.brake = filter(dynamics.input_filtered.brake, wanted.brake);
+            dynamics.input_filtered.steer = filter(dynamics.input_filtered.steer, wanted.steer);
+            dynamics.handbrake_filtered = filter(dynamics.handbrake_filtered, wanted_handbrake);
+
+            // Rising edge from the held action, not frame-pressed, avoids
+            // applying one shift several times during multiple fixed steps.
+            let up =
+                controls_enabled && use_actions && cx.frame.input.action_down("vehicle_shift_up");
+            let down =
+                controls_enabled && use_actions && cx.frame.input.action_down("vehicle_shift_down");
+            let up_edge = up && !dynamics.shift_up_held;
+            let down_edge = down && !dynamics.shift_down_held;
+            dynamics.shift_up_held = up;
+            dynamics.shift_down_held = down;
+            if selector != GearSelector::Automatic || !use_actions || !controls_enabled {
+                dynamics.selector = selector;
+            } else if (up_edge ^ down_edge) {
+                if dynamics.selector != GearSelector::Manual {
+                    dynamics.requested_gear = dynamics.gear;
+                }
+                dynamics.selector = GearSelector::Manual;
+                dynamics.requested_gear =
+                    manual_shift(dynamics.requested_gear, if up_edge { 1 } else { -1 });
+            }
             controller.fixed_pre_step_with_controls(
                 cx.host,
                 target,
-                input,
-                handbrake,
+                dynamics.input_filtered,
+                dynamics.handbrake_filtered,
                 cx.frame.dt,
                 dynamics,
             )
         };
+        if let Some(step) = result {
+            // Snapshot input and force results after the solver has finished;
+            // keep the host call separate from mutable runtime borrow.
+            let (filtered_input, filtered_handbrake) = {
+                let state = cx.rt.local_entry(cx.node, VehicleNodeRuntime::default);
+                (
+                    state.dynamics.input_filtered,
+                    state.dynamics.handbrake_filtered,
+                )
+            };
+            let report = crate::vehicle_debug::VehicleTelemetry::from_step(
+                target,
+                &step,
+                &controller,
+                filtered_input,
+                filtered_handbrake,
+            );
+            cx.host.vehicle_report(report);
+            let visuals = std::array::from_fn(|i| BgVehicleWheelVisual {
+                entity: visual_entities[i],
+                mount: visual_mounts[i].local_position,
+                suspension_length: step.wheels[i].suspension_length,
+                steer_angle: step.wheels[i].steer_angle,
+                rotation_angle: step.wheels[i].rotation_angle,
+                spin_delta: step.wheels[i].angular_velocity * cx.frame.dt,
+            });
+            cx.host.vehicle_wheel_visuals(target, visuals);
+        }
         cx.set_payload::<Option<VehicleStepResult>>(result);
         cx.next();
     }
 
     fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
-        let result = cx
-            .payload::<Option<VehicleStepResult>>()
-            .copied()
-            .flatten();
+        let result = cx.payload::<Option<VehicleStepResult>>().copied().flatten();
         if (78..85).contains(&port) {
             return Some(match port {
                 78 => BgValue::Vec3(result.map_or(Vec3::ZERO, |s| s.aerodynamic_drag).to_array()),
-                79 => BgValue::Vec3(result.map_or(Vec3::ZERO, |s| s.aerodynamic_downforce).to_array()),
+                79 => BgValue::Vec3(
+                    result
+                        .map_or(Vec3::ZERO, |s| s.aerodynamic_downforce)
+                        .to_array(),
+                ),
                 80 => BgValue::Bool(result.is_some_and(|s| s.aerodynamic_applied)),
-                81..=84 => BgValue::F32(result.map_or(
-                    0.0, |s| s.wheels[(port - 81) as usize].anti_roll_force,
-                )),
+                81..=84 => BgValue::F32(
+                    result.map_or(0.0, |s| s.wheels[(port - 81) as usize].anti_roll_force),
+                ),
                 _ => return None,
             });
         }
@@ -1197,7 +1674,10 @@ impl BgNodeDef for VehicleControllerStep {
 }
 
 pub fn vehicle_defs() -> Vec<Arc<dyn BgNodeDef>> {
-    vec![Arc::new(VehicleControllerStep)]
+    vec![
+        Arc::new(VehicleControllerStep),
+        Arc::new(crate::vehicle_possession::VehiclePossession),
+    ]
 }
 
 #[cfg(test)]
@@ -1207,12 +1687,42 @@ mod tests {
     use crate::registry::BgNodeDef;
 
     #[test]
+    fn shaped_vehicle_inputs_preserve_analog_and_keyboard_endpoints() {
+        assert_eq!(shape_vehicle_axis(0.03, 0.1, 1.5, true), 0.0);
+        assert_eq!(shape_vehicle_axis(-0.02, 0.1, 1.5, true), 0.0);
+        assert_eq!(shape_vehicle_axis(1.0, 0.1, 1.5, true), 1.0);
+        assert_eq!(shape_vehicle_axis(-1.0, 0.1, 1.5, true), -1.0);
+        let analog = shape_vehicle_axis(0.7, 0.1, 1.5, true);
+        assert!(analog > 0.0 && analog < 1.0);
+        assert_eq!(shape_vehicle_axis(-0.7, 0.1, 1.5, false), 0.0);
+        assert_eq!(smooth_vehicle_axis(0.0, 1.0, 0.0, 1.0 / 60.0), 1.0);
+        let s = smooth_vehicle_axis(0.0, 1.0, 12.0, 1.0 / 60.0);
+        assert!(s > 0.0 && s < 1.0);
+        assert!(smooth_vehicle_axis(s, 1.0, 12.0, 1.0 / 60.0) > s);
+    }
+
+    #[test]
+    fn manual_gear_track_includes_reverse_neutral_and_five_forward_gears() {
+        use crate::vehicle::TransmissionGear as G;
+        assert_eq!(manual_shift(G::Reverse, 1), G::Neutral);
+        assert_eq!(manual_shift(G::Neutral, 1), G::Forward1);
+        assert_eq!(manual_shift(G::Forward1, 1), G::Forward2);
+        assert_eq!(manual_shift(G::Forward5, 1), G::Forward5);
+        assert_eq!(manual_shift(G::Forward1, -1), G::Neutral);
+        assert_eq!(manual_shift(G::Reverse, -1), G::Reverse);
+    }
+
+    #[test]
     fn vehicle_node_exposes_wheel_tire_steering_and_powertrain_parameters() {
         let def = VehicleControllerStep;
-        assert_eq!(def.params().len(), 4 * 10 + 10 + 23 + 5 + 16 + 10);
-        assert_eq!(def.outputs().len(), 4 + 4 * 5 + 4 * 2 + 5 + 4 * 4 + 4 * 6 + 1 + 7);
-        assert_eq!(def.inputs().len(), 8);
+        assert_eq!(def.params().len(), 1 + 4 * 10 + 10 + 23 + 5 + 16 + 10 + 4);
+        assert_eq!(
+            def.outputs().len(),
+            4 + 4 * 5 + 4 * 2 + 5 + 4 * 4 + 4 * 6 + 1 + 7
+        );
+        assert_eq!(def.inputs().len(), 12);
         let node = def.default_node(9, [0.0, 0.0]);
+        assert_eq!(node.param_str("config.asset"), "");
         let config = controller_from_node(&node);
         assert!(config.wheels[0].steer && config.wheels[1].steer);
         assert!(!config.wheels[2].steer && !config.wheels[3].steer);
@@ -1223,32 +1733,28 @@ mod tests {
             "wheel_lf.spring_rate".to_string(),
             BgParamValue::F32(1700.0),
         );
-        edited.params.insert(
-            "wheel_rf.radius".to_string(),
-            BgParamValue::F32(0.40),
-        );
+        edited
+            .params
+            .insert("wheel_rf.radius".to_string(), BgParamValue::F32(0.40));
         edited.params.insert(
             "wheel_lr.local_position".to_string(),
             BgParamValue::Vec3([-0.8, 0.2, 1.0]),
         );
-        edited.params.insert(
-            "wheel_rr.brake".to_string(),
-            BgParamValue::Bool(false),
-        );
+        edited
+            .params
+            .insert("wheel_rr.brake".to_string(), BgParamValue::Bool(false));
         let config = controller_from_node(&edited);
         assert_eq!(config.wheels[0].spring_rate, 1700.0);
         assert_eq!(config.wheels[1].radius, 0.40);
         assert_eq!(config.wheels[2].local_position, Vec3::new(-0.8, 0.2, 1.0));
         assert!(!config.wheels[3].brake);
         assert_eq!(config.wheels[3].spring_rate, 1200.0);
-        edited.params.insert(
-            "tire.sliding_grip".to_string(),
-            BgParamValue::F32(0.55),
-        );
-        edited.params.insert(
-            "tire.peak_slip_ratio".to_string(),
-            BgParamValue::F32(0.18),
-        );
+        edited
+            .params
+            .insert("tire.sliding_grip".to_string(), BgParamValue::F32(0.55));
+        edited
+            .params
+            .insert("tire.peak_slip_ratio".to_string(), BgParamValue::F32(0.18));
         let config = controller_from_node(&edited);
         assert!((config.tire_model.sliding_grip - 0.55).abs() < 1e-5);
         assert!((config.tire_model.peak_slip_ratio - 0.18).abs() < 1e-5);
@@ -1265,62 +1771,57 @@ mod tests {
             "steering.max_angle_deg".to_string(),
             BgParamValue::F32(45.0),
         );
-        edited.params.insert(
-            "gearbox.final_drive".to_string(),
-            BgParamValue::F32(4.2),
-        );
-        edited.params.insert(
-            "engine.peak_torque_nm".to_string(),
-            BgParamValue::F32(30.0),
-        );
-        edited.params.insert(
-            "drivetrain.layout".to_string(),
-            BgParamValue::F32(1.0),
-        );
-        edited.params.insert(
-            "differential.mode".to_string(),
-            BgParamValue::F32(1.0),
-        );
-        edited.params.insert(
-            "differential.lsd_bias".to_string(),
-            BgParamValue::F32(4.5),
-        );
+        edited
+            .params
+            .insert("gearbox.final_drive".to_string(), BgParamValue::F32(4.2));
+        edited
+            .params
+            .insert("engine.peak_torque_nm".to_string(), BgParamValue::F32(30.0));
+        edited
+            .params
+            .insert("drivetrain.layout".to_string(), BgParamValue::F32(1.0));
+        edited
+            .params
+            .insert("differential.mode".to_string(), BgParamValue::F32(1.0));
+        edited
+            .params
+            .insert("differential.lsd_bias".to_string(), BgParamValue::F32(4.5));
         let config = controller_from_node(&edited);
         assert!((config.steering.max_angle_rad.to_degrees() - 45.0).abs() < 1e-4);
         assert_eq!(config.drivetrain.final_drive, 4.2);
         assert_eq!(config.drivetrain.peak_torque_nm, 30.0);
         assert_eq!(config.drivetrain.drive_layout, DriveLayout::Rwd);
-        assert_eq!(config.drivetrain.differential, DifferentialMode::LimitedSlip);
+        assert_eq!(
+            config.drivetrain.differential,
+            DifferentialMode::LimitedSlip
+        );
         assert_eq!(config.drivetrain.lsd_torque_bias_ratio, 4.5);
         assert_eq!(config.brakes.front_bias, 0.60);
         assert_eq!(config.brakes.handbrake_axle, HandbrakeAxle::Rear);
         assert!(!config.assist.abs_enabled);
         assert!(!config.assist.tcs_enabled);
         assert!(!config.assist.esc_enabled);
-        edited.params.insert(
-            "brakes.front_bias".to_string(),
-            BgParamValue::F32(0.75),
-        );
-        edited.params.insert(
-            "brakes.handbrake_axle".to_string(),
-            BgParamValue::F32(0.0),
-        );
-        edited.params.insert(
-            "assist.abs_enabled".to_string(),
-            BgParamValue::Bool(true),
-        );
-        edited.params.insert(
-            "assist.tcs_enabled".to_string(),
-            BgParamValue::Bool(true),
-        );
-        edited.params.insert(
-            "assist.esc_enabled".to_string(),
-            BgParamValue::Bool(true),
-        );
+        edited
+            .params
+            .insert("brakes.front_bias".to_string(), BgParamValue::F32(0.75));
+        edited
+            .params
+            .insert("brakes.handbrake_axle".to_string(), BgParamValue::F32(0.0));
+        edited
+            .params
+            .insert("assist.abs_enabled".to_string(), BgParamValue::Bool(true));
+        edited
+            .params
+            .insert("assist.tcs_enabled".to_string(), BgParamValue::Bool(true));
+        edited
+            .params
+            .insert("assist.esc_enabled".to_string(), BgParamValue::Bool(true));
         let config = controller_from_node(&edited);
         assert_eq!(config.brakes.front_bias, 0.75);
         assert_eq!(config.brakes.handbrake_axle, HandbrakeAxle::Front);
-        assert!(config.assist.abs_enabled && config.assist.tcs_enabled && config.assist.esc_enabled);
+        assert!(
+            config.assist.abs_enabled && config.assist.tcs_enabled && config.assist.esc_enabled
+        );
         edited.params.insert(
             "chassis.center_of_mass_offset".to_string(),
             BgParamValue::Vec3([0.0, -0.3, 0.15]),
@@ -1329,16 +1830,18 @@ mod tests {
             "chassis.inertia_scale".to_string(),
             BgParamValue::Vec3([1.5, 0.7, 1.2]),
         );
-        edited.params.insert(
-            "aero.drag_coefficient".to_string(),
-            BgParamValue::F32(0.32),
-        );
+        edited
+            .params
+            .insert("aero.drag_coefficient".to_string(), BgParamValue::F32(0.32));
         edited.params.insert(
             "suspension.front_anti_roll_rate".to_string(),
             BgParamValue::F32(850.0),
         );
         let config = controller_from_node(&edited);
-        assert_eq!(config.chassis_mass.center_of_mass_offset, Vec3::new(0.0, -0.3, 0.15));
+        assert_eq!(
+            config.chassis_mass.center_of_mass_offset,
+            Vec3::new(0.0, -0.3, 0.15)
+        );
         assert_eq!(config.chassis_mass.inertia_scale, Vec3::new(1.5, 0.7, 1.2));
         assert_eq!(config.aerodynamics.drag_coefficient, 0.32);
         assert_eq!(config.suspension.front_anti_roll_rate, 850.0);

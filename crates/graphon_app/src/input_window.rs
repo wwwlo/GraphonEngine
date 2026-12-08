@@ -726,7 +726,7 @@ mod tests {
         let mut raw = egui::RawInput::default();
         raw.screen_rect = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(1600.0, 900.0),
+            egui::vec2(1600.0, if docked { 1800.0 } else { 900.0 }),
         ));
         let mut full = ctx.run_ui(raw, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -776,17 +776,20 @@ mod tests {
                     "Действия",
                     "Оси",
                     // Снизу сгиба: последняя ось и хвост легенды.
-                    "move_up",
+                    "vehicle_camera_orbit_y",
                     "reload",
                     "ЛКМ",
                     "вернуть дефолт ассета",
                 ]
             } else {
-                // Плавающее окно короче: опорные подписи из видимой части
-                // (полную длину покрыл док-вариант). Снизу сгиба — последнее
-                // действие («pause», оси уходят под сгиб с ростом списка
-                // действий) и заголовок «Оси».
-                &["Ребиндинг", "Действия", "Оси", "pause"]
+                // Автомобильные действия увеличили список. Оси и легенду
+                // проверяет высокий док; здесь опора — низ видимой части.
+                &[
+                    "Ребиндинг",
+                    "Действия",
+                    "vehicle_handbrake",
+                    "vehicle_shift_down",
+                ]
             };
             for needle in needles {
                 assert!(

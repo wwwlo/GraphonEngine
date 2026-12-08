@@ -2842,6 +2842,45 @@ fn dynamic_body_for_behavior_test(world: &mut World, id: u64) {
 
 /// Load the real test-course assets, verify controllers, possession and axis map,
 /// a dynamic car, and compile the vehicle PrePhysics graph.
+/// Two chassis can use exactly the same Behavior graph and wheel tags:
+/// wheel mesh lookup is scoped to the current chassis, not global entity IDs.
+#[test]
+fn vehicle_wheel_mesh_tags_bind_independently_on_two_cars() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/scenes/vehicle_character_test.ges");
+    let source = std::fs::read_to_string(path).unwrap();
+    let mut doc: crate::scene::GesDocument = serde_yaml_ng::from_str(&source).unwrap();
+    let mut second = doc.nodes.iter().find(|node| node.id == 40).unwrap().clone();
+    second.id = 50;
+    second.name = "Вторая тестовая машина".to_string();
+    second.transform.pos[0] += 20.0;
+    for child in &mut second.children {
+        child.id += 10;
+    }
+    doc.nodes.push(second);
+    let cloned_yaml = serde_yaml_ng::to_string(&doc).unwrap();
+    let scene = crate::scene::SceneData::from_ges_str(
+        &cloned_yaml,
+        &crate::asset_ids::AssetRegistry::empty(),
+    )
+    .unwrap();
+    let world = World::from_scene(&scene);
+    for (i, (first, second)) in [(900, 910), (902, 912), (901, 911), (903, 913)]
+        .iter()
+        .copied()
+        .enumerate()
+    {
+        assert_eq!(
+            graphon_behavior::BgHost::vehicle_wheel_mesh(&world, 40, i),
+            first
+        );
+        assert_eq!(
+            graphon_behavior::BgHost::vehicle_wheel_mesh(&world, 50, i),
+            second
+        );
+    }
+}
+
 #[test]
 fn vehicle_character_test_scene_loads_and_compiles() {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
@@ -2869,16 +2908,48 @@ fn vehicle_character_test_scene_loads_and_compiles() {
                 .any(|b| b.path == "behaviors/vehicle_test_drive.geb")
     );
     assert!(car.children.len() == 4, "four visual wheels");
+    for tag in [
+        "vehicle.wheel.lf",
+        "vehicle.wheel.rf",
+        "vehicle.wheel.lr",
+        "vehicle.wheel.rr",
+    ] {
+        assert!(
+            car.children
+                .iter()
+                .any(|child| child.tags.iter().any(|t| t == tag)),
+            "wheel auto-binding tag absent: {tag}"
+        );
+    }
     assert!(scene.nodes.iter().filter(|n| n.physics.is_some()).count() >= 20);
 
     let input = std::fs::read_to_string(assets.join("input/vehicle_test.geim")).unwrap();
     let map = crate::input_map::InputMapAsset::from_geim_str(&input).unwrap();
     assert!(map.axis("vehicle_throttle").is_some());
     assert!(map.axis("vehicle_steer").is_some());
+    assert!(map.axis("vehicle_camera_orbit_x").is_some());
+    assert!(map.axis("vehicle_camera_orbit_y").is_some());
     assert!(map.axis("vehicle_brake").is_some());
     assert!(map.axis("move_forward").is_some());
     assert!(map.action("jump").is_some());
     assert!(map.action("vehicle_exit").is_some());
+    for name in [
+        "vehicle_handbrake",
+        "vehicle_shift_up",
+        "vehicle_shift_down",
+    ] {
+        assert!(map.action(name).is_some(), "missing action {name}");
+    }
+    let mut manager = crate::input_map::InputManager::new(map);
+    manager.set_pad_axis(gilrs::Axis::RightZ, 0.7);
+    manager.set_pad_axis(gilrs::Axis::LeftZ, 0.45);
+    manager.set_pad_axis(gilrs::Axis::LeftStickX, -0.65);
+    assert!((manager.state().axis("vehicle_throttle") - 0.7).abs() < 1e-4);
+    assert!((manager.state().axis("vehicle_brake") - 0.45).abs() < 1e-4);
+    assert!((manager.state().axis("vehicle_steer") + 0.65).abs() < 1e-4);
+    manager.set_key(winit::keyboard::KeyCode::KeyD, true);
+    assert!((manager.state().axis("vehicle_steer") - 0.35).abs() < 1e-4);
+    manager.set_key(winit::keyboard::KeyCode::KeyD, false);
     for path in ["vehicle_possession.geb", "vehicle_chase_camera.geb"] {
         let source = std::fs::read_to_string(assets.join("behaviors").join(path)).unwrap();
         let graph = BehaviorGraph::from_geb_str(&source).unwrap();
@@ -2901,9 +2972,28 @@ fn vehicle_character_test_scene_loads_and_compiles() {
         .expect("vehicle controller node");
     assert_eq!(
         vehicle_node.params.len(),
-        83,
-        "legacy 73 parameters plus ten stage 13/14 aero, mass and anti-roll settings"
+        5,
+        "graph has only asset path and input settings"
     );
+    assert_eq!(
+        vehicle_node.param_str("config.asset"),
+        "vehicle_configs/vehicle_test.gevc"
+    );
+    for key in [
+        "input.use_actions",
+        "input.deadzone",
+        "input.response_curve",
+        "input.smoothing",
+    ] {
+        assert!(
+            vehicle_node.params.contains_key(key),
+            "missing input setting {key}"
+        );
+    }
+    let source = std::fs::read_to_string(assets.join("vehicle_configs/vehicle_test.gevc")).unwrap();
+    let config = graphon_behavior::vehicle_config::VehicleConfig::parse(&source).unwrap();
+    assert_eq!(config.mass_kg, 25.0);
+    assert_eq!(config.parameters.len(), 104);
     for key in [
         "tire.friction",
         "tire.peak_slip_ratio",
@@ -2948,9 +3038,68 @@ fn vehicle_character_test_scene_loads_and_compiles() {
         "chassis.inertia_scale",
         "suspension.front_anti_roll_rate",
         "suspension.rear_anti_roll_rate",
+        "brakes.front_bias",
+        "brakes.handbrake_force",
+        "brakes.handbrake_axle",
+        "assist.abs_enabled",
+        "assist.tcs_enabled",
+        "assist.esc_enabled",
+        "differential.mode",
+        "differential.lsd_bias",
+        "drivetrain.layout",
     ] {
-        assert!(vehicle_node.params.contains_key(key), "missing {key}");
+        assert!(
+            config.parameters.contains_key(key),
+            "missing VehicleConfig setting {key}"
+        );
+        assert!(
+            !vehicle_node.params.contains_key(key),
+            "physical tuning leaked into graph: {key}"
+        );
     }
+    let combined = config.applied_to(vehicle_node);
+    let params = &combined.params;
+    let mounts: [[f32; 3]; 4] = std::array::from_fn(|i| {
+        let key = [
+            "wheel_lf.local_position",
+            "wheel_rf.local_position",
+            "wheel_lr.local_position",
+            "wheel_rr.local_position",
+        ][i];
+        match params.get(key) {
+            Some(BgParamValue::Vec3(value)) => *value,
+            _ => panic!("missing wheel mount {key}"),
+        }
+    });
+    config.check_wheel_geometry(mounts).unwrap();
+    // One compiled graph supports two independent chassis configurations
+    // using the existing per-entity .ges script_params override.
+    let mut default_runtime = graphon_behavior::BgRuntime::from_graph(&graph);
+    let config_var_plan = graph.compile(&bg_registry()).unwrap();
+    assert_eq!(
+        default_runtime.get_var_str(&config_var_plan, "vehicle_config"),
+        "vehicle_configs/vehicle_test.gevc"
+    );
+    let sport_path = "vehicle_configs/vehicle_sport.gevc";
+    let overrides = std::collections::BTreeMap::from([(
+        "vehicle_config".to_string(),
+        graphon_behavior::BgValue::Str(sport_path.into()),
+    )]);
+    let mut sport_runtime = graphon_behavior::BgRuntime::from_graph_with(&graph, &overrides);
+    assert_eq!(
+        sport_runtime.get_var_str(&config_var_plan, "vehicle_config"),
+        sport_path
+    );
+    let sport_source = std::fs::read_to_string(assets.join(sport_path)).unwrap();
+    let sport = graphon_behavior::vehicle_config::VehicleConfig::parse(&sport_source).unwrap();
+    assert_eq!(sport.mass_kg, 38.0);
+    assert_eq!(sport.wheelbase, config.wheelbase);
+    assert_eq!(sport.parameters.len(), config.parameters.len());
+    assert_ne!(
+        sport.parameters.get("engine.peak_torque_nm"),
+        config.parameters.get("engine.peak_torque_nm")
+    );
+
     for prefix in ["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"] {
         for setting in [
             "local_position",
@@ -2964,10 +3113,9 @@ fn vehicle_character_test_scene_loads_and_compiles() {
             "driven",
             "brake",
         ] {
-            assert!(
-                vehicle_node.params.contains_key(&format!("{prefix}.{setting}")),
-                "missing configurable wheel property {prefix}.{setting}"
-            );
+            assert!(config
+                .parameters
+                .contains_key(&format!("{prefix}.{setting}")));
         }
     }
     let plan = graph.compile(&bg_registry()).unwrap();
@@ -2978,19 +3126,13 @@ fn vehicle_character_test_scene_loads_and_compiles() {
         .any(|n| n.kind.as_str() == "vehicle-controller"));
     assert!(
         graph.edges.iter().any(|edge| {
-            edge.from_node == 1
-                && edge.from_port == 0
-                && edge.to_node == 7
-                && edge.to_port == 0
+            edge.from_node == 1 && edge.from_port == 0 && edge.to_node == 7 && edge.to_port == 0
         }),
         "suspension must run every FixedPre even when nobody is driving"
     );
     assert!(
         graph.edges.iter().any(|edge| {
-            edge.from_node == 2
-                && edge.from_port == 0
-                && edge.to_node == 7
-                && edge.to_port == 5
+            edge.from_node == 2 && edge.from_port == 0 && edge.to_node == 7 && edge.to_port == 5
         }),
         "occupancy must gate driver input, not suspension physics"
     );
@@ -3095,13 +3237,16 @@ fn vehicle_character_test_idle_suspension_remains_stable() {
     let vehicle_id = 40_u64;
     let graph_uid = 8100465171032472_u64;
     world.behavior_graphs.insert(graph_uid, graph);
-    let vehicle = world.instances.iter_mut().find(|o| o.id == vehicle_id).unwrap();
+    let vehicle = world
+        .instances
+        .iter_mut()
+        .find(|o| o.id == vehicle_id)
+        .unwrap();
     vehicle.behavior_graph.clear();
     vehicle.behavior_graph.push(graph_uid);
     world.start_play();
     assert!(world.play_bg.iter().any(|b| {
-        b.entity == vehicle_id
-            && b.plan.schedule == crate::behavior_graph::BgSchedule::FixedPre
+        b.entity == vehicle_id && b.plan.schedule == crate::behavior_graph::BgSchedule::FixedPre
     }));
     // No "vehicle.occupied" tag: only drive, steering and braking are gated.
     let mut settled_heights = Vec::new();
@@ -3115,7 +3260,10 @@ fn vehicle_character_test_idle_suspension_remains_stable() {
             settled_heights.push(state.position.y);
         }
     }
-    let lowest = settled_heights.iter().copied().fold(f32::INFINITY, f32::min);
+    let lowest = settled_heights
+        .iter()
+        .copied()
+        .fold(f32::INFINITY, f32::min);
     let highest = settled_heights
         .iter()
         .copied()
@@ -3194,9 +3342,7 @@ fn behavior_physics_bridge_force_at_point_and_masked_raycast() {
 
 #[test]
 fn vehicle_public_behavior_api_covers_full_wheel_solver_surface() {
-    use crate::behavior_graph::{
-        BgHost, BgPhysicsRayQuery, BG_PHYSICS_BATCH_RAYS,
-    };
+    use crate::behavior_graph::{BgHost, BgPhysicsRayQuery, BG_PHYSICS_BATCH_RAYS};
     use crate::world::BehaviorDebugPrimitiveKind;
 
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
@@ -3270,7 +3416,10 @@ fn vehicle_public_behavior_api_covers_full_wheel_solver_surface() {
             exclude: vehicle,
         });
     let hits = BgHost::physics_raycast_batch(&mut world, queries);
-    assert!(hits.iter().all(Option::is_some), "all four wheel rays hit track");
+    assert!(
+        hits.iter().all(Option::is_some),
+        "all four wheel rays hit track"
+    );
     for hit in hits.into_iter().flatten() {
         assert!(hit.normal.is_finite() && hit.normal.length() > 0.9);
         assert!(hit.surface.friction > 0.0, "surface friction is public");
@@ -3307,9 +3456,18 @@ fn vehicle_public_behavior_api_covers_full_wheel_solver_surface() {
         0.5,
     );
     assert_eq!(world.behavior_debug_draw.len(), 3);
-    assert_eq!(world.behavior_debug_draw[0].kind, BehaviorDebugPrimitiveKind::Ray);
-    assert_eq!(world.behavior_debug_draw[1].kind, BehaviorDebugPrimitiveKind::Force);
-    assert_eq!(world.behavior_debug_draw[2].kind, BehaviorDebugPrimitiveKind::Contact);
+    assert_eq!(
+        world.behavior_debug_draw[0].kind,
+        BehaviorDebugPrimitiveKind::Ray
+    );
+    assert_eq!(
+        world.behavior_debug_draw[1].kind,
+        BehaviorDebugPrimitiveKind::Force
+    );
+    assert_eq!(
+        world.behavior_debug_draw[2].kind,
+        BehaviorDebugPrimitiveKind::Contact
+    );
 
     world.stop_play();
 }

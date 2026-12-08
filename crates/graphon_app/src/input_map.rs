@@ -98,7 +98,38 @@ impl InputMapAsset {
                 },
                 InputAction {
                     name: "interact".into(),
-                    bindings: vec![Binding::Key(KeyCode::KeyE)],
+                    bindings: vec![
+                        Binding::Key(KeyCode::KeyE),
+                        Binding::Pad(gilrs::Button::West),
+                    ],
+                },
+                InputAction {
+                    name: "vehicle_exit".into(),
+                    bindings: vec![
+                        Binding::Key(KeyCode::KeyF),
+                        Binding::Pad(gilrs::Button::East),
+                    ],
+                },
+                InputAction {
+                    name: "vehicle_handbrake".into(),
+                    bindings: vec![
+                        Binding::Key(KeyCode::Space),
+                        Binding::Pad(gilrs::Button::South),
+                    ],
+                },
+                InputAction {
+                    name: "vehicle_shift_up".into(),
+                    bindings: vec![
+                        Binding::Key(KeyCode::KeyR),
+                        Binding::Pad(gilrs::Button::RightTrigger),
+                    ],
+                },
+                InputAction {
+                    name: "vehicle_shift_down".into(),
+                    bindings: vec![
+                        Binding::Key(KeyCode::KeyQ),
+                        Binding::Pad(gilrs::Button::LeftTrigger),
+                    ],
                 },
                 InputAction {
                     name: "fire".into(),
@@ -133,6 +164,55 @@ impl InputMapAsset {
                     negative: vec![
                         Binding::Key(KeyCode::ControlLeft),
                         Binding::Key(KeyCode::ControlRight),
+                    ],
+                },
+                InputAxis {
+                    name: "vehicle_throttle".into(),
+                    positive: vec![
+                        Binding::Key(KeyCode::KeyW),
+                        Binding::PadAxis(gilrs::Axis::RightZ),
+                    ],
+                    negative: vec![],
+                },
+                InputAxis {
+                    name: "vehicle_brake".into(),
+                    positive: vec![
+                        Binding::Key(KeyCode::KeyS),
+                        Binding::PadAxis(gilrs::Axis::LeftZ),
+                    ],
+                    negative: vec![],
+                },
+                InputAxis {
+                    name: "vehicle_camera_orbit_x".into(),
+                    positive: vec![
+                        Binding::Key(KeyCode::KeyL),
+                        Binding::PadAxis(gilrs::Axis::RightStickX),
+                    ],
+                    negative: vec![
+                        Binding::Key(KeyCode::KeyJ),
+                        Binding::PadAxis(gilrs::Axis::RightStickX),
+                    ],
+                },
+                InputAxis {
+                    name: "vehicle_camera_orbit_y".into(),
+                    positive: vec![
+                        Binding::Key(KeyCode::KeyI),
+                        Binding::PadAxis(gilrs::Axis::RightStickY),
+                    ],
+                    negative: vec![
+                        Binding::Key(KeyCode::KeyK),
+                        Binding::PadAxis(gilrs::Axis::RightStickY),
+                    ],
+                },
+                InputAxis {
+                    name: "vehicle_steer".into(),
+                    positive: vec![
+                        Binding::Key(KeyCode::KeyD),
+                        Binding::PadAxis(gilrs::Axis::LeftStickX),
+                    ],
+                    negative: vec![
+                        Binding::Key(KeyCode::KeyA),
+                        Binding::PadAxis(gilrs::Axis::LeftStickX),
                     ],
                 },
             ],
@@ -285,11 +365,21 @@ impl InputManager {
             self.state.set_slot(i, held_now);
         }
         for ax in &self.map.axes {
+            // Vehicle-specific deadzone/response is applied by the physics
+            // controller in FixedPre, so preserve raw analog precision here.
+            // Non-vehicle axes retain the legacy manager deadzone (0.15).
+            let analog_axis = |binding: &Binding| {
+                if ax.name.starts_with("vehicle_") {
+                    self.analog.get(binding).copied().unwrap_or(0.0)
+                } else {
+                    self.analog_value(binding)
+                }
+            };
             let mut pos = 0.0f32;
             let mut neg = 0.0f32;
             for b in &ax.positive {
                 let v = match b {
-                    Binding::PadAxis(_) => self.analog_value(b).max(0.0),
+                    Binding::PadAxis(_) => analog_axis(b).max(0.0),
                     _ => {
                         if self.held.contains(b) {
                             1.0
@@ -302,7 +392,7 @@ impl InputManager {
             }
             for b in &ax.negative {
                 let v = match b {
-                    Binding::PadAxis(_) => (-self.analog_value(b)).max(0.0),
+                    Binding::PadAxis(_) => (-analog_axis(b)).max(0.0),
                     _ => {
                         if self.held.contains(b) {
                             1.0
@@ -462,11 +552,28 @@ mod tests {
     fn default_map_matches_legacy_actions() {
         let m = InputMapAsset::default_map();
         for name in [
-            "jump", "sprint", "crouch", "interact", "fire", "reload", "pause",
+            "jump",
+            "sprint",
+            "crouch",
+            "interact",
+            "vehicle_exit",
+            "vehicle_handbrake",
+            "vehicle_shift_up",
+            "vehicle_shift_down",
+            "fire",
+            "reload",
+            "pause",
         ] {
             assert!(m.action(name).is_some(), "нет действия {name}");
         }
-        for name in ["move_forward", "move_strafe", "move_up"] {
+        for name in [
+            "move_forward",
+            "move_strafe",
+            "move_up",
+            "vehicle_throttle",
+            "vehicle_brake",
+            "vehicle_steer",
+        ] {
             assert!(m.axis(name).is_some(), "нет оси {name}");
         }
     }
@@ -540,7 +647,19 @@ mod tests {
         assert!(m.state().action("jump") == false);
         assert_eq!(
             m.state().action_names(),
-            vec!["jump", "sprint", "crouch", "interact", "fire", "reload", "pause"]
+            vec![
+                "jump",
+                "sprint",
+                "crouch",
+                "interact",
+                "vehicle_exit",
+                "vehicle_handbrake",
+                "vehicle_shift_up",
+                "vehicle_shift_down",
+                "fire",
+                "reload",
+                "pause",
+            ]
         );
         m.set_key(KeyCode::Space, true);
         assert!(m.state().action("jump"));
@@ -556,6 +675,32 @@ mod tests {
         assert!(!m.state().pressed("fire"));
         m.set_mouse(MouseButton::Left, false);
         assert!(!m.state().action("fire"));
+    }
+
+    #[test]
+    fn vehicle_axes_preserve_raw_values_for_controller_deadzone() {
+        let mut m = InputManager::new(InputMapAsset::default_map());
+        m.set_pad_axis(gilrs::Axis::LeftStickX, 0.08);
+        assert!((m.state().axis("vehicle_steer") - 0.08).abs() < 1e-4);
+        m.set_pad_axis(gilrs::Axis::LeftStickX, -0.02);
+        assert!((m.state().axis("vehicle_steer") + 0.02).abs() < 1e-4);
+    }
+
+    #[test]
+    fn default_vehicle_steering_uses_same_keyboard_and_analog_axis() {
+        let mut m = InputManager::new(InputMapAsset::default_map());
+        m.set_pad_axis(gilrs::Axis::LeftStickX, 0.6);
+        assert!((m.state().axis("vehicle_steer") - 0.6).abs() < 1e-4);
+        m.set_key(KeyCode::KeyD, true);
+        assert!((m.state().axis("vehicle_steer") - 1.0).abs() < 1e-4);
+        m.set_key(KeyCode::KeyD, false);
+        m.set_pad_axis(gilrs::Axis::LeftStickX, 0.0);
+        assert_eq!(m.state().axis("vehicle_steer"), 0.0);
+        m.set_key(KeyCode::KeyW, true);
+        assert_eq!(m.state().axis("vehicle_throttle"), 1.0);
+        m.set_key(KeyCode::KeyW, false);
+        m.set_pad_axis(gilrs::Axis::RightZ, 0.55);
+        assert!((m.state().axis("vehicle_throttle") - 0.55).abs() < 1e-4);
     }
 
     /// Геймпад: кнопка — действие (грань ровно кадр, как у клавиши).

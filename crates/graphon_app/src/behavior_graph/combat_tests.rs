@@ -14,13 +14,28 @@ use std::sync::Arc;
 
 #[test]
 fn registry_core_plus_domain_count() {
-    // Ядро 126 (7 physics + PrePhysics), домен app 53.
+    let core = graphon_behavior::core_registry();
+    assert_eq!(core.all().count(), 141, "состав реестра ядра");
+
+    let domain_count = [
+        super::combat_defs(),
+        super::nav_defs(),
+        super::perception_defs(),
+        super::group_defs(),
+        super::ui_defs(),
+        super::sequence_nodes::sequence_defs(),
+        super::interaction_nodes::interaction_defs(),
+        super::camera_nodes::camera_defs(),
+        super::actor_nodes::actor_defs(),
+    ]
+    .iter()
+    .map(Vec::len)
+    .sum::<usize>();
     assert_eq!(
-        graphon_behavior::core_registry().all().count(),
-        126,
-        "состав реестра ядра"
+        bg_registry().all().count(),
+        core.all().count() + domain_count,
+        "доменные узлы зарегистрированы без перекрытий"
     );
-    assert_eq!(bg_registry().all().count(), 179, "состав реестра app");
 }
 
 /// Компиляция на ПОЛНОМ реестре app (ядро + домен): боевые/навигационные

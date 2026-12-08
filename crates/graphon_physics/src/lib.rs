@@ -112,6 +112,53 @@ pub enum JointKind {
     },
 }
 
+/// Tire-road surface preset (independent of Jolt contact friction).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VehicleSurface {
+    #[default]
+    Generic,
+    Asphalt,
+    WetAsphalt,
+    Dirt,
+    Gravel,
+    Grass,
+    Ice,
+}
+impl VehicleSurface {
+    pub const ALL: [Self; 7] = [
+        Self::Generic,
+        Self::Asphalt,
+        Self::WetAsphalt,
+        Self::Dirt,
+        Self::Gravel,
+        Self::Grass,
+        Self::Ice,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Generic => "Default / collider friction",
+            Self::Asphalt => "Asphalt (dry)",
+            Self::WetAsphalt => "Asphalt (wet)",
+            Self::Dirt => "Dirt",
+            Self::Gravel => "Gravel",
+            Self::Grass => "Grass",
+            Self::Ice => "Ice",
+        }
+    }
+    /// Longitudinal and lateral friction coefficients.
+    pub fn grip(self, collider_friction: f32) -> (f32, f32) {
+        match self {
+            Self::Generic => (collider_friction, collider_friction),
+            Self::Asphalt => (1.0, 1.0),
+            Self::WetAsphalt => (0.65, 0.60),
+            Self::Dirt => (0.65, 0.55),
+            Self::Gravel => (0.70, 0.62),
+            Self::Grass => (0.45, 0.38),
+            Self::Ice => (0.09, 0.075),
+        }
+    }
+}
+
 /// Параметры физики ноды (зеркало payload `physics:` в .ges).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BodyParams {
@@ -123,6 +170,10 @@ pub struct BodyParams {
     pub mass: f32,
     /// Трение коллайдера (None — глобальный дефолт [`FRICTION`]).
     pub friction: Option<f32>,
+    pub vehicle_surface: VehicleSurface,
+    /// Optional per-axis tire-road grip coefficients; None uses surface preset.
+    pub vehicle_grip_longitudinal: Option<f32>,
+    pub vehicle_grip_lateral: Option<f32>,
     /// Упругость отскока 0..1 (None — 0, без отскока).
     pub restitution: Option<f32>,
     /// Авторский размер коллайдера (None — выводится из масштаба ноды:
@@ -147,11 +198,31 @@ impl Default for BodyParams {
             collider: ColliderKind::Box,
             mass: 1.0,
             friction: None,
+            vehicle_surface: VehicleSurface::Generic,
+            vehicle_grip_longitudinal: None,
+            vehicle_grip_lateral: None,
             restitution: None,
             size: None,
             collision_layer: 0,
             sensor: false,
         }
+    }
+}
+
+impl BodyParams {
+    pub fn vehicle_grip(self, collider_friction: f32) -> (f32, f32) {
+        let (long, lat) = self.vehicle_surface.grip(collider_friction);
+        let safe = |value: f32| {
+            if value.is_finite() {
+                value.clamp(0.0, 4.0)
+            } else {
+                0.0
+            }
+        };
+        (
+            safe(self.vehicle_grip_longitudinal.unwrap_or(long)),
+            safe(self.vehicle_grip_lateral.unwrap_or(lat)),
+        )
     }
 }
 
@@ -170,6 +241,52 @@ pub fn derived_size(collider: ColliderKind, scale: Vec3) -> [f32; 3] {
         }
         // Размер из запечённой геометрии — из масштаба не выводится.
         ColliderKind::Hull | ColliderKind::Mesh => [0.0; 3],
+    }
+}
+
+#[cfg(test)]
+mod vehicle_surface_tests {
+    use super::{BodyParams, VehicleSurface};
+
+    #[test]
+    fn asphalt_and_ice_have_visibly_different_tire_grip() {
+        let pavement = BodyParams {
+            vehicle_surface: VehicleSurface::Asphalt,
+            ..Default::default()
+        };
+        let ice = BodyParams {
+            vehicle_surface: VehicleSurface::Ice,
+            ..Default::default()
+        };
+        let (p_long, p_lat) = pavement.vehicle_grip(0.2);
+        let (i_long, i_lat) = ice.vehicle_grip(0.2);
+        assert!(p_long > 8.0 * i_long);
+        assert!(p_lat > 8.0 * i_lat);
+    }
+
+    #[test]
+    fn explicit_directional_grip_does_not_change_collider_friction() {
+        let body = BodyParams {
+            friction: Some(0.3),
+            vehicle_surface: VehicleSurface::Dirt,
+            vehicle_grip_longitudinal: Some(0.8),
+            vehicle_grip_lateral: Some(0.25),
+            ..Default::default()
+        };
+        assert_eq!(body.vehicle_grip(0.3), (0.8, 0.25));
+        assert_eq!(body.friction, Some(0.3));
+        assert_eq!(BodyParams::default().vehicle_grip(0.2), (0.2, 0.2));
+    }
+
+    #[test]
+    fn zero_grip_override_is_not_replaced_by_default() {
+        let ice = BodyParams {
+            vehicle_surface: VehicleSurface::Ice,
+            vehicle_grip_longitudinal: Some(0.0),
+            vehicle_grip_lateral: Some(f32::NAN),
+            ..Default::default()
+        };
+        assert_eq!(ice.vehicle_grip(0.9), (0.0, 0.0));
     }
 }
 

@@ -5,7 +5,9 @@
 //! `BgHost`. It never applies a force or torque at the chassis centre. Every
 //! force that can control the vehicle is emitted through a wheel contact patch.
 
-use crate::host::{BgHost, BgPhysicsBodyState, BgPhysicsRayHit, BgPhysicsRayQuery};
+use crate::host::{
+    BgHost, BgPhysicsBodyState, BgPhysicsRayHit, BgPhysicsRayQuery, BgPhysicsSurface,
+};
 use glam::{Quat, Vec3};
 
 pub const WHEEL_COUNT: usize = 4;
@@ -179,6 +181,7 @@ pub struct WheelState {
     pub tire_fx: f32,
     pub tire_fy: f32,
     pub friction_limit: f32,
+    pub lateral_friction_limit: f32,
     pub steer_angle: f32,
     /// Signed contribution of anti-roll coupling to this wheel load (N).
     pub anti_roll_force: f32,
@@ -220,14 +223,11 @@ impl Suspension {
             // may be created across a broken axle contact pair.
             return [0.0, 0.0];
         }
-        let delta = (wheels[left].compression - wheels[right].compression)
-            * stiffness.max(0.0);
+        let delta = (wheels[left].compression - wheels[right].compression) * stiffness.max(0.0);
         // More-compressed spring gains upward reaction (anti-roll resists
         // leaning into that side); the opposite loses the same amount.
         // Never allow either corner to pull the road surface.
-        let correction = delta.clamp(
-            -wheels[left].normal_load, wheels[right].normal_load,
-        );
+        let correction = delta.clamp(-wheels[left].normal_load, wheels[right].normal_load);
         [correction, -correction]
     }
 
@@ -341,30 +341,79 @@ impl TireModel {
         (mu * normal_load.max(0.0)).max(0.0)
     }
 
-    /// Independent Fx/Fy demands limited by a combined-slip friction circle.
-    /// A finite sliding plateau remains beyond the slip peak.
+    /// Legacy isotropic brush for hosts without directional grip.
     fn forces(self, slip_ratio: f32, slip_angle: f32, load_limit: f32) -> (f32, f32) {
-        if !load_limit.is_finite() || load_limit <= 0.0 {
-            return (0.0, 0.0);
-        }
-        let fx = load_limit * self.brush_response(slip_ratio, self.peak_slip_ratio);
-        let fy = -load_limit * self.brush_response(slip_angle, self.peak_slip_angle);
-        let demand = Vec3::new(fx, fy, 0.0);
-        let limited = clamp_length(demand, load_limit);
-        (limited.x, limited.y)
+        self.forces_anisotropic(slip_ratio, slip_angle, load_limit, load_limit)
+    }
+
+    /// Directional tire brush with combined-slip friction ellipse.
+    fn forces_anisotropic(
+        self,
+        slip_ratio: f32,
+        slip_angle: f32,
+        longitudinal_limit: f32,
+        lateral_limit: f32,
+    ) -> (f32, f32) {
+        let fx =
+            longitudinal_limit.max(0.0) * self.brush_response(slip_ratio, self.peak_slip_ratio);
+        let fy = -lateral_limit.max(0.0) * self.brush_response(slip_angle, self.peak_slip_angle);
+        tire_friction_ellipse(fx, fy, longitudinal_limit, lateral_limit)
+    }
+
+    fn surface_limits(self, normal_load: f32, surface: BgPhysicsSurface) -> (f32, f32) {
+        (
+            self.friction_limit(
+                normal_load,
+                surface
+                    .vehicle_grip_longitudinal
+                    .unwrap_or(surface.friction),
+            ),
+            self.friction_limit(
+                normal_load,
+                surface.vehicle_grip_lateral.unwrap_or(surface.friction),
+            ),
+        )
     }
 
     fn rolling_force(self, longitudinal_speed: f32, normal_load: f32) -> f32 {
         // Smooth sign around zero to avoid a fixed kinetic friction step
         // reversing a nearly stopped vehicle. Independent of tire radius.
         let regularized = longitudinal_speed.abs() + 0.25;
-        -self.rolling_resistance.clamp(0.0, 0.2) * normal_load.max(0.0)
-            * longitudinal_speed / regularized
+        -self.rolling_resistance.clamp(0.0, 0.2) * normal_load.max(0.0) * longitudinal_speed
+            / regularized
     }
 
     fn inertia(self, corner_mass: f32, radius: f32) -> f32 {
         (corner_mass * radius * radius * self.wheel_inertia_factor.max(0.05)).max(0.01)
     }
+}
+
+/// Elliptical combined-slip constraint with independent directional limits.
+/// Zero grip on either axis strictly prohibits force on that axis.
+fn tire_friction_ellipse(fx: f32, fy: f32, long_limit: f32, lat_limit: f32) -> (f32, f32) {
+    let long_limit = if long_limit.is_finite() {
+        long_limit.max(0.0)
+    } else {
+        0.0
+    };
+    let lat_limit = if lat_limit.is_finite() {
+        lat_limit.max(0.0)
+    } else {
+        0.0
+    };
+    let fx = if long_limit > 0.0 && fx.is_finite() {
+        fx
+    } else {
+        0.0
+    };
+    let fy = if lat_limit > 0.0 && fy.is_finite() {
+        fy
+    } else {
+        0.0
+    };
+    let norm = (fx / long_limit.max(1e-10)).hypot(fy / lat_limit.max(1e-10));
+    let scale = if norm > 1.0 { 1.0 / norm } else { 1.0 };
+    (fx * scale, fy * scale)
 }
 
 /// Persistent per-wheel angular velocities, isolated per Behavior node/vehicle.
@@ -390,6 +439,13 @@ pub struct VehicleWheelDynamics {
     pub gear: TransmissionGear,
     pub selector: GearSelector,
     pub shift_remaining: f32,
+    /// Stage 17: filtered physical controls, persistent across fixed steps.
+    pub input_filtered: VehicleInput,
+    pub handbrake_filtered: f32,
+    /// Manual gearbox request, separate from engaged gear until safety checks pass.
+    pub requested_gear: TransmissionGear,
+    pub shift_up_held: bool,
+    pub shift_down_held: bool,
     /// Configurations applied to the live Jolt rigidbody (reset on entity change).
     pub mass_distribution_configured: bool,
     pub last_center_of_mass: Vec3,
@@ -455,6 +511,8 @@ pub enum GearSelector {
     Drive,
     Neutral,
     Reverse,
+    /// Gear is requested explicitly by the driver, without auto shift.
+    Manual,
 }
 
 /// Which axles receive engine torque. WheelConfig::driven additionally gates
@@ -591,7 +649,11 @@ impl Drivetrain {
         }
         let capacity = |i: usize| {
             let wheel = wheels[i];
-            let friction = wheel.contact.map_or(0.0, |hit| hit.surface.friction);
+            let friction = wheel.contact.map_or(0.0, |hit| {
+                hit.surface
+                    .vehicle_grip_longitudinal
+                    .unwrap_or(hit.surface.friction)
+            });
             tire.friction_limit(wheel.normal_load, friction) * configs[i].radius
         };
         let mut caps = [capacity(left), capacity(right)];
@@ -601,10 +663,10 @@ impl Drivetrain {
             for (slot, (i, j)) in [(left, right), (right, left)].into_iter().enumerate() {
                 let excess_slip =
                     (dynamics.slip_ratios[i].abs() - dynamics.slip_ratios[j].abs()).max(0.0);
-                let excess_speed = (dynamics.angular_speeds[i].abs()
-                    - dynamics.angular_speeds[j].abs())
-                    .max(0.0)
-                    * configs[i].radius / 5.0;
+                let excess_speed =
+                    (dynamics.angular_speeds[i].abs() - dynamics.angular_speeds[j].abs()).max(0.0)
+                        * configs[i].radius
+                        / 5.0;
                 let penalty = 1.0 + 2.0 * excess_slip.min(5.0) + excess_speed.min(5.0);
                 caps[slot] /= penalty;
             }
@@ -656,11 +718,23 @@ impl Drivetrain {
         };
         let mut torques = [0.0; WHEEL_COUNT];
         self.axle_torques(
-            [0, 1], enabled, configs, wheels, tire, dynamics, total * front_share,
+            [0, 1],
+            enabled,
+            configs,
+            wheels,
+            tire,
+            dynamics,
+            total * front_share,
             &mut torques,
         );
         self.axle_torques(
-            [2, 3], enabled, configs, wheels, tire, dynamics, total * (1.0 - front_share),
+            [2, 3],
+            enabled,
+            configs,
+            wheels,
+            tire,
+            dynamics,
+            total * (1.0 - front_share),
             &mut torques,
         );
         torques
@@ -686,7 +760,9 @@ impl Drivetrain {
             return 0.0;
         }
         let idle = self.idle_rpm.max(100.0);
-        let peak = self.peak_torque_rpm.clamp(idle + 1.0, self.redline_rpm - 1.0);
+        let peak = self
+            .peak_torque_rpm
+            .clamp(idle + 1.0, self.redline_rpm - 1.0);
         let normalized = if rpm <= peak {
             let t = ((rpm - idle) / (peak - idle)).clamp(0.0, 1.0);
             0.68 + 0.32 * t
@@ -710,6 +786,7 @@ impl Drivetrain {
             GearSelector::Neutral => TransmissionGear::Neutral,
             GearSelector::Drive => TransmissionGear::Forward1,
             GearSelector::Reverse => TransmissionGear::Reverse,
+            GearSelector::Manual => dynamics.requested_gear,
             GearSelector::Automatic if input.throttle < -0.01 => TransmissionGear::Reverse,
             GearSelector::Automatic => TransmissionGear::Forward1,
         };
@@ -725,19 +802,29 @@ impl Drivetrain {
         let can_change_direction = forward_speed.abs() <= stop_speed;
         let moving_opposite = match desired {
             TransmissionGear::Reverse => forward_speed > stop_speed,
-            TransmissionGear::Forward1 => forward_speed < -stop_speed,
+            TransmissionGear::Forward1
+            | TransmissionGear::Forward2
+            | TransmissionGear::Forward3
+            | TransmissionGear::Forward4
+            | TransmissionGear::Forward5 => forward_speed < -stop_speed,
             TransmissionGear::Neutral => false,
             _ => false,
         };
-        let direction_blocked = (direction_change && !can_change_direction)
-            || moving_opposite;
+        let direction_blocked = (direction_change && !can_change_direction) || moving_opposite;
         let mut brake_override = 0.0;
         if direction_blocked {
             // Do not instantaneously slam the drivetrain into R at speed:
             // negative throttle requests braking until a near-stop.
-            brake_override = input.throttle.abs();
+            brake_override = input.throttle.abs().max(input.brake);
         } else {
             match desired {
+                gear if dynamics.selector == GearSelector::Manual
+                    && dynamics.gear != gear
+                    && dynamics.shift_remaining <= 0.0 =>
+                {
+                    dynamics.gear = gear;
+                    dynamics.shift_remaining = self.shift_duration.max(dt);
+                }
                 TransmissionGear::Neutral | TransmissionGear::Reverse
                     if dynamics.gear != desired =>
                 {
@@ -758,7 +845,12 @@ impl Drivetrain {
         }
 
         let throttle_target = match dynamics.gear {
-            TransmissionGear::Reverse if dynamics.selector == GearSelector::Reverse => {
+            TransmissionGear::Reverse
+                if matches!(
+                    dynamics.selector,
+                    GearSelector::Reverse | GearSelector::Manual
+                ) =>
+            {
                 input.throttle.abs()
             }
             TransmissionGear::Reverse => (-input.throttle).max(0.0),
@@ -783,8 +875,7 @@ impl Drivetrain {
         for (i, active) in driven.into_iter().enumerate() {
             if active {
                 count += 1;
-                wheel_rpm_sum += dynamics.angular_speeds[i].abs()
-                    * (60.0 / std::f32::consts::TAU);
+                wheel_rpm_sum += dynamics.angular_speeds[i].abs() * (60.0 / std::f32::consts::TAU);
             }
         }
         let mean_wheel_rpm = if count == 0 {
@@ -796,13 +887,12 @@ impl Drivetrain {
         // A low-speed clutch slips to keep idle RPM; otherwise engine RPM
         // is coupled to driven-wheel RPM through the engaged gear/final drive.
         let ratio = self.ratio(dynamics.gear);
-        let free_rev = self.idle_rpm
-            + dynamics.throttle_applied * (self.redline_rpm - self.idle_rpm) * 0.68;
+        let free_rev =
+            self.idle_rpm + dynamics.throttle_applied * (self.redline_rpm - self.idle_rpm) * 0.68;
         let rpm_target = if ratio == 0.0 || dynamics.shift_remaining > 0.0 {
             free_rev
         } else {
-            (mean_wheel_rpm * ratio.abs())
-                .max(self.idle_rpm + 300.0 * dynamics.throttle_applied)
+            (mean_wheel_rpm * ratio.abs()).max(self.idle_rpm + 300.0 * dynamics.throttle_applied)
         };
         if dynamics.engine_rpm <= 0.0 || !dynamics.engine_rpm.is_finite() {
             dynamics.engine_rpm = self.idle_rpm;
@@ -814,14 +904,22 @@ impl Drivetrain {
         };
         dynamics.engine_rpm +=
             (rpm_target - dynamics.engine_rpm) * (1.0 - (-response.max(0.1) * dt).exp());
-        dynamics.engine_rpm = dynamics.engine_rpm.clamp(self.idle_rpm, self.redline_rpm + 300.0);
+        dynamics.engine_rpm = dynamics
+            .engine_rpm
+            .clamp(self.idle_rpm, self.redline_rpm + 300.0);
 
         // Separate thresholds and the shift timer give true RPM hysteresis,
         // preventing a gear from flipping on successive FixedPre ticks.
         if dynamics.shift_remaining <= 0.0
-            && matches!(dynamics.gear, TransmissionGear::Forward1
-                | TransmissionGear::Forward2 | TransmissionGear::Forward3
-                | TransmissionGear::Forward4 | TransmissionGear::Forward5)
+            && dynamics.selector != GearSelector::Manual
+            && matches!(
+                dynamics.gear,
+                TransmissionGear::Forward1
+                    | TransmissionGear::Forward2
+                    | TransmissionGear::Forward3
+                    | TransmissionGear::Forward4
+                    | TransmissionGear::Forward5
+            )
         {
             let index = dynamics.gear.display_index() as usize;
             if dynamics.engine_rpm >= self.upshift_rpm && index < 5 {
@@ -836,14 +934,10 @@ impl Drivetrain {
         let rpm = dynamics.engine_rpm;
         let engine_torque = self.torque_at_rpm(rpm) * dynamics.throttle_applied;
         let gear_ratio = self.ratio(dynamics.gear);
-        let wheel_torque = if count == 0
-            || dynamics.shift_remaining > 0.0
-            || brake_override > 0.0
-        {
+        let wheel_torque = if count == 0 || dynamics.shift_remaining > 0.0 || brake_override > 0.0 {
             0.0
         } else {
-            engine_torque * gear_ratio * self.efficiency.clamp(0.0, 1.0)
-                / count as f32
+            engine_torque * gear_ratio * self.efficiency.clamp(0.0, 1.0) / count as f32
         };
         EngineStep {
             wheel_torque,
@@ -889,9 +983,7 @@ impl Default for Brakes {
 }
 
 impl Brakes {
-    fn service_torque(
-        self, index: usize, brake: f32, radius: f32, equipped_on_axle: usize,
-    ) -> f32 {
+    fn service_torque(self, index: usize, brake: f32, radius: f32, equipped_on_axle: usize) -> f32 {
         if equipped_on_axle == 0 {
             return 0.0;
         }
@@ -900,12 +992,16 @@ impl Brakes {
         } else {
             1.0 - self.front_bias.clamp(0.0, 1.0)
         };
-        brake.clamp(0.0, 1.0) * self.max_brake_force.max(0.0)
-            * axle_share * radius / equipped_on_axle as f32
+        brake.clamp(0.0, 1.0) * self.max_brake_force.max(0.0) * axle_share * radius
+            / equipped_on_axle as f32
     }
 
     fn handbrake_torque(
-        self, index: usize, handbrake: f32, radius: f32, equipped_on_axle: usize,
+        self,
+        index: usize,
+        handbrake: f32,
+        radius: f32,
+        equipped_on_axle: usize,
     ) -> f32 {
         let on_axle = match self.handbrake_axle {
             HandbrakeAxle::Front => index < 2,
@@ -914,8 +1010,7 @@ impl Brakes {
         if !on_axle || equipped_on_axle == 0 {
             return 0.0;
         }
-        handbrake.clamp(0.0, 1.0) * self.handbrake_force.max(0.0)
-            * radius / equipped_on_axle as f32
+        handbrake.clamp(0.0, 1.0) * self.handbrake_force.max(0.0) * radius / equipped_on_axle as f32
     }
 }
 
@@ -1049,28 +1144,33 @@ impl Default for VehicleAssist {
 }
 
 impl VehicleAssist {
-    fn tcs_scale(
-        self, cut: &mut f32, signed_slip: f32, dt: f32,
-    ) -> f32 {
+    fn tcs_scale(self, cut: &mut f32, signed_slip: f32, dt: f32) -> f32 {
         if !self.tcs_enabled || self.traction_control <= 0.0 {
             *cut = 0.0;
             return 1.0;
         }
         let threshold = self.tcs_target_slip.max(0.01);
         let excess = (signed_slip - threshold).max(0.0);
-        let target = (excess / threshold).clamp(0.0, 1.0)
-            * self.traction_control.clamp(0.0, 1.0);
+        let target = (excess / threshold).clamp(0.0, 1.0) * self.traction_control.clamp(0.0, 1.0);
         let blend = 1.0 - (-self.tcs_response.max(0.1) * dt).exp();
         *cut = (*cut + (target - *cut) * blend).clamp(0.0, 1.0);
         1.0 - *cut
     }
 
     fn abs_pressure(
-        self, pressure: &mut f32, slip_in_direction: f32,
-        longitudinal_speed: f32, wheel_speed: f32, radius: f32,
-        inertia: f32, dt: f32, brake_request: f32, unassisted_braking: f32,
+        self,
+        pressure: &mut f32,
+        slip_in_direction: f32,
+        longitudinal_speed: f32,
+        wheel_speed: f32,
+        radius: f32,
+        inertia: f32,
+        dt: f32,
+        brake_request: f32,
+        unassisted_braking: f32,
     ) -> f32 {
-        if !self.abs_enabled || brake_request <= 0.0
+        if !self.abs_enabled
+            || brake_request <= 0.0
             || longitudinal_speed.abs() < self.abs_min_speed.max(0.0)
         {
             *pressure = 1.0;
@@ -1091,19 +1191,23 @@ impl VehicleAssist {
         let direction = longitudinal_speed.signum();
         let target_speed = (longitudinal_speed.abs() / radius) * (1.0 - threshold);
         let available = (wheel_speed * direction - target_speed).max(0.0) * inertia / dt;
-        let pressure_cap = ((available - unassisted_braking).max(0.0)
-            / brake_request).clamp(0.0, 1.0);
+        let pressure_cap =
+            ((available - unassisted_braking).max(0.0) / brake_request).clamp(0.0, 1.0);
         (*pressure).min(pressure_cap)
     }
 
     /// Build individual corrective wheel torques for the desired yaw response.
     /// No chassis torque or transform/velocity write is ever performed.
     fn esc_torques(
-        self, state: VehicleState, steering_angle: f32,
-        wheels: &[WheelConfig; WHEEL_COUNT], brakes: Brakes,
+        self,
+        state: VehicleState,
+        steering_angle: f32,
+        wheels: &[WheelConfig; WHEEL_COUNT],
+        brakes: Brakes,
     ) -> [f32; WHEEL_COUNT] {
         let mut result = [0.0; WHEEL_COUNT];
-        if !self.esc_enabled || self.stability_assist <= 0.0
+        if !self.esc_enabled
+            || self.stability_assist <= 0.0
             || state.forward_speed.abs() < self.esc_min_speed.max(0.0)
         {
             return result;
@@ -1123,19 +1227,20 @@ impl VehicleAssist {
         let right = correction < 0.0;
         let oversteer = desired.abs() <= 0.01 || desired.signum() != error.signum();
         let index = match (oversteer, right) {
-            (true, false) => 0,   // left front: counter oversteer
-            (true, true) => 1,    // right front
-            (false, false) => 2,  // left rear: reduce understeer
-            (false, true) => 3,   // right rear
+            (true, false) => 0,  // left front: counter oversteer
+            (true, true) => 1,   // right front
+            (false, false) => 2, // left rear: reduce understeer
+            (false, true) => 3,  // right rear
         };
         if !wheels[index].valid() || !wheels[index].brake {
             return result;
         }
-        let strength = (beyond_deadband * self.stability_assist.max(0.0) * 3.0)
-            .clamp(0.0, 1.0);
+        let strength = (beyond_deadband * self.stability_assist.max(0.0) * 3.0).clamp(0.0, 1.0);
         result[index] = strength
             * self.esc_max_brake_fraction.clamp(0.0, 1.0)
-            * brakes.max_brake_force.max(0.0) * wheels[index].radius / 4.0;
+            * brakes.max_brake_force.max(0.0)
+            * wheels[index].radius
+            / 4.0;
         result
     }
 }
@@ -1179,10 +1284,12 @@ impl Aerodynamics {
         if !dynamic_pressure.is_finite() {
             return (Vec3::ZERO, Vec3::ZERO);
         }
-        let drag = -air_velocity_relative.normalize_or_zero() * dynamic_pressure
+        let drag = -air_velocity_relative.normalize_or_zero()
+            * dynamic_pressure
             * self.drag_coefficient.clamp(0.0, 4.0)
             * self.frontal_area.clamp(0.0, 25.0);
-        let downforce = -up * dynamic_pressure
+        let downforce = -up
+            * dynamic_pressure
             * self.downforce_coefficient.clamp(0.0, 4.0)
             * self.downforce_area.clamp(0.0, 25.0);
         (drag, downforce)
@@ -1351,8 +1458,10 @@ impl VehicleController {
         // changed; never integrate an artificial stabilizing yaw/roll torque.
         let com = self.chassis_mass.center_of_mass_offset;
         let inertia = self.chassis_mass.inertia_scale;
-        if com.is_finite() && inertia.is_finite()
-            && inertia.min_element() >= 0.05 && inertia.max_element() <= 20.0
+        if com.is_finite()
+            && inertia.is_finite()
+            && inertia.min_element() >= 0.05
+            && inertia.max_element() <= 20.0
             && (!dynamics.mass_distribution_configured
                 || dynamics.last_center_of_mass != com
                 || dynamics.last_inertia_scale != inertia)
@@ -1382,9 +1491,7 @@ impl VehicleController {
             // Basis comes from live Rigidbody state rather than a scaled
             // render Mat4. Unscaled local offsets stay in physical metres.
             let local = config.local_position;
-            let anchor = state.body.position
-                + state.body.right * local.x
-                + state.body.up * local.y
+            let anchor = state.body.position + state.body.right * local.x + state.body.up * local.y
                 - state.body.forward * local.z;
             wheels[index] = WheelState {
                 index,
@@ -1477,8 +1584,7 @@ impl VehicleController {
             wheel.contact_right = contact_right;
             wheel.longitudinal_speed = wheel.relative_velocity.dot(contact_forward);
             wheel.lateral_speed = wheel.relative_velocity.dot(contact_right);
-            wheel.suspension_velocity =
-                (attachment_velocity - surface_velocity).dot(state.body.up);
+            wheel.suspension_velocity = (attachment_velocity - surface_velocity).dot(state.body.up);
             let (spring, damper, load) = self.suspension.normal_load(
                 self.wheels[index],
                 state.body.mass / WHEEL_COUNT as f32,
@@ -1510,8 +1616,14 @@ impl VehicleController {
         }
 
         let grounded_wheels = wheels.iter().filter(|w| w.grounded).count();
-        let front_braked = self.wheels[0..2].iter().filter(|w| w.valid() && w.brake).count();
-        let rear_braked = self.wheels[2..4].iter().filter(|w| w.valid() && w.brake).count();
+        let front_braked = self.wheels[0..2]
+            .iter()
+            .filter(|w| w.valid() && w.brake)
+            .count();
+        let rear_braked = self.wheels[2..4]
+            .iter()
+            .filter(|w| w.valid() && w.brake)
+            .count();
         let front_handbrake = self.wheels[0..2].iter().filter(|w| w.valid()).count();
         let rear_handbrake = self.wheels[2..4].iter().filter(|w| w.valid()).count();
         let driven = self.drivetrain.driven_mask(&self.wheels);
@@ -1521,23 +1633,22 @@ impl VehicleController {
         let esc_torques = if finite_or_zero(handbrake) > 0.05 {
             [0.0; WHEEL_COUNT]
         } else {
-            self.assist.esc_torques(
-                state, steering_angle, &self.wheels, self.brakes,
-            )
+            self.assist
+                .esc_torques(state, steering_angle, &self.wheels, self.brakes)
         };
         let corner_mass = state.body.mass / WHEEL_COUNT as f32;
-        let engine = self.drivetrain.step(
-            &self.wheels,
-            dynamics,
-            input,
-            state.forward_speed,
-            dt,
-        );
+        let engine = self
+            .drivetrain
+            .step(&self.wheels, dynamics, input, state.forward_speed, dt);
         // Compute axle torque after contact loads are known, before integrating
         // tire rotation. Unlike a constant force, this is limited by the open
         // or limited-slip differential and each contact's usable grip.
         let drive_torques = self.drivetrain.distribute_torque(
-            &self.wheels, &wheels, self.tire_model, dynamics, engine.wheel_torque,
+            &self.wheels,
+            &wheels,
+            self.tire_model,
+            dynamics,
+            engine.wheel_torque,
         );
         let mut applied_wheels = 0u8;
         let mut total_force = Vec3::ZERO;
@@ -1570,9 +1681,7 @@ impl VehicleController {
                 dynamics.abs_pressures[index] = 1.0;
                 dynamics.tcs_cuts[index] = 0.0;
                 dynamics.initialized[index] = true;
-            } else if dynamics.last_radii[index] > 0.0
-                && dynamics.last_radii[index] != radius
-            {
+            } else if dynamics.last_radii[index] > 0.0 && dynamics.last_radii[index] != radius {
                 // Editing wheel radius must preserve peripheral rolling
                 // speed, not create a spurious slip spike.
                 dynamics.angular_speeds[index] *= dynamics.last_radii[index] / radius;
@@ -1587,33 +1696,37 @@ impl VehicleController {
             let raw_drive_torque = drive_torques[index];
             // TCS senses positive driven slip in the direction of transmitted
             // torque; negative slip from braking must not cut engine power.
-            let prospective = (omega_before + raw_drive_torque * dt / inertia)
-                .clamp(-max_omega, max_omega);
+            let prospective =
+                (omega_before + raw_drive_torque * dt / inertia).clamp(-max_omega, max_omega);
             let observed_slip = if wheel.load_bearing {
-                self.tire_model.slip_ratio(
-                    prospective, radius, wheel.longitudinal_speed,
-                )
+                self.tire_model
+                    .slip_ratio(prospective, radius, wheel.longitudinal_speed)
             } else {
                 0.0
             };
             let signed_slip = observed_slip * raw_drive_torque.signum();
-            let drive_torque = raw_drive_torque * self.assist.tcs_scale(
-                &mut dynamics.tcs_cuts[index], signed_slip, dt,
-            );
+            let drive_torque = raw_drive_torque
+                * self
+                    .assist
+                    .tcs_scale(&mut dynamics.tcs_cuts[index], signed_slip, dt);
             wheel.tcs_cut = dynamics.tcs_cuts[index];
             wheel.drive_torque = drive_torque;
-            let omega_driven = (omega_before + drive_torque * dt / inertia)
-                .clamp(-max_omega, max_omega);
+            let omega_driven =
+                (omega_before + drive_torque * dt / inertia).clamp(-max_omega, max_omega);
             let service = if config.brake {
                 self.brakes.service_torque(
-                    index, input.brake.max(engine.brake_override), radius,
+                    index,
+                    input.brake.max(engine.brake_override),
+                    radius,
                     if index < 2 { front_braked } else { rear_braked },
                 )
             } else {
                 0.0
             };
             let hand = self.brakes.handbrake_torque(
-                index, finite_or_zero(handbrake), radius,
+                index,
+                finite_or_zero(handbrake),
+                radius,
                 if self.brakes.handbrake_axle == HandbrakeAxle::Front {
                     front_handbrake
                 } else {
@@ -1622,25 +1735,35 @@ impl VehicleController {
             );
             // Closed-throttle drag is transmitted only through a coupled,
             // engaged gearbox to driven wheels. It always resists spin.
-            let engine_drag = if driven[index] && engine.gear_ratio != 0.0
+            let engine_drag = if driven[index]
+                && engine.gear_ratio != 0.0
                 && dynamics.shift_remaining <= 0.0
-                && input.throttle.abs() <= 0.01 {
+                && input.throttle.abs() <= 0.01
+            {
                 self.drivetrain.engine_braking_nm.max(0.0)
-                    * engine.gear_ratio.abs() * self.drivetrain.efficiency.clamp(0.0, 1.0)
+                    * engine.gear_ratio.abs()
+                    * self.drivetrain.efficiency.clamp(0.0, 1.0)
                     * (1.0 - dynamics.throttle_applied).clamp(0.0, 1.0)
                     / driven_count as f32
             } else {
                 0.0
             };
             let active_request = service + esc_torques[index];
-            let brake_slip = self.tire_model.slip_ratio(
-                omega_before, radius, wheel.longitudinal_speed,
-            ) * -wheel.longitudinal_speed.signum();
+            let brake_slip =
+                self.tire_model
+                    .slip_ratio(omega_before, radius, wheel.longitudinal_speed)
+                    * -wheel.longitudinal_speed.signum();
             let abs_fraction = if wheel.load_bearing {
                 self.assist.abs_pressure(
-                    &mut dynamics.abs_pressures[index], brake_slip,
-                    wheel.longitudinal_speed, omega_driven, radius,
-                    inertia, dt, active_request, hand + engine_drag,
+                    &mut dynamics.abs_pressures[index],
+                    brake_slip,
+                    wheel.longitudinal_speed,
+                    omega_driven,
+                    radius,
+                    inertia,
+                    dt,
+                    active_request,
+                    hand + engine_drag,
                 )
             } else {
                 dynamics.abs_pressures[index] = 1.0;
@@ -1657,9 +1780,7 @@ impl VehicleController {
             // through zero. Engine braking and handbrake intentionally bypass
             // ABS, allowing parking locks and controlled handbrake turns.
             let brake_step = (brake_torque * dt / inertia).max(0.0);
-            let brake_spin = |omega: f32| {
-                omega.signum() * (omega.abs() - brake_step).max(0.0)
-            };
+            let brake_spin = |omega: f32| omega.signum() * (omega.abs() - brake_step).max(0.0);
             let omega_predicted = brake_spin(omega_driven);
             wheel.angular_speed = omega_predicted;
             wheel.angular_velocity = omega_predicted;
@@ -1675,31 +1796,32 @@ impl VehicleController {
                 continue;
             };
             let normal_load = wheel.normal_load;
-            let friction_limit = self
-                .tire_model
-                .friction_limit(normal_load, hit.surface.friction);
-            let slip_ratio = self
-                .tire_model
-                .slip_ratio(omega_predicted, radius, wheel.longitudinal_speed);
+            let (friction_limit, lateral_limit) =
+                self.tire_model.surface_limits(normal_load, hit.surface);
+            let slip_ratio =
+                self.tire_model
+                    .slip_ratio(omega_predicted, radius, wheel.longitudinal_speed);
             let slip_angle = self
                 .tire_model
                 .slip_angle(wheel.longitudinal_speed, wheel.lateral_speed);
             wheel.slip_ratio = slip_ratio;
             wheel.slip_angle = slip_angle;
             wheel.friction_limit = friction_limit;
+            wheel.lateral_friction_limit = lateral_limit;
 
-            // No artificial lateral-grip multiplier: ESC works exclusively
-            // through its chosen brake caliper and the contact force solver.
-            let (fx_requested, fy) = self
-                .tire_model
-                .forces(slip_ratio, slip_angle, friction_limit);
+            // Anisotropy comes from the hit's road material, not ESC.
+            let (fx_requested, fy) = self.tire_model.forces_anisotropic(
+                slip_ratio,
+                slip_angle,
+                friction_limit,
+                lateral_limit,
+            );
             // Contact cannot remove more longitudinal rotor slip in one step
             // than the wheel's angular momentum permits. Without this bound,
             // even tiny open-differential torque produces unrealistically large
             // chassis thrust because the tire brush peaks on the first tick.
             let rolling_omega = wheel.longitudinal_speed / radius;
-            let torque_balance_force =
-                (omega_predicted - rolling_omega) * inertia / (dt * radius);
+            let torque_balance_force = (omega_predicted - rolling_omega) * inertia / (dt * radius);
             let fx = if fx_requested >= 0.0 {
                 fx_requested.min(torque_balance_force.max(0.0))
             } else {
@@ -1707,26 +1829,24 @@ impl VehicleController {
             };
             // Rolling resistance is dissipative and competes for the same
             // combined-slip friction budget as the brush force.
-            let tire_force = clamp_length(
-                Vec3::new(
-                    fx + self.tire_model.rolling_force(
-                        wheel.longitudinal_speed, normal_load,
-                    ),
-                    fy,
-                    0.0,
-                ),
+            let (tire_fx, tire_fy) = tire_friction_ellipse(
+                fx + self
+                    .tire_model
+                    .rolling_force(wheel.longitudinal_speed, normal_load),
+                fy,
                 friction_limit,
+                lateral_limit,
             );
-            wheel.tire_fx = tire_force.x;
-            wheel.tire_fy = tire_force.y;
+            wheel.tire_fx = tire_fx;
+            wheel.tire_fy = tire_fy;
             let force = state.body.up * normal_load
                 + wheel.contact_forward * wheel.tire_fx
                 + wheel.contact_right * wheel.tire_fy;
 
             // Both the suspension force and the coupled tire force act at
             // the measured patch. Never apply a direct chassis torque.
-            let applied = force.is_finite()
-                && host.physics_apply_force_at_point(entity, force, hit.point);
+            let applied =
+                force.is_finite() && host.physics_apply_force_at_point(entity, force, hit.point);
             if applied {
                 wheel.applied_force = force;
                 total_force += force;
@@ -1751,7 +1871,8 @@ impl VehicleController {
                 omega_next = rolling_omega.clamp(-max_omega, max_omega);
             }
             dynamics.slip_ratios[index] =
-                self.tire_model.slip_ratio(omega_next, radius, wheel.longitudinal_speed);
+                self.tire_model
+                    .slip_ratio(omega_next, radius, wheel.longitudinal_speed);
             wheel.rotation_angle = dynamics.integrate_spin(index, omega_next, dt);
             wheel.angular_speed = omega_next;
             wheel.angular_velocity = omega_next;
@@ -1760,7 +1881,8 @@ impl VehicleController {
         // Drag is quadratic in the local air-relative speed; use velocity
         // at the actual aerodynamic centre to include yaw/pitch motion.
         let aero_center = self.aerodynamics.center_world(state);
-        let air_velocity = host.physics_velocity_at_point(entity, aero_center)
+        let air_velocity = host
+            .physics_velocity_at_point(entity, aero_center)
             .unwrap_or(state.body.linear_velocity);
         let (drag, downforce) = self.aerodynamics.forces(air_velocity, state.body.up);
         let aerodynamic_force = drag + downforce;
@@ -1792,7 +1914,11 @@ impl VehicleController {
 }
 
 fn finite_or_zero(v: f32) -> f32 {
-    if v.is_finite() { v } else { 0.0 }
+    if v.is_finite() {
+        v
+    } else {
+        0.0
+    }
 }
 
 fn safe_dir(v: Vec3, fallback: Vec3) -> Vec3 {
@@ -1835,6 +1961,7 @@ mod tests {
         surface_heights: [Option<f32>; WHEEL_COUNT],
         surface_normals: [Vec3; WHEEL_COUNT],
         surface_frictions: [f32; WHEEL_COUNT],
+        surface_vehicle_grips: [(Option<f32>, Option<f32>); WHEEL_COUNT],
         platform_velocity: Vec3,
         platform_angular_velocity: Vec3,
         last_queries: [BgPhysicsRayQuery; WHEEL_COUNT],
@@ -1861,6 +1988,7 @@ mod tests {
                 surface_heights: [Some(0.0); WHEEL_COUNT],
                 surface_normals: [Vec3::Y; WHEEL_COUNT],
                 surface_frictions: [0.9; WHEEL_COUNT],
+                surface_vehicle_grips: [(None, None); WHEEL_COUNT],
                 platform_velocity: Vec3::ZERO,
                 platform_angular_velocity: Vec3::ZERO,
                 last_queries: [BgPhysicsRayQuery::default(); WHEEL_COUNT],
@@ -1898,13 +2026,7 @@ mod tests {
         ) -> u64 {
             0
         }
-        fn spawn_light(
-            &mut self,
-            _pos: Vec3,
-            _color: Vec3,
-            _intensity: f32,
-            _radius: f32,
-        ) -> u64 {
+        fn spawn_light(&mut self, _pos: Vec3, _color: Vec3, _intensity: f32, _radius: f32) -> u64 {
             0
         }
         fn destroy_entity(&mut self, _id: u64) {}
@@ -1917,10 +2039,7 @@ mod tests {
             if id == 1 {
                 Some(
                     self.body.linear_velocity
-                        + self
-                            .body
-                            .angular_velocity
-                            .cross(point - self.body.position),
+                        + self.body.angular_velocity.cross(point - self.body.position),
                 )
             } else if id == 99 {
                 Some(
@@ -1932,10 +2051,10 @@ mod tests {
             }
         }
 
-        fn physics_set_mass_distribution(
-            &mut self, id: u64, com: Vec3, scale: Vec3,
-        ) -> bool {
-            if id != 1 { return false; }
+        fn physics_set_mass_distribution(&mut self, id: u64, com: Vec3, scale: Vec3) -> bool {
+            if id != 1 {
+                return false;
+            }
             self.mass_updates.push((id, com, scale));
             true
         }
@@ -1999,19 +2118,19 @@ mod tests {
                 }
                 let dir = query.dir.normalize_or_zero();
                 let dist = (query.origin.y - surface_y) / -dir.y;
-                (dist >= 0.0 && dist <= query.max_dist).then_some(
-                    crate::host::BgPhysicsRayHit {
-                        target: 99,
-                        dist,
-                        point: query.origin + dir * dist,
-                        normal: self.surface_normals[i],
-                        surface: crate::host::BgPhysicsSurface {
-                            material: 7,
-                            friction: self.surface_frictions[i],
-                            restitution: 0.0,
-                        },
+                (dist >= 0.0 && dist <= query.max_dist).then_some(crate::host::BgPhysicsRayHit {
+                    target: 99,
+                    dist,
+                    point: query.origin + dir * dist,
+                    normal: self.surface_normals[i],
+                    surface: crate::host::BgPhysicsSurface {
+                        material: 7,
+                        friction: self.surface_frictions[i],
+                        restitution: 0.0,
+                        vehicle_grip_longitudinal: self.surface_vehicle_grips[i].0,
+                        vehicle_grip_lateral: self.surface_vehicle_grips[i].1,
                     },
-                )
+                })
             })
         }
     }
@@ -2036,14 +2155,20 @@ mod tests {
         assert_eq!(result.applied_wheels, 4);
         assert_eq!(host.contact_forces.len(), 4);
         assert_eq!(host.forbidden_centre_writes, 0);
-        assert_eq!(host.batch_calls, 1, "four wheels must use one batch request");
+        assert_eq!(
+            host.batch_calls, 1,
+            "four wheels must use one batch request"
+        );
         assert_eq!(
             host.single_rays, 0,
             "vehicle solver must not issue four single rays"
         );
         for (force, point) in &host.contact_forces {
             assert!(force.is_finite() && force.length_squared() > 0.0);
-            assert!(point.y.abs() < 1e-4, "force is not at ground contact: {point:?}");
+            assert!(
+                point.y.abs() < 1e-4,
+                "force is not at ground contact: {point:?}"
+            );
         }
     }
 
@@ -2069,8 +2194,14 @@ mod tests {
         assert!(result.wheels[0].grounded);
         assert!(result.wheels[1].grounded);
         assert!(!result.wheels[2].grounded);
-        assert!(result.wheels[3].grounded, "ray hit means geometrically grounded");
-        assert!(!result.wheels[3].load_bearing, "full droop has zero support");
+        assert!(
+            result.wheels[3].grounded,
+            "ray hit means geometrically grounded"
+        );
+        assert!(
+            !result.wheels[3].load_bearing,
+            "full droop has zero support"
+        );
         assert!(result.wheels[2].contact.is_none());
         assert!(
             (result.wheels[2].suspension_length
@@ -2160,7 +2291,10 @@ mod tests {
             "right-hand turn must steer inner RF wheel more than outer LF wheel"
         );
         assert!(drive.wheels[2].steer_angle.abs() > 0.01);
-        assert!(!drive.wheels[2].front, "rear-steer does not change axle identity");
+        assert!(
+            !drive.wheels[2].front,
+            "rear-steer does not change axle identity"
+        );
         assert!(drive.wheels[0].front);
         assert_eq!(drive.wheels[3].steer_angle, 0.0);
         assert!(
@@ -2186,10 +2320,7 @@ mod tests {
         // Non-braked wheel has only rolling resistance, not brake force.
         let braked = braking.wheels[0].applied_force.dot(Vec3::Z);
         let non_braked = braking.wheels[1].applied_force.dot(Vec3::Z);
-        assert!(
-            braked > non_braked * 5.0,
-            "braking must honor wheel flags"
-        );
+        assert!(braked > non_braked * 5.0, "braking must honor wheel flags");
     }
 
     #[test]
@@ -2206,10 +2337,7 @@ mod tests {
         assert!(damper_compress > 0.0);
         assert!(damper_extend < 0.0);
         assert!(force_compress > force_extend);
-        assert_eq!(
-            suspension.normal_load(wheel, corner_mass, 0.0, -5.0).2,
-            0.0
-        );
+        assert_eq!(suspension.normal_load(wheel, corner_mass, 0.0, -5.0).2, 0.0);
         assert_eq!(
             suspension.normal_load(wheel, corner_mass, 0.05, 15.0).2,
             0.0
@@ -2270,19 +2398,12 @@ mod tests {
             velocity.abs() < 0.07,
             "suspension still oscillates: {velocity}"
         );
-        let min = final_heights
-            .iter()
-            .copied()
-            .fold(f32::INFINITY, f32::min);
+        let min = final_heights.iter().copied().fold(f32::INFINITY, f32::min);
         let max = final_heights
             .iter()
             .copied()
             .fold(f32::NEG_INFINITY, f32::max);
-        assert!(
-            max - min < 0.04,
-            "undamped residual bounce: {}",
-            max - min
-        );
+        assert!(max - min < 0.04, "undamped residual bounce: {}", max - min);
         assert!(
             height > 0.9 && height < 1.3,
             "invalid resting height: {height}"
@@ -2329,12 +2450,13 @@ mod tests {
             let stationary = static_ground.wheels[index];
             let moving = translated_ground.wheels[index];
             assert!(
-                (moving.longitudinal_speed - (stationary.longitudinal_speed - 2.5)).abs()
-                    < 1e-4
+                (moving.longitudinal_speed - (stationary.longitudinal_speed - 2.5)).abs() < 1e-4
             );
             assert!((moving.surface_velocity - host.platform_velocity).length() < 1e-5);
-            assert!((moving.chassis_contact_velocity - stationary.chassis_contact_velocity)
-                .length() < 1e-5);
+            assert!(
+                (moving.chassis_contact_velocity - stationary.chassis_contact_velocity).length()
+                    < 1e-5
+            );
         }
         host.platform_angular_velocity = Vec3::Y;
         let rotating_ground = controller
@@ -2363,7 +2485,10 @@ mod tests {
         );
         let (fx, fy) = tire.forces(tire.peak_slip_ratio, tire.peak_slip_angle, limit);
         assert!((fx * fx + fy * fy).sqrt() <= limit + 1e-4);
-        assert!(fx.abs() < limit && fy.abs() < limit, "combined slip trades Fx against Fy");
+        assert!(
+            fx.abs() < limit && fy.abs() < limit,
+            "combined slip trades Fx against Fy"
+        );
         assert!(tire.forces(-0.2, 0.0, limit).0 < 0.0);
         assert!(tire.forces(0.0, 0.2, limit).1 < 0.0);
         assert_eq!(tire.forces(0.0, 0.0, limit), (0.0, 0.0));
@@ -2377,7 +2502,11 @@ mod tests {
             .fixed_pre_step(
                 &mut host,
                 1,
-                VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 },
+                VehicleInput {
+                    throttle: 1.0,
+                    brake: 0.0,
+                    steer: 0.0,
+                },
                 1.0 / 60.0,
             )
             .unwrap();
@@ -2388,11 +2517,11 @@ mod tests {
         assert!(result.wheels[1].friction_limit < result.wheels[2].friction_limit);
         assert!(result.wheels[2].friction_limit < result.wheels[3].friction_limit);
         for wheel in &result.wheels {
-            let demand = (wheel.tire_fx * wheel.tire_fx
-                + wheel.tire_fy * wheel.tire_fy).sqrt();
+            let demand = (wheel.tire_fx * wheel.tire_fx + wheel.tire_fy * wheel.tire_fy).sqrt();
             assert!(
                 demand <= wheel.friction_limit + 1e-5,
-                "wheel {} exceeded mu * Fz", wheel.index
+                "wheel {} exceeded mu * Fz",
+                wheel.index
             );
             assert!(wheel.applied_force.is_finite());
         }
@@ -2403,7 +2532,11 @@ mod tests {
         let mut host = MockHost::new();
         let mut dynamics = VehicleWheelDynamics::default();
         let controller = VehicleController::default();
-        let input = VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 };
+        let input = VehicleInput {
+            throttle: 1.0,
+            brake: 0.0,
+            steer: 0.0,
+        };
         host.ground = false;
         for _ in 0..15 {
             let result = controller
@@ -2411,14 +2544,20 @@ mod tests {
                 .unwrap();
             assert_eq!(result.applied_wheels, 0);
         }
-        assert!(dynamics.angular_speeds[0] > 1.0, "engine spins airborne wheels");
+        assert!(
+            dynamics.angular_speeds[0] > 1.0,
+            "engine spins airborne wheels"
+        );
         host.ground = true;
         host.surface_frictions = [0.08; WHEEL_COUNT];
         let result = controller
             .fixed_pre_step_with_dynamics(&mut host, 1, input, 1.0 / 60.0, &mut dynamics)
             .unwrap();
         assert_eq!(result.applied_wheels, 4);
-        assert!(result.wheels[0].slip_ratio > 0.5, "wheelspin must produce slip");
+        assert!(
+            result.wheels[0].slip_ratio > 0.5,
+            "wheelspin must produce slip"
+        );
         assert!(result.wheels[0].tire_fx > 0.0);
         assert!(result.wheels[0].tire_fx < result.wheels[0].normal_load * 0.1);
         assert_eq!(host.forbidden_centre_writes, 0);
@@ -2439,13 +2578,23 @@ mod tests {
             .fixed_pre_step_with_dynamics(
                 &mut host,
                 1,
-                VehicleInput { throttle: 0.0, brake: 1.0, steer: 0.0 },
+                VehicleInput {
+                    throttle: 0.0,
+                    brake: 1.0,
+                    steer: 0.0,
+                },
                 dt,
                 &mut dynamics,
             )
             .unwrap();
-        assert!(braking.wheels[0].slip_ratio < -0.05, "braking must slip/lock the wheel");
-        assert!(braking.wheels[0].tire_fx < 0.0, "braking force opposes motion");
+        assert!(
+            braking.wheels[0].slip_ratio < -0.05,
+            "braking must slip/lock the wheel"
+        );
+        assert!(
+            braking.wheels[0].tire_fx < 0.0,
+            "braking force opposes motion"
+        );
         assert!(braking.wheels[0].angular_speed < initial_omega);
     }
 
@@ -2475,15 +2624,15 @@ mod tests {
         let yaw_moment: f32 = host
             .contact_forces
             .iter()
-            .map(|(force, point)| {
-                (*point - host.body.position).cross(*force).y
-            })
+            .map(|(force, point)| (*point - host.body.position).cross(*force).y)
             .sum();
-        assert!(yaw_moment.abs() > 0.5, "turning moment must come from tire patches");
+        assert!(
+            yaw_moment.abs() > 0.5,
+            "turning moment must come from tire patches"
+        );
         assert_eq!(host.forbidden_centre_writes, 0);
         for wheel in &result.wheels {
-            let tire_load = (wheel.tire_fx * wheel.tire_fx
-                + wheel.tire_fy * wheel.tire_fy).sqrt();
+            let tire_load = (wheel.tire_fx * wheel.tire_fx + wheel.tire_fy * wheel.tire_fy).sqrt();
             assert!(tire_load <= wheel.friction_limit + 1e-4);
         }
     }
@@ -2510,7 +2659,10 @@ mod tests {
             .unwrap();
         assert_eq!(dynamics.entity, 1);
         for wheel in &result.wheels {
-            assert!(wheel.slip_ratio.abs() < 1e-5, "old vehicle spin leaked into new target");
+            assert!(
+                wheel.slip_ratio.abs() < 1e-5,
+                "old vehicle spin leaked into new target"
+            );
             assert!(wheel.angular_speed.abs() < 1e-5);
         }
     }
@@ -2526,7 +2678,10 @@ mod tests {
         assert!(right_l < 0.0 && right_r < 0.0);
         let left_l = steer.wheel_angle(0.45, lf, -1.15, 1.15, -0.9, 0.9);
         let left_r = steer.wheel_angle(0.45, rf, -1.15, 1.15, -0.9, 0.9);
-        assert!(left_l.abs() > left_r.abs(), "left wheel is inside in left turn");
+        assert!(
+            left_l.abs() > left_r.abs(),
+            "left wheel is inside in left turn"
+        );
         assert!(left_l > 0.0 && left_r > 0.0);
         assert_eq!(steer.wheel_angle(0.0, lf, -1.15, 1.15, -0.9, 0.9), 0.0);
     }
@@ -2554,13 +2709,19 @@ mod tests {
         let mut host = MockHost::new();
         host.body.linear_velocity = Vec3::NEG_Z * 3.0;
         let mut dyn_state = VehicleWheelDynamics::default();
-        let result = VehicleController::default().fixed_pre_step_with_dynamics(
-            &mut host,
-            1,
-            VehicleInput { throttle: 0.0, brake: 0.0, steer: 1.0 },
-            dt,
-            &mut dyn_state,
-        ).unwrap();
+        let result = VehicleController::default()
+            .fixed_pre_step_with_dynamics(
+                &mut host,
+                1,
+                VehicleInput {
+                    throttle: 0.0,
+                    brake: 0.0,
+                    steer: 1.0,
+                },
+                dt,
+                &mut dyn_state,
+            )
+            .unwrap();
         assert!(result.wheels[0].steer_angle < 0.0);
         assert!(result.wheels[1].steer_angle < result.wheels[0].steer_angle);
         assert!(result.wheels[0].tire_fy.abs() > 0.0);
@@ -2578,18 +2739,17 @@ mod tests {
         assert_eq!(engine.torque_at_rpm(engine.redline_rpm + 1000.0), 0.0);
         assert!(engine.ratio(TransmissionGear::Reverse) < 0.0);
         assert_eq!(engine.ratio(TransmissionGear::Neutral), 0.0);
-        assert!(engine.ratio(TransmissionGear::Forward1)
-            > engine.ratio(TransmissionGear::Forward5));
+        assert!(
+            engine.ratio(TransmissionGear::Forward1) > engine.ratio(TransmissionGear::Forward5)
+        );
         // Mechanical redline speed = circumference * wheel revolutions/s.
         let speed_at_redline = |gear: TransmissionGear, radius: f32| {
-            (engine.redline_rpm / engine.ratio(gear).abs())
-                * std::f32::consts::TAU * radius / 60.0
+            (engine.redline_rpm / engine.ratio(gear).abs()) * std::f32::consts::TAU * radius / 60.0
         };
         let first = speed_at_redline(TransmissionGear::Forward1, 0.3);
         let fifth = speed_at_redline(TransmissionGear::Forward5, 0.3);
         assert!(first > 5.0 && first < fifth);
-        assert!((speed_at_redline(TransmissionGear::Forward1, 0.6) - 2.0 * first).abs()
-            < 1e-4);
+        assert!((speed_at_redline(TransmissionGear::Forward1, 0.6) - 2.0 * first).abs() < 1e-4);
     }
 
     #[test]
@@ -2605,19 +2765,39 @@ mod tests {
             ..Default::default()
         };
         let first = engine.step(
-            &configs, &mut dyn_state,
-            VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 }, 12.0, 1.0 / 60.0,
+            &configs,
+            &mut dyn_state,
+            VehicleInput {
+                throttle: 1.0,
+                brake: 0.0,
+                steer: 0.0,
+            },
+            12.0,
+            1.0 / 60.0,
         );
         assert_eq!(dyn_state.gear, TransmissionGear::Forward2);
         assert!(dyn_state.shift_remaining > 0.0);
-        assert_eq!(first.wheel_torque, 0.0, "clutch must disengage during shift");
+        assert_eq!(
+            first.wheel_torque, 0.0,
+            "clutch must disengage during shift"
+        );
         for _ in 0..6 {
             let _ = engine.step(
-                &configs, &mut dyn_state,
-                VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 }, 12.0, 1.0 / 60.0,
+                &configs,
+                &mut dyn_state,
+                VehicleInput {
+                    throttle: 1.0,
+                    brake: 0.0,
+                    steer: 0.0,
+                },
+                12.0,
+                1.0 / 60.0,
             );
-            assert_eq!(dyn_state.gear, TransmissionGear::Forward2,
-                "hysteresis must not change gears during shift timeout");
+            assert_eq!(
+                dyn_state.gear,
+                TransmissionGear::Forward2,
+                "hysteresis must not change gears during shift timeout"
+            );
         }
         assert!(engine.upshift_rpm > engine.downshift_rpm);
         let mut down = VehicleWheelDynamics {
@@ -2626,7 +2806,13 @@ mod tests {
             angular_speeds: [4.0; WHEEL_COUNT],
             ..Default::default()
         };
-        let _ = engine.step(&configs, &mut down, VehicleInput::default(), 1.0, 1.0 / 60.0);
+        let _ = engine.step(
+            &configs,
+            &mut down,
+            VehicleInput::default(),
+            1.0,
+            1.0 / 60.0,
+        );
         assert_eq!(down.gear, TransmissionGear::Forward2);
         assert!(down.shift_remaining > 0.0);
     }
@@ -2636,7 +2822,11 @@ mod tests {
         let engine = Drivetrain::default();
         let configs = VehicleController::default().wheels;
         let mut dyn_state = VehicleWheelDynamics::default();
-        let gas_back = VehicleInput { throttle: -1.0, brake: 0.0, steer: 0.0 };
+        let gas_back = VehicleInput {
+            throttle: -1.0,
+            brake: 0.0,
+            steer: 0.0,
+        };
 
         let guarded = engine.step(&configs, &mut dyn_state, gas_back, 8.0, 1.0 / 60.0);
         assert_eq!(dyn_state.gear, TransmissionGear::Forward1);
@@ -2647,19 +2837,32 @@ mod tests {
         assert_eq!(dyn_state.gear, TransmissionGear::Reverse);
         let mut reverse_torque = 0.0;
         for _ in 0..35 {
-            reverse_torque = engine.step(
-                &configs, &mut dyn_state, gas_back, 0.0, 1.0 / 60.0,
-            ).wheel_torque;
+            reverse_torque = engine
+                .step(&configs, &mut dyn_state, gas_back, 0.0, 1.0 / 60.0)
+                .wheel_torque;
         }
-        assert!(reverse_torque < 0.0, "reverse gear must deliver negative wheel torque");
+        assert!(
+            reverse_torque < 0.0,
+            "reverse gear must deliver negative wheel torque"
+        );
         dyn_state.selector = GearSelector::Neutral;
         let neutral = engine.step(
-            &configs, &mut dyn_state,
-            VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 }, 0.0, 1.0 / 60.0,
+            &configs,
+            &mut dyn_state,
+            VehicleInput {
+                throttle: 1.0,
+                brake: 0.0,
+                steer: 0.0,
+            },
+            0.0,
+            1.0 / 60.0,
         );
         assert_eq!(dyn_state.gear, TransmissionGear::Neutral);
         assert_eq!(neutral.gear_ratio, 0.0);
-        assert_eq!(neutral.wheel_torque, 0.0, "neutral must never transmit motor torque");
+        assert_eq!(
+            neutral.wheel_torque, 0.0,
+            "neutral must never transmit motor torque"
+        );
 
         // Explicit Reverse acts as a gear selection. The pedal controls
         // engine torque by magnitude; it need not remain negative.
@@ -2671,13 +2874,19 @@ mod tests {
         };
         let mut manual_torque = 0.0;
         for _ in 0..30 {
-            manual_torque = engine.step(
-                &configs,
-                &mut manual_reverse,
-                VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 },
-                0.0,
-                1.0 / 60.0,
-            ).wheel_torque;
+            manual_torque = engine
+                .step(
+                    &configs,
+                    &mut manual_reverse,
+                    VehicleInput {
+                        throttle: 1.0,
+                        brake: 0.0,
+                        steer: 0.0,
+                    },
+                    0.0,
+                    1.0 / 60.0,
+                )
+                .wheel_torque;
         }
         assert!(manual_torque < 0.0, "manual R should accept positive pedal");
     }
@@ -2701,7 +2910,11 @@ mod tests {
             gear: TransmissionGear::Forward5,
             ..source
         };
-        let input = VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 };
+        let input = VehicleInput {
+            throttle: 1.0,
+            brake: 0.0,
+            steer: 0.0,
+        };
         let low = engine.step(&configs, &mut first, input, 8.0, 1.0 / 120.0);
         let high = engine.step(&configs, &mut fifth, input, 8.0, 1.0 / 120.0);
         assert!(low.wheel_torque > high.wheel_torque);
@@ -2753,9 +2966,15 @@ mod tests {
         let mut host_a = MockHost::new();
         let mut host_b = MockHost::new();
         let mut host_c = MockHost::new();
-        let a = standard.fixed_pre_step(&mut host_a, 1, input, 1.0 / 60.0).unwrap();
-        let b = tall_gear.fixed_pre_step(&mut host_b, 1, input, 1.0 / 60.0).unwrap();
-        let c = disconnected.fixed_pre_step(&mut host_c, 1, input, 1.0 / 60.0).unwrap();
+        let a = standard
+            .fixed_pre_step(&mut host_a, 1, input, 1.0 / 60.0)
+            .unwrap();
+        let b = tall_gear
+            .fixed_pre_step(&mut host_b, 1, input, 1.0 / 60.0)
+            .unwrap();
+        let c = disconnected
+            .fixed_pre_step(&mut host_c, 1, input, 1.0 / 60.0)
+            .unwrap();
 
         assert!(a.wheels[0].drive_torque > b.wheels[0].drive_torque);
         assert!(b.wheels[0].drive_torque > 0.0);
@@ -2773,19 +2992,25 @@ mod tests {
     #[test]
     fn fwd_rwd_awd_and_front_split_use_different_driven_wheels() {
         let input = VehicleInput {
-            throttle: 1.0, brake: 0.0, steer: 0.0,
+            throttle: 1.0,
+            brake: 0.0,
+            steer: 0.0,
         };
         let dt = 1.0 / 60.0;
         let mut controller = VehicleController::default();
         controller.drivetrain.drive_layout = DriveLayout::Fwd;
-        let fwd = controller.fixed_pre_step(&mut MockHost::new(), 1, input, dt).unwrap();
+        let fwd = controller
+            .fixed_pre_step(&mut MockHost::new(), 1, input, dt)
+            .unwrap();
         assert!(fwd.wheels[0].drive_torque > 0.0);
         assert!(fwd.wheels[1].drive_torque > 0.0);
         assert_eq!(fwd.wheels[2].drive_torque, 0.0);
         assert_eq!(fwd.wheels[3].drive_torque, 0.0);
 
         controller.drivetrain.drive_layout = DriveLayout::Rwd;
-        let rwd = controller.fixed_pre_step(&mut MockHost::new(), 1, input, dt).unwrap();
+        let rwd = controller
+            .fixed_pre_step(&mut MockHost::new(), 1, input, dt)
+            .unwrap();
         assert_eq!(rwd.wheels[0].drive_torque, 0.0);
         assert_eq!(rwd.wheels[1].drive_torque, 0.0);
         assert!(rwd.wheels[2].drive_torque > 0.0);
@@ -2793,22 +3018,24 @@ mod tests {
 
         controller.drivetrain.drive_layout = DriveLayout::Awd;
         controller.drivetrain.awd_front_split = 0.8;
-        let awd = controller.fixed_pre_step(&mut MockHost::new(), 1, input, dt).unwrap();
+        let awd = controller
+            .fixed_pre_step(&mut MockHost::new(), 1, input, dt)
+            .unwrap();
         assert!(awd.wheels.iter().all(|w| w.drive_torque > 0.0));
         assert!(awd.wheels[0].drive_torque > awd.wheels[2].drive_torque * 2.0);
         assert_eq!(awd.wheels[0].drive_torque, awd.wheels[1].drive_torque);
         assert_eq!(awd.wheels[2].drive_torque, awd.wheels[3].drive_torque);
 
         controller.drivetrain.awd_front_split = 1.0;
-        let front_only = controller.fixed_pre_step(
-            &mut MockHost::new(), 1, input, dt,
-        ).unwrap();
+        let front_only = controller
+            .fixed_pre_step(&mut MockHost::new(), 1, input, dt)
+            .unwrap();
         assert!(front_only.wheels[0].drive_torque > 0.0);
         assert_eq!(front_only.wheels[2].drive_torque, 0.0);
         controller.drivetrain.awd_front_split = 0.0;
-        let rear_only = controller.fixed_pre_step(
-            &mut MockHost::new(), 1, input, dt,
-        ).unwrap();
+        let rear_only = controller
+            .fixed_pre_step(&mut MockHost::new(), 1, input, dt)
+            .unwrap();
         assert_eq!(rear_only.wheels[0].drive_torque, 0.0);
         assert!(rear_only.wheels[2].drive_torque > 0.0);
     }
@@ -2817,13 +3044,17 @@ mod tests {
     fn open_diff_loses_traction_on_lifted_wheel_lsd_recovers_it() {
         let mut controller = VehicleController::default();
         controller.drivetrain.drive_layout = DriveLayout::Rwd;
-        let input = VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 };
+        let input = VehicleInput {
+            throttle: 1.0,
+            brake: 0.0,
+            steer: 0.0,
+        };
         let mut open_host = MockHost::new();
         // One rear wheel cannot generate a contact reaction at all.
         open_host.surface_heights[2] = None;
-        let open = controller.fixed_pre_step(
-            &mut open_host, 1, input, 1.0 / 60.0,
-        ).unwrap();
+        let open = controller
+            .fixed_pre_step(&mut open_host, 1, input, 1.0 / 60.0)
+            .unwrap();
         assert!(!open.wheels[2].load_bearing);
         assert!(open.wheels[3].load_bearing);
         assert!(open.wheels[2].drive_torque > 0.0);
@@ -2833,9 +3064,9 @@ mod tests {
         controller.drivetrain.differential = DifferentialMode::LimitedSlip;
         let mut lsd_host = MockHost::new();
         lsd_host.surface_heights[2] = None;
-        let lsd = controller.fixed_pre_step(
-            &mut lsd_host, 1, input, 1.0 / 60.0,
-        ).unwrap();
+        let lsd = controller
+            .fixed_pre_step(&mut lsd_host, 1, input, 1.0 / 60.0)
+            .unwrap();
         assert!(lsd.wheels[3].drive_torque > open.wheels[3].drive_torque * 2.0);
         assert!(lsd.wheels[3].tire_fx > open.wheels[3].tire_fx);
         assert_eq!(lsd.wheels[2].applied_force, Vec3::ZERO);
@@ -2847,36 +3078,44 @@ mod tests {
         controller.drivetrain.differential = DifferentialMode::Open;
         let mut awd_host = MockHost::new();
         awd_host.surface_heights[2] = None;
-        let awd = controller.fixed_pre_step(
-            &mut awd_host, 1, input, 1.0 / 60.0,
-        ).unwrap();
+        let awd = controller
+            .fixed_pre_step(&mut awd_host, 1, input, 1.0 / 60.0)
+            .unwrap();
         assert!(awd.wheels[0].drive_torque > 0.0);
         assert!(awd.wheels[1].drive_torque > 0.0);
         assert!(
             awd.wheels.iter().map(|w| w.drive_torque.abs()).sum::<f32>()
-                > open.wheels.iter().map(|w| w.drive_torque.abs()).sum::<f32>()
+                > open
+                    .wheels
+                    .iter()
+                    .map(|w| w.drive_torque.abs())
+                    .sum::<f32>()
         );
     }
 
     #[test]
     fn split_mu_reduces_open_axle_torque_and_lsd_biases_grippy_side() {
-        let input = VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 };
+        let input = VehicleInput {
+            throttle: 1.0,
+            brake: 0.0,
+            steer: 0.0,
+        };
         let mut controller = VehicleController::default();
         controller.drivetrain.drive_layout = DriveLayout::Rwd;
         let mut host_open = MockHost::new();
         host_open.surface_frictions[2] = 0.05;
-        let open = controller.fixed_pre_step(
-            &mut host_open, 1, input, 1.0 / 60.0,
-        ).unwrap();
+        let open = controller
+            .fixed_pre_step(&mut host_open, 1, input, 1.0 / 60.0)
+            .unwrap();
         assert!(open.wheels[2].friction_limit < open.wheels[3].friction_limit);
         assert_eq!(open.wheels[2].drive_torque, open.wheels[3].drive_torque);
 
         controller.drivetrain.differential = DifferentialMode::LimitedSlip;
         let mut host_lsd = MockHost::new();
         host_lsd.surface_frictions[2] = 0.05;
-        let lsd = controller.fixed_pre_step(
-            &mut host_lsd, 1, input, 1.0 / 60.0,
-        ).unwrap();
+        let lsd = controller
+            .fixed_pre_step(&mut host_lsd, 1, input, 1.0 / 60.0)
+            .unwrap();
         assert!(lsd.wheels[3].drive_torque > open.wheels[3].drive_torque);
         assert!(lsd.wheels[3].drive_torque > lsd.wheels[2].drive_torque);
         assert!(lsd.wheels[3].tire_fx > open.wheels[3].tire_fx);
@@ -2890,29 +3129,44 @@ mod tests {
     fn lsd_uses_previous_wheel_speed_and_slip_when_biasing_torque() {
         let mut controller = VehicleController::default();
         controller.drivetrain.drive_layout = DriveLayout::Rwd;
-        let sample = controller.fixed_pre_step(
-            &mut MockHost::new(), 1, VehicleInput::default(), 1.0 / 60.0,
-        ).unwrap();
+        let sample = controller
+            .fixed_pre_step(&mut MockHost::new(), 1, VehicleInput::default(), 1.0 / 60.0)
+            .unwrap();
         let mut dynamics = VehicleWheelDynamics::default();
         dynamics.angular_speeds[2] = 80.0;
         dynamics.slip_ratios[2] = 3.0;
         controller.drivetrain.differential = DifferentialMode::LimitedSlip;
         let lsd = controller.drivetrain.distribute_torque(
-            &controller.wheels, &sample.wheels, controller.tire_model, &dynamics, 20.0,
+            &controller.wheels,
+            &sample.wheels,
+            controller.tire_model,
+            &dynamics,
+            20.0,
         );
         assert_eq!(lsd[0], 0.0);
         assert_eq!(lsd[1], 0.0);
-        assert!(lsd[3] > lsd[2], "fast/slipping left wheel must lose torque bias");
+        assert!(
+            lsd[3] > lsd[2],
+            "fast/slipping left wheel must lose torque bias"
+        );
 
         controller.drivetrain.differential = DifferentialMode::Open;
         let open = controller.drivetrain.distribute_torque(
-            &controller.wheels, &sample.wheels, controller.tire_model, &dynamics, 20.0,
+            &controller.wheels,
+            &sample.wheels,
+            controller.tire_model,
+            &dynamics,
+            20.0,
         );
         assert_eq!(open[2], open[3], "open axle cannot bias torque");
 
         controller.drivetrain.differential = DifferentialMode::LimitedSlip;
         let reverse = controller.drivetrain.distribute_torque(
-            &controller.wheels, &sample.wheels, controller.tire_model, &dynamics, -20.0,
+            &controller.wheels,
+            &sample.wheels,
+            controller.tire_model,
+            &dynamics,
+            -20.0,
         );
         assert!(reverse[2] < 0.0 && reverse[3] < 0.0);
         assert!((reverse[2] + lsd[2]).abs() < 1e-5);
@@ -2925,21 +3179,25 @@ mod tests {
         let mut host = MockHost::new();
         host.ground = false;
         let mut dynamics = VehicleWheelDynamics::default();
-        let input = VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 };
+        let input = VehicleInput {
+            throttle: 1.0,
+            brake: 0.0,
+            steer: 0.0,
+        };
         let dt = 1.0 / 60.0;
-        let first = controller.fixed_pre_step_with_dynamics(
-            &mut host, 1, input, dt, &mut dynamics,
-        ).unwrap();
-        let second = controller.fixed_pre_step_with_dynamics(
-            &mut host, 1, input, dt, &mut dynamics,
-        ).unwrap();
+        let first = controller
+            .fixed_pre_step_with_dynamics(&mut host, 1, input, dt, &mut dynamics)
+            .unwrap();
+        let second = controller
+            .fixed_pre_step_with_dynamics(&mut host, 1, input, dt, &mut dynamics)
+            .unwrap();
         for index in 0..WHEEL_COUNT {
             let a = first.wheels[index];
             let b = second.wheels[index];
             assert_eq!(b.angular_velocity, b.angular_speed);
             assert!(b.angular_velocity > a.angular_velocity);
-            let expected = (a.rotation_angle + b.angular_velocity * dt)
-                .rem_euclid(std::f32::consts::TAU);
+            let expected =
+                (a.rotation_angle + b.angular_velocity * dt).rem_euclid(std::f32::consts::TAU);
             assert!((b.rotation_angle - expected).abs() < 1e-5);
             assert_eq!(b.rotation_angle, dynamics.rotation_angles[index]);
             assert!(b.rotation_angle >= 0.0 && b.rotation_angle < std::f32::consts::TAU);
@@ -2949,9 +3207,9 @@ mod tests {
         dynamics.entity = 999;
         dynamics.rotation_angles = [5.0; WHEEL_COUNT];
         host.ground = true;
-        let reset = controller.fixed_pre_step_with_dynamics(
-            &mut host, 1, VehicleInput::default(), dt, &mut dynamics,
-        ).unwrap();
+        let reset = controller
+            .fixed_pre_step_with_dynamics(&mut host, 1, VehicleInput::default(), dt, &mut dynamics)
+            .unwrap();
         assert!(reset.wheels.iter().all(|w| w.rotation_angle.abs() < 1e-5));
     }
 
@@ -2964,29 +3222,35 @@ mod tests {
         host.body.linear_velocity = Vec3::NEG_Z * 5.0;
         let mut dynamics = VehicleWheelDynamics::default();
         let dt = 1.0 / 60.0;
-        let input = VehicleInput { throttle: 0.0, brake: 1.0, steer: 0.0 };
+        let input = VehicleInput {
+            throttle: 0.0,
+            brake: 1.0,
+            steer: 0.0,
+        };
         for _ in 0..50 {
-            let braking = controller.fixed_pre_step_with_dynamics(
-                &mut host, 1, input, dt, &mut dynamics,
-            ).unwrap();
+            let braking = controller
+                .fixed_pre_step_with_dynamics(&mut host, 1, input, dt, &mut dynamics)
+                .unwrap();
             assert!(braking.wheels[0].angular_velocity >= 0.0);
         }
-        let locked = controller.fixed_pre_step_with_dynamics(
-            &mut host, 1, input, dt, &mut dynamics,
-        ).unwrap();
+        let locked = controller
+            .fixed_pre_step_with_dynamics(&mut host, 1, input, dt, &mut dynamics)
+            .unwrap();
         assert_eq!(locked.wheels[0].angular_velocity, 0.0);
         assert!(locked.wheels[0].slip_ratio < -0.5);
         assert!(locked.wheels[0].brake_torque > 0.0);
         assert!(locked.wheels[0].tire_reaction_torque < 0.0);
 
-        let released = controller.fixed_pre_step_with_dynamics(
-            &mut host, 1, VehicleInput::default(), dt, &mut dynamics,
-        ).unwrap();
+        let released = controller
+            .fixed_pre_step_with_dynamics(&mut host, 1, VehicleInput::default(), dt, &mut dynamics)
+            .unwrap();
         assert_eq!(released.wheels[0].brake_torque, 0.0);
         assert!(released.wheels[0].angular_velocity > 0.0);
         assert!(released.wheels[0].rotation_angle != locked.wheels[0].rotation_angle);
-        assert!(released.wheels[0].angular_velocity * controller.wheels[0].radius
-            < released.wheels[0].longitudinal_speed);
+        assert!(
+            released.wheels[0].angular_velocity * controller.wheels[0].radius
+                < released.wheels[0].longitudinal_speed
+        );
     }
 
     #[test]
@@ -2997,30 +3261,43 @@ mod tests {
         let mut host = MockHost::new();
         host.body.linear_velocity = Vec3::NEG_Z * 6.0;
         let dt = 1.0 / 60.0;
-        let input = VehicleInput { throttle: 0.0, brake: 1.0, steer: 0.0 };
-        let braking = controller.fixed_pre_step(
-            &mut host, 1, input, dt,
-        ).unwrap();
-        assert!(braking.wheels[0].service_brake_torque
-            > braking.wheels[2].service_brake_torque * 2.9);
+        let input = VehicleInput {
+            throttle: 0.0,
+            brake: 1.0,
+            steer: 0.0,
+        };
+        let braking = controller.fixed_pre_step(&mut host, 1, input, dt).unwrap();
+        assert!(
+            braking.wheels[0].service_brake_torque > braking.wheels[2].service_brake_torque * 2.9
+        );
         assert!(braking.wheels[0].service_brake_torque > 0.0);
         assert_eq!(braking.wheels[0].handbrake_torque, 0.0);
 
         let input = VehicleInput::default();
         let mut dynamics = VehicleWheelDynamics::default();
-        let rear = controller.fixed_pre_step_with_controls(
-            &mut host, 1, input, 1.0, dt, &mut dynamics,
-        ).unwrap();
+        let rear = controller
+            .fixed_pre_step_with_controls(&mut host, 1, input, 1.0, dt, &mut dynamics)
+            .unwrap();
         assert_eq!(rear.wheels[0].handbrake_torque, 0.0);
         assert_eq!(rear.wheels[1].handbrake_torque, 0.0);
         assert!(rear.wheels[2].handbrake_torque > 0.0);
-        assert_eq!(rear.wheels[2].handbrake_torque, rear.wheels[3].handbrake_torque);
+        assert_eq!(
+            rear.wheels[2].handbrake_torque,
+            rear.wheels[3].handbrake_torque
+        );
         assert_eq!(rear.wheels[0].service_brake_torque, 0.0);
 
         controller.brakes.handbrake_axle = HandbrakeAxle::Front;
-        let front = controller.fixed_pre_step_with_controls(
-            &mut host, 1, input, 1.0, dt, &mut VehicleWheelDynamics::default(),
-        ).unwrap();
+        let front = controller
+            .fixed_pre_step_with_controls(
+                &mut host,
+                1,
+                input,
+                1.0,
+                dt,
+                &mut VehicleWheelDynamics::default(),
+            )
+            .unwrap();
         assert!(front.wheels[0].handbrake_torque > 0.0);
         assert_eq!(front.wheels[2].handbrake_torque, 0.0);
     }
@@ -3035,19 +3312,27 @@ mod tests {
             let mut host = MockHost::new();
             host.body.linear_velocity = Vec3::NEG_Z * speed;
             let mut dynamics = VehicleWheelDynamics::default();
-            let input = VehicleInput { throttle: 0.0, brake: 1.0, steer: 0.0 };
-            let first = controller.fixed_pre_step_with_dynamics(
-                &mut host, 1, input, dt, &mut dynamics,
-            ).unwrap();
+            let input = VehicleInput {
+                throttle: 0.0,
+                brake: 1.0,
+                steer: 0.0,
+            };
+            let first = controller
+                .fixed_pre_step_with_dynamics(&mut host, 1, input, dt, &mut dynamics)
+                .unwrap();
             let wheel = first.wheels[0];
-            assert_eq!(wheel.angular_velocity, 0.0,
-                "service brakes must lock even at the opposite direction: {speed}");
+            assert_eq!(
+                wheel.angular_velocity, 0.0,
+                "service brakes must lock even at the opposite direction: {speed}"
+            );
             assert!(wheel.brake_torque > 0.0);
-            let second = controller.fixed_pre_step_with_dynamics(
-                &mut host, 1, input, dt, &mut dynamics,
-            ).unwrap();
-            assert_eq!(second.wheels[0].angular_velocity, 0.0,
-                "brake torque must never reverse wheel spin");
+            let second = controller
+                .fixed_pre_step_with_dynamics(&mut host, 1, input, dt, &mut dynamics)
+                .unwrap();
+            assert_eq!(
+                second.wheels[0].angular_velocity, 0.0,
+                "brake torque must never reverse wheel spin"
+            );
         }
     }
 
@@ -3065,9 +3350,9 @@ mod tests {
             ..VehicleWheelDynamics::default()
         };
         let input = VehicleInput::default();
-        let held = controller.fixed_pre_step_with_controls(
-            &mut host, 1, input, 1.0, dt, &mut dynamics,
-        ).unwrap();
+        let held = controller
+            .fixed_pre_step_with_controls(&mut host, 1, input, 1.0, dt, &mut dynamics)
+            .unwrap();
         assert_eq!(held.gear, TransmissionGear::Neutral);
         assert!(held.wheels[2].handbrake_torque > 0.0);
         assert_eq!(held.wheels[2].service_brake_torque, 0.0);
@@ -3090,21 +3375,42 @@ mod tests {
             host.body.angular_velocity = Vec3::Y * 0.8;
         }
         let dt = 1.0 / 60.0;
-        let input = VehicleInput { throttle: 0.0, brake: 0.0, steer: 0.6 };
-        let normal = controller.fixed_pre_step_with_controls(
-            &mut host_a, 1, input, 0.0, dt, &mut VehicleWheelDynamics::default(),
-        ).unwrap();
-        let handbrake = controller.fixed_pre_step_with_controls(
-            &mut host_b, 1, input, 1.0, dt, &mut VehicleWheelDynamics::default(),
-        ).unwrap();
+        let input = VehicleInput {
+            throttle: 0.0,
+            brake: 0.0,
+            steer: 0.6,
+        };
+        let normal = controller
+            .fixed_pre_step_with_controls(
+                &mut host_a,
+                1,
+                input,
+                0.0,
+                dt,
+                &mut VehicleWheelDynamics::default(),
+            )
+            .unwrap();
+        let handbrake = controller
+            .fixed_pre_step_with_controls(
+                &mut host_b,
+                1,
+                input,
+                1.0,
+                dt,
+                &mut VehicleWheelDynamics::default(),
+            )
+            .unwrap();
         assert!(normal.esc_brake_total > 0.0);
-        assert_eq!(handbrake.esc_brake_total, 0.0,
-            "ESC must not cancel an intentional handbrake turn");
+        assert_eq!(
+            handbrake.esc_brake_total, 0.0,
+            "ESC must not cancel an intentional handbrake turn"
+        );
         assert_eq!(handbrake.wheels[0].handbrake_torque, 0.0);
         assert!(handbrake.wheels[2].handbrake_torque > 0.0);
-        assert!(handbrake.wheels[2].tire_fy.abs()
-            < normal.wheels[2].tire_fy.abs(),
-            "handbrake rear longitudinal slip must consume combined tire grip");
+        assert!(
+            handbrake.wheels[2].tire_fy.abs() < normal.wheels[2].tire_fy.abs(),
+            "handbrake rear longitudinal slip must consume combined tire grip"
+        );
         assert_eq!(host_a.forbidden_centre_writes, 0);
         assert_eq!(host_b.forbidden_centre_writes, 0);
     }
@@ -3117,10 +3423,15 @@ mod tests {
         let mut host = MockHost::new();
         host.body.linear_velocity = Vec3::NEG_Z * 5.0;
         let dt = 1.0 / 60.0;
-        let drive = controller.fixed_pre_step_with_dynamics(
-            &mut host, 1, VehicleInput::default(), dt,
-            &mut VehicleWheelDynamics::default(),
-        ).unwrap();
+        let drive = controller
+            .fixed_pre_step_with_dynamics(
+                &mut host,
+                1,
+                VehicleInput::default(),
+                dt,
+                &mut VehicleWheelDynamics::default(),
+            )
+            .unwrap();
         assert_eq!(drive.wheels[0].engine_brake_torque, 0.0);
         assert!(drive.wheels[2].engine_brake_torque > 0.0);
 
@@ -3128,9 +3439,15 @@ mod tests {
             selector: GearSelector::Neutral,
             ..VehicleWheelDynamics::default()
         };
-        let neutral = controller.fixed_pre_step_with_dynamics(
-            &mut host, 1, VehicleInput::default(), dt, &mut neutral_state,
-        ).unwrap();
+        let neutral = controller
+            .fixed_pre_step_with_dynamics(
+                &mut host,
+                1,
+                VehicleInput::default(),
+                dt,
+                &mut neutral_state,
+            )
+            .unwrap();
         assert_eq!(neutral.gear, TransmissionGear::Neutral);
         assert!(neutral.wheels.iter().all(|w| w.engine_brake_torque == 0.0));
     }
@@ -3145,24 +3462,28 @@ mod tests {
         abs_host.body.linear_velocity = Vec3::NEG_Z * 8.0;
         let mut locked_state = VehicleWheelDynamics::default();
         let mut abs_state = VehicleWheelDynamics::default();
-        let input = VehicleInput { throttle: 0.0, brake: 1.0, steer: 0.0 };
+        let input = VehicleInput {
+            throttle: 0.0,
+            brake: 1.0,
+            steer: 0.0,
+        };
         let dt = 1.0 / 60.0;
-        let mut locked = controller.fixed_pre_step_with_dynamics(
-            &mut locked_host, 1, input, dt, &mut locked_state,
-        ).unwrap();
+        let mut locked = controller
+            .fixed_pre_step_with_dynamics(&mut locked_host, 1, input, dt, &mut locked_state)
+            .unwrap();
         controller.assist.abs_enabled = true;
-        let mut controlled = controller.fixed_pre_step_with_dynamics(
-            &mut abs_host, 1, input, dt, &mut abs_state,
-        ).unwrap();
+        let mut controlled = controller
+            .fixed_pre_step_with_dynamics(&mut abs_host, 1, input, dt, &mut abs_state)
+            .unwrap();
         for _ in 0..32 {
             controller.assist.abs_enabled = false;
-            locked = controller.fixed_pre_step_with_dynamics(
-                &mut locked_host, 1, input, dt, &mut locked_state,
-            ).unwrap();
+            locked = controller
+                .fixed_pre_step_with_dynamics(&mut locked_host, 1, input, dt, &mut locked_state)
+                .unwrap();
             controller.assist.abs_enabled = true;
-            controlled = controller.fixed_pre_step_with_dynamics(
-                &mut abs_host, 1, input, dt, &mut abs_state,
-            ).unwrap();
+            controlled = controller
+                .fixed_pre_step_with_dynamics(&mut abs_host, 1, input, dt, &mut abs_state)
+                .unwrap();
         }
         assert_eq!(locked.wheels[0].angular_velocity, 0.0);
         assert!(controlled.wheels[0].angular_velocity > 0.0);
@@ -3185,24 +3506,28 @@ mod tests {
         tcs_host.surface_frictions = [0.04; WHEEL_COUNT];
         let mut raw_dynamics = VehicleWheelDynamics::default();
         let mut tcs_dynamics = VehicleWheelDynamics::default();
-        let input = VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 };
+        let input = VehicleInput {
+            throttle: 1.0,
+            brake: 0.0,
+            steer: 0.0,
+        };
         let dt = 1.0 / 60.0;
-        let mut raw = controller.fixed_pre_step_with_dynamics(
-            &mut raw_host, 1, input, dt, &mut raw_dynamics,
-        ).unwrap();
+        let mut raw = controller
+            .fixed_pre_step_with_dynamics(&mut raw_host, 1, input, dt, &mut raw_dynamics)
+            .unwrap();
         controller.assist.tcs_enabled = true;
-        let mut controlled = controller.fixed_pre_step_with_dynamics(
-            &mut tcs_host, 1, input, dt, &mut tcs_dynamics,
-        ).unwrap();
+        let mut controlled = controller
+            .fixed_pre_step_with_dynamics(&mut tcs_host, 1, input, dt, &mut tcs_dynamics)
+            .unwrap();
         for _ in 0..70 {
             controller.assist.tcs_enabled = false;
-            raw = controller.fixed_pre_step_with_dynamics(
-                &mut raw_host, 1, input, dt, &mut raw_dynamics,
-            ).unwrap();
+            raw = controller
+                .fixed_pre_step_with_dynamics(&mut raw_host, 1, input, dt, &mut raw_dynamics)
+                .unwrap();
             controller.assist.tcs_enabled = true;
-            controlled = controller.fixed_pre_step_with_dynamics(
-                &mut tcs_host, 1, input, dt, &mut tcs_dynamics,
-            ).unwrap();
+            controlled = controller
+                .fixed_pre_step_with_dynamics(&mut tcs_host, 1, input, dt, &mut tcs_dynamics)
+                .unwrap();
         }
         assert!(controlled.wheels[0].tcs_cut > 0.10);
         assert!(controlled.wheels[0].drive_torque < raw.wheels[0].drive_torque);
@@ -3222,31 +3547,45 @@ mod tests {
         let mut host = MockHost::new();
         host.body.linear_velocity = Vec3::NEG_Z * 8.0;
         host.body.angular_velocity = Vec3::Y * -1.5;
-        let oversteer = controller.fixed_pre_step(
-            &mut host, 1, VehicleInput::default(), 1.0 / 60.0,
-        ).unwrap();
+        let oversteer = controller
+            .fixed_pre_step(&mut host, 1, VehicleInput::default(), 1.0 / 60.0)
+            .unwrap();
         assert!(oversteer.wheels[0].esc_brake_torque > 0.0);
         assert_eq!(oversteer.wheels[1].esc_brake_torque, 0.0);
         assert_eq!(oversteer.wheels[2].esc_brake_torque, 0.0);
         assert_eq!(oversteer.wheels[3].esc_brake_torque, 0.0);
 
         host.body.angular_velocity = Vec3::ZERO;
-        let understeer = controller.fixed_pre_step(
-            &mut host, 1,
-            VehicleInput { throttle: 0.0, brake: 0.0, steer: 1.0 },
-            1.0 / 60.0,
-        ).unwrap();
+        let understeer = controller
+            .fixed_pre_step(
+                &mut host,
+                1,
+                VehicleInput {
+                    throttle: 0.0,
+                    brake: 0.0,
+                    steer: 1.0,
+                },
+                1.0 / 60.0,
+            )
+            .unwrap();
         assert!(understeer.wheels[3].esc_brake_torque > 0.0);
         assert_eq!(understeer.wheels[0].esc_brake_torque, 0.0);
         assert!(understeer.esc_brake_total > 0.0);
         assert_eq!(host.forbidden_centre_writes, 0);
 
         controller.assist.esc_enabled = false;
-        let disabled = controller.fixed_pre_step(
-            &mut host, 1,
-            VehicleInput { throttle: 0.0, brake: 0.0, steer: 1.0 },
-            1.0 / 60.0,
-        ).unwrap();
+        let disabled = controller
+            .fixed_pre_step(
+                &mut host,
+                1,
+                VehicleInput {
+                    throttle: 0.0,
+                    brake: 0.0,
+                    steer: 1.0,
+                },
+                1.0 / 60.0,
+            )
+            .unwrap();
         assert_eq!(disabled.esc_brake_total, 0.0);
         assert!(disabled.wheels.iter().all(|w| w.esc_brake_torque == 0.0));
     }
@@ -3265,13 +3604,17 @@ mod tests {
         let mut other = controller;
         other.assist.traction_control = 0.0;
         other.assist.stability_assist = 0.0;
-        let input = VehicleInput { throttle: 0.6, brake: 0.2, steer: 0.6 };
-        let a = controller.fixed_pre_step(
-            &mut host_a, 1, input, 1.0 / 60.0,
-        ).unwrap();
-        let b = other.fixed_pre_step(
-            &mut host_b, 1, input, 1.0 / 60.0,
-        ).unwrap();
+        let input = VehicleInput {
+            throttle: 0.6,
+            brake: 0.2,
+            steer: 0.6,
+        };
+        let a = controller
+            .fixed_pre_step(&mut host_a, 1, input, 1.0 / 60.0)
+            .unwrap();
+        let b = other
+            .fixed_pre_step(&mut host_b, 1, input, 1.0 / 60.0)
+            .unwrap();
         for i in 0..WHEEL_COUNT {
             assert_eq!(a.wheels[i].drive_torque, b.wheels[i].drive_torque);
             assert_eq!(a.wheels[i].tire_fx, b.wheels[i].tire_fx);
@@ -3302,8 +3645,10 @@ mod tests {
         let at_5 = tire.rolling_force(5.0, 100.0);
         let at_10 = tire.rolling_force(10.0, 100.0);
         assert!(at_5 < 0.0 && at_10 < at_5);
-        assert!(at_10.abs() / at_5.abs() < 1.1,
-            "Crr is force per normal load, not a velocity damper");
+        assert!(
+            at_10.abs() / at_5.abs() < 1.1,
+            "Crr is force per normal load, not a velocity damper"
+        );
         assert!((tire.rolling_force(10.0, 200.0) / at_10 - 2.0).abs() < 1e-5);
         assert!((tire.rolling_force(-5.0, 100.0) + at_5).abs() < 1e-5);
     }
@@ -3315,17 +3660,19 @@ mod tests {
         let mut host = MockHost::new();
         host.ground = false;
         host.body.linear_velocity = Vec3::NEG_Z * 12.0;
-        let result = controller.fixed_pre_step(
-            &mut host, 1, VehicleInput::default(), 1.0 / 60.0,
-        ).unwrap();
+        let result = controller
+            .fixed_pre_step(&mut host, 1, VehicleInput::default(), 1.0 / 60.0)
+            .unwrap();
         assert_eq!(result.grounded_wheels, 0);
         assert_eq!(result.applied_wheels, 0);
         assert!(result.aerodynamic_applied);
-        assert_eq!(host.contact_forces.len(), 1,
-            "aero force must not be hidden in suspension contact");
+        assert_eq!(
+            host.contact_forces.len(),
+            1,
+            "aero force must not be hidden in suspension contact"
+        );
         let (force, point) = host.contact_forces[0];
-        let expected = host.body.position
-            + Vec3::X * 0.45 + Vec3::Y * 0.25 + Vec3::Z * 0.3;
+        let expected = host.body.position + Vec3::X * 0.45 + Vec3::Y * 0.25 + Vec3::Z * 0.3;
         assert!((point - expected).length() < 1e-5);
         assert!((force - (result.aerodynamic_drag + result.aerodynamic_downforce)).length() < 1e-5);
         assert_eq!(result.total_force, force);
@@ -3352,14 +3699,15 @@ mod tests {
         let mut hi = 60.0_f32;
         for _ in 0..40 {
             let mid = 0.5 * (hi + lo);
-            if net(mid) > 0.0 { lo = mid; } else { hi = mid; }
+            if net(mid) > 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
         }
         let terminal = (lo + hi) * 0.5;
-        let predicted = (
-            2.0 * power / (
-                aero.air_density * aero.drag_coefficient * aero.frontal_area
-            )
-        ).cbrt();
+        let predicted =
+            (2.0 * power / (aero.air_density * aero.drag_coefficient * aero.frontal_area)).cbrt();
         assert!((terminal - predicted).abs() < 1e-3);
     }
 
@@ -3382,7 +3730,10 @@ mod tests {
         let limited = suspension.anti_roll_delta([0, 1], &wheels, 5000.0);
         assert_eq!(limited, [60.0, -60.0]);
         wheels[1].load_bearing = false;
-        assert_eq!(suspension.anti_roll_delta([0, 1], &wheels, 5000.0), [0.0; 2]);
+        assert_eq!(
+            suspension.anti_roll_delta([0, 1], &wheels, 5000.0),
+            [0.0; 2]
+        );
     }
 
     #[test]
@@ -3393,19 +3744,123 @@ mod tests {
         let mut host = MockHost::new();
         let mut dynamics = VehicleWheelDynamics::default();
         for _ in 0..10 {
-            controller.fixed_pre_step_with_dynamics(
-                &mut host, 1, VehicleInput::default(), 1.0 / 60.0, &mut dynamics,
-            ).unwrap();
+            controller
+                .fixed_pre_step_with_dynamics(
+                    &mut host,
+                    1,
+                    VehicleInput::default(),
+                    1.0 / 60.0,
+                    &mut dynamics,
+                )
+                .unwrap();
         }
         assert_eq!(host.mass_updates.len(), 1);
-        assert_eq!(host.mass_updates[0].1, controller.chassis_mass.center_of_mass_offset);
-        assert_eq!(host.mass_updates[0].2, controller.chassis_mass.inertia_scale);
+        assert_eq!(
+            host.mass_updates[0].1,
+            controller.chassis_mass.center_of_mass_offset
+        );
+        assert_eq!(
+            host.mass_updates[0].2,
+            controller.chassis_mass.inertia_scale
+        );
         controller.chassis_mass.inertia_scale = Vec3::splat(1.2);
-        controller.fixed_pre_step_with_dynamics(
-            &mut host, 1, VehicleInput::default(), 1.0 / 60.0, &mut dynamics,
-        ).unwrap();
+        controller
+            .fixed_pre_step_with_dynamics(
+                &mut host,
+                1,
+                VehicleInput::default(),
+                1.0 / 60.0,
+                &mut dynamics,
+            )
+            .unwrap();
         assert_eq!(host.mass_updates.len(), 2);
         assert_eq!(host.forbidden_centre_writes, 0);
+    }
+
+    #[test]
+    fn anisotropic_ellipse_respects_both_tire_axes() {
+        let (fx, fy) = tire_friction_ellipse(90.0, 90.0, 100.0, 50.0);
+        let squared = (fx / 100.0).powi(2) + (fy / 50.0).powi(2);
+        assert!((squared - 1.0).abs() < 1e-5);
+        assert_eq!(tire_friction_ellipse(30.0, 25.0, 0.0, 50.0).0, 0.0);
+        assert_eq!(tire_friction_ellipse(30.0, 25.0, 50.0, 0.0).1, 0.0);
+    }
+
+    #[test]
+    fn same_vehicle_has_less_contact_grip_on_ice_than_asphalt() {
+        let mut asphalt = MockHost::new();
+        asphalt.body.linear_velocity = Vec3::new(2.0, 0.0, -12.0);
+        asphalt.surface_vehicle_grips = [(Some(1.0), Some(1.0)); WHEEL_COUNT];
+        let mut ice = MockHost::new();
+        ice.body.linear_velocity = asphalt.body.linear_velocity;
+        ice.surface_vehicle_grips = [(Some(0.09), Some(0.075)); WHEEL_COUNT];
+        let input = VehicleInput {
+            throttle: 0.5,
+            brake: 0.0,
+            steer: 0.6,
+        };
+        let controller = VehicleController::default();
+        let road = controller
+            .fixed_pre_step(&mut asphalt, 1, input, 1.0 / 60.0)
+            .unwrap();
+        let frozen = controller
+            .fixed_pre_step(&mut ice, 1, input, 1.0 / 60.0)
+            .unwrap();
+        assert_eq!(road.grounded_wheels, 4);
+        assert_eq!(frozen.grounded_wheels, 4);
+        assert!(road.wheels[0].friction_limit > frozen.wheels[0].friction_limit * 8.0);
+        assert!(
+            road.wheels[0].lateral_friction_limit > frozen.wheels[0].lateral_friction_limit * 8.0
+        );
+        assert!(road.wheels[0].tire_fy.abs() > frozen.wheels[0].tire_fy.abs() * 4.0);
+    }
+
+    #[test]
+    fn manual_gear_request_bypasses_automatic_upshift_rules() {
+        let drive = Drivetrain::default();
+        let wheels = [WheelConfig::default(); WHEEL_COUNT];
+        let mut state = VehicleWheelDynamics {
+            gear: TransmissionGear::Forward1,
+            requested_gear: TransmissionGear::Forward3,
+            selector: GearSelector::Manual,
+            ..Default::default()
+        };
+        let _ = drive.step(
+            &wheels,
+            &mut state,
+            VehicleInput {
+                throttle: 0.5,
+                ..Default::default()
+            },
+            0.0,
+            1.0 / 60.0,
+        );
+        assert_eq!(state.gear, TransmissionGear::Forward3);
+        assert!(state.shift_remaining > 0.0);
+    }
+
+    #[test]
+    fn unsafe_manual_reverse_is_blocked_until_near_stop() {
+        let drive = Drivetrain::default();
+        let wheels = [WheelConfig::default(); WHEEL_COUNT];
+        let mut state = VehicleWheelDynamics {
+            gear: TransmissionGear::Forward1,
+            requested_gear: TransmissionGear::Reverse,
+            selector: GearSelector::Manual,
+            ..Default::default()
+        };
+        let result = drive.step(
+            &wheels,
+            &mut state,
+            VehicleInput {
+                throttle: 0.8,
+                ..Default::default()
+            },
+            15.0,
+            1.0 / 60.0,
+        );
+        assert_eq!(state.gear, TransmissionGear::Forward1);
+        assert_eq!(result.wheel_torque, 0.0);
     }
 
     #[test]
