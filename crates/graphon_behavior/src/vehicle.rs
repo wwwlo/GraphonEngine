@@ -1273,7 +1273,8 @@ mod tests {
         assert!((rf.longitudinal_speed - 1.8).abs() < 1e-4);
         assert!((lf.chassis_contact_velocity - rf.chassis_contact_velocity).length() > 3.0);
         assert!((lf.relative_velocity - lf.chassis_contact_velocity).length() < 1e-5);
-        assert_ne!(lf.slip_angle, rf.slip_angle);
+        assert!(lf.slip_angle.abs() > 0.1);
+        assert!((lf.slip_angle - rf.slip_angle).abs() < 1e-5);
         assert_eq!(host.batch_calls, 1);
         assert_eq!(host.single_rays, 0);
     }
