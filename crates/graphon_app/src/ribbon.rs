@@ -202,6 +202,10 @@ pub enum RibbonPopup {
     Navigation,
     /// Окружение: вода, scatter, локальные объёмы и reflection probe.
     Environment,
+    /// VFX: частицы, декали и локальные атмосферные эффекты.
+    Vfx,
+    /// Cinematics: камера, target и Sequence editor.
+    Cinematic,
     /// Звук: процедурные буферы.
     Sound,
     /// Префабы из assets/prefabs.
@@ -808,6 +812,38 @@ fn tab_create(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession)
         );
         if r.clicked() {
             toggle_popup(session, RibbonPopup::Environment, r.rect);
+        }
+
+        let r = rib_item(
+            ui,
+            editable,
+            session.ribbon.popup == Some(RibbonPopup::Vfx),
+            RibIcon::Particles,
+            "VFX▾",
+            &tip_for(
+                editable,
+                "Частицы, декали и локальные атмосферные эффекты…",
+                BLOCK_PLAY,
+            ),
+        );
+        if r.clicked() {
+            toggle_popup(session, RibbonPopup::Vfx, r.rect);
+        }
+
+        let r = rib_item(
+            ui,
+            editable,
+            session.ribbon.popup == Some(RibbonPopup::Cinematic),
+            RibIcon::Camera,
+            "кино▾",
+            &tip_for(
+                editable,
+                "Cinematic Camera, Camera Target и Sequence editor…",
+                BLOCK_PLAY,
+            ),
+        );
+        if r.clicked() {
+            toggle_popup(session, RibbonPopup::Cinematic, r.rect);
         }
     });
 
@@ -1877,6 +1913,57 @@ pub fn ribbon_popup_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
                         }
                         if ui.button("Reflection Probe").clicked() {
                             session.add_reflection_probe(world, at);
+                            chosen = true;
+                        }
+                        if ui
+                            .button("Light Probe Volume")
+                            .on_hover_text(
+                                "Adaptive Probe Volume по габаритам текущей статики",
+                            )
+                            .clicked()
+                        {
+                            session.add_probe_volume(world);
+                            chosen = true;
+                        }
+                    }
+                    RibbonPopup::Vfx => {
+                        ui.label(egui::RichText::new("VFX").weak());
+                        ui.separator();
+                        if ui.button("Particle System").clicked() {
+                            session.spawn_particles_at(world, at, viewport);
+                            chosen = true;
+                        }
+                        if ui.button("Decal").clicked() {
+                            session.add_decal(world, at);
+                            chosen = true;
+                        }
+                        if ui.button("Fog Volume").clicked() {
+                            session.add_fog_volume(world, at);
+                            chosen = true;
+                        }
+                        if ui.button("Post Volume").clicked() {
+                            session.add_post_volume(world, at);
+                            chosen = true;
+                        }
+                    }
+                    RibbonPopup::Cinematic => {
+                        ui.label(egui::RichText::new("Cinematics").weak());
+                        ui.separator();
+                        if ui.button("Cinematic Camera").clicked() {
+                            session.add_cinematic_camera(world, at);
+                            chosen = true;
+                        }
+                        if ui
+                            .button("Camera Target")
+                            .on_hover_text("Маркер для look-at в camera track")
+                            .clicked()
+                        {
+                            session.add_camera_target(world, at);
+                            chosen = true;
+                        }
+                        ui.separator();
+                        if ui.button("Открыть Sequence Editor").clicked() {
+                            session.sequence_open = true;
                             chosen = true;
                         }
                     }
