@@ -1,43 +1,81 @@
 version: 1
+# Iterations A+B: open in UI Editor, enable Preview, then toggle variants
+# or disabled/selected flags in Inspector to compare runtime states.
 elements:
   - name: style_demo_card
     transform:
       anchor_min: [0.5, 0.5]
       anchor_max: [0.5, 0.5]
-      offsets: [-240, -150, 240, 150]
+      offsets: [-280, -200, 280, 200]
     components:
       - style:
           classes: [glass-card]
+          variants: { glass_panel: frosted }
+          size_variants: { glass_panel: medium }
       - glass_panel: {}
   - name: title
     parent: style_demo_card
     transform:
       anchor_min: [0, 0]
       anchor_max: [0, 0]
-      offsets: [30, 30, 420, 72]
+      offsets: [30, 30, 520, 80]
     components:
-      - text: { value: "Style Core Demo", size: 28 }
+      - text: { value: "Component Variants", size: 28 }
   - name: primary_button
     parent: style_demo_card
     transform:
       anchor_min: [0, 0]
       anchor_max: [0, 0]
-      offsets: [30, 105, 220, 153]
+      offsets: [30, 100, 260, 154]
     components:
       - style:
           classes: [rounded, emphasized]
           variants: { button: primary }
+          size_variants: { button: large }
       - button: { text: "Play" }
   - name: secondary_button
     parent: style_demo_card
     transform:
       anchor_min: [0, 0]
       anchor_max: [0, 0]
-      offsets: [242, 105, 432, 153]
+      offsets: [290, 100, 520, 154]
     components:
       - style:
-          classes: [rounded]
           variants: { button: secondary }
-          overrides:
-            button.text_color: [1, 1, 1, 1]
+          size_variants: { button: medium }
+          selected: true
       - button: { text: "Options" }
+  - name: danger_button
+    parent: style_demo_card
+    transform:
+      anchor_min: [0, 0]
+      anchor_max: [0, 0]
+      offsets: [30, 181, 260, 232]
+    components:
+      - style:
+          variants: { button: danger }
+          size_variants: { button: medium }
+      - button: { text: "Delete" }
+  - name: disabled_button
+    parent: style_demo_card
+    transform:
+      anchor_min: [0, 0]
+      anchor_max: [0, 0]
+      offsets: [290, 181, 520, 232]
+    components:
+      - style:
+          variants: { button: primary }
+          size_variants: { button: medium }
+          disabled: true
+      - button: { text: "Unavailable" }
+  - name: checkbox
+    parent: style_demo_card
+    transform:
+      anchor_min: [0, 0]
+      anchor_max: [0, 0]
+      offsets: [30, 268, 520, 312]
+    components:
+      - style:
+          variants: { checkbox: standard }
+          size_variants: { checkbox: large }
+      - checkbox: { text: "Enable advanced settings", checked: true }
