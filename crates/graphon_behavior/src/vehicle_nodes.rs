@@ -25,6 +25,8 @@ const VEHICLE_IN: &[BgPort] = &[
     data_in("тормоз", BgValue::F32(0.0)),
     data_in("руль", BgValue::F32(0.0)),
     data_in("кузов (0 = себя)", BgValue::Entity(0)),
+    // Disable driver commands while preserving suspension at every FixedPre.
+    data_in("управление разрешено", BgValue::Bool(true)),
 ];
 
 const VEHICLE_OUT: &[BgPort] = &[
@@ -402,10 +404,17 @@ impl BgNodeDef for VehicleControllerStep {
 
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let target = own_or(cx.self_id, cx.eval_in_entity(4));
-        let input = VehicleInput {
-            throttle: cx.eval_in_f32(1),
-            brake: cx.eval_in_f32(2),
-            steer: cx.eval_in_f32(3),
+        let throttle = cx.eval_in_f32(1);
+        let brake = cx.eval_in_f32(2);
+        let steer = cx.eval_in_f32(3);
+        let input = if cx.eval_in_bool(5) {
+            VehicleInput {
+                throttle,
+                brake,
+                steer,
+            }
+        } else {
+            VehicleInput::default()
         };
         let controller = controller_from_node(node);
         let result = controller.fixed_pre_step(cx.host, target, input, cx.frame.dt);
