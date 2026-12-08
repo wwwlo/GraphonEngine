@@ -1,10 +1,10 @@
 //! Reusable, versioned vehicle asset. A .gevc file owns physical tuning;
 //! .geb owns only controls, execution schedule and the asset reference.
 use crate::model::{BgNode, BgParamValue};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct VehicleConfig {
     pub version: u32,
@@ -21,6 +21,11 @@ pub struct VehicleConfig {
 }
 
 impl VehicleConfig {
+    /// Round-trip preserving all typed settings and the schema version.
+    pub fn to_yaml(&self) -> Result<String, String> {
+        serde_yaml_ng::to_string(self).map_err(|error| error.to_string())
+    }
+
     pub fn parse(source: &str) -> Result<Self, String> {
         let config: Self = serde_yaml_ng::from_str(source).map_err(|e| e.to_string())?;
         if config.version != 1 {
