@@ -454,7 +454,7 @@ impl VertexDisplacement {
         for (i, inst) in snapshot
             .instances
             .iter()
-            .take(crate::snapshot::MAX_INSTANCES)
+            
             .enumerate()
         {
             if !inst.material.base_pass {
@@ -567,7 +567,7 @@ impl RaySceneCache {
     /// A table indexed by the original raster instance index. Offsets are
     /// relative to the triangle arena header, not to the storage buffer.
     pub(crate) fn shared_vertex_map(&self, snapshot: &RenderSnapshot) -> Vec<[f32; 4]> {
-        let count = snapshot.instances.len().min(crate::snapshot::MAX_INSTANCES);
+        let count = snapshot.instances.len();
         let mut map = vec![[0.0; 4]; count + 1];
         let mut valid = 0u32;
         for (&i, active) in &self.displacement.active {

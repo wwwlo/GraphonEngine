@@ -1270,6 +1270,7 @@ impl FrameResources {
             sg_material_params_blocks: 1,
             sg_material_params_block_bytes: 16,
             instances_buffer,
+            instance_capacity: INITIAL_INSTANCE_CAPACITY as u64,
             cull_buffer,
             tess_params_buffer,
             tess_params_capacity: INITIAL_MESH_CAPACITY,
@@ -2550,7 +2551,7 @@ impl FrameResources {
         // Инстансы (фаза 5): один storage-буфер записей по 256 байт.
         let instances_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("instances storage"),
-            size: INSTANCE_RECORD_SIZE * MAX_INSTANCES as u64,
+            size: INSTANCE_RECORD_SIZE * INITIAL_INSTANCE_CAPACITY as u64,
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -2570,7 +2571,7 @@ impl FrameResources {
         // Раскладка зависит от числа мешей — растёт через ensure_cull_capacity.
         let cull_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("cull buffer"),
-            size: cull_buffer_size(INITIAL_MESH_CAPACITY),
+            size: cull_buffer_size(INITIAL_MESH_CAPACITY, INITIAL_INSTANCE_CAPACITY as u64),
             usage: BufferUsages::STORAGE
                 | BufferUsages::INDIRECT
                 | BufferUsages::COPY_DST
@@ -2592,7 +2593,7 @@ impl FrameResources {
         // and the GPU-selected LOD. Keep this stride in sync with cull.wgsl.
         let occl_counters = device.create_buffer(&BufferDescriptor {
             label: Some("occlusion counters"),
-            size: OCCLUSION_HISTORY_SIZE,
+            size: occlusion_history_size(INITIAL_INSTANCE_CAPACITY as u64),
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -2606,7 +2607,7 @@ impl FrameResources {
         // 1 = окклюзирован). Персистентны; CPU забирает readback'ом.
         let occl_flags = device.create_buffer(&BufferDescriptor {
             label: Some("occlusion flags"),
-            size: MAX_INSTANCES as u64 * 4,
+            size: INITIAL_INSTANCE_CAPACITY as u64 * 4,
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });

@@ -89,7 +89,6 @@ pub struct Renderer {
     pub(crate) resources: FrameResources,
     pub(crate) frame_index: u64,
     directional_sh_requested: bool,
-    pub(crate) warned_instances: bool,
     /// Активные грани точечных теней кадра (38d): selection × 6 граней.
     pub(crate) shadow_point_faces: usize,
     /// Число каскадов CSM кадра (настройка 1..=4; 0 — солнца нет). Ставится
@@ -393,7 +392,6 @@ impl Renderer {
             frame_index: 0,
             directional_sh_requested: std::env::var("GRAPHON_GI_DIRECTIONAL_SH").as_deref()
                 == Ok("1"),
-            warned_instances: false,
             lod_state: std::collections::HashMap::new(),
             prev_models: std::collections::HashMap::new(),
             prev_decal_models: std::collections::HashMap::new(),
@@ -716,7 +714,7 @@ impl Renderer {
     /// submitting a frame. Runtime culling never depends on this readback.
     pub fn occlusion_phase_readback(&self, device: &Device, queue: &Queue) -> Option<Vec<u32>> {
         let words = resources::CULL_PHASE_HEADER_WORDS
-            + resources::CULL_PHASE_ARRAYS * MAX_INSTANCES as u64;
+            + resources::CULL_PHASE_ARRAYS * self.resources.instance_capacity;
         let size = words * 4;
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("occlusion phase diagnostic"),
@@ -727,7 +725,7 @@ impl Renderer {
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(
             self.resources.cull_buffer(),
-            resources::cull_phase_words_base(self.resources.frame_mesh_count) * 4,
+            resources::cull_phase_words_base(self.resources.frame_mesh_count, self.resources.instance_capacity) * 4,
             &staging,
             0,
             size,
@@ -845,7 +843,7 @@ impl Renderer {
         if self.occl_flags_inflight.is_none() {
             let staging = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("occlusion flags readback"),
-                size: MAX_INSTANCES as u64 * 4,
+                size: self.resources.instance_capacity * 4,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
@@ -855,7 +853,7 @@ impl Renderer {
                 0,
                 &staging,
                 0,
-                MAX_INSTANCES as u64 * 4,
+                self.resources.instance_capacity * 4,
             );
             queue.submit([encoder.finish()]);
             let done = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
@@ -1732,13 +1730,6 @@ impl Renderer {
             // init зануляет depth_pyramid (BufferCopy) — прежняя пирамида
             // невалидна до пересборки стадией depth_pyramid в этом кадре.
             self.pyramid_valid = false;
-        }
-        if snapshot.instances.len() > MAX_INSTANCES && !self.warned_instances {
-            log::warn!(
-                "инстансов {} > пула {MAX_INSTANCES}, лишние обрезаны",
-                snapshot.instances.len()
-            );
-            self.warned_instances = true;
         }
 
         // Смена источника вида (35c) или мира целиком (загрузка/новая сцена —

@@ -190,7 +190,6 @@ impl World {
     /// GI-прокси на тысячах инстансов.
     pub fn populate_rocks(&mut self, count: usize) {
         let base = self.instances.len();
-        let count = count.min(graphon_render::snapshot::MAX_INSTANCES.saturating_sub(base));
         let mut rng = Rng::new(0xA12);
         let palette = [
             MaterialSnapshot {

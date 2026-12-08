@@ -98,8 +98,9 @@ pub enum CullRegion {
 /// Число u32 на persistent history одного инстанса в cull.wgsl:
 /// object id, occlusion hysteresis, visibility, frame epoch, selected GPU LOD.
 pub const OCCLUSION_HISTORY_WORDS: u64 = 5;
-pub const OCCLUSION_HISTORY_SIZE: u64 =
-    MAX_INSTANCES as u64 * OCCLUSION_HISTORY_WORDS * std::mem::size_of::<u32>() as u64;
+pub fn occlusion_history_size(instance_capacity: u64) -> u64 {
+    instance_capacity * OCCLUSION_HISTORY_WORDS * std::mem::size_of::<u32>() as u64
+}
 
 /// Начальная ёмкость cull-буфера и слотов теней в мешах (растёт с библиотекой).
 pub const INITIAL_MESH_CAPACITY: u64 = 8;
@@ -130,21 +131,21 @@ pub fn cull_list_base(mesh_count: u64) -> u64 {
 }
 /// Upper bound for all three regions together. Each live instance belongs
 /// to at most one bucket; only nonempty buckets consume alignment padding.
-pub fn cull_compact_words(mesh_count: u64) -> u64 {
+pub fn cull_compact_words(mesh_count: u64, instance_capacity: u64) -> u64 {
     // Two-Phase GPU LOD may move any live instance to any baked LOD of its
     // mesh. Capacity planning therefore reserves the per-mesh membership
     // upper bound for every LOD; a live instance still occupies only one list.
-    let count = MAX_INSTANCES as u64 * CULL_LOD_MAX;
+    let count = instance_capacity * CULL_LOD_MAX;
     let buckets = (mesh_count * CULL_LOD_MAX * 3).min(count);
     (count + buckets * (UNIFORM_SLOT_BYTES / 4 - 1)).next_multiple_of(UNIFORM_SLOT_BYTES / 4)
 }
 
 /// Reserve one aligned range per populated bucket; empty draws share a
 /// harmless zero-count offset. Offsets are words, counts are instances.
-pub fn cull_compact_ranges(mesh_count: u64, counts: &[u32]) -> Vec<u32> {
+pub fn cull_compact_ranges(mesh_count: u64, counts: &[u32], instance_capacity: u64) -> Vec<u32> {
     assert_eq!(counts.len() as u64, mesh_count * CULL_LOD_MAX * 3);
     assert!(
-        counts.iter().map(|&n| u64::from(n)).sum::<u64>() <= MAX_INSTANCES as u64 * CULL_LOD_MAX
+        counts.iter().map(|&n| u64::from(n)).sum::<u64>() <= instance_capacity * CULL_LOD_MAX
     );
     let base = cull_list_base(mesh_count);
     let mut next = base;
@@ -159,13 +160,13 @@ pub fn cull_compact_ranges(mesh_count: u64, counts: &[u32]) -> Vec<u32> {
             offset as u32
         })
         .collect();
-    assert!(next <= cull_graph_words_base(mesh_count));
+    assert!(next <= cull_graph_words_base(mesh_count, instance_capacity));
     offsets
 }
 
 /// CPU graph/section lists are kept independent of the compact GPU ranges.
-pub fn cull_graph_words_base(mesh_count: u64) -> u64 {
-    cull_list_base(mesh_count) + cull_compact_words(mesh_count)
+pub fn cull_graph_words_base(mesh_count: u64, instance_capacity: u64) -> u64 {
+    cull_list_base(mesh_count) + cull_compact_words(mesh_count, instance_capacity)
 }
 /// Максимум дро-бакетов (вариант × меш × значения параметров) граф-
 /// инстансов за кадр. SG8: бакет ключуется и значениями параметров
@@ -272,58 +273,58 @@ pub const GRAPH_SLOT_ENTRIES: u64 = 256;
 /// Размер окна биндинга одного граф-слота.
 pub(crate) const GRAPH_SLOT_BYTES: u64 = GRAPH_SLOT_ENTRIES * 4;
 /// Смещение в байтах слота k региона граф-списков.
-pub fn cull_graph_slot_bytes(mesh_count: u64, slot: usize) -> u32 {
-    ((cull_graph_words_base(mesh_count) + slot as u64 * GRAPH_SLOT_ENTRIES) * 4) as u32
+pub fn cull_graph_slot_bytes(mesh_count: u64, slot: usize, instance_capacity: u64) -> u32 {
+    ((cull_graph_words_base(mesh_count, instance_capacity) + slot as u64 * GRAPH_SLOT_ENTRIES) * 4) as u32
 }
 /// База (слова) региона ТЕНЕВЫХ граф-списков — сразу за граф-слотами (тот
 /// же шаг GRAPH_SLOT_ENTRIES; читает их vs_sg_shadow через cull-биндинг).
-pub fn cull_shadow_graph_words_base(mesh_count: u64) -> u64 {
-    cull_graph_words_base(mesh_count) + MAX_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES
+pub fn cull_shadow_graph_words_base(mesh_count: u64, instance_capacity: u64) -> u64 {
+    cull_graph_words_base(mesh_count, instance_capacity) + MAX_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES
 }
 /// Байт-смещение слота k теневого граф-региона.
-pub fn cull_shadow_graph_slot_bytes(mesh_count: u64, slot: usize) -> u32 {
-    ((cull_shadow_graph_words_base(mesh_count) + slot as u64 * GRAPH_SLOT_ENTRIES) * 4) as u32
+pub fn cull_shadow_graph_slot_bytes(mesh_count: u64, slot: usize, instance_capacity: u64) -> u32 {
+    ((cull_shadow_graph_words_base(mesh_count, instance_capacity) + slot as u64 * GRAPH_SLOT_ENTRIES) * 4) as u32
 }
 /// База (слова) региона MaterialPass-списков — за теневым граф-регионом.
-pub fn cull_material_pass_words_base(mesh_count: u64) -> u64 {
-    cull_shadow_graph_words_base(mesh_count) + MAX_SHADOW_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES
+pub fn cull_material_pass_words_base(mesh_count: u64, instance_capacity: u64) -> u64 {
+    cull_shadow_graph_words_base(mesh_count, instance_capacity) + MAX_SHADOW_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES
 }
 /// Байт-смещение слота k MaterialPass-региона.
-pub fn cull_material_pass_slot_bytes(mesh_count: u64, slot: usize) -> u32 {
-    ((cull_material_pass_words_base(mesh_count) + slot as u64 * GRAPH_SLOT_ENTRIES) * 4) as u32
+pub fn cull_material_pass_slot_bytes(mesh_count: u64, slot: usize, instance_capacity: u64) -> u32 {
+    ((cull_material_pass_words_base(mesh_count, instance_capacity) + slot as u64 * GRAPH_SLOT_ENTRIES) * 4) as u32
 }
 /// Phase header: early, candidates, late, outside, dispatch x/y/z, epoch.
 pub const CULL_PHASE_HEADER_WORDS: u64 = 16;
 /// Dense arrays: early indices, candidates, current state, previous state,
 /// late indices. Final visible is the early list until late recovery exists.
 pub const CULL_PHASE_ARRAYS: u64 = 6;
-pub fn cull_phase_words_base(mesh_count: u64) -> u64 {
-    cull_material_pass_words_base(mesh_count) + MAX_MATERIAL_PASS_DRAWS as u64 * GRAPH_SLOT_ENTRIES
+pub fn cull_phase_words_base(mesh_count: u64, instance_capacity: u64) -> u64 {
+    cull_material_pass_words_base(mesh_count, instance_capacity) + MAX_MATERIAL_PASS_DRAWS as u64 * GRAPH_SLOT_ENTRIES
 }
-pub fn cull_late_args_base(mesh_count: u64) -> u64 {
-    (cull_phase_words_base(mesh_count)
+pub fn cull_late_args_base(mesh_count: u64, instance_capacity: u64) -> u64 {
+    (cull_phase_words_base(mesh_count, instance_capacity)
         + CULL_PHASE_HEADER_WORDS
-        + CULL_PHASE_ARRAYS * MAX_INSTANCES as u64)
+        + CULL_PHASE_ARRAYS * instance_capacity)
         .next_multiple_of(64)
 }
-pub fn cull_late_list_base(mesh_count: u64) -> u64 {
-    (cull_late_args_base(mesh_count) + 3 * cull_args_words(mesh_count)).next_multiple_of(64)
+pub fn cull_late_list_base(mesh_count: u64, instance_capacity: u64) -> u64 {
+    (cull_late_args_base(mesh_count, instance_capacity) + 3 * cull_args_words(mesh_count)).next_multiple_of(64)
 }
 /// Independent camera graph lists; original buckets remain for reflection/shadow.
-pub fn cull_camera_graph_args_base(mesh_count: u64, late: bool) -> u64 {
-    (cull_late_list_base(mesh_count) + cull_compact_words(mesh_count)).next_multiple_of(64)
+pub fn cull_camera_graph_args_base(mesh_count: u64, late: bool, instance_capacity: u64) -> u64 {
+    (cull_late_list_base(mesh_count, instance_capacity) + cull_compact_words(mesh_count, instance_capacity)).next_multiple_of(64)
         + u64::from(late) * MAX_CAMERA_CULL_DRAWS as u64 * CULL_ARGS_STRIDE
 }
-pub fn cull_camera_graph_list_base(mesh_count: u64, late: bool) -> u64 {
-    (cull_camera_graph_args_base(mesh_count, true)
+pub fn cull_camera_graph_list_base(mesh_count: u64, late: bool, instance_capacity: u64) -> u64 {
+    (cull_camera_graph_args_base(mesh_count, true, instance_capacity)
         + MAX_CAMERA_CULL_DRAWS as u64 * CULL_ARGS_STRIDE)
         .next_multiple_of(64)
         + u64::from(late) * MAX_CAMERA_CULL_DRAWS as u64 * GRAPH_SLOT_ENTRIES
 }
-pub fn cull_buffer_size(mesh_count: u64) -> u64 {
-    (cull_camera_graph_list_base(mesh_count, true)
+pub fn cull_buffer_size(mesh_count: u64, instance_capacity: u64) -> u64 {
+    (cull_camera_graph_list_base(mesh_count, true, instance_capacity)
         + MAX_CAMERA_CULL_DRAWS as u64 * GRAPH_SLOT_ENTRIES
-        + MAX_INSTANCES as u64)
+        + instance_capacity)
         * 4
 }
 /// Слов в буфере до конца аргументов: заголовок + аргументы всех трёх
@@ -454,27 +455,41 @@ mod tests {
     #[test]
     fn two_phase_camera_compaction_regions_do_not_overlap() {
         let meshes = 7;
-        let early_args = cull_camera_graph_args_base(meshes, false);
-        let late_args = cull_camera_graph_args_base(meshes, true);
+        let early_args = cull_camera_graph_args_base(meshes, false, INITIAL_INSTANCE_CAPACITY as u64);
+        let late_args = cull_camera_graph_args_base(meshes, true, INITIAL_INSTANCE_CAPACITY as u64);
         assert_eq!(
             late_args - early_args,
             MAX_CAMERA_CULL_DRAWS as u64 * CULL_ARGS_STRIDE
         );
 
-        let early_lists = cull_camera_graph_list_base(meshes, false);
-        let late_lists = cull_camera_graph_list_base(meshes, true);
+        let early_lists = cull_camera_graph_list_base(meshes, false, INITIAL_INSTANCE_CAPACITY as u64);
+        let late_lists = cull_camera_graph_list_base(meshes, true, INITIAL_INSTANCE_CAPACITY as u64);
         assert!(early_lists >= late_args + MAX_CAMERA_CULL_DRAWS as u64 * CULL_ARGS_STRIDE);
         assert_eq!(
             late_lists - early_lists,
             MAX_CAMERA_CULL_DRAWS as u64 * GRAPH_SLOT_ENTRIES
         );
         assert!(
-            cull_buffer_size(meshes)
+            cull_buffer_size(meshes, INITIAL_INSTANCE_CAPACITY as u64)
                 >= (late_lists
                     + MAX_CAMERA_CULL_DRAWS as u64 * GRAPH_SLOT_ENTRIES
-                    + MAX_INSTANCES as u64)
+                    + INITIAL_INSTANCE_CAPACITY as u64)
                     * 4
         );
+    }
+
+    #[test]
+    fn cull_layout_grows_for_thirty_thousand_instances() {
+        let meshes = 7;
+        let capacity = 32_768;
+        let mut counts = vec![0u32; (meshes * CULL_LOD_MAX * 3) as usize];
+        counts[0] = 30_000;
+        let ranges = cull_compact_ranges(meshes, &counts, capacity);
+        let end = u64::from(ranges[0]) + u64::from(counts[0]);
+        assert!(end <= cull_graph_words_base(meshes, capacity));
+        assert!(cull_buffer_size(meshes, capacity)
+            > cull_buffer_size(meshes, INITIAL_INSTANCE_CAPACITY as u64));
+        assert_eq!(occlusion_history_size(capacity), capacity * 5 * 4);
     }
 
     #[test]

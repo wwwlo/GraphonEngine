@@ -656,6 +656,95 @@ impl FrameResources {
         self.planar_shadow_vp_groups = groups;
     }
 
+
+    /// Grow instance-dependent GPU resources geometrically. 16K is only the
+    /// initial reservation; the actual ceiling follows the device limits.
+    /// All dependent bind groups must be rebuilt after reallocation.
+    pub fn ensure_instance_capacity(&mut self, device: &Device, count: u64) -> bool {
+        if count <= self.instance_capacity {
+            return false;
+        }
+        let limits = device.limits();
+        let max_capacity = (u64::from(limits.max_storage_buffer_binding_size)
+            / INSTANCE_RECORD_SIZE)
+            .min(limits.max_buffer_size / INSTANCE_RECORD_SIZE)
+            .min(u64::from(u32::MAX));
+        assert!(
+            count <= max_capacity,
+            "instance count {count} exceeds GPU storage-buffer capacity {max_capacity}"
+        );
+        let capacity = count.next_power_of_two().min(max_capacity);
+        let cull_bytes = cull_buffer_size(self.cull_capacity, capacity);
+        assert!(
+            cull_bytes <= limits.max_buffer_size
+                && cull_bytes <= u64::from(limits.max_storage_buffer_binding_size)
+                && cull_bytes <= u64::from(u32::MAX),
+            "GPU cull buffer cannot hold {capacity} instances on this device"
+        );
+        log::info!(
+            "instance pool: {} -> {} records (dynamic GPU allocation)",
+            self.instance_capacity,
+            capacity
+        );
+        self.instance_capacity = capacity;
+        self.instances_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("instances storage"),
+            size: INSTANCE_RECORD_SIZE * capacity,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        self.cull_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("cull buffer"),
+            size: cull_bytes,
+            usage: BufferUsages::STORAGE
+                | BufferUsages::INDIRECT
+                | BufferUsages::COPY_DST
+                | BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        self.occl_counters = device.create_buffer(&BufferDescriptor {
+            label: Some("occlusion counters"),
+            size: occlusion_history_size(capacity),
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.occl_flags = device.create_buffer(&BufferDescriptor {
+            label: Some("occlusion flags"),
+            size: capacity * 4,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+
+        self.geometry_group = Self::build_geometry_group(
+            device, &self.bgl_geometry, &self.instances_buffer, &self.cull_buffer,
+            &self.skin_palette_buffer, &self.prev_skin_palette_buffer,
+        );
+        self.rebuild_geometry_sg_group(device);
+        self.cull_group = Self::build_cull_group(
+            device, &self.bgl_cull_compute, &self.instances_buffer, &self.cull_buffer,
+            &self.occl_params_buffer, &self.rt.occlusion_hiz.view,
+            &self.occl_counters, &self.occl_stats_buffer, &self.occl_flags,
+        );
+        self.shadow_cull_group = Self::build_shadow_cull_group(
+            device, &self.bgl_shadow_cull, &self.instances_buffer,
+            &self.shadow_cull_buffer, &self.shadow_volume_vps,
+        );
+        self.planar_glass_group = Self::build_planar_glass_group(
+            device, &self.bgl_glass, &self.instances_buffer, &self.cull_buffer,
+            &self.planar_scene_view, &self.planar_reflect_depth,
+            &self.linear_sampler, &self.planar_zero_params_buffer, &self.planar_white_view,
+        );
+        self.rebuild_rt_groups(device);
+        self.glass_sg_group = Self::build_glass_sg_group(
+            device, &self.bgl_glass_sg, &self.gi_proxy_buffer,
+            &self.sg_preset_samplers, &self.instances_buffer, &self.cull_buffer,
+            &self.rt, &self.linear_sampler, &self.graph_params_buffer,
+            &self.planar_params_buffer, &self.planar_reflect_view,
+        );
+        self.contact_shadows.ensure_excluded_capacity(device, capacity);
+        true
+    }
+
     pub fn ensure_cull_capacity(&mut self, device: &Device, mesh_count: u64) {
         self.ensure_shadow_cull_capacity(device, mesh_count, self.shadow_cull_slot_capacity);
         self.ensure_tess_capacity(device, mesh_count);
@@ -672,7 +761,7 @@ impl FrameResources {
         self.cull_capacity = capacity;
         self.cull_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("cull buffer"),
-            size: cull_buffer_size(capacity),
+            size: cull_buffer_size(capacity, self.instance_capacity),
             usage: BufferUsages::STORAGE
                 | BufferUsages::INDIRECT
                 | BufferUsages::COPY_DST

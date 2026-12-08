@@ -220,7 +220,7 @@ impl Renderer {
         }
         // Выбор LOD кадра (49e): один расчёт до записей инстансов и
         // бакетов — оба пути согласованы; гистерезис по стабильным id.
-        if self.lod_state.len() > 4 * MAX_INSTANCES as usize {
+        if self.lod_state.len() > 4 * self.resources.instance_capacity as usize {
             self.lod_state.clear();
         }
         // Тесселяция: план кадра (меш → настройки материала) и параметры
@@ -1186,7 +1186,19 @@ impl Renderer {
         aspect: f32,
     ) {
         let cam = &snapshot.camera;
-        let instance_count = snapshot.instances.len().min(MAX_INSTANCES);
+        // Reserve room for every live instance before constructing uploads.
+        let instance_count = snapshot.instances.len();
+        if self
+            .resources
+            .ensure_instance_capacity(device, instance_count as u64)
+        {
+            // Previous-frame feedback no longer belongs to the new slot pool.
+            self.occl_flags_ready = None;
+            self.occl_flags_inflight = None;
+            self.pyramid_valid = false;
+            self.prev_models.clear();
+            self.lod_state.clear();
+        }
         // GPU-буферы мешей: лениво из библиотеки снапшота (этап 7) — новые
         // файловые меши заливаются при первом кадре с ними, дальше кэш.
         // Текстурные слои — так же (этап 7b).
@@ -1296,7 +1308,7 @@ impl Renderer {
         // путей спавна мусорный (assets.rs писал Mat4::ZERO). Новый id —
         // moved: консервативно не тестируем свежий объект.
         let instance_start = Instant::now();
-        if self.prev_models.len() > 4 * MAX_INSTANCES as usize {
+        if self.prev_models.len() > 4 * self.resources.instance_capacity as usize {
             self.prev_models.clear();
         }
         let max_morph_matrices = (u64::from(device.limits().max_storage_buffer_binding_size)

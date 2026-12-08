@@ -2488,7 +2488,7 @@ impl FrameResources {
                         offset: 0,
                         // Регион списка одного меша; смещение задаёт
                         // set_bind_group (динамический offset).
-                        size: BufferSize::new(MAX_INSTANCES as u64 * 4),
+                        size: BufferSize::new(instances.size() / INSTANCE_RECORD_SIZE * 4),
                     }),
                 },
                 BindGroupEntry {
@@ -2543,7 +2543,7 @@ impl FrameResources {
                 resource: BindingResource::Buffer(BufferBinding {
                     buffer: cull,
                     offset: 0,
-                    size: BufferSize::new(MAX_INSTANCES as u64 * 4),
+                    size: BufferSize::new(instances.size() / INSTANCE_RECORD_SIZE * 4),
                 }),
             },
             BindGroupEntry {
@@ -2665,7 +2665,7 @@ impl FrameResources {
                 resource: BindingResource::Buffer(BufferBinding {
                     buffer: cull,
                     offset: 0,
-                    size: BufferSize::new(MAX_INSTANCES as u64 * 4),
+                    size: BufferSize::new(instances.size() / INSTANCE_RECORD_SIZE * 4),
                 }),
             },
             BindGroupEntry {
@@ -2927,7 +2927,7 @@ impl FrameResources {
                     resource: BindingResource::Buffer(BufferBinding {
                         buffer: cull,
                         offset: 0,
-                        size: BufferSize::new(crate::resources::MAX_INSTANCES as u64 * 4),
+                        size: BufferSize::new(instances.size() / INSTANCE_RECORD_SIZE * 4),
                     }),
                 },
                 BindGroupEntry {
@@ -3214,7 +3214,7 @@ impl FrameResources {
                         offset: 0,
                         // Регион списка одного меша; смещение задаёт
                         // set_bind_group (динамический offset).
-                        size: BufferSize::new(MAX_INSTANCES as u64 * 4),
+                        size: BufferSize::new(instances.size() / INSTANCE_RECORD_SIZE * 4),
                     }),
                 },
                 BindGroupEntry {

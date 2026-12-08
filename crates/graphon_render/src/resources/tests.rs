@@ -180,10 +180,10 @@ fn sg_shadow_template_bindings_match_layouts() {
 #[test]
 fn shadow_graph_region_layout() {
     let mesh_count = 7u64;
-    let base = cull_shadow_graph_words_base(mesh_count);
-    let size_words = cull_buffer_size(mesh_count) / 4;
+    let base = cull_shadow_graph_words_base(mesh_count, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64);
+    let size_words = cull_buffer_size(mesh_count, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) / 4;
     for slot in 0..MAX_SHADOW_GRAPH_DRAWS as u64 {
-        let off = cull_shadow_graph_slot_bytes(mesh_count, slot as usize) as u64 / 4;
+        let off = cull_shadow_graph_slot_bytes(mesh_count, slot as usize, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) as u64 / 4;
         assert!(off >= base, "теневой слот {slot} до базы региона");
         assert!(
             off + GRAPH_SLOT_ENTRIES <= size_words,
@@ -193,7 +193,7 @@ fn shadow_graph_region_layout() {
     }
     // Граф-регион не залезает в теневой.
     assert!(
-        cull_graph_words_base(mesh_count) + MAX_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES <= base,
+        cull_graph_words_base(mesh_count, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) + MAX_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES <= base,
         "граф-слоты пересекают теневой регион"
     );
     assert_eq!(
@@ -218,18 +218,18 @@ fn shadow_graph_region_layout() {
 #[test]
 fn shadow_sg_cull_binding_fits_tail_slots() {
     let mesh_count = 7u64;
-    let size = cull_buffer_size(mesh_count);
+    let size = cull_buffer_size(mesh_count, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64);
     assert_eq!(GRAPH_SLOT_BYTES, GRAPH_SLOT_ENTRIES * 4);
     for slot in [0usize, 63, 64, 65, 127] {
-        let offset = cull_shadow_graph_slot_bytes(mesh_count, slot) as u64;
+        let offset = cull_shadow_graph_slot_bytes(mesh_count, slot, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) as u64;
         assert!(
             offset + GRAPH_SLOT_BYTES <= size,
             "слот {slot}: binding за концом буфера"
         );
     }
-    let old_window = crate::snapshot::MAX_INSTANCES as u64 * 4;
-    let offset64 = cull_shadow_graph_slot_bytes(mesh_count, 64) as u64;
-    let offset65 = cull_shadow_graph_slot_bytes(mesh_count, 65) as u64;
+    let old_window = crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64 * 4;
+    let offset64 = cull_shadow_graph_slot_bytes(mesh_count, 64, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) as u64;
+    let offset65 = cull_shadow_graph_slot_bytes(mesh_count, 65, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) as u64;
     // Регион MaterialPass добавил хвост: прежнее 64-КиБ окно и его сосед
     // теперь помещаются, но биндинг по-прежнему не должен выходить за буфер.
     assert!(offset64 + old_window <= size);

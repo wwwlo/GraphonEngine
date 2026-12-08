@@ -7,7 +7,6 @@ use glam::Vec3;
 use crate::{
     mesh::{CpuMesh, MeshId},
     snapshot::RenderSnapshot,
-    snapshot::MAX_INSTANCES,
     tri_bvh::{TriBvh, NODE_AXIS_LEAF},
 };
 
@@ -1243,7 +1242,7 @@ impl RaySceneCache {
         for (index, inst) in snapshot
             .instances
             .iter()
-            .take(MAX_INSTANCES)
+            
             .enumerate()
             .filter(|(_, i)| i.material.base_pass)
         {
@@ -1319,7 +1318,7 @@ impl RaySceneCache {
         for (index, inst) in snapshot
             .instances
             .iter()
-            .take(MAX_INSTANCES)
+            
             .enumerate()
             .filter(|(_, i)| i.material.base_pass)
         {
@@ -1595,7 +1594,7 @@ impl RaySceneCache {
         for (index, inst) in snapshot
             .instances
             .iter()
-            .take(MAX_INSTANCES)
+            
             .enumerate()
             .filter(|(_, inst)| inst.material.base_pass)
         {
@@ -1795,7 +1794,7 @@ impl RaySceneCache {
         for (index, inst) in snapshot
             .instances
             .iter()
-            .take(MAX_INSTANCES)
+            
             .enumerate()
             .filter(|(_, i)| i.material.base_pass)
         {
@@ -1847,7 +1846,7 @@ impl RaySceneCache {
         snapshot
             .instances
             .iter()
-            .take(MAX_INSTANCES)
+            
             .enumerate()
             .filter(|(_, inst)| inst.material.base_pass)
             .filter_map(|(index, inst)| {
@@ -1873,7 +1872,7 @@ impl RaySceneCache {
         snapshot
             .instances
             .iter()
-            .take(MAX_INSTANCES)
+            
             .enumerate()
             .map(|(index, inst)| {
                 if !inst.material.base_pass {
@@ -1912,7 +1911,7 @@ impl RaySceneCache {
         snapshot
             .instances
             .iter()
-            .take(MAX_INSTANCES)
+            
             .enumerate()
             .map(|(index, inst)| {
                 if !generated_vertex_graphs
@@ -2154,7 +2153,7 @@ pub(crate) fn scene_key(snapshot: &RenderSnapshot, proxy_key: u64, enabled: bool
                 value.to_bits().hash(&mut h);
             }
         }
-        for inst in snapshot.instances.iter().take(MAX_INSTANCES) {
+        for inst in snapshot.instances.iter() {
             inst.mesh.hash(&mut h);
             inst.object_id.hash(&mut h);
             inst.section.hash(&mut h);
@@ -2269,7 +2268,7 @@ pub(crate) fn occlusion_gpu_bounds_needed(snapshot: &RenderSnapshot) -> bool {
     snapshot
         .instances
         .iter()
-        .take(MAX_INSTANCES)
+        
         .filter(|inst| inst.material.base_pass)
         .any(|inst| {
             let graph = graphs.get(&(inst.material.shader, inst.material.sg_statics_key));

@@ -114,7 +114,6 @@ impl HardwareRayScene {
         if !device.features().contains(FEATURE)
             || meshes.is_empty()
             || instances.is_empty()
-            || instances.len() > crate::snapshot::MAX_INSTANCES
             || instances.len() > device.limits().max_tlas_instance_count as usize
         {
             return None;
