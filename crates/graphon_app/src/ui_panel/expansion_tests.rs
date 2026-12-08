@@ -286,7 +286,7 @@ fn native_collection_inspector_fields_visible_at_small_and_large_widths() {
         }).collect();
         for required in [
             "Данные", "Шаблон элемента", "Поле стабильного ключа",
-            "Подпись пустого списка", "Выбор", "Снизу",
+            "Подпись пустого списка", "Запас невидимых строк", "Выбор", "Снизу",
         ] {
             assert!(labels.iter().any(|label| label.contains(required)),
                 "UI editor: '{required}' hidden at width {width}: {labels:?}");
