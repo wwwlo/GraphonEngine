@@ -190,6 +190,13 @@ impl FrameResources {
     pub(crate) fn shadow_graph_draws(&self) -> &[GraphDraw] {
         &self.shadow_graph_draws
     }
+    /// Skip SG draws whose entire static group sphere is outside this shadow
+    /// cascade/point face. Unsafe or deformed groups always fail open.
+    pub(crate) fn shadow_graph_visible(&self, draw: usize, volume: usize) -> bool {
+        self.shadow_graph_volume_mask
+            .get(draw)
+            .is_none_or(|&mask| mask & (1u64 << volume) != 0)
+    }
 
     /// Ленивое создание GPU-буферов мешей из библиотеки снапшота: новые
 
