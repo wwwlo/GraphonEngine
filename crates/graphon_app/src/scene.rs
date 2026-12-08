@@ -4263,8 +4263,13 @@ mod ui_doc_tests {
             "дефолт (без канваса) не пишется — golden/старые сцены не трогаем"
         );
         scene.objects[0].canvas = Some(crate::scene::SceneCanvas {
-            view_model: String::new(),
-            item_templates: Vec::new(),
+            view_model: "ui/viewmodels/inventory.guivm".into(),
+            item_templates: vec![graphon_ui::UiItemTemplateMount {
+                collection: "items".into(),
+                host: "inventory".into(),
+                template: "ui/templates/inventory_slot.guit".into(),
+                row_step: 38.0,
+            }],
             doc: "ui/hud.gui".into(),
             order: 5,
             bindings: vec![
@@ -4312,6 +4317,8 @@ mod ui_doc_tests {
         assert!(text.contains("path: ui/hud.gui"), "{text}");
         assert!(text.contains("path: ui/menu.gui"), "{text}");
         assert!(text.contains("path: ui/cam.gui"), "{text}");
+        assert!(text.contains("item_templates:"), "{text}");
+        assert!(text.contains("ui/templates/inventory_slot.guit"), "{text}");
         assert!(
             text.contains("order: 5") && text.contains("order: -1"),
             "order пишется только не-0: {text}"
@@ -4334,6 +4341,11 @@ mod ui_doc_tests {
             back.objects[0].canvas.as_ref().unwrap().bindings[0].var,
             "hp"
         );
+        let canvas = back.objects[0].canvas.as_ref().unwrap();
+        assert_eq!(canvas.view_model, "ui/viewmodels/inventory.guivm");
+        assert_eq!(canvas.item_templates.len(), 1);
+        assert_eq!(canvas.item_templates[0].collection, "items");
+        assert_eq!(canvas.item_templates[0].template, "ui/templates/inventory_slot.guit");
         let group = back.groups.iter().find(|g| g.id == 991).expect("пустышка");
         assert_eq!(
             group.canvas.as_ref().map(|c| (c.doc.as_str(), c.order)),
