@@ -1411,6 +1411,7 @@ fn prephysics_is_fixed_and_physics_nodes_are_serial() {
         "physics-apply-impulse",
         "physics-force-at-point",
         "physics-raycast",
+        "vehicle-controller",
     ] {
         let def = registry.get(kind).expect("physics def registered");
         assert!(
