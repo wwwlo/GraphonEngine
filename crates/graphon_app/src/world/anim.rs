@@ -875,6 +875,102 @@ impl World {
         Ok(dir.join(file).display().to_string())
     }
 
+    /// Record the edited local pose of one joint as TRS keyframes.
+    /// This does not mutate the rest skeleton or another character's pose.
+    pub fn key_joint_transform(
+        &mut self,
+        instance: usize,
+        clip: usize,
+        joint: usize,
+        time: f32,
+        value: graphon_render::anim::LocalTransform,
+    ) -> Result<(), String> {
+        use graphon_render::anim::ChannelTarget;
+        if !time.is_finite() || time < 0.0 || time > 300.0
+            || !value.t.is_finite() || !value.r.is_finite() || !value.s.is_finite()
+        {
+            return Err("некорректная поза или время".into());
+        }
+        let mesh = self.instances.get(instance)
+            .ok_or("объект не найден")?.instance.mesh;
+        let joint_count = self.meshes.skin_of(mesh)
+            .ok_or("у объекта нет скина")?.skeleton.num_joints();
+        if joint >= joint_count {
+            return Err("индекс кости вне скелета".into());
+        }
+        let clips = std::sync::Arc::make_mut(&mut self.meshes)
+            .skin_clips_mut(mesh).ok_or("у меша нет клипов")?;
+        let c = clips.get_mut(clip).ok_or("клип не найден")?;
+        key_channel(&mut c.channels, joint, ChannelTarget::Translation, time, KeyVal::V3(value.t));
+        key_channel(&mut c.channels, joint, ChannelTarget::Rotation, time, KeyVal::Q(value.r.normalize()));
+        key_channel(&mut c.channels, joint, ChannelTarget::Scale, time, KeyVal::V3(value.s));
+        c.duration = c.duration.max(time);
+        self.touch();
+        Ok(())
+    }
+
+    /// Insert or replace the entire mesh morph-weight vector at a time.
+    /// All morphs share a single MorphWeights channel (glTF convention).
+    pub fn key_morph_weights(
+        &mut self,
+        instance: usize,
+        clip: usize,
+        time: f32,
+        weights: &[f32],
+    ) -> Result<(), String> {
+        use graphon_render::anim::{Channel, ChannelTarget, ChannelValues, Interpolation};
+        if !time.is_finite() || time < 0.0 || time > 300.0
+            || weights.iter().any(|w| !w.is_finite())
+        {
+            return Err("некорректный морф-ключ".into());
+        }
+        let mesh = self.instances.get(instance)
+            .ok_or("объект не найден")?.instance.mesh;
+        let morph_count = self.meshes.try_asset(mesh)
+            .and_then(|a| a.morphs.as_ref())
+            .map(|m| m.names.len()).unwrap_or(0);
+        if morph_count == 0 {
+            return Err("у меша нет морф-таргетов".into());
+        }
+        let mut weights = weights.to_vec();
+        weights.resize(morph_count, 0.0);
+        weights.truncate(morph_count);
+        for weight in &mut weights {
+            *weight = weight.clamp(0.0, 1.0);
+        }
+        let clips = std::sync::Arc::make_mut(&mut self.meshes)
+            .skin_clips_mut(mesh).ok_or("у меша нет клипов")?;
+        let c = clips.get_mut(clip).ok_or("клип не найден")?;
+        let ch = if let Some(i) = c.channels.iter()
+            .position(|ch| ch.target == ChannelTarget::MorphWeights) {
+            &mut c.channels[i]
+        } else {
+            c.channels.push(Channel {
+                joint: 0,
+                target: ChannelTarget::MorphWeights,
+                interp: Interpolation::Linear,
+                times: Vec::new(),
+                values: ChannelValues::Weights(Vec::new()),
+            });
+            c.channels.last_mut().expect("just pushed")
+        };
+        let idx = match ch.times.binary_search_by(|t| t.total_cmp(&time)) {
+            Ok(i) => i,
+            Err(i) => i,
+        };
+        if let ChannelValues::Weights(data) = &mut ch.values {
+            if ch.times.get(idx).is_some_and(|t| (*t - time).abs() < 1e-3) {
+                data[idx] = weights;
+            } else {
+                ch.times.insert(idx, time);
+                data.insert(idx, weights);
+            }
+        }
+        c.duration = c.duration.max(time);
+        self.touch();
+        Ok(())
+    }
+
     /// «Ключ в позе» (этап 53): снимок текущей локальной позы аниматора
     /// (`LayeredAnimator::local_pose` — слияние слоёв + поз-модификаторы,
     /// то, что видит сцена) и вставка/замена ключей T/R/S в каналах клипа
