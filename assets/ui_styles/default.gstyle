@@ -175,3 +175,19 @@ variant_states:
       disabled:
         button.normal: [0.38, 0.22, 0.24, 0.5]
         button.text_color: { token: color.muted }
+
+# Theme token overrides, selectable in the element's Style bindings Inspector.
+# These are author-time named variants. Runtime-wide switching comes later.
+themes:
+  light:
+    color.accent: { type: color, value: [0.14, 0.39, 0.83, 1.0] }
+    color.text: { type: color, value: [0.05, 0.08, 0.11, 1.0] }
+    glass.tint: { type: glass, value: [0.96, 0.98, 1.0, 0.34] }
+  dark:
+    color.accent: { type: color, value: [0.30, 0.57, 1.0, 1.0] }
+    color.text: { type: color, value: [0.95, 0.97, 1.0, 1.0] }
+    glass.tint: { type: glass, value: [0.24, 0.31, 0.42, 0.37] }
+  high_contrast:
+    color.accent: { type: color, value: [1.0, 0.82, 0.08, 1.0] }
+    color.text: { type: color, value: [1.0, 1.0, 1.0, 1.0] }
+    glass.tint: { type: glass, value: [0.03, 0.04, 0.06, 0.92] }
