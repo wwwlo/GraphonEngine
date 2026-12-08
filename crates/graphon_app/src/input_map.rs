@@ -183,6 +183,28 @@ impl InputMapAsset {
                     negative: vec![],
                 },
                 InputAxis {
+                    name: "vehicle_camera_orbit_x".into(),
+                    positive: vec![
+                        Binding::Key(KeyCode::KeyL),
+                        Binding::PadAxis(gilrs::Axis::RightStickX),
+                    ],
+                    negative: vec![
+                        Binding::Key(KeyCode::KeyJ),
+                        Binding::PadAxis(gilrs::Axis::RightStickX),
+                    ],
+                },
+                InputAxis {
+                    name: "vehicle_camera_orbit_y".into(),
+                    positive: vec![
+                        Binding::Key(KeyCode::KeyI),
+                        Binding::PadAxis(gilrs::Axis::RightStickY),
+                    ],
+                    negative: vec![
+                        Binding::Key(KeyCode::KeyK),
+                        Binding::PadAxis(gilrs::Axis::RightStickY),
+                    ],
+                },
+                InputAxis {
                     name: "vehicle_steer".into(),
                     positive: vec![
                         Binding::Key(KeyCode::KeyD),
