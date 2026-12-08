@@ -257,27 +257,43 @@ mod tests {
             assert!(visible_items(10_000, 1, 24.0, 0.0, invalid, 0.0, 240.0, 2).is_empty());
             assert!(visible_items(10_000, 1, invalid, 0.0, 0.0, 0.0, 240.0, 2).is_empty());
             assert!(visible_grid_indices(
-                10_000, 100, [24.0, 24.0], 0.0, [0.0; 4],
-                [invalid, 0.0], [240.0, 240.0], 2,
-            ).is_empty());
+                10_000,
+                100,
+                [24.0, 24.0],
+                0.0,
+                [0.0; 4],
+                [invalid, 0.0],
+                [240.0, 240.0],
+                2,
+            )
+            .is_empty());
             assert!(visible_grid_indices(
-                10_000, 100, [24.0, 24.0], invalid, [0.0; 4],
-                [0.0; 2], [240.0; 2], 2,
-            ).is_empty());
+                10_000,
+                100,
+                [24.0, 24.0],
+                invalid,
+                [0.0; 4],
+                [0.0; 2],
+                [240.0; 2],
+                2,
+            )
+            .is_empty());
         }
         assert!(visible_items(100, 1, 0.0, 10.0, 0.0, 0.0, 100.0, 1).is_empty());
         assert!(visible_items(100, 1, -10.0, 20.0, 0.0, 0.0, 100.0, 1).is_empty());
-        assert!(visible_grid_indices(
-            100,
-            10,
-            [0.0, 20.0],
-            4.0,
-            [0.0; 4],
-            [0.0; 2],
-            [100.0; 2],
-            1,
-        )
-        .is_empty());
+        assert!(
+            visible_grid_indices(
+                100,
+                10,
+                [0.0, 20.0],
+                4.0,
+                [0.0; 4],
+                [0.0; 2],
+                [100.0; 2],
+                1,
+            )
+            .is_empty()
+        );
         assert_eq!(
             collection_extent(usize::MAX, 1, [f32::MAX; 2], 0.0, [0.0; 4]),
             [0.0; 2],
@@ -293,12 +309,21 @@ mod tests {
         assert_eq!(end.end, 100_000);
         assert!(end.len() <= 9);
         let grid = visible_grid_indices(
-            100_000, 1_000, [20.0; 2], 0.0, [0.0; 4],
-            [19_900.0, 1_900.0], [80.0; 2], 1,
+            100_000,
+            1_000,
+            [20.0; 2],
+            0.0,
+            [0.0; 4],
+            [19_900.0, 1_900.0],
+            [80.0; 2],
+            1,
         );
         assert!(!grid.is_empty());
-        assert!(grid.len() <= 42, "2D virtualization exceeded budget: {}", grid.len());
+        assert!(
+            grid.len() <= 42,
+            "2D virtualization exceeded budget: {}",
+            grid.len()
+        );
         assert!(grid.iter().all(|&index| index < 100_000));
     }
-
 }
