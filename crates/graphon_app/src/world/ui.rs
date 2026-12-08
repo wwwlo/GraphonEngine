@@ -174,7 +174,9 @@ impl World {
             }
             resolve_loc(&mut styled, &self.ui_lang);
             let mut runtime = build_runtime(styled);
-            runtime.install_style_session(session);
+            if session.has_styles() {
+                runtime.install_style_session(session);
+            }
             load_doc_images(&mut runtime);
             load_doc_ease_curves(&mut runtime);
             *self.ui.borrow_mut() = Some(runtime);
