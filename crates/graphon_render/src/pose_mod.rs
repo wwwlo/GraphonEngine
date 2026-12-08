@@ -80,10 +80,15 @@ pub fn apply_joint_angle_limits(
             continue;
         }
         let (x, y, z) = relative.to_euler(glam::EulerRot::XYZ);
-        let deg = Vec3::new(x, y, z).to_degrees();
+        let deg = Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees());
         let lower = limit.min_deg.min(limit.max_deg);
         let upper = limit.min_deg.max(limit.max_deg);
-        let fixed = deg.clamp(lower, upper).to_radians();
+        let fixed_deg = deg.clamp(lower, upper);
+        let fixed = Vec3::new(
+            fixed_deg.x.to_radians(),
+            fixed_deg.y.to_radians(),
+            fixed_deg.z.to_radians(),
+        );
         pose.r = (bind.r * Quat::from_euler(
             glam::EulerRot::XYZ,
             fixed.x,
