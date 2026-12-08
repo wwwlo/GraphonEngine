@@ -156,11 +156,25 @@ impl World {
         if mega.elements.is_empty() {
             *self.ui.borrow_mut() = None;
         } else {
-            // Bake styles only after canvas merge and fragment expansion.
-            // Source documents in ui_src retain their original style links.
-            apply_ui_styles(&mut mega);
-            resolve_loc(&mut mega, &self.ui_lang);
-            let mut runtime = build_runtime(mega);
+            // Keep the expanded author source and dependency index in the
+            // runtime. Hot reload/theme updates patch only presentation fields.
+            let (session, mut styled, issues) = graphon_ui::UiStyleSession::compile(
+                mega,
+                &mut |rel| {
+                    let source = std::fs::read_to_string(on_disk(rel))
+                        .map_err(|e| format!("cannot read {rel}: {e}"))?;
+                    let sheet = graphon_ui::UiStyleSheet::from_yaml(&source)?;
+                    sheet.validate_all_rules().map_err(|e| e.join("; "))?;
+                    Ok(sheet)
+                },
+                &self.ui_theme_override,
+            );
+            for issue in issues {
+                log::warn!("UI style [{}]: {}", issue.element, issue.message);
+            }
+            resolve_loc(&mut styled, &self.ui_lang);
+            let mut runtime = build_runtime(styled);
+            runtime.install_style_session(session);
             load_doc_images(&mut runtime);
             load_doc_ease_curves(&mut runtime);
             *self.ui.borrow_mut() = Some(runtime);
@@ -319,32 +333,94 @@ pub(crate) fn apply_ui_styles(doc: &mut graphon_ui::UiDocument) {
     let issues = graphon_ui::resolve_ui_styles(doc, &mut |rel| {
         let data = std::fs::read_to_string(on_disk(rel))
             .map_err(|e| format!("cannot read {rel}: {e}"))?;
-        graphon_ui::UiStyleSheet::from_yaml(&data)
+        let sheet = graphon_ui::UiStyleSheet::from_yaml(&data)?;
+        sheet.validate_all_rules().map_err(|e| e.join("; "))?;
+        Ok(sheet)
     });
     for issue in issues {
         log::warn!("UI style [{}]: {}", issue.element, issue.message);
     }
 }
 
-/// Rebuild active UI when one of its style assets changes.
-/// Validate first, so an invalid external edit cannot replace the last frame.
+/// Incrementally reload only users of the changed .gstyle, including
+/// styles introduced by nested fragments. Never reset live input or rebuild
+/// the entire UI when an unrelated style sheet changes.
 pub(crate) fn reload_ui_style_if_active(world: &mut World, rel: &str) -> Result<(), String> {
-    let used = world.ui_src.values().any(|doc| doc.elements.iter().any(|element| {
-        element.components.iter().any(|c| match c {
-            graphon_ui::Component::Style(binding) => {
-                let requested = if binding.sheet.is_empty() {
-                    graphon_ui::DEFAULT_UI_STYLE_SHEET
-                } else { binding.sheet.as_str() };
-                requested.trim_start_matches("assets/") == rel.trim_start_matches("assets/")
-            },
-            _ => false,
-        })
-    })) || world_uses_fragments(world);
-    if !used { return Ok(()); }
-    let data = std::fs::read_to_string(on_disk(rel)).map_err(|e| e.to_string())?;
-    graphon_ui::UiStyleSheet::from_yaml(&data)?;
-    world.rebuild_ui();
+    let rel = graphon_ui::normalize_ui_style_path(rel)?;
+    let mut live = world.ui.borrow_mut();
+    let Some(runtime) = live.as_mut() else { return Ok(()); };
+    if !runtime.uses_style_sheet(&rel) { return Ok(()); }
+    // Parse and validate before touching the compiled stylesheet cache.
+    let data = std::fs::read_to_string(on_disk(&rel))
+        .map_err(|e| format!("{rel}: {e}"))?;
+    let new_sheet = graphon_ui::UiStyleSheet::from_yaml(&data)?;
+    new_sheet.validate_all_rules().map_err(|e| e.join("; "))?;
+    let report = runtime.reload_style_sheet(&rel, new_sheet)?;
+    if report.resources_changed {
+        load_runtime_style_resources(runtime);
+    }
+    log::debug!(
+        "UI style reload {rel}: {} elements evaluated, {} properties changed",
+        report.evaluated_elements, report.changed_properties,
+    );
     Ok(())
+}
+
+impl World {
+    /// Switch the runtime-wide UI theme without changing the saved .gui,
+    /// active text fields, focus, animations or other live widget state.
+    /// Explicit per-element Style.theme bindings have priority.
+    pub fn set_ui_theme(&mut self, theme: &str) -> Result<graphon_ui::UiStyleUpdate, String> {
+        if self.ui_theme_override == theme {
+            return Ok(graphon_ui::UiStyleUpdate::default());
+        }
+        let report = {
+            let mut active = self.ui.borrow_mut();
+            if let Some(runtime) = active.as_mut() {
+                let report = runtime.set_style_theme(theme)?;
+                if report.resources_changed {
+                    load_runtime_style_resources(runtime);
+                }
+                report
+            } else {
+                graphon_ui::UiStyleUpdate::default()
+            }
+        };
+        self.ui_theme_override = theme.to_string();
+        Ok(report)
+    }
+
+    pub fn ui_theme(&self) -> &str { &self.ui_theme_override }
+}
+
+/// Load any new fonts and UI images introduced by a theme/style change.
+/// Font registrations are incremental to preserve already rasterized atlas
+/// glyph indices (recreating CosmicFonts would invalidate those indices).
+fn load_runtime_style_resources(runtime: &mut graphon_ui::UiRuntime) {
+    let needed: Vec<String> = collect_font_keys(runtime.doc())
+        .into_iter().map(str::to_string).collect();
+    for key in needed {
+        if runtime.fonts_mut().has_font(&key) { continue; }
+        let file = if key == "default" { "roboto-regular.ttf".to_string() }
+            else { format!("{key}.ttf") };
+        let path = font_disk_path(&file);
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                if let Err(e) = runtime.fonts_mut().add_font(&key, bytes) {
+                    log::warn!("UI style font {key}: {e}");
+                }
+            }
+            Err(e) => log::warn!("UI style font {key} ({file}): {e}"),
+        }
+        let gpath = font_disk_path(&format!("{key}.gtex"));
+        if gpath.is_file() {
+            if let Some(font) = crate::tex_codec::read_gtex_font(&gpath)
+                .and_then(|(img, fnt)| msdf_font_from_gtex(&img, &fnt)) {
+                runtime.fonts_mut().add_msdf_font(&key, font);
+            }
+        }
+    }
+    load_doc_images(runtime);
 }
 
 /// Есть ли в документах сцены хотя бы один слот UI-фрагмента.
