@@ -393,7 +393,64 @@ pub(crate) fn canvas_section_ui(
                 c.bindings.push(crate::scene::CanvasBinding {
                     var: "hp".into(),
                     path: "bar.progress_bar.value".into(),
-                ..Default::default()
+                    ..Default::default()
+                });
+                *dirty = true;
+            }
+            ui.separator();
+            ui.small("ViewModel (.guivm)");
+            if ui.text_edit_singleline(&mut c.view_model)
+                .on_hover_text("Путь к схеме типов относительно assets/; пусто — автоматическая схема")
+                .changed()
+            {
+                *dirty = true;
+            }
+            ui.small("Шаблоны элементов (.guit)");
+            let mut remove_template = None;
+            for (index, mount) in c.item_templates.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Шаблон {}", index + 1));
+                    if ui.small_button("✕").clicked() {
+                        remove_template = Some(index);
+                    }
+                });
+                ui.small("Свойство List / контейнер .gui / файл .guit");
+                if ui.text_edit_singleline(&mut mount.collection)
+                    .on_hover_text("Имя list-свойства ViewModel").changed()
+                {
+                    *dirty = true;
+                }
+                if ui.text_edit_singleline(&mut mount.host)
+                    .on_hover_text("Имя элемента-контейнера из .gui").changed()
+                {
+                    *dirty = true;
+                }
+                if ui.text_edit_singleline(&mut mount.template)
+                    .on_hover_text("Путь к .guit относительно assets/").changed()
+                {
+                    *dirty = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Шаг, px");
+                    if ui.add(egui::DragValue::new(&mut mount.row_step)
+                        .range(0.0..=10000.0)
+                        .speed(1.0))
+                        .changed()
+                    {
+                        *dirty = true;
+                    }
+                });
+            }
+            if let Some(index) = remove_template {
+                c.item_templates.remove(index);
+                *dirty = true;
+            }
+            if ui.small_button("+ шаблон").clicked() {
+                c.item_templates.push(graphon_ui::UiItemTemplateMount {
+                    collection: "items".into(),
+                    host: "inventory".into(),
+                    template: "ui/templates/inventory_slot.guit".into(),
+                    row_step: 38.0,
                 });
                 *dirty = true;
             }
