@@ -638,6 +638,109 @@ pub(crate) fn apply_property(
 }
 
 
+/// Opt-in migration of legacy assets/ui_theme.yaml RGBA swatches. Existing
+/// authored colors and style tokens are never modified or overwritten.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UiStyleMigrationReport {
+    pub created: usize,
+    pub reused: usize,
+    pub conflicts: usize,
+    pub rejected: usize,
+    /// Original palette swatch name -> stable, asset-scoped token name.
+    pub mapping: BTreeMap<String, String>,
+}
+
+impl UiStyleSheet {
+    pub fn import_legacy_palette(
+        &mut self, swatches: &BTreeMap<String, [f32; 4]>,
+    ) -> UiStyleMigrationReport {
+        let mut report = UiStyleMigrationReport::default();
+        for (original, color) in swatches {
+            if !color.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)) {
+                report.rejected += 1;
+                continue;
+            }
+            let safe_name: String = original.trim().chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c.to_ascii_lowercase()
+                } else { '_' }).collect();
+            let base = format!("legacy.{}", if safe_name.is_empty() {
+                "swatch"
+            } else { &safe_name });
+            let expected = UiStyleToken {
+                kind: UiTokenType::Color,
+                value: Some(UiValue::Color(*color)),
+                reference: None,
+            };
+            let mut selected = base.clone();
+            for suffix in 2.. {
+                match self.tokens.get(&selected) {
+                    None => {
+                        self.tokens.insert(selected.clone(), expected.clone());
+                        report.created += 1;
+                        break;
+                    }
+                    Some(current) if current == &expected => {
+                        report.reused += 1;
+                        break;
+                    }
+                    Some(_) => {
+                        report.conflicts += 1;
+                        selected = format!("{base}_{suffix}");
+                    }
+                }
+            }
+            report.mapping.insert(original.clone(), selected);
+        }
+        report
+    }
+}
+
+/// Opt-in, nondestructive conversion of inline .gui swatch literals into
+/// token references. Original RGBA remains a fallback when a sheet is absent.
+/// Animation paths, widget values, hierarchy and transform remain untouched.
+pub fn link_legacy_ui_colors(
+    doc: &mut UiDocument, sheet_path: &str,
+    swatches: &BTreeMap<String, [f32; 4]>,
+    names: &BTreeMap<String, String>,
+) -> usize {
+    let Ok(target_sheet) = normalize_ui_style_path(sheet_path) else { return 0 };
+    let mut linked = 0;
+    for element in &mut doc.elements {
+        let matching: Vec<(String, String)> = ui_style_property_values(element)
+            .into_iter().filter_map(|(path, value)| {
+                let UiValue::Color(color) = value else { return None };
+                swatches.iter().find(|(_, sample)| **sample == color)
+                    .and_then(|(name, _)| names.get(name))
+                    .map(|token| (path, token.clone()))
+            }).collect();
+        if matching.is_empty() { continue; }
+        let existing = element.components.iter().position(|c| matches!(c, Component::Style(_)));
+        if let Some(i) = existing {
+            let Component::Style(binding) = &element.components[i] else { unreachable!() };
+            // Do not mix token namespaces across different assets or replace
+            // an explicitly authored local override.
+            if normalize_ui_style_path(&binding.sheet).ok().as_deref()
+                != Some(target_sheet.as_str()) { continue; }
+        } else {
+            element.components.push(Component::Style(UiStyleBinding {
+                sheet: target_sheet.clone(),
+                ..Default::default()
+            }));
+        }
+        let Some(Component::Style(binding)) = element.components.iter_mut()
+            .find(|c| matches!(c, Component::Style(_))) else { continue };
+        for (field, token) in matching {
+            if let std::collections::btree_map::Entry::Vacant(slot) =
+                binding.overrides.entry(field) {
+                slot.insert(UiStyleExpression::Token { token });
+                linked += 1;
+            }
+        }
+    }
+    linked
+}
+
 /// A stable view of fields the visual Inspector is allowed to style.
 /// Content, control values, layout anchors and unknown fields are excluded.
 pub fn ui_style_property_values(
