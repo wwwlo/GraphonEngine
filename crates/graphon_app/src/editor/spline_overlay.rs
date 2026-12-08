@@ -169,6 +169,9 @@ fn hovered_handle(
     }
     let gi = session.selected_group?;
     let group = world.groups.get(gi)?;
+    if session.locked.contains(&group.id) || !world.visible_in_editor(group.id) {
+        return None;
+    }
     let spline = group.spline.as_ref()?;
     let pointer = ctx.input(|i| i.pointer.latest_pos())?;
     let pointer = egui::pos2(pointer.x * view.ppp, pointer.y * view.ppp);
