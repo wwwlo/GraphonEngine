@@ -253,6 +253,11 @@ impl UiRuntime {
                 }
             }
         }
+        let data_changed = self.item_presenters.iter().any(|presenter| {
+            self.view_models.instance(presenter.owner())
+                .and_then(|model| model.collection(presenter.property()))
+                .is_some_and(|collection| presenter.synced_revision() != Some(collection.revision()))
+        });
         let focused_name = self.focus.and_then(|index| self.doc.elements.get(index))
             .map(|element| element.name.clone());
         let models = std::mem::take(&mut self.view_models);
@@ -271,7 +276,9 @@ impl UiRuntime {
         if self.template_structure_dirty {
             self.focus = focused_name.and_then(|name| self.doc.find(&name));
         }
-        self.prune_collection_selection();
+        if data_changed {
+            self.prune_collection_selection();
+        }
         (errors, self.template_structure_dirty)
     }
 
@@ -412,27 +419,37 @@ impl UiRuntime {
         self.ensure_layout();
         let Some(presenter) = self.item_presenters.get(pi) else { return; };
         let Some(host) = self.doc.find(presenter.host_name()) else { return; };
-        let Some(root) = presenter.root_for(id).and_then(|root| self.doc.find(root)) else { return; };
+        let Some(index) = self.view_models.instance(presenter.owner())
+            .and_then(|model| model.collection(presenter.property()))
+            .and_then(|collection| collection.index_of(id))
+        else { return; };
         let Some(laid) = &self.laid else { return; };
-        let container = laid.rects[host].rect;
-        let item = laid.rects[root].rect;
-        let dy = if item.y < container.y { item.y - container.y }
-            else if item.y + item.h > container.y + container.h {
-                item.y + item.h - container.y - container.h
-            } else { 0.0 };
-        let dx = if item.x < container.x { item.x - container.x }
-            else if item.x + item.w > container.x + container.w {
-                item.x + item.w - container.x - container.w
-            } else { 0.0 };
-        let max_x = (laid.rects[host].content[0] - container.w).max(0.0);
-        let max_y = (laid.rects[host].content[1] - container.h).max(0.0);
-        if (dx != 0.0 || dy != 0.0)
-            && let Some(Component::ScrollView(scroll)) = self.doc.elements[host].components.iter_mut()
-                .find(|component| matches!(component, Component::ScrollView(_)))
-        {
-            scroll.scroll_x = (scroll.scroll_x + dx).clamp(0.0, max_x);
-            scroll.scroll_y = (scroll.scroll_y + dy).clamp(0.0, max_y);
+        let viewport = laid.rects[host].rect;
+        let columns = presenter.column_count(viewport.w);
+        // Off-screen selected items have no widget yet. Use index geometry
+        // rather than looking for a non-existent instantiated row.
+        let offsets = presenter.item_offsets(index, columns, viewport.w);
+        let width = offsets[2] - offsets[0];
+        let height = offsets[3] - offsets[1];
+        let (min_x, min_y, max_x, max_y) =
+            (offsets[0], offsets[1], offsets[0] + width, offsets[1] + height);
+        let max_scroll_x = (laid.rects[host].content[0] - viewport.w).max(0.0);
+        let max_scroll_y = (laid.rects[host].content[1] - viewport.h).max(0.0);
+        let Some(Component::ScrollView(scroll)) = self.doc.elements[host].components.iter_mut()
+            .find(|component| matches!(component, Component::ScrollView(_)))
+        else { return; };
+        let prior = [scroll.scroll_x, scroll.scroll_y];
+        let new_x = if min_x < prior[0] { min_x }
+            else if max_x > prior[0] + viewport.w { max_x - viewport.w }
+            else { prior[0] };
+        let new_y = if min_y < prior[1] { min_y }
+            else if max_y > prior[1] + viewport.h { max_y - viewport.h }
+            else { prior[1] };
+        scroll.scroll_x = new_x.clamp(0.0, max_scroll_x);
+        scroll.scroll_y = new_y.clamp(0.0, max_scroll_y);
+        if prior != [scroll.scroll_x, scroll.scroll_y] {
             self.invalidate();
+            let _ = self.sync_item_templates();
         }
     }
 
