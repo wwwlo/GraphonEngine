@@ -129,8 +129,10 @@ pub struct WheelState {
     pub anchor_world: Vec3,
     /// A valid geometric ray contact; can be Some when the spring is unloaded.
     pub contact: Option<BgPhysicsRayHit>,
-    /// A wheel carries load only when the non-negative spring/damper result is > 0.
+    /// Geometric ground contact from the wheel's raycast.
     pub grounded: bool,
+    /// Non-zero spring/damper reaction; the only state eligible for tire forces.
+    pub load_bearing: bool,
     pub suspension_length: f32,
     pub compression: f32,
     /// Positive when the mounting point moves away from the contact surface.
@@ -479,6 +481,7 @@ impl VehicleController {
             let wheel = &mut wheels[index];
             let (length, compression) = self.suspension.sample_length(self.wheels[index], hit.dist);
             wheel.contact = Some(hit);
+            wheel.grounded = true;
             wheel.suspension_length = length;
             wheel.compression = compression;
             // A damper measures vertical relative velocity of its chassis
@@ -508,21 +511,21 @@ impl VehicleController {
             wheel.spring_force = spring;
             wheel.damper_force = damper;
             wheel.normal_load = load;
-            wheel.grounded = load > f32::EPSILON;
+            wheel.load_bearing = load > f32::EPSILON;
         }
 
-        // A ray may see the ground at full droop while its spring carries
-        // zero load. Such a wheel must receive neither traction nor braking.
+        // Geometric contact and actual wheel support are distinct: a ray
+        // may see the ground at full droop with zero normal load.
         let grounded_wheels = wheels.iter().filter(|w| w.grounded).count();
         let driven_wheels = wheels
             .iter()
             .enumerate()
-            .filter(|(i, w)| w.grounded && self.wheels[*i].driven)
+            .filter(|(i, w)| w.load_bearing && self.wheels[*i].driven)
             .count();
         let braked_wheels = wheels
             .iter()
             .enumerate()
-            .filter(|(i, w)| w.grounded && self.wheels[*i].brake)
+            .filter(|(i, w)| w.load_bearing && self.wheels[*i].brake)
             .count();
         let corner_mass = state.body.mass / WHEEL_COUNT as f32;
         let drive_per_wheel = self
@@ -537,7 +540,7 @@ impl VehicleController {
             };
             let config = self.wheels[wheel.index];
             let normal_load = wheel.normal_load;
-            if !wheel.grounded {
+            if !wheel.load_bearing {
                 continue;
             }
             let normal = safe_dir(hit.normal, state.body.up);
@@ -867,12 +870,13 @@ mod tests {
 
         assert_eq!(host.batch_calls, 1);
         assert_eq!(host.single_rays, 0);
-        assert_eq!(result.grounded_wheels, 2);
+        assert_eq!(result.grounded_wheels, 3);
         assert_eq!(result.applied_wheels, 2);
         assert!(result.wheels[0].grounded);
         assert!(result.wheels[1].grounded);
         assert!(!result.wheels[2].grounded);
-        assert!(!result.wheels[3].grounded);
+        assert!(result.wheels[3].grounded, "ray hit means geometrically grounded");
+        assert!(!result.wheels[3].load_bearing, "full droop has zero support");
         assert!(result.wheels[2].contact.is_none());
         assert!(
             (result.wheels[2].suspension_length
