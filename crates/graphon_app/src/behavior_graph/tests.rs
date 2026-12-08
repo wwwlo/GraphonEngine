@@ -2930,6 +2930,24 @@ fn vehicle_character_test_scene_loads_and_compiles() {
         .iter()
         .any(|n| n.kind.as_str() == "vehicle-controller"));
     assert!(
+        graph.edges.iter().any(|edge| {
+            edge.from_node == 1
+                && edge.from_port == 0
+                && edge.to_node == 7
+                && edge.to_port == 0
+        }),
+        "suspension must run every FixedPre even when nobody is driving"
+    );
+    assert!(
+        graph.edges.iter().any(|edge| {
+            edge.from_node == 2
+                && edge.from_port == 0
+                && edge.to_node == 7
+                && edge.to_port == 5
+        }),
+        "occupancy must gate driver input, not suspension physics"
+    );
+    assert!(
         !graph.nodes.iter().any(|n| matches!(
             n.kind.as_str(),
             "physics-apply-force"
