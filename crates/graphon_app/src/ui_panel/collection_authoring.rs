@@ -177,7 +177,7 @@ impl CollectionAuthoringState {
         )
     }
 
-    fn ensure_catalog(&mut self) {
+    pub(super) fn ensure_catalog(&mut self) {
         if self.catalog_loaded { return; }
         self.catalog_loaded = true;
         self.templates.clear();
@@ -442,7 +442,6 @@ pub(super) fn connection_picker(
     config: &mut graphon_ui::CollectionView,
     catalog: &mut CollectionAuthoringState,
 ) -> bool {
-    catalog.ensure_catalog();
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         ui.menu_button("Свойство .guivm", |ui| {
@@ -474,8 +473,8 @@ pub(super) fn connection_picker(
             }
         });
         if ui.small_button("⟳").on_hover_text("Обновить каталог UI-ассетов").clicked() {
+            // The next show_core loads catalog outside egui widget closures.
             catalog.catalog_loaded = false;
-            catalog.ensure_catalog();
         }
     });
     ui.weak("ViewModel назначается на Canvas в инспекторе сцены");
