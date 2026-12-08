@@ -2611,6 +2611,7 @@ mod tests {
         for needle in [
             "Таймлайн: Run",
             "Retargeting · перенос клипов",
+            "Skeleton Editor · кости и поза",
             "Клипы",
             "Ключи каналов",
             "Кривые параметров",
