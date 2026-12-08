@@ -1077,7 +1077,7 @@ pub fn joint_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
 /// что в mesh.wgsl (`object.model × skin`). Только Edit; тогл — лента
 /// «Вид» → «Оверлеи» («кости»). Тот же корневой painter, что у
 /// joint_gizmos_ui: под панелями и окнами, клики не глотает.
-pub fn skeleton_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSession) {
+pub fn skeleton_gizmos_ui(ctx: &egui::Context, world: &World, session: &mut EditorSession) {
     if world.playing || !session.show_skeleton {
         return;
     }
@@ -1126,6 +1126,15 @@ pub fn skeleton_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSe
         Color32::from_rgba_unmultiplied(255, 190, 80, 255),
     );
     let m = obj.instance.transform;
+    // Screen-space hit test shares projected vertices with the overlay.
+    // The last UI frame's rects protect panels against bone selection.
+    let pointer = ctx.input(|i| {
+        if i.pointer.primary_clicked() { i.pointer.interact_pos() } else { None }
+    }).filter(|pos| {
+        !session.ui_rects.iter().any(|r| r.contains(*pos))
+            && !session.float_rects.values().any(|r| r.contains(*pos))
+    });
+    let mut closest: Option<(usize, f32)> = None;
     for (a, b) in bone_segments_world(&skin.skeleton, &models, m) {
         if let (Some(sa), Some(sb)) = (
             px_to_pt_opt(crate::editor::to_screen(vp, w, h, a), ppp),
@@ -1152,6 +1161,28 @@ pub fn skeleton_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSe
         ) else {
             continue;
         };
+        if let Some(cursor) = pointer {
+            let distance = s.distance(cursor);
+            if distance <= 11.0
+                && closest.is_none_or(|(_, best)| distance < best)
+            {
+                closest = Some((i, distance));
+            }
+        }
+        let selected = session.anim_editor.selected_bone == Some(i);
+        if selected {
+            painter.circle_stroke(
+                s, 7.0 * ppp,
+                Stroke::new(1.8 * ppp, Color32::WHITE),
+            );
+            painter.text(
+                s + egui::vec2(8.0, -8.0),
+                Align2::LEFT_BOTTOM,
+                &skin.skeleton.names[i],
+                FontId::proportional(12.0),
+                Color32::WHITE,
+            );
+        }
         if skin.skeleton.parents[i] < 0 {
             // Корень: крест как у якорей физ-джойнтов — заметен среди точек.
             let r = 4.0 * ppp;
@@ -1160,6 +1191,10 @@ pub fn skeleton_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSe
         } else {
             painter.circle_filled(s, 2.5 * ppp, joint_fill);
         }
+    }
+    if let Some((joint, _)) = closest {
+        session.anim_editor.selected_bone = Some(joint);
+        session.anim_editor.pose_draft = None;
     }
 }
 
