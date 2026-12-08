@@ -9,7 +9,9 @@ use crate::model::{
     EXEC_IN, EXEC_NEXT,
 };
 use crate::registry::{BgNodeAccess, BgNodeCategory, BgNodeDef};
-use crate::vehicle::{VehicleController, VehicleInput, VehicleStepResult, VehicleWheelDynamics};
+use crate::vehicle::{
+    GearSelector, VehicleController, VehicleInput, VehicleStepResult, VehicleWheelDynamics,
+};
 use glam::Vec3;
 use std::sync::Arc;
 
@@ -27,6 +29,8 @@ const VEHICLE_IN: &[BgPort] = &[
     data_in("кузов (0 = себя)", BgValue::Entity(0)),
     // Disable driver commands while preserving suspension at every FixedPre.
     data_in("управление разрешено", BgValue::Bool(true)),
+    // -1=R, 0=automatic, 1=D, 2=N. Append-only input index 6.
+    data_in("селектор КПП (-1=R, 0=A, 1=D, 2=N)", BgValue::F32(0.0)),
 ];
 
 const VEHICLE_OUT: &[BgPort] = &[
@@ -63,6 +67,11 @@ const VEHICLE_OUT: &[BgPort] = &[
     data_out("LR: slip angle, rad", BgType::F32),
     data_out("RR: slip ratio", BgType::F32),
     data_out("RR: slip angle, rad", BgType::F32),
+    data_out("RPM двигателя", BgType::F32),
+    data_out("передача (-1=R, 0=N, 1..5=D)", BgType::F32),
+    data_out("момент двигателя, Н·м", BgType::F32),
+    data_out("передаточное отношение", BgType::F32),
+    data_out("руль (фильтр)", BgType::F32),
 ];
 
 // Each wheel has independent, editable node parameters. They default to
@@ -379,6 +388,168 @@ const VEHICLE_PARAMS: &[BgParamSpec] = &[
     )
     .with_label("stability response")
     .with_range(0.0, 4.0),
+
+    BgParamSpec::with_default(
+        "steering.max_angle_deg",
+        BgParamType::F32,
+        BgParamDefault::F32(32.00),
+    )
+    .with_label("max steer low speed deg")
+    .with_range(5.00, 75.00),
+    BgParamSpec::with_default(
+        "steering.min_angle_deg",
+        BgParamType::F32,
+        BgParamDefault::F32(8.00),
+    )
+    .with_label("max steer high speed deg")
+    .with_range(0.00, 45.00),
+    BgParamSpec::with_default(
+        "steering.speed_reference",
+        BgParamType::F32,
+        BgParamDefault::F32(12.00),
+    )
+    .with_label("steer speed reference m/s")
+    .with_range(0.50, 100.00),
+    BgParamSpec::with_default(
+        "steering.input_rate",
+        BgParamType::F32,
+        BgParamDefault::F32(7.00),
+    )
+    .with_label("steer input rate /s")
+    .with_range(0.10, 50.00),
+    BgParamSpec::with_default(
+        "steering.return_rate",
+        BgParamType::F32,
+        BgParamDefault::F32(4.00),
+    )
+    .with_label("steer return rate /s")
+    .with_range(0.10, 50.00),
+    BgParamSpec::with_default(
+        "engine.peak_torque_nm",
+        BgParamType::F32,
+        BgParamDefault::F32(22.00),
+    )
+    .with_label("peak engine torque Nm")
+    .with_range(0.00, 2000.00),
+    BgParamSpec::with_default(
+        "engine.idle_rpm",
+        BgParamType::F32,
+        BgParamDefault::F32(850.00),
+    )
+    .with_label("engine idle RPM")
+    .with_range(100.00, 2500.00),
+    BgParamSpec::with_default(
+        "engine.peak_torque_rpm",
+        BgParamType::F32,
+        BgParamDefault::F32(3500.00),
+    )
+    .with_label("peak engine torque RPM")
+    .with_range(1000.00, 12000.00),
+    BgParamSpec::with_default(
+        "engine.redline_rpm",
+        BgParamType::F32,
+        BgParamDefault::F32(6600.00),
+    )
+    .with_label("engine redline RPM")
+    .with_range(1500.00, 14000.00),
+    BgParamSpec::with_default(
+        "engine.throttle_response",
+        BgParamType::F32,
+        BgParamDefault::F32(6.00),
+    )
+    .with_label("throttle response /s")
+    .with_range(0.10, 50.00),
+    BgParamSpec::with_default(
+        "engine.clutch_response",
+        BgParamType::F32,
+        BgParamDefault::F32(14.00),
+    )
+    .with_label("clutch coupling /s")
+    .with_range(0.10, 80.00),
+    BgParamSpec::with_default(
+        "gearbox.ratio_1",
+        BgParamType::F32,
+        BgParamDefault::F32(3.30),
+    )
+    .with_label("forward gear 1")
+    .with_range(0.10, 10.00),
+    BgParamSpec::with_default(
+        "gearbox.ratio_2",
+        BgParamType::F32,
+        BgParamDefault::F32(2.20),
+    )
+    .with_label("forward gear 2")
+    .with_range(0.10, 10.00),
+    BgParamSpec::with_default(
+        "gearbox.ratio_3",
+        BgParamType::F32,
+        BgParamDefault::F32(1.52),
+    )
+    .with_label("forward gear 3")
+    .with_range(0.10, 10.00),
+    BgParamSpec::with_default(
+        "gearbox.ratio_4",
+        BgParamType::F32,
+        BgParamDefault::F32(1.12),
+    )
+    .with_label("forward gear 4")
+    .with_range(0.10, 10.00),
+    BgParamSpec::with_default(
+        "gearbox.ratio_5",
+        BgParamType::F32,
+        BgParamDefault::F32(0.84),
+    )
+    .with_label("forward gear 5")
+    .with_range(0.10, 10.00),
+    BgParamSpec::with_default(
+        "gearbox.reverse_ratio",
+        BgParamType::F32,
+        BgParamDefault::F32(3.15),
+    )
+    .with_label("reverse gear ratio")
+    .with_range(0.10, 10.00),
+    BgParamSpec::with_default(
+        "gearbox.final_drive",
+        BgParamType::F32,
+        BgParamDefault::F32(3.70),
+    )
+    .with_label("final drive")
+    .with_range(0.10, 10.00),
+    BgParamSpec::with_default(
+        "gearbox.efficiency",
+        BgParamType::F32,
+        BgParamDefault::F32(0.86),
+    )
+    .with_label("drivetrain efficiency")
+    .with_range(0.00, 1.00),
+    BgParamSpec::with_default(
+        "gearbox.upshift_rpm",
+        BgParamType::F32,
+        BgParamDefault::F32(5300.00),
+    )
+    .with_label("automatic upshift RPM")
+    .with_range(1500.00, 14000.00),
+    BgParamSpec::with_default(
+        "gearbox.downshift_rpm",
+        BgParamType::F32,
+        BgParamDefault::F32(2000.00),
+    )
+    .with_label("automatic downshift RPM")
+    .with_range(500.00, 13000.00),
+    BgParamSpec::with_default(
+        "gearbox.shift_duration",
+        BgParamType::F32,
+        BgParamDefault::F32(0.30),
+    )
+    .with_label("shift clutch timeout seconds")
+    .with_range(0.01, 2.00),
+    BgParamSpec::with_default(
+        "gearbox.direction_change_speed",
+        BgParamType::F32,
+        BgParamDefault::F32(0.75),
+    )
+    .with_label("reverse/drive speed guard m/s")
+    .with_range(0.01, 5.00),
 ];
 
 const WHEEL_PARAM_KEYS: [[&str; 10]; 4] = [
@@ -483,6 +654,70 @@ fn controller_from_node(node: &BgNode) -> VehicleController {
     assist.stability_assist = setting(
         node, "assist.stability_assist", assist.stability_assist, 0.0, 4.0
     );
+    let steering = &mut controller.steering;
+    steering.max_angle_rad = setting(
+        node, "steering.max_angle_deg", 32.0, 5.0, 75.0
+    ).to_radians();
+    steering.min_angle_rad = setting(
+        node, "steering.min_angle_deg", 8.0, 0.0, 45.0
+    ).to_radians().min(steering.max_angle_rad);
+    steering.speed_reference = setting(
+        node, "steering.speed_reference", steering.speed_reference, 0.5, 100.0
+    );
+    steering.input_rate = setting(node, "steering.input_rate", steering.input_rate, 0.1, 50.0);
+    steering.return_rate = setting(node, "steering.return_rate", steering.return_rate, 0.1, 50.0);
+
+    let drivetrain = &mut controller.drivetrain;
+    drivetrain.peak_torque_nm = setting(
+        node, "engine.peak_torque_nm", drivetrain.peak_torque_nm, 0.0, 2000.0
+    );
+    drivetrain.idle_rpm = setting(node, "engine.idle_rpm", drivetrain.idle_rpm, 100.0, 2500.0);
+    drivetrain.redline_rpm = setting(
+        node, "engine.redline_rpm", drivetrain.redline_rpm, drivetrain.idle_rpm + 100.0, 14000.0
+    );
+    drivetrain.peak_torque_rpm = setting(
+        node, "engine.peak_torque_rpm", drivetrain.peak_torque_rpm,
+        drivetrain.idle_rpm + 1.0, drivetrain.redline_rpm - 1.0
+    );
+    drivetrain.throttle_response = setting(
+        node, "engine.throttle_response", drivetrain.throttle_response, 0.1, 50.0
+    );
+    drivetrain.clutch_response = setting(
+        node, "engine.clutch_response", drivetrain.clutch_response, 0.1, 80.0
+    );
+    for (i, ratio) in drivetrain.forward_ratios.iter_mut().enumerate() {
+        let key = [
+            "gearbox.ratio_1",
+            "gearbox.ratio_2",
+            "gearbox.ratio_3",
+            "gearbox.ratio_4",
+            "gearbox.ratio_5",
+        ][i];
+        *ratio = setting(node, key, *ratio, 0.1, 10.0);
+    }
+    drivetrain.reverse_ratio = setting(
+        node, "gearbox.reverse_ratio", drivetrain.reverse_ratio, 0.1, 10.0
+    );
+    drivetrain.final_drive = setting(
+        node, "gearbox.final_drive", drivetrain.final_drive, 0.1, 10.0
+    );
+    drivetrain.efficiency = setting(
+        node, "gearbox.efficiency", drivetrain.efficiency, 0.0, 1.0
+    );
+    drivetrain.upshift_rpm = setting(
+        node, "gearbox.upshift_rpm", drivetrain.upshift_rpm,
+        drivetrain.idle_rpm + 200.0, drivetrain.redline_rpm - 1.0
+    );
+    drivetrain.downshift_rpm = setting(
+        node, "gearbox.downshift_rpm", drivetrain.downshift_rpm,
+        drivetrain.idle_rpm, drivetrain.upshift_rpm - 1.0
+    );
+    drivetrain.shift_duration = setting(
+        node, "gearbox.shift_duration", drivetrain.shift_duration, 0.01, 2.0
+    );
+    drivetrain.direction_change_speed = setting(
+        node, "gearbox.direction_change_speed", drivetrain.direction_change_speed, 0.01, 5.0
+    );
     controller
 }
 
@@ -532,12 +767,23 @@ impl BgNodeDef for VehicleControllerStep {
             VehicleInput::default()
         };
         let controller = controller_from_node(node);
+        let selector_input = cx.eval_in_f32(6);
+        let selector = if selector_input <= -0.5 {
+            GearSelector::Reverse
+        } else if selector_input >= 1.5 {
+            GearSelector::Neutral
+        } else if selector_input >= 0.5 {
+            GearSelector::Drive
+        } else {
+            GearSelector::Automatic
+        };
         let result = {
             // Local to the owning Behavior graph node, not a global map:
             // persists across fixed ticks and resets when Play restarts.
             let dynamics = cx
                 .rt
                 .local_entry(cx.node, VehicleWheelDynamics::default);
+            dynamics.selector = selector;
             controller.fixed_pre_step_with_dynamics(
                 cx.host,
                 target,
@@ -555,6 +801,16 @@ impl BgNodeDef for VehicleControllerStep {
             .payload::<Option<VehicleStepResult>>()
             .copied()
             .flatten();
+        if (32..37).contains(&port) {
+            return Some(BgValue::F32(match port {
+                32 => result.map_or(0.0, |s| s.engine_rpm),
+                33 => result.map_or(0.0, |s| s.gear.display_index() as f32),
+                34 => result.map_or(0.0, |s| s.engine_torque),
+                35 => result.map_or(0.0, |s| s.gear_ratio),
+                36 => result.map_or(0.0, |s| s.steer_input),
+                _ => return None,
+            }));
+        }
         if (24..32).contains(&port) {
             let wheel_index = ((port - 24) / 2) as usize;
             let wheel = result.map(|state| state.wheels[wheel_index]);
