@@ -180,6 +180,8 @@ pub struct WheelState {
     pub tire_fy: f32,
     pub friction_limit: f32,
     pub steer_angle: f32,
+    /// Signed contribution of anti-roll coupling to this wheel load (N).
+    pub anti_roll_force: f32,
     /// Engine torque transmitted to this wheel after ratios and clutch.
     pub drive_torque: f32,
     pub applied_force: Vec3,
@@ -190,17 +192,44 @@ pub struct WheelState {
 pub struct Suspension {
     /// Maximum supported wheel load as a factor of the static corner weight.
     pub max_load_factor: f32,
+    /// Anti-roll stiffness in N/m of left-minus-right suspension compression.
+    pub front_anti_roll_rate: f32,
+    pub rear_anti_roll_rate: f32,
 }
 
 impl Default for Suspension {
     fn default() -> Self {
         Self {
             max_load_factor: 4.0,
+            front_anti_roll_rate: 450.0,
+            rear_anti_roll_rate: 380.0,
         }
     }
 }
 
 impl Suspension {
+    fn anti_roll_delta(
+        self,
+        pair: [usize; 2],
+        wheels: &[WheelState; WHEEL_COUNT],
+        stiffness: f32,
+    ) -> [f32; 2] {
+        let [left, right] = pair;
+        if !wheels[left].load_bearing || !wheels[right].load_bearing {
+            // An unloaded wheel cannot pull the ground. No anti-roll force
+            // may be created across a broken axle contact pair.
+            return [0.0, 0.0];
+        }
+        let delta = (wheels[left].compression - wheels[right].compression)
+            * stiffness.max(0.0);
+        // Equal/opposite forces retain total axle support and transfer load
+        // from the more compressed side to the less compressed side.
+        let correction = delta.clamp(
+            -wheels[right].normal_load, wheels[left].normal_load,
+        );
+        [-correction, correction]
+    }
+
     fn sample_length(self, config: WheelConfig, hit_distance: f32) -> (f32, f32) {
         let min_length = (config.suspension_rest_length - config.max_compression).max(0.0);
         let max_length = config.suspension_rest_length + config.max_droop;
@@ -242,7 +271,8 @@ pub struct TireModel {
     pub peak_slip_angle: f32,
     /// Remaining grip once the tire is sliding (0..1, smaller = stronger skid).
     pub sliding_grip: f32,
-    /// Rolling resistance applied through the same contact patch, N/(m/s).
+    /// Rolling resistance coefficient Crr (typically 0.008–0.025 on roads).
+    /// The force is Crr * normal_load, opposing the direction of rolling.
     pub rolling_resistance: f32,
     /// Wheel rotational inertia as a fraction of corner_mass * radius^2.
     pub wheel_inertia_factor: f32,
@@ -259,7 +289,7 @@ impl Default for TireModel {
             peak_slip_ratio: 0.12,
             peak_slip_angle: 0.12,
             sliding_grip: 0.72,
-            rolling_resistance: 1.5,
+            rolling_resistance: 0.015,
             wheel_inertia_factor: 0.6,
             reference_speed: 0.5,
             max_angular_speed: 300.0,
@@ -323,8 +353,12 @@ impl TireModel {
         (limited.x, limited.y)
     }
 
-    fn rolling_force(self, longitudinal_speed: f32) -> f32 {
-        -longitudinal_speed * self.rolling_resistance.max(0.0)
+    fn rolling_force(self, longitudinal_speed: f32, normal_load: f32) -> f32 {
+        // Smooth sign around zero to avoid a fixed kinetic friction step
+        // reversing a nearly stopped vehicle. Independent of tire radius.
+        let regularized = longitudinal_speed.abs() + 0.25;
+        -self.rolling_resistance.clamp(0.0, 0.2) * normal_load.max(0.0)
+            * longitudinal_speed / regularized
     }
 
     fn inertia(self, corner_mass: f32, radius: f32) -> f32 {
@@ -355,6 +389,10 @@ pub struct VehicleWheelDynamics {
     pub gear: TransmissionGear,
     pub selector: GearSelector,
     pub shift_remaining: f32,
+    /// Configurations applied to the live Jolt rigidbody (reset on entity change).
+    pub mass_distribution_configured: bool,
+    pub last_center_of_mass: Vec3,
+    pub last_inertia_scale: Vec3,
 }
 
 impl VehicleWheelDynamics {
@@ -1101,12 +1139,85 @@ impl VehicleAssist {
     }
 }
 
+/// Aerodynamic drag and downforce. The centre is relative to the chassis
+/// origin in unscaled local metres (X right, Y up, Z rearward).
+#[derive(Clone, Copy, Debug)]
+pub struct Aerodynamics {
+    pub air_density: f32,
+    pub drag_coefficient: f32,
+    pub frontal_area: f32,
+    /// Downforce coefficient, positive to push down.
+    pub downforce_coefficient: f32,
+    pub downforce_area: f32,
+    pub center_local: Vec3,
+}
+
+impl Default for Aerodynamics {
+    fn default() -> Self {
+        Self {
+            air_density: 1.225,
+            drag_coefficient: 0.40,
+            frontal_area: 0.75,
+            downforce_coefficient: 0.10,
+            downforce_area: 0.75,
+            center_local: Vec3::new(0.0, 0.1, 0.0),
+        }
+    }
+}
+
+impl Aerodynamics {
+    fn forces(self, air_velocity_relative: Vec3, up: Vec3) -> (Vec3, Vec3) {
+        if !air_velocity_relative.is_finite() {
+            return (Vec3::ZERO, Vec3::ZERO);
+        }
+        let v2 = air_velocity_relative.length_squared();
+        if v2 <= 1e-10 {
+            return (Vec3::ZERO, Vec3::ZERO);
+        }
+        let dynamic_pressure = 0.5 * self.air_density.clamp(0.0, 3.0) * v2;
+        let drag = -air_velocity_relative.normalize_or_zero() * dynamic_pressure
+            * self.drag_coefficient.clamp(0.0, 4.0)
+            * self.frontal_area.clamp(0.0, 25.0);
+        let downforce = -up * dynamic_pressure
+            * self.downforce_coefficient.clamp(0.0, 4.0)
+            * self.downforce_area.clamp(0.0, 25.0);
+        (drag, downforce)
+    }
+
+    fn center_world(self, state: VehicleState) -> Vec3 {
+        state.body.position
+            + state.body.right * self.center_local.x
+            + state.body.up * self.center_local.y
+            - state.body.forward * self.center_local.z
+    }
+}
+
+/// Rigid-body mass distribution tuning. No artificial chassis restoring torque.
+#[derive(Clone, Copy, Debug)]
+pub struct ChassisMass {
+    /// Local offset of the physical centre of mass relative to the chassis origin.
+    pub center_of_mass_offset: Vec3,
+    /// Multipliers applied to the local inertia tensor about the COM.
+    pub inertia_scale: Vec3,
+}
+
+impl Default for ChassisMass {
+    fn default() -> Self {
+        Self {
+            center_of_mass_offset: Vec3::ZERO,
+            inertia_scale: Vec3::ONE,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct VehicleController {
     pub wheels: [WheelConfig; WHEEL_COUNT],
     pub collision_mask: u16,
     pub suspension: Suspension,
     pub tire_model: TireModel,
+    pub aerodynamics: Aerodynamics,
+    pub chassis_mass: ChassisMass,
     pub drivetrain: Drivetrain,
     pub brakes: Brakes,
     pub steering: Steering,
@@ -1141,6 +1252,8 @@ impl Default for VehicleController {
             collision_mask: u16::MAX,
             suspension: Suspension::default(),
             tire_model: TireModel::default(),
+            aerodynamics: Aerodynamics::default(),
+            chassis_mass: ChassisMass::default(),
             drivetrain: Drivetrain::default(),
             brakes: Brakes::default(),
             steering: Steering::default(),
@@ -1163,6 +1276,11 @@ pub struct VehicleStepResult {
     pub engine_torque: f32,
     pub throttle_applied: f32,
     pub esc_brake_total: f32,
+    /// Body-space forces from the aerodynamic pass (N).
+    pub aerodynamic_drag: Vec3,
+    pub aerodynamic_downforce: Vec3,
+    /// Number of successfully applied vehicle aerodynamic forces.
+    pub aerodynamic_applied: bool,
 }
 
 impl VehicleController {
@@ -1224,6 +1342,22 @@ impl VehicleController {
                 abs_pressures: [1.0; WHEEL_COUNT],
                 ..VehicleWheelDynamics::default()
             };
+        }
+        // Update real rigidbody mass distribution only if configuration
+        // changed; never integrate an artificial stabilizing yaw/roll torque.
+        let com = self.chassis_mass.center_of_mass_offset;
+        let inertia = self.chassis_mass.inertia_scale;
+        if com.is_finite() && inertia.is_finite()
+            && inertia.min_element() >= 0.05 && inertia.max_element() <= 20.0
+            && (!dynamics.mass_distribution_configured
+                || dynamics.last_center_of_mass != com
+                || dynamics.last_inertia_scale != inertia)
+        {
+            if host.physics_set_mass_distribution(entity, com, inertia) {
+                dynamics.mass_distribution_configured = true;
+                dynamics.last_center_of_mass = com;
+                dynamics.last_inertia_scale = inertia;
+            }
         }
         dynamics.steer_input = self
             .steering
@@ -1355,6 +1489,22 @@ impl VehicleController {
 
         // Fz is independent of the tire model. A ray can hit at full
         // droop with no load; that wheel cannot produce any tire force.
+        // Couple paired springs only when both sides support the chassis.
+        // Equal and opposite load corrections generate roll resistance via
+        // suspension contact forces, not through a hidden body torque.
+        for (pair, rate) in [
+            ([0usize, 1usize], self.suspension.front_anti_roll_rate),
+            ([2usize, 3usize], self.suspension.rear_anti_roll_rate),
+        ] {
+            let transfers = self.suspension.anti_roll_delta(pair, &wheels, rate);
+            for (slot, &index) in pair.iter().enumerate() {
+                let wheel = &mut wheels[index];
+                wheel.anti_roll_force = transfers[slot];
+                wheel.normal_load += transfers[slot];
+                wheel.load_bearing = wheel.normal_load > f32::EPSILON;
+            }
+        }
+
         let grounded_wheels = wheels.iter().filter(|w| w.grounded).count();
         let front_braked = self.wheels[0..2].iter().filter(|w| w.valid() && w.brake).count();
         let rear_braked = self.wheels[2..4].iter().filter(|w| w.valid() && w.brake).count();
@@ -1554,7 +1704,9 @@ impl VehicleController {
             // combined-slip friction budget as the brush force.
             let tire_force = clamp_length(
                 Vec3::new(
-                    fx + self.tire_model.rolling_force(wheel.longitudinal_speed),
+                    fx + self.tire_model.rolling_force(
+                        wheel.longitudinal_speed, normal_load,
+                    ),
                     fy,
                     0.0,
                 ),
@@ -1600,6 +1752,20 @@ impl VehicleController {
             wheel.angular_velocity = omega_next;
         }
 
+        // Drag is quadratic in the local air-relative speed; use velocity
+        // at the actual aerodynamic centre to include yaw/pitch motion.
+        let aero_center = self.aerodynamics.center_world(state);
+        let air_velocity = host.physics_velocity_at_point(entity, aero_center)
+            .unwrap_or(state.body.linear_velocity);
+        let (drag, downforce) = self.aerodynamics.forces(air_velocity, state.body.up);
+        let aerodynamic_force = drag + downforce;
+        let aerodynamic_applied = aerodynamic_force.length_squared() > 0.0
+            && aerodynamic_force.is_finite()
+            && host.physics_apply_force_at_point(entity, aerodynamic_force, aero_center);
+        if aerodynamic_applied {
+            total_force += aerodynamic_force;
+        }
+
         Some(VehicleStepResult {
             state,
             wheels,
@@ -1613,6 +1779,9 @@ impl VehicleController {
             engine_torque: engine.engine_torque,
             throttle_applied: engine.throttle,
             esc_brake_total: esc_torques.iter().sum(),
+            aerodynamic_drag: drag,
+            aerodynamic_downforce: downforce,
+            aerodynamic_applied,
         })
     }
 }
