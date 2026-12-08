@@ -389,6 +389,7 @@ pub(crate) fn canvas_section_ui(
                 c.bindings.push(crate::scene::CanvasBinding {
                     var: "hp".into(),
                     path: "bar.progress_bar.value".into(),
+                ..Default::default(),
                 });
                 *dirty = true;
             }
