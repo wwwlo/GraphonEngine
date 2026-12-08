@@ -888,6 +888,7 @@ impl World {
         use graphon_render::anim::ChannelTarget;
         if !time.is_finite() || time < 0.0 || time > 300.0
             || !value.t.is_finite() || !value.r.is_finite() || !value.s.is_finite()
+            || value.r.length_squared() <= 1e-10
         {
             return Err("некорректная поза или время".into());
         }
@@ -898,8 +899,8 @@ impl World {
         if joint >= joint_count {
             return Err("индекс кости вне скелета".into());
         }
-        let clips = std::sync::Arc::make_mut(&mut self.meshes)
-            .skin_clips_mut(mesh).ok_or("у меша нет клипов")?;
+        let library = std::sync::Arc::make_mut(&mut self.meshes);
+        let clips = library.skin_clips_mut(mesh).ok_or("у меша нет клипов")?;
         let c = clips.get_mut(clip).ok_or("клип не найден")?;
         key_channel(&mut c.channels, joint, ChannelTarget::Translation, time, KeyVal::V3(value.t));
         key_channel(&mut c.channels, joint, ChannelTarget::Rotation, time, KeyVal::Q(value.r.normalize()));
@@ -938,8 +939,8 @@ impl World {
         for weight in &mut weights {
             *weight = weight.clamp(0.0, 1.0);
         }
-        let clips = std::sync::Arc::make_mut(&mut self.meshes)
-            .skin_clips_mut(mesh).ok_or("у меша нет клипов")?;
+        let library = std::sync::Arc::make_mut(&mut self.meshes);
+        let clips = library.skin_clips_mut(mesh).ok_or("у меша нет клипов")?;
         let c = clips.get_mut(clip).ok_or("клип не найден")?;
         let ch = if let Some(i) = c.channels.iter()
             .position(|ch| ch.target == ChannelTarget::MorphWeights) {
@@ -959,6 +960,9 @@ impl World {
             Err(i) => i,
         };
         if let ChannelValues::Weights(data) = &mut ch.values {
+            if data.len() != ch.times.len() {
+                return Err("морф-канал повреждён: несовпадающие длины ключей".into());
+            }
             if ch.times.get(idx).is_some_and(|t| (*t - time).abs() < 1e-3) {
                 data[idx] = weights;
             } else {
