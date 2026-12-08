@@ -1039,6 +1039,8 @@ mod tests {
             "version: 1\nelements:\n  - name: inventory\n    transform: {offsets: [0, 0, 120, 40]}\n    components:\n      - list_view: {items_source: items, item_template: interactive_slot, row_height: 50, overscan_rows: 0}\n",
             2,
         );
+        assert!(runtime.take_template_resources_dirty());
+        assert!(!runtime.take_template_resources_dirty());
         let old_index = runtime.doc().find("inventory/@1/toggle").unwrap();
         if let Some(Component::CheckBox(checkbox)) = runtime.doc_mut().elements[old_index]
             .components.iter_mut().find(|component| matches!(component, Component::CheckBox(_)))
@@ -1047,6 +1049,11 @@ mod tests {
         }
         runtime.invalidate();
         assert!(runtime.on_mouse_wheel(0.0, -2.0, 10.0, 10.0));
+        // A second sync in the same frame must not erase pending resource
+        // changes before the host preload pass consumes them.
+        let _ = runtime.sync_item_templates();
+        assert!(runtime.take_template_resources_dirty());
+        assert!(!runtime.take_template_resources_dirty());
         let next_index = runtime.doc().find("inventory/@2/toggle").unwrap();
         assert_eq!(next_index, old_index, "recycler must use the existing widget slot");
         assert!(runtime.doc().elements[next_index].components.iter().any(|component|
