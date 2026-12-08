@@ -1201,6 +1201,42 @@ pub fn skeleton_gizmos_ui(ctx: &egui::Context, world: &World, session: &mut Edit
         session.anim_editor.selected_bone = Some(joint);
         session.anim_editor.pose_draft = None;
     }
+    // Local-space IK targets move with the actor. Draw target and pole
+    // using the same view/model matrices as bones and skinned geometry.
+    if let Some(animator) = world.animators.iter().find(|a| a.instance == sel) {
+        let target_stroke = Stroke::new(1.7 * ppp, Color32::from_rgb(90, 225, 250));
+        let pole_stroke = Stroke::new(1.3 * ppp, Color32::from_rgb(250, 190, 90));
+        for ik in animator.controller.rig_ik.iter().filter(|ik| ik.enabled) {
+            let Some(tip) = models.get(ik.joints[2] as usize) else {
+                continue;
+            };
+            let target = m.transform_point3(ik.target);
+            let tip_world = m.transform_point3(tip.w_axis.truncate());
+            if let (Some(a), Some(b)) = (
+                px_to_pt_opt(crate::editor::to_screen(vp, w, h, target), ppp),
+                px_to_pt_opt(crate::editor::to_screen(vp, w, h, tip_world), ppp),
+            ) {
+                painter.circle_stroke(a, 6.0 * ppp, target_stroke);
+                painter.line_segment(
+                    [a - egui::vec2(4.0, 0.0), a + egui::vec2(4.0, 0.0)],
+                    target_stroke,
+                );
+                painter.line_segment(
+                    [a - egui::vec2(0.0, 4.0), a + egui::vec2(0.0, 4.0)],
+                    target_stroke,
+                );
+                painter.line_segment([a, b], Stroke::new(1.0 * ppp, target_stroke.color));
+            }
+            if let Some(pole) = ik.pole {
+                let pole_world = m.transform_point3(pole);
+                if let Some(p) = px_to_pt_opt(
+                    crate::editor::to_screen(vp, w, h, pole_world), ppp,
+                ) {
+                    painter.circle_stroke(p, 4.0 * ppp, pole_stroke);
+                }
+            }
+        }
+    }
 }
 
 /// Мировые сегменты костей (54a): пара «мировая позиция родителя → сустава»
