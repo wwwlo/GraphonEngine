@@ -1401,6 +1401,17 @@ impl UiRuntime {
             if self.edit.as_ref().is_some_and(|e| !self.input_enabled(e.idx)) {
                 self.edit = None;
             }
+            // A disabled dropdown must not leave an interactive-looking
+            // floating options list open after losing input ownership.
+            let blocked: Vec<usize> = (0..self.doc.elements.len())
+                .filter(|&i| !self.input_enabled(i)).collect();
+            for index in blocked {
+                for component in &mut self.doc.elements[index].components {
+                    if let Component::Dropdown(dropdown) = component {
+                        dropdown.open = false;
+                    }
+                }
+            }
         }
         self.laid = None;
         self.dirty = true;
