@@ -6,7 +6,9 @@ use crate::editor::EditorSession;
 use crate::world::World;
 use graphon_render::anim::{ChannelTarget, ChannelValues, Clip, LocalTransform};
 use graphon_render::mesh::MeshId;
-use graphon_render::pose_mod::{AuthoredIkChain, JointAngleLimit};
+use graphon_render::pose_mod::{
+    AuthoredIkChain, FootPlacementChain, JointAngleLimit, MultiChainIk,
+};
 use glam::{EulerRot, Quat, Vec3};
 
 /// Complete per-actor rig state for one atomic undo/redo step.
@@ -14,6 +16,8 @@ use glam::{EulerRot, Quat, Vec3};
 pub struct RigSnapshot {
     pub limits: Vec<JointAngleLimit>,
     pub ik: Vec<AuthoredIkChain>,
+    pub multi_ik: Vec<MultiChainIk>,
+    pub feet: Vec<FootPlacementChain>,
 }
 
 impl RigSnapshot {
@@ -24,6 +28,8 @@ impl RigSnapshot {
         Some(Self {
             limits: controller.rig_limits.clone(),
             ik: controller.rig_ik.clone(),
+            multi_ik: controller.rig_multi_ik.clone(),
+            feet: controller.foot_placement.clone(),
         })
     }
 
@@ -35,6 +41,9 @@ impl RigSnapshot {
             .ok_or("аниматор ограничений не найден")?.controller;
         controller.rig_limits = self.limits.clone();
         controller.rig_ik = self.ik.clone();
+        controller.rig_multi_ik = self.multi_ik.clone();
+        controller.foot_placement = self.feet.clone();
+        controller.foot_targets = vec![None; controller.foot_placement.len()];
         world.touch();
         Ok(())
     }
