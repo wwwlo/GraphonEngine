@@ -749,6 +749,32 @@ impl PanelState {
         self.preview_runtime = Some(designer_runtime(doc, self.resolution));
     }
 
+    /// Refresh the interactive preview when a linked style sheet changes.
+    /// No authored values or undo history are touched.
+    pub(crate) fn on_style_asset_changed(&mut self, rel: &str) {
+        let used = self.runtime.as_ref().is_some_and(|rt| {
+            rt.doc().elements.iter().any(|e| e.components.iter().any(|c| {
+                match c {
+                    graphon_ui::Component::Style(binding) => {
+                        let linked = if binding.sheet.is_empty() {
+                            graphon_ui::DEFAULT_UI_STYLE_SHEET
+                        } else {
+                            &binding.sheet
+                        };
+                        linked.trim_start_matches("assets/") == rel.trim_start_matches("assets/")
+                    }
+                    _ => false,
+                }
+            }))
+        });
+        if used {
+            self.issues_dirty = true;
+            if self.preview || self.anim_preview {
+                self.refresh_preview_runtime();
+            }
+        }
+    }
+
     /// Runtime для отрисовки и ввода: transient при Preview/Seek, иначе авторский.
     fn view_runtime_mut(&mut self) -> Option<&mut graphon_ui::UiRuntime> {
         if self.preview_runtime.is_some() {
