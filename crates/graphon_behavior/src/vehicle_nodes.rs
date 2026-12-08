@@ -4,9 +4,13 @@
 //! action intended to live under `on-pre-physics` / `BgSchedule::FixedPre`.
 
 use crate::cx::{own_or, EvalCx, ExecCx};
-use crate::model::{data_in, data_out, BgNode, BgPort, BgType, BgValue, EXEC_IN, EXEC_NEXT};
+use crate::model::{
+    data_in, data_out, BgNode, BgParamDefault, BgParamSpec, BgParamType, BgPort, BgType, BgValue,
+    EXEC_IN, EXEC_NEXT,
+};
 use crate::registry::{BgNodeAccess, BgNodeCategory, BgNodeDef};
 use crate::vehicle::{VehicleController, VehicleInput, VehicleStepResult};
+use glam::Vec3;
 use std::sync::Arc;
 
 const VEHICLE_ACCESS: BgNodeAccess = BgNodeAccess {
@@ -30,6 +34,278 @@ const VEHICLE_OUT: &[BgPort] = &[
     data_out("скорость, м/с", BgType::F32),
 ];
 
+// Each wheel has independent, editable node parameters. They default to
+// VehicleController's physical calibration and remain omitted from old .geb
+// assets until explicitly changed. No dynamic string allocation in FixedPre.
+const VEHICLE_PARAMS: &[BgParamSpec] = &[
+    BgParamSpec::with_default(
+        "wheel_lf.local_position",
+        BgParamType::Vec3,
+        BgParamDefault::Vec3([-0.9, 0.15, -1.15]),
+    )
+    .with_label("LF local position"),
+    BgParamSpec::with_default(
+        "wheel_lf.radius",
+        BgParamType::F32,
+        BgParamDefault::F32(0.3),
+    )
+    .with_label("LF radius"),
+    BgParamSpec::with_default(
+        "wheel_lf.suspension_rest_length",
+        BgParamType::F32,
+        BgParamDefault::F32(1.0),
+    )
+    .with_label("LF rest length"),
+    BgParamSpec::with_default(
+        "wheel_lf.max_compression",
+        BgParamType::F32,
+        BgParamDefault::F32(0.4),
+    )
+    .with_label("LF max compression"),
+    BgParamSpec::with_default(
+        "wheel_lf.max_droop",
+        BgParamType::F32,
+        BgParamDefault::F32(0.4),
+    )
+    .with_label("LF max droop"),
+    BgParamSpec::with_default(
+        "wheel_lf.spring_rate",
+        BgParamType::F32,
+        BgParamDefault::F32(1200.0),
+    )
+    .with_label("LF spring N/m"),
+    BgParamSpec::with_default(
+        "wheel_lf.damper_rate",
+        BgParamType::F32,
+        BgParamDefault::F32(140.0),
+    )
+    .with_label("LF damper N s/m"),
+    BgParamSpec::with_default(
+        "wheel_lf.steer",
+        BgParamType::Bool,
+        BgParamDefault::Bool(true),
+    )
+    .with_label("LF steer"),
+    BgParamSpec::with_default(
+        "wheel_lf.driven",
+        BgParamType::Bool,
+        BgParamDefault::Bool(true),
+    )
+    .with_label("LF driven"),
+    BgParamSpec::with_default(
+        "wheel_lf.brake",
+        BgParamType::Bool,
+        BgParamDefault::Bool(true),
+    )
+    .with_label("LF brake"),
+    BgParamSpec::with_default(
+        "wheel_rf.local_position",
+        BgParamType::Vec3,
+        BgParamDefault::Vec3([0.9, 0.15, -1.15]),
+    )
+    .with_label("RF local position"),
+    BgParamSpec::with_default(
+        "wheel_rf.radius",
+        BgParamType::F32,
+        BgParamDefault::F32(0.3),
+    )
+    .with_label("RF radius"),
+    BgParamSpec::with_default(
+        "wheel_rf.suspension_rest_length",
+        BgParamType::F32,
+        BgParamDefault::F32(1.0),
+    )
+    .with_label("RF rest length"),
+    BgParamSpec::with_default(
+        "wheel_rf.max_compression",
+        BgParamType::F32,
+        BgParamDefault::F32(0.4),
+    )
+    .with_label("RF max compression"),
+    BgParamSpec::with_default(
+        "wheel_rf.max_droop",
+        BgParamType::F32,
+        BgParamDefault::F32(0.4),
+    )
+    .with_label("RF max droop"),
+    BgParamSpec::with_default(
+        "wheel_rf.spring_rate",
+        BgParamType::F32,
+        BgParamDefault::F32(1200.0),
+    )
+    .with_label("RF spring N/m"),
+    BgParamSpec::with_default(
+        "wheel_rf.damper_rate",
+        BgParamType::F32,
+        BgParamDefault::F32(140.0),
+    )
+    .with_label("RF damper N s/m"),
+    BgParamSpec::with_default(
+        "wheel_rf.steer",
+        BgParamType::Bool,
+        BgParamDefault::Bool(true),
+    )
+    .with_label("RF steer"),
+    BgParamSpec::with_default(
+        "wheel_rf.driven",
+        BgParamType::Bool,
+        BgParamDefault::Bool(true),
+    )
+    .with_label("RF driven"),
+    BgParamSpec::with_default(
+        "wheel_rf.brake",
+        BgParamType::Bool,
+        BgParamDefault::Bool(true),
+    )
+    .with_label("RF brake"),
+    BgParamSpec::with_default(
+        "wheel_lr.local_position",
+        BgParamType::Vec3,
+        BgParamDefault::Vec3([-0.9, 0.15, 1.15]),
+    )
+    .with_label("LR local position"),
+    BgParamSpec::with_default(
+        "wheel_lr.radius",
+        BgParamType::F32,
+        BgParamDefault::F32(0.3),
+    )
+    .with_label("LR radius"),
+    BgParamSpec::with_default(
+        "wheel_lr.suspension_rest_length",
+        BgParamType::F32,
+        BgParamDefault::F32(1.0),
+    )
+    .with_label("LR rest length"),
+    BgParamSpec::with_default(
+        "wheel_lr.max_compression",
+        BgParamType::F32,
+        BgParamDefault::F32(0.4),
+    )
+    .with_label("LR max compression"),
+    BgParamSpec::with_default(
+        "wheel_lr.max_droop",
+        BgParamType::F32,
+        BgParamDefault::F32(0.4),
+    )
+    .with_label("LR max droop"),
+    BgParamSpec::with_default(
+        "wheel_lr.spring_rate",
+        BgParamType::F32,
+        BgParamDefault::F32(1200.0),
+    )
+    .with_label("LR spring N/m"),
+    BgParamSpec::with_default(
+        "wheel_lr.damper_rate",
+        BgParamType::F32,
+        BgParamDefault::F32(140.0),
+    )
+    .with_label("LR damper N s/m"),
+    BgParamSpec::with_default(
+        "wheel_lr.steer",
+        BgParamType::Bool,
+        BgParamDefault::Bool(false),
+    )
+    .with_label("LR steer"),
+    BgParamSpec::with_default(
+        "wheel_lr.driven",
+        BgParamType::Bool,
+        BgParamDefault::Bool(true),
+    )
+    .with_label("LR driven"),
+    BgParamSpec::with_default(
+        "wheel_lr.brake",
+        BgParamType::Bool,
+        BgParamDefault::Bool(true),
+    )
+    .with_label("LR brake"),
+    BgParamSpec::with_default(
+        "wheel_rr.local_position",
+        BgParamType::Vec3,
+        BgParamDefault::Vec3([0.9, 0.15, 1.15]),
+    )
+    .with_label("RR local position"),
+    BgParamSpec::with_default(
+        "wheel_rr.radius",
+        BgParamType::F32,
+        BgParamDefault::F32(0.3),
+    )
+    .with_label("RR radius"),
+    BgParamSpec::with_default(
+        "wheel_rr.suspension_rest_length",
+        BgParamType::F32,
+        BgParamDefault::F32(1.0),
+    )
+    .with_label("RR rest length"),
+    BgParamSpec::with_default(
+        "wheel_rr.max_compression",
+        BgParamType::F32,
+        BgParamDefault::F32(0.4),
+    )
+    .with_label("RR max compression"),
+    BgParamSpec::with_default(
+        "wheel_rr.max_droop",
+        BgParamType::F32,
+        BgParamDefault::F32(0.4),
+    )
+    .with_label("RR max droop"),
+    BgParamSpec::with_default(
+        "wheel_rr.spring_rate",
+        BgParamType::F32,
+        BgParamDefault::F32(1200.0),
+    )
+    .with_label("RR spring N/m"),
+    BgParamSpec::with_default(
+        "wheel_rr.damper_rate",
+        BgParamType::F32,
+        BgParamDefault::F32(140.0),
+    )
+    .with_label("RR damper N s/m"),
+    BgParamSpec::with_default(
+        "wheel_rr.steer",
+        BgParamType::Bool,
+        BgParamDefault::Bool(false),
+    )
+    .with_label("RR steer"),
+    BgParamSpec::with_default(
+        "wheel_rr.driven",
+        BgParamType::Bool,
+        BgParamDefault::Bool(true),
+    )
+    .with_label("RR driven"),
+    BgParamSpec::with_default(
+        "wheel_rr.brake",
+        BgParamType::Bool,
+        BgParamDefault::Bool(true),
+    )
+    .with_label("RR brake"),
+];
+
+const WHEEL_PARAM_KEYS: [[&str; 10]; 4] = [
+    ["wheel_lf.local_position", "wheel_lf.radius", "wheel_lf.suspension_rest_length", "wheel_lf.max_compression", "wheel_lf.max_droop", "wheel_lf.spring_rate", "wheel_lf.damper_rate", "wheel_lf.steer", "wheel_lf.driven", "wheel_lf.brake"],
+    ["wheel_rf.local_position", "wheel_rf.radius", "wheel_rf.suspension_rest_length", "wheel_rf.max_compression", "wheel_rf.max_droop", "wheel_rf.spring_rate", "wheel_rf.damper_rate", "wheel_rf.steer", "wheel_rf.driven", "wheel_rf.brake"],
+    ["wheel_lr.local_position", "wheel_lr.radius", "wheel_lr.suspension_rest_length", "wheel_lr.max_compression", "wheel_lr.max_droop", "wheel_lr.spring_rate", "wheel_lr.damper_rate", "wheel_lr.steer", "wheel_lr.driven", "wheel_lr.brake"],
+    ["wheel_rr.local_position", "wheel_rr.radius", "wheel_rr.suspension_rest_length", "wheel_rr.max_compression", "wheel_rr.max_droop", "wheel_rr.spring_rate", "wheel_rr.damper_rate", "wheel_rr.steer", "wheel_rr.driven", "wheel_rr.brake"],
+];
+
+fn controller_from_node(node: &BgNode) -> VehicleController {
+    let mut controller = VehicleController::default();
+    for (wheel, keys) in controller.wheels.iter_mut().zip(WHEEL_PARAM_KEYS.iter()) {
+        wheel.local_position =
+            Vec3::from_array(node.param_vec3(keys[0], wheel.local_position.to_array()));
+        wheel.radius = node.param_f32(keys[1], wheel.radius);
+        wheel.suspension_rest_length =
+            node.param_f32(keys[2], wheel.suspension_rest_length);
+        wheel.max_compression = node.param_f32(keys[3], wheel.max_compression);
+        wheel.max_droop = node.param_f32(keys[4], wheel.max_droop);
+        wheel.spring_rate = node.param_f32(keys[5], wheel.spring_rate);
+        wheel.damper_rate = node.param_f32(keys[6], wheel.damper_rate);
+        wheel.steer = node.param_bool(keys[7], wheel.steer);
+        wheel.driven = node.param_bool(keys[8], wheel.driven);
+        wheel.brake = node.param_bool(keys[9], wheel.brake);
+    }
+    controller
+}
+
 pub struct VehicleControllerStep;
 
 impl BgNodeDef for VehicleControllerStep {
@@ -49,6 +325,10 @@ impl BgNodeDef for VehicleControllerStep {
         VEHICLE_ACCESS
     }
 
+    fn params(&self) -> &'static [BgParamSpec] {
+        VEHICLE_PARAMS
+    }
+
     fn inputs(&self) -> &'static [BgPort] {
         VEHICLE_IN
     }
@@ -57,15 +337,15 @@ impl BgNodeDef for VehicleControllerStep {
         VEHICLE_OUT
     }
 
-    fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let target = own_or(cx.self_id, cx.eval_in_entity(4));
         let input = VehicleInput {
             throttle: cx.eval_in_f32(1),
             brake: cx.eval_in_f32(2),
             steer: cx.eval_in_f32(3),
         };
-        let result =
-            VehicleController::default().fixed_pre_step(cx.host, target, input, cx.frame.dt);
+        let controller = controller_from_node(node);
+        let result = controller.fixed_pre_step(cx.host, target, input, cx.frame.dt);
         cx.set_payload::<Option<VehicleStepResult>>(result);
         cx.next();
     }
@@ -86,4 +366,46 @@ impl BgNodeDef for VehicleControllerStep {
 
 pub fn vehicle_defs() -> Vec<Arc<dyn BgNodeDef>> {
     vec![Arc::new(VehicleControllerStep)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::BgParamValue;
+    use crate::registry::BgNodeDef;
+
+    #[test]
+    fn vehicle_node_exposes_all_forty_per_wheel_parameters() {
+        let def = VehicleControllerStep;
+        assert_eq!(def.params().len(), 4 * 10);
+        let node = def.default_node(9, [0.0, 0.0]);
+        let config = controller_from_node(&node);
+        assert!(config.wheels[0].steer && config.wheels[1].steer);
+        assert!(!config.wheels[2].steer && !config.wheels[3].steer);
+        assert_eq!(config.wheels[0].local_position.x, -0.90);
+
+        let mut edited = node;
+        edited.params.insert(
+            "wheel_lf.spring_rate".to_string(),
+            BgParamValue::F32(1700.0),
+        );
+        edited.params.insert(
+            "wheel_rf.radius".to_string(),
+            BgParamValue::F32(0.40),
+        );
+        edited.params.insert(
+            "wheel_lr.local_position".to_string(),
+            BgParamValue::Vec3([-0.8, 0.2, 1.0]),
+        );
+        edited.params.insert(
+            "wheel_rr.brake".to_string(),
+            BgParamValue::Bool(false),
+        );
+        let config = controller_from_node(&edited);
+        assert_eq!(config.wheels[0].spring_rate, 1700.0);
+        assert_eq!(config.wheels[1].radius, 0.40);
+        assert_eq!(config.wheels[2].local_position, Vec3::new(-0.8, 0.2, 1.0));
+        assert!(!config.wheels[3].brake);
+        assert_eq!(config.wheels[3].spring_rate, 1200.0);
+    }
 }
