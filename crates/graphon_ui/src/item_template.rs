@@ -312,6 +312,7 @@ impl UiItemPresenter {
     pub fn instance_count(&self) -> usize { self.instances.len() }
     pub fn pool_size(&self) -> usize { self.recycled.len() }
     pub fn visible_range(&self) -> UiVisibleRange { self.visible_range }
+    pub fn synced_revision(&self) -> Option<u64> { self.revision }
 
     pub fn item_offsets(&self, index: usize, columns: usize, width: f32) -> [f32; 4] {
         self.layout.item_offsets(index, columns, width, [0.0; 4])
