@@ -1987,6 +1987,13 @@ impl Renderer {
         // инстансы слота рисуются одним уровнем. Секции без диапазона —
         // indexCount 0 (дро no-op); whole-слот — весь уровень меша.
         let tan_half_fov = 1.0 / snapshot.camera.proj.to_cols_array()[5];
+        // Six point-light faces are costly for dense grass. Use the existing
+        // low-poly blade LOD instead of defaulting every point face to LOD0.
+        // Can be set to zero for a before/after benchmark.
+        let point_grass_shadow_lod: usize = std::env::var("GRAPHON_GRASS_POINT_SHADOW_LOD")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(2);
         for v in 0..volumes {
             let is_cascade = csm.get(v).is_some();
             let split_far = csm.get(v).map(|c| c.split_far);
@@ -2002,12 +2009,14 @@ impl Renderer {
                     // как есть; коарс тени на дальних каскадах приемлем).
                     let r_screen = asset.bounds_radius / (far * tan_half_fov + 1e-6);
                     select_lod_level(r_screen, count, snapshot.lod_bias, 0)
+                } else if m as u32 == MeshId::BLADE.0 {
+                    point_grass_shadow_lod.min(count.saturating_sub(1))
                 } else {
                     0
                 };
-                // Диапазон слота: тесс-каскад уровня 0 — effective-буферы
-                // (целый меш / секция·effective_n2), уровни 1.. — базовые
-                // k−1; грани точечных — базовый LOD0 (как раньше).
+                // Каскадный LOD0 тесс-меша использует effective-буферы;
+                // остальные каскадные уровни — baked k−1. Point-light
+                // faces use base buffers, but grass may use cheap LOD2.
                 let range = |surface: Option<usize>| -> (u32, u32) {
                     match (tess, is_cascade, lod) {
                         (Some(st), true, 0) => {
