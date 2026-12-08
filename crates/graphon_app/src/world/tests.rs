@@ -28,27 +28,31 @@ fn three_hundred_linked_objects_share_one_mesh_handle() {
         let mut object = original.clone();
         object.id = crate::scene::new_scene_id();
         object.name = format!("Rock #{index}");
-        object.pos = [
-            (index % 30) as f32 * 2.0,
-            0.0,
-            (index / 30) as f32 * 2.0,
-        ];
+        object.pos = [(index % 30) as f32 * 2.0, 0.0, (index / 30) as f32 * 2.0];
         scene.objects.push(object);
     }
     let world = World::from_scene(&scene);
     let shared_id = graphon_render::mesh::MeshId::CUBE;
     assert_eq!(world.instances.len(), 300);
-    assert_eq!(world.meshes.len(), 7, "no duplicated geometry asset per object");
-    assert!(world.instances.iter().all(|obj| obj.instance.mesh == shared_id));
+    assert_eq!(
+        world.meshes.len(),
+        7,
+        "no duplicated geometry asset per object"
+    );
+    assert!(world
+        .instances
+        .iter()
+        .all(|obj| obj.instance.mesh == shared_id));
 
     let snapshot = world.extract(16.0 / 9.0, 60.0, 0.1, 200.0);
-    let objects: Vec<_> = snapshot.instances.iter()
+    let objects: Vec<_> = snapshot
+        .instances
+        .iter()
         .filter(|inst| inst.mesh == shared_id)
         .collect();
     assert_eq!(objects.len(), 300);
-    let unique_ids: std::collections::HashSet<_> = objects.iter()
-        .map(|obj| obj.object_id)
-        .collect();
+    let unique_ids: std::collections::HashSet<_> =
+        objects.iter().map(|obj| obj.object_id).collect();
     assert_eq!(unique_ids.len(), 300);
     assert_ne!(objects[0].model, objects[1].model);
     assert!(Arc::ptr_eq(&snapshot.meshes, &world.meshes));
