@@ -48,19 +48,22 @@ parameters:
   wheel_rr.brake: true
   tire.friction: 1.15
   tire.peak_slip_ratio: 0.12
-  tire.peak_slip_angle: 0.12
-  tire.sliding_grip: 0.72
+  tire.peak_slip_angle: 0.10
+  tire.sliding_grip: 0.82
   tire.rolling_resistance: 0.015
   tire.wheel_inertia_factor: 0.60
   tire.reference_speed: 0.50
   tire.max_angular_speed: 300.0
-  assist.traction_control: 0.65
-  assist.stability_assist: 0.35
-  steering.max_angle_deg: 32.0
-  steering.min_angle_deg: 8.0
-  steering.speed_reference: 12.0
-  steering.input_rate: 7.0
-  steering.return_rate: 4.0
+  assist.traction_control: 0.85
+  assist.stability_assist: 0.55
+  # Keep keyboard steering below the dry-road cornering budget at speed;
+  # low-speed turning and deliberately sliding on ice remain possible.
+  steering.max_angle_deg: 30.0
+  steering.min_angle_deg: 6.0
+  steering.speed_reference: 10.0
+  steering.max_lateral_accel: 6.5
+  steering.input_rate: 4.5
+  steering.return_rate: 5.0
   engine.peak_torque_nm: 22.0
   engine.idle_rpm: 850.0
   engine.peak_torque_rpm: 3500.0
@@ -80,7 +83,7 @@ parameters:
   gearbox.shift_duration: 0.30
   gearbox.direction_change_speed: 0.75
   drivetrain.layout: 2.0
-  drivetrain.awd_front_split: 0.5
+  drivetrain.awd_front_split: 0.60
   differential.mode: 0.0
   differential.lsd_bias: 3.0
   differential.lsd_preload_nm: 12.0
@@ -88,18 +91,18 @@ parameters:
   brakes.handbrake_force: 650.0
   brakes.handbrake_axle: 1.0
   engine.engine_braking_nm: 1.8
-  assist.abs_enabled: false
+  assist.abs_enabled: true
   assist.abs_target_slip: 0.15
   assist.abs_min_speed: 1.5
   assist.abs_release_rate: 18.0
   assist.abs_apply_rate: 8.0
-  assist.tcs_enabled: false
-  assist.tcs_target_slip: 0.15
+  assist.tcs_enabled: true
+  assist.tcs_target_slip: 0.12
   assist.tcs_response: 15.0
-  assist.esc_enabled: false
+  assist.esc_enabled: true
   assist.esc_min_speed: 2.0
-  assist.esc_yaw_deadband: 0.12
-  assist.esc_max_brake_fraction: 0.65
+  assist.esc_yaw_deadband: 0.08
+  assist.esc_max_brake_fraction: 0.45
   aero.air_density: 1.225
   aero.drag_coefficient: 0.40
   aero.frontal_area: 0.75
