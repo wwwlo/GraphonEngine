@@ -31,6 +31,7 @@ pub(super) struct StyleEditorState {
     theme: String,
     pub property_filter: String,
     stamp: Option<std::time::SystemTime>,
+    saved_pending: Option<String>,
     pub show: bool,
 }
 
@@ -54,6 +55,7 @@ impl Default for StyleEditorState {
             theme: String::new(),
             property_filter: String::new(),
             stamp: None,
+            saved_pending: None,
             show: false,
         }
     }
@@ -155,7 +157,14 @@ impl StyleEditorState {
         self.saved = serialized;
         self.stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         self.error = None;
+        self.saved_pending = Some(self.path.clone());
         Ok(())
+    }
+
+    /// A successful save triggers immediate world/Preview reimport even if
+    /// the filesystem watcher is disabled.
+    pub(super) fn take_saved(&mut self) -> Option<String> {
+        self.saved_pending.take()
     }
 
     pub fn matching_sheet(&self, rel: &str) -> Option<&UiStyleSheet> {
