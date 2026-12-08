@@ -2240,21 +2240,22 @@ impl PhysicsSystem {
         max_toi: [f32; 4],
         filters: [QueryFilter; 4],
     ) -> [Option<(BodyId, f32, Vec3)>; 4] {
-        let valid = std::array::from_fn(|i| {
+        let valid: [bool; 4] = std::array::from_fn(|i| {
             max_toi[i] >= 0.0
                 && max_toi[i].is_finite()
                 && origins[i].is_finite()
                 && dirs[i].is_finite()
                 && dirs[i].length_squared() >= 1e-16
         });
-        let dirs_n = std::array::from_fn(|i| {
+        let dirs_n: [Vec3; 4] = std::array::from_fn(|i| {
             if valid[i] {
                 dirs[i].normalize_or_zero()
             } else {
                 Vec3::ZERO
             }
         });
-        let broad_limits = std::array::from_fn(|i| if valid[i] { max_toi[i] } else { 0.0 });
+        let broad_limits: [f32; 4] =
+            std::array::from_fn(|i| if valid[i] { max_toi[i] } else { 0.0 });
         let mut limits = broad_limits;
         let mut best: [Option<(BodyId, f32, Vec3)>; 4] = [None; 4];
 
