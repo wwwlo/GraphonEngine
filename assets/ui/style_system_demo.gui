@@ -1,0 +1,43 @@
+version: 1
+elements:
+  - name: style_demo_card
+    transform:
+      anchor_min: [0.5, 0.5]
+      anchor_max: [0.5, 0.5]
+      offsets: [-240, -150, 240, 150]
+    components:
+      - style:
+          classes: [glass-card]
+      - glass_panel: {}
+  - name: title
+    parent: style_demo_card
+    transform:
+      anchor_min: [0, 0]
+      anchor_max: [0, 0]
+      offsets: [30, 30, 420, 72]
+    components:
+      - text: { value: "Style Core Demo", size: 28 }
+  - name: primary_button
+    parent: style_demo_card
+    transform:
+      anchor_min: [0, 0]
+      anchor_max: [0, 0]
+      offsets: [30, 105, 220, 153]
+    components:
+      - style:
+          classes: [rounded, emphasized]
+          variants: { button: primary }
+      - button: { text: "Play" }
+  - name: secondary_button
+    parent: style_demo_card
+    transform:
+      anchor_min: [0, 0]
+      anchor_max: [0, 0]
+      offsets: [242, 105, 432, 153]
+    components:
+      - style:
+          classes: [rounded]
+          variants: { button: secondary }
+          overrides:
+            button.text_color: [1, 1, 1, 1]
+      - button: { text: "Options" }
