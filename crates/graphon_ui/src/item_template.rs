@@ -775,7 +775,7 @@ mod tests {
     }
 
     fn native_runtime(doc: &str, count: u64) -> UiRuntime {
-        use crate::{UiCollectionCommand, UiCollectionItem, UiViewModelSchema};
+        use crate::UiViewModelSchema;
         let document: UiDocument = serde_yaml_ng::from_str(doc).unwrap();
         let host = document.elements[0].name.clone();
         let (_, layout) = UiCollectionLayout::from_element(&document.elements[0]).unwrap();
@@ -784,18 +784,11 @@ mod tests {
         runtime.view_models_mut().register(0, UiViewModelSchema::from_yaml(
             "name: Inventory\nproperties:\n  items: {type: list, default: []}\n"
         ).unwrap()).unwrap();
-        for n in 1..=count {
-            runtime.view_models_mut().instance_mut(0).unwrap().mutate_collection(
-                "items",
-                UiCollectionCommand::Insert {
-                    index: (n - 1) as usize,
-                    item: UiCollectionItem {
-                        id: UiItemId(n),
-                        value: item(n, &format!("Item {n}"), n as i64).value,
-                    },
-                },
-            ).unwrap();
-        }
+        let values = (1..=count)
+            .map(|n| item(n, &format!("Item {n}"), n as i64).value)
+            .collect();
+        runtime.view_models_mut().instance_mut(0).unwrap()
+            .set("items", UiVmValue::List(values)).unwrap();
         let presenter = UiItemPresenter::from_collection_view(
             0, host, layout, library(),
         ).unwrap();
@@ -911,6 +904,107 @@ mod tests {
         let serialized = serde_yaml_ng::to_string(&parsed).unwrap();
         let reparsed: UiDocument = serde_yaml_ng::from_str(&serialized).unwrap();
         assert_eq!(parsed, reparsed);
+    }
+
+    #[test]
+    fn virtualized_ten_thousand_rows_bound_instances_and_reuse_slots() {
+        let mut runtime = native_runtime(
+            "version: 1\nelements:\n  - name: inventory\n    transform: {offsets: [0, 0, 240, 100]}\n    components:\n      - list_view: {items_source: items, item_template: inventory_slot, row_height: 30, spacing: 2, overscan_rows: 2}\n",
+            10_000,
+        );
+        let before = runtime.virtualization_stats("inventory").unwrap();
+        assert_eq!(before.total_items, 10_000);
+        assert!(before.materialized_items <= 8, "{before:?}");
+        let node_count = runtime.doc().elements.len();
+        let slots: Vec<_> = (0..runtime.doc().elements.len()).filter(|&idx| {
+            runtime.doc().elements[idx].name.ends_with("/root")
+                && runtime.doc().elements[idx].name.starts_with("inventory/@")
+        }).collect();
+
+        let index = runtime.doc().find("inventory").unwrap();
+        if let Some(Component::ScrollView(scroll)) = runtime.doc_mut().elements[index]
+            .components.iter_mut().find(|c| matches!(c, Component::ScrollView(_)))
+        {
+            scroll.scroll_y = 32.0 * 5_000.0;
+        }
+        runtime.invalidate();
+        let (errors, _) = runtime.sync_item_templates();
+        assert!(errors.is_empty(), "{errors:?}");
+        let middle = runtime.virtualization_stats("inventory").unwrap();
+        assert!(middle.visible_range.start >= 4_995, "{middle:?}");
+        assert!(middle.materialized_items <= 8, "{middle:?}");
+        assert_eq!(runtime.doc().elements.len(), node_count,
+            "scrolling across thousands of rows must not allocate new UI widgets");
+        assert!(runtime.doc().find("inventory/@5001/root").is_some());
+        assert_eq!(
+            runtime.get_property("inventory/@5001/title.text.value"),
+            Ok(UiValue::Str("Item 5001".into()))
+        );
+        assert_eq!(runtime.get_property("inventory/@5001/nested0/badge.text.value"),
+            Ok(UiValue::Str("5001".into()))
+        );
+        let reused_slots: Vec<_> = (0..runtime.doc().elements.len()).filter(|&idx| {
+            runtime.doc().elements[idx].name.ends_with("/root")
+                && runtime.doc().elements[idx].name.starts_with("inventory/@")
+        }).collect();
+        assert_eq!(reused_slots, slots, "recycled roots reuse the same flat UI document slots");
+        // Keyboard selection of an item that has never been materialized.
+        runtime.on_mouse_button(0, true, 10.0, 10.0);
+        runtime.on_mouse_button(0, false, 10.0, 10.0);
+        runtime.on_key(crate::UiNavKey::End);
+        let last = runtime.virtualization_stats("inventory").unwrap();
+        assert_eq!(last.total_items, 10_000);
+        assert!(last.visible_range.end == 10_000, "{last:?}");
+        assert!(last.materialized_items <= 8, "{last:?}");
+        assert!(runtime.doc().find("inventory/@10000/root").is_some());
+    }
+
+    #[test]
+    fn virtual_grid_uses_bounded_row_aligned_windows_after_resize_and_reset() {
+        let mut runtime = native_runtime(
+            "version: 1\nelements:\n  - name: inventory\n    transform: {anchor_min: [0, 0], anchor_max: [1, 0], offsets: [0, 0, 0, 100]}\n    components:\n      - grid_view: {items_source: items, item_template: inventory_slot, columns: 0, cell_width: 100, cell_height: 40, spacing: 6, overscan_rows: 1}\n",
+            10_000,
+        );
+        let initial = runtime.virtualization_stats("inventory").unwrap();
+        assert!(initial.materialized_items <= 16, "{initial:?}");
+        runtime.set_viewport([110.0, 240.0]);
+        let narrow = runtime.virtualization_stats("inventory").unwrap();
+        assert!(narrow.materialized_items <= 6, "{narrow:?}");
+        let host = runtime.doc().find("inventory").unwrap();
+        if let Some(Component::ScrollView(sv)) = runtime.doc_mut().elements[host]
+            .components.iter_mut().find(|c| matches!(c, Component::ScrollView(_)))
+        {
+            sv.scroll_y = 46.0 * 9_900.0;
+        }
+        runtime.invalidate();
+        let (errors, _) = runtime.sync_item_templates();
+        assert!(errors.is_empty(), "{errors:?}");
+        let distant = runtime.virtualization_stats("inventory").unwrap();
+        assert!(distant.visible_range.start > 9_890, "{distant:?}");
+        assert!(distant.materialized_items <= 6, "{distant:?}");
+        // Removing 9900 rows in one typed assignment clamps a stale offset
+        // and recycles the old window rather than leaving a blank viewport.
+        let values = (1..=20)
+            .map(|n| item(n, &format!("Item {n}"), n as i64).value)
+            .collect();
+        runtime.view_models_mut().instance_mut(0).unwrap()
+            .set("items", UiVmValue::List(values)).unwrap();
+        let (errors, _) = runtime.sync_item_templates();
+        assert!(errors.is_empty(), "{errors:?}");
+        let shrunk = runtime.virtualization_stats("inventory").unwrap();
+        assert_eq!(shrunk.total_items, 20);
+        assert!(shrunk.materialized_items <= 6);
+        assert!(shrunk.visible_range.end == 20, "{shrunk:?}");
+        let limit = runtime.doc().elements[host].components.iter().find_map(|component|
+            match component {
+                Component::ScrollView(scroll) => Some((
+                    scroll.scroll_y,
+                    scroll.virtual_content[1],
+                )),
+                _ => None,
+            }
+        ).unwrap();
+        assert!(limit.0 <= limit.1 - 100.0 + 0.001);
     }
 
     #[test]
