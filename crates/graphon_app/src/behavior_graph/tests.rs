@@ -2901,9 +2901,23 @@ fn vehicle_character_test_scene_loads_and_compiles() {
         .expect("vehicle controller node");
     assert_eq!(
         vehicle_node.params.len(),
-        40,
-        "all four independent wheel settings must persist in .geb"
+        50,
+        "four independent wheel settings and ten tire/assist settings must persist in .geb"
     );
+    for key in [
+        "tire.friction",
+        "tire.peak_slip_ratio",
+        "tire.peak_slip_angle",
+        "tire.sliding_grip",
+        "tire.rolling_resistance",
+        "tire.wheel_inertia_factor",
+        "tire.reference_speed",
+        "tire.max_angular_speed",
+        "assist.traction_control",
+        "assist.stability_assist",
+    ] {
+        assert!(vehicle_node.params.contains_key(key), "missing {key}");
+    }
     for prefix in ["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"] {
         for setting in [
             "local_position",
