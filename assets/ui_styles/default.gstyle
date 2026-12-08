@@ -1,0 +1,29 @@
+version: 1
+# Color values are linear RGBA, matching graphon_ui component properties.
+tokens:
+  color.accent: { type: color, value: [0.20, 0.48, 0.95, 1.0] }
+  color.button: { type: color, ref: color.accent }
+  color.button_hover: { type: color, value: [0.30, 0.58, 1.0, 1.0] }
+  color.text: { type: color, value: [1.0, 1.0, 1.0, 1.0] }
+  radius.md: { type: radius, value: 12.0 }
+  radius.glass: { type: radius, value: 24.0 }
+  glass.tint: { type: glass, value: [0.85, 0.93, 1.0, 0.22] }
+  glass.blur: { type: dimension, value: 18.0 }
+classes:
+  rounded:
+    button.corner_radius: { token: radius.md }
+  emphasized:
+    button.text_color: { token: color.text }
+  glass-card:
+    glass_panel.tint: { token: glass.tint }
+    glass_panel.blur_radius: { token: glass.blur }
+    glass_panel.corner_radius: { token: radius.glass }
+variants:
+  button:
+    primary:
+      button.normal: { token: color.button }
+      button.hover: { token: color.button_hover }
+      button.text_color: { token: color.text }
+    secondary:
+      button.normal: [0.18, 0.20, 0.24, 1.0]
+      button.hover: [0.24, 0.28, 0.33, 1.0]
