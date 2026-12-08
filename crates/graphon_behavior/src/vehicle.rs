@@ -464,12 +464,14 @@ impl VehicleController {
                 continue;
             };
             if !self.wheels[index].valid()
+                || hit.target == entity
                 || !hit.dist.is_finite()
                 || hit.dist < 0.0
                 || hit.dist > ray_queries[index].max_dist
                 || !hit.point.is_finite()
                 || !hit.normal.is_finite()
                 || hit.normal.length_squared() <= f32::EPSILON
+                || hit.normal.dot(state.body.up) <= 0.05
             {
                 continue;
             }
