@@ -436,7 +436,7 @@ impl VehicleController {
                 - state.body.forward * local.z;
             wheels[index] = WheelState {
                 index,
-                front: config.steer,
+                front: local.z < 0.0,
                 anchor_world: anchor,
                 suspension_length: config.suspension_rest_length + config.max_droop,
                 steer_angle: if config.steer {
@@ -542,7 +542,7 @@ impl VehicleController {
             }
             let normal = safe_dir(hit.normal, state.body.up);
 
-            let wheel_forward = if wheel.front {
+            let wheel_forward = if config.steer {
                 Quat::from_axis_angle(state.body.up, wheel.steer_angle) * state.body.forward
             } else {
                 state.body.forward
@@ -957,6 +957,8 @@ mod tests {
             .unwrap();
         assert_eq!(drive.wheels[0].steer_angle, drive.wheels[1].steer_angle);
         assert!(drive.wheels[2].steer_angle.abs() > 0.01);
+        assert!(!drive.wheels[2].front, "rear-steer does not change axle identity");
+        assert!(drive.wheels[0].front);
         assert_eq!(drive.wheels[3].steer_angle, 0.0);
         assert!(
             drive.wheels[0].applied_force.dot(Vec3::NEG_Z).abs() < 1e-4,
