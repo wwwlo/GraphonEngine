@@ -441,4 +441,133 @@ themes:
         assert!(session.reload_sheet(&mut live, "ui_styles/default.gstyle", invalid).is_err());
         assert_eq!(session.theme(), "dark");
     }
+
+    #[test]
+    fn thousand_widgets_restyle_only_token_dependents() {
+        let mut elements = Vec::new();
+        for index in 0..1000 {
+            let mut style = UiStyleBinding::default();
+            style.variants.insert("button".into(),
+                if index % 2 == 0 { "primary" } else { "secondary" }.into());
+            elements.push(UiElement {
+                name: format!("action_{index}"),
+                parent: None,
+                visible: true,
+                transform: Default::default(),
+                components: vec![
+                    Component::Style(style),
+                    Component::Button(Default::default()),
+                ],
+            });
+        }
+        let doc = UiDocument {
+            version: 1, params: Vec::new(), elements, animations: Vec::new(),
+        };
+        let (mut session, mut live, issues) = UiStyleSession::compile(
+            doc, &mut |_| UiStyleSheet::from_yaml(SHEET), "",
+        );
+        assert!(issues.is_empty(), "{issues:?}");
+        let mut updated = UiStyleSheet::from_yaml(SHEET).unwrap();
+        updated.tokens.get_mut("accent").unwrap().value =
+            Some(UiValue::Color([0.11, 0.22, 0.33, 1.0]));
+        let report = session.reload_sheet(
+            &mut live, "ui_styles/default.gstyle", updated,
+        ).unwrap();
+        assert_eq!(report.evaluated_elements, 500);
+        assert_eq!(report.changed_elements, 500);
+        assert_eq!(report.changed_properties, 500);
+        assert!(!report.layout_changed);
+        let Component::Button(a) = &live.elements[0].components[1] else { panic!() };
+        let Component::Button(b) = &live.elements[1].components[1] else { panic!() };
+        assert_eq!(a.normal, [0.11, 0.22, 0.33, 1.0]);
+        assert_eq!(b.normal, [0.4, 0.4, 0.4, 1.0]);
+    }
+
+    #[test]
+    fn nested_fragment_styles_remain_hot_reload_dependents() {
+        let mut outer: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: outer
+    components:
+      - fragment: { path: ui/middle.gui }
+"#).unwrap();
+        let middle: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: middle
+    components:
+      - fragment: { path: ui/leaf.gui }
+"#).unwrap();
+        let leaf: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: leaf_button
+    components:
+      - style: { variants: { button: primary } }
+      - button: { text: Nested }
+"#).unwrap();
+        outer.expand_fragments(&mut |path| match path {
+            "ui/middle.gui" => Ok(middle.clone()),
+            "ui/leaf.gui" => Ok(leaf.clone()),
+            _ => Err("unexpected fragment".into()),
+        });
+        let (mut session, mut live, issues) = UiStyleSession::compile(
+            outer, &mut |_| UiStyleSheet::from_yaml(SHEET), "",
+        );
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(session.dependents_of("ui_styles/default.gstyle"), 1);
+        let mut updated = UiStyleSheet::from_yaml(SHEET).unwrap();
+        updated.tokens.get_mut("accent").unwrap().value =
+            Some(UiValue::Color([0.7, 0.8, 0.1, 1.0]));
+        let report = session.reload_sheet(
+            &mut live, "ui_styles/default.gstyle", updated,
+        ).unwrap();
+        assert_eq!(report.evaluated_elements, 1);
+        let button = live.elements.iter().find(|e| e.name.ends_with("leaf_button"))
+            .expect("nested fragment content retained");
+        let Component::Button(b) = button.components.iter()
+            .find(|c| matches!(c, Component::Button(_))).unwrap()
+            else { panic!("button") };
+        assert_eq!(b.normal, [0.7, 0.8, 0.1, 1.0]);
+    }
+
+    #[test]
+    fn ui_runtime_theme_switch_does_not_replace_user_state() {
+        let doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: action
+    transform: { offsets: [100, 100, 300, 150] }
+    components:
+      - style: { variants: { button: primary } }
+      - button: { text: Play }
+  - name: toggle
+    transform: { offsets: [100, 180, 300, 230] }
+    components:
+      - style: {}
+      - checkbox: { text: Agreed, checked: true }
+"#).unwrap();
+        let (session, styled, issues) = UiStyleSession::compile(
+            doc, &mut |_| UiStyleSheet::from_yaml(SHEET), "",
+        );
+        assert!(issues.is_empty(), "{issues:?}");
+        let mut rt = crate::UiRuntime::new(styled, crate::CosmicFonts::new());
+        rt.set_viewport([640.0, 360.0]);
+        rt.install_style_session(session);
+        rt.on_mouse_move(160.0, 120.0);
+        rt.on_mouse_button(0, true, 160.0, 120.0);
+        let report = rt.set_style_theme("dark").unwrap();
+        assert_eq!(report.changed_elements, 1);
+        rt.on_mouse_button(0, false, 160.0, 120.0);
+        let events = rt.take_events();
+        assert!(events.iter().any(|e| e.kind == crate::UiEventKind::Click
+            && e.path == "action"), "theme switch must not cancel pending click");
+        let Component::CheckBox(cb) = &rt.doc().elements[1].components[1]
+            else { panic!("checkbox") };
+        assert!(cb.checked, "user widget value must survive theme switching");
+        assert_eq!(rt.style_theme(), Some("dark"));
+    }
+
+
 }
