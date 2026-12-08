@@ -301,6 +301,10 @@ impl World {
         if rel.ends_with(".gstyle") {
             return super::ui::reload_ui_style_if_active(self, rel);
         }
+        if rel.ends_with(".guit") {
+            self.rebuild_ui();
+            return Ok(());
+        }
         if rel.ends_with(".guivm") {
             // Recompile typed property ids after a schema asset changes.
             self.rebuild_ui();
