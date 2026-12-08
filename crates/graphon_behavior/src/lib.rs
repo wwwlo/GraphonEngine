@@ -51,7 +51,7 @@ pub use host::{
 };
 pub use vehicle::{
     Brakes, Drivetrain, Steering, Suspension, TireModel, VehicleAssist, VehicleController,
-    VehicleInput, VehicleState, VehicleStepResult, WheelState, WHEEL_COUNT,
+    VehicleInput, VehicleState, VehicleStepResult, WheelConfig, WheelState, WHEEL_COUNT,
 };
 pub use model::{
     data_in, data_out, effective_tick_interval, exec_port, normalize_tick_interval, BehaviorGraph,
