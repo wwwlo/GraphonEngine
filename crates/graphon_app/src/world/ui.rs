@@ -181,7 +181,11 @@ impl World {
             // on each tick. A source may bind to multiple different controls.
             let mut specs = Vec::new();
             let mut schemas = Vec::new();
+            let mut item_mounts = Vec::new();
             let mut collect = |id: u64, canvas: &crate::scene::SceneCanvas| {
+                for mount in &canvas.item_templates {
+                    item_mounts.push((id, mount.clone()));
+                }
                 if !canvas.view_model.is_empty() {
                     schemas.push((id, canvas.view_model.clone()));
                 }
@@ -226,6 +230,38 @@ impl World {
                         }
                     }
                     Err(error) => log::warn!("ViewModel #{owner} ({path}): {error}"),
+                }
+            }
+            // Template assets are cached by file path and shared across
+            // all instances. A nested template references another .guit path.
+            if !item_mounts.is_empty() {
+                let mut library = graphon_ui::UiItemTemplateLibrary::default();
+                let mut visited = std::collections::HashSet::new();
+                for (_, mount) in &item_mounts {
+                    if let Err(error) = load_item_template_asset(
+                        &mount.template, &mut library, &mut visited,
+                    ) {
+                        log::warn!("UI item template '{}': {error}", mount.template);
+                    }
+                }
+                let library = std::sync::Arc::new(library);
+                for (id, mount) in item_mounts {
+                    let host = format!("#{id}/{}", mount.host);
+                    let presenter = graphon_ui::UiItemPresenter::new(
+                        id, mount.collection, host, mount.template, mount.row_step,
+                        std::sync::Arc::clone(&library),
+                    );
+                    match presenter {
+                        Ok(presenter) => {
+                            if let Err(error) = runtime.install_item_presenter(presenter) {
+                                log::warn!("UI item presenter #{id}: {error}");
+                            }
+                        }
+                        Err(error) => log::warn!("UI item presenter #{id}: {error}"),
+                    }
+                }
+                for error in runtime.sync_item_templates().0 {
+                    log::warn!("UI item template: {error}");
                 }
             }
             load_doc_images(&mut runtime);
@@ -300,8 +336,20 @@ impl World {
             }
         }
         if let Some(ui) = self.ui.borrow_mut().as_mut() {
+            for result in ui.view_models_mut().flush_collection_commands() {
+                if let Err(error) = result {
+                    log::warn!("UI collection command: {error}");
+                }
+            }
             for error in ui.sync_view_model_bindings() {
                 log::warn!("UI binding: {error}");
+            }
+            let (errors, structure_changed) = ui.sync_item_templates();
+            for error in errors {
+                log::warn!("UI item template: {error}");
+            }
+            if structure_changed {
+                load_doc_images(ui);
             }
         }
     }
@@ -379,6 +427,31 @@ impl World {
             }
         }
     }
+}
+
+/// Load a reusable template and its nested asset references once per rebuild.
+/// Asset names are canonical relative paths, preventing duplicate loads.
+fn load_item_template_asset(
+    rel: &str,
+    library: &mut graphon_ui::UiItemTemplateLibrary,
+    visiting: &mut std::collections::HashSet<String>,
+) -> Result<(), String> {
+    if library.template(rel).is_some() {
+        return Ok(());
+    }
+    if !visiting.insert(rel.to_string()) {
+        return Err(format!("recursive item-template asset '{rel}'"));
+    }
+    let source = std::fs::read_to_string(on_disk(rel))
+        .map_err(|error| format!("{rel}: {error}"))?;
+    let mut template = graphon_ui::UiItemTemplate::from_yaml(&source)?;
+    template.name = rel.to_string();
+    for child in &template.nested {
+        load_item_template_asset(&child.template, library, visiting)?;
+    }
+    library.register(template)?;
+    visiting.remove(rel);
+    Ok(())
 }
 
 /// Загрузить/пересобрать UI-рантайм из rel-пути `.gui` (assets-root).
@@ -683,6 +756,9 @@ pub(crate) fn load_doc_images(runtime: &mut graphon_ui::UiRuntime) {
         }
     }
     for rel in image_rels {
+        if runtime.atlas().uv(&graphon_ui::AtlasKey::Image(rel.clone())).is_some() {
+            continue;
+        }
         match load_ui_image(&rel) {
             Ok((rgba, w, h)) => {
                 if runtime.atlas_mut().image_slot(&rel, w, h, rgba).is_none() {
