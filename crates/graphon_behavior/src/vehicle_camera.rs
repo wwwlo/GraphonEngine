@@ -223,7 +223,7 @@ impl BgNodeDef for VehicleChaseCamera {
         );
         state.position = safe_eye;
         state.fov += (target_fov - state.fov) * damping(rot_rate, dt);
-        cx.host.camera_look_at(safe_eye, state.focus);
+        cx.host.vehicle_camera_look_at(safe_eye, state.focus);
         cx.host.set_camera_fov(cx.self_id, state.fov);
         cx.next();
     }
