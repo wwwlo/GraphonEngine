@@ -1233,6 +1233,11 @@ fn read_params(r: &mut Reader) -> io::Result<BodyParams> {
         collider,
         mass,
         friction,
+        // Existing replay v3-v5 body records do not encode tire-road
+        // coefficients. Preserve the legacy Generic fallback on decode.
+        vehicle_surface: crate::VehicleSurface::Generic,
+        vehicle_grip_longitudinal: None,
+        vehicle_grip_lateral: None,
         restitution,
         size,
         collision_layer,
