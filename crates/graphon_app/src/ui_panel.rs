@@ -3593,6 +3593,36 @@ fn tree_node(
                 panel.selected = vec![name.clone()];
             }
         }
+        // Palette payload can be dropped on a container (as a child),
+        // or on a leaf row (immediately after it as a sibling).
+        if resp.dnd_hover_payload::<PaletteDrag>().is_some() {
+            ui.painter().line_segment(
+                [resp.rect.left_bottom(), resp.rect.right_bottom()],
+                egui::Stroke::new(2.0, crate::theme::ACCENT),
+            );
+        }
+        if let Some(payload) = resp.dnd_release_payload::<PaletteDrag>() {
+            let as_child = is_ui_container(el);
+            let parent = if as_child { Some(name.clone()) } else { el.parent.clone() };
+            add_palette_item(panel, parent.as_deref(), &payload, None);
+            if let Some(new_name) = panel.selected.first().cloned() {
+                if let Some(rt) = panel.runtime.as_mut() {
+                    if !as_child && parent.is_none() {
+                        if let Err(e) = rt.doc_mut().reparent(&new_name, None) {
+                            log::warn!("palette hierarchy root insertion: {e}");
+                        }
+                    }
+                    if !as_child {
+                        if let Err(e) = rt.doc_mut()
+                            .reorder_subtree(&new_name, sibling_index + 1) {
+                            log::warn!("palette hierarchy sibling placement: {e}");
+                        }
+                    }
+                    rt.invalidate();
+                }
+            }
+            *changed = true;
+        }
         if resp.drag_started() {
             panel.tree_drag = Some(name.clone());
         }
