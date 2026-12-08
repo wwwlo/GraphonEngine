@@ -455,6 +455,118 @@ fn expression_value(
 
 /// State rules must never change intrinsic sizes, animation values or text.
 /// This set is intentionally narrower than static styleable properties.
+/// Validate even currently unused declarations, before a stylesheet is
+/// published or hot reloaded. Editors may hold incomplete rules in memory,
+/// but saved runtime assets must not contain broken property paths, token
+/// references or paint-state geometry edits.
+impl UiStyleSheet {
+    pub fn validate_all_rules(&self) -> Result<(), Vec<String>> {
+        let mut errors = Vec::new();
+        let mut variants = vec![("base".to_string(), self.clone())];
+        for name in self.themes.keys() {
+            match self.with_theme(name) {
+                Ok(theme) => variants.push((name.clone(), theme)),
+                Err(error) => errors.push(format!("theme {name}: {error}")),
+            }
+        }
+        for (theme_name, sheet) in &variants {
+            let check = |context: &str, rule: &UiStyleRule, state: bool| -> Vec<String> {
+                let mut local = Vec::new();
+                for (path, expression) in &rule.0 {
+                    let result: Result<(), String> = (|| {
+                        if state && !state_color_property(path) {
+                            return Err("state rules may only change paint colors".into());
+                        }
+                        let (kind, _) = path.split_once('.')
+                            .ok_or_else(|| "expected component.field".to_string())?;
+                        let mut components = vec![default_style_component(kind)
+                            .ok_or_else(|| format!("unsupported component '{kind}'"))?];
+                        let value = expression_value(sheet, expression)?;
+                        if let UiValue::F32(v) = &value {
+                            if !v.is_finite() {
+                                return Err("non-finite numeric style value".into());
+                            }
+                        }
+                        if let UiValue::Color(c) = &value {
+                            if !c.iter().all(|v| v.is_finite()) {
+                                return Err("non-finite color channel".into());
+                            }
+                        }
+                        apply_property(&mut components, path, &value)
+                    })();
+                    if let Err(message) = result {
+                        local.push(format!("{theme_name}/{context}/{path}: {message}"));
+                    }
+                }
+                local
+            };
+            for (name, rule) in &sheet.classes {
+                errors.extend(check(&format!("class {name}"), rule, false));
+            }
+            for (kind, rules) in &sheet.variants {
+                for (name, rule) in rules {
+                    errors.extend(check(&format!("variant {kind}/{name}"), rule, false));
+                }
+            }
+            for (kind, rules) in &sheet.sizes {
+                for (name, rule) in rules {
+                    errors.extend(check(&format!("size {kind}/{name}"), rule, false));
+                }
+            }
+            for (kind, rules) in &sheet.states {
+                for (name, rule) in rules {
+                    if !valid_ui_style_state(name) {
+                        errors.push(format!("{theme_name}: unknown state {kind}/{name}"));
+                    }
+                    errors.extend(check(&format!("state {kind}/{name}"), rule, true));
+                }
+            }
+            for (kind, variants) in &sheet.variant_states {
+                for (variant, rules) in variants {
+                    if !sheet.variants.get(kind).is_some_and(|v| v.contains_key(variant)) {
+                        errors.push(format!("{theme_name}: state of unknown variant {kind}/{variant}"));
+                    }
+                    for (state, rule) in rules {
+                        if !valid_ui_style_state(state) {
+                            errors.push(format!("{theme_name}: unknown variant state {kind}/{variant}/{state}"));
+                        }
+                        errors.extend(check(&format!("state {kind}/{variant}/{state}"), rule, true));
+                    }
+                }
+            }
+        }
+        if errors.is_empty() { Ok(()) } else { Err(errors) }
+    }
+}
+
+fn valid_ui_style_state(state: &str) -> bool {
+    matches!(state, "normal" | "hover" | "pressed" | "focused"
+        | "disabled" | "selected" | "checked")
+}
+
+fn default_style_component(kind: &str) -> Option<Component> {
+    Some(match kind {
+        "panel" => Component::Panel(Default::default()),
+        "glass_panel" => Component::GlassPanel(Default::default()),
+        "text" => Component::Text(Default::default()),
+        "button" => Component::Button(Default::default()),
+        "checkbox" => Component::CheckBox(Default::default()),
+        "radio_button" => Component::RadioButton(Default::default()),
+        "slider" => Component::Slider(Default::default()),
+        "scroll_bar" => Component::ScrollBar(Default::default()),
+        "scroll_view" => Component::ScrollView(Default::default()),
+        "progress_bar" => Component::ProgressBar(Default::default()),
+        "tabs" => Component::Tabs(Default::default()),
+        "text_input" => Component::TextInput(Default::default()),
+        "dropdown" => Component::Dropdown(Default::default()),
+        "image" => Component::Image(Default::default()),
+        "nine_slice" => Component::NineSlice(Default::default()),
+        "tooltip" => Component::Tooltip(Default::default()),
+        "rich_text" => Component::RichText(Default::default()),
+        _ => return None,
+    })
+}
+
 fn state_color_property(path: &str) -> bool {
     let Some((kind, field)) = path.split_once('.') else { return false; };
     if matches!(kind, "canvas" | "fragment" | "style") { return false; }
