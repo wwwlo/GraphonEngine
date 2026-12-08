@@ -479,6 +479,20 @@ mod tests {
     }
 
     #[test]
+    fn cull_layout_grows_for_thirty_thousand_instances() {
+        let meshes = 7;
+        let capacity = 32_768;
+        let mut counts = vec![0u32; (meshes * CULL_LOD_MAX * 3) as usize];
+        counts[0] = 30_000;
+        let ranges = cull_compact_ranges(meshes, &counts, capacity);
+        let end = u64::from(ranges[0]) + u64::from(counts[0]);
+        assert!(end <= cull_graph_words_base(meshes, capacity));
+        assert!(cull_buffer_size(meshes, capacity)
+            > cull_buffer_size(meshes, INITIAL_INSTANCE_CAPACITY as u64));
+        assert_eq!(occlusion_history_size(capacity), capacity * 5 * 4);
+    }
+
+    #[test]
     fn planar_target_size_scales_and_clamps() {
         // Дефолт: половина кадра.
         assert_eq!(
