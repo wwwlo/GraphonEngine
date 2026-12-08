@@ -18,7 +18,7 @@ use crate::resources::{
     self, cull_forward_args_base, cull_header_args_words, cull_trans_args_base, FrameResources,
     CLUSTER_LIST_CAP, CLUSTER_SLICES, CLUSTER_STRIDE, CLUSTER_TILES, CULL_ARGS_BASE,
 };
-use crate::snapshot::{InstanceSnapshot, RenderSnapshot, MAX_INSTANCES, MAX_POINT_LIGHTS};
+use crate::snapshot::{InstanceSnapshot, RenderSnapshot, MAX_POINT_LIGHTS};
 
 mod encode_plan;
 /// Workgroup compute-куллинга (зеркалит shaders/cull.wgsl).
