@@ -258,9 +258,10 @@ pub struct MeshAsset {
 fn same_cpu_gpu_data(a: &CpuMesh, b: &CpuMesh) -> bool {
     a.indices == b.indices
         && a.vertices.len() == b.vertices.len()
-        && a.vertices.iter().zip(&b.vertices).all(|(a, b)| {
-            a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
-        })
+        && a.vertices
+            .iter()
+            .zip(&b.vertices)
+            .all(|(a, b)| a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits()))
 }
 
 fn hash_cpu_gpu_data(cpu: &CpuMesh, hasher: &mut impl Hasher) {
@@ -312,15 +313,18 @@ impl MeshAsset {
             (Some(a), Some(b)) => {
                 a.joints == b.joints
                     && a.weights.len() == b.weights.len()
-                    && a.weights.iter().zip(&b.weights).all(|(a, b)| {
-                        a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
-                    })
+                    && a.weights
+                        .iter()
+                        .zip(&b.weights)
+                        .all(|(a, b)| a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits()))
             }
             (None, None) => {
                 self.lods.len() == other.lods.len()
-                    && self.lods.iter().zip(&other.lods).all(|(a, b)| {
-                        same_cpu_gpu_data(&a.cpu, &b.cpu)
-                    })
+                    && self
+                        .lods
+                        .iter()
+                        .zip(&other.lods)
+                        .all(|(a, b)| same_cpu_gpu_data(&a.cpu, &b.cpu))
             }
             _ => false,
         }
@@ -1873,7 +1877,9 @@ mod tests {
         let original = library.asset(tree_a).cpu.vertices[0][12];
         assert!(library.paint_colors(tree_b, &[(0, [0.2, 0.3, 0.4, 1.0])]));
         assert_eq!(library.asset(tree_a).cpu.vertices[0][12], original);
-        assert!(!library.asset(tree_a).same_gpu_geometry(library.asset(tree_b)));
+        assert!(!library
+            .asset(tree_a)
+            .same_gpu_geometry(library.asset(tree_b)));
         assert_ne!(
             library.asset(tree_a).gpu_geometry_fingerprint(),
             library.asset(tree_b).gpu_geometry_fingerprint(),
