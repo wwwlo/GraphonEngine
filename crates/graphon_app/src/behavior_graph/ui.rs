@@ -13,6 +13,7 @@ use graphon_behavior::{
 
 pub fn ui_defs() -> Vec<std::sync::Arc<dyn BgNodeDef>> {
     vec![
+        std::sync::Arc::new(UiCollectionMutate),
         std::sync::Arc::new(UiSetText),
         std::sync::Arc::new(UiSetNumber),
         std::sync::Arc::new(UiSetVisible),
@@ -56,6 +57,56 @@ fn path_param() -> &'static [BgParamSpec] {
     .with_label("путь")
     .with_hint("элемент.компонент.поле")];
     P
+}
+
+/// Observable collection mutation (stage 3). The item key is an Entity/u64
+/// so it remains exact beyond the f32 integer precision range.
+pub struct UiCollectionMutate;
+
+const COLLECTION_PORTS: &[BgPort] = &[
+    exec_port("пуск"),
+    data_in("item_key", BgValue::Entity(0)),
+    data_in("index", BgValue::F32(0.0)),
+    data_in("value (YAML)", BgValue::Str(String::new())),
+];
+
+const COLLECTION_PARAMS: &[BgParamSpec] = &[
+    BgParamSpec::with_default("collection", BgParamType::Str, BgParamDefault::Str("items"))
+        .with_label("коллекция"),
+    BgParamSpec::with_default("action", BgParamType::Str, BgParamDefault::Str("insert"))
+        .with_label("действие")
+        .with_hint("insert / remove / move / update / update_field"),
+    BgParamSpec::with_default("field", BgParamType::Str, BgParamDefault::Str(""))
+        .with_label("поле"),
+];
+
+impl BgNodeDef for UiCollectionMutate {
+    fn kind_id(&self) -> &'static str { "ui-collection-mutate" }
+    fn title(&self) -> &'static str { "UI: изменить коллекцию" }
+    fn category(&self) -> BgNodeCategory { BgNodeCategory::Ui }
+    fn inputs(&self) -> &'static [BgPort] { COLLECTION_PORTS }
+    fn outputs(&self) -> &'static [BgPort] { SET_OUT }
+    fn params(&self) -> &'static [BgParamSpec] { COLLECTION_PARAMS }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        let item_key = cx.eval_in_entity(1);
+        let index = cx.eval_in_f32(2);
+        let value = cx.eval_in_str(3);
+        let collection = node.param_str_or("collection", "items");
+        let action = node.param_str_or("action", "insert");
+        let field = node.param_str_or("field", "");
+        if index.is_finite() && index >= 0.0 && index.fract() == 0.0
+            && index <= usize::MAX as f32
+        {
+            if let Err(error) = cx.host.ui_collection_command(
+                cx.self_id, &collection, &action, item_key, index as usize, &field, &value,
+            ) {
+                log::warn!("ui-collection-mutate {collection}: {error}");
+            }
+        } else {
+            log::warn!("ui-collection-mutate: invalid index {index}");
+        }
+        cx.next();
+    }
 }
 
 /// Записать строковое свойство элемента UI.
