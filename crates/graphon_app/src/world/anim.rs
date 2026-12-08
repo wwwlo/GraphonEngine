@@ -1989,6 +1989,8 @@ mod tests {
                 enabled: true,
             }],
             ik_chains: Vec::new(),
+            multi_ik: Vec::new(),
+            feet: Vec::new(),
         });
         world.apply_object_start_animation(instance, &obj);
         assert_eq!(world.animators[0].controller.rig_limits.len(), 1);
