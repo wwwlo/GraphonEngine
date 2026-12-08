@@ -2177,6 +2177,17 @@ fn palette_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
                             .hint_text("Поиск компонентов"),
                     );
                     ui.checkbox(&mut panel.palette_favorites_only, "Избранное");
+                    // Keep the two primary authoring groups reachable without
+                    // scrolling past a growing Containers section. The chips
+                    // reuse the existing search filter instead of adding
+                    // separate palette state.
+                    ui.horizontal(|ui| {
+                        for category in ["Containers", "Controls"] {
+                            if ui.small_button(category).clicked() {
+                                panel.palette_search = category.to_string();
+                            }
+                        }
+                    });
                     ui.separator();
                     ui.weak("Preset for:");
                     egui::ComboBox::from_id_salt("ui_palette_preset_kind")
