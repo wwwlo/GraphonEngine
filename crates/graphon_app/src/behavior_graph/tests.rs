@@ -2875,6 +2875,7 @@ fn vehicle_character_test_scene_loads_and_compiles() {
     let map = crate::input_map::InputMapAsset::from_geim_str(&input).unwrap();
     assert!(map.axis("vehicle_throttle").is_some());
     assert!(map.axis("vehicle_steer").is_some());
+    assert!(map.axis("vehicle_brake").is_some());
     assert!(map.axis("move_forward").is_some());
     assert!(map.action("jump").is_some());
     assert!(map.action("vehicle_exit").is_some());
@@ -2891,19 +2892,14 @@ fn vehicle_character_test_scene_loads_and_compiles() {
     assert!(graph
         .nodes
         .iter()
-        .any(|n| n.kind.as_str() == "physics-raycast"));
-    assert!(graph
-        .nodes
-        .iter()
-        .any(|n| n.kind.as_str() == "physics-body-state"));
-    assert!(graph
-        .nodes
-        .iter()
-        .any(|n| n.kind.as_str() == "physics-apply-force"));
-    assert!(graph
-        .nodes
-        .iter()
-        .any(|n| n.kind.as_str() == "physics-apply-torque"));
+        .any(|n| n.kind.as_str() == "vehicle-controller"));
+    assert!(
+        !graph.nodes.iter().any(|n| matches!(
+            n.kind.as_str(),
+            "physics-apply-force" | "physics-apply-torque" | "physics-force-at-point"
+        )),
+        "vehicle graph must not bypass the four contact-patch controller"
+    );
 }
 
 /// Full Play smoke: the vehicle asset is attached to a simulated Rigidbody,
