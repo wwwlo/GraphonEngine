@@ -4829,21 +4829,24 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             // A stable content hash is only computed when a mesh generation
             // changes, never for every grass/tree instance or every frame.
             let fingerprint = asset.gpu_geometry_fingerprint();
-            let shared = self.gpu_intern_candidates.get(&fingerprint).and_then(|candidates| {
-                candidates.iter().copied().find_map(|other| {
-                    if other == id
-                        || self.mesh_gens.get(&other).copied()
-                            != library.try_asset(other).map(|a| a.generation)
-                    {
-                        return None;
-                    }
-                    let other_asset = library.try_asset(other)?;
-                    if !asset.same_gpu_geometry(other_asset) {
-                        return None; // defend against content-hash collisions
-                    }
-                    self.meshes.get(&other).cloned()
-                })
-            });
+            let shared = self
+                .gpu_intern_candidates
+                .get(&fingerprint)
+                .and_then(|candidates| {
+                    candidates.iter().copied().find_map(|other| {
+                        if other == id
+                            || self.mesh_gens.get(&other).copied()
+                                != library.try_asset(other).map(|a| a.generation)
+                        {
+                            return None;
+                        }
+                        let other_asset = library.try_asset(other)?;
+                        if !asset.same_gpu_geometry(other_asset) {
+                            return None; // defend against content-hash collisions
+                        }
+                        self.meshes.get(&other).cloned()
+                    })
+                });
 
             let (gpu, reused) = match shared {
                 Some(gpu) => (gpu, true),
@@ -4851,11 +4854,11 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                     let built = match &asset.skin {
                         // Skin buffers include JOINTS/WEIGHTS; skeleton/clip
                         // state remains per-entity, not shared through this.
-                        Some(skin) => asset.cpu.build_skinned(
-                            skin,
-                            device,
-                            &format!("mesh {}", asset.name),
-                        ),
+                        Some(skin) => {
+                            asset
+                                .cpu
+                                .build_skinned(skin, device, &format!("mesh {}", asset.name))
+                        }
                         None if asset.lods.is_empty() => {
                             asset.cpu.build(device, &format!("mesh {}", asset.name))
                         }
@@ -4889,7 +4892,10 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             self.meshes.insert(id, gpu);
             self.mesh_gens.insert(id, asset.generation);
             if reused {
-                log::debug!("mesh {} shares GPU geometry with an existing mesh", asset.name);
+                log::debug!(
+                    "mesh {} shares GPU geometry with an existing mesh",
+                    asset.name
+                );
             }
         }
     }
