@@ -1961,6 +1961,16 @@ pub fn ribbon_popup_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
                             session.add_camera_target(world, at);
                             chosen = true;
                         }
+                        if ui
+                            .button("Spline Path")
+                            .on_hover_text(
+                                "Scene-level Linear/Catmull-Rom/Bezier path с distance sampling",
+                            )
+                            .clicked()
+                        {
+                            session.add_spline(world, at);
+                            chosen = true;
+                        }
                         ui.separator();
                         if ui.button("Открыть Sequence Editor").clicked() {
                             session.sequence_open = true;
