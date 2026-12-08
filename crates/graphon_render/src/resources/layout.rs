@@ -335,6 +335,8 @@ pub fn cull_header_args_words(mesh_count: u64) -> u64 {
 
 /// Теневые объёмы (38c): 4 каскада CSM, с 38d ещё 36 граней точечных.
 pub const MAX_SHADOW_VOLUMES: u64 = 40;
+/// Six normalized vec4 planes per shadow volume (CPU-precomputed).
+pub const SHADOW_CULL_PLANE_BUFFER_SIZE: u64 = MAX_SHADOW_VOLUMES * 6 * 16;
 /// Начальная ёмкость теневого cull-буфера в слотах (меш×секция).
 /// При более сложной библиотеке буфер растёт вместе с фактическим числом
 /// слотов: отбрасывание или объединение секций меняет их alpha-материалы.
