@@ -959,16 +959,17 @@ impl World {
             Ok(i) => i,
             Err(i) => i,
         };
-        if let ChannelValues::Weights(data) = &mut ch.values {
-            if data.len() != ch.times.len() {
-                return Err("морф-канал повреждён: несовпадающие длины ключей".into());
-            }
-            if ch.times.get(idx).is_some_and(|t| (*t - time).abs() < 1e-3) {
-                data[idx] = weights;
-            } else {
-                ch.times.insert(idx, time);
-                data.insert(idx, weights);
-            }
+        let ChannelValues::Weights(data) = &mut ch.values else {
+            return Err("морф-канал повреждён: неверный тип значений".into());
+        };
+        if data.len() != ch.times.len() {
+            return Err("морф-канал повреждён: несовпадающие длины ключей".into());
+        }
+        if ch.times.get(idx).is_some_and(|t| (*t - time).abs() < 1e-3) {
+            data[idx] = weights;
+        } else {
+            ch.times.insert(idx, time);
+            data.insert(idx, weights);
         }
         c.duration = c.duration.max(time);
         self.touch();
