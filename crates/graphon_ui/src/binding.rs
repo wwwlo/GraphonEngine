@@ -81,3 +81,44 @@ pub struct UiBindingWrite {
     pub source: String,
     pub value: UiVmValue,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::UiEventKind;
+
+    #[test]
+    fn two_way_triggers_only_accept_the_configured_event() {
+        let mut spec = UiBindingSpec {
+            owner: 42,
+            source: "value".into(),
+            path: "#42/slider.slider.value".into(),
+            mode: UiBindingMode::TwoWay,
+            trigger: UiBindingTrigger::OnCommit,
+        };
+        let binding = UiCompiledBinding::compile(spec.clone(), UiValue::F32(0.0)).unwrap();
+        assert!(binding.accepts_event(UiEventKind::Change, "#42/slider"));
+        assert!(!binding.accepts_event(UiEventKind::Input, "#42/slider"));
+        assert!(!binding.accepts_event(UiEventKind::Change, "#42/other"));
+        spec.trigger = UiBindingTrigger::PropertyChanged;
+        let binding = UiCompiledBinding::compile(spec.clone(), UiValue::F32(0.0)).unwrap();
+        assert!(binding.accepts_event(UiEventKind::Input, "#42/slider"));
+        spec.trigger = UiBindingTrigger::OnFocusLost;
+        let binding = UiCompiledBinding::compile(spec.clone(), UiValue::F32(0.0)).unwrap();
+        assert!(binding.accepts_event(UiEventKind::FocusLost, "#42/slider"));
+        assert!(!binding.accepts_event(UiEventKind::Change, "#42/slider"));
+        spec.mode = UiBindingMode::OneWay;
+        let binding = UiCompiledBinding::compile(spec, UiValue::F32(0.0)).unwrap();
+        assert!(!binding.accepts_event(UiEventKind::FocusLost, "#42/slider"));
+    }
+
+    #[test]
+    fn binding_modes_and_triggers_keep_legacy_defaults() {
+        assert_eq!(UiBindingMode::default(), UiBindingMode::OneWay);
+        assert_eq!(UiBindingTrigger::default(), UiBindingTrigger::OnCommit);
+        let mode: UiBindingMode = serde_yaml_ng::from_str("two_way").unwrap();
+        let trigger: UiBindingTrigger = serde_yaml_ng::from_str("on_focus_lost").unwrap();
+        assert_eq!(mode, UiBindingMode::TwoWay);
+        assert_eq!(trigger, UiBindingTrigger::OnFocusLost);
+    }
+}
