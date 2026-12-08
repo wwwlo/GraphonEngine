@@ -884,6 +884,7 @@ impl World {
         for (idx, rd) in self.ragdolls.iter_mut() {
             if rd.node_id() == node_id {
                 if active {
+                    if rd.active { continue; }
                     if let Some((_, worlds)) = match_worlds.iter().find(|(i, _)| i == idx) {
                         crate::world::ragdoll::match_pose(rd, worlds, phys);
                     }
@@ -906,6 +907,66 @@ impl World {
             }
         }
         n
+    }
+
+    /// Enable partial physical animation for a named joint. Set weight
+    /// between 0 and 1; zero returns the joint to animation while other
+    /// ragdoll bodies continue simulating. Calls during Play only.
+    pub fn set_ragdoll_bone_weight(
+        &mut self,
+        node_id: u64,
+        bone: &str,
+        weight: f32,
+    ) -> bool {
+        if !self.playing || !weight.is_finite() { return false; }
+        let Some((&idx, rd)) = self.ragdolls.iter()
+            .find(|(_, rd)| rd.node_id() == node_id) else {
+            return false;
+        };
+        let Some(joint) = rd.names.iter().position(|name| name == bone) else {
+            return false;
+        };
+        let animated = self.anim_bone_worlds(idx);
+        let Some(phys) = self.play_physics.as_mut() else { return false };
+        let Some(rd) = self.ragdolls.get_mut(&idx) else { return false };
+        let updated = crate::world::ragdoll::set_joint_weight(
+            rd, phys, joint, weight, animated.as_deref(),
+        );
+        if updated {
+            if rd.recovering {
+                self.ragdoll_poses.insert(idx, rd.pose.clone());
+            }
+        }
+        updated
+    }
+
+    /// Set all joints of a hierarchical subtree to the same physics weight.
+    /// Useful for ragdoll upper-body hits while legs remain animated.
+    pub fn set_ragdoll_subtree_weight(
+        &mut self,
+        node_id: u64,
+        root_bone: &str,
+        weight: f32,
+    ) -> usize {
+        let Some(rd) = self.ragdolls.values()
+            .find(|rd| rd.node_id() == node_id) else { return 0 };
+        let Some(root) = rd.names.iter().position(|n| n == root_bone) else {
+            return 0;
+        };
+        let mut joints = Vec::new();
+        for joint in 0..rd.parents.len() {
+            let mut cursor = joint as i32;
+            while cursor >= 0 {
+                if cursor as usize == root {
+                    joints.push(rd.names[joint].clone());
+                    break;
+                }
+                cursor = rd.parents[cursor as usize];
+            }
+        }
+        joints.into_iter().filter(|name|
+            self.set_ragdoll_bone_weight(node_id, name, weight)
+        ).count()
     }
 
     /// Мировые позы костей инстанса из аниматора (pose-match ragdoll при
