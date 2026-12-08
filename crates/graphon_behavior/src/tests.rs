@@ -1406,10 +1406,12 @@ fn prephysics_is_fixed_and_physics_nodes_are_serial() {
     for kind in [
         "physics-body-state",
         "physics-point-velocity",
+        "physics-velocity-at-point",
         "physics-apply-force",
         "physics-apply-torque",
         "physics-apply-impulse",
         "physics-force-at-point",
+        "physics-apply-force-at-point",
         "physics-raycast",
         "physics-raycast-batch",
         "physics-mass-properties",
