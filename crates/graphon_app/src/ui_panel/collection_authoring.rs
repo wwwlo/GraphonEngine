@@ -1153,6 +1153,38 @@ mod tests {
     }
 
     #[test]
+    fn template_history_and_dirty_state_are_independent_from_gui() {
+        let mut state = CollectionAuthoringState::default();
+        state.open_path("ui/templates/authoring_history_new.guit");
+        assert!(!state.dirty());
+        let initial = state.template.clone().unwrap();
+        state.checkpoint();
+        let name = add_element(state.template.as_mut().unwrap(), "root", "Button");
+        assert!(state.dirty());
+        assert!(state.take_visual_dirty());
+        state.undo();
+        assert_eq!(state.template, Some(initial.clone()));
+        assert!(!state.dirty());
+        state.redo();
+        assert!(state.dirty());
+        assert!(state.template.as_ref().unwrap()
+            .elements.iter().any(|element| element.name == name));
+        state.undo();
+        assert!(!state.dirty());
+    }
+
+    #[test]
+    fn visual_template_rejects_escaping_asset_paths_and_bad_binding_targets() {
+        let template = default_template("ui/templates/new.guit");
+        assert!(validate_target_properties(&template, None).is_ok());
+        let mut invalid = template.clone();
+        invalid.bindings[0].path = "title.nonexistent.value".into();
+        assert!(validate_target_properties(&invalid, None).is_err());
+        assert!(asset_path("ui/../secrets.guit").is_err());
+        assert!(asset_path("other/new.guit").is_err());
+    }
+
+    #[test]
     fn visual_reparenting_rejects_cycles_and_preserves_bindings() {
         let mut template = default_template("ui/templates/tree.guit");
         let text = add_element(&mut template, "title", "Text");
