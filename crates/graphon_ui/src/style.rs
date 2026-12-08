@@ -1048,4 +1048,85 @@ elements:
     }
 
 
+
+    #[test]
+    fn themes_replace_typed_tokens_and_cache_one_sheet_per_theme() {
+        let yaml = r#"
+version: 1
+tokens:
+  color.accent: { type: color, value: [0.2, 0.4, 0.8, 1.0] }
+  color.button: { type: color, ref: color.accent }
+themes:
+  dark:
+    color.accent: { type: color, value: [0.9, 0.5, 0.2, 1.0] }
+variants:
+  button:
+    primary:
+      button.normal: { token: color.button }
+"#;
+        let sheet = UiStyleSheet::from_yaml(yaml).unwrap();
+        assert_eq!(sheet.with_theme("dark").unwrap().token_value("color.button").unwrap(),
+            UiValue::Color([0.9, 0.5, 0.2, 1.0]));
+        let doc_src = r#"
+version: 1
+elements:
+  - name: first
+    components:
+      - style: { theme: dark, variants: { button: primary } }
+      - button: { text: First }
+  - name: second
+    components:
+      - style: { theme: dark, variants: { button: primary } }
+      - button: { text: Second }
+"#;
+        let mut doc: UiDocument = serde_yaml_ng::from_str(doc_src).unwrap();
+        let mut load_count = 0;
+        let issues = resolve_ui_styles(&mut doc, &mut |_| {
+            load_count += 1;
+            Ok(sheet.clone())
+        });
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(load_count, 1);
+        for e in doc.elements {
+            let Component::Button(b) = &e.components[1] else { panic!("button") };
+            assert_eq!(b.normal, [0.9, 0.5, 0.2, 1.0]);
+        }
+    }
+
+    #[test]
+    fn theme_rejects_unknown_and_incompatible_tokens() {
+        let yaml = r#"
+version: 1
+tokens:
+  color.accent: { type: color, value: [0.2, 0.4, 0.8, 1.0] }
+themes:
+  bad:
+    color.accent: { type: number, value: 9.0 }
+"#;
+        assert!(UiStyleSheet::from_yaml(yaml).is_err());
+    }
+
+    #[test]
+    fn rename_token_updates_references_in_all_rule_groups_and_themes() {
+        let mut sheet = UiStyleSheet::from_yaml(r#"
+version: 1
+tokens:
+  original: { type: color, value: [0.1, 0.2, 0.3, 1.0] }
+  alias: { type: color, ref: original }
+classes:
+  accent:
+    button.normal: { token: original }
+themes:
+  dark:
+    original: { type: color, value: [0.6, 0.7, 0.8, 1.0] }
+"#).unwrap();
+        sheet.rename_token("original", "renamed").unwrap();
+        assert_eq!(sheet.tokens["alias"].reference.as_deref(), Some("renamed"));
+        assert!(sheet.themes["dark"].contains_key("renamed"));
+        assert_eq!(sheet.classes["accent"].0["button.normal"],
+            UiStyleExpression::Token { token: "renamed".into() });
+        let yaml = serde_yaml_ng::to_string(&sheet).unwrap();
+        assert!(UiStyleSheet::from_yaml(&yaml).is_ok());
+    }
+
 }
