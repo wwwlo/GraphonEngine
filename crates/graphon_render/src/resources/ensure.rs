@@ -4805,7 +4805,21 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
     /// lookup: the edited mesh gets new buffers, while unchanged linked
     /// instances continue using their original shared allocation.
     pub fn ensure_meshes(&mut self, device: &Device, library: &MeshLibrary) {
-        for i in 0..library.len() {
+        // Scene switches can reduce the mesh library. Reclaim old GPU
+        // handles and fingerprints instead of retaining the high-water mark
+        // of every scene opened by the editor.
+        let live_count = library.len();
+        if self.mesh_gens.len() > live_count {
+            self.meshes.retain(|id, _| (id.0 as usize) < live_count);
+            self.mesh_gens.retain(|id, _| (id.0 as usize) < live_count);
+            self.mesh_geometry_fingerprints
+                .retain(|id, _| (id.0 as usize) < live_count);
+            self.gpu_intern_candidates.retain(|_, ids| {
+                ids.retain(|id| (id.0 as usize) < live_count);
+                !ids.is_empty()
+            });
+        }
+        for i in 0..live_count {
             let id = MeshId(i as u32);
             let asset = library.asset(id);
             if self.mesh_gens.get(&id).copied() == Some(asset.generation) {
@@ -4858,11 +4872,14 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             // Remove the previous lookup entry when this MeshId changes
             // content, or a hot-reload could match a stale old candidate.
             if let Some(old) = self.mesh_geometry_fingerprints.insert(id, fingerprint) {
-                if let Some(candidates) = self.gpu_intern_candidates.get_mut(&old) {
+                let empty = if let Some(candidates) = self.gpu_intern_candidates.get_mut(&old) {
                     candidates.retain(|candidate| *candidate != id);
-                    if candidates.is_empty() {
-                        self.gpu_intern_candidates.remove(&old);
-                    }
+                    candidates.is_empty()
+                } else {
+                    false
+                };
+                if empty {
+                    self.gpu_intern_candidates.remove(&old);
                 }
             }
             self.gpu_intern_candidates
