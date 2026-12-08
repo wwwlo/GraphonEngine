@@ -1,16 +1,11 @@
 name: UI Style Core
+
 on:
   push:
-    branches:
-      - feature/ui-style-system
-  workflow_dispatch:
+    branches: [feature/ui-style-system]
 
 permissions:
   contents: read
-
-concurrency:
-  group: ui-style-core-feature
-  cancel-in-progress: true
 
 jobs:
   style-core:
@@ -18,9 +13,6 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
       - name: Format guard
         run: cargo fmt --all -- --check
       - name: Style Core unit tests
