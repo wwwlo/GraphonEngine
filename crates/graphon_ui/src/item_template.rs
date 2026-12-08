@@ -271,7 +271,7 @@ impl UiItemPresenter {
     }
 
     pub fn is_native_view(&self) -> bool {
-        !matches!(self.layout, UiCollectionLayout::Legacy { .. })
+        !matches!(&self.layout, UiCollectionLayout::Legacy { .. })
     }
 
     pub fn host_name(&self) -> &str { &self.host }
