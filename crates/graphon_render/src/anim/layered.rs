@@ -76,6 +76,9 @@ pub struct LayeredAnimator {
     pub rig_ik: Vec<crate::pose_mod::AuthoredIkChain>,
     /// Author-controlled rotation envelopes around rest-local orientations.
     pub rig_limits: Vec<crate::pose_mod::JointAngleLimit>,
+    /// Editor-only preview of one edited joint. Never serialized as a
+    /// scene animation key; cleared when Play starts.
+    pub pose_preview: Option<(u16, LocalTransform)>,
     /// Состояния модификаторов, параллельно `modifiers` (сглаживание —
     /// [`crate::pose_mod::PoseState`]). RefCell — evaluate остаётся `&self`
     /// (extract — чистый снапшот); аниматор живёт в мире на главном потоке.
@@ -126,6 +129,7 @@ impl LayeredAnimator {
             modifiers: Vec::new(),
             rig_ik: Vec::new(),
             rig_limits: Vec::new(),
+            pose_preview: None,
             mod_states: std::cell::RefCell::new(Vec::new()),
             last_dt: 0.0,
             root_motion: true,
@@ -905,6 +909,11 @@ impl LayeredAnimator {
         skeleton: &Skeleton,
     ) -> Vec<LocalTransform> {
         let mut merged = self.merged_local_pose(clips, spaces, skeleton);
+        if let Some((joint, transform)) = self.pose_preview {
+            if let Some(slot) = merged.get_mut(joint as usize) {
+                *slot = transform;
+            }
+        }
         self.apply_modifiers(&mut merged, skeleton);
         merged
     }
