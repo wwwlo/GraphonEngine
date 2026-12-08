@@ -688,7 +688,9 @@ pub fn panel_ui(
         (skin.skeleton.clone(), clip.clone(), names)
     };
     if skeleton.num_joints() == 0 { return; }
-    let time = session.anim_editor.scrub_t.clamp(0.0, clip.duration);
+    let time = crate::anim_editor::playhead_t(
+        world, session, obj, clip_idx, clip.duration,
+    );
     ui.collapsing("Skeleton Editor · кости и поза", |ui| {
         let old = session.anim_editor.selected_bone;
         let mut chosen = old.unwrap_or(0).min(skeleton.num_joints() - 1);
