@@ -1,0 +1,9 @@
+version: 1
+name: Settings
+properties:
+  volume:
+    type: float
+    default: 0.65
+  enabled:
+    type: bool
+    default: true
