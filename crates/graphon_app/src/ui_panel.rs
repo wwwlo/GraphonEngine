@@ -15,6 +15,7 @@ use crate::editor::EditorSession;
 use crate::world::World;
 
 mod assets;
+mod style_editor;
 #[cfg(test)]
 mod expansion_tests;
 mod validation;
@@ -152,6 +153,13 @@ pub struct PanelState {
     /// (клик пишет конкретный RGBA; «@имя» в [f32;4] не выразить).
     themes: Vec<(String, [f32; 4])>,
     themes_loaded: bool,
+    /// Retained visual stylesheet editor, with independent asset undo/redo.
+    style_editor: style_editor::StyleEditorState,
+    /// Palette search and favourites are local presentation preferences.
+    palette_search: String,
+    palette_favorites: std::collections::HashSet<KindTemplate>,
+    palette_variant: String,
+    palette_size: String,
     /// Ключи TTF из assets/fonts, читаются один раз на документ.
     font_options: Vec<String>,
     /// После смены texture/font/easing обновить runtime один раз после UI.
@@ -633,6 +641,11 @@ impl Default for PanelState {
             templates_loaded: false,
             themes: Vec::new(),
             themes_loaded: false,
+            style_editor: style_editor::StyleEditorState::default(),
+            palette_search: String::new(),
+            palette_favorites: std::collections::HashSet::new(),
+            palette_variant: String::new(),
+            palette_size: String::new(),
             font_options: Vec::new(),
             resources_dirty: false,
             preview: false,
@@ -1678,6 +1691,11 @@ fn body_ui(
                         side_changed |= tree_ui(ui, panel);
                         ui.separator();
                         side_changed |= inspector_ui(ui, panel);
+                        ui.separator();
+                        egui::CollapsingHeader::new("Style System (.gstyle)")
+                            .id_salt("ui_style_system")
+                            .default_open(false)
+                            .show(ui, |ui| style_editor::show(ui, &mut panel.style_editor));
                         ui.separator();
                         issues_ui(ui, panel);
                         ui.separator();
