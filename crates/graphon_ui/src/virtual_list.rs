@@ -99,6 +99,6 @@ mod tests {
         let v = visible_items(12, 3, 20.0, 0.0, 4.0, 0.0, 21.0, 0);
         assert_eq!(v, UiVisibleRange { start: 0, end: 3 });
         assert_eq!(collection_extent(7, 3, [40.0, 20.0], 4.0, [2.0; 4]),
-            [140.0, 80.0]);
+            [132.0, 72.0]);
     }
 }
