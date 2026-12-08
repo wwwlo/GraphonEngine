@@ -74,6 +74,12 @@ pub struct LayeredAnimator {
     /// Editable, per-character two-bone chains (skeleton-local targets).
     /// Applied after imported modifiers and before joint-angle limits.
     pub rig_ik: Vec<crate::pose_mod::AuthoredIkChain>,
+    /// Ordered chains can share parent joints: each runs on the pose
+    /// resulting from the previous chain.
+    pub rig_multi_ik: Vec<crate::pose_mod::MultiChainIk>,
+    /// Authorable grounded feet, resolved against scene physics per frame.
+    pub foot_placement: Vec<crate::pose_mod::FootPlacementChain>,
+    pub foot_targets: Vec<Option<crate::pose_mod::FootPlacementTarget>>,
     /// Author-controlled rotation envelopes around rest-local orientations.
     pub rig_limits: Vec<crate::pose_mod::JointAngleLimit>,
     /// Editor-only preview of one edited joint. Never serialized as a
@@ -128,6 +134,9 @@ impl LayeredAnimator {
             frame_curves: Vec::new(),
             modifiers: Vec::new(),
             rig_ik: Vec::new(),
+            rig_multi_ik: Vec::new(),
+            foot_placement: Vec::new(),
+            foot_targets: Vec::new(),
             rig_limits: Vec::new(),
             pose_preview: None,
             mod_states: std::cell::RefCell::new(Vec::new()),
@@ -1060,6 +1069,10 @@ impl LayeredAnimator {
             }
         }
         crate::pose_mod::apply_authored_ik(merged, skeleton, &self.rig_ik);
+        crate::pose_mod::apply_multi_chain_ik(merged, skeleton, &self.rig_multi_ik);
+        crate::pose_mod::apply_foot_placement(
+            merged, skeleton, &self.foot_placement, &self.foot_targets,
+        );
         crate::pose_mod::apply_joint_angle_limits(
             merged,
             &skeleton.rest_local,
