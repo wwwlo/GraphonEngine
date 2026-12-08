@@ -394,10 +394,9 @@ impl LiveHardwareScene {
     }
 
     pub(crate) fn new(device: &wgpu::Device, layout: wgpu::BindGroupLayout) -> Self {
-        let max_instances = device
-            .limits()
-            .max_tlas_instance_count
-            .min(crate::snapshot::MAX_INSTANCES as u32);
+        let max_instances = device.limits().max_tlas_instance_count.min(
+            crate::snapshot::INITIAL_INSTANCE_CAPACITY as u32,
+        );
         let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
             label: Some("live native RT TLAS"),
             max_instances,
@@ -613,7 +612,21 @@ impl LiveHardwareScene {
             plan
         };
         if plan.instances.len() > self.tlas.get().len() {
-            return self.disable(device, encoder);
+            let device_max = device.limits().max_tlas_instance_count as usize;
+            if plan.instances.len() > device_max {
+                return self.disable(device, encoder);
+            }
+            let capacity = plan.instances.len().next_power_of_two().min(device_max);
+            self.tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
+                label: Some("live native RT TLAS"),
+                max_instances: capacity as u32,
+                flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE
+                    | wgpu::AccelerationStructureFlags::ALLOW_UPDATE,
+                update_mode: wgpu::AccelerationStructureUpdateMode::PreferUpdate,
+            });
+            self.group = Self::bind(device, &self.layout, &self.tlas, &self.map);
+            self.initialized = false;
+            self.instance_keys.clear();
         }
 
         let mut active_sources = HashSet::new();
