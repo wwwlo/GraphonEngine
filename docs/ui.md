@@ -1312,3 +1312,21 @@ Style Inspector with computed property sources, and the categorized palette
 with style-aware Drag & Drop are documented in
 [UI_STYLE_SYSTEM.md](UI_STYLE_SYSTEM.md). The editor stores stylesheet data in
 `assets/ui_styles/*.gstyle` and keeps `.gui` authoring bindings intact.
+
+## Vehicle HUD Core
+
+`assets/ui/vehicle_hud.gui` — экранный игровой HUD, независимый от
+`egui` Vehicle Telemetry. В сцене достаточно одного Canvas с
+`view_model: ui/viewmodels/vehicle_hud.guivm` и односторонними bindings
+(пример в `assets/scenes/vehicle_character_test.ges`). Это зарезервированная
+read-only схема: её значения публикует World, а не Behavior-переменные.
+
+`VehicleHudState` строится из последнего FixedPre `VehicleTelemetry`
+единственного включённого кузова с тегом `vehicle.occupied`, после Frame
+Behavior и до применения UI bindings. Нет зависимости от выбранного в
+редакторе объекта, ID машины или новых физических запросов. До первого
+отчёта виден статус ожидания; при выходе, исчезновении кузова или Stop HUD
+скрыт. Нейтральная передача — N, задняя — R; скорость в км/ч, RPM округлены
+для отображения. ABS/TCS/ESC показывают фактическое вмешательство, а не
+наличие/настройку системы. Ревизии Typed ViewModel предотвращают лишнюю
+перезапись виджетов. Топливо, Diff Lock, AWD и лебёдка не симулируются HUD.

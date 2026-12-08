@@ -8,6 +8,8 @@
 //! в graphon_ui (renderer-agnostic).
 
 use crate::world::World;
+
+mod vehicle_hud;
 use std::path::Path;
 
 fn fonts_root() -> std::path::PathBuf {
@@ -342,7 +344,12 @@ impl World {
             return;
         }
         let mut sources = std::collections::BTreeSet::new();
+        let mut hud_owners = Vec::new();
         let mut collect = |id: u64, canvas: &crate::scene::SceneCanvas| {
+            if vehicle_hud::owns_canvas(canvas) {
+                hud_owners.push(id);
+                return;
+            }
             for binding in &canvas.bindings {
                 sources.insert((id, binding.var.clone()));
             }
@@ -400,7 +407,16 @@ impl World {
                 }
             }
         }
+        // Publish the possession-selected vehicle before applying one-way bindings.
+        let hud = (!hud_owners.is_empty()).then(|| vehicle_hud::VehicleHudState::from_world(self));
         if let Some(ui) = self.ui.borrow_mut().as_mut() {
+            if let Some(hud) = hud {
+                for owner in hud_owners {
+                    if ui.view_models().instance(owner).is_some() {
+                        hud.publish(ui.view_models_mut(), owner);
+                    }
+                }
+            }
             for result in ui.view_models_mut().flush_collection_commands() {
                 if let Err(error) = result {
                     log::warn!("UI collection command: {error}");

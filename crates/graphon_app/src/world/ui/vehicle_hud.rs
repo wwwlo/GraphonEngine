@@ -1,0 +1,243 @@
+//! Read-only gameplay HUD projection of the latest solved vehicle state.
+//! Possession is authoritative; editor selection and unoccupied reports are not.
+use super::World;
+use crate::scene::SceneCanvas;
+use graphon_behavior::vehicle_debug::VehicleTelemetry;
+use graphon_ui::{UiViewModelRegistry, UiVmValue};
+
+pub(super) const SCHEMA_PATH: &str = "ui/viewmodels/vehicle_hud.guivm";
+
+pub(super) fn owns_canvas(canvas: &SceneCanvas) -> bool {
+    canvas.view_model.strip_prefix("assets/").unwrap_or(&canvas.view_model) == SCHEMA_PATH
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct VehicleHudState {
+    visible: bool,
+    has_telemetry: bool,
+    vehicle_name: String,
+    speed_kmh: i64,
+    rpm: i64,
+    gear: String,
+    throttle: f32,
+    brake: f32,
+    handbrake: bool,
+    grounded_wheels: u8,
+    abs_active: bool,
+    tcs_active: bool,
+    esc_active: bool,
+}
+
+fn nonnegative_display(value: f32) -> i64 {
+    if value.is_finite() {
+        value.max(0.0).round() as i64
+    } else {
+        0
+    }
+}
+
+fn unit(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+impl VehicleHudState {
+    fn from_vehicle(name: &str, report: Option<&VehicleTelemetry>) -> Self {
+        let mut state = Self {
+            visible: true,
+            vehicle_name: name.to_owned(),
+            ..Self::default()
+        };
+        if let Some(report) = report {
+            state.has_telemetry = true;
+            state.speed_kmh = nonnegative_display(report.speed_mps * 3.6);
+            state.rpm = nonnegative_display(report.rpm);
+            state.gear = match report.gear {
+                gear if gear < 0 => "R".into(),
+                0 => "N".into(),
+                gear => gear.to_string(),
+            };
+            state.throttle = unit(report.throttle);
+            state.brake = unit(report.brake);
+            state.handbrake = unit(report.handbrake) > 0.01;
+            state.grounded_wheels = report.grounded_wheels;
+            state.abs_active = report.wheels.iter().any(|wheel| wheel.abs_pressure < 0.99);
+            state.tcs_active = report.wheels.iter().any(|wheel| wheel.tcs_cut > 0.01);
+            state.esc_active = report.esc_brake_total > 0.01;
+        }
+        state
+    }
+
+    pub(super) fn from_world(world: &World) -> Self {
+        if !world.playing {
+            return Self::default();
+        }
+        let mut occupied = world.instances.iter().filter(|object| {
+            object.enabled && object.tags.iter().any(|tag| tag == "vehicle.occupied")
+        });
+        let Some(vehicle) = occupied.next() else {
+            return Self::default();
+        };
+        // Possession normally guarantees exactly one vehicle. Do not silently
+        // display the wrong vehicle if a malformed scene violates that invariant.
+        if occupied.next().is_some() {
+            return Self::default();
+        }
+        Self::from_vehicle(&vehicle.name, world.vehicle_telemetry.get(&vehicle.id))
+    }
+
+    pub(super) fn publish(&self, registry: &mut UiViewModelRegistry, owner: u64) {
+        use UiVmValue::{Bool, Float, Int, String as Text};
+        let handbrake_label = if self.handbrake { "РУЧНИК: ВКЛ" } else { "РУЧНИК: ВЫКЛ" };
+        let assists = format!(
+            "ABS {}  TCS {}  ESC {}",
+            if self.abs_active { "+" } else { "—" },
+            if self.tcs_active { "+" } else { "—" },
+            if self.esc_active { "+" } else { "—" },
+        );
+        let values = [
+            ("visible", Bool(self.visible)),
+            ("has_telemetry", Bool(self.has_telemetry)),
+            ("awaiting_telemetry", Bool(self.visible && !self.has_telemetry)),
+            ("vehicle_name", Text(self.vehicle_name.clone())),
+            ("speed_kmh", Int(self.speed_kmh)),
+            ("rpm", Int(self.rpm)),
+            ("gear", Text(self.gear.clone())),
+            ("throttle", Float(self.throttle)),
+            ("brake", Float(self.brake)),
+            ("handbrake", Bool(self.handbrake)),
+            ("handbrake_label", Text(handbrake_label.into())),
+            ("grounded_wheels", Int(i64::from(self.grounded_wheels))),
+            ("contacts_label", Text(format!("Контакт: {}/4", self.grounded_wheels))),
+            ("abs_active", Bool(self.abs_active)),
+            ("tcs_active", Bool(self.tcs_active)),
+            ("esc_active", Bool(self.esc_active)),
+            ("assists_label", Text(assists)),
+        ];
+        for (name, value) in values {
+            if let Err(error) = registry.set(owner, name, value) {
+                log::warn!("Vehicle HUD #{owner}.{name}: {error}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asset_ids::AssetRegistry;
+    use crate::scene::SceneData;
+    use graphon_behavior::vehicle_debug::VehicleWheelTelemetry;
+    use graphon_ui::UiValue;
+
+    fn report(chassis: u64, speed_mps: f32, gear: i32) -> VehicleTelemetry {
+        VehicleTelemetry {
+            chassis,
+            speed_mps,
+            forward_speed_mps: speed_mps,
+            rpm: 1234.0,
+            peak_longitudinal_slip: 0.12,
+            peak_lateral_slip_rad: 0.10,
+            gear,
+            throttle: 0.75,
+            brake: 0.25,
+            steer: 0.0,
+            handbrake: 1.0,
+            esc_brake_total: 0.0,
+            grounded_wheels: 4,
+            wheels: [VehicleWheelTelemetry {
+                abs_pressure: 1.0,
+                ..Default::default()
+            }; 4],
+        }
+    }
+
+    fn assert_property(world: &World, owner: u64, path: &str, expected: UiValue) {
+        let ui = world.ui.borrow();
+        let runtime = ui.as_ref().expect("HUD runtime");
+        assert_eq!(
+            runtime.get_property(&format!("#{owner}/{path}")).unwrap(),
+            expected,
+            "{path}"
+        );
+    }
+
+    #[test]
+    fn vehicle_hud_projects_real_values_and_reverse_neutral() {
+        let mut telemetry = report(40, 10.0, -1);
+        telemetry.wheels[0].abs_pressure = 0.5;
+        telemetry.wheels[1].tcs_cut = 0.1;
+        telemetry.esc_brake_total = 10.0;
+        let state = VehicleHudState::from_vehicle("Truck", Some(&telemetry));
+        assert_eq!(state.speed_kmh, 36);
+        assert_eq!(state.rpm, 1234);
+        assert_eq!(state.gear, "R");
+        assert_eq!(state.throttle, 0.75);
+        assert_eq!(state.brake, 0.25);
+        assert!(state.handbrake && state.abs_active && state.tcs_active && state.esc_active);
+        telemetry.gear = 0;
+        assert_eq!(VehicleHudState::from_vehicle("Truck", Some(&telemetry)).gear, "N");
+    }
+
+    #[test]
+    fn vehicle_hud_scene_binding_follows_possession_and_resets() {
+        let assets = super::super::ui_assets_root();
+        let source = std::fs::read_to_string(assets.join("scenes/vehicle_character_test.ges"))
+            .expect("vehicle test scene");
+        let scene = SceneData::from_ges_str(&source, &AssetRegistry::empty()).unwrap();
+        let canvas = scene.groups.iter().find(|group| {
+            group.canvas.as_ref().is_some_and(owns_canvas)
+        }).expect("authored HUD canvas");
+        let owner = canvas.id;
+        let doc = canvas.canvas.as_ref().unwrap().doc.clone();
+        let mut world = World::from_scene(&scene);
+        world.load_ui_source(&doc).unwrap();
+        assert_property(&world, owner, "hud.visible", UiValue::Bool(false));
+
+        let cars: Vec<_> = world.instances.iter().enumerate().filter(|(_, object)| {
+            object.tags.iter().any(|tag| tag == "vehicle")
+        }).map(|(index, _)| index).collect();
+        assert!(cars.len() >= 2);
+        let first = cars[0];
+        let second = cars[1];
+        let first_id = world.instances[first].id;
+        let second_id = world.instances[second].id;
+        world.playing = true;
+        world.vehicle_telemetry.insert(first_id, report(first_id, 10.0, 2));
+        world.sync_ui_bindings();
+        assert_property(&world, owner, "hud.visible", UiValue::Bool(false));
+
+        world.instances[first].tags.push("vehicle.occupied".into());
+        world.sync_ui_bindings();
+        assert_property(&world, owner, "hud.visible", UiValue::Bool(true));
+        assert_property(&world, owner, "speed.text.value", UiValue::Str("36".into()));
+        assert_property(&world, owner, "gear.text.value", UiValue::Str("2".into()));
+        assert_property(&world, owner, "throttle.progress_bar.value", UiValue::F32(0.75));
+
+        world.instances[first].tags.retain(|tag| tag != "vehicle.occupied");
+        world.instances[second].tags.push("vehicle.occupied".into());
+        world.sync_ui_bindings();
+        assert_property(&world, owner, "readings.visible", UiValue::Bool(false));
+        assert_property(&world, owner, "pending.visible", UiValue::Bool(true));
+        world.vehicle_telemetry.insert(second_id, report(second_id, 5.0, -1));
+        world.sync_ui_bindings();
+        assert_property(&world, owner, "pending.visible", UiValue::Bool(false));
+        assert_property(&world, owner, "speed.text.value", UiValue::Str("18".into()));
+        assert_property(&world, owner, "gear.text.value", UiValue::Str("R".into()));
+
+        world.instances[second].tags.retain(|tag| tag != "vehicle.occupied");
+        world.sync_ui_bindings();
+        assert_property(&world, owner, "hud.visible", UiValue::Bool(false));
+        world.instances[first].tags.push("vehicle.occupied".into());
+        world.sync_ui_bindings();
+        assert_property(&world, owner, "hud.visible", UiValue::Bool(true));
+        world.playing = false;
+        world.sync_ui_bindings();
+        assert_property(&world, owner, "hud.visible", UiValue::Bool(false));
+        world.rebuild_ui();
+        assert_property(&world, owner, "hud.visible", UiValue::Bool(false));
+    }
+}

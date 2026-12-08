@@ -2374,3 +2374,23 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+- id: 90000
+  name: 'Vehicle HUD'
+  kind: group
+  canvas:
+    doc: {path: ui/vehicle_hud.gui}
+    order: 20
+    view_model: ui/viewmodels/vehicle_hud.guivm
+    bindings:
+    - {var: visible, path: hud.visible}
+    - {var: has_telemetry, path: readings.visible}
+    - {var: awaiting_telemetry, path: pending.visible}
+    - {var: vehicle_name, path: vehicle_name.text.value}
+    - {var: speed_kmh, path: speed.text.value}
+    - {var: rpm, path: rpm.text.value}
+    - {var: gear, path: gear.text.value}
+    - {var: throttle, path: throttle.progress_bar.value}
+    - {var: brake, path: brake.progress_bar.value}
+    - {var: handbrake_label, path: handbrake.text.value}
+    - {var: contacts_label, path: contacts.text.value}
+    - {var: assists_label, path: assists.text.value}

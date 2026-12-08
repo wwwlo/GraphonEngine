@@ -1,0 +1,20 @@
+version: 1
+name: VehicleHudState
+properties:
+  visible: {type: bool, default: false}
+  has_telemetry: {type: bool, default: false}
+  awaiting_telemetry: {type: bool, default: false}
+  vehicle_name: {type: string, default: ""}
+  speed_kmh: {type: int, default: 0}
+  rpm: {type: int, default: 0}
+  gear: {type: string, default: ""}
+  throttle: {type: float, default: 0.0}
+  brake: {type: float, default: 0.0}
+  handbrake: {type: bool, default: false}
+  handbrake_label: {type: string, default: ""}
+  grounded_wheels: {type: int, default: 0}
+  contacts_label: {type: string, default: ""}
+  abs_active: {type: bool, default: false}
+  tcs_active: {type: bool, default: false}
+  esc_active: {type: bool, default: false}
+  assists_label: {type: string, default: ""}
