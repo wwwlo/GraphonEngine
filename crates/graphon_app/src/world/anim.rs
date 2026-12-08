@@ -1684,4 +1684,25 @@ mod tests {
             "чужая раскладка → скелон скина"
         );
     }
+    #[test]
+    fn retarget_clips_to_instance_updates_target_library_without_touching_source() {
+        let (mut world, instance) = mannequin_world();
+        let target_mesh = world.instances[instance].instance.mesh;
+        let mut source_skin = world.meshes.skin_of(target_mesh).unwrap().clone();
+        let source_count = source_skin.clips.len();
+        let src_sk = (*source_skin.skeleton).clone();
+        source_skin.skeleton = std::sync::Arc::new(graphon_render::anim::Skeleton {
+            name: "source-retarget".into(),
+            ..src_sk
+        });
+        let source_mesh = std::sync::Arc::make_mut(&mut world.meshes)
+            .push_skinned("source-rig".into(), graphon_render::mesh::cube(), source_skin);
+        let before = world.meshes.skin_of(target_mesh).unwrap().clips.len();
+        let indices = world.retarget_clips_to_instance(source_mesh, instance, &[]).unwrap();
+        assert_eq!(indices.len(), source_count);
+        assert_eq!(world.meshes.skin_of(target_mesh).unwrap().clips.len(), before + source_count);
+        assert_eq!(world.meshes.skin_of(source_mesh).unwrap().clips.len(), source_count);
+        assert!(world.retarget_clips_to_instance(source_mesh, instance, &[]).unwrap().is_empty());
+    }
+
 }
