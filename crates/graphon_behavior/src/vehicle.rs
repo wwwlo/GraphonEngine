@@ -3431,4 +3431,6 @@ mod tests {
         assert_eq!(host.batch_calls, 1);
         assert_eq!(host.single_rays, 0);
     }
+    // Stage 24 black-box physics regressions for the fixed-step controller.
+    mod stage24_tests;
 }
