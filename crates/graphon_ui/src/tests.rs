@@ -4258,3 +4258,229 @@ elements:
         .iter()
         .all(|v| v.effect == [24.0, 1.5, 2.0, 0.6]));
 }
+
+
+#[test]
+fn style_disabled_blocks_pointer_focus_click_and_runtime_activation() {
+    let doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: off
+    transform: { offsets: [100, 100, 220, 140] }
+    components:
+      - style: { disabled: true }
+      - button: { text: "Disabled" }
+  - name: on
+    transform: { offsets: [300, 100, 420, 140] }
+    components:
+      - style: {}
+      - button: { text: "Enabled" }
+"#).unwrap();
+    let mut rt = runtime_with_font(doc);
+    assert!(!rt.hit_test(150.0, 120.0));
+    rt.on_mouse_move(150.0, 120.0);
+    rt.on_mouse_button(0, true, 150.0, 120.0);
+    rt.on_mouse_button(0, false, 150.0, 120.0);
+    assert!(rt.take_events().is_empty(), "disabled button must never emit UI events");
+    assert!(rt.hit_test(350.0, 120.0));
+    rt.on_key(UiNavKey::Tab);
+    assert!(rt.has_focus(), "enabled button should receive keyboard focus");
+    rt.on_key(UiNavKey::Enter);
+    let events = rt.take_events();
+    assert_eq!(events.iter().filter(|event| event.kind == UiEventKind::Click).count(), 1);
+    assert_eq!(events.last().unwrap().path, "on");
+
+    rt.set_property("on.style.disabled", UiValue::Bool(true)).unwrap();
+    assert_eq!(rt.get_property("on.style.disabled").unwrap(), UiValue::Bool(true));
+    assert!(!rt.has_focus(), "disabling focused widget must evict focus immediately");
+    assert!(!rt.has_focusable(), "both buttons are now disabled");
+    assert!(!rt.hit_test(350.0, 120.0));
+    rt.on_key(UiNavKey::Enter);
+    assert!(rt.take_events().is_empty());
+
+    rt.set_property("off.style.disabled", UiValue::Bool(false)).unwrap();
+    rt.on_mouse_move(150.0, 120.0);
+    rt.on_mouse_button(0, true, 150.0, 120.0);
+    rt.on_mouse_button(0, false, 150.0, 120.0);
+    let events = rt.take_events();
+    assert!(events.iter().any(|e| e.kind == UiEventKind::Click && e.path == "off"));
+
+    // A widget disabled between mouse down and mouse up must not deliver
+    // a delayed Click event (and must discard any in-progress drag).
+    rt.on_mouse_button(0, true, 150.0, 120.0);
+    rt.set_property("off.style.disabled", UiValue::Bool(true)).unwrap();
+    rt.on_mouse_button(0, false, 150.0, 120.0);
+    assert!(rt.take_events().iter().all(|e| e.kind != UiEventKind::Click));
+}
+
+#[test]
+fn style_disabling_edited_input_cancels_edit_without_emitting_change() {
+    let doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: input
+    transform: { offsets: [100, 100, 320, 140] }
+    components:
+      - style: {}
+      - text_input: { value: "Hello" }
+"#).unwrap();
+    let mut rt = runtime_with_font(doc);
+    rt.on_mouse_button(0, true, 150.0, 120.0);
+    assert!(rt.has_text_edit());
+    rt.take_events();
+    rt.set_property("input.style.disabled", UiValue::Bool(true)).unwrap();
+    assert!(!rt.has_text_edit());
+    assert!(!rt.has_focus());
+    assert!(!rt.on_text_input("blocked"));
+    rt.on_mouse_button(0, false, 150.0, 120.0);
+    assert!(rt.take_events().is_empty());
+    assert_eq!(rt.get_property("input.text_input.value").unwrap(),
+        UiValue::Str("Hello".into()));
+}
+
+
+
+#[test]
+fn disabled_container_blocks_descendant_mouse_focus_and_wheel_input() {
+    let doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: parent
+    transform: { offsets: [50, 50, 400, 400] }
+    components:
+      - style: { disabled: true }
+      - panel: {}
+  - name: child
+    parent: parent
+    transform: { offsets: [100, 100, 220, 140] }
+    components:
+      - button: { text: "Nested" }
+"#).unwrap();
+    let mut rt = runtime_with_font(doc);
+    assert!(!rt.hit_test(190.0, 170.0));
+    assert!(!rt.has_focusable());
+    rt.on_key(UiNavKey::Tab);
+    assert!(!rt.has_focus());
+    rt.on_mouse_button(0, true, 190.0, 170.0);
+    rt.on_mouse_button(0, false, 190.0, 170.0);
+    assert!(rt.take_events().is_empty());
+    rt.set_property("parent.style.disabled", UiValue::Bool(false)).unwrap();
+    assert!(rt.has_focusable());
+    assert!(rt.hit_test(190.0, 170.0));
+}
+
+
+
+#[test]
+fn variant_visual_states_reach_actual_ui_bake() {
+    let source = include_str!("../../../assets/ui_styles/default.gstyle");
+    let sheet = UiStyleSheet::from_yaml(source).unwrap();
+    let mut doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: action
+    transform: { offsets: [100, 100, 260, 145] }
+    components:
+      - style: { variants: { button: primary }, size_variants: { button: medium } }
+      - button: { text: "Launch" }
+"#).unwrap();
+    let issues = resolve_ui_styles(&mut doc, &mut |_| Ok(sheet.clone()));
+    assert!(issues.is_empty(), "{issues:?}");
+    let mut rt = runtime_with_font(doc);
+    let has_color = |rt: &mut UiRuntime, expected: [f32; 4]| {
+        rt.bake().verts.iter().any(|v| v.color == expected && v.extra == [0.0; 2])
+    };
+
+    assert!(has_color(&mut rt, [0.20, 0.48, 0.95, 1.0]), "normal token must reach renderer");
+    rt.on_key(UiNavKey::Tab);
+    assert!(has_color(&mut rt, [0.35, 0.62, 1.0, 1.0]), "focused palette must reach renderer");
+    rt.on_mouse_move(150.0, 120.0);
+    assert!(has_color(&mut rt, [0.30, 0.58, 1.0, 1.0]), "hover color must remain functional");
+    rt.on_mouse_button(0, true, 150.0, 120.0);
+    assert!(has_color(&mut rt, [0.12, 0.31, 0.78, 1.0]), "pressed palette must reach renderer");
+
+    rt.set_property("action.style.disabled", UiValue::Bool(true)).unwrap();
+    assert!(has_color(&mut rt, [0.22, 0.25, 0.30, 0.55]), "disabled palette must reach renderer");
+    assert!(!rt.hit_test(150.0, 120.0), "disabled state must block pointer input");
+}
+
+
+
+#[test]
+fn disabled_scrollview_does_not_consume_wheel_input() {
+    let doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: scroll
+    transform: { offsets: [100, 100, 300, 240] }
+    components:
+      - style: { disabled: true }
+      - scroll_view: {}
+"#).unwrap();
+    let mut rt = runtime_with_font(doc);
+    assert!(!rt.on_mouse_wheel(0.0, -1.0, 150.0, 120.0));
+    rt.set_property("scroll.style.disabled", UiValue::Bool(false)).unwrap();
+    assert!(rt.on_mouse_wheel(0.0, -1.0, 150.0, 120.0));
+}
+
+#[test]
+fn disabling_open_dropdown_closes_popup() {
+    let doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: menu
+    transform: { offsets: [100, 100, 300, 170] }
+    components:
+      - style: {}
+      - dropdown: { options: ["One", "Two"] }
+"#).unwrap();
+    let mut rt = runtime_with_font(doc);
+    rt.on_mouse_button(0, true, 150.0, 110.0);
+    rt.on_mouse_button(0, false, 150.0, 110.0);
+    let is_open = |rt: &UiRuntime| rt.doc().elements[0].components.iter().any(|c| {
+        matches!(c, Component::Dropdown(d) if d.open)
+    });
+    assert!(is_open(&rt));
+    rt.set_property("menu.style.disabled", UiValue::Bool(true)).unwrap();
+    assert!(!is_open(&rt));
+    assert!(!rt.hit_test(150.0, 110.0));
+}
+
+
+
+#[test]
+fn switching_semantic_variant_preserves_element_identity_geometry_and_clicks() {
+    let sheet = UiStyleSheet::from_yaml(
+        include_str!("../../../assets/ui_styles/default.gstyle"),
+    ).unwrap();
+    let authored: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: action
+    transform: { offsets: [100, 100, 260, 145] }
+    components:
+      - style: { variants: { button: primary }, size_variants: { button: small } }
+      - button: { text: "Confirm" }
+"#).unwrap();
+    for variant in ["primary", "secondary", "danger"] {
+        let mut source = authored.clone();
+        let Component::Style(style) = &mut source.elements[0].components[0] else { panic!("style") };
+        style.variants.insert("button".into(), variant.into());
+        let mut resolved = source.clone();
+        let issues = resolve_ui_styles(&mut resolved, &mut |_| Ok(sheet.clone()));
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(resolved.elements[0].name, authored.elements[0].name);
+        assert_eq!(resolved.elements[0].transform, authored.elements[0].transform);
+        let Component::Button(button) = &resolved.elements[0].components[1] else { panic!("button") };
+        assert_eq!(button.text, "Confirm");
+        assert_eq!(button.size, 12.0, "size variant must survive semantic variant change");
+        let mut runtime = runtime_with_font(resolved);
+        runtime.on_mouse_move(150.0, 120.0);
+        runtime.on_mouse_button(0, true, 150.0, 120.0);
+        runtime.on_mouse_button(0, false, 150.0, 120.0);
+        assert!(runtime.take_events().iter().any(|e|
+            e.kind == UiEventKind::Click && e.path == "action"
+            && e.value.as_deref() == Some("Confirm")));
+    }
+}
+

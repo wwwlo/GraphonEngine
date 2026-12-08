@@ -1,0 +1,193 @@
+version: 1
+# Color values are linear RGBA, matching graphon_ui component properties.
+tokens:
+  color.accent: { type: color, value: [0.20, 0.48, 0.95, 1.0] }
+  color.button: { type: color, ref: color.accent }
+  color.button_hover: { type: color, value: [0.30, 0.58, 1.0, 1.0] }
+  color.danger: { type: color, value: [0.83, 0.15, 0.20, 1.0] }
+  color.text: { type: color, value: [1.0, 1.0, 1.0, 1.0] }
+  color.muted: { type: color, value: [0.63, 0.68, 0.74, 1.0] }
+  radius.md: { type: radius, value: 12.0 }
+  radius.glass: { type: radius, value: 24.0 }
+  glass.tint: { type: glass, value: [0.85, 0.93, 1.0, 0.22] }
+  glass.blur: { type: dimension, value: 18.0 }
+
+classes:
+  rounded:
+    button.corner_radius: { token: radius.md }
+  emphasized:
+    button.text_color: { token: color.text }
+  glass-card:
+    glass_panel.tint: { token: glass.tint }
+    glass_panel.blur_radius: { token: glass.blur }
+    glass_panel.corner_radius: { token: radius.glass }
+
+# Semantic variants and size variants are independent.
+variants:
+  button:
+    primary:
+      button.normal: { token: color.button }
+      button.hover: { token: color.button_hover }
+      button.pressed: [0.12, 0.31, 0.78, 1.0]
+      button.text_color: { token: color.text }
+    secondary:
+      button.normal: [0.18, 0.20, 0.24, 1.0]
+      button.hover: [0.24, 0.28, 0.33, 1.0]
+      button.pressed: [0.14, 0.17, 0.20, 1.0]
+      button.text_color: { token: color.text }
+    danger:
+      button.normal: { token: color.danger }
+      button.hover: [0.96, 0.22, 0.27, 1.0]
+      button.pressed: [0.67, 0.10, 0.16, 1.0]
+      button.text_color: { token: color.text }
+  panel:
+    surface:
+      panel.color: [0.08, 0.10, 0.14, 0.96]
+    subtle:
+      panel.color: [0.10, 0.13, 0.17, 0.72]
+  glass_panel:
+    frosted:
+      glass_panel.tint: { token: glass.tint }
+      glass_panel.blur_radius: { token: glass.blur }
+    translucent:
+      glass_panel.tint: [0.85, 0.93, 1.0, 0.12]
+      glass_panel.blur_radius: 10.0
+  text_input:
+    standard:
+      text_input.normal: [0.13, 0.16, 0.20, 0.95]
+      text_input.hover: [0.17, 0.20, 0.26, 1.0]
+      text_input.active: [0.20, 0.25, 0.32, 1.0]
+      text_input.text_color: { token: color.text }
+  dropdown:
+    standard:
+      dropdown.normal: [0.13, 0.16, 0.20, 0.95]
+      dropdown.hover: [0.17, 0.20, 0.26, 1.0]
+  tabs:
+    standard:
+      tabs.normal: [0.14, 0.16, 0.20, 1.0]
+      tabs.active_color: { token: color.button }
+  checkbox:
+    standard:
+      checkbox.check: { token: color.button }
+  radio_button:
+    standard:
+      radio_button.check: { token: color.button }
+  slider:
+    standard:
+      slider.fill: { token: color.button }
+  progress_bar:
+    accent:
+      progress_bar.fill: { token: color.button }
+
+sizes:
+  button:
+    small:
+      button.size: 12.0
+      button.corner_radius: 7.0
+    medium:
+      button.size: 16.0
+      button.corner_radius: { token: radius.md }
+    large:
+      button.size: 22.0
+      button.corner_radius: 16.0
+  glass_panel:
+    small:
+      glass_panel.corner_radius: 12.0
+      glass_panel.blur_radius: 8.0
+    medium:
+      glass_panel.corner_radius: { token: radius.glass }
+      glass_panel.blur_radius: { token: glass.blur }
+    large:
+      glass_panel.corner_radius: 32.0
+      glass_panel.blur_radius: 24.0
+  text_input:
+    small: { text_input.size: 12.0 }
+    medium: { text_input.size: 16.0 }
+    large: { text_input.size: 21.0 }
+  dropdown:
+    small: { dropdown.size: 12.0, dropdown.row_height: 22.0 }
+    medium: { dropdown.size: 16.0, dropdown.row_height: 28.0 }
+    large: { dropdown.size: 20.0, dropdown.row_height: 36.0 }
+  tabs:
+    small: { tabs.size: 12.0, tabs.header_height: 24.0 }
+    medium: { tabs.size: 16.0, tabs.header_height: 32.0 }
+    large: { tabs.size: 20.0, tabs.header_height: 44.0 }
+  checkbox:
+    small: { checkbox.size: 12.0, checkbox.box_size: 14.0 }
+    medium: { checkbox.size: 16.0, checkbox.box_size: 18.0 }
+    large: { checkbox.size: 20.0, checkbox.box_size: 24.0 }
+  radio_button:
+    small: { radio_button.size: 12.0, radio_button.box_size: 14.0 }
+    medium: { radio_button.size: 16.0, radio_button.box_size: 18.0 }
+    large: { radio_button.size: 20.0, radio_button.box_size: 24.0 }
+
+# Generic state rules apply even when a widget has classes but no variant.
+# State rules are paint-only; they cannot modify text, layout or input values.
+states:
+  checkbox:
+    checked:
+      checkbox.check: { token: color.button }
+    focused:
+      checkbox.text_color: { token: color.text }
+    disabled:
+      checkbox.normal: [0.18, 0.18, 0.19, 0.45]
+      checkbox.hover: [0.18, 0.18, 0.19, 0.45]
+      checkbox.text_color: { token: color.muted }
+  radio_button:
+    checked:
+      radio_button.check: { token: color.button }
+    disabled:
+      radio_button.normal: [0.18, 0.18, 0.19, 0.45]
+      radio_button.hover: [0.18, 0.18, 0.19, 0.45]
+      radio_button.text_color: { token: color.muted }
+  text_input:
+    disabled:
+      text_input.normal: [0.12, 0.13, 0.15, 0.55]
+      text_input.text_color: { token: color.muted }
+  slider:
+    disabled:
+      slider.handle: [0.48, 0.50, 0.53, 0.6]
+      slider.fill: [0.28, 0.30, 0.34, 0.5]
+  tabs:
+    focused:
+      tabs.text_color: { token: color.text }
+
+# Variant-specific visual states can override shared state rules.
+variant_states:
+  button:
+    primary:
+      focused:
+        button.normal: [0.35, 0.62, 1.0, 1.0]
+      selected:
+        button.normal: [0.15, 0.39, 0.88, 1.0]
+      disabled:
+        button.normal: [0.22, 0.25, 0.30, 0.55]
+        button.text_color: { token: color.muted }
+    secondary:
+      focused:
+        button.normal: [0.34, 0.39, 0.45, 1.0]
+      disabled:
+        button.normal: [0.18, 0.20, 0.23, 0.5]
+        button.text_color: { token: color.muted }
+    danger:
+      focused:
+        button.normal: [1.0, 0.35, 0.38, 1.0]
+      disabled:
+        button.normal: [0.38, 0.22, 0.24, 0.5]
+        button.text_color: { token: color.muted }
+
+# Theme token overrides, selectable in the element's Style bindings Inspector.
+# These are author-time named variants. Runtime-wide switching comes later.
+themes:
+  light:
+    color.accent: { type: color, value: [0.14, 0.39, 0.83, 1.0] }
+    color.text: { type: color, value: [0.05, 0.08, 0.11, 1.0] }
+    glass.tint: { type: glass, value: [0.96, 0.98, 1.0, 0.34] }
+  dark:
+    color.accent: { type: color, value: [0.30, 0.57, 1.0, 1.0] }
+    color.text: { type: color, value: [0.95, 0.97, 1.0, 1.0] }
+    glass.tint: { type: glass, value: [0.24, 0.31, 0.42, 0.37] }
+  high_contrast:
+    color.accent: { type: color, value: [1.0, 0.82, 0.08, 1.0] }
+    color.text: { type: color, value: [1.0, 1.0, 1.0, 1.0] }
+    glass.tint: { type: glass, value: [0.03, 0.04, 0.06, 0.92] }

@@ -1005,3 +1005,12 @@ CPU median внутрь/наружу/край), app +3 (GFNT round-trip, вып�
 - Стекло перерисовывается каждый кадр даже при неизменном `.gui`; остальной UI сохраняет прежний механизм пропуска неизменённых кадров. При наличии стекла BatchBuilder сохраняет порядок отрисовки для корректного наложения текста.
 - В дизайнере, где отдельного цветового кадра 3D-сцены нет, используется нейтральная подложка для предпросмотра геометрии стекла. Реальная выборка меняющегося фона выполняется в Play.
 - Сложность размытия — до 25 выборок текстуры на экранный пиксель GlassPanel. Для крупных полноэкранных стеклянных поверхностей рекомендуется предварительное размытие сцены с mip/compute-проходами.
+
+
+## Style System (Iterations A–C)
+
+Visual design tokens, classes, component and size variants, visual states,
+Style Inspector with computed property sources, and the categorized palette
+with style-aware Drag & Drop are documented in
+[UI_STYLE_SYSTEM.md](UI_STYLE_SYSTEM.md). The editor stores stylesheet data in
+`assets/ui_styles/*.gstyle` and keeps `.gui` authoring bindings intact.

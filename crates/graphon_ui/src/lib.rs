@@ -25,6 +25,8 @@ mod model;
 mod msdf;
 mod render;
 mod runtime;
+mod style;
+mod style_runtime;
 mod text;
 mod validation;
 
@@ -34,6 +36,8 @@ pub use layout::{ElementLayout, LayoutResult, UiRect};
 pub use model::*;
 pub use msdf::{MsdfFont, MsdfGlyph};
 pub use render::{rasterize, UiView};
+pub use style::*;
+pub use style_runtime::*;
 pub use runtime::{UiEvent, UiEventKind, UiNavKey, UiRuntime, UiValue};
 pub use text::CosmicFonts;
 pub use validation::{UiIssue, UiIssueSeverity};

@@ -74,6 +74,8 @@ struct TextEdit {
 
 pub struct UiRuntime {
     doc: UiDocument,
+    /// Pre-style author document and dependency-indexed style snapshots.
+    style_session: Option<crate::style_runtime::UiStyleSession>,
     fonts: CosmicFonts,
     atlas: Atlas,
     vp: [f32; 2],
@@ -138,6 +140,7 @@ impl UiRuntime {
     pub fn new(doc: UiDocument, fonts: CosmicFonts) -> Self {
         Self {
             doc,
+            style_session: None,
             fonts,
             atlas: Atlas::new(Self::ATLAS_SIZE),
             vp: [0.0; 2],
@@ -185,6 +188,48 @@ impl UiRuntime {
 
     pub fn doc(&self) -> &UiDocument {
         &self.doc
+    }
+
+    /// Retain the authoring UI for non-destructive theme switching and hot reload.
+    pub fn install_style_session(&mut self, session: crate::UiStyleSession) {
+        self.style_session = Some(session);
+    }
+
+    pub fn style_theme(&self) -> Option<&str> {
+        self.style_session.as_ref().map(|session| session.theme())
+    }
+
+    pub fn set_style_theme(&mut self, name: &str) -> Result<crate::UiStyleUpdate, String> {
+        let Some(mut session) = self.style_session.take() else {
+            return Err("UI style runtime is not initialized".into());
+        };
+        let report = session.set_theme(&mut self.doc, name);
+        self.style_session = Some(session);
+        if let Ok(ref update) = report { self.apply_style_damage(update); }
+        report
+    }
+
+    pub fn reload_style_sheet(
+        &mut self, rel: &str, sheet: crate::UiStyleSheet,
+    ) -> Result<crate::UiStyleUpdate, String> {
+        let Some(mut session) = self.style_session.take() else {
+            return Err("UI style runtime is not initialized".into());
+        };
+        let report = session.reload_sheet(&mut self.doc, rel, sheet);
+        self.style_session = Some(session);
+        if let Ok(ref update) = report { self.apply_style_damage(update); }
+        report
+    }
+
+    pub fn uses_style_sheet(&self, rel: &str) -> bool {
+        self.style_session.as_ref().is_some_and(|session| session.uses_sheet(rel))
+    }
+
+    fn apply_style_damage(&mut self, update: &crate::UiStyleUpdate) {
+        if update.changed_properties > 0 {
+            self.dirty = true;
+            if update.layout_changed { self.laid = None; }
+        }
     }
 
     /// Мутабельный доступ к документу (панель-дизайнер). После правок
@@ -1076,10 +1121,24 @@ impl UiRuntime {
     /// клавиши у игры, если табулировать нечего).
     pub fn has_focusable(&mut self) -> bool {
         self.ensure_layout();
-        self.doc
-            .elements
-            .iter()
-            .any(|e| e.visible && is_interactive(e))
+        self.doc.elements.iter().enumerate()
+            .any(|(i, e)| e.visible && is_interactive(e) && self.input_enabled(i))
+    }
+
+    /// Disabled is inherited from containers. A disabled panel cannot
+    /// accidentally leave interactive descendants reachable by Tab or mouse.
+    fn input_enabled(&self, mut idx: usize) -> bool {
+        for _ in 0..=self.doc.elements.len() {
+            let Some(element) = self.doc.elements.get(idx) else { return false };
+            if crate::style::ui_element_disabled(element) {
+                return false;
+            }
+            let Some(parent) = element.parent.as_deref() else { return true };
+            let Some(next) = self.doc.find(parent) else { return true };
+            idx = next;
+        }
+        // Defensive cycle guard for malformed parent references.
+        false
     }
 
     /// Следующая/предыдущая видимая кнопка по порядку документа (цикл).
@@ -1104,7 +1163,7 @@ impl UiRuntime {
             idx = (idx + dir).rem_euclid(count as isize);
             let i = idx as usize;
             let e = &self.doc.elements[i];
-            if e.visible && is_interactive(e) {
+            if e.visible && is_interactive(e) && self.input_enabled(i) {
                 self.focus = Some(i);
                 return;
             }
@@ -1378,6 +1437,27 @@ impl UiRuntime {
                 "'{path}': компонент '{comp}' или поле '{field}' не найдены"
             ));
         }
+        if comp == "style" && field == "disabled" && matches!(value, UiValue::Bool(true)) {
+            // Evict any active descendant of a newly disabled container.
+            if self.hover.is_some_and(|i| !self.input_enabled(i)) { self.hover = None; }
+            if self.focus.is_some_and(|i| !self.input_enabled(i)) { self.focus = None; }
+            if self.pressed.is_some_and(|i| !self.input_enabled(i)) { self.pressed = None; }
+            if self.drag.is_some_and(|i| !self.input_enabled(i)) { self.drag = None; }
+            if self.edit.as_ref().is_some_and(|e| !self.input_enabled(e.idx)) {
+                self.edit = None;
+            }
+            // A disabled dropdown must not leave an interactive-looking
+            // floating options list open after losing input ownership.
+            let blocked: Vec<usize> = (0..self.doc.elements.len())
+                .filter(|&i| !self.input_enabled(i)).collect();
+            for index in blocked {
+                for component in &mut self.doc.elements[index].components {
+                    if let Component::Dropdown(dropdown) = component {
+                        dropdown.open = false;
+                    }
+                }
+            }
+        }
         self.laid = None;
         self.dirty = true;
         Ok(())
@@ -1499,9 +1579,38 @@ impl UiRuntime {
             white: [f32; 4],
         ) {
             for &i in idxs {
-                let el = rt.doc.elements[i].clone();
+                let mut el = rt.doc.elements[i].clone();
                 if !el.visible {
                     continue;
+                }
+                // State visuals are baked into the already-cloned render element.
+                // Content, values and interactive state remain in rt.doc.
+                crate::style::apply_ui_visual_state(&mut el, "normal");
+                let checked = el.components.iter().any(|c| matches!(
+                    c,
+                    Component::CheckBox(b) if b.checked
+                ) || matches!(c, Component::RadioButton(b) if b.checked));
+                let selected = el.components.iter().any(|c| matches!(
+                    c, Component::Style(b) if b.selected
+                ) || matches!(c, Component::Tabs(t) if !t.labels.is_empty())
+                  || matches!(c, Component::Dropdown(d) if !d.options.is_empty()));
+                if checked {
+                    crate::style::apply_ui_visual_state(&mut el, "checked");
+                }
+                if selected {
+                    crate::style::apply_ui_visual_state(&mut el, "selected");
+                }
+                if rt.focus == Some(i) {
+                    crate::style::apply_ui_visual_state(&mut el, "focused");
+                }
+                if rt.hover == Some(i) {
+                    crate::style::apply_ui_visual_state(&mut el, "hover");
+                }
+                if rt.pressed == Some(i) {
+                    crate::style::apply_ui_visual_state(&mut el, "pressed");
+                }
+                if !rt.input_enabled(i) {
+                    crate::style::apply_ui_visual_state(&mut el, "disabled");
                 }
                 let l = rt.laid.as_ref().unwrap().rects[i];
                 if l.rect.w <= 0.0 || l.rect.h <= 0.0 {
@@ -1805,7 +1914,7 @@ impl UiRuntime {
     fn hit(&self, p: [f32; 2]) -> Option<usize> {
         let laid = self.laid.as_ref()?;
         for (i, e) in self.doc.elements.iter().enumerate().rev() {
-            if !e.visible || !is_interactive(e) {
+            if !e.visible || !is_interactive(e) || !self.input_enabled(i) {
                 continue;
             }
             let mut rect = laid.rects[i].rect;
@@ -1840,6 +1949,7 @@ impl UiRuntime {
         let laid = self.laid.as_ref()?;
         for (i, e) in self.doc.elements.iter().enumerate().rev() {
             if !e.visible
+                || !self.input_enabled(i)
                 || !e
                     .components
                     .iter()
@@ -1922,6 +2032,7 @@ impl UiRuntime {
         let laid = self.laid.as_ref()?;
         for (i, e) in self.doc.elements.iter().enumerate().rev() {
             if !e.visible
+                || !self.input_enabled(i)
                 || !e
                     .components
                     .iter()
@@ -1984,7 +2095,7 @@ fn click_label(e: &UiElement) -> Option<String> {
 /// в фокусной навигации (порядок документа = табуляция). ScrollView скроллится
 /// колесом без фокуса (scroll_hit) — в список не входит.
 fn is_interactive(e: &UiElement) -> bool {
-    e.components.iter().any(|c| {
+    !crate::style::ui_element_disabled(e) && e.components.iter().any(|c| {
         matches!(
             c,
             Component::Button(_)
@@ -2736,7 +2847,8 @@ fn emit_component(
         | Component::Tooltip(_)
         // Слот фрагмента: раскрывается миром до рантайма; дошедший сюда
         // (битый файл/цикл) — пустой контейнер.
-        | Component::Fragment(_) => {}
+        | Component::Fragment(_)
+        | Component::Style(_) => {}
     }
 }
 
@@ -3134,6 +3246,10 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
         };
     }
     match (comp, c) {
+        ("style", Component::Style(b)) => field!(b, {
+            "disabled" => bool_field!(&mut b.disabled),
+            "selected" => bool_field!(&mut b.selected),
+        }),
         ("text", Component::Text(b)) => field!(b, {
             "value" => str_field!(&mut b.value),
             "size" => f32_field!(&mut b.size),
@@ -3309,6 +3425,11 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
 
 fn get_component_field(c: &Component, comp: &str, field: &str) -> Option<UiValue> {
     match (comp, c) {
+        ("style", Component::Style(b)) => match field {
+            "disabled" => Some(UiValue::Bool(b.disabled)),
+            "selected" => Some(UiValue::Bool(b.selected)),
+            _ => None,
+        },
         ("text", Component::Text(b)) => match field {
             "value" => Some(UiValue::Str(b.value.clone())),
             "size" => Some(UiValue::F32(b.size)),

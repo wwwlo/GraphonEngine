@@ -298,6 +298,9 @@ impl World {
         if !path.is_file() {
             return Err(format!("реимпорт {rel}: файла нет на диске"));
         }
+        if rel.ends_with(".gstyle") {
+            return super::ui::reload_ui_style_if_active(self, rel);
+        }
         match crate::content_browser::classify(
             path.file_name()
                 .and_then(|n| n.to_str())

@@ -2163,6 +2163,9 @@ pub struct World {
     /// Язык локализации UI (Этап 4.8, копия SceneData.ui_lang): rebuild_ui
     /// резолвит `@key` в Text/Button по словарю `assets/ui/loc/<ui_lang>.yaml`.
     pub ui_lang: String,
+    /// Runtime-only project-wide theme. An explicit per-element .gui theme
+    /// wins over this value. Never baked back into authored UI documents.
+    pub ui_theme_override: String,
     pub ui: std::cell::RefCell<Option<graphon_ui::UiRuntime>>,
     /// UI-источники мира (Этап 3): распарсенные документы по rel-путям —
     /// глобальный (ui_doc) и канвасы объектов (WorldObject.canvas).
@@ -3988,6 +3991,7 @@ pub struct WorldSnapshot {
     /// его из ui_src, как stop_play (правки «Интерфейса» переживают стоп).
     pub ui_doc: Option<String>,
     pub ui_lang: String,
+    pub ui_theme_override: String,
     pub ui_src: std::collections::BTreeMap<String, graphon_ui::UiDocument>,
     /// Секвенция сцены: «Играть из стартовой»/нода «Загрузить сцену»
     /// подменяют мир целиком, Stop обязан вернуть ссылки/тейки/слои

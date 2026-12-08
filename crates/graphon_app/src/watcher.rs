@@ -140,7 +140,11 @@ fn map_event(event: &notify::Event, root: &Path) -> Vec<AssetEvent> {
                     ));
                     continue;
                 }
-            } else if crate::asset_ids::meta_kind_of(&name).is_some() {
+            } else if crate::asset_ids::meta_kind_of(&name).is_some()
+                || name.ends_with(".gstyle")
+            {
+                // UI style sheets are data dependencies, not yet classified
+                // as separate browser asset kinds.
                 out.push(AssetEvent::Changed(rel));
                 continue;
             }
@@ -189,6 +193,19 @@ mod tests {
     fn ev(kind: notify::EventKind, path: &str) -> notify::Event {
         notify::Event::new(kind).add_path(PathBuf::from(path))
     }
+    #[test]
+    fn gstyle_asset_changes_are_reimported() {
+        let root = Path::new("assets");
+        let event = ev(
+            notify::EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+            "assets/ui_styles/default.gstyle",
+        );
+        assert_eq!(
+            map_event(&event, root),
+            vec![AssetEvent::Changed("ui_styles/default.gstyle".to_string())],
+        );
+    }
+
 
     /// Фильтрация: классифицируемые файлы → Changed с rel-путём; служебные
     /// (.runtimes, .meta, .blend1) — мимо; папки — Structural.

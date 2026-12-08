@@ -4797,6 +4797,7 @@ impl World {
             time_s: self.time_s,
             ui_doc: self.ui_doc.clone(),
             ui_lang: self.ui_lang.clone(),
+            ui_theme_override: self.ui_theme_override.clone(),
             ui_src: self.ui_src.clone(),
             sequence: self.sequence_authoring_state(),
         }
@@ -4833,6 +4834,7 @@ impl World {
         // та же семантика, что у stop_play для обычного Play.
         self.ui_doc = s.ui_doc;
         self.ui_lang = s.ui_lang;
+        self.ui_theme_override = s.ui_theme_override;
         self.ui_src = s.ui_src;
         // Секвенция — из редакторской сцены: подмена мира в Play не должна
         // оставлять чужие refs/тейки/слои после Stop.

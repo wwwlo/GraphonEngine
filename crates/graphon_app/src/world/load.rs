@@ -799,6 +799,7 @@ impl World {
             seq_scrub_view_camera: None,
             seq_scrub_active_camera: None,
             ui_lang: scene.ui_lang.clone(),
+            ui_theme_override: String::new(),
             ui: std::cell::RefCell::new(None),
             ui_src: std::collections::BTreeMap::new(),
             ui_binding_cache: std::collections::HashMap::new(),
