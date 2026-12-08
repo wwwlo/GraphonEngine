@@ -479,6 +479,10 @@ pub(crate) fn empty_menu(
             session.add_camera_target(world, at_px);
             *chosen = true;
         }
+        if ui.button("Spline Path").clicked() {
+            session.add_spline(world, at_px);
+            *chosen = true;
+        }
         ui.separator();
         if ui.button("Открыть Sequence Editor").clicked() {
             session.sequence_open = true;
