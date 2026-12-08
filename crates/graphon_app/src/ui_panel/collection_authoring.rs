@@ -1076,6 +1076,35 @@ mod tests {
     }
 
     #[test]
+    fn visual_reparenting_rejects_cycles_and_preserves_bindings() {
+        let mut template = default_template("ui/templates/tree.guit");
+        let text = add_element(&mut template, "title", "Text");
+        assert!(reparent_element(&mut template, "title", &text).is_err());
+        assert!(reparent_element(&mut template, "root", &text).is_err());
+        reparent_element(&mut template, &text, "root").unwrap();
+        template.validate().unwrap();
+        assert_eq!(template.bindings[0].path, "title.text.value");
+    }
+
+    #[test]
+    fn preview_instantiates_native_collections_from_example_data_without_editing_gui() {
+        let source = "version: 1\nelements:\n  - name: inventory\n    transform: {offsets: [0, 0, 300, 180]}\n    components:\n      - list_view: {items_source: items, item_template: ui/templates/inventory_slot.guit, row_height: 38}\n  - name: grid\n    transform: {offsets: [320, 0, 640, 180]}\n    components:\n      - grid_view: {items_source: items, item_template: ui/templates/inventory_grid_card.guit, columns: 2, cell_width: 110, cell_height: 96}\n";
+        let document: graphon_ui::UiDocument = serde_yaml_ng::from_str(source).unwrap();
+        let authored = document.clone();
+        let mut runtime = super::designer_runtime(document, [700.0, 300.0]);
+        install_sample_collections(&mut runtime, "", EXAMPLE_ITEMS);
+        assert_eq!(runtime.get_property("inventory/@1/title.text.value"),
+            Ok(graphon_ui::UiValue::Str("Меч".into())));
+        assert_eq!(runtime.get_property("grid/@2/title.text.value"),
+            Ok(graphon_ui::UiValue::Str("Щит".into())));
+        assert!(runtime.doc().find("inventory/@1/nested0/badge").is_some());
+        assert_eq!(runtime.virtualization_stats("inventory").unwrap().total_items, 3);
+        // Presentation subtrees never get written into the source .gui.
+        assert_eq!(authored.elements.len(), 2);
+        assert!(authored.elements.iter().all(|element| !element.name.contains("/@")));
+    }
+
+    #[test]
     fn authoring_panel_fields_remain_visible_on_narrow_and_wide_windows() {
         for width in [340.0, 1600.0] {
             let ctx = egui::Context::default();
