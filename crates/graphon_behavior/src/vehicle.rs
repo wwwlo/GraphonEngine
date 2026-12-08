@@ -495,8 +495,16 @@ impl Drivetrain {
                 | (TransmissionGear::Forward5, TransmissionGear::Reverse)
         );
         let can_change_direction = forward_speed.abs() <= stop_speed;
+        let moving_opposite = match desired {
+            TransmissionGear::Reverse => forward_speed > stop_speed,
+            TransmissionGear::Forward1 => forward_speed < -stop_speed,
+            TransmissionGear::Neutral => false,
+            _ => false,
+        };
+        let direction_blocked = (direction_change && !can_change_direction)
+            || moving_opposite;
         let mut brake_override = 0.0;
-        if direction_change && !can_change_direction {
+        if direction_blocked {
             // Do not instantaneously slam the drivetrain into R at speed:
             // negative throttle requests braking until a near-stop.
             brake_override = if desired == TransmissionGear::Reverse {
@@ -529,7 +537,7 @@ impl Drivetrain {
         };
         // At the instant of reversing input against current gear, cut engine
         // torque until it is safe to change direction.
-        let throttle_target = if direction_change && !can_change_direction {
+        let throttle_target = if direction_blocked {
             0.0
         } else {
             throttle_target
