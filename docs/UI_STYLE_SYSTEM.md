@@ -126,3 +126,76 @@ disabled reentrancy, parent-container blocking, absence of late input
 events, and preservation of textual content and authoring data.
 
 Demo: `assets/ui/style_system_demo.gui`.
+
+## Iteration C — Visual Authoring
+
+The UI Editor's right sidebar now includes **Style System (.gstyle)** with
+four editable tabs. The existing canvas and component editor remain usable.
+
+1. **Tokens** — color/number/dimension/opacity/font/texture/radius/spacing/
+   glass tokens, aliases, typed value editors, rename propagation and usage
+   counts. Renaming a token updates aliases and all in-sheet rule references.
+2. **Classes** — create, rename, delete, and edit multi-component rules
+   without writing YAML by hand. Class ordering is authoritative in .gui.
+3. **Components** — edit semantic variants, independent size variants,
+   shared states, and variant-specific state rules using field pickers.
+4. **Themes** — create named token-override maps. Each overridden token must
+   retain the base token's type. The default sheet includes light, dark and
+   high_contrast examples. The Style Inspector can select a named theme for
+   an element. Global runtime theme switching belongs to Iteration D.
+
+Each stylesheet has an independent in-memory undo/redo history and an
+explicit **Save .gstyle** action. Existing sheets are never overwritten when
+external changes have occurred without an explicit reload. The editor warns
+about invalid token aliases and theme types before saving. Dirty style assets
+participate in Save All and the close/tab unsaved-changes guard.
+
+### Style-aware Inspector
+
+Select an element, add a Style component (if it has none), and expand
+**Style properties / computed**. The inspector displays each styleable
+component field, its effective resolved value, and the winning cascade
+source: Component default, Variant, Size, Class, or Local override.
+
+You can bind a compatible named token, create/edit a local literal,
+reset a local override, choose classes and component variants from their
+defined lists, or **Extract** a computed value into a named token. Extract
+stages a new token in the style sheet's in-memory editor and adds the
+matching binding to the .gui element. Save both files to persist the change.
+Style operations never overwrite event handlers, labels, values, Transform2D
+anchors, animation tracks or Behavior references.
+
+Multi-selection also supports applying/removing shared classes, common
+variants/sizes and Disabled, without having to edit every element.
+
+### Palette and Drag & Drop
+
+- Search by component name, foldable categories (Containers, Controls,
+  Indicators, Text, Media), small component thumbnail, favorite toggle.
+  Favorites are stored in assets/ui_palette_favorites.yaml.
+- Choose one component and its semantic/size presets **before dragging**;
+  the drag payload snapshots those choices so subsequent palette changes
+  cannot change an active drag operation.
+- Drag over Canvas for a ghost preview and container drop outline. Vertical
+  and Horizontal LayoutBox parents also show the exact insertion line.
+  Optional grid snapping is applied in design coordinates.
+- Drop into nested containers using **parent-local** Transform2D offsets.
+  Existing layout containers place child widgets in their flow, and reorder
+  siblings based on the drop position.
+- Palette drag onto a Hierarchy container inserts a child. Drag onto a
+  noncontainer row inserts its sibling after the target.
+- Escape cancels the egui drag payload; one completed drop creates one
+  .gui Undo snapshot, including the style binding.
+- Legacy click-to-insert, user templates, hierarchy reparent and regular
+  widget editing remain available.
+
+### Verification commands
+
+    cargo fmt --all
+    cargo test --locked -p graphon_ui --lib
+    cargo test --locked -p graphon_app --lib ui_panel::
+    cargo check --locked -p graphon_app
+
+The Style Core/Component Variants implementation has not received a
+successful compile run in the current environment; validate the entire
+feature branch before merging to master.
