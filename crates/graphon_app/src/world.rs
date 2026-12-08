@@ -2171,11 +2171,6 @@ pub struct World {
     /// глобальный (ui_doc) и канвасы объектов (WorldObject.canvas).
     /// rebuild_ui собирает из них единый рантайм (мега-документ).
     pub ui_src: std::collections::BTreeMap<String, graphon_ui::UiDocument>,
-    /// Кеш последних записанных data-binding значений (Этап 4.2): ключ
-    /// (сущность, переменная) → значение. Повторная запись того же значения
-    /// пропускается — иначе каждый кадр зря инвалидировала бы раскладку.
-    /// Чистится в rebuild_ui (стоп Play/правки дизайнера = свежая синхронизация).
-    pub ui_binding_cache: std::collections::HashMap<(u64, String), crate::behavior_graph::BgValue>,
     /// Маршрутизация ввода: Game — UI не получает; Ui — попадания
     /// поглощаются; GameAndUi — оба (Этап 1: поле ручное, сериализация
     /// и per-canvas режимы — с компонентом Canvas, Этап 3).
