@@ -28,7 +28,7 @@ use crate::passes::gbuffer as gbuffer_spec;
 use crate::shader_graph::{SgKind, ShaderGraph};
 use crate::shader_graph_universal::free_source;
 use crate::snapshot::{
-    FrameFnSource, InstanceSnapshot, SgFnGraph, SgFrameGraph, MAX_DECALS, MAX_INSTANCES,
+    FrameFnSource, InstanceSnapshot, SgFnGraph, SgFrameGraph, MAX_DECALS, INITIAL_INSTANCE_CAPACITY,
     MAX_POINT_LIGHTS,
 };
 mod bgl_specs;
