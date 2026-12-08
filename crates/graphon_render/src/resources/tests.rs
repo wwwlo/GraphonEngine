@@ -1,6 +1,51 @@
 //! Тесты resources (этап R2: механический вынос из resources.rs без изменения логики).
 use super::*;
 
+/// Regression: 30,000 grass casters share one section slot. Non-casters,
+/// pass-only geometry and Shader Graph casters must not reserve GPU list slots.
+#[test]
+fn shadow_eligibility_counts_all_grass_and_skips_sg_and_disabled() {
+    let source = crate::snapshot::InstanceSnapshot {
+        mesh: crate::mesh::MeshId::BLADE,
+        model: glam::Mat4::IDENTITY,
+        prev_model: glam::Mat4::IDENTITY,
+        material: crate::snapshot::MaterialSnapshot::default(),
+        transparent: false,
+        cast_shadows: true,
+        skin_base: 0,
+        section: u32::MAX,
+        sectioned: false,
+        object_id: 0,
+        lod_override: None,
+        morph_weights: Vec::new(),
+        refl_probe: 0,
+    };
+    let mut instances = vec![source.clone(); 30_000];
+    let mut sg = source.clone();
+    sg.material.shader = 17;
+    instances.push(sg);
+    let mut disabled = source.clone();
+    disabled.cast_shadows = false;
+    instances.push(disabled);
+    let mut pass_only = source.clone();
+    pass_only.material.base_pass = false;
+    instances.push(pass_only);
+    let mut unknown_mesh = source;
+    unknown_mesh.mesh = crate::mesh::MeshId(9000);
+    instances.push(unknown_mesh);
+
+    // Every mesh receives one whole-mesh slot; BLADE is MeshId(6).
+    let section_bases: Vec<u32> = (0..=7).collect();
+    let counts = shadow_caster_counts(&instances, &section_bases);
+    assert_eq!(counts.len(), 7);
+    assert_eq!(counts.iter().sum::<u32>(), 30_000);
+    assert_eq!(counts[6], 30_000);
+    assert_eq!(shadow_live_pairs(&section_bases, &counts), vec![(6, vec![0])]);
+    let (prefix, binding) = shadow_list_prefix(&counts);
+    assert_eq!(prefix[7], 30_016);
+    assert_eq!(binding, 30_016);
+}
+
 /// Caster counts above 128 must never overflow their GPU list and
 /// dynamic storage offsets must be 256-byte aligned for every volume.
 #[test]
