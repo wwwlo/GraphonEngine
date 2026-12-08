@@ -39,6 +39,88 @@ use glam::{Quat, Vec3};
 
 use crate::anim::{LocalTransform, Skeleton};
 
+/// Authorable joint rotation envelope, expressed in degrees relative to the
+/// skeleton's rest-local rotation. Limits run after procedural IK so the
+/// final skinning pose cannot escape the configured range.
+#[derive(Clone, Debug)]
+pub struct JointAngleLimit {
+    pub joint: u16,
+    pub min_deg: Vec3,
+    pub max_deg: Vec3,
+    pub enabled: bool,
+}
+
+/// An authored, local-space two-bone target independent of runtime entities.
+/// The chain must be exactly parent -> child -> child; invalid chains are
+/// skipped rather than affecting an unrelated part of the skeleton.
+#[derive(Clone, Debug)]
+pub struct AuthoredIkChain {
+    pub joints: [u16; 3],
+    pub target: Vec3,
+    pub pole: Option<Vec3>,
+    pub weight: f32,
+    pub enabled: bool,
+}
+
+pub fn apply_joint_angle_limits(
+    local: &mut [LocalTransform],
+    rest: &[LocalTransform],
+    limits: &[JointAngleLimit],
+) {
+    for limit in limits.iter().filter(|l| l.enabled) {
+        let j = limit.joint as usize;
+        let (Some(pose), Some(bind)) = (local.get_mut(j), rest.get(j)) else {
+            continue;
+        };
+        if !limit.min_deg.is_finite() || !limit.max_deg.is_finite() {
+            continue;
+        }
+        let relative = bind.r.inverse() * pose.r;
+        if !relative.is_finite() {
+            continue;
+        }
+        let (x, y, z) = relative.to_euler(glam::EulerRot::XYZ);
+        let deg = Vec3::new(x, y, z).to_degrees();
+        let lower = limit.min_deg.min(limit.max_deg);
+        let upper = limit.min_deg.max(limit.max_deg);
+        let fixed = deg.clamp(lower, upper).to_radians();
+        pose.r = (bind.r * Quat::from_euler(
+            glam::EulerRot::XYZ,
+            fixed.x,
+            fixed.y,
+            fixed.z,
+        )).normalize();
+    }
+}
+
+pub fn apply_authored_ik(
+    local: &mut [LocalTransform],
+    skeleton: &Skeleton,
+    chains: &[AuthoredIkChain],
+) {
+    for ik in chains.iter().filter(|ik| ik.enabled && ik.weight > 0.0) {
+        let [root, middle, tip] = ik.joints.map(|i| i as usize);
+        if root >= skeleton.num_joints()
+            || middle >= skeleton.num_joints()
+            || tip >= skeleton.num_joints()
+            || skeleton.parents[middle] != root as i32
+            || skeleton.parents[tip] != middle as i32
+            || !ik.target.is_finite()
+            || ik.pole.is_some_and(|p| !p.is_finite())
+        {
+            continue;
+        }
+        two_bone_ik(
+            local,
+            skeleton,
+            &ik.joints,
+            ik.target,
+            ik.pole,
+            ik.weight.clamp(0.0, 1.0),
+        );
+    }
+}
+
 /// Рантайм-состояние поз-модификатора (см. модульную доку).
 #[derive(Clone, Debug, Default)]
 pub struct PoseState {
