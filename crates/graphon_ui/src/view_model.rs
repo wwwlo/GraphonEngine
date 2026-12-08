@@ -1,0 +1,416 @@
+//! Typed, render-neutral UI state. Owners are scene entity ids (0 = global).
+//! No widget or Behavior state is stored in this module.
+use crate::UiValue;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+
+const JOURNAL_LIMIT: usize = 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiVmType {
+    Bool,
+    Int,
+    Float,
+    String,
+    Color,
+    Vec2,
+    Vec3,
+    Enum,
+    EntityRef,
+    Object,
+    List,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UiVmValue {
+    Bool(bool),
+    Int(i64),
+    Float(f32),
+    String(String),
+    Color([f32; 4]),
+    Vec3([f32; 3]),
+    Vec2([f32; 2]),
+    List(Vec<UiVmValue>),
+    Object(BTreeMap<String, UiVmValue>),
+}
+
+impl UiVmValue {
+    pub fn ty(&self) -> UiVmType {
+        match self {
+            Self::Bool(_) => UiVmType::Bool,
+            Self::Int(_) => UiVmType::Int,
+            Self::Float(_) => UiVmType::Float,
+            Self::String(_) => UiVmType::String,
+            Self::Color(_) => UiVmType::Color,
+            Self::Vec2(_) => UiVmType::Vec2,
+            Self::Vec3(_) => UiVmType::Vec3,
+            Self::List(_) => UiVmType::List,
+            Self::Object(_) => UiVmType::Object,
+        }
+    }
+
+    pub fn matches_type(&self, ty: UiVmType) -> bool {
+        matches!(
+            (ty, self),
+            (UiVmType::Bool, Self::Bool(_))
+                | (UiVmType::Int, Self::Int(_))
+                | (UiVmType::Float, Self::Float(_))
+                | (UiVmType::String | UiVmType::Enum, Self::String(_))
+                | (UiVmType::EntityRef, Self::Int(0..))
+                | (UiVmType::Color, Self::Color(_))
+                | (UiVmType::Vec2, Self::Vec2(_))
+                | (UiVmType::Vec3, Self::Vec3(_))
+                | (UiVmType::List, Self::List(_))
+                | (UiVmType::Object, Self::Object(_))
+        )
+    }
+
+    pub fn default_for(ty: UiVmType) -> Self {
+        match ty {
+            UiVmType::Bool => Self::Bool(false),
+            UiVmType::Int | UiVmType::EntityRef => Self::Int(0),
+            UiVmType::Float => Self::Float(0.0),
+            UiVmType::String | UiVmType::Enum => Self::String(String::new()),
+            UiVmType::Color => Self::Color([0.0; 4]),
+            UiVmType::Vec2 => Self::Vec2([0.0; 2]),
+            UiVmType::Vec3 => Self::Vec3([0.0; 3]),
+            UiVmType::List => Self::List(Vec::new()),
+            UiVmType::Object => Self::Object(BTreeMap::new()),
+        }
+    }
+
+    /// Convert to a legacy widget property without changing its representation.
+    pub fn to_ui(&self, target: &UiValue) -> Result<UiValue, String> {
+        match (self, target) {
+            (Self::Bool(v), UiValue::Bool(_)) => Ok(UiValue::Bool(*v)),
+            (Self::Float(v), UiValue::F32(_)) => Ok(UiValue::F32(*v)),
+            (Self::Int(v), UiValue::F32(_)) if (*v as f32) as i64 == *v => {
+                Ok(UiValue::F32(*v as f32))
+            }
+            (Self::String(v), UiValue::Str(_)) => Ok(UiValue::Str(v.clone())),
+            (Self::Color(v), UiValue::Color(_)) => Ok(UiValue::Color(*v)),
+            (Self::Vec3(v), UiValue::Color(_)) => {
+                Ok(UiValue::Color([v[0], v[1], v[2], 1.0]))
+            }
+            _ => Err(format!("ViewModel {:?} incompatible with UI {:?}", self.ty(), target)),
+        }
+    }
+
+    /// Convert widget input to the declared source type, not to an arbitrary string.
+    pub fn from_ui(value: UiValue, source_type: UiVmType) -> Result<Self, String> {
+        let v = match (value, source_type) {
+            (UiValue::Bool(v), UiVmType::Bool) => Self::Bool(v),
+            (UiValue::F32(v), UiVmType::Float) if v.is_finite() => Self::Float(v),
+            (UiValue::F32(v), UiVmType::Int) if v.is_finite() && v.fract() == 0.0
+                && v >= i64::MIN as f32 && v < i64::MAX as f32 => Self::Int(v as i64),
+            (UiValue::Str(v), UiVmType::String | UiVmType::Enum) => Self::String(v),
+            (UiValue::Color(v), UiVmType::Color) => Self::Color(v),
+            (UiValue::Color(v), UiVmType::Vec3) => Self::Vec3([v[0], v[1], v[2]]),
+            (other, ty) => return Err(format!("UI {:?} incompatible with ViewModel {ty:?}", other)),
+        };
+        Ok(v)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UiVmProperty {
+    #[serde(rename = "type")]
+    pub ty: UiVmType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<UiVmValue>,
+}
+
+fn schema_version() -> u32 {
+    1
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UiViewModelSchema {
+    #[serde(default = "schema_version")]
+    pub version: u32,
+    pub name: String,
+    #[serde(default)]
+    pub properties: BTreeMap<String, UiVmProperty>,
+}
+
+impl UiViewModelSchema {
+    pub fn empty(name: impl Into<String>) -> Self {
+        Self { version: 1, name: name.into(), properties: BTreeMap::new() }
+    }
+
+    pub fn from_yaml(yaml: &str) -> Result<Self, String> {
+        let schema: Self = serde_yaml_ng::from_str(yaml).map_err(|e| e.to_string())?;
+        schema.validate()?;
+        Ok(schema)
+    }
+
+    pub fn to_yaml(&self) -> Result<String, String> {
+        self.validate()?;
+        serde_yaml_ng::to_string(self).map_err(|e| e.to_string())
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.version != 1 || self.name.trim().is_empty() {
+            return Err("ViewModel: unsupported version or empty name".into());
+        }
+        for (name, property) in &self.properties {
+            if name.trim().is_empty() || name.contains('.') {
+                return Err(format!("ViewModel: invalid property name '{name}'"));
+            }
+            if let Some(default) = &property.default {
+                if !default.matches_type(property.ty) {
+                    return Err(format!("ViewModel '{name}': expected {:?}, got {:?}", property.ty, default.ty()));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct UiVmPropertyId(pub usize);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiVmChange {
+    pub property: UiVmPropertyId,
+    pub version: u64,
+}
+
+#[derive(Clone, Debug)]
+struct Slot {
+    name: String,
+    ty: UiVmType,
+    value: UiVmValue,
+    version: u64,
+}
+
+/// A finite change journal plus per-property revisions. Subscribers retain only ids.
+pub struct UiViewModelInstance {
+    schema: UiViewModelSchema,
+    slots: Vec<Slot>,
+    names: HashMap<String, UiVmPropertyId>,
+    version: u64,
+    journal: VecDeque<UiVmChange>,
+    dynamic: bool,
+}
+
+impl UiViewModelInstance {
+    pub fn new(schema: UiViewModelSchema) -> Result<Self, String> {
+        schema.validate()?;
+        let mut instance = Self {
+            schema,
+            slots: Vec::new(),
+            names: HashMap::new(),
+            version: 0,
+            journal: VecDeque::new(),
+            dynamic: false,
+        };
+        for (name, prop) in &instance.schema.properties {
+            let id = UiVmPropertyId(instance.slots.len());
+            instance.names.insert(name.clone(), id);
+            instance.slots.push(Slot {
+                name: name.clone(),
+                ty: prop.ty,
+                value: prop.default.clone().unwrap_or_else(|| UiVmValue::default_for(prop.ty)),
+                version: 0,
+            });
+        }
+        Ok(instance)
+    }
+
+    fn dynamic(owner: u64) -> Self {
+        let mut instance = Self::new(UiViewModelSchema::empty(format!("legacy_canvas_{owner}")))
+            .expect("generated ViewModel schema");
+        instance.dynamic = true;
+        instance
+    }
+
+    pub fn schema(&self) -> &UiViewModelSchema {
+        &self.schema
+    }
+
+    pub fn id(&self, name: &str) -> Option<UiVmPropertyId> {
+        self.names.get(name).copied()
+    }
+
+    pub fn get(&self, name: &str) -> Option<&UiVmValue> {
+        self.id(name).and_then(|id| self.slots.get(id.0)).map(|s| &s.value)
+    }
+
+    pub fn property_version(&self, name: &str) -> Option<u64> {
+        self.id(name).and_then(|id| self.slots.get(id.0)).map(|s| s.version)
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn set(&mut self, name: &str, value: UiVmValue) -> Result<bool, String> {
+        let Some(id) = self.id(name) else {
+            return Err(format!("ViewModel '{}': unknown property '{name}'", self.schema.name));
+        };
+        let slot = &mut self.slots[id.0];
+        if !value.matches_type(slot.ty) {
+            return Err(format!("ViewModel '{name}': expected {:?}, got {:?}", slot.ty, value.ty()));
+        }
+        if slot.value == value {
+            return Ok(false);
+        }
+        self.version = self.version.wrapping_add(1).max(1);
+        slot.value = value;
+        slot.version = self.version;
+        self.journal.push_back(UiVmChange { property: id, version: self.version });
+        if self.journal.len() > JOURNAL_LIMIT {
+            self.journal.pop_front();
+        }
+        Ok(true)
+    }
+
+    pub fn ensure_and_set(&mut self, name: &str, value: UiVmValue) -> Result<bool, String> {
+        if self.id(name).is_some() {
+            return self.set(name, value);
+        }
+        if !self.dynamic || name.trim().is_empty() || name.contains('.') {
+            return Err(format!("ViewModel '{}': undeclared property '{name}'", self.schema.name));
+        }
+        let id = UiVmPropertyId(self.slots.len());
+        let ty = value.ty();
+        self.schema.properties.insert(name.to_string(), UiVmProperty { ty, default: None });
+        self.names.insert(name.to_string(), id);
+        self.slots.push(Slot { name: name.to_string(), ty, value: UiVmValue::default_for(ty), version: 0 });
+        self.set(name, value)
+    }
+
+    /// None means the requested history has fallen outside the bounded journal.
+    pub fn changes_since(&self, version: u64) -> Option<Vec<UiVmChange>> {
+        if version != 0 && self.journal.front().is_some_and(|c| version < c.version.saturating_sub(1)) {
+            return None;
+        }
+        Some(self.journal.iter().filter(|c| c.version > version).cloned().collect())
+    }
+
+    pub fn property_name(&self, id: UiVmPropertyId) -> Option<&str> {
+        self.slots.get(id.0).map(|s| s.name.as_str())
+    }
+}
+
+#[derive(Default)]
+pub struct UiViewModelRegistry {
+    instances: HashMap<u64, UiViewModelInstance>,
+}
+
+impl UiViewModelRegistry {
+    pub fn register(&mut self, owner: u64, schema: UiViewModelSchema) -> Result<(), String> {
+        let instance = UiViewModelInstance::new(schema)?;
+        if self.instances.contains_key(&owner) {
+            return Err(format!("ViewModel for entity {owner} already registered"));
+        }
+        self.instances.insert(owner, instance);
+        Ok(())
+    }
+
+    pub fn instance(&self, owner: u64) -> Option<&UiViewModelInstance> {
+        self.instances.get(&owner)
+    }
+
+    pub fn instance_mut(&mut self, owner: u64) -> Option<&mut UiViewModelInstance> {
+        self.instances.get_mut(&owner)
+    }
+
+    pub fn set(&mut self, owner: u64, name: &str, value: UiVmValue) -> Result<bool, String> {
+        self.instances.get_mut(&owner)
+            .ok_or_else(|| format!("no ViewModel for entity {owner}"))?.set(name, value)
+    }
+
+    /// Compatibility bridge for legacy CanvasBinding sources without a .guivm schema.
+    pub fn ingest(&mut self, owner: u64, name: &str, value: UiVmValue) -> Result<bool, String> {
+        self.instances.entry(owner).or_insert_with(|| UiViewModelInstance::dynamic(owner))
+            .ensure_and_set(name, value)
+    }
+
+    pub fn clear(&mut self, owner: u64) {
+        self.instances.remove(&owner);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UiDataContext {
+    pub owner: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct UiVmSubscription {
+    pub owner: u64,
+    pub property: UiVmPropertyId,
+    version: u64,
+}
+
+impl UiVmSubscription {
+    pub fn new(owner: u64, name: &str, models: &UiViewModelRegistry) -> Option<Self> {
+        let instance = models.instance(owner)?;
+        let property = instance.id(name)?;
+        Some(Self { owner, property, version: instance.version() })
+    }
+
+    /// No retained callbacks or references: dropping the handle unsubscribes.
+    pub fn poll(&mut self, models: &UiViewModelRegistry) -> Option<UiVmValue> {
+        let instance = models.instance(self.owner)?;
+        let slot = instance.slots.get(self.property.0)?;
+        if slot.version <= self.version { return None; }
+        self.version = slot.version;
+        Some(slot.value.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yaml_schema_round_trip_and_strict_types() {
+        let schema = UiViewModelSchema::from_yaml(
+            "version: 1\nname: PlayerHUD\nproperties:\n  hp: {type: float, default: 100.0}\n  title: {type: string, default: Player}\n  lives: {type: int, default: 3}\n"
+        ).unwrap();
+        let back = UiViewModelSchema::from_yaml(&schema.to_yaml().unwrap()).unwrap();
+        assert_eq!(schema, back);
+        let mut model = UiViewModelInstance::new(schema).unwrap();
+        assert_eq!(model.get("hp"), Some(&UiVmValue::Float(100.0)));
+        assert!(model.set("hp", UiVmValue::String("bad".into())).is_err());
+        assert_eq!(model.version(), 0);
+        assert!(model.set("hp", UiVmValue::Float(90.0)).unwrap());
+        assert!(!model.set("hp", UiVmValue::Float(90.0)).unwrap());
+        assert_eq!(model.changes_since(0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn subscriptions_are_non_owning_and_versioned() {
+        let mut registry = UiViewModelRegistry::default();
+        registry.ingest(42, "hp", UiVmValue::Float(100.0)).unwrap();
+        let mut subscription = UiVmSubscription::new(42, "hp", &registry).unwrap();
+        assert_eq!(subscription.poll(&registry), None);
+        registry.ingest(42, "hp", UiVmValue::Float(95.0)).unwrap();
+        assert_eq!(subscription.poll(&registry), Some(UiVmValue::Float(95.0)));
+        assert_eq!(subscription.poll(&registry), None);
+        registry.clear(42);
+        assert_eq!(subscription.poll(&registry), None);
+    }
+
+    #[test]
+    fn legacy_ingest_wont_add_unknown_fields_to_declared_schema() {
+        let mut registry = UiViewModelRegistry::default();
+        registry.register(10, UiViewModelSchema::from_yaml(
+            "name: Actor\nproperties:\n  hp: {type: float}\n"
+        ).unwrap()).unwrap();
+        assert!(registry.ingest(10, "unknown", UiVmValue::Bool(true)).is_err());
+        assert!(registry.ingest(10, "hp", UiVmValue::Float(9.0)).unwrap());
+    }
+
+    #[test]
+    fn ui_conversion_is_checked_in_both_directions() {
+        assert_eq!(UiVmValue::Float(2.5).to_ui(&UiValue::F32(0.0)).unwrap(), UiValue::F32(2.5));
+        assert_eq!(UiVmValue::from_ui(UiValue::Color([0.1, 0.2, 0.3, 1.0]), UiVmType::Vec3).unwrap(), UiVmValue::Vec3([0.1, 0.2, 0.3]));
+        assert!(UiVmValue::from_ui(UiValue::Str("invalid".into()), UiVmType::Float).is_err());
+    }
+}
