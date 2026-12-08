@@ -959,7 +959,7 @@ pub(super) fn bgl_shadow_cull_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Uniform,
                 has_dynamic_offset: false,
-                min_binding_size: BufferSize::new(crate::resources::MAX_SHADOW_VOLUMES * 64),
+                min_binding_size: BufferSize::new(crate::resources::SHADOW_CULL_PLANE_BUFFER_SIZE),
             },
             count: None,
         },
