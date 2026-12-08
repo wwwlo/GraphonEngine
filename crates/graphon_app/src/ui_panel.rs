@@ -5741,6 +5741,8 @@ fn inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
             }
         });
     });
+    ui.separator();
+    changed |= style_editor::inspector(ui, rt, idx, &mut panel.style_editor);
     if changed {
         rt.invalidate();
     }
