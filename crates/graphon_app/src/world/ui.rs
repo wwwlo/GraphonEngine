@@ -310,8 +310,18 @@ impl World {
                 }
             };
             let Some(current) = self.bg_var(write.owner, &write.source) else {
-                rejected = true;
-                log::warn!("UI binding #{}.{}: Behavior variable not found", write.owner, write.source);
+                // A declared ViewModel may be an independent source (e.g. UI
+                // settings). Behavior ownership is optional, not mandatory.
+                let result = self.ui.borrow_mut().as_mut()
+                    .map(|ui| ui.view_models_mut().set(write.owner, &write.source, write.value));
+                match result {
+                    Some(Ok(_)) => {}
+                    Some(Err(error)) => {
+                        rejected = true;
+                        log::warn!("UI ViewModel write: {error}");
+                    }
+                    None => rejected = true,
+                }
                 continue;
             };
             let converted = match (&current, &write.value) {
