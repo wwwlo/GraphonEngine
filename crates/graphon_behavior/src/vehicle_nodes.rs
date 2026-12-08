@@ -1316,7 +1316,10 @@ impl BgNodeDef for VehicleControllerStep {
 }
 
 pub fn vehicle_defs() -> Vec<Arc<dyn BgNodeDef>> {
-    vec![Arc::new(VehicleControllerStep)]
+    vec![
+        Arc::new(VehicleControllerStep),
+        Arc::new(crate::vehicle_possession::VehiclePossession),
+    ]
 }
 
 #[cfg(test)]

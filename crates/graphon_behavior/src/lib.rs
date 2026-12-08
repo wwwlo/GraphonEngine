@@ -33,6 +33,7 @@ pub mod testutil;
 pub mod vehicle;
 pub mod vehicle_api_nodes;
 pub mod vehicle_nodes;
+pub mod vehicle_possession;
 pub mod world_read_nodes;
 
 #[cfg(test)]

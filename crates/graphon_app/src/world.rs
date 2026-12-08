@@ -3219,6 +3219,30 @@ impl crate::behavior_graph::BgHost for World {
         })
     }
 
+    fn physics_exit_capsule_clear(
+        &self, center: glam::Vec3, radius: f32, half_height: f32,
+        occupant: u64, chassis: u64,
+    ) -> Option<bool> {
+        if !center.is_finite() || !radius.is_finite() || !half_height.is_finite()
+            || radius <= 0.0 || half_height < 0.0 || chassis == 0
+        {
+            return Some(false);
+        }
+        let physics = self.play_physics.as_ref()?;
+        let hits = physics.overlap_capsule(
+            center,
+            radius,
+            half_height,
+            glam::Quat::IDENTITY,
+            u16::MAX,
+            false,
+            Some(chassis),
+        );
+        Some(hits.into_iter().all(|(id, depth)| {
+            id == occupant || id == chassis || depth <= 1e-4
+        }))
+    }
+
     fn physics_raycast(
         &mut self,
         origin: glam::Vec3,

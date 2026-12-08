@@ -1138,6 +1138,16 @@ pub trait BgHost {
         None
     }
 
+    /// Exact capsule occupancy query used by vehicle exit candidates.
+    /// The caller supplies both occupant and chassis to ignore. None means
+    /// unsupported; exit must fail closed rather than teleport into geometry.
+    fn physics_exit_capsule_clear(
+        &self, _center: glam::Vec3, _radius: f32, _half_height: f32,
+        _occupant: u64, _chassis: u64,
+    ) -> Option<bool> {
+        None
+    }
+
     /// Свойства поверхности физического тела.
     fn physics_surface(&self, _id: u64) -> Option<BgPhysicsSurface> {
         None
