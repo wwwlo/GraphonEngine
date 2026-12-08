@@ -2329,6 +2329,149 @@ mod tests {
     }
 
     #[test]
+    fn fwd_rwd_awd_and_front_split_use_different_driven_wheels() {
+        let input = VehicleInput {
+            throttle: 1.0, brake: 0.0, steer: 0.0,
+        };
+        let dt = 1.0 / 60.0;
+        let mut controller = VehicleController::default();
+        controller.drivetrain.drive_layout = DriveLayout::Fwd;
+        let fwd = controller.fixed_pre_step(&mut MockHost::new(), 1, input, dt).unwrap();
+        assert!(fwd.wheels[0].drive_torque > 0.0);
+        assert!(fwd.wheels[1].drive_torque > 0.0);
+        assert_eq!(fwd.wheels[2].drive_torque, 0.0);
+        assert_eq!(fwd.wheels[3].drive_torque, 0.0);
+
+        controller.drivetrain.drive_layout = DriveLayout::Rwd;
+        let rwd = controller.fixed_pre_step(&mut MockHost::new(), 1, input, dt).unwrap();
+        assert_eq!(rwd.wheels[0].drive_torque, 0.0);
+        assert_eq!(rwd.wheels[1].drive_torque, 0.0);
+        assert!(rwd.wheels[2].drive_torque > 0.0);
+        assert!(rwd.wheels[3].drive_torque > 0.0);
+
+        controller.drivetrain.drive_layout = DriveLayout::Awd;
+        controller.drivetrain.awd_front_split = 0.8;
+        let awd = controller.fixed_pre_step(&mut MockHost::new(), 1, input, dt).unwrap();
+        assert!(awd.wheels.iter().all(|w| w.drive_torque > 0.0));
+        assert!(awd.wheels[0].drive_torque > awd.wheels[2].drive_torque * 2.0);
+        assert_eq!(awd.wheels[0].drive_torque, awd.wheels[1].drive_torque);
+        assert_eq!(awd.wheels[2].drive_torque, awd.wheels[3].drive_torque);
+    }
+
+    #[test]
+    fn open_diff_loses_traction_on_lifted_wheel_lsd_recovers_it() {
+        let mut controller = VehicleController::default();
+        controller.drivetrain.drive_layout = DriveLayout::Rwd;
+        let input = VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 };
+        let mut open_host = MockHost::new();
+        // One rear wheel cannot generate a contact reaction at all.
+        open_host.surface_heights[2] = None;
+        let open = controller.fixed_pre_step(
+            &mut open_host, 1, input, 1.0 / 60.0,
+        ).unwrap();
+        assert!(!open.wheels[2].load_bearing);
+        assert!(open.wheels[3].load_bearing);
+        assert!(open.wheels[2].drive_torque > 0.0);
+        assert_eq!(open.wheels[2].drive_torque, open.wheels[3].drive_torque);
+        assert!(open.wheels[3].drive_torque <= 3.001);
+
+        controller.drivetrain.differential = DifferentialMode::LimitedSlip;
+        let mut lsd_host = MockHost::new();
+        lsd_host.surface_heights[2] = None;
+        let lsd = controller.fixed_pre_step(
+            &mut lsd_host, 1, input, 1.0 / 60.0,
+        ).unwrap();
+        assert!(lsd.wheels[3].drive_torque > open.wheels[3].drive_torque * 2.0);
+        assert!(lsd.wheels[3].tire_fx > open.wheels[3].tire_fx);
+        assert_eq!(lsd.wheels[2].applied_force, Vec3::ZERO);
+        assert_eq!(lsd_host.forbidden_centre_writes, 0);
+
+        // Independent AWD axles keep front traction even if one rear wheel
+        // is unloaded; RWD relies exclusively on the compromised rear axle.
+        controller.drivetrain.drive_layout = DriveLayout::Awd;
+        controller.drivetrain.differential = DifferentialMode::Open;
+        let mut awd_host = MockHost::new();
+        awd_host.surface_heights[2] = None;
+        let awd = controller.fixed_pre_step(
+            &mut awd_host, 1, input, 1.0 / 60.0,
+        ).unwrap();
+        assert!(awd.wheels[0].drive_torque > 0.0);
+        assert!(awd.wheels[1].drive_torque > 0.0);
+        assert!(
+            awd.wheels.iter().map(|w| w.drive_torque.abs()).sum::<f32>()
+                > open.wheels.iter().map(|w| w.drive_torque.abs()).sum::<f32>()
+        );
+    }
+
+    #[test]
+    fn wheel_rotation_integrates_in_air_and_is_reset_on_target_change() {
+        let controller = VehicleController::default();
+        let mut host = MockHost::new();
+        host.ground = false;
+        let mut dynamics = VehicleWheelDynamics::default();
+        let input = VehicleInput { throttle: 1.0, brake: 0.0, steer: 0.0 };
+        let dt = 1.0 / 60.0;
+        let first = controller.fixed_pre_step_with_dynamics(
+            &mut host, 1, input, dt, &mut dynamics,
+        ).unwrap();
+        let second = controller.fixed_pre_step_with_dynamics(
+            &mut host, 1, input, dt, &mut dynamics,
+        ).unwrap();
+        for index in 0..WHEEL_COUNT {
+            let a = first.wheels[index];
+            let b = second.wheels[index];
+            assert_eq!(b.angular_velocity, b.angular_speed);
+            assert!(b.angular_velocity > a.angular_velocity);
+            let expected = (a.rotation_angle + b.angular_velocity * dt)
+                .rem_euclid(std::f32::consts::TAU);
+            assert!((b.rotation_angle - expected).abs() < 1e-5);
+            assert_eq!(b.rotation_angle, dynamics.rotation_angles[index]);
+            assert!(b.rotation_angle >= 0.0 && b.rotation_angle < std::f32::consts::TAU);
+        }
+
+        // A new target must not inherit the previous rotor angle.
+        dynamics.entity = 999;
+        dynamics.rotation_angles = [5.0; WHEEL_COUNT];
+        host.ground = true;
+        let reset = controller.fixed_pre_step_with_dynamics(
+            &mut host, 1, VehicleInput::default(), dt, &mut dynamics,
+        ).unwrap();
+        assert!(reset.wheels.iter().all(|w| w.rotation_angle.abs() < 1e-5));
+    }
+
+    #[test]
+    fn locked_wheel_stays_locked_under_brakes_then_recovers_on_release() {
+        let controller = VehicleController::default();
+        let mut host = MockHost::new();
+        host.body.linear_velocity = Vec3::NEG_Z * 5.0;
+        let mut dynamics = VehicleWheelDynamics::default();
+        let dt = 1.0 / 60.0;
+        let input = VehicleInput { throttle: 0.0, brake: 1.0, steer: 0.0 };
+        for _ in 0..50 {
+            let braking = controller.fixed_pre_step_with_dynamics(
+                &mut host, 1, input, dt, &mut dynamics,
+            ).unwrap();
+            assert!(braking.wheels[0].angular_velocity >= 0.0);
+        }
+        let locked = controller.fixed_pre_step_with_dynamics(
+            &mut host, 1, input, dt, &mut dynamics,
+        ).unwrap();
+        assert_eq!(locked.wheels[0].angular_velocity, 0.0);
+        assert!(locked.wheels[0].slip_ratio < -0.5);
+        assert!(locked.wheels[0].brake_torque > 0.0);
+        assert!(locked.wheels[0].tire_reaction_torque < 0.0);
+
+        let released = controller.fixed_pre_step_with_dynamics(
+            &mut host, 1, VehicleInput::default(), dt, &mut dynamics,
+        ).unwrap();
+        assert_eq!(released.wheels[0].brake_torque, 0.0);
+        assert!(released.wheels[0].angular_velocity > 0.0);
+        assert!(released.wheels[0].rotation_angle != locked.wheels[0].rotation_angle);
+        assert!(released.wheels[0].angular_velocity * controller.wheels[0].radius
+            < released.wheels[0].longitudinal_speed);
+    }
+
+    #[test]
     fn airborne_vehicle_receives_no_control_force() {
         let mut host = MockHost::new();
         host.ground = false;
