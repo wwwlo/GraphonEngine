@@ -86,6 +86,28 @@ impl EditorSession {
         world.touch();
     }
 
+    /// Универсальный scene-level spline. Компонент живёт на GroupNode:
+    /// hierarchy/transform/tags/Behavior работают тем же путём, что у
+    /// обычной пустышки, а points хранятся локально.
+    pub fn add_spline(&mut self, world: &mut World, at_px: (f32, f32)) {
+        self.add_group(world, at_px);
+        let Some(idx) = world.groups.len().checked_sub(1) else {
+            return;
+        };
+        world.groups[idx].name = format!("Spline {}", self.spawned);
+        world.groups[idx].spline = Some(crate::scene::SceneSpline::default());
+        if let Some(Command::GroupAdd {
+            idx: add_idx,
+            node,
+        }) = self.undo.last_mut()
+        {
+            if *add_idx == idx {
+                *node = world.groups[idx].clone();
+            }
+        }
+        world.touch();
+    }
+
     /// Создать сущность Canvas (игровой UI, «как в Unity»): пустышка-носитель
     /// с компонентом SceneCanvas (space=screen, док не назначен). .gui
     /// выбирается в инспекторе выделенного. Кнопка «canvas» в ленте
