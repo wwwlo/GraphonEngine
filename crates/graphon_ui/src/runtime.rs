@@ -251,8 +251,13 @@ impl UiRuntime {
         Ok(())
     }
 
+    /// Called by the asset host only *after* loading resources for updated
+    /// templates. Scroll/key handlers can recycle widgets earlier in the frame.
+    pub fn take_template_resources_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.template_structure_dirty)
+    }
+
     pub fn sync_item_templates(&mut self) -> (Vec<String>, bool) {
-        self.template_structure_dirty = false;
         let mut errors = Vec::new();
         for presenter in &self.item_presenters {
             let Some(key_field) = presenter.key_field() else { continue; };
