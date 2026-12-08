@@ -15,6 +15,7 @@ use crate::editor::EditorSession;
 use crate::world::World;
 
 mod assets;
+mod collection_authoring;
 #[cfg(test)]
 mod expansion_tests;
 mod style_editor;
@@ -155,6 +156,7 @@ pub struct PanelState {
     themes_loaded: bool,
     /// Retained visual stylesheet editor, with independent asset undo/redo.
     style_editor: style_editor::StyleEditorState,
+    collection_authoring: collection_authoring::CollectionAuthoringState,
     /// Palette search and favourites are local presentation preferences.
     palette_search: String,
     palette_favorites: std::collections::HashSet<KindTemplate>,
@@ -647,6 +649,7 @@ impl Default for PanelState {
             themes: Vec::new(),
             themes_loaded: false,
             style_editor: style_editor::StyleEditorState::default(),
+            collection_authoring: collection_authoring::CollectionAuthoringState::default(),
             palette_search: String::new(),
             palette_favorites: std::collections::HashSet::new(),
             palette_variant: String::new(),
@@ -801,6 +804,9 @@ impl PanelState {
         if session.has_styles() {
             rt.install_style_session(session);
         }
+        collection_authoring::install_sample_collections(
+            &mut rt, &self.preview_theme, &self.collection_authoring.sample_yaml,
+        );
         self.preview_runtime = Some(rt);
     }
 
@@ -1467,6 +1473,18 @@ fn show_core(
         }
         out.shown
     };
+
+    // The .guit editor saves an independent asset, never an .gui Undo
+    // snapshot. Rebuild the world only after an explicit template save.
+    collection_authoring::show(ui.ctx(), &mut session.ui_panel.collection_authoring);
+    if let Some(path) = session.ui_panel.collection_authoring.take_saved() {
+        session.ui_panel.issues_dirty = true;
+        world.rebuild_ui();
+        if session.ui_panel.preview {
+            session.ui_panel.refresh_preview_runtime();
+        }
+        session.add_toast(crate::toast::Kind::Success, format!("UI шаблон сохранён: {path}"));
+    }
 
     // Сохранение и undo — после последнего заёма panel (add_toast мутирует
     // session целиком: тосты публикуем после освобождения заёма, как в
@@ -6490,6 +6508,30 @@ fn inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
         rt.doc_mut().elements[idx].components.remove(ci);
         rt.invalidate();
         changed = true;
+    }
+
+    // Native collection templates have a dedicated visual .guit editor.
+    // Its asset history is independent of the authored .gui document.
+    if let Some(path) = rt.doc().elements[idx].components.iter().find_map(|component| {
+        match component {
+            graphon_ui::Component::ListView(view) =>
+                Some(view.collection.item_template.as_str()),
+            graphon_ui::Component::GridView(view) =>
+                Some(view.collection.item_template.as_str()),
+            _ => None,
+        }
+    }) {
+        let path = path.to_string();
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(!path.trim().is_empty(),
+                egui::Button::new("Редактировать шаблон .guit"))
+                .on_disabled_hover_text("Сначала укажите путь к шаблону")
+                .clicked()
+            {
+                panel.collection_authoring.open_path(&path);
+            }
+            ui.weak("Визуальный макет, привязки и тестовые данные");
+        });
     }
 
     // Добавление компонента.
