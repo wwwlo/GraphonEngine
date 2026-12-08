@@ -498,3 +498,86 @@ impl World {
         }
     }
 }
+
+#[cfg(test)]
+mod animator_lifecycle_tests {
+    use super::*;
+    use std::sync::Arc;
+    use graphon_render::anim::{Clip, LocalTransform, Skeleton};
+    use graphon_render::mesh::SkinAsset;
+
+    fn rigged_world() -> World {
+        let mut world = World::from_scene(&SceneData::demo());
+        let rest = vec![LocalTransform::default(), LocalTransform::default()];
+        let skin = SkinAsset {
+            joints: vec![[0, 0, 0, 0]],
+            weights: vec![[1.0, 0.0, 0.0, 0.0]],
+            skeleton: Arc::new(Skeleton {
+                name: "test".into(),
+                parents: vec![-1, 0],
+                names: vec!["root".into(), "tip".into()],
+                rest_local: rest,
+                inverse_binds: vec![Mat4::IDENTITY; 2],
+            }),
+            clips: Arc::new(vec![Clip {
+                name: "walk".into(),
+                duration: 1.0,
+                channels: vec![],
+                events: vec![],
+                root_motion: false,
+                sync_group: None,
+                curves: vec![],
+            }]),
+            modifiers: vec![],
+            blend_spaces: vec![],
+            sections: vec![],
+            clip_tags: vec![vec![]],
+        };
+        let mesh = Arc::make_mut(&mut world.meshes)
+            .push_skinned("lifecycle-test".into(), graphon_render::mesh::cube(), skin);
+        world.instances[0].instance.mesh = mesh;
+        world.ensure_animator(0);
+        world
+    }
+
+    #[test]
+    fn deleted_object_undo_restores_animator_runtime_state() {
+        let mut world = rigged_world();
+        let id = world.instances[0].id;
+        world.animators.iter_mut().find(|a| a.instance == 0).unwrap().controller.root_motion = true;
+        let removed = world.remove_entity(EntitySlot::Object(id)).unwrap();
+        assert!(world.animators.iter().all(|a| a.instance < world.instances.len()));
+        world.insert_entity(EntitySlot::Object(0), removed);
+        let restored = world.animators.iter().find(|a| a.instance == 0).unwrap();
+        assert!(restored.controller.root_motion);
+        assert!(restored.controller.layers()[0].controller.active_clips().len() > 0);
+        assert!(world.animator_undo_cache.get(&id).is_none());
+    }
+
+    #[test]
+    fn inserting_before_skinned_object_shifts_animator_and_duplicate_is_independent() {
+        let mut world = rigged_world();
+        let mesh = world.instances[0].instance.mesh;
+        let original_id = world.instances[0].id;
+        let mut copy = world.instances[0].clone();
+        copy.id = crate::scene::new_scene_id();
+        world.insert_entity(EntitySlot::Object(0), EntityValue::Object(copy));
+        assert_eq!(world.animators.iter().filter(|a| a.mesh == mesh).count(), 2);
+        let old_index = world.instances.iter().position(|o| o.id == original_id).unwrap();
+        assert_eq!(old_index, 1);
+        assert!(world.animators.iter().any(|a| a.instance == old_index));
+        world.duplicate_animator(old_index, 0);
+        assert!(world.animators.iter().any(|a| a.instance == 0));
+        assert_eq!(world.animators.iter().filter(|a| a.mesh == mesh).count(), 2);
+    }
+
+    #[test]
+    fn runtime_removal_does_not_accumulate_undo_animators() {
+        let mut world = rigged_world();
+        let id = world.instances[0].id;
+        world.playing = true;
+        let removed = world.remove_entity(EntitySlot::Object(id));
+        assert!(removed.is_some());
+        assert!(!world.animator_undo_cache.contains_key(&id));
+    }
+}
