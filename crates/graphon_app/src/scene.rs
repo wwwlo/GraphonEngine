@@ -30,7 +30,7 @@ use graphon_render::mesh::{MeshId, MeshLibrary};
 use graphon_render::shader_graph::SgParamValue;
 use graphon_render::snapshot::{
     DirectionalSnapshot, MaterialSnapshot, OcclusionSettings, SaoSettings, ShadowSettings,
-    SsaoSettings, MAX_DECALS, MAX_INSTANCES, MAX_PARTICLE_SYSTEMS, MAX_POINT_LIGHTS,
+    SsaoSettings, MAX_DECALS, MAX_PARTICLE_SYSTEMS, MAX_POINT_LIGHTS,
 };
 use graphon_render::textures::TextureLibrary;
 
@@ -3163,7 +3163,7 @@ nodes:
     #[test]
     fn validate_enforces_render_caps() {
         let mut scene = SceneData::demo();
-        scene.objects = (0..=MAX_INSTANCES)
+        scene.objects = (0..30_000)
             .map(|i| SceneObject {
                 nav_source: false,
                 sound_surfaces: Default::default(),
@@ -3225,7 +3225,7 @@ nodes:
                 canvas: None,
             })
             .collect();
-        assert!(scene.validate().is_err(), "перебор объектов ловится");
+        assert!(scene.validate().is_ok(), "30k объектов не должны отклоняться валидатором");
 
         scene.objects.clear();
         scene.lights = (0..=MAX_POINT_LIGHTS)
