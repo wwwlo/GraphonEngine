@@ -4232,7 +4232,7 @@ color_over_lifetime:
             id: 778,
             name: "Spline".into(),
             scale: [1.0; 3],
-            behavior_graph: vec!["behaviors/spline_follower.geb".into()],
+            behavior_graph: vec!["assets/behaviors/spline_follower.geb".into()],
             script_params: std::collections::BTreeMap::from([(
                 "speed".into(),
                 crate::behavior_graph::BgValue::F32(4.5),
