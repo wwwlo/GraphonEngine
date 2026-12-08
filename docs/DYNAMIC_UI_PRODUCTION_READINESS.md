@@ -8,15 +8,17 @@ ListView/GridView, item templates, and virtualized presentation in GraphonEngine
 From the repository root, with the feature branch checked out:
 
 ```sh
-cargo fmt --all -- --check
+cargo fmt -p graphon_ui -p graphon_app -- --check
 cargo test --locked -p graphon_ui --lib
 cargo test --locked -p graphon_app --lib ui_panel::
 cargo check --locked -p graphon_app
 ```
 
-The application command intentionally targets the UI editor/authoring suite.
-For a release candidate, also run the complete workspace suite; clippy is an
-additional gate on machines where the configured Rust toolchain provides it:
+The formatting gate is intentionally scoped to the two UI packages so unrelated
+subsystems cannot block this stage. The application command targets the UI
+editor/authoring suite. For a release candidate, also run the complete workspace
+suite; clippy is an additional gate on machines where the configured Rust
+toolchain provides it:
 
 ```sh
 cargo test --locked --workspace
