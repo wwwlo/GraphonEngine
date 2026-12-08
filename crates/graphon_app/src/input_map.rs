@@ -343,11 +343,21 @@ impl InputManager {
             self.state.set_slot(i, held_now);
         }
         for ax in &self.map.axes {
+            // Vehicle-specific deadzone/response is applied by the physics
+            // controller in FixedPre, so preserve raw analog precision here.
+            // Non-vehicle axes retain the legacy manager deadzone (0.15).
+            let analog_axis = |binding: &Binding| {
+                if ax.name.starts_with("vehicle_") {
+                    self.analog.get(binding).copied().unwrap_or(0.0)
+                } else {
+                    self.analog_value(binding)
+                }
+            };
             let mut pos = 0.0f32;
             let mut neg = 0.0f32;
             for b in &ax.positive {
                 let v = match b {
-                    Binding::PadAxis(_) => self.analog_value(b).max(0.0),
+                    Binding::PadAxis(_) => analog_axis(b).max(0.0),
                     _ => {
                         if self.held.contains(b) {
                             1.0
@@ -360,7 +370,7 @@ impl InputManager {
             }
             for b in &ax.negative {
                 let v = match b {
-                    Binding::PadAxis(_) => (-self.analog_value(b)).max(0.0),
+                    Binding::PadAxis(_) => (-analog_axis(b)).max(0.0),
                     _ => {
                         if self.held.contains(b) {
                             1.0
@@ -621,6 +631,15 @@ mod tests {
         assert!(!m.state().pressed("fire"));
         m.set_mouse(MouseButton::Left, false);
         assert!(!m.state().action("fire"));
+    }
+
+    #[test]
+    fn vehicle_axes_preserve_raw_values_for_controller_deadzone() {
+        let mut m = InputManager::new(InputMapAsset::default_map());
+        m.set_pad_axis(gilrs::Axis::LeftStickX, 0.08);
+        assert!((m.state().axis("vehicle_steer") - 0.08).abs() < 1e-4);
+        m.set_pad_axis(gilrs::Axis::LeftStickX, -0.02);
+        assert!((m.state().axis("vehicle_steer") + 0.02).abs() < 1e-4);
     }
 
     #[test]
