@@ -218,6 +218,49 @@ impl ArcLengthTable {
     }
 }
 
+/// Дешёвый fingerprint геометрии и world transform для runtime-кэшей.
+/// Не является сериализуемым ID: меняется при любом параметре, влияющем
+/// на sampling/frame, включая родительский transform.
+pub fn revision_key(spline: &SceneSpline, world: Mat4) -> u64 {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    #[inline]
+    fn mix(hash: &mut u64, value: u64) {
+        *hash ^= value;
+        *hash = hash.wrapping_mul(PRIME);
+    }
+
+    let mut hash = OFFSET;
+    for value in world.to_cols_array() {
+        mix(&mut hash, value.to_bits() as u64);
+    }
+    mix(
+        &mut hash,
+        match spline.interpolation {
+            SplineInterpolation::Linear => 1,
+            SplineInterpolation::CatmullRom => 2,
+            SplineInterpolation::Bezier => 3,
+        },
+    );
+    mix(&mut hash, spline.closed as u64);
+    mix(&mut hash, spline.samples_per_segment as u64);
+    mix(&mut hash, spline.points.len() as u64);
+    for point in &spline.points {
+        for value in point
+            .position
+            .into_iter()
+            .chain(point.in_handle)
+            .chain(point.out_handle)
+        {
+            mix(&mut hash, value.to_bits() as u64);
+        }
+        mix(&mut hash, point.roll.to_bits() as u64);
+        mix(&mut hash, point.scale.to_bits() as u64);
+    }
+    // Zero is reserved by BgHost for "revision unavailable / do not cache".
+    if hash == 0 { 1 } else { hash }
+}
+
 /// Число геометрических сегментов.
 pub fn segment_count(spline: &SceneSpline) -> usize {
     match spline.points.len() {
@@ -706,6 +749,25 @@ mod tests {
             position: [x, y, z],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn revision_changes_with_geometry_and_world_transform() {
+        let mut spline = SceneSpline {
+            interpolation: SplineInterpolation::Linear,
+            points: vec![point3(0.0, 0.0, 0.0), point3(2.0, 0.0, 0.0)],
+            ..Default::default()
+        };
+        let a = revision_key(&spline, Mat4::IDENTITY);
+        spline.points[1].position[0] = 3.0;
+        let b = revision_key(&spline, Mat4::IDENTITY);
+        let c = revision_key(
+            &spline,
+            Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0)),
+        );
+        assert_ne!(a, 0);
+        assert_ne!(a, b);
+        assert_ne!(b, c);
     }
 
     #[test]
