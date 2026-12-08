@@ -180,19 +180,7 @@ pub(crate) fn spline_component_ui(
     }
 
     if let Some(i) = insert_after {
-        let a = glam::Vec3::from_array(spline.points[i].position);
-        let b = spline
-            .points
-            .get(i + 1)
-            .map(|p| glam::Vec3::from_array(p.position))
-            .unwrap_or(a + glam::Vec3::X * 3.0);
-        spline.points.insert(
-            i + 1,
-            SplinePoint {
-                position: a.lerp(b, 0.5).to_array(),
-                ..Default::default()
-            },
-        );
+        insert_point_after(spline, i);
         dirty = true;
     }
     if let Some(i) = remove {
@@ -215,6 +203,103 @@ fn edit_vec3(ui: &mut egui::Ui, label: &str, value: &mut [f32; 3], speed: f32) -
         }
     });
     changed
+}
+
+fn midpoint_angle(a: f32, b: f32) -> f32 {
+    let mut delta = (b - a) % std::f32::consts::TAU;
+    if delta > std::f32::consts::PI {
+        delta -= std::f32::consts::TAU;
+    } else if delta < -std::f32::consts::PI {
+        delta += std::f32::consts::TAU;
+    }
+    a + delta * 0.5
+}
+
+fn insert_point_after(spline: &mut crate::scene::SceneSpline, index: usize) {
+    use crate::scene::{SplineInterpolation, SplinePoint};
+
+    let n = spline.points.len();
+    if index >= n {
+        return;
+    }
+    if n < 2 || (!spline.closed && index + 1 >= n) {
+        let a = glam::Vec3::from_array(spline.points[index].position);
+        let direction = index
+            .checked_sub(1)
+            .and_then(|previous| spline.points.get(previous))
+            .map(|previous| a - glam::Vec3::from_array(previous.position))
+            .filter(|direction| direction.length_squared() > 1e-8)
+            .unwrap_or(glam::Vec3::X * 3.0)
+            .normalize_or_zero();
+        spline.points.insert(
+            index + 1,
+            SplinePoint {
+                position: (a + direction * 3.0).to_array(),
+                roll: spline.points[index].roll,
+                scale: spline.points[index].scale,
+                ..Default::default()
+            },
+        );
+        return;
+    }
+
+    let next = if index + 1 < n { index + 1 } else { 0 };
+    let a = spline.points[index];
+    let b = spline.points[next];
+    let roll = midpoint_angle(a.roll, b.roll);
+    let scale = (a.scale + b.scale) * 0.5;
+
+    if matches!(spline.interpolation, SplineInterpolation::Bezier) {
+        // De Casteljau split at t=0.5. Updating the two outer handles plus
+        // the new point preserves the exact cubic curve.
+        let p0 = glam::Vec3::from_array(a.position);
+        let p1 = p0 + glam::Vec3::from_array(a.out_handle);
+        let p3 = glam::Vec3::from_array(b.position);
+        let p2 = p3 + glam::Vec3::from_array(b.in_handle);
+        let q0 = p0.lerp(p1, 0.5);
+        let q1 = p1.lerp(p2, 0.5);
+        let q2 = p2.lerp(p3, 0.5);
+        let r0 = q0.lerp(q1, 0.5);
+        let r1 = q1.lerp(q2, 0.5);
+        let p = r0.lerp(r1, 0.5);
+
+        spline.points[index].out_handle = (q0 - p0).to_array();
+        spline.points[next].in_handle = (q2 - p3).to_array();
+        spline.points.insert(
+            index + 1,
+            SplinePoint {
+                position: p.to_array(),
+                in_handle: (r0 - p).to_array(),
+                out_handle: (r1 - p).to_array(),
+                roll,
+                scale,
+            },
+        );
+        return;
+    }
+
+    // Linear/Catmull-Rom: place the new point on the pre-insertion curve.
+    // Catmull-Rom changes its neighborhood after insertion, but does not jump
+    // the point itself away from the authored path.
+    let segments = crate::spline::segment_count(spline).max(1);
+    let u = (index as f32 + 0.5) / segments as f32;
+    let position = crate::spline::world_position_normalized(
+        spline,
+        glam::Mat4::IDENTITY,
+        u,
+    )
+    .unwrap_or_else(|| {
+        glam::Vec3::from_array(a.position).lerp(glam::Vec3::from_array(b.position), 0.5)
+    });
+    spline.points.insert(
+        index + 1,
+        SplinePoint {
+            position: position.to_array(),
+            roll,
+            scale,
+            ..Default::default()
+        },
+    );
 }
 
 fn auto_bezier_handles(spline: &mut crate::scene::SceneSpline) {
@@ -246,6 +331,80 @@ fn auto_bezier_handles(spline: &mut crate::scene::SceneSpline) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bezier_insert_preserves_curve_shape() {
+        let mut a = crate::scene::SplinePoint {
+            position: [0.0, 0.0, 0.0],
+            out_handle: [1.0, 2.0, 0.0],
+            ..Default::default()
+        };
+        a.roll = 0.2;
+        let b = crate::scene::SplinePoint {
+            position: [4.0, 0.0, 0.0],
+            in_handle: [-1.0, 2.0, 0.0],
+            roll: 0.8,
+            scale: 2.0,
+            ..Default::default()
+        };
+        let mut spline = crate::scene::SceneSpline {
+            interpolation: crate::scene::SplineInterpolation::Bezier,
+            points: vec![a, b],
+            ..Default::default()
+        };
+        let before: Vec<glam::Vec3> = (0..=20)
+            .map(|i| {
+                crate::spline::world_position_normalized(
+                    &spline,
+                    glam::Mat4::IDENTITY,
+                    i as f32 / 20.0,
+                )
+                .unwrap()
+            })
+            .collect();
+
+        insert_point_after(&mut spline, 0);
+        assert_eq!(spline.points.len(), 3);
+        for (i, expected) in before.into_iter().enumerate() {
+            let actual = crate::spline::world_position_normalized(
+                &spline,
+                glam::Mat4::IDENTITY,
+                i as f32 / 20.0,
+            )
+            .unwrap();
+            assert!(
+                actual.abs_diff_eq(expected, 1e-4),
+                "u={}: {actual:?} != {expected:?}",
+                i as f32 / 20.0
+            );
+        }
+    }
+
+    #[test]
+    fn closed_insert_after_last_splits_last_to_first() {
+        let mut spline = crate::scene::SceneSpline {
+            interpolation: crate::scene::SplineInterpolation::Linear,
+            closed: true,
+            points: vec![
+                crate::scene::SplinePoint {
+                    position: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                crate::scene::SplinePoint {
+                    position: [4.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                crate::scene::SplinePoint {
+                    position: [4.0, 0.0, 4.0],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        insert_point_after(&mut spline, 2);
+        assert_eq!(spline.points.len(), 4);
+        assert_eq!(spline.points[3].position, [2.0, 0.0, 2.0]);
+    }
 
     #[test]
     fn auto_handles_are_symmetric_on_straight_path() {
