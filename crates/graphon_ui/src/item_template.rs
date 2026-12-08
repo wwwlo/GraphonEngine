@@ -265,6 +265,20 @@ impl UiItemPresenter {
         if source.trim().is_empty() || template.trim().is_empty() {
             return Err("collection view requires items_source and item_template".into());
         }
+        let (width, height, spacing, padding) = match &layout {
+            UiCollectionLayout::List(config) =>
+                (1.0, config.row_height, config.spacing, config.collection.padding),
+            UiCollectionLayout::Grid(config) =>
+                (config.cell_width, config.cell_height, config.spacing, config.collection.padding),
+            UiCollectionLayout::Legacy { .. } => unreachable!(),
+        };
+        if !width.is_finite() || width <= 0.0 ||
+            !height.is_finite() || height <= 0.0 ||
+            !spacing.is_finite() || spacing < 0.0 ||
+            padding.iter().any(|value| !value.is_finite() || *value < 0.0)
+        {
+            return Err("collection view requires positive finite cell sizes and nonnegative spacing/padding".into());
+        }
         let mut presenter = Self::new(owner, source.clone(), host, template.clone(), 0.0, library)?;
         presenter.layout = layout;
         Ok(presenter)
