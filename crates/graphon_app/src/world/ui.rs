@@ -341,7 +341,7 @@ impl World {
                 (crate::behavior_graph::BgValue::F32(_), graphon_ui::UiVmValue::Float(v)) =>
                     Some(crate::behavior_graph::BgValue::F32(*v)),
                 (crate::behavior_graph::BgValue::F32(_), graphon_ui::UiVmValue::Int(v))
-                    if (*v as f32) as i64 == *v =>
+                    if (-16_777_216..=16_777_216).contains(v) =>
                     Some(crate::behavior_graph::BgValue::F32(*v as f32)),
                 (crate::behavior_graph::BgValue::Str(_), graphon_ui::UiVmValue::String(v)) =>
                     Some(crate::behavior_graph::BgValue::Str(v.clone())),
