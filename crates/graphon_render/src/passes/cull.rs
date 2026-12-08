@@ -310,6 +310,19 @@ mod tests {
 
 
     #[test]
+    fn shadow_plane_export_is_normalized_even_for_projection_scale() {
+        let proj = cam_vp(65.0);
+        let frustum = Frustum::from_view_proj(proj);
+        for (index, plane) in frustum.planes().iter().enumerate() {
+            let length = plane.truncate().length();
+            assert!(
+                (length - 1.0).abs() < 1e-4,
+                "plane {index} must be normalized before uploading to GPU: {length}",
+            );
+        }
+    }
+
+    #[test]
     fn sphere_frustum_classification_is_conservative_for_clusters() {
         let vp = cam_vp(60.0);
         let frustum = Frustum::from_view_proj(vp);
