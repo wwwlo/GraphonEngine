@@ -144,6 +144,7 @@ impl EditorUi {
                 spawned: 0,
                 gizmo_drag: None,
                 collider_drag: None,
+                spline_drag: None,
                 undo: Vec::new(),
                 redo: Vec::new(),
                 fps_ema: 0.0,
@@ -408,26 +409,21 @@ impl EditorUi {
                     // ПКМ над плавающим окном (шейдер-граф, рендер-граф…) —
                     // egui: без гейта приложение поверх окна открывало меню
                     // сцены и захватывало курсор (луч world.probe летит
-                    // сквозь Area). Ловушку драга гизмо исключаем: она
-                    // интерактивная и живёт под курсором у ручек — гейтить
-                    // её значило бы глотать орбиту у гизмо. Над прочим
-                    // вьюпортом Area нет — орбита не глотается.
-                    self.ctx.input(|i| i.pointer.latest_pos()).is_some_and(|p| {
-                        pointer_over_egui_area_ex(
-                            &self.ctx,
-                            p,
-                            Some(egui::Id::new("editor_gizmo_drag")),
-                        )
-                    })
+                    // сквозь Area). Интерактивные traps transform/collider/
+                    // spline-гизмо исключаем: они обслуживают ЛКМ во
+                    // viewport и не должны глотать ПКМ-орбиту.
+                    self.ctx
+                        .input(|i| i.pointer.latest_pos())
+                        .is_some_and(|p| pointer_over_blocking_egui_area(&self.ctx, p))
                 } else if matches!(event, WindowEvent::MouseWheel { .. }) {
                     // Колесо над плавающим окном/меню (интерактивная Area) —
                     // egui: скролл списка или пан холста, камера молчит.
                     // Плавающие окна не входят в ui_rects доков — без этой
                     // ветки колесо над окном шейдер-графа зумило камеру.
-                    // Над вьюпортом Area нет — колесо всегда камере.
+                    // Viewport traps (включая spline) здесь исключены.
                     self.ctx
                         .input(|i| i.pointer.latest_pos())
-                        .is_some_and(|p| pointer_over_egui_area(&self.ctx, p))
+                        .is_some_and(|p| pointer_over_blocking_egui_area(&self.ctx, p))
                 } else {
                     resp.consumed
                 }
@@ -607,6 +603,7 @@ impl EditorUi {
             colliders_overlay_ui(ctx, world, session);
             // Навмеш — в Edit; живые пути/цели/диагностика ИИ — также в Play.
             crate::editor::navmesh_overlay::navmesh_overlay_ui(ctx, world, session);
+            crate::editor::spline_overlay::spline_overlay_ui(ctx, world, session);
             crate::editor::ai_debug_overlay::ai_debug_overlay_ui(ctx, world, session);
             crate::editor::behavior_debug_overlay::behavior_debug_overlay_ui(ctx, world);
             crate::editor::vehicle_debug_overlay::vehicle_debug_overlay_ui(
@@ -899,6 +896,9 @@ impl EditorUi {
             if matches!(gizmo_node, Some(GizmoNode::Object(_)) if !camera_grabbed) {
                 collider_interact_ui(ctx, world, session);
             }
+            if !camera_grabbed {
+                crate::editor::spline_overlay::spline_interact_ui(ctx, world, session);
+            }
             // ── Плавающие окна (этап 29): открытые и НЕ прикреплённые.
             // Рисуются после всех Areas: окно egui — это Area, в док-блоке
             // ему места нет. Крестик и пин пишут флаги через локальные
@@ -1048,14 +1048,25 @@ pub(crate) fn pointer_over_egui_area_ex(
     pointer_over_egui_area_filtered(ctx, pos, skip.as_slice())
 }
 
-/// DnD не должен блокироваться невидимыми 32×32 ловушками ручек гизмо,
-/// центрированными на курсоре; настоящие окна по-прежнему считаются.
-pub(crate) fn pointer_over_egui_area_for_dnd(ctx: &Context, pos: egui::Pos2) -> bool {
-    let skip = [
+/// Интерактивные ловушки Scene View — не окна: они обслуживают ЛКМ,
+/// но не должны блокировать ПКМ-орбиту, колесо камеры и asset DnD.
+fn viewport_overlay_area_ids() -> [egui::Id; 4] {
+    [
         egui::Id::new("editor_gizmo_drag"),
         egui::Id::new("editor_collider_drag"),
-    ];
+        egui::Id::new("editor_spline_drag"),
+        egui::Id::new("editor_spline_curve_pick"),
+    ]
+}
+
+fn pointer_over_blocking_egui_area(ctx: &Context, pos: egui::Pos2) -> bool {
+    let skip = viewport_overlay_area_ids();
     pointer_over_egui_area_filtered(ctx, pos, &skip)
+}
+
+/// DnD должен видеть настоящие окна/меню, но игнорировать viewport traps.
+pub(crate) fn pointer_over_egui_area_for_dnd(ctx: &Context, pos: egui::Pos2) -> bool {
+    pointer_over_blocking_egui_area(ctx, pos)
 }
 
 fn pointer_over_egui_area_filtered(ctx: &Context, pos: egui::Pos2, skip: &[egui::Id]) -> bool {
@@ -1209,6 +1220,57 @@ mod tests {
             pointer_over_egui_area_for_dnd(&ctx, egui::pos2(350.0, 350.0)),
             "настоящее плавающее окно по-прежнему блокирует asset-drop"
         );
+    }
+
+    #[test]
+    fn viewport_overlay_traps_do_not_gate_camera_or_dnd() {
+        let ctx = Context::default();
+        let ids = viewport_overlay_area_ids();
+        let frame = |raw: egui::RawInput| {
+            let mut full = ctx.run_ui(raw, |ctx| {
+                for (i, id) in ids.iter().copied().enumerate() {
+                    let x = 100.0 + i as f32 * 60.0;
+                    egui::Area::new(id)
+                        .order(egui::Order::Middle)
+                        .current_pos(egui::pos2(x, 100.0))
+                        .show(ctx, |ui| {
+                            ui.allocate_exact_size(
+                                egui::vec2(32.0, 32.0),
+                                egui::Sense::click_and_drag(),
+                            );
+                        });
+                }
+                egui::Area::new(egui::Id::new("real_float_window"))
+                    .current_pos(egui::pos2(400.0, 100.0))
+                    .show(ctx, |ui| {
+                        ui.set_min_size(egui::vec2(120.0, 80.0));
+                        ui.button("x");
+                    });
+            });
+            full.textures_delta.clear();
+        };
+        let input_at = |x: f32, y: f32| {
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+            raw
+        };
+
+        frame(egui::RawInput::default());
+        frame(input_at(116.0, 116.0));
+        for i in 0..ids.len() {
+            let p = egui::pos2(116.0 + i as f32 * 60.0, 116.0);
+            assert!(
+                !pointer_over_blocking_egui_area(&ctx, p),
+                "viewport trap {i} не должен блокировать камеру"
+            );
+            assert!(
+                !pointer_over_egui_area_for_dnd(&ctx, p),
+                "viewport trap {i} не должен блокировать DnD"
+            );
+        }
+        let window_point = egui::pos2(420.0, 120.0);
+        assert!(pointer_over_blocking_egui_area(&ctx, window_point));
+        assert!(pointer_over_egui_area_for_dnd(&ctx, window_point));
     }
 
     /// Регресс 2026-10-25 («гизмо не работает» в части экрана): egui держит

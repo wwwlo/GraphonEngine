@@ -449,7 +449,12 @@ impl World {
         let point = |m: Mat4| (m.w_axis.truncate(), 0.0);
         match slot {
             EntitySlot::Object(i) => self.instance_bounds(i),
-            EntitySlot::Group(i) => self.groups.get(i).map(|n| point(n.transform)),
+            EntitySlot::Group(i) => self.groups.get(i).and_then(|n| {
+                n.spline
+                    .as_ref()
+                    .and_then(|spline| crate::spline::world_bounds(spline, n.transform))
+                    .or_else(|| Some(point(n.transform)))
+            }),
             EntitySlot::Camera(i) => self.cameras.get(i).map(|n| point(n.transform)),
             EntitySlot::Light(i) => self.lights.get(i).map(|n| point(n.transform)),
             EntitySlot::Emitter(i) => self.emitters.get(i).map(|n| point(n.transform)),

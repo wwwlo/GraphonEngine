@@ -140,6 +140,13 @@ pub(crate) fn diff_group(t: &SceneGroup, c: &SceneGroup) -> Vec<(String, Value)>
     if t.scale != c.scale {
         d.push(("transform.scale".to_string(), v_f3(c.scale)));
     }
+    if t.spline != c.spline {
+        let value = match &c.spline {
+            Some(spline) => serde_yaml_ng::to_value(spline).unwrap_or(Value::Null),
+            None => Value::Null,
+        };
+        d.push(("spline".to_string(), value));
+    }
     d
 }
 

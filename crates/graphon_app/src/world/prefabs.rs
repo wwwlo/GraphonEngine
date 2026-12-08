@@ -434,6 +434,7 @@ impl World {
                 behavior_graph: uids,
                 script_params: g.script_params.clone(),
                 canvas: g.canvas.clone(),
+                spline: g.spline.clone(),
             });
         }
         let root_entity = match root_entity {
@@ -1140,6 +1141,7 @@ impl World {
                     .collect(),
                 script_params: t.script_params.clone(),
                 canvas: t.canvas.clone(),
+                spline: t.spline.clone(),
             }));
         }
         if let Some(t) = inst

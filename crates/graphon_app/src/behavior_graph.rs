@@ -36,7 +36,7 @@ pub use graphon_behavior::{
     BgParamOptions, BgParamSpec, BgParamType, BgParamValue, BgPerfStats, BgPhysicsMassProperties,
     BgPhysicsRayHit, BgPhysicsRayQuery, BgPhysicsSurface, BgPlan, BgPort, BgRayHit, BgResume,
     BgResumeMode, BgRuntime, BgSchedule, BgSigPort, BgSignatureResolver, BgSnapshotHost,
-    BgStackFrame, BgSuspend, BgTrace, BgTraceEvent, BgTraceEventKind, BgType, BgValue, BgVar,
+    BgSplineSample, BgStackFrame, BgSuspend, BgTrace, BgTraceEvent, BgTraceEventKind, BgType, BgValue, BgVar,
     BgWatchEntry, BgWorldSnapshot, EvalCx, ExecCx, GraphSignature, NoSignatures,
     BG_PHYSICS_BATCH_RAYS, BG_STEP_LIMIT, BG_TRACE_EVENTS, BG_VERSION, EV_ANIM, EV_COLLISION_START,
     EV_COLLISION_STOP, EV_DAMAGE, EV_DEATH, EV_MACHINE_ANIM_EVENT, EV_MACHINE_FINISHED,

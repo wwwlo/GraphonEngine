@@ -652,6 +652,7 @@ impl SceneData {
                     view_model: k.view_model.clone(),
                     item_templates: k.item_templates.clone(),
                 }),
+                spline: None,
             };
             let mut node = Some(node);
             if let Some(pid) = c.parent.filter(|p| *p != c.id) {
@@ -964,6 +965,7 @@ impl SceneData {
                 children: Vec::new(),
 
                 canvas: None,
+                spline: None,
             };
             let mut node = Some(node);
             if let Some(pid) = pn.parent {
@@ -1492,6 +1494,7 @@ pub(crate) fn tree_node(
                     view_model: c.view_model.clone(),
                     item_templates: c.item_templates.clone(),
                 }),
+                spline: None,
                 enabled: o.enabled,
                 animation: o.animation.clone(),
                 animation_nla: o.animation_nla.clone(),
@@ -1589,8 +1592,12 @@ pub(crate) fn tree_node(
                 post_volume: None,
                 physics: None,
                 ragdoll: false,
-                script_params: std::collections::BTreeMap::new(),
-                behavior_graph: Vec::new(),
+                script_params: g.script_params.clone(),
+                behavior_graph: g
+                    .behavior_graph
+                    .iter()
+                    .map(|path| asset_ref(path, assets))
+                    .collect(),
                 enabled: true,
                 tags: g.tags.clone(),
                 animation: None,
@@ -1607,6 +1614,7 @@ pub(crate) fn tree_node(
                     view_model: c.view_model.clone(),
                     item_templates: c.item_templates.clone(),
                 }),
+                spline: g.spline.clone(),
             }
         }
     }
@@ -1750,9 +1758,10 @@ pub(crate) fn walk_nodes(
                         doc: asset_key_into(reg, &c.doc, &mut out.warnings),
                         order: c.order,
                         bindings: c.bindings.clone(),
-                    view_model: c.view_model.clone(),
-                    item_templates: c.item_templates.clone(),
+                        view_model: c.view_model.clone(),
+                        item_templates: c.item_templates.clone(),
                     }),
+                    spline: n.spline.clone(),
                 });
                 walk_nodes(
                     &n.children,
@@ -2247,6 +2256,16 @@ impl SceneData {
                 "transform.scale" => {
                     if let Some(v) = as_f3(value) {
                         g.scale = v
+                    }
+                }
+                "spline" => {
+                    if value.is_null() {
+                        g.spline = None;
+                    } else {
+                        match serde_yaml_ng::from_value::<SceneSpline>(value.clone()) {
+                            Ok(v) => g.spline = Some(v),
+                            Err(e) => log::warn!("патч spline: {e}"),
+                        }
                     }
                 }
                 _ => log::warn!("патч: неизвестное свойство пустышки «{prop}» (id {id})"),

@@ -49,6 +49,7 @@ mod menus;
 pub mod navmesh_overlay;
 pub mod probe_overlay;
 mod project_window;
+mod spline_overlay;
 mod scatter_window;
 mod scene_io;
 mod scenes;
@@ -151,6 +152,7 @@ pub fn test_session() -> EditorSession {
         ui_rects: Vec::new(),
         ui_hole_px: None,
         collider_drag: None,
+        spline_drag: None,
         shader_editor_open: false,
         shader_editing: None,
         shader_close_pending: false,
@@ -2580,6 +2582,7 @@ mod tests {
             surfaces: Vec::new(),
 
             canvas: None,
+            spline: None,
         };
         let child = SceneObject {
             nav_source: false,
@@ -2774,6 +2777,7 @@ mod tests {
             children: Vec::new(),
 
             canvas: None,
+            spline: None,
         };
         let patches = vec![
             GesPatch::Set {

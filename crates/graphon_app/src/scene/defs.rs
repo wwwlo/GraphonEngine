@@ -353,6 +353,94 @@ pub struct SceneSurface {
     pub params: std::collections::BTreeMap<String, f32>,
 }
 
+/// Интерполяция пространственного сплайна. Компонент хранится на
+/// transform-only GroupNode, поэтому точки задаются в локальном пространстве
+/// группы и автоматически наследуют иерархию.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SplineInterpolation {
+    Linear,
+    #[default]
+    CatmullRom,
+    Bezier,
+}
+
+/// Контрольная точка сплайна. Bezier handles — локальные смещения от точки;
+/// Catmull-Rom/Linear их игнорируют. roll применяется вокруг tangent.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SplinePoint {
+    #[serde(default)]
+    pub position: [f32; 3],
+    #[serde(default, skip_serializing_if = "is_zero3")]
+    pub in_handle: [f32; 3],
+    #[serde(default, skip_serializing_if = "is_zero3")]
+    pub out_handle: [f32; 3],
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub roll: f32,
+    #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
+    pub scale: f32,
+}
+
+impl Default for SplinePoint {
+    fn default() -> Self {
+        Self {
+            position: [0.0; 3],
+            in_handle: [0.0; 3],
+            out_handle: [0.0; 3],
+            roll: 0.0,
+            scale: 1.0,
+        }
+    }
+}
+
+pub(crate) fn default_spline_samples_per_segment() -> u16 {
+    24
+}
+pub(crate) fn is_default_spline_samples_per_segment(v: &u16) -> bool {
+    *v == default_spline_samples_per_segment()
+}
+
+/// Scene-level spline component. Данные не зависят от редактора и
+/// одинаково используются Play, Behavior и authoring.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SceneSpline {
+    #[serde(default)]
+    pub interpolation: SplineInterpolation,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub closed: bool,
+    #[serde(
+        default = "default_spline_samples_per_segment",
+        skip_serializing_if = "is_default_spline_samples_per_segment"
+    )]
+    pub samples_per_segment: u16,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<SplinePoint>,
+}
+
+impl Default for SceneSpline {
+    fn default() -> Self {
+        Self {
+            interpolation: SplineInterpolation::CatmullRom,
+            closed: false,
+            samples_per_segment: default_spline_samples_per_segment(),
+            points: vec![
+                SplinePoint {
+                    position: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                SplinePoint {
+                    position: [3.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                SplinePoint {
+                    position: [6.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+            ],
+        }
+    }
+}
+
 /// Пустышка (этап 20): transform-only нода — группирует детей и несёт
 /// трансформ, ничего не рисует. Аналог dummy-ноды Unigine; в файле —
 /// kind: group без payload-раздела. Родитель — id объекта или пустышки.
@@ -376,6 +464,8 @@ pub struct SceneGroup {
     pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
     /// Игровой UI канваса (Этап 4): как у объектов.
     pub canvas: Option<SceneCanvas>,
+    /// Пространственный сплайн в локальном пространстве группы.
+    pub spline: Option<SceneSpline>,
 }
 
 /// Камера сцены (этап 21a): позиция + Эйлеров поворот (YXZ) — куда смотрит
@@ -1452,6 +1542,10 @@ pub struct GesNode {
     /// пишется, сцены без канвасов остаются без нового ключа.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canvas: Option<GesCanvas>,
+    /// Пространственный spline-компонент. Авторится на kind: group; поле
+    /// оставлено в общей ноде для аддитивной совместимости формата.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spline: Option<SceneSpline>,
     /// Оверрайд переменных скрипта на ноде (34d): пишутся только отличия
     /// от стартовых значений ассета.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1515,6 +1609,7 @@ impl GesNode {
             script_params: std::collections::BTreeMap::new(),
             behavior_graph: Vec::new(),
             canvas: None,
+            spline: None,
             enabled: true,
             tags: Vec::new(),
             animation: None,

@@ -319,7 +319,7 @@ fn clip_middle(s: &str, max_chars: usize) -> String {
 }
 
 /// Новый вольюм списка: автобокс по статике, уникальное имя «Объём N».
-fn new_volume(world: &World) -> ProbeVolumeRuntime {
+pub(crate) fn new_volume(world: &World) -> ProbeVolumeRuntime {
     let volume = auto_volume(world);
     let mut n = world.probe_volumes.len() + 1;
     let name = loop {

@@ -29,6 +29,7 @@ impl EditorSession {
             behavior_graph: Vec::new(),
             script_params: Default::default(),
             canvas: None,
+            spline: None,
         };
         let idx = world.groups.len();
         world.groups.push(node.clone());
@@ -41,6 +42,70 @@ impl EditorSession {
             crate::toast::Kind::Success,
             format!("Пустышка «{}» создана", world.groups[idx].name),
         );
+    }
+
+    /// Пустая gameplay-сущность для назначения .geb. Использует тот же
+    /// GroupNode, что обычная пустышка, но имеет явное имя в Hierarchy.
+    /// Переименование складывается в исходный GroupAdd — один шаг undo.
+    pub fn add_behavior_entity(&mut self, world: &mut World, at_px: (f32, f32)) {
+        self.add_group(world, at_px);
+        let Some(idx) = world.groups.len().checked_sub(1) else {
+            return;
+        };
+        let name = format!("Behavior Entity {}", self.spawned);
+        world.groups[idx].name = name;
+        if let Some(Command::GroupAdd {
+            idx: add_idx,
+            node,
+        }) = self.undo.last_mut()
+        {
+            if *add_idx == idx {
+                *node = world.groups[idx].clone();
+            }
+        }
+        world.touch();
+    }
+
+    /// Маркер цели для cinematic-камер/Sequence look-at. Это обычный
+    /// GroupNode, поэтому его можно привязывать в существующие camera tracks.
+    pub fn add_camera_target(&mut self, world: &mut World, at_px: (f32, f32)) {
+        self.add_group(world, at_px);
+        let Some(idx) = world.groups.len().checked_sub(1) else {
+            return;
+        };
+        world.groups[idx].name = format!("Camera Target {}", self.spawned);
+        if let Some(Command::GroupAdd {
+            idx: add_idx,
+            node,
+        }) = self.undo.last_mut()
+        {
+            if *add_idx == idx {
+                *node = world.groups[idx].clone();
+            }
+        }
+        world.touch();
+    }
+
+    /// Универсальный scene-level spline. Компонент живёт на GroupNode:
+    /// hierarchy/transform/tags/Behavior работают тем же путём, что у
+    /// обычной пустышки, а points хранятся локально.
+    pub fn add_spline(&mut self, world: &mut World, at_px: (f32, f32)) {
+        self.add_group(world, at_px);
+        let Some(idx) = world.groups.len().checked_sub(1) else {
+            return;
+        };
+        world.groups[idx].name = format!("Spline {}", self.spawned);
+        world.groups[idx].spline = Some(crate::scene::SceneSpline::default());
+        if let Some(Command::GroupAdd {
+            idx: add_idx,
+            node,
+        }) = self.undo.last_mut()
+        {
+            if *add_idx == idx {
+                *node = world.groups[idx].clone();
+            }
+        }
+        world.touch();
     }
 
     /// Создать сущность Canvas (игровой UI, «как в Unity»): пустышка-носитель
@@ -63,6 +128,7 @@ impl EditorSession {
             behavior_graph: Vec::new(),
             script_params: Default::default(),
             canvas: Some(crate::scene::SceneCanvas::default()),
+            spline: None,
         };
         let idx = world.groups.len();
         world.groups.push(node.clone());
@@ -124,6 +190,29 @@ impl EditorSession {
             crate::toast::Kind::Success,
             format!("Камера «{}» создана", world.cameras[idx].name),
         );
+    }
+
+    /// Камера для Sequence/Cinematics. Базовая camera runtime уже содержит
+    /// все необходимые параметры; preset только даёт явное имя и открывает
+    /// окно таймлайна, не создавая параллельный тип камеры.
+    pub fn add_cinematic_camera(&mut self, world: &mut World, at_px: (f32, f32)) {
+        self.add_camera(world, at_px);
+        let Some(idx) = world.cameras.len().checked_sub(1) else {
+            return;
+        };
+        self.spawned += 1;
+        world.cameras[idx].name = format!("Cinematic Camera {}", self.spawned);
+        if let Some(Command::CameraAdd {
+            idx: add_idx,
+            node,
+        }) = self.undo.last_mut()
+        {
+            if *add_idx == idx {
+                *node = world.cameras[idx].clone();
+            }
+        }
+        self.sequence_open = true;
+        world.touch();
     }
 
     /// Создать пост-вольюм (локальный пост, UE PostProcessVolume) в точке
@@ -220,6 +309,20 @@ impl EditorSession {
                 world.reflection_probe_nodes[idx].name
             ),
         );
+    }
+
+    /// Adaptive Light Probe Volume по габаритам текущей статики. Это запись
+    /// World settings, а не EntitySlot: существующий probe inspector/baker
+    /// редактирует и запекает тот же runtime-компонент.
+    pub fn add_probe_volume(&mut self, world: &mut World) {
+        let before = world.probe_volume_entries();
+        let volume = crate::probe_panel::new_volume(world);
+        world.probe_volumes.push(volume);
+        self.probe_selected = world.probe_volumes.len() - 1;
+        world.touch();
+        self.push_probe_volume(before, world.probe_volume_entries());
+        self.select_world();
+        self.add_toast(crate::toast::Kind::Success, "Объём световых проб создан");
     }
 
     /// Точка дропа под прицелом `at_px`: (точка, мировая нормаль
@@ -354,6 +457,219 @@ impl EditorSession {
             (win.0.max(1.0) as u32, win.1.max(1.0) as u32),
             mesh,
         );
+    }
+
+    /// Доработать только что созданный mesh-object и сохранить пресет как
+    /// часть той же структурной Add-команды. Так Create-пресеты остаются
+    /// одним шагом undo вместо цепочки «создать → настроить».
+    fn patch_spawned_object(
+        &mut self,
+        world: &mut World,
+        idx: usize,
+        patch: impl FnOnce(&mut WorldObject),
+    ) {
+        let Some(before) = world.instances.get(idx).cloned() else {
+            return;
+        };
+        patch(&mut world.instances[idx]);
+        let after = world.instances[idx].clone();
+
+        let mut folded_into_add = false;
+        if let Some(Command::Add {
+            idx: add_idx,
+            obj,
+        }) = self.undo.last_mut()
+        {
+            if *add_idx == idx {
+                *obj = after.clone();
+                folded_into_add = true;
+            }
+        }
+        if !folded_into_add {
+            self.push(Command::Edit {
+                idx,
+                before,
+                after,
+            });
+        }
+        world.touch();
+    }
+
+    /// Физический примитив из меню Create. Объект сразу получает настоящий
+    /// BodyParams и потому работает с инспектором, collider gizmo,
+    /// сериализацией .ges и Play-физикой без промежуточной настройки.
+    pub fn add_physics_primitive(
+        &mut self,
+        world: &mut World,
+        at_px: (f32, f32),
+        mesh: &str,
+        kind: graphon_physics::BodyKind,
+        collider: graphon_physics::ColliderKind,
+        sensor: bool,
+        label: &str,
+    ) {
+        self.add_object(world, at_px, mesh);
+        let Some(idx) = world.instances.len().checked_sub(1) else {
+            return;
+        };
+        let lift = match collider {
+            graphon_physics::ColliderKind::Box => 0.5,
+            graphon_physics::ColliderKind::Sphere => 1.0,
+            graphon_physics::ColliderKind::Capsule => 0.9,
+            graphon_physics::ColliderKind::Cylinder
+            | graphon_physics::ColliderKind::Cone => 0.5,
+            graphon_physics::ColliderKind::Hull
+            | graphon_physics::ColliderKind::Mesh => 0.0,
+        };
+        let name = format!("{label} {}", self.spawned);
+        self.patch_spawned_object(world, idx, |obj| {
+            obj.name = name;
+            obj.physics = Some(graphon_physics::BodyParams {
+                kind,
+                collider,
+                sensor,
+                ..Default::default()
+            });
+            if lift > 0.0 {
+                let t = Mat4::from_translation(Vec3::Y * lift);
+                obj.local = t * obj.local;
+                obj.instance.transform = t * obj.instance.transform;
+                obj.instance.prev_transform = obj.instance.transform;
+            }
+        });
+    }
+
+    /// Sensor/Trigger volume: статический box-sensor. Геометрия остаётся
+    /// видимой в Edit для удобного масштабирования, а Play-физика не
+    /// оказывает сопротивления и продолжает генерировать contact events.
+    pub fn add_trigger_volume(&mut self, world: &mut World, at_px: (f32, f32)) {
+        self.add_physics_primitive(
+            world,
+            at_px,
+            "cube",
+            graphon_physics::BodyKind::Static,
+            graphon_physics::ColliderKind::Box,
+            true,
+            "Trigger Volume",
+        );
+    }
+
+    /// Готовый Character Controller: kinematic capsule + существующий
+    /// fps_controller.geb. Это именно рабочая runtime-сущность, а не
+    /// редакторский маркер.
+    pub fn add_character_controller(&mut self, world: &mut World, at_px: (f32, f32)) {
+        self.add_physics_primitive(
+            world,
+            at_px,
+            "cylinder",
+            graphon_physics::BodyKind::Kinematic,
+            graphon_physics::ColliderKind::Capsule,
+            false,
+            "Character Controller",
+        );
+        let Some(idx) = world.instances.len().checked_sub(1) else {
+            return;
+        };
+        match world.load_behavior_graph("behaviors/fps_controller.geb") {
+            Ok(uid) => {
+                self.patch_spawned_object(world, idx, |obj| {
+                    if !obj.behavior_graph.contains(&uid) {
+                        obj.behavior_graph.push(uid);
+                    }
+                });
+            }
+            Err(e) => {
+                log::warn!("Character Controller: fps_controller.geb: {e}");
+                self.add_toast(
+                    crate::toast::Kind::Warn,
+                    format!("Character Controller создан без fps_controller: {e}"),
+                );
+            }
+        }
+    }
+
+    /// Геометрия-источник NavMesh. nav_source уже поддерживается bake-
+    /// пайплайном и не участвует в render/GI/physics как обычный объект.
+    pub fn add_navmesh_source(
+        &mut self,
+        world: &mut World,
+        at_px: (f32, f32),
+        mesh: &str,
+    ) {
+        self.add_object(world, at_px, mesh);
+        let Some(idx) = world.instances.len().checked_sub(1) else {
+            return;
+        };
+        let label = if mesh == "plane" {
+            "NavMesh Source Plane"
+        } else {
+            "NavMesh Source Volume"
+        };
+        let name = format!("{label} {}", self.spawned);
+        self.patch_spawned_object(world, idx, |obj| {
+            obj.name = name;
+            obj.nav_source = true;
+            obj.physics = None;
+        });
+        self.navmesh_window_open = true;
+    }
+
+    /// Поверхность-хост для Foliage/Scatter. Сразу создаёт настоящий
+    /// ScatterHost с дефолтным типом травы и слоем, открывает инструмент
+    /// расселения и оставляет всё в одной undo-команде.
+    pub fn add_scatter_host(&mut self, world: &mut World, at_px: (f32, f32)) {
+        self.add_object(world, at_px, "plane");
+        let Some(idx) = world.instances.len().checked_sub(1) else {
+            return;
+        };
+        let name = format!("Scatter / Foliage {}", self.spawned);
+        self.patch_spawned_object(world, idx, |obj| {
+            obj.name = name;
+            obj.scatter = Some(crate::world::ScatterHost {
+                types: vec![crate::world::default_grass_type()],
+                layers: vec![Default::default()],
+            });
+            let scale = Mat4::from_scale(vec3(8.0, 1.0, 8.0));
+            obj.local *= scale;
+            obj.instance.transform *= scale;
+            obj.instance.prev_transform = obj.instance.transform;
+        });
+        self.tool = Tool::Scatter;
+        self.scatter_window_open = true;
+    }
+
+    /// Быстрый Water Surface: plane + штатный water.gmat. Материал
+    /// назначается прямо в снимок Add, поэтому undo удаляет объект одним
+    /// шагом и не оставляет отдельной MaterialAssign-команды.
+    pub fn add_water_surface(&mut self, world: &mut World, at_px: (f32, f32)) {
+        self.add_object(world, at_px, "plane");
+        let Some(idx) = world.instances.len().checked_sub(1) else {
+            return;
+        };
+        let material = match world.load_material_asset("materials/вода/water.gmat") {
+            Ok(uid) => Some(uid),
+            Err(e) => {
+                log::warn!("Water Surface: water.gmat: {e}");
+                self.add_toast(
+                    crate::toast::Kind::Warn,
+                    format!("Water Surface создан с дефолтным материалом: {e}"),
+                );
+                None
+            }
+        };
+        let name = format!("Water Surface {}", self.spawned);
+        self.patch_spawned_object(world, idx, |obj| {
+            obj.name = name;
+            let scale = Mat4::from_scale(vec3(8.0, 1.0, 8.0));
+            obj.local *= scale;
+            obj.instance.transform *= scale;
+            obj.instance.prev_transform = obj.instance.transform;
+            obj.instance.cast_shadows = false;
+            if let Some(uid) = material {
+                obj.instance.material_asset = uid;
+                obj.instance.surface_mats.clear();
+            }
+        });
     }
 
     /// Спавн меша через луч из точки экрана (этап 9: Content Browser —

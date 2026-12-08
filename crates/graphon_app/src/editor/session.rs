@@ -378,6 +378,8 @@ pub struct EditorSession {
     /// Активный драг ручки размера коллайдера (визуальное редактирование
     /// физики; None — жеста нет).
     pub(crate) collider_drag: Option<crate::editor::collider_gizmo::ColliderDrag>,
+    /// Активный drag контрольной точки scene-level spline.
+    pub(crate) spline_drag: Option<crate::editor::spline_overlay::SplineDrag>,
     /// История правок (undo) и отменённое (redo).
     pub(crate) undo: Vec<Command>,
     pub(crate) redo: Vec<Command>,
@@ -825,6 +827,7 @@ impl EditorSession {
         self.selected_fog_volume = None;
         self.selected_reflection_probe = None;
         self.selected_world = false;
+        self.spline_drag = None;
     }
 
     /// Сохранённый прямоугольник плавающего окна [x, y, w, h] (39e).

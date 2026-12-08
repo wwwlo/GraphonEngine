@@ -194,6 +194,18 @@ pub enum RibbonPopup {
     Play,
     /// Свет: точечный/прожектор.
     Light,
+    /// Физические тела/коллайдеры/trigger volume.
+    Physics,
+    /// Gameplay-пресеты, которые уже имеют runtime-реализацию.
+    Gameplay,
+    /// NavMesh authoring: source geometry + окно bake.
+    Navigation,
+    /// Окружение: вода, scatter, локальные объёмы и reflection probe.
+    Environment,
+    /// VFX: частицы, декали и локальные атмосферные эффекты.
+    Vfx,
+    /// Cinematics: камера, target и Sequence editor.
+    Cinematic,
     /// Звук: процедурные буферы.
     Sound,
     /// Префабы из assets/prefabs.
@@ -737,6 +749,104 @@ fn tab_create(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession)
             session.add_group(world, at);
         }
     });
+    rib_group(ui, "Системы", |ui| {
+        let r = rib_item(
+            ui,
+            editable,
+            session.ribbon.popup == Some(RibbonPopup::Physics),
+            RibIcon::Colliders,
+            "физика▾",
+            &tip_for(
+                editable,
+                "RigidBody/Collider пресеты и Trigger Volume…",
+                BLOCK_PLAY,
+            ),
+        );
+        if r.clicked() {
+            toggle_popup(session, RibbonPopup::Physics, r.rect);
+        }
+
+        let r = rib_item(
+            ui,
+            editable,
+            session.ribbon.popup == Some(RibbonPopup::Gameplay),
+            RibIcon::AiDebug,
+            "игровое▾",
+            &tip_for(
+                editable,
+                "Готовые gameplay-сущности на существующих runtime-системах…",
+                BLOCK_PLAY,
+            ),
+        );
+        if r.clicked() {
+            toggle_popup(session, RibbonPopup::Gameplay, r.rect);
+        }
+
+        let r = rib_item(
+            ui,
+            editable,
+            session.ribbon.popup == Some(RibbonPopup::Navigation),
+            RibIcon::Navmesh,
+            "навигация▾",
+            &tip_for(
+                editable,
+                "NavMesh source geometry и окно запекания…",
+                BLOCK_PLAY,
+            ),
+        );
+        if r.clicked() {
+            toggle_popup(session, RibbonPopup::Navigation, r.rect);
+        }
+
+        let r = rib_item(
+            ui,
+            editable,
+            session.ribbon.popup == Some(RibbonPopup::Environment),
+            RibIcon::Probes,
+            "среда▾",
+            &tip_for(
+                editable,
+                "Water Surface, Scatter/Foliage и локальные объёмы…",
+                BLOCK_PLAY,
+            ),
+        );
+        if r.clicked() {
+            toggle_popup(session, RibbonPopup::Environment, r.rect);
+        }
+
+        let r = rib_item(
+            ui,
+            editable,
+            session.ribbon.popup == Some(RibbonPopup::Vfx),
+            RibIcon::Particles,
+            "VFX▾",
+            &tip_for(
+                editable,
+                "Частицы, декали и локальные атмосферные эффекты…",
+                BLOCK_PLAY,
+            ),
+        );
+        if r.clicked() {
+            toggle_popup(session, RibbonPopup::Vfx, r.rect);
+        }
+
+        let r = rib_item(
+            ui,
+            editable,
+            session.ribbon.popup == Some(RibbonPopup::Cinematic),
+            RibIcon::Camera,
+            "кино▾",
+            &tip_for(
+                editable,
+                "Cinematic Camera, Camera Target и Sequence editor…",
+                BLOCK_PLAY,
+            ),
+        );
+        if r.clicked() {
+            toggle_popup(session, RibbonPopup::Cinematic, r.rect);
+        }
+    });
+
     // UI и объёмы (перенос из футера «Иерархии»): канвас игрового UI и
     // локальные вольюмы — пост и туман.
     rib_group(ui, "UI и объёмы", |ui| {
@@ -1594,6 +1704,276 @@ pub fn ribbon_popup_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
                             .clicked()
                         {
                             session.add_spot_light(world, at);
+                            chosen = true;
+                        }
+                    }
+                    RibbonPopup::Physics => {
+                        use graphon_physics::{BodyKind, ColliderKind};
+
+                        ui.label(egui::RichText::new("Физика").weak());
+                        ui.separator();
+                        ui.weak("Static");
+                        if ui.button("Box Collider").clicked() {
+                            session.add_physics_primitive(
+                                world,
+                                at,
+                                "cube",
+                                BodyKind::Static,
+                                ColliderKind::Box,
+                                false,
+                                "Static Box",
+                            );
+                            chosen = true;
+                        }
+                        if ui.button("Sphere Collider").clicked() {
+                            session.add_physics_primitive(
+                                world,
+                                at,
+                                "sphere",
+                                BodyKind::Static,
+                                ColliderKind::Sphere,
+                                false,
+                                "Static Sphere",
+                            );
+                            chosen = true;
+                        }
+                        if ui.button("Capsule Collider").clicked() {
+                            session.add_physics_primitive(
+                                world,
+                                at,
+                                "cylinder",
+                                BodyKind::Static,
+                                ColliderKind::Capsule,
+                                false,
+                                "Static Capsule",
+                            );
+                            chosen = true;
+                        }
+
+                        ui.separator();
+                        ui.weak("Dynamic");
+                        if ui.button("Dynamic Box").clicked() {
+                            session.add_physics_primitive(
+                                world,
+                                at,
+                                "cube",
+                                BodyKind::Dynamic,
+                                ColliderKind::Box,
+                                false,
+                                "Dynamic Box",
+                            );
+                            chosen = true;
+                        }
+                        if ui.button("Dynamic Sphere").clicked() {
+                            session.add_physics_primitive(
+                                world,
+                                at,
+                                "sphere",
+                                BodyKind::Dynamic,
+                                ColliderKind::Sphere,
+                                false,
+                                "Dynamic Sphere",
+                            );
+                            chosen = true;
+                        }
+                        if ui.button("Dynamic Capsule").clicked() {
+                            session.add_physics_primitive(
+                                world,
+                                at,
+                                "cylinder",
+                                BodyKind::Dynamic,
+                                ColliderKind::Capsule,
+                                false,
+                                "Dynamic Capsule",
+                            );
+                            chosen = true;
+                        }
+
+                        ui.separator();
+                        ui.weak("Kinematic / Sensor");
+                        if ui.button("Kinematic Box").clicked() {
+                            session.add_physics_primitive(
+                                world,
+                                at,
+                                "cube",
+                                BodyKind::Kinematic,
+                                ColliderKind::Box,
+                                false,
+                                "Kinematic Box",
+                            );
+                            chosen = true;
+                        }
+                        if ui.button("Kinematic Capsule").clicked() {
+                            session.add_physics_primitive(
+                                world,
+                                at,
+                                "cylinder",
+                                BodyKind::Kinematic,
+                                ColliderKind::Capsule,
+                                false,
+                                "Kinematic Capsule",
+                            );
+                            chosen = true;
+                        }
+                        if ui.button("Trigger Volume").clicked() {
+                            session.add_trigger_volume(world, at);
+                            chosen = true;
+                        }
+                    }
+                    RibbonPopup::Gameplay => {
+                        ui.label(egui::RichText::new("Игровое").weak());
+                        ui.separator();
+                        if ui
+                            .button("Character Controller")
+                            .on_hover_text(
+                                "Kinematic Capsule + behaviors/fps_controller.geb",
+                            )
+                            .clicked()
+                        {
+                            session.add_character_controller(world, at);
+                            chosen = true;
+                        }
+                        if ui
+                            .button("Behavior Entity")
+                            .on_hover_text(
+                                "Пустая сущность-хост: Behavior назначается в Inspector/Content Browser",
+                            )
+                            .clicked()
+                        {
+                            session.add_behavior_entity(world, at);
+                            chosen = true;
+                        }
+                        if ui
+                            .button("Trigger Volume")
+                            .on_hover_text("Sensor collider для событий столкновений")
+                            .clicked()
+                        {
+                            session.add_trigger_volume(world, at);
+                            chosen = true;
+                        }
+                    }
+                    RibbonPopup::Navigation => {
+                        ui.label(egui::RichText::new("Навигация").weak());
+                        ui.separator();
+                        if ui
+                            .button("NavMesh Source — Plane")
+                            .on_hover_text(
+                                "Отдельная authoring-геометрия для bake; не участвует в render/GI/physics",
+                            )
+                            .clicked()
+                        {
+                            session.add_navmesh_source(world, at, "plane");
+                            chosen = true;
+                        }
+                        if ui
+                            .button("NavMesh Source — Volume")
+                            .on_hover_text("Кубическая source-геометрия для bake")
+                            .clicked()
+                        {
+                            session.add_navmesh_source(world, at, "cube");
+                            chosen = true;
+                        }
+                        ui.separator();
+                        if ui.button("Открыть окно «Навмеш»").clicked() {
+                            session.navmesh_window_open = true;
+                            chosen = true;
+                        }
+                    }
+                    RibbonPopup::Environment => {
+                        ui.label(egui::RichText::new("Среда").weak());
+                        ui.separator();
+                        if ui
+                            .button("Water Surface")
+                            .on_hover_text(
+                                "Plane 8×8 с materials/вода/water.gmat",
+                            )
+                            .clicked()
+                        {
+                            session.add_water_surface(world, at);
+                            chosen = true;
+                        }
+                        if ui
+                            .button("Scatter / Foliage")
+                            .on_hover_text(
+                                "Plane-host с готовым ScatterHost и слоем травы",
+                            )
+                            .clicked()
+                        {
+                            session.add_scatter_host(world, at);
+                            chosen = true;
+                        }
+                        ui.separator();
+                        if ui.button("Post Volume").clicked() {
+                            session.add_post_volume(world, at);
+                            chosen = true;
+                        }
+                        if ui.button("Fog Volume").clicked() {
+                            session.add_fog_volume(world, at);
+                            chosen = true;
+                        }
+                        if ui.button("Reflection Probe").clicked() {
+                            session.add_reflection_probe(world, at);
+                            chosen = true;
+                        }
+                        if ui
+                            .button("Light Probe Volume")
+                            .on_hover_text(
+                                "Adaptive Probe Volume по габаритам текущей статики",
+                            )
+                            .clicked()
+                        {
+                            session.add_probe_volume(world);
+                            chosen = true;
+                        }
+                    }
+                    RibbonPopup::Vfx => {
+                        ui.label(egui::RichText::new("VFX").weak());
+                        ui.separator();
+                        if ui.button("Particle System").clicked() {
+                            session.spawn_particles_at(world, at, viewport);
+                            chosen = true;
+                        }
+                        if ui.button("Decal").clicked() {
+                            session.add_decal(world, at);
+                            chosen = true;
+                        }
+                        if ui.button("Fog Volume").clicked() {
+                            session.add_fog_volume(world, at);
+                            chosen = true;
+                        }
+                        if ui.button("Post Volume").clicked() {
+                            session.add_post_volume(world, at);
+                            chosen = true;
+                        }
+                    }
+                    RibbonPopup::Cinematic => {
+                        ui.label(egui::RichText::new("Cinematics").weak());
+                        ui.separator();
+                        if ui.button("Cinematic Camera").clicked() {
+                            session.add_cinematic_camera(world, at);
+                            chosen = true;
+                        }
+                        if ui
+                            .button("Camera Target")
+                            .on_hover_text("Маркер для look-at в camera track")
+                            .clicked()
+                        {
+                            session.add_camera_target(world, at);
+                            chosen = true;
+                        }
+                        if ui
+                            .button("Spline Path")
+                            .on_hover_text(
+                                "Scene-level Linear/Catmull-Rom/Bezier path с distance sampling",
+                            )
+                            .clicked()
+                        {
+                            session.add_spline(world, at);
+                            chosen = true;
+                        }
+                        ui.separator();
+                        if ui.button("Открыть Sequence Editor").clicked() {
+                            session.sequence_open = true;
                             chosen = true;
                         }
                     }

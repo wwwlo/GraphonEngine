@@ -1056,6 +1056,19 @@ fn draw_node(
                     Stroke::new(1.5, col),
                 );
             }
+            // Scene-level spline: миниатюрная кривая с контрольными точками.
+            OutNode::Group(gi) if world.groups.get(gi).is_some_and(|g| g.spline.is_some()) => {
+                let c = ic.center();
+                let col = egui::Color32::from_rgb(0x72, 0xc7, 0xee);
+                let a = c + vec2(-5.0, 3.0);
+                let b = c + vec2(-1.5, -2.5);
+                let d = c + vec2(5.0, -1.0);
+                ui.painter().line_segment([a, b], Stroke::new(1.5, col));
+                ui.painter().line_segment([b, d], Stroke::new(1.5, col));
+                for p in [a, b, d] {
+                    ui.painter().circle_filled(p, 1.8, col);
+                }
+            }
             // Канвас (носитель SceneCanvas): рамка с линией титула —
             // читается как свой тип, а не безликая пустышка.
             OutNode::Group(gi) if world.groups.get(gi).is_some_and(|g| g.canvas.is_some()) => {
@@ -2466,6 +2479,119 @@ mod tests {
         assert_eq!(world.groups.len(), n, "undo убрал canvas-группу");
     }
 
+    /// Create → Physics: пресет создаёт реальный BodyParams и остаётся
+    /// одной структурной undo-командой.
+    #[test]
+    fn create_physics_preset_is_single_undo() {
+        let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = crate::editor::test_session();
+        let n = world.instances.len();
+        let hist = session.undo.len();
+
+        session.add_physics_primitive(
+            &mut world,
+            (10.0, 10.0),
+            "sphere",
+            graphon_physics::BodyKind::Dynamic,
+            graphon_physics::ColliderKind::Sphere,
+            false,
+            "Dynamic Sphere",
+        );
+
+        assert_eq!(world.instances.len(), n + 1);
+        let object = world.instances.last().unwrap();
+        let physics = object.physics.expect("BodyParams");
+        assert_eq!(physics.kind, graphon_physics::BodyKind::Dynamic);
+        assert_eq!(physics.collider, graphon_physics::ColliderKind::Sphere);
+        assert!(!physics.sensor);
+        assert!(object.name.starts_with("Dynamic Sphere"));
+        assert_eq!(session.undo.len(), hist + 1, "preset = один undo-шаг");
+
+        session.undo(&mut world);
+        assert_eq!(world.instances.len(), n, "undo снимает весь preset");
+        session.redo(&mut world);
+        let object = world.instances.last().expect("redo вернул preset");
+        assert_eq!(
+            object.physics.expect("physics after redo").collider,
+            graphon_physics::ColliderKind::Sphere
+        );
+    }
+
+    /// Trigger использует штатный sensor-флаг, NavMesh source — nav_source,
+    /// Scatter/Foliage — реальный ScatterHost с типом и слоем.
+    #[test]
+    fn create_authoring_presets_store_runtime_components() {
+        let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = crate::editor::test_session();
+
+        session.add_trigger_volume(&mut world, (10.0, 10.0));
+        let trigger = world.instances.last().unwrap();
+        let p = trigger.physics.expect("trigger physics");
+        assert!(p.sensor);
+        assert_eq!(p.kind, graphon_physics::BodyKind::Static);
+        assert_eq!(p.collider, graphon_physics::ColliderKind::Box);
+
+        session.add_navmesh_source(&mut world, (10.0, 10.0), "plane");
+        let nav = world.instances.last().unwrap();
+        assert!(nav.nav_source);
+        assert!(nav.physics.is_none());
+        assert!(session.navmesh_window_open);
+
+        session.add_scatter_host(&mut world, (10.0, 10.0));
+        let scatter = world
+            .instances
+            .last()
+            .unwrap()
+            .scatter
+            .as_ref()
+            .expect("ScatterHost");
+        assert_eq!(scatter.types.len(), 1);
+        assert_eq!(scatter.layers.len(), 1);
+        assert_eq!(session.tool, crate::editor::Tool::Scatter);
+        assert!(session.scatter_window_open);
+
+        let probe_count = world.probe_volumes.len();
+        session.add_probe_volume(&mut world);
+        assert_eq!(world.probe_volumes.len(), probe_count + 1);
+        assert!(session.selected_world, "APV открывается через узел «Мир»");
+
+        session.add_cinematic_camera(&mut world, (10.0, 10.0));
+        assert!(
+            world
+                .cameras
+                .last()
+                .unwrap()
+                .name
+                .starts_with("Cinematic Camera")
+        );
+        assert!(session.sequence_open);
+
+        session.add_camera_target(&mut world, (10.0, 10.0));
+        assert!(
+            world
+                .groups
+                .last()
+                .unwrap()
+                .name
+                .starts_with("Camera Target")
+        );
+
+        let groups = world.groups.len();
+        let history = session.undo.len();
+        session.add_spline(&mut world, (10.0, 10.0));
+        assert_eq!(world.groups.len(), groups + 1);
+        let spline_group = world.groups.last().unwrap();
+        assert!(spline_group.name.starts_with("Spline"));
+        assert_eq!(spline_group.spline.as_ref().unwrap().points.len(), 3);
+        assert!(world.spline_length(spline_group.id).unwrap() > 5.9);
+        assert_eq!(session.undo.len(), history + 1, "Spline preset = один undo-шаг");
+        assert_eq!(session.selected_group, Some(world.groups.len() - 1));
+        session.undo(&mut world);
+        assert_eq!(world.groups.len(), groups);
+        session.redo(&mut world);
+        assert!(world.groups.last().unwrap().spline.is_some());
+    }
+
     /// Спавн reflection-пробы (план «отражения объектами сцены»): нода
     /// добавляется, выделяется, undo/redo снимает/возвращает.
     #[test]
@@ -2546,6 +2672,7 @@ mod tests {
             behavior_graph: Vec::new(),
             script_params: Default::default(),
             canvas: None,
+            spline: None,
         });
         world.recompute_hierarchy();
     }

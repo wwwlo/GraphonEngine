@@ -226,6 +226,7 @@ fn run() -> Result<String, String> {
         behavior_graph: Vec::new(),
         script_params: Default::default(),
         canvas: None,
+        spline: None,
     });
 
     let material = SceneMaterial {

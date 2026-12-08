@@ -137,6 +137,7 @@ impl EditorSession {
                 behavior_graph: g.behavior_graph.clone(),
                 script_params: g.script_params.clone(),
                 canvas: None,
+                spline: g.spline.clone(),
             };
             let new_idx = world.groups.len();
             world.groups.push(node.clone());
@@ -546,6 +547,7 @@ impl EditorSession {
                         behavior_graph: uids,
                         script_params: g.script_params.clone(),
                         canvas: None,
+                        spline: g.spline.clone(),
                     };
                     let idx = world.groups.len();
                     world.groups.push(node.clone());

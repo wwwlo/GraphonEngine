@@ -240,6 +240,12 @@ impl<'a> EvalCx<'a> {
         self.plan.baked.get(&self.node)?.downcast_ref::<T>()
     }
 
+    /// Payload этой data-ноды кадра: записать вычисленный read-result.
+    /// Очищается вместе с остальными payload в начале следующего тика.
+    pub fn set_payload<T: Any + Send>(&mut self, value: T) {
+        self.rt.payload_set(self.node, value);
+    }
+
     /// Payload этой ноды кадра: чтение (None — в этом тике не писала).
     pub fn payload<T: Any + Send>(&self) -> Option<&T> {
         self.rt.payload_ref(self.node)

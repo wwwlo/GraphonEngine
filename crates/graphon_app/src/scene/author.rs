@@ -1750,6 +1750,7 @@ pub(crate) fn author_group(world: &World, idx: usize) -> Option<SceneGroup> {
         behavior_graph: behavior_keys_of(world, &g.behavior_graph),
         script_params: g.script_params.clone(),
         canvas: g.canvas.clone(),
+        spline: g.spline.clone(),
     })
 }
 
