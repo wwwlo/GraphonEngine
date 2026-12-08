@@ -301,10 +301,54 @@ const VEHICLE_PARAMS: &[BgParamSpec] = &[
 ];
 
 const WHEEL_PARAM_KEYS: [[&str; 10]; 4] = [
-    ["wheel_lf.local_position", "wheel_lf.radius", "wheel_lf.suspension_rest_length", "wheel_lf.max_compression", "wheel_lf.max_droop", "wheel_lf.spring_rate", "wheel_lf.damper_rate", "wheel_lf.steer", "wheel_lf.driven", "wheel_lf.brake"],
-    ["wheel_rf.local_position", "wheel_rf.radius", "wheel_rf.suspension_rest_length", "wheel_rf.max_compression", "wheel_rf.max_droop", "wheel_rf.spring_rate", "wheel_rf.damper_rate", "wheel_rf.steer", "wheel_rf.driven", "wheel_rf.brake"],
-    ["wheel_lr.local_position", "wheel_lr.radius", "wheel_lr.suspension_rest_length", "wheel_lr.max_compression", "wheel_lr.max_droop", "wheel_lr.spring_rate", "wheel_lr.damper_rate", "wheel_lr.steer", "wheel_lr.driven", "wheel_lr.brake"],
-    ["wheel_rr.local_position", "wheel_rr.radius", "wheel_rr.suspension_rest_length", "wheel_rr.max_compression", "wheel_rr.max_droop", "wheel_rr.spring_rate", "wheel_rr.damper_rate", "wheel_rr.steer", "wheel_rr.driven", "wheel_rr.brake"],
+    [
+        "wheel_lf.local_position",
+        "wheel_lf.radius",
+        "wheel_lf.suspension_rest_length",
+        "wheel_lf.max_compression",
+        "wheel_lf.max_droop",
+        "wheel_lf.spring_rate",
+        "wheel_lf.damper_rate",
+        "wheel_lf.steer",
+        "wheel_lf.driven",
+        "wheel_lf.brake",
+    ],
+    [
+        "wheel_rf.local_position",
+        "wheel_rf.radius",
+        "wheel_rf.suspension_rest_length",
+        "wheel_rf.max_compression",
+        "wheel_rf.max_droop",
+        "wheel_rf.spring_rate",
+        "wheel_rf.damper_rate",
+        "wheel_rf.steer",
+        "wheel_rf.driven",
+        "wheel_rf.brake",
+    ],
+    [
+        "wheel_lr.local_position",
+        "wheel_lr.radius",
+        "wheel_lr.suspension_rest_length",
+        "wheel_lr.max_compression",
+        "wheel_lr.max_droop",
+        "wheel_lr.spring_rate",
+        "wheel_lr.damper_rate",
+        "wheel_lr.steer",
+        "wheel_lr.driven",
+        "wheel_lr.brake",
+    ],
+    [
+        "wheel_rr.local_position",
+        "wheel_rr.radius",
+        "wheel_rr.suspension_rest_length",
+        "wheel_rr.max_compression",
+        "wheel_rr.max_droop",
+        "wheel_rr.spring_rate",
+        "wheel_rr.damper_rate",
+        "wheel_rr.steer",
+        "wheel_rr.driven",
+        "wheel_rr.brake",
+    ],
 ];
 
 fn controller_from_node(node: &BgNode) -> VehicleController {
@@ -313,8 +357,7 @@ fn controller_from_node(node: &BgNode) -> VehicleController {
         wheel.local_position =
             Vec3::from_array(node.param_vec3(keys[0], wheel.local_position.to_array()));
         wheel.radius = node.param_f32(keys[1], wheel.radius);
-        wheel.suspension_rest_length =
-            node.param_f32(keys[2], wheel.suspension_rest_length);
+        wheel.suspension_rest_length = node.param_f32(keys[2], wheel.suspension_rest_length);
         wheel.max_compression = node.param_f32(keys[3], wheel.max_compression);
         wheel.max_droop = node.param_f32(keys[4], wheel.max_droop);
         wheel.spring_rate = node.param_f32(keys[5], wheel.spring_rate);
