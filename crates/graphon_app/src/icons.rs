@@ -1132,7 +1132,12 @@ pub fn skeleton_gizmos_ui(ctx: &egui::Context, world: &World, session: &mut Edit
         if i.pointer.primary_clicked() { i.pointer.interact_pos() } else { None }
     }).filter(|pos| {
         !session.ui_rects.iter().any(|r| r.contains(*pos))
-            && !session.float_rects.values().any(|r| r.contains(*pos))
+            && !session.float_rects.values().any(|r| {
+                egui::Rect::from_min_size(
+                    egui::pos2(r[0], r[1]),
+                    egui::vec2(r[2], r[3]),
+                ).contains(*pos)
+            })
     });
     let mut closest: Option<(usize, f32)> = None;
     for (a, b) in bone_segments_world(&skin.skeleton, &models, m) {
