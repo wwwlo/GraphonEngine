@@ -6,6 +6,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use crate::{collection_extent, visible_items, UiVisibleRange};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -140,6 +141,9 @@ struct UiItemInstance {
     root_offsets: [f32; 4],
     bindings: Vec<InstanceBinding>,
     value: UiVmValue,
+    /// Unbound defaults for each subtree node. Restored on pool reuse so
+    /// transient UI component state cannot leak from a different ItemId.
+    template_elements: Vec<UiElement>,
 }
 
 /// Layout recipe consumed by a retained item presenter.
@@ -220,6 +224,9 @@ pub struct UiItemPresenter {
     last_columns: usize,
     last_width: f32,
     instances: HashMap<UiItemId, UiItemInstance>,
+    /// Invisible retained subtrees available for immediate rebinding.
+    recycled: Vec<UiItemInstance>,
+    visible_range: UiVisibleRange,
     revision: Option<u64>,
 }
 
@@ -247,6 +254,8 @@ impl UiItemPresenter {
             last_columns: 1,
             last_width: 0.0,
             instances: HashMap::new(),
+            recycled: Vec::new(),
+            visible_range: UiVisibleRange::default(),
             revision: None,
         })
     }
@@ -301,6 +310,16 @@ impl UiItemPresenter {
     pub fn owner(&self) -> u64 { self.context_owner }
     pub fn property(&self) -> &str { &self.property }
     pub fn instance_count(&self) -> usize { self.instances.len() }
+    pub fn pool_size(&self) -> usize { self.recycled.len() }
+    pub fn visible_range(&self) -> UiVisibleRange { self.visible_range }
+
+    pub fn item_offsets(&self, index: usize, columns: usize, width: f32) -> [f32; 4] {
+        self.layout.item_offsets(index, columns, width, [0.0; 4])
+    }
+
+    pub fn column_count(&self, width: f32) -> usize {
+        self.layout.column_count(width)
+    }
 
     pub fn roots(&self) -> impl Iterator<Item = (UiItemId, &str)> {
         self.instances.iter().map(|(id, instance)| (*id, instance.root.as_str()))
@@ -371,12 +390,137 @@ impl UiItemPresenter {
         if elements.iter().any(|element| runtime.doc().find(&element.name).is_some()) {
             return Err(format!("template instance '{namespace}' already exists"));
         }
+        let template_elements = elements.clone();
         runtime.doc_mut().elements.extend(elements);
         runtime.invalidate_template_structure();
         self.instances.insert(id, UiItemInstance {
             root, root_offsets: offsets, bindings, value: value.clone(),
+            template_elements,
         });
         self.refresh_item(runtime, id, value)
+    }
+
+    fn release_to_pool(&mut self, runtime: &mut UiRuntime, id: UiItemId) {
+        let Some(instance) = self.instances.remove(&id) else { return; };
+        for element in &instance.template_elements {
+            if let Some(index) = runtime.doc().find(&element.name) {
+                runtime.doc_mut().elements[index].visible = false;
+            }
+        }
+        // The indices and component storage are retained. The renderer,
+        // hit-test and scroll extents skip hidden elements.
+        runtime.invalidate_template_structure();
+        self.recycled.push(instance);
+    }
+
+    fn reuse_from_pool(
+        &mut self, runtime: &mut UiRuntime, id: UiItemId, value: &UiVmValue,
+    ) -> Result<(), String> {
+        let Some(mut instance) = self.recycled.pop() else {
+            return self.mount_item(runtime, id, value);
+        };
+        let old_prefix = instance.root.split("/@").next()
+            .ok_or("recycled item has no namespace")?;
+        let old_key = instance.root.strip_prefix(old_prefix)
+            .and_then(|path| path.strip_prefix("/@"))
+            .and_then(|path| path.split_once('/'))
+            .map(|(key, _)| key.to_string())
+            .ok_or("recycled item has no ItemId")?;
+        let source = format!("{old_prefix}/@{old_key}/");
+        let target = format!("{}/@{}/", self.host, id.0);
+        // Rebind existing element slots, rather than allocate a new subtree.
+        // Names and parent links change together; original component defaults
+        // discard stale Input/Checkbox/Button state from a former item.
+        for original in &mut instance.template_elements {
+            let index = runtime.doc().find(&original.name)
+                .ok_or_else(|| format!("recycled node '{}' missing", original.name))?;
+            let next_name = original.name.replacen(&source, &target, 1);
+            let next_parent = original.parent.as_ref()
+                .map(|parent| parent.replacen(&source, &target, 1));
+            let element = &mut runtime.doc_mut().elements[index];
+            element.name = next_name.clone();
+            element.parent = next_parent.clone();
+            element.visible = original.visible;
+            element.components.clone_from(&original.components);
+            original.name = next_name;
+            original.parent = next_parent;
+        }
+        instance.root = instance.root.replacen(&source, &target, 1);
+        for binding in &mut instance.bindings {
+            binding.path = binding.path.replacen(&source, &target, 1);
+        }
+        runtime.invalidate_template_structure();
+        self.instances.insert(id, instance);
+        self.refresh_item(runtime, id, value)
+    }
+
+    fn sync_virtual(
+        &mut self, runtime: &mut UiRuntime, collection: &UiObservableCollection,
+    ) -> Result<(), String> {
+        let host = runtime.doc().find(&self.host)
+            .ok_or("collection viewport host missing")?;
+        let rect = runtime.layout_rect(host).ok_or("collection viewport has no layout")?;
+        let columns = self.layout.column_count(rect.w);
+        let (cell, spacing, padding, overscan) = match &self.layout {
+            UiCollectionLayout::List(config) => (
+                [rect.w - config.collection.padding[0] - config.collection.padding[2],
+                    config.row_height],
+                config.spacing, config.collection.padding,
+                config.collection.overscan_rows as usize,
+            ),
+            UiCollectionLayout::Grid(config) => (
+                [config.cell_width, config.cell_height], config.spacing,
+                config.collection.padding, config.collection.overscan_rows as usize,
+            ),
+            UiCollectionLayout::Legacy { .. } => unreachable!(),
+        };
+        let extent = collection_extent(collection.len(), columns, cell, spacing, padding);
+        let scroll = runtime.set_virtual_collection_extent(&self.host, extent)
+            .ok_or("collection viewport requires ScrollView")?;
+        let visible = visible_items(
+            collection.len(), columns, cell[1], spacing, padding[1],
+            scroll[1], rect.h, overscan,
+        );
+        let layout_changed = columns != self.last_columns || rect.w != self.last_width;
+        if self.revision == Some(collection.revision())
+            && visible == self.visible_range && !layout_changed
+        {
+            return Ok(());
+        }
+        let wanted: HashSet<_> = collection.items()[visible.indices()]
+            .iter().map(|item| item.id).collect();
+        let departed: Vec<_> = self.instances.keys()
+            .filter(|id| !wanted.contains(id)).copied().collect();
+        for id in departed {
+            self.release_to_pool(runtime, id);
+        }
+        for item in &collection.items()[visible.indices()] {
+            if self.instances.contains_key(&item.id) {
+                if self.instances.get(&item.id).is_some_and(|instance| instance.value != item.value) {
+                    self.refresh_item(runtime, item.id, &item.value)?;
+                }
+            } else {
+                self.reuse_from_pool(runtime, item.id, &item.value)?;
+            }
+        }
+        let mut moved = false;
+        for index in visible.indices() {
+            let id = collection.items()[index].id;
+            let Some(instance) = self.instances.get(&id) else { continue; };
+            let Some(element_index) = runtime.doc().find(&instance.root) else { continue; };
+            let offsets = self.layout.item_offsets(index, columns, rect.w, instance.root_offsets);
+            let root = &mut runtime.doc_mut().elements[element_index];
+            if root.transform.offsets != offsets {
+                root.transform.offsets = offsets;
+                moved = true;
+            }
+        }
+        if moved { runtime.invalidate(); }
+        self.visible_range = visible;
+        self.last_columns = columns;
+        self.last_width = rect.w;
+        self.revision = Some(collection.revision());
+        Ok(())
     }
 
     fn refresh_item(
@@ -442,6 +586,9 @@ impl UiItemPresenter {
         runtime: &mut UiRuntime,
         collection: &UiObservableCollection,
     ) -> Result<(), String> {
+        if self.is_native_view() {
+            return self.sync_virtual(runtime, collection);
+        }
         let width = runtime.doc().find(&self.host)
             .and_then(|index| runtime.layout_rect(index))
             .map(|rect| rect.w)
