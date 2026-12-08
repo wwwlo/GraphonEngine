@@ -102,6 +102,8 @@ mod ui;
 mod combat_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vehicle_stage24_tests;
 
 pub(crate) use combat::ChaseState;
 pub use combat::{combat_defs, deal_damage, segment_trs, spread_dir, WeaponState};
