@@ -442,14 +442,17 @@ impl World {
                             )
                         })
                         .unwrap_or(false);
-                    if !suppressed {
+                    let root_scale = self.ragdolls.get(&animator.instance)
+                        .map(crate::world::ragdoll::root_motion_scale)
+                        .unwrap_or(1.0);
+                    if !suppressed && root_scale > 1e-4 {
                         let o = &mut self.instances[animator.instance];
                         let (s, r, t) = o.instance.transform.to_scale_rotation_translation();
                         let yaw = r.to_euler(glam::EulerRot::YXZ).0;
-                        let dyaw = animator.controller.root_yaw_delta;
+                        let dyaw = animator.controller.root_yaw_delta * root_scale;
                         let r_new = glam::Quat::from_rotation_y(dyaw) * r;
                         let delta = glam::Quat::from_rotation_y(yaw + dyaw)
-                            * animator.controller.root_delta;
+                            * (animator.controller.root_delta * root_scale);
                         let m = glam::Mat4::from_scale_rotation_translation(s, r_new, t + delta);
                         o.instance.prev_transform = o.instance.transform;
                         o.local = m;
@@ -741,6 +744,22 @@ impl World {
                 self.play_fixed_events.extend(fixed_events);
                 break;
             }
+            // Drive bones without physics authority from the latest
+            // animator pose BEFORE the fixed solver. Dynamic bones keep
+            // their physical state and remain constrained to moving parents.
+            if !self.ragdolls.is_empty() {
+                let animated: Vec<(usize, Vec<Mat4>)> = self.ragdolls
+                    .keys().copied()
+                    .filter_map(|idx| self.anim_bone_worlds(idx).map(|p| (idx, p)))
+                    .collect();
+                if let Some(phys) = self.play_physics.as_mut() {
+                    for (idx, worlds) in animated {
+                        if let Some(rd) = self.ragdolls.get(&idx) {
+                            crate::world::ragdoll::follow_animation(rd, &worlds, phys);
+                        }
+                    }
+                }
+            }
             if let Some(phys) = self.play_physics.as_mut() {
                 phys.step(FIXED);
             }
@@ -776,14 +795,17 @@ impl World {
                     .map(|o| o.instance.transform)
                     .unwrap_or(glam::Mat4::IDENTITY);
                 let rd = self.ragdolls.get_mut(&idx).expect("ключ из ключей");
-                if !rd.active {
-                    continue;
+                if rd.active {
+                    rd.blend = (rd.blend + dt / crate::world::ragdoll::BLEND_IN_SEC)
+                        .clamp(0.0, 1.0);
+                    crate::world::ragdoll::sync_from_physics(rd, phys, node_world);
+                    self.ragdoll_poses.insert(idx, rd.pose.clone());
+                } else if rd.recovering {
+                    // Hold the last physical pose and fade it out.
+                    if crate::world::ragdoll::advance_recovery(rd, dt) {
+                        self.ragdoll_poses.remove(&idx);
+                    }
                 }
-                // Blended-переход анимация→кукла: вес 0→1 за BLEND_IN_SEC
-                // (смешивание — в extract, там есть обе позы).
-                rd.blend = (rd.blend + dt / crate::world::ragdoll::BLEND_IN_SEC).clamp(0.0, 1.0);
-                crate::world::ragdoll::sync_from_physics(rd, phys, node_world);
-                self.ragdoll_poses.insert(idx, rd.pose.clone());
             }
         }
         let ids = phys.simulated_body_ids();
@@ -845,7 +867,7 @@ impl World {
         // instances/animators/nla_assets (иммутабельный заём всего self).
         // Аниматора нет (нет клипов у скина) — кукла остаётся в бинде,
         // blended-переход отыграет как раньше.
-        let match_worlds: Vec<(usize, Vec<Mat4>)> = if active && self.play_physics.is_some() {
+        let match_worlds: Vec<(usize, Vec<Mat4>)> = if self.play_physics.is_some() {
             self.ragdolls
                 .iter()
                 .filter(|(_, rd)| rd.node_id() == node_id)
@@ -871,11 +893,15 @@ impl World {
                     if let Some((_, worlds)) = match_worlds.iter().find(|(i, _)| i == idx) {
                         crate::world::ragdoll::transfer_impulse(rd, worlds, now, phys);
                     }
-                } else {
+                } else if rd.active {
+                    // Do not remove the last physical pose: the recovery
+                    // envelope must be evaluated by extract until it ends.
                     n = crate::world::ragdoll::deactivate(rd, phys);
-                    // Иначе extract продолжил бы подменять позу костей
-                    // последней физ-записью.
-                    self.ragdoll_poses.remove(idx);
+                    if rd.recovering {
+                        self.ragdoll_poses.insert(*idx, rd.pose.clone());
+                    } else {
+                        self.ragdoll_poses.remove(idx);
+                    }
                 }
             }
         }
