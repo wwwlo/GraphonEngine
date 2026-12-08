@@ -103,6 +103,36 @@ fn set_dimensions(config: &mut VehicleConfig, wheelbase: f32, front_track: f32, 
 
 fn validated_yaml(config: &VehicleConfig) -> Result<String, String> {
     config.check_wheel_geometry(wheel_positions(config)?)?;
+    let read = |key: &str| match config.parameters.get(key) {
+        Some(BgParamValue::F32(v)) if v.is_finite() => Ok(*v),
+        _ => Err(format!("Нет числового параметра {key}")),
+    };
+    let idle = read("engine.idle_rpm")?;
+    let peak = read("engine.peak_torque_rpm")?;
+    let redline = read("engine.redline_rpm")?;
+    if !(100.0 <= idle && idle + 1.0 < peak && peak + 1.0 < redline) {
+        return Err("RPM: idle < torque peak < redline, разница минимум 1 RPM".into());
+    }
+    if read("gearbox.downshift_rpm")? >= read("gearbox.upshift_rpm")? {
+        return Err("Downshift RPM должен быть ниже Upshift RPM".into());
+    }
+    if read("steering.min_angle_deg")? > read("steering.max_angle_deg")? {
+        return Err("Скоростной угол руля больше максимального угла".into());
+    }
+    for wheel in WHEELS {
+        for name in ["radius", "spring_rate", "damper_rate"] {
+            let value = read(&format!("{wheel}.{name}"))?;
+            if !value.is_finite() || (name == "radius" && value <= 0.0) || value < 0.0 {
+                return Err(format!("Неверное значение {wheel}.{name}"));
+            }
+        }
+    }
+    for key in ["tire.peak_slip_ratio", "tire.peak_slip_angle",
+        "gearbox.ratio_1", "gearbox.ratio_2", "gearbox.ratio_3",
+        "gearbox.ratio_4", "gearbox.ratio_5", "gearbox.reverse_ratio",
+        "gearbox.final_drive"] {
+        if read(key)? <= 0.0 { return Err(format!("{key} должен быть положительным")); }
+    }
     let serialized = config.to_yaml()?;
     VehicleConfig::parse(&serialized)?;
     Ok(serialized)
