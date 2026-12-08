@@ -1004,7 +1004,9 @@ impl World {
                     // currently is, before transitioning to get-up. Moving
                     // the owning transform without recomputing local physics
                     // bones would introduce a one-frame skinning jump.
-                    let root_alignment = if rd.weights.first().copied().unwrap_or(0.0) > 0.5 {
+                    let root_alignment = if rd.blend
+                        * rd.weights.first().copied().unwrap_or(0.0) > 0.5
+                    {
                         let physics_root = crate::world::ragdoll::simulated_root_position(rd, phys);
                         let animated = match_worlds.iter().find(|(i, _)| i == idx);
                         physics_root.and_then(|(root, physical)| {
