@@ -10,7 +10,8 @@ use crate::model::{
 };
 use crate::registry::{BgNodeAccess, BgNodeCategory, BgNodeDef};
 use crate::vehicle::{
-    GearSelector, VehicleController, VehicleInput, VehicleStepResult, VehicleWheelDynamics,
+    DifferentialMode, DriveLayout, GearSelector, VehicleController, VehicleInput,
+    VehicleStepResult, VehicleWheelDynamics,
 };
 use glam::Vec3;
 use std::sync::Arc;
@@ -72,6 +73,23 @@ const VEHICLE_OUT: &[BgPort] = &[
     data_out("момент двигателя, Н·м", BgType::F32),
     data_out("передаточное отношение", BgType::F32),
     data_out("руль (фильтр)", BgType::F32),
+    // Append-only wheel rotation telemetry for animation/ABS/differential diagnostics.
+    data_out("LF: angular velocity, рад/с", BgType::F32),
+    data_out("LF: rotation angle, рад", BgType::F32),
+    data_out("LF: drive torque, Н·м", BgType::F32),
+    data_out("LF: brake torque, Н·м", BgType::F32),
+    data_out("RF: angular velocity, рад/с", BgType::F32),
+    data_out("RF: rotation angle, рад", BgType::F32),
+    data_out("RF: drive torque, Н·м", BgType::F32),
+    data_out("RF: brake torque, Н·м", BgType::F32),
+    data_out("LR: angular velocity, рад/с", BgType::F32),
+    data_out("LR: rotation angle, рад", BgType::F32),
+    data_out("LR: drive torque, Н·м", BgType::F32),
+    data_out("LR: brake torque, Н·м", BgType::F32),
+    data_out("RR: angular velocity, рад/с", BgType::F32),
+    data_out("RR: rotation angle, рад", BgType::F32),
+    data_out("RR: drive torque, Н·м", BgType::F32),
+    data_out("RR: brake torque, Н·м", BgType::F32),
 ];
 
 // Each wheel has independent, editable node parameters. They default to
@@ -550,6 +568,41 @@ const VEHICLE_PARAMS: &[BgParamSpec] = &[
     )
     .with_label("reverse/drive speed guard m/s")
     .with_range(0.01, 5.00),
+    BgParamSpec::with_default(
+        "drivetrain.layout",
+        BgParamType::F32,
+        BgParamDefault::F32(2.0),
+    )
+    .with_label("drive layout (0=FWD 1=RWD 2=AWD)")
+    .with_range(0.0, 2.0),
+    BgParamSpec::with_default(
+        "drivetrain.awd_front_split",
+        BgParamType::F32,
+        BgParamDefault::F32(0.5),
+    )
+    .with_label("AWD front axle torque fraction")
+    .with_range(0.0, 1.0),
+    BgParamSpec::with_default(
+        "differential.mode",
+        BgParamType::F32,
+        BgParamDefault::F32(0.0),
+    )
+    .with_label("axle differential (0=open 1=LSD)")
+    .with_range(0.0, 1.0),
+    BgParamSpec::with_default(
+        "differential.lsd_bias",
+        BgParamType::F32,
+        BgParamDefault::F32(3.0),
+    )
+    .with_label("limited-slip torque bias ratio")
+    .with_range(1.0, 20.0),
+    BgParamSpec::with_default(
+        "differential.lsd_preload_nm",
+        BgParamType::F32,
+        BgParamDefault::F32(12.0),
+    )
+    .with_label("limited-slip preload N*m")
+    .with_range(0.0, 250.0),
 ];
 
 const WHEEL_PARAM_KEYS: [[&str; 10]; 4] = [
@@ -718,6 +771,29 @@ fn controller_from_node(node: &BgNode) -> VehicleController {
     drivetrain.direction_change_speed = setting(
         node, "gearbox.direction_change_speed", drivetrain.direction_change_speed, 0.01, 5.0
     );
+    let layout = setting(node, "drivetrain.layout", 2.0, 0.0, 2.0);
+    drivetrain.drive_layout = if layout < 0.5 {
+        DriveLayout::Fwd
+    } else if layout < 1.5 {
+        DriveLayout::Rwd
+    } else {
+        DriveLayout::Awd
+    };
+    drivetrain.awd_front_split = setting(
+        node, "drivetrain.awd_front_split", drivetrain.awd_front_split, 0.0, 1.0
+    );
+    drivetrain.differential =
+        if setting(node, "differential.mode", 0.0, 0.0, 1.0) >= 0.5 {
+            DifferentialMode::LimitedSlip
+        } else {
+            DifferentialMode::Open
+        };
+    drivetrain.lsd_torque_bias_ratio = setting(
+        node, "differential.lsd_bias", drivetrain.lsd_torque_bias_ratio, 1.0, 20.0
+    );
+    drivetrain.lsd_preload_nm = setting(
+        node, "differential.lsd_preload_nm", drivetrain.lsd_preload_nm, 0.0, 250.0
+    );
     controller
 }
 
@@ -801,6 +877,17 @@ impl BgNodeDef for VehicleControllerStep {
             .payload::<Option<VehicleStepResult>>()
             .copied()
             .flatten();
+        if (37..53).contains(&port) {
+            let wheel_index = ((port - 37) / 4) as usize;
+            let wheel = result.map(|state| state.wheels[wheel_index]);
+            return Some(BgValue::F32(match (port - 37) % 4 {
+                0 => wheel.map_or(0.0, |w| w.angular_velocity),
+                1 => wheel.map_or(0.0, |w| w.rotation_angle),
+                2 => wheel.map_or(0.0, |w| w.drive_torque),
+                3 => wheel.map_or(0.0, |w| w.brake_torque),
+                _ => return None,
+            }));
+        }
         if (32..37).contains(&port) {
             return Some(BgValue::F32(match port {
                 32 => result.map_or(0.0, |s| s.engine_rpm),
@@ -856,8 +943,8 @@ mod tests {
     #[test]
     fn vehicle_node_exposes_wheel_tire_steering_and_powertrain_parameters() {
         let def = VehicleControllerStep;
-        assert_eq!(def.params().len(), 4 * 10 + 10 + 23);
-        assert_eq!(def.outputs().len(), 4 + 4 * 5 + 4 * 2 + 5);
+        assert_eq!(def.params().len(), 4 * 10 + 10 + 23 + 5);
+        assert_eq!(def.outputs().len(), 4 + 4 * 5 + 4 * 2 + 5 + 4 * 4);
         assert_eq!(def.inputs().len(), 7);
         let node = def.default_node(9, [0.0, 0.0]);
         let config = controller_from_node(&node);
@@ -902,6 +989,8 @@ mod tests {
         assert_eq!(config.tire_model.friction, 1.15);
         assert!((config.steering.max_angle_rad.to_degrees() - 32.0).abs() < 1e-4);
         assert_eq!(config.drivetrain.peak_torque_nm, 22.0);
+        assert_eq!(config.drivetrain.drive_layout, DriveLayout::Awd);
+        assert_eq!(config.drivetrain.differential, DifferentialMode::Open);
         edited.params.insert(
             "steering.max_angle_deg".to_string(),
             BgParamValue::F32(45.0),
@@ -914,9 +1003,24 @@ mod tests {
             "engine.peak_torque_nm".to_string(),
             BgParamValue::F32(30.0),
         );
+        edited.params.insert(
+            "drivetrain.layout".to_string(),
+            BgParamValue::F32(1.0),
+        );
+        edited.params.insert(
+            "differential.mode".to_string(),
+            BgParamValue::F32(1.0),
+        );
+        edited.params.insert(
+            "differential.lsd_bias".to_string(),
+            BgParamValue::F32(4.5),
+        );
         let config = controller_from_node(&edited);
         assert!((config.steering.max_angle_rad.to_degrees() - 45.0).abs() < 1e-4);
         assert_eq!(config.drivetrain.final_drive, 4.2);
         assert_eq!(config.drivetrain.peak_torque_nm, 30.0);
+        assert_eq!(config.drivetrain.drive_layout, DriveLayout::Rwd);
+        assert_eq!(config.drivetrain.differential, DifferentialMode::LimitedSlip);
+        assert_eq!(config.drivetrain.lsd_torque_bias_ratio, 4.5);
     }
 }
