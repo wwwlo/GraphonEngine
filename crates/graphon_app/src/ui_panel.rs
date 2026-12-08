@@ -6513,6 +6513,38 @@ fn inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
     changed
 }
 
+fn collection_view_fields(ui: &mut egui::Ui, config: &mut graphon_ui::CollectionView) -> bool {
+    let mut changed = false;
+    ui.label("Данные — типизированное list-свойство ViewModel");
+    changed |= ui.text_edit_singleline(&mut config.items_source)
+        .on_hover_text("Имя list-свойства .guivm, например items").changed();
+    ui.label("Шаблон элемента — путь к .guit от assets/");
+    changed |= ui.text_edit_singleline(&mut config.item_template)
+        .on_hover_text("Один .guit используется всеми ячейками").changed();
+    ui.horizontal(|ui| {
+        ui.label("Выбор");
+        egui::ComboBox::from_id_salt(("ui_collection_mode", ui.next_auto_id()))
+            .selected_text(format!("{:?}", config.selection_mode))
+            .show_ui(ui, |ui| {
+                for (mode, label) in [
+                    (graphon_ui::CollectionSelectionMode::None, "Нет"),
+                    (graphon_ui::CollectionSelectionMode::Single, "Один элемент"),
+                    (graphon_ui::CollectionSelectionMode::Multiple, "Несколько"),
+                ] {
+                    changed |= ui.selectable_value(&mut config.selection_mode, mode, label).changed();
+                }
+            });
+    });
+    ui.small("Ключи элементов — стабильные ItemId из ObservableCollection");
+    for (axis, label) in config.padding.iter_mut().zip(["Слева", "Сверху", "Справа", "Снизу"]) {
+        ui.horizontal(|ui| {
+            ui.label(label);
+            changed |= ui.add(egui::DragValue::new(axis).range(0.0..=1000.0).speed(1.0)).changed();
+        });
+    }
+    changed
+}
+
 fn comp_title(c: &graphon_ui::Component) -> &'static str {
     match c {
         graphon_ui::Component::Canvas(_) => "Canvas",
@@ -7058,6 +7090,35 @@ fn component_editor(
                     changed |= ui_color_edit(ui, themes, c);
                 });
             }
+        }
+        graphon_ui::Component::ListView(view) => {
+            changed |= collection_view_fields(ui, &mut view.collection);
+            ui.horizontal(|ui| {
+                ui.label("Высота строки");
+                changed |= ui.add(egui::DragValue::new(&mut view.row_height)
+                    .range(1.0..=1000.0).speed(1.0)).changed();
+                ui.label("Интервал");
+                changed |= ui.add(egui::DragValue::new(&mut view.spacing)
+                    .range(0.0..=1000.0).speed(1.0)).changed();
+            });
+        }
+        graphon_ui::Component::GridView(view) => {
+            changed |= collection_view_fields(ui, &mut view.collection);
+            ui.horizontal(|ui| {
+                ui.label("Колонки (0 = авто)");
+                changed |= ui.add(egui::DragValue::new(&mut view.columns)
+                    .range(0..=128).speed(1.0)).changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Ячейка");
+                changed |= ui.add(egui::DragValue::new(&mut view.cell_width)
+                    .range(1.0..=2000.0).speed(1.0)).changed();
+                changed |= ui.add(egui::DragValue::new(&mut view.cell_height)
+                    .range(1.0..=2000.0).speed(1.0)).changed();
+                ui.label("Интервал");
+                changed |= ui.add(egui::DragValue::new(&mut view.spacing)
+                    .range(0.0..=1000.0).speed(1.0)).changed();
+            });
         }
         graphon_ui::Component::RadioButton(r) => {
             ui.horizontal(|ui| {
