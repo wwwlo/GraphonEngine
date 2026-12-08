@@ -312,6 +312,7 @@ pub(crate) fn canvas_section_ui(
                 "Заменить канвас",
             ) {
                 *canvas = Some(crate::scene::SceneCanvas {
+                    view_model: String::new(),
                     doc: drag.rel,
                     order: canvas.as_ref().map(|c| c.order).unwrap_or(0),
                     bindings: Vec::new(),
@@ -320,6 +321,7 @@ pub(crate) fn canvas_section_ui(
             }
             if picked != current {
                 *canvas = Some(crate::scene::SceneCanvas {
+                    view_model: String::new(),
                     doc: picked,
                     order: canvas.as_ref().map(|c| c.order).unwrap_or(0),
                     bindings: Vec::new(),
