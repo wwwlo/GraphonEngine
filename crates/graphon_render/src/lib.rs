@@ -665,7 +665,7 @@ mod tests {
         // Слот выровнен на 256 Б (динамические offset'ы биндинга cull).
         for slot in 0..resources::MAX_GRAPH_DRAWS {
             assert_eq!(
-                resources::cull_graph_slot_bytes(mm, slot) % 256,
+                resources::cull_graph_slot_bytes(mm, slot, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) % 256,
                 0,
                 "slot={slot}: смещение не выровнено"
             );
