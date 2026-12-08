@@ -757,6 +757,29 @@ mod tests {
     }
 
     #[test]
+    fn roll_and_scale_are_interpolated_into_frame() {
+        let mut a = point3(0.0, 0.0, 0.0);
+        a.scale = 1.0;
+        let mut b = point3(2.0, 0.0, 0.0);
+        b.roll = std::f32::consts::FRAC_PI_2;
+        b.scale = 3.0;
+        let spline = SceneSpline {
+            interpolation: SplineInterpolation::Linear,
+            points: vec![a, b],
+            ..Default::default()
+        };
+
+        let middle = sample_world_normalized(&spline, Mat4::IDENTITY, 0.5).unwrap();
+        assert!((middle.scale - 2.0).abs() < 1e-5);
+        assert!((middle.roll - std::f32::consts::FRAC_PI_4).abs() < 1e-5);
+        assert!(middle.tangent.dot(Vec3::X) > 0.999);
+
+        let end = sample_world_normalized(&spline, Mat4::IDENTITY, 1.0).unwrap();
+        assert!(end.up.dot(Vec3::Z) > 0.999, "rolled frame={end:?}");
+        assert!((end.scale - 3.0).abs() < 1e-5);
+    }
+
+    #[test]
     fn world_bounds_include_curve_bulge() {
         let mut a = point3(0.0, 0.0, 0.0);
         a.out_handle = [0.0, 4.0, 0.0];
