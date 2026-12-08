@@ -36,6 +36,10 @@ pub struct AnimEditorState {
     pub sel_key: Option<usize>,
     /// Selected skeleton joint shared with interactive viewport overlay.
     pub selected_bone: Option<usize>,
+    /// Axis of the bone-curve editor (X=0, Y=1, Z=2).
+    pub curve_axis: usize,
+    /// Whether a graph marker is being dragged by the pointer.
+    pub curve_drag_active: bool,
     /// Local TRS draft; only the explicit key action writes to the clip.
     pub pose_draft: Option<crate::skeleton_editor::PoseDraft>,
     /// Morph target weights draft for the current clip and playhead.
@@ -73,6 +77,8 @@ impl Default for AnimEditorState {
             sel_channel: None,
             sel_key: None,
             selected_bone: None,
+            curve_axis: 0,
+            curve_drag_active: false,
             pose_draft: None,
             morph_draft: None,
             track_filter: String::new(),
