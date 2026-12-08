@@ -3412,6 +3412,20 @@ impl World {
                     "path".to_string(),
                     crate::behavior_graph::BgValue::Str(path),
                 );
+                // Stable collection item identity survives Insert, Remove and Move.
+                // Keep it a string: f32 event numbers cannot represent every u64 key.
+                if let Some(context) = self.ui.borrow().as_ref()
+                    .and_then(|runtime| runtime.item_context_for_path(&ev.path))
+                {
+                    data.insert(
+                        "item_key".to_string(),
+                        crate::behavior_graph::BgValue::Str(context.item_key.0.to_string()),
+                    );
+                    data.insert(
+                        "item_collection".to_string(),
+                        crate::behavior_graph::BgValue::Str(context.collection),
+                    );
+                }
                 if let Some(v) = ev.value {
                     data.insert("value".to_string(), crate::behavior_graph::BgValue::Str(v));
                 }
