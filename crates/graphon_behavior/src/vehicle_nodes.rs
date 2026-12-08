@@ -118,6 +118,14 @@ const VEHICLE_OUT: &[BgPort] = &[
     data_out("RR: ABS pressure", BgType::F32),
     data_out("RR: TCS cut", BgType::F32),
     data_out("ESC: requested total, Н·м", BgType::F32),
+    // Append-only stage 13/14 telemetry (old ports 0..77 are stable).
+    data_out("аэродинамическое сопротивление, Н", BgType::Vec3),
+    data_out("прижимная сила, Н", BgType::Vec3),
+    data_out("аэродинамика: сила приложена", BgType::Bool),
+    data_out("LF: anti-roll, Н", BgType::F32),
+    data_out("RF: anti-roll, Н", BgType::F32),
+    data_out("LR: anti-roll, Н", BgType::F32),
+    data_out("RR: anti-roll, Н", BgType::F32),
 ];
 
 // Each wheel has independent, editable node parameters. They default to
@@ -395,10 +403,10 @@ const VEHICLE_PARAMS: &[BgParamSpec] = &[
     BgParamSpec::with_default(
         "tire.rolling_resistance",
         BgParamType::F32,
-        BgParamDefault::F32(1.5),
+        BgParamDefault::F32(0.015),
     )
-    .with_label("rolling resistance")
-    .with_range(0.0, 100.0),
+    .with_label("rolling resistance coefficient Crr")
+    .with_range(0.0, 0.2),
     BgParamSpec::with_default(
         "tire.wheel_inertia_factor",
         BgParamType::F32,
@@ -695,6 +703,51 @@ const VEHICLE_PARAMS: &[BgParamSpec] = &[
         "assist.esc_max_brake_fraction", BgParamType::F32, BgParamDefault::F32(0.65),
     )
     .with_label("ESC max wheel brake fraction").with_range(0.0, 1.0),
+    BgParamSpec::with_default(
+        "aero.air_density", BgParamType::F32, BgParamDefault::F32(1.225),
+    )
+    .with_label("air density kg/m3").with_range(0.0, 3.0),
+    BgParamSpec::with_default(
+        "aero.drag_coefficient", BgParamType::F32, BgParamDefault::F32(0.40),
+    )
+    .with_label("aerodynamic Cd").with_range(0.0, 4.0),
+    BgParamSpec::with_default(
+        "aero.frontal_area", BgParamType::F32, BgParamDefault::F32(0.75),
+    )
+    .with_label("aero frontal area m2").with_range(0.0, 25.0),
+    BgParamSpec::with_default(
+        "aero.downforce_coefficient", BgParamType::F32, BgParamDefault::F32(0.10),
+    )
+    .with_label("aero downforce Cl").with_range(0.0, 4.0),
+    BgParamSpec::with_default(
+        "aero.downforce_area", BgParamType::F32, BgParamDefault::F32(0.75),
+    )
+    .with_label("aero downforce area m2").with_range(0.0, 25.0),
+    BgParamSpec::with_default(
+        "aero.center_local", BgParamType::Vec3,
+        BgParamDefault::Vec3([0.0, 0.1, 0.0]),
+    )
+    .with_label("aero centre in local metres"),
+    BgParamSpec::with_default(
+        "chassis.center_of_mass_offset", BgParamType::Vec3,
+        BgParamDefault::Vec3([0.0, 0.0, 0.0]),
+    )
+    .with_label("physical COM offset metres"),
+    BgParamSpec::with_default(
+        "chassis.inertia_scale", BgParamType::Vec3,
+        BgParamDefault::Vec3([1.0, 1.0, 1.0]),
+    )
+    .with_label("local inertia XYZ multipliers"),
+    BgParamSpec::with_default(
+        "suspension.front_anti_roll_rate", BgParamType::F32,
+        BgParamDefault::F32(450.0),
+    )
+    .with_label("front anti-roll N/m").with_range(0.0, 10000.0),
+    BgParamSpec::with_default(
+        "suspension.rear_anti_roll_rate", BgParamType::F32,
+        BgParamDefault::F32(380.0),
+    )
+    .with_label("rear anti-roll N/m").with_range(0.0, 10000.0),
 ];
 
 const WHEEL_PARAM_KEYS: [[&str; 10]; 4] = [
@@ -771,6 +824,50 @@ fn controller_from_node(node: &BgNode) -> VehicleController {
             fallback
         }
     }
+    let suspension = &mut controller.suspension;
+    suspension.front_anti_roll_rate = setting(
+        node, "suspension.front_anti_roll_rate",
+        suspension.front_anti_roll_rate, 0.0, 10000.0,
+    );
+    suspension.rear_anti_roll_rate = setting(
+        node, "suspension.rear_anti_roll_rate",
+        suspension.rear_anti_roll_rate, 0.0, 10000.0,
+    );
+    let aero = &mut controller.aerodynamics;
+    aero.air_density = setting(
+        node, "aero.air_density", aero.air_density, 0.0, 3.0,
+    );
+    aero.drag_coefficient = setting(
+        node, "aero.drag_coefficient", aero.drag_coefficient, 0.0, 4.0,
+    );
+    aero.frontal_area = setting(
+        node, "aero.frontal_area", aero.frontal_area, 0.0, 25.0,
+    );
+    aero.downforce_coefficient = setting(
+        node, "aero.downforce_coefficient", aero.downforce_coefficient, 0.0, 4.0,
+    );
+    aero.downforce_area = setting(
+        node, "aero.downforce_area", aero.downforce_area, 0.0, 25.0,
+    );
+    let authored_center = Vec3::from_array(
+        node.param_vec3("aero.center_local", aero.center_local.to_array()),
+    );
+    if authored_center.is_finite() {
+        aero.center_local = authored_center.clamp(Vec3::splat(-20.0), Vec3::splat(20.0));
+    }
+    let mass = &mut controller.chassis_mass;
+    let authored_com = Vec3::from_array(
+        node.param_vec3("chassis.center_of_mass_offset", mass.center_of_mass_offset.to_array()),
+    );
+    if authored_com.is_finite() {
+        mass.center_of_mass_offset = authored_com.clamp(Vec3::splat(-20.0), Vec3::splat(20.0));
+    }
+    let authored_inertia = Vec3::from_array(
+        node.param_vec3("chassis.inertia_scale", mass.inertia_scale.to_array()),
+    );
+    if authored_inertia.is_finite() {
+        mass.inertia_scale = authored_inertia.clamp(Vec3::splat(0.05), Vec3::splat(20.0));
+    }
     let tire = &mut controller.tire_model;
     tire.friction = setting(node, "tire.friction", tire.friction, 0.0, 4.0);
     tire.peak_slip_ratio = setting(
@@ -781,7 +878,7 @@ fn controller_from_node(node: &BgNode) -> VehicleController {
     );
     tire.sliding_grip = setting(node, "tire.sliding_grip", tire.sliding_grip, 0.0, 1.0);
     tire.rolling_resistance = setting(
-        node, "tire.rolling_resistance", tire.rolling_resistance, 0.0, 100.0
+        node, "tire.rolling_resistance", tire.rolling_resistance, 0.0, 0.2
     );
     tire.wheel_inertia_factor = setting(
         node, "tire.wheel_inertia_factor", tire.wheel_inertia_factor, 0.05, 10.0
@@ -1019,6 +1116,17 @@ impl BgNodeDef for VehicleControllerStep {
             .payload::<Option<VehicleStepResult>>()
             .copied()
             .flatten();
+        if (78..85).contains(&port) {
+            return Some(match port {
+                78 => BgValue::Vec3(result.map_or(Vec3::ZERO, |s| s.aerodynamic_drag).to_array()),
+                79 => BgValue::Vec3(result.map_or(Vec3::ZERO, |s| s.aerodynamic_downforce).to_array()),
+                80 => BgValue::Bool(result.is_some_and(|s| s.aerodynamic_applied)),
+                81..=84 => BgValue::F32(result.map_or(
+                    0.0, |s| s.wheels[(port - 81) as usize].anti_roll_force,
+                )),
+                _ => return None,
+            });
+        }
         if port == 77 {
             return Some(BgValue::F32(result.map_or(0.0, |s| s.esc_brake_total)));
         }
@@ -1101,8 +1209,8 @@ mod tests {
     #[test]
     fn vehicle_node_exposes_wheel_tire_steering_and_powertrain_parameters() {
         let def = VehicleControllerStep;
-        assert_eq!(def.params().len(), 4 * 10 + 10 + 23 + 5 + 16);
-        assert_eq!(def.outputs().len(), 4 + 4 * 5 + 4 * 2 + 5 + 4 * 4 + 4 * 6 + 1);
+        assert_eq!(def.params().len(), 4 * 10 + 10 + 23 + 5 + 16 + 10);
+        assert_eq!(def.outputs().len(), 4 + 4 * 5 + 4 * 2 + 5 + 4 * 4 + 4 * 6 + 1 + 7);
         assert_eq!(def.inputs().len(), 8);
         let node = def.default_node(9, [0.0, 0.0]);
         let config = controller_from_node(&node);
@@ -1147,6 +1255,10 @@ mod tests {
         assert_eq!(config.tire_model.friction, 1.15);
         assert!((config.steering.max_angle_rad.to_degrees() - 32.0).abs() < 1e-4);
         assert_eq!(config.drivetrain.peak_torque_nm, 22.0);
+        assert!((config.tire_model.rolling_resistance - 0.015).abs() < 1e-6);
+        assert_eq!(config.chassis_mass.inertia_scale, Vec3::ONE);
+        assert_eq!(config.chassis_mass.center_of_mass_offset, Vec3::ZERO);
+        assert_eq!(config.suspension.front_anti_roll_rate, 450.0);
         assert_eq!(config.drivetrain.drive_layout, DriveLayout::Awd);
         assert_eq!(config.drivetrain.differential, DifferentialMode::Open);
         edited.params.insert(
@@ -1209,5 +1321,26 @@ mod tests {
         assert_eq!(config.brakes.front_bias, 0.75);
         assert_eq!(config.brakes.handbrake_axle, HandbrakeAxle::Front);
         assert!(config.assist.abs_enabled && config.assist.tcs_enabled && config.assist.esc_enabled);
+        edited.params.insert(
+            "chassis.center_of_mass_offset".to_string(),
+            BgParamValue::Vec3([0.0, -0.3, 0.15]),
+        );
+        edited.params.insert(
+            "chassis.inertia_scale".to_string(),
+            BgParamValue::Vec3([1.5, 0.7, 1.2]),
+        );
+        edited.params.insert(
+            "aero.drag_coefficient".to_string(),
+            BgParamValue::F32(0.32),
+        );
+        edited.params.insert(
+            "suspension.front_anti_roll_rate".to_string(),
+            BgParamValue::F32(850.0),
+        );
+        let config = controller_from_node(&edited);
+        assert_eq!(config.chassis_mass.center_of_mass_offset, Vec3::new(0.0, -0.3, 0.15));
+        assert_eq!(config.chassis_mass.inertia_scale, Vec3::new(1.5, 0.7, 1.2));
+        assert_eq!(config.aerodynamics.drag_coefficient, 0.32);
+        assert_eq!(config.suspension.front_anti_roll_rate, 850.0);
     }
 }
