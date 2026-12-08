@@ -3061,21 +3061,21 @@ impl crate::behavior_graph::BgHost for World {
     ) -> [Option<graphon_behavior::BgPhysicsRayHit>; graphon_behavior::BG_PHYSICS_BATCH_RAYS] {
         let valid: [bool; graphon_behavior::BG_PHYSICS_BATCH_RAYS] =
             std::array::from_fn(|i| {
-            let query = queries[i];
-            query.origin.is_finite()
-                && query.dir.is_finite()
-                && query.max_dist.is_finite()
-                && query.max_dist > 0.0
-                && query.dir.length_squared() > 1e-16
-        });
+                let query = queries[i];
+                query.origin.is_finite()
+                    && query.dir.is_finite()
+                    && query.max_dist.is_finite()
+                    && query.max_dist > 0.0
+                    && query.dir.length_squared() > 1e-16
+            });
         let directions: [glam::Vec3; graphon_behavior::BG_PHYSICS_BATCH_RAYS] =
             std::array::from_fn(|i| {
-            if valid[i] {
-                queries[i].dir.normalize_or_zero()
-            } else {
-                glam::Vec3::ZERO
-            }
-        });
+                if valid[i] {
+                    queries[i].dir.normalize_or_zero()
+                } else {
+                    glam::Vec3::ZERO
+                }
+            });
         let raw = {
             let Some(physics) = self.play_physics.as_mut() else {
                 return [None; graphon_behavior::BG_PHYSICS_BATCH_RAYS];
