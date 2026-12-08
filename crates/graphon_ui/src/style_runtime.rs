@@ -570,4 +570,83 @@ elements:
     }
 
 
+
+    #[test]
+    fn explicit_element_theme_wins_over_global_switch() {
+        let doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: follows_global
+    components:
+      - style: { variants: { button: primary } }
+      - button: { text: Follows }
+  - name: pinned
+    components:
+      - style: { theme: dark, variants: { button: primary } }
+      - button: { text: Pinned }
+"#).unwrap();
+        let (mut session, mut live, issues) = UiStyleSession::compile(
+            doc, &mut |_| UiStyleSheet::from_yaml(SHEET), "",
+        );
+        assert!(issues.is_empty(), "{issues:?}");
+        let Component::Button(pinned) = &live.elements[1].components[1]
+            else { panic!("button") };
+        assert_eq!(pinned.normal, [0.9, 0.2, 0.1, 1.0]);
+        let report = session.set_theme(&mut live, "dark").unwrap();
+        assert_eq!(report.evaluated_elements, 1);
+        assert_eq!(report.changed_elements, 1);
+        let Component::Button(pinned) = &live.elements[1].components[1]
+            else { panic!("button") };
+        assert_eq!(pinned.normal, [0.9, 0.2, 0.1, 1.0]);
+        let report = session.set_theme(&mut live, "").unwrap();
+        assert_eq!(report.evaluated_elements, 1);
+        assert_eq!(session.theme(), "");
+        let Component::Button(pinned) = &live.elements[1].components[1]
+            else { panic!("button") };
+        assert_eq!(pinned.normal, [0.9, 0.2, 0.1, 1.0]);
+    }
+
+    #[test]
+    fn typography_change_invalidates_layout_but_color_change_does_not() {
+        let sheet = r#"
+version: 1
+tokens:
+  color: { type: color, value: [0.1, 0.2, 0.3, 1.0] }
+  size: { type: dimension, value: 16.0 }
+variants:
+  button:
+    primary:
+      button.normal: { token: color }
+      button.size: { token: size }
+"#;
+        let doc: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: action
+    components:
+      - style: { variants: { button: primary } }
+      - button: { text: Launch }
+"#).unwrap();
+        let (mut session, mut live, issues) = UiStyleSession::compile(
+            doc, &mut |_| UiStyleSheet::from_yaml(sheet), "",
+        );
+        assert!(issues.is_empty(), "{issues:?}");
+        let mut color_only = UiStyleSheet::from_yaml(sheet).unwrap();
+        color_only.tokens.get_mut("color").unwrap().value =
+            Some(UiValue::Color([0.3, 0.4, 0.5, 1.0]));
+        let first = session.reload_sheet(
+            &mut live, "ui_styles/default.gstyle", color_only.clone(),
+        ).unwrap();
+        assert!(!first.layout_changed);
+        assert_eq!(first.changed_elements, 1);
+        color_only.tokens.get_mut("size").unwrap().value = Some(UiValue::F32(24.0));
+        let next = session.reload_sheet(
+            &mut live, "ui_styles/default.gstyle", color_only,
+        ).unwrap();
+        assert!(next.layout_changed);
+        let Component::Button(b) = &live.elements[0].components[1] else { panic!() };
+        assert_eq!(b.size, 24.0);
+    }
+
+
 }
