@@ -318,9 +318,12 @@ impl TireModel {
 /// This is stored in BgRuntime.local rather than in a global World subsystem.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct VehicleWheelDynamics {
+    /// Source Rigidbody for this node's spin history. Changing target resets it.
+    pub entity: u64,
     pub angular_speeds: [f32; WHEEL_COUNT],
     pub slip_ratios: [f32; WHEEL_COUNT],
     pub initialized: [bool; WHEEL_COUNT],
+    pub last_radii: [f32; WHEEL_COUNT],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -525,6 +528,12 @@ impl VehicleController {
         }
         let input = input.sanitized();
         let state = VehicleState::from_body(host.physics_body_state(entity)?)?;
+        if dynamics.entity != entity {
+            *dynamics = VehicleWheelDynamics {
+                entity,
+                ..VehicleWheelDynamics::default()
+            };
+        }
         let mut wheels = [WheelState::default(); WHEEL_COUNT];
         let mut ray_queries = [BgPhysicsRayQuery::default(); WHEEL_COUNT];
 
@@ -652,6 +661,7 @@ impl VehicleController {
                 dynamics.initialized[index] = false;
                 dynamics.angular_speeds[index] = 0.0;
                 dynamics.slip_ratios[index] = 0.0;
+                dynamics.last_radii[index] = 0.0;
                 continue;
             }
             let radius = config.radius;
@@ -667,7 +677,14 @@ impl VehicleController {
                 dynamics.angular_speeds[index] = surface_speed / radius;
                 dynamics.slip_ratios[index] = 0.0;
                 dynamics.initialized[index] = true;
+            } else if dynamics.last_radii[index] > 0.0
+                && dynamics.last_radii[index] != radius
+            {
+                // Editing wheel radius must preserve peripheral rolling
+                // speed, not create a spurious slip spike.
+                dynamics.angular_speeds[index] *= dynamics.last_radii[index] / radius;
             }
+            dynamics.last_radii[index] = radius;
             let inertia = self.tire_model.inertia(corner_mass, radius);
             let drive_torque = if config.driven {
                 drive_per_wheel * radius * self.assist.drive_scale(dynamics.slip_ratios[index])
