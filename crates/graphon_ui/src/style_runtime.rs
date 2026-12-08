@@ -68,6 +68,9 @@ impl UiStyleSession {
 
     pub fn theme(&self) -> &str { &self.theme }
 
+    /// Avoid retaining two extra documents for legacy UI without styles.
+    pub fn has_styles(&self) -> bool { !self.by_sheet.is_empty() }
+
     pub fn uses_sheet(&self, path: &str) -> bool {
         normalize_ui_style_path(path).ok()
             .is_some_and(|key| self.by_sheet.contains_key(&key))
