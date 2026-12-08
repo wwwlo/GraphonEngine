@@ -9,6 +9,37 @@ use graphon_render::mesh::MeshId;
 use graphon_render::pose_mod::{AuthoredIkChain, JointAngleLimit};
 use glam::{EulerRot, Quat, Vec3};
 
+/// Complete per-actor rig state for one atomic undo/redo step.
+#[derive(Clone, Debug)]
+pub struct RigSnapshot {
+    pub limits: Vec<JointAngleLimit>,
+    pub ik: Vec<AuthoredIkChain>,
+}
+
+impl RigSnapshot {
+    pub fn from_world(world: &World, entity_id: u64) -> Option<Self> {
+        let index = world.instances.iter().position(|o| o.id == entity_id)?;
+        let controller = &world.animators.iter()
+            .find(|a| a.instance == index)?.controller;
+        Some(Self {
+            limits: controller.rig_limits.clone(),
+            ik: controller.rig_ik.clone(),
+        })
+    }
+
+    pub fn restore(&self, world: &mut World, entity_id: u64) -> Result<(), String> {
+        let index = world.instances.iter().position(|o| o.id == entity_id)
+            .ok_or("сущность ограничений не найдена")?;
+        let controller = &mut world.animators.iter_mut()
+            .find(|a| a.instance == index)
+            .ok_or("аниматор ограничений не найден")?.controller;
+        controller.rig_limits = self.limits.clone();
+        controller.rig_ik = self.ik.clone();
+        world.touch();
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PoseDraft {
     pub entity_id: u64,
