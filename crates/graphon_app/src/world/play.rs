@@ -1063,6 +1063,7 @@ impl World {
             phys.add_body(id, &params, transform);
         }
         self.instances.push(obj);
+        self.note_instance_inserted(self.instances.len() - 1);
         self.materialize_surface_materials();
         self.recompute_hierarchy();
         self.touch();
@@ -4288,7 +4289,7 @@ impl World {
         self.bg_air_carrier_velocity.remove(&id);
         // Аниматоры индексные: без компенсации слоты едут на чужие
         // сущности/за границу списка (паника в update следующего кадра).
-        self.note_instance_removed(idx);
+        self.note_instance_removed(idx, id);
         for c in &mut self.instances {
             if c.parent == Some(id) {
                 c.parent = None;
