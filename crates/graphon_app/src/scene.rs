@@ -352,6 +352,39 @@ pub(crate) mod tests {
         );
     }
 
+    /// Rig-only animation data round-trips through .ges without requiring
+    /// active playback layers, and old scenes still omit the optional fields.
+    #[test]
+    fn skeleton_rig_limits_and_ik_scene_round_trip() {
+        let mut scene = scene_with_camera();
+        scene.objects[0].animation = Some(crate::scene::GesAnim {
+            layers: Vec::new(),
+            limits: vec![crate::scene::GesBoneLimit {
+                bone: "left_arm".into(),
+                min_deg: [-45.0, -20.0, -10.0],
+                max_deg: [75.0, 40.0, 20.0],
+                enabled: true,
+            }],
+            ik_chains: vec![crate::scene::GesIkChain {
+                root: "shoulder".into(),
+                middle: "elbow".into(),
+                tip: "wrist".into(),
+                target: [0.2, 1.0, 0.3],
+                pole: Some([0.0, 1.0, 1.0]),
+                weight: 0.8,
+                enabled: true,
+            }],
+        });
+        let yaml = scene.to_ges_string(None).unwrap();
+        assert!(yaml.contains("ik_chains:"));
+        assert!(yaml.contains("limits:"));
+        let loaded = SceneData::from_ges_str(&yaml, &AssetRegistry::empty()).unwrap();
+        assert_eq!(loaded.objects[0].animation, scene.objects[0].animation);
+        let old = scene_with_camera().to_ges_string(None).unwrap();
+        assert!(!old.contains("ik_chains:"));
+        assert!(!old.contains("limits:"));
+    }
+
     /// Расселение травы (Э1): поле с точками пишется под `grass:`,
     /// round-trip бит-в-бит; нормаль +Y не пишется (skip-дефолт); без
     /// поля — ключа нет, старые .ges совместимы.
