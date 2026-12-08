@@ -29,5 +29,25 @@ jobs:
         run: cargo test --locked -p graphon_app --lib retarget_clips_to_instance
       - name: Editor layout guard
         run: cargo test --locked -p graphon_app --lib anim_panel_visible_headless
+      - name: Skeleton constraints and authored IK
+        run: |
+          cargo test --locked -p graphon_render --lib authored_joint_limit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_render --lib authored_ik_reaches
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Skeleton authoring and serialization
+        run: |
+          cargo test --locked -p graphon_app --lib skeleton_rig_limits_and_ik_scene_round_trip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib skeleton_author_keys_local_trs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib authored_morph_keys_replace_at_same_time
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib skeleton_rig_undo_redo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib pose_preview_changes_extracted_local_pose
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p graphon_app --lib chain_for_tip_requires_two_direct_ancestors
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Debug build
         run: cargo build --locked
