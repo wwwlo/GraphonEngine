@@ -773,6 +773,10 @@ pub struct FrameResources {
     /// Вместимость shadow_cull_buffer в слотах меш×секция; растёт без потери
     /// per-section материалов и alpha-срезов.
     pub(crate) shadow_cull_slot_capacity: u64,
+    /// Allocated aligned caster-list words per shadow volume.
+    pub(crate) shadow_cull_list_capacity: u64,
+    /// Dynamic storage binding window (maximum possible casters of any slot).
+    pub(crate) shadow_cull_binding_words: u64,
     /// Уровень дро per (объём, слот) теневых аргументов: каскад CSM — 0..3
     /// (0 = тесселированный слот тесс-меша), грани точечных — 255 =
     /// принудительно базовый LOD0. Пишет encode, читает shadow.rs.
@@ -819,6 +823,10 @@ pub struct FrameResources {
     pub(crate) frame_cull_counts: Vec<u32>,
     /// Теневая таблица слотов кадра: префикс section_base по мешам + итог.
     pub(crate) frame_shadow_slots: Vec<u32>,
+    /// Prefix table of per-slot aligned caster lists for the current frame.
+    pub(crate) frame_shadow_list_prefix: Vec<u32>,
+    /// Precomputed (mesh, sections) that actually cast shadows this frame.
+    pub(crate) frame_shadow_draw_pairs: Vec<(u32, Vec<u32>)>,
     pub(crate) frame_shadow_total: u64,
     /// Шейдер-графы (SG2): скомпилированные surface-варианты + хэши графов,
     /// из которых они собраны (правка графа — перекомпиляция).
