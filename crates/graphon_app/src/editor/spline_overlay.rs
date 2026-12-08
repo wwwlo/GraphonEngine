@@ -294,6 +294,7 @@ pub(crate) fn spline_interact_ui(
                         let hit = ro + rd * t;
                         let idx = drag.idx;
                         let handle = drag.handle;
+                        let mut changed = false;
                         if let Some(group) = world.groups.get_mut(idx) {
                             let local_from_world = group.transform.inverse();
                             let local_hit = local_from_world.transform_point3(hit);
@@ -314,9 +315,12 @@ pub(crate) fn spline_interact_ui(
                                                     .to_array();
                                         }
                                     }
-                                    world.touch();
+                                    changed = true;
                                 }
                             }
+                        }
+                        if changed {
+                            world.touch();
                         }
                     }
                 }
