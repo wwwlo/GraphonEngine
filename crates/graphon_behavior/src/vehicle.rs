@@ -521,7 +521,10 @@ impl Drivetrain {
                     dynamics.shift_remaining = self.shift_duration.max(0.0);
                 }
                 TransmissionGear::Forward1
-                    if matches!(dynamics.gear, TransmissionGear::Neutral | TransmissionGear::Reverse) =>
+                    if matches!(
+                        dynamics.gear,
+                        TransmissionGear::Neutral | TransmissionGear::Reverse
+                    ) =>
                 {
                     dynamics.gear = TransmissionGear::Forward1;
                     dynamics.shift_remaining = self.shift_duration.max(0.0);
@@ -2051,6 +2054,35 @@ mod tests {
         let high = engine.step(&configs, &mut fifth, input, 8.0, 1.0 / 120.0);
         assert!(low.wheel_torque > high.wheel_torque);
         assert!(high.wheel_torque > 0.0);
+    }
+
+    #[test]
+    fn initial_behavior_target_preserves_explicit_gear_selector() {
+        let controller = VehicleController::default();
+        let mut host = MockHost::new();
+        let mut dynamics = VehicleWheelDynamics {
+            entity: 0,
+            selector: GearSelector::Neutral,
+            ..Default::default()
+        };
+        let result = controller
+            .fixed_pre_step_with_dynamics(
+                &mut host,
+                1,
+                VehicleInput {
+                    throttle: 1.0,
+                    brake: 0.0,
+                    steer: 0.0,
+                },
+                1.0 / 60.0,
+                &mut dynamics,
+            )
+            .unwrap();
+        assert_eq!(dynamics.selector, GearSelector::Neutral);
+        assert_eq!(result.gear, TransmissionGear::Neutral);
+        assert_eq!(result.gear_ratio, 0.0);
+        assert_eq!(result.wheels[0].drive_torque, 0.0);
+        assert_eq!(dynamics.entity, 1);
     }
 
     #[test]
