@@ -22,6 +22,7 @@ pub(super) struct CollectionAuthoringState {
     saved_path: Option<String>,
     drag_name: Option<String>,
     drag_baseline: Option<UiItemTemplate>,
+    sample_dirty: bool,
 }
 
 impl Default for CollectionAuthoringState {
@@ -33,6 +34,7 @@ impl Default for CollectionAuthoringState {
             sample_yaml: EXAMPLE_ITEMS.into(),
             error: None, notice: None, saved_path: None,
             drag_name: None, drag_baseline: None,
+            sample_dirty: false,
         }
     }
 }
@@ -148,11 +150,14 @@ impl CollectionAuthoringState {
 
     pub fn dirty(&self) -> bool {
         self.template.as_ref().is_some_and(|template|
-            serde_yaml_ng::to_string(template).ok().as_deref() != Some(&self.baseline)
+            serde_yaml_ng::to_string(template).ok().as_deref() != Some(self.baseline.as_str())
         )
     }
 
     pub fn take_saved(&mut self) -> Option<String> { self.saved_path.take() }
+    pub fn take_sample_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.sample_dirty)
+    }
 
     fn save(&mut self) -> Result<(), String> {
         let path = asset_path(&self.path)?;
@@ -693,8 +698,11 @@ pub(super) fn show(ctx: &egui::Context, state: &mut CollectionAuthoringState) {
                         ui.separator();
                         ui.heading("Тестовые данные");
                         ui.label("YAML-список объектов; предпросмотр на канвасе использует эти значения.");
-                        ui.add(egui::TextEdit::multiline(&mut state.sample_yaml)
-                            .desired_rows(5).desired_width(f32::INFINITY));
+                        if ui.add(egui::TextEdit::multiline(&mut state.sample_yaml)
+                            .desired_rows(5).desired_width(f32::INFINITY)).changed()
+                        {
+                            state.sample_dirty = true;
+                        }
                         match sample_items(&state.sample_yaml) {
                             Ok(items) => { ui.weak(format!("Записей для предпросмотра: {}", items.len())); }
                             Err(error) => { ui.colored_label(ui.visuals().error_fg_color, error); }
@@ -704,6 +712,83 @@ pub(super) fn show(ctx: &egui::Context, state: &mut CollectionAuthoringState) {
             ui.weak("Перетаскивайте прямоугольники на мини-канвасе. Сохранение .guit отдельно от .gui.");
         });
     state.open = open;
+}
+
+/// Populate the genuine retained UI Preview with typed, transient
+/// collection data. The authored .gui and its Undo snapshot are unchanged.
+pub(super) fn install_sample_collections(
+    runtime: &mut graphon_ui::UiRuntime,
+    theme: &str,
+    sample: &str,
+) {
+    let views: Vec<_> = runtime.doc().elements.iter().filter_map(|element| {
+        graphon_ui::UiCollectionLayout::from_element(element)
+            .map(|(_, layout)| (element.name.clone(), layout))
+    }).collect();
+    if views.is_empty() { return; }
+    let items = match sample_items(sample) {
+        Ok(items) => items,
+        Err(error) => {
+            log::warn!("UI demo collections: {error}");
+            return;
+        }
+    };
+    let mut schemas = std::collections::BTreeMap::<u64, graphon_ui::UiViewModelSchema>::new();
+    let mut library = graphon_ui::UiItemTemplateLibrary::default();
+    let mut visited = std::collections::HashSet::new();
+    for (host, layout) in &views {
+        let (source, template) = match layout {
+            graphon_ui::UiCollectionLayout::List(config) =>
+                (&config.collection.items_source, &config.collection.item_template),
+            graphon_ui::UiCollectionLayout::Grid(config) =>
+                (&config.collection.items_source, &config.collection.item_template),
+            _ => continue,
+        };
+        if source.trim().is_empty() || template.trim().is_empty() { continue; }
+        let owner = host.strip_prefix('#')
+            .and_then(|host| host.split_once('/'))
+            .and_then(|(owner, _)| owner.parse::<u64>().ok())
+            .unwrap_or(0);
+        let schema = schemas.entry(owner)
+            .or_insert_with(|| graphon_ui::UiViewModelSchema::empty("UI Preview"));
+        schema.properties.entry(source.clone()).or_insert_with(|| graphon_ui::UiVmProperty {
+            ty: graphon_ui::UiVmType::List,
+            default: Some(graphon_ui::UiVmValue::List(items.clone())),
+        });
+        if let Err(error) = crate::world::ui::load_item_template_asset(
+            template, &mut library, &mut visited, theme,
+        ) {
+            log::warn!("UI demo template {template}: {error}");
+        }
+    }
+    for (owner, schema) in schemas {
+        if let Err(error) = runtime.view_models_mut().register(owner, schema) {
+            log::warn!("UI preview ViewModel: {error}");
+        }
+    }
+    crate::world::ui::preload_item_template_fonts(runtime, &library);
+    let library = std::sync::Arc::new(library);
+    for (host, layout) in views {
+        let owner = host.strip_prefix('#')
+            .and_then(|host| host.split_once('/'))
+            .and_then(|(owner, _)| owner.parse::<u64>().ok())
+            .unwrap_or(0);
+        match graphon_ui::UiItemPresenter::from_collection_view(
+            owner, host.clone(), layout, std::sync::Arc::clone(&library),
+        ) {
+            Ok(presenter) => {
+                if let Err(error) = runtime.install_item_presenter(presenter) {
+                    log::warn!("UI preview collection {host}: {error}");
+                }
+            }
+            Err(error) => log::warn!("UI preview collection {host}: {error}"),
+        }
+    }
+    for error in runtime.sync_item_templates().0 {
+        log::warn!("UI preview item template: {error}");
+    }
+    crate::world::ui::load_doc_images(runtime);
+    runtime.take_template_resources_dirty();
 }
 
 #[cfg(test)]
