@@ -410,7 +410,7 @@ impl World {
         }
     }
 
-    pub(super) fn apply_object_start_animation(
+    pub(crate) fn apply_object_start_animation(
         &mut self,
         idx: usize,
         obj: &crate::scene::SceneObject,
