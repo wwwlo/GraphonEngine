@@ -2864,6 +2864,31 @@ mod tests {
     }
 
     #[test]
+    fn abs_does_not_override_handbrake_or_neutral_parking_lock() {
+        let mut controller = VehicleController::default();
+        controller.assist.abs_enabled = true;
+        controller.drivetrain.engine_braking_nm = 0.0;
+        controller.brakes.handbrake_force = 1600.0;
+        let mut host = MockHost::new();
+        host.body.linear_velocity = Vec3::NEG_Z * 6.0;
+        let dt = 1.0 / 60.0;
+        let mut dynamics = VehicleWheelDynamics {
+            selector: GearSelector::Neutral,
+            ..VehicleWheelDynamics::default()
+        };
+        let input = VehicleInput::default();
+        let held = controller.fixed_pre_step_with_controls(
+            &mut host, 1, input, 1.0, dt, &mut dynamics,
+        ).unwrap();
+        assert_eq!(held.gear, TransmissionGear::Neutral);
+        assert!(held.wheels[2].handbrake_torque > 0.0);
+        assert_eq!(held.wheels[2].service_brake_torque, 0.0);
+        assert_eq!(held.wheels[2].abs_pressure, 1.0);
+        assert_eq!(held.wheels[2].brake_torque, held.wheels[2].handbrake_torque);
+        assert_eq!(held.wheels[0].handbrake_torque, 0.0);
+    }
+
+    #[test]
     fn handbrake_turn_reduces_rear_cornering_grip_without_direct_yaw_torque() {
         let mut controller = VehicleController::default();
         controller.drivetrain.engine_braking_nm = 0.0;
