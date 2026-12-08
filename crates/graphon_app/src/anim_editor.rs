@@ -36,6 +36,8 @@ pub struct AnimEditorState {
     pub sel_key: Option<usize>,
     /// Selected skeleton joint shared with interactive viewport overlay.
     pub selected_bone: Option<usize>,
+    /// Length of the new multi-joint IK chain terminating at the selected bone.
+    pub multi_chain_length: usize,
     /// Axis of the bone-curve editor (X=0, Y=1, Z=2).
     pub curve_axis: usize,
     /// Whether a graph marker is being dragged by the pointer.
@@ -79,6 +81,7 @@ impl Default for AnimEditorState {
             sel_channel: None,
             sel_key: None,
             selected_bone: None,
+            multi_chain_length: 4,
             curve_axis: 0,
             curve_drag_active: false,
             curve_drag_range: None,
