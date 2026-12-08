@@ -222,12 +222,13 @@ impl Suspension {
         }
         let delta = (wheels[left].compression - wheels[right].compression)
             * stiffness.max(0.0);
-        // Equal/opposite forces retain total axle support and transfer load
-        // from the more compressed side to the less compressed side.
+        // More-compressed spring gains upward reaction (anti-roll resists
+        // leaning into that side); the opposite loses the same amount.
+        // Never allow either corner to pull the road surface.
         let correction = delta.clamp(
-            -wheels[right].normal_load, wheels[left].normal_load,
+            -wheels[left].normal_load, wheels[right].normal_load,
         );
-        [-correction, correction]
+        [correction, -correction]
     }
 
     fn sample_length(self, config: WheelConfig, hit_distance: f32) -> (f32, f32) {
