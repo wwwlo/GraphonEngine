@@ -8,7 +8,7 @@ use crate::item_template::{UiCollectionLayout, UiItemDataContext, UiItemPresente
 use crate::layout::{layout, LayoutResult, UiRect};
 use crate::model::*;
 use crate::text::CosmicFonts;
-use crate::view_model::{UiViewModelRegistry, UiVmValue};
+use crate::view_model::UiViewModelRegistry;
 use crate::{UiCollectionChange, UiItemId};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
