@@ -27,6 +27,49 @@ fn compose_template_spot(
 }
 
 impl World {
+    /// Применить настройки скелетного объекта из содержимого префаба.
+    /// Используется для editor-spawn, gameplay-spawn и восстановления
+    /// после построения аниматоров при загрузке сцены.
+    pub(crate) fn apply_prefab_animation(&mut self, instance_id: u64, content: &SceneData) {
+        for object in &content.objects {
+            let derived = crate::scene::derived_id(instance_id, object.id);
+            let Some(index) = self.instances.iter().position(|o| o.id == derived) else {
+                continue;
+            };
+            self.ensure_animator(index);
+            self.apply_object_start_animation(index, object);
+            if let Some(reference) = &object.animation_nla {
+                if let Err(error) = self.play_nla(index, &reference.path) {
+                    log::warn!("prefab NLA: {error}");
+                }
+            }
+            if let Some(reference) = &object.animation_machine {
+                if let Err(error) = self.set_machine(index, &reference.path) {
+                    log::warn!("prefab machine: {error}");
+                }
+            }
+            if let Some(reference) = &object.skeleton {
+                if let Err(error) = self.assign_skeleton(index, &reference.path) {
+                    log::warn!("prefab skeleton: {error}");
+                }
+            }
+        }
+    }
+
+    /// During scene loading the initial animator array is rebuilt after
+    /// prefab instantiation. Reapply patched prefab authoring to avoid
+    /// dropping its layers / machine / NLA / skeleton binding.
+    pub(crate) fn restore_prefab_animations(&mut self) {
+        let plans: Vec<_> = self.prefab_instances.iter().map(|instance| {
+            let mut content = instance.template.clone();
+            content.apply_patches(&instance.patches, &self.assets);
+            (instance.instance_id, content)
+        }).collect();
+        for (instance_id, content) in plans {
+            self.apply_prefab_animation(instance_id, &content);
+        }
+    }
+
     /// Спавн инстанса по ссылке из файла сцены: резолв пути через реестр,
     /// загрузка .gesp, спавн шаблона с патчами. instance_id = 0 — свежий
     /// id (спавн из редактора); из файла сцены приходит id ноды — так id
@@ -138,29 +181,7 @@ impl World {
             }
             self.ensure_animator(index);
         }
-        // Стартовые клипы/NLA/машина/скелет по стабильным id шаблона.
-        for object in &template.objects {
-            let id = crate::scene::derived_id(instance_id, object.id);
-            let Some(index) = self.instances.iter().position(|o| o.id == id) else {
-                continue;
-            };
-            self.apply_object_start_animation(index, object);
-            if let Some(reference) = &object.animation_nla {
-                if let Err(error) = self.play_nla(index, &reference.path) {
-                    log::warn!("prefab NLA: {error}");
-                }
-            }
-            if let Some(reference) = &object.animation_machine {
-                if let Err(error) = self.set_machine(index, &reference.path) {
-                    log::warn!("prefab machine: {error}");
-                }
-            }
-            if let Some(reference) = &object.skeleton {
-                if let Err(error) = self.assign_skeleton(index, &reference.path) {
-                    log::warn!("prefab skeleton: {error}");
-                }
-            }
-        }
+        self.apply_prefab_animation(instance_id, template);
         for id in ids {
             let assignment = self
                 .instances
@@ -545,6 +566,7 @@ impl World {
         // Материализация поверхностей (41b): у объектов шаблонов старых
         // .gesp слотов SurfaceMat нет — добираются из материала объекта.
         self.materialize_surface_materials();
+        self.apply_prefab_animation(instance_id, &content);
         self.touch();
         log::info!(
             "инстанс «{name}» (id {instance_id}): {} объектов, {} огней, {} декалей, {} эмиттеров, {} частиц",
