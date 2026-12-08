@@ -318,6 +318,41 @@ impl World {
                 }
             }
         }
+        // Parallelize only independent, read-only pose evaluation. NLA, ragdoll,
+        // scene queries and skin-palette assembly stay on the main thread.
+        // Existing GRAPHON_EXTRACT_THREADS is an opt-in; small crowds stay serial.
+        let mut parallel_poses: Vec<Option<Vec<graphon_render::anim::LocalTransform>>> = Vec::new();
+        if extract_threads > 1 && self.animators.len() >= 24 {
+            let jobs: Vec<_> = self.animators.iter().enumerate().map(|(ai, a)| {
+                if animator_by_instance.get(a.instance).copied() != Some(ai) {
+                    return None;
+                }
+                let object = self.instances.get(a.instance)?;
+                let skin = self.meshes.skin_of(object.instance.mesh)?;
+                let skel = super::anim::pick_skeleton(
+                    a.skeleton_asset
+                        .and_then(|u| self.skeleton_assets.get(&u))
+                        .map(|s| &**s),
+                    &skin.skeleton,
+                );
+                let lod = animation_lod_for(self.playing, position, object, a);
+                Some((&a.controller, skin.clips.as_slice(), skin.blend_spaces.as_slice(), skel, lod, object.id))
+            }).collect();
+            parallel_poses.resize_with(jobs.len(), || None);
+            let workers = extract_threads.min(jobs.len().div_ceil(16));
+            let chunk_size = jobs.len().div_ceil(workers);
+            std::thread::scope(|scope| {
+                for (job_chunk, out_chunk) in jobs.chunks(chunk_size).zip(parallel_poses.chunks_mut(chunk_size)) {
+                    scope.spawn(move || {
+                        for (job, output) in job_chunk.iter().zip(out_chunk.iter_mut()) {
+                            if let Some((controller, clips, spaces, skeleton, lod, entity_id)) = job {
+                                *output = Some(controller.local_pose_lod(clips, spaces, skeleton, *lod, *entity_id));
+                            }
+                        }
+                    });
+                }
+            });
+        }
         let mut rest_pose = Vec::new();
         for (i, o) in self.instances.iter().enumerate() {
             let Some(skin) = self.meshes.skin_of(o.instance.mesh) else {
@@ -338,9 +373,11 @@ impl World {
                     );
                     // Поза слоёв (как у evaluate, но с остановкой на locals):
                     // NLA-композиция правит кости до сборки палитры.
-                    let mut merged = a
-                        .controller
-                        .local_pose(&skin.clips, &skin.blend_spaces, skel);
+                    let mut merged = parallel_poses.get_mut(ai).and_then(Option::take)
+                        .unwrap_or_else(|| a.controller.local_pose_lod(
+                            &skin.clips, &skin.blend_spaces, skel,
+                            animation_lod_for(self.playing, position, o, a), o.id,
+                        ));
                     if let Some(pb) = &a.nla {
                         if let Some(asset) = self.nla_assets.get(&pb.asset) {
                             // Резолвер рантайм-целей ИК-стрипов (мир/сущность/
@@ -1762,6 +1799,38 @@ fn scatter_camera_visibility(set: &ScatterModelSet, view_proj: Mat4) -> Vec<u8> 
         }
     }
     visibility
+}
+
+/// Select pose sampling frequency without changing time/event/physics ticks.
+/// Authoring, NLA and procedural rig constraints require full-rate poses.
+fn animation_lod_for(
+    playing: bool,
+    camera: Vec3,
+    object: &WorldObject,
+    animator: &Animator,
+) -> graphon_render::anim::AnimationLod {
+    use graphon_render::anim::AnimationLod;
+    let controller = &animator.controller;
+    if !playing
+        || animator.nla.is_some()
+        || controller.pose_preview.is_some()
+        || !controller.modifiers.is_empty()
+        || !controller.rig_ik.is_empty()
+        || !controller.rig_multi_ik.is_empty()
+        || !controller.foot_placement.is_empty()
+        || !controller.rig_limits.is_empty()
+    {
+        return AnimationLod::Full;
+    }
+    let delta = object.instance.transform.w_axis.truncate() - camera;
+    let distance_sq = delta.length_squared();
+    if distance_sq < 20.0 * 20.0 {
+        AnimationLod::Full
+    } else if distance_sq < 50.0 * 50.0 {
+        AnimationLod::Half
+    } else {
+        AnimationLod::Quarter
+    }
 }
 
 /// Число scoped workers для чистых чанков extract. По умолчанию прежний
