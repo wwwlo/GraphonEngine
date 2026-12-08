@@ -37,6 +37,9 @@ pub struct VehicleTelemetry {
     pub speed_mps: f32,
     pub forward_speed_mps: f32,
     pub rpm: f32,
+    /// Tire curve peak parameters, so diagnosis uses this vehicle's compound.
+    pub peak_longitudinal_slip: f32,
+    pub peak_lateral_slip_rad: f32,
     pub gear: i32,
     pub throttle: f32,
     pub brake: f32,
