@@ -1510,7 +1510,10 @@ mod tests {
             Ok(UiValue::Str("4100".into()))
         );
         assert_eq!(
-            runtime.virtualization_stats("inventory").unwrap().total_items,
+            runtime
+                .virtualization_stats("inventory")
+                .unwrap()
+                .total_items,
             3
         );
     }
