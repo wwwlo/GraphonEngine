@@ -6020,6 +6020,7 @@ fn multi_inspector_ui(ui: &mut egui::Ui, panel: &mut PanelState) -> bool {
             changed = true;
         }
     }
+    changed |= style_editor::multi_inspector(ui, rt, &names, &mut panel.style_editor);
     if changed {
         rt.invalidate();
     }
