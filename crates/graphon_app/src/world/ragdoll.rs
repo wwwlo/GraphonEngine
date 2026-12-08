@@ -115,7 +115,7 @@ pub(crate) struct Ragdoll {
     /// костей компонуется поверх новой позы родителя).
     bone_bind_local: Vec<Mat4>,
     /// Родитель кости (−1 у корня) — топологический порядок скелета.
-    parents: Vec<i32>,
+    pub(crate) parents: Vec<i32>,
     /// Актуальная локальная поза костей (пишется в палитру из extract).
     pub pose: Vec<LocalTransform>,
     /// Кукла переведена в dynamic (иначе тела kinematic ждут в бинде).

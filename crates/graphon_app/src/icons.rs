@@ -1509,7 +1509,7 @@ mod tests {
             },
             |ctx| {
                 seen_ppp = ctx.pixels_per_point();
-                skeleton_gizmos_ui(ctx, &world, &session);
+                skeleton_gizmos_ui(ctx, &world, &mut session);
             },
         );
         full.textures_delta.clear();
