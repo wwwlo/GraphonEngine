@@ -1001,6 +1001,8 @@ mod tests {
             UiItemId(2),
         );
         assert!(runtime.item_context_for_path("inventory/@1/toggle").is_none());
+        assert!(runtime.doc().find("inventory/@1/toggle").is_none(),
+            "a recycled widget must not be reachable by its previous ItemId path");
     }
 
     #[test]
