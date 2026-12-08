@@ -366,10 +366,24 @@ impl Default for VehicleController {
             // LF, RF, LR, RR. Metre offsets mirror the test chassis wheel
             // centres, after removing parent mesh scale.
             wheels: [
-                WheelConfig { local_position: Vec3::new(-0.90, 0.15, -1.15), steer: true, ..WheelConfig::default() },
-                WheelConfig { local_position: Vec3::new(0.90, 0.15, -1.15), steer: true, ..WheelConfig::default() },
-                WheelConfig { local_position: Vec3::new(-0.90, 0.15, 1.15), ..WheelConfig::default() },
-                WheelConfig { local_position: Vec3::new(0.90, 0.15, 1.15), ..WheelConfig::default() },
+                WheelConfig {
+                    local_position: Vec3::new(-0.90, 0.15, -1.15),
+                    steer: true,
+                    ..WheelConfig::default()
+                },
+                WheelConfig {
+                    local_position: Vec3::new(0.90, 0.15, -1.15),
+                    steer: true,
+                    ..WheelConfig::default()
+                },
+                WheelConfig {
+                    local_position: Vec3::new(-0.90, 0.15, 1.15),
+                    ..WheelConfig::default()
+                },
+                WheelConfig {
+                    local_position: Vec3::new(0.90, 0.15, 1.15),
+                    ..WheelConfig::default()
+                },
             ],
             collision_mask: u16::MAX,
             suspension: Suspension::default(),
@@ -449,6 +463,16 @@ impl VehicleController {
             let Some(hit) = hit else {
                 continue;
             };
+            if !self.wheels[index].valid()
+                || !hit.dist.is_finite()
+                || hit.dist < 0.0
+                || hit.dist > ray_queries[index].max_dist
+                || !hit.point.is_finite()
+                || !hit.normal.is_finite()
+                || hit.normal.length_squared() <= f32::EPSILON
+            {
+                continue;
+            }
             let wheel = &mut wheels[index];
             let (length, compression) = self.suspension.sample_length(self.wheels[index], hit.dist);
             wheel.contact = Some(hit);
@@ -813,13 +837,15 @@ mod tests {
         assert_eq!(host.contact_forces.len(), 4);
         assert_eq!(host.forbidden_centre_writes, 0);
         assert_eq!(host.batch_calls, 1, "four wheels must use one batch request");
-        assert_eq!(host.single_rays, 0, "vehicle solver must not issue four single rays");
+        assert_eq!(
+            host.single_rays, 0,
+            "vehicle solver must not issue four single rays"
+        );
         for (force, point) in &host.contact_forces {
             assert!(force.is_finite() && force.length_squared() > 0.0);
             assert!(point.y.abs() < 1e-4, "force is not at ground contact: {point:?}");
         }
     }
-
 
     #[test]
     fn four_wheels_have_independent_contacts_and_travel_limits() {
@@ -845,7 +871,10 @@ mod tests {
         assert!(!result.wheels[2].grounded);
         assert!(!result.wheels[3].grounded);
         assert!(result.wheels[2].contact.is_none());
-        assert!(result.wheels[3].contact.is_some(), "ray contact at droop with zero load");
+        assert!(
+            result.wheels[3].contact.is_some(),
+            "ray contact at droop with zero load"
+        );
         assert_eq!(result.wheels[3].normal_load, 0.0);
         assert_eq!(result.wheels[3].applied_force, Vec3::ZERO);
         assert!(
@@ -857,8 +886,7 @@ mod tests {
             "compression must saturate at its wheel-specific bump stop"
         );
         assert!(
-            (result.wheels[1].contact.unwrap().normal - host.surface_normals[1]).length()
-                < 1e-5
+            (result.wheels[1].contact.unwrap().normal - host.surface_normals[1]).length() < 1e-5
         );
         for (i, config) in controller.wheels.iter().enumerate() {
             assert_eq!(host.last_queries[i].exclude, 1, "chassis self-filter");
@@ -918,7 +946,10 @@ mod tests {
         // Non-braked wheel has only rolling resistance, not brake force.
         let braked = braking.wheels[0].applied_force.dot(Vec3::Z);
         let non_braked = braking.wheels[1].applied_force.dot(Vec3::Z);
-        assert!(braked > non_braked * 5.0, "braking must honor wheel flags");
+        assert!(
+            braked > non_braked * 5.0,
+            "braking must honor wheel flags"
+        );
     }
 
     #[test]
@@ -935,8 +966,14 @@ mod tests {
         assert!(damper_compress > 0.0);
         assert!(damper_extend < 0.0);
         assert!(force_compress > force_extend);
-        assert_eq!(suspension.normal_load(wheel, corner_mass, 0.0, -5.0).2, 0.0);
-        assert_eq!(suspension.normal_load(wheel, corner_mass, 0.05, 15.0).2, 0.0);
+        assert_eq!(
+            suspension.normal_load(wheel, corner_mass, 0.0, -5.0).2,
+            0.0
+        );
+        assert_eq!(
+            suspension.normal_load(wheel, corner_mass, 0.05, 15.0).2,
+            0.0
+        );
         let extreme = suspension.normal_load(wheel, corner_mass, 0.40, -10000.0);
         let upper = corner_mass * 9.81 * suspension.max_load_factor;
         assert!((extreme.2 - upper).abs() < 1e-4);
@@ -985,12 +1022,31 @@ mod tests {
             }
         }
 
-        assert!(saw_airborne && saw_landing, "vehicle must fall and contact ground");
-        assert!(velocity.abs() < 0.07, "suspension still oscillates: {velocity}");
-        let min = final_heights.iter().copied().fold(f32::INFINITY, f32::min);
-        let max = final_heights.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        assert!(max - min < 0.04, "undamped residual bounce: {}", max - min);
-        assert!(height > 0.9 && height < 1.3, "invalid resting height: {height}");
+        assert!(
+            saw_airborne && saw_landing,
+            "vehicle must fall and contact ground"
+        );
+        assert!(
+            velocity.abs() < 0.07,
+            "suspension still oscillates: {velocity}"
+        );
+        let min = final_heights
+            .iter()
+            .copied()
+            .fold(f32::INFINITY, f32::min);
+        let max = final_heights
+            .iter()
+            .copied()
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max - min < 0.04,
+            "undamped residual bounce: {}",
+            max - min
+        );
+        assert!(
+            height > 0.9 && height < 1.3,
+            "invalid resting height: {height}"
+        );
         assert_eq!(host.forbidden_centre_writes, 0);
         assert_eq!(host.single_rays, 0);
         assert_eq!(host.batch_calls, 1200);
