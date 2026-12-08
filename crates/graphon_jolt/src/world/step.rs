@@ -2229,6 +2229,61 @@ impl PhysicsSystem {
         self.cast_ray_filtered(origin, dir, max_toi, QueryFilter::new(mask, exclude, false))
     }
 
+    /// Fused batch raycast для четырёх лучей. Broad phase обходится
+    /// один раз через `BroadTree::ray_traverse4`; на leaf narrow-phase
+    /// запускается только для лучей, чья 4-битная маска пересекла AABB.
+    /// Порядок лучей во входе и результате сохраняется.
+    pub fn cast_ray_batch4(
+        &self,
+        origins: [Vec3; 4],
+        dirs: [Vec3; 4],
+        max_toi: [f32; 4],
+        filters: [QueryFilter; 4],
+    ) -> [Option<(BodyId, f32, Vec3)>; 4] {
+        let valid = std::array::from_fn(|i| {
+            max_toi[i] >= 0.0
+                && max_toi[i].is_finite()
+                && origins[i].is_finite()
+                && dirs[i].is_finite()
+                && dirs[i].length_squared() >= 1e-16
+        });
+        let dirs_n = std::array::from_fn(|i| {
+            if valid[i] {
+                dirs[i].normalize_or_zero()
+            } else {
+                Vec3::ZERO
+            }
+        });
+        let broad_limits = std::array::from_fn(|i| if valid[i] { max_toi[i] } else { 0.0 });
+        let mut limits = broad_limits;
+        let mut best: [Option<(BodyId, f32, Vec3)>; 4] = [None; 4];
+
+        self.tree
+            .ray_traverse4(origins, dirs_n, broad_limits, |index, mask| {
+                let id = BodyId(index);
+                let body = &self.bodies[index as usize];
+                let inv = body.rotation.inverse();
+                for ray in 0..4 {
+                    let bit = 1_u8 << ray;
+                    if mask & bit == 0 || !valid[ray] || !filters[ray].accepts(id, body) {
+                        continue;
+                    }
+                    let local_origin = inv * (origins[ray] - body.position);
+                    let local_dir = inv * dirs_n[ray];
+                    if let Some((t, normal_local)) =
+                        ray_cast_shape(&body.shape, local_origin, local_dir, limits[ray])
+                    {
+                        if t <= limits[ray] {
+                            best[ray] = Some((id, t, body.rotation * normal_local));
+                            limits[ray] = t;
+                        }
+                    }
+                }
+                true
+            });
+        best
+    }
+
     /// Обобщённый raycast с фильтром motion type, сенсоров, слоёв и
     /// исключённого тела; старый API по умолчанию игнорирует сенсоры.
     pub fn cast_ray_filtered(
