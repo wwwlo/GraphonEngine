@@ -451,7 +451,16 @@ pub fn apply_ui_visual_state(element: &mut crate::model::UiElement, state: &str)
         .position(|c| matches!(c, Component::Style(_))) else { return };
     let (left, rest) = element.components.split_at_mut(i);
     let Some((Component::Style(style), right)) = rest.split_first_mut() else { return };
-    let Some(properties) = style.resolved_states.get(state) else { return };
+    let Some(properties) = style.resolved_states.get(state) else {
+        if state == "disabled" {
+            // Unstyled/legacy components still communicate disabled status.
+            // A sheet's explicit disabled palette always takes precedence.
+            for component in left.iter_mut().chain(right.iter_mut()) {
+                dim_disabled_component(component);
+            }
+        }
+        return;
+    };
     for (path, value) in properties {
         let UiValue::Color(color) = value else { continue };
         let Some((kind, source_field)) = path.split_once('.') else { continue };
@@ -472,6 +481,55 @@ pub fn apply_ui_visual_state(element: &mut crate::model::UiElement, state: &str)
         for component in left.iter_mut().chain(right.iter_mut()) {
             apply_state_color(component, kind, field, *color);
         }
+    }
+}
+
+
+fn dim_disabled_component(component: &mut Component) {
+    fn dim(color: &mut [f32; 4]) {
+        color[0] *= 0.62;
+        color[1] *= 0.62;
+        color[2] *= 0.62;
+        color[3] *= 0.68;
+    }
+    match component {
+        Component::Button(b) => {
+            dim(&mut b.normal);
+            dim(&mut b.hover);
+            dim(&mut b.pressed);
+            dim(&mut b.text_color);
+        }
+        Component::CheckBox(b) => {
+            dim(&mut b.normal); dim(&mut b.hover);
+            dim(&mut b.check); dim(&mut b.text_color);
+        }
+        Component::RadioButton(b) => {
+            dim(&mut b.normal); dim(&mut b.hover);
+            dim(&mut b.check); dim(&mut b.text_color);
+        }
+        Component::Slider(b) => {
+            dim(&mut b.back); dim(&mut b.fill); dim(&mut b.handle);
+        }
+        Component::ScrollBar(b) => {
+            dim(&mut b.track); dim(&mut b.handle);
+        }
+        Component::Tabs(b) => {
+            dim(&mut b.normal); dim(&mut b.hover);
+            dim(&mut b.active_color); dim(&mut b.text_color);
+        }
+        Component::TextInput(b) => {
+            dim(&mut b.normal); dim(&mut b.hover);
+            dim(&mut b.active); dim(&mut b.text_color);
+            dim(&mut b.placeholder_color);
+        }
+        Component::Dropdown(b) => {
+            dim(&mut b.normal); dim(&mut b.hover);
+            dim(&mut b.active); dim(&mut b.text_color);
+        }
+        Component::ScrollView(b) => {
+            dim(&mut b.bar_track); dim(&mut b.bar_handle);
+        }
+        _ => {}
     }
 }
 
