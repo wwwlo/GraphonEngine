@@ -1,0 +1,16 @@
+version: 1
+elements:
+  - name: inventory
+    transform:
+      anchor_min: [0, 0]
+      anchor_max: [0, 0]
+      offsets: [40, 40, 340, 420]
+    components:
+      - panel: {}
+      - list_view:
+          items_source: items
+          item_template: ui/templates/inventory_slot.guit
+          row_height: 38
+          spacing: 2
+          padding: [6, 6, 6, 6]
+          selection_mode: single
