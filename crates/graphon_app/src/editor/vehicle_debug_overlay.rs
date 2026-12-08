@@ -107,9 +107,7 @@ fn play_gizmos(painter: &egui::Painter, report: &VehicleTelemetry,
         let fallback=if normal==Vec3::ZERO {Vec3::Y} else {normal};
         // Raycast direction is the *chassis* suspension axis; contact normal
         // is the terrain direction and may differ on a bank or curb.
-        let ray_dir=if wheel.grounded {
-            (wheel.contact_point-anchor).normalize_or_zero()
-        } else {Vec3::NEG_Y};
+        let ray_dir=wheel.ray_direction.normalize_or_zero();
         line(painter,vp,w,h,ppp,anchor,anchor+ray_dir*wheel.ray_length,
              Color32::from_rgb(80,190,230),1.2);
         point(painter,vp,w,h,ppp,anchor,Color32::LIGHT_BLUE,3.0,LF[i]);
