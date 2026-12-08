@@ -214,6 +214,63 @@ fn hovered_handle(
     best.map(|(_, handle, screen)| (gi, handle, screen))
 }
 
+fn point_segment_distance(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+    let ab = b - a;
+    let len2 = ab.length_sq();
+    if len2 <= 1e-8 {
+        return p.distance(a);
+    }
+    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+    p.distance(a + ab * t)
+}
+
+fn hovered_curve(
+    ctx: &egui::Context,
+    world: &World,
+    session: &EditorSession,
+    view: &View,
+) -> Option<(usize, egui::Pos2)> {
+    if !matches!(session.tool, crate::editor::Tool::Select) {
+        return None;
+    }
+    let pointer = ctx.input(|i| i.pointer.latest_pos())?;
+    let pointer_px = egui::pos2(pointer.x * view.ppp, pointer.y * view.ppp);
+    let threshold = 7.0 * view.ppp;
+    let mut best: Option<(f32, usize, egui::Pos2)> = None;
+
+    for (gi, group) in world.groups.iter().enumerate() {
+        if session.locked.contains(&group.id) || !world.visible_in_editor(group.id) {
+            continue;
+        }
+        let Some(spline) = group.spline.as_ref() else {
+            continue;
+        };
+        let segments = crate::spline::segment_count(spline);
+        if segments == 0 {
+            continue;
+        }
+        let count = (segments
+            .saturating_mul(spline.samples_per_segment.clamp(4, 256) as usize))
+            .clamp(8, 1024);
+        let mut previous: Option<egui::Pos2> = None;
+        for step in 0..=count {
+            let u = step as f32 / count as f32;
+            let current = crate::spline::sample_world_normalized(spline, group.transform, u)
+                .and_then(|sample| to_screen(view.vp, view.w, view.h, sample.position));
+            if let (Some(a), Some(b)) = (previous, current) {
+                let d = point_segment_distance(pointer_px, a, b);
+                if d <= threshold && best.is_none_or(|(old, _, _)| d < old) {
+                    // Visual trap follows the pointer rather than a sampled
+                    // vertex, so selection feels continuous along the path.
+                    best = Some((d, gi, pointer_px));
+                }
+            }
+            previous = current;
+        }
+    }
+    best.map(|(_, gi, p)| (gi, p))
+}
+
 /// Late point interaction. Drag plane faces the camera and is frozen at the
 /// start of a gesture, so arbitrary rotated spline groups remain editable.
 pub(crate) fn spline_interact_ui(
@@ -228,9 +285,32 @@ pub(crate) fn spline_interact_ui(
     let Some(view) = view(ctx, world) else {
         return;
     };
-    let Some((gi, handle, projected)) = hovered_handle(ctx, world, session, &view) else {
+
+    // Selected control points/Bezier handles win over the curve itself.
+    let hit = hovered_handle(ctx, world, session, &view);
+    if hit.is_none() {
+        let Some((gi, projected)) = hovered_curve(ctx, world, session, &view) else {
+            return;
+        };
+        let center = projected / view.ppp;
+        let trap = egui::Rect::from_center_size(center, egui::vec2(24.0, 24.0));
+        egui::Area::new(egui::Id::new("editor_spline_curve_pick"))
+            .order(egui::Order::Middle)
+            .fixed_pos(trap.min)
+            .show(ctx, |ui| {
+                let (_, response) =
+                    ui.allocate_exact_size(trap.size(), egui::Sense::click());
+                if response.clicked() {
+                    session.select_entity_slot(world, EntitySlot::Group(gi));
+                    session.extra_selected.clear();
+                }
+                if response.hovered() {
+                    response.on_hover_text("Spline: выбрать");
+                }
+            });
         return;
-    };
+    }
+    let (gi, handle, projected) = hit.expect("проверено выше");
 
     let center = ctx
         .input(|i| i.pointer.latest_pos())
@@ -362,6 +442,14 @@ pub(crate) fn spline_interact_ui(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn point_segment_hit_distance_is_stable() {
+        let a = egui::pos2(0.0, 0.0);
+        let b = egui::pos2(10.0, 0.0);
+        assert!((point_segment_distance(egui::pos2(5.0, 3.0), a, b) - 3.0).abs() < 1e-6);
+        assert!((point_segment_distance(egui::pos2(-2.0, 0.0), a, b) - 2.0).abs() < 1e-6);
+    }
 
     #[test]
     fn spline_overlay_emits_curve_for_selected_group() {
