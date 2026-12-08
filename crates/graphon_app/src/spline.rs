@@ -122,6 +122,35 @@ impl ArcLengthTable {
         self.total
     }
 
+    /// Cached normalized sample for editor/debug consumers that need many
+    /// frames from the same spline in one pass. The table must have been
+    /// built for this spline/world pair.
+    pub(crate) fn sample_normalized(
+        &self,
+        spline: &SceneSpline,
+        world: Mat4,
+        normalized: f32,
+    ) -> Option<SplineSample> {
+        if !matrix_is_finite(world) {
+            return None;
+        }
+        let segments = segment_count(spline);
+        if segments == 0 {
+            return singleton_sample(spline, world);
+        }
+        if self.entries.is_empty() {
+            return None;
+        }
+        let u = finite_or_zero(normalized).clamp(0.0, 1.0);
+        Some(sample_world_u(
+            spline,
+            world,
+            u,
+            self.distance_at_u(u),
+            self,
+        ))
+    }
+
     fn u_at_distance(&self, distance: f32, closed: bool) -> f32 {
         if self.entries.len() < 2 || self.total <= 1e-6 {
             return 0.0;
@@ -284,15 +313,8 @@ pub fn sample_world_normalized(
     if segments == 0 {
         return singleton_sample(spline, world);
     }
-    let u = finite_or_zero(normalized).clamp(0.0, 1.0);
     let table = ArcLengthTable::build(spline, world);
-    Some(sample_world_u(
-        spline,
-        world,
-        u,
-        table.distance_at_u(u),
-        &table,
-    ))
+    table.sample_normalized(spline, world, normalized)
 }
 
 /// Сэмпл по пройденному расстоянию. Closed spline циклический, open —
