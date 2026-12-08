@@ -965,8 +965,8 @@ impl FrameResources {
                     &material_sampler,
                     &shadow_time_buffer,
                     &blue_noise_view,
-                    cascade,
-                )
+                    SHADOW_LIST_CAP,
+                    cascade,)
             });
         // Мип-цепочка зеркала (Э5): группы даунсэмпла (l → l+1), лейаут
         // bgl_blit общий с экранными цепочками; пересборка в
