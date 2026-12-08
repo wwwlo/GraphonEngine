@@ -391,6 +391,35 @@ elements:
     }
 
     #[test]
+    fn multiple_elements_share_one_sheet_load() {
+        let authored: UiDocument = serde_yaml_ng::from_str(DOCUMENT).unwrap();
+        let mut doc = authored.clone();
+        let mut another = authored.elements[0].clone();
+        another.name = "second".into();
+        doc.elements.push(another);
+        let mut loads = 0;
+        let issues = resolve_ui_styles(&mut doc, &mut |_| {
+            loads += 1;
+            UiStyleSheet::from_yaml(SHEET)
+        });
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(loads, 1, "same asset should be loaded once per rebuild");
+        assert_eq!(doc.elements[0].components[1], doc.elements[1].components[1]);
+    }
+
+    #[test]
+    fn invalid_style_value_keeps_existing_component_field() {
+        let mut doc: UiDocument = serde_yaml_ng::from_str(DOCUMENT).unwrap();
+        let Component::Style(binding) = &mut doc.elements[0].components[0] else { panic!("style") };
+        binding.overrides.insert("button.corner_radius".into(),
+            UiStyleExpression::Literal(UiValue::Color([0.3; 4])));
+        let issues = resolve_ui_styles(&mut doc, &mut |_| UiStyleSheet::from_yaml(SHEET));
+        assert!(issues.iter().any(|issue| issue.message.contains("type")));
+        let Component::Button(button) = &doc.elements[0].components[1] else { panic!("button") };
+        assert_eq!(button.corner_radius, 12.0, "invalid local override must not erase class style");
+    }
+
+    #[test]
     fn invalid_component_properties_are_rejected() {
         let mut doc: UiDocument = serde_yaml_ng::from_str(DOCUMENT).unwrap();
         let Component::Style(binding) = &mut doc.elements[0].components[0] else { panic!("style") };
