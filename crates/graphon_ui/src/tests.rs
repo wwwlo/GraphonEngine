@@ -4446,3 +4446,41 @@ elements:
     assert!(!rt.hit_test(150.0, 110.0));
 }
 
+
+
+#[test]
+fn switching_semantic_variant_preserves_element_identity_geometry_and_clicks() {
+    let sheet = UiStyleSheet::from_yaml(
+        include_str!("../../../assets/ui_styles/default.gstyle"),
+    ).unwrap();
+    let authored: UiDocument = serde_yaml_ng::from_str(r#"
+version: 1
+elements:
+  - name: action
+    transform: { offsets: [100, 100, 260, 145] }
+    components:
+      - style: { variants: { button: primary }, size_variants: { button: small } }
+      - button: { text: "Confirm" }
+"#).unwrap();
+    for variant in ["primary", "secondary", "danger"] {
+        let mut source = authored.clone();
+        let Component::Style(style) = &mut source.elements[0].components[0] else { panic!("style") };
+        style.variants.insert("button".into(), variant.into());
+        let mut resolved = source.clone();
+        let issues = resolve_ui_styles(&mut resolved, &mut |_| Ok(sheet.clone()));
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(resolved.elements[0].name, authored.elements[0].name);
+        assert_eq!(resolved.elements[0].transform, authored.elements[0].transform);
+        let Component::Button(button) = &resolved.elements[0].components[1] else { panic!("button") };
+        assert_eq!(button.text, "Confirm");
+        assert_eq!(button.size, 12.0, "size variant must survive semantic variant change");
+        let mut runtime = runtime_with_font(resolved);
+        runtime.on_mouse_move(150.0, 120.0);
+        runtime.on_mouse_button(0, true, 150.0, 120.0);
+        runtime.on_mouse_button(0, false, 150.0, 120.0);
+        assert!(runtime.take_events().iter().any(|e|
+            e.kind == UiEventKind::Click && e.path == "action"
+            && e.value.as_deref() == Some("Confirm")));
+    }
+}
+
