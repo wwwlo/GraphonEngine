@@ -324,6 +324,8 @@ pub struct VehicleWheelDynamics {
     pub slip_ratios: [f32; WHEEL_COUNT],
     pub initialized: [bool; WHEEL_COUNT],
     pub last_radii: [f32; WHEEL_COUNT],
+    /// Filtered steering command, shared across wheel toe geometry.
+    pub steer_input: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -381,24 +383,82 @@ impl Brakes {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Steering {
+    /// Maximum steering angle at standstill, radians.
     pub max_angle_rad: f32,
-    pub speed_reduction: f32,
+    /// Asymptotic steering angle at high vehicle speed.
+    pub min_angle_rad: f32,
+    /// Characteristic speed (m/s) at which the wheel angle starts declining.
+    pub speed_reference: f32,
+    /// Change rate of normalized steering input, units per second.
+    pub input_rate: f32,
+    /// Return-to-center rate while steering input is released, units per second.
+    pub return_rate: f32,
 }
 
 impl Default for Steering {
     fn default() -> Self {
         Self {
             max_angle_rad: 32.0_f32.to_radians(),
-            speed_reduction: 0.035,
+            min_angle_rad: 8.0_f32.to_radians(),
+            speed_reference: 12.0,
+            input_rate: 7.0,
+            return_rate: 4.0,
         }
     }
 }
 
 impl Steering {
-    fn front_angle(self, steer: f32, speed: f32) -> f32 {
-        // Positive input is "right". With +Y as up and -Z as forward, a
-        // negative yaw rotates the wheel forward vector toward +X.
-        -steer * self.max_angle_rad / (1.0 + speed.abs() * self.speed_reduction.max(0.0))
+    fn filtered_input(self, current: f32, target: f32, dt: f32) -> f32 {
+        let target = finite_or_zero(target).clamp(-1.0, 1.0);
+        let rate = if target.abs() <= 0.001 {
+            self.return_rate
+        } else {
+            self.input_rate
+        };
+        let maximum_step = rate.max(0.0) * dt;
+        (current + (target - current).clamp(-maximum_step, maximum_step)).clamp(-1.0, 1.0)
+    }
+
+    fn max_angle(self, forward_speed: f32) -> f32 {
+        let low_speed = self.max_angle_rad.clamp(0.0, 1.4);
+        let high_speed = self.min_angle_rad.clamp(0.0, low_speed);
+        let normalized_speed = forward_speed.abs() / self.speed_reference.max(0.1);
+        high_speed + (low_speed - high_speed) / (1.0 + normalized_speed * normalized_speed)
+    }
+
+    /// Positive input steers right. Graphon uses -Z as forward, so right
+    /// steering is negative yaw about world/local +Y.
+    fn central_angle(self, input: f32, forward_speed: f32) -> f32 {
+        -input * self.max_angle(forward_speed)
+    }
+
+    /// Ackermann for a front-steered axle; geometrical inner/outer angle
+    /// computed from front and rear wheel mounts, not visual mesh scale.
+    /// No steering input = exact zero, avoiding tan/cot singularities.
+    fn wheel_angle(
+        self,
+        central_angle: f32,
+        local_position: Vec3,
+        front_axle_z: f32,
+        rear_axle_z: f32,
+        left_x: f32,
+        right_x: f32,
+    ) -> f32 {
+        if central_angle.abs() <= f32::EPSILON || local_position.z >= 0.0 {
+            return central_angle;
+        }
+        let wheelbase = (rear_axle_z - front_axle_z).abs().max(0.1);
+        let half_track = (right_x - left_x).abs() * 0.5;
+        let radius = wheelbase / central_angle.abs().tan().max(1e-5);
+        let is_right_turn = central_angle < 0.0;
+        let is_right_wheel = local_position.x > (left_x + right_x) * 0.5;
+        let inner = is_right_turn == is_right_wheel;
+        let wheel_radius = if inner {
+            (radius - half_track).max(0.05)
+        } else {
+            radius + half_track
+        };
+        central_angle.signum() * (wheelbase / wheel_radius).atan()
     }
 }
 
@@ -534,6 +594,18 @@ impl VehicleController {
                 ..VehicleWheelDynamics::default()
             };
         }
+        dynamics.steer_input = self
+            .steering
+            .filtered_input(dynamics.steer_input, input.steer, dt);
+        let steering_angle = self
+            .steering
+            .central_angle(dynamics.steer_input, state.forward_speed);
+        let front = [self.wheels[0], self.wheels[1]];
+        let rear = [self.wheels[2], self.wheels[3]];
+        let front_z = (front[0].local_position.z + front[1].local_position.z) * 0.5;
+        let rear_z = (rear[0].local_position.z + rear[1].local_position.z) * 0.5;
+        let left_x = front[0].local_position.x.min(front[1].local_position.x);
+        let right_x = front[0].local_position.x.max(front[1].local_position.x);
         let mut wheels = [WheelState::default(); WHEEL_COUNT];
         let mut ray_queries = [BgPhysicsRayQuery::default(); WHEEL_COUNT];
 
@@ -551,7 +623,14 @@ impl VehicleController {
                 anchor_world: anchor,
                 suspension_length: config.suspension_rest_length + config.max_droop,
                 steer_angle: if config.steer {
-                    self.steering.front_angle(input.steer, state.speed)
+                    self.steering.wheel_angle(
+                        steering_angle,
+                        local,
+                        front_z,
+                        rear_z,
+                        left_x,
+                        right_x,
+                    )
                 } else {
                     0.0
                 },
