@@ -1828,6 +1828,9 @@ fn animation_lod_for(
         || !controller.rig_multi_ik.is_empty()
         || !controller.foot_placement.is_empty()
         || !controller.rig_limits.is_empty()
+        || controller.layers().iter().any(|layer| {
+            layer.fade_mode == graphon_render::anim::FadeMode::Inertialize
+        })
     {
         return AnimationLod::Full;
     }
