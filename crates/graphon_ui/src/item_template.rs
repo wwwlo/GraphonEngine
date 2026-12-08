@@ -913,7 +913,9 @@ pub fn resolve_item_field<'a>(item: &'a UiVmValue, source: &str) -> Option<&'a U
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Component, CosmicFonts, UiCollectionCommand, UiCollectionItem, UiDocument};
+    use crate::{
+        Component, CosmicFonts, UiCollectionCommand, UiCollectionItem, UiDocument, UiValue,
+    };
     use std::collections::BTreeMap;
 
     fn library() -> Arc<UiItemTemplateLibrary> {
