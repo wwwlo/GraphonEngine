@@ -1441,6 +1441,35 @@ fn prephysics_is_fixed_and_physics_nodes_are_serial() {
 }
 
 #[test]
+fn vehicle_stage2_public_api_graph_compiles() {
+    let mut graph = BehaviorGraph::new("vehicle public api");
+    graph.nodes = vec![
+        n(1, "on-pre-physics", 0.0, 0.0, &[]),
+        n(2, "physics-raycast-batch", 220.0, 0.0, &[]),
+        n(3, "physics-mass-properties", 0.0, 160.0, &[]),
+        n(4, "local-to-world-point", 220.0, 160.0, &[]),
+        n(5, "world-to-local-point", 440.0, 160.0, &[]),
+        n(6, "local-to-world-direction", 660.0, 160.0, &[]),
+        n(7, "world-to-local-direction", 880.0, 160.0, &[]),
+        n(8, "debug-draw-ray", 220.0, 320.0, &[]),
+        n(9, "debug-draw-force", 440.0, 320.0, &[]),
+        n(10, "debug-draw-contact", 660.0, 320.0, &[]),
+    ];
+    graph.edges = vec![e(1, 0, 2, 0)];
+    let plan = compile_core(&graph).expect("extended public vehicle API compiles");
+    assert_eq!(plan.schedule, BgSchedule::FixedPre);
+
+    let mut visual = BehaviorGraph::new("vehicle wheel visuals");
+    visual.nodes = vec![
+        n(1, "on-update", 0.0, 0.0, &[]),
+        n(2, "set-local-transform", 220.0, 0.0, &[]),
+    ];
+    visual.edges = vec![e(1, 0, 2, 0)];
+    let plan = compile_core(&visual).expect("child wheel local transform compiles");
+    assert_eq!(plan.schedule, BgSchedule::Frame);
+}
+
+#[test]
 fn fixed_update_selects_schedule_and_rejects_mixed_updates() {
     let fixed = plan_of(vec![n(1, "on-fixed-update", 0.0, 0.0, &[])], vec![]);
     assert_eq!(fixed.schedule, BgSchedule::Fixed);
