@@ -286,12 +286,14 @@ impl FrameResources {
 
     pub(crate) fn late_geometry_offset(&self, mesh: usize, lod: usize, region: CullRegion) -> u32 {
         self.cull_geometry_offset(mesh, lod, region)
-            + ((cull_late_list_base(self.frame_mesh_count, self.instance_capacity) - cull_list_base(self.frame_mesh_count))
+            + ((cull_late_list_base(self.frame_mesh_count, self.instance_capacity)
+                - cull_list_base(self.frame_mesh_count))
                 * 4) as u32
     }
 
     fn camera_graph_slot(&self, byte_offset: u32) -> u64 {
-        (u64::from(byte_offset) / 4 - cull_graph_words_base(self.frame_mesh_count, self.instance_capacity))
+        (u64::from(byte_offset) / 4
+            - cull_graph_words_base(self.frame_mesh_count, self.instance_capacity))
             / GRAPH_SLOT_ENTRIES
     }
     pub(crate) fn camera_graph_offset(&self, byte_offset: u32, late: bool) -> u32 {
@@ -309,8 +311,9 @@ impl FrameResources {
         late: bool,
     ) {
         if self.frame_two_phase {
-            let at = cull_camera_graph_args_base(self.frame_mesh_count, late, self.instance_capacity)
-                + self.camera_graph_slot(gd.byte_offset) * CULL_ARGS_STRIDE;
+            let at =
+                cull_camera_graph_args_base(self.frame_mesh_count, late, self.instance_capacity)
+                    + self.camera_graph_slot(gd.byte_offset) * CULL_ARGS_STRIDE;
             pass.draw_indexed_indirect(&self.cull_buffer, at * 4);
         } else {
             pass.draw_indexed(
@@ -324,8 +327,11 @@ impl FrameResources {
     pub(crate) fn material_pass_camera_offset(&self, draw: &MaterialPassDraw) -> u32 {
         match (self.frame_two_phase, draw.camera_slot) {
             (true, Some(slot)) => {
-                ((cull_camera_graph_list_base(self.frame_mesh_count, false, self.instance_capacity)
-                    + u64::from(slot) * GRAPH_SLOT_ENTRIES)
+                ((cull_camera_graph_list_base(
+                    self.frame_mesh_count,
+                    false,
+                    self.instance_capacity,
+                ) + u64::from(slot) * GRAPH_SLOT_ENTRIES)
                     * 4) as u32
             }
             _ => draw.byte_offset,
@@ -339,8 +345,11 @@ impl FrameResources {
     ) {
         if self.frame_two_phase {
             if let Some(slot) = draw.camera_slot {
-                let at = cull_camera_graph_args_base(self.frame_mesh_count, false, self.instance_capacity)
-                    + u64::from(slot) * CULL_ARGS_STRIDE;
+                let at = cull_camera_graph_args_base(
+                    self.frame_mesh_count,
+                    false,
+                    self.instance_capacity,
+                ) + u64::from(slot) * CULL_ARGS_STRIDE;
                 pass.draw_indexed_indirect(&self.cull_buffer, at * 4);
                 return;
             }

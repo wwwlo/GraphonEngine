@@ -308,7 +308,6 @@ mod tests {
         assert!((0.0..1.0).contains(&r.z_center));
     }
 
-
     #[test]
     fn shadow_plane_export_is_normalized_even_for_projection_scale() {
         let proj = cam_vp(65.0);

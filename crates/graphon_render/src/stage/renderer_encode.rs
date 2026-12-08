@@ -50,11 +50,13 @@ fn shadow_graph_volume_mask(
     let Some((center, radius)) = bounds else {
         return full; // uncertain geometry must fail open
     };
-    frustums.iter().enumerate().fold(0u64, |mask, (i, frustum)| {
-        mask | (u64::from(frustum.contains_sphere(center, radius)) << i)
-    })
+    frustums
+        .iter()
+        .enumerate()
+        .fold(0u64, |mask, (i, frustum)| {
+            mask | (u64::from(frustum.contains_sphere(center, radius)) << i)
+        })
 }
-
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CullSlotGeometry {
@@ -594,9 +596,14 @@ impl Renderer {
         args[0] = mesh_count as u32;
         // Слово 1 — живое число инстансов: cs_cull охраняется им, а не
         // arrayLength (буфер всегда на полный пул, хвост — протухшие записи).
-        args[1] = snapshot.instances.len().min(self.resources.instance_capacity as usize) as u32;
+        args[1] = snapshot
+            .instances
+            .len()
+            .min(self.resources.instance_capacity as usize) as u32;
         args[2] = self.resources.instance_capacity as u32;
-        args[3] = resources::cull_phase_words_base(mesh_count as u64, self.resources.instance_capacity) as u32;
+        args[3] =
+            resources::cull_phase_words_base(mesh_count as u64, self.resources.instance_capacity)
+                as u32;
         // Only reserve capacity for actual membership, independent of visibility.
         // Match Object.params2.z, info.z, params6.x and params4.y in WGSL.
         let slots = mesh_count * resources::CULL_LOD_MAX as usize;
@@ -610,7 +617,11 @@ impl Renderer {
             // this mesh/region membership upper bound for every valid LOD so
             // a hysteresis transition can never overflow its target bucket.
             let mut membership = vec![0u32; mesh_count * 3];
-            for instance in snapshot.instances.iter().take(self.resources.instance_capacity as usize) {
+            for instance in snapshot
+                .instances
+                .iter()
+                .take(self.resources.instance_capacity as usize)
+            {
                 if instance.material.shader != 0
                     || instance.sectioned
                     || !instance.material.base_pass
@@ -645,7 +656,12 @@ impl Renderer {
                 }
             }
         } else {
-            for (i, instance) in snapshot.instances.iter().take(self.resources.instance_capacity as usize).enumerate() {
+            for (i, instance) in snapshot
+                .instances
+                .iter()
+                .take(self.resources.instance_capacity as usize)
+                .enumerate()
+            {
                 if instance.material.shader != 0
                     || instance.sectioned
                     || !instance.material.base_pass
@@ -671,7 +687,11 @@ impl Renderer {
                 counts[region * slots + mesh * resources::CULL_LOD_MAX as usize + lod] += 1;
             }
         }
-        let offsets = resources::cull_compact_ranges(mesh_count as u64, &counts, self.resources.instance_capacity);
+        let offsets = resources::cull_compact_ranges(
+            mesh_count as u64,
+            &counts,
+            self.resources.instance_capacity,
+        );
         for (slot, (&offset, &capacity)) in offsets.iter().zip(&counts).enumerate() {
             let at = CULL_ARGS_BASE as usize + slot * resources::CULL_ARGS_STRIDE as usize;
             args[at + 5] = offset;
@@ -720,14 +740,16 @@ impl Renderer {
         uploads.write_buffer(self.resources.cull_buffer(), 0, cluster_bytes(&args));
         if two_phase {
             let mut late = args[CULL_ARGS_BASE as usize..].to_vec();
-            let delta = resources::cull_late_list_base(mesh_count as u64, self.resources.instance_capacity)
-                - resources::cull_list_base(mesh_count as u64);
+            let delta =
+                resources::cull_late_list_base(mesh_count as u64, self.resources.instance_capacity)
+                    - resources::cull_list_base(mesh_count as u64);
             for record in late.chunks_exact_mut(resources::CULL_ARGS_STRIDE as usize) {
                 record[5] += delta as u32;
             }
             uploads.write_buffer(
                 self.resources.cull_buffer(),
-                resources::cull_late_args_base(mesh_count as u64, self.resources.instance_capacity) * 4,
+                resources::cull_late_args_base(mesh_count as u64, self.resources.instance_capacity)
+                    * 4,
                 cluster_bytes(&late),
             );
         }
@@ -742,9 +764,18 @@ impl Renderer {
             1,
             (self.frame_index as u32).wrapping_add(1),
             u32::from(two_phase),
-            resources::cull_late_args_base(mesh_count as u64, self.resources.instance_capacity) as u32,
-            resources::cull_camera_graph_args_base(mesh_count as u64, false, self.resources.instance_capacity) as u32,
-            resources::cull_camera_graph_args_base(mesh_count as u64, true, self.resources.instance_capacity) as u32,
+            resources::cull_late_args_base(mesh_count as u64, self.resources.instance_capacity)
+                as u32,
+            resources::cull_camera_graph_args_base(
+                mesh_count as u64,
+                false,
+                self.resources.instance_capacity,
+            ) as u32,
+            resources::cull_camera_graph_args_base(
+                mesh_count as u64,
+                true,
+                self.resources.instance_capacity,
+            ) as u32,
             0, // actual camera graph slot count, filled below
             0,
             0,
@@ -1079,15 +1110,22 @@ impl Renderer {
         if !eligibility.is_empty() {
             uploads.write_buffer(
                 self.resources.cull_buffer(),
-                (resources::cull_phase_words_base(mesh_count as u64, self.resources.instance_capacity)
-                    + resources::CULL_PHASE_HEADER_WORDS
+                (resources::cull_phase_words_base(
+                    mesh_count as u64,
+                    self.resources.instance_capacity,
+                ) + resources::CULL_PHASE_HEADER_WORDS
                     + 5 * self.resources.instance_capacity)
                     * 4,
                 cluster_bytes(&eligibility),
             );
         }
         let bucket_start = Instant::now();
-        for (i, inst) in snapshot.instances.iter().enumerate().take(self.resources.instance_capacity as usize) {
+        for (i, inst) in snapshot
+            .instances
+            .iter()
+            .enumerate()
+            .take(self.resources.instance_capacity as usize)
+        {
             let safe_bounds = eligibility.get(i).copied() == Some(1);
             let dynamic_mesh =
                 snapshot.meshes.skin_of(inst.mesh).is_some() || !inst.morph_weights.is_empty();
@@ -1415,7 +1453,11 @@ impl Renderer {
                     let gd = resources::GraphDraw {
                         variant: *vi,
                         mesh: *mesh,
-                        byte_offset: resources::cull_graph_slot_bytes(mesh_count as u64, slot, self.resources.instance_capacity),
+                        byte_offset: resources::cull_graph_slot_bytes(
+                            mesh_count as u64,
+                            slot,
+                            self.resources.instance_capacity,
+                        ),
                         params_offset: resources::sg_params_page_offset(slot),
                         count: chunk.len() as u32,
                         first_index,
@@ -1462,7 +1504,8 @@ impl Renderer {
         };
         uploads.write_buffer(
             self.resources.cull_buffer(),
-            resources::cull_phase_words_base(mesh_count as u64, self.resources.instance_capacity) * 4,
+            resources::cull_phase_words_base(mesh_count as u64, self.resources.instance_capacity)
+                * 4,
             cluster_bytes(&phase_header),
         );
         if two_phase && slot != 0 {
@@ -1476,11 +1519,18 @@ impl Renderer {
                     .chain(&self.resources.glass_graph_draws)
                 {
                     let source = u64::from(gd.byte_offset) / 4;
-                    let slot = (source - resources::cull_graph_words_base(mesh_count as u64, self.resources.instance_capacity))
+                    let slot = (source
+                        - resources::cull_graph_words_base(
+                            mesh_count as u64,
+                            self.resources.instance_capacity,
+                        ))
                         / resources::GRAPH_SLOT_ENTRIES;
                     let at = slot as usize * resources::CULL_ARGS_STRIDE as usize;
-                    let dest = resources::cull_camera_graph_list_base(mesh_count as u64, late, self.resources.instance_capacity)
-                        + slot * resources::GRAPH_SLOT_ENTRIES;
+                    let dest = resources::cull_camera_graph_list_base(
+                        mesh_count as u64,
+                        late,
+                        self.resources.instance_capacity,
+                    ) + slot * resources::GRAPH_SLOT_ENTRIES;
                     records[at..at + 8].copy_from_slice(&[
                         gd.index_count,
                         0,
@@ -1494,7 +1544,11 @@ impl Renderer {
                 }
                 uploads.write_buffer(
                     self.resources.cull_buffer(),
-                    resources::cull_camera_graph_args_base(mesh_count as u64, late, self.resources.instance_capacity) * 4,
+                    resources::cull_camera_graph_args_base(
+                        mesh_count as u64,
+                        late,
+                        self.resources.instance_capacity,
+                    ) * 4,
                     cluster_bytes(&records),
                 );
             }
@@ -1587,7 +1641,7 @@ impl Renderer {
                         byte_offset: resources::cull_shadow_graph_slot_bytes(
                             mesh_count as u64,
                             shadow_slot,
-                        self.resources.instance_capacity,
+                            self.resources.instance_capacity,
                         ),
                         params_offset: resources::sg_params_page_offset(page),
                         count: chunk.len() as u32,
@@ -1707,7 +1761,7 @@ impl Renderer {
                     byte_offset: resources::cull_material_pass_slot_bytes(
                         mesh_count as u64,
                         mp_slot,
-                    self.resources.instance_capacity,
+                        self.resources.instance_capacity,
                     ),
                     params_offset: resources::sg_params_page_offset(page),
                     count: (end - cursor) as u32,
@@ -1767,7 +1821,7 @@ impl Renderer {
                     byte_offset: resources::cull_material_pass_slot_bytes(
                         mesh_count as u64,
                         mp_slot,
-                    self.resources.instance_capacity,
+                        self.resources.instance_capacity,
                     ),
                     params_offset: resources::sg_params_page_offset(page),
                     count: 1,
@@ -1793,7 +1847,10 @@ impl Renderer {
             phase_header[12] = (surface_camera_slots + mp_camera_slots) as u32;
             uploads.write_buffer(
                 self.resources.cull_buffer(),
-                resources::cull_phase_words_base(mesh_count as u64, self.resources.instance_capacity) * 4,
+                resources::cull_phase_words_base(
+                    mesh_count as u64,
+                    self.resources.instance_capacity,
+                ) * 4,
                 cluster_bytes(&phase_header),
             );
             for late in [false, true] {
@@ -1809,8 +1866,11 @@ impl Renderer {
                     let local = camera_slot as usize - surface_camera_slots;
                     let at = local * resources::CULL_ARGS_STRIDE as usize;
                     let source = u64::from(gd.byte_offset) / 4;
-                    let dest = resources::cull_camera_graph_list_base(mesh_count as u64, late, self.resources.instance_capacity)
-                        + u64::from(camera_slot) * resources::GRAPH_SLOT_ENTRIES;
+                    let dest = resources::cull_camera_graph_list_base(
+                        mesh_count as u64,
+                        late,
+                        self.resources.instance_capacity,
+                    ) + u64::from(camera_slot) * resources::GRAPH_SLOT_ENTRIES;
                     records[at..at + 8].copy_from_slice(&[
                         gd.index_count,
                         0,
@@ -1824,8 +1884,11 @@ impl Renderer {
                 }
                 uploads.write_buffer(
                     self.resources.cull_buffer(),
-                    (resources::cull_camera_graph_args_base(mesh_count as u64, late, self.resources.instance_capacity)
-                        + surface_camera_slots as u64 * resources::CULL_ARGS_STRIDE)
+                    (resources::cull_camera_graph_args_base(
+                        mesh_count as u64,
+                        late,
+                        self.resources.instance_capacity,
+                    ) + surface_camera_slots as u64 * resources::CULL_ARGS_STRIDE)
                         * 4,
                     cluster_bytes(&records),
                 );
@@ -1891,7 +1954,8 @@ impl Renderer {
         uploads.write_buffer(self.resources.graph_params_buffer(), 0, f32_bytes(&pages));
         uploads.write_buffer(
             self.resources.cull_buffer(),
-            (resources::cull_graph_words_base(mesh_count as u64, self.resources.instance_capacity) * 4) as u64,
+            (resources::cull_graph_words_base(mesh_count as u64, self.resources.instance_capacity)
+                * 4) as u64,
             cluster_bytes(&region),
         );
         // Слоты фильтра vs_shadow: слот m = mesh m (identity), по 64 слова —
@@ -1963,14 +2027,20 @@ impl Renderer {
         // One CPU traversal computes the full eligible population for
         // every shadow mesh/section slot. See the pure helper regression tests.
         let slot_counts = resources::shadow_caster_counts(
-            &snapshot.instances[..snapshot.instances.len().min(self.resources.instance_capacity as usize)],
+            &snapshot.instances[..snapshot
+                .instances
+                .len()
+                .min(self.resources.instance_capacity as usize)],
             &section_base,
         );
         let (slot_prefix, max_binding_words) = resources::shadow_list_prefix(&slot_counts);
         let volume_list_words = u64::from(*slot_prefix.last().unwrap_or(&0));
         self.resources.ensure_shadow_cull_capacity(
-            device, mesh_count as u64, total_slots as u64,
-            volume_list_words, max_binding_words,
+            device,
+            mesh_count as u64,
+            total_slots as u64,
+            volume_list_words,
+            max_binding_words,
         );
         let live_draw_pairs = resources::shadow_live_pairs(&section_base, &slot_counts);
         uploads.write_buffer(
@@ -1994,8 +2064,7 @@ impl Renderer {
                 crate::passes::cull::Frustum::from_view_proj(Mat4::from_cols_array(matrix))
             })
             .collect();
-        let mut plane_data =
-            vec![0.0f32; (resources::SHADOW_CULL_PLANE_BUFFER_SIZE / 4) as usize];
+        let mut plane_data = vec![0.0f32; (resources::SHADOW_CULL_PLANE_BUFFER_SIZE / 4) as usize];
         for (v, frustum) in shadow_frustums.iter().enumerate() {
             for (p, plane) in frustum.planes().iter().enumerate() {
                 let at = (v * 6 + p) * 4;
@@ -2009,21 +2078,24 @@ impl Renderer {
         );
         let mut shadow_args = vec![
             0u32;
-            resources::shadow_args_base(mesh_count as u64, total_slots as u64) as usize
+            resources::shadow_args_base(mesh_count as u64, total_slots as u64)
+                as usize
                 + (resources::MAX_SHADOW_VOLUMES
                     * total_slots.max(1) as u64
                     * resources::CULL_ARGS_STRIDE) as usize
         ];
         shadow_args[0] = volumes as u32;
-        shadow_args[1] = snapshot.instances.len().min(self.resources.instance_capacity as usize) as u32;
+        shadow_args[1] = snapshot
+            .instances
+            .len()
+            .min(self.resources.instance_capacity as usize) as u32;
         shadow_args[2] = mesh_count as u32;
         shadow_args[3] = total_slots;
         shadow_args[resources::shadow_section_base_word(0) as usize
             ..resources::shadow_section_base_word(mesh_count as u64) as usize + 1]
             .copy_from_slice(&section_base);
         let prefix_start = resources::shadow_slot_prefix_word(mesh_count as u64, 0) as usize;
-        shadow_args[prefix_start..prefix_start + slot_prefix.len()]
-            .copy_from_slice(&slot_prefix);
+        shadow_args[prefix_start..prefix_start + slot_prefix.len()].copy_from_slice(&slot_prefix);
         // Уровень дро per (объём, слот): каскад CSM — как у gbuffer (0 =
         // тесселированный слот тесс-меша), грани точечных — 255 = принудительно
         // БАЗОВЫЙ LOD0 (тонкая плотность ×6 граней — вершинный расход v2;
@@ -2136,15 +2208,14 @@ impl Renderer {
 
         self.resources.shadow_graph_volume_mask.clear();
         for (draw_index, gd) in self.resources.shadow_graph_draws.iter().enumerate() {
-            let from = (resources::MAX_GRAPH_DRAWS + draw_index)
-                * resources::GRAPH_SLOT_ENTRIES as usize;
+            let from =
+                (resources::MAX_GRAPH_DRAWS + draw_index) * resources::GRAPH_SLOT_ENTRIES as usize;
             let ids = &region[from..from + gd.count as usize];
-            let sphere = shadow_graph_bounds(
-                ids, &snapshot.instances, &self.frame_bounds, &safe_graphs,
-            );
-            self.resources.shadow_graph_volume_mask.push(
-                shadow_graph_volume_mask(sphere, &shadow_frustums),
-            );
+            let sphere =
+                shadow_graph_bounds(ids, &snapshot.instances, &self.frame_bounds, &safe_graphs);
+            self.resources
+                .shadow_graph_volume_mask
+                .push(shadow_graph_volume_mask(sphere, &shadow_frustums));
         }
 
         self.resources.set_shadow_slot_lod(slot_lod);
@@ -2154,7 +2225,10 @@ impl Renderer {
             cluster_bytes(&shadow_args),
         );
         self.resources.set_frame_shadow_slots(
-            section_base, total_slots as u64, slot_prefix, live_draw_pairs,
+            section_base,
+            total_slots as u64,
+            slot_prefix,
+            live_draw_pairs,
         );
     }
 
@@ -2610,7 +2684,6 @@ mod material_pass_order_tests {
     }
 }
 
-
 #[cfg(test)]
 mod shadow_group_tests {
     use super::*;
@@ -2623,9 +2696,7 @@ mod shadow_group_tests {
             Vec3::new(100.0, 0.0, 0.0),
             Vec3::Y,
         );
-        let proj = glam::camera::rh::proj::directx::perspective(
-            60f32.to_radians(), 1.0, 0.1, 50.0,
-        );
+        let proj = glam::camera::rh::proj::directx::perspective(60f32.to_radians(), 1.0, 0.1, 50.0);
         let frustums = [
             crate::passes::cull::Frustum::from_view_proj(proj * view_near),
             crate::passes::cull::Frustum::from_view_proj(proj * view_far),
@@ -2635,10 +2706,7 @@ mod shadow_group_tests {
             0b01,
         );
         assert_eq!(
-            shadow_graph_volume_mask(
-                Some((Vec3::new(100.0, 0.0, 0.0), 0.5)),
-                &frustums,
-            ),
+            shadow_graph_volume_mask(Some((Vec3::new(100.0, 0.0, 0.0), 0.5)), &frustums,),
             0b10,
         );
         assert_eq!(

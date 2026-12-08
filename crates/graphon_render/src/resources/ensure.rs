@@ -651,11 +651,11 @@ impl FrameResources {
                 &self.shadow_time_buffer,
                 &self.blue_noise_view,
                 SHADOW_LIST_CAP,
-                cascade,)
+                cascade,
+            )
         });
         self.planar_shadow_vp_groups = groups;
     }
-
 
     /// Grow instance-dependent GPU resources geometrically. 16K is only the
     /// initial reservation; the actual ceiling follows the device limits.
@@ -716,39 +716,69 @@ impl FrameResources {
         });
 
         self.geometry_group = Self::build_geometry_group(
-            device, &self.bgl_geometry, &self.instances_buffer, &self.cull_buffer,
-            &self.skin_palette_buffer, &self.prev_skin_palette_buffer,
+            device,
+            &self.bgl_geometry,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.skin_palette_buffer,
+            &self.prev_skin_palette_buffer,
         );
         self.rebuild_geometry_sg_group(device);
         self.cull_group = Self::build_cull_group(
-            device, &self.bgl_cull_compute, &self.instances_buffer, &self.cull_buffer,
-            &self.occl_params_buffer, &self.rt.occlusion_hiz.view,
-            &self.occl_counters, &self.occl_stats_buffer, &self.occl_flags,
+            device,
+            &self.bgl_cull_compute,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.occl_params_buffer,
+            &self.rt.occlusion_hiz.view,
+            &self.occl_counters,
+            &self.occl_stats_buffer,
+            &self.occl_flags,
         );
         self.shadow_cull_group = Self::build_shadow_cull_group(
-            device, &self.bgl_shadow_cull, &self.instances_buffer,
-            &self.shadow_cull_buffer, &self.shadow_volume_vps,
+            device,
+            &self.bgl_shadow_cull,
+            &self.instances_buffer,
+            &self.shadow_cull_buffer,
+            &self.shadow_volume_vps,
         );
         self.planar_glass_group = Self::build_planar_glass_group(
-            device, &self.bgl_glass, &self.instances_buffer, &self.cull_buffer,
-            &self.planar_scene_view, &self.planar_reflect_depth,
-            &self.linear_sampler, &self.planar_zero_params_buffer, &self.planar_white_view,
+            device,
+            &self.bgl_glass,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.planar_scene_view,
+            &self.planar_reflect_depth,
+            &self.linear_sampler,
+            &self.planar_zero_params_buffer,
+            &self.planar_white_view,
         );
         self.rebuild_rt_groups(device);
         self.glass_sg_group = Self::build_glass_sg_group(
-            device, &self.bgl_glass_sg, &self.gi_proxy_buffer,
-            &self.sg_preset_samplers, &self.instances_buffer, &self.cull_buffer,
-            &self.rt, &self.linear_sampler, &self.graph_params_buffer,
-            &self.planar_params_buffer, &self.planar_reflect_view,
+            device,
+            &self.bgl_glass_sg,
+            &self.gi_proxy_buffer,
+            &self.sg_preset_samplers,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.rt,
+            &self.linear_sampler,
+            &self.graph_params_buffer,
+            &self.planar_params_buffer,
+            &self.planar_reflect_view,
         );
-        self.contact_shadows.ensure_excluded_capacity(device, capacity);
+        self.contact_shadows
+            .ensure_excluded_capacity(device, capacity);
         true
     }
 
     pub fn ensure_cull_capacity(&mut self, device: &Device, mesh_count: u64) {
         self.ensure_shadow_cull_capacity(
-            device, mesh_count, self.shadow_cull_slot_capacity,
-            self.shadow_cull_list_capacity, self.shadow_cull_binding_words,
+            device,
+            mesh_count,
+            self.shadow_cull_slot_capacity,
+            self.shadow_cull_list_capacity,
+            self.shadow_cull_binding_words,
         );
         self.ensure_tess_capacity(device, mesh_count);
         if mesh_count <= self.cull_capacity {
@@ -839,7 +869,8 @@ impl FrameResources {
                     &self.shadow_time_buffer,
                     &self.blue_noise_view,
                     self.shadow_cull_binding_words,
-                    i,)
+                    i,
+                )
             })
             .collect();
         self.rebuild_shadow_sg_vp_groups(device);
@@ -916,12 +947,17 @@ impl FrameResources {
             return;
         }
         let mesh_capacity = self.shadow_cull_capacity.max((mesh_count + 7) & !7);
-        let slot_capacity = self.shadow_cull_slot_capacity.max((slot_count + 127) & !127);
-        let list_capacity = self.shadow_cull_list_capacity.max(list_words.next_power_of_two());
-        let binding_words = self.shadow_cull_binding_words.max(max_binding_words.next_power_of_two());
-        let bytes = shadow_cull_buffer_size(
-            mesh_capacity, slot_capacity, list_capacity, binding_words,
-        );
+        let slot_capacity = self
+            .shadow_cull_slot_capacity
+            .max((slot_count + 127) & !127);
+        let list_capacity = self
+            .shadow_cull_list_capacity
+            .max(list_words.next_power_of_two());
+        let binding_words = self
+            .shadow_cull_binding_words
+            .max(max_binding_words.next_power_of_two());
+        let bytes =
+            shadow_cull_buffer_size(mesh_capacity, slot_capacity, list_capacity, binding_words);
         let limits = device.limits();
         assert!(
             bytes <= limits.max_buffer_size
@@ -5535,7 +5571,8 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                         &self.shadow_time_buffer,
                         &self.blue_noise_view,
                         self.shadow_cull_binding_words,
-                        i,)
+                        i,
+                    )
                 })
                 .collect();
             self.point_face_vp_groups = (0..POINT_FACE_TOTAL)
@@ -5552,7 +5589,8 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
                         &self.shadow_time_buffer,
                         &self.blue_noise_view,
                         self.shadow_cull_binding_words,
-                        i,)
+                        i,
+                    )
                 })
                 .collect();
             // Теневые SG-группы биндят оба view (цветной + data) — тоже.

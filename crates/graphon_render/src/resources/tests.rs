@@ -40,7 +40,10 @@ fn shadow_eligibility_counts_all_grass_and_skips_sg_and_disabled() {
     assert_eq!(counts.len(), 7);
     assert_eq!(counts.iter().sum::<u32>(), 30_000);
     assert_eq!(counts[6], 30_000);
-    assert_eq!(shadow_live_pairs(&section_bases, &counts), vec![(6, vec![0])]);
+    assert_eq!(
+        shadow_live_pairs(&section_bases, &counts),
+        vec![(6, vec![0])]
+    );
     let (prefix, binding) = shadow_list_prefix(&counts);
     assert_eq!(prefix[7], 30_016);
     assert_eq!(binding, 30_016);
@@ -59,9 +62,7 @@ fn shadow_cull_layout_slots_are_unique() {
     let (prefix, binding_words) = shadow_list_prefix(&counts);
     let stride = u64::from(*prefix.last().unwrap());
     assert_eq!(prefix[1], 30_016, "30k casters round up to 256B");
-    let size_words = shadow_cull_buffer_size(
-        mesh_count, total_slots, stride, binding_words,
-    ) / 4;
+    let size_words = shadow_cull_buffer_size(mesh_count, total_slots, stride, binding_words) / 4;
     let mut seen = std::collections::HashSet::new();
     for v in 0..MAX_SHADOW_VOLUMES {
         for slot in 0..total_slots {
@@ -69,7 +70,10 @@ fn shadow_cull_layout_slots_are_unique() {
             let list = shadow_list_slot(v, slot, mesh_count, total_slots, &prefix);
             let count = u64::from(counts[slot as usize]);
             assert!(args + CULL_ARGS_STRIDE <= shadow_list_base(mesh_count, total_slots));
-            assert!(list + binding_words <= size_words, "dynamic binding extends past buffer");
+            assert!(
+                list + binding_words <= size_words,
+                "dynamic binding extends past buffer"
+            );
             assert_eq!(list * 4 % UNIFORM_SLOT_BYTES, 0);
             assert!(seen.insert(("args", args)));
             if count > 0 {
@@ -92,9 +96,7 @@ fn shadow_caster_lists_scale_with_population_not_mesh_slot_count() {
     assert_eq!(bind_words, 30_016);
     assert!(stride < 1100 * SHADOW_LIST_CAP);
     let size = shadow_cull_buffer_size(8, 1100, stride, bind_words);
-    let last = shadow_list_bytes(
-        MAX_SHADOW_VOLUMES - 1, 1099, 8, 1100, &prefix,
-    ) as u64;
+    let last = shadow_list_bytes(MAX_SHADOW_VOLUMES - 1, 1099, 8, 1100, &prefix) as u64;
     assert!(last + bind_words * 4 <= size);
     let mut empty = vec![0u32; 1100];
     empty[0] = 1;
@@ -258,10 +260,21 @@ fn sg_shadow_template_bindings_match_layouts() {
 #[test]
 fn shadow_graph_region_layout() {
     let mesh_count = 7u64;
-    let base = cull_shadow_graph_words_base(mesh_count, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64);
-    let size_words = cull_buffer_size(mesh_count, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) / 4;
+    let base = cull_shadow_graph_words_base(
+        mesh_count,
+        crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64,
+    );
+    let size_words = cull_buffer_size(
+        mesh_count,
+        crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64,
+    ) / 4;
     for slot in 0..MAX_SHADOW_GRAPH_DRAWS as u64 {
-        let off = cull_shadow_graph_slot_bytes(mesh_count, slot as usize, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) as u64 / 4;
+        let off = cull_shadow_graph_slot_bytes(
+            mesh_count,
+            slot as usize,
+            crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64,
+        ) as u64
+            / 4;
         assert!(off >= base, "теневой слот {slot} до базы региона");
         assert!(
             off + GRAPH_SLOT_ENTRIES <= size_words,
@@ -271,7 +284,11 @@ fn shadow_graph_region_layout() {
     }
     // Граф-регион не залезает в теневой.
     assert!(
-        cull_graph_words_base(mesh_count, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) + MAX_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES <= base,
+        cull_graph_words_base(
+            mesh_count,
+            crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64
+        ) + MAX_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES
+            <= base,
         "граф-слоты пересекают теневой регион"
     );
     assert_eq!(
@@ -296,18 +313,33 @@ fn shadow_graph_region_layout() {
 #[test]
 fn shadow_sg_cull_binding_fits_tail_slots() {
     let mesh_count = 7u64;
-    let size = cull_buffer_size(mesh_count, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64);
+    let size = cull_buffer_size(
+        mesh_count,
+        crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64,
+    );
     assert_eq!(GRAPH_SLOT_BYTES, GRAPH_SLOT_ENTRIES * 4);
     for slot in [0usize, 63, 64, 65, 127] {
-        let offset = cull_shadow_graph_slot_bytes(mesh_count, slot, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) as u64;
+        let offset = cull_shadow_graph_slot_bytes(
+            mesh_count,
+            slot,
+            crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64,
+        ) as u64;
         assert!(
             offset + GRAPH_SLOT_BYTES <= size,
             "слот {slot}: binding за концом буфера"
         );
     }
     let old_window = crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64 * 4;
-    let offset64 = cull_shadow_graph_slot_bytes(mesh_count, 64, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) as u64;
-    let offset65 = cull_shadow_graph_slot_bytes(mesh_count, 65, crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64) as u64;
+    let offset64 = cull_shadow_graph_slot_bytes(
+        mesh_count,
+        64,
+        crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64,
+    ) as u64;
+    let offset65 = cull_shadow_graph_slot_bytes(
+        mesh_count,
+        65,
+        crate::snapshot::INITIAL_INSTANCE_CAPACITY as u64,
+    ) as u64;
     // Регион MaterialPass добавил хвост: прежнее 64-КиБ окно и его сосед
     // теперь помещаются, но биндинг по-прежнему не должен выходить за буфер.
     assert!(offset64 + old_window <= size);
