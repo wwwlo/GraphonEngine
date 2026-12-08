@@ -396,7 +396,7 @@ impl World {
 /// Load any new fonts and UI images introduced by a theme/style change.
 /// Font registrations are incremental to preserve already rasterized atlas
 /// glyph indices (recreating CosmicFonts would invalidate those indices).
-fn load_runtime_style_resources(runtime: &mut graphon_ui::UiRuntime) {
+pub(crate) fn load_runtime_style_resources(runtime: &mut graphon_ui::UiRuntime) {
     let needed: Vec<String> = collect_font_keys(runtime.doc())
         .into_iter().map(str::to_string).collect();
     for key in needed {
