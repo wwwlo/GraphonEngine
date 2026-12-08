@@ -570,6 +570,12 @@ pub trait BgHost {
     }
     /// Поставить игровую камеру «смотреть из точки на цель».
     fn camera_look_at(&mut self, eye: glam::Vec3, at: glam::Vec3);
+    /// Vehicle camera always applies its collision-resolved eye exactly;
+    /// the editor's manual fly/orbit override must not move this eye.
+    fn vehicle_camera_look_at(&mut self, eye: glam::Vec3, at: glam::Vec3) {
+        self.camera_look_at(eye, at);
+    }
+
     /// Вертикальный FOV камеры-сущности в градусах.
     fn camera_fov(&self, _id: u64) -> Option<f32> {
         None
