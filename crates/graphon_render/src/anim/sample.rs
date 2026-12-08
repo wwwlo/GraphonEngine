@@ -92,6 +92,129 @@ impl Clip {
     }
 }
 
+/// Reduce redundant animation keys before building a runtime clip asset.
+/// Endpoints and Step discontinuities are preserved. For Linear channels,
+/// every removed key must lie within `tolerance` of interpolation between
+/// retained keys (translation/scale in local units, rotation in radians).
+impl Clip {
+    pub fn reduce_redundant_keys(&mut self, tolerance: f32) -> usize {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return 0;
+        }
+        let mut removed = 0;
+        for channel in &mut self.channels {
+            let count = channel.times.len();
+            let matches_count = match &channel.values {
+                ChannelValues::Vec3(values) => values.len() == count,
+                ChannelValues::Quat(values) => values.len() == count,
+                ChannelValues::Weights(values) => values.len() == count,
+            };
+            if count < 2 || !matches_count
+                || channel.times.iter().any(|t| !t.is_finite())
+                || channel.times.windows(2).any(|w| w[0] >= w[1])
+            {
+                continue;
+            }
+
+            let mut keep = vec![0usize];
+            match channel.interp {
+                Interpolation::Step => {
+                    for index in 1..count {
+                        if !channel_keys_equal(channel, *keep.last().unwrap(), index, tolerance) {
+                            keep.push(index);
+                        }
+                    }
+                }
+                Interpolation::Linear => {
+                    let mut start = 0;
+                    while start + 1 < count {
+                        let mut end = start + 1;
+                        while end + 1 < count
+                            && channel_segment_redundant(channel, start, end + 1, tolerance)
+                        {
+                            end += 1;
+                        }
+                        keep.push(end);
+                        start = end;
+                    }
+                }
+            }
+            if keep.len() == count {
+                continue;
+            }
+            removed += count - keep.len();
+            let mut keep_index = 0;
+            let mut flags = vec![false; count];
+            for index in keep {
+                flags[index] = true;
+                keep_index += 1;
+            }
+            debug_assert!(keep_index > 0);
+            channel.times = std::mem::take(&mut channel.times)
+                .into_iter().enumerate()
+                .filter_map(|(i, v)| flags[i].then_some(v)).collect();
+            match &mut channel.values {
+                ChannelValues::Vec3(values) => {
+                    *values = std::mem::take(values).into_iter().enumerate()
+                        .filter_map(|(i, v)| flags[i].then_some(v)).collect();
+                }
+                ChannelValues::Quat(values) => {
+                    *values = std::mem::take(values).into_iter().enumerate()
+                        .filter_map(|(i, v)| flags[i].then_some(v)).collect();
+                }
+                ChannelValues::Weights(values) => {
+                    *values = std::mem::take(values).into_iter().enumerate()
+                        .filter_map(|(i, v)| flags[i].then_some(v)).collect();
+                }
+            }
+        }
+        removed
+    }
+}
+
+fn weight_difference(a: &[f32], b: &[f32]) -> f32 {
+    (0..a.len().max(b.len()))
+        .map(|i| (a.get(i).copied().unwrap_or(0.0) - b.get(i).copied().unwrap_or(0.0)).abs())
+        .fold(0.0, f32::max)
+}
+
+fn channel_keys_equal(channel: &Channel, a: usize, b: usize, tol: f32) -> bool {
+    match &channel.values {
+        ChannelValues::Vec3(v) => v[a].distance(v[b]) <= tol,
+        ChannelValues::Quat(v) => {
+            2.0 * v[a].dot(v[b]).abs().clamp(0.0, 1.0).acos() <= tol
+        }
+        ChannelValues::Weights(v) => weight_difference(&v[a], &v[b]) <= tol,
+    }
+}
+
+fn channel_segment_redundant(channel: &Channel, start: usize, end: usize, tol: f32) -> bool {
+    let a = channel.times[start];
+    let b = channel.times[end];
+    if b <= a {
+        return false;
+    }
+    ((start + 1)..end).all(|i| {
+        let alpha = (channel.times[i] - a) / (b - a);
+        match &channel.values {
+            ChannelValues::Vec3(v) => {
+                v[start].lerp(v[end], alpha).distance(v[i]) <= tol
+            }
+            ChannelValues::Quat(v) => {
+                let predicted = v[start].slerp(v[end], alpha);
+                2.0 * predicted.dot(v[i]).abs().clamp(0.0, 1.0).acos() <= tol
+            }
+            ChannelValues::Weights(v) => {
+                let count = v[start].len().max(v[end].len()).max(v[i].len());
+                (0..count).all(|k| {
+                    let at = |j: usize| v[j].get(k).copied().unwrap_or(0.0);
+                    (at(start) + (at(end) - at(start)) * alpha - at(i)).abs() <= tol
+                })
+            }
+        }
+    })
+}
+
 /// Значение vec3-канала в момент t (кламп за краями ключей). Канал с
 /// одним ключом держит его значение везде (ключ «в позе» редактора, 53).
 pub(crate) fn sample_vec3(values: &[Vec3], times: &[f32], t: f32, interp: Interpolation) -> Vec3 {
