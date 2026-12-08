@@ -1504,7 +1504,10 @@ mod tests {
                 1.0 / 60.0,
             )
             .unwrap();
-        assert_eq!(drive.wheels[0].steer_angle, drive.wheels[1].steer_angle);
+        assert!(
+            drive.wheels[1].steer_angle.abs() > drive.wheels[0].steer_angle.abs(),
+            "right-hand turn must steer inner RF wheel more than outer LF wheel"
+        );
         assert!(drive.wheels[2].steer_angle.abs() > 0.01);
         assert!(!drive.wheels[2].front, "rear-steer does not change axle identity");
         assert!(drive.wheels[0].front);
@@ -1843,6 +1846,7 @@ mod tests {
             slip_ratios: [1.0; WHEEL_COUNT],
             initialized: [true; WHEEL_COUNT],
             last_radii: [0.3; WHEEL_COUNT],
+            ..VehicleWheelDynamics::default()
         };
         let result = VehicleController::default()
             .fixed_pre_step_with_dynamics(
