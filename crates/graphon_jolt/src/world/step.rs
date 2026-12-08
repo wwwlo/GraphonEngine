@@ -1374,6 +1374,17 @@ impl PhysicsSystem {
             for v in b.angular_velocity.to_array() {
                 eat(&v.to_bits().to_le_bytes());
             }
+            // Preserve legacy hashes for unconfigured bodies while including
+            // real mass-property edits in new snapshots and replay checks.
+            if b.center_of_mass_offset != Vec3::ZERO || b.inertia_scale != Vec3::ONE {
+                eat(b"COMI");
+                for v in b.center_of_mass_offset.to_array() {
+                    eat(&v.to_bits().to_le_bytes());
+                }
+                for v in b.inertia_scale.to_array() {
+                    eat(&v.to_bits().to_le_bytes());
+                }
+            }
             eat(&[b.sleeping as u8]);
         }
         eat(&self.step_counter.to_le_bytes());
