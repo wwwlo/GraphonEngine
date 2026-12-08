@@ -136,6 +136,7 @@ struct InstanceBinding {
 }
 
 struct UiItemInstance {
+    id: UiItemId,
     root: String,
     /// The original root offsets are immutable, even after Move.
     root_offsets: [f32; 4],
@@ -395,6 +396,7 @@ impl UiItemPresenter {
         runtime.doc_mut().elements.extend(elements);
         runtime.invalidate_template_structure();
         self.instances.insert(id, UiItemInstance {
+            id,
             root, root_offsets: offsets, bindings, value: value.clone(),
             template_elements,
         });
@@ -415,11 +417,17 @@ impl UiItemPresenter {
     }
 
     fn reuse_from_pool(
-        &mut self, runtime: &mut UiRuntime, id: UiItemId, value: &UiVmValue,
+        &mut self, runtime: &mut UiRuntime, id: UiItemId,
+        value: &UiVmValue, wanted: &HashSet<UiItemId>,
     ) -> Result<(), String> {
-        let Some(mut instance) = self.recycled.pop() else {
+        // Never rebind a pooled ItemId which the current window still
+        // needs: that would create a duplicate path on a later iteration.
+        let candidate = self.recycled.iter().position(|item| item.id == id)
+            .or_else(|| self.recycled.iter().position(|item| !wanted.contains(&item.id)));
+        let Some(position) = candidate else {
             return self.mount_item(runtime, id, value);
         };
+        let mut instance = self.recycled.swap_remove(position);
         let old_prefix = instance.root.split("/@").next()
             .ok_or("recycled item has no namespace")?;
         let old_key = instance.root.strip_prefix(old_prefix)
@@ -447,6 +455,7 @@ impl UiItemPresenter {
             original.parent = next_parent;
         }
         instance.root = instance.root.replacen(&source, &target, 1);
+        instance.id = id;
         for binding in &mut instance.bindings {
             binding.path = binding.path.replacen(&source, &target, 1);
         }
@@ -501,7 +510,7 @@ impl UiItemPresenter {
                     self.refresh_item(runtime, item.id, &item.value)?;
                 }
             } else {
-                self.reuse_from_pool(runtime, item.id, &item.value)?;
+                self.reuse_from_pool(runtime, item.id, &item.value, &wanted)?;
             }
         }
         let mut moved = false;
