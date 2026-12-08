@@ -9,6 +9,8 @@ use glam::{Mat3, Quat, Vec3};
 use crate::math::{world_inverse_inertia, Aabb};
 use crate::shapes::{MassProperties, Shape};
 
+fn unit_inertia_scale() -> Vec3 { Vec3::ONE }
+
 /// Вид движения тела (Jolt EMotionType).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub enum MotionType {
@@ -73,6 +75,13 @@ pub struct Body {
     pub local_inverse_inertia: Vec3,
     /// Обратная инерция в мире (пересчитывается при повороте).
     pub inverse_inertia_world: Mat3,
+    /// Physical centre of mass relative to shape/chassis origin (local metres).
+    /// Shape transforms continue to use position, not this shifted COM.
+    #[serde(default)]
+    pub center_of_mass_offset: Vec3,
+    /// Inertia scale relative to the geometry-derived diagonal tensor.
+    #[serde(default = "unit_inertia_scale")]
+    pub inertia_scale: Vec3,
     /// Мировой AABB (движения) — кэш broad phase.
     pub bounds: Aabb,
     /// Прирост позиции за последний шаг (перенос платформами).
@@ -170,6 +179,8 @@ impl Body {
             inverse_mass,
             local_inverse_inertia,
             inverse_inertia_world,
+            center_of_mass_offset: Vec3::ZERO,
+            inertia_scale: Vec3::ONE,
             bounds,
             frame_delta: Vec3::ZERO,
             frame_rotation_delta: Quat::IDENTITY,
@@ -199,6 +210,22 @@ impl Body {
         } else {
             b
         }
+    }
+
+    /// World-space physical mass centre; the rendered/collision shape origin
+    /// stays at position. A nonzero offset changes actual impulse lever arms.
+    pub fn center_of_mass_world(&self) -> Vec3 {
+        self.position + self.rotation * self.center_of_mass_offset
+    }
+
+    /// Integrate the COM translation and angular motion together. Rotating
+    /// around a shifted mass centre must not orbit the COM around shape origin.
+    pub fn integrate_pose(&mut self, dt: f32) {
+        let com = self.center_of_mass_world() + self.linear_velocity * dt;
+        self.rotation = crate::math::integrate_rotation(
+            self.rotation, self.angular_velocity, dt,
+        );
+        self.position = com - self.rotation * self.center_of_mass_offset;
     }
 
     /// Пересчитать кэши после изменения позы/формы.
