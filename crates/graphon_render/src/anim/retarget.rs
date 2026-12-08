@@ -394,8 +394,8 @@ mod tests {
         out.sample(1.0, &mut pose);
         let global = dst.model_pose(&pose);
         let rest = dst.model_pose(&dst.rest_local);
-        let (_, actual) = global[1].to_scale_rotation_translation();
-        let (_, base) = rest[1].to_scale_rotation_translation();
+        let (_, actual, _) = global[1].to_scale_rotation_translation();
+        let (_, base, _) = rest[1].to_scale_rotation_translation();
         let delta = actual * base.inverse();
         assert!(delta.dot(Quat::from_rotation_z(1.0)).abs() > 0.999);
     }
