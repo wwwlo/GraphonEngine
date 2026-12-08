@@ -1428,6 +1428,16 @@ fn show_core(
         .collect();
 
     let panel = &mut session.ui_panel;
+    // Load collection asset pickers outside the egui rendering callbacks;
+    // subsequent frames reuse the cached catalog until explicit refresh.
+    if !panel.preview && panel.runtime.as_ref().is_some_and(|rt| {
+        rt.doc().elements.iter().any(|element| element.components.iter().any(|component|
+            matches!(component,
+                graphon_ui::Component::ListView(_) | graphon_ui::Component::GridView(_))
+        ))
+    }) {
+        panel.collection_authoring.ensure_catalog();
+    }
     let before = panel.doc_text();
     let mut changed = false;
     let mut save_requested = false;
