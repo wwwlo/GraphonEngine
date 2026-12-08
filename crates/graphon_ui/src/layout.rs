@@ -153,6 +153,9 @@ pub fn layout(
         let mut extent = [0.0f32; 2];
         let mut stack: Vec<usize> = children[i].clone();
         while let Some(c) = stack.pop() {
+            // Recycled pool subtrees remain in the document but are hidden.
+            // Their stale offsets must never inflate the scrollbar range.
+            if !doc.elements[c].visible { continue; }
             let r = rects[c].rect;
             extent[0] = extent[0].max(r.x + r.w - view.x);
             extent[1] = extent[1].max(r.y + r.h - view.y);
