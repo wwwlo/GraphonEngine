@@ -102,6 +102,18 @@ const PARAMS: &[BgParamSpec] = &[
     .with_label("Mouse sensitivity (deg/px)")
     .with_range(0.0, 2.0),
     BgParamSpec::with_default(
+        "orbit.invert_x",
+        BgParamType::Bool,
+        BgParamDefault::Bool(false),
+    )
+    .with_label("Invert horizontal orbit (mouse / keys / stick)"),
+    BgParamSpec::with_default(
+        "orbit.invert_y",
+        BgParamType::Bool,
+        BgParamDefault::Bool(false),
+    )
+    .with_label("Invert vertical orbit (mouse / keys / stick)"),
+    BgParamSpec::with_default(
         "orbit.return_delay",
         BgParamType::F32,
         BgParamDefault::F32(0.65),
@@ -165,7 +177,14 @@ fn wrap_angle(angle: f32) -> f32 {
     (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
 }
 
-fn orbit_delta(input: &dyn BgInput, dt: f32, axis_speed: f32, mouse_speed: f32) -> Vec2 {
+fn orbit_delta(
+    input: &dyn BgInput,
+    dt: f32,
+    axis_speed: f32,
+    mouse_speed: f32,
+    invert_x: bool,
+    invert_y: bool,
+) -> Vec2 {
     let stick = |name| {
         let value = input.axis(name);
         if value.is_finite() && value.abs() > 0.1 {
@@ -182,7 +201,11 @@ fn orbit_delta(input: &dyn BgInput, dt: f32, axis_speed: f32, mouse_speed: f32) 
         stick("vehicle_camera_orbit_x"),
         stick("vehicle_camera_orbit_y"),
     );
-    mouse + axes * (axis_speed * dt)
+    let delta = mouse + axes * (axis_speed * dt);
+    delta * Vec2::new(
+        if invert_x { -1.0 } else { 1.0 },
+        if invert_y { -1.0 } else { 1.0 },
+    )
 }
 
 fn param(node: &BgNode, name: &str, fallback: f32, min: f32, max: f32) -> f32 {
@@ -361,7 +384,14 @@ impl BgNodeDef for VehicleChaseCamera {
         let pitch_limit = param(node, "orbit.max_pitch_deg", 55.0, 5.0, 80.0).to_radians();
         let mouse_speed = param(node, "orbit.mouse_deg_per_px", 0.22, 0.0, 2.0).to_radians();
         let orbit_hold = param(node, "orbit.return_delay", 0.65, 0.0, 5.0);
-        let delta = orbit_delta(cx.frame.input, dt, orbit_speed, mouse_speed);
+        let delta = orbit_delta(
+            cx.frame.input,
+            dt,
+            orbit_speed,
+            mouse_speed,
+            node.param_bool("orbit.invert_x", false),
+            node.param_bool("orbit.invert_y", false),
+        );
         let arm = param(node, "arm.length", 6.5, 1.0, 20.0);
         let height = param(node, "arm.height", 2.0, 0.0, 8.0);
         let base_pitch = param(node, "arm.pitch_deg", 8.0, -35.0, 65.0).to_radians();
@@ -482,12 +512,12 @@ mod tests {
             look: (20.0, -10.0),
             axis: 0.0,
         };
-        let single = orbit_delta(&input, 1.0 / 30.0, 2.0, 0.01);
+        let single = orbit_delta(&input, 1.0 / 30.0, 2.0, 0.01, false, false);
         let half = Input {
             look: (10.0, -5.0),
             axis: 0.0,
         };
-        assert_eq!(single, 2.0 * orbit_delta(&half, 1.0 / 60.0, 2.0, 0.01));
+        assert_eq!(single, 2.0 * orbit_delta(&half, 1.0 / 60.0, 2.0, 0.01, false, false));
         assert!(single.x > 0.0 && single.y > 0.0);
         let stick = Input {
             look: (f32::NAN, f32::INFINITY),
@@ -495,9 +525,45 @@ mod tests {
         };
         let expected = 1.0 / 15.0;
         assert_eq!(
-            orbit_delta(&stick, 1.0 / 30.0, 2.0, 0.01),
+            orbit_delta(&stick, 1.0 / 30.0, 2.0, 0.01, false, false),
             Vec2::new(expected, 0.0)
         );
+    }
+
+    #[test]
+    fn orbit_axis_inversion_applies_to_mouse_and_controller() {
+        struct Input {
+            look: (f32, f32),
+            axes: (f32, f32),
+        }
+        impl BgInput for Input {
+            fn look(&self) -> (f32, f32) {
+                self.look
+            }
+            fn axis(&self, name: &str) -> f32 {
+                match name {
+                    "vehicle_camera_orbit_x" => self.axes.0,
+                    "vehicle_camera_orbit_y" => self.axes.1,
+                    _ => 0.0,
+                }
+            }
+        }
+        for input in [
+            Input {
+                look: (12.0, -9.0),
+                axes: (0.0, 0.0),
+            },
+            Input {
+                look: (0.0, 0.0),
+                axes: (0.8, -0.5),
+            },
+        ] {
+            let normal = orbit_delta(&input, 1.0 / 60.0, 2.0, 0.01, false, false);
+            let inverted = orbit_delta(&input, 1.0 / 60.0, 2.0, 0.01, true, true);
+            assert!(inverted.abs_diff_eq(-normal, 1e-6));
+            let x_only = orbit_delta(&input, 1.0 / 60.0, 2.0, 0.01, true, false);
+            assert!(x_only.abs_diff_eq(Vec2::new(-normal.x, normal.y), 1e-6));
+        }
     }
 
     #[test]
