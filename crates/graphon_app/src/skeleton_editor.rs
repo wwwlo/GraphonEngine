@@ -403,6 +403,207 @@ fn ik_ui(
     });
 }
 
+/// Atomic editable rig change, with stable-id Undo. Continuous controls
+/// share the same gesture, discrete add/remove operations get a fresh one.
+fn commit_rig(
+    session: &mut EditorSession,
+    world: &mut World,
+    obj: usize,
+    control: u64,
+    discrete: bool,
+    edit: impl FnOnce(&mut graphon_render::anim::LayeredAnimator),
+) {
+    let Some(id) = world.instances.get(obj).map(|o| o.id) else { return };
+    let before = RigSnapshot::from_world(world, id);
+    if let Some(animator) = world.animators.iter_mut().find(|a| a.instance == obj) {
+        edit(&mut animator.controller);
+        world.touch();
+    }
+    if let (Some(before), Some(after)) =
+        (before, RigSnapshot::from_world(world, id))
+    {
+        let gesture = if discrete {
+            session.anim_editor.fresh_gesture()
+        } else {
+            session.anim_editor.gesture_for(control)
+        };
+        session.push_anim_rig(id, gesture, before, after);
+    }
+}
+
+fn multi_chain_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    obj: usize,
+    tip: usize,
+    skeleton: &graphon_render::anim::Skeleton,
+) {
+    ui.collapsing("Multi-chain IK · CCD", |ui| {
+        // Ancestors are collected in reverse order, then reversed to
+        // preserve topological root -> effector order.
+        let mut path = vec![tip as u16];
+        let mut current = tip as i32;
+        while current >= 0 && path.len() < 64 {
+            current = skeleton.parents[current as usize];
+            if current >= 0 { path.push(current as u16); }
+        }
+        path.reverse();
+        if path.len() < 2 {
+            ui.label("Требуется минимум две смежные кости.");
+            return;
+        }
+        let length = &mut session.anim_editor.multi_chain_length;
+        *length = (*length).clamp(2, path.len());
+        ui.add(egui::Slider::new(length, 2..=path.len()).text("Суставов"));
+        let selected = path[path.len() - *length..].to_vec();
+        let found = world.animators.iter().find(|a| a.instance == obj)
+            .and_then(|a| a.controller.rig_multi_ik.iter()
+                .position(|ik| ik.joints.last() == Some(&(tip as u16))));
+        let rest = skeleton.model_pose(&skeleton.rest_local);
+        let mut ik = found.and_then(|i| world.animators.iter()
+            .find(|a| a.instance == obj)
+            .and_then(|a| a.controller.rig_multi_ik.get(i).cloned()))
+            .unwrap_or(MultiChainIk {
+                joints: selected.clone(),
+                target: rest[tip].w_axis.truncate(),
+                weight: 1.0,
+                iterations: 12,
+                tolerance: 0.01,
+                enabled: true,
+            });
+        if found.is_none() {
+            if ui.button("Создать CCD-цепочку").clicked() {
+                commit_rig(session, world, obj, 0, true, |controller| {
+                    controller.rig_multi_ik.push(ik);
+                });
+            }
+            return;
+        }
+        ui.small(format!("Кости: {}", ik.joints.iter()
+            .filter_map(|j| skeleton.names.get(*j as usize))
+            .cloned().collect::<Vec<_>>().join(" → ")));
+        let mut changed = ui.checkbox(&mut ik.enabled, "Включено").changed();
+        changed |= vec3_editor(ui, &mut ik.target, 0.01, "Цель");
+        changed |= ui.add(egui::Slider::new(&mut ik.weight, 0.0..=1.0)
+            .text("Вес")).changed();
+        changed |= ui.add(egui::Slider::new(&mut ik.iterations, 1..=32)
+            .text("Итераций")).changed();
+        changed |= ui.add(egui::DragValue::new(&mut ik.tolerance)
+            .range(0.0001..=1.0).speed(0.001).prefix("Точность ")).changed();
+        if changed && ik.target.is_finite() {
+            commit_rig(session, world, obj, 0xD20_0000 ^ tip as u64, false,
+                |controller| controller.rig_multi_ik[found.unwrap()] = ik.clone()
+            );
+        }
+        if ui.button("Удалить CCD-цепочку").clicked() {
+            commit_rig(session, world, obj, 0, true,
+                |controller| { controller.rig_multi_ik.remove(found.unwrap()); }
+            );
+        }
+    });
+}
+
+fn foot_placement_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    obj: usize,
+    tip: usize,
+    skeleton: &graphon_render::anim::Skeleton,
+) {
+    ui.collapsing("Foot Placement", |ui| {
+        let Some(chain) = chain_for_tip(&skeleton.parents, tip) else {
+            ui.small("Выберите конец ноги с двумя предками.");
+            return;
+        };
+        let found = world.animators.iter().find(|a| a.instance == obj)
+            .and_then(|a| a.controller.foot_placement.iter()
+                .position(|foot| foot.joints == chain));
+        let mut foot = found.and_then(|i| world.animators.iter()
+            .find(|a| a.instance == obj)
+            .and_then(|a| a.controller.foot_placement.get(i).cloned()))
+            .unwrap_or(FootPlacementChain {
+                joints: chain,
+                offset: 0.02,
+                max_step: 0.4,
+                slope_limit_deg: 50.0,
+                weight: 1.0,
+                smoothing: 12.0,
+                align_to_ground: 0.7,
+                pelvis_weight: 0.5,
+                enabled: true,
+            });
+        if found.is_none() {
+            if ui.button("Добавить опору стопы").clicked() {
+                commit_rig(session, world, obj, 0, true, |controller| {
+                    controller.foot_placement.push(foot);
+                    controller.foot_targets.resize(
+                        controller.foot_placement.len(), None,
+                    );
+                });
+            }
+            return;
+        }
+        let mut changed = ui.checkbox(&mut foot.enabled, "Активно").changed();
+        changed |= ui.add(egui::Slider::new(&mut foot.weight, 0.0..=1.0)
+            .text("Вес")).changed();
+        changed |= ui.add(egui::Slider::new(&mut foot.max_step, 0.05..=2.0)
+            .text("Высота шага, м")).changed();
+        changed |= ui.add(egui::Slider::new(&mut foot.offset, -0.2..=0.2)
+            .text("Отступ подошвы")).changed();
+        changed |= ui.add(egui::Slider::new(&mut foot.slope_limit_deg, 0.0..=89.0)
+            .text("Макс. уклон, °")).changed();
+        changed |= ui.add(egui::Slider::new(&mut foot.smoothing, 0.1..=40.0)
+            .text("Сглаживание")).changed();
+        changed |= ui.add(egui::Slider::new(&mut foot.align_to_ground, 0.0..=1.0)
+            .text("Выравнивание стопы")).changed();
+        changed |= ui.add(egui::Slider::new(&mut foot.pelvis_weight, 0.0..=1.0)
+            .text("Коррекция таза")).changed();
+        if changed {
+            commit_rig(session, world, obj, 0xD30_0000 ^ tip as u64, false,
+                |controller| controller.foot_placement[found.unwrap()] = foot.clone()
+            );
+        }
+        if ui.button("Удалить опору").clicked() {
+            commit_rig(session, world, obj, 0, true, |controller| {
+                controller.foot_placement.remove(found.unwrap());
+                if found.unwrap() < controller.foot_targets.len() {
+                    controller.foot_targets.remove(found.unwrap());
+                }
+            });
+        }
+        ui.small("Контакт определяется Physics raycast во время Play; при отсутствии коллайдера — BVH.");
+    });
+}
+
+fn partial_ragdoll_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    obj: usize,
+    bone: &str,
+) {
+    if !world.playing { return; }
+    let id = world.instances[obj].id;
+    let Some(weight) = world.ragdoll_bone_weight(id, bone) else { return };
+    ui.collapsing("Ragdoll · физический контроль", |ui| {
+        let mut selected = weight;
+        if ui.add(egui::Slider::new(&mut selected, 0.0..=1.0)
+            .text("Вес кости")).changed()
+        {
+            world.set_ragdoll_bone_weight(id, bone, selected);
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Физика поддерева").clicked() {
+                world.set_ragdoll_subtree_weight(id, bone, 1.0);
+            }
+            if ui.button("Анимация поддерева").clicked() {
+                world.set_ragdoll_subtree_weight(id, bone, 0.0);
+            }
+        });
+    });
+}
+
 fn morph_ui(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -746,6 +947,9 @@ pub fn panel_ui(
             ui, world, session, obj, mesh, clip_idx, time,
             chosen, &skeleton, &clip,
         );
+        multi_chain_ui(ui, world, session, obj, chosen, &skeleton);
+        foot_placement_ui(ui, world, session, obj, chosen, &skeleton);
+        partial_ragdoll_ui(ui, world, obj, &skeleton.names[chosen]);
         joint_curves_ui(ui, world, session, obj, mesh, clip_idx, chosen, &clip);
     });
     morph_ui(
