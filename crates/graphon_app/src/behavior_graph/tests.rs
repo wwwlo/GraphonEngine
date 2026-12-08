@@ -5041,6 +5041,49 @@ elements:
     assert_eq!(model.get("volume"), Some(&graphon_ui::UiVmValue::Float(0.8)));
 }
 
+#[test]
+fn canvas_two_way_without_behavior_uses_declared_view_model() {
+    let gui = r#"
+version: 1
+elements:
+  - name: volume
+    transform: {anchor_min: [0, 0], anchor_max: [0, 0], offsets: [0, 0, 200, 30]}
+    components:
+      - slider: {min: 0.0, max: 1.0, value: 0.0}
+"#;
+    let (mut world, entity) = world_with_object();
+    world.instances[0].canvas = Some(crate::scene::SceneCanvas {
+        doc: "ui/standalone_vm.gui".into(),
+        view_model: "ui/viewmodels/settings.guivm".into(),
+        bindings: vec![crate::scene::CanvasBinding {
+            var: "volume".into(),
+            path: "volume.slider.value".into(),
+            mode: graphon_ui::UiBindingMode::TwoWay,
+            update_trigger: graphon_ui::UiBindingTrigger::PropertyChanged,
+        }],
+        ..Default::default()
+    });
+    world.apply_ui_source_str("ui/standalone_vm.gui", gui).unwrap();
+    world.playing = true;
+    world.play_bg_tick(1.0 / 60.0);
+    {
+        let mut ui = world.ui.borrow_mut();
+        let rt = ui.as_mut().unwrap();
+        assert_eq!(
+            rt.get_property(&format!("#{entity}/volume.slider.value")),
+            Ok(graphon_ui::UiValue::F32(0.65))
+        );
+        rt.set_viewport([800.0, 600.0]);
+        rt.on_mouse_button(0, true, 100.0, 15.0);
+    }
+    world.play_bg_tick(1.0 / 60.0);
+    assert_eq!(
+        world.ui.borrow().as_ref().unwrap()
+            .view_models().instance(entity).unwrap().get("volume"),
+        Some(&graphon_ui::UiVmValue::Float(0.5))
+    );
+}
+
 /// Image (Этап 4.7): rebuild_ui грузит PNG из assets в UI-атлас, квад печётся
 /// со слотом UV; битый путь — квад молча пропускается (WARN разово).
 #[test]
