@@ -2856,6 +2856,10 @@ impl crate::behavior_graph::BgHost for World {
         self.parent_of_id(id)
     }
 
+    fn spline_revision(&self, id: u64) -> u64 {
+        World::spline_revision(self, id).unwrap_or(0)
+    }
+
     fn spline_length(&self, id: u64) -> Option<f32> {
         World::spline_length(self, id)
     }
