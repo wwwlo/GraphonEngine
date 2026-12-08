@@ -296,7 +296,7 @@ mod tests {
         c.apply(UiCollectionCommand::Move { id: UiItemId(1), index: 2 }).unwrap();
         assert_eq!(c.items().iter().map(|x| x.id.0).collect::<Vec<_>>(), vec![3, 2, 1]);
         assert_eq!(c.changes_since(initial).unwrap().len(), 3);
-        assert!(matches!(c.changes_since(1).unwrap()[0].change, UiCollectionChange::Update { id: UiItemId(2), .. }));
+        assert!(matches!(&c.changes_since(1).unwrap()[0].change, UiCollectionChange::Update { id: UiItemId(2), .. }));
         assert_eq!(c.get(UiItemId(2)).unwrap().value, item(2, 5).value);
         assert!(c.apply(UiCollectionCommand::Insert { index: 0, item: item(2, 9) }).is_err());
     }
