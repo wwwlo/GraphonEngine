@@ -684,7 +684,7 @@ fn selected_fields(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
             }
         });
         ui.horizontal(|ui| {
-            ui.label("Размер");
+            ui.label("Право / низ");
             // Right/bottom offsets are relative to the parent anchor.
             for i in 2..4 {
                 updated |= ui.add(egui::DragValue::new(&mut element.transform.offsets[i])
@@ -731,10 +731,29 @@ fn selected_fields(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
     }
 }
 
+fn sample_field_paths(value: &UiVmValue, prefix: &str, paths: &mut Vec<String>) {
+    if paths.len() >= 64 { return; }
+    if let UiVmValue::Object(properties) = value {
+        for (field, child) in properties {
+            let path = format!("{prefix}.{field}");
+            if matches!(child, UiVmValue::Object(_)) {
+                sample_field_paths(child, &path, paths);
+            } else {
+                paths.push(path);
+            }
+            if paths.len() >= 64 { break; }
+        }
+    }
+}
+
 fn binding_editor(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
     let Some(template) = state.template.as_ref() else { return; };
     let targets = binding_targets(template);
     let before = state.template.clone();
+    let mut sources = vec!["item_key".to_string()];
+    if let Some(example) = sample_item(&state.sample_yaml) {
+        sample_field_paths(&example, "item", &mut sources);
+    }
     ui.separator();
     ui.label(egui::RichText::new("Привязки item.*").strong());
     ui.weak("Цель → поле текущего элемента; изменения сохраняются в .guit");
@@ -752,7 +771,18 @@ fn binding_editor(ui: &mut egui::Ui, state: &mut CollectionAuthoringState) {
                         }
                     });
                 updated |= ui.add(egui::TextEdit::singleline(&mut binding.source)
-                    .desired_width(140.0)).changed();
+                    .desired_width(125.0)).changed();
+                ui.menu_button("⋯", |ui| {
+                    for source in &sources {
+                        if ui.button(source).clicked() {
+                            if binding.source != *source {
+                                binding.source.clone_from(source);
+                                updated = true;
+                            }
+                            ui.close();
+                        }
+                    }
+                }).response.on_hover_text("Выбрать поле из тестовых данных");
                 if ui.small_button("✕").clicked() { remove = Some(index); }
             });
         }
