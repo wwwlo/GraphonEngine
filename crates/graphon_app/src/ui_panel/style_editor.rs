@@ -1059,6 +1059,48 @@ fn bulk_style(
 mod tests {
     use super::*;
     #[test]
+    fn sheet_edit_undo_snapshot_and_dirty_baseline() {
+        let mut editor = StyleEditorState::default();
+        editor.sheet = Some(UiStyleSheet::default());
+        editor.saved = editor.snapshot();
+        assert!(!editor.dirty());
+        let before = editor.snapshot();
+        editor.sheet.as_mut().unwrap().tokens.insert(
+            "custom.tint".into(),
+            token_from_value(&UiValue::Color([0.3, 0.4, 0.5, 1.0])),
+        );
+        editor.record(before.clone());
+        assert!(editor.dirty());
+        assert_eq!(editor.undo.len(), 1);
+        assert!(editor.sheet.as_ref().unwrap().tokens.contains_key("custom.tint"));
+        let previous = editor.undo.pop().unwrap();
+        editor.sheet = Some(serde_yaml_ng::from_str(&previous).unwrap());
+        assert!(!editor.dirty());
+    }
+
+    #[test]
+    fn style_rule_picker_excludes_user_input_values() {
+        let fields = rule_fields("button");
+        assert!(fields.iter().any(|f| f == "button.normal"));
+        assert!(!fields.iter().any(|f| f == "button.text"));
+        let fields = rule_fields("checkbox");
+        assert!(!fields.iter().any(|f| f == "checkbox.checked"));
+    }
+
+    #[test]
+    fn extracted_color_has_typed_token_and_generated_name() {
+        let mut sheet = UiStyleSheet::default();
+        let name = unique_token_for_property(&sheet, "button.normal");
+        assert_eq!(name, "custom.button_normal");
+        sheet.tokens.insert(name.clone(), token_for_property("button.normal",
+            &UiValue::Color([0.1, 0.2, 0.3, 1.0])));
+        assert_eq!(sheet.token_value(&name).unwrap(),
+            UiValue::Color([0.1, 0.2, 0.3, 1.0]));
+        assert_eq!(unique_token_for_property(&sheet, "button.normal"),
+            "custom.button_normal_2");
+    }
+
+    #[test]
     fn style_asset_path_does_not_escape_project_root() {
         assert!(asset_path("ui_styles/default.gstyle").is_ok());
         for path in ["../../outside.gstyle", "/tmp/out.gstyle", "ui_styles/bad.gui",
