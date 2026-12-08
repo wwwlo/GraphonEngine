@@ -479,7 +479,7 @@ impl World {
 
 /// Load a reusable template and its nested asset references once per rebuild.
 /// Asset names are canonical relative paths, preventing duplicate loads.
-fn load_item_template_asset(
+pub(crate) fn load_item_template_asset(
     rel: &str,
     library: &mut graphon_ui::UiItemTemplateLibrary,
     visiting: &mut std::collections::HashSet<String>,
@@ -526,7 +526,7 @@ fn load_item_template_asset(
     Ok(())
 }
 
-fn preload_item_template_fonts(
+pub(crate) fn preload_item_template_fonts(
     runtime: &mut graphon_ui::UiRuntime,
     library: &graphon_ui::UiItemTemplateLibrary,
 ) {
