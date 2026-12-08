@@ -302,7 +302,7 @@ impl UiViewModelInstance {
         if self.id(name).is_some() {
             return self.set(name, value);
         }
-        if !self.dynamic || name.trim().is_empty() || name.contains('.') {
+        if !self.dynamic || name.trim().is_empty() || name.contains('.') || !value.is_valid() {
             return Err(format!("ViewModel '{}': undeclared property '{name}'", self.schema.name));
         }
         let id = UiVmPropertyId(self.slots.len());
@@ -430,8 +430,8 @@ mod tests {
     #[test]
     fn invalid_non_finite_model_data_is_rejected() {
         let mut registry = UiViewModelRegistry::default();
-        assert!(registry.ingest(1, "speed", UiVmValue::Float(f32::NAN)).is_err()
-            || !registry.instance(1).unwrap().get("speed").unwrap().is_valid());
+        assert!(registry.ingest(1, "speed", UiVmValue::Float(f32::NAN)).is_err());
+        assert_eq!(registry.instance(1).unwrap().get("speed"), None);
         let schema = UiViewModelSchema::from_yaml(
             "name: Character\nproperties:\n  speed: {type: float}\n"
         ).unwrap();
