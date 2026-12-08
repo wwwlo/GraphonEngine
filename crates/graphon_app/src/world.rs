@@ -2992,10 +2992,18 @@ impl crate::behavior_graph::BgHost for World {
             .iter()
             .find(|object| object.id == id)
             .map_or(0, |object| object.instance.material_asset);
+        let (long, lat) = self
+            .instances
+            .iter()
+            .find(|object| object.id == id)
+            .and_then(|object| object.physics)
+            .map_or((friction, friction), |body| body.vehicle_grip(friction));
         Some(graphon_behavior::BgPhysicsSurface {
             material,
             friction,
             restitution,
+            vehicle_grip_longitudinal: Some(long),
+            vehicle_grip_lateral: Some(lat),
         })
     }
 

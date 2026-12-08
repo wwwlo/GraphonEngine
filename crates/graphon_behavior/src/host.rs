@@ -190,6 +190,9 @@ pub struct BgPhysicsSurface {
     pub material: u64,
     pub friction: f32,
     pub restitution: f32,
+    /// None means legacy collider friction for that axis.
+    pub vehicle_grip_longitudinal: Option<f32>,
+    pub vehicle_grip_lateral: Option<f32>,
 }
 
 /// Один луч публичного physics batch API.
