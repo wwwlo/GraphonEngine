@@ -50,7 +50,7 @@ struct ArcEntry {
 impl ArcLengthTable {
     pub fn build(spline: &SceneSpline, world: Mat4) -> Self {
         let segments = segment_count(spline);
-        if segments == 0 {
+        if segments == 0 || !matrix_is_finite(world) {
             return Self::default();
         }
         let steps = spline.samples_per_segment.clamp(4, 256) as usize;
@@ -142,10 +142,14 @@ pub fn segment_count(spline: &SceneSpline) -> usize {
 /// дискретизации, что arc-length, поэтому учитывает Bezier/Catmull изгибы,
 /// а не только контрольные точки.
 pub fn world_bounds(spline: &SceneSpline, world: Mat4) -> Option<(Vec3, f32)> {
+    if !matrix_is_finite(world) {
+        return None;
+    }
     let segments = segment_count(spline);
     if segments == 0 {
-        return spline.points.first().map(|point| {
-            (world.transform_point3(Vec3::from_array(point.position)), 0.0)
+        return spline.points.first().and_then(|point| {
+            let position = world.transform_point3(Vec3::from_array(point.position));
+            position.is_finite().then_some((position, 0.0))
         });
     }
     let steps = spline.samples_per_segment.clamp(4, 256) as usize;
@@ -191,13 +195,17 @@ pub fn world_position_normalized(
     world: Mat4,
     normalized: f32,
 ) -> Option<Vec3> {
+    if !matrix_is_finite(world) {
+        return None;
+    }
     let segments = segment_count(spline);
     if segments == 0 {
-        return spline
-            .points
-            .first()
-            .map(|point| world.transform_point3(Vec3::from_array(point.position)));
+        return spline.points.first().and_then(|point| {
+            let position = world.transform_point3(Vec3::from_array(point.position));
+            position.is_finite().then_some(position)
+        });
     }
+    let normalized = finite_or_zero(normalized);
     let (segment, t) = segment_param(spline, normalized);
     Some(world.transform_point3(eval_local_segment(spline, segment, t).0))
 }
@@ -212,7 +220,10 @@ pub fn sample_world_normalized(
     if segments == 0 {
         return singleton_sample(spline, world);
     }
-    let u = normalized.clamp(0.0, 1.0);
+    if !matrix_is_finite(world) {
+        return None;
+    }
+    let u = finite_or_zero(normalized).clamp(0.0, 1.0);
     let table = ArcLengthTable::build(spline, world);
     Some(sample_world_u(
         spline,
@@ -229,10 +240,14 @@ pub fn sample_world_distance(
     world: Mat4,
     distance: f32,
 ) -> Option<SplineSample> {
+    if !matrix_is_finite(world) {
+        return None;
+    }
     let segments = segment_count(spline);
     if segments == 0 {
         return singleton_sample(spline, world);
     }
+    let distance = finite_or_zero(distance);
     let table = ArcLengthTable::build(spline, world);
     if table.total <= 1e-6 {
         return singleton_sample(spline, world);
@@ -253,6 +268,9 @@ pub fn closest_world(
     world: Mat4,
     point: Vec3,
 ) -> Option<SplineClosest> {
+    if !matrix_is_finite(world) || !point.is_finite() {
+        return None;
+    }
     let segments = segment_count(spline);
     if segments == 0 {
         let sample = singleton_sample(spline, world)?;
@@ -307,6 +325,14 @@ pub fn closest_world(
         distance_to_curve: sample.position.distance(point),
         sample,
     })
+}
+
+fn finite_or_zero(value: f32) -> f32 {
+    if value.is_finite() { value } else { 0.0 }
+}
+
+fn matrix_is_finite(matrix: Mat4) -> bool {
+    matrix.to_cols_array().into_iter().all(f32::is_finite)
 }
 
 fn singleton_sample(spline: &SceneSpline, world: Mat4) -> Option<SplineSample> {
@@ -562,6 +588,29 @@ mod tests {
         let (center, radius) = world_bounds(&spline, Mat4::IDENTITY).unwrap();
         assert!(center.y > 1.0, "center={center:?}");
         assert!(radius > 1.0);
+    }
+
+    #[test]
+    fn non_finite_queries_fail_safe() {
+        let spline = SceneSpline {
+            interpolation: SplineInterpolation::Linear,
+            points: vec![point3(0.0, 0.0, 0.0), point3(2.0, 0.0, 0.0)],
+            ..Default::default()
+        };
+        let by_t = sample_world_normalized(&spline, Mat4::IDENTITY, f32::NAN).unwrap();
+        let by_d = sample_world_distance(&spline, Mat4::IDENTITY, f32::INFINITY).unwrap();
+        assert!(by_t.position.abs_diff_eq(Vec3::ZERO, 1e-6));
+        assert!(by_d.position.abs_diff_eq(Vec3::ZERO, 1e-6));
+        assert!(closest_world(&spline, Mat4::IDENTITY, Vec3::splat(f32::NAN)).is_none());
+
+        let invalid = Mat4::from_cols_array(&[
+            f32::NAN, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ]);
+        assert!(sample_world_normalized(&spline, invalid, 0.5).is_none());
+        assert!(world_bounds(&spline, invalid).is_none());
     }
 
     #[test]
