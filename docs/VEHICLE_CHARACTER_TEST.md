@@ -27,19 +27,41 @@
 - Контроллер разделён на `VehicleInput`, `VehicleState`, `WheelState[4]`,
   `Suspension`, `TireModel`, `Drivetrain`, `Brakes`, `Steering` и
   `VehicleAssist`.
-- Все четыре колеса выполняют независимый raycast подвески. Нормальная сила,
-  тяга, тормоз и боковая сила шины суммируются для конкретного колеса и
-  прикладываются только через `physics_apply_force_at_point` в найденном
-  контактном пятне.
+- Все четыре колеса формируют один `physics_raycast_batch`: Jolt делает один
+  fused broad-phase обход для четырёх лучей. Нормальная сила, тяга, тормоз и
+  боковая сила шины суммируются для конкретного колеса и прикладываются только
+  через `physics_apply_force_at_point` в найденном контактном пятне.
 - В графе автомобиля отсутствуют прямые `physics-apply-force`,
   `physics-apply-torque` и `physics-force-at-point`: газ больше не
   превращается в силу центра кузова, а руль — в прямой torque.
 - Камера автомобиля остаётся отдельным `vehicle_chase_camera.geb` на
   обычном `on-update`; физическая часть работает только в `FixedPre`.
+
+### Публичный Behavior API автомобиля
+
+Wheel solver не обращается к `World` или внутренним типам Jolt. Контракт
+доступен через `BgHost` и зарегистрированные Behavior-ноды:
+
+- `physics-raycast-batch` — четыре луча одним запросом; hit содержит body,
+  distance, point, normal, material UID, friction и restitution.
+- `physics-body-state`, `physics-point-velocity`,
+  `physics-force-at-point` — состояние кузова, скорость контактной точки и
+  единственный путь приложения управляющих сил.
+- `physics-mass-properties` — масса, локальная диагональ inertia tensor и
+  inverse inertia.
+- `local-to-world-point`, `world-to-local-point`,
+  `local-to-world-direction`, `world-to-local-direction`. Direction
+  преобразуется только вращением и не наследует неравномерный scale кузова.
+- `set-local-transform` — изменение local TRS визуального дочернего колеса в
+  обычном Frame update.
+- `debug-draw-ray`, `debug-draw-force`, `debug-draw-contact` — временные
+  world-space примитивы, отображаемые editor viewport overlay; duration=0
+  означает один видимый кадр.
+
 - `move-character`: ходьба, прыжки, ступени, мост, приседание.
 - Контакты динамических ящиков, препятствий, пандуса и дорожных неровностей.
 
-Текущий Stage 1 использует raycast-колёса и базовую friction-circle модель.
+Этапы 1–2 используют raycast-колёса, fused batch query и базовую friction-circle модель.
 Визуальная анимация вращения/хода подвески, дифференциалы, коробка передач,
 ABS/TCS более высокого уровня и настройка параметров из инспектора относятся
 к следующим этапам.
