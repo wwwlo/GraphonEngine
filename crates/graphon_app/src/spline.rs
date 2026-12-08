@@ -195,7 +195,7 @@ pub fn world_position_normalized(
     world: Mat4,
     normalized: f32,
 ) -> Option<Vec3> {
-    if !matrix_is_finite(world) || !spline_is_finite(spline) {
+    if !matrix_is_finite(world) {
         return None;
     }
     let segments = segment_count(spline);
@@ -207,7 +207,8 @@ pub fn world_position_normalized(
     }
     let normalized = finite_or_zero(normalized);
     let (segment, t) = segment_param(spline, normalized);
-    Some(world.transform_point3(eval_local_segment(spline, segment, t).0))
+    let position = world.transform_point3(eval_local_segment(spline, segment, t).0);
+    position.is_finite().then_some(position)
 }
 
 /// Сэмпл по нормализованному параметру. Для closed 0 и 1 — одна точка.
