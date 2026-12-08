@@ -3018,7 +3018,7 @@ impl FrameResources {
         // VP теневых объёмов: CPU пишет активные каскады (с 38d — грани)
         // каждый кадр, cs_shadow_cull тестирует сферы против их плоскостей.
         let shadow_volume_vps =
-            uniform_buffer(device, "shadow volume vps", MAX_SHADOW_VOLUMES * 64);
+            uniform_buffer(device, "shadow cull normalized planes", SHADOW_CULL_PLANE_BUFFER_SIZE);
         let shadow_cull_group = Self::build_shadow_cull_group(
             device,
             &bgl_shadow_cull,
