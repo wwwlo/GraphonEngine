@@ -49,6 +49,21 @@ journal eviction/full resync, owner recreation, bounded 10k-item virtualization,
 2D GridView recycling, selection identity, authoring round-trips, unsaved
 template preview, and narrow/wide authoring layout guards.
 
+## Automated validation status
+
+Validated on the Stage 8 branch:
+
+- `cargo fmt -p graphon_ui -p graphon_app -- --check` — passed.
+- `cargo test --locked -p graphon_ui --lib` — 167 passed, 0 failed.
+- `cargo check --locked -p graphon_app` — passed.
+- `cargo test --locked -p graphon_app --lib ui_panel::` — 45 passed, 0 failed.
+
+The first UI editor run exposed a docked-palette regression after adding
+ListView/GridView entries; the primary `Containers`/`Controls` groups are now
+reachable through compact palette filters and the regression test passes.
+Manual Play-mode acceptance and 10k+ item profiling remain release-candidate
+activities and are intentionally not reported as completed here.
+
 ## Manual acceptance scenarios
 
 1. Bind an inventory ListView to a typed `list` property, using a stable
