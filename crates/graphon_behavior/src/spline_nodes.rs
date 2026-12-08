@@ -213,8 +213,6 @@ mod tests {
     use super::*;
     use crate::host::{BgEvent, BgHost};
     use crate::model::BgValue;
-    use crate::runtime::BgRuntime;
-
     struct Host;
 
     impl BgHost for Host {
