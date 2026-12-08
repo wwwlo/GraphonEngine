@@ -157,8 +157,16 @@ pub struct WheelState {
     pub slip_ratio: f32,
     /// Signed lateral slip angle in radians.
     pub slip_angle: f32,
-    /// Wheel angular speed (rad/s), persisted per Behavior instance.
+    /// Signed rotational velocity in rad/s, persisted per Behavior instance.
     pub angular_speed: f32,
+    /// Alias for angular_speed for physics/animation integrations.
+    pub angular_velocity: f32,
+    /// Wheel rotation around its axle in radians, wrapped to [0, TAU).
+    pub rotation_angle: f32,
+    /// Actual braking torque opposing wheel rotation (N*m).
+    pub brake_torque: f32,
+    /// Contact reaction torque after host force acceptance (N*m).
+    pub tire_reaction_torque: f32,
     /// Tire forces in ground-tangent local axes after the friction ellipse.
     pub tire_fx: f32,
     pub tire_fy: f32,
@@ -322,7 +330,10 @@ impl TireModel {
 pub struct VehicleWheelDynamics {
     /// Source Rigidbody for this node's spin history. Changing target resets it.
     pub entity: u64,
+    /// Independent wheel angular velocities (rad/s).
     pub angular_speeds: [f32; WHEEL_COUNT],
+    /// Integrated wheel rotation angles (radians), independently per wheel.
+    pub rotation_angles: [f32; WHEEL_COUNT],
     pub slip_ratios: [f32; WHEEL_COUNT],
     pub initialized: [bool; WHEEL_COUNT],
     pub last_radii: [f32; WHEEL_COUNT],
@@ -333,6 +344,20 @@ pub struct VehicleWheelDynamics {
     pub gear: TransmissionGear,
     pub selector: GearSelector,
     pub shift_remaining: f32,
+}
+
+impl VehicleWheelDynamics {
+    /// Persist the rotor state once per FixedPre step, including unloaded wheels.
+    fn integrate_spin(&mut self, index: usize, omega: f32, dt: f32) -> f32 {
+        self.angular_speeds[index] = omega;
+        let next = self.rotation_angles[index] + omega * dt;
+        self.rotation_angles[index] = if next.is_finite() {
+            next.rem_euclid(std::f32::consts::TAU)
+        } else {
+            0.0
+        };
+        self.rotation_angles[index]
+    }
 }
 
 /// Gear state actually engaged by the automatic gearbox.
@@ -382,8 +407,35 @@ pub enum GearSelector {
     Reverse,
 }
 
+/// Which axles receive engine torque. WheelConfig::driven additionally gates
+/// each individual wheel for custom vehicle rigs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DriveLayout {
+    Fwd,
+    Rwd,
+    #[default]
+    Awd,
+}
+
+/// An open axle transmits equal torque, limited by its weaker contact.
+/// A clutch-type limited-slip axle may bias torque toward the grippier wheel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DifferentialMode {
+    #[default]
+    Open,
+    LimitedSlip,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Drivetrain {
+    pub drive_layout: DriveLayout,
+    pub differential: DifferentialMode,
+    /// Fraction of AWD driveline torque allocated to the front axle.
+    pub awd_front_split: f32,
+    /// Maximum torque bias toward the grippier side of a limited-slip axle.
+    pub lsd_torque_bias_ratio: f32,
+    /// Additional clutch torque transfer when one side has negligible grip.
+    pub lsd_preload_nm: f32,
     /// Engine torque at the peak of its three-segment torque curve (N*m).
     pub peak_torque_nm: f32,
     pub idle_rpm: f32,
@@ -408,6 +460,12 @@ pub struct Drivetrain {
 impl Default for Drivetrain {
     fn default() -> Self {
         Self {
+            // AWD retains the historical four driven wheels on old scenes.
+            drive_layout: DriveLayout::Awd,
+            differential: DifferentialMode::Open,
+            awd_front_split: 0.5,
+            lsd_torque_bias_ratio: 3.0,
+            lsd_preload_nm: 12.0,
             // Small 25 kg test chassis; torque, gearing and grip—not a force
             // constant—define the acceleration and terminal speed.
             peak_torque_nm: 22.0,
@@ -438,6 +496,119 @@ struct EngineStep {
 }
 
 impl Drivetrain {
+    fn driven_mask(self, configs: &[WheelConfig; WHEEL_COUNT]) -> [bool; WHEEL_COUNT] {
+        std::array::from_fn(|i| {
+            let on_axle = match self.drive_layout {
+                DriveLayout::Fwd => i < 2,
+                DriveLayout::Rwd => i >= 2,
+                DriveLayout::Awd => true,
+            };
+            on_axle && configs[i].valid() && configs[i].driven
+        })
+    }
+
+    /// Approximate the traction-limited torque transfer of a differential.
+    /// The small free-spin allowance represents rotor inertia / internal drag:
+    /// a fully unloaded open axle can still spin but cannot pull the vehicle
+    /// with the torque available at its grounded counterpart.
+    fn axle_torques(
+        self,
+        pair: [usize; 2],
+        enabled: [bool; WHEEL_COUNT],
+        configs: &[WheelConfig; WHEEL_COUNT],
+        wheels: &[WheelState; WHEEL_COUNT],
+        tire: TireModel,
+        dynamics: &VehicleWheelDynamics,
+        requested: f32,
+        result: &mut [f32; WHEEL_COUNT],
+    ) {
+        let [left, right] = pair;
+        if !enabled[left] && !enabled[right] {
+            return;
+        }
+        // Single driven wheels have no axle differential.
+        if !enabled[left] || !enabled[right] {
+            let index = if enabled[left] { left } else { right };
+            result[index] = requested;
+            return;
+        }
+        let capacity = |i: usize| {
+            let wheel = wheels[i];
+            let friction = wheel.contact.map_or(0.0, |hit| hit.surface.friction);
+            tire.friction_limit(wheel.normal_load, friction) * configs[i].radius
+        };
+        let mut caps = [capacity(left), capacity(right)];
+        if self.differential == DifferentialMode::LimitedSlip {
+            // A persistently over-spinning wheel should not be preferred merely
+            // because its material reports the same static coefficient.
+            for (slot, (i, j)) in [(left, right), (right, left)].into_iter().enumerate() {
+                let excess_slip =
+                    (dynamics.slip_ratios[i].abs() - dynamics.slip_ratios[j].abs()).max(0.0);
+                let excess_speed = (dynamics.angular_speeds[i].abs()
+                    - dynamics.angular_speeds[j].abs())
+                    .max(0.0)
+                    * configs[i].radius / 5.0;
+                let penalty = 1.0 + 2.0 * excess_slip.min(5.0) + excess_speed.min(5.0);
+                caps[slot] /= penalty;
+            }
+        }
+        let free_spin_nm = 3.0;
+        let magnitude = requested.abs();
+        let sign = requested.signum();
+        if self.differential == DifferentialMode::Open {
+            // Equal side-gear torque: grip of the weakest wheel limits both.
+            let equal = (magnitude * 0.5).min(caps[0].min(caps[1]) + free_spin_nm);
+            result[left] = sign * equal;
+            result[right] = sign * equal;
+        } else {
+            let (low, high) = if caps[0] <= caps[1] {
+                (0usize, 1usize)
+            } else {
+                (1usize, 0usize)
+            };
+            let low_torque = (magnitude * 0.5).min(caps[low] + free_spin_nm);
+            let bias = self.lsd_torque_bias_ratio.clamp(1.0, 20.0);
+            let preload = self.lsd_preload_nm.max(0.0);
+            let high_torque = (magnitude - low_torque)
+                .min(caps[high] + free_spin_nm)
+                .min((caps[low] + free_spin_nm) * bias + preload);
+            result[pair[low]] = sign * low_torque;
+            result[pair[high]] = sign * high_torque;
+        }
+    }
+
+    fn distribute_torque(
+        self,
+        configs: &[WheelConfig; WHEEL_COUNT],
+        wheels: &[WheelState; WHEEL_COUNT],
+        tire: TireModel,
+        dynamics: &VehicleWheelDynamics,
+        engine_wheel_torque: f32,
+    ) -> [f32; WHEEL_COUNT] {
+        let enabled = self.driven_mask(configs);
+        let count = enabled.iter().filter(|&&drive| drive).count();
+        let total = engine_wheel_torque * count as f32;
+        let front = enabled[0] || enabled[1];
+        let rear = enabled[2] || enabled[3];
+        let front_share = if !rear {
+            1.0
+        } else if !front {
+            0.0
+        } else {
+            self.awd_front_split.clamp(0.0, 1.0)
+        };
+        let mut torques = [0.0; WHEEL_COUNT];
+        self.axle_torques(
+            [0, 1], enabled, configs, wheels, tire, dynamics, total * front_share,
+            &mut torques,
+        );
+        self.axle_torques(
+            [2, 3], enabled, configs, wheels, tire, dynamics, total * (1.0 - front_share),
+            &mut torques,
+        );
+        torques
+    }
+
     fn ratio(self, gear: TransmissionGear) -> f32 {
         let gear_ratio = match gear {
             TransmissionGear::Reverse => -self.reverse_ratio,
@@ -549,10 +720,11 @@ impl Drivetrain {
             (throttle_target - dynamics.throttle_applied) * blend.clamp(0.0, 1.0);
         dynamics.shift_remaining = (dynamics.shift_remaining - dt).max(0.0);
 
+        let driven = self.driven_mask(wheel_configs);
         let mut count = 0usize;
         let mut wheel_rpm_sum = 0.0;
-        for (i, config) in wheel_configs.iter().enumerate() {
-            if config.valid() && config.driven {
+        for (i, active) in driven.into_iter().enumerate() {
+            if active {
                 count += 1;
                 wheel_rpm_sum += dynamics.angular_speeds[i].abs()
                     * (60.0 / std::f32::consts::TAU);
@@ -1021,6 +1193,12 @@ impl VehicleController {
             state.forward_speed,
             dt,
         );
+        // Compute axle torque after contact loads are known, before integrating
+        // tire rotation. Unlike a constant force, this is limited by the open
+        // or limited-slip differential and each contact's usable grip.
+        let drive_torques = self.drivetrain.distribute_torque(
+            &self.wheels, &wheels, self.tire_model, dynamics, engine.wheel_torque,
+        );
         let mut applied_wheels = 0u8;
         let mut total_force = Vec3::ZERO;
 
@@ -1029,6 +1207,7 @@ impl VehicleController {
             if !config.valid() {
                 dynamics.initialized[index] = false;
                 dynamics.angular_speeds[index] = 0.0;
+                dynamics.rotation_angles[index] = 0.0;
                 dynamics.slip_ratios[index] = 0.0;
                 dynamics.last_radii[index] = 0.0;
                 continue;
@@ -1044,6 +1223,7 @@ impl VehicleController {
             // wheel rotation is integrated independently of the chassis.
             if !dynamics.initialized[index] || !dynamics.angular_speeds[index].is_finite() {
                 dynamics.angular_speeds[index] = surface_speed / radius;
+                dynamics.rotation_angles[index] = 0.0;
                 dynamics.slip_ratios[index] = 0.0;
                 dynamics.initialized[index] = true;
             } else if dynamics.last_radii[index] > 0.0
@@ -1054,18 +1234,18 @@ impl VehicleController {
                 dynamics.angular_speeds[index] *= dynamics.last_radii[index] / radius;
             }
             dynamics.last_radii[index] = radius;
+            if !dynamics.rotation_angles[index].is_finite() {
+                dynamics.rotation_angles[index] = 0.0;
+            }
             let inertia = self.tire_model.inertia(corner_mass, radius);
-            let drive_torque = if config.driven {
-                engine.wheel_torque
-                    * self.assist.drive_scale(dynamics.slip_ratios[index])
-            } else {
-                0.0
-            };
+            let drive_torque =
+                drive_torques[index] * self.assist.drive_scale(dynamics.slip_ratios[index]);
             wheel.drive_torque = drive_torque;
             // Integrate motor torque first, then the brake torque opposing
             // rotation. Braking cannot reverse the wheel by itself.
             let max_omega = self.tire_model.max_angular_speed.max(1.0);
-            let omega_driven = (dynamics.angular_speeds[index] + drive_torque * dt / inertia)
+            let omega_before = dynamics.angular_speeds[index];
+            let omega_driven = (omega_before + drive_torque * dt / inertia)
                 .clamp(-max_omega, max_omega);
             let brake_torque = if config.brake {
                 self.brakes.torque_per_wheel(
@@ -1076,15 +1256,19 @@ impl VehicleController {
             } else {
                 0.0
             };
+            wheel.brake_torque = brake_torque;
             let brake_step = (brake_torque * dt / inertia).max(0.0);
-            let omega_predicted = omega_driven.signum()
-                * (omega_driven.abs() - brake_step).max(0.0);
+            let brake_spin = |omega: f32| {
+                omega.signum() * (omega.abs() - brake_step).max(0.0)
+            };
+            let omega_predicted = brake_spin(omega_driven);
             wheel.angular_speed = omega_predicted;
+            wheel.angular_velocity = omega_predicted;
 
             // Airborne or fully unloaded wheel: free-spin the rotor but do
             // not push the chassis, even if a ray reaches the surface.
             if !wheel.load_bearing {
-                dynamics.angular_speeds[index] = omega_predicted;
+                wheel.rotation_angle = dynamics.integrate_spin(index, omega_predicted, dt);
                 dynamics.slip_ratios[index] = 0.0;
                 continue;
             }
@@ -1138,9 +1322,14 @@ impl VehicleController {
 
             // The equal-and-opposite tire torque changes wheel spin. Use
             // contact reaction only if the host accepted the chassis force.
-            let reaction = if applied { wheel.tire_fx } else { 0.0 };
-            let mut omega_next = (omega_predicted - reaction * radius * dt / inertia)
+            let reaction = if applied { wheel.tire_fx * radius } else { 0.0 };
+            wheel.tire_reaction_torque = reaction;
+            // Integrate all torques once. The tire's opposite reaction may
+            // unlock a wheel, but only when it exceeds the braking torque.
+            // Applying brakes before *and* after reaction would double-count.
+            let omega_unbraked = (omega_before + (drive_torque - reaction) * dt / inertia)
                 .clamp(-max_omega, max_omega);
+            let mut omega_next = brake_spin(omega_unbraked);
             let rolling_omega = wheel.longitudinal_speed / radius;
             // Do not overshoot the rolling speed during a single explicit
             // step: contact friction cannot reverse slip in one instant.
@@ -1149,9 +1338,11 @@ impl VehicleController {
             if error_before != 0.0 && error_before.signum() != error_after.signum() {
                 omega_next = rolling_omega.clamp(-max_omega, max_omega);
             }
-            dynamics.angular_speeds[index] = omega_next;
-            dynamics.slip_ratios[index] = slip_ratio;
+            dynamics.slip_ratios[index] =
+                self.tire_model.slip_ratio(omega_next, radius, wheel.longitudinal_speed);
+            wheel.rotation_angle = dynamics.integrate_spin(index, omega_next, dt);
             wheel.angular_speed = omega_next;
+            wheel.angular_velocity = omega_next;
         }
 
         Some(VehicleStepResult {
