@@ -138,7 +138,7 @@ impl StyleEditorState {
         if let Err(e) = self.load(&rel) { self.error = Some(e); }
     }
 
-    fn save(&mut self) -> Result<(), String> {
+    pub(super) fn save(&mut self) -> Result<(), String> {
         let path = asset_path(&self.path)?;
         let serialized = self.snapshot();
         // Validate ALL token aliases and theme token types before writing.
