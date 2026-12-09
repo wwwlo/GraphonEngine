@@ -100,6 +100,18 @@ struct TearParams {
     min_strength: f32,
     dt: f32,
 }
+struct UpsampleParams {
+    num_fine_verts: u32,
+    num_splats: u32,
+    _pad0: u32,
+    _pad1: u32,
+}
+struct NormParams {
+    num_verts: u32,
+    num_faces: u32,
+    _pad0: u32,
+    _pad1: u32,
+}
 struct NedoUniforms {
     num_verts: u32,
     num_reduce_parts: u32,
