@@ -1883,6 +1883,7 @@ impl Renderer {
                 device, queue, &mut deform_encoder, snapshot,
                 &self.resources.meshes,
                 self.prev_view_proj.is_none() || snapshot.reset_history || scene_changed,
+                self.prev_view_proj,
             );
             match result {
                 Ok(count) if count > 0 => { queue.submit([deform_encoder.finish()]); }
