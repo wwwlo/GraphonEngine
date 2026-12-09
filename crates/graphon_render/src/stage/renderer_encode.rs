@@ -1100,7 +1100,7 @@ impl Renderer {
                     .unwrap_or((false, true));
                 let base_safe = !inst.material.base_pass || base_graph_bound;
                 let drawable_geometry = inst.material.base_pass || has_geometry_pass;
-                let safe = !self.resources.deformable_gpu.is_registered(inst.mesh)
+                let safe = (!self.resources.deformable_gpu.is_registered(inst.mesh) || gpu_bound)
                     && (cpu_bound || gpu_bound)
                     && drawable_geometry
                     && base_safe

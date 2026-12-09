@@ -1761,7 +1761,8 @@ impl Renderer {
         // shadow_taa за счёт prev_csm=None пишет историю весом 1.0, а
         // point_shadow гасит атлас огней прежней сцены (№6 аудита смены сцен).
         let scene_changed = snapshot.scene_serial != self.prev_scene_serial;
-        if snapshot.reset_history || scene_changed {
+        if snapshot.reset_history || scene_changed
+            || self.resources.deformable_gpu.needs_history_reset(&snapshot.meshes) {
             self.pyramid_valid = false;
             self.ray_scene.reset_shared_history();
             self.prev_view_proj = None;
@@ -1868,32 +1869,6 @@ impl Renderer {
             &csm,
             photo,
         );
-        // Stage V: static GPU meshes are uploaded by prepare_frame_uniforms.
-        // Bake final solver positions into isolated raster VB before any
-        // shadow/depth/gbuffer/forward/RT encode. The same queue submission
-        // precedes all render-range submissions.
-        if self.resources.deformable_gpu.is_active()
-            || self.resources.deformable_gpu.has_published() {
-            let mut deform_encoder = device.create_command_encoder(
-                &wgpu::CommandEncoderDescriptor {
-                    label: Some("GPU deformable stream before raster"),
-                },
-            );
-            let result = self.resources.deformable_gpu.encode(
-                device, queue, &mut deform_encoder, snapshot,
-                &self.resources.meshes,
-                self.prev_view_proj.is_none() || snapshot.reset_history || scene_changed,
-                self.prev_view_proj,
-            );
-            match result {
-                Ok(count) if count > 0 => { queue.submit([deform_encoder.finish()]); }
-                Ok(_) => {}
-                Err(error) => {
-                    log::error!("deformable GPU render bridge: {error}");
-                    self.resources.deformable_gpu.clear();
-                }
-            }
-        }
         crate::resources::dither_camera::DitherCamera::bind(
             &mut self.resources,
             device,

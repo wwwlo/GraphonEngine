@@ -241,6 +241,8 @@ impl Renderer {
         // считают тесселированные буферы. Бинд-группы — после ensure_meshes
         // (GPU-буферы источника), см. ниже.
         self.tess_plan = super::frame_data::build_tess_plan(snapshot);
+        // Do not tessellate the final solver topology a second time.
+        self.tess_plan.retain(|mesh, _| !self.resources.deformable_gpu.is_registered(*mesh));
         self.resources
             .ensure_tess_capacity(device, snapshot.meshes.len() as u64);
         self.resources
@@ -1215,6 +1217,30 @@ impl Renderer {
         // файловые меши заливаются при первом кадре с ними, дальше кэш.
         // Текстурные слои — так же (этап 7b).
         self.resources.ensure_meshes(device, &snapshot.meshes);
+        // Stage 22: publish the same final GPU vertex stream before recording
+        // any RT transfer/refit or raster draw. Static mesh uploads are ready.
+        if self.resources.deformable_gpu.is_active()
+            || self.resources.deformable_gpu.has_published() {
+            let mut deform_encoder = device.create_command_encoder(
+                &wgpu::CommandEncoderDescriptor {
+                    label: Some("GPU deformable stream before raster"),
+                },
+            );
+            let result = self.resources.deformable_gpu.encode(
+                device, queue, &mut deform_encoder, snapshot,
+                &self.resources.meshes,
+                self.prev_view_proj.is_none() || snapshot.reset_history,
+                self.prev_view_proj,
+            );
+            match result {
+                Ok(count) if count > 0 => { queue.submit([deform_encoder.finish()]); }
+                Ok(_) => {}
+                Err(error) => {
+                    log::error!("deformable GPU render bridge: {error}");
+                    self.resources.deformable_gpu.clear();
+                }
+            }
+        }
         self.resources
             .ensure_textures(device, queue, &snapshot.textures, &snapshot.textures_data);
         // Equirect-окружения нод «Окружение (equirect)» (SG26f): слои по ключу.
@@ -1437,6 +1463,14 @@ impl Renderer {
                 self.frame_bounds[i] = bounds;
                 let at = i * stride + BOUNDS_OFFSET;
                 instance_data[at..at + 4].copy_from_slice(&bounds);
+                if self.resources.deformable_gpu.mesh(instance.mesh).is_some() {
+                    // Object.params.y (skin base), params5.y (tessellation),
+                    // params5.z (final local-space marker, forces LOD0).
+                    let record = &mut instance_data[i * stride..(i + 1) * stride];
+                    record[65] = 0.0;
+                    record[77] = 0.0;
+                    record[78] = -2.0;
+                }
                 continue;
             }
             let asset = snapshot.meshes.asset(instance.mesh);
@@ -1461,12 +1495,16 @@ impl Renderer {
             instance_data[at..at + 4].copy_from_slice(&bounds);
         }
         // params6.w packs the 5-bit reflection probe code plus morph palette base.
-        for (record, (base, _)) in instance_data
+        for (i, (record, (base, _))) in instance_data
             .chunks_exact_mut(stride)
             .zip(&raster_morphs.blocks)
+            .enumerate()
         {
             let code = record[stride - 1].to_bits() & 31;
-            record[stride - 1] = f32::from_bits(code | (*base << 5));
+            let base = if self.resources.deformable_gpu.mesh(snapshot.instances[i].mesh).is_some() {
+                0
+            } else { *base };
+            record[stride - 1] = f32::from_bits(code | (base << 5));
         }
         self.last_prep_breakdown.instance_pack_ms = instance_start.elapsed().as_secs_f32() * 1000.0;
         self.scratch_record_inputs = record_inputs;
@@ -1666,7 +1704,10 @@ impl Renderer {
         // Two-Phase dynamic bounds reuse the triangle deformation/refit arena
         // even when no ray effect is active. This keeps raster occlusion bounds
         // on the GPU and identical to the supported RT vertex deformation.
-        let occlusion_gpu_bounds = crate::raytracing::occlusion_gpu_bounds_needed(snapshot);
+        self.ray_scene.configure_deformable_meshes(&self.resources);
+        let occlusion_gpu_bounds = crate::raytracing::occlusion_gpu_bounds_needed(snapshot)
+            || (self.resources.deformable_gpu.is_active() && snapshot.occlusion.two_phase
+                && snapshot.occlusion.active(snapshot.instances.len()));
         let ray_consumers = needs_gi_proxies(snapshot);
         let gi_needed = ray_consumers || occlusion_gpu_bounds;
         let mut native_update: Option<Option<u32>> = None;
@@ -1727,6 +1768,7 @@ impl Renderer {
                 self.ray_scene.gpu_refit = true;
                 self.ray_scene.set_gpu_build(
                     self.ray_scene.has_displacement()
+                        || self.resources.deformable_gpu.is_active()
                         || std::env::var_os("GRAPHON_GPU_BVH").is_some_and(|v| v == "1"),
                 );
                 let triangle_ready = self.ray_scene.prepare(
@@ -1844,7 +1886,7 @@ impl Renderer {
                             })
                         });
                     }
-                    let tess_jobs = if tess_transfer.is_empty() {
+                    let tess_jobs = if !tess_transfer.iter().any(|(mesh, _, _)| self.resources.tess_state(*mesh).is_some()) {
                         Vec::new()
                     } else {
                         self.resources.tess_jobs()

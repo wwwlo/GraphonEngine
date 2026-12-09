@@ -67,6 +67,8 @@ impl GpuDeformableStream {
 struct RasterGeometry {
     effective: Arc<GpuMesh>,
     previous: Buffer,
+    // Last actually rendered local-space positions (not the last physics tick).
+    history: Buffer,
     cfg: Buffer,
     motion_uniform: Buffer,
     motion_group: BindGroup,
@@ -100,7 +102,7 @@ impl DeformableGpuBridge {
         };
         let mut entries = Vec::with_capacity(8);
         for i in 0..7 {
-            let mut item = storage(i < 5);
+            let mut item = storage(i < 5 && i != 2);
             item.binding = i;
             entries.push(item);
         }
@@ -195,7 +197,14 @@ impl DeformableGpuBridge {
             other.mesh == stream.mesh && other.object_id != stream.object_id) {
             return Err(format!("MeshId {} has multiple deformed owners; fork the MeshId", stream.mesh.0));
         }
-        self.published.insert(stream.object_id, stream);
+        let object_id = stream.object_id;
+        let mesh = stream.mesh;
+        if let Some(old) = self.published.insert(object_id, stream) {
+            if old.mesh != mesh {
+                self.raster.remove(&old.mesh);
+                self.owners.remove(&old.mesh);
+            }
+        }
         Ok(())
     }
 
@@ -228,6 +237,21 @@ impl DeformableGpuBridge {
     }
 
     pub fn is_active(&self) -> bool { !self.raster.is_empty() }
+
+    pub(crate) fn active_meshes(&self) -> impl Iterator<Item = MeshId> + '_ {
+        self.raster.keys().copied()
+    }
+
+    pub(crate) fn needs_history_reset(&self, library: &MeshLibrary) -> bool {
+        self.published.values().any(|stream| {
+            stream.reset_history || self.raster.get(&stream.mesh).is_none_or(|old| {
+                old.vertices != stream.vertices
+                    || old.topology_generation != stream.topology_generation
+                    || library.try_asset(stream.mesh).is_none_or(|a| a.generation != old.base_generation)
+                    || self.owners.get(&stream.mesh) != Some(&stream.object_id)
+            })
+        })
+    }
     pub fn has_published(&self) -> bool { !self.published.is_empty() }
     pub fn is_registered(&self, mesh: MeshId) -> bool {
         self.published.values().any(|entry| entry.mesh == mesh)
@@ -258,6 +282,12 @@ impl DeformableGpuBridge {
                     stream.mesh.0, stream.object_id
                 ));
             }
+            // A raw vertex program has no final-local-space bypass contract.
+            if snapshot.instances.iter().filter(|x| x.mesh == stream.mesh).any(|x| {
+                snapshot.surface_graphs.iter().any(|g| g.uid == x.material.shader && g.code.is_some())
+            }) {
+                return Err(format!("mesh {}: raw vertex/surface program cannot consume a final deformation stream", stream.mesh.0));
+            }
             if !static_meshes.contains_key(&stream.mesh) {
                 return Err(format!("mesh {} not uploaded before deformable bake", stream.mesh.0));
             }
@@ -281,6 +311,12 @@ impl DeformableGpuBridge {
                     label: Some("deformable previous raster positions"),
                     size: POSITION_STRIDE * stream.vertices as u64,
                     usage: BufferUsages::STORAGE | BufferUsages::VERTEX,
+                    mapped_at_creation: false,
+                });
+                let history = device.create_buffer(&BufferDescriptor {
+                    label: Some("deformable last rendered positions"),
+                    size: POSITION_STRIDE * stream.vertices as u64,
+                    usage: BufferUsages::STORAGE,
                     mapped_at_creation: false,
                 });
                 let cfg = device.create_buffer_init(&util::BufferInitDescriptor {
@@ -310,7 +346,7 @@ impl DeformableGpuBridge {
                         skin_buffer: None,
                         lod_ranges: source.lod_ranges.clone(),
                     }),
-                    previous, cfg, motion_uniform, motion_group,
+                    previous, history, cfg, motion_uniform, motion_group,
                     vertices: stream.vertices,
                     base_generation: asset.generation,
                     topology_generation: stream.topology_generation,
@@ -323,15 +359,14 @@ impl DeformableGpuBridge {
                 .find(|instance| instance.object_id == stream.object_id
                     && instance.mesh == stream.mesh)
                 .expect("validated owner in this frame");
-            let previous_vp = previous_view_proj.unwrap_or(snapshot.camera.view_proj);
-            let prev_model = if reset_temporal || stream.reset_history || rebuild {
-                model.model
-            } else { model.prev_model };
+            let reset = reset_temporal || stream.reset_history || rebuild;
             let now_vp = snapshot.camera.view_proj;
+            let previous_vp = if reset { now_vp } else { previous_view_proj.unwrap_or(now_vp) };
+            let prev_model = if reset { model.model } else { model.prev_model };
             let frame = [now_vp.to_cols_array(), previous_vp.to_cols_array(),
                 model.model.to_cols_array(), prev_model.to_cols_array()];
             let out = &self.raster[&stream.mesh];
-            let uniforms = [stream.vertices, u32::from(reset_temporal || stream.reset_history || rebuild), 0, 0];
+            let uniforms = [stream.vertices, u32::from(reset), 0, 0];
             let matrices: Vec<f32> = frame.into_iter().flatten().collect();
             queue.write_buffer(&out.motion_uniform, 0, unsafe {
                 std::slice::from_raw_parts(
@@ -343,7 +378,7 @@ impl DeformableGpuBridge {
             });
             let bindings = [
                 &source.vertex_buffer,
-                &stream.current, &stream.previous,
+                &stream.current, &out.history,
                 &stream.normals, &stream.tangents,
                 &out.effective.vertex_buffer,
                 &out.previous, &out.cfg,
@@ -361,7 +396,9 @@ impl DeformableGpuBridge {
                 });
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &bind_group, &[]);
-                pass.dispatch_workgroups(stream.vertices.div_ceil(64), 1, 1);
+                let groups = stream.vertices.div_ceil(64);
+                let x = groups.min(device.limits().max_compute_workgroups_per_dimension);
+                pass.dispatch_workgroups(x, groups.div_ceil(x), 1);
             }
             self.owners.insert(stream.mesh, stream.object_id);
             processed += 1;
@@ -399,16 +436,22 @@ pub fn draw_motion(ctx: &mut FrameContext, guide: Option<usize>) {
     pass.set_pipeline(&ctx.resources.deformable_gpu.motion_pipeline);
     for (&mesh_id, geometry) in &ctx.resources.deformable_gpu.raster {
         let Some(&owner) = ctx.resources.deformable_gpu.owners.get(&mesh_id) else { continue; };
-        let Some(inst) = ctx.snapshot.instances.iter()
-            .find(|instance| instance.mesh == mesh_id && instance.object_id == owner) else { continue; };
-        // Transparent glass has no matching GBuffer depth; defer its temporal
-        // overlay to the transparent stage rather than corrupting velocity.
-        if inst.transparent { continue; }
+        let asset = ctx.snapshot.meshes.asset(mesh_id);
         pass.set_bind_group(0, &geometry.motion_group, &[]);
         pass.set_vertex_buffer(0, geometry.effective.vertex_buffer.slice(..));
         pass.set_vertex_buffer(1, geometry.previous.slice(..));
         pass.set_index_buffer(geometry.effective.index_buffer.slice(..), IndexFormat::Uint32);
-        pass.draw_indexed(0..geometry.effective.lod0_index_count(), 0, 0..1);
+        for inst in ctx.snapshot.instances.iter().filter(|instance| {
+            instance.mesh == mesh_id && instance.object_id == owner
+                && instance.material.base_pass && !instance.transparent
+        }) {
+            let range = if inst.sectioned {
+                asset.lod_surface_range(0, inst.section as usize)
+            } else { Some((0, geometry.effective.lod0_index_count())) };
+            if let Some((first, count)) = range {
+                pass.draw_indexed(first..first + count, 0, 0..1);
+            }
+        }
     }
 }
 

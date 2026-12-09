@@ -11,7 +11,8 @@ struct Frame {
 
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
-    @location(0) velocity: vec2<f32>,
+    @location(0) current_clip: vec4<f32>,
+    @location(1) previous_clip: vec4<f32>,
 };
 
 @vertex fn vs_main(
@@ -22,12 +23,16 @@ struct VertexOut {
     let old = matrices.previous_view_proj * matrices.previous_model * vec4<f32>(previous.xyz, 1.0);
     var out: VertexOut;
     out.clip = now;
-    let a = now.xy / max(now.w, 0.000001);
-    let b = old.xy / max(old.w, 0.000001);
-    out.velocity = select(vec2<f32>(0.0), clamp(a - b, vec2<f32>(-2.0), vec2<f32>(2.0)), now.w > 0.0 && old.w > 0.0);
+    out.current_clip = now;
+    out.previous_clip = old;
     return out;
 }
 
 @fragment fn fs_main(input: VertexOut) -> @location(0) vec2<f32> {
-    return input.velocity;
+    // Interpolate clip coordinates before perspective division.
+    let now = input.current_clip;
+    let old = input.previous_clip;
+    let a = now.xy / max(now.w, 0.000001);
+    let b = old.xy / max(old.w, 0.000001);
+    return select(vec2<f32>(0.0), clamp(a - b, vec2<f32>(-2.0), vec2<f32>(2.0)), now.w > 0.0 && old.w > 0.0);
 }
