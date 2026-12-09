@@ -191,3 +191,72 @@ fn collision_layers_and_motion_are_preserved() {
     .unwrap();
     assert!(blocked.is_empty());
 }
+
+
+#[test]
+fn all_stage16_shape_kinds_pack_without_legacy_capsule_limit() {
+    use graphon_deform::collision::{
+        KIND_BOX, KIND_CAPSULE, KIND_CONE, KIND_CYLINDER, KIND_HULL, KIND_MESH, KIND_PLANE,
+        KIND_SPHERE,
+    };
+
+    let mut scene = CollisionScene::new(CollisionFilter::default()).unwrap();
+    let shapes = vec![
+        CollisionShape::Sphere { radius: 1.0 },
+        CollisionShape::Capsule { half_height: 1.0, radius: 0.5 },
+        CollisionShape::Box { half: Vec3::ONE },
+        CollisionShape::Plane { normal: Vec3::Y },
+        CollisionShape::Cylinder { half_height: 1.0, radius: 0.5 },
+        CollisionShape::Cone { half_height: 1.0, radius: 0.5 },
+        CollisionShape::Hull {
+            vertices: vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            ],
+            triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        },
+        CollisionShape::Mesh {
+            vertices: vec![
+                Vec3::new(-1.0, 0.0, -1.0),
+                Vec3::new(1.0, 0.0, -1.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            ],
+            triangles: vec![[0, 1, 2]],
+        },
+    ];
+
+    for (index, shape) in shapes.into_iter().enumerate() {
+        let mut collider = proxy(shape);
+        collider.entity_id = 100 + index as u64;
+        scene.push(collider).unwrap();
+    }
+
+    let packed = scene.pack().unwrap();
+    let kinds: Vec<u32> = packed.colliders.iter().map(|collider| collider.meta[0]).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            KIND_SPHERE,
+            KIND_CAPSULE,
+            KIND_BOX,
+            KIND_PLANE,
+            KIND_CYLINDER,
+            KIND_CONE,
+            KIND_HULL,
+            KIND_MESH,
+        ]
+    );
+    assert_eq!(packed.params.count, 8);
+    assert_eq!(packed.triangles.len(), 5);
+}
+
+#[test]
+fn degenerate_hull_does_not_create_a_cpu_contact() {
+    let collider = proxy(CollisionShape::Hull {
+        vertices: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+        triangles: Vec::new(),
+    });
+    assert!(collider.sample(Vec3::ZERO).is_none());
+}
