@@ -283,7 +283,7 @@ Runtime flow for animated hair is:
    required for tube/hair reconstruction. For upstream-style camera-facing
    hair ribbons call `GpuSolverScheduler::build_rod_ribbons`; the generalized
    GPU extruder accepts variable-length chains and returns GPU-resident
-   `ribbon_pos`/`ribbon_norm` buffers without readback.
+   position/normal/tangent streams without readback.
 
 Typical uses all share the same elastic-rod representation: hair guide strands,
 tails, cables, ropes, hoses and flexible branches. Radius, density, axial
@@ -291,18 +291,37 @@ stiffness, bending stiffness, torsional stiffness, linear/angular damping,
 friction, contact radius, root pinning, wind drag and self-collision are
 component parameters.
 
+### Editor Play and renderer integration
+
+Stage 13 now owns a persistent `RodGpuRuntime` on the render thread. Editor Play
+collects Rod, Rope and Hair components after animation updates, reconstructs the
+directed segment chains in world space, remaps authored source vertex/segment IDs
+to solver order, advances the fixed GPU solver and emits camera-facing ribbons
+directly into `GpuDeformableStream`.
+
+The ribbon compute writes positions, normals and tangents. A separate
+`rod_ribbon_output` permutation keeps the render stream in original source
+vertex order, so Hair root bindings, attachments and the two-vertices-per-node
+preset topology do not depend on solver chain traversal order. Animated Hair
+roots/directors use the normal `AnimationFrame` path and animated body capsules
+are inflated by `HairSimulationComponent::body_collision_margin` before the
+fixed-step solver consumes them.
+
 Targeted checks:
 
 ```
-cargo test -p graphon_deform --test rods
-cargo test -p graphon_deform --test scheduler
-cargo test -p graphon_deform --test stage567
-cargo test -p graphon_deform --test abi
+cargo test --locked -p graphon_deform --test rods
+cargo test --locked -p graphon_deform --test scheduler_gpu gpu_rod_recovers_stretch_and_keeps_material_frames -- --ignored --nocapture
+cargo test --locked -p graphon_app --test deformable_stage13
+cargo test --locked -p graphon_app --test deformable_stage13 -- --ignored --nocapture
+cargo check --locked -p graphon_app -p graphon_deform
 ```
 
-The ignored GPU scheduler/conformance checks remain the hardware path. Existing
-cloth/tet conformance packs contain zero rod counts, so the new rod stages do not
-alter their command sequence or numerical buffers.
+The ignored app test is the Stage 13 hardware gate: it starts real Editor Play
+worlds from both Elastic Rod and Hair presets, executes the GPU solver/ribbon
+path, publishes through the renderer bridge and renders an offscreen frame under
+a WGPU validation scope. Existing cloth/tet conformance packs contain zero rod
+counts, so Stage 13 does not alter their numerical command sequence.
 
 ## Stage 14 — Tearing and Elastoplasticity
 

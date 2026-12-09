@@ -308,8 +308,19 @@ fn gpu_rod_recovers_stretch_and_keeps_material_frames() {
         ribbons.normals,
         ribbons.vertices as usize * 4,
     );
+    let ribbon_tangents = read_storage_f32(
+        &device,
+        &queue,
+        ribbons.tangents,
+        ribbons.vertices as usize * 4,
+    );
     assert!(ribbon_positions.iter().all(|value| value.is_finite()));
     assert!(ribbon_normals.iter().all(|value| value.is_finite()));
+    assert!(ribbon_tangents.iter().all(|value| value.is_finite()));
+    assert!(ribbon_tangents.chunks_exact(4).all(|t| {
+        let length = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+        (length - 1.0).abs() < 1.0e-3 && (t[3] - 1.0).abs() < 1.0e-6
+    }));
 
     drop(solver);
     buffers.retire(&mut gpu.pool);

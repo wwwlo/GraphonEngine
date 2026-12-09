@@ -67,6 +67,7 @@ pub struct PublishedRenderMesh<'a> {
 pub struct PublishedRodRibbons<'a> {
     pub positions: &'a wgpu::Buffer,
     pub normals: &'a wgpu::Buffer,
+    pub tangents: &'a wgpu::Buffer,
     pub vertices: u32,
 }
 
@@ -473,10 +474,11 @@ impl<'a> GpuSolverScheduler<'a> {
             pass.dispatch_workgroups(nodes.div_ceil(64), 1, 1);
         }
         self.queue.submit([encoder.finish()]);
-        let (positions, normals) = self.buffers.rod_ribbon_buffers();
+        let (positions, normals, tangents) = self.buffers.rod_ribbon_buffers();
         Ok(PublishedRodRibbons {
             positions,
             normals,
+            tangents,
             // SimulationBuffers::plan rejects ribbon output counts above u32::MAX.
             vertices: nodes * 2,
         })

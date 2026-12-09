@@ -9,7 +9,7 @@ use std::{collections::{BTreeMap, BTreeSet}, path::Path, sync::Arc};
 
 use glam::{Mat4, Vec3};
 use graphon_deform::{
-    animation::{AnimationCursor, AnimationFrame},
+    animation::{AnimationCursor, AnimationFrame, AnimationSample},
     cloth::ClothComponent,
     gpu::{
         allocator::BufferPool,
@@ -19,6 +19,7 @@ use graphon_deform::{
     },
     preprocess::PreparedMesh,
     render_mesh::{RenderMeshAsset, SimulationCageComponent},
+    rods::{HairSimulationComponent, PreparedRod, RodChain, RodComponent},
     soft_body::{SoftBodyComponent, TetrahedralMeshAsset},
     topology::DeformableTopology,
     solver::{
@@ -126,6 +127,89 @@ pub fn collect_soft_body_frames(world: &World) -> Vec<SoftBodyPlayFrame> {
             asset: Arc::clone(asset),
             component,
             model: object.instance.transform,
+            animation: state.animation_frames.get(&object_id).cloned(),
+            reset_epoch: state.animation_epochs.get(&object_id).copied().unwrap_or(0),
+        });
+    }
+    frames
+}
+
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RodPlayComponent {
+    Rod(RodComponent),
+    Hair(HairSimulationComponent),
+}
+impl RodPlayComponent {
+    fn validate(self) -> Result<(), &'static str> {
+        match self { Self::Rod(v) => v.validate(), Self::Hair(v) => v.validate() }
+    }
+    fn prepare(self, chains: &[RodChain]) -> Result<PreparedRod, String> {
+        match self { Self::Rod(v) => v.prepare(chains), Self::Hair(v) => v.prepare(chains) }
+    }
+    fn configure_step(self, options: &mut StepOptions, wind: [f64; 3]) {
+        match self {
+            Self::Rod(v) => v.configure_step(options, wind),
+            Self::Hair(v) => v.configure_step(options, wind),
+        }
+    }
+    fn ribbon_half_width(self) -> f32 {
+        match self { Self::Rod(v) => v.radius, Self::Hair(v) => v.rod.radius }.max(1.0e-5)
+    }
+    fn prepare_animation(
+        self,
+        frame: &AnimationFrame,
+        source_to_prepared: &[u32],
+        source_segment_to_prepared: &[u32],
+    ) -> Result<AnimationFrame, String> {
+        let mut frame = remap_rod_animation(frame, source_to_prepared, source_segment_to_prepared)?;
+        if let Self::Hair(hair) = self {
+            for sample in [&mut frame.previous, &mut frame.current] {
+                let inflated = hair.character_capsules(&sample.capsules)?;
+                for (capsule, replacement) in sample.capsules.iter_mut().zip(inflated.caps.iter()) {
+                    *capsule = *replacement;
+                }
+            }
+        }
+        Ok(frame)
+    }
+}
+
+#[derive(Clone)]
+pub struct RodPlayFrame {
+    pub object_id: u64,
+    pub mesh: MeshId,
+    pub asset: Arc<DeformableAsset>,
+    pub component: RodPlayComponent,
+    pub model: Mat4,
+    pub wind: [f64; 3],
+    pub animation: Option<AnimationFrame>,
+    pub reset_epoch: u64,
+}
+
+pub fn collect_rod_frames(world: &World) -> Vec<RodPlayFrame> {
+    if !world.playing { return Vec::new(); }
+    let Some(state) = world.deformable_play.as_ref() else { return Vec::new(); };
+    let mut frames = Vec::new();
+    for (&object_id, active) in &state.entities {
+        let Some(asset) = active.asset.as_ref() else { continue; };
+        let component = if let Some(rod) = active.components.rod {
+            RodPlayComponent::Rod(rod)
+        } else if let Some(hair) = active.components.hair {
+            RodPlayComponent::Hair(hair)
+        } else {
+            continue;
+        };
+        let Some(object) = world.instances.iter().find(|object| object.id == object_id) else {
+            continue;
+        };
+        frames.push(RodPlayFrame {
+            object_id,
+            mesh: object.instance.mesh,
+            asset: Arc::clone(asset),
+            component,
+            model: object.instance.transform,
+            wind: effective_wind(object.instance.transform, &active.components.wind_volumes),
             animation: state.animation_frames.get(&object_id).cloned(),
             reset_epoch: state.animation_epochs.get(&object_id).copied().unwrap_or(0),
         });
@@ -660,6 +744,333 @@ fn build_soft_body_instance(
         component: frame.component.clone(),
         reset_epoch: frame.reset_epoch,
         prepared: prepared_soft.mesh,
+        buffers,
+        clock,
+        config,
+        animation_cursor: AnimationCursor::default(),
+        topology_generation,
+    })
+}
+
+
+
+struct RodGpuContext {
+    pipelines: ComputePipelines,
+    weights: Arc<GpuWeights>,
+    fp16: bool,
+}
+impl RodGpuContext {
+    fn new(device: &wgpu::Device) -> Result<Self, String> {
+        let tier = ShaderTier::preferred(device);
+        let precision = if tier.fp16() { WeightPrecision::Fp16 } else { WeightPrecision::Fp32 };
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let weights = GpuWeights::load(device, &root, precision).map_err(|error| error.to_string())?;
+        let pipelines = pollster::block_on(ComputePipelines::create(device, tier))?;
+        Ok(Self { pipelines, weights, fp16: tier.fp16() })
+    }
+}
+
+struct RodTopologyMap {
+    chains: Vec<RodChain>,
+    prepared_to_source: Vec<u32>,
+    source_to_prepared: Vec<u32>,
+    source_segment_to_prepared: Vec<u32>,
+}
+
+fn rod_topology_map(mesh: &DeformableMesh, model: Mat4) -> Result<RodTopologyMap, String> {
+    let world = world_simulation_mesh(mesh, model)?;
+    let DeformableTopology::Segments(segments) = &world.topology else {
+        return Err("rod/hair runtime requires segment topology".into());
+    };
+    let vertex_count = world.rest_positions.len();
+    let mut incoming = vec![0u32; vertex_count];
+    let mut outgoing = vec![None::<(u32, usize)>; vertex_count];
+    let mut referenced = vec![false; vertex_count];
+
+    for (segment_index, &[from, to]) in segments.iter().enumerate() {
+        let from = from as usize;
+        let to = to as usize;
+        if outgoing[from].replace((to as u32, segment_index)).is_some() {
+            return Err("rod topology branches: multiple outgoing segments".into());
+        }
+        incoming[to] = incoming[to].checked_add(1).ok_or("rod incoming degree overflow")?;
+        if incoming[to] > 1 {
+            return Err("rod topology branches: multiple incoming segments".into());
+        }
+        referenced[from] = true;
+        referenced[to] = true;
+    }
+    if referenced.iter().any(|used| !*used) {
+        return Err("rod topology contains vertices outside all chains".into());
+    }
+
+    let roots: Vec<usize> = (0..vertex_count)
+        .filter(|&v| incoming[v] == 0 && outgoing[v].is_some())
+        .collect();
+    if roots.is_empty() {
+        return Err("rod topology has no directed root; closed loops are unsupported".into());
+    }
+    for v in 0..vertex_count {
+        if !matches!((incoming[v], outgoing[v].is_some()), (0,true)|(1,true)|(1,false)) {
+            return Err("rod topology is not a set of directed open chains".into());
+        }
+    }
+
+    let mut visited_segments = vec![false; segments.len()];
+    let mut source_to_prepared = vec![u32::MAX; vertex_count];
+    let mut source_segment_to_prepared = vec![u32::MAX; segments.len()];
+    let mut prepared_to_source = Vec::with_capacity(vertex_count);
+    let mut chains = Vec::with_capacity(roots.len());
+    let mut prepared_vertex = 0u32;
+    let mut prepared_segment = 0u32;
+
+    for root in roots {
+        let mut source_vertices = vec![root as u32];
+        let mut current = root;
+        loop {
+            let Some((next, source_segment)) = outgoing[current] else { break; };
+            if std::mem::replace(&mut visited_segments[source_segment], true) {
+                return Err("rod topology contains a directed cycle".into());
+            }
+            source_segment_to_prepared[source_segment] = prepared_segment;
+            prepared_segment = prepared_segment.checked_add(1).ok_or("rod segment index overflow")?;
+            source_vertices.push(next);
+            current = next as usize;
+        }
+        let points = source_vertices.iter()
+            .map(|&source| world.rest_positions[source as usize]).collect();
+        chains.push(RodChain::new(points));
+        for source in source_vertices {
+            let slot = &mut source_to_prepared[source as usize];
+            if *slot != u32::MAX { return Err("rod topology chains overlap".into()); }
+            *slot = prepared_vertex;
+            prepared_to_source.push(source);
+            prepared_vertex = prepared_vertex.checked_add(1).ok_or("rod vertex index overflow")?;
+        }
+    }
+    if visited_segments.iter().any(|v| !*v)
+        || source_to_prepared.iter().any(|&v| v == u32::MAX)
+        || source_segment_to_prepared.iter().any(|&v| v == u32::MAX)
+    {
+        return Err("rod topology contains a cycle or disconnected directed fragment".into());
+    }
+    Ok(RodTopologyMap { chains, prepared_to_source, source_to_prepared, source_segment_to_prepared })
+}
+
+fn remap_rod_sample(
+    source: &AnimationSample,
+    source_to_prepared: &[u32],
+    source_segment_to_prepared: &[u32],
+) -> Result<AnimationSample, String> {
+    if source.targets.len() != source_to_prepared.len() {
+        return Err("rod animation vertex mapping mismatch".into());
+    }
+    let mut out = AnimationSample::empty(source.targets.len());
+    for (source_vertex, target) in source.targets.iter().copied().enumerate() {
+        let prepared = source_to_prepared[source_vertex] as usize;
+        if prepared >= out.targets.len() { return Err("rod prepared vertex mapping is out of range".into()); }
+        out.targets[prepared] = target;
+    }
+    out.capsules = source.capsules.clone();
+    for (&source_segment, &director) in &source.directors {
+        let prepared = *source_segment_to_prepared.get(source_segment as usize)
+            .ok_or("rod animation segment mapping mismatch")?;
+        if out.directors.insert(prepared, director).is_some() {
+            return Err("rod animation maps duplicate director segments".into());
+        }
+    }
+    Ok(out)
+}
+
+fn remap_rod_animation(
+    source: &AnimationFrame,
+    source_to_prepared: &[u32],
+    source_segment_to_prepared: &[u32],
+) -> Result<AnimationFrame, String> {
+    Ok(AnimationFrame {
+        previous: remap_rod_sample(&source.previous, source_to_prepared, source_segment_to_prepared)?,
+        current: remap_rod_sample(&source.current, source_to_prepared, source_segment_to_prepared)?,
+        seconds: source.seconds,
+        reset_epoch: source.reset_epoch,
+    })
+}
+
+struct RodGpuInstance {
+    mesh: MeshId,
+    source_generation: u64,
+    component: RodPlayComponent,
+    reset_epoch: u64,
+    prepared: PreparedRod,
+    source_to_prepared: Vec<u32>,
+    source_segment_to_prepared: Vec<u32>,
+    buffers: SimulationBuffers,
+    clock: FrameClock,
+    config: DeformableSolverConfig,
+    animation_cursor: AnimationCursor,
+    topology_generation: u64,
+}
+
+#[derive(Default)]
+pub struct RodGpuRuntime {
+    context: Option<RodGpuContext>,
+    instances: BTreeMap<u64, RodGpuInstance>,
+    last_time_s: Option<f32>,
+}
+impl RodGpuRuntime {
+    pub fn update_and_publish(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        renderer: &mut Renderer,
+        snapshot: &mut RenderSnapshot,
+        frames: &[RodPlayFrame],
+    ) -> Result<(), String> {
+        if frames.is_empty() {
+            for object_id in self.instances.keys().copied().collect::<Vec<_>>() {
+                renderer.remove_gpu_deformable(object_id);
+            }
+            self.instances.clear();
+            self.last_time_s = None;
+            return Ok(());
+        }
+        if self.context.is_none() { self.context = Some(RodGpuContext::new(device)?); }
+        let context = self.context.as_ref().expect("rod context initialized");
+        let now = snapshot.time_s;
+        let elapsed = match self.last_time_s {
+            Some(previous) if now.is_finite() && previous.is_finite() && now >= previous =>
+                f64::from((now - previous).min(0.5)),
+            _ => 0.0,
+        };
+        self.last_time_s = Some(now);
+
+        let active: BTreeSet<u64> = frames.iter().map(|frame| frame.object_id).collect();
+        let removed: Vec<u64> = self.instances.keys().copied().filter(|id| !active.contains(id)).collect();
+        for object_id in removed {
+            self.instances.remove(&object_id);
+            renderer.remove_gpu_deformable(object_id);
+        }
+
+        for frame in frames {
+            frame.component.validate().map_err(str::to_owned)?;
+            let source = snapshot.meshes.try_asset(frame.mesh)
+                .ok_or_else(|| format!("rod/hair {} references absent render mesh", frame.object_id))?;
+            let rebuild = self.instances.get(&frame.object_id).is_none_or(|instance| {
+                instance.mesh != frame.mesh
+                    || instance.source_generation != source.generation
+                    || instance.component != frame.component
+                    || instance.reset_epoch != frame.reset_epoch
+            });
+            if rebuild {
+                let generation = self.instances.get(&frame.object_id)
+                    .map_or(1, |instance| instance.topology_generation.wrapping_add(1).max(1));
+                renderer.remove_gpu_deformable(frame.object_id);
+                self.instances.insert(
+                    frame.object_id,
+                    build_rod_instance(device, queue, context, source, frame, generation)?,
+                );
+            }
+
+            let instance = self.instances.get_mut(&frame.object_id).expect("rod instance built");
+            let scheduler = pollster::block_on(GpuSolverScheduler::new(
+                device, queue, &context.pipelines, &instance.buffers, Arc::clone(&context.weights)
+            ))?;
+            let mut options = StepOptions::default();
+            instance.component.configure_step(&mut options, frame.wind);
+            options.rest_excl_r2 = instance.prepared.mesh.rest_excl_r2;
+
+            if let Some(animation) = frame.animation.as_ref() {
+                let animation = instance.component.prepare_animation(
+                    animation, &instance.source_to_prepared, &instance.source_segment_to_prepared
+                )?;
+                scheduler.advance_animated_frame(
+                    &mut instance.clock, &instance.config, elapsed, 4, &animation,
+                    &mut instance.animation_cursor, Some(&instance.prepared.mesh),
+                    &instance.prepared.mesh.rod_rest_director, |_| options, &mut (),
+                )?;
+            } else {
+                scheduler.advance_frame(
+                    &mut instance.clock, &instance.config, elapsed, 4,
+                    |_| (options, CapsuleSet::default()), &mut (),
+                )?;
+            }
+
+            let ribbons = scheduler.build_rod_ribbons(
+                snapshot.camera.position.to_array(), instance.component.ribbon_half_width()
+            )?;
+            if ribbons.vertices as usize != source.cpu.vertices.len() {
+                return Err(format!(
+                    "rod/hair {} ribbon output has {} vertices for {}-vertex render mesh",
+                    frame.object_id, ribbons.vertices, source.cpu.vertices.len()
+                ));
+            }
+            for draw in snapshot.instances.iter_mut().filter(|draw|
+                draw.object_id == frame.object_id && draw.mesh == frame.mesh
+            ) {
+                draw.model = Mat4::IDENTITY;
+                draw.prev_model = Mat4::IDENTITY;
+            }
+            renderer.publish_gpu_deformable(GpuDeformableStream {
+                object_id: frame.object_id,
+                mesh: frame.mesh,
+                current: ribbons.positions.clone(),
+                previous: ribbons.positions.clone(),
+                normals: ribbons.normals.clone(),
+                tangents: ribbons.tangents.clone(),
+                vertices: ribbons.vertices,
+                topology_generation: instance.topology_generation,
+                reset_history: rebuild,
+            })?;
+        }
+        Ok(())
+    }
+}
+
+fn build_rod_instance(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    context: &RodGpuContext,
+    source: &MeshAsset,
+    frame: &RodPlayFrame,
+    topology_generation: u64,
+) -> Result<RodGpuInstance, String> {
+    let topology = rod_topology_map(frame.asset.mesh(), frame.model)?;
+    let expected = topology.source_to_prepared.len().checked_mul(2)
+        .ok_or("rod ribbon render vertex count overflow")?;
+    if source.cpu.vertices.len() != expected {
+        return Err(format!(
+            "rod/hair render mesh must contain two ribbon vertices per source node: expected {}, found {}",
+            expected, source.cpu.vertices.len()
+        ));
+    }
+    let mut prepared = frame.component.prepare(&topology.chains)?;
+    if prepared.mesh.rod_ribbon_output.len() != topology.prepared_to_source.len() {
+        return Err("rod ribbon/source mapping count mismatch".into());
+    }
+    prepared.mesh.rod_ribbon_output.clone_from(&topology.prepared_to_source);
+    if let Some(animation) = frame.animation.as_ref() {
+        let animation = frame.component.prepare_animation(
+            animation, &topology.source_to_prepared, &topology.source_segment_to_prepared
+        )?;
+        animation.current.mark_hard_pins(&mut prepared.mesh)?;
+    }
+
+    let config = DeformableSolverConfig {
+        fixed_dt: 1.0 / 60.0, substeps: 2, iterations: 8, backend: DeformableBackend::Gpu,
+    };
+    config.validate().map_err(str::to_owned)?;
+    let buffer_config = BufferConfig::for_mesh(&prepared.mesh).map_err(str::to_owned)?;
+    let mut pool = BufferPool::new(device, queue, 1024 * 1024 * 1024);
+    let buffers = SimulationBuffers::create(&mut pool, &prepared.mesh, buffer_config, context.fp16)
+        .map_err(str::to_owned)?;
+    let clock = FrameClock::new(&config, DEFAULT_MAX_STEPS_PER_FRAME).map_err(str::to_owned)?;
+    Ok(RodGpuInstance {
+        mesh: frame.mesh,
+        source_generation: source.generation,
+        component: frame.component,
+        reset_epoch: frame.reset_epoch,
+        prepared,
+        source_to_prepared: topology.source_to_prepared,
+        source_segment_to_prepared: topology.source_segment_to_prepared,
         buffers,
         clock,
         config,

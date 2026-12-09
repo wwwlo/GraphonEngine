@@ -143,6 +143,7 @@ impl RodComponent {
         mesh.rod_director.reserve(total_segments);
         mesh.rod_root_director.reserve(total_segments);
         mesh.rod_ribbon_nodes.reserve(total_vertices);
+        mesh.rod_ribbon_output.reserve(total_vertices);
         mesh.rod_ribbon_u.reserve(total_vertices);
 
         let mut adjacency = vec![BTreeSet::<u32>::new(); total_vertices];
@@ -204,6 +205,7 @@ impl RodComponent {
                 let segment = (segment_base + local_segment) as u32;
                 mesh.rod_ribbon_nodes
                     .push([previous, current, next, segment]);
+                mesh.rod_ribbon_output.push(current);
                 mesh.rod_ribbon_u
                     .push(local_node as f32 / last_node as f32);
             }

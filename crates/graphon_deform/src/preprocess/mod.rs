@@ -83,6 +83,11 @@ pub struct PreparedMesh {
     pub rod_root_director: Vec<[f32; 4]>,
     #[serde(default)]
     pub rod_ribbon_nodes: Vec<[u32; 4]>,
+    /// Output node index for each prepared ribbon node. Identity for ordinary
+    /// RodComponent preparation; Editor Play may remap back to source vertex
+    /// identity after directed-chain preprocessing.
+    #[serde(default)]
+    pub rod_ribbon_output: Vec<u32>,
     #[serde(default)]
     pub rod_ribbon_u: Vec<f32>,
     #[serde(default)]

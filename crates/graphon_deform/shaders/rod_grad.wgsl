@@ -293,6 +293,8 @@ struct RibbonParams {
 @group(3) @binding(4) var<storage, read> rod_director_rb: array<vec4<f32>>;
 @group(3) @binding(5) var<storage, read_write> ribbon_pos: array<vec4<f32>>;
 @group(3) @binding(6) var<storage, read_write> ribbon_norm: array<vec4<f32>>;
+@group(3) @binding(7) var<storage, read> rod_ribbon_output: array<u32>;
+@group(3) @binding(8) var<storage, read_write> ribbon_tangent: array<vec4<f32>>;
 
 @compute @workgroup_size(64)
 fn build_rod_ribbons(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -331,10 +333,15 @@ fn build_rod_ribbons(@builtin(global_invocation_id) gid: vec3<u32>) {
     let u = clamp(rod_ribbon_u[idx], 0.0, 1.0);
     // Preserve the upstream smooth taper: wide root, fine wisp at the tip.
     let half_width = rbp.cam_pos_width.w * (1.0 - 0.85 * u * u);
-    ribbon_pos[idx * 2u + 0u] = vec4<f32>(p - side * half_width, 1.0);
-    ribbon_pos[idx * 2u + 1u] = vec4<f32>(p + side * half_width, 1.0);
-    ribbon_norm[idx * 2u + 0u] =
+    let output = rod_ribbon_output[idx];
+    let left = output * 2u + 0u;
+    let right = output * 2u + 1u;
+    ribbon_pos[left] = vec4<f32>(p - side * half_width, 1.0);
+    ribbon_pos[right] = vec4<f32>(p + side * half_width, 1.0);
+    ribbon_norm[left] =
         vec4<f32>(normalize(normal - side * 0.25), 0.0);
-    ribbon_norm[idx * 2u + 1u] =
+    ribbon_norm[right] =
         vec4<f32>(normalize(normal + side * 0.25), 0.0);
+    ribbon_tangent[left] = vec4<f32>(side, 1.0);
+    ribbon_tangent[right] = vec4<f32>(side, 1.0);
 }

@@ -1222,10 +1222,12 @@ impl App {
             }
             let cloth = crate::deformable_runtime::collect_cloth_frames(&self.world);
             let soft_body = crate::deformable_runtime::collect_soft_body_frames(&self.world);
+            let rods = crate::deformable_runtime::collect_rod_frames(&self.world);
             render.send(Job::Frame {
                 snapshot: Box::new(snapshot),
                 cloth,
                 soft_body,
+                rods,
                 update_ms,
                 extract_ms,
                 photo,

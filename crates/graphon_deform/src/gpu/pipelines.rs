@@ -289,6 +289,8 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
             spec(4, "rod_director", ReadOnly, 16),
             spec(5, "ribbon_pos", ReadWrite, 16),
             spec(6, "ribbon_norm", ReadWrite, 16),
+            spec(7, "rod_ribbon_output", ReadOnly, 4),
+            spec(8, "ribbon_tangent", ReadWrite, 16),
         ]],
         Stage::TearPlastic => vec![vec![
             spec(0, "tear_params", Uniform, 64),

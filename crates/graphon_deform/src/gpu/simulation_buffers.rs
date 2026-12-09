@@ -1,6 +1,6 @@
 //! Persistent per-instance GPU buffers, using the tinyNeDO engine.js sizes.
 //! Based on tinyNeDO, Copyright 2026 wrong-nebula, Apache-2.0; modified for Rust pooling.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use super::allocator::{BufferPool,PooledBuffer};
 use crate::{
     collision::{CollisionParams, GpuCollider, GpuTriangle, PackedCollisionScene},
@@ -120,7 +120,9 @@ pub fn plan(mesh:&PreparedMesh,cfg:BufferConfig)->Result<Vec<BufferSpec>,&'stati
         ("rod_twist_meta",mesh.rod_twist_meta.len(),16),("rod_rest_director",mesh.rod_rest_director.len(),16),
         ("rod_director",mesh.rod_director.len(),16),("rod_root_director",mesh.rod_root_director.len(),16),
         ("rod_torque_u32",mesh.rod_segs.len(),4),
-        ("rod_ribbon_nodes",mesh.rod_ribbon_nodes.len(),16),("rod_ribbon_u",mesh.rod_ribbon_u.len(),4),
+        ("rod_ribbon_nodes",mesh.rod_ribbon_nodes.len(),16),
+        ("rod_ribbon_output",mesh.rod_ribbon_output.len(),4),
+        ("rod_ribbon_u",mesh.rod_ribbon_u.len(),4),
         ("csr_row_ptr",mesh.fine.row_ptr.len(),4),("csr_neighbors",mesh.fine.neighbors.len(),4),
         ("cluster_id",mesh.coarse.id.len(),4),("cluster_inv_size",mesh.coarse.inv_size.len(),4),
         ("coarse_row_ptr",mesh.coarse.adjacency.row_ptr.len(),4),("coarse_neighbors",mesh.coarse.adjacency.neighbors.len(),4),
@@ -129,6 +131,7 @@ pub fn plan(mesh:&PreparedMesh,cfg:BufferConfig)->Result<Vec<BufferSpec>,&'stati
     ] {add(name,(count as u64).checked_mul(stride).ok_or("size overflow")?.max(stride),STORAGE);}
     add("ribbon_pos",ribbon_vertices.checked_mul(16).ok_or("size overflow")?.max(16),VERTEX);
     add("ribbon_norm",ribbon_vertices.checked_mul(16).ok_or("size overflow")?.max(16),VERTEX);
+    add("ribbon_tangent",ribbon_vertices.checked_mul(16).ok_or("size overflow")?.max(16),VERTEX);
     Ok(out)
 }
 
@@ -305,13 +308,17 @@ impl SimulationBuffers {
             || mesh.rod_bend_rest.len()!=mesh.rod_bends.len()
             || mesh.rod_twist_links.len()!=mesh.rod_bends.len()
             || mesh.rod_twist_meta.len()!=mesh.rod_bends.len()
+            || mesh.rod_ribbon_nodes.len()!=mesh.rod_ribbon_output.len()
             || mesh.rod_ribbon_nodes.len()!=mesh.rod_ribbon_u.len()
         {return Err("invalid rod mesh arrays");}
-        for node in &mesh.rod_ribbon_nodes {
+        let mut ribbon_outputs = BTreeSet::new();
+        for (node, &output) in mesh.rod_ribbon_nodes.iter().zip(&mesh.rod_ribbon_output) {
             if node[0] as usize>=mesh.positions.len()
                 || node[1] as usize>=mesh.positions.len()
                 || node[2] as usize>=mesh.positions.len()
                 || node[3] as usize>=mesh.rod_segs.len()
+                || output as usize>=mesh.rod_ribbon_nodes.len()
+                || !ribbon_outputs.insert(output)
             {return Err("invalid rod ribbon topology");}
         }
         if damage.is_some()!=capacity.is_some(){return Err("damage capacity mismatch");}
@@ -401,7 +408,9 @@ impl SimulationBuffers {
             "rod_bend_rest"=>&mesh.rod_bend_rest,"rod_twist_links"=>&mesh.rod_twist_links,
             "rod_twist_meta"=>&mesh.rod_twist_meta,"rod_rest_director"=>&mesh.rod_rest_director,
             "rod_director"=>&mesh.rod_director,"rod_root_director"=>&mesh.rod_root_director,
-            "rod_ribbon_nodes"=>&mesh.rod_ribbon_nodes,"rod_ribbon_u"=>&mesh.rod_ribbon_u,
+            "rod_ribbon_nodes"=>&mesh.rod_ribbon_nodes,
+            "rod_ribbon_output"=>&mesh.rod_ribbon_output,
+            "rod_ribbon_u"=>&mesh.rod_ribbon_u,
             "csr_row_ptr"=>&mesh.fine.row_ptr,"csr_neighbors"=>&mesh.fine.neighbors,
             "cluster_id"=>&mesh.coarse.id,"cluster_inv_size"=>&mesh.coarse.inv_size,
             "coarse_row_ptr"=>&mesh.coarse.adjacency.row_ptr,"coarse_neighbors"=>&mesh.coarse.adjacency.neighbors,
@@ -626,8 +635,12 @@ impl SimulationBuffers {
         queue.write_buffer(self.get("ribbon_params"),0,bytemuck::bytes_of(&params));
         Ok(())
     }
-    pub fn rod_ribbon_buffers(&self)->(&wgpu::Buffer,&wgpu::Buffer){
-        (self.get("ribbon_pos"),self.get("ribbon_norm"))
+    pub fn rod_ribbon_buffers(&self)->(&wgpu::Buffer,&wgpu::Buffer,&wgpu::Buffer){
+        (
+            self.get("ribbon_pos"),
+            self.get("ribbon_norm"),
+            self.get("ribbon_tangent"),
+        )
     }
     pub fn render_mesh_enabled(&self)->bool{self.render_counts.0>0}
     pub fn render_mesh_counts(&self)->(u32,u32,u32){self.render_counts}
