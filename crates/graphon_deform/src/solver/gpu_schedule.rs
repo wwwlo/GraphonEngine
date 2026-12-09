@@ -648,6 +648,8 @@ impl<'a> GpuSolverScheduler<'a> {
         coupling: &mut crate::coupling::jolt_bridge::HybridCoupling,
         mut cpu_step: impl FnMut(FixedTick, &mut graphon_physics::PhysicsWorld) -> Result<(), String>,
     ) -> Result<FrameReport, String> {
+        config.validate()?;
+        coupling.validate_timestep(config)?;
         self.clear_collision_scene(&CollisionFilter::default())?;
         self.advance_frame_with_tick_sync(
             clock, config, elapsed, broadphase_every, inputs, coupling,
