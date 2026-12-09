@@ -1,8 +1,8 @@
 # Deformable physics — foundation
 
-graphon_deform is a standalone workspace crate; it depends on graphon_gfx, the existing patched wgpu and bytemuck (already locked in the workspace). graphon_physics and graphon_jolt are unchanged. DeformableWorld owns CPU instances and immutable shared assets; handles are monotonic within a world and never reused. GPU state borrows the renderer's device and queue, with allocation on the graphics queue only. No second device or queue submission is created.
+graphon_deform is a standalone workspace crate; it depends on graphon_gfx, the existing patched wgpu and bytemuck (already locked in the workspace). graphon_physics and graphon_jolt are unchanged. DeformableWorld owns CPU instances and immutable shared assets; handles are monotonic within a world and never reused. GPU state borrows the renderer's device and queue, with allocation on the graphics queue only. No second device or queue is created.
 
-Backend selection is configuration only; simulation is not implemented yet. Disabled is the default. Collision, cloth, soft bodies, rods, coupling, debug and GPU execution are reserved modules. Weights remain in vendor/tinynedo and are not embedded into binaries. See THIRD_PARTY_NOTICES.md for release restrictions.
+At the foundation stage, backend selection was configuration only. Disabled is the default. Collision, cloth, soft bodies, rods, coupling, debug and GPU execution are reserved modules. Weights remain in vendor/tinynedo and are not embedded into binaries. See THIRD_PARTY_NOTICES.md for release restrictions.
 
 ## Stage 3 — GPU ABI
 
@@ -41,3 +41,5 @@ uploading the next uniforms. It snapshots previous render-frame positions once
 (including zero-tick frames) and publishes current/previous buffers after the last
 tick on the same queue. Render integration, scene authoring and end-to-end GPU
 trajectory parity are separate tasks; this is the standalone execution API.
+
+Validation commands: `cargo test -p graphon_deform --test scheduler` and `cargo test -p graphon_deform --test scheduler_gpu -- --ignored --nocapture`. The latter compares GPU trajectories at nominal 30/60/120 FPS in FP32 and, if supported, FP16, and checks pool allocation counters. GPU execution must be verified on a supported adapter.
