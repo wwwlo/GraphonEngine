@@ -254,6 +254,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
             spec(5, "rod_root_director", ReadOnly, 16),
             spec(6, "rod_director", ReadWrite, 16),
             spec(7, "rod_torque_u32", ReadWrite, 4),
+            spec(8, "pos_curr", ReadOnly, 16),
         ]],
         Stage::VtContactGrad => vec![
             vec![spec(0, "sim", Uniform, 256), spec(1, "faces", ReadOnly, 16)],
