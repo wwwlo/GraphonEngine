@@ -1618,6 +1618,23 @@ fn browser_body_ui(
                             new_folder(session, &cwd);
                             ui.close();
                         }
+                        ui.menu_button("Деформируемая физика ▸", |ui| {
+                            for (label, kind) in [
+                                ("Ткань (.gdf)", "cloth"),
+                                ("Мягкое тело (.gdf)", "soft_body"),
+                                ("Стержни / волосы (.gdf)", "rods"),
+                                ("Физический материал (.gdfm)", "material"),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    if let Err(error) =
+                                        new_deformable_file(session, &cwd, kind) {
+                                        log::error!("создание деформируемого ассета: {error}");
+                                        session.add_toast(crate::toast::Kind::Error, error);
+                                    }
+                                    ui.close();
+                                }
+                            }
+                        });
                         // Создать материал (Unity Create > Material):
                         // одиночный .gmat со встроенным PBR; шейдер-граф
                         // выбирается пикером в инспекторе.
