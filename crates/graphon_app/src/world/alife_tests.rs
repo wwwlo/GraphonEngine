@@ -175,3 +175,12 @@ fn dormant_primary_snapshot_does_not_respawn_moved_or_destroyed_entities(){
     let restored=crate::scene::SceneData::from_ges_str(&snap.ges,&world.assets).unwrap();
     assert_eq!(restored.objects.iter().map(|o|o.id).collect::<Vec<_>>(),vec![keep]);
 }
+
+#[test]
+fn dormant_runtime_rejects_foreign_entity_state(){
+    let mut state=super::super::save_data::RuntimeSave::default();
+    state.particles.push(crate::particles::ParticleSystemSave{node:999,time:0.,spawn_acc:0.,burst_pending:false,rng:1});
+    let yaml=serde_yaml_ng::to_string(&state).unwrap();
+    assert!(World::parse_alife_region_runtime(&yaml,&BTreeSet::from([1])).is_err());
+    assert!(World::parse_alife_region_runtime(&yaml,&BTreeSet::from([999])).is_ok());
+}

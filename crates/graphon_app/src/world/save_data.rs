@@ -430,6 +430,44 @@ impl World {
     /// Снимок текущего состояния в [`SaveFile`]. Работает и в Play, и в
     /// редакторе: контент берётся из пулов как есть (включая мутации Play),
     /// рантаймы скриптов — только в Play (вне его play_bg пуст).
+    /// Persist only the regional runtimes, without the global A-Life
+    /// checkpoint or unrelated loaded entities.
+    pub(super) fn capture_alife_region_runtime(&self,ids:&std::collections::BTreeSet<u64>)->Result<String,String>{
+        let reg=crate::behavior_graph::bg_registry();
+        let state=RuntimeSave{
+            bg:self.play_bg.iter().filter(|p|ids.contains(&p.entity)).map(|p|BgInstanceSave{
+                entity:p.entity,graph_uid:p.graph_uid,
+                rt:crate::behavior_graph::save_runtime(&p.rt,&p.plan.graph,&reg,"A-Life dormant region"),
+            }).collect(),
+            animators:self.capture_animators().into_iter().filter(|a|ids.contains(&a.entity)).collect(),
+            particles:self.particle_sim.save_states().into_iter().filter(|p|ids.contains(&p.node)).collect(),
+            ..Default::default()
+        };
+        serde_yaml_ng::to_string(&state).map_err(|e|format!("region runtime: {e}"))
+    }
+
+    pub(super) fn parse_alife_region_runtime(text:&str,ids:&std::collections::BTreeSet<u64>)->Result<RuntimeSave,String>{
+        if text.is_empty(){return Ok(RuntimeSave::default())}
+        let state:RuntimeSave=serde_yaml_ng::from_str(text).map_err(|e|format!("region runtime: {e}"))?;
+        let mut graphs=std::collections::BTreeSet::new();
+        let mut animators=std::collections::BTreeSet::new();
+        let mut particles=std::collections::BTreeSet::new();
+        if state.alife.is_some()||!state.physics.is_empty()||!state.ragdolls.is_empty()
+            ||state.bg.iter().any(|g|!ids.contains(&g.entity)||!graphs.insert((g.entity,g.graph_uid)))
+            ||state.animators.iter().any(|a|!ids.contains(&a.entity)||!animators.insert(a.entity))
+            ||state.particles.iter().any(|p|!ids.contains(&p.node)||!particles.insert(p.node)||!p.time.is_finite()||!p.spawn_acc.is_finite()){
+            return Err("invalid regional runtime ownership".into())
+        }
+        Ok(state)
+    }
+
+    pub(super) fn restore_alife_region_runtime(&mut self,state:RuntimeSave){
+        let save=SaveFile{version:GESAVE_VERSION,name:"A-Life dormant region".into(),scene:String::new(),mods:Vec::new(),ges:String::new(),runtime:state};
+        self.apply_save_bg(&save);
+        self.apply_save_anim(&save);
+        self.apply_save_particles(&save);
+    }
+
     pub fn capture_save(&self, name: &str) -> Result<SaveFile, String> {
         let scene = SceneData::from_world(self);
         let ges = scene.to_ges_string(Some(&self.assets))?;

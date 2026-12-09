@@ -95,6 +95,7 @@ pub struct DormantRegion{
     ges:String,
     entities:Vec<u64>,
     bodies:Vec<DormantBody>,
+    #[serde(default)] runtime:String,
 }
 impl DormantRegion{
     fn valid(&self)->bool{
@@ -211,6 +212,7 @@ impl AlifeSession {
                 let expected:BTreeSet<_>=snapshot.entities.iter().copied().collect();
                 if ready.ids.iter().copied().collect::<BTreeSet<_>>()!=expected{let _=self.living.residency.rollback(token);log::warn!("A-Life dormant entity identity mismatch");continue}
                 ready.body_states=snapshot.bodies.clone();
+                ready.runtime=match World::parse_alife_region_runtime(&snapshot.runtime,&expected){Ok(runtime)=>Some(runtime),Err(e)=>{let _=self.living.residency.rollback(token);log::warn!("A-Life dormant runtime: {e}");continue}};
                 ready.additive.probe_volumes.iter().map(|p|p.name.clone()).collect()
             }else{ready.qualify_probes(token.region)};
             if names.iter().any(|name|world.probe_volumes.iter().any(|p|p.name==*name)){
@@ -313,7 +315,7 @@ fn supported_agent_template(scene:&crate::scene::SceneData)->bool{
 }
 /// Construct the actual additive world before publishing any residency IDs:
 /// nested prefab children are derived here, not guessed from the raw scene.
-struct ReadyRegion{additive:World,nav:Option<Arc<crate::nav::NavMeshData>>,ids:Vec<u64>,body_states:Vec<DormantBody>}
+struct ReadyRegion{additive:World,nav:Option<Arc<crate::nav::NavMeshData>>,ids:Vec<u64>,body_states:Vec<DormantBody>,runtime:Option<super::save_data::RuntimeSave>}
 impl ReadyRegion{
     fn prepare(world:&World,mut prepared:PreparedRegion)->Result<Self,ResidencyError>{
         if !supported_scene(&prepared.scene){return Err(ResidencyError::Backend)}
@@ -328,7 +330,7 @@ impl ReadyRegion{
         if additive.physics_joints.iter().any(|j|!unique.contains(&j.a)||!unique.contains(&j.b)){return Err(ResidencyError::InvalidEntities)}
         // A streamed camera never steals the currently active camera.
         for camera in &mut additive.cameras{camera.active=false;}
-        Ok(Self{additive,nav:prepared.nav,ids,body_states:Vec::new()})
+        Ok(Self{additive,nav:prepared.nav,ids,body_states:Vec::new(),runtime:None})
     }
     fn qualify_probes(&mut self,region:RegionId)->Vec<String>{
         self.additive.probe_volumes.iter_mut().enumerate().map(|(i,p)|{p.name=format!("@alife/{}/{i}/{}",region.get(),p.name);p.name.clone()}).collect()
@@ -339,7 +341,7 @@ impl RegionBackend for WorldRegionBackend<'_>{
     type Prepared=ReadyRegion;
     fn entity_ids(prepared:&Self::Prepared)->Vec<u64>{prepared.ids.clone()}
     fn attach(&mut self,prepared:Self::Prepared)->Result<(),ResidencyError>{
-        let ReadyRegion{additive,nav,ids,body_states}=prepared;
+        let ReadyRegion{additive,nav,ids,body_states,runtime}=prepared;
         if ids.iter().any(|id|self.world.alife_entity_exists(*id)){return Err(ResidencyError::InvalidEntities)}
         self.nav=nav;
         let first=self.world.instances.len();
@@ -363,6 +365,7 @@ impl RegionBackend for WorldRegionBackend<'_>{
                 .or_else(||self.world.cameras.iter().find(|o|o.id==*id).map(|o|(o.behavior_graph.clone(),o.script_params.clone())));
             if let Some((uids,params))=assignment{self.world.start_assigned_graphs(*id,uids,&params);}
         }
+        if let Some(runtime)=runtime{self.world.restore_alife_region_runtime(runtime);}
         self.world.tag_version=self.world.tag_version.wrapping_add(1);self.world.bg_spatial_stamp=f32::NEG_INFINITY;
         Ok(())
     }
@@ -804,6 +807,7 @@ impl World {
         let mut dormant_ids=BTreeSet::new();
         for (region,snapshot) in &s.dormant{
             if s.living.navigation.region(*region).is_none()||s.living.residency.loaded(*region)||!snapshot.valid()||snapshot.entities.iter().any(|id|!dormant_ids.insert(*id)||self.alife_entity_exists(*id)){return Err("invalid dormant region ownership".into())}
+            World::parse_alife_region_runtime(&snapshot.runtime,&snapshot.entities.iter().copied().collect())?;
         }
         if s.stream_primary&&!s.living.residency.loaded(s.primary)&&!s.dormant.contains_key(&s.primary){return Err("missing dormant primary region".into())}
         if s.player_region!=s.primary{s.living.residency.unpin(s.primary,Pin::Player);}
@@ -891,7 +895,8 @@ impl AlifeSession {
             let pose=phys.body_transform(*id)?;let (linear,angular)=phys.body_velocities(*id)?;
             Some(DormantBody{entity:*id,pose:pose.to_cols_array(),linear:linear.to_array(),angular:angular.to_array()})
         }).collect()).unwrap_or_default();
-        let snapshot=DormantRegion{ges:scene.to_ges_string(Some(&world.assets))?,entities:ids.into_iter().collect(),bodies};
+        let runtime=world.capture_alife_region_runtime(&ids)?;
+        let snapshot=DormantRegion{ges:scene.to_ges_string(Some(&world.assets))?,entities:ids.into_iter().collect(),bodies,runtime};
         if !snapshot.valid(){return Err("invalid dormant region snapshot".into())}
         Ok(snapshot)
     }
