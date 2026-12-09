@@ -79,6 +79,11 @@ fn prepared_damage_contains_edge_incidence_and_rest_lengths() {
     assert_eq!(prepared.edge_aux.len(), mesh.edges.len());
     assert!(prepared.edge_data.iter().all(|edge| edge[0] > 0.0));
     assert!(prepared.edge_data.iter().all(|edge| edge[1] == 0.0));
+    assert!(prepared
+        .edge_meta
+        .iter()
+        .zip(&prepared.edge_data)
+        .any(|(meta, data)| meta[3] != u32::MAX && data[3] > 0.0));
     assert!(prepared.event_words() >= 4 + component.event_capacity as usize * 8);
 }
 
