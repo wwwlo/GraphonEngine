@@ -502,6 +502,31 @@ impl MeshLibrary {
         lib
     }
 
+    /// A unique renderer MeshId for one independently deforming entity.
+    /// CPU metadata is cloned at creation, never during the frame; GPU
+    /// vertex/index upload is still deduplicated by ensure_meshes() using
+    /// the identical topology/content fingerprint (Global Mesh Atlas).
+    /// The bridge replaces ONLY the fork's vertex stream on the GPU.
+    pub fn fork_for_deformation(
+        &mut self, source: MeshId, object_id: u64,
+    ) -> Result<MeshId, &'static str> {
+        if object_id == 0 { return Err("deformable object ID must be nonzero"); }
+        let original = self.assets.get(source.0 as usize)
+            .ok_or("source mesh is not registered")?;
+        if !original.lods.is_empty() {
+            return Err("deformable mesh forking requires one topology LOD");
+        }
+        let name = format!("{}#deformable_entity_{object_id}", original.name);
+        if self.assets.iter().any(|asset| asset.name == name) {
+            return Err("deformable mesh alias already exists for entity");
+        }
+        let mut duplicate = original.clone();
+        duplicate.name = name;
+        duplicate.generation = crate::next_asset_generation();
+        self.assets.push(duplicate);
+        Ok(MeshId(self.assets.len() as u32 - 1))
+    }
+
     /// Добавляет меш, вычисляя границы из геометрии. Возвращает хэндл.
     pub fn push(&mut self, name: String, cpu: CpuMesh) -> MeshId {
         let (center, radius, aabb_min, aabb_max) = compute_bounds(&cpu);
