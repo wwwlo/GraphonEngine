@@ -418,3 +418,44 @@ cargo test -p graphon_deform --test collision
 cargo test -p graphon_deform --test abi
 cargo test -p graphon_deform --test stage567
 ```
+
+
+## Stage 18 — Dense GPU mesh SDF
+
+The pinned upstream mesh_to_sdf.wgsl and voxel_sdf.wgsl are adapted in graphon_deform.
+Prepare indexed local-space geometry with SdfMesh::prepare, choosing resolution
+R32/R64/R128/R256 and positive padding. Exact position welding is used for
+the oriented edge-incidence closure test. Reject invalid topology or opt into
+UnsignedShell for nonclosed geometry. Degenerate triangles and invalid indices
+are rejected. Closure is not a self-intersection proof.
+
+Create SdfBaker on the existing device, then use SdfCache::get_or_bake.
+The dense baker performs closest-triangle and generalized winding queries on
+GPU once per cache key (geometry, resolution, bounds, signed mode). It is
+O(voxels * triangles); high resolution/complex meshes can be expensive.
+RGBA16Float stores local normal XYZ and signed distance W. Texture memory is
+0.25/2/16/128 MiB respectively, excluding temporary upload/readback memory.
+
+GpuSdf::read_asset explicitly reads back a baked texture for SdfAsset::save.
+GSDF0001 stores resolution, bounds, signed flag, geometry key and a SHA-256
+payload checksum followed by tightly packed little-endian binary16 texels.
+SdfAsset::load and upload avoid rebaking. The cache is in-memory and explicitly
+cleared by the owner; no eviction policy is implemented.
+
+Create SdfContactPipelines once, bind each field to SimulationBuffers, update
+BoundSdfContact with SdfTransform, ContactMaterial and substep dt before
+submission, and pass SdfContactHooks to GpuSolverScheduler::advance_frame.
+The hooks add contact gradients after elastic gradients and project after
+prediction/application. Sampling uses trilinear texture filtering in local
+space; rigid transforms and positive uniform scaling are supported. Moving
+surface velocity includes angular velocity. Nonuniform scale requires rebaking
+transformed vertices. Ensure padding covers the contact margin and motion;
+queries outside the texture bounds are skipped. Do not simultaneously register
+the same geometry as a Stage 16 triangle collider. Automatic scene/editor
+registration, continuous collision detection, sparse SDF, brick atlas,
+narrow-band storage and accelerated baking are not implemented.
+Projection hooks are not a full SDF-aware Planar-DAT separator implementation.
+Tests in tests/sdf.rs cover size, closure policy, cache key, serialized asset
+integrity and WGSL validation; GPU numerical and performance validation remain
+required.
+
