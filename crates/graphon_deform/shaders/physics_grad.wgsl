@@ -828,6 +828,14 @@ fn hash_clear_ee(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
+fn face_extent(f: vec4<u32>, center: vec3<f32>) -> f32 {
+    let v = max(abs(candidate[f.x].xyz-center), max(abs(candidate[f.y].xyz-center), abs(candidate[f.z].xyz-center)));
+    return max(v.x,max(v.y,v.z));
+}
+fn edge_extent(e: vec2<u32>) -> f32 {
+    let v = 0.5 * abs(candidate[e.x].xyz-candidate[e.y].xyz);
+    return max(v.x,max(v.y,v.z));
+}
 @compute @workgroup_size(64)
 fn hash_insert_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
     let f_id = gid.x;
@@ -842,32 +850,10 @@ fn hash_insert_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
     prim_next[f_id] = prev;
 }
 
-@compute @workgroup_size(64)
-fn hash_query_vt(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let v_id = gid.x;
-    if (v_id >= sim.num_verts) { return; }
-    let p = candidate[v_id].xyz;
-    let rv = rest_pos[v_id];
-    let cell_size = max(sim.query_radius * 2.5, 0.06);
-    let base_c = vec3<i32>(floor(p / cell_size));
-    let r2 = sim.query_radius * sim.query_radius;
-
-    for (var dz: i32 = -1; dz <= 1; dz++) {
-        for (var dy: i32 = -1; dy <= 1; dy++) {
-            for (var dx: i32 = -1; dx <= 1; dx++) {
-                let query_cell = base_c + vec3<i32>(dx, dy, dz);
-                let bucket = cell_hash(query_cell, sim.hash_table_mask);
-                var f_id = atomicLoad(&hash_head[bucket]);
-                var hops: u32 = 0u;
-                while (f_id != 0xffffffffu && hops < sim.num_faces) {
-                    hops++;
-                    let f = faces[f_id];
-                    let center = (candidate[f.x].xyz + candidate[f.y].xyz + candidate[f.z].xyz) / 3.0;
-                    if (any(vec3<i32>(floor(center / cell_size)) != query_cell)) {
-                        f_id = prim_next[f_id];
-                        continue;
-                    }
-                    if (v_id != f.x && v_id != f.y && v_id != f.z) {
+fn test_vt_pair(v_id: u32, f_id: u32, p: vec3<f32>, rv: vec4<f32>, r2: f32) {
+    let f = faces[f_id];
+    if (f.w != 0u) { return; }
+    if (v_id != f.x && v_id != f.y && v_id != f.z) {
                         let ra = rest_pos[f.x];
                         var same_nb = false;
                         if (abs(rv.w - ra.w) < 0.5) {
@@ -890,9 +876,49 @@ fn hash_query_vt(@builtin(global_invocation_id) gid: vec3<u32>) {
                             }
                         }
                     }
+}
+
+@compute @workgroup_size(64)
+fn hash_query_vt(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let v_id = gid.x;
+    if (v_id >= sim.num_verts) { return; }
+    let p = candidate[v_id].xyz;
+    let rv = rest_pos[v_id];
+    let cell_size = max(sim.query_radius * 2.5, 0.06);
+    let base_c = vec3<i32>(floor(p / cell_size));
+    let r2 = sim.query_radius * sim.query_radius;
+
+    for (var dz: i32 = -1; dz <= 1; dz++) {
+        for (var dy: i32 = -1; dy <= 1; dy++) {
+            for (var dx: i32 = -1; dx <= 1; dx++) {
+                let query_cell = base_c + vec3<i32>(dx, dy, dz);
+                let bucket = cell_hash(query_cell, sim.hash_table_mask);
+                var f_id = atomicLoad(&hash_head[bucket]);
+                var hops: u32 = 0u;
+                while (f_id != 0xffffffffu && hops < sim.num_faces) {
+                    hops++;
+                    let f = faces[f_id];
+                    let center = (candidate[f.x].xyz + candidate[f.y].xyz + candidate[f.z].xyz) * (1.0 / 3.0);
+                    if (any(vec3<i32>(floor(center / cell_size)) != query_cell)) {
+                        f_id = prim_next[f_id];
+                        continue;
+                    }
+                    test_vt_pair(v_id, f_id, p, rv, r2);
                     f_id = prim_next[f_id];
                 }
             }
+        }
+    }
+    // Centroid hashing alone misses large triangles. Test out-of-neighborhood
+    // triangles explicitly when their extent can reach this vertex.
+    for (var f_id = 0u; f_id < sim.num_faces; f_id++) {
+        let f = faces[f_id];
+        if (f.w != 0u) { continue; }
+        let center = (candidate[f.x].xyz + candidate[f.y].xyz + candidate[f.z].xyz) * (1.0 / 3.0);
+        if (face_extent(f, center) + sim.query_radius <= cell_size) { continue; }
+        let cell = vec3<i32>(floor(center / cell_size));
+        if (any(abs(cell - base_c) > vec3<i32>(1))) {
+            test_vt_pair(v_id, f_id, p, rv, r2);
         }
     }
 }
@@ -909,6 +935,33 @@ fn hash_insert_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bucket = cell_hash(c, sim.hash_table_mask);
     let prev = atomicExchange(&hash_head[bucket], e_id);
     prim_next[e_id] = prev;
+}
+
+fn test_ee_pair(e0: u32, e1: u32, ea: vec2<u32>, lo0: vec3<f32>, hi0: vec3<f32>, ra0: vec4<f32>, rmid0: vec3<f32>, r2: f32, max_ee: u32) {
+    let eb = edges[e1];
+    if (eb.x == 0xffffffffu || eb.y == 0xffffffffu) { return; }
+    if (ea.x != eb.x && ea.x != eb.y && ea.y != eb.x && ea.y != eb.y) {
+                            let rb0 = rest_pos[eb.x];
+                            var same_nb = false;
+                            if (abs(ra0.w - rb0.w) < 0.5) {
+                                let rmid1 = 0.5 * (rb0.xyz + rest_pos[eb.y].xyz);
+                                let rd = rmid0 - rmid1;
+                                same_nb = dot(rd, rd) < sim.rest_excl_r2;
+                            }
+                            if (!same_nb) {
+                                let p1 = candidate[eb.x].xyz;
+                                let q1 = candidate[eb.y].xyz;
+                                let lo1 = min(p1, q1);
+                                let hi1 = max(p1, q1);
+                                let gap = max(max(lo0 - hi1, lo1 - hi0), vec3<f32>(0.0));
+                                if (dot(gap, gap) <= r2) {
+                                    let slot = reserve_contact_slot(1u, min(max_ee, arrayLength(&ee_pairs)));
+                                    if (slot < max_ee) {
+                                        ee_pairs[slot] = vec2<u32>(e0, e1);
+                                    }
+                                }
+                            }
+                        }
 }
 
 @compute @workgroup_size(64)
@@ -945,32 +998,22 @@ fn hash_query_ee(@builtin(global_invocation_id) gid: vec3<u32>) {
                             e1 = prim_next[e1];
                             continue;
                         }
-                        if (ea.x != eb.x && ea.x != eb.y && ea.y != eb.x && ea.y != eb.y) {
-                            let rb0 = rest_pos[eb.x];
-                            var same_nb = false;
-                            if (abs(ra0.w - rb0.w) < 0.5) {
-                                let rmid1 = 0.5 * (rb0.xyz + rest_pos[eb.y].xyz);
-                                let rd = rmid0 - rmid1;
-                                same_nb = dot(rd, rd) < sim.rest_excl_r2;
-                            }
-                            if (!same_nb) {
-                                let p1 = candidate[eb.x].xyz;
-                                let q1 = candidate[eb.y].xyz;
-                                let lo1 = min(p1, q1);
-                                let hi1 = max(p1, q1);
-                                let gap = max(max(lo0 - hi1, lo1 - hi0), vec3<f32>(0.0));
-                                if (dot(gap, gap) <= r2) {
-                                    let slot = reserve_contact_slot(1u, min(max_ee, arrayLength(&ee_pairs)));
-                                    if (slot < max_ee) {
-                                        ee_pairs[slot] = vec2<u32>(e0, e1);
-                                    }
-                                }
-                            }
-                        }
+                        test_ee_pair(e0, e1, ea, lo0, hi0, ra0, rmid0, r2, max_ee);
                     }
                     e1 = prim_next[e1];
                 }
             }
+        }
+    }
+    // Long edges can overlap even when their midpoints occupy distant cells.
+    for (var e1 = e0 + 1u; e1 < sim.num_edges; e1++) {
+        let eb = edges[e1];
+        if (eb.x == 0xffffffffu || eb.y == 0xffffffffu) { continue; }
+        if (edge_extent(ea) + edge_extent(eb) + sim.query_radius <= cell_size) { continue; }
+        let center = 0.5 * (candidate[eb.x].xyz + candidate[eb.y].xyz);
+        let cell = vec3<i32>(floor(center / cell_size));
+        if (any(abs(cell - base_c) > vec3<i32>(1))) {
+            test_ee_pair(e0, e1, ea, lo0, hi0, ra0, rmid0, r2, max_ee);
         }
     }
 }
