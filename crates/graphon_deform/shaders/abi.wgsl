@@ -46,6 +46,28 @@ struct CapsuleSet {
     _p2: u32,
     caps: array<Capsule, 32>,
 }
+struct CollisionParams {
+    count: u32,
+    deform_layer: u32,
+    owner_lo: u32,
+    owner_hi: u32,
+}
+struct SceneCollider {
+    meta: vec4<u32>,
+    entity: vec4<u32>,
+    center_radius: vec4<f32>,
+    rotation: vec4<f32>,
+    shape: vec4<f32>,
+    motion_origin: vec4<f32>,
+    linear_friction: vec4<f32>,
+    angular_stiffness: vec4<f32>,
+    material: vec4<f32>,
+}
+struct SceneTriangle {
+    a: vec4<f32>,
+    b: vec4<f32>,
+    c: vec4<f32>,
+}
 struct DatParams {
     num_verts: u32,
     num_faces: u32,
