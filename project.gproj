@@ -18,6 +18,9 @@ tags:
 - vehicle.wheel.rr
 - vehicle.winch.mount
 - vehicle.winch.anchor
+- vehicle.resources
+- vehicle.service.fuel
+- vehicle.service.repair
 - player.camera
 - player.combat
 - viewmodel

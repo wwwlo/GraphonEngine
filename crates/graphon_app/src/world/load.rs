@@ -484,6 +484,7 @@ impl World {
             behavior_serial_wall_ms: 0.0,
             behavior_debug_draw: Vec::new(),
             vehicle_telemetry: Default::default(),
+            vehicle_resources: Default::default(),
             vehicle_drivetrain_commands: Default::default(),
             vehicle_advanced: Default::default(),
             bg_grounded: std::collections::HashMap::new(),

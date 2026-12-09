@@ -166,6 +166,7 @@ pub(crate) mod sequence;
 mod spline;
 mod surface;
 pub(crate) mod ui;
+mod vehicle_resources;
 mod view_filter;
 
 pub(crate) use assets::*;
@@ -1611,6 +1612,7 @@ pub struct World {
     pub vehicle_telemetry:
         std::collections::HashMap<u64, graphon_behavior::vehicle_debug::VehicleTelemetry>,
     pub(crate) vehicle_advanced: ui::AdvancedModeState,
+    vehicle_resources: std::collections::HashMap<u64, vehicle_resources::VehicleResources>,
     pub(crate) vehicle_drivetrain_commands:
         std::collections::HashMap<u64, Vec<graphon_behavior::vehicle::DrivetrainCommand>>,
     /// grounded последнего шага персонажа (bg_move_character пишет,
@@ -2452,6 +2454,22 @@ impl crate::behavior_graph::BgHost for World {
     fn vehicle_report(&mut self, report: graphon_behavior::vehicle_debug::VehicleTelemetry) {
         if self.playing && report.chassis != 0 {
             self.vehicle_telemetry.insert(report.chassis, report);
+        }
+    }
+
+    fn vehicle_resource_limits(&mut self, chassis: u64, controller: &mut graphon_behavior::vehicle::VehicleController) {
+        self.apply_vehicle_resource_limits(chassis, controller);
+    }
+
+    fn vehicle_resource_tick(&mut self, chassis: u64, step: &graphon_behavior::vehicle::VehicleStepResult, dt: f32, engine_on: bool) {
+        if let Some(resources) = self.vehicle_resources.get_mut(&chassis) {
+            resources.tick(step.engine_rpm, step.engine_torque, dt, engine_on);
+        }
+    }
+
+    fn vehicle_resource_idle_tick(&mut self, chassis: u64, dt: f32) {
+        if let Some(resources) = self.vehicle_resources.get_mut(&chassis) {
+            resources.tick(0.0, 0.0, dt, false);
         }
     }
 

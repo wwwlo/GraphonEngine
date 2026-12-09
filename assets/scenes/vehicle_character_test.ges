@@ -1070,6 +1070,7 @@ nodes:
     path: behaviors/vehicle_possession.geb
   tags:
   - vehicle
+  - vehicle.resources
   - vehicle.winch.anchor
   children:
   - id: 91001
@@ -1244,6 +1245,7 @@ nodes:
     vehicle_config: vehicle_configs/vehicle_sport.gevc
   tags:
   - vehicle
+  - vehicle.resources
   children:
   - id: 3000
     name: 'Колесо Л перед'
@@ -1399,6 +1401,7 @@ nodes:
     vehicle_config: vehicle_configs/vehicle_offroad.gevc
   tags:
   - vehicle
+  - vehicle.resources
   - vehicle.winch.anchor
   children:
   - id: 91003
@@ -1600,6 +1603,7 @@ nodes:
     vehicle_config: vehicle_configs/vehicle_compact.gevc
   tags:
   - vehicle
+  - vehicle.resources
   children:
   - id: 3020
     name: 'Колесо Л перед'
@@ -2484,6 +2488,40 @@ nodes:
     body: dynamic
     collider: box
     mass: 20
+- id: 92001
+  name: 'АЗС — зона заправки'
+  kind: mesh
+  tags: [vehicle.service.fuel]
+  transform:
+    pos: [-20, 0.8, 39]
+    scale: [1.0, 1.5, 1.0]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.15, 0.65, 0.35]
+      roughness: 0.65
+      metalness: 0.15
+  physics:
+    body: static
+    collider: box
+- id: 92002
+  name: 'Сервис — зона ремонта'
+  kind: mesh
+  tags: [vehicle.service.repair]
+  transform:
+    pos: [-12, 0.8, 39]
+    scale: [1.0, 1.5, 1.0]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.8, 0.4, 0.1]
+      roughness: 0.65
+      metalness: 0.15
+  physics:
+    body: static
+    collider: box
 - id: 90000
   name: 'Vehicle HUD'
   kind: group
@@ -2533,3 +2571,10 @@ nodes:
     - {var: winch_out_color, path: winch_out.button.normal}
     - {var: winch_hold_color, path: winch_hold.button.normal}
     - {var: winch_release_color, path: winch_release.button.normal}
+    - {var: fuel_label, path: fuel_status.text.value}
+    - {var: fuel_fraction, path: fuel_level.progress_bar.value}
+    - {var: damage_label, path: damage_status.text.value}
+    - {var: damage_fraction, path: damage_level.progress_bar.value}
+    - {var: service_label, path: service_status.text.value}
+    - {var: refuel_color, path: resource_refuel.button.normal}
+    - {var: repair_color, path: resource_repair.button.normal}

@@ -1163,6 +1163,17 @@ pub trait BgHost {
     /// Play session. Hosts without debug UI can ignore it.
     fn vehicle_report(&mut self, _report: crate::vehicle_debug::VehicleTelemetry) {}
 
+    /// Apply optional gameplay resource limits to the effective controller.
+    /// Hosts without resource simulation retain the original vehicle behavior.
+    fn vehicle_resource_limits(&mut self, _chassis: u64, _controller: &mut crate::vehicle::VehicleController) {}
+
+    /// Consume resources using the actual engine output of a successful fixed step.
+    fn vehicle_resource_tick(&mut self, _chassis: u64, _step: &crate::vehicle::VehicleStepResult,
+        _dt: f32, _engine_on: bool) {}
+
+    /// Sleeping unoccupied vehicles still lose fuel through a damaged tank.
+    fn vehicle_resource_idle_tick(&mut self, _chassis: u64, _dt: f32) {}
+
     /// Drain UI commands at the next physical step.
     fn vehicle_take_drivetrain_commands(
         &mut self,

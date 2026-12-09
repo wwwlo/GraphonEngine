@@ -1,6 +1,7 @@
 //! Gameplay HUD projection and possession-scoped Advanced Mode.
 //! Possession is authoritative; editor selection and unoccupied reports are not.
 use super::World;
+use super::super::vehicle_resources::Service;
 use crate::scene::SceneCanvas;
 use graphon_behavior::vehicle::{DifferentialMode, DriveLayout, DrivetrainCommand, TransmissionGear};
 use graphon_behavior::vehicle_debug::VehicleTelemetry;
@@ -50,6 +51,8 @@ const ACTIONS: &[Action] = &[
     Action { path: "winch_out", label: "Размотать", command: None },
     Action { path: "winch_hold", label: "Стоп", command: None },
     Action { path: "winch_release", label: "Отцепить", command: None },
+    Action { path: "resource_refuel", label: "Заправка", command: None },
+    Action { path: "resource_repair", label: "Ремонт", command: None },
     Action { path: "resume_camera", label: "Вернуться к управлению", command: None },
 ];
 
@@ -85,6 +88,14 @@ impl Action {
                 "Запросить ручную передачу; действует защита направления",
             None => "Закрыть панель и вернуть управление автомобилем",
         }
+    }
+}
+
+fn service_action(path: &str) -> Option<Service> {
+    match path {
+        "resource_refuel" => Some(Service::Refuel),
+        "resource_repair" => Some(Service::Repair),
+        _ => None,
     }
 }
 
@@ -155,6 +166,10 @@ fn activate(world: &mut World, index: usize) {
     let Some(chassis) = world.vehicle_advanced.chassis else { return; };
     let Some(action) = ACTIONS.get(index).copied() else { return; };
     world.vehicle_advanced.selected = index;
+    if let Some(service) = service_action(action.path) {
+        world.vehicle_service(chassis, service);
+        return;
+    }
     if action.path.starts_with("winch_") {
         let mut winch = std::mem::take(&mut world.vehicle_advanced.winch);
         winch.command(world, chassis, action.path);
@@ -236,6 +251,13 @@ pub(super) struct VehicleHudState {
     advanced_selection: String,
     advanced_hint: String,
     advanced_selected: Option<usize>,
+    fuel_label: String,
+    fuel_fraction: f32,
+    damage_label: String,
+    damage_fraction: f32,
+    refuel_available: bool,
+    repair_available: bool,
+    service_label: String,
     winch_label: String,
     winch_load: f32,
     winch_detail: String,
@@ -339,6 +361,20 @@ impl VehicleHudState {
         }
         let report = world.vehicle_telemetry.get(&vehicle.id);
         let mut state = Self::from_vehicle(&vehicle.name, report);
+        if let Some(resources) = world.vehicle_resources.get(&vehicle.id) {
+            state.fuel_label = resources.fuel_label();
+            state.fuel_fraction = resources.fuel_fraction();
+            state.damage_label = resources.damage.label();
+            state.damage_fraction = resources.damage.maximum();
+        } else {
+            state.fuel_label = "Ресурсы не активны".into();
+        }
+        let refuel = world.vehicle_service_unavailable(vehicle.id, Service::Refuel);
+        let repair = world.vehicle_service_unavailable(vehicle.id, Service::Repair);
+        state.refuel_available = refuel.is_none();
+        state.repair_available = repair.is_none();
+        state.service_label = format!("АЗС: {} | Сервис: {}",
+            refuel.unwrap_or("Доступна"), repair.unwrap_or("Доступен"));
         let winch = &world.vehicle_advanced.winch;
         state.winch_available = super::vehicle_winch::has_mount(world, vehicle.id);
         state.winch_attached = winch.chassis() == Some(vehicle.id) && winch.attached();
@@ -354,6 +390,12 @@ impl VehicleHudState {
                 state.advanced_selection = action.label.to_owned();
                 state.advanced_hint = if action.path.starts_with("winch_") {
                     winch.hint(world, vehicle.id, action.path).to_owned()
+                } else if let Some(service) = service_action(action.path) {
+                    world.vehicle_service_unavailable(vehicle.id, service)
+                        .unwrap_or(match service {
+                            Service::Refuel => "Заполнить бак до полной ёмкости",
+                            Service::Repair => "Восстановить повреждённые компоненты",
+                        }).to_owned()
                 } else {
                     action.hint(report).to_owned()
                 };
@@ -418,6 +460,13 @@ impl VehicleHudState {
             ("advanced_visible", Bool(self.advanced_visible)),
             ("advanced_selection", Text(self.advanced_selection.clone())),
             ("advanced_hint", Text(self.advanced_hint.clone())),
+            ("fuel_label", Text(self.fuel_label.clone())),
+            ("fuel_fraction", Float(self.fuel_fraction)),
+            ("damage_label", Text(self.damage_label.clone())),
+            ("damage_fraction", Float(self.damage_fraction)),
+            ("service_label", Text(self.service_label.clone())),
+            ("refuel_color", button_color(18, self.refuel_available, false)),
+            ("repair_color", button_color(19, self.repair_available, false)),
             ("winch_label", Text(self.winch_label.clone())),
             ("winch_detail", Text(self.winch_detail.clone())),
             ("winch_load", Float(self.winch_load)),

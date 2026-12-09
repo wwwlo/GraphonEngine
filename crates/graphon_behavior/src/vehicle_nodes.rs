@@ -1596,7 +1596,8 @@ impl BgNodeDef for VehicleControllerStep {
                 runtime.driver_controls.apply(command, &authored_controller, &mut runtime.dynamics);
             }
         }
-        let controller = runtime.driver_controls.effective(authored_controller);
+        let mut controller = runtime.driver_controls.effective(authored_controller);
+        cx.host.vehicle_resource_limits(target, &mut controller);
         let parking_brake = runtime.driver_controls.parking_brake;
         let allow_idle = !controls_enabled && node.param_bool("idle.sleep", false);
         let runtime = cx.rt.local_entry(cx.node, VehicleNodeRuntime::default);
@@ -1609,6 +1610,7 @@ impl BgNodeDef for VehicleControllerStep {
             .idle
             .can_skip(cx.host, &controller, target, cx.frame.dt)
         {
+            cx.host.vehicle_resource_idle_tick(target, cx.frame.dt);
             cx.next();
             return;
         }
@@ -1721,7 +1723,7 @@ impl BgNodeDef for VehicleControllerStep {
             dynamics.shift_down_held = down;
             if selector != GearSelector::Automatic || !use_actions {
                 dynamics.selector = selector;
-            } else if (up_edge ^ down_edge) && DrivetrainControls::gear_selector_available(&controller) {
+            } else if (up_edge ^ down_edge) && DrivetrainControls::gear_selector_available(&authored_controller) {
                 if dynamics.selector != GearSelector::Manual {
                     dynamics.requested_gear = dynamics.gear;
                 }
@@ -1766,7 +1768,8 @@ impl BgNodeDef for VehicleControllerStep {
             report.awd_available = use_actions && DrivetrainControls::awd_available(&authored_controller);
             report.diff_lock_available &= use_actions;
             report.parking_brake_available &= use_actions;
-            report.gear_selector_available &= manual_selector_available;
+            report.gear_selector_available = manual_selector_available
+                && DrivetrainControls::gear_selector_available(&authored_controller);
             report.parking_brake = parking_brake;
             report.automatic = selector != GearSelector::Manual;
             report.requested_gear = if report.automatic {
@@ -1774,6 +1777,7 @@ impl BgNodeDef for VehicleControllerStep {
             } else {
                 requested_gear.display_index()
             };
+            cx.host.vehicle_resource_tick(target, &step, cx.frame.dt, controls_enabled);
             cx.host.vehicle_report(report);
             let visuals = std::array::from_fn(|i| BgVehicleWheelVisual {
                 entity: visual_entities[i],

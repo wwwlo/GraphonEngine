@@ -48,3 +48,10 @@ properties:
   winch_out_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
   winch_hold_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
   winch_release_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  fuel_label: {type: string, default: ""}
+  fuel_fraction: {type: float, default: 0.0}
+  damage_label: {type: string, default: ""}
+  damage_fraction: {type: float, default: 0.0}
+  service_label: {type: string, default: ""}
+  refuel_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  repair_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
