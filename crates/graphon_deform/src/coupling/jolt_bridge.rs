@@ -25,7 +25,7 @@ fn vec4(v: Vec3, w: f32) -> [f32; 4] { [v.x, v.y, v.z, w] }
 
 /// Deterministic rigid order is specified by ids; a missing/unsupported entity
 /// is an error rather than silently misaddressing GPU reaction accumulator slots.
-/// Only real sphere and oriented-box proxies are supported by this rigid shader.
+/// Supported analytic GPU proxies: sphere, oriented box, capsule, cylinder and cone.
 pub fn capture_jolt_bodies(
     world: &PhysicsWorld,
     ids: &[u64],
@@ -42,7 +42,15 @@ pub fn capture_jolt_bodies(
         let (half, radius, kind) = match snapshot.shape {
             ColliderSnapshotShape::Sphere { radius } => (Vec3::ZERO, radius, 1.0),
             ColliderSnapshotShape::Box { half } => (half, 0.0, 2.0),
-            _ => return Err(format!("unsupported rigid GPU proxy shape for {id}; expected sphere or box")),
+            ColliderSnapshotShape::Capsule { half_height, radius } =>
+                (Vec3::new(0.0, half_height, 0.0), radius, 3.0),
+            ColliderSnapshotShape::Cylinder { half_height, radius } =>
+                (Vec3::new(0.0, half_height, 0.0), radius, 4.0),
+            ColliderSnapshotShape::Cone { half_height, radius } =>
+                (Vec3::new(0.0, half_height, 0.0), radius, 5.0),
+            _ => return Err(format!(
+                "unsupported rigid GPU proxy shape for {id}; expected sphere, box, capsule, cylinder or cone"
+            )),
         };
         if !half.is_finite() || half.min_element() < 0.0 || !radius.is_finite()
             || radius < 0.0 || !snapshot.position.is_finite()
