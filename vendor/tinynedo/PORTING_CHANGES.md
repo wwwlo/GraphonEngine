@@ -8,3 +8,14 @@ Upstream revision: d191873e9884e951caafde9fc64914d63d9a00c0.
 | NOTICE | vendor/tinynedo/NOTICE | Unmodified copy |
 
 The six v2/v3 FP16, FP32 and manifest files under upstream weights/ are copied unchanged to vendor/tinynedo/weights/; Git blob IDs match UPSTREAM.md. No source files have been ported in stage 1. For each later source import record upstream path, destination, pinned revision and substantive changes. Preserve original copyright and attribution notices, retain Apache-2.0 for derived code, and add a prominent modified-file notice in each changed file (including translations to Rust/WGSL). Newly authored independent GraphonEngine code remains MIT. Do not replace original attribution with an MIT-only header.
+
+## Stage 3
+
+| Upstream | GraphonEngine (under crates/graphon_deform/) | Modification |
+|---|---|---|
+| uniforms.js; shader structs in physics_grad, planar_dat, tet_grad, tiny_nedo_v2 and tiny_nedo_v3_super | src/solver/uniforms.rs; shaders/abi.wgsl | Typed Rust ABI and extracted WGSL declarations |
+| engine.js; engine.d.ts; step_sequence.js | src/solver/step_params.rs; src/gpu/pipelines.rs; src/gpu/storage.rs; src/gpu/buffers.rs | Typed options, binding schemas, storage records, indirect args and checked allocation |
+| uniforms.js | tests/reference/uniforms.mjs | Unmodified reference packer (extension changed) |
+| engine.js | tests/reference/step.mjs | Extracted packStepUniforms fixture harness |
+
+All are derived from the pinned revision above. The generated fixture binaries contain synthetic test data, not model weights.

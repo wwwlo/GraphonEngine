@@ -7,3 +7,9 @@ license.workspace = true
 [dependencies]
 graphon_gfx = { path = "../graphon_gfx" }
 wgpu = "30.0.1"
+
+bytemuck = { version = "1.25.2", features = ["derive"] }
+
+[dev-dependencies]
+naga = { version = "30.0.1", features = ["wgsl-in"] }
+pollster = "1.0.1"

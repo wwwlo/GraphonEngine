@@ -1577,7 +1577,10 @@ dependencies = [
 name = "graphon_deform"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "graphon_gfx",
+ "naga",
+ "pollster 1.0.1",
  "wgpu",
 ]
 
