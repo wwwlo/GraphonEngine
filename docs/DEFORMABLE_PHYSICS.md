@@ -529,7 +529,8 @@ The GPU solver provides both modes through
    also step the same CPU world elsewhere for that tick.
 3. At each tick boundary, the scheduler polls wgpu **without waiting**,
    applies completed reaction packets to Jolt, executes `cpu_step`, then
-   uploads the latest authoritative rigid-body state.
+   captures the authoritative Jolt state in `RigidHistory`. Each GPU substep
+   uploads its interpolated rigid pose and velocity at that substep time.
 4. For every deformable substep the scheduler dispatches tinyNeDO and
    submits the GPU work. It then copies its 8 × i32 / body impulse
    accumulator to one preallocated staging slot **before the next clear**.
