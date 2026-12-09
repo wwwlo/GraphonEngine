@@ -1100,7 +1100,8 @@ impl Renderer {
                     .unwrap_or((false, true));
                 let base_safe = !inst.material.base_pass || base_graph_bound;
                 let drawable_geometry = inst.material.base_pass || has_geometry_pass;
-                let safe = (cpu_bound || gpu_bound)
+                let safe = !self.resources.deformable_gpu.is_registered(inst.mesh)
+                    && (cpu_bound || gpu_bound)
                     && drawable_geometry
                     && base_safe
                     && material_pass_safe;
@@ -1127,8 +1128,9 @@ impl Renderer {
             .take(self.resources.instance_capacity as usize)
         {
             let safe_bounds = eligibility.get(i).copied() == Some(1);
-            let dynamic_mesh =
-                snapshot.meshes.skin_of(inst.mesh).is_some() || !inst.morph_weights.is_empty();
+            let dynamic_mesh = self.resources.deformable_gpu.is_registered(inst.mesh)
+                || snapshot.meshes.skin_of(inst.mesh).is_some()
+                || !inst.morph_weights.is_empty();
             // Уровень инстанса (49e): бакет ключуется им — дро рисует свой
             // диапазон (секция, уровень).
             let (lod, _) = self.frame_lods.get(i).copied().unwrap_or((0, false));
