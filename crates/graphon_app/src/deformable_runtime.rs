@@ -545,6 +545,8 @@ impl ClothGpuRuntime {
             let animation = expanded_animation.as_ref().or(frame.animation.as_ref());
 
             let damage_readback = {
+                let collider_scene = packed_play_colliders(&frame.rigid_colliders, frame.object_id)?;
+                instance.buffers.ensure_collision_capacity(device, &collider_scene)?;
                 let scheduler = pollster::block_on(GpuSolverScheduler::new(
                     device,
                     queue,
@@ -552,7 +554,6 @@ impl ClothGpuRuntime {
                     &instance.buffers,
                     Arc::clone(&context.weights),
                 ))?;
-                let collider_scene = packed_play_colliders(&frame.rigid_colliders, frame.object_id)?;
                 scheduler.update_collision_scene(&collider_scene)?;
                 let mut options = StepOptions::default();
                 instance.component.configure_step(&mut options, frame.wind);
@@ -893,6 +894,8 @@ impl SoftBodyGpuRuntime {
 
             let instance = self.instances.get_mut(&frame.object_id)
                 .expect("soft body instance built above");
+            let collider_scene = packed_play_colliders(&frame.rigid_colliders, frame.object_id)?;
+            instance.buffers.ensure_collision_capacity(device, &collider_scene)?;
             let scheduler = pollster::block_on(GpuSolverScheduler::new(
                 device,
                 queue,
@@ -901,7 +904,6 @@ impl SoftBodyGpuRuntime {
                 Arc::clone(&context.weights),
             ))?;
 
-            let collider_scene = packed_play_colliders(&frame.rigid_colliders, frame.object_id)?;
             scheduler.update_collision_scene(&collider_scene)?;
             let mut options = StepOptions::default();
             options.rest_excl_r2 = instance.prepared.rest_excl_r2;
@@ -1264,10 +1266,11 @@ impl RodGpuRuntime {
             }
 
             let instance = self.instances.get_mut(&frame.object_id).expect("rod instance built");
+            let collider_scene = packed_play_colliders(&frame.rigid_colliders, frame.object_id)?;
+            instance.buffers.ensure_collision_capacity(device, &collider_scene)?;
             let scheduler = pollster::block_on(GpuSolverScheduler::new(
                 device, queue, &context.pipelines, &instance.buffers, Arc::clone(&context.weights)
             ))?;
-            let collider_scene = packed_play_colliders(&frame.rigid_colliders, frame.object_id)?;
             scheduler.update_collision_scene(&collider_scene)?;
             let mut options = StepOptions::default();
             instance.component.configure_step(&mut options, frame.wind);
