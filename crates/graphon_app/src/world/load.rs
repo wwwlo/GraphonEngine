@@ -401,6 +401,8 @@ impl World {
             deformable_scene: scene.deformables.clone(),
             deformable_play: None,
             deformable_load_error: None,
+            play_deformable_original_meshes: None,
+            play_deformable_mesh_aliases: Default::default(),
             scene_path: String::new(),
             scene_load_error: None,
             project: crate::project::ProjectSettings::default(),
