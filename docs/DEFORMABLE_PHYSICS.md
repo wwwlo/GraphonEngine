@@ -211,3 +211,92 @@ cargo test -p graphon_deform --test abi
 The ignored GPU scheduler/conformance checks remain the hardware path. Existing
 cloth/tet conformance packs contain zero rod counts, so the new rod stages do not
 alter their command sequence or numerical buffers.
+
+## Stage 14 — Tearing and Elastoplasticity
+
+Stage 14 ports the pinned tinyNeDO `tear_plastic.wgsl` face-yield, face
+deactivation and hinge-failure behavior and deliberately exposes two different
+fracture modes.
+
+### Element deactivation
+
+`TearingMode::ElementDeactivation` is the low-cost upstream-compatible path.
+After every physical substep, after `FinishStep`, the GPU evaluates cloth
+stretch. A face above `tear_threshold` gets `face_area = 0` and `faces.w = 1`;
+broken bending hinges get zero weight. `GpuSolverScheduler::damage_render_topology`
+publishes the live `faces` and `face_area` buffers so the renderer can cull the
+same elements that the physics solver has disabled. No vertex/index topology is
+created or destroyed in this mode.
+
+### Dynamic vertex split
+
+`TearingMode::DynamicVertexSplit` is a GraphonEngine extension. Fracture is
+detected per material edge on the GPU, but topology mutation is performed only
+at a safe synchronization point outside the compute pass:
+
+1. `TearEdges` accumulates progressive connection damage and emits an
+   `EdgeBroken` event when the effective strength is exceeded. The live GPU edge
+   is immediately replaced by an invalid sentinel so later EE broadphase passes
+   no longer treat the broken connection as a collidable structural edge.
+2. Call `GpuSolverScheduler::collect_damage_readback()` after the frame. It
+   copies the bounded event queue, positions, velocities, plastic rest frames,
+   face/hinge activation and edge damage in one staging readback.
+3. `DynamicClothTopology::apply_readback()` retains crack-tip edges across
+   frames, partitions affected one-rings across broken edges, duplicates
+   material vertices only when a crack actually separates the one-ring and
+   distributes the original nodal mass across those copies. New vertices inherit
+   current position, pin state, rest position and velocity.
+4. Active faces are remapped to the duplicated vertices. The returned
+   `TopologyUpdate::render_indices` is the new triangle-list topology used for
+   rendering the open crack.
+5. Fine adjacency, structural edges and bending hinges are regenerated from
+   active faces. `ClusterGraph::rebuild_local` preserves untouched cluster
+   membership and reclusters crack-adjacent fine clusters. The same projection
+   and local rebuild is applied to the super-cluster level.
+6. Rebuild `PreparedDamage`, retire the old `SimulationBuffers`, and create the
+   replacement with `SimulationBuffers::create_with_damage`, passing the
+   returned velocities and `DynamicTopologyCapacity`. The existing `BufferPool`
+   retires GPU buffers only after submitted work completes and reuses compatible
+   allocations. Capacity has configurable headroom and grows geometrically only
+   when a crack exceeds the reservation.
+
+This is intentionally distinct from merely setting an element's stiffness to
+zero. Dynamic splitting changes vertex identity, adjacency, collision edges,
+multigrid membership and render indices.
+
+### Elastoplasticity and progressive damage
+
+Plasticity keeps the upstream deformation-gradient formulation but stores the
+relaxed `face_dm_area` as persistent rest-state data. Above
+`yield_threshold`, `yield_rate` permanently relaxes the rest frame, so the cloth
+keeps residual deformation after unloading. Rates are expressed per second and
+multiplied by substep `dt`, avoiding a direct dependency on configured substep
+count.
+
+Connections begin weakening at `weakening_start`. Damage accumulates over time,
+reducing the effective fracture threshold from `tear_threshold` toward
+`min_strength`. Fracture, face deactivation, hinge failure and plastic updates
+are emitted as typed `DamageEvent` records. The GPU queue is bounded by
+`event_capacity`; overflow is reported and topology mutation is rejected rather
+than silently dropping fracture state.
+
+`advance_frame()` clears the damage-event header at the start of each call.
+Applications that consume damage must therefore call
+`collect_damage_readback()` after that `advance_frame()` and before the next
+one. Simulation itself remains zero-readback when damage events do not need to
+be consumed.
+
+### Relevant checks
+
+```
+cargo test -p graphon_deform --test damage
+cargo test -p graphon_deform --test scheduler
+cargo test -p graphon_deform --test stage567
+cargo test -p graphon_deform --test abi
+cargo test -p graphon_deform --test scheduler_gpu gpu_tearing_splits_render_topology_and_solver_continues -- --ignored --nocapture
+```
+
+The GPU smoke intentionally exercises the full topology lifecycle: fracture,
+damage readback, material vertex split, render-index update, multigrid rebuild,
+pooled-buffer retirement/reallocation and continued fixed-step simulation on
+the torn mesh.
