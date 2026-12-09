@@ -347,7 +347,7 @@ impl World {
                             .map(|s| &**s),
                         &skin.skeleton,
                     );
-                    let lod = if self.ragdolls.contains_key(&a.instance) {
+                    let lod = if self.ragdolls.contains_key(&a.instance) || self.requires_deformable_pose(object.id) {
                         graphon_render::anim::AnimationLod::Full
                     } else {
                         animation_lod_for(self.playing, position, object, a)
@@ -412,7 +412,7 @@ impl World {
                                 &skin.clips,
                                 &skin.blend_spaces,
                                 skel,
-                                if self.ragdolls.contains_key(&i) {
+                                if self.ragdolls.contains_key(&i) || self.requires_deformable_pose(o.id) {
                                     graphon_render::anim::AnimationLod::Full
                                 } else {
                                     animation_lod_for(self.playing, position, o, a)

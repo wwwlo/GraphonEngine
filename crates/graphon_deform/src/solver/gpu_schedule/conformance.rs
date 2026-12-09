@@ -1,0 +1,734 @@
+//! Conformance runner for the production wgpu solver.
+//! Based on tinyNeDO conformance/run_webgpu.mjs and lib/tnpk.mjs,
+//! Copyright 2026 wrong-nebula, Apache-2.0.
+//! Modified: Rust TNPK IO, actual GraphonEngine GPU bindings and fixed-step scheduler.
+use super::*;
+use crate::{
+    gpu::{compute::ShaderTier, simulation_buffers::BufferConfig},
+    preprocess::{ClusterGraph, Csr, PreparedMesh},
+    solver::uniforms::Capsule,
+    solver::weights::WeightPrecision,
+    DeformableGpuState,
+};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const SCENES: [&str; 6] = [
+    "cloth_capsule",
+    "cloth_hang",
+    "cloth_pin_drag",
+    "cloth_sphere",
+    "cloth_two_layer",
+    "jelly_tet",
+];
+
+#[derive(Debug, PartialEq)]
+enum Record {
+    F32(Vec<f32>),
+    U32(Vec<u32>),
+    Bytes(Vec<u8>),
+}
+
+type Records = BTreeMap<String, Record>;
+
+fn take<'a>(input: &mut &'a [u8], size: usize) -> Result<&'a [u8], &'static str> {
+    if input.len() < size {
+        return Err("truncated TNPK record");
+    }
+    let (value, rest) = input.split_at(size);
+    *input = rest;
+    Ok(value)
+}
+
+fn word(input: &mut &[u8]) -> Result<u32, &'static str> {
+    Ok(u32::from_le_bytes(take(input, 4)?.try_into().unwrap()))
+}
+
+fn padded<'a>(input: &mut &'a [u8], size: usize) -> Result<&'a [u8], &'static str> {
+    let aligned = size.checked_add(3).ok_or("TNPK size overflow")? & !3;
+    Ok(&take(input, aligned)?[..size])
+}
+
+fn decode(mut input: &[u8]) -> Result<Records, &'static str> {
+    if take(&mut input, 4)? != b"TNPK" || word(&mut input)? != 1 {
+        return Err("invalid TNPK header");
+    }
+    let count = word(&mut input)?;
+    let mut records = Records::new();
+    for _ in 0..count {
+        let name_size = word(&mut input)? as usize;
+        let name =
+            std::str::from_utf8(padded(&mut input, name_size)?).map_err(|_| "invalid TNPK name")?;
+        let dtype = word(&mut input)?;
+        let count = word(&mut input)? as usize;
+        let element_size = match dtype {
+            0 | 1 => 4,
+            2 => 1,
+            _ => return Err("invalid TNPK dtype"),
+        };
+        let data = padded(
+            &mut input,
+            count
+                .checked_mul(element_size)
+                .ok_or("TNPK size overflow")?,
+        )?;
+        let value = match dtype {
+            0 => Record::F32(
+                data.chunks_exact(4)
+                    .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
+                    .collect(),
+            ),
+            1 => Record::U32(
+                data.chunks_exact(4)
+                    .map(|v| u32::from_le_bytes(v.try_into().unwrap()))
+                    .collect(),
+            ),
+            2 => Record::Bytes(data.to_vec()),
+            _ => unreachable!(),
+        };
+        if records.insert(name.to_owned(), value).is_some() {
+            return Err("duplicate TNPK record");
+        }
+    }
+    if !input.is_empty() {
+        return Err("trailing TNPK data");
+    }
+    Ok(records)
+}
+
+fn push_word(out: &mut Vec<u8>, value: u32) {
+    out.extend(value.to_le_bytes());
+}
+
+fn pad(out: &mut Vec<u8>) {
+    while !out.len().is_multiple_of(4) {
+        out.push(0);
+    }
+}
+
+fn encode(records: &Records) -> Vec<u8> {
+    let mut out = b"TNPK".to_vec();
+    push_word(&mut out, 1);
+    push_word(&mut out, records.len().try_into().unwrap());
+    for (name, value) in records {
+        push_word(&mut out, name.len().try_into().unwrap());
+        out.extend(name.as_bytes());
+        pad(&mut out);
+        match value {
+            Record::F32(values) => {
+                push_word(&mut out, 0);
+                push_word(&mut out, values.len().try_into().unwrap());
+                for value in values {
+                    out.extend(value.to_le_bytes());
+                }
+            }
+            Record::U32(values) => {
+                push_word(&mut out, 1);
+                push_word(&mut out, values.len().try_into().unwrap());
+                for value in values {
+                    push_word(&mut out, *value);
+                }
+            }
+            Record::Bytes(bytes) => {
+                push_word(&mut out, 2);
+                push_word(&mut out, bytes.len().try_into().unwrap());
+                out.extend(bytes);
+            }
+        }
+        pad(&mut out);
+    }
+    out
+}
+
+fn hash_words(bytes: &[u8]) -> Vec<u32> {
+    let hash = bytes.iter().fold(0xcbf29ce484222325u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+    });
+    vec![hash as u32, (hash >> 32) as u32]
+}
+
+struct Pack {
+    records: Records,
+    hash: Vec<u32>,
+}
+
+impl Pack {
+    fn load(path: &Path) -> Self {
+        let bytes = fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        Self {
+            records: decode(&bytes).unwrap(),
+            hash: hash_words(&bytes),
+        }
+    }
+
+    fn f(&self, name: &str) -> &[f32] {
+        match self.records.get(name) {
+            Some(Record::F32(values)) => values,
+            _ => panic!("missing f32 record {name}"),
+        }
+    }
+
+    fn u(&self, name: &str) -> &[u32] {
+        match self.records.get(name) {
+            Some(Record::U32(values)) => values,
+            _ => panic!("missing u32 record {name}"),
+        }
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.records.contains_key(name)
+    }
+
+    fn scalar(&self, name: &str) -> f64 {
+        f64::from(self.f(name)[0])
+    }
+
+    fn vec_f64<const N: usize>(&self, name: &str) -> [f64; N] {
+        let values: [f32; N] = self.f(name).try_into().unwrap();
+        values.map(f64::from)
+    }
+
+    fn mesh(&self) -> PreparedMesh {
+        let csr = |row: &str, neighbors: &str| Csr {
+            row_ptr: self.u(row).to_vec(),
+            neighbors: self.u(neighbors).to_vec(),
+        };
+        let graph = |id: &str, inv: &str, row: &str, neighbors: &str| ClusterGraph {
+            id: self.u(id).to_vec(),
+            inv_size: self.f(inv).to_vec(),
+            adjacency: csr(row, neighbors),
+        };
+        let mut mesh = PreparedMesh {
+            positions: records_as_arrays(self.f("m.positions")),
+            rest_pos: records_as_arrays(self.f("m.rest_pos")),
+            pinned: self.f("m.pinned").to_vec(),
+            faces: records_as_arrays(self.u("m.faces")),
+            face_dm_inv: records_as_arrays(self.f("m.face_dm_inv")),
+            face_area: self.f("m.face_area").to_vec(),
+            hinges: records_as_arrays(self.u("m.hinges")),
+            hinge_weight: self.f("m.hinge_weight").to_vec(),
+            edges: records_as_arrays(self.u("m.edges")),
+            fine: csr("m.csr_row_ptr", "m.csr_neighbors"),
+            coarse: graph(
+                "m.cluster_id",
+                "m.cluster_inv_size",
+                "m.coarse_row_ptr",
+                "m.coarse_neighbors",
+            ),
+            super_graph: graph(
+                "m.super_id",
+                "m.super_inv_size",
+                "m.super_row_ptr",
+                "m.super_neighbors",
+            ),
+            rest_excl_r2: self.scalar("m.rest_excl_r2"),
+            ..Default::default()
+        };
+        if self.has("m.tets") {
+            mesh.tets = records_as_arrays(self.u("m.tets"));
+            mesh.tet_dm_inv = records_as_arrays::<f32, 12>(self.f("m.tet_dm_inv"))
+                .into_iter()
+                .map(|m| {
+                    [
+                        m[0..4].try_into().unwrap(),
+                        m[4..8].try_into().unwrap(),
+                        m[8..12].try_into().unwrap(),
+                    ]
+                })
+                .collect();
+            mesh.tet_mat = records_as_arrays(self.f("m.tet_mat"));
+        }
+        mesh.render_to_physics = (0..mesh.positions.len() as u32).collect();
+        // Stage 11 extends the common GPU ABI with a face fiber basis.
+        // Pinned conformance packs predate this record; the geometric basis
+        // reproduces the previous isotropic/legacy anisotropy behavior.
+        mesh.face_fiber = vec![[1.0, 0.0, 0.0, 1.0]; mesh.faces.len()];
+        mesh
+    }
+
+    fn config(&self) -> DeformableSolverConfig {
+        DeformableSolverConfig {
+            fixed_dt: self.f("p.dt")[0],
+            substeps: self.u("p.substeps")[0],
+            iterations: self.u("p.iterations")[0],
+            backend: DeformableBackend::Gpu,
+        }
+    }
+
+    fn options(&self) -> StepOptions {
+        let sphere_vel: [f64; 3] = self.vec_f64("p.sphere_vel");
+        StepOptions {
+            dt: self.scalar("p.dt"),
+            substeps: self.u("p.substeps")[0],
+            gravity: self.scalar("p.gravity"),
+            damping: self.scalar("p.damping"),
+            mu: self.scalar("p.mu"),
+            ka: self.scalar("p.ka"),
+            query_radius: self.scalar("p.query_radius"),
+            contact_radius: self.scalar("p.contact_r"),
+            contact_stiffness: self.scalar("p.contact_k"),
+            friction: self.scalar("p.friction"),
+            rest_excl_r2: self.scalar("m.rest_excl_r2"),
+            sphere_pos: self.vec_f64("p.sphere"),
+            sphere_vel: [
+                sphere_vel[0],
+                sphere_vel[1],
+                sphere_vel[2],
+                self.scalar("p.sdf_k"),
+            ],
+            pull_vertex: u32::MAX,
+            pinch_radius: 0.12,
+            enable_ee: self.u("p.ee_enabled")[0] != 0,
+            use_pin_targets: self.has("t.pin_vel"),
+            wind: self.vec_f64("p.wind"),
+            wind_drag: self.scalar("p.wind_drag"),
+            wind_lift: self.scalar("p.wind_lift"),
+            warp_scale: self.scalar("p.warp_scale"),
+            weft_scale: self.scalar("p.weft_scale"),
+            floor_y: self.scalar("p.floor_y"),
+            ..Default::default()
+        }
+    }
+
+    fn script(&self, frame: u32, queue: &wgpu::Queue, buffers: &SimulationBuffers) -> CapsuleSet {
+        let dt = self.scalar("p.dt");
+        if self.has("t.pin_vel") {
+            let time = f64::from(frame) * dt;
+            let targets: Vec<[f32; 4]> = self
+                .f("m.rest_pos")
+                .chunks_exact(4)
+                .zip(self.f("m.pinned"))
+                .map(|(rest, pin)| {
+                    if *pin <= 0.5 {
+                        return [0.0; 4];
+                    }
+                    let mut target = [0.0, 0.0, 0.0, 1.0];
+                    for i in 0..3 {
+                        target[i] =
+                            (f64::from(rest[i]) + f64::from(self.f("t.pin_vel")[i]) * time) as f32;
+                    }
+                    target
+                })
+                .collect();
+            queue.write_buffer(
+                buffers.get("pin_targets"),
+                0,
+                bytemuck::cast_slice(&targets),
+            );
+        }
+        if !self.has("p.capsules") {
+            return CapsuleSet::default();
+        }
+        let time = f64::from(frame - 1) * dt;
+        let capsules: Vec<Capsule> = self
+            .f("p.capsules")
+            .chunks_exact(12)
+            .map(|row| {
+                let mut a: [f32; 4] = row[0..4].try_into().unwrap();
+                let mut b: [f32; 4] = row[4..8].try_into().unwrap();
+                for i in 0..3 {
+                    a[i] = (f64::from(row[i]) + f64::from(row[8 + i]) * time) as f32;
+                    b[i] = (f64::from(row[4 + i]) + f64::from(row[8 + i]) * time) as f32;
+                }
+                Capsule {
+                    p0_r: a,
+                    p1_pad: b,
+                    vel: row[8..12].try_into().unwrap(),
+                }
+            })
+            .collect();
+        assert!(capsules.len() <= LEGACY_CAPSULE_SET_CAPACITY);
+        CapsuleSet::from_capsules(&capsules)
+    }
+}
+
+fn records_as_arrays<T: Copy, const N: usize>(values: &[T]) -> Vec<[T; N]> {
+    assert_eq!(values.len() % N, 0);
+    values
+        .chunks_exact(N)
+        .map(|v| v.try_into().unwrap())
+        .collect()
+}
+
+fn read(solver: &GpuSolverScheduler<'_>, name: &str, count: usize) -> Vec<f32> {
+    let size = (count * 4) as u64;
+    let readback = solver.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("conformance readback"),
+        size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = solver.device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_buffer(solver.buffers.get(name), 0, &readback, 0, size);
+    solver.queue.submit([encoder.finish()]);
+    let slice = readback.slice(..);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        sender.send(result).unwrap();
+    });
+    solver
+        .device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
+    receiver.recv().unwrap().unwrap();
+    let mapped = slice.get_mapped_range().unwrap();
+    let out = mapped
+        .chunks_exact(4)
+        .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
+        .collect();
+    drop(mapped);
+    readback.unmap();
+    out
+}
+
+fn write(solver: &GpuSolverScheduler<'_>, name: &str, values: &[f32]) {
+    solver
+        .queue
+        .write_buffer(solver.buffers.get(name), 0, bytemuck::cast_slice(values));
+}
+
+fn dispatch(solver: &GpuSolverScheduler<'_>, body: impl FnOnce(&mut wgpu::ComputePass<'_>)) {
+    let mut encoder = solver.device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        body(&mut pass);
+    }
+    solver.queue.submit([encoder.finish()]);
+}
+
+fn forward(
+    solver: &GpuSolverScheduler<'_>,
+    pack: &Pack,
+    input: &str,
+    output: &str,
+    results: &mut Records,
+) {
+    for (key, buffer) in [
+        ("grad_in", "grad_u32"),
+        ("last_grad", "last_grad"),
+        ("last_update", "last_update"),
+    ] {
+        write(solver, buffer, pack.f(&format!("{input}.{key}")));
+    }
+    let mut scale = [0.0; 8];
+    scale[..3].copy_from_slice(pack.f(&format!("{input}.log_scale_in")));
+    write(solver, "log_scale", &scale);
+    dispatch(solver, |pass| solver.cycle.encode(pass));
+    results.insert(
+        format!("{output}.update"),
+        Record::F32(read(
+            solver,
+            "update_out",
+            solver.buffers.counts().0 as usize * 4,
+        )),
+    );
+    results.insert(
+        format!("{output}.log_scale"),
+        Record::F32(read(solver, "log_scale", 8)[4..7].to_vec()),
+    );
+}
+
+fn gradient(solver: &GpuSolverScheduler<'_>, pack: &Pack, results: &mut Records) {
+    let counts = solver.buffers.topology_counts();
+    let caps = pack.script(1, solver.queue, solver.buffers);
+    let mut options = pack.options();
+    options.num_capsules = caps.count;
+    let (sim, dat) = options
+        .pack(StepMeshCounts {
+            verts: counts.vertices,
+            faces: counts.faces,
+            hinges: counts.hinges,
+            edges: counts.edges,
+        })
+        .unwrap();
+    solver
+        .buffers
+        .update_uniforms(solver.queue, &sim, &dat, &caps)
+        .unwrap();
+    for buffer in ["pos_curr", "candidate", "inertial"] {
+        write(solver, buffer, pack.f("k.pos_perturbed"));
+    }
+    dispatch(solver, |pass| {
+        for (stage, count) in [
+            (Stage::VertexGrad, counts.vertices),
+            (Stage::ElasticGrad, counts.faces.max(counts.hinges)),
+            (Stage::TetElastic, counts.tets),
+        ] {
+            if count > 0 {
+                solver.bind_stage(pass, stage, false);
+                pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
+            }
+        }
+    });
+    results.insert(
+        "grad.grad".into(),
+        Record::F32(read(solver, "grad_u32", counts.vertices as usize * 4)),
+    );
+}
+
+fn trajectory(solver: &GpuSolverScheduler<'_>, pack: &Pack, results: &mut Records) {
+    let config = pack.config();
+    let mut clock = FrameClock::new(&config, 8).unwrap();
+    let options = pack.options();
+    let checkpoints = pack.u("t.checkpoints");
+    let mut positions = Vec::new();
+    let count = solver.buffers.counts().0 as usize * 4;
+    for frame in 1..=pack.u("t.frames")[0] {
+        // Upstream engine.js rebuilds contact pairs every fourth iteration.
+        let report = solver
+            .advance_frame(
+                &mut clock,
+                &config,
+                f64::from(config.fixed_dt),
+                4,
+                |_| (options, pack.script(frame, solver.queue, solver.buffers)),
+                &mut (),
+            )
+            .unwrap();
+        assert_eq!(report.steps, 1);
+        if checkpoints.contains(&frame) {
+            for vertex in read(solver, "pos_curr", count).chunks_exact(4) {
+                positions.extend_from_slice(&vertex[..3]);
+            }
+        } else if frame % 8 == 0 {
+            solver
+                .device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+        }
+    }
+    assert_eq!(positions.len(), checkpoints.len() * count / 4 * 3);
+    results.insert("traj.checkpoints".into(), Record::U32(checkpoints.to_vec()));
+    results.insert("traj.pos".into(), Record::F32(positions));
+}
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn reference_dir() -> PathBuf {
+    root().join("vendor/tinynedo/conformance")
+}
+
+fn node(script: &Path, args: &[&str]) {
+    let status = Command::new("node")
+        .arg(script)
+        .args(args)
+        .status()
+        .expect("Node.js is required for conformance tools");
+    assert!(status.success(), "{} failed: {status}", script.display());
+}
+
+fn check_golden_hash(pack: &Pack, path: &Path) {
+    let golden = Pack::load(path);
+    assert_eq!(
+        golden.u("meta.pack_fnv1a64"),
+        pack.hash.as_slice(),
+        "stale scene pack {}",
+        path.display()
+    );
+}
+
+#[test]
+fn tnpk_roundtrip_and_reject_corruption() {
+    let records = Records::from([
+        ("f".into(), Record::F32(vec![1.0, -0.5])),
+        ("long name".into(), Record::U32(vec![7])),
+        ("b".into(), Record::Bytes(vec![1, 2, 3])),
+    ]);
+    let bytes = encode(&records);
+    assert_eq!(decode(&bytes).unwrap(), records);
+    for end in 0..bytes.len() {
+        assert!(decode(&bytes[..end]).is_err());
+    }
+    assert_eq!(hash_words(b""), vec![0x84222325, 0xcbf29ce4]);
+}
+
+#[test]
+fn conformance_goldens_present() {
+    let base = reference_dir();
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(base.join("goldens/manifest.json")).unwrap()).unwrap();
+    let tolerances: serde_json::Value =
+        serde_json::from_slice(&fs::read(base.join("tolerances.json")).unwrap()).unwrap();
+    assert_eq!(manifest["scenes"].as_object().unwrap().len(), SCENES.len());
+    assert_eq!(
+        tolerances["default"]["kernel_forward_rel"].as_f64(),
+        Some(3e-5)
+    );
+    for scene in SCENES {
+        for family in ["f32", "f16"] {
+            let golden = Pack::load(
+                &base
+                    .join("goldens")
+                    .join(family)
+                    .join(format!("{scene}.tnpk")),
+            );
+            assert_eq!(golden.f("fwd.log_scale").len(), 3);
+            assert_eq!(golden.f("fwd2.log_scale").len(), 3);
+            let vertices = golden.f("fwd.update").len() / 4;
+            assert!(vertices > 0);
+            assert_eq!(golden.f("fwd2.update").len(), vertices * 4);
+            assert_eq!(golden.f("grad.grad").len(), vertices * 4);
+            assert_eq!(
+                golden.f("traj.pos").len(),
+                vertices * 3 * golden.u("traj.checkpoints").len()
+            );
+            for key in [
+                "fwd.update",
+                "fwd2.update",
+                "fwd.log_scale",
+                "fwd2.log_scale",
+                "grad.grad",
+                "traj.pos",
+            ] {
+                assert!(golden.f(key).iter().all(|v| v.is_finite()));
+            }
+            match &golden.records["meta.weights"] {
+                Record::Bytes(value) => assert_eq!(value, family.as_bytes()),
+                _ => panic!("wrong golden precision"),
+            }
+            let hash = golden.u("meta.pack_fnv1a64");
+            assert_eq!(
+                format!("{:08x}{:08x}", hash[1], hash[0]),
+                manifest["scenes"][scene]["pack_fnv1a64"].as_str().unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires GPU and Node.js; runs all upstream scenes"]
+fn tiny_nedo_gpu_conformance() {
+    let base = reference_dir();
+    node(&base.join("pack_scenes.mjs"), &[]);
+    let pack_dir = base.join("out/packs");
+    // Unique results directory prevents stale or partial output from passing.
+    let results_dir = base
+        .join("out")
+        .join(format!("graphon-results-{}", std::process::id()));
+    assert!(!results_dir.exists(), "stale conformance output directory");
+    fs::create_dir_all(&results_dir).unwrap();
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .unwrap();
+    let info = adapter.get_info();
+    let device_name = format!("{} {}", info.name, info.driver_info);
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: adapter.features() & wgpu::Features::SHADER_F16,
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .unwrap();
+    let mut gpu = DeformableGpuState::new(&device, &queue);
+    let mut required = Vec::new();
+    for (tier, variant, family, precision) in [
+        (
+            ShaderTier::Fp32,
+            "graphon-f32",
+            "f32",
+            WeightPrecision::Fp32,
+        ),
+        (
+            ShaderTier::Fp16,
+            "graphon-f16",
+            "f16",
+            WeightPrecision::Fp16,
+        ),
+    ] {
+        if !tier.supported(&device) {
+            println!("[SKIP] {variant}: shader-f16 unavailable");
+            continue;
+        }
+        required.push(variant);
+        let variant_dir = results_dir.join(variant);
+        fs::create_dir_all(&variant_dir).unwrap();
+        let weights = gpu.shared_weights_for(&root(), precision).unwrap();
+        let pipelines = pollster::block_on(ComputePipelines::create(&device, tier)).unwrap();
+        for scene in SCENES {
+            println!("{variant}/{scene}");
+            let filename = format!("{scene}.tnpk");
+            let pack = Pack::load(&pack_dir.join(&filename));
+            for family in ["f32", "f16"] {
+                check_golden_hash(&pack, &base.join("goldens").join(family).join(&filename));
+            }
+            let mesh = pack.mesh();
+            let mut results = Records::from([
+                (
+                    "meta.backend".into(),
+                    Record::Bytes(b"graphon-wgpu".to_vec()),
+                ),
+                (
+                    "meta.variant".into(),
+                    Record::Bytes(variant.as_bytes().to_vec()),
+                ),
+                (
+                    "meta.device".into(),
+                    Record::Bytes(device_name.as_bytes().to_vec()),
+                ),
+                (
+                    "meta.weights".into(),
+                    Record::Bytes(family.as_bytes().to_vec()),
+                ),
+                ("meta.pack_fnv1a64".into(), Record::U32(pack.hash.clone())),
+            ]);
+            for kernel in [true, false] {
+                let buffers = SimulationBuffers::create(
+                    &mut gpu.pool,
+                    &mesh,
+                    BufferConfig::default(),
+                    tier.fp16(),
+                )
+                .unwrap();
+                let solver = pollster::block_on(GpuSolverScheduler::new(
+                    &device,
+                    &queue,
+                    &pipelines,
+                    &buffers,
+                    weights.clone(),
+                ))
+                .unwrap();
+                let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                if kernel {
+                    forward(&solver, &pack, "k", "fwd", &mut results);
+                    forward(&solver, &pack, "k2", "fwd2", &mut results);
+                    gradient(&solver, &pack, &mut results);
+                } else {
+                    trajectory(&solver, &pack, &mut results);
+                }
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                assert!(
+                    pollster::block_on(scope.pop()).is_none(),
+                    "{variant}/{scene}: GPU validation error"
+                );
+                drop(solver);
+                buffers.retire(&mut gpu.pool);
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                gpu.pool.collect();
+            }
+            fs::write(variant_dir.join(filename), encode(&results)).unwrap();
+        }
+    }
+    // Do not call --bless: upstream references and tolerances must stay immutable.
+    let report = results_dir.join("report.json");
+    node(
+        &base.join("compare.mjs"),
+        &[
+            "--results",
+            results_dir.to_str().unwrap(),
+            "--packs",
+            pack_dir.to_str().unwrap(),
+            "--require",
+            &required.join(","),
+            "--report",
+            report.to_str().unwrap(),
+        ],
+    );
+    println!("conformance report: {}", report.display());
+}

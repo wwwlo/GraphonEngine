@@ -803,6 +803,7 @@ impl SceneData {
     pub fn from_world_subset(world: &World, ids: &std::collections::HashSet<u64>) -> Self {
         let mut s = Self::from_world(world);
         s.objects.retain(|o| ids.contains(&o.id));
+        s.deformables.retain(|id, _| ids.contains(id));
         s.groups.retain(|g| ids.contains(&g.id));
         s.lights.retain(|l| ids.contains(&l.id));
         s.cameras.retain(|c| ids.contains(&c.id));
@@ -925,6 +926,7 @@ impl SceneData {
                 height: trim_zero(height),
                 target: trim_zero3([target.x, target.y, target.z]),
             },
+            deformables: world.deformable_scene.clone(),
             objects: (0..world.instances.len())
                 .filter(|&i| !world.is_prefab_linked(EntityId::Object(world.instances[i].id)))
                 .map(|i| author_object(world, i).expect("индекс из диапазона"))
@@ -1247,6 +1249,7 @@ pub(crate) fn content_scene(
         },
         custom_params: Default::default(),
         objects,
+        deformables: BTreeMap::new(),
         lights,
         decals,
         audio,
@@ -1529,7 +1532,12 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
     Some(SceneObject {
         id: o.id,
         name: o.name.clone(),
-        mesh: world.meshes.name_of(o.instance.mesh).to_string(),
+        mesh: if let Some(original) = world.play_deformable_mesh_aliases.get(&o.id) {
+            world.play_deformable_original_meshes.as_ref()
+                .unwrap_or(&world.meshes).name_of(*original).to_string()
+        } else {
+            world.meshes.name_of(o.instance.mesh).to_string()
+        },
         pos: [pos.x, pos.y, pos.z],
         rot_x: rot.x,
         rot_y: rot.y,

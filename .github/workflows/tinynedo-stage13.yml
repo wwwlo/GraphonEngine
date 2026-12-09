@@ -1,0 +1,35 @@
+name: tinyNeDO Stage 13 Hair and Rods
+
+on:
+  push:
+    branches:
+      - feature/cloth-tinynedo-20261209
+    paths:
+      - crates/graphon_deform/**
+      - crates/graphon_app/src/deformable_runtime.rs
+      - crates/graphon_app/src/render_thread.rs
+      - crates/graphon_app/src/app.rs
+      - crates/graphon_app/tests/deformable_stage13.rs
+      - docs/DEFORMABLE_PHYSICS.md
+      - .github/workflows/tinynedo-stage13.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scene-acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: deform-stage13
+      - name: Compile app and deformable runtime
+        run: cargo check --locked -p graphon_app -p graphon_deform
+      - name: Rod CPU coverage
+        run: cargo test --locked -p graphon_deform --test rods
+      - name: Editor Play acceptance and compile hardware gate
+        run: cargo test --locked -p graphon_app --test deformable_stage13

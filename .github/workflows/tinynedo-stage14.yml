@@ -1,0 +1,46 @@
+name: tinyNeDO Stage 14 Tearing and Plasticity
+
+on:
+  push:
+    branches:
+      - feature/cloth-tinynedo-20261209
+    paths:
+      - crates/graphon_deform/src/damage/**
+      - crates/graphon_deform/tests/damage.rs
+      - crates/graphon_deform/tests/scheduler_gpu.rs
+      - crates/graphon_app/src/deformable_assets.rs
+      - crates/graphon_app/src/deformable_runtime.rs
+      - crates/graphon_app/src/editor/inspector/deformable.rs
+      - crates/graphon_app/tests/deformable_stage14.rs
+      - crates/graphon_render/src/deformable_gpu.rs
+      - crates/graphon_render/src/raytracing.rs
+      - crates/graphon_render/src/passes/outline.rs
+      - crates/graphon_render/src/stage/renderer_encode.rs
+      - crates/graphon_render/src/stage/renderer_prepare.rs
+      - crates/graphon_render/shaders/deformable_vertex_bake.wgsl
+      - docs/DEFORMABLE_PHYSICS.md
+      - docs/DEFORMABLE_RENDERING_STAGE22.md
+      - .github/workflows/tinynedo-stage14.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  topology-render-acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: deform-stage14
+      - name: Compile Stage 14 and Stage 22
+        run: cargo check --locked -p graphon_app -p graphon_deform -p graphon_render
+      - name: Dynamic topology CPU coverage
+        run: cargo test --locked -p graphon_deform --test damage
+      - name: Stage 22 deformable shader contract
+        run: cargo test --locked -p graphon_render deformable_gpu::tests::deformable_shaders_validate
+      - name: Scene and topology acceptance
+        run: cargo test --locked -p graphon_app --test deformable_stage14

@@ -188,7 +188,8 @@ fn plan(scene: &RaySceneCache, limits: &wgpu::Limits) -> Option<BuildPlan> {
                     generation: blas.generation,
                     tessellated: key.1 == 0
                         && key.2.is_none()
-                        && scene.tess_specs.contains_key(&key.0),
+                        && (scene.tess_specs.contains_key(&key.0)
+                            || scene.deformable_meshes.contains(&key.0)),
                     start: u32::try_from(blas.start).ok()?,
                     count: u32::try_from(blas.vertices).ok()?,
                 },

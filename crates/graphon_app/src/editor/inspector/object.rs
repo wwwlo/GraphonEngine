@@ -498,12 +498,14 @@ pub(crate) fn inspect_object(
     let animated = world.playing && !obj.behavior_graph.is_empty();
     // Mesh id для гейтов ниже (заём obj отпускается — дальше &mut world).
     let obj_mesh = obj.instance.mesh;
+    let obj_id = obj.id;
 
     if !prefab_section(ui, world, session, idx) {
         return;
     }
     // Общая секция ноды (как у Unigine): имя + видимость, тип, id.
     common_object_section(ui, world, session, idx, &mut edits);
+    deformable_section_ui(ui, world, session, obj_id);
     // Ragdoll (В2-15): только у скин-нод (кукла строится из скелета
     // скина меша). Чекбокс — полноценная undo-правка (ObjectEdits).
     // Место — сразу под общей секцией: флаг корневой, в окне виден без

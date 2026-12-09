@@ -110,6 +110,41 @@ pub(crate) fn asset_ref(key: &str, reg: Option<&AssetRegistry>) -> GesRef {
     }
 }
 
+fn deformable_to_ges(
+    value: Option<&crate::deformable_assets::SceneDeformableComponents>,
+    assets: Option<&AssetRegistry>,
+) -> Option<crate::deformable_assets::SceneDeformableComponents> {
+    let mut value = value?.clone();
+    let mut stamp = |reference: &mut GesRef| {
+        let path = assets.and_then(|r| r.path_of(reference.uid))
+            .unwrap_or(&reference.path).to_string();
+        let generated = asset_ref(&path, assets);
+        reference.path = generated.path;
+        if generated.uid != 0 { reference.uid = generated.uid; }
+    };
+    if let Some(asset) = value.asset.as_mut() { stamp(asset); }
+    if let Some(material) = value.material_asset.as_mut() { stamp(material); }
+    for collider in &mut value.colliders { stamp(&mut collider.sdf); }
+    Some(value)
+}
+
+fn deformable_from_ges(
+    value: &crate::deformable_assets::SceneDeformableComponents,
+    assets: &AssetRegistry,
+    warnings: &mut Vec<String>,
+) -> crate::deformable_assets::SceneDeformableComponents {
+    let mut value = value.clone();
+    let mut resolve = |reference: &mut GesRef| {
+        let resolved = resolve_ref_into(assets, reference, warnings);
+        reference.path = resolved.strip_prefix("assets/").unwrap_or(&resolved).to_string();
+        if let Some(uid) = assets.uid_of(&reference.path) { reference.uid = uid; }
+    };
+    if let Some(asset) = value.asset.as_mut() { resolve(asset); }
+    if let Some(material) = value.material_asset.as_mut() { resolve(material); }
+    for collider in &mut value.colliders { resolve(&mut collider.sdf); }
+    value
+}
+
 /// GesCustomParams → layout мира (42a): неузнанный kind — warn, параметр
 /// пропускается (шейдер его не прочтёт).
 pub(crate) fn custom_params_of(
@@ -598,6 +633,7 @@ impl SceneData {
         for c in &self.cameras {
             let node = GesNode {
                 nav_source: false,
+                deformable: deformable_to_ges(self.deformables.get(&c.id), assets),
                 id: c.id,
                 name: c.name.clone(),
                 kind: GesKind::Camera,
@@ -910,6 +946,7 @@ impl SceneData {
         for pn in &self.particles {
             let node = GesNode {
                 nav_source: false,
+                deformable: deformable_to_ges(self.deformables.get(&pn.id), assets),
                 id: pn.id,
                 name: pn.name.clone(),
                 kind: GesKind::Particles,
@@ -1130,6 +1167,7 @@ impl SceneData {
             camera: doc.settings.camera,
             custom_params: doc.settings.custom_params,
             objects: Vec::new(),
+            deformables: BTreeMap::new(),
             lights: Vec::new(),
             sun: doc.settings.sun,
             ambient: doc.settings.ambient,
@@ -1304,6 +1342,13 @@ impl SceneData {
             // Data-level ссылки не проходят через walk_nodes — чиним их
             // по карте перегенераций (parent/attach идут по дереву и уже
             // согласованы; сирот без записи в карте не трогаем).
+            for components in out.deformables.values_mut() {
+                for attachment in &mut components.attachments {
+                    if let Some(&reassigned) = remap.get(&attachment.target_entity) {
+                        attachment.target_entity = reassigned;
+                    }
+                }
+            }
             for j in &mut out.physics.joints {
                 if let Some(r) = remap.get(&j.a) {
                     j.a = *r;
@@ -1480,6 +1525,7 @@ pub(crate) fn tree_node(
                 instance: None,
                 physics: o.physics,
                 nav_source: o.nav_source,
+                deformable: deformable_to_ges(scene.deformables.get(&o.id), assets),
                 ragdoll: o.ragdoll,
                 script_params: o.script_params.clone(),
                 behavior_graph: o
@@ -1570,6 +1616,7 @@ pub(crate) fn tree_node(
             stack.remove(&g.id);
             GesNode {
                 nav_source: false,
+                deformable: deformable_to_ges(scene.deformables.get(&g.id), assets),
                 id: g.id,
                 name: g.name.clone(),
                 kind: GesKind::Group,
@@ -1684,6 +1731,14 @@ pub(crate) fn walk_nodes(
 ) {
     for n in nodes {
         let id = take_node_id(n.id, used, &mut out.warnings, remap);
+        if let Some(components) = &n.deformable {
+            let components = deformable_from_ges(components, reg, &mut out.warnings);
+            if let Err(error) = components.validate() {
+                out.warnings.push(format!("deformable node {id}: {error}"));
+            }
+            // Preserve even invalid authored data; Play validates again.
+            out.deformables.insert(id, components);
+        }
         let t = &n.transform;
         let local = trs(
             vec3(t.pos[0], t.pos[1], t.pos[2]),

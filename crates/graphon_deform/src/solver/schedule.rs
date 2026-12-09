@@ -1,0 +1,287 @@
+//! Solver sequencing ported from tinyNeDO step_sequence.js (Apache-2.0).
+//! Copyright 2026 wrong-nebula. Modified for typed Rust dispatch and fixed ticks.
+//! Pinned upstream: d191873e9884e951caafde9fc64914d63d9a00c0.
+use crate::{gpu::pipelines::Stage, DeformableSolverConfig};
+
+pub const VT_ARGS: u64 = 0;
+pub const EE_ARGS: u64 = 16;
+pub const DEFAULT_MAX_STEPS_PER_FRAME: u32 = 8;
+pub const MAX_STEPS_PER_FRAME: u32 = 32;
+
+pub fn substep_dt(config: &DeformableSolverConfig) -> Result<f32, &'static str> {
+    config.validate()?;
+    Ok(config.fixed_dt / config.substeps as f32)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FixedTick {
+    pub index: u64,
+    pub dt: f64,
+}
+
+impl FixedTick {
+    pub fn start_time(self) -> f64 {
+        self.index as f64 * self.dt
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameReport {
+    pub steps: u32,
+    pub total_ticks: u64,
+    pub pending_seconds: f64,
+}
+
+/// A bounded catch-up clock. Excess elapsed time is retained, never silently dropped.
+/// Reset explicitly (construct a new clock) when changing fixed_dt or restarting a scene.
+pub struct FrameClock {
+    dt: f64,
+    pending: f64,
+    ticks: u64,
+    max_steps: u32,
+}
+
+impl FrameClock {
+    pub fn new(config: &DeformableSolverConfig, max_steps: u32) -> Result<Self, &'static str> {
+        config.validate()?;
+        if !(1..=MAX_STEPS_PER_FRAME).contains(&max_steps) {
+            return Err("invalid max steps per frame");
+        }
+        Ok(Self {
+            dt: f64::from(config.fixed_dt),
+            pending: 0.0,
+            ticks: 0,
+            max_steps,
+        })
+    }
+
+    /// Submitted fixed ticks plus the unconsumed catch-up time.
+    pub fn elapsed_time(&self) -> f64 {
+        self.ticks as f64 * self.dt + self.pending.max(0.0)
+    }
+
+    /// The callback samples physics inputs at fixed tick time, not render time.
+    /// On failure, completed ticks stay committed; the failed tick remains pending.
+    pub fn advance(
+        &mut self,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        mut step: impl FnMut(FixedTick) -> Result<(), String>,
+    ) -> Result<FrameReport, String> {
+        config.validate()?;
+        if self.dt != f64::from(config.fixed_dt) {
+            return Err("fixed_dt changed; recreate the clock".into());
+        }
+        if !elapsed.is_finite() || elapsed < 0.0 || !(self.pending + elapsed).is_finite() {
+            return Err("invalid elapsed time".into());
+        }
+        self.pending += elapsed;
+        let mut steps = 0;
+        // Tolerate f64 accumulation error at an exact tick boundary.
+        let epsilon = self.dt * 1e-10;
+        while steps < self.max_steps && self.pending + epsilon >= self.dt {
+            let next = self.ticks.checked_add(1).ok_or("tick counter exhausted")?;
+            step(FixedTick { index: self.ticks, dt: self.dt })?;
+            self.pending -= self.dt;
+            self.ticks = next;
+            steps += 1;
+        }
+        Ok(FrameReport {
+            steps,
+            total_ticks: self.ticks,
+            pending_seconds: self.pending.max(0.0),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TopologyCounts {
+    pub vertices: u32,
+    pub faces: u32,
+    pub hinges: u32,
+    pub edges: u32,
+    pub tets: u32,
+    pub rod_segments: u32,
+    pub rod_bends: u32,
+    pub damage_faces: u32,
+    pub damage_edges: u32,
+    pub damage_hinges: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookPoint {
+    AfterPredict,
+    AfterElastic,
+    AfterContact,
+    AfterApply,
+    AfterSubstep,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubstepContext {
+    pub substep: u32,
+    pub iteration: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SolverCommand {
+    Direct(Stage, u32),
+    Indirect { stage: Stage, offset: u64, prediction: bool },
+    NeuralCycle,
+    CommitScale,
+    Hook(HookPoint, SubstepContext),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct StepPlan {
+    counts: TopologyCounts,
+    config: DeformableSolverConfig,
+    hash_groups: u32,
+    enable_vt: bool,
+    enable_ee: bool,
+    broadphase_every: u32,
+}
+
+impl StepPlan {
+    pub fn new(
+        counts: TopologyCounts,
+        config: DeformableSolverConfig,
+        hash_size: u32,
+        enable_ee: bool,
+        broadphase_every: u32,
+        dispatch_limit: u32,
+    ) -> Result<Self, &'static str> {
+        Self::new_with_contacts(
+            counts, config, hash_size, true, enable_ee, broadphase_every, dispatch_limit,
+        )
+    }
+
+    pub fn new_with_contacts(
+        counts: TopologyCounts,
+        config: DeformableSolverConfig,
+        hash_size: u32,
+        enable_vt: bool,
+        enable_ee: bool,
+        broadphase_every: u32,
+        dispatch_limit: u32,
+    ) -> Result<Self, &'static str> {
+        config.validate()?;
+        if counts.vertices == 0 || !hash_size.is_power_of_two() || dispatch_limit == 0 {
+            return Err("invalid solver mesh or hash size");
+        }
+        if [counts.vertices, counts.faces, counts.hinges, counts.edges, counts.tets,
+            counts.rod_segments, counts.rod_bends,
+            counts.damage_faces, counts.damage_edges, counts.damage_hinges, hash_size]
+            .iter().any(|n| n.div_ceil(64) > dispatch_limit)
+        {
+            return Err("solver dispatch limit");
+        }
+        Ok(Self {
+            counts,
+            config,
+            hash_groups: hash_size.div_ceil(64),
+            enable_vt: enable_vt && counts.faces > 0,
+            enable_ee: enable_ee && counts.edges > 0,
+            broadphase_every,
+        })
+    }
+
+    fn broadphase(&self, emit: &mut impl FnMut(SolverCommand)) {
+        use Stage::*;
+        use SolverCommand::Direct;
+        emit(Direct(HashClear, self.hash_groups));
+        if self.enable_vt {
+            emit(Direct(HashInsert, self.counts.faces.div_ceil(64)));
+            emit(Direct(HashQuery, self.counts.vertices.div_ceil(64)));
+        }
+        if self.enable_ee {
+            emit(Direct(HashClearEE, self.hash_groups));
+            emit(Direct(HashInsertEE, self.counts.edges.div_ceil(64)));
+            emit(Direct(HashQueryEE, self.counts.edges.div_ceil(64)));
+        }
+        emit(Direct(BuildIndirect, 1));
+    }
+
+    fn dat(&self, prediction: bool, emit: &mut impl FnMut(SolverCommand)) {
+        use Stage::*;
+        use SolverCommand::{Direct, Indirect};
+        let vertices = self.counts.vertices.div_ceil(64);
+        emit(Direct(DatInit, vertices));
+        if self.enable_vt {
+            emit(Indirect { stage: DatVtTrunc, offset: VT_ARGS, prediction });
+        }
+        if self.enable_ee {
+            emit(Indirect { stage: DatEeTrunc, offset: EE_ARGS, prediction });
+        }
+        emit(Direct(if prediction { DatApplyPred } else { DatApply }, vertices));
+    }
+
+    /// Streams the schedule without allocating a dispatch list each tick.
+    pub fn visit(&self, mut emit: impl FnMut(SolverCommand)) {
+        for substep in 0..self.config.substeps {
+            self.visit_substep(substep, &mut emit);
+        }
+    }
+
+    pub fn visit_substep(&self, substep: u32, mut emit: impl FnMut(SolverCommand)) {
+        use HookPoint::*;
+        use SolverCommand::*;
+        use Stage::*;
+        let vertices = self.counts.vertices.div_ceil(64);
+        assert!(substep < self.config.substeps);
+        {
+            let context = SubstepContext { substep, iteration: None };
+            emit(Direct(Prepare, vertices));
+            self.broadphase(&mut emit);
+            self.dat(true, &mut emit);
+            emit(Hook(AfterPredict, context));
+            for iteration in 0..self.config.iterations {
+                let context = SubstepContext { substep, iteration: Some(iteration) };
+                if self.broadphase_every > 0 && iteration % self.broadphase_every == 0 {
+                    self.broadphase(&mut emit);
+                }
+                emit(Direct(VertexGrad, vertices));
+                let elastic = self.counts.faces.max(self.counts.hinges);
+                if elastic > 0 {
+                    emit(Direct(ElasticGrad, elastic.div_ceil(64)));
+                }
+                if self.counts.tets > 0 {
+                    emit(Direct(TetElastic, self.counts.tets.div_ceil(64)));
+                }
+                let rods = self.counts.rod_segments.max(self.counts.rod_bends);
+                if rods > 0 {
+                    emit(Direct(RodElastic, rods.div_ceil(64)));
+                }
+                emit(Hook(AfterElastic, context));
+                if self.enable_vt {
+                    emit(Indirect { stage: VtContactGrad, offset: VT_ARGS, prediction: false });
+                }
+                if self.enable_ee {
+                    emit(Indirect { stage: EeContactGrad, offset: EE_ARGS, prediction: false });
+                }
+                emit(Hook(AfterContact, context));
+                emit(NeuralCycle);
+                self.dat(false, &mut emit);
+                emit(Hook(AfterApply, context));
+                emit(CommitScale);
+            }
+            if self.counts.rod_bends > 0 {
+                emit(Direct(RodTwistGrad, self.counts.rod_bends.div_ceil(64)));
+            }
+            if self.counts.rod_segments > 0 {
+                emit(Direct(RodOrient, self.counts.rod_segments.div_ceil(64)));
+            }
+            emit(Direct(FinishStep, vertices));
+            if self.counts.damage_faces > 0 {
+                emit(Direct(TearPlastic, self.counts.damage_faces.div_ceil(64)));
+            }
+            if self.counts.damage_edges > 0 {
+                emit(Direct(TearEdges, self.counts.damage_edges.div_ceil(64)));
+            }
+            if self.counts.damage_hinges > 0 {
+                emit(Direct(TearHinges, self.counts.damage_hinges.div_ceil(64)));
+            }
+            emit(Hook(AfterSubstep, context));
+        }
+    }
+}

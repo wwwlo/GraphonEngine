@@ -16,7 +16,10 @@ use graphon_jolt::mesh::TriMesh;
 use graphon_jolt::shapes::{CompoundChild, Shape};
 use graphon_jolt::world::{BodyId, PhysicsSystem, QueryFilter};
 
-use crate::{BakedShape, BodyKind, BodyParams, ColliderKind, JointKind, FRICTION};
+use crate::{
+    BakedShape, BodyKind, BodyParams, ColliderKind, ColliderSnapshot,
+    ColliderSnapshotChild, ColliderSnapshotShape, JointKind, FRICTION,
+};
 
 pub use graphon_jolt::ContactEventKind;
 
@@ -98,6 +101,70 @@ impl PhysicsWorldSnapshot {
     }
 }
 
+/// Live Play collider snapshot, including the previous and current fixed-step
+/// poses. The GPU deformable solver interpolates the actual Jolt collider on
+/// each substep, without changing the rigid body's authoritative state.
+#[derive(Clone, Copy, Debug)]
+pub struct DeformableColliderProxy {
+    pub body_id: u64,
+    /// 0 sphere, 1 box, 2 capsule, 3 cylinder, 4 cone, 5 conservative hull/mesh AABB.
+    pub shape: u32,
+    /// radius for sphere; (radius, half-height) for axial shapes;
+    /// half extents for boxes.
+    pub dimensions: Vec3,
+    pub previous_position: Vec3,
+    pub current_position: Vec3,
+    pub previous_rotation: Quat,
+    pub current_rotation: Quat,
+    pub linear_velocity: Vec3,
+    pub angular_velocity: Vec3,
+    pub friction: f32,
+}
+
+fn emit_deformable_shape(
+    out: &mut Vec<DeformableColliderProxy>,
+    id: u64,
+    shape: &Shape,
+    from: (Vec3, Quat),
+    to: (Vec3, Quat),
+    velocities: (Vec3, Vec3),
+    friction: f32,
+) {
+    if let Shape::Compound { children } = shape {
+        for child in children {
+            emit_deformable_shape(out,id,&child.shape,
+                (from.0+from.1*child.translation,from.1*child.rotation),
+                (to.0+to.1*child.translation,to.1*child.rotation),
+                (velocities.0+velocities.1.cross(to.1*child.translation),velocities.1),friction);
+        }
+        return;
+    }
+    let (kind,dimensions,offset) = match shape {
+        Shape::Sphere {radius} => (0,Vec3::new(*radius,0.,0.),Vec3::ZERO),
+        Shape::Box {half} => (1,*half,Vec3::ZERO),
+        Shape::Capsule {radius,half_height} => (2,Vec3::new(*radius,*half_height,0.),Vec3::ZERO),
+        Shape::Cylinder {radius,half_height} => (3,Vec3::new(*radius,*half_height,0.),Vec3::ZERO),
+        Shape::Cone {radius,half_height} => (4,Vec3::new(*radius,*half_height,0.),Vec3::ZERO),
+        Shape::Hull {..}|Shape::Mesh {..} => {
+            let bounds=shape.local_bounds();
+            if !bounds.min.is_finite() || !bounds.max.is_finite() { return; }
+            (5,bounds.half_extents(),bounds.center())
+        }
+        Shape::Compound {..} => unreachable!(),
+    };
+    if !dimensions.is_finite() || dimensions.min_element() < 0. {return;}
+    out.push(DeformableColliderProxy {
+        body_id:id, shape:kind, dimensions,
+        previous_position:from.0+from.1*offset,
+        current_position:to.0+to.1*offset,
+        previous_rotation:from.1,
+        current_rotation:to.1,
+        linear_velocity:velocities.0+velocities.1.cross(to.1*offset),
+        angular_velocity:velocities.1,
+        friction,
+    });
+}
+
 /// Мир физики поверх graphon_jolt (дроп-ин замена rapier-обёртки).
 pub struct PhysicsWorldJolt {
     sys: PhysicsSystem,
@@ -112,6 +179,57 @@ pub struct PhysicsWorldJolt {
     /// Матрица коллизий слоёв (ПР3): строка на слой — битмаска. Дефолт —
     /// все слои со всеми; старт Play ставит матрицу проекта.
     layer_masks: [u16; 16],
+}
+
+fn collider_snapshot_shape(shape: &Shape) -> ColliderSnapshotShape {
+    match shape {
+        Shape::Sphere { radius } => ColliderSnapshotShape::Sphere { radius: *radius },
+        Shape::Box { half } => ColliderSnapshotShape::Box { half: *half },
+        Shape::Capsule {
+            half_height,
+            radius,
+        } => ColliderSnapshotShape::Capsule {
+            half_height: *half_height,
+            radius: *radius,
+        },
+        Shape::Cylinder {
+            half_height,
+            radius,
+        } => ColliderSnapshotShape::Cylinder {
+            half_height: *half_height,
+            radius: *radius,
+        },
+        Shape::Cone {
+            half_height,
+            radius,
+        } => ColliderSnapshotShape::Cone {
+            half_height: *half_height,
+            radius: *radius,
+        },
+        Shape::Hull { points, .. } => ColliderSnapshotShape::Hull {
+            points: points.clone(),
+            triangles: shape
+                .hull_faces()
+                .unwrap_or(&[])
+                .iter()
+                .map(|face| [face[0] as u32, face[1] as u32, face[2] as u32])
+                .collect(),
+        },
+        Shape::Mesh { mesh } => ColliderSnapshotShape::Mesh {
+            vertices: mesh.vertices().to_vec(),
+            triangles: mesh.triangles().to_vec(),
+        },
+        Shape::Compound { children } => ColliderSnapshotShape::Compound {
+            children: children
+                .iter()
+                .map(|child| ColliderSnapshotChild {
+                    translation: child.translation,
+                    rotation: child.rotation,
+                    shape: collider_snapshot_shape(&child.shape),
+                })
+                .collect(),
+        },
+    }
 }
 
 impl PhysicsWorldJolt {
@@ -1072,6 +1190,33 @@ impl PhysicsWorldJolt {
         })
     }
 
+    /// Полный read-only снимок формы и движения runtime-коллайдера.
+    pub fn collider_snapshot(&self, id: u64) -> Option<ColliderSnapshot> {
+        let body = self.sys.body(*self.ids.get(&id)?)?;
+        Some(ColliderSnapshot {
+            entity_id: body.user_id,
+            position: body.position,
+            rotation: body.rotation,
+            // Snapshot velocity is at the shape origin, not the center of mass.
+            linear_velocity: body.linear_velocity + body.angular_velocity.cross(body.position - body.center_of_mass_world()),
+            angular_velocity: body.angular_velocity,
+            friction: body.friction,
+            collision_layer: body.collision_layer,
+            layer_mask: body.layer_mask,
+            sensor: body.is_sensor,
+            shape: collider_snapshot_shape(&body.shape),
+        })
+    }
+
+    /// Снимки в стабильном порядке вставки тел. Сенсоры также возвращаются:
+    /// конкретная внешняя collision system сама решает, участвуют ли они.
+    pub fn collider_snapshots(&self) -> Vec<ColliderSnapshot> {
+        self.order
+            .iter()
+            .filter_map(|&id| self.collider_snapshot(id))
+            .collect()
+    }
+
     /// Физические свойства поверхности runtime-тела.
     pub fn body_surface(&self, id: u64) -> Option<(f32, f32)> {
         let body = self.sys.body(*self.ids.get(&id)?)?;
@@ -1189,6 +1334,27 @@ impl PhysicsWorldJolt {
 
     pub fn body_ids(&self) -> &[u64] {
         &self.order
+    }
+
+    /// Export the *actual* Jolt bodies used by Play, including shape sizes,
+    /// compound child transforms, rigid motion and both fixed-step poses.
+    /// Sensors are excluded; hull/mesh shapes are conservative local OBB
+    /// proxies (exact triangle contacts belong to the mesh/SDF stage).
+    /// Caller may reuse the vector across frames to avoid allocations.
+    pub fn write_deformable_colliders(&self, out: &mut Vec<DeformableColliderProxy>) {
+        out.clear();
+        for &id in &self.order {
+            let Some(body_id)=self.ids.get(&id) else { continue };
+            let Some(body)=self.sys.body(*body_id) else { continue };
+            if body.is_sensor {continue;}
+            let previous_rotation=body.frame_rotation_delta.inverse()*body.rotation;
+            let previous_position=body.position-body.frame_delta;
+            emit_deformable_shape(out,id,&body.shape,
+                (previous_position,previous_rotation),
+                (body.position,body.rotation),
+                (body.linear_velocity,body.angular_velocity),
+                body.friction);
+        }
     }
 
     pub fn body_kind(&self, id: u64) -> Option<BodyKind> {

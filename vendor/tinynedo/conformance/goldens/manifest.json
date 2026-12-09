@@ -1,0 +1,32 @@
+{
+  "references": {
+    "f32": "webgpu-f32",
+    "f16": "webgpu-f32_w16"
+  },
+  "scenes": {
+    "cloth_capsule": {
+      "pack_fnv1a64": "3b1278b2fa0e5600",
+      "device": "mesa llvmpipe: Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)"
+    },
+    "cloth_hang": {
+      "pack_fnv1a64": "a69d468971362f7b",
+      "device": "mesa llvmpipe: Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)"
+    },
+    "cloth_pin_drag": {
+      "pack_fnv1a64": "1103a2fc8e666e57",
+      "device": "mesa llvmpipe: Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)"
+    },
+    "cloth_sphere": {
+      "pack_fnv1a64": "0919daf5d6661295",
+      "device": "mesa llvmpipe: Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)"
+    },
+    "cloth_two_layer": {
+      "pack_fnv1a64": "0d13ba100f17c946",
+      "device": "mesa llvmpipe: Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)"
+    },
+    "jelly_tet": {
+      "pack_fnv1a64": "52d4a5ca93dd4011",
+      "device": "mesa llvmpipe: Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)"
+    }
+  }
+}

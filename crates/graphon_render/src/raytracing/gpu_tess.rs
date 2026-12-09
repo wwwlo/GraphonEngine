@@ -76,21 +76,20 @@ impl GpuTessTransfer {
         jobs: &[(MeshId, [u32; 4], [u32; 4])],
     ) {
         for (mesh, params, _) in jobs {
-            let state = resources
-                .tess_state(*mesh)
-                .expect("live RT tessellation state");
-            let (source, vertices) = if state.stage2_active {
-                (
-                    state.vertex_buffer2.as_ref().expect("stage2 buffer"),
-                    state.vert2_count,
-                )
+            let (source, vertices) = if let Some(geometry) = resources.deformable_gpu.mesh(*mesh) {
+                (&geometry.vertex_buffer, geometry.vertex_buffer.size() / crate::deformable_gpu::VERTEX_STRIDE)
             } else {
-                (&state.vertex_buffer, state.vert_count)
+                let state = resources.tess_state(*mesh).expect("live RT tessellation state");
+                if state.stage2_active {
+                    (state.vertex_buffer2.as_ref().expect("stage2 buffer"), state.vert2_count)
+                } else {
+                    (&state.vertex_buffer, state.vert_count)
+                }
             };
             assert_eq!(
                 u64::from(params[2]),
                 vertices,
-                "raster/RT tessellation topology mismatch"
+                "raster/RT final geometry topology mismatch"
             );
             let bytes: Vec<u8> = params.iter().flat_map(|x| x.to_ne_bytes()).collect();
             let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

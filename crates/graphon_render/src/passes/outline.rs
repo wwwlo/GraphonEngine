@@ -72,9 +72,7 @@ pub fn run(ctx: &mut crate::stage::FrameContext) {
             let Some(instance) = ctx.snapshot.instances.get(sels[0] as usize) else {
                 continue;
             };
-            let Some(gpu) = ctx.resources.meshes.get(&instance.mesh) else {
-                continue;
-            };
+            let gpu = ctx.resources.mesh(instance.mesh);
             pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
             pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             for (first, last) in runs {

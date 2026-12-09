@@ -601,6 +601,7 @@ impl EditorUi {
             // слой; выделенный не рисуем — его с ручками размера ведёт
             // collider_overlay_ui ниже.
             colliders_overlay_ui(ctx, world, session);
+            deformable_overlay_ui(ctx, world, session);
             // Навмеш — в Edit; живые пути/цели/диагностика ИИ — также в Play.
             crate::editor::navmesh_overlay::navmesh_overlay_ui(ctx, world, session);
             crate::editor::spline_overlay::spline_overlay_ui(ctx, world, session);

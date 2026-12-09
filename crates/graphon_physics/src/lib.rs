@@ -80,6 +80,54 @@ pub enum BakedShape {
     Hull(Vec<[f32; 3]>),
 }
 
+/// Read-only геометрия runtime-коллайдера. Размеры уже содержат масштаб
+/// исходной scene-ноды: потребитель не должен повторно применять scale.
+#[derive(Clone, Debug)]
+pub enum ColliderSnapshotShape {
+    Sphere { radius: f32 },
+    Box { half: Vec3 },
+    Capsule { half_height: f32, radius: f32 },
+    Cylinder { half_height: f32, radius: f32 },
+    Cone { half_height: f32, radius: f32 },
+    Hull {
+        points: Vec<Vec3>,
+        /// Ориентированные наружу грани convex hull.
+        triangles: Vec<[u32; 3]>,
+    },
+    Mesh {
+        vertices: Vec<Vec3>,
+        triangles: Vec<[u32; 3]>,
+    },
+    Compound {
+        children: Vec<ColliderSnapshotChild>,
+    },
+}
+
+/// Лист/узел compound в локальной системе родительского rigid body.
+#[derive(Clone, Debug)]
+pub struct ColliderSnapshotChild {
+    pub translation: Vec3,
+    pub rotation: Quat,
+    pub shape: ColliderSnapshotShape,
+}
+
+/// Снимок коллайдера одного физического тела для внешних collision systems.
+/// Это копия геометрии/состояния, не дающая доступ к mutable rigid solver.
+#[derive(Clone, Debug)]
+pub struct ColliderSnapshot {
+    pub entity_id: u64,
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub linear_velocity: Vec3,
+    pub angular_velocity: Vec3,
+    pub friction: f32,
+    pub collision_layer: u8,
+    /// Кэш строки матрицы collision layers для этого тела.
+    pub layer_mask: u16,
+    pub sensor: bool,
+    pub shape: ColliderSnapshotShape,
+}
+
 /// Вид джойнта между телами. Якоря — в локале каждого тела.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum JointKind {
@@ -291,7 +339,7 @@ mod vehicle_surface_tests {
 }
 
 // glam-типы в публичном API (трансформы Mat4/Vec3 — как во всём движке).
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 pub mod replay;
 
@@ -301,5 +349,5 @@ mod replay_tests;
 pub use jolt_world::ContactEventKind;
 /// Мир физики: `PhysicsWorld` — адаптер ядра graphon_jolt с API,
 /// идентичным прежней rapier-обёртке (app-слой не менялся).
-pub use jolt_world::{CollisionEvent, PhysicsWorldJolt as PhysicsWorld};
+pub use jolt_world::{CollisionEvent, DeformableColliderProxy, PhysicsWorldJolt as PhysicsWorld};
 pub use replay::ReplayWorld;

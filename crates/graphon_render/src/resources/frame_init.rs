@@ -1473,6 +1473,7 @@ impl FrameResources {
             fog_grid,
             point_shadow_atlas_view,
             meshes,
+            deformable_gpu: crate::deformable_gpu::DeformableGpuBridge::new(device),
             mesh_gens,
             mesh_geometry_fingerprints,
             gpu_intern_candidates,

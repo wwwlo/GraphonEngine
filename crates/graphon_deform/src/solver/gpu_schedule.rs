@@ -1,0 +1,804 @@
+//! GPU execution of the fixed-step Tiny-NeDO schedule.
+use std::sync::Arc;
+
+use super::{
+    multigrid::{GridCounts, MultigridCycle},
+    schedule::{FixedTick, FrameClock, FrameReport, HookPoint, SolverCommand, StepPlan, SubstepContext},
+    step_params::{StepMeshCounts, StepOptions},
+    uniforms::{CapsuleSet, LEGACY_CAPSULE_SET_CAPACITY},
+};
+use crate::{
+    collision::{CollisionFilter, CollisionScene, ContactMaterial, PackedCollisionScene},
+    damage::{DamageEventBatch, DamageReadback, DamageRuntimeSnapshot},
+    gpu::{compute::ComputePipelines, pipelines::{stage_groups, Stage}, simulation_buffers::SimulationBuffers, weights::GpuWeights},
+    DeformableBackend, DeformableSolverConfig,
+};
+
+/// Latest broadphase counts and sticky overflow bits since explicit reset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContactDiagnostics {
+    pub vt_pairs: u32,
+    pub ee_pairs: u32,
+    pub current_overflow: u32,
+    pub sticky_overflow: u32,
+}
+impl ContactDiagnostics {
+    pub fn overflowed(self) -> bool { self.sticky_overflow != 0 }
+}
+
+struct BoundStage {
+    stage: Stage,
+    prediction: bool,
+    groups: Vec<wgpu::BindGroup>,
+}
+
+/// The current and previous render-frame positions are GPU-resident vec4<f32> arrays.
+pub struct PublishedGeometry<'a> {
+    pub current: &'a wgpu::Buffer,
+    pub previous: &'a wgpu::Buffer,
+    pub vertices: u32,
+    /// Material directors for rod segments. None for cloth/tet-only meshes.
+    pub rod_directors: Option<&'a wgpu::Buffer>,
+    pub rod_segments: u32,
+}
+
+/// GPU topology used by element-deactivation rendering. Faces with w != 0
+/// or zero face_area are physically disabled and must be culled by the draw path.
+pub struct PublishedDamageTopology<'a> {
+    pub faces: &'a wgpu::Buffer,
+    pub face_area: &'a wgpu::Buffer,
+    pub face_count: u32,
+}
+
+/// GPU-resident high-resolution visual geometry reconstructed from the
+/// low-resolution simulation cage. These counts never enter StepPlan.
+pub struct PublishedRenderMesh<'a> {
+    pub positions: &'a wgpu::Buffer,
+    pub normals: &'a wgpu::Buffer,
+    pub tangents: &'a wgpu::Buffer,
+    pub uvs: &'a wgpu::Buffer,
+    pub indices: &'a wgpu::Buffer,
+    pub vertices: u32,
+    pub faces: u32,
+    pub index_count: u32,
+}
+
+/// Camera-facing two-vertex ribbon stream generated from arbitrary rod chains.
+pub struct PublishedRodRibbons<'a> {
+    pub positions: &'a wgpu::Buffer,
+    pub normals: &'a wgpu::Buffer,
+    pub tangents: &'a wgpu::Buffer,
+    pub vertices: u32,
+}
+
+/// Extensions may record dispatches at the same synchronization points as tinyNeDO.
+/// Topology-changing operations must rebuild buffers/bindings outside the compute pass.
+pub trait SolverHooks {
+    fn encode(
+        &mut self,
+        _point: HookPoint,
+        _tick: FixedTick,
+        _context: SubstepContext,
+        _pass: &mut wgpu::ComputePass<'_>,
+        _buffers: &SimulationBuffers,
+    ) {}
+
+    /// Upload interpolated rigid transforms before a separately submitted GPU substep.
+    fn before_substep(&mut self, _tick: FixedTick, _substep: u32,
+        _total_substeps: u32, _queue: &wgpu::Queue) -> Result<(), String> { Ok(()) }
+
+    fn publish(&mut self, _geometry: PublishedGeometry<'_>, _report: FrameReport) {}
+
+    /// Hybrid hooks need a command submission after every substep to copy
+    /// the reaction accumulator before the next iteration resets it.
+    fn requires_substep_submission(&self) -> bool { false }
+    fn available_substep_readbacks(&self) -> usize { usize::MAX }
+    fn before_substep_submission(
+        &mut self, _queue: &wgpu::Queue, _tick: FixedTick, _substep: u32,
+    ) -> Result<(), String> { Ok(()) }
+    fn after_substep_submission(
+        &mut self, _device: &wgpu::Device, _queue: &wgpu::Queue,
+        _tick: FixedTick, _substep: u32,
+    ) -> Result<(), String> { Ok(()) }
+}
+
+impl SolverHooks for () {}
+
+/// One persistent scheduler per GPU instance. Borrows all bound resources.
+pub struct GpuSolverScheduler<'a> {
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    pipelines: &'a ComputePipelines,
+    buffers: &'a SimulationBuffers,
+    cycle: MultigridCycle<'a>,
+    stages: Vec<BoundStage>,
+}
+
+impl<'a> GpuSolverScheduler<'a> {
+    pub async fn new(
+        device: &'a wgpu::Device,
+        queue: &'a wgpu::Queue,
+        pipelines: &'a ComputePipelines,
+        buffers: &'a SimulationBuffers,
+        weights: Arc<GpuWeights>,
+    ) -> Result<Self, String> {
+        let (vertices, clusters, supers) = buffers.counts();
+        let cycle = MultigridCycle::new(device, pipelines, buffers, weights, GridCounts {
+            vertices, clusters, supers,
+        }).await?;
+        use Stage::*;
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let stages = (|| {
+            let mut result = Vec::new();
+            for stage in [Prepare, HashClear, HashInsert, HashQuery, HashClearEE, HashInsertEE,
+                HashQueryEE, BuildIndirect, DatInit, DatVtTrunc, DatEeTrunc, DatApplyPred,
+                VertexGrad, ElasticGrad, TetElastic, RodElastic, RodTwistGrad, RodOrient,
+                RodRibbon, VtContactGrad, EeContactGrad, DatApply, FinishStep]
+            {
+                result.push(Self::bind(device, pipelines, buffers, stage, stage == DatApplyPred)?);
+                if matches!(stage, DatVtTrunc | DatEeTrunc) {
+                    result.push(Self::bind(device, pipelines, buffers, stage, true)?);
+                }
+            }
+            if buffers.damage_enabled() {
+                for stage in [TearPlastic, TearEdges, TearHinges] {
+                    result.push(Self::bind(device, pipelines, buffers, stage, false)?);
+                }
+            }
+            if buffers.render_mesh_enabled() {
+                for stage in [UpsampleRender, ClearNormals, AccumNormals, FinalizeNormals] {
+                    result.push(Self::bind(device, pipelines, buffers, stage, false)?);
+                }
+            }
+            Ok::<_, String>(result)
+        })();
+        if let Some(error) = scope.pop().await {
+            return Err(error.to_string());
+        }
+        Ok(Self { device, queue, pipelines, buffers, cycle, stages: stages? })
+    }
+
+    fn bind(
+        device: &wgpu::Device,
+        pipelines: &ComputePipelines,
+        buffers: &SimulationBuffers,
+        stage: Stage,
+        prediction: bool,
+    ) -> Result<BoundStage, String> {
+        let pipeline = pipelines.get(stage);
+        let specs = stage_groups(stage, pipelines.tier.fp16());
+        let mut groups = Vec::new();
+        for (layout, spec) in pipeline.groups.iter().zip(specs) {
+            let entries = spec.iter().map(|entry| {
+                let name = match entry.name {
+                    "update_in" if prediction => "pred_disp",
+                    "update_in" => "update_out",
+                    name => name,
+                };
+                let buffer = buffers.lookup(name).ok_or_else(|| format!("missing solver buffer {name}"))?;
+                Ok(wgpu::BindGroupEntry { binding: entry.binding, resource: buffer.as_entire_binding() })
+            }).collect::<Result<Vec<_>, String>>()?;
+            groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("persistent solver bindings"),
+                layout,
+                entries: &entries,
+            }));
+        }
+        Ok(BoundStage { stage, prediction, groups })
+    }
+
+    fn bind_stage(&self, pass: &mut wgpu::ComputePass<'_>, stage: Stage, prediction: bool) {
+        let bound = self.stages.iter().find(|entry| entry.stage == stage && entry.prediction == prediction)
+            .expect("complete solver binding table");
+        pass.set_pipeline(&self.pipelines.get(stage).pipeline);
+        for (index, group) in bound.groups.iter().enumerate() {
+            pass.set_bind_group(index as u32, group, &[]);
+        }
+    }
+
+    fn encode_step(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        plan: &StepPlan,
+        tick: FixedTick,
+        hooks: &mut impl SolverHooks,
+    ) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("deformable fixed step"),
+            ..Default::default()
+        });
+        plan.visit(|command| match command {
+            SolverCommand::Direct(stage, groups) => {
+                self.bind_stage(&mut pass, stage, stage == Stage::DatApplyPred);
+                pass.dispatch_workgroups(groups, 1, 1);
+            }
+            SolverCommand::Indirect { stage, offset, prediction } => {
+                self.bind_stage(&mut pass, stage, prediction);
+                pass.dispatch_workgroups_indirect(self.buffers.get("indirect"), offset);
+            }
+            SolverCommand::NeuralCycle => self.cycle.encode(&mut pass),
+            SolverCommand::CommitScale => self.cycle.commit_log_scale(&mut pass),
+            SolverCommand::Hook(point, context) => hooks.encode(point, tick, context, &mut pass, self.buffers),
+        });
+    }
+
+    fn encode_substep(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        plan: &StepPlan,
+        tick: FixedTick,
+        substep: u32,
+        hooks: &mut impl SolverHooks,
+    ) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("deformable fixed step"),
+            ..Default::default()
+        });
+        plan.visit_substep(substep, |command| match command {
+            SolverCommand::Direct(stage, groups) => {
+                self.bind_stage(&mut pass, stage, stage == Stage::DatApplyPred);
+                pass.dispatch_workgroups(groups, 1, 1);
+            }
+            SolverCommand::Indirect { stage, offset, prediction } => {
+                self.bind_stage(&mut pass, stage, prediction);
+                pass.dispatch_workgroups_indirect(self.buffers.get("indirect"), offset);
+            }
+            SolverCommand::NeuralCycle => self.cycle.encode(&mut pass),
+            SolverCommand::CommitScale => self.cycle.commit_log_scale(&mut pass),
+            SolverCommand::Hook(point, context) => hooks.encode(point, tick, context, &mut pass, self.buffers),
+        });
+    }
+
+    pub fn geometry(&self) -> PublishedGeometry<'_> {
+        PublishedGeometry {
+            current: self.buffers.get("pos_curr"),
+            previous: self.buffers.get("pos_prev"),
+            vertices: self.buffers.counts().0,
+            rod_directors: self.buffers.rod_directors(),
+            rod_segments: self.buffers.rod_counts().0,
+        }
+    }
+
+    /// Reconstructs high-resolution positions, normals and tangents entirely
+    /// on the GPU after the latest physics submission.
+    pub fn reconstruct_render_mesh(&self) -> Result<PublishedRenderMesh<'_>, String> {
+        let (vertices, faces, index_count) = self.buffers.render_mesh_counts();
+        if vertices == 0 || faces == 0 || index_count == 0 {
+            return Err("solver instance has no prepared render mesh".into());
+        }
+
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("deform render cage reconstruction"),
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("deform render cage reconstruction"),
+                ..Default::default()
+            });
+            self.bind_stage(&mut pass, Stage::UpsampleRender, false);
+            pass.dispatch_workgroups(vertices.div_ceil(64), 1, 1);
+            self.bind_stage(&mut pass, Stage::ClearNormals, false);
+            pass.dispatch_workgroups(vertices.div_ceil(64), 1, 1);
+            self.bind_stage(&mut pass, Stage::AccumNormals, false);
+            pass.dispatch_workgroups(faces.div_ceil(64), 1, 1);
+            self.bind_stage(&mut pass, Stage::FinalizeNormals, false);
+            pass.dispatch_workgroups(vertices.div_ceil(64), 1, 1);
+        }
+        self.queue.submit([encoder.finish()]);
+
+        let (positions, normals, tangents, uvs, indices) = self
+            .buffers
+            .render_mesh_buffers()
+            .expect("render counts imply render buffers");
+        Ok(PublishedRenderMesh {
+            positions,
+            normals,
+            tangents,
+            uvs,
+            indices,
+            vertices,
+            faces,
+            index_count,
+        })
+    }
+
+    pub fn damage_render_topology(&self) -> Option<PublishedDamageTopology<'_>> {
+        self.buffers.damage_enabled().then(|| PublishedDamageTopology {
+            faces: self.buffers.get("faces"),
+            face_area: self.buffers.get("face_area"),
+            face_count: self.buffers.topology_counts().faces,
+        })
+    }
+
+    /// Synchronizes damage/topology state back to the CPU in one staging copy.
+    /// Call only when damage events need to be consumed; normal simulation has
+    /// no readback dependency.
+    pub fn collect_contact_diagnostics(&self) -> Result<ContactDiagnostics, String> {
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("deform contact diagnostics"),
+            size: 16,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(self.buffers.get("pair_counts"), 0, &staging, 0, 16);
+        self.queue.submit([encoder.finish()]);
+        let slice = staging.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| { let _ = sender.send(result); });
+        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
+        receiver.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        let mapped = slice.get_mapped_range();
+        let words = bytemuck::cast_slice::<u8, u32>(&mapped);
+        let result = ContactDiagnostics { vt_pairs: words[0], ee_pairs: words[1],
+            current_overflow: words[2], sticky_overflow: words[3] };
+        drop(mapped);
+        staging.unmap();
+        Ok(result)
+    }
+
+    /// Explicitly resume after resolving insufficient contact capacity.
+    /// Call between frame submissions only.
+    pub fn reset_contact_overflow(&self) {
+        self.queue.write_buffer(self.buffers.get("pair_counts"), 8, bytemuck::cast_slice(&[0u32; 2]));
+    }
+
+    pub fn collect_damage_readback(&self) -> Result<DamageReadback, String> {
+        if !self.buffers.damage_enabled() {
+            return Err("solver instance has no tearing component".into());
+        }
+        let counts = self.buffers.topology_counts();
+        let event_words = self.buffers.damage_event_words() as usize;
+        let event_bytes = event_words.checked_mul(4).ok_or("damage readback size overflow")?;
+        let pos_bytes = counts.vertices as usize * 16;
+        let vel_bytes = pos_bytes;
+        let dm_bytes = counts.faces as usize * 16;
+        let area_bytes = counts.faces as usize * 4;
+        let hinge_bytes = counts.hinges as usize * 4;
+        let edge_bytes = counts.edges as usize * 16;
+
+        fn align16(value: usize) -> usize { (value + 15) & !15 }
+        let mut cursor = 0usize;
+        let mut reserve = |bytes: usize| {
+            let offset = cursor;
+            cursor = cursor.saturating_add(align16(bytes));
+            offset
+        };
+        let event_off = reserve(event_bytes);
+        let pos_off = reserve(pos_bytes);
+        let vel_off = reserve(vel_bytes);
+        let dm_off = reserve(dm_bytes);
+        let area_off = reserve(area_bytes);
+        let hinge_off = reserve(hinge_bytes);
+        let edge_off = reserve(edge_bytes);
+        if cursor == 0 {
+            return Err("empty damage readback".into());
+        }
+
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("deform damage readback"),
+            size: cursor as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("deform damage readback"),
+        });
+        let mut copy = |name: &str, offset: usize, bytes: usize| {
+            if bytes > 0 {
+                encoder.copy_buffer_to_buffer(
+                    self.buffers.get(name),
+                    0,
+                    &staging,
+                    offset as u64,
+                    bytes as u64,
+                );
+            }
+        };
+        copy("damage_events", event_off, event_bytes);
+        copy("pos_curr", pos_off, pos_bytes);
+        copy("vel_curr", vel_off, vel_bytes);
+        copy("face_dm_area", dm_off, dm_bytes);
+        copy("face_area", area_off, area_bytes);
+        copy("hinge_weight", hinge_off, hinge_bytes);
+        copy("damage_edge_data", edge_off, edge_bytes);
+        self.queue.submit([encoder.finish()]);
+
+        let slice = staging.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|error| error.to_string())?;
+        receiver
+            .recv()
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+
+        let mapped = slice.get_mapped_range();
+        let words = bytemuck::cast_slice::<u8, u32>(
+            &mapped[event_off..event_off + event_bytes],
+        );
+        let component = self.buffers.damage_component().expect("checked above");
+        let events = DamageEventBatch::decode(words, component.event_capacity)
+            .map_err(|error| error.to_owned())?;
+
+        fn vec4s(bytes: &[u8]) -> Vec<[f32; 4]> {
+            bytemuck::cast_slice::<u8, f32>(bytes)
+                .chunks_exact(4)
+                .map(|v| [v[0], v[1], v[2], v[3]])
+                .collect()
+        }
+        let runtime = DamageRuntimeSnapshot {
+            positions: vec4s(&mapped[pos_off..pos_off + pos_bytes]),
+            velocities: vec4s(&mapped[vel_off..vel_off + vel_bytes]),
+            face_dm_inv: vec4s(&mapped[dm_off..dm_off + dm_bytes]),
+            face_area: bytemuck::cast_slice::<u8, f32>(
+                &mapped[area_off..area_off + area_bytes],
+            )
+            .to_vec(),
+            hinge_weight: bytemuck::cast_slice::<u8, f32>(
+                &mapped[hinge_off..hinge_off + hinge_bytes],
+            )
+            .to_vec(),
+            edge_data: vec4s(&mapped[edge_off..edge_off + edge_bytes]),
+        };
+        drop(mapped);
+        staging.unmap();
+        Ok(DamageReadback { events, runtime })
+    }
+
+    /// Builds the upstream-style tapered camera-facing ribbon stream without
+    /// CPU readback. Queue order guarantees that it sees the latest submitted
+    /// rod positions/directors and that a renderer using the same queue sees
+    /// the completed output buffers.
+    pub fn build_rod_ribbons(
+        &self,
+        camera_position: [f32; 3],
+        base_half_width: f32,
+    ) -> Result<PublishedRodRibbons<'_>, String> {
+        let nodes = self.buffers.rod_ribbon_nodes();
+        if nodes == 0 {
+            return Err("solver instance has no rod ribbon nodes".into());
+        }
+        self.buffers
+            .update_ribbon_params(self.queue, camera_position, base_half_width)?;
+
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("rod ribbon extrusion"),
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("rod ribbon extrusion"),
+                ..Default::default()
+            });
+            self.bind_stage(&mut pass, Stage::RodRibbon, false);
+            pass.dispatch_workgroups(nodes.div_ceil(64), 1, 1);
+        }
+        self.queue.submit([encoder.finish()]);
+        let (positions, normals, tangents) = self.buffers.rod_ribbon_buffers();
+        Ok(PublishedRodRibbons {
+            positions,
+            normals,
+            tangents,
+            // SimulationBuffers::plan rejects ribbon output counts above u32::MAX.
+            vertices: nodes * 2,
+        })
+    }
+
+    /// Advance the normal fixed-step solver with animation targets sampled at
+    /// each physics tick. On a teleport the caller must supply a fresh prepared
+    /// pose (world-space positions with mass and static pin flags preserved).
+    /// A zero-tick frame still uploads the latest visual skin blend.
+    pub fn advance_animated_frame<H: SolverHooks>(
+        &self, clock:&mut FrameClock, config:&DeformableSolverConfig, elapsed:f64,
+        broadphase_every:u32, animation:&crate::animation::AnimationFrame,
+        cursor:&mut crate::animation::AnimationCursor,
+        reset_pose:Option<&crate::preprocess::PreparedMesh>,
+        rest_directors:&[[f32;4]], mut options:impl FnMut(FixedTick)->StepOptions,
+        hooks:&mut H,
+    ) -> Result<FrameReport,String> {
+        if !elapsed.is_finite() || elapsed < 0.0 { return Err("invalid animation frame elapsed time".into()); }
+        if cursor.epoch.is_some_and(|epoch|epoch != animation.reset_epoch) {
+            let pose = reset_pose.ok_or("animation epoch changed: reset pose required")?;
+            self.reset_animation_pose(pose)?;
+        } else if cursor.epoch.is_none() {
+            if let Some(pose) = reset_pose { self.reset_animation_pose(pose)?; }
+        }
+        // Preflight even if no physics tick is due.
+        self.buffers.upload_animation_sample(self.queue,&animation.current,rest_directors)?;
+        cursor.epoch = Some(animation.reset_epoch);
+        let end = clock.elapsed_time() + elapsed;
+        let inputs = std::cell::Cell::new(None);
+        let report = self.advance_frame_with_tick_sync(clock,config,elapsed,broadphase_every,
+            |_tick| inputs.take().expect("animation pre-tick supplies inputs"),hooks,
+            |tick,_hooks| {
+                let alpha = animation.alpha_at(tick.start_time()+tick.dt,end);
+                inputs.set(Some(self.animation_tick(animation,alpha,options(tick),rest_directors)?));
+                Ok(())
+            })?;
+        self.buffers.upload_animation_sample(self.queue,&animation.current,rest_directors)?;
+        Ok(report)
+    }
+
+    /// Prepare a fixed-tick pose (interpolation alpha supplied by the owning clock).
+    /// Use the returned inputs for the corresponding advance_frame tick.
+    pub fn animation_tick(&self, frame:&crate::animation::AnimationFrame, alpha:f32,
+        options:StepOptions, rest_directors:&[[f32;4]]) -> Result<(StepOptions,CapsuleSet),String> {
+        let sample = frame.sample(alpha);
+        self.buffers.upload_animation_sample(self.queue,&sample,rest_directors)?;
+        Ok(sample.step_inputs(options))
+    }
+
+    pub fn reset_animation_pose(&self, mesh:&crate::preprocess::PreparedMesh) -> Result<(),String> {
+        self.buffers.reset_animation_pose(self.queue,mesh)
+    }
+
+    /// Uploads animated root positions and material directors before advancing.
+    /// The arrays are complete GPU-sized target arrays produced by PreparedRod::root_targets.
+    pub fn update_rod_roots(
+        &self,
+        position_targets: &[[f32; 4]],
+        director_targets: &[[f32; 4]],
+    ) -> Result<(), &'static str> {
+        self.buffers.update_pin_targets(self.queue, position_targets)?;
+        self.buffers
+            .update_rod_root_directors(self.queue, director_targets)
+    }
+
+    /// Upload an already packed collision scene.
+    pub fn update_collision_scene(
+        &self,
+        scene: &PackedCollisionScene,
+    ) -> Result<(), String> {
+        self.buffers.update_collision_scene(self.queue, scene)
+    }
+
+    /// Snapshot all currently collidable graphon_physics bodies and upload them
+    /// for the next deformable step. Call after rigid-body poses/velocities are
+    /// current; moving surfaces then contribute both linear and angular velocity.
+    pub fn sync_physics_colliders(
+        &self,
+        physics: &graphon_physics::PhysicsWorld,
+        filter: &CollisionFilter,
+        defaults: ContactMaterial,
+    ) -> Result<usize, String> {
+        let scene = CollisionScene::from_physics(physics, filter.clone(), defaults)?;
+        let packed = scene.pack()?;
+        let count = packed.colliders.len();
+        self.update_collision_scene(&packed)?;
+        Ok(count)
+    }
+
+    /// Upload the nearest authoritative collision proxies at an interpolated CPU time.
+    pub fn sync_rigid_history(&self, history: &crate::coupling::RigidHistory, time:f64,
+        filter:CollisionFilter, material:ContactMaterial, bounds:crate::coupling::QueryBounds) -> Result<usize,String> {
+        let packed=history.pack_at(time,filter,material,bounds)?;
+        let count=packed.colliders.len();
+        self.update_collision_scene(&packed)?;
+        Ok(count)
+    }
+
+    /// Disable Stage 16 scene collisions without reallocating GPU buffers.
+    pub fn clear_collision_scene(&self, filter: &CollisionFilter) -> Result<(), String> {
+        let empty = PackedCollisionScene::empty(filter)?;
+        self.update_collision_scene(&empty)
+    }
+
+    /// Samples input once per fixed tick. Each tick is submitted before uploading the next
+    /// uniforms, so queue writes cannot overwrite earlier recorded dispatch parameters.
+    /// Previous render positions are snapshotted once, including zero-tick frames.
+    /// The renderer must consume published buffers on this queue, after these submissions.
+    pub fn advance_frame(
+        &self,
+        clock: &mut FrameClock,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        broadphase_every: u32,
+        inputs: impl FnMut(FixedTick) -> (StepOptions, CapsuleSet),
+        hooks: &mut impl SolverHooks,
+    ) -> Result<FrameReport, String> {
+        self.advance_frame_with_tick_sync(clock, config, elapsed, broadphase_every,
+            inputs, hooks, |_tick, _hooks| Ok(()))
+    }
+
+    /// Calls pre_tick once for every fixed physics tick, before any GPU submission.
+    /// The callback may advance authoritative CPU physics and refresh rigid buffers.
+    pub fn advance_frame_with_tick_sync<H: SolverHooks>(
+        &self,
+        clock: &mut FrameClock,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        broadphase_every: u32,
+        mut inputs: impl FnMut(FixedTick) -> (StepOptions, CapsuleSet),
+        hooks: &mut H,
+        mut pre_tick: impl FnMut(FixedTick, &mut H) -> Result<(), String>,
+    ) -> Result<FrameReport, String> {
+        if config.backend != DeformableBackend::Gpu {
+            return Err("GPU solver requires GPU backend".into());
+        }
+        // Events accumulate across all fixed ticks/substeps produced by this
+        // render-frame call and are consumed explicitly by collect_damage_readback.
+        // A zero-tick frame must not erase unread damage from a previous tick.
+        let counts = self.buffers.topology_counts();
+        let capacity = self.buffers.config;
+        let limit = self.device.limits().max_compute_workgroups_per_dimension;
+        let mut snapshot = true;
+        let mut damage_events_cleared = false;
+        let report = clock.advance(config, elapsed, |tick| {
+            if hooks.requires_substep_submission()
+                && hooks.available_substep_readbacks() < config.substeps as usize {
+                return Err("hybrid reaction staging ring full; fixed tick not submitted".into());
+            }
+            pre_tick(tick, hooks)?;
+            let (mut options, capsules) = inputs(tick);
+            if capsules.count > LEGACY_CAPSULE_SET_CAPACITY as u32 {
+                return Err("legacy CapsuleSet exceeds its 32-entry compatibility ABI".into());
+            }
+            options.dt = tick.dt;
+            options.substeps = config.substeps;
+            options.num_capsules = capsules.count;
+            let plan = StepPlan::new_with_contacts(counts, *config, capacity.hash_size, options.enable_vt, options.enable_ee, broadphase_every, limit)?;
+            let (mut sim, dat) = options.pack(StepMeshCounts {
+                verts: counts.vertices, faces: counts.faces, hinges: counts.hinges, edges: counts.edges,
+            })?;
+            sim.max_vt_pairs = capacity.max_vt_pairs;
+            sim.ee_params[0] = capacity.max_ee_pairs;
+            sim.hash_table_mask = capacity.hash_size - 1;
+            if hooks.requires_substep_submission()
+                && hooks.available_substep_readbacks() < config.substeps as usize {
+                return Err("hybrid reaction staging ring full; fixed tick not submitted".into());
+            }
+            self.buffers.update_uniforms(self.queue, &sim, &dat, &capsules)?;
+            if !damage_events_cleared {
+                self.buffers.clear_damage_events(self.queue);
+                damage_events_cleared = true;
+            }
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            if snapshot {
+                self.buffers.snapshot_previous(&mut encoder);
+                snapshot = false;
+            }
+            if hooks.requires_substep_submission() {
+                self.queue.submit([encoder.finish()]);
+                for substep in 0..config.substeps {
+                    hooks.before_substep_submission(self.queue, tick, substep)?;
+                    hooks.before_substep(tick, substep, config.substeps, self.queue)?;
+                    let mut encoder = self.device.create_command_encoder(&Default::default());
+                    self.encode_substep(&mut encoder, &plan, tick, substep, hooks);
+                    self.queue.submit([encoder.finish()]);
+                    hooks.after_substep_submission(self.device, self.queue, tick, substep)?;
+                }
+            } else {
+                self.encode_step(&mut encoder, &plan, tick, hooks);
+                self.queue.submit([encoder.finish()]);
+            }
+            Ok(())
+        })?;
+        if snapshot {
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            self.buffers.snapshot_previous(&mut encoder);
+            self.queue.submit([encoder.finish()]);
+        }
+        hooks.publish(self.geometry(), report);
+        Ok(report)
+    }
+
+    /// Authoritative CPU Jolt step + Hybrid GPU coupling on the same fixed clock.
+    /// cpu_step executes physics exactly once per fixed tick; do not step the
+    /// same world a second time in the host loop.
+    /// The separate Stage 16 rigid proxy buffer is cleared: the same body
+    /// must not contribute both the one-way SDF gradient and coupled contact.
+    pub fn advance_frame_hybrid(
+        &self,
+        clock: &mut FrameClock,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        broadphase_every: u32,
+        inputs: impl FnMut(FixedTick) -> (StepOptions, CapsuleSet),
+        world: &mut graphon_physics::PhysicsWorld,
+        generations: &std::collections::BTreeMap<u64, u64>,
+        coupling: &mut crate::coupling::jolt_bridge::HybridCoupling,
+        mut cpu_step: impl FnMut(FixedTick, &mut graphon_physics::PhysicsWorld) -> Result<(), String>,
+    ) -> Result<FrameReport, String> {
+        config.validate()?;
+        coupling.validate_timestep(config)?;
+        self.clear_collision_scene(&CollisionFilter::default())?;
+        self.advance_frame_with_tick_sync(
+            clock, config, elapsed, broadphase_every, inputs, coupling,
+            |tick, coupling| {
+                self.device.poll(wgpu::PollType::Poll).map_err(|error| error.to_string())?;
+                coupling.apply_ready(world, tick.index, generations)?;
+                cpu_step(tick, world)?;
+                coupling.sync_jolt(world, tick, generations)?;
+                Ok(())
+            },
+        )
+    }
+
+    /// The callback uploads authoritative rigid proxies before each substep.
+    /// Each upload is followed by its own submission, preserving queue ordering.
+    pub fn advance_frame_with_rigid(
+        &self,
+        clock: &mut FrameClock,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        broadphase_every: u32,
+        mut inputs: impl FnMut(FixedTick) -> (StepOptions, CapsuleSet),
+        hooks: &mut impl SolverHooks,
+        mut sync: impl FnMut(FixedTick, u32, f64) -> Result<PackedCollisionScene, String>,
+    ) -> Result<FrameReport, String> {
+        if config.backend != DeformableBackend::Gpu {
+            return Err("GPU solver requires GPU backend".into());
+        }
+        // Events accumulate across all fixed ticks/substeps produced by this
+        // render-frame call and are consumed explicitly by collect_damage_readback.
+        // A zero-tick frame must not erase unread damage from a previous tick.
+        let counts = self.buffers.topology_counts();
+        let capacity = self.buffers.config;
+        let limit = self.device.limits().max_compute_workgroups_per_dimension;
+        let mut snapshot = true;
+        let mut damage_events_cleared = false;
+        let report = clock.advance(config, elapsed, |tick| {
+            let (mut options, capsules) = inputs(tick);
+            if capsules.count > LEGACY_CAPSULE_SET_CAPACITY as u32 {
+                return Err("legacy CapsuleSet exceeds its 32-entry compatibility ABI".into());
+            }
+            options.dt = tick.dt;
+            options.substeps = config.substeps;
+            options.num_capsules = capsules.count;
+            let plan = StepPlan::new_with_contacts(counts, *config, capacity.hash_size, options.enable_vt, options.enable_ee, broadphase_every, limit)?;
+            let (mut sim, dat) = options.pack(StepMeshCounts {
+                verts: counts.vertices, faces: counts.faces, hinges: counts.hinges, edges: counts.edges,
+            })?;
+            sim.max_vt_pairs = capacity.max_vt_pairs;
+            sim.ee_params[0] = capacity.max_ee_pairs;
+            sim.hash_table_mask = capacity.hash_size - 1;
+            let mut scenes = Vec::with_capacity(config.substeps as usize);
+            for substep in 0..config.substeps {
+                let sample_time = tick.start_time() + tick.dt * f64::from(substep + 1) / f64::from(config.substeps);
+                let scene = sync(tick, substep, sample_time)?;
+                if scene.params.count as usize != scene.colliders.len()
+                    || scene.colliders.len() > capacity.max_colliders as usize
+                    || scene.triangles.len() > capacity.max_collision_triangles as usize {
+                    return Err("rigid proxy capacity exceeded; fixed tick not submitted".into());
+                }
+                scenes.push(scene);
+            }
+            self.buffers.update_uniforms(self.queue, &sim, &dat, &capsules)?;
+            if !damage_events_cleared {
+                self.buffers.clear_damage_events(self.queue);
+                damage_events_cleared = true;
+            }
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            if snapshot {
+                self.buffers.snapshot_previous(&mut encoder);
+                snapshot = false;
+            }
+            // Submit the previous-frame snapshot before per-substep proxy uploads.
+            self.queue.submit([encoder.finish()]);
+            for (substep, scene) in scenes.iter().enumerate() {
+                self.update_collision_scene(scene)?;
+                hooks.before_substep_submission(self.queue, tick, substep as u32)?;
+                hooks.before_substep(tick, substep as u32, config.substeps, self.queue)?;
+                let mut encoder = self.device.create_command_encoder(&Default::default());
+                self.encode_substep(&mut encoder, &plan, tick, substep as u32, hooks);
+                self.queue.submit([encoder.finish()]);
+                hooks.after_substep_submission(self.device, self.queue, tick, substep as u32)?;
+            }
+            Ok(())
+        })?;
+        if snapshot {
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            self.buffers.snapshot_previous(&mut encoder);
+            self.queue.submit([encoder.finish()]);
+        }
+        hooks.publish(self.geometry(), report);
+        Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod conformance;

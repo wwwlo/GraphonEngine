@@ -350,6 +350,29 @@ fn section_bounds(
     bounds
 }
 
+fn section_bounds_ranges(
+    cpu: &CpuMesh,
+    ranges: &[(u32, u32)],
+) -> HashMap<(u32, u32), (Vec3, Vec3)> {
+    let mut bounds = HashMap::new();
+    for &(first, count) in ranges {
+        let Some(indices) = cpu.indices.get(first as usize..first as usize + count as usize) else {
+            continue;
+        };
+        if indices.is_empty() { continue; }
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        for &idx in indices {
+            let v = &cpu.vertices[idx as usize];
+            let p = Vec3::new(v[0], v[1], v[2]);
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        bounds.insert((first, count), (lo, hi));
+    }
+    bounds
+}
+
 fn xyz(slot: Slot) -> Vec3 {
     Vec3::new(slot[0], slot[1], slot[2])
 }
@@ -677,6 +700,23 @@ fn mesh_bounds(cpu: &CpuMesh) -> (Vec3, Vec3) {
     )
 }
 
+fn deformable_topology_cpu(
+    asset: &crate::mesh::MeshAsset,
+    topology: &crate::deformable_gpu::GpuDeformableTopology,
+) -> Option<CpuMesh> {
+    if topology.vertex_lineage.is_empty()
+        || topology.vertex_lineage.iter().any(|&source| source as usize >= asset.cpu.vertices.len())
+        || topology.indices.iter().any(|&index| index as usize >= topology.vertex_lineage.len())
+    {
+        return None;
+    }
+    let vertices = topology.vertex_lineage.iter()
+        .map(|&source| asset.cpu.vertices[source as usize])
+        .collect();
+    Some(CpuMesh { vertices, indices: topology.indices.to_vec() })
+}
+
+
 /// Persistent geometry arena and transform-only TLAS cache.
 /// BLAS allocations survive unrelated mesh/instance changes; only affected ranges are dirty.
 #[derive(Default)]
@@ -696,6 +736,10 @@ pub(crate) struct RaySceneCache {
     pub(crate) wide_width: u32,
     tess_pipeline: Option<gpu_tess::GpuTessTransfer>,
     tess_specs: HashMap<MeshId, gpu_tess::TessRaySpec>,
+    // Isolated MeshIds with final per-frame GPU vertices.
+    deformable_meshes: std::collections::HashSet<MeshId>,
+    deformable_topologies: HashMap<MeshId, crate::deformable_gpu::GpuDeformableTopology>,
+    deformable_generations: HashMap<MeshId, u64>,
     material_programs:
         HashMap<(material_graph::Variant, u64, u64, u64), Option<material_graph::MaterialGraph>>,
     material_unsupported_outputs: u32,
@@ -863,6 +907,34 @@ impl RaySceneCache {
     ) {
         self.displacement
             .configure(device, snapshot, lods, instance_records, epoch, enabled);
+        let final_meshes = &self.deformable_meshes;
+        self.displacement.active.retain(|index, _| {
+            !final_meshes.contains(&snapshot.instances[*index].mesh)
+        });
+    }
+
+    pub(crate) fn configure_deformable_meshes(&mut self, resources: &crate::resources::FrameResources) {
+        self.deformable_meshes.clear();
+        self.deformable_topologies.clear();
+        self.deformable_generations.clear();
+        for mesh in resources.deformable_gpu.active_meshes() {
+            self.deformable_meshes.insert(mesh);
+            if let Some(topology) = resources.deformable_gpu.topology(mesh) {
+                self.deformable_topologies.insert(mesh, topology.clone());
+            }
+            if let Some(generation) = resources.deformable_gpu.topology_generation(mesh) {
+                self.deformable_generations.insert(mesh, generation);
+            }
+        }
+    }
+
+    fn final_stream_generation(mesh_generation: u64, topology_generation: u64) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        "final GPU deformable topology".hash(&mut h);
+        mesh_generation.hash(&mut h);
+        topology_generation.hash(&mut h);
+        h.finish()
     }
 
     pub(crate) fn has_displacement(&self) -> bool {
@@ -875,6 +947,9 @@ impl RaySceneCache {
         inst: &crate::snapshot::InstanceSnapshot,
         index: usize,
     ) -> BlasKey {
+        if self.deformable_meshes.contains(&inst.mesh) {
+            return (inst.mesh, 0, None);
+        }
         let mut key = blas_key(asset, inst);
         if let Some(active) = self.displacement.active.get(&index) {
             key.1 = if key.2.is_some() || asset.morphs.is_some() {
@@ -920,7 +995,14 @@ impl RaySceneCache {
                 .get(&mesh)
                 .copied()
                 .filter(|_| lod == 0 && pose.is_none());
-            let cpu = if let Some(tess) = tess {
+            let dynamic_topology = self.deformable_topologies.get(&mesh);
+            let cpu = if let Some(topology) = dynamic_topology {
+                let Some(dynamic) = deformable_topology_cpu(asset, topology) else {
+                    return false;
+                };
+                posed = dynamic;
+                &posed
+            } else if let Some(tess) = tess {
                 // Only allocate topology on CPU. The real vertices are copied
                 // from the raster tessellation output before any RT consumer.
                 let Some((placeholder, bounds)) = tess.placeholder(&asset.cpu, limit) else {
@@ -948,6 +1030,11 @@ impl RaySceneCache {
                 &posed
             } else {
                 asset.lod_cpu(lod).expect("validated LOD")
+            };
+            let section_bounds_now = if let Some(topology) = dynamic_topology {
+                section_bounds_ranges(cpu, topology.surface_ranges.as_ref())
+            } else {
+                section_bounds(asset, lod, cpu)
             };
             if gpu_bounds.is_some() && pose.is_some() {
                 let inst = poses[&key];
@@ -1007,7 +1094,7 @@ impl RaySceneCache {
                             old.section_bounds = if gpu_bounds.is_some() {
                                 HashMap::new()
                             } else {
-                                section_bounds(asset, lod, cpu)
+                                section_bounds_now.clone()
                             };
                             old.generation = generation;
                             old.refits += 1;
@@ -1026,7 +1113,7 @@ impl RaySceneCache {
                                 old.section_bounds = if gpu_bounds.is_some() {
                                     HashMap::new()
                                 } else {
-                                    section_bounds(asset, lod, cpu)
+                                    section_bounds_now.clone()
                                 };
                                 old.generation = generation;
                                 old.refits += 1;
@@ -1053,7 +1140,9 @@ impl RaySceneCache {
                 pack_blas(
                     &mut packed,
                     cpu,
-                    if lod == 0 && pose.is_none() && tess.is_none() {
+                    if lod == 0 && pose.is_none() && tess.is_none()
+                        && dynamic_topology.is_none()
+                    {
                         asset.bvh.as_ref()
                     } else {
                         None
@@ -1115,7 +1204,7 @@ impl RaySceneCache {
                     section_bounds: if self.gpu_build || gpu_bounds.is_some() {
                         HashMap::new()
                     } else {
-                        section_bounds(asset, lod, cpu)
+                        section_bounds_now.clone()
                     },
                     baseline_cost,
                     refits: 0,
@@ -1250,13 +1339,19 @@ impl RaySceneCache {
                     let dynamic = asset.skin.is_some()
                         || asset.morphs.is_some()
                         || self.displacement.active.contains_key(&index)
-                        || self.tess_specs.contains_key(&inst.mesh);
+                        || self.tess_specs.contains_key(&inst.mesh)
+                        || self.deformable_meshes.contains(&inst.mesh);
                     if !dynamic {
                         continue;
                     }
                 }
                 let key = self.instance_blas_key(asset, inst, index);
-                let generation = if key.2.is_some() {
+                let generation = if self.deformable_meshes.contains(&inst.mesh) {
+                    Self::final_stream_generation(
+                        asset.generation,
+                        self.deformable_generations.get(&inst.mesh).copied().unwrap_or(0),
+                    )
+                } else if key.2.is_some() {
                     poses.insert(key, inst);
                     let generation = pose_generation(asset, inst, snapshot);
                     if let Some(active) = self.displacement.active.get(&index) {
@@ -1329,7 +1424,13 @@ impl RaySceneCache {
                 continue;
             };
             let (root, lo, hi) = (blas.root, blas.min, blas.max);
-            let Some(cpu) = asset.lod_cpu(lod) else {
+            let dynamic_topology = self.deformable_topologies.get(&inst.mesh);
+            let dynamic_cpu = dynamic_topology
+                .and_then(|topology| deformable_topology_cpu(asset, topology));
+            if dynamic_topology.is_some() && dynamic_cpu.is_none() {
+                continue;
+            }
+            let Some(cpu) = dynamic_cpu.as_ref().or_else(|| asset.lod_cpu(lod)) else {
                 continue;
             };
             let determinant = inst.model.determinant();
@@ -1340,7 +1441,13 @@ impl RaySceneCache {
             if !inverse.is_finite() {
                 continue;
             }
-            let range = if inst.sectioned {
+            let range = if let Some(topology) = dynamic_topology {
+                if inst.sectioned {
+                    topology.surface_ranges.get(inst.section as usize).copied()
+                } else {
+                    Some((0, cpu.indices.len() as u32))
+                }
+            } else if inst.sectioned {
                 asset.lod_surface_range(lod, inst.section as usize)
             } else {
                 Some((0, cpu.indices.len() as u32))
@@ -1517,7 +1624,8 @@ impl RaySceneCache {
             .filter(|(key, b)| {
                 (!dynamic_only
                     || key.2.is_some()
-                    || (key.1 == 0 && self.tess_specs.contains_key(&key.0)))
+                    || (key.1 == 0 && (self.tess_specs.contains_key(&key.0)
+                        || self.deformable_meshes.contains(&key.0))))
                     && (ranges.iter().any(|r| {
                         r.start < b.end() - 1
                             && r.end
@@ -1529,7 +1637,8 @@ impl RaySceneCache {
                     }) || (self.gpu_build
                         && key.1 == 0
                         && key.2.is_none()
-                        && self.tess_specs.contains_key(&key.0)))
+                        && (self.tess_specs.contains_key(&key.0)
+                            || self.deformable_meshes.contains(&key.0))))
             })
             .map(|(_, b)| GpuBuildJob {
                 scene: [
@@ -1559,6 +1668,7 @@ impl RaySceneCache {
         self.tess_specs.clear();
         if enabled {
             for (&mesh, state) in &resources.tess_states {
+                if self.deformable_meshes.contains(&mesh) { continue; }
                 let factor = state.factor
                     * if state.stage2_active {
                         state.factor2
@@ -1601,7 +1711,8 @@ impl RaySceneCache {
             let dynamic = asset.skin.is_some()
                 || asset.morphs.is_some()
                 || self.displacement.active.contains_key(&index)
-                || self.tess_specs.contains_key(&inst.mesh);
+                || self.tess_specs.contains_key(&inst.mesh)
+                || self.deformable_meshes.contains(&inst.mesh);
             if !dynamic {
                 continue;
             }
@@ -1646,7 +1757,10 @@ impl RaySceneCache {
         }
         self.displacement.unsupported_instances.hash(&mut h);
         shared_deformation_enabled().hash(&mut h);
-        if !self.tess_specs.is_empty() && !resources.tess_jobs().is_empty() {
+        let mut deformed: Vec<_> = self.deformable_meshes.iter().copied().collect();
+        deformed.sort_unstable_by_key(|mesh| mesh.0);
+        deformed.hash(&mut h);
+        if !deformed.is_empty() || (!self.tess_specs.is_empty() && !resources.tess_jobs().is_empty()) {
             frame_index.hash(&mut h);
         }
         h.finish()
@@ -1658,7 +1772,8 @@ impl RaySceneCache {
         self.blases
             .iter()
             .filter(|(key, _)| {
-                key.1 == 0 && key.2.is_none() && self.tess_specs.contains_key(&key.0)
+                key.1 == 0 && key.2.is_none()
+                    && (self.tess_specs.contains_key(&key.0) || self.deformable_meshes.contains(&key.0))
             })
             .map(|(key, blas)| {
                 (
@@ -1849,7 +1964,8 @@ impl RaySceneCache {
                 let dynamic = asset.skin.is_some()
                     || asset.morphs.is_some()
                     || self.displacement.active.contains_key(&index)
-                    || self.tess_specs.contains_key(&inst.mesh);
+                    || self.tess_specs.contains_key(&inst.mesh)
+                    || self.deformable_meshes.contains(&inst.mesh);
                 if !dynamic {
                     return None;
                 }
@@ -1878,7 +1994,8 @@ impl RaySceneCache {
                 let dynamic = asset.skin.is_some()
                     || asset.morphs.is_some()
                     || self.displacement.active.contains_key(&index)
-                    || self.tess_specs.contains_key(&inst.mesh);
+                    || self.tess_specs.contains_key(&inst.mesh)
+                    || self.deformable_meshes.contains(&inst.mesh);
                 dynamic
                     && self
                         .blases
@@ -1907,6 +2024,9 @@ impl RaySceneCache {
             .iter()
             .enumerate()
             .map(|(index, inst)| {
+                if self.deformable_meshes.contains(&inst.mesh) {
+                    return self.blases.contains_key(&(inst.mesh, 0, None));
+                }
                 if !generated_vertex_graphs
                     .contains(&(inst.material.shader, inst.material.sg_statics_key))
                     || !self.displacement.active.contains_key(&index)

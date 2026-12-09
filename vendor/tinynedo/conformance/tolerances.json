@@ -1,0 +1,60 @@
+{
+  "_about": "Limits for conformance/compare.mjs, set from measured spread; README.md ('Tolerances') lists the measurement behind every number. Later entries win: default < scenes < hardware.default < hardware.scenes < variants. The top level applies to software rasterisers (Mesa lavapipe, as on CI), whose output is reproducible; 'hardware' applies to real GPUs.",
+  "default": {
+    "kernel_forward_rel": 3e-05,
+    "kernel_forward_small_rel": 0.00015,
+    "kernel_log_scale_abs": 0.0001,
+    "kernel_grad_rel": 1e-05,
+    "first_frame_max_mm": 0.03,
+    "late_centroid_mm": 40,
+    "late_extent_mm": 80,
+    "late_mean_strain_abs": 0.004,
+    "pinned_drift_mm": 0.001,
+    "floor_penetration_mm": 2,
+    "sphere_penetration_mm": 2,
+    "capsule_penetration_mm": 2,
+    "layer_crossings": 0,
+    "max_edge_strain": 1.25
+  },
+  "scenes": {
+    "cloth_hang": { "first_frame_max_mm": 0.5 },
+    "cloth_pin_drag": { "first_frame_max_mm": 0.5 },
+    "cloth_two_layer": { "first_frame_max_mm": 0.3 },
+    "jelly_tet": {
+      "first_frame_max_mm": 0.005,
+      "late_mean_strain_abs": 0.02,
+      "max_edge_strain": 2.0
+    }
+  },
+  "hardware": {
+    "_about": "Real GPUs (measured: Apple M1, WebGPU on Metal and native Metal).",
+    "default": {
+      "first_frame_max_mm": 0.5,
+      "late_extent_mm": 100
+    },
+    "scenes": {
+      "jelly_tet": {
+        "first_frame_max_mm": 0.05,
+        "late_mean_strain_abs": 0.05
+      }
+    }
+  },
+  "variants": {
+    "_about": "Variants that keep network activations in FP16 (Vulkan v_buf, Metal simdgroup_matrix inputs): a different precision class for the forward pass.",
+    "vulkan-glsl450": {
+      "kernel_forward_rel": 0.002,
+      "kernel_forward_small_rel": 0.004,
+      "kernel_log_scale_abs": 0.0005
+    },
+    "vulkan-scalar_f16": {
+      "kernel_forward_rel": 0.002,
+      "kernel_forward_small_rel": 0.004,
+      "kernel_log_scale_abs": 0.0005
+    },
+    "metal-mma": {
+      "kernel_forward_rel": 0.01,
+      "kernel_forward_small_rel": 0.008,
+      "kernel_log_scale_abs": 0.0005
+    }
+  }
+}

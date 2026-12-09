@@ -381,6 +381,8 @@ pub(crate) fn empty_menu(
             session.add_trigger_volume(world, at_px);
             *chosen = true;
         }
+        ui.separator();
+        deformable_create_menu(ui,world,session,at_px,chosen);
     });
 
     ui.menu_button("Игровое", |ui| {
@@ -553,4 +555,24 @@ pub(crate) fn attach_host_name(world: &World, attach: Option<u64>) -> Option<Str
                 .find(|g| g.id == id)
                 .map(|g| g.name.clone())
         })
+}
+
+/// One menu implementation for both Create entry points.
+pub(crate) fn deformable_create_menu(ui:&mut egui::Ui,world:&mut World,session:&mut EditorSession,at:(f32,f32),chosen:&mut bool) {
+    use crate::deformable_assets::DeformablePreset;
+    ui.menu_button("Deformable",|ui| {
+        let can_attach=session.anchor_id(world).and_then(|id|world.deformable_scene.get(&id))
+            .is_some_and(|c|c.has_simulator());
+        for preset in DeformablePreset::ALL {
+            let enabled=!world.playing && (preset!=DeformablePreset::Attachment || can_attach);
+            let mut button=ui.add_enabled(enabled,egui::Button::new(preset.label()));
+            if preset==DeformablePreset::Attachment {button=button.on_disabled_hover_text("Select a deformable simulator first");}
+            if button.clicked(){
+                match session.add_deformable_preset(world,at,preset) {
+                    Ok(())=>{*chosen=true;}
+                    Err(error)=>session.add_toast(crate::toast::Kind::Warn,error),
+                }
+            }
+        }
+    });
 }
