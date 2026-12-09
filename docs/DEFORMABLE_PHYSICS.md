@@ -248,7 +248,10 @@ at a safe synchronization point outside the compute pass:
    current position, pin state, rest position and velocity.
 4. Active faces are remapped to the duplicated vertices. The returned
    `TopologyUpdate::render_indices` is the new triangle-list topology used for
-   rendering the open crack.
+   rendering the open crack. `TopologyUpdate::vertex_lineage` maps every new
+   vertex back to its original material vertex, so UVs/material attributes can
+   be duplicated consistently; `expand_pin_targets()` applies the same mapping
+   to kinematic pin targets.
 5. Fine adjacency, structural edges and bending hinges are regenerated from
    active faces. `ClusterGraph::rebuild_local` preserves untouched cluster
    membership and reclusters crack-adjacent fine clusters. The same projection
@@ -274,7 +277,8 @@ multiplied by substep `dt`, avoiding a direct dependency on configured substep
 count.
 
 Connections begin weakening at `weakening_start`. Damage accumulates over time,
-reducing the effective fracture threshold from `tear_threshold` toward
+monotonically reducing the corresponding bending-hinge stiffness and lowering
+the effective fracture threshold from `tear_threshold` toward
 `min_strength`. Fracture, face deactivation, hinge failure and plastic updates
 are emitted as typed `DamageEvent` records. The GPU queue is bounded by
 `event_capacity`; overflow is reported and topology mutation is rejected rather
