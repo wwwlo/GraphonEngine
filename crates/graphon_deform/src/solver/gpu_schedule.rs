@@ -534,21 +534,6 @@ impl<'a> GpuSolverScheduler<'a> {
         mut inputs: impl FnMut(FixedTick) -> (StepOptions, CapsuleSet),
         hooks: &mut impl SolverHooks,
     ) -> Result<FrameReport, String> {
-        self.advance_frame_with_rigid(clock, config, elapsed, broadphase_every, inputs, hooks, |_,_,_| Ok(()))
-    }
-
-    /// The callback uploads authoritative rigid proxies before each substep.
-    /// Each upload is followed by its own submission, preserving queue ordering.
-    pub fn advance_frame_with_rigid(
-        &self,
-        clock: &mut FrameClock,
-        config: &DeformableSolverConfig,
-        elapsed: f64,
-        broadphase_every: u32,
-        mut inputs: impl FnMut(FixedTick) -> (StepOptions, CapsuleSet),
-        hooks: &mut impl SolverHooks,
-        mut sync: impl FnMut(FixedTick, u32, f64) -> Result<(), String>,
-    ) -> Result<FrameReport, String> {
         if config.backend != DeformableBackend::Gpu {
             return Err("GPU solver requires GPU backend".into());
         }
@@ -585,13 +570,84 @@ impl<'a> GpuSolverScheduler<'a> {
                 self.buffers.snapshot_previous(&mut encoder);
                 snapshot = false;
             }
-            // Submit the previous-frame snapshot before per-substep proxy uploads.
+            self.encode_step(&mut encoder, &plan, tick, hooks);
             self.queue.submit([encoder.finish()]);
+            Ok(())
+        })?;
+        if snapshot {
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            self.buffers.snapshot_previous(&mut encoder);
+            self.queue.submit([encoder.finish()]);
+        }
+        hooks.publish(self.geometry(), report);
+        Ok(report)
+    }
+
+    /// The callback uploads authoritative rigid proxies before each substep.
+    /// Each upload is followed by its own submission, preserving queue ordering.
+    pub fn advance_frame_with_rigid(
+        &self,
+        clock: &mut FrameClock,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        broadphase_every: u32,
+        mut inputs: impl FnMut(FixedTick) -> (StepOptions, CapsuleSet),
+        hooks: &mut impl SolverHooks,
+        mut sync: impl FnMut(FixedTick, u32, f64) -> Result<PackedCollisionScene, String>,
+    ) -> Result<FrameReport, String> {
+        if config.backend != DeformableBackend::Gpu {
+            return Err("GPU solver requires GPU backend".into());
+        }
+        // Events accumulate across all fixed ticks/substeps produced by this
+        // render-frame call and are consumed explicitly by collect_damage_readback.
+        // A zero-tick frame must not erase unread damage from a previous tick.
+        let counts = self.buffers.topology_counts();
+        let capacity = self.buffers.config;
+        let limit = self.device.limits().max_compute_workgroups_per_dimension;
+        let mut snapshot = true;
+        let mut damage_events_cleared = false;
+        let report = clock.advance(config, elapsed, |tick| {
+            let (mut options, capsules) = inputs(tick);
+            if capsules.count > LEGACY_CAPSULE_SET_CAPACITY as u32 {
+                return Err("legacy CapsuleSet exceeds its 32-entry compatibility ABI".into());
+            }
+            options.dt = tick.dt;
+            options.substeps = config.substeps;
+            options.num_capsules = capsules.count;
+            let plan = StepPlan::new(counts, *config, capacity.hash_size, options.enable_ee, broadphase_every, limit)?;
+            let (mut sim, dat) = options.pack(StepMeshCounts {
+                verts: counts.vertices, faces: counts.faces, hinges: counts.hinges, edges: counts.edges,
+            })?;
+            sim.max_vt_pairs = capacity.max_vt_pairs;
+            sim.ee_params[0] = capacity.max_ee_pairs;
+            sim.hash_table_mask = capacity.hash_size - 1;
+            let mut scenes = Vec::with_capacity(config.substeps as usize);
             for substep in 0..config.substeps {
                 let sample_time = tick.start_time() + tick.dt * f64::from(substep + 1) / f64::from(config.substeps);
-                sync(tick, substep, sample_time)?;
+                let scene = sync(tick, substep, sample_time)?;
+                if scene.params.count as usize != scene.colliders.len()
+                    || scene.colliders.len() > capacity.max_colliders as usize
+                    || scene.triangles.len() > capacity.max_collision_triangles as usize {
+                    return Err("rigid proxy capacity exceeded; fixed tick not submitted".into());
+                }
+                scenes.push(scene);
+            }
+            self.buffers.update_uniforms(self.queue, &sim, &dat, &capsules)?;
+            if !damage_events_cleared {
+                self.buffers.clear_damage_events(self.queue);
+                damage_events_cleared = true;
+            }
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            if snapshot {
+                self.buffers.snapshot_previous(&mut encoder);
+                snapshot = false;
+            }
+            // Submit the previous-frame snapshot before per-substep proxy uploads.
+            self.queue.submit([encoder.finish()]);
+            for (substep, scene) in scenes.iter().enumerate() {
+                self.update_collision_scene(scene)?;
                 let mut encoder = self.device.create_command_encoder(&Default::default());
-                self.encode_substep(&mut encoder, &plan, tick, substep, hooks);
+                self.encode_substep(&mut encoder, &plan, tick, substep as u32, hooks);
                 self.queue.submit([encoder.finish()]);
             }
             Ok(())
