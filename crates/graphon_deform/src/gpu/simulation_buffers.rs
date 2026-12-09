@@ -307,7 +307,7 @@ impl SimulationBuffers {
     pub fn bytes(&self)->u64{self.buffers.values().map(PooledBuffer::capacity).sum()}
     /// Encode before the first simulation substep of each rendered frame.
     pub fn snapshot_previous(&self,encoder:&mut wgpu::CommandEncoder){
-        let size=self.buffers["pos_curr"].logical_size();
+        let size=u64::from(self.counts.0)*16;
         encoder.copy_buffer_to_buffer(self.get("pos_curr"),0,self.get("pos_prev"),0,size);
     }
     pub fn update_uniforms(&self,queue:&wgpu::Queue,sim:&SimParams,dat:&DatParams,caps:&CapsuleSet)->Result<(),&'static str>{
@@ -324,6 +324,27 @@ impl SimulationBuffers {
                 wind_drag:sim.wind_vec,
             };
             queue.write_buffer(self.get("rod_params"),0,bytemuck::bytes_of(&rod));
+        }
+        if let Some(component)=self.damage_component {
+            let params=TearParams{
+                num_faces:self.topology.damage_faces,
+                num_hinges:self.topology.damage_hinges,
+                num_edges:self.topology.damage_edges,
+                mode:component.mode as u32,
+                enable_tear:u32::from(component.enable_tearing),
+                enable_plastic:u32::from(component.enable_plasticity),
+                max_events:component.event_capacity,
+                _p0:0,
+                yield_thresh:component.yield_threshold,
+                yield_rate:component.yield_rate,
+                tear_thresh:component.tear_threshold,
+                min_dm_scale:component.min_dm_scale,
+                weakening_start:component.weakening_start,
+                weakening_rate:component.weakening_rate,
+                min_strength:component.min_strength,
+                dt:sim.dt,
+            };
+            queue.write_buffer(self.get("tear_params"),0,bytemuck::bytes_of(&params));
         }
         Ok(())
     }
@@ -361,6 +382,14 @@ impl SimulationBuffers {
     }
     pub fn rod_ribbon_buffers(&self)->(&wgpu::Buffer,&wgpu::Buffer){
         (self.get("ribbon_pos"),self.get("ribbon_norm"))
+    }
+    pub fn damage_enabled(&self)->bool{self.damage_component.is_some()}
+    pub fn damage_component(&self)->Option<TearingComponent>{self.damage_component}
+    pub fn damage_event_words(&self)->u32{self.damage_event_words}
+    pub fn clear_damage_events(&self,queue:&wgpu::Queue){
+        if self.damage_enabled(){
+            queue.write_buffer(self.get("damage_events"),0,bytemuck::cast_slice(&[0u32;4]));
+        }
     }
 
     /// Drop all bind groups first and submit all recorded work before retiring.
