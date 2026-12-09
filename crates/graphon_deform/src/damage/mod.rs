@@ -449,6 +449,9 @@ impl DynamicClothTopology {
 
     pub fn apply_readback(&mut self, readback: &DamageReadback) -> Result<TopologyUpdate, String> {
         self.validate_runtime(&readback.runtime)?;
+        if readback.events.overflowed {
+            return Err("damage event buffer overflowed; increase event_capacity".into());
+        }
 
         // Mirror persistent GPU state first. This preserves accumulated
         // elastoplastic Dm^-1 across a later topology rebuild.
@@ -509,10 +512,6 @@ impl DynamicClothTopology {
                     self.damage_history.insert(source, 1.0);
                 }
             }
-        }
-
-        if readback.events.overflowed {
-            return Err("damage event buffer overflowed; increase event_capacity".into());
         }
 
         if self.component.mode == TearingMode::DynamicVertexSplit && !broken.is_empty() {
