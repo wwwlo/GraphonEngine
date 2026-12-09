@@ -501,12 +501,16 @@ fn build_tearing_render_mesh(
 
 impl ClothGpuRuntime {
     pub fn peer_meshes(&self) -> Vec<PeerMesh> {
-        self.instances.iter().filter(|(_, instance)| !instance.prepared.faces.is_empty())
+        self.instances.iter().filter(|(_, instance)| {
+            !instance.prepared.faces.is_empty() || !instance.prepared.edges.is_empty()
+        })
             .map(|(&object_id, instance)| PeerMesh {
                 object_id,
                 positions: instance.buffers.get("pos_curr").clone(),
                 faces: instance.buffers.get("faces").clone(),
                 face_count: instance.prepared.faces.len() as u32,
+                edges: instance.buffers.get("edges").clone(),
+                edge_count: instance.prepared.edges.len() as u32,
             }).collect()
     }
 
@@ -883,12 +887,16 @@ pub struct SoftBodyGpuRuntime {
 
 impl SoftBodyGpuRuntime {
     pub fn peer_meshes(&self) -> Vec<PeerMesh> {
-        self.instances.iter().filter(|(_, instance)| !instance.prepared.faces.is_empty())
+        self.instances.iter().filter(|(_, instance)| {
+            !instance.prepared.faces.is_empty() || !instance.prepared.edges.is_empty()
+        })
             .map(|(&object_id, instance)| PeerMesh {
                 object_id,
                 positions: instance.buffers.get("pos_curr").clone(),
                 faces: instance.buffers.get("faces").clone(),
                 face_count: instance.prepared.faces.len() as u32,
+                edges: instance.buffers.get("edges").clone(),
+                edge_count: instance.prepared.edges.len() as u32,
             }).collect()
     }
 
@@ -1294,12 +1302,16 @@ pub struct RodGpuRuntime {
 }
 impl RodGpuRuntime {
     pub fn peer_meshes(&self) -> Vec<PeerMesh> {
-        self.instances.iter().filter(|(_, instance)| !instance.prepared.mesh.faces.is_empty())
+        self.instances.iter().filter(|(_, instance)| {
+            !instance.prepared.mesh.faces.is_empty() || !instance.prepared.mesh.edges.is_empty()
+        })
             .map(|(&object_id, instance)| PeerMesh {
                 object_id,
                 positions: instance.buffers.get("pos_curr").clone(),
                 faces: instance.buffers.get("faces").clone(),
                 face_count: instance.prepared.mesh.faces.len() as u32,
+                edges: instance.buffers.get("edges").clone(),
+                edge_count: instance.prepared.mesh.edges.len() as u32,
             }).collect()
     }
 
