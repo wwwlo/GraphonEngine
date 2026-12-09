@@ -97,7 +97,7 @@ impl SoftBodyComponent {
         pins: &[bool],
         visual_rest_positions: Option<&[[f32; 3]]>,
     ) -> Result<PreparedSoftBody, String> {
-        self.validate().map_err(str::to_owned)?;
+        self.validate().map_err(|error| error.to_owned())?;
         asset.validate()?;
 
         let mut options = MeshOptions::tet_default();
@@ -322,8 +322,10 @@ pub fn stable_neo_hookean_reference(
     material: NeoHookeanMaterial,
     inversion: InversionControl,
 ) -> Result<NeoHookeanResponse, String> {
-    let lame = material.lame_coefficients().map_err(str::to_owned)?;
-    inversion.validate().map_err(str::to_owned)?;
+    let lame = material
+        .lame_coefficients()
+        .map_err(|error| error.to_owned())?;
+    inversion.validate().map_err(|error| error.to_owned())?;
     if f.iter().flatten().any(|v| !v.is_finite()) {
         return Err("non-finite deformation gradient".into());
     }

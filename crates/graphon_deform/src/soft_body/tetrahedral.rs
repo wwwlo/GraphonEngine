@@ -322,7 +322,8 @@ pub fn generate_tetrahedral_asset(
             continue;
         }
         flips[seed] = Some(false);
-        let mut queue = VecDeque::from([seed]);
+        let mut queue = VecDeque::new();
+        queue.push_back(seed);
         while let Some(face) = queue.pop_front() {
             let face_flip = flips[face].expect("visited face");
             for (edge, direction) in face_edges[face] {
@@ -402,7 +403,7 @@ fn surface_signed_volume(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> f64 
     triangles
         .iter()
         .map(|triangle| {
-            let [a, b, c] = triangle.map(|index| positions[index as usize]);
+            let [a, b, c] = (*triangle).map(|index| positions[index as usize]);
             dot(to64(a), cross(to64(b), to64(c))) / 6.0
         })
         .sum()
@@ -415,7 +416,7 @@ fn surface_volume_centroid(
     let mut volume = 0.0f64;
     let mut centroid = [0.0f64; 3];
     for triangle in triangles {
-        let [a, b, c] = triangle.map(|index| positions[index as usize]);
+        let [a, b, c] = (*triangle).map(|index| positions[index as usize]);
         let v = dot(to64(a), cross(to64(b), to64(c))) / 6.0;
         volume += v;
         for axis in 0..3 {
