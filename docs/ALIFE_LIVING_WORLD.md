@@ -58,6 +58,8 @@ agents:
       route_goal_variable: travel_goal
       route_active_variable: travelling
       route_speed_variable: travel_speed
+      agent_id_variable: alife_agent_id
+      handoff_variable: alife_state
 streaming:
   - region: 2
     min: [50.0, -20.0, -50.0]
@@ -66,7 +68,7 @@ streaming:
     unload_distance: 150.0
 ```
 
-NavMesh каждого региона должен быть доступен через scene.navmesh_rel. Portal bake выполняется при старте, либо подаётся заранее как local_bakes. World::alife_request_region / alife_unload_region / alife_pin_region / alife_unpin_region позволяют управлять residency без EditorSession. World::alife_inventory и alife_intent читают единственный authoritative record.
+NavMesh каждого региона должен быть доступен через scene.navmesh_rel. Portal bake выполняется при старте, либо подаётся заранее как local_bakes. World::alife_request_region / alife_unload_region / alife_pin_region / alife_unpin_region позволяют управлять residency без EditorSession. World::alife_agent_for_entity, alife_handoff_state и alife_set_handoff_state дают typed revision-guarded доступ к target/task/claim/inventory/intent; alife_inventory и alife_intent остаются узкими convenience API.
 
 ## Что остаётся незакрытым
 

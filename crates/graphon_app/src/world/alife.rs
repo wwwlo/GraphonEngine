@@ -896,8 +896,15 @@ impl World {
         let revision=s.living.runtime().registry().get(recipient).ok_or("unknown recipient")?.revision;
         s.living.take_loot_item(source,loot_revision,item,recipient,revision).map_err(|e|e.to_string())
     }
+    pub fn alife_agent_for_entity(&self,entity:u64)->Option<AgentId>{self.alife_session.as_ref()?.living.bridge.agent_for(entity)}
     pub fn alife_inventory(&self,entity:u64)->Option<&[InventoryItem]>{let s=self.alife_session.as_ref()?;let id=s.living.bridge.agent_for(entity)?;Some(&s.living.runtime().registry().get(id)?.inventory)}
     pub fn alife_intent(&self,entity:u64)->Option<AgentIntent>{let s=self.alife_session.as_ref()?;let id=s.living.bridge.agent_for(entity)?;s.living.runtime().registry().get(id)?.intent}
+    pub fn alife_handoff_state(&self,entity:u64)->Option<AgentHandoffState>{let s=self.alife_session.as_ref()?;let id=s.living.bridge.agent_for(entity)?;s.living.handoff_state(id)}
+    pub fn alife_set_handoff_state(&mut self,entity:u64,expected_revision:u64,state:AgentHandoffState)->Result<(),String>{
+        let s=self.alife_session.as_mut().ok_or("no A-Life session")?;
+        let id=s.living.bridge.agent_for(entity).ok_or("entity is not an online A-Life agent")?;
+        s.living.set_handoff_state(id,expected_revision,state).map_err(|e|e.to_string())
+    }
     pub(super) fn alife_health(&self,entity:u64,var:&str)->Option<f32>{
         let s=self.alife_session.as_ref()?;let id=s.living.bridge.agent_for(entity)?;
         if s.presentation.get(&id)?.health_variable.as_deref()!=Some(var){return None}

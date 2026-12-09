@@ -110,6 +110,12 @@ impl LivingWorld {
     pub fn take_loot_item(&mut self,source:AgentId,loot_revision:u64,item:ItemInstanceId,recipient:AgentId,recipient_revision:u64)->Result<(),RegistryError>{self.runtime.registry_mut().take_loot_item(source,loot_revision,item,recipient,recipient_revision)}
     pub fn set_inventory(&mut self,id:AgentId,revision:u64,inventory:Vec<InventoryItem>)->Result<(),RegistryError>{self.runtime.registry_mut().set_inventory(id,revision,inventory)}
     pub fn set_intent(&mut self,id:AgentId,revision:u64,intent:Option<AgentIntent>)->Result<(),RegistryError>{self.runtime.registry_mut().set_intent(id,revision,intent)}
+    pub fn handoff_state(&self,id:AgentId)->Option<AgentHandoffState>{self.runtime.registry().get(id).map(AgentHandoffState::from_record)}
+    pub fn set_handoff_state(&mut self,id:AgentId,revision:u64,state:AgentHandoffState)->Result<(),RegistryError>{
+        let record=self.runtime.registry().get(id).ok_or(RegistryError::MissingAgent)?;
+        let region=record.region;let position=record.position;
+        self.runtime.registry_mut().apply_online_state(id,revision,region,position,state)
+    }
     pub fn runtime(&self)->&SimulationRuntime{&self.runtime}
     pub fn runtime_mut(&mut self)->&mut SimulationRuntime{&mut self.runtime}
     /// Maximum completed arrivals per portal per logical tick. Zero closes
