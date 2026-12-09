@@ -1,0 +1,56 @@
+# GraphonEngine A-Life vertical slice: authored static geometry, no live NPC copies.
+scene:
+  version: 1
+  name: "A-Life — Abandoned Factory"
+settings:
+  camera: { orbit_radius: 24.0, height: 12.0, target: [0.0, 0.0, 0.0] }
+  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 7.0 }
+  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.14, ground: [0.32, 0.26, 0.2], ground_gain: 0.1 }
+  alife_authoring:
+    version: 1
+    scene: 7000103
+    components:
+      - entity: 800102
+        component: { type: region, data: { region: 3, scene: 7000103 } }
+    assets: []
+nodes:
+  - id: 1
+    name: "Navigable ground"
+    kind: mesh
+    transform: { scale: [32.0, 1.0, 32.0] }
+    mesh:
+      source: { path: "procedural:plane" }
+      material: { albedo: [0.29, 0.32, 0.29], roughness: 0.95 }
+    physics: { body: static, collider: box }
+  - id: 10
+    name: "Camp shelter"
+    kind: mesh
+    transform: { pos: [-6, 1, -4], scale: [5, 2, 4] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.28, 0.3, 0.37], roughness: 0.87 }
+    physics: { body: static, collider: box }
+  - id: 11
+    name: "Supply depot"
+    kind: mesh
+    transform: { pos: [6, 1, 5], scale: [5, 2, 4] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.39, 0.38, 0.35], roughness: 0.87 }
+    physics: { body: static, collider: box }
+  - id: 12
+    name: "Watchtower"
+    kind: mesh
+    transform: { pos: [9, 3, -7], scale: [2, 6, 2] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.31, 0.29, 0.27], roughness: 0.87 }
+    physics: { body: static, collider: box }
+  - id: 13
+    name: "Safe shelter"
+    kind: mesh
+    transform: { pos: [-8, 1, 8], scale: [4, 2, 4] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.31, 0.4, 0.39], roughness: 0.87 }
+    physics: { body: static, collider: box }

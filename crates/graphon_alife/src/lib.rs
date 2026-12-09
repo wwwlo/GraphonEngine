@@ -73,3 +73,9 @@ pub use quests::*;
 pub use authoring::*;
 pub use debugger::*;
 pub use persistence::*;
+
+mod performance;
+pub use performance::*;
+
+#[cfg(test)]
+mod conformance;

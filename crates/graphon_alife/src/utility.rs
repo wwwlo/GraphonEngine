@@ -46,7 +46,7 @@ impl GoalDefinition {
                 && c.weight >= 0.0 && c.required_minimum.is_none_or(|v|v.is_finite() && (0.0..=1.0).contains(&v)))
     }
 }
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UtilityContext {
     pub factors: BTreeMap<AssetUid, f32>,
     pub traits: BTreeMap<AssetUid, f32>,

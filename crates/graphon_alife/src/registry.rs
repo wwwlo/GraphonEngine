@@ -115,6 +115,27 @@ impl AgentRegistry {
             return records.len();
         }
 
+        // Batch growth of the registry can insert thousands of new IDs.
+        // Repeated Vec::insert performs O(dirty * N) shifts; use a stable
+        // linear merge when the dirty fraction is large enough.
+        if changed.len()>=64 && changed.len()>records.len()/8 {
+            let old=std::mem::take(records);
+            let mut previous=old.into_iter().peekable();
+            let mut merged=Vec::with_capacity(self.agents.len());
+            let mut copied=0usize;
+            for (id,actual) in &self.agents {
+                while previous.peek().is_some_and(|p|p.id<*id){previous.next();}
+                let cached=if previous.peek().is_some_and(|p|p.id==*id){
+                    previous.next()
+                }else{None};
+                if changed.contains(id)||cached.is_none(){
+                    merged.push(actual.clone());
+                    copied+=1;
+                }else{merged.push(cached.expect("cached record"));}
+            }
+            *records=merged;
+            return copied;
+        }
         let mut copied = 0usize;
         for id in changed {
             let Some(record) = self.agents.get(&id) else { continue };

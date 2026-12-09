@@ -271,21 +271,37 @@ impl StrategicRuntime {
     fn auto_engage(&mut self,now:SimulationTick,seed:u64,registry:&AgentRegistry,
         knowledge:&mut KnowledgeSystem,quests:&QuestSystem,max_new:usize) {
         if !self.automatic_combat{return}
-        let mut groups=BTreeMap::<RegionId,Vec<AgentId>>::new();
+        // 60 m broadphase: candidates from the current and eight neighboring
+        // cells. This removes the quadratic all-pairs scan at 10k+ agents.
+        // Cell iteration and AgentId tie-breaks are stable across worker counts.
+        const CELL:f32=60.0;
+        let mut cells=BTreeMap::<(RegionId,i32,i32),Vec<AgentId>>::new();
+        let mut eligible=Vec::new();
         for r in registry.records().filter(|r|r.life==LifeState::Unmaterialized
-            && self.combat_profiles.contains_key(&r.archetype)){
-            groups.entry(r.region).or_default().push(r.id);
+            && self.combat_profiles.contains_key(&r.archetype)
+            && r.position.iter().all(|v|v.is_finite())){
+            let cell=(r.region,(r.position[0]/CELL).floor() as i32,
+                (r.position[2]/CELL).floor() as i32);
+            cells.entry(cell).or_default().push(r.id);
+            eligible.push((r.id,cell));
         }
         let mut started=0;
-        for group in groups.values(){
+        for (a,(region,x,z)) in eligible {
             if started>=max_new{break}
-            for (i,&a) in group.iter().enumerate(){
-                if started>=max_new{break}
-                if self.combat.active_for(a).is_some(){continue}
-                for &b in group.iter().skip(i+1) {
-                    if self.combat.active_for(b).is_some(){continue}
-                    let ar=registry.get(a).expect("group");
-                    let br=registry.get(b).expect("group");
+            if self.combat.active_for(a).is_some(){continue}
+            let mut candidates=Vec::new();
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(neighbors)=cells.get(&(region,x.saturating_add(dx),z.saturating_add(dz))){
+                        candidates.extend(neighbors.iter().copied().filter(|b|*b>a));
+                    }
+                }
+            }
+            candidates.sort_unstable();
+            for b in candidates {
+                if self.combat.active_for(b).is_some(){continue}
+                let ar=registry.get(a).expect("eligible");
+                let br=registry.get(b).expect("eligible");
                     if !self.factions.hostile(ar.faction,br.faction)||quests.forbids_combat(a,now)||quests.forbids_combat(b,now){continue}
                     let Some(pa)=self.combat_profiles.get(&ar.archetype).cloned()else{continue};
                     let Some(pb)=self.combat_profiles.get(&br.archetype).cloned()else{continue};
@@ -299,9 +315,8 @@ impl StrategicRuntime {
                             observed:now,confidence:0.65,source:EvidenceSource::WorldEvent};
                         let _=knowledge.witnessed_event(a,fact,probability,seed);
                     }
-                    if self.combat.begin(a,b,pa,pb,10,now,seed,registry,
-                        &self.factions,knowledge,120).is_ok(){started+=1;break}
-                }
+                if self.combat.begin(a,b,pa,pb,10,now,seed,registry,
+                    &self.factions,knowledge,120).is_ok(){started+=1;break}
             }
         }
     }

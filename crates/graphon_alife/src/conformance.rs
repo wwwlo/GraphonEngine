@@ -1,0 +1,173 @@
+//! Headless conformance/replay/fault suites. Intentionally CPU-only.
+//! These are authored tests; execution is not implicit at build or import.
+#![cfg(test)]
+use crate::*;
+use std::time::Duration;
+
+fn id(raw:u64)->AgentId {AgentId::new(raw).unwrap()}
+fn asset(raw:u64)->AssetUid {AssetUid::new(raw).unwrap()}
+fn region(raw:u64)->RegionId {RegionId::new(raw).unwrap()}
+fn fixture(count:usize,seed:u64)->LivingWorld {
+    let settings=SimulationSettings{enabled:true,seed,max_work_per_tick:128,
+        max_catch_up_ticks:32,..Default::default()};
+    let config=SimulationConfig::try_new(settings).unwrap();
+    let mut registry=AgentRegistry::default();
+    for index in 0..count {
+        let r=region(1+((index/20)%3) as u64);
+        let mut a=AgentRecord::new(id(index as u64+1),asset(7000201+(index%2) as u64),r,100.0);
+        a.position=[(index%20) as f32,0.0,((index/20)%20) as f32];
+        registry.register(a).unwrap();
+    }
+    let mut world=LivingWorld::new(SimulationRuntime::new(config,registry));
+    for n in 1..=3 {
+        let r=region(n);
+        world.navigation.add_region(RegionDefinition{id:r,scene:asset(7000100+n)}).unwrap();
+        world.residency.register(r,asset(7000100+n)).unwrap();
+    }
+    for (i,(from,to)) in [(1,2),(2,1),(2,3),(3,2)].into_iter().enumerate(){
+        world.navigation.add_portal(Portal{
+            id:PortalId::new(i as u64+1).unwrap(),
+            from:region(from),to:region(to),entry:[0.0,0.0,0.0],exit:[1.0,0.0,0.0],
+            travel_ticks:10,allowed_classes:u64::MAX,danger_cost:1,open:true}).unwrap();
+    }
+    world.initialize_decisions();
+    world
+}
+fn replay(mut world:LivingWorld,frames:&[u64])->LivingWorld {
+    let mut executor=SerialExecutor;
+    let mut reports=Vec::new();
+    for &micros in frames {
+        world.advance(Duration::from_micros(micros),&mut executor,|_|Action::None,&mut reports)
+            .unwrap();
+    }
+    world
+}
+fn digest(world:&LivingWorld)->String{format!("{:?}",world.checkpoint())}
+
+#[test]
+fn frame_cadence_equivalence() {
+    // All frame partitions carry identical simulation time, with enough
+    // catch-up budget to fully drain the scheduler at each call.
+    let a=replay(fixture(40,11),&vec![100_000;120]);
+    let b=replay(fixture(40,11),&vec![1_000_000;12]);
+    assert_eq!(digest(&a),digest(&b));
+}
+#[test]
+fn checkpoint_vs_uninterrupted_replay() {
+    let baseline=replay(fixture(40,13),&vec![100_000;120]);
+    let half=replay(fixture(40,13),&vec![100_000;60]);
+    let restored=LivingWorld::restore(half.checkpoint()).unwrap();
+    let resumed=replay(restored,&vec![100_000;60]);
+    assert_eq!(digest(&baseline),digest(&resumed));
+}
+#[test]
+fn reverse_executor_commit_matches_serial() {
+    struct ReverseExecutor;
+    impl JobExecutor for ReverseExecutor {
+        fn execute<F>(&mut self,jobs:&mut Vec<EvaluationJob>,
+            output:&mut Vec<Result<Action,EvaluationError>>,evaluate:F)
+        where F:Fn(&EvaluationJob)->Action+Send+Sync+'static {
+            output.clear();output.resize(jobs.len(),Ok(Action::None));
+            for i in (0..jobs.len()).rev(){output[i]=Ok(evaluate(&jobs[i]));}
+            jobs.clear();
+        }
+    }
+    let mut a=fixture(30,7);let mut b=fixture(30,7);
+    let agent=id(1);
+    for world in [&mut a,&mut b]{
+        let due=SimulationTick::new(1);
+        world.runtime_mut().schedule(ScheduledJob{agent,due,priority:3,interval:2}).unwrap();
+    }
+    let mut s=SerialExecutor;
+    let mut r=ReverseExecutor;let mut reports=Vec::new();
+    for _ in 0..50 {
+        a.advance(Duration::from_millis(100),&mut s,
+            |job|Action::SetHealth(99.0-(job.commit_tick.get()%5) as f32),&mut reports).unwrap();
+        b.advance(Duration::from_millis(100),&mut r,
+            |job|Action::SetHealth(99.0-(job.commit_tick.get()%5) as f32),&mut reports).unwrap();
+    }
+    assert_eq!(digest(&a),digest(&b));
+}
+#[test]
+fn protected_story_agent_cannot_die_or_cross_quest_region() {
+    let mut world=fixture(3,42);
+    let now=SimulationTick::ZERO;
+    world.configure_quests(&[
+        QuestLeaseSeed{quest:asset(9900),owner:id(1),constraint:QuestConstraint::Protect(id(1)),
+            strength:ConstraintStrength::Hard,priority:100,ttl_ticks:1000},
+        QuestLeaseSeed{quest:asset(9900),owner:id(1),constraint:QuestConstraint::Stay(id(1),region(1)),
+            strength:ConstraintStrength::Hard,priority:100,ttl_ticks:1000},
+    ]).unwrap();
+    assert!(world.mark_dead(id(1)).is_err());
+    assert!(world.set_destination(id(1),region(2),0,1,0).is_err());
+    assert!(world.quests.protects(id(1),now));
+    assert!(world.runtime().registry().get(id(1)).unwrap().life.is_alive());
+}
+#[test]
+fn quest_lease_priority_and_release() {
+    let mut q=QuestSystem::new();let claim=ClaimKey{
+        object:SmartObjectId::new(100).unwrap(),slot:0};
+    let first=q.claim(asset(1),id(1),QuestConstraint::ReserveClaim(claim),
+        ConstraintStrength::Hard,10,SimulationTick::ZERO,20).unwrap();
+    assert!(q.claim(asset(2),id(2),QuestConstraint::ReserveClaim(claim),
+        ConstraintStrength::Hard,9,SimulationTick::ZERO,20).is_err());
+    let second=q.claim(asset(2),id(2),QuestConstraint::ReserveClaim(claim),
+        ConstraintStrength::Hard,11,SimulationTick::ZERO,20).unwrap();
+    assert!(q.release(first).is_err());
+    assert!(q.claim_reserved(claim,id(1),SimulationTick::ZERO));
+    q.release(second).unwrap();
+    assert!(!q.claim_reserved(claim,id(1),SimulationTick::ZERO));
+}
+#[test]
+fn invalid_schema_fails_without_modifying_running_world(){
+    let world=fixture(3,41);let initial=digest(&world);
+    let mut checkpoint=world.checkpoint();
+    checkpoint.schema=u32::MAX;
+    assert!(LivingWorld::restore(checkpoint).is_err());
+    assert_eq!(initial,digest(&world));
+}
+#[test]
+fn invalid_portal_and_stale_command_fail_closed(){
+    let mut world=fixture(3,53);
+    let agent=id(1);let revision=world.runtime().registry().get(agent).unwrap().revision;
+    assert!(world.set_destination(agent,region(999),0,1,0).is_err());
+    let command=Command{actor:agent,expected_revision:revision.saturating_add(100),
+        action:Action::SetHealth(0.0)};
+    assert!(world.runtime_mut().apply_owner_command(command).is_err());
+    assert!(world.runtime().registry().get(agent).unwrap().life.is_alive());
+}
+#[test]
+fn same_seed_same_canonical_state_and_different_seeds_distinct_streams() {
+    let a=replay(fixture(10,55),&vec![100_000;25]);
+    let b=replay(fixture(10,55),&vec![100_000;25]);
+    assert_eq!(digest(&a),digest(&b));
+    assert_ne!(deterministic_random(55,id(1),SimulationTick::new(7),9,3),
+        deterministic_random(56,id(1),SimulationTick::new(7),9,3));
+}
+#[test]
+fn inventory_owner_unique_after_roundtrip() {
+    let mut world=fixture(2,7);
+    let item=InventoryItem{id:ItemInstanceId::new(3).unwrap(),asset:asset(9101),quantity:7};
+    let a=id(1);let b=id(2);
+    let revision=world.runtime().registry().get(a).unwrap().revision;
+    world.set_inventory(a,revision,vec![item.clone()]).unwrap();
+    assert_eq!(world.runtime().registry().item_owner(item.id),Some(a));
+    let rev_b=world.runtime().registry().get(b).unwrap().revision;
+    assert!(world.set_inventory(b,rev_b,vec![item]).is_err());
+    let restored=LivingWorld::restore(world.checkpoint()).unwrap();
+    assert_eq!(restored.runtime().registry().item_owner(ItemInstanceId::new(3).unwrap()),Some(a));
+}
+#[test]
+#[ignore="opt-in 1/7/30-day stress; no automated short-job trigger"]
+fn long_world_simulation(){
+    let mut world=fixture(200,88);
+    let mut executor=SerialExecutor;
+    let mut reports=Vec::new();
+    // A logical day at 100ms per tick = 864,000 ticks.
+    // 3-second input fits the 32-tick catch-up budget with no remaining debt.
+    for _ in 0..28_800 {
+        world.advance(Duration::from_secs(3),&mut executor,|_|Action::None,&mut reports)
+            .unwrap();
+    }
+    assert_eq!(world.runtime().clock().tick().get(),864_000);
+}

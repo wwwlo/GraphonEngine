@@ -15,6 +15,8 @@ pub struct LivingWorld {
     pub strategic:StrategicRuntime,
     pub quests:QuestSystem,
     pub debugger:SimulationDebugger,
+    pub performance:BudgetHistory,
+    pub adaptive_budget:AdaptiveBudget,
     travel:BTreeMap<AgentId,OfflineTravel>,
     travel_due:BTreeMap<(SimulationTick,AgentId),()>,
     travel_at:BTreeMap<AgentId,SimulationTick>,
@@ -50,10 +52,12 @@ pub struct LivingWorldCheckpoint {
     #[serde(default)] pub strategic:Option<StrategicCheckpoint>,
     #[serde(default)] pub quests:Option<QuestCheckpoint>,
     #[serde(default)] pub schema:u32,
+    #[serde(default)] pub adaptive_budget:Option<AdaptiveBudget>,
 }
 impl LivingWorld {
     pub fn checkpoint(&self)->LivingWorldCheckpoint{
-        LivingWorldCheckpoint{runtime:self.runtime.checkpoint(),regions:self.navigation.regions().cloned().collect(),portals:self.navigation.portals().cloned().collect(),travel:self.travel.values().cloned().collect(),local_bakes:self.navigation.bakes(),lod:self.lod.checkpoint(),travel_due:self.travel_at.iter().map(|(a,t)|(*a,*t)).collect(),topology_revision:self.navigation.revision(),topology_seen:self.topology_seen,portal_capacity:self.portal_capacity.clone(),region_pins:self.residency.external_pins(),cognition:Some(self.cognition.checkpoint()),strategic:Some(self.strategic.checkpoint()),quests:Some(self.quests.checkpoint()),schema:2}
+        LivingWorldCheckpoint{runtime:self.runtime.checkpoint(),regions:self.navigation.regions().cloned().collect(),portals:self.navigation.portals().cloned().collect(),travel:self.travel.values().cloned().collect(),local_bakes:self.navigation.bakes(),lod:self.lod.checkpoint(),travel_due:self.travel_at.iter().map(|(a,t)|(*a,*t)).collect(),topology_revision:self.navigation.revision(),topology_seen:self.topology_seen,portal_capacity:self.portal_capacity.clone(),region_pins:self.residency.external_pins(),cognition:Some(self.cognition.checkpoint()),strategic:Some(self.strategic.checkpoint()),quests:Some(self.quests.checkpoint()),schema:2,
+            adaptive_budget:Some(self.adaptive_budget)}
     }
     pub fn restore(saved:LivingWorldCheckpoint)->Result<Self,WorldSimulationError>{
         if saved.schema>2{return Err(QuestError::Invalid.into())}
@@ -99,6 +103,9 @@ impl LivingWorld {
         if let Some(quest)=saved.quests {
             world.quests=QuestSystem::restore(quest,world.runtime.clock().tick())?;
         }
+        if let Some(budget)=saved.adaptive_budget {
+            world.set_adaptive_budget(budget)?;
+        }
         world.runtime.registry_mut().take_dirty();
         Ok(world)
     }
@@ -136,10 +143,23 @@ impl LivingWorld {
         let day_ticks=(86_400_000_000u64/runtime.clock().tick_micros()).max(1);
         let mut spatial=AgentSpatialIndex::default();
         for r in runtime.registry().records().filter(|r|r.life.is_alive()){spatial.update(r.id,r.region,r.position);}
-        Self{runtime,navigation:NavigationGraph::default(),residency:ResidencyRegistry::default(),lod:LodController::default(),spatial,bridge:OnlineBridge::default(),cognition:CognitionRuntime::new(day_ticks),strategic:StrategicRuntime::default(),quests:QuestSystem::new(),debugger:SimulationDebugger::default(),travel:BTreeMap::new(),travel_due:BTreeMap::new(),travel_at:BTreeMap::new(),topology_seen:0,portal_capacity:BTreeMap::new(),lod_diagnostics:Vec::new(),lod_assessments:Vec::new()}
+        let max_work=runtime.config().settings().max_work_per_tick as usize;
+        Self{runtime,navigation:NavigationGraph::default(),residency:ResidencyRegistry::default(),lod:LodController::default(),spatial,bridge:OnlineBridge::default(),cognition:CognitionRuntime::new(day_ticks),strategic:StrategicRuntime::default(),quests:QuestSystem::new(),debugger:SimulationDebugger::default(),
+            performance:BudgetHistory::new(2048),adaptive_budget:AdaptiveBudget{
+                base:max_work,burst:0,..AdaptiveBudget::default()},
+            travel:BTreeMap::new(),travel_due:BTreeMap::new(),travel_at:BTreeMap::new(),topology_seen:0,portal_capacity:BTreeMap::new(),lod_diagnostics:Vec::new(),lod_assessments:Vec::new()}
     }
     /// Apply authored strategy transactionally: rejected definitions do not
     /// alter the live registry or any active system.
+    pub fn set_adaptive_budget(&mut self,budget:AdaptiveBudget)->Result<(),WorldSimulationError>{
+        if !budget.valid() ||
+            budget.base.saturating_add(budget.burst)>
+                self.runtime.config().settings().max_work_per_tick as usize {
+            return Err(QuestError::Invalid.into())
+        }
+        self.adaptive_budget=budget;
+        Ok(())
+    }
     pub fn configure_strategy(&mut self,def:StrategicDefinition)->Result<(),StrategicError>{
         let mut registry=self.runtime.registry().clone();
         let mut system=StrategicRuntime::default();
@@ -314,7 +334,7 @@ impl LivingWorld {
         let debugger=&mut self.debugger;
         let seed=self.runtime.config().seed();
         let mut new_agents=Vec::new();
-        let work_budget=self.runtime.config().settings().max_work_per_tick as usize;
+        let work_budget=self.adaptive_budget.budget(self.runtime.metrics());
         let quests=&mut self.quests;
         let mut failure=None;
         let result=self.runtime.advance_with_observer(dt,executor,evaluate,reports,|runtime,tick|{
@@ -410,6 +430,7 @@ impl LivingWorld {
         });
         result?;
         if let Some(e)=failure{return Err(e)}
+        self.performance.observe(self.runtime.metrics());
         let metrics=self.runtime.metrics();
         let now=self.runtime.clock().tick();
         for (stage,nanos) in [

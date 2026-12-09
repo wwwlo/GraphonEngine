@@ -32,6 +32,7 @@ pub struct CognitionCheckpoint {
     pub behavior: BehaviorCheckpoint,
     pub programs: BTreeMap<AssetUid,Vec<GoalProgram>>,
     pub facts: BTreeMap<AgentId,WorldFacts>,
+    #[serde(default)] pub contexts:BTreeMap<AgentId,UtilityContext>,
     pub fact_revision: BTreeMap<AgentId,u64>,
     pub next_decision: BTreeMap<AgentId,SimulationTick>,
     pub offline_finish: BTreeMap<AgentId,SimulationTick>,
@@ -200,9 +201,20 @@ impl CognitionRuntime {
         self.terrains.reap(now,|id|registry.get(id).is_some_and(|r|r.life.is_alive()));
         // Bounded logical work: advance needs analytically since the last
         // evaluated tick, so distant NPCs do not depend on frame rate.
-        let mut due:Vec<_>=self.next_decision.iter().filter(|(_,t)|**t<=now).map(|(id,t)|(*t,*id)).collect();
-        due.sort();
-        for (_,id) in due.into_iter().take(max_work) {
+        // Keep only the earliest max_work deadlines. A 100k-agent world
+        // must not allocate/sort the entire ready set on every tick.
+        let mut heap=std::collections::BinaryHeap::<(SimulationTick,AgentId)>::new();
+        for (&id,&due) in &self.next_decision {
+            if due>now{continue}
+            let rank=(due,id);
+            if heap.len()<max_work{heap.push(rank);}
+            else if heap.peek().is_some_and(|worst|rank<*worst) {
+                heap.pop();heap.push(rank);
+            }
+        }
+        let mut due=heap.into_vec();
+        due.sort_unstable();
+        for (_,id) in due {
             self.next_decision.remove(&id);
             if locked(id){
                 self.next_decision.insert(id,SimulationTick::new(now.get().saturating_add(1)));
@@ -325,7 +337,7 @@ impl CognitionRuntime {
         CognitionCheckpoint{terrain:Some(self.terrains.checkpoint()),needs:self.needs.checkpoint(),
             utility:self.selector.checkpoint(),knowledge:self.knowledge.checkpoint(),
             behavior:self.behavior.checkpoint(),programs:self.programs.clone(),facts:self.facts.clone(),
-            fact_revision:self.fact_revision.clone(),next_decision:self.next_decision.clone(),
+            contexts:self.contexts.clone(),fact_revision:self.fact_revision.clone(),next_decision:self.next_decision.clone(),
             offline_finish:self.offline_finish.clone(),retry_after:self.retry_after.clone(),
             failure_count:self.failure_count.clone(),requested:self.requested.clone(),
             blocked_actions:self.blocked_actions.clone()}
@@ -344,10 +356,14 @@ impl CognitionRuntime {
             |id|registry.get(id).is_some_and(|r|r.life.is_alive())).ok_or(CognitionError::InvalidPolicy)?;
         system.behavior=BehaviorBridge::restore(saved.behavior,now).ok_or(CognitionError::InvalidPolicy)?;
         let valid=|id:&AgentId|registry.get(*id).is_some_and(|r|r.life.is_alive());
-        if saved.facts.keys().chain(saved.fact_revision.keys()).chain(saved.next_decision.keys())
+        if saved.facts.keys().chain(saved.contexts.keys()).chain(saved.fact_revision.keys()).chain(saved.next_decision.keys())
             .chain(saved.offline_finish.keys()).chain(saved.requested.keys())
             .any(|id|!valid(id)){return Err(CognitionError::MissingAgent)}
-        system.facts=saved.facts;system.fact_revision=saved.fact_revision;
+        if saved.contexts.values().any(|context|!context.valid()) {
+            return Err(CognitionError::InvalidPolicy)
+        }
+        system.facts=saved.facts;system.contexts=saved.contexts;
+        system.fact_revision=saved.fact_revision;
         system.next_decision=saved.next_decision;system.offline_finish=saved.offline_finish;
         system.retry_after=saved.retry_after;system.failure_count=saved.failure_count;
         system.requested=saved.requested;system.blocked_actions=saved.blocked_actions;
