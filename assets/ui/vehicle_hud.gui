@@ -316,7 +316,7 @@ elements:
     transform:
       anchor_min: [0.5, 0]
       anchor_max: [0.5, 0]
-      offsets: [-154, 52, 154, 582]
+      offsets: [-154, 52, 154, 615]
     components:
       - panel: {color: [0.035, 0.045, 0.05, 0.94], corner_radius: 5}
   - name: map_title
@@ -329,6 +329,78 @@ elements:
     transform: {offsets: [22, 38, 286, 302]}
     components:
       - panel: {color: [0.10, 0.15, 0.12, 1], corner_radius: 3}
+  - name: map_road_0
+    parent: map_area
+    visible: false
+    transform: {offsets: [0, 0, 0, 0]}
+    components:
+      - panel: {color: [0.34, 0.37, 0.34, 1]}
+  - name: map_road_1
+    parent: map_area
+    visible: false
+    transform: {offsets: [0, 0, 0, 0]}
+    components:
+      - panel: {color: [0.34, 0.37, 0.34, 1]}
+  - name: map_road_2
+    parent: map_area
+    visible: false
+    transform: {offsets: [0, 0, 0, 0]}
+    components:
+      - panel: {color: [0.34, 0.37, 0.34, 1]}
+  - name: map_road_3
+    parent: map_area
+    visible: false
+    transform: {offsets: [0, 0, 0, 0]}
+    components:
+      - panel: {color: [0.34, 0.37, 0.34, 1]}
+  - name: map_road_4
+    parent: map_area
+    visible: false
+    transform: {offsets: [0, 0, 0, 0]}
+    components:
+      - panel: {color: [0.34, 0.37, 0.34, 1]}
+  - name: map_road_5
+    parent: map_area
+    visible: false
+    transform: {offsets: [0, 0, 0, 0]}
+    components:
+      - panel: {color: [0.34, 0.37, 0.34, 1]}
+  - name: map_road_6
+    parent: map_area
+    visible: false
+    transform: {offsets: [0, 0, 0, 0]}
+    components:
+      - panel: {color: [0.34, 0.37, 0.34, 1]}
+  - name: map_road_7
+    parent: map_area
+    visible: false
+    transform: {offsets: [0, 0, 0, 0]}
+    components:
+      - panel: {color: [0.34, 0.37, 0.34, 1]}
+  - name: map_road_8
+    parent: map_area
+    visible: false
+    transform: {offsets: [0, 0, 0, 0]}
+    components:
+      - panel: {color: [0.34, 0.37, 0.34, 1]}
+  - name: map_road_9
+    parent: map_area
+    visible: false
+    transform: {offsets: [0, 0, 0, 0]}
+    components:
+      - panel: {color: [0.34, 0.37, 0.34, 1]}
+  - name: map_road_10
+    parent: map_area
+    visible: false
+    transform: {offsets: [0, 0, 0, 0]}
+    components:
+      - panel: {color: [0.34, 0.37, 0.34, 1]}
+  - name: map_road_11
+    parent: map_area
+    visible: false
+    transform: {offsets: [0, 0, 0, 0]}
+    components:
+      - panel: {color: [0.34, 0.37, 0.34, 1]}
   - name: map_grid_x_1
     parent: map_area
     transform: {offsets: [66, 0, 67, 264]}
@@ -549,3 +621,8 @@ elements:
     transform: {offsets: [228, 477, 296, 506]}
     components:
       - button: {text: "Опустить", size: 11, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
+  - name: offroad_trailer_brake
+    parent: offroad_map
+    transform: {offsets: [12, 513, 296, 542]}
+    components:
+      - button: {text: "Тормоз прицепа", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}

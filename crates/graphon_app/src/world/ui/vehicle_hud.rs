@@ -60,6 +60,7 @@ const ACTIONS: &[Action] = &[
     Action { path: "offroad_grab", label: "Захват груза", command: None },
     Action { path: "offroad_up", label: "Поднять груз", command: None },
     Action { path: "offroad_down", label: "Опустить груз", command: None },
+    Action { path: "offroad_trailer_brake", label: "Тормоз прицепа", command: None },
     Action { path: "resume_camera", label: "Вернуться к управлению", command: None },
 ];
 
@@ -269,10 +270,13 @@ pub(super) struct VehicleHudState {
     advanced_hint: String,
     advanced_selected: Option<usize>,
     compass_label: String,
-    map_markers: Vec<super::vehicle_offroad::MapMarker>,
+    map_data: super::vehicle_offroad::MapData,
+    hitch_text: String,
+    cargo_text: String,
+    trailer_brake_text: String,
     map_selection: String,
     equipment_label: String,
-    offroad_available: [bool; 6],
+    offroad_available: [bool; 7],
     fuel_label: String,
     fuel_fraction: f32,
     damage_label: String,
@@ -401,6 +405,9 @@ impl VehicleHudState {
         state.compass_label = super::vehicle_offroad::compass(world, vehicle.id);
         state.map_selection = offroad.selection_label(world, vehicle.id);
         state.equipment_label = offroad.equipment_label(world, vehicle.id);
+        state.hitch_text = if offroad.hitch_attached(vehicle.id) { "Отцепить" } else { "Сцепить" }.into();
+        state.cargo_text = if offroad.cargo_attached(vehicle.id) { "Отпустить" } else { "Захват" }.into();
+        state.trailer_brake_text = if offroad.trailer_braked(vehicle.id) { "Тормоз: ВКЛ" } else { "Тормоз: ВЫКЛ" }.into();
         let winch = &world.vehicle_advanced.winch;
         state.winch_available = super::vehicle_winch::has_mount(world, vehicle.id);
         state.winch_attached = winch.chassis() == Some(vehicle.id) && winch.attached();
@@ -412,7 +419,7 @@ impl VehicleHudState {
                 let index = world.vehicle_advanced.selected.min(ACTIONS.len() - 1);
                 let action = ACTIONS[index];
                 state.advanced_visible = true;
-                state.map_markers = super::vehicle_offroad::markers(world, vehicle.id, offroad.selected(world, vehicle.id));
+                state.map_data = super::vehicle_offroad::map_data(world, vehicle.id, offroad.selected(world, vehicle.id));
                 state.offroad_available = std::array::from_fn(|i| offroad.unavailable(world, vehicle.id, ACTIONS[20+i].path).is_none());
                 state.advanced_selected = Some(index);
                 state.advanced_selection = action.label.to_owned();
@@ -434,13 +441,39 @@ impl VehicleHudState {
         state
     }
 
+    pub(super) fn remember_map(&self, world: &mut World) {
+        world.vehicle_advanced.offroad.remember_markers(&self.map_data);
+    }
+
     pub(super) fn publish_map(&self, ui: &mut graphon_ui::UiRuntime, owner: u64) {
         use graphon_ui::UiValue;
+        let title = format!("КАРТА • С ↑ • {:.0} м", self.map_data.span_m);
+        let title_path = format!("#{owner}/map_title.text.value");
+        let value = UiValue::Str(title);
+        if ui.get_property(&title_path).ok().as_ref() != Some(&value) {
+            let _ = ui.set_property(&title_path, value);
+        }
+        for index in 0..super::vehicle_offroad::ROAD_SLOTS {
+            let path = format!("#{owner}/map_road_{index}");
+            let road = self.map_data.roads.get(index);
+            let mut set = |field: &str, value: UiValue| {
+                let property = format!("{path}.{field}");
+                if ui.get_property(&property).ok().as_ref() != Some(&value) {
+                    let _ = ui.set_property(&property, value);
+                }
+            };
+            set("visible", UiValue::Bool(road.is_some()));
+            if let Some(road) = road {
+                for (i, offset) in road.iter().enumerate() {
+                    set(&format!("transform.offsets.{i}"), UiValue::F32(*offset));
+                }
+            }
+        }
         // Fixed marker slots avoid rebuilding the document and keep navigation
         // hit regions in the same coordinate system as the visible markers.
         for index in 0..super::vehicle_offroad::MAP_SLOTS {
             let path = format!("#{owner}/map_marker_{index}");
-            let marker = self.map_markers.get(index);
+            let marker = self.map_data.markers.get(index);
             let mut set = |field: &str, value: UiValue| {
                 let property = format!("{path}.{field}");
                 if ui.get_property(&property).ok().as_ref() != Some(&value) {
@@ -523,6 +556,10 @@ impl VehicleHudState {
             ("offroad_grab_color", button_color(23, self.offroad_available[3], false)),
             ("offroad_up_color", button_color(24, self.offroad_available[4], false)),
             ("offroad_down_color", button_color(25, self.offroad_available[5], false)),
+            ("offroad_trailer_brake_color", button_color(26, self.offroad_available[6], false)),
+            ("hitch_text", Text(self.hitch_text.clone())),
+            ("cargo_text", Text(self.cargo_text.clone())),
+            ("trailer_brake_text", Text(self.trailer_brake_text.clone())),
             ("fuel_label", Text(self.fuel_label.clone())),
             ("fuel_fraction", Float(self.fuel_fraction)),
             ("damage_label", Text(self.damage_label.clone())),
@@ -581,9 +618,9 @@ pub(super) fn handle_event(world: &mut World, event: &graphon_ui::UiEvent) -> bo
     if let Some(index) = path.strip_prefix("map_marker_").and_then(|value| value.parse::<usize>().ok()) {
         reconcile(world);
         if event.kind == Click {
-            if let Some(chassis) = world.vehicle_advanced.chassis {
+            if world.vehicle_advanced.chassis.is_some() {
                 let mut offroad = std::mem::take(&mut world.vehicle_advanced.offroad);
-                offroad.select_marker(world, chassis, index);
+                offroad.select_marker(world, index);
                 world.vehicle_advanced.offroad = offroad;
             }
         }

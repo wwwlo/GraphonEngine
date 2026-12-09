@@ -1,0 +1,59 @@
+# Passive four-wheel trailer; same wheel/contact solver as the vehicles.
+version: 1
+mass_kg: 30.0
+wheelbase: 2.0
+front_track: 1.98
+rear_track: 1.98
+parameters:
+  wheel_lf.local_position: [-0.99, 0.10, -1.0]
+  wheel_lf.radius: 0.30
+  wheel_lf.suspension_rest_length: 0.65
+  wheel_lf.max_compression: 0.30
+  wheel_lf.max_droop: 0.30
+  wheel_lf.spring_rate: 600.0
+  wheel_lf.damper_rate: 95.0
+  wheel_lf.steer: false
+  wheel_lf.driven: false
+  wheel_lf.brake: true
+  wheel_rf.local_position: [0.99, 0.10, -1.0]
+  wheel_rf.radius: 0.30
+  wheel_rf.suspension_rest_length: 0.65
+  wheel_rf.max_compression: 0.30
+  wheel_rf.max_droop: 0.30
+  wheel_rf.spring_rate: 600.0
+  wheel_rf.damper_rate: 95.0
+  wheel_rf.steer: false
+  wheel_rf.driven: false
+  wheel_rf.brake: true
+  wheel_lr.local_position: [-0.99, 0.10, 1.0]
+  wheel_lr.radius: 0.30
+  wheel_lr.suspension_rest_length: 0.65
+  wheel_lr.max_compression: 0.30
+  wheel_lr.max_droop: 0.30
+  wheel_lr.spring_rate: 600.0
+  wheel_lr.damper_rate: 95.0
+  wheel_lr.steer: false
+  wheel_lr.driven: false
+  wheel_lr.brake: true
+  wheel_rr.local_position: [0.99, 0.10, 1.0]
+  wheel_rr.radius: 0.30
+  wheel_rr.suspension_rest_length: 0.65
+  wheel_rr.max_compression: 0.30
+  wheel_rr.max_droop: 0.30
+  wheel_rr.spring_rate: 600.0
+  wheel_rr.damper_rate: 95.0
+  wheel_rr.steer: false
+  wheel_rr.driven: false
+  wheel_rr.brake: true
+  engine.peak_torque_nm: 0.0
+  engine.engine_braking_nm: 0.0
+  brakes.handbrake_force: 300.0
+  brakes.handbrake_axle: 1.0
+  tire.friction: 0.9
+  tire.rolling_resistance: 0.02
+  assist.abs_enabled: false
+  assist.tcs_enabled: false
+  assist.esc_enabled: false
+  suspension.front_anti_roll_rate: 80.0
+  suspension.rear_anti_roll_rate: 80.0
+  aero.downforce_coefficient: 0.0

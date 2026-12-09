@@ -1176,6 +1176,9 @@ pub trait BgHost {
         [1.0; crate::vehicle::WHEEL_COUNT]
     }
 
+    /// Passive towed vehicles may have a host-owned parking brake.
+    fn vehicle_auxiliary_handbrake(&self, _chassis: u64) -> bool { false }
+
     /// Sleeping unoccupied vehicles still lose fuel through a damaged tank.
     fn vehicle_resource_idle_tick(&mut self, _chassis: u64, _dt: f32) {}
 

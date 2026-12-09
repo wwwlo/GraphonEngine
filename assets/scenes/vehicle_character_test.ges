@@ -40,7 +40,7 @@ nodes:
 - id: 2
   name: 'Западная прямая — старт автомобиля (асфальт)'
   kind: mesh
-  tags: [vehicle.map.landmark]
+  tags: [vehicle.map.landmark, vehicle.map.road]
   transform:
     pos: [-10.000, 0.060, 0.000]
     scale: [8.000, 0.140, 60.000]
@@ -63,7 +63,7 @@ nodes:
 - id: 3
   name: 'Северный поворот'
   kind: mesh
-  tags: [vehicle.map.landmark]
+  tags: [vehicle.map.landmark, vehicle.map.road]
   transform:
     pos: [0.000, 0.060, -27.000]
     scale: [28.000, 0.140, 8.000]
@@ -86,7 +86,7 @@ nodes:
 - id: 4
   name: 'Восточная прямая — возврат (лёд)'
   kind: mesh
-  tags: [vehicle.map.landmark]
+  tags: [vehicle.map.landmark, vehicle.map.road]
   transform:
     pos: [10.000, 0.060, 0.000]
     scale: [8.000, 0.140, 60.000]
@@ -109,7 +109,7 @@ nodes:
 - id: 5
   name: 'Южный поворот — финиш'
   kind: mesh
-  tags: [vehicle.map.landmark]
+  tags: [vehicle.map.landmark, vehicle.map.road]
   transform:
     pos: [0.000, 0.060, 27.000]
     scale: [28.000, 0.140, 8.000]
@@ -2573,7 +2573,7 @@ nodes:
   kind: mesh
   tags: [vehicle.trailer]
   transform:
-    pos: [-16, 0.7, 48.5]
+    pos: [-16, 0.95, 48.5]
     scale: [1.8, 0.4, 2.8]
   mesh:
     source:
@@ -2585,9 +2585,14 @@ nodes:
   physics:
     body: dynamic
     collider: box
-    size: [0.9, 0.55, 1.4]
+    size: [0.9, 0.22, 1.4]
     mass: 30
     friction: 0.25
+  behavior_graph:
+  - uid: 8100465171032472
+    path: behaviors/vehicle_controller.geb
+  script_params:
+    vehicle_config: vehicle_configs/vehicle_trailer.gevc
   children:
   - id: 93011
     name: 'Дышло'
@@ -2603,6 +2608,62 @@ nodes:
         albedo: [0.65, 0.65, 0.65]
         roughness: 0.65
         metalness: 0.15
+  - id: 93020
+    name: 'Колесо прицепа LF'
+    kind: mesh
+    tags: [vehicle.wheel.lf]
+    transform:
+      pos: [-0.55, -1.5, -0.36]
+      scale: [0.07, 0.75, 0.11]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.9
+        metalness: 0
+  - id: 93021
+    name: 'Колесо прицепа RF'
+    kind: mesh
+    tags: [vehicle.wheel.rf]
+    transform:
+      pos: [0.55, -1.5, -0.36]
+      scale: [0.07, 0.75, 0.11]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.9
+        metalness: 0
+  - id: 93022
+    name: 'Колесо прицепа LR'
+    kind: mesh
+    tags: [vehicle.wheel.lr]
+    transform:
+      pos: [-0.55, -1.5, 0.36]
+      scale: [0.07, 0.75, 0.11]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.9
+        metalness: 0
+  - id: 93023
+    name: 'Колесо прицепа RR'
+    kind: mesh
+    tags: [vehicle.wheel.rr]
+    transform:
+      pos: [0.55, -1.5, 0.36]
+      scale: [0.07, 0.75, 0.11]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.9
+        metalness: 0
 - id: 93012
   name: 'Ящик для подъёмника'
   kind: mesh
@@ -2689,3 +2750,7 @@ nodes:
     - {var: offroad_down_color, path: offroad_down.button.normal}
     - {var: visible, path: compass_panel.visible}
     - {var: advanced_visible, path: offroad_map.visible}
+    - {var: offroad_trailer_brake_color, path: offroad_trailer_brake.button.normal}
+    - {var: hitch_text, path: offroad_hitch.button.text}
+    - {var: cargo_text, path: offroad_grab.button.text}
+    - {var: trailer_brake_text, path: offroad_trailer_brake.button.text}

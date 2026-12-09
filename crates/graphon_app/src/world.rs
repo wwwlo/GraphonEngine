@@ -2471,6 +2471,10 @@ impl crate::behavior_graph::BgHost for World {
         self.vehicle_resources.get(&chassis).map_or([1.0; 4], |resources| resources.grip_scales())
     }
 
+    fn vehicle_auxiliary_handbrake(&self, chassis: u64) -> bool {
+        self.offroad_trailer_brake(chassis)
+    }
+
     fn vehicle_resource_idle_tick(&mut self, chassis: u64, dt: f32) {
         if let Some(resources) = self.vehicle_resources.get_mut(&chassis) {
             resources.tick(0.0, 0.0, dt, false);

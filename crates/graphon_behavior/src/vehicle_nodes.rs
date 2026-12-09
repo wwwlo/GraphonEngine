@@ -1598,7 +1598,7 @@ impl BgNodeDef for VehicleControllerStep {
         }
         let mut controller = runtime.driver_controls.effective(authored_controller);
         cx.host.vehicle_resource_limits(target, &mut controller);
-        let parking_brake = runtime.driver_controls.parking_brake;
+        let parking_brake = runtime.driver_controls.parking_brake || cx.host.vehicle_auxiliary_handbrake(target);
         let allow_idle = !controls_enabled && node.param_bool("idle.sleep", false);
         let runtime = cx.rt.local_entry(cx.node, VehicleNodeRuntime::default);
         if !allow_idle || runtime.dynamics.entity != target {

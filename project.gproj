@@ -27,6 +27,7 @@ tags:
 - vehicle.cargo
 - vehicle.cargo.lift
 - vehicle.map.landmark
+- vehicle.map.road
 - player.camera
 - player.combat
 - viewmodel

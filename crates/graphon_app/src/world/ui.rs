@@ -413,6 +413,7 @@ impl World {
         }
         // Publish the possession-selected vehicle before applying one-way bindings.
         let hud = (!hud_owners.is_empty()).then(|| vehicle_hud::VehicleHudState::from_world(self));
+        if let Some(hud) = &hud { hud.remember_map(self); }
         if let Some(ui) = self.ui.borrow_mut().as_mut() {
             if let Some(hud) = hud {
                 for owner in hud_owners {
@@ -442,6 +443,13 @@ impl World {
 
     pub(crate) fn vehicle_hud_owns_navigation(&self) -> bool {
         vehicle_hud::owns_navigation(self)
+    }
+
+    pub(super) fn offroad_trailer_brake(&self, chassis: u64) -> bool {
+        self.vehicle_object_index(chassis).is_some_and(|index| {
+            self.instances[index].tags.iter().any(|tag| tag == "vehicle.trailer")
+                && self.vehicle_advanced.offroad.trailer_brake(chassis)
+        })
     }
 
     pub(super) fn step_vehicle_winch(&mut self, dt: f32) {

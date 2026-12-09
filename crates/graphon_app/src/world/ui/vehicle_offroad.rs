@@ -3,7 +3,7 @@
 use super::World;
 use glam::{Mat4, Vec3};
 use graphon_physics::BodyKind;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const VEHICLE: &str = "vehicle";
 const HITCH: &str = "vehicle.hitch";
@@ -16,6 +16,7 @@ const COUPLE_RANGE: f32 = 1.25;
 const CARGO_RANGE: f32 = 2.5;
 const MAX_LIFT: f32 = 1.5;
 pub(super) const MAP_SLOTS: usize = 24;
+pub(super) const ROAD_SLOTS: usize = 12;
 const MAP_SIZE: f32 = 264.0;
 
 #[derive(Clone, Copy, Debug)]
@@ -30,6 +31,8 @@ struct Link {
 pub(super) struct OffroadState {
     selected: Option<u64>,
     hitches: BTreeMap<u64, Link>,
+    trailer_brakes: BTreeSet<u64>,
+    map_slots: Vec<u64>,
     cargo: BTreeMap<u64, Link>,
     message: &'static str,
 }
@@ -41,6 +44,13 @@ pub(super) struct MapMarker {
     pub label: String,
     pub color: [f32; 4],
     pub vehicle: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct MapData {
+    pub markers: Vec<MapMarker>,
+    pub roads: Vec<[f32; 4]>,
+    pub span_m: f32,
 }
 
 fn tagged(object: &super::super::WorldObject, tag: &str) -> bool {
@@ -164,7 +174,7 @@ pub(super) fn map_position(point: Vec3, center: Vec3, span: f32) -> [f32; 2] {
     ]
 }
 
-pub(super) fn markers(world: &World, current: u64, selected: Option<u64>) -> Vec<MapMarker> {
+pub(super) fn map_data(world: &World, current: u64, selected: Option<u64>) -> MapData {
     let mut points: Vec<_> = world.instances.iter().filter_map(|object| {
         let kind = marker_kind(object)?;
         let point = pose(world, object.id)?.transform_point3(Vec3::ZERO);
@@ -177,18 +187,43 @@ pub(super) fn markers(world: &World, current: u64, selected: Option<u64>) -> Vec
         else if *vehicle { 2 } else if *symbol == "·" { 4 } else { 3 }, *id
     ));
     points.truncate(MAP_SLOTS);
-    let Some((_, first, _)) = points.first().copied() else { return Vec::new(); };
+    // Only the capped set is prioritized. Stable slot order and the actual
+    // published ID table prevent a marker click targeting a different car.
+    points.sort_by_key(|(id, _, _)| *id);
+    let Some((_, first, _)) = points.first().copied() else { return MapData::default(); };
+    let mut roads: Vec<_> = world.instances.iter().filter(|o| tagged(o, "vehicle.map.road"))
+        .filter_map(|o| {
+            let transform = pose(world, o.id)?;
+            let corners = [
+                Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 0.0, -0.5),
+                Vec3::new(-0.5, 0.0, 0.5), Vec3::new(0.5, 0.0, 0.5),
+            ].map(|p| transform.transform_point3(p));
+            if !corners.iter().all(|p| p.is_finite()) { return None; }
+            let (min, max) = corners.into_iter().fold((corners[0], corners[0]),
+                |(min, max), p| (min.min(p), max.max(p)));
+            Some((o.id, min, max))
+        }).collect();
+    roads.sort_by_key(|(id, _, _)| *id);
+    roads.truncate(ROAD_SLOTS);
     let (min, max) = points.iter().fold((first, first), |(min, max), (_, p, _)| (min.min(*p), max.max(*p)));
+    let (min, max) = roads.iter().fold((min, max), |(min, max), (_, a, b)| (min.min(*a), max.max(*b)));
     let center = (min + max) * 0.5;
     let extent = max - min;
     let span = (extent.x.max(extent.z) * 1.15).max(80.0);
-    points.into_iter().map(|(id, point, (symbol, mut color, vehicle))| {
+    if !span.is_finite() || !center.is_finite() { return MapData::default(); }
+    let roads = roads.into_iter().map(|(_, a, b)| {
+        let [x0, y0] = map_position(a, center, span);
+        let [x1, y1] = map_position(b, center, span);
+        [x0, y0, x1, y1]
+    }).collect();
+    let markers = points.into_iter().map(|(id, point, (symbol, mut color, vehicle))| {
         let [x, y] = map_position(point, center, span);
         if id == current { color = [0.23, 0.70, 0.34, 1.0]; }
         else if Some(id) == selected { color = [0.92, 0.64, 0.24, 1.0]; }
         MapMarker { id, offsets: [x-8.0, y-8.0, x+8.0, y+8.0],
             label: symbol.into(), color, vehicle }
-    }).collect()
+    }).collect();
+    MapData { markers, roads, span_m: span }
 }
 
 fn force_for_error(error: Vec3, relative_velocity: Vec3, mass: f32, stiffness: f32, limit: f32) -> Vec3 {
@@ -204,13 +239,34 @@ impl OffroadState {
         self.selected.filter(|id| ids.contains(id)).or_else(|| ids.iter().copied().find(|id| *id != current))
     }
 
-    pub(super) fn select_marker(&mut self, world: &World, current: u64, index: usize) {
-        if let Some(marker) = markers(world, current, self.selected(world, current)).get(index) {
-            if marker.vehicle && vehicle_ids(world).contains(&marker.id) {
-                self.selected = Some(marker.id);
+    pub(super) fn remember_markers(&mut self, map: &MapData) {
+        self.map_slots.clear();
+        self.map_slots.extend(map.markers.iter().map(|marker| marker.id));
+    }
+
+    pub(super) fn select_marker(&mut self, world: &World, index: usize) {
+        if let Some(&id) = self.map_slots.get(index) {
+            if vehicle_ids(world).contains(&id) {
+                self.selected = Some(id);
                 self.message = "";
             }
         }
+    }
+
+    pub(super) fn trailer_brake(&self, trailer: u64) -> bool {
+        !self.hitches.values().any(|link| link.target == trailer) || self.trailer_brakes.contains(&trailer)
+    }
+
+    pub(super) fn hitch_attached(&self, chassis: u64) -> bool {
+        self.hitches.contains_key(&chassis)
+    }
+
+    pub(super) fn cargo_attached(&self, chassis: u64) -> bool {
+        self.cargo.contains_key(&chassis)
+    }
+
+    pub(super) fn trailer_braked(&self, chassis: u64) -> bool {
+        self.hitches.get(&chassis).is_some_and(|link| self.trailer_brake(link.target))
     }
 
     pub(super) fn selection_label(&self, world: &World, current: u64) -> String {
@@ -218,7 +274,9 @@ impl OffroadState {
     }
 
     pub(super) fn equipment_label(&self, world: &World, current: u64) -> String {
-        let trailer = self.hitches.get(&current).map_or("—", |link| name(world, link.target));
+        let trailer = self.hitches.get(&current).map_or("—".into(), |link| {
+            format!("{} / {}", name(world, link.target), if self.trailer_brake(link.target) { "ТОРМОЗ" } else { "СВОБОДЕН" })
+        });
         let cargo = self.cargo.get(&current).map_or("—".into(), |link| format!("{} / {:.1} м", name(world, link.target), link.lift));
         format!("Прицеп: {trailer}\nГруз: {cargo}\n{}", self.message)
     }
@@ -232,9 +290,15 @@ impl OffroadState {
             else { (HITCH, TRAILER, COUPLE_RANGE) };
         let source = socket(world, current, source_tag)?;
         let a = socket_position(world, current, source, source_tag)?;
+        let physics = world.play_physics.as_ref()?;
+        let source_mass = physics.body_mass(current)?;
         world.instances.iter().filter(|o| tagged(o, target_tag) && o.id != current
             && self.target_available(o.id) && dynamic(world, o.id) && stopped(world, o.id))
             .filter_map(|o| {
+                // Refuse loads whose mass would exceed the crane/chassis limit.
+                if cargo && physics.body_mass(o.id)? > source_mass * 0.6 {
+                    return None;
+                }
                 let target_point = if cargo { None } else { Some(socket(world, o.id, DRAWBAR)?) };
                 let b = if let Some(point) = target_point { socket_position(world, o.id, point, DRAWBAR)? }
                     else { pose(world, o.id)?.transform_point3(Vec3::ZERO) };
@@ -261,6 +325,11 @@ impl OffroadState {
                 else if self.candidate(world, current, false).is_none() { Some("Подъедьте к дышлу (1,25 м)") }
                 else { None }
             }
+            "offroad_trailer_brake" => {
+                if !self.hitches.contains_key(&current) { Some("Подключите прицеп") }
+                else if !stopped(world, current) { Some("Остановите автомобиль") }
+                else { None }
+            }
             "offroad_grab" if self.cargo.contains_key(&current) =>
                 (!stopped(world, current)).then_some("Остановите автомобиль"),
             "offroad_grab" => {
@@ -284,8 +353,12 @@ impl OffroadState {
         self.unavailable(world, current, action).unwrap_or(match action {
             "offroad_next" => "Выбрать следующую машину на карте",
             "offroad_switch" => "Переключить управление и камеру",
-            "offroad_hitch" => "Сцепить ближайший прицеп / расцепить",
-            "offroad_grab" => "Захватить ближайший груз / освободить",
+            "offroad_hitch" if self.hitch_attached(current) => "Отсоединить прицеп и включить его тормоз",
+            "offroad_hitch" => "Сцепить ближайший прицеп",
+            "offroad_trailer_brake" if self.trailer_braked(current) => "Отпустить стояночный тормоз прицепа",
+            "offroad_trailer_brake" => "Включить стояночный тормоз прицепа",
+            "offroad_grab" if self.cargo_attached(current) => "Освободить груз",
+            "offroad_grab" => "Захватить ближайший груз",
             "offroad_up" => "Поднять груз на 0,25 м",
             "offroad_down" => "Опустить груз на 0,25 м",
             _ => "",
@@ -316,8 +389,23 @@ impl OffroadState {
                 }
             }
             "offroad_hitch" => {
-                if self.hitches.remove(&current).is_none() {
-                    if let Some(link) = self.candidate(world, current, false) { self.hitches.insert(current, link); }
+                let target = if let Some(link) = self.hitches.remove(&current) {
+                    self.trailer_brakes.remove(&link.target);
+                    Some(link.target)
+                } else if let Some(link) = self.candidate(world, current, false) {
+                    self.trailer_brakes.remove(&link.target);
+                    self.hitches.insert(current, link);
+                    Some(link.target)
+                } else { None };
+                if let (Some(target), Some(physics)) = (target, world.play_physics.as_mut()) {
+                    physics.wake_body(target);
+                }
+            }
+            "offroad_trailer_brake" => {
+                if let Some(link) = self.hitches.get(&current) {
+                    let target = link.target;
+                    if !self.trailer_brakes.remove(&target) { self.trailer_brakes.insert(target); }
+                    if let Some(physics) = world.play_physics.as_mut() { physics.wake_body(target); }
                 }
             }
             "offroad_grab" => {
@@ -340,11 +428,13 @@ impl OffroadState {
         if !dt.is_finite() || dt <= 0.0 { return; }
         self.hitches.retain(|&chassis, link| step_link(world, chassis, link, false));
         self.cargo.retain(|&chassis, link| step_link(world, chassis, link, true));
+        self.trailer_brakes.retain(|id| self.hitches.values().any(|link| link.target == *id));
     }
 }
 
 fn step_link(world: &mut World, chassis: u64, link: &Link, cargo: bool) -> bool {
-    if !dynamic(world, chassis) || !dynamic(world, link.target) { return false; }
+    if !dynamic(world, chassis) || !dynamic(world, link.target)
+        || !world.has_tag(link.target, if cargo { CARGO } else { TRAILER }, false) { return false; }
     let tag = if cargo { CRANE } else { HITCH };
     let Some(a) = socket_position(world, chassis, link.source, tag) else { return false; };
     let Some(target_pose) = pose(world, link.target) else { return false; };
