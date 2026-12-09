@@ -288,6 +288,27 @@ fn gpu_rod_recovers_stretch_and_keeps_material_frames() {
         assert!((length - 1.0).abs() < 1.0e-3);
     }
 
+    let ribbons = solver.build_rod_ribbons([0.0, 2.0, 5.0], 0.01).unwrap();
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    assert_eq!(
+        ribbons.vertices,
+        prepared.mesh.rod_ribbon_nodes.len() as u32 * 2
+    );
+    let ribbon_positions = read_storage_f32(
+        &device,
+        &queue,
+        ribbons.positions,
+        ribbons.vertices as usize * 4,
+    );
+    let ribbon_normals = read_storage_f32(
+        &device,
+        &queue,
+        ribbons.normals,
+        ribbons.vertices as usize * 4,
+    );
+    assert!(ribbon_positions.iter().all(|value| value.is_finite()));
+    assert!(ribbon_normals.iter().all(|value| value.is_finite()));
+
     drop(solver);
     buffers.retire(&mut gpu.pool);
 }
