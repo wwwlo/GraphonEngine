@@ -369,12 +369,17 @@ impl<'a> GpuSolverScheduler<'a> {
         }
         // Events accumulate across all fixed ticks/substeps produced by this
         // render-frame call and are consumed explicitly by collect_damage_readback.
-        self.buffers.clear_damage_events(self.queue);
+        // A zero-tick frame must not erase unread damage from a previous tick.
         let counts = self.buffers.topology_counts();
         let capacity = self.buffers.config;
         let limit = self.device.limits().max_compute_workgroups_per_dimension;
         let mut snapshot = true;
+        let mut damage_events_cleared = false;
         let report = clock.advance(config, elapsed, |tick| {
+            if !damage_events_cleared {
+                self.buffers.clear_damage_events(self.queue);
+                damage_events_cleared = true;
+            }
             let (mut options, capsules) = inputs(tick);
             if capsules.count > MAX_CAPSULES as u32 {
                 return Err("capsule count exceeds capacity".into());
