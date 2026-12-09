@@ -41,11 +41,11 @@ fn validate_body(body: &RigidBody) -> bool {
         return false;
     }
     let kind = body.half_kind[3];
+    if kind == 0.0 { return true; } // inactive preallocated body slot
     let q = body.quat;
     let norm = q.iter().map(|&v| v * v).sum::<f32>();
     if norm < 0.9 || norm > 1.1 { return false; }
     match kind {
-        0.0 => true, // disabled GPU slot
         1.0 => body.vel_rad[3] > 0.0,
         2.0 => body.half_kind[..3].iter().all(|&x| x > 0.0),
         _ => false,
@@ -81,12 +81,13 @@ impl RigidGpu {
             || params.num_bodies > u32::MAX / 8 || !params.dt.is_finite() || params.dt <= 0.0
             || !bodies.iter().all(validate_body)
             || !bytemuck::cast_slice::<RigidParams, f32>(std::slice::from_ref(&params))[2..].iter().all(|v| v.is_finite())
-            || params.contact_r < 0.0 || params.sdf_k < 0.0 || params.friction < 0.0
+            || params.contact_r < 0.0 || params.sdf_k < 0.0
+            || params.friction < 0.0 || params.friction > 4.0
             || params.impulse_gain < 0.0 || params.impulse_gain > 8.0
             || params.lin_damp < 0.0 || params.ang_damp < 0.0
             || params.dt > 0.2 || params.gravity.abs() > 1000.0
             || params.contact_r > 4.0 || params.sdf_k > 1.0e6
-            || !(0.0..=1.0).contains(&params.restitution) {
+            || params.restitution < 0.0 || params.restitution > 1.0 {
             return Err("invalid rigid coupling inputs".into());
         }
         let limit = device.limits().max_compute_workgroups_per_dimension;
