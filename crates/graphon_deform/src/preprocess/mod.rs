@@ -58,6 +58,28 @@ pub struct PreparedMesh {
     /// Zeroed for the original tinyNeDO path; SoftBodyComponent enables it.
     #[serde(default)]
     pub tet_inversion: [f32; 4],
+    #[serde(default)]
+    pub rod_segs: Vec<[u32; 2]>,
+    #[serde(default)]
+    pub rod_seg_meta: Vec<[f32; 4]>,
+    #[serde(default)]
+    pub rod_bends: Vec<[u32; 4]>,
+    #[serde(default)]
+    pub rod_bend_meta: Vec<[f32; 4]>,
+    #[serde(default)]
+    pub rod_bend_rest: Vec<[f32; 4]>,
+    #[serde(default)]
+    pub rod_twist_links: Vec<[u32; 2]>,
+    #[serde(default)]
+    pub rod_twist_meta: Vec<[f32; 4]>,
+    #[serde(default)]
+    pub rod_rest_director: Vec<[f32; 4]>,
+    #[serde(default)]
+    pub rod_director: Vec<[f32; 4]>,
+    #[serde(default)]
+    pub rod_root_director: Vec<[f32; 4]>,
+    #[serde(default)]
+    pub rod_angular_damping: f32,
     pub fine: Csr,
     pub coarse: ClusterGraph,
     pub super_graph: ClusterGraph,
@@ -112,6 +134,15 @@ fn finish(out:&mut PreparedMesh,adj:Vec<BTreeSet<u32>>,size:usize)->Result<(), &
     out.super_graph=ClusterGraph::build(&out.coarse.adjacency,size)?;
     if out.positions.iter().flatten().chain(out.face_dm_inv.iter().flatten()).chain(out.face_area.iter())
         .chain(out.hinge_weight.iter()).chain(out.tet_dm_inv.iter().flatten().flatten())
-        .chain(out.tet_mat.iter().flatten()).any(|x| !x.is_finite()) { return Err("physical data overflow"); }
+        .chain(out.tet_mat.iter().flatten())
+        .chain(out.rod_seg_meta.iter().flatten())
+        .chain(out.rod_bend_meta.iter().flatten())
+        .chain(out.rod_bend_rest.iter().flatten())
+        .chain(out.rod_twist_meta.iter().flatten())
+        .chain(out.rod_rest_director.iter().flatten())
+        .chain(out.rod_director.iter().flatten())
+        .chain(out.rod_root_director.iter().flatten())
+        .chain(std::iter::once(&out.rod_angular_damping))
+        .any(|x| !x.is_finite()) { return Err("physical data overflow"); }
     Ok(())
 }
