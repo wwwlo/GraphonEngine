@@ -142,6 +142,8 @@ impl RodComponent {
         mesh.rod_rest_director.reserve(total_segments);
         mesh.rod_director.reserve(total_segments);
         mesh.rod_root_director.reserve(total_segments);
+        mesh.rod_ribbon_nodes.reserve(total_vertices);
+        mesh.rod_ribbon_u.reserve(total_vertices);
 
         let mut adjacency = vec![BTreeSet::<u32>::new(); total_vertices];
         let mut root_vertices = Vec::with_capacity(chains.len());
@@ -186,6 +188,19 @@ impl RodComponent {
                 .collect::<Result<Vec<_>, String>>()?;
 
             let directors = build_rest_directors(chain, &tangents)?;
+            let last_node = chain.points.len() - 1;
+            for local_node in 0..chain.points.len() {
+                let current = (vertex_base + local_node) as u32;
+                let previous = (vertex_base + local_node.saturating_sub(1)) as u32;
+                let next = (vertex_base + (local_node + 1).min(last_node)) as u32;
+                let local_segment = local_node.min(tangents.len() - 1);
+                let segment = (segment_base + local_segment) as u32;
+                mesh.rod_ribbon_nodes
+                    .push([previous, current, next, segment]);
+                mesh.rod_ribbon_u
+                    .push(local_node as f32 / last_node as f32);
+            }
+
             for local_seg in 0..tangents.len() {
                 let u = (vertex_base + local_seg) as u32;
                 let v = u + 1;
