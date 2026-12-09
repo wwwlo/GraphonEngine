@@ -803,6 +803,7 @@ impl SceneData {
     pub fn from_world_subset(world: &World, ids: &std::collections::HashSet<u64>) -> Self {
         let mut s = Self::from_world(world);
         s.objects.retain(|o| ids.contains(&o.id));
+        s.deformables.retain(|id, _| ids.contains(id));
         s.groups.retain(|g| ids.contains(&g.id));
         s.lights.retain(|l| ids.contains(&l.id));
         s.cameras.retain(|c| ids.contains(&c.id));
@@ -925,6 +926,7 @@ impl SceneData {
                 height: trim_zero(height),
                 target: trim_zero3([target.x, target.y, target.z]),
             },
+            deformables: world.deformable_scene.clone(),
             objects: (0..world.instances.len())
                 .filter(|&i| !world.is_prefab_linked(EntityId::Object(world.instances[i].id)))
                 .map(|i| author_object(world, i).expect("индекс из диапазона"))
@@ -1247,6 +1249,7 @@ pub(crate) fn content_scene(
         },
         custom_params: Default::default(),
         objects,
+        deformables: BTreeMap::new(),
         lights,
         decals,
         audio,
