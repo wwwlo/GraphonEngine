@@ -33,6 +33,9 @@ pub struct StepOptions {
     pub box_rot: [[f64; 3]; 3],
     pub box_vel: [f64; 3],
     pub pinch_radius: f64,
+    /// Vertex-triangle deformable self-contact.
+    pub enable_vt: bool,
+    /// Edge-edge deformable self-contact.
     pub enable_ee: bool,
     pub num_capsules: u32,
     pub use_pin_targets: bool,
@@ -67,6 +70,7 @@ impl Default for StepOptions {
             box_rot: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
             box_vel: [0.; 3],
             pinch_radius: 0.085,
+            enable_vt: true,
             enable_ee: true,
             num_capsules: 0,
             use_pin_targets: false,

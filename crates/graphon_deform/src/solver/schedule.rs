@@ -137,6 +137,7 @@ pub struct StepPlan {
     counts: TopologyCounts,
     config: DeformableSolverConfig,
     hash_groups: u32,
+    enable_vt: bool,
     enable_ee: bool,
     broadphase_every: u32,
 }
@@ -146,6 +147,20 @@ impl StepPlan {
         counts: TopologyCounts,
         config: DeformableSolverConfig,
         hash_size: u32,
+        enable_ee: bool,
+        broadphase_every: u32,
+        dispatch_limit: u32,
+    ) -> Result<Self, &'static str> {
+        Self::new_with_contacts(
+            counts, config, hash_size, true, enable_ee, broadphase_every, dispatch_limit,
+        )
+    }
+
+    pub fn new_with_contacts(
+        counts: TopologyCounts,
+        config: DeformableSolverConfig,
+        hash_size: u32,
+        enable_vt: bool,
         enable_ee: bool,
         broadphase_every: u32,
         dispatch_limit: u32,
@@ -165,6 +180,7 @@ impl StepPlan {
             counts,
             config,
             hash_groups: hash_size.div_ceil(64),
+            enable_vt: enable_vt && counts.faces > 0,
             enable_ee: enable_ee && counts.edges > 0,
             broadphase_every,
         })
@@ -174,7 +190,7 @@ impl StepPlan {
         use Stage::*;
         use SolverCommand::Direct;
         emit(Direct(HashClear, self.hash_groups));
-        if self.counts.faces > 0 {
+        if self.enable_vt {
             emit(Direct(HashInsert, self.counts.faces.div_ceil(64)));
             emit(Direct(HashQuery, self.counts.vertices.div_ceil(64)));
         }
@@ -191,9 +207,9 @@ impl StepPlan {
         use SolverCommand::{Direct, Indirect};
         let vertices = self.counts.vertices.div_ceil(64);
         emit(Direct(DatInit, vertices));
-        // Even with no faces, the cleared VT counter produces a zero dispatch,
-        // matching the pinned JavaScript sequence.
-        emit(Indirect { stage: DatVtTrunc, offset: VT_ARGS, prediction });
+        if self.enable_vt {
+            emit(Indirect { stage: DatVtTrunc, offset: VT_ARGS, prediction });
+        }
         if self.enable_ee {
             emit(Indirect { stage: DatEeTrunc, offset: EE_ARGS, prediction });
         }
@@ -237,7 +253,7 @@ impl StepPlan {
                     emit(Direct(RodElastic, rods.div_ceil(64)));
                 }
                 emit(Hook(AfterElastic, context));
-                if self.counts.faces > 0 {
+                if self.enable_vt {
                     emit(Indirect { stage: VtContactGrad, offset: VT_ARGS, prediction: false });
                 }
                 if self.enable_ee {

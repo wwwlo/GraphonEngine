@@ -698,10 +698,12 @@ fn cloth_elastic_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
             var p0 = area * (mu_eff * f0 + (2.0 * deriv) * cross(f1, cr));
             var p1 = area * (mu_eff * f1 + (2.0 * deriv) * cross(cr, f0));
 
-            let ku = sim.mu * max(warp_s - base_s, 0.0);
-            let kv = sim.mu * max(weft_s - base_s, 0.0);
+            // Directional correction relative to the isotropic base.
+            // Positive values stiffen a fiber family; negative values soften it.
+            let ku = sim.mu * (warp_s - base_s);
+            let kv = sim.mu * (weft_s - base_s);
             let fiber = face_fiber[idx];
-            if (ku > 0.0) {
+            if (abs(ku) > 1.0e-8) {
                 let direction = fiber.xy;
                 let deformed = f0 * direction.x + f1 * direction.y;
                 let length_fiber = max(length(deformed), 1.0e-6);
@@ -709,7 +711,7 @@ fn cloth_elastic_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
                 p0 += scale * deformed * direction.x;
                 p1 += scale * deformed * direction.y;
             }
-            if (kv > 0.0) {
+            if (abs(kv) > 1.0e-8) {
                 let direction = fiber.zw;
                 let deformed = f0 * direction.x + f1 * direction.y;
                 let length_fiber = max(length(deformed), 1.0e-6);

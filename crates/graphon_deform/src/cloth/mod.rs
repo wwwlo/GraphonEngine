@@ -155,6 +155,7 @@ impl ClothComponent {
         options.wind_lift = f64::from(self.wind_lift);
         options.warp_scale = f64::from(self.warp_scale);
         options.weft_scale = f64::from(self.weft_scale);
+        options.enable_vt = self.self_collision;
         options.enable_ee = self.self_collision;
     }
 }

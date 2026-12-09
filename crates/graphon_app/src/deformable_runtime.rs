@@ -26,7 +26,8 @@ use graphon_deform::{
         uniforms::CapsuleSet,
         weights::WeightPrecision,
     },
-    DeformableAsset, DeformableMesh,
+    mesh::DeformableMesh,
+    DeformableAsset,
 };
 use graphon_render::{
     deformable_gpu::GpuDeformableStream,

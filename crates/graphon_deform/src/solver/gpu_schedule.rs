@@ -634,7 +634,7 @@ impl<'a> GpuSolverScheduler<'a> {
             options.dt = tick.dt;
             options.substeps = config.substeps;
             options.num_capsules = capsules.count;
-            let plan = StepPlan::new(counts, *config, capacity.hash_size, options.enable_ee, broadphase_every, limit)?;
+            let plan = StepPlan::new_with_contacts(counts, *config, capacity.hash_size, options.enable_vt, options.enable_ee, broadphase_every, limit)?;
             let (mut sim, dat) = options.pack(StepMeshCounts {
                 verts: counts.vertices, faces: counts.faces, hinges: counts.hinges, edges: counts.edges,
             })?;
@@ -742,7 +742,7 @@ impl<'a> GpuSolverScheduler<'a> {
             options.dt = tick.dt;
             options.substeps = config.substeps;
             options.num_capsules = capsules.count;
-            let plan = StepPlan::new(counts, *config, capacity.hash_size, options.enable_ee, broadphase_every, limit)?;
+            let plan = StepPlan::new_with_contacts(counts, *config, capacity.hash_size, options.enable_vt, options.enable_ee, broadphase_every, limit)?;
             let (mut sim, dat) = options.pack(StepMeshCounts {
                 verts: counts.vertices, faces: counts.faces, hinges: counts.hinges, edges: counts.edges,
             })?;
