@@ -337,7 +337,7 @@ impl Pack {
                 }
             })
             .collect();
-        assert!(capsules.len() <= MAX_CAPSULES);
+        assert!(capsules.len() <= LEGACY_CAPSULE_SET_CAPACITY);
         CapsuleSet::from_capsules(&capsules)
     }
 }
