@@ -1,4 +1,4 @@
-use crate::{AgentId,AgentRecord,AgentRegistry,LifeState,RegionId,RegistryError,ResidencyRegistry,Pin};
+use crate::{AgentHandoffState,AgentId,AgentRecord,AgentRegistry,LifeState,RegionId,RegistryError,ResidencyRegistry,Pin};
 use std::collections::{BTreeMap,BTreeSet};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -8,15 +8,15 @@ impl From<RegistryError> for BridgeError{fn from(e:RegistryError)->Self{Self::Re
 pub struct EntityBinding {pub root:u64,pub entities:Vec<u64>}
 #[derive(Clone,Debug)]
 struct ActiveBinding {binding:EntityBinding,region:RegionId,generation:u64}
-#[derive(Clone,Copy,Debug)]
-pub struct LocalObservation {pub region:RegionId,pub position:[f32;3]}
+#[derive(Clone,Debug)]
+pub struct LocalObservation {pub region:RegionId,pub position:[f32;3],pub state:AgentHandoffState}
 /// Host operations must be atomic on failure; spawn must reserve fresh entity
 /// IDs and clean up partial construction before returning an error.
 pub trait AgentBackend {
     fn safe_position(&self,agent:&AgentRecord)->Option<[f32;3]>;
     fn visible(&self,region:RegionId,position:[f32;3])->bool;
     fn spawn(&mut self,agent:&AgentRecord,position:[f32;3])->Result<EntityBinding,BridgeError>;
-    fn observe(&self,binding:&EntityBinding)->Result<LocalObservation,BridgeError>;
+    fn observe(&mut self,agent:&AgentRecord,binding:&EntityBinding)->Result<LocalObservation,BridgeError>;
     fn despawn(&mut self,binding:&EntityBinding)->Result<(),BridgeError>;
     /// Transfer the representation to corpse/loot ownership, never spawn again.
     fn retire(&mut self,binding:&EntityBinding)->Result<(),BridgeError>;
@@ -34,13 +34,15 @@ impl OnlineBridge {
     pub fn len(&self)->usize{self.active.len()}
     pub fn agents(&self)->impl Iterator<Item=AgentId>+'_ {self.active.keys().copied()}
     pub fn region(&self,id:AgentId)->Option<RegionId>{self.active.get(&id).map(|a|a.region)}
-    pub fn sync_observation<B:AgentBackend>(&self,registry:&mut AgentRegistry,backend:&B,id:AgentId)->Result<(),BridgeError>{
+    pub fn sync_observation<B:AgentBackend>(&self,registry:&mut AgentRegistry,backend:&mut B,id:AgentId)->Result<(),BridgeError>{
         let active=self.active.get(&id).ok_or(BridgeError::Stale)?;
-        let record=registry.get(id).ok_or(RegistryError::MissingAgent)?;
+        let record=registry.get(id).ok_or(RegistryError::MissingAgent)?.clone();
         if record.life!=LifeState::Active||record.generation!=active.generation{return Err(BridgeError::Stale)}
-        let observation=backend.observe(&active.binding)?;
+        let observation=backend.observe(&record,&active.binding)?;
         if observation.region!=active.region||observation.position.iter().any(|v|!v.is_finite()){return Err(BridgeError::UnsafePosition)}
-        if record.position!=observation.position {registry.set_location(id,record.revision,observation.region,observation.position)?;}
+        if record.position!=observation.position||AgentHandoffState::from_record(&record)!=observation.state{
+            registry.apply_online_state(id,record.revision,observation.region,observation.position,observation.state)?;
+        }
         Ok(())
     }
     /// Reconcile an existing prefab after a save restore. No new entity is spawned.
@@ -87,9 +89,10 @@ impl OnlineBridge {
         let record=registry.get(id).ok_or(RegistryError::MissingAgent)?.clone();
         if record.life!=LifeState::Active||record.generation!=active.generation{return Err(BridgeError::Stale)}
         if record.revision>u64::MAX-3{return Err(RegistryError::Exhausted.into())}
-        let observation=backend.observe(&active.binding)?;
+        let observation=backend.observe(&record,&active.binding)?;
         if observation.region!=active.region||observation.position.iter().any(|v|!v.is_finite()){return Err(BridgeError::UnsafePosition)}
         if backend.visible(observation.region,observation.position){return Err(BridgeError::Visible)}
+        registry.validate_online_state(id,observation.region,observation.position,&observation.state)?;
         let token=registry.begin_transition(id,record.revision,LifeState::Deactivating)?;
         if let Err(e)=backend.despawn(&active.binding){
             registry.finish_transition(token,false)?;
@@ -97,7 +100,7 @@ impl OnlineBridge {
             return Err(e)
         }
         let revision=registry.get(id).unwrap().revision;
-        registry.set_location(id,revision,observation.region,observation.position)?;
+        registry.apply_online_state(id,revision,observation.region,observation.position,observation.state)?;
         registry.finish_transition(token,true)?;
         self.remove_binding(id);residency.unpin(active.region,Pin::Agent(id));Ok(())
     }

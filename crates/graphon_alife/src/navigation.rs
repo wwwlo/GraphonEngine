@@ -6,6 +6,14 @@ use std::cmp::Reverse;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavigationError { Duplicate, MissingRegion, InvalidEdge, Unreachable, Overflow, InvalidRoute }
 
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct NavigationDiagnostics {
+    pub revision:u64,
+    pub class:u8,
+    pub disconnected:Vec<(RegionId,RegionId)>,
+    pub blocked_portals:Vec<PortalId>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RegionDefinition { pub id: RegionId, pub scene: AssetUid }
 
@@ -84,6 +92,13 @@ impl NavigationGraph {
     }
     pub fn region(&self,id:RegionId)->Option<&RegionDefinition>{ self.regions.get(&id) }
     pub fn portal(&self,id:PortalId)->Option<&Portal>{ self.portals.get(&id) }
+    pub fn diagnostics(&self,class:u8)->Result<NavigationDiagnostics,NavigationError>{
+        if class>=64{return Err(NavigationError::InvalidEdge)}
+        let regions:Vec<_>=self.regions.keys().copied().collect();let mut disconnected=Vec::new();
+        for start in &regions{for destination in &regions{if start==destination{continue}match self.route_internal(*start,*destination,class,0,None,None){Ok(_)=>{},Err(NavigationError::Unreachable)=>disconnected.push((*start,*destination)),Err(e)=>return Err(e)}}}
+        let blocked_portals=self.portals.values().filter(|p|!Self::allowed(p,class)).map(|p|p.id).collect();
+        Ok(NavigationDiagnostics{revision:self.revision,class,disconnected,blocked_portals})
+    }
     fn changed(&mut self)->Result<(),NavigationError>{
         self.revision=self.revision.checked_add(1).ok_or(NavigationError::Overflow)?;
         self.cache.clear(); Ok(())
@@ -190,6 +205,8 @@ pub struct OfflineTravel {
     pub class:u8,
     pub danger_weight:u32,
     pub load_permille:u16,
+    #[serde(default = "normal_speed_permille")]
+    pub speed_permille:u32,
     pub status:TravelStatus,
     #[serde(default)] pub wait_since:Option<SimulationTick>,
     #[serde(default = "healthy_permille")]
@@ -197,19 +214,21 @@ pub struct OfflineTravel {
 }
 
 fn healthy_permille()->u16{1000}
+fn normal_speed_permille()->u32{1000}
 impl OfflineTravel {
     pub fn new(agent:AgentId,route:Route,tick:SimulationTick,class:u8,danger_weight:u32)->Self{
         let status=if route.portals.is_empty(){TravelStatus::Arrived}else{TravelStatus::Moving};
-        Self{agent,route,cursor:0,progress_units:0,local_progress_units:0,departing:false,last_tick:tick,class,danger_weight,load_permille:0,status,wait_since:None,last_health_permille:1000}
+        Self{agent,route,cursor:0,progress_units:0,local_progress_units:0,departing:false,last_tick:tick,class,danger_weight,load_permille:0,speed_permille:1000,status,wait_since:None,last_health_permille:1000}
     }
+    fn speed_units(&self,health_permille:u16)->u128{(u128::from(health_permille.max(100))*u128::from(self.speed_permille)/(1000+u128::from(self.load_permille))).max(1)}
     pub fn next_delay(&self,graph:&NavigationGraph,health_permille:u16,cadence:u64)->Option<u64>{
         if matches!(self.status,TravelStatus::Arrived|TravelStatus::Unreachable){return None}
         if self.status==TravelStatus::Waiting{return Some(1)}
         let portal=graph.portal(*self.route.portals.get(self.cursor)?)?;
         let local=self.local_path().map_or(0,|p|p.travel_ticks*1000-self.local_progress_units.min(p.travel_ticks*1000));
         let remaining=if local>0{local}else{portal.travel_ticks*1000-self.progress_units.min(portal.travel_ticks*1000)};
-        let speed=(u64::from(health_permille.max(100))*1000/(1000+u64::from(self.load_permille))).max(1);
-        Some(remaining.div_ceil(speed).max(1).min(cadence.max(1)))
+        let speed=self.speed_units(health_permille);
+        Some(u128::from(remaining).div_ceil(speed).max(1).min(u128::from(cadence.max(1))) as u64)
     }
     pub fn local_path(&self)->Option<&LocalPath>{self.route.local_paths.get(self.cursor).and_then(Option::as_ref)}
     pub fn advance(&mut self,graph:&mut NavigationGraph,region:&mut RegionId,position:&mut [f32;3],tick:SimulationTick,health_permille:u16,can_enter:impl Fn(RegionId)->bool)->Result<(),NavigationError>{
@@ -218,11 +237,11 @@ impl OfflineTravel {
     /// Capacity is checked only when the edge traversal is complete. A denied
     /// arrival keeps the full progress and retries on a later logical tick.
     pub fn advance_with_gate(&mut self,graph:&mut NavigationGraph,region:&mut RegionId,position:&mut [f32;3],tick:SimulationTick,health_permille:u16,mut can_enter:impl FnMut(PortalId,RegionId)->bool)->Result<(),NavigationError>{
-        if tick<self.last_tick||health_permille>1000||self.load_permille>1000||self.cursor>self.route.portals.len(){return Err(NavigationError::InvalidRoute)}
+        if tick<self.last_tick||health_permille>1000||self.load_permille>1000||self.speed_permille==0||self.cursor>self.route.portals.len(){return Err(NavigationError::InvalidRoute)}
         let delta=tick.get()-self.last_tick.get();
         self.last_tick=tick;
         if matches!(self.status,TravelStatus::Arrived|TravelStatus::Unreachable){return Ok(())}
-        let speed=(u128::from(health_permille.max(100))*1000/(1000+u128::from(self.load_permille))).max(1);
+        let speed=self.speed_units(health_permille);
         let mut remaining=u128::from(delta)*speed;
         loop {
             let Some(id)=self.route.portals.get(self.cursor).copied() else {self.status=TravelStatus::Arrived;return Ok(())};

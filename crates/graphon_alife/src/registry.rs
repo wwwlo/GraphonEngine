@@ -1,6 +1,6 @@
 use crate::{
     AgentId, AgentRecord, AssetUid, ClaimKey, FactionId, LifeState, RegionId, SquadId, TaskId,
-    TransitionToken, InventoryItem, ItemInstanceId, AgentIntent, LootRecord,
+    TransitionToken, InventoryItem, ItemInstanceId, AgentIntent, AgentHandoffState, LootRecord,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -409,6 +409,23 @@ impl AgentRegistry {
 
     pub fn set_inventory(&mut self,id:AgentId,revision:u64,inventory:Vec<InventoryItem>)->Result<(),RegistryError>{self.update(id,revision,|r|{r.inventory=inventory;Ok(())})}
     pub fn set_intent(&mut self,id:AgentId,revision:u64,intent:Option<AgentIntent>)->Result<(),RegistryError>{self.update(id,revision,|r|{r.intent=intent;Ok(())})}
+
+    pub fn validate_online_state(&self,id:AgentId,region:RegionId,position:[f32;3],state:&AgentHandoffState)->Result<(),RegistryError>{
+        let old=self.get(id).ok_or(RegistryError::MissingAgent)?;
+        if !old.life.is_alive(){return Err(RegistryError::InvalidLifecycle)}
+        let mut next=old.clone();
+        next.region=region;next.position=position;next.target=state.target;next.task=state.task;
+        next.claim=state.claim;next.inventory=state.inventory.clone();next.intent=state.intent;
+        Self::validate_record(&next)?;self.validate_links(&next)
+    }
+    pub fn apply_online_state(&mut self,id:AgentId,revision:u64,region:RegionId,position:[f32;3],state:AgentHandoffState)->Result<(),RegistryError>{
+        self.validate_online_state(id,region,position,&state)?;
+        self.update(id,revision,|r|{
+            r.region=region;r.position=position;r.target=state.target;r.task=state.task;
+            r.claim=state.claim;r.inventory=state.inventory;r.intent=state.intent;Ok(())
+        })
+    }
+
     pub fn set_health(
         &mut self, id: AgentId, revision: u64, health: f32,
     ) -> Result<(), RegistryError> {

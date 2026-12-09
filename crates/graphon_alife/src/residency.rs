@@ -10,6 +10,10 @@ pub enum Pin { Player, Session, Observer, Quest(u64), Transition(AgentId), Inter
 pub enum ResidencyState { Unloaded, Loading, Loaded, Unloading }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct RegionToken { pub region:RegionId, pub generation:u64, pub phase:ResidencyState }
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct RegionResidencyDiagnostic {pub region:RegionId,pub state:ResidencyState,pub generation:u64,pub entity_count:usize,pub pins:Vec<Pin>}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct ResidencyDiagnostics {pub owned_entities:usize,pub regions:Vec<RegionResidencyDiagnostic>}
 #[derive(Clone,Debug)]
 struct Entry { scene:AssetUid, state:ResidencyState, generation:u64, entities:BTreeSet<u64>, pins:BTreeSet<Pin> }
 #[derive(Default)]
@@ -38,6 +42,17 @@ impl ResidencyRegistry {
     }
     pub fn release_entity(&mut self,entity:u64){if let Some(region)=self.owners.remove(&entity){if let Some(e)=self.entries.get_mut(&region){e.entities.remove(&entity);}}}
     pub fn owner(&self,entity:u64)->Option<RegionId>{self.owners.get(&entity).copied()}
+    pub fn diagnostics(&self)->ResidencyDiagnostics{ResidencyDiagnostics{owned_entities:self.owners.len(),regions:self.entries.iter().map(|(region,e)|RegionResidencyDiagnostic{region:*region,state:e.state,generation:e.generation,entity_count:e.entities.len(),pins:e.pins.iter().copied().collect()}).collect()}}
+    pub fn validate(&self)->Result<(),ResidencyError>{
+        let mut seen=BTreeSet::new();
+        for (region,e) in &self.entries{
+            if matches!(e.state,ResidencyState::Unloaded|ResidencyState::Loading)&&!e.entities.is_empty(){return Err(ResidencyError::InvalidEntities)}
+            for id in &e.entities{if *id==0||!seen.insert(*id)||self.owners.get(id)!=Some(region){return Err(ResidencyError::InvalidEntities)}}
+        }
+        if self.owners.len()!=seen.len(){return Err(ResidencyError::InvalidEntities)}
+        for (id,region) in &self.owners{if *id==0||!self.entries.get(region).is_some_and(|e|e.entities.contains(id)){return Err(ResidencyError::InvalidEntities)}}
+        Ok(())
+    }
     pub fn pin(&mut self,region:RegionId,pin:Pin)->Result<(),ResidencyError>{
         let e=self.entries.get_mut(&region).ok_or(ResidencyError::Unknown)?;
         if e.state==ResidencyState::Unloading{return Err(ResidencyError::Busy)}

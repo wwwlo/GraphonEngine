@@ -41,6 +41,24 @@ pub struct LootRecord {
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub struct AgentIntent {pub action:AssetUid,pub cursor:u32}
 
+/// Persistent facts mirrored across Online/Offline ownership. The registry is
+/// authoritative; a bridge commits this bundle only against the exact
+/// AgentRecord revision from which the online copy was produced.
+#[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentHandoffState {
+    pub target:Option<AgentId>,
+    pub task:Option<TaskId>,
+    pub claim:Option<ClaimKey>,
+    pub inventory:Vec<InventoryItem>,
+    pub intent:Option<AgentIntent>,
+}
+impl AgentHandoffState {
+    pub fn from_record(record:&AgentRecord)->Self {
+        Self{target:record.target,task:record.task,claim:record.claim,inventory:record.inventory.clone(),intent:record.intent}
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentRecord {
