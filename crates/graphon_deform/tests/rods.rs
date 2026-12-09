@@ -2,7 +2,7 @@ use graphon_deform::{
     rods::{
         rod_centerline_energy, HairSimulationComponent, RodChain, RodComponent, RodRootPose,
     },
-    solver::{step_params::StepOptions, uniforms::{Capsule, MAX_CAPSULES}},
+    solver::{step_params::StepOptions, uniforms::{Capsule, LEGACY_CAPSULE_SET_CAPACITY}},
 };
 
 fn curved_chain() -> RodChain {
@@ -147,7 +147,7 @@ fn hair_component_inflates_animated_body_capsules() {
     );
     assert_eq!(set.caps[0].vel, capsule.vel);
     assert!(hair
-        .character_capsules(&vec![capsule; MAX_CAPSULES + 1])
+        .character_capsules(&vec![capsule; LEGACY_CAPSULE_SET_CAPACITY + 1])
         .is_err());
 }
 
