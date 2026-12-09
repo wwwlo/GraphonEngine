@@ -21,6 +21,7 @@ pub mod cursor;
 pub mod curve;
 pub mod curve_editor;
 pub mod details;
+pub mod deformable_assets;
 pub mod editor;
 pub mod editor_hotkeys;
 pub mod editor_settings;
