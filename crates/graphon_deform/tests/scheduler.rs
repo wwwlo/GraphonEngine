@@ -118,7 +118,7 @@ fn rod_stages_wrap_the_shared_optimizer_update() {
     use Stage::*;
     let config = DeformableSolverConfig {
         substeps: 1,
-        iterations: 1,
+        iterations: 3,
         ..Default::default()
     };
     let counts = TopologyCounts {
@@ -145,7 +145,7 @@ fn rod_stages_wrap_the_shared_optimizer_update() {
         .unwrap();
     let after_apply = commands
         .iter()
-        .position(|command| matches!(command, Hook(AfterApply, _)))
+        .rposition(|command| matches!(command, Hook(AfterApply, _)))
         .unwrap();
     let twist = commands
         .iter()
