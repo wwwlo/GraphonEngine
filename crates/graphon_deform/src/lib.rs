@@ -8,6 +8,7 @@ pub mod debug;
 pub mod gpu;
 pub mod material;
 pub mod mesh;
+pub mod preprocess;
 pub mod rods;
 pub mod soft_body;
 pub mod solver;
