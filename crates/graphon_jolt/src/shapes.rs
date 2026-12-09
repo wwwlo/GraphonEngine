@@ -204,6 +204,17 @@ impl Shape {
         Self::hull(outer)
     }
 
+    /// Ориентированные наружу треугольные грани convex hull.
+    /// Возвращается кэш, которым уже пользуется точный hull raycast.
+    pub fn hull_faces(&self) -> Option<&[[usize; 3]]> {
+        let Shape::Hull { points, faces } = self else {
+            return None;
+        };
+        faces
+            .get_or_init(|| convex_hull_faces(points))
+            .as_deref()
+    }
+
     /// Убирает произвольную вложенность Compound один раз при
     /// создании физического тела; локальные трансформы композиционно
     /// переносятся в плоские листья. O(n), обход нерекурсивный.
