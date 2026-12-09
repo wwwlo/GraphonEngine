@@ -307,7 +307,7 @@ fn read(solver: &GpuSolverScheduler<'_>, name: &str, count: usize) -> Vec<f32> {
     slice.map_async(wgpu::MapMode::Read, move |result| { sender.send(result).unwrap(); });
     solver.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     receiver.recv().unwrap().unwrap();
-    let mapped = slice.get_mapped_range();
+    let mapped = slice.get_mapped_range().unwrap();
     let out = mapped.chunks_exact(4).map(|v| f32::from_le_bytes(v.try_into().unwrap())).collect();
     drop(mapped);
     readback.unmap();
