@@ -1581,6 +1581,7 @@ dependencies = [
  "glyphux",
  "graphon_audio",
  "graphon_behavior",
+ "graphon_deform",
  "graphon_gfx",
  "graphon_physics",
  "graphon_render",
