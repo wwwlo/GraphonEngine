@@ -82,6 +82,10 @@ fn plan_dynamic(
         || cap.clusters < mesh.coarse.inv_size.len()
         || cap.supers < mesh.super_graph.inv_size.len()
     {return Err("dynamic topology capacity smaller than mesh");}
+    if [
+        cap.vertices, cap.faces, cap.edges, cap.hinges, cap.clusters, cap.supers,
+    ].iter().any(|&count| count > u32::MAX as usize)
+    {return Err("dynamic topology capacity exceeds u32 index space");}
     let mut out=plan(mesh,cfg)?;
     let v=cap.vertices as u64;
     let f=cap.faces as u64;
@@ -194,6 +198,12 @@ impl SimulationBuffers {
             {return Err("invalid rod ribbon topology");}
         }
         if damage.is_some()!=capacity.is_some(){return Err("damage capacity mismatch");}
+        if let Some(damage)=damage {
+            if damage.edge_meta.len()!=mesh.edges.len()
+                || damage.edge_data.len()!=mesh.edges.len()
+                || damage.edge_aux.len()!=mesh.edges.len()
+            {return Err("damage metadata does not match mesh edges");}
+        }
         if let Some(velocities)=initial_velocities {
             if velocities.len()!=mesh.positions.len(){return Err("initial velocity count mismatch");}
             if velocities.iter().flatten().any(|v|!v.is_finite()){return Err("non-finite initial velocities");}
