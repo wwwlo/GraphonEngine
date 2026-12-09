@@ -1220,9 +1220,7 @@ impl App {
             if probe_bake_request.is_some() {
                 snapshot.reflection_probes_enabled = true;
             }
-            let cloth = crate::deformable_runtime::collect_cloth_frames(&self.world);
-            let soft_body = crate::deformable_runtime::collect_soft_body_frames(&self.world);
-            let rods = crate::deformable_runtime::collect_rod_frames(&self.world);
+            let (cloth, soft_body, rods) = crate::deformable_runtime::collect_play_frames(&self.world);
             render.send(Job::Frame {
                 snapshot: Box::new(snapshot),
                 cloth,
