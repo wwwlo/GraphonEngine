@@ -389,11 +389,13 @@ fn gpu_tearing_splits_render_topology_and_solver_continues() {
     // Stretch all four radial material connections far beyond the fracture
     // threshold while keeping the root vertex fixed.
     let mut displaced = topology.mesh().positions.clone();
+    let root_x = displaced[0][0];
+    let root_z = displaced[0][2];
     for position in &mut displaced[1..] {
-        let dx = position[0] - displaced[0][0];
-        let dz = position[2] - displaced[0][2];
-        position[0] = displaced[0][0] + dx * 2.4;
-        position[2] = displaced[0][2] + dz * 2.4;
+        let dx = position[0] - root_x;
+        let dz = position[2] - root_z;
+        position[0] = root_x + dx * 2.4;
+        position[2] = root_z + dz * 2.4;
     }
     let bytes = bytemuck::cast_slice(&displaced);
     for name in ["pos_curr", "pos_prev", "candidate", "inertial"] {
