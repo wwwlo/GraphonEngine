@@ -215,13 +215,19 @@ fn damage_stages_run_after_finish_step() {
     );
 
     for substep in 0..2 {
-        let finish = commands.iter().position(|command| {
-            matches!(
-                command,
-                Hook(HookPoint::AfterSubstep, SubstepContext { substep: s, .. })
-                if *s == substep
-            )
-        }).unwrap();
+        let finish = commands
+            .iter()
+            .position(|command| {
+                *command
+                    == Hook(
+                        HookPoint::AfterSubstep,
+                        SubstepContext {
+                            substep,
+                            iteration: None,
+                        },
+                    )
+            })
+            .unwrap();
         let prefix = &commands[..finish];
         let last_finish = prefix.iter().rposition(|command| *command == Direct(FinishStep, 1)).unwrap();
         let tear = prefix.iter().rposition(|command| *command == Direct(TearPlastic, 1)).unwrap();
