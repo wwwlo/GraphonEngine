@@ -146,3 +146,64 @@ cargo test -p graphon_deform --test abi
 
 The existing ignored GPU scheduler/conformance tests remain the end-to-end hardware
 verification path for collisions, deformation and recovery.
+
+
+## Stage 13 — Cosserat Hair / Elastic Rods
+
+`RodComponent` prepares one or more arbitrary segment chains for the same
+fixed-step Tiny-NeDO GPU optimizer used by cloth and soft bodies. The ported
+`rod_grad.wgsl` keeps the pinned upstream axial stretch and anisotropic
+cross-wind drag, and extends discrete curvature bending to subtract the authored
+rest curvature. Curved tails, hoses, cables and branches therefore recover their
+authored centerline instead of being forced straight.
+
+GraphonEngine adds the rotational state that the pinned upstream WebGPU demo did
+not contain. Every segment owns a material director and angular velocity.
+Adjacent segment directors produce a signed twist angle after minimal parallel
+transport; `rod_twist_grad` accumulates torsional torque and
+`rod_orientation_integrate` advances the director with circular-section
+torsional inertia and angular damping. Authored per-segment directors preserve a
+pre-twisted rest state. Root segments may pin both position and material
+orientation.
+
+The generated rod data uses the existing fine/coarse/super CSR hierarchy.
+Centerline segments are also registered as deformable edges, so optional EE
+self-contact goes through the existing zero-readback broadphase. Character/body
+collision reuses the existing 32-capsule deformable ABI. `HairSimulationComponent`
+inflates animated body capsules by a configurable separation margin and enables
+moving root targets. No second collision or solver implementation is introduced.
+
+Runtime flow for animated hair is:
+
+1. Build guide strands as `RodChain` values and call
+   `HairSimulationComponent::prepare`.
+2. Each animation tick, obtain complete root position/director arrays from
+   `PreparedRod::root_targets` and upload them with
+   `GpuSolverScheduler::update_rod_roots`.
+3. Supply the character capsules returned by
+   `HairSimulationComponent::character_capsules` to the normal fixed-step
+   scheduler input callback.
+4. Configure wind/damping/contact through
+   `HairSimulationComponent::configure_step`.
+5. Render the published centerline positions and optional
+   `PublishedGeometry::rod_directors`; the latter is the material orientation
+   required for ribbon/tube/hair reconstruction.
+
+Typical uses all share the same elastic-rod representation: hair guide strands,
+tails, cables, ropes, hoses and flexible branches. Radius, density, axial
+stiffness, bending stiffness, torsional stiffness, linear/angular damping,
+friction, contact radius, root pinning, wind drag and self-collision are
+component parameters.
+
+Targeted checks:
+
+```
+cargo test -p graphon_deform --test rods
+cargo test -p graphon_deform --test scheduler
+cargo test -p graphon_deform --test stage567
+cargo test -p graphon_deform --test abi
+```
+
+The ignored GPU scheduler/conformance checks remain the hardware path. Existing
+cloth/tet conformance packs contain zero rod counts, so the new rod stages do not
+alter their command sequence or numerical buffers.
