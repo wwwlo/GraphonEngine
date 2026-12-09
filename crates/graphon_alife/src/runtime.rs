@@ -205,6 +205,7 @@ impl SimulationRuntime {
     }
 
     pub fn registry(&self) -> &AgentRegistry { &self.registry }
+    pub(crate) fn registry_mut(&mut self) -> &mut AgentRegistry { &mut self.registry }
     pub fn clock(&self) -> &WorldClock { &self.clock }
     pub fn scheduler(&self) -> &Scheduler { &self.scheduler }
     pub fn metrics(&self) -> &RuntimeMetrics { &self.metrics }
@@ -302,6 +303,16 @@ impl SimulationRuntime {
         reports: &mut Vec<TickReport>,
     ) -> Result<(), RuntimeError>
     where E: JobExecutor, F: Fn(&EvaluationJob) -> Action + Send + Sync + 'static {
+        self.advance_with_observer(elapsed, executor, evaluate, reports, |_, _| {})
+    }
+
+    pub(crate) fn advance_with_observer<E, F, O>(
+        &mut self, elapsed: Duration, executor: &mut E, evaluate: F,
+        reports: &mut Vec<TickReport>, mut observer: O,
+    ) -> Result<(), RuntimeError>
+    where E: JobExecutor, F: Fn(&EvaluationJob) -> Action + Send + Sync + 'static,
+          O: FnMut(&mut Self, SimulationTick),
+    {
         reports.clear();
         if !self.config.is_enabled() || self.paused || self.scale_ppm == 0 {
             return Ok(());
@@ -315,6 +326,7 @@ impl SimulationRuntime {
             let report = self.run_tick(tick, executor, move |job| evaluate(job))?;
             self.clock = next_clock;
             self.metrics.pending_ticks = self.clock.pending_ticks();
+            observer(self, tick);
             reports.push(report);
         }
         self.metrics.pending_ticks = self.clock.pending_ticks();

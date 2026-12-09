@@ -1,0 +1,81 @@
+use crate::{AgentId,AgentRecord,AgentRegistry,LifeState,RegionId,RegistryError,ResidencyRegistry,Pin};
+use std::collections::{BTreeMap,BTreeSet};
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum BridgeError { Registry(RegistryError), NotResident, Visible, InvalidBinding, Duplicate, UnsafePosition, Backend, Stale }
+impl From<RegistryError> for BridgeError{fn from(e:RegistryError)->Self{Self::Registry(e)}}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct EntityBinding {pub root:u64,pub entities:Vec<u64>}
+#[derive(Clone,Debug)]
+struct ActiveBinding {binding:EntityBinding,region:RegionId,generation:u64}
+#[derive(Clone,Copy,Debug)]
+pub struct LocalObservation {pub region:RegionId,pub position:[f32;3]}
+/// Host operations must be atomic on failure; spawn must reserve fresh entity
+/// IDs and clean up partial construction before returning an error.
+pub trait AgentBackend {
+    fn safe_position(&self,agent:&AgentRecord)->Option<[f32;3]>;
+    fn visible(&self,region:RegionId,position:[f32;3])->bool;
+    fn spawn(&mut self,agent:&AgentRecord,position:[f32;3])->Result<EntityBinding,BridgeError>;
+    fn observe(&self,binding:&EntityBinding)->Result<LocalObservation,BridgeError>;
+    fn despawn(&mut self,binding:&EntityBinding)->Result<(),BridgeError>;
+    /// Transfer the representation to corpse/loot ownership, never spawn again.
+    fn retire(&mut self,binding:&EntityBinding)->Result<(),BridgeError>;
+}
+#[derive(Default)]
+pub struct OnlineBridge {active:BTreeMap<AgentId,ActiveBinding>,reverse:BTreeMap<u64,AgentId>}
+impl OnlineBridge {
+    pub fn len(&self)->usize{self.active.len()}
+    pub fn is_empty(&self)->bool{self.active.is_empty()}
+    pub fn agent_for(&self,entity:u64)->Option<AgentId>{self.reverse.get(&entity).copied()}
+    pub fn binding(&self,id:AgentId)->Option<&EntityBinding>{self.active.get(&id).map(|a|&a.binding)}
+    fn remove_binding(&mut self,id:AgentId){if let Some(active)=self.active.remove(&id){for entity in active.binding.entities{self.reverse.remove(&entity);}}}
+    pub fn materialize<B:AgentBackend>(&mut self,registry:&mut AgentRegistry,residency:&mut ResidencyRegistry,backend:&mut B,id:AgentId)->Result<(),BridgeError>{
+        if self.active.contains_key(&id){return Err(BridgeError::Duplicate)}
+        let record=registry.get(id).ok_or(RegistryError::MissingAgent)?.clone();
+        if record.life!=LifeState::Unmaterialized{return Err(BridgeError::Stale)}
+        if !residency.loaded(record.region){return Err(BridgeError::NotResident)}
+        if record.revision>u64::MAX-3{return Err(RegistryError::Exhausted.into())}
+        let position=backend.safe_position(&record).filter(|p|p.iter().all(|v|v.is_finite())).ok_or(BridgeError::UnsafePosition)?;
+        if backend.visible(record.region,position){return Err(BridgeError::Visible)}
+        residency.pin(record.region,Pin::Agent(id)).map_err(|_|BridgeError::NotResident)?;
+        let token=match registry.begin_transition(id,record.revision,LifeState::Activating){Ok(t)=>t,Err(e)=>{residency.unpin(record.region,Pin::Agent(id));return Err(e.into())}};
+        let binding=match backend.spawn(&record,position){Ok(b)=>b,Err(e)=>{registry.finish_transition(token,false)?;residency.unpin(record.region,Pin::Agent(id));return Err(e)}};
+        let unique:BTreeSet<_>=binding.entities.iter().copied().collect();
+        if binding.root==0||!unique.contains(&binding.root)||unique.len()!=binding.entities.len()||unique.iter().any(|e|*e==0||self.reverse.contains_key(e)||residency.owner(*e).is_some()){
+            // A malformed backend binding must not delete an existing agent.
+            // Rollback is the backend's responsibility when IDs overlap.
+            if unique.iter().all(|e|!self.reverse.contains_key(e)&&residency.owner(*e).is_none()){backend.despawn(&binding)?;}
+            registry.finish_transition(token,false)?;residency.unpin(record.region,Pin::Agent(id));return Err(BridgeError::InvalidBinding)
+        }
+        let revision=registry.get(id).unwrap().revision;
+        registry.set_location(id,revision,record.region,position)?;
+        registry.finish_transition(token,true)?;
+        for entity in &binding.entities{self.reverse.insert(*entity,id);}
+        self.active.insert(id,ActiveBinding{binding,region:record.region,generation:token.generation});Ok(())
+    }
+    pub fn dematerialize<B:AgentBackend>(&mut self,registry:&mut AgentRegistry,residency:&mut ResidencyRegistry,backend:&mut B,id:AgentId)->Result<(),BridgeError>{
+        let active=self.active.get(&id).ok_or(BridgeError::Stale)?.clone();
+        let record=registry.get(id).ok_or(RegistryError::MissingAgent)?.clone();
+        if record.life!=LifeState::Active||record.generation!=active.generation{return Err(BridgeError::Stale)}
+        if record.revision>u64::MAX-3{return Err(RegistryError::Exhausted.into())}
+        let observation=backend.observe(&active.binding)?;
+        if observation.region!=active.region||observation.position.iter().any(|v|!v.is_finite()){return Err(BridgeError::UnsafePosition)}
+        if backend.visible(observation.region,observation.position){return Err(BridgeError::Visible)}
+        let token=registry.begin_transition(id,record.revision,LifeState::Deactivating)?;
+        if let Err(e)=backend.despawn(&active.binding){
+            registry.finish_transition(token,false)?;
+            self.active.get_mut(&id).unwrap().generation=token.generation;
+            return Err(e)
+        }
+        let revision=registry.get(id).unwrap().revision;
+        registry.set_location(id,revision,observation.region,observation.position)?;
+        registry.finish_transition(token,true)?;
+        self.remove_binding(id);residency.unpin(active.region,Pin::Agent(id));Ok(())
+    }
+    pub fn reconcile_death<B:AgentBackend>(&mut self,registry:&AgentRegistry,residency:&mut ResidencyRegistry,backend:&mut B,id:AgentId)->Result<(),BridgeError>{
+        let active=self.active.get(&id).ok_or(BridgeError::Stale)?.clone();
+        let record=registry.get(id).ok_or(RegistryError::MissingAgent)?;
+        match record.life{LifeState::Dead=>backend.retire(&active.binding)?,LifeState::Removed=>backend.despawn(&active.binding)?,_=>return Err(BridgeError::Stale)}
+        self.remove_binding(id);residency.unpin(active.region,Pin::Agent(id));Ok(())
+    }
+}

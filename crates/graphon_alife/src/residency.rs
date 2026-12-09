@@ -1,0 +1,90 @@
+use crate::{AgentId, RegionId, AssetUid};
+use std::collections::{BTreeMap,BTreeSet};
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ResidencyError { Unknown, Duplicate, Busy, Pinned, Stale, InvalidEntities, Exhausted, Backend }
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
+pub enum Pin { Player, Quest(u64), Transition(AgentId), Interaction(AgentId), Agent(AgentId) }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ResidencyState { Unloaded, Loading, Loaded, Unloading }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct RegionToken { pub region:RegionId, pub generation:u64, pub phase:ResidencyState }
+#[derive(Clone,Debug)]
+struct Entry { scene:AssetUid, state:ResidencyState, generation:u64, entities:BTreeSet<u64>, pins:BTreeSet<Pin> }
+#[derive(Default)]
+pub struct ResidencyRegistry { entries:BTreeMap<RegionId,Entry>, owners:BTreeMap<u64,RegionId> }
+impl ResidencyRegistry {
+    pub fn register(&mut self,region:RegionId,scene:AssetUid)->Result<(),ResidencyError>{
+        if self.entries.contains_key(&region){return Err(ResidencyError::Duplicate)}
+        self.entries.insert(region,Entry{scene,state:ResidencyState::Unloaded,generation:0,entities:BTreeSet::new(),pins:BTreeSet::new()});Ok(())
+    }
+    pub fn scene(&self,region:RegionId)->Option<AssetUid>{self.entries.get(&region).map(|e|e.scene)}
+    pub fn state(&self,region:RegionId)->Option<ResidencyState>{self.entries.get(&region).map(|e|e.state)}
+    pub fn loaded(&self,region:RegionId)->bool{self.state(region)==Some(ResidencyState::Loaded)}
+    pub fn owner(&self,entity:u64)->Option<RegionId>{self.owners.get(&entity).copied()}
+    pub fn pin(&mut self,region:RegionId,pin:Pin)->Result<(),ResidencyError>{
+        let e=self.entries.get_mut(&region).ok_or(ResidencyError::Unknown)?;
+        if e.state==ResidencyState::Unloading{return Err(ResidencyError::Busy)}
+        e.pins.insert(pin);Ok(())
+    }
+    pub fn unpin(&mut self,region:RegionId,pin:Pin){if let Some(e)=self.entries.get_mut(&region){e.pins.remove(&pin);}}
+    pub fn begin(&mut self,region:RegionId,phase:ResidencyState)->Result<RegionToken,ResidencyError>{
+        let e=self.entries.get_mut(&region).ok_or(ResidencyError::Unknown)?;
+        if !matches!((e.state,phase),(ResidencyState::Unloaded,ResidencyState::Loading)|(ResidencyState::Loaded,ResidencyState::Unloading)){return Err(ResidencyError::Busy)}
+        if phase==ResidencyState::Unloading&&!e.pins.is_empty(){return Err(ResidencyError::Pinned)}
+        e.generation=e.generation.checked_add(1).ok_or(ResidencyError::Exhausted)?;e.state=phase;
+        Ok(RegionToken{region,generation:e.generation,phase})
+    }
+    fn check(&self,t:RegionToken)->Result<&Entry,ResidencyError>{
+        let e=self.entries.get(&t.region).ok_or(ResidencyError::Unknown)?;
+        if e.generation!=t.generation||e.state!=t.phase||!matches!(t.phase,ResidencyState::Loading|ResidencyState::Unloading){return Err(ResidencyError::Stale)}
+        Ok(e)
+    }
+    pub fn validate_load(&self,t:RegionToken,entities:&[u64])->Result<(),ResidencyError>{
+        self.check(t)?;
+        if t.phase!=ResidencyState::Loading{return Err(ResidencyError::Stale)}
+        let mut unique=BTreeSet::new();
+        if entities.iter().any(|id|*id==0||self.owners.contains_key(id)||!unique.insert(*id)){return Err(ResidencyError::InvalidEntities)}
+        Ok(())
+    }
+    pub fn finish_load(&mut self,t:RegionToken,entities:&[u64])->Result<(),ResidencyError>{
+        self.validate_load(t,entities)?;
+        let e=self.entries.get_mut(&t.region).unwrap();
+        e.entities.extend(entities.iter().copied());e.state=ResidencyState::Loaded;
+        for id in entities{self.owners.insert(*id,t.region);} Ok(())
+    }
+    pub fn unload_entities(&self,t:RegionToken)->Result<Vec<u64>,ResidencyError>{
+        let e=self.check(t)?;
+        if t.phase!=ResidencyState::Unloading{return Err(ResidencyError::Stale)}
+        Ok(e.entities.iter().copied().collect())
+    }
+    pub fn finish_unload(&mut self,t:RegionToken)->Result<(),ResidencyError>{
+        let ids=self.unload_entities(t)?;
+        for id in ids{self.owners.remove(&id);}
+        let e=self.entries.get_mut(&t.region).unwrap();e.entities.clear();e.state=ResidencyState::Unloaded;Ok(())
+    }
+    pub fn rollback(&mut self,t:RegionToken)->Result<(),ResidencyError>{
+        self.check(t)?;let e=self.entries.get_mut(&t.region).unwrap();
+        e.state=if t.phase==ResidencyState::Loading{ResidencyState::Unloaded}else{ResidencyState::Loaded};Ok(())
+    }
+}
+/// Backend contract: preparation can run off-thread; commit must run on the
+/// World owner thread. Failure must leave the previous world unchanged.
+pub trait RegionBackend {
+    type Prepared;
+    fn entity_ids(prepared:&Self::Prepared)->Vec<u64>;
+    fn attach(&mut self,prepared:Self::Prepared)->Result<(),ResidencyError>;
+    fn detach(&mut self,entities:&[u64])->Result<(),ResidencyError>;
+}
+impl ResidencyRegistry {
+    pub fn commit_load<B:RegionBackend>(&mut self,t:RegionToken,prepared:B::Prepared,backend:&mut B)->Result<(),ResidencyError>{
+        let ids=B::entity_ids(&prepared);self.validate_load(t,&ids)?;
+        if let Err(e)=backend.attach(prepared){self.rollback(t)?;return Err(e)}
+        self.finish_load(t,&ids)
+    }
+    pub fn commit_unload<B:RegionBackend>(&mut self,t:RegionToken,backend:&mut B)->Result<(),ResidencyError>{
+        let ids=self.unload_entities(t)?;
+        if let Err(e)=backend.detach(&ids){self.rollback(t)?;return Err(e)}
+        self.finish_unload(t)
+    }
+}
