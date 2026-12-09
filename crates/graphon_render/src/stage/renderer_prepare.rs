@@ -1396,7 +1396,8 @@ impl Renderer {
             record_inputs.push(InstanceRecordInput {
                 lod,
                 forced,
-                moved: moved || morph_base != 0 || snapshot.meshes.skin_of(instance.mesh).is_some(),
+                moved: moved || morph_base != 0 || snapshot.meshes.skin_of(instance.mesh).is_some()
+                    || self.resources.deformable_gpu.is_registered(instance.mesh),
                 bounds_inflate: bounds_inflate + morph_inflate * scale,
                 tess_stage2,
                 camera_rejected: cluster_camera_cull
@@ -1404,6 +1405,7 @@ impl Renderer {
                     && snapshot.meshes.skin_of(instance.mesh).is_none()
                     && instance.morph_weights.is_empty()
                     && instance.material.tess.is_none()
+                    && !self.resources.deformable_gpu.is_registered(instance.mesh)
                     && !geometry_pass_materials.contains(&instance.material.material_asset)
                     && (instance.material.shader == 0
                         || static_graphs.contains(&(
@@ -1424,6 +1426,19 @@ impl Renderer {
         // Keep the CPU and GPU copies identical. A missing pose is fail-open.
         const BOUNDS_OFFSET: usize = 60;
         for (i, instance) in snapshot.instances.iter().take(instance_count).enumerate() {
+            // GPU solver positions are authoritative and only GPU resident.
+            // Until the GPU reduction for this frame is consumed, bounds from
+            // the rest mesh must NEVER be used to reject an object.
+            // Infinity explicitly marks an unbounded dynamic instance:
+            // CPU/GPU frustum and occlusion tests fail open, including CSM,
+            // point shadow and two-phase Hi-Z.
+            if self.resources.deformable_gpu.is_registered(instance.mesh) {
+                let bounds = [0.0, 0.0, 0.0, f32::INFINITY];
+                self.frame_bounds[i] = bounds;
+                let at = i * stride + BOUNDS_OFFSET;
+                instance_data[at..at + 4].copy_from_slice(&bounds);
+                continue;
+            }
             let asset = snapshot.meshes.asset(instance.mesh);
             if asset.skin.is_none() {
                 continue;
