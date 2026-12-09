@@ -1,0 +1,120 @@
+//! Persistent per-instance GPU buffers, using the tinyNeDO engine.js sizes.
+//! Based on tinyNeDO, Copyright 2026 wrong-nebula, Apache-2.0; modified for Rust pooling.
+use std::collections::BTreeMap;
+use super::allocator::{BufferPool,PooledBuffer};
+use crate::{preprocess::PreparedMesh,solver::uniforms::*};
+
+const STORAGE:wgpu::BufferUsages=wgpu::BufferUsages::STORAGE.union(wgpu::BufferUsages::COPY_DST).union(wgpu::BufferUsages::COPY_SRC);
+const UNIFORM:wgpu::BufferUsages=wgpu::BufferUsages::UNIFORM.union(wgpu::BufferUsages::COPY_DST);
+const VERTEX:wgpu::BufferUsages=STORAGE.union(wgpu::BufferUsages::VERTEX);
+const INDIRECT:wgpu::BufferUsages=STORAGE.union(wgpu::BufferUsages::INDIRECT);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BufferConfig {pub max_vt_pairs:u32,pub max_ee_pairs:u32,pub hash_size:u32}
+impl Default for BufferConfig {
+    fn default()->Self {Self{max_vt_pairs:65536,max_ee_pairs:65536,hash_size:16384}}
+}
+#[derive(Clone, Copy, Debug)]
+pub struct BufferSpec {pub name:&'static str,pub bytes:u64,pub usage:wgpu::BufferUsages}
+pub fn plan(mesh:&PreparedMesh,cfg:BufferConfig)->Result<Vec<BufferSpec>,&'static str>{
+    if !cfg.hash_size.is_power_of_two(){return Err("hash size must be a power of two");}
+    let n=mesh.positions.len() as u64;
+    let c=mesh.coarse.inv_size.len() as u64;
+    let s=mesh.super_graph.inv_size.len() as u64;
+    if n==0||c==0||s==0||[n,c,s].iter().any(|&v|v>u32::MAX as u64){return Err("invalid mesh counts");}
+    let mut out=Vec::new();
+    let mut add=|name,bytes,usage|out.push(BufferSpec{name,bytes,usage});
+    for name in ["pos_curr","pos_prev"]{add(name,n*16,VERTEX);}
+    for name in ["vel_curr","inertial","candidate","grad_u32","raw_grad","last_grad","last_update","update_out","pred_disp","dir_buf","pin_targets"]{add(name,n*16,STORAGE);}
+    for name in ["h0_buf","v_buf"]{add(name,n*128,STORAGE);}
+    for name in ["coarse_acc","coarse_h","coarse_out"]{add(name,c*128,STORAGE);}
+    for name in ["super_acc","super_h","super_out"]{add(name,s*128,STORAGE);}
+    add("log_scale",32,STORAGE);add("reduce_stats",n.div_ceil(64)*16,STORAGE);
+    add("pool_acc",128,STORAGE);add("frac_u32",n*4,STORAGE);
+    add("hash_head",u64::from(cfg.hash_size)*4,STORAGE);
+    add("prim_next",mesh.faces.len().max(mesh.edges.len()).max(1) as u64*4,STORAGE);
+    add("vt_pairs",u64::from(cfg.max_vt_pairs)*8,STORAGE);
+    add("ee_pairs",u64::from(cfg.max_ee_pairs)*8,STORAGE);
+    add("pair_counts",16,STORAGE);add("indirect",32,INDIRECT);
+    for (name,bytes) in [("sim",256),("dat",128),("tp",16),("u_nedo",16),("sp",16),("ip",16),("cap_set",1552)] {add(name,bytes,UNIFORM);}
+    for (name,count,stride) in [
+        ("rest_pos",mesh.rest_pos.len(),16),("faces",mesh.faces.len(),16),
+        ("face_dm_area",mesh.face_dm_inv.len(),16),("face_area",mesh.face_area.len(),4),
+        ("hinges",mesh.hinges.len(),16),("hinge_weight",mesh.hinge_weight.len(),4),
+        ("edges",mesh.edges.len(),8),("tets",mesh.tets.len(),16),
+        ("tet_dm_inv",mesh.tet_dm_inv.len(),48),("tet_mat",mesh.tet_mat.len(),16),
+        ("csr_row_ptr",mesh.fine.row_ptr.len(),4),("csr_neighbors",mesh.fine.neighbors.len(),4),
+        ("cluster_id",mesh.coarse.id.len(),4),("cluster_inv_size",mesh.coarse.inv_size.len(),4),
+        ("coarse_row_ptr",mesh.coarse.adjacency.row_ptr.len(),4),("coarse_neighbors",mesh.coarse.adjacency.neighbors.len(),4),
+        ("super_id",mesh.super_graph.id.len(),4),("super_inv_size",mesh.super_graph.inv_size.len(),4),
+        ("super_row_ptr",mesh.super_graph.adjacency.row_ptr.len(),4),("super_neighbors",mesh.super_graph.adjacency.neighbors.len(),4)
+    ] {add(name,(count as u64).checked_mul(stride).ok_or("size overflow")?.max(stride),STORAGE);}
+    Ok(out)
+}
+
+pub struct SimulationBuffers {buffers:BTreeMap<&'static str,PooledBuffer>,pub config:BufferConfig}
+impl SimulationBuffers {
+    pub fn create(pool:&mut BufferPool<'_>,mesh:&PreparedMesh,cfg:BufferConfig,fp16:bool)->Result<Self,&'static str>{
+        let limits=pool.limits();
+        let max_dispatch=u64::from(limits.max_compute_workgroups_per_dimension);
+        if [mesh.positions.len() as u64,mesh.faces.len() as u64,mesh.edges.len() as u64,mesh.hinges.len() as u64,mesh.tets.len() as u64,u64::from(cfg.max_vt_pairs),u64::from(cfg.max_ee_pairs),u64::from(cfg.hash_size)].iter().any(|n|n.div_ceil(64)>max_dispatch)
+            || mesh.coarse.inv_size.len() as u64>max_dispatch || mesh.super_graph.inv_size.len() as u64>max_dispatch {return Err("dispatch limit");}
+        if mesh.pinned.len()!=mesh.positions.len() || mesh.rest_pos.len()!=mesh.positions.len(){return Err("invalid mesh vertex arrays");}
+        let specs=plan(mesh,cfg)?;
+        let mut buffers=BTreeMap::new();
+        for spec in specs {
+            match pool.acquire(spec.name,spec.bytes,spec.usage){
+                Ok(b)=>{buffers.insert(spec.name,b);}
+                Err(e)=>{pool.retire(buffers.into_values());return Err(e);}
+            }
+        }
+        let result=Self{buffers,config:cfg};
+        // Reset reused storage before any dispatch, without a new GPU buffer.
+        // Chunked queue writes keep temporary host memory bounded.
+        let zero=[0u8;65536];
+        for b in result.buffers.values(){
+            let mut offset=0;
+            while offset<b.capacity(){
+                let size=(b.capacity()-offset).min(zero.len() as u64) as usize;
+                pool.queue().write_buffer(b.buffer(),offset,&zero[..size]);offset+=size as u64;
+            }
+        }
+        let q=pool.queue();
+        let write=|name,bytes:&[u8]|{if !bytes.is_empty(){q.write_buffer(result.get(name),0,bytes);}};
+        for name in ["pos_curr","pos_prev","candidate","inertial"]{write(name,bytemuck::cast_slice(&mesh.positions));}
+        let velocity:Vec<_>=mesh.pinned.iter().map(|&p|[0f32,0.,0.,p]).collect();
+        write("vel_curr",bytemuck::cast_slice(&velocity));
+        let log=1e-4f32.ln();write("log_scale",bytemuck::cast_slice(&[log,log,log,0.,log,log,log,0.]));
+        macro_rules! upload {($($name:literal => $data:expr),* $(,)?)=>{$(write($name,bytemuck::cast_slice($data));)*};}
+        upload!("rest_pos"=>&mesh.rest_pos,"faces"=>&mesh.faces,"face_dm_area"=>&mesh.face_dm_inv,
+            "face_area"=>&mesh.face_area,"hinges"=>&mesh.hinges,"hinge_weight"=>&mesh.hinge_weight,
+            "edges"=>&mesh.edges,"tets"=>&mesh.tets,"tet_dm_inv"=>&mesh.tet_dm_inv,"tet_mat"=>&mesh.tet_mat,
+            "csr_row_ptr"=>&mesh.fine.row_ptr,"csr_neighbors"=>&mesh.fine.neighbors,
+            "cluster_id"=>&mesh.coarse.id,"cluster_inv_size"=>&mesh.coarse.inv_size,
+            "coarse_row_ptr"=>&mesh.coarse.adjacency.row_ptr,"coarse_neighbors"=>&mesh.coarse.adjacency.neighbors,
+            "super_id"=>&mesh.super_graph.id,"super_inv_size"=>&mesh.super_graph.inv_size,
+            "super_row_ptr"=>&mesh.super_graph.adjacency.row_ptr,"super_neighbors"=>&mesh.super_graph.adjacency.neighbors);
+        write("tp",bytemuck::bytes_of(&TetParams{num_tets:mesh.tets.len() as u32,..Default::default()}));
+        write("u_nedo",bytemuck::bytes_of(&NedoUniforms::new(mesh.positions.len() as u32,mesh.coarse.inv_size.len() as u32)));
+        write("sp",bytemuck::bytes_of(&SuperParams{num_clusters:mesh.coarse.inv_size.len() as u32,num_supers:mesh.super_graph.inv_size.len() as u32,is_f16:u32::from(fp16),..Default::default()}));
+        write("ip",bytemuck::bytes_of(&IndParams{max_vt:cfg.max_vt_pairs,max_ee:cfg.max_ee_pairs,..Default::default()}));
+        write("indirect",bytemuck::cast_slice(&[0u32,1,1,0,0,1,1,0]));
+        Ok(result)
+    }
+    pub fn get(&self,name:&str)->&wgpu::Buffer {self.buffers[name].buffer()}
+    pub fn lookup(&self,name:&str)->Option<&wgpu::Buffer>{self.buffers.get(name).map(PooledBuffer::buffer)}
+    pub fn bytes(&self)->u64{self.buffers.values().map(PooledBuffer::capacity).sum()}
+    /// Encode before the first simulation substep of each rendered frame.
+    pub fn snapshot_previous(&self,encoder:&mut wgpu::CommandEncoder){
+        let size=self.buffers["pos_curr"].logical_size();
+        encoder.copy_buffer_to_buffer(self.get("pos_curr"),0,self.get("pos_prev"),0,size);
+    }
+    pub fn update_uniforms(&self,queue:&wgpu::Queue,sim:&SimParams,dat:&DatParams,caps:&CapsuleSet)->Result<(),&'static str>{
+        if sim.max_vt_pairs>self.config.max_vt_pairs||sim.ee_params[0]>self.config.max_ee_pairs||sim.hash_table_mask!=self.config.hash_size-1{return Err("uniform capacity mismatch");}
+        queue.write_buffer(self.get("sim"),0,bytemuck::bytes_of(sim));
+        queue.write_buffer(self.get("dat"),0,bytemuck::bytes_of(dat));
+        queue.write_buffer(self.get("cap_set"),0,bytemuck::bytes_of(caps));Ok(())
+    }
+    /// Drop all bind groups first and submit all recorded work before retiring.
+    pub fn retire(self,pool:&mut BufferPool<'_>){pool.retire(self.buffers.into_values());}
+}

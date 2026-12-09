@@ -13,6 +13,7 @@ pub struct DeformableGpuState<'a> {
     queue: &'a wgpu::Queue,
     capabilities: DeformableGpuCapabilities,
     weights: weights::WeightCache,
+    pub pool: allocator::BufferPool<'a>,
 }
 
 impl<'a> DeformableGpuState<'a> {
@@ -22,6 +23,7 @@ impl<'a> DeformableGpuState<'a> {
             queue,
             capabilities: DeformableGpuCapabilities::from_device(device),
             weights: Default::default(),
+            pool: allocator::BufferPool::new(device, queue, u64::MAX),
         }
     }
     pub fn from_gfx(gfx: &'a graphon_gfx::Gfx) -> Self {
@@ -38,3 +40,4 @@ impl<'a> DeformableGpuState<'a> {
     }
 }
 pub mod storage;
+pub mod simulation_buffers;
