@@ -91,6 +91,15 @@ fn multi_body_portal_translation_keeps_joint_and_velocity(){
     assert!((phys.body_transform(a.id).unwrap().w_axis.truncate()-before.w_axis.truncate()-delta).length()<1e-4);
     assert!((phys.body_transform(b.id).unwrap().w_axis-phys.body_transform(a.id).unwrap().w_axis-relative).length()<1e-4);
     assert_eq!(phys.body_velocities(a.id).unwrap().0,Vec3::X);
+    let pivot=phys.body_transform(a.id).unwrap().w_axis.truncate();
+    let q=glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    let motion=portal_motion(pivot,pivot+Vec3::X*10.,q);
+    world.alife_transform_assembly(&ids,motion,q).unwrap();
+    let phys=world.play_physics.as_ref().unwrap();
+    assert_eq!(phys.joint_count(),joints);
+    assert!((phys.body_transform(a.id).unwrap().w_axis.truncate()-pivot-Vec3::X*10.).length()<1e-4);
+    assert!((phys.body_transform(b.id).unwrap().w_axis.truncate()-phys.body_transform(a.id).unwrap().w_axis.truncate()-q*relative.truncate()).length()<1e-4);
+    assert!((phys.body_velocities(a.id).unwrap().0-q*Vec3::X).length()<1e-4);
 }
 
 #[test]
@@ -114,4 +123,15 @@ fn loot_presentation_is_unique_and_rematerializes_after_destroy(){
     assert_eq!(session.living.runtime().registry().loot(id).unwrap().items.len(),1);
     assert_eq!(session.living.residency.owner(first),None);
     assert_eq!(session.living.residency.owner(second),Some(region));
+}
+
+#[test]
+fn portal_marker_heading_and_motion_preserve_up(){
+    let q=glam::Quat::from_rotation_y(1.2);
+    let m=Mat4::from_scale_rotation_translation(Vec3::splat(2.),q,Vec3::new(1.,2.,3.));
+    assert!((portal_heading(m).unwrap()-1.2).abs()<1e-5);
+    let p=Vec3::new(2.,3.,4.);let dst=Vec3::new(9.,8.,7.);
+    let map=portal_motion(p,dst,q);
+    assert!((map.transform_point3(p)-dst).length()<1e-5);
+    assert!((map.transform_vector3(Vec3::Y)-Vec3::Y).length()<1e-5);
 }

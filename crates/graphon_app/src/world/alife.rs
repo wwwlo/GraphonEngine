@@ -104,6 +104,7 @@ pub struct AlifeSave {
     #[serde(default)] pub loot_prefab:Option<AssetUid>,
     #[serde(default)] pub loot_visuals:BTreeMap<AgentId,LootVisual>,
     #[serde(default)] pub asset_keep:Option<AssetKeep>,
+    #[serde(default)] pub portal_yaw:BTreeMap<PortalId,f32>,
 }
 pub struct AlifeSession {
     pub living:LivingWorld,
@@ -130,10 +131,11 @@ pub struct AlifeSession {
     loot_visuals:BTreeMap<AgentId,LootVisual>,
     asset_keep:Option<AssetKeep>,
     gc_pending:bool,
+    portal_yaw:BTreeMap<PortalId,f32>,
 }
 impl AlifeSession {
     fn new(living:LivingWorld,primary:RegionId)->Self{
-        Self{living,primary,player_region:primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),reports:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),animation_cache:BTreeMap::new(),initial:false,templates:BTreeMap::new(),lod_overrides:BTreeMap::new(),retry_lod:BTreeMap::new(),region_ui:BTreeMap::new(),region_probes:BTreeMap::new(),loot_prefab:None,loot_visuals:BTreeMap::new(),asset_keep:None,gc_pending:false}
+        Self{living,primary,player_region:primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),reports:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),animation_cache:BTreeMap::new(),initial:false,templates:BTreeMap::new(),lod_overrides:BTreeMap::new(),retry_lod:BTreeMap::new(),region_ui:BTreeMap::new(),region_probes:BTreeMap::new(),loot_prefab:None,loot_visuals:BTreeMap::new(),asset_keep:None,gc_pending:false,portal_yaw:BTreeMap::new()}
     }
     fn mark_loaded(&mut self,region:RegionId,ids:Vec<u64>,nav:Option<Arc<crate::nav::NavMeshData>>)->Result<(),String>{
         let t=self.living.residency.begin(region,ResidencyState::Loading).map_err(|e|format!("{e:?}"))?;
@@ -143,7 +145,7 @@ impl AlifeSession {
         Ok(())
     }
     fn save(&self)->AlifeSave{
-        AlifeSave{logical:self.living.checkpoint(),primary:self.primary,player_region:Some(self.player_region),loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),animation_cache:self.animation_cache.clone(),presentation:self.presentation.clone(),streaming:self.streaming.clone(),lod:self.lod_config,lod_overrides:self.lod_overrides.clone(),region_ui:self.region_ui.clone(),region_probes:self.region_probes.clone(),loot_prefab:self.loot_prefab,loot_visuals:self.loot_visuals.clone(),asset_keep:self.asset_keep.clone()}
+        AlifeSave{logical:self.living.checkpoint(),primary:self.primary,player_region:Some(self.player_region),loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),animation_cache:self.animation_cache.clone(),presentation:self.presentation.clone(),streaming:self.streaming.clone(),lod:self.lod_config,lod_overrides:self.lod_overrides.clone(),region_ui:self.region_ui.clone(),region_probes:self.region_probes.clone(),loot_prefab:self.loot_prefab,loot_visuals:self.loot_visuals.clone(),asset_keep:self.asset_keep.clone(),portal_yaw:self.portal_yaw.clone()}
     }
     fn request_load(&mut self,world:&World,region:RegionId)->Result<(),String>{
         let uid=self.living.residency.scene(region).ok_or("unknown A-Life region")?;
@@ -462,7 +464,7 @@ impl World {
     }
     pub fn alife_start_definition(&mut self,mut def:AlifeWorldDefinition)->Result<(),String>{
         if !self.playing||!self.project.alife.is_enabled()||self.alife_session.is_some(){return Err("A-Life requires an opt-in Play session".into())}
-        self.alife_resolve_portal_markers(&mut def)?;
+        let portal_yaw=self.alife_resolve_portal_markers(&mut def)?;
         let mut registry=AgentRegistry::default();
         for a in &def.agents{
             if !a.presentation.valid(){return Err("invalid agent presentation".into())}
@@ -501,6 +503,7 @@ impl World {
         if def.streaming.iter().any(|p|!p.valid()||living.navigation.region(p.region).is_none()){return Err("invalid streaming policy".into())}
         living.initialize_decisions();
         let mut session=AlifeSession::new(living,def.primary);
+        session.portal_yaw=portal_yaw;
         session.loot_prefab=def.loot_prefab;session.asset_keep=Some(AssetKeep::capture(self));
         session.navmeshes=navmeshes;session.presentation=presentation;session.streaming=def.streaming;session.lod_config=def.lod;
         let settings=self.project.alife.settings();session.lod_config.max_online=settings.max_active_agents as usize;session.lod_config.max_changes=settings.max_materializations_per_frame as usize;
@@ -509,14 +512,16 @@ impl World {
         session.living.residency.pin(def.primary,Pin::Player).map_err(|e|format!("{e:?}"))?;
         self.alife_session=Some(session);Ok(())
     }
-    fn alife_resolve_portal_markers(&self,def:&mut AlifeWorldDefinition)->Result<(),String>{
+    fn alife_resolve_portal_markers(&self,def:&mut AlifeWorldDefinition)->Result<BTreeMap<PortalId,f32>,String>{
+        let mut yaw=BTreeMap::new();
         let mut seen=BTreeSet::new();
         let mut worlds=BTreeMap::<RegionId,World>::new();
         for markers in &def.portal_markers{
             if !seen.insert(markers.portal)||markers.exit_entity==0||markers.entry_entity==0{return Err("invalid or duplicate portal markers".into())}
             let portal=def.portals.iter_mut().find(|p|p.id==markers.portal).ok_or("marker references unknown portal")?;
+            let mut headings=Vec::with_capacity(2);
             for (region,id,output) in [(portal.from,markers.exit_entity,&mut portal.exit),(portal.to,markers.entry_entity,&mut portal.entry)]{
-                let position=if region==def.primary{self.bg_self_pos(id)}
+                let transform=if region==def.primary{self.world_transform_of(id)}
                 else{
                     if !worlds.contains_key(&region){
                         let def=def.regions.iter().find(|r|r.id==region).ok_or("unknown marker region")?;
@@ -524,12 +529,14 @@ impl World {
                         let scene=crate::scene::SceneData::load(&crate::gltf::resolve_asset_path(rel).to_string_lossy(),&self.assets)?;
                         worlds.insert(region,World::from_scene_in(&scene,&self.assets));
                     }
-                    worlds.get(&region).and_then(|w|w.bg_self_pos(id))
-                }.filter(|p|p.is_finite()).ok_or("portal marker entity has no finite position")?;
-                *output=position.to_array();
+                    worlds.get(&region).and_then(|w|w.world_transform_of(id))
+                }.filter(|m|m.is_finite()).ok_or("portal marker entity has no finite transform")?;
+                *output=transform.w_axis.truncate().to_array();
+                headings.push(portal_heading(transform).ok_or("portal marker forward must have a horizontal component")?);
             }
+            yaw.insert(markers.portal,headings[1]-headings[0]);
         }
-        Ok(())
+        Ok(yaw)
     }
     pub fn alife_player_region(&self)->Option<RegionId>{self.alife_session.as_ref().map(|s|s.player_region)}
     /// Transfer a closed player/vehicle assembly through a loaded portal.
@@ -572,17 +579,18 @@ impl World {
             let nav=s.navmeshes.get(&portal.to).ok_or("destination NavMesh is missing")?;
             let entry=Vec3::from_array(portal.entry);
             let snapped=crate::nav::snap_to_navmesh(nav,entry).filter(|p|p.distance(entry)<=2.).ok_or("portal entry is not navigable")?;
-            let delta=snapped+Vec3::Y*root_height-current;
+            let rotation=glam::Quat::from_rotation_y(s.portal_yaw.get(&portal_id).copied().unwrap_or(0.));
+            let motion=portal_motion(current,snapped+Vec3::Y*root_height,rotation);
             let center=snapped+Vec3::Y*root_height.max(radius+half_height);
             let phys=self.play_physics.as_ref().ok_or("physics world is missing")?;
             if phys.overlap_capsule(center,radius,half_height,glam::Quat::IDENTITY,u16::MAX,false,Some(root)).iter().any(|(id,depth)|!ids.contains(id)&&*depth>1e-4){return Err("portal entry is occupied".into())}
             for id in &ids{
                 if phys.body_kind(*id).is_some(){
-                    let hits=phys.overlap_body_translated(*id,delta).ok_or("missing assembly collider")?;
+                    let hits=phys.overlap_body_transformed(*id,motion,rotation).ok_or("missing assembly collider")?;
                     if hits.iter().any(|(other,depth)|!ids.contains(other)&&*depth>1e-4){return Err("assembly destination collider overlaps the world".into())}
                 }
             }
-            self.alife_translate_assembly(&ids,delta)?;
+            self.alife_transform_assembly(&ids,motion,rotation)?;
             s.living.residency.transfer_entities(portal.from,portal.to,&entities).map_err(|e|format!("{e:?}"))?;
             s.living.residency.pin(portal.to,Pin::Player).map_err(|e|format!("{e:?}"))?;
             s.living.residency.unpin(portal.from,Pin::Player);s.player_region=portal.to;Ok(())
@@ -739,6 +747,8 @@ impl World {
         let living=LivingWorld::restore(save.logical).map_err(|e|format!("{e:?}"))?;
         let mut s=AlifeSession::new(living,save.primary);
         s.player_region=save.player_region.unwrap_or(save.primary);
+        s.portal_yaw=save.portal_yaw;
+        if s.portal_yaw.iter().any(|(id,yaw)|!yaw.is_finite()||s.living.navigation.portal(*id).is_none()){return Err("invalid saved portal orientation".into())}
         s.region_ui=save.region_ui;s.region_probes=save.region_probes;s.loot_prefab=save.loot_prefab;s.asset_keep=save.asset_keep.or_else(||Some(AssetKeep::capture(self)));
         s.presentation=save.presentation;s.streaming=save.streaming;s.animation_cache=save.animation_cache;s.lod_config=save.lod;s.lod_overrides=save.lod_overrides;
         if !s.lod_config.valid(){return Err("invalid saved LOD configuration".into())}
@@ -925,3 +935,8 @@ impl AlifeSession {
 #[cfg(test)]
 #[path = "alife_tests.rs"]
 mod tests;
+
+/// Marker +Z points along the intended direction of travel at each end.
+/// Preserve world up (gravity) and ignore marker scale and pitch.
+fn portal_heading(m:Mat4)->Option<f32>{let f=m.z_axis.truncate();let h=Vec3::new(f.x,0.,f.z);(h.is_finite()&&h.length_squared()>1e-8).then(||h.x.atan2(h.z))}
+fn portal_motion(from:Vec3,to:Vec3,rotation:glam::Quat)->Mat4{Mat4::from_translation(to)*Mat4::from_quat(rotation)*Mat4::from_translation(-from)}

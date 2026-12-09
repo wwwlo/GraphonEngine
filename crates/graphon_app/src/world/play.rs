@@ -4014,14 +4014,17 @@ impl World {
     /// All physics poses are preflighted; world transforms publish only after
     /// the complete physics operation succeeds. No fixed step runs in between.
     pub(super) fn alife_translate_assembly(&mut self,ids:&std::collections::BTreeSet<u64>,delta:Vec3)->Result<(),String>{
-        if !self.playing||!delta.is_finite()||ids.is_empty(){return Err("invalid assembly translation".into())}
-        let translation=Mat4::from_translation(delta);
+        self.alife_transform_assembly(ids,Mat4::from_translation(delta),glam::Quat::IDENTITY)
+    }
+
+    pub(super) fn alife_transform_assembly(&mut self,ids:&std::collections::BTreeSet<u64>,motion:Mat4,rotation:glam::Quat)->Result<(),String>{
+        if !self.playing||!motion.is_finite()||!rotation.is_finite()||(rotation.length_squared()-1.).abs()>1e-4||ids.is_empty(){return Err("invalid assembly transform".into())}
         let mut roots=Vec::new();
         for id in ids {
             let (local,parent)=self.entity_local_parent_of(*id).ok_or("missing assembly node")?;
             if parent.is_some_and(|p|!ids.contains(&p)){return Err("assembly has an external parent".into())}
             if parent.is_none(){
-                let next=translation*local;
+                let next=motion*local;
                 if !next.is_finite(){return Err("invalid translated local transform".into())}
                 if !self.instances.iter().any(|o|o.id==*id)&&!self.groups.iter().any(|o|o.id==*id){return Err("assembly root must be an object or group".into())}
                 roots.push((*id,next));
@@ -4031,7 +4034,7 @@ impl World {
         let mut poses=Vec::new();
         for id in ids {
             if let Some(old)=phys.body_transform(*id){
-                let next=translation*old;
+                let next=motion*old;
                 if !next.is_finite(){return Err("invalid translated body pose".into())}
                 let (lin,ang)=phys.body_velocities(*id).ok_or("missing body velocities")?;
                 poses.push((*id,old,next,lin,ang));
@@ -4043,7 +4046,7 @@ impl World {
             if !phys.teleport_body(*id,*next){success=false;break}
             applied+=1;
             // Keep the relative motion of the assembly and all joint anchors.
-            if !phys.set_body_velocities(*id,*lin,*ang){success=false;break}
+            if !phys.set_body_velocities(*id,rotation* *lin,rotation* *ang){success=false;break}
         }
         if !success||applied!=poses.len(){
             for (id,old,_,lin,ang) in &poses[..applied]{phys.teleport_body(*id,*old);phys.set_body_velocities(*id,*lin,*ang);}
@@ -4064,7 +4067,11 @@ impl World {
         }
         // Contacts against the old region must not carry the assembly back.
         self.bg_ground_entity.retain(|_,ground|!ids.contains(ground));
-        if self.play_source_camera_id().is_some_and(|id|ids.contains(&id)){self.play_cam.pos+=delta;}
+        if self.play_source_camera_id().is_some_and(|id|ids.contains(&id)){
+            self.play_cam.pos=motion.transform_point3(self.play_cam.pos);
+            let f=rotation*super::camera::camera_dir(self.play_cam.yaw,self.play_cam.pitch);
+            self.play_cam.yaw=f.z.atan2(f.x);self.play_cam.pitch=f.y.clamp(-1.,1.).asin();
+        }
         *self.play_render_cache.get_mut()=PlayRenderCache::default();
         self.refresh_camera_render_models();
         Ok(())
