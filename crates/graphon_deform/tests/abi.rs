@@ -88,6 +88,13 @@ fn offsets() {
     assert_eq!(offset_of!(TearParams, dt), 60);
     assert_eq!(size_of::<TearParams>(), 64);
     assert_eq!(align_of::<TearParams>(), 16);
+    assert_eq!(offset_of!(UpsampleParams, num_fine_verts), 0);
+    assert_eq!(size_of::<UpsampleParams>(), 16);
+    assert_eq!(align_of::<UpsampleParams>(), 16);
+    assert_eq!(offset_of!(NormParams, num_verts), 0);
+    assert_eq!(offset_of!(NormParams, num_faces), 4);
+    assert_eq!(size_of::<NormParams>(), 16);
+    assert_eq!(align_of::<NormParams>(), 16);
     assert_eq!(offset_of!(NedoUniforms, num_verts), 0);
     assert_eq!(offset_of!(NedoUniforms, num_reduce_parts), 4);
     assert_eq!(offset_of!(NedoUniforms, num_clusters), 8);
@@ -184,7 +191,7 @@ fn wgsl_struct_layouts() {
             Some("DatParams") => 128,
             Some("Capsule") => 48,
             Some("CapsuleSet") => 1552,
-            Some("NedoUniforms" | "TetParams" | "SuperParams" | "IndParams") => 16,
+            Some("NedoUniforms" | "TetParams" | "SuperParams" | "IndParams" | "UpsampleParams" | "NormParams") => 16,
             Some("RodParams" | "RibbonParams") => 32,
             Some("TearParams") => 64,
             _ => continue,
@@ -233,7 +240,9 @@ fn capsule_and_binding_contract() {
     assert_eq!(CapsuleSet::from_capsules(&capsules).count, 32);
     assert_eq!(CapsuleSet::from_capsules(&[]), CapsuleSet::default());
     assert_eq!(NedoUniforms::new(65, 3).num_reduce_parts, 2);
-    assert_eq!(Stage::ALL.len(), 40);
+    assert_eq!(size_of::<graphon_deform::CageBinding>(), 48);
+    assert_eq!(align_of::<graphon_deform::CageBinding>(), 16);
+    assert_eq!(Stage::ALL.len(), 44);
     for stage in Stage::ALL {
         let groups = stage_groups(*stage, false);
         for group in groups {
