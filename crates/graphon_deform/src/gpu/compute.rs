@@ -5,6 +5,8 @@ pub const PHYSICS: &str = include_str!("../../shaders/physics_grad.wgsl");
 pub const TET: &str = include_str!("../../shaders/tet_grad.wgsl");
 pub const ROD: &str = include_str!("../../shaders/rod_grad.wgsl");
 pub const TEAR: &str = include_str!("../../shaders/tear_plastic.wgsl");
+pub const UPSAMPLE: &str = include_str!("../../shaders/upsample_cage.wgsl");
+pub const NORMALS: &str = include_str!("../../shaders/normals.wgsl");
 pub const NEDO_FP32: &str = include_str!("../../shaders/tiny_nedo_v2.wgsl");
 pub const NEDO_FP16: &str = include_str!("../../shaders/tiny_nedo_v2_f16.wgsl");
 pub const NEDO_SUBGROUP: &str = include_str!("../../shaders/tiny_nedo_v2_f16_subgroups.wgsl");
@@ -38,7 +40,7 @@ impl ShaderTier {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Module { Physics, Tet, Rod, Tear, Neural, Super, Dat, Indirect }
+enum Module { Physics, Tet, Rod, Tear, Upsample, Normals, Neural, Super, Dat, Indirect }
 fn entry(stage: Stage) -> (Module, &'static str) {
     use Module::*;
     use Stage::*;
@@ -61,6 +63,10 @@ fn entry(stage: Stage) -> (Module, &'static str) {
         TearPlastic => (Tear,"cloth_plastic_and_tear"),
         TearEdges => (Tear,"cloth_damage_edges"),
         TearHinges => (Tear,"cloth_tear_hinges"),
+        UpsampleRender => (Upsample,"upsample_render_mesh"),
+        ClearNormals => (Normals,"clear_normals"),
+        AccumNormals => (Normals,"accum_normals"),
+        FinalizeNormals => (Normals,"finalize_normals"),
         VtContactGrad => (Physics,"cloth_vt_contact_grad"),
         EeContactGrad => (Physics,"cloth_ee_contact_grad"),
         NedoReduce => (Neural,"nedo_reduce"),
@@ -89,7 +95,8 @@ fn entry(stage: Stage) -> (Module, &'static str) {
 pub fn stage_source(stage: Stage, tier: ShaderTier) -> (&'static str, &'static str) {
     let (module, name) = entry(stage);
     let source = match module {
-        Module::Physics => PHYSICS, Module::Tet => TET, Module::Rod => ROD, Module::Tear => TEAR, Module::Neural => tier.neural_source(),
+        Module::Physics => PHYSICS, Module::Tet => TET, Module::Rod => ROD, Module::Tear => TEAR,
+        Module::Upsample => UPSAMPLE, Module::Normals => NORMALS, Module::Neural => tier.neural_source(),
         Module::Super => SUPER, Module::Dat => DAT, Module::Indirect => INDIRECT,
     };
     (source, name)
@@ -110,6 +117,7 @@ impl ComputePipelines {
         if !tier.supported(device) { return Err("unsupported neural shader tier".into()); }
         let modules = [
             (Module::Physics, PHYSICS), (Module::Tet, TET), (Module::Rod, ROD), (Module::Tear, TEAR),
+            (Module::Upsample, UPSAMPLE), (Module::Normals, NORMALS),
             (Module::Neural, tier.neural_source()), (Module::Super, SUPER),
             (Module::Dat, DAT), (Module::Indirect, INDIRECT),
         ];
