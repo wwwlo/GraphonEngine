@@ -259,6 +259,9 @@ impl KindFilters {
             AssetKind::NlaComposition => self.nla,
             AssetKind::AnimMachine => self.anim_machine,
             AssetKind::Sequence => self.sequence,
+            AssetKind::DeformableAsset => self.mesh,
+            AssetKind::DeformableMaterial => self.material,
+            AssetKind::SdfCollider => self.navmesh,
         }
     }
 
@@ -383,6 +386,9 @@ pub enum AssetKind {
     /// назначение сцене — кнопкой панели.
     Sequence,
     ShaderFunction,
+    DeformableAsset,
+    DeformableMaterial,
+    SdfCollider,
 }
 
 /// Запись листинга: имя, путь относительно корня (с «/»), тип, размер и
@@ -514,6 +520,9 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         "genla" => Some(AssetKind::NlaComposition),
         "geam" => Some(AssetKind::AnimMachine),
         "geseq" => Some(AssetKind::Sequence),
+        "gdf" => Some(AssetKind::DeformableAsset),
+        "gdfm" => Some(AssetKind::DeformableMaterial),
+        "gsdf" => Some(AssetKind::SdfCollider),
         _ => None,
     }
 }
@@ -543,6 +552,9 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
         AssetKind::NlaComposition | AssetKind::AnimMachine => "anims",
         // Последовательности — свой каталог постановочных сцен.
         AssetKind::Sequence => "sequences",
+        AssetKind::DeformableAsset => "deformables",
+        AssetKind::DeformableMaterial => "deformables/materials",
+        AssetKind::SdfCollider => "deformables/colliders",
         AssetKind::Folder => "",
     }
 }
