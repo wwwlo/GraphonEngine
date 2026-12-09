@@ -326,7 +326,7 @@ pub fn generate_tetrahedral_asset(
         queue.push_back(seed);
         while let Some(face) = queue.pop_front() {
             let face_flip = flips[face].expect("visited face");
-            for (edge, direction) in face_edges[face] {
+            for &(edge, direction) in &face_edges[face] {
                 for &(other, other_direction) in &edge_uses[&edge] {
                     if other == face {
                         continue;
