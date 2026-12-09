@@ -12,8 +12,9 @@ pub struct NeedRule {
     pub rate_per_second: f32,
     pub urgent_at: f32,
     pub critical_at: f32,
-    #[serde(default)] pub trait_multiplier: f32,
+    #[serde(default = "default_trait_multiplier")] pub trait_multiplier: f32,
 }
+fn default_trait_multiplier()->f32{1.0}
 impl NeedRule {
     pub fn valid(&self) -> bool {
         self.initial.is_finite() && (0.0..=1.0).contains(&self.initial)
@@ -102,6 +103,9 @@ impl NeedsSystem {
                 * f64::from(rule.trait_multiplier);
             let current = state.urgency.entry(*need).or_insert(rule.initial);
             *current = (f64::from(*current) + increase).clamp(0.0,1.0) as f32;
+            if *need==NeedKind::Health && agent.max_health>0.0 {
+                *current=(*current).max((1.0-agent.health/agent.max_health).clamp(0.0,1.0));
+            }
         }
         state.modifiers.retain(|m| m.until > tick);
         state.last_tick = tick;

@@ -52,7 +52,8 @@ impl BehaviorBridge {
         let due=SimulationTick::new(now.get().checked_add(timeout).ok_or(ActionBridgeError::Overflow)?);
         if let Some(ticket)=self.tickets.get(&agent) {
             if matches!(ticket.status,ActionStatus::Pending|ActionStatus::Active){
-                if ticket.action==action && ticket.goal==goal && ticket.execution==execution {
+                if ticket.action==action && ticket.goal==goal && ticket.execution==execution
+                    && ticket.task==task && ticket.claim==claim {
                     return Ok(ticket.token)
                 }
                 return Err(ActionBridgeError::Busy)

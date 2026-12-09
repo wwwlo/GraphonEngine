@@ -56,7 +56,7 @@ pub struct PlanResult {
 impl PlanResult { pub fn next(&self)->Option<AssetUid>{self.steps.first().copied()} }
 #[derive(Clone, Debug, Default)]
 pub struct GoapPlanner {
-    cache: BTreeMap<(AssetUid,u64,WorldFacts),PlanResult>,
+    cache: BTreeMap<(AssetUid,u64,WorldFacts,Vec<AssetUid>),PlanResult>,
     cache_capacity:usize,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,7 +66,7 @@ impl GoapPlanner {
     pub fn clear(&mut self){self.cache.clear();}
     pub fn plan(&mut self, goal:AssetUid, revision:u64, initial:&WorldFacts,
         desired:&[Condition], actions:&[ActionSpec], limits:PlannerLimits)->PlanResult {
-        let key=(goal,revision,initial.clone());
+        let key=(goal,revision,initial.clone(),actions.iter().map(|a|a.id).collect::<Vec<_>>());
         if let Some(result)=self.cache.get(&key){return result.clone()}
         let result=Self::search(initial,desired,actions,limits);
         if self.cache_capacity>0 {

@@ -2505,6 +2505,19 @@ impl crate::behavior_graph::BgHost for World {
         };
         generation.parse::<u64>().ok().is_some_and(|g|World::alife_fail_action(self,entity,g,reason))
     }
+
+    fn alife_observe_entity(&mut self,observer:u64,target:u64,source:&str,confidence:f32)->bool{
+        let source=match source.to_ascii_lowercase().as_str(){
+            "sight"=>graphon_alife::EvidenceSource::Sight,
+            "hearing"=>graphon_alife::EvidenceSource::Hearing,
+            _=>return false
+        };
+        World::alife_observe_entity(self,observer,target,source,confidence)
+    }
+    fn alife_share_knowledge(&mut self,sender:u64,recipient:u64,target:&str,confidence:f32)->bool{
+        let Some(target)=target.parse::<u64>().ok().and_then(|v|graphon_alife::AgentId::new(v).ok())else{return false};
+        World::alife_share_knowledge(self,sender,recipient,target,confidence)
+    }
     fn alife_emit_event(&mut self,entity:u64,name:&str)->bool {
         if self.alife_agent_for_entity(entity).is_none() || name.trim().is_empty() || name.len()>96{return false}
         <Self as crate::behavior_graph::BgHost>::post_event(self,crate::behavior_graph::BgEvent::new(

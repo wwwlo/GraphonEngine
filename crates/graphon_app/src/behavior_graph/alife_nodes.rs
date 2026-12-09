@@ -18,6 +18,8 @@ pub(super) fn alife_defs()->Vec<Arc<dyn BgNodeDef>> {
         Arc::new(AlifeExec::new("alife-complete-action","CompleteAction",Execute::Complete)),
         Arc::new(AlifeExec::new("alife-fail-action","FailAction",Execute::Fail)),
         Arc::new(AlifeExec::new("alife-emit-world-event","EmitWorldEvent",Execute::Event)),
+        Arc::new(AlifeExec::new("alife-observe-target","ObserveTarget",Execute::Observe)),
+        Arc::new(AlifeExec::new("alife-share-knowledge","ShareKnowledge",Execute::Share)),
         Arc::new(OnAlifeAction),
     ]
 }
@@ -65,7 +67,7 @@ impl BgNodeDef for AlifeRead {
     }
 }
 #[derive(Clone,Copy)]
-enum Execute {Goal,Claim,Complete,Fail,Event}
+enum Execute {Goal,Claim,Complete,Fail,Event,Observe,Share}
 struct AlifeExec{kind:&'static str,title:&'static str,exec:Execute}
 impl AlifeExec{fn new(kind:&'static str,title:&'static str,exec:Execute)->Self{Self{kind,title,exec}}}
 impl BgNodeDef for AlifeExec{
@@ -80,9 +82,15 @@ impl BgNodeDef for AlifeExec{
         const FAIL:&[BgPort]=&[EXEC_IN,data_in("token",BgValue::Str(String::new())),
             data_in("reason",BgValue::Str(String::new()))];
         const EVENT:&[BgPort]=&[EXEC_IN,data_in("name",BgValue::Str(String::new()))];
+        const OBSERVE:&[BgPort]=&[EXEC_IN,data_in("observed entity",BgValue::Entity(0)),
+            data_in("source",BgValue::Str(String::new())),
+            data_in("confidence",BgValue::F32(1.0))];
+        const SHARE:&[BgPort]=&[EXEC_IN,data_in("recipient",BgValue::Entity(0)),
+            data_in("target AgentId",BgValue::Str(String::new())),
+            data_in("attenuation",BgValue::F32(0.75))];
         match self.exec{
             Execute::Goal=>GOAL,Execute::Claim=>CLAIM,Execute::Complete=>COMPLETE,
-            Execute::Fail=>FAIL,Execute::Event=>EVENT
+            Execute::Fail=>FAIL,Execute::Event=>EVENT,Execute::Observe=>OBSERVE,Execute::Share=>SHARE
         }
     }
     fn outputs(&self)->&'static [BgPort]{
@@ -111,6 +119,16 @@ impl BgNodeDef for AlifeExec{
             Execute::Event=>{
                 let name=cx.eval_in_str(1);
                 cx.host.alife_emit_event(cx.self_id,&name)
+            },
+            Execute::Observe=>{
+                let entity=cx.eval_in_entity(1);let source=cx.eval_in_str(2);
+                let confidence=cx.eval_in_f32(3);
+                entity!=0&&cx.host.alife_observe_entity(cx.self_id,entity,&source,confidence)
+            },
+            Execute::Share=>{
+                let recipient=cx.eval_in_entity(1);let target=cx.eval_in_str(2);
+                let attenuation=cx.eval_in_f32(3);
+                recipient!=0&&cx.host.alife_share_knowledge(cx.self_id,recipient,&target,attenuation)
             },
         };
         if ok{cx.next()}else{cx.walk_to(1)}

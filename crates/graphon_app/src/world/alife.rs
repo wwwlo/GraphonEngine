@@ -1012,13 +1012,43 @@ impl World {
         let Some(s)=self.alife_session.as_mut()else{return false};
         let Some(id)=s.living.bridge.agent_for(entity)else{return false};
         let now=s.living.runtime().clock().tick();
-        s.living.cognition.complete(ActionToken{agent:id,generation},now).is_ok()
+        let action=s.living.cognition.active_action(id).cloned();
+        if s.living.cognition.complete(ActionToken{agent:id,generation},now).is_err(){return false}
+        if let Some(ticket)=action {
+            if let Some(record)=s.living.runtime().registry().get(id).cloned(){
+                if record.intent.is_some_and(|intent|intent.action==ticket.action) {
+                    let _=s.living.set_intent(id,record.revision,None);
+                }
+                if let Some(current)=s.living.runtime().registry().get(id).cloned() {
+                    if current.task.is_some() && current.task==ticket.task {
+                        let _=s.living.runtime_mut().apply_owner_command(Command{
+                            actor:id,expected_revision:current.revision,action:Action::SetTask(None)
+                        });
+                    }
+                }
+            }
+        }
+        true
     }
     pub fn alife_fail_action(&mut self,entity:u64,generation:u64,reason:ActionFailure)->bool{
         let Some(s)=self.alife_session.as_mut()else{return false};
         let Some(id)=s.living.bridge.agent_for(entity)else{return false};
         let now=s.living.runtime().clock().tick();
-        s.living.cognition.fail(ActionToken{agent:id,generation},reason,now).is_ok()
+        let action=s.living.cognition.active_action(id).cloned();
+        if s.living.cognition.fail(ActionToken{agent:id,generation},reason,now).is_err(){return false}
+        if let (Some(ticket),Some(record))=(action,s.living.runtime().registry().get(id).cloned()){
+            if record.intent.is_some_and(|intent|intent.action==ticket.action){
+                let _=s.living.set_intent(id,record.revision,None);
+            }
+            if let Some(current)=s.living.runtime().registry().get(id).cloned(){
+                if current.task.is_some()&&current.task==ticket.task{
+                    let _=s.living.runtime_mut().apply_owner_command(Command{
+                        actor:id,expected_revision:current.revision,action:Action::SetTask(None)
+                    });
+                }
+            }
+        }
+        true
     }
     pub fn alife_resolve_target(&self,entity:u64,target:AgentId)->Option<u64>{
         let s=self.alife_session.as_ref()?;
@@ -1032,6 +1062,48 @@ impl World {
         let observer=s.living.bridge.agent_for(entity)?;
         s.living.cognition.knowledge.remembered(observer,target,s.living.runtime().clock().tick(),600)
             .map(|m|m.last_position)
+    }
+
+    /// Called only with an entity discovered by an online perception sensor.
+    /// No registry-wide visibility query is exposed to Behavior Graph.
+    pub fn alife_observe_entity(&mut self,observer_entity:u64,target_entity:u64,
+        source:EvidenceSource,confidence:f32)->bool {
+        let Some(s)=self.alife_session.as_mut()else{return false};
+        let Some(observer)=s.living.bridge.agent_for(observer_entity)else{return false};
+        let Some(target)=s.living.bridge.agent_for(target_entity)else{return false};
+        let Some(a)=s.living.runtime().registry().get(observer)else{return false};
+        let Some(b)=s.living.runtime().registry().get(target)else{return false};
+        let max_distance=match source{EvidenceSource::Sight=>75.0,EvidenceSource::Hearing=>25.0,_=>return false};
+        let distance_squared=(0..3).map(|i|(a.position[i]-b.position[i]).powi(2)).sum::<f32>();
+        if a.region!=b.region || distance_squared>max_distance*max_distance{return false}
+        let (region,position)=(b.region,b.position);
+        let now=s.living.runtime().clock().tick();
+        s.living.cognition.knowledge.observe(observer,KnownTarget{
+            target,region,last_position:position,observed:now,confidence,source
+        })
+    }
+    /// Agent-to-agent communication: proximity and knowledge required.
+    pub fn alife_share_knowledge(&mut self,sender_entity:u64,recipient_entity:u64,
+        target:AgentId,attenuation:f32)->bool {
+        let Some(s)=self.alife_session.as_mut()else{return false};
+        let Some(sender)=s.living.bridge.agent_for(sender_entity)else{return false};
+        let Some(recipient)=s.living.bridge.agent_for(recipient_entity)else{return false};
+        let Some(a)=s.living.runtime().registry().get(sender)else{return false};
+        let Some(b)=s.living.runtime().registry().get(recipient)else{return false};
+        let distance_squared=(0..3).map(|i|(a.position[i]-b.position[i]).powi(2)).sum::<f32>();
+        if a.region!=b.region || distance_squared>625.0{return false}
+        let now=s.living.runtime().clock().tick();
+        s.living.cognition.knowledge.share(sender,recipient,target,now,600,attenuation,
+            EvidenceSource::Message(sender))
+    }
+    /// Content-defined offline events supply observable facts; chance is
+    /// deterministic and must not infer undisclosed target state.
+    pub fn alife_offline_witness(&mut self,observer:AgentId,fact:KnownTarget,probability:f32)->bool{
+        let Some(s)=self.alife_session.as_mut()else{return false};
+        let Some(record)=s.living.runtime().registry().get(observer)else{return false};
+        if record.region!=fact.region || !record.life.is_alive(){return false}
+        let seed=s.living.runtime().config().seed();
+        s.living.cognition.knowledge.witnessed_event(observer,fact,probability,seed)
     }
     pub fn alife_observe(&mut self,entity:u64,target:AgentId,region:RegionId,
         position:[f32;3],confidence:f32,source:EvidenceSource)->bool {

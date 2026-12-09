@@ -17,8 +17,9 @@ pub struct TerrainJob {
     #[serde(default)] pub factions: BTreeSet<FactionId>,
     #[serde(default)] pub opens_at: u64,
     #[serde(default)] pub closes_at: u64,
-    #[serde(default)] pub max_threat: f32,
+    #[serde(default = "default_max_threat")] pub max_threat: f32,
 }
+fn default_max_threat()->f32{1.0}
 impl TerrainJob {
     pub fn valid(&self, day_ticks: u64) -> bool {
         self.capacity > 0 && self.max_threat.is_finite() && (0.0..=1.0).contains(&self.max_threat)

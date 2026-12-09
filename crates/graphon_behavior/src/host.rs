@@ -422,6 +422,8 @@ pub trait BgHost {
     fn alife_complete_action(&mut self, _entity:u64, _generation:&str)->bool{false}
     fn alife_fail_action(&mut self, _entity:u64, _generation:&str, _reason:&str)->bool{false}
     fn alife_emit_event(&mut self, _entity:u64, _event:&str)->bool{false}
+    fn alife_observe_entity(&mut self, _observer:u64, _target:u64, _source:&str, _confidence:f32)->bool{false}
+    fn alife_share_knowledge(&mut self, _sender:u64, _recipient:u64, _target:&str, _confidence:f32)->bool{false}
 
     // ─── Мир-операции для яровых дефов (трансформы, спавн, удаление) ──
 
