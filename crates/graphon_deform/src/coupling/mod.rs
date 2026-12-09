@@ -7,6 +7,40 @@ use crate::collision::{CollisionScene,CollisionFilter,ContactMaterial,PackedColl
 #[derive(Clone,Copy,Debug)]
 pub struct QueryBounds {pub min:Vec3,pub max:Vec3,pub margin:f32}
 impl QueryBounds {
+    /// Build a conservative world-space query AABB from the current solver
+    /// positions. max_motion is an upper bound on the displacement of any
+    /// vertex before the next rigid snapshot, including deformation and wind.
+    pub fn from_positions(
+        positions: &[[f32; 4]],
+        max_motion: f32,
+    ) -> Result<Self, String> {
+        if positions.is_empty() || !max_motion.is_finite() || max_motion < 0.0 {
+            return Err("invalid deformable position bounds".into());
+        }
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for position in positions {
+            let point = Vec3::new(position[0], position[1], position[2]);
+            if !point.is_finite() {
+                return Err("non-finite deformable position".into());
+            }
+            min = min.min(point);
+            max = max.max(point);
+        }
+        let bounds = Self { min, max, margin: max_motion };
+        bounds.validate()?;
+        Ok(bounds)
+    }
+
+    /// The caller must supply a displacement envelope if the prepared mesh
+    /// contains rest rather than current GPU-simulated positions.
+    pub fn from_mesh(
+        mesh: &crate::preprocess::PreparedMesh,
+        max_motion: f32,
+    ) -> Result<Self, String> {
+        Self::from_positions(&mesh.positions, max_motion)
+    }
+
     pub fn validate(self)->Result<(),String>{
         if !self.min.is_finite()||!self.max.is_finite()||self.min.cmpgt(self.max).any()||!self.margin.is_finite()||self.margin<0.0 {return Err("invalid deformable query bounds".into());} Ok(())
     }
@@ -67,6 +101,21 @@ impl RigidHistory {
     pub fn latest_time(&self)->Option<f64>{self.current_time}
     /// Select all proxies overlapping conservative cloth bounds, nearest first.
     /// No silent top-N clipping: capacity exhaustion is returned by the uploader.
+    /// Extract collider-query bounds directly from a prepared simulation mesh.
+    /// No CPU readback is requested: on a live GPU mesh the caller must provide
+    /// a conservative max_motion envelope or use updated CPU positions.
+    pub fn pack_at_mesh(
+        &self,
+        time: f64,
+        filter: CollisionFilter,
+        material: ContactMaterial,
+        mesh: &crate::preprocess::PreparedMesh,
+        max_motion: f32,
+    ) -> Result<PackedCollisionScene, String> {
+        let bounds = QueryBounds::from_mesh(mesh, max_motion)?;
+        self.pack_at(time, filter, material, bounds)
+    }
+
     pub fn pack_at(&self,time:f64,filter:CollisionFilter,material:ContactMaterial,bounds:QueryBounds)->Result<PackedCollisionScene,String>{
         bounds.validate()?;material.validate()?;
         let mut scene=CollisionScene::new(filter.clone())?;
