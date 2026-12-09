@@ -123,7 +123,8 @@ fn rigid_contact_couple(@builtin(global_invocation_id) gid: vec3<u32>) {
         let b = bodies[bi];
         if (b.half_kind.w < 0.5) { continue; }
         let sdf = eval_rigid_sdf(b, x);
-        let pen = max(rp.contact_r - sdf.w, 0.0);
+        // Deep penetrations are projected separately; cap gradient energy here.
+        let pen = clamp(rp.contact_r - sdf.w, 0.0, 1.0);
         if (pen <= 0.0) { continue; }
 
         let n = sdf.xyz;
