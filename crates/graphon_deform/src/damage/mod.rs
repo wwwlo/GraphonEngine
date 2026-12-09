@@ -110,7 +110,7 @@ impl TearingComponent {
     }
 
     pub fn prepare(self, mesh: &PreparedMesh) -> Result<PreparedDamage, String> {
-        self.validate().map_err(str::to_owned)?;
+        self.validate().map_err(|error| error.to_owned())?;
         PreparedDamage::from_mesh(mesh, self, None, &BTreeMap::new())
     }
 
@@ -154,7 +154,7 @@ impl PreparedDamage {
         material_vertex: Option<&[u32]>,
         history: &BTreeMap<(u32, u32), f32>,
     ) -> Result<Self, String> {
-        component.validate().map_err(str::to_owned)?;
+        component.validate().map_err(|error| error.to_owned())?;
         if mesh.faces.is_empty() || mesh.edges.is_empty() {
             return Err("tearing requires a cloth mesh with faces and edges".into());
         }
@@ -416,7 +416,7 @@ pub struct DynamicClothTopology {
 
 impl DynamicClothTopology {
     pub fn new(mesh: PreparedMesh, component: TearingComponent) -> Result<Self, String> {
-        component.validate().map_err(str::to_owned)?;
+        component.validate().map_err(|error| error.to_owned())?;
         component.prepare(&mesh)?;
         let material_vertex = (0..mesh.positions.len() as u32).collect();
         let render_indices = active_render_indices(&mesh);
@@ -770,7 +770,7 @@ fn rebuild_cloth_connectivity(
 
     mesh.avg_edge = Some(length_sum / mesh.edges.len() as f64);
     mesh.rest_excl_r2 = (mesh.avg_edge.unwrap() * 2.35).powi(2);
-    mesh.fine = Csr::from_sets(adjacency).map_err(str::to_owned)?;
+    mesh.fine = Csr::from_sets(adjacency).map_err(|error| error.to_owned())?;
 
     // New duplicated vertices are included in dirty. rebuild_local preserves
     // untouched old cluster membership and reclusters only crack-adjacent clusters.
@@ -780,13 +780,13 @@ fn rebuild_cloth_connectivity(
         dirty,
         component.cluster_size,
     )
-    .map_err(str::to_owned)?;
+    .map_err(|error| error.to_owned())?;
 
     // Level 2 is tiny relative to the fine graph. Its CSR is regenerated from
     // the locally changed coarse graph to guarantee valid compact IDs.
     mesh.super_graph =
         ClusterGraph::build(&mesh.coarse.adjacency, component.cluster_size)
-            .map_err(str::to_owned)?;
+            .map_err(|error| error.to_owned())?;
     Ok(())
 }
 
