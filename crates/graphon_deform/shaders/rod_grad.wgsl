@@ -246,9 +246,25 @@ fn rod_orientation_integrate(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let torque_gradient = bitcast<f32>(atomicLoad(&rod_torque_orient[segment_index]));
     let damping = exp(-rdp_orient.angular_damping * rdp_orient.dt);
-    var angular_velocity = rod_director[segment_index].w
-        - rdp_orient.dt * torque_gradient * meta.z;
+    let twist_diagonal = max(rod_rest_director[segment_index].w, 0.0);
+    // Diagonal implicit Euler for the torsional spring. This is especially
+    // important for hair, where circular-section rotational inertia is tiny.
+    let implicit_denominator = 1.0
+        + rdp_orient.dt * rdp_orient.dt * twist_diagonal * meta.z;
+    var angular_velocity = (
+        rod_director[segment_index].w
+        - rdp_orient.dt * torque_gradient * meta.z
+    ) / max(implicit_denominator, 1.0);
     angular_velocity *= damping;
+    // Never rotate a material frame by more than pi/2 in one substep.
+    // The torque itself remains unmodified and continues to relax next step.
+    let max_angular_velocity =
+        1.5707963267948966 / max(rdp_orient.dt, 1.0e-6);
+    angular_velocity = clamp(
+        angular_velocity,
+        -max_angular_velocity,
+        max_angular_velocity,
+    );
     director = safe_perpendicular(
         rotate_axis(director, tangent, angular_velocity * rdp_orient.dt),
         tangent,
