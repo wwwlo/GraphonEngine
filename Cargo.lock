@@ -1626,7 +1626,9 @@ name = "graphon_deform"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "glam",
  "graphon_gfx",
+ "graphon_physics",
  "half",
  "naga",
  "pollster 1.0.1",

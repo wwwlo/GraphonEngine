@@ -1,4 +1,4 @@
-//! Standalone deformable simulation foundation. No app or rigid-body dependencies.
+//! Deformable simulation foundation with an explicit graphon_physics collision bridge.
 pub mod asset;
 pub mod cloth;
 pub mod collision;
@@ -18,6 +18,10 @@ pub mod topology;
 pub mod world;
 
 pub use asset::{DeformableAsset, DeformableKind};
+pub use collision::{
+    ColliderProxy, CollisionFilter, CollisionSample, CollisionScene, CollisionShape,
+    ContactMaterial, GpuCollider, GpuTriangle, PackedCollisionScene,
+};
 pub use config::{DeformableBackend, DeformableSolverConfig};
 pub use gpu::DeformableGpuState;
 pub use damage::{
