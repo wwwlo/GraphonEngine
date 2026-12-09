@@ -2,7 +2,11 @@
 //! Based on tinyNeDO, Copyright 2026 wrong-nebula, Apache-2.0; modified for Rust pooling.
 use std::collections::BTreeMap;
 use super::allocator::{BufferPool,PooledBuffer};
-use crate::{preprocess::PreparedMesh,solver::{schedule::TopologyCounts, uniforms::*}};
+use crate::{
+    damage::{DynamicTopologyCapacity, PreparedDamage, TearingComponent},
+    preprocess::PreparedMesh,
+    solver::{schedule::TopologyCounts, uniforms::*},
+};
 
 const STORAGE:wgpu::BufferUsages=wgpu::BufferUsages::STORAGE.union(wgpu::BufferUsages::COPY_DST).union(wgpu::BufferUsages::COPY_SRC);
 const UNIFORM:wgpu::BufferUsages=wgpu::BufferUsages::UNIFORM.union(wgpu::BufferUsages::COPY_DST);
@@ -62,6 +66,68 @@ pub fn plan(mesh:&PreparedMesh,cfg:BufferConfig)->Result<Vec<BufferSpec>,&'stati
     ] {add(name,(count as u64).checked_mul(stride).ok_or("size overflow")?.max(stride),STORAGE);}
     add("ribbon_pos",ribbon_vertices.checked_mul(16).ok_or("size overflow")?.max(16),VERTEX);
     add("ribbon_norm",ribbon_vertices.checked_mul(16).ok_or("size overflow")?.max(16),VERTEX);
+    Ok(out)
+}
+
+fn plan_dynamic(
+    mesh:&PreparedMesh,
+    cfg:BufferConfig,
+    cap:DynamicTopologyCapacity,
+    damage:&PreparedDamage,
+)->Result<Vec<BufferSpec>,&'static str>{
+    if cap.vertices < mesh.positions.len()
+        || cap.faces < mesh.faces.len()
+        || cap.edges < mesh.edges.len()
+        || cap.hinges < mesh.hinges.len()
+        || cap.clusters < mesh.coarse.inv_size.len()
+        || cap.supers < mesh.super_graph.inv_size.len()
+    {return Err("dynamic topology capacity smaller than mesh");}
+    let mut out=plan(mesh,cfg)?;
+    let v=cap.vertices as u64;
+    let f=cap.faces as u64;
+    let e=cap.edges as u64;
+    let h=cap.hinges as u64;
+    let c=cap.clusters as u64;
+    let sp=cap.supers as u64;
+    let set=|out:&mut Vec<BufferSpec>,name:&str,bytes:u64| {
+        if let Some(spec)=out.iter_mut().find(|spec|spec.name==name){spec.bytes=bytes.max(16);}
+    };
+    for name in ["pos_curr","pos_prev","vel_curr","inertial","candidate","grad_u32",
+        "raw_grad","last_grad","last_update","update_out","pred_disp","dir_buf","pin_targets",
+        "rest_pos"] {set(&mut out,name,v.checked_mul(16).ok_or("size overflow")?);}
+    for name in ["h0_buf","v_buf"] {set(&mut out,name,v.checked_mul(128).ok_or("size overflow")?);}
+    set(&mut out,"reduce_stats",v.div_ceil(64).checked_mul(16).ok_or("size overflow")?);
+    set(&mut out,"frac_u32",v.checked_mul(4).ok_or("size overflow")?);
+    set(&mut out,"faces",f.checked_mul(16).ok_or("size overflow")?);
+    set(&mut out,"face_dm_area",f.checked_mul(16).ok_or("size overflow")?);
+    set(&mut out,"face_area",f.checked_mul(4).ok_or("size overflow")?);
+    set(&mut out,"hinges",h.checked_mul(16).ok_or("size overflow")?);
+    set(&mut out,"hinge_weight",h.checked_mul(4).ok_or("size overflow")?);
+    set(&mut out,"edges",e.checked_mul(8).ok_or("size overflow")?);
+    set(&mut out,"prim_next",f.max(e).max(1).checked_mul(4).ok_or("size overflow")?);
+    set(&mut out,"cluster_id",v.checked_mul(4).ok_or("size overflow")?);
+    set(&mut out,"cluster_inv_size",c.checked_mul(4).ok_or("size overflow")?);
+    for name in ["coarse_acc","coarse_h","coarse_out"] {
+        set(&mut out,name,c.checked_mul(128).ok_or("size overflow")?);
+    }
+    set(&mut out,"coarse_row_ptr",(c+1).checked_mul(4).ok_or("size overflow")?);
+    set(&mut out,"coarse_neighbors",
+        (mesh.coarse.adjacency.neighbors.len() as u64).max(c.saturating_mul(8)).checked_mul(4).ok_or("size overflow")?);
+    set(&mut out,"super_id",c.checked_mul(4).ok_or("size overflow")?);
+    set(&mut out,"super_inv_size",sp.checked_mul(4).ok_or("size overflow")?);
+    for name in ["super_acc","super_h","super_out"] {
+        set(&mut out,name,sp.checked_mul(128).ok_or("size overflow")?);
+    }
+    set(&mut out,"super_row_ptr",(sp+1).checked_mul(4).ok_or("size overflow")?);
+    set(&mut out,"super_neighbors",
+        (mesh.super_graph.adjacency.neighbors.len() as u64).max(sp.saturating_mul(8)).checked_mul(4).ok_or("size overflow")?);
+
+    out.push(BufferSpec{name:"tear_params",bytes:64,usage:UNIFORM});
+    out.push(BufferSpec{name:"damage_edge_meta",bytes:e.checked_mul(16).ok_or("size overflow")?.max(16),usage:STORAGE});
+    out.push(BufferSpec{name:"damage_edge_data",bytes:e.checked_mul(16).ok_or("size overflow")?.max(16),usage:STORAGE});
+    out.push(BufferSpec{name:"damage_edge_aux",bytes:e.checked_mul(8).ok_or("size overflow")?.max(16),usage:STORAGE});
+    let event_bytes=(damage.event_words() as u64).checked_mul(4).ok_or("size overflow")?;
+    out.push(BufferSpec{name:"damage_events",bytes:event_bytes.max(16),usage:STORAGE});
     Ok(out)
 }
 
