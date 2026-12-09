@@ -704,14 +704,23 @@ The GPU solver provides both modes through
 
 ### Deliberate scope limits
 
-The port matches the original tinyNeDO GPU rigid model (spheres and oriented
-boxes, scalar GPU inverse inertia, single rigid integration and floor contact).
-This **is not a complete graphon_jolt GPU port**: Jolt joints, arbitrary mesh
-and compound rigid colliders, and full rigid-rigid ABD contact are not exposed
-as supported by `capture_jolt_bodies`. Unsupported CPU collider types are
-rejected rather than silently approximated. Rebuild the coupling when body
-count/order changes. Only already-identified, non-sensor bodies may exchange
-forces. GPU-only body state is not mirrored to Jolt.
+The GPU rigid coupling accepts sphere, oriented box, capsule, cylinder and
+cone snapshots from graphon_jolt. Capsule/cylinder/cone use the existing rigid
+ABI: `vel_rad.w` stores radius, `half_kind.y` stores axial half-height, and
+`half_kind.w` stores shape discriminants 3/4/5. Their SDF contact normals are
+evaluated in local space and rotated with the body; cone normals use a finite
+difference of its capped-cone SDF. No new GPU allocations per shape are needed.
+GPU-only floor support for axial shapes is conservative, not exact.
+
+This **is not a complete graphon_jolt GPU port**: Jolt joints, arbitrary mesh,
+convex hull and compound rigid colliders, and full rigid-rigid ABD contact are
+not exposed as supported by `capture_jolt_bodies`. Unsupported CPU collider
+types are rejected rather than silently approximated. Coupling still uses a
+scalar GPU inverse inertia; Jolt's full inertia tensor is not reproduced.
+Rebuild the coupling when body count/order changes. Only identified,
+non-sensor bodies may exchange forces. GPU-only body state is not mirrored to
+Jolt. Hardware GPU validation has not been run for these newly supported
+shapes.
 
 ### Acceptance checks
 
