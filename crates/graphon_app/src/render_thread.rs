@@ -52,6 +52,8 @@ pub enum Job {
     /// другие обрабатываются ≤2 за кадр.
     Frame {
         snapshot: Box<RenderSnapshot>,
+        /// Stage 11 cloth inputs captured after main-thread Play/animation.
+        cloth: Vec<crate::deformable_runtime::ClothPlayFrame>,
         /// Замеры фаз главного потока для FrameReport.
         update_ms: f32,
         extract_ms: f32,
@@ -159,6 +161,7 @@ enum Pending<S> {
     },
     Frame {
         snapshot: S,
+        cloth: Vec<crate::deformable_runtime::ClothPlayFrame>,
         update_ms: f32,
         extract_ms: f32,
         photo: Option<std::path::PathBuf>,
@@ -187,6 +190,7 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
         Job::Exit => Pending::Exit,
         Job::Frame {
             snapshot,
+            cloth,
             update_ms,
             extract_ms,
             photo,
@@ -198,6 +202,7 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
             probe_bake,
         } => Pending::Frame {
             snapshot,
+            cloth,
             update_ms,
             extract_ms,
             photo,
@@ -214,6 +219,7 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
 /// Кадр в разобранном виде (поля [`Job::Frame`]).
 struct FrameJob<S> {
     snapshot: S,
+    cloth: Vec<crate::deformable_runtime::ClothPlayFrame>,
     update_ms: f32,
     extract_ms: f32,
     photo: Option<std::path::PathBuf>,
@@ -368,6 +374,7 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
             }
             Pending::Frame {
                 snapshot,
+                cloth,
                 update_ms,
                 extract_ms,
                 photo,
@@ -381,6 +388,7 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
                 batch.frame = Some(match batch.frame.take() {
                     None => FrameJob {
                         snapshot,
+                        cloth,
                         update_ms,
                         extract_ms,
                         photo,
@@ -393,6 +401,7 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
                     },
                     Some(mut prev) => {
                         prev.snapshot = snapshot;
+                        prev.cloth = cloth;
                         prev.update_ms = update_ms;
                         prev.extract_ms = extract_ms;
                         prev.photo = prev.photo.or(photo);
@@ -724,6 +733,7 @@ fn run(
     let mut last_watchdog_redraw: Option<Instant> = None;
     let mut renderer = Renderer::new(&gfx.device, gfx.surface_format(), initial, render_scale);
     renderer.prewarm_requested_ray_pipelines(&gfx.device);
+    let mut cloth_runtime = crate::deformable_runtime::ClothGpuRuntime::default();
     // Отчёт кадра (RG-a): цикл забирает его из рендерера после render(),
     // дозаписывает кадровые тайминги (submit/present/pacing) и публикует
     // в ячейку целиком: UI не видит полупустой отчёт (гонка чтения между
@@ -931,7 +941,8 @@ fn run(
             continue;
         };
         let FrameJob {
-            snapshot,
+            mut snapshot,
+            cloth,
             update_ms,
             extract_ms,
             photo,
@@ -942,6 +953,16 @@ fn run(
             ui_designer: ui_designer_request,
             probe_bake,
         } = frame_job;
+        if let Err(error) = cloth_runtime.update_and_publish(
+            &gfx.device,
+            &gfx.queue,
+            &mut renderer,
+            &mut snapshot,
+            &cloth,
+        ) {
+            log::error!("Stage 11 cloth runtime: {error}");
+        }
+
         // Бейк reflection-пробы (этап В): форс-слот до кодирования кадра
         // (prepare подхватит), ответ — после submit (service_probe_bake).
         if let Some(req) = probe_bake {
@@ -1626,6 +1647,7 @@ mod tests {
     fn fr(snapshot: i32, photo: Option<&str>, ui: bool, previews: &[(u32, &str)]) -> Pending<i32> {
         Pending::Frame {
             snapshot,
+            cloth: Vec::new(),
             update_ms: snapshot as f32,
             extract_ms: snapshot as f32 + 0.5,
             photo: photo.map(std::path::PathBuf::from),

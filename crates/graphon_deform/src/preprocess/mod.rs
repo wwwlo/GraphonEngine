@@ -136,6 +136,15 @@ fn remap<const N: usize>(e:[u32;N],map:&[u32])->Result<[u32;N], &'static str> {
 }
 fn repeated<const N:usize>(e:[u32;N])->bool { (0..N).any(|i| e[..i].contains(&e[i])) }
 fn finish(out:&mut PreparedMesh,adj:Vec<BTreeSet<u32>>,size:usize)->Result<(), &'static str> {
+    // Triangle-only anisotropy data is optional for non-cloth producers
+    // (tet boundary surfaces/legacy fixtures). Supply the isotropic local
+    // basis so all GPU pipelines share one stable ABI.
+    if out.face_fiber.is_empty() && !out.faces.is_empty() {
+        out.face_fiber = vec![[1.0, 0.0, 0.0, 1.0]; out.faces.len()];
+    }
+    if out.face_fiber.len() != out.faces.len() {
+        return Err("invalid face fiber count");
+    }
     out.fine=Csr::from_sets(adj)?;
     out.coarse=ClusterGraph::build(&out.fine,size)?;
     out.super_graph=ClusterGraph::build(&out.coarse.adjacency,size)?;
