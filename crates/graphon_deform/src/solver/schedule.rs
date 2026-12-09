@@ -230,14 +230,14 @@ impl StepPlan {
                 emit(Hook(AfterContact, context));
                 emit(NeuralCycle);
                 self.dat(false, &mut emit);
-                if self.counts.rod_bends > 0 {
-                    emit(Direct(RodTwistGrad, self.counts.rod_bends.div_ceil(64)));
-                }
-                if self.counts.rod_segments > 0 {
-                    emit(Direct(RodOrient, self.counts.rod_segments.div_ceil(64)));
-                }
                 emit(Hook(AfterApply, context));
                 emit(CommitScale);
+            }
+            if self.counts.rod_bends > 0 {
+                emit(Direct(RodTwistGrad, self.counts.rod_bends.div_ceil(64)));
+            }
+            if self.counts.rod_segments > 0 {
+                emit(Direct(RodOrient, self.counts.rod_segments.div_ceil(64)));
             }
             emit(Direct(FinishStep, vertices));
             emit(Hook(AfterSubstep, context));
