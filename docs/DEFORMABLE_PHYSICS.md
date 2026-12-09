@@ -305,3 +305,66 @@ The GPU smoke intentionally exercises the full topology lifecycle: fracture,
 damage readback, material vertex split, render-index update, multigrid rebuild,
 pooled-buffer retirement/reallocation and continued fixed-step simulation on
 the torn mesh.
+
+## Stage 15 — Simulation Cage and Render Mesh
+
+Stage 15 separates simulation topology from visual topology. `PreparedMesh`
+remains the only topology consumed by Tiny-NeDO/Multigrid. A
+`PreparedRenderMesh` is an optional presentation attachment reconstructed after
+the fixed physics step.
+
+### Cage mapping
+
+`SimulationCageComponent::bind()` accepts an arbitrary indexed high-resolution
+`RenderMeshAsset`. Each visual vertex is projected to the closest active
+simulation surface triangle. The binding stores three barycentric weights in
+the upstream 48-byte `CageBinding` plus a local tangent/bitangent/normal rest
+offset, so visual geometry may sit away from the simulation surface without
+becoming part of the physics mesh.
+
+`SimulationCageComponent::subdivide_once()` ports the upstream demo's 4x
+Loop-style cage construction. Existing cage vertices keep identity bindings.
+Edge vertices use the smooth `3/8, 3/8, 1/8, 1/8` stencil when the two
+incident face normals pass `subdivision_smooth_cosine`; creases and boundaries
+use a linear midpoint.
+
+### GPU reconstruction
+
+`upsample_cage.wgsl` reconstructs high-resolution positions directly from
+`pos_curr` after simulation. `normals.wgsl` keeps the upstream fixed-point
+atomic smooth-normal pass and extends it with UV-derived tangent/bitangent
+accumulation. Finalization orthonormalizes the tangent against the normal and
+stores tangent handedness in `tangent.w`.
+
+`GpuSolverScheduler::reconstruct_render_mesh()` submits four render-only compute
+dispatches:
+
+1. `UpsampleRender` — cage deformation.
+2. `ClearNormals` — clear frame accumulators.
+3. `AccumNormals` — accumulate smooth normals and UV tangent frames per face.
+4. `FinalizeNormals` — normalize normals, Gram-Schmidt tangents, calculate
+   handedness.
+
+The result is `PublishedRenderMesh` containing GPU-resident position, normal,
+tangent, UV and index buffers. No CPU readback is required.
+
+### Solver cost isolation
+
+Render counts are stored only in `SimulationBuffers::render_counts`. They are
+not fields of `TopologyCounts`, `StepMeshCounts`, `NedoUniforms`, `GridCounts`
+or `StepPlan`. Therefore adding visual vertices increases only the explicit
+render reconstruction work; Neural Solver, collision broadphase and multigrid
+dispatch dimensions continue to use simulation-cage vertices/faces/clusters.
+
+`SimulationBuffers::create_with_render_mesh()` enables the cage path for normal
+instances. `create_with_damage_and_render_mesh()` provides the corresponding
+Stage 14 + Stage 15 allocation path.
+
+### Relevant checks
+
+```
+cargo test -p graphon_deform --test render_mesh
+cargo test -p graphon_deform --test stage567
+cargo test -p graphon_deform --test abi
+cargo test -p graphon_deform --test scheduler_gpu gpu_render_cage_reconstructs_normals_and_tangents -- --ignored --nocapture
+```
