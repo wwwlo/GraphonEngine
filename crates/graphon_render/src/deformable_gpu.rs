@@ -117,7 +117,7 @@ impl DeformableGpuBridge {
             label: Some("deformable GPU raster input"), entries: &entries,
         });
         let pipe_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("deformable GPU raster"), bind_group_layouts: &[&layout],
+            label: Some("deformable GPU raster"), bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
         let shader = device.create_shader_module(ShaderModuleDescriptor {
@@ -138,7 +138,7 @@ impl DeformableGpuBridge {
             }],
         });
         let motion_pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("deformable motion"), bind_group_layouts: &[&motion_layout],
+            label: Some("deformable motion"), bind_group_layouts: &[Some(&motion_layout)],
             immediate_size: 0,
         });
         let motion_wgsl = device.create_shader_module(ShaderModuleDescriptor {
