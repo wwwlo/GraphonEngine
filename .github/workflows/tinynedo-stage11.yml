@@ -1,0 +1,39 @@
+name: tinyNeDO Stage 11 Cloth
+
+on:
+  push:
+    branches:
+      - feature/cloth-tinynedo-20261209
+    paths:
+      - crates/graphon_deform/**
+      - crates/graphon_app/src/deformable_runtime.rs
+      - crates/graphon_app/src/deformable_assets.rs
+      - crates/graphon_app/src/render_thread.rs
+      - crates/graphon_app/src/app.rs
+      - crates/graphon_app/src/editor/inspector/deformable.rs
+      - assets/deformables/**
+      - docs/DEFORMABLE_*.md
+      - .github/workflows/tinynedo-stage11.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cloth-cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: deform-stage11
+      - name: Check Stage 11 app and solver integration
+        run: cargo check --locked -p graphon_app -p graphon_deform
+      - name: Run Stage 11 CPU acceptance
+        run: cargo test --locked -p graphon_deform --test cloth_stage11_gpu
+      - name: Validate tinyNeDO WGSL and preprocessing parity
+        run: cargo test --locked -p graphon_deform --test stage567 --no-fail-fast
+      - name: Compile physical-GPU acceptance
+        run: cargo test --locked -p graphon_deform --test cloth_stage11_gpu --no-run

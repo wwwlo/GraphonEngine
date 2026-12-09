@@ -71,7 +71,7 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, sessio
                     }
                 });
             if let Some(preset) = preset {
-                *cloth = cloth.with_material(preset.material());
+                *cloth = (*cloth).with_material(preset.material());
                 dirty = true;
             }
             dirty |= scalar(ui, "Плотность", &mut cloth.density, 0.01);

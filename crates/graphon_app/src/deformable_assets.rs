@@ -273,6 +273,18 @@ impl DeformablePlayState {
                 } else if let Some(reference) = source.material.as_ref() {
                     let linked = GesRef { uid: reference.uid, path: reference.path.clone() };
                     DeformableMaterialFile::load(&open_ref(&linked, registry, "gdfm")?.1)?.material
+                } else if let Some(cloth) = components.cloth {
+                    // Without an explicit/linked .gdfm, ClothComponent is the
+                    // authoritative Stage 11 material source. Do not silently
+                    // replace its authored values with generic material defaults.
+                    DeformableMaterial {
+                        density: cloth.density,
+                        stretch_stiffness: cloth.stretch_stiffness,
+                        bending_stiffness: cloth.bending_stiffness,
+                        thickness: cloth.thickness,
+                        damping: cloth.damping,
+                        friction: cloth.friction,
+                    }
                 } else { DeformableMaterial::default() };
                 // A shared physical mesh may have different per-instance
                 // material overrides. Do not silently reuse the first material.
