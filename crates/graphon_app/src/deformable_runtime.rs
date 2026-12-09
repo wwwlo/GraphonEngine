@@ -611,6 +611,9 @@ impl ClothGpuRuntime {
                 let mut options = StepOptions::default();
                 instance.component.configure_step(&mut options, frame.wind);
                 options.rest_excl_r2 = instance.prepared.rest_excl_r2;
+                let mut peer_hooks = make_peer_hooks(
+                    peers, device, queue, frame.object_id, &instance.buffers, options
+                )?;
 
                 let report = if let Some(animation) = animation {
                     if animation.current.targets.len() != instance.prepared.positions.len() {
@@ -629,7 +632,7 @@ impl ClothGpuRuntime {
                         Some(&instance.prepared),
                         &[],
                         |_| options,
-                        &mut (),
+                        &mut peer_hooks,
                     )?
                 } else {
                     scheduler.advance_frame(
@@ -638,7 +641,7 @@ impl ClothGpuRuntime {
                         elapsed,
                         4,
                         |_| (options, CapsuleSet::default()),
-                        &mut (),
+                        &mut peer_hooks,
                     )?
                 };
                 if instance.topology.is_some() && report.steps > 0 {
@@ -982,6 +985,9 @@ impl SoftBodyGpuRuntime {
             scheduler.update_collision_scene(&collider_scene)?;
             let mut options = StepOptions::default();
             options.rest_excl_r2 = instance.prepared.rest_excl_r2;
+            let mut peer_hooks = make_peer_hooks(
+                peers, device, queue, frame.object_id, &instance.buffers, options
+            )?;
 
             if let Some(animation) = frame.animation.as_ref() {
                 if animation.current.targets.len() != instance.prepared.positions.len() {
@@ -1000,7 +1006,7 @@ impl SoftBodyGpuRuntime {
                     Some(&instance.prepared),
                     &[],
                     |_| options,
-                    &mut (),
+                    &mut peer_hooks,
                 )?;
             } else {
                 scheduler.advance_frame(
@@ -1009,7 +1015,7 @@ impl SoftBodyGpuRuntime {
                     elapsed,
                     4,
                     |_| (options, CapsuleSet::default()),
-                    &mut (),
+                    &mut peer_hooks,
                 )?;
             }
 
@@ -1372,6 +1378,9 @@ impl RodGpuRuntime {
             let mut options = StepOptions::default();
             instance.component.configure_step(&mut options, frame.wind);
             options.rest_excl_r2 = instance.prepared.mesh.rest_excl_r2;
+            let mut peer_hooks = make_peer_hooks(
+                peers, device, queue, frame.object_id, &instance.buffers, options
+            )?;
 
             if let Some(animation) = frame.animation.as_ref() {
                 let animation = instance.component.prepare_animation(
@@ -1380,12 +1389,12 @@ impl RodGpuRuntime {
                 scheduler.advance_animated_frame(
                     &mut instance.clock, &instance.config, elapsed, 4, &animation,
                     &mut instance.animation_cursor, Some(&instance.prepared.mesh),
-                    &instance.prepared.mesh.rod_rest_director, |_| options, &mut (),
+                    &instance.prepared.mesh.rod_rest_director, |_| options, &mut peer_hooks,
                 )?;
             } else {
                 scheduler.advance_frame(
                     &mut instance.clock, &instance.config, elapsed, 4,
-                    |_| (options, CapsuleSet::default()), &mut (),
+                    |_| (options, CapsuleSet::default()), &mut peer_hooks,
                 )?;
             }
 
