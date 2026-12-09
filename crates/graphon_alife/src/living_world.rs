@@ -11,6 +11,7 @@ pub struct LivingWorld {
     pub lod:LodController,
     pub spatial:AgentSpatialIndex,
     pub bridge:OnlineBridge,
+    pub cognition:CognitionRuntime,
     travel:BTreeMap<AgentId,OfflineTravel>,
     travel_due:BTreeMap<(SimulationTick,AgentId),()>,
     travel_at:BTreeMap<AgentId,SimulationTick>,
@@ -20,12 +21,13 @@ pub struct LivingWorld {
     lod_assessments:Vec<LodAssessment>,
 }
 #[derive(Clone,Debug,PartialEq)]
-pub enum WorldSimulationError { Runtime(RuntimeError), Navigation(NavigationError), Registry(RegistryError), Bridge(BridgeError), Residency(ResidencyError) }
+pub enum WorldSimulationError { Runtime(RuntimeError), Navigation(NavigationError), Registry(RegistryError), Bridge(BridgeError), Residency(ResidencyError), Cognition(CognitionError) }
 impl From<RuntimeError> for WorldSimulationError{fn from(e:RuntimeError)->Self{Self::Runtime(e)}}
 impl From<NavigationError> for WorldSimulationError{fn from(e:NavigationError)->Self{Self::Navigation(e)}}
 impl From<RegistryError> for WorldSimulationError{fn from(e:RegistryError)->Self{Self::Registry(e)}}
 impl From<BridgeError> for WorldSimulationError{fn from(e:BridgeError)->Self{Self::Bridge(e)}}
 impl From<ResidencyError> for WorldSimulationError{fn from(e:ResidencyError)->Self{Self::Residency(e)}}
+impl From<CognitionError> for WorldSimulationError{fn from(e:CognitionError)->Self{Self::Cognition(e)}}
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct LivingWorldCheckpoint {
     pub runtime:RuntimeCheckpoint,
@@ -39,10 +41,11 @@ pub struct LivingWorldCheckpoint {
     #[serde(default)] pub topology_seen:u64,
     #[serde(default)] pub portal_capacity:BTreeMap<PortalId,u32>,
     #[serde(default)] pub region_pins:Vec<(RegionId,Pin)>,
+    #[serde(default)] pub cognition:Option<CognitionCheckpoint>,
 }
 impl LivingWorld {
     pub fn checkpoint(&self)->LivingWorldCheckpoint{
-        LivingWorldCheckpoint{runtime:self.runtime.checkpoint(),regions:self.navigation.regions().cloned().collect(),portals:self.navigation.portals().cloned().collect(),travel:self.travel.values().cloned().collect(),local_bakes:self.navigation.bakes(),lod:self.lod.checkpoint(),travel_due:self.travel_at.iter().map(|(a,t)|(*a,*t)).collect(),topology_revision:self.navigation.revision(),topology_seen:self.topology_seen,portal_capacity:self.portal_capacity.clone(),region_pins:self.residency.external_pins()}
+        LivingWorldCheckpoint{runtime:self.runtime.checkpoint(),regions:self.navigation.regions().cloned().collect(),portals:self.navigation.portals().cloned().collect(),travel:self.travel.values().cloned().collect(),local_bakes:self.navigation.bakes(),lod:self.lod.checkpoint(),travel_due:self.travel_at.iter().map(|(a,t)|(*a,*t)).collect(),topology_revision:self.navigation.revision(),topology_seen:self.topology_seen,portal_capacity:self.portal_capacity.clone(),region_pins:self.residency.external_pins(),cognition:Some(self.cognition.checkpoint())}
     }
     pub fn restore(saved:LivingWorldCheckpoint)->Result<Self,WorldSimulationError>{
         let mut world=Self::new(SimulationRuntime::restore(saved.runtime)?);
@@ -76,6 +79,11 @@ impl LivingWorld {
         for id in missing{world.reschedule_travel(id,tick);}
         world.topology_seen=if saved.topology_revision==0{world.navigation.revision()}else{saved.topology_seen};
         if world.topology_seen>world.navigation.revision(){return Err(NavigationError::InvalidRoute.into())}
+        if let Some(cognition)=saved.cognition {
+            let tick=world.runtime.clock().tick();
+            let day_ticks=(86_400_000_000u64/world.runtime.clock().tick_micros()).max(1);
+            world.cognition=CognitionRuntime::restore(cognition,world.runtime.registry(),tick,day_ticks)?;
+        }
         world.runtime.registry_mut().take_dirty();
         Ok(world)
     }
@@ -94,6 +102,7 @@ impl LivingWorld {
     }
     pub fn adopt_binding(&mut self,id:AgentId,binding:EntityBinding)->Result<(),BridgeError>{
         self.bridge.adopt_existing(self.runtime.registry(),&mut self.residency,id,binding)?;
+        self.cognition.on_materialized(id,self.runtime.clock().tick());
         self.runtime.cancel(id);cancel(&mut self.travel_due,&mut self.travel_at,id);
         if !self.lod.current(id).online(){self.lod.confirm(id,AiLod::Full,self.runtime.clock().tick());}Ok(())
     }
@@ -102,11 +111,12 @@ impl LivingWorld {
         self.runtime.apply_owner_command(Command{actor:id,expected_revision:rev,action:Action::SetHealth(0.)})
     }
     pub fn new(runtime:SimulationRuntime)->Self{
+        let day_ticks=(86_400_000_000u64/runtime.clock().tick_micros()).max(1);
         let mut spatial=AgentSpatialIndex::default();
         for r in runtime.registry().records().filter(|r|r.life.is_alive()){spatial.update(r.id,r.region,r.position);}
-        Self{runtime,navigation:NavigationGraph::default(),residency:ResidencyRegistry::default(),lod:LodController::default(),spatial,bridge:OnlineBridge::default(),travel:BTreeMap::new(),travel_due:BTreeMap::new(),travel_at:BTreeMap::new(),topology_seen:0,portal_capacity:BTreeMap::new(),lod_diagnostics:Vec::new(),lod_assessments:Vec::new()}
+        Self{runtime,navigation:NavigationGraph::default(),residency:ResidencyRegistry::default(),lod:LodController::default(),spatial,bridge:OnlineBridge::default(),cognition:CognitionRuntime::new(day_ticks),travel:BTreeMap::new(),travel_due:BTreeMap::new(),travel_at:BTreeMap::new(),topology_seen:0,portal_capacity:BTreeMap::new(),lod_diagnostics:Vec::new(),lod_assessments:Vec::new()}
     }
-    pub fn initialize_decisions(&mut self){let ids:Vec<_>=self.runtime.registry().records().filter(|r|r.life==LifeState::Unmaterialized).map(|r|r.id).collect();if let Ok(due)=self.runtime.clock().tick().checked_next(){let interval=AiLod::Event.interval_ticks(self.runtime.clock().tick_micros());for id in ids{let _=self.runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});}}}
+    pub fn initialize_decisions(&mut self){self.cognition.seed(self.runtime.registry(),self.runtime.clock().tick());let ids:Vec<_>=self.runtime.registry().records().filter(|r|r.life==LifeState::Unmaterialized).map(|r|r.id).collect();if let Ok(due)=self.runtime.clock().tick().checked_next(){let interval=AiLod::Event.interval_ticks(self.runtime.clock().tick_micros());for id in ids{let _=self.runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});}}}
     pub fn take_loot_item(&mut self,source:AgentId,loot_revision:u64,item:ItemInstanceId,recipient:AgentId,recipient_revision:u64)->Result<(),RegistryError>{self.runtime.registry_mut().take_loot_item(source,loot_revision,item,recipient,recipient_revision)}
     pub fn set_inventory(&mut self,id:AgentId,revision:u64,inventory:Vec<InventoryItem>)->Result<(),RegistryError>{self.runtime.registry_mut().set_inventory(id,revision,inventory)}
     pub fn set_intent(&mut self,id:AgentId,revision:u64,intent:Option<AgentIntent>)->Result<(),RegistryError>{self.runtime.registry_mut().set_intent(id,revision,intent)}
@@ -174,6 +184,7 @@ impl LivingWorld {
     pub fn depart_online_at_exit<B:AgentBackend>(&mut self,backend:&mut B,id:AgentId)->Result<(),BridgeError>{
         if self.travel.get(&id).is_none(){return Err(BridgeError::Stale)}
         self.bridge.dematerialize(self.runtime.registry_mut(),&mut self.residency,backend,id)?;
+        self.cognition.on_dematerialized(id,self.runtime.clock().tick());
         let tick=self.runtime.clock().tick();
         self.lod.confirm(id,AiLod::Abstract,tick);
         self.resume_at_exit(id).map_err(|_|BridgeError::Stale)?;
@@ -188,6 +199,8 @@ impl LivingWorld {
         let due=&mut self.travel_due;let at=&mut self.travel_at;let topology=&mut self.topology_seen;
         let quantum=self.runtime.clock().tick_micros();
         let capacity=&self.portal_capacity;
+        let cognition=&mut self.cognition;
+        let work_budget=self.runtime.config().settings().max_work_per_tick as usize;
         let mut failure=None;
         let result=self.runtime.advance_with_observer(dt,executor,evaluate,reports,|runtime,tick|{
             let registry=runtime.registry_mut();
@@ -225,6 +238,7 @@ impl LivingWorld {
                     if let Some(t)=tick.get().checked_add(delay){queue(due,at,id,SimulationTick::new(t));}
                 }
             }
+            cognition.tick(tick,quantum,registry,work_budget);
             // Only changed records update the spatial index.
             for id in dirty.into_iter().chain(registry.take_dirty()){
                 if let Some(record)=registry.get(id).filter(|r|r.life.is_alive()){spatial.update(id,record.region,record.position)}
@@ -252,6 +266,10 @@ impl LivingWorld {
                 self.bridge.dematerialize(self.runtime.registry_mut(),&mut self.residency,backend,d.agent)
             }else{Ok(())};
             if result.is_ok(){
+                if d.desired.online()!=actual_online {
+                    if d.desired.online(){self.cognition.on_materialized(d.agent,tick);}
+                    else{self.cognition.on_dematerialized(d.agent,tick);}
+                }
                 self.lod.confirm(d.agent,d.desired,tick);
                 if d.desired.online(){self.runtime.cancel(d.agent);cancel(&mut self.travel_due,&mut self.travel_at,d.agent);}
                 else if let Ok(due)=tick.checked_next(){

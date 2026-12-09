@@ -2455,6 +2455,62 @@ fn bg_spline_sample(sample: crate::spline::SplineSample) -> graphon_behavior::Bg
 }
 
 impl crate::behavior_graph::BgHost for World {
+    fn alife_agent_id(&self, entity:u64)->String {
+        self.alife_agent_for_entity(entity).map_or_else(String::new,|id|id.get().to_string())
+    }
+    fn alife_need(&self,entity:u64,name:&str)->Option<f32>{
+        use graphon_alife::NeedKind;
+        let need=match name.to_ascii_lowercase().as_str(){
+            "hunger"=>NeedKind::Hunger,"thirst"=>NeedKind::Thirst,
+            "fatigue"|"sleep"=>NeedKind::Fatigue,"safety"=>NeedKind::Safety,
+            "health"=>NeedKind::Health,"social"=>NeedKind::Social,
+            "resources"=>NeedKind::Resources,_=>return None,
+        };
+        self.alife_get_need(entity,need)
+    }
+    fn alife_intent(&self,entity:u64)->(String,String){
+        self.alife_get_action(entity).map_or_else(
+            ||(String::new(),String::new()),
+            |t|(t.action.get().to_string(),t.token.generation.to_string()))
+    }
+    fn alife_goal(&self,entity:u64)->String{
+        self.alife_get_goal(entity).map_or_else(String::new,|g|g.get().to_string())
+    }
+    fn alife_request_goal(&mut self,entity:u64,goal:&str)->bool{
+        goal.parse::<u64>().ok().and_then(|id|graphon_alife::AssetUid::new(id).ok())
+            .is_some_and(|id|World::alife_request_goal(self,entity,id))
+    }
+    fn alife_claim_job(&mut self,entity:u64,terrain:&str,job:&str,ttl:u64)->bool{
+        let Some(terrain)=terrain.parse::<u64>().ok().and_then(|v|graphon_alife::TerrainId::new(v).ok())else{return false};
+        let Some(job)=job.parse::<u64>().ok().and_then(|v|graphon_alife::TaskId::new(v).ok())else{return false};
+        World::alife_claim_job(self,entity,terrain,job,ttl)
+    }
+    fn alife_resolve_target(&self,entity:u64,target:&str)->u64{
+        target.parse::<u64>().ok().and_then(|id|graphon_alife::AgentId::new(id).ok())
+            .and_then(|id|World::alife_resolve_target(self,entity,id)).unwrap_or_default()
+    }
+    fn alife_last_known_position(&self,entity:u64,target:&str)->Option<[f32;3]>{
+        let target=graphon_alife::AgentId::new(target.parse().ok()?).ok()?;
+        World::alife_last_known_position(self,entity,target)
+    }
+    fn alife_complete_action(&mut self,entity:u64,generation:&str)->bool{
+        generation.parse::<u64>().ok().is_some_and(|g|World::alife_complete_action(self,entity,g))
+    }
+    fn alife_fail_action(&mut self,entity:u64,generation:&str,reason:&str)->bool{
+        use graphon_alife::ActionFailure;
+        let reason=match reason.to_ascii_lowercase().as_str(){
+            "timeout"=>ActionFailure::Timeout,"preconditions"=>ActionFailure::Preconditions,
+            "claim-lost"=>ActionFailure::ClaimLost,"path-blocked"=>ActionFailure::PathBlocked,
+            "interrupted"=>ActionFailure::Interrupted,_=>ActionFailure::Backend,
+        };
+        generation.parse::<u64>().ok().is_some_and(|g|World::alife_fail_action(self,entity,g,reason))
+    }
+    fn alife_emit_event(&mut self,entity:u64,name:&str)->bool {
+        if self.alife_agent_for_entity(entity).is_none() || name.trim().is_empty() || name.len()>96{return false}
+        <Self as crate::behavior_graph::BgHost>::post_event(self,crate::behavior_graph::BgEvent::new(
+            &format!("alife:{}",name),entity,0,[]));
+        true
+    }
     fn vehicle_report(&mut self, report: graphon_behavior::vehicle_debug::VehicleTelemetry) {
         if self.playing && report.chassis != 0 {
             self.vehicle_telemetry.insert(report.chassis, report);

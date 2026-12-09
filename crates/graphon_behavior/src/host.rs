@@ -409,6 +409,20 @@ pub trait BgHost {
     /// смерть). Реализация решает, видно ли событие в текущий кадр.
     fn post_event(&mut self, ev: BgEvent);
 
+    // A-Life is opt-in. Non-A-Life hosts and old graphs retain their behavior.
+    // Persistent identifiers travel as decimal strings, never f32.
+    fn alife_agent_id(&self, _entity: u64) -> String { String::new() }
+    fn alife_need(&self, _entity:u64, _name:&str)->Option<f32>{None}
+    fn alife_intent(&self, _entity:u64)->(String,String){(String::new(),String::new())}
+    fn alife_goal(&self, _entity:u64)->String{String::new()}
+    fn alife_request_goal(&mut self, _entity:u64, _goal:&str)->bool{false}
+    fn alife_claim_job(&mut self, _entity:u64, _terrain:&str, _job:&str, _ttl:u64)->bool{false}
+    fn alife_resolve_target(&self, _entity:u64, _target:&str)->u64{0}
+    fn alife_last_known_position(&self, _entity:u64, _target:&str)->Option<[f32;3]>{None}
+    fn alife_complete_action(&mut self, _entity:u64, _generation:&str)->bool{false}
+    fn alife_fail_action(&mut self, _entity:u64, _generation:&str, _reason:&str)->bool{false}
+    fn alife_emit_event(&mut self, _entity:u64, _event:&str)->bool{false}
+
     // ─── Мир-операции для яровых дефов (трансформы, спавн, удаление) ──
 
     /// Позиция сущности в мире (None — не найдена).

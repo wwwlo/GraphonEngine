@@ -30,3 +30,18 @@ pub use residency::*;
 pub use lod::*;
 pub use bridge::*;
 pub use living_world::*;
+
+mod terrain;
+mod needs;
+mod utility;
+mod goap;
+mod knowledge;
+mod behavior;
+mod cognition;
+pub use terrain::*;
+pub use needs::*;
+pub use utility::*;
+pub use goap::*;
+pub use knowledge::*;
+pub use behavior::*;
+pub use cognition::*;

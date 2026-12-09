@@ -115,6 +115,23 @@ pub struct AlifeWorldDefinition {
     #[serde(default)] pub loot_prefab:Option<AssetUid>,
     #[serde(default)] pub lod:LodConfig,
 }
+/// Optional autonomous behavior file (alife_cognition.yaml). Kept separate
+/// from alife_world.yaml so existing project definitions remain compatible.
+#[derive(Clone,Debug,Default,Serialize,Deserialize)]
+#[serde(default,deny_unknown_fields)]
+pub struct AlifeCognitionDefinition {
+    pub terrains:Vec<SmartTerrain>,
+    pub needs:BTreeMap<AssetUid,NeedProfile>,
+    pub goals:BTreeMap<AssetUid,Vec<GoalProgram>>,
+    pub facts:BTreeMap<AgentId,WorldFacts>,
+    pub knowledge:Vec<AlifeKnowledgeSeed>,
+}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct AlifeKnowledgeSeed {
+    pub observer:AgentId,
+    pub observation:KnownTarget,
+}
+
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct AssetKeep{
     meshes:BTreeSet<String>,color:BTreeSet<String>,data:BTreeSet<String>,
@@ -608,7 +625,19 @@ impl World {
         let path=self.project_path.parent().unwrap_or(std::path::Path::new(".")).join("alife_world.yaml");
         let text=match std::fs::read_to_string(&path){Ok(t)=>t,Err(e)=>{log::warn!("A-Life {}: {e}",path.display());return}};
         let def:AlifeWorldDefinition=match serde_yaml_ng::from_str(&text){Ok(v)=>v,Err(e)=>{log::warn!("A-Life definitions: {e}");return}};
-        if let Err(e)=self.alife_start_definition(def){log::warn!("A-Life start: {e}");}else{if let Some(s)=self.alife_session.as_mut(){s.initial=true;}self.alife_frame(0.0);}
+        if let Err(e)=self.alife_start_definition(def){log::warn!("A-Life start: {e}");}else{
+            let policy_path=path.with_file_name("alife_cognition.yaml");
+            match std::fs::read_to_string(&policy_path) {
+                Ok(content)=>match serde_yaml_ng::from_str::<AlifeCognitionDefinition>(&content){
+                    Ok(policy)=>if let Err(e)=self.alife_configure_cognition(policy){log::warn!("A-Life cognition: {e}")},
+                    Err(e)=>log::warn!("A-Life cognition {}: {e}",policy_path.display()),
+                },
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                Err(e)=>log::warn!("A-Life cognition {}: {e}",policy_path.display()),
+            }
+            if let Some(s)=self.alife_session.as_mut(){s.initial=true;}
+            self.alife_frame(0.0);
+        }
     }
     pub fn alife_start_definition(&mut self,mut def:AlifeWorldDefinition)->Result<(),String>{
         if !self.playing||!self.project.alife.is_enabled()||self.alife_session.is_some(){return Err("A-Life requires an opt-in Play session".into())}
@@ -799,6 +828,22 @@ impl World {
                 let elapsed=Duration::from_nanos(nanos.floor() as u64);
                 let mut executor=crate::alife_executor::AlifeBatchExecutor::new(&self.behavior_executor,64);
                 if let Err(e)=s.living.advance(elapsed,&mut executor,|_|Action::None,&mut s.reports){log::warn!("A-Life advance: {e:?}");}
+                for event in s.living.cognition.behavior.drain_events() {
+                    let (name,agent,action,token)=match event{
+                        BehaviorEvent::Requested(t)=>("alife-action-request",t.token.agent,t.action.get().to_string(),t.token.generation.to_string()),
+                        BehaviorEvent::Materialized(id)=>("alife-materialized",id,String::new(),String::new()),
+                        BehaviorEvent::Dematerialized(id)=>("alife-dematerialized",id,String::new(),String::new()),
+                        BehaviorEvent::Completed(t)=>("alife-action-completed",t.agent,String::new(),t.generation.to_string()),
+                        BehaviorEvent::Failed(t,_)=>("alife-action-failed",t.agent,String::new(),t.generation.to_string()),
+                        BehaviorEvent::Cancelled(t)=>("alife-action-cancelled",t.agent,String::new(),t.generation.to_string()),
+                    };
+                    let root=s.living.bridge.binding(agent).map_or(0,|b|b.root);
+                    if root==0 {continue}
+                    <World as crate::behavior_graph::BgHost>::post_event(self,crate::behavior_graph::BgEvent::new(
+                        name,0,root,[("action",crate::behavior_graph::BgValue::Str(action)),
+                            ("token",crate::behavior_graph::BgValue::Str(token)),
+                            ("agent",crate::behavior_graph::BgValue::Str(agent.get().to_string()))]));
+                }
             }
         }
         let mut candidates:BTreeSet<_>=s.living.lod.tracked().collect();
@@ -905,6 +950,100 @@ impl World {
         let id=s.living.bridge.agent_for(entity).ok_or("entity is not an online A-Life agent")?;
         s.living.set_handoff_state(id,expected_revision,state).map_err(|e|e.to_string())
     }
+
+    /// Authoring API; all policies are optional and loaded only for A-Life Play.
+    pub fn alife_configure_cognition(&mut self,def:AlifeCognitionDefinition)->Result<(),String>{
+        let s=self.alife_session.as_mut().ok_or("no A-Life session")?;
+        for t in def.terrains{
+            if s.living.navigation.region(t.region).is_none(){return Err("unknown Smart Terrain region".into())}
+            s.living.cognition.terrains.define(t).map_err(|e|format!("{e:?}"))?;
+        }
+        for (archetype,profile) in def.needs{
+            s.living.cognition.needs.profile(archetype,profile).map_err(|e|format!("{e:?}"))?;
+        }
+        for (archetype,goals) in def.goals{
+            s.living.cognition.configure(archetype,goals).map_err(|e|format!("{e:?}"))?;
+        }
+        for (agent,facts) in def.facts{
+            if s.living.runtime().registry().get(agent).is_none(){return Err("unknown A-Life fact owner".into())}
+            s.living.cognition.set_facts(agent,facts);
+        }
+        for seed in def.knowledge{
+            if s.living.runtime().registry().get(seed.observer).is_none(){return Err("unknown A-Life memory observer".into())}
+            if !s.living.cognition.knowledge.observe(seed.observer,seed.observation){return Err("invalid or duplicate A-Life memory".into())}
+        }
+        let tick=s.living.runtime().clock().tick();
+        s.living.cognition.seed(s.living.runtime().registry(),tick);
+        Ok(())
+    }
+    pub fn alife_get_need(&self,entity:u64,need:NeedKind)->Option<f32>{
+        let s=self.alife_session.as_ref()?;
+        s.living.cognition.needs.urgency(s.living.bridge.agent_for(entity)?,need)
+    }
+    pub fn alife_get_goal(&self,entity:u64)->Option<AssetUid>{
+        let s=self.alife_session.as_ref()?;
+        s.living.cognition.selector.current(s.living.bridge.agent_for(entity)?).map(|g|g.id)
+    }
+    pub fn alife_get_action(&self,entity:u64)->Option<&ActionTicket>{
+        let s=self.alife_session.as_ref()?;
+        s.living.cognition.active_action(s.living.bridge.agent_for(entity)?)
+    }
+    pub fn alife_request_goal(&mut self,entity:u64,goal:AssetUid)->bool {
+        let Some(s)=self.alife_session.as_mut()else{return false};
+        let Some(id)=s.living.bridge.agent_for(entity)else{return false};
+        let Some(record)=s.living.runtime().registry().get(id)else{return false};
+        if !s.living.cognition.programs(record.archetype).is_some_and(|p|p.iter().any(|g|g.goal.id==goal)){return false}
+        let tick=s.living.runtime().clock().tick();
+        s.living.cognition.request_goal(id,goal,tick);true
+    }
+    pub fn alife_claim_job(&mut self,entity:u64,terrain:TerrainId,job:TaskId,ttl:u64)->bool {
+        let Some(s)=self.alife_session.as_mut()else{return false};
+        let Some(id)=s.living.bridge.agent_for(entity)else{return false};
+        let Some(record)=s.living.runtime().registry().get(id).cloned()else{return false};
+        let now=s.living.runtime().clock().tick();
+        let threat=0.0;
+        let Ok(lease)=s.living.cognition.terrains.claim(&record,terrain,job,now,ttl,threat)else{return false};
+        if s.living.runtime_mut().apply_owner_command(Command{actor:id,expected_revision:record.revision,action:Action::SetTask(Some(job))}).is_err(){
+            let _=s.living.cognition.terrains.release(lease);return false
+        }
+        true
+    }
+    pub fn alife_complete_action(&mut self,entity:u64,generation:u64)->bool {
+        let Some(s)=self.alife_session.as_mut()else{return false};
+        let Some(id)=s.living.bridge.agent_for(entity)else{return false};
+        let now=s.living.runtime().clock().tick();
+        s.living.cognition.complete(ActionToken{agent:id,generation},now).is_ok()
+    }
+    pub fn alife_fail_action(&mut self,entity:u64,generation:u64,reason:ActionFailure)->bool{
+        let Some(s)=self.alife_session.as_mut()else{return false};
+        let Some(id)=s.living.bridge.agent_for(entity)else{return false};
+        let now=s.living.runtime().clock().tick();
+        s.living.cognition.fail(ActionToken{agent:id,generation},reason,now).is_ok()
+    }
+    pub fn alife_resolve_target(&self,entity:u64,target:AgentId)->Option<u64>{
+        let s=self.alife_session.as_ref()?;
+        let observer=s.living.bridge.agent_for(entity)?;
+        let now=s.living.runtime().clock().tick();
+        s.living.cognition.knowledge.remembered(observer,target,now,600)?;
+        s.living.bridge.binding(target).map(|b|b.root)
+    }
+    pub fn alife_last_known_position(&self,entity:u64,target:AgentId)->Option<[f32;3]> {
+        let s=self.alife_session.as_ref()?;
+        let observer=s.living.bridge.agent_for(entity)?;
+        s.living.cognition.knowledge.remembered(observer,target,s.living.runtime().clock().tick(),600)
+            .map(|m|m.last_position)
+    }
+    pub fn alife_observe(&mut self,entity:u64,target:AgentId,region:RegionId,
+        position:[f32;3],confidence:f32,source:EvidenceSource)->bool {
+        let Some(s)=self.alife_session.as_mut()else{return false};
+        let Some(observer)=s.living.bridge.agent_for(entity)else{return false};
+        if s.living.runtime().registry().get(target).is_none(){return false}
+        let now=s.living.runtime().clock().tick();
+        s.living.cognition.knowledge.observe(observer,KnownTarget{
+            target,region,last_position:position,observed:now,confidence,source
+        })
+    }
+
     pub(super) fn alife_health(&self,entity:u64,var:&str)->Option<f32>{
         let s=self.alife_session.as_ref()?;let id=s.living.bridge.agent_for(entity)?;
         if s.presentation.get(&id)?.health_variable.as_deref()!=Some(var){return None}

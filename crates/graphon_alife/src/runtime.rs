@@ -210,6 +210,7 @@ impl SimulationRuntime {
     }
 
     pub fn registry(&self) -> &AgentRegistry { &self.registry }
+    pub fn config(&self) -> SimulationConfig { self.config }
     pub(crate) fn registry_mut(&mut self) -> &mut AgentRegistry { &mut self.registry }
     pub fn clock(&self) -> &WorldClock { &self.clock }
     pub fn scheduler(&self) -> &Scheduler { &self.scheduler }
