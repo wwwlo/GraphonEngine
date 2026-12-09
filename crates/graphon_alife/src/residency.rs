@@ -5,7 +5,7 @@ use serde::{Serialize,Deserialize};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum ResidencyError { Unknown, Duplicate, Busy, Pinned, Stale, InvalidEntities, Exhausted, Backend }
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord,Serialize,Deserialize)]
-pub enum Pin { Player, Quest(u64), Transition(AgentId), Interaction(AgentId), Agent(AgentId) }
+pub enum Pin { Player, Session, Observer, Quest(u64), Transition(AgentId), Interaction(AgentId), Agent(AgentId) }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum ResidencyState { Unloaded, Loading, Loaded, Unloading }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -25,6 +25,17 @@ impl ResidencyRegistry {
     pub fn entities(&self,region:RegionId)->Option<Vec<u64>>{self.entries.get(&region).map(|e|e.entities.iter().copied().collect())}
     pub fn can_adopt(&self,region:RegionId,ids:&[u64])->bool{let mut seen=BTreeSet::new();self.loaded(region)&&ids.iter().all(|id|*id!=0&&!self.owners.contains_key(id)&&seen.insert(*id))}
     pub fn adopt_entities(&mut self,region:RegionId,ids:&[u64])->Result<(),ResidencyError>{if !self.can_adopt(region,ids){return Err(ResidencyError::InvalidEntities)} let e=self.entries.get_mut(&region).unwrap();for id in ids{e.entities.insert(*id);self.owners.insert(*id,region);}Ok(())}
+    pub fn validate_transfer(&self,from:RegionId,to:RegionId,ids:&[u64])->Result<(),ResidencyError>{
+        if from==to||!self.loaded(from)||!self.loaded(to){return Err(ResidencyError::Busy)}
+        let mut unique=BTreeSet::new();
+        if ids.is_empty()||ids.iter().any(|id|!unique.insert(*id)||self.owner(*id)!=Some(from)){return Err(ResidencyError::InvalidEntities)}
+        Ok(())
+    }
+    pub fn transfer_entities(&mut self,from:RegionId,to:RegionId,ids:&[u64])->Result<(),ResidencyError>{
+        self.validate_transfer(from,to,ids)?;
+        for id in ids{self.entries.get_mut(&from).unwrap().entities.remove(id);self.entries.get_mut(&to).unwrap().entities.insert(*id);self.owners.insert(*id,to);}
+        Ok(())
+    }
     pub fn release_entity(&mut self,entity:u64){if let Some(region)=self.owners.remove(&entity){if let Some(e)=self.entries.get_mut(&region){e.entities.remove(&entity);}}}
     pub fn owner(&self,entity:u64)->Option<RegionId>{self.owners.get(&entity).copied()}
     pub fn pin(&mut self,region:RegionId,pin:Pin)->Result<(),ResidencyError>{
@@ -33,7 +44,7 @@ impl ResidencyRegistry {
         e.pins.insert(pin);Ok(())
     }
     /// Agent pins are derived from active bindings; external pins are persistent facts.
-    pub fn external_pins(&self)->Vec<(RegionId,Pin)>{self.entries.iter().flat_map(|(r,e)|e.pins.iter().filter(|p|!matches!(p,Pin::Agent(_))).map(|p|(*r,*p))).collect()}
+    pub fn external_pins(&self)->Vec<(RegionId,Pin)>{self.entries.iter().flat_map(|(r,e)|e.pins.iter().filter(|p|!matches!(p,Pin::Agent(_)|Pin::Observer)).map(|p|(*r,*p))).collect()}
     pub fn pinned(&self,region:RegionId)->bool{self.entries.get(&region).is_some_and(|e|!e.pins.is_empty())}
     pub fn unpin(&mut self,region:RegionId,pin:Pin){if let Some(e)=self.entries.get_mut(&region){e.pins.remove(&pin);}}
     pub fn begin(&mut self,region:RegionId,phase:ResidencyState)->Result<RegionToken,ResidencyError>{

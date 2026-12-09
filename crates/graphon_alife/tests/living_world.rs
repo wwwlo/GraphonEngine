@@ -206,3 +206,17 @@ fn portal_capacity_queues_and_pins_survive_checkpoint(){
     restored.advance(Duration::from_millis(100),&mut SerialExecutor,|_|Action::None,&mut reports).unwrap();
     assert_eq!(restored.travel(second).unwrap().status,TravelStatus::Arrived);
 }
+
+#[test]
+fn transfer_region_ownership_repeatedly_without_duplicates(){
+    let mut registry=ResidencyRegistry::default();
+    for r in [region(1),region(2)]{registry.register(r,asset(r.get())).unwrap();let t=registry.begin(r,ResidencyState::Loading).unwrap();let ids=if r==region(1){vec![7,8]}else{vec![]};registry.finish_load(t,&ids).unwrap();}
+    for _ in 0..100{
+        registry.transfer_entities(region(1),region(2),&[7,8]).unwrap();
+        assert_eq!(registry.entities(region(1)),Some(vec![]));
+        assert_eq!(registry.owner(7),Some(region(2)));
+        assert_eq!(registry.transfer_entities(region(1),region(2),&[7]),Err(ResidencyError::InvalidEntities));
+        registry.transfer_entities(region(2),region(1),&[7,8]).unwrap();
+        assert_eq!(registry.entities(region(2)),Some(vec![]));
+    }
+}
