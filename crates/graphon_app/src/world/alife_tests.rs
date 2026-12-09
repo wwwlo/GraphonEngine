@@ -52,7 +52,7 @@ fn actual_world_prefab_one_hundred_online_offline_cycles(){
     let presentation=BTreeMap::from([(id,AgentPresentation{root_height:1.,..Default::default()})]);
     let mut animation_cache=BTreeMap::new();
     let mut templates=BTreeMap::from([(uid,("prefabs/alife_fixture.gesp".into(),Arc::new(scene)))]);
-    let mut backend=WorldAgentBackend{world:&mut world,primary:region,navmeshes:&navmeshes,regions:BTreeMap::new(),presentation:&presentation,root_agents:BTreeMap::new(),animation_cache:&mut animation_cache,templates:&mut templates,initial:true};
+    let mut backend=WorldAgentBackend{world:&mut world,primary:region,navmeshes:&navmeshes,regions:BTreeMap::new(),presentation:&presentation,root_agents:BTreeMap::new(),animation_cache:&mut animation_cache,templates:&mut templates,initial:true,visibility_distance:LodConfig::default().reduced};
     let mut bridge=OnlineBridge::default();
     let mut roots=BTreeSet::new();
     for _ in 0..100{
