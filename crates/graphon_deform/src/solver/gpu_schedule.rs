@@ -205,6 +205,33 @@ impl<'a> GpuSolverScheduler<'a> {
         });
     }
 
+    fn encode_substep(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        plan: &StepPlan,
+        tick: FixedTick,
+        substep: u32,
+        hooks: &mut impl SolverHooks,
+    ) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("deformable fixed step"),
+            ..Default::default()
+        });
+        plan.visit_substep(substep, |command| match command {
+            SolverCommand::Direct(stage, groups) => {
+                self.bind_stage(&mut pass, stage, stage == Stage::DatApplyPred);
+                pass.dispatch_workgroups(groups, 1, 1);
+            }
+            SolverCommand::Indirect { stage, offset, prediction } => {
+                self.bind_stage(&mut pass, stage, prediction);
+                pass.dispatch_workgroups_indirect(self.buffers.get("indirect"), offset);
+            }
+            SolverCommand::NeuralCycle => self.cycle.encode(&mut pass),
+            SolverCommand::CommitScale => self.cycle.commit_log_scale(&mut pass),
+            SolverCommand::Hook(point, context) => hooks.encode(point, tick, context, &mut pass, self.buffers),
+        });
+    }
+
     pub fn geometry(&self) -> PublishedGeometry<'_> {
         PublishedGeometry {
             current: self.buffers.get("pos_curr"),
@@ -479,6 +506,15 @@ impl<'a> GpuSolverScheduler<'a> {
         Ok(count)
     }
 
+    /// Upload the nearest authoritative collision proxies at an interpolated CPU time.
+    pub fn sync_rigid_history(&self, history: &crate::coupling::RigidHistory, time:f64,
+        filter:CollisionFilter, material:ContactMaterial, bounds:crate::coupling::QueryBounds) -> Result<usize,String> {
+        let packed=history.pack_at(time,filter,material,bounds)?;
+        let count=packed.colliders.len();
+        self.update_collision_scene(&packed)?;
+        Ok(count)
+    }
+
     /// Disable Stage 16 scene collisions without reallocating GPU buffers.
     pub fn clear_collision_scene(&self, filter: &CollisionFilter) -> Result<(), String> {
         let empty = PackedCollisionScene::empty(filter)?;
@@ -497,6 +533,21 @@ impl<'a> GpuSolverScheduler<'a> {
         broadphase_every: u32,
         mut inputs: impl FnMut(FixedTick) -> (StepOptions, CapsuleSet),
         hooks: &mut impl SolverHooks,
+    ) -> Result<FrameReport, String> {
+        self.advance_frame_with_rigid(clock, config, elapsed, broadphase_every, inputs, hooks, |_,_,_| Ok(()))
+    }
+
+    /// The callback uploads authoritative rigid proxies before each substep.
+    /// Each upload is followed by its own submission, preserving queue ordering.
+    pub fn advance_frame_with_rigid(
+        &self,
+        clock: &mut FrameClock,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        broadphase_every: u32,
+        mut inputs: impl FnMut(FixedTick) -> (StepOptions, CapsuleSet),
+        hooks: &mut impl SolverHooks,
+        mut sync: impl FnMut(FixedTick, u32, f64) -> Result<(), String>,
     ) -> Result<FrameReport, String> {
         if config.backend != DeformableBackend::Gpu {
             return Err("GPU solver requires GPU backend".into());
@@ -534,8 +585,15 @@ impl<'a> GpuSolverScheduler<'a> {
                 self.buffers.snapshot_previous(&mut encoder);
                 snapshot = false;
             }
-            self.encode_step(&mut encoder, &plan, tick, hooks);
+            // Submit the previous-frame snapshot before per-substep proxy uploads.
             self.queue.submit([encoder.finish()]);
+            for substep in 0..config.substeps {
+                let sample_time = tick.start_time() + tick.dt * f64::from(substep + 1) / f64::from(config.substeps);
+                sync(tick, substep, sample_time)?;
+                let mut encoder = self.device.create_command_encoder(&Default::default());
+                self.encode_substep(&mut encoder, &plan, tick, substep, hooks);
+                self.queue.submit([encoder.finish()]);
+            }
             Ok(())
         })?;
         if snapshot {
