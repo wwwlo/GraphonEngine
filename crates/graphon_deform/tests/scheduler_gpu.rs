@@ -354,7 +354,7 @@ fn gpu_tearing_splits_render_topology_and_solver_continues() {
 
     let tearing = TearingComponent {
         mode: TearingMode::DynamicVertexSplit,
-        enable_plasticity: false,
+        enable_plasticity: true,
         yield_threshold: 1.01,
         tear_threshold: 1.08,
         weakening_start: 1.01,
@@ -367,6 +367,7 @@ fn gpu_tearing_splits_render_topology_and_solver_continues() {
         ..TearingComponent::default()
     };
     let mut topology = DynamicClothTopology::new(mesh, tearing).unwrap();
+    let original_dm = topology.mesh().face_dm_inv.clone();
     let damage = topology.prepare_damage().unwrap();
     let capacity = topology.capacity();
 
@@ -446,6 +447,17 @@ fn gpu_tearing_splits_render_topology_and_solver_continues() {
 
     let readback = solver.collect_damage_readback().unwrap();
     assert!(
+        readback
+            .runtime
+            .face_dm_inv
+            .iter()
+            .zip(&original_dm)
+            .any(|(actual, rest)| {
+                actual.iter().zip(rest).any(|(a, b)| (a - b).abs() > 1.0e-5)
+            }),
+        "elastoplastic yield did not update residual rest state"
+    );
+    assert!(
         readback.events.events.iter().filter(|event| {
             event.kind == graphon_deform::DamageEventKind::EdgeBroken
         }).count() >= 2,
@@ -476,6 +488,17 @@ fn gpu_tearing_splits_render_topology_and_solver_continues() {
 
     // Rebuild only at the safe synchronization point and continue the same
     // physical motion with duplicated velocities and plastic/damage history.
+    assert!(
+        topology
+            .mesh()
+            .face_dm_inv
+            .iter()
+            .zip(&original_dm)
+            .any(|(actual, rest)| {
+                actual.iter().zip(rest).any(|(a, b)| (a - b).abs() > 1.0e-5)
+            }),
+        "plastic rest state was lost during topology split"
+    );
     let rebuilt_damage = topology.prepare_damage().unwrap();
     let rebuilt_buffers = SimulationBuffers::create_with_damage(
         &mut gpu.pool,
