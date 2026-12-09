@@ -77,7 +77,7 @@ impl RigidGpu {
         });
         let bodies = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("rigid bodies"), contents: bytemuck::cast_slice(bodies),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
         });
         let accumulator = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rigid reactions"), size: u64::from(params.num_bodies) * 32,
