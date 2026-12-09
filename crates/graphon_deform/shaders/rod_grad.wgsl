@@ -263,7 +263,7 @@ fn rod_orientation_integrate(@builtin(global_invocation_id) gid: vec3<u32>) {
     angular_velocity = clamp(
         angular_velocity,
         -max_angular_velocity,
-        max_angular_velocity,
+        max_angular_velocity
     );
     director = safe_perpendicular(
         rotate_axis(director, tangent, angular_velocity * rdp_orient.dt),
