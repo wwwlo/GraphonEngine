@@ -259,6 +259,8 @@ fn viewport_asset_drop_preview(
         | AssetKind::NlaComposition
         | AssetKind::AnimMachine
         | AssetKind::Sequence
+        | AssetKind::DeformableMaterial
+        | AssetKind::SdfCollider
         | AssetKind::Curve => (
             false,
             format!("{} не размещается во viewport", kind_name(drag.kind)),
@@ -881,6 +883,9 @@ pub(crate) fn drop_payload(
             ),
         ),
         // Последовательность (.geseq): назначается сцене кнопкой в её окне.
+        AssetKind::DeformableMaterial | AssetKind::SdfCollider => unsupported_drop(
+            session, "Для физического материала или SDF выберите поле в компоненте деформации",
+        ),
         AssetKind::Sequence => unsupported_drop(
             session,
             format!(
@@ -1249,6 +1254,7 @@ pub(crate) fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) 
         // Последовательность (.geseq): данные без загрузки — окно читает
         // черновик с диска, мир — по ссылке settings.sequence.
         AssetKind::Sequence => {}
+        AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider => {}
         AssetKind::Mesh => {
             // Нативный .gem (этап 16c): читается напрямую, один меш на файл.
             if is_gem(&dest) {
