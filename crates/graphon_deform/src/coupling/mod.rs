@@ -88,3 +88,65 @@ impl RigidHistory {
         out.pack()
     }
 }
+
+pub mod rigid_gpu;
+
+/// CPU reaction packet carries the source tick and stable caller-managed body generation.
+#[derive(Clone, Copy, Debug)]
+pub struct RigidReaction {
+    pub tick: u64,
+    pub entity: u64,
+    pub generation: u64,
+    pub center: Vec3,
+    pub impulse: Vec3,
+    pub angular_impulse: Vec3,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ReactionLimits {
+    pub max_age: u64,
+    pub max_linear: f32,
+    pub max_angular: f32,
+    pub delay_damping: f32,
+}
+
+impl Default for ReactionLimits {
+    fn default() -> Self {
+        Self { max_age: 3, max_linear: 100.0, max_angular: 50.0, delay_damping: 0.25 }
+    }
+}
+
+/// One aggregate reaction per body and tick. Rejects stale generations and duplicate packets.
+#[derive(Default)]
+pub struct ReactionConsumer {
+    last: BTreeMap<(u64, u64), u64>,
+}
+impl ReactionConsumer {
+    pub fn apply(&mut self, world: &mut PhysicsWorld, packet: RigidReaction,
+        current_tick: u64, generation: u64, limits: ReactionLimits) -> bool {
+        let Some(age) = current_tick.checked_sub(packet.tick) else { return false; };
+        let key = (packet.entity, packet.generation);
+        if packet.generation != generation || age > limits.max_age
+            || self.last.get(&key).is_some_and(|&last| last >= packet.tick)
+            || !packet.center.is_finite() || !packet.impulse.is_finite()
+            || !packet.angular_impulse.is_finite()
+            || !limits.max_linear.is_finite() || limits.max_linear < 0.0
+            || !limits.max_angular.is_finite() || limits.max_angular < 0.0
+            || !limits.delay_damping.is_finite() || limits.delay_damping < 0.0 {
+            return false;
+        }
+        let Some(center) = world.body_center_of_mass_world(packet.entity) else { return false; };
+        let scale = 1.0 / (1.0 + age as f32 * limits.delay_damping);
+        let linear = (packet.impulse * scale).clamp_length_max(limits.max_linear);
+        let angular = (packet.angular_impulse * scale + (packet.center - center).cross(linear))
+            .clamp_length_max(limits.max_angular);
+        if !linear.is_finite() || !angular.is_finite() { return false; }
+        if !world.apply_impulse(packet.entity, linear) { return false; }
+        world.apply_angular_impulse(packet.entity, angular);
+        self.last.insert(key, packet.tick);
+        true
+    }
+    pub fn invalidate(&mut self, entity: u64) {
+        self.last.retain(|(id, _), _| *id != entity);
+    }
+}
