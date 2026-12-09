@@ -40,6 +40,7 @@ nodes:
 - id: 2
   name: 'Западная прямая — старт автомобиля (асфальт)'
   kind: mesh
+  tags: [vehicle.map.landmark, vehicle.map.road]
   transform:
     pos: [-10.000, 0.060, 0.000]
     scale: [8.000, 0.140, 60.000]
@@ -62,6 +63,7 @@ nodes:
 - id: 3
   name: 'Северный поворот'
   kind: mesh
+  tags: [vehicle.map.landmark, vehicle.map.road]
   transform:
     pos: [0.000, 0.060, -27.000]
     scale: [28.000, 0.140, 8.000]
@@ -84,6 +86,7 @@ nodes:
 - id: 4
   name: 'Восточная прямая — возврат (лёд)'
   kind: mesh
+  tags: [vehicle.map.landmark, vehicle.map.road]
   transform:
     pos: [10.000, 0.060, 0.000]
     scale: [8.000, 0.140, 60.000]
@@ -106,6 +109,7 @@ nodes:
 - id: 5
   name: 'Южный поворот — финиш'
   kind: mesh
+  tags: [vehicle.map.landmark, vehicle.map.road]
   transform:
     pos: [0.000, 0.060, 27.000]
     scale: [28.000, 0.140, 8.000]
@@ -1070,7 +1074,51 @@ nodes:
     path: behaviors/vehicle_possession.geb
   tags:
   - vehicle
+  - vehicle.resources
+  - vehicle.winch.anchor
   children:
+  - id: 93003
+    name: 'Фаркоп'
+    kind: mesh
+    tags: [vehicle.hitch]
+    transform:
+      pos: [0.0, -0.15, 0.57]
+      scale: [0.11, 0.20, 0.11]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.70, 0.70, 0.70]
+        roughness: 0.65
+        metalness: 0.15
+  - id: 91001
+    name: 'Передняя проушина'
+    kind: mesh
+    tags: [vehicle.winch.mount]
+    transform:
+      pos: [0.0, 0.0, -0.52]
+      scale: [0.09, 0.20, 0.05]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.92, 0.66, 0.18]
+        roughness: 0.55
+        metalness: 0.5
+  - id: 91002
+    name: 'Задняя проушина'
+    kind: mesh
+    tags: [vehicle.winch.mount]
+    transform:
+      pos: [0.0, 0.0, 0.52]
+      scale: [0.09, 0.20, 0.05]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.92, 0.66, 0.18]
+        roughness: 0.55
+        metalness: 0.5
   - id: 900
     name: 'Колесо Л перед'
     tags: [vehicle.wheel.lf]
@@ -1215,6 +1263,7 @@ nodes:
     vehicle_config: vehicle_configs/vehicle_sport.gevc
   tags:
   - vehicle
+  - vehicle.resources
   children:
   - id: 3000
     name: 'Колесо Л перед'
@@ -1370,7 +1419,65 @@ nodes:
     vehicle_config: vehicle_configs/vehicle_offroad.gevc
   tags:
   - vehicle
+  - vehicle.resources
+  - vehicle.winch.anchor
   children:
+  - id: 93001
+    name: 'Фаркоп'
+    kind: mesh
+    tags: [vehicle.hitch]
+    transform:
+      pos: [0.0, -0.15, 0.57]
+      scale: [0.11, 0.20, 0.11]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.70, 0.70, 0.70]
+        roughness: 0.65
+        metalness: 0.15
+  - id: 93002
+    name: 'Грузовой подъёмник'
+    kind: mesh
+    tags: [vehicle.cargo.lift]
+    transform:
+      pos: [0.65, 0.0, 0.10]
+      scale: [0.10, 0.50, 0.10]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.85, 0.62, 0.15]
+        roughness: 0.65
+        metalness: 0.15
+  - id: 91003
+    name: 'Передняя проушина'
+    kind: mesh
+    tags: [vehicle.winch.mount]
+    transform:
+      pos: [0.0, 0.0, -0.52]
+      scale: [0.09, 0.20, 0.05]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.92, 0.66, 0.18]
+        roughness: 0.55
+        metalness: 0.5
+  - id: 91004
+    name: 'Задняя проушина'
+    kind: mesh
+    tags: [vehicle.winch.mount]
+    transform:
+      pos: [0.0, 0.0, 0.52]
+      scale: [0.09, 0.20, 0.05]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.92, 0.66, 0.18]
+        roughness: 0.55
+        metalness: 0.5
   - id: 3010
     name: 'Колесо Л перед'
     tags: [vehicle.wheel.lf]
@@ -1542,6 +1649,7 @@ nodes:
     vehicle_config: vehicle_configs/vehicle_compact.gevc
   tags:
   - vehicle
+  - vehicle.resources
   children:
   - id: 3020
     name: 'Колесо Л перед'
@@ -2374,3 +2482,275 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+- id: 91010
+  name: 'Стационарный якорь A'
+  kind: mesh
+  tags: [vehicle.winch.anchor]
+  transform:
+    pos: [-14, 0.8, 17]
+    scale: [0.6, 1.6, 0.6]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.78, 0.43, 0.12]
+      roughness: 0.7
+      metalness: 0.25
+  physics:
+    body: static
+    collider: box
+- id: 91011
+  name: 'Стационарный якорь B'
+  kind: mesh
+  tags: [vehicle.winch.anchor]
+  transform:
+    pos: [-16, 0.8, 37]
+    scale: [0.6, 1.6, 0.6]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.78, 0.43, 0.12]
+      roughness: 0.7
+      metalness: 0.25
+  physics:
+    body: static
+    collider: box
+- id: 91012
+  name: 'Подвижный якорь'
+  kind: mesh
+  tags: [vehicle.winch.anchor]
+  transform:
+    pos: [-13, 0.7, 29]
+    scale: [0.8, 0.8, 0.8]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.78, 0.43, 0.12]
+      roughness: 0.7
+      metalness: 0.25
+  physics:
+    body: dynamic
+    collider: box
+    mass: 20
+- id: 92001
+  name: 'АЗС — зона заправки'
+  kind: mesh
+  tags: [vehicle.service.fuel]
+  transform:
+    pos: [-20, 0.8, 39]
+    scale: [1.0, 1.5, 1.0]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.15, 0.65, 0.35]
+      roughness: 0.65
+      metalness: 0.15
+  physics:
+    body: static
+    collider: box
+- id: 92002
+  name: 'Сервис — зона ремонта'
+  kind: mesh
+  tags: [vehicle.service.repair]
+  transform:
+    pos: [-12, 0.8, 39]
+    scale: [1.0, 1.5, 1.0]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.8, 0.4, 0.1]
+      roughness: 0.65
+      metalness: 0.15
+  physics:
+    body: static
+    collider: box
+- id: 93010
+  name: 'Прицеп — грузовая платформа'
+  kind: mesh
+  tags: [vehicle.trailer]
+  transform:
+    pos: [-16, 0.95, 48.5]
+    scale: [1.8, 0.4, 2.8]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.35, 0.40, 0.30]
+      roughness: 0.65
+      metalness: 0.15
+  physics:
+    body: dynamic
+    collider: box
+    size: [0.9, 0.22, 1.4]
+    mass: 30
+    friction: 0.25
+  behavior_graph:
+  - uid: 8100465171032472
+    path: behaviors/vehicle_controller.geb
+  script_params:
+    vehicle_config: vehicle_configs/vehicle_trailer.gevc
+  children:
+  - id: 93011
+    name: 'Дышло'
+    kind: mesh
+    tags: [vehicle.trailer.drawbar]
+    transform:
+      pos: [0, 0.5, -0.83]
+      scale: [0.1, 0.22, 0.3]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.65, 0.65, 0.65]
+        roughness: 0.65
+        metalness: 0.15
+  - id: 93020
+    name: 'Колесо прицепа LF'
+    kind: mesh
+    tags: [vehicle.wheel.lf]
+    transform:
+      pos: [-0.55, -1.5, -0.36]
+      scale: [0.07, 0.75, 0.11]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.9
+        metalness: 0
+  - id: 93021
+    name: 'Колесо прицепа RF'
+    kind: mesh
+    tags: [vehicle.wheel.rf]
+    transform:
+      pos: [0.55, -1.5, -0.36]
+      scale: [0.07, 0.75, 0.11]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.9
+        metalness: 0
+  - id: 93022
+    name: 'Колесо прицепа LR'
+    kind: mesh
+    tags: [vehicle.wheel.lr]
+    transform:
+      pos: [-0.55, -1.5, 0.36]
+      scale: [0.07, 0.75, 0.11]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.9
+        metalness: 0
+  - id: 93023
+    name: 'Колесо прицепа RR'
+    kind: mesh
+    tags: [vehicle.wheel.rr]
+    transform:
+      pos: [0.55, -1.5, 0.36]
+      scale: [0.07, 0.75, 0.11]
+    mesh:
+      source:
+        path: procedural:sphere
+      material:
+        albedo: [0.06, 0.07, 0.07]
+        roughness: 0.9
+        metalness: 0
+- id: 93012
+  name: 'Ящик для подъёмника'
+  kind: mesh
+  tags: [vehicle.cargo]
+  transform:
+    pos: [-13.6, 0.7, 44.4]
+    scale: [0.8, 0.8, 0.8]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.63, 0.37, 0.16]
+      roughness: 0.65
+      metalness: 0.15
+  physics:
+    body: dynamic
+    collider: box
+    mass: 12
+    friction: 0.65
+- id: 90000
+  name: 'Vehicle HUD'
+  kind: group
+  canvas:
+    doc: {path: ui/vehicle_hud.gui}
+    order: 20
+    view_model: ui/viewmodels/vehicle_hud.guivm
+    bindings:
+    - {var: visible, path: hud.visible}
+    - {var: has_telemetry, path: readings.visible}
+    - {var: awaiting_telemetry, path: pending.visible}
+    - {var: vehicle_name, path: vehicle_name.text.value}
+    - {var: speed_kmh, path: speed.text.value}
+    - {var: rpm, path: rpm.text.value}
+    - {var: gear, path: gear.text.value}
+    - {var: throttle, path: throttle.progress_bar.value}
+    - {var: brake, path: brake.progress_bar.value}
+    - {var: handbrake_label, path: handbrake.text.value}
+    - {var: contacts_label, path: contacts.text.value}
+    - {var: assists_label, path: assists.text.value}
+    - {var: drive_label, path: drive_status.text.value}
+    - {var: diff_label, path: diff_status.text.value}
+    - {var: park_label, path: park_status.text.value}
+    - {var: selector_label, path: selector_status.text.value}
+    - {var: awd_color, path: toggle_awd.button.normal}
+    - {var: diff_color, path: toggle_diff.button.normal}
+    - {var: park_color, path: toggle_park.button.normal}
+    - {var: gear_auto_color, path: gear_auto.button.normal}
+    - {var: gear_reverse_color, path: gear_reverse.button.normal}
+    - {var: gear_neutral_color, path: gear_neutral.button.normal}
+    - {var: gear_one_color, path: gear_one.button.normal}
+    - {var: gear_two_color, path: gear_two.button.normal}
+    - {var: gear_three_color, path: gear_three.button.normal}
+    - {var: gear_four_color, path: gear_four.button.normal}
+    - {var: gear_five_color, path: gear_five.button.normal}
+    - {var: advanced_visible, path: advanced_panel.visible}
+    - {var: advanced_selection, path: advanced_selection.text.value}
+    - {var: advanced_hint, path: advanced_hint.text.value}
+    - {var: advanced_close_color, path: resume_camera.button.normal}
+    - {var: winch_label, path: winch_status.text.value}
+    - {var: winch_detail, path: winch_detail.text.value}
+    - {var: winch_load, path: winch_load.progress_bar.value}
+    - {var: winch_mount_color, path: winch_mount.button.normal}
+    - {var: winch_anchor_color, path: winch_anchor.button.normal}
+    - {var: winch_attach_color, path: winch_attach.button.normal}
+    - {var: winch_in_color, path: winch_in.button.normal}
+    - {var: winch_out_color, path: winch_out.button.normal}
+    - {var: winch_hold_color, path: winch_hold.button.normal}
+    - {var: winch_release_color, path: winch_release.button.normal}
+    - {var: fuel_label, path: fuel_status.text.value}
+    - {var: fuel_fraction, path: fuel_level.progress_bar.value}
+    - {var: damage_label, path: damage_status.text.value}
+    - {var: damage_fraction, path: damage_level.progress_bar.value}
+    - {var: service_label, path: service_status.text.value}
+    - {var: refuel_color, path: resource_refuel.button.normal}
+    - {var: repair_color, path: resource_repair.button.normal}
+    - {var: compass_label, path: compass.text.value}
+    - {var: map_selection, path: map_selection.text.value}
+    - {var: equipment_label, path: equipment_status.text.value}
+    - {var: offroad_next_color, path: offroad_next.button.normal}
+    - {var: offroad_switch_color, path: offroad_switch.button.normal}
+    - {var: offroad_hitch_color, path: offroad_hitch.button.normal}
+    - {var: offroad_grab_color, path: offroad_grab.button.normal}
+    - {var: offroad_up_color, path: offroad_up.button.normal}
+    - {var: offroad_down_color, path: offroad_down.button.normal}
+    - {var: visible, path: compass_panel.visible}
+    - {var: advanced_visible, path: offroad_map.visible}
+    - {var: offroad_trailer_brake_color, path: offroad_trailer_brake.button.normal}
+    - {var: hitch_text, path: offroad_hitch.button.text}
+    - {var: cargo_text, path: offroad_grab.button.text}
+    - {var: trailer_brake_text, path: offroad_trailer_brake.button.text}

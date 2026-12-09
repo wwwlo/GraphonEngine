@@ -1,0 +1,70 @@
+version: 1
+name: VehicleHudState
+properties:
+  visible: {type: bool, default: false}
+  has_telemetry: {type: bool, default: false}
+  awaiting_telemetry: {type: bool, default: false}
+  vehicle_name: {type: string, default: ""}
+  speed_kmh: {type: int, default: 0}
+  rpm: {type: int, default: 0}
+  gear: {type: string, default: ""}
+  throttle: {type: float, default: 0.0}
+  brake: {type: float, default: 0.0}
+  handbrake: {type: bool, default: false}
+  handbrake_label: {type: string, default: ""}
+  grounded_wheels: {type: int, default: 0}
+  contacts_label: {type: string, default: ""}
+  abs_active: {type: bool, default: false}
+  tcs_active: {type: bool, default: false}
+  esc_active: {type: bool, default: false}
+  assists_label: {type: string, default: ""}
+  awd_available: {type: bool, default: false}
+  drive_label: {type: string, default: ""}
+  diff_label: {type: string, default: ""}
+  park_label: {type: string, default: ""}
+  selector_label: {type: string, default: ""}
+  awd_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  diff_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  park_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  gear_auto_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  gear_reverse_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  gear_neutral_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  gear_one_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  gear_two_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  gear_three_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  gear_four_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  gear_five_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  advanced_visible: {type: bool, default: false}
+  advanced_selection: {type: string, default: ""}
+  advanced_hint: {type: string, default: ""}
+  advanced_close_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  winch_label: {type: string, default: ""}
+  winch_detail: {type: string, default: ""}
+  winch_load: {type: float, default: 0.0}
+  winch_mount_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  winch_anchor_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  winch_attach_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  winch_in_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  winch_out_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  winch_hold_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  winch_release_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  fuel_label: {type: string, default: ""}
+  fuel_fraction: {type: float, default: 0.0}
+  damage_label: {type: string, default: ""}
+  damage_fraction: {type: float, default: 0.0}
+  service_label: {type: string, default: ""}
+  refuel_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  repair_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  compass_label: {type: string, default: ""}
+  map_selection: {type: string, default: ""}
+  equipment_label: {type: string, default: ""}
+  offroad_next_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  offroad_switch_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  offroad_hitch_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  offroad_grab_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  offroad_up_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  offroad_down_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  offroad_trailer_brake_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  hitch_text: {type: string, default: "Сцепить"}
+  cargo_text: {type: string, default: "Захват"}
+  trailer_brake_text: {type: string, default: "Тормоз прицепа"}

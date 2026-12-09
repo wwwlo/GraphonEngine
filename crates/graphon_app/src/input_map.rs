@@ -132,6 +132,57 @@ impl InputMapAsset {
                     ],
                 },
                 InputAction {
+                    name: "vehicle_toggle_awd".into(),
+                    bindings: vec![Binding::Key(KeyCode::KeyZ)],
+                },
+                InputAction {
+                    name: "vehicle_toggle_diff_lock".into(),
+                    bindings: vec![Binding::Key(KeyCode::KeyX)],
+                },
+                InputAction {
+                    name: "vehicle_toggle_parking_brake".into(),
+                    bindings: vec![Binding::Key(KeyCode::KeyP)],
+                },
+                InputAction {
+                    name: "vehicle_advanced".into(),
+                    bindings: vec![
+                        Binding::Key(KeyCode::KeyM),
+                        Binding::Pad(gilrs::Button::North),
+                    ],
+                },
+                InputAction {
+                    name: "vehicle_advanced_prev".into(),
+                    bindings: vec![
+                        Binding::Key(KeyCode::ArrowUp),
+                        Binding::Key(KeyCode::ArrowLeft),
+                        Binding::Pad(gilrs::Button::DPadUp),
+                        Binding::Pad(gilrs::Button::DPadLeft),
+                    ],
+                },
+                InputAction {
+                    name: "vehicle_advanced_next".into(),
+                    bindings: vec![
+                        Binding::Key(KeyCode::ArrowDown),
+                        Binding::Key(KeyCode::ArrowRight),
+                        Binding::Pad(gilrs::Button::DPadDown),
+                        Binding::Pad(gilrs::Button::DPadRight),
+                    ],
+                },
+                InputAction {
+                    name: "vehicle_advanced_accept".into(),
+                    bindings: vec![
+                        Binding::Key(KeyCode::Enter),
+                        Binding::Pad(gilrs::Button::South),
+                    ],
+                },
+                InputAction {
+                    name: "vehicle_advanced_cancel".into(),
+                    bindings: vec![
+                        Binding::Key(KeyCode::Backspace),
+                        Binding::Pad(gilrs::Button::East),
+                    ],
+                },
+                InputAction {
                     name: "fire".into(),
                     bindings: vec![Binding::Mouse(MouseButton::Left)],
                 },
@@ -560,6 +611,14 @@ mod tests {
             "vehicle_handbrake",
             "vehicle_shift_up",
             "vehicle_shift_down",
+            "vehicle_toggle_awd",
+            "vehicle_toggle_diff_lock",
+            "vehicle_toggle_parking_brake",
+            "vehicle_advanced",
+            "vehicle_advanced_prev",
+            "vehicle_advanced_next",
+            "vehicle_advanced_accept",
+            "vehicle_advanced_cancel",
             "fire",
             "reload",
             "pause",
@@ -656,6 +715,14 @@ mod tests {
                 "vehicle_handbrake",
                 "vehicle_shift_up",
                 "vehicle_shift_down",
+                "vehicle_toggle_awd",
+                "vehicle_toggle_diff_lock",
+                "vehicle_toggle_parking_brake",
+                "vehicle_advanced",
+                "vehicle_advanced_prev",
+                "vehicle_advanced_next",
+                "vehicle_advanced_accept",
+                "vehicle_advanced_cancel",
                 "fire",
                 "reload",
                 "pause",
@@ -666,6 +733,25 @@ mod tests {
     }
 
     /// Мышь: fire по ЛКМ из дефолтной карты.
+    #[test]
+    fn vehicle_advanced_keyboard_and_gamepad_share_named_actions() {
+        let mut manager = InputManager::new(InputMapAsset::default_map());
+        manager.set_key(KeyCode::KeyM, true);
+        assert!(manager.state().pressed("vehicle_advanced"));
+        manager.release_all();
+        manager.set_pad_button(gilrs::Button::North, true);
+        assert!(manager.state().pressed("vehicle_advanced"));
+        manager.set_pad_button(gilrs::Button::DPadDown, true);
+        assert!(manager.state().pressed("vehicle_advanced_next"));
+        manager.set_pad_button(gilrs::Button::South, true);
+        assert!(manager.state().pressed("vehicle_advanced_accept"));
+        manager.set_pad_button(gilrs::Button::East, true);
+        assert!(manager.state().pressed("vehicle_advanced_cancel"));
+        manager.end_frame();
+        assert!(!manager.state().pressed("vehicle_advanced_accept"));
+        assert!(manager.state().action("vehicle_advanced_accept"));
+    }
+
     #[test]
     fn manager_mouse_binding() {
         let mut m = InputManager::new(InputMapAsset::default_map());

@@ -17,6 +17,22 @@ actions:
   bindings: [KeyR, PadRightTrigger]
 - name: vehicle_shift_down
   bindings: [KeyQ, PadLeftTrigger]
+- name: vehicle_toggle_awd
+  bindings: [KeyZ]
+- name: vehicle_toggle_diff_lock
+  bindings: [KeyX]
+- name: vehicle_toggle_parking_brake
+  bindings: [KeyP]
+- name: vehicle_advanced
+  bindings: [KeyM, PadNorth]
+- name: vehicle_advanced_prev
+  bindings: [ArrowUp, ArrowLeft, PadDPadUp, PadDPadLeft]
+- name: vehicle_advanced_next
+  bindings: [ArrowDown, ArrowRight, PadDPadDown, PadDPadRight]
+- name: vehicle_advanced_accept
+  bindings: [Enter, PadSouth]
+- name: vehicle_advanced_cancel
+  bindings: [Backspace, PadEast]
 - name: fire
   bindings: [MouseLeft]
 - name: reload

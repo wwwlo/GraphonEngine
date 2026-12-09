@@ -1312,3 +1312,41 @@ Style Inspector with computed property sources, and the categorized palette
 with style-aware Drag & Drop are documented in
 [UI_STYLE_SYSTEM.md](UI_STYLE_SYSTEM.md). The editor stores stylesheet data in
 `assets/ui_styles/*.gstyle` and keeps `.gui` authoring bindings intact.
+
+## Vehicle HUD Core
+
+`assets/ui/vehicle_hud.gui` — экранный игровой HUD, независимый от
+`egui` Vehicle Telemetry. В сцене достаточно одного Canvas с
+`view_model: ui/viewmodels/vehicle_hud.guivm` и односторонними bindings
+(пример в `assets/scenes/vehicle_character_test.ges`). Это зарезервированная
+read-only схема: её значения публикует World, а не Behavior-переменные.
+
+`VehicleHudState` строится из последнего FixedPre `VehicleTelemetry`
+единственного включённого кузова с тегом `vehicle.occupied`, после Frame
+Behavior и до применения UI bindings. Нет зависимости от выбранного в
+редакторе объекта, ID машины или новых физических запросов. До первого
+отчёта виден статус ожидания; при выходе, исчезновении кузова или Stop HUD
+скрыт. Нейтральная передача — N, задняя — R; скорость в км/ч, RPM округлены
+для отображения. ABS/TCS/ESC показывают фактическое вмешательство, а не
+наличие/настройку системы. Ревизии Typed ViewModel предотвращают лишнюю
+перезапись виджетов. Топливо, Diff Lock, AWD и лебёдка не симулируются HUD.
+
+### Vehicle HUD: команды трансмиссии
+
+Кнопки зарезервированной схемы vehicle_hud.guivm маршрутизируются по
+тегу vehicle.occupied; очередь ограничена 32 командами на кузов и читается
+в FixedPre через BgHost. Состояние HUD только отражает подтверждённую
+телеметрию, не переключает виджеты оптимистически. При отсутствии машины
+или отчёта команды игнорируются. Stop очищает очередь.
+
+### Advanced Mode
+
+`AdvancedModeState` принадлежит World (Play session), содержит ID занятого
+кузова и индекс выбранного действия. `VehicleHudState` публикует видимость,
+подсказку и цвета действий в тот же Typed ViewModel. Никакого отдельного
+рендера или UI-фокуса: в автомобиле с HUD навигация привязана к именованным
+действиям InputMap вместо глобального UI focus. Mouse click/hover проходит
+через тот же каталог действий и проверку capabilities. Пока панель открыта,
+World не передаёт игровой ввод в Frame/FixedPre; физика и очередь явных
+команд продолжают исполняться. Подтверждение и отмена обрабатываются по
+границе нажатия кадра; release gate гасит пересечение PadEast/vehicle_exit.

@@ -776,12 +776,16 @@ impl App {
                 // отдельного update() у Gilrs нет.
                 while let Some(ev) = g.next_event() {
                     match ev.event {
-                        gilrs::EventType::ButtonPressed(b, _)
-                        | gilrs::EventType::ButtonRepeated(b, _) => {
+                        gilrs::EventType::ButtonPressed(b, _) => {
                             if let Some(nav) = pad_nav::pad_button_nav(b) {
                                 ui_nav_dispatch(&mut self.world, nav);
                             }
                             self.input.manager.set_pad_button(b, true);
+                        }
+                        gilrs::EventType::ButtonRepeated(b, _) => {
+                            if let Some(nav) = pad_nav::pad_button_nav(b) {
+                                ui_nav_dispatch(&mut self.world, nav);
+                            }
                         }
                         gilrs::EventType::ButtonReleased(b, _) => {
                             self.input.manager.set_pad_button(b, false);
@@ -2004,6 +2008,9 @@ impl ApplicationHandler for App {
                 // карте ребиндимых и Esc (см. play_key). Редакторские
                 // Ctrl-команды и пауза по Space мимо — Ctrl это приседание.
                 if self.world.playing {
+                    if repeat && self.world.vehicle_hud_owns_navigation() {
+                        return;
+                    }
                     // Клавиатурная навигация UI (Этап 4.4, docs/ui.md):
                     // Tab/стрелки двигают фокус по кнопкам, Enter/Space
                     // активируют. Общий путь с геймпадом — ui_nav_dispatch.
@@ -2584,6 +2591,10 @@ mod tests {
 /// активация без фокуса не съедается (пробел/Enter — клавиши игры).
 /// true — вызывающему делать return.
 pub(crate) fn ui_nav_dispatch(world: &mut World, nav: graphon_ui::UiNavKey) -> bool {
+    // Vehicle menu uses the named InputMap actions, not global widget focus.
+    if world.vehicle_hud_owns_navigation() {
+        return false;
+    }
     let activate = matches!(
         nav,
         graphon_ui::UiNavKey::Enter | graphon_ui::UiNavKey::Space

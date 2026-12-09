@@ -707,6 +707,7 @@ impl World {
                     | crate::behavior_graph::BgSchedule::FixedPre
             )
         });
+        let mut fixed_collisions = Vec::new();
         while self.physics_accum >= FIXED {
             if has_fixed {
                 // Один id→local по инстансам за fixed-проход вместо
@@ -766,8 +767,17 @@ impl World {
                     }
                 }
             }
+            self.step_vehicle_winch(FIXED);
             if let Some(phys) = self.play_physics.as_mut() {
                 phys.step(FIXED);
+                let events = phys.take_collision_events();
+                for event in &events {
+                    if event.kind == graphon_physics::ContactEventKind::Started {
+                        self.vehicle_resource_impact(event.a, event.impulse, event.point);
+                        self.vehicle_resource_impact(event.b, event.impulse, event.point);
+                    }
+                }
+                fixed_collisions.extend(events);
             }
             self.physics_accum -= FIXED;
             let post = self.play_fixed_bg_tick(
@@ -823,8 +833,8 @@ impl World {
             .collect();
         // Последнее использование phys: дальше синк в объекты (методы self),
         // NLL отпускает заём play_physics сам.
-        let collisions = phys.take_collision_events();
-        for ev in collisions {
+        fixed_collisions.extend(phys.take_collision_events());
+        for ev in fixed_collisions {
             match ev.kind {
                 graphon_physics::ContactEventKind::Started => {
                     self.queue_play_event(GameEvent::CollisionStart {
@@ -1681,6 +1691,9 @@ impl World {
         if tags.len() == before {
             return false;
         }
+        if tag == "vehicle.occupied" {
+            self.vehicle_drivetrain_commands.remove(&id);
+        }
         self.tag_version += 1;
         true
     }
@@ -2070,6 +2083,9 @@ impl World {
         }
         self.playing = true;
         self.vehicle_telemetry.clear();
+        self.vehicle_resources.clear();
+        self.vehicle_drivetrain_commands.clear();
+        self.vehicle_advanced = Default::default();
         // Edit-only skeleton drafts must never leak into gameplay poses.
         for animator in &mut self.animators {
             animator.controller.pose_preview = None;
@@ -2390,6 +2406,9 @@ impl World {
         self.play_frame_event_base = 0;
         self.behavior_debug_draw.clear();
         self.vehicle_telemetry.clear();
+        self.vehicle_resources.clear();
+        self.vehicle_drivetrain_commands.clear();
+        self.vehicle_advanced = Default::default();
         self.play_fixed_input_state.release_all();
         self.bg_grounded.clear();
         self.bg_ground_entity.clear();
@@ -3389,6 +3408,9 @@ impl World {
                 .map(|rt| rt.take_events())
                 .unwrap_or_default();
             for ev in ui_events {
+                if self.handle_vehicle_hud_event(&ev) {
+                    continue;
+                }
                 // Commit widget input before Behavior runs this frame. Input and
                 // FocusLost are binding-only signals; legacy EV_UI_* stay stable.
                 self.apply_ui_binding_event(&ev);
@@ -4601,6 +4623,9 @@ impl World {
         // (камера/эмиттер/декаль) остаётся целью — inner вернул false.
         if removed || !self.entity_exists(id) {
             self.bg_forget_entity(id);
+            self.vehicle_telemetry.remove(&id);
+            self.vehicle_resources.remove(&id);
+            self.vehicle_drivetrain_commands.remove(&id);
         }
         removed
     }
@@ -4749,6 +4774,11 @@ impl World {
     /// ([`World::sync_play_camera_to_node`]): Stop откатит мир снимком.
     pub fn play_update(&mut self, input: &crate::input::InputState, dt: f32) {
         if !self.playing {
+            return;
+        }
+        if self.update_vehicle_advanced(input) {
+            self.play_input_state.release_all();
+            self.play_fixed_input_state.release_all();
             return;
         }
         // Снимок ввода кадра — поведениями (FpsController и пр.).
