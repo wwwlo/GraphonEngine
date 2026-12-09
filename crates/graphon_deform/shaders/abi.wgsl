@@ -68,6 +68,13 @@ struct TetParams {
     inversion_stiffness: f32,
     inversion_max_stress: f32,
 }
+struct RodParams {
+    num_segs: u32,
+    num_bends: u32,
+    dt: f32,
+    angular_damping: f32,
+    wind_drag: vec4<f32>,
+}
 struct NedoUniforms {
     num_verts: u32,
     num_reduce_parts: u32,
