@@ -2102,8 +2102,13 @@ impl World {
                 .filter(|(id, _)| live_deformable_ids.contains(id))
                 .map(|(&id, components)| (id, components.clone()))
                 .collect();
-        self.deformable_play = match crate::deformable_assets::DeformablePlayState::instantiate(
-            &authored_deformables, &self.assets,
+        let deformable_transforms: std::collections::BTreeMap<_, _> =
+            self.instances.iter().map(|o| (o.id, o.instance.transform))
+                .chain(self.groups.iter().map(|g| (g.id, g.transform)))
+                .collect();
+        self.deformable_play = match
+            crate::deformable_assets::DeformablePlayState::instantiate_with_transforms(
+                &authored_deformables, &self.assets, &deformable_transforms,
         ) {
             Ok(state) => Some(state),
             Err(error) => {
