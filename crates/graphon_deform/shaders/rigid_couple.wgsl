@@ -9,17 +9,6 @@
 // ============================================================================
 
 const FORCE_SCALE: f32 = 1024.0;
-// GraphonEngine adaptation: bounded atomic accumulation and safe sphere center.
-fn bounded_add(index: u32, delta: i32) {
-    var old = atomicLoad(&rigid_acc[index]);
-    loop {
-        let next = clamp(old + delta, -1000000000, 1000000000);
-        let result = atomicCompareExchangeWeak(&rigid_acc[index], old, next);
-        if (result.exchanged) { break; }
-        old = result.old_value;
-    }
-}
-
 struct RigidBody {
     pos_invm: vec4<f32>,    // xyz = center, w = inv_mass (0 = kinematic)
     vel_rad: vec4<f32>,     // xyz = linear vel, w = sphere radius (if kind == 0)
@@ -50,6 +39,18 @@ struct RigidParams {
 @group(0) @binding(4) var<storage, read_write> candidate: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read> vel_curr: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read_write> grad_u32: array<atomic<u32>>;
+
+// GraphonEngine adaptation: bounded atomic accumulation and safe sphere center.
+fn bounded_add(index: u32, delta: i32) {
+    var old = atomicLoad(&rigid_acc[index]);
+    loop {
+        let next = clamp(old + delta, -1000000000, 1000000000);
+        let result = atomicCompareExchangeWeak(&rigid_acc[index], old, next);
+        if (result.exchanged) { break; }
+        old = result.old_value;
+    }
+}
+
 
 fn atomicAddF32_r(idx: u32, delta: f32) {
     if (delta == 0.0) { return; }
