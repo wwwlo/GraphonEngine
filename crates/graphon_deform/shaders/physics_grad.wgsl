@@ -368,6 +368,9 @@ fn eval_hull_scene_sdf(c: SceneCollider, p: vec3<f32>) -> vec4<f32> {
             best_n = n;
         }
     }
+    if (best_d <= -9.0e29) {
+        return vec4<f32>(0.0, 1.0, 0.0, 1.0e30);
+    }
     return vec4<f32>(best_n, best_d);
 }
 
