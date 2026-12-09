@@ -3356,15 +3356,16 @@ impl crate::behavior_graph::BgHost for World {
     }
 
     fn entity_var_f32(&self, id: u64, name: &str) -> Option<f32> {
-        self.bg_var_f32(id, name)
+        self.alife_health(id,name).or_else(||self.bg_var_f32(id, name))
     }
 
     fn set_entity_var_f32(&mut self, id: u64, name: &str, value: f32) -> bool {
+        if let Some(result)=self.alife_set_health(id,name,value){return result}
         self.bg_set_var_f32(id, name, value)
     }
 
     fn entity_var(&self, id: u64, name: &str) -> Option<crate::behavior_graph::BgValue> {
-        self.bg_var(id, name)
+        self.alife_health(id,name).map(crate::behavior_graph::BgValue::F32).or_else(||self.bg_var(id, name))
     }
 
     fn set_entity_var(
@@ -3373,6 +3374,7 @@ impl crate::behavior_graph::BgHost for World {
         name: &str,
         value: crate::behavior_graph::BgValue,
     ) -> bool {
+        if let crate::behavior_graph::BgValue::F32(v)=&value{if let Some(result)=self.alife_set_health(id,name,*v){return result}}
         self.bg_set_var(id, name, value)
     }
 

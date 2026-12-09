@@ -32,15 +32,18 @@ pub struct LivingWorldCheckpoint {
     #[serde(default)] pub local_bakes:Vec<RegionNavBake>,
     #[serde(default)] pub lod:Vec<LodState>,
     #[serde(default)] pub travel_due:Vec<(AgentId,SimulationTick)>,
+    #[serde(default)] pub topology_revision:u64,
+    #[serde(default)] pub topology_seen:u64,
 }
 impl LivingWorld {
     pub fn checkpoint(&self)->LivingWorldCheckpoint{
-        LivingWorldCheckpoint{runtime:self.runtime.checkpoint(),regions:self.navigation.regions().cloned().collect(),portals:self.navigation.portals().cloned().collect(),travel:self.travel.values().cloned().collect(),local_bakes:self.navigation.bakes(),lod:self.lod.checkpoint(),travel_due:self.travel_at.iter().map(|(a,t)|(*a,*t)).collect()}
+        LivingWorldCheckpoint{runtime:self.runtime.checkpoint(),regions:self.navigation.regions().cloned().collect(),portals:self.navigation.portals().cloned().collect(),travel:self.travel.values().cloned().collect(),local_bakes:self.navigation.bakes(),lod:self.lod.checkpoint(),travel_due:self.travel_at.iter().map(|(a,t)|(*a,*t)).collect(),topology_revision:self.navigation.revision(),topology_seen:self.topology_seen}
     }
     pub fn restore(saved:LivingWorldCheckpoint)->Result<Self,WorldSimulationError>{
         let mut world=Self::new(SimulationRuntime::restore(saved.runtime)?);
         world.navigation=NavigationGraph::from_definitions(saved.regions,saved.portals)?;
         for bake in saved.local_bakes{world.navigation.set_bake(bake)?;}
+        if saved.topology_revision!=0{world.navigation.restore_revision(saved.topology_revision)?;}
         for r in world.navigation.regions(){world.residency.register(r.id,r.scene)?;}
         if saved.lod.iter().any(|s|s.changed>world.runtime.clock().tick()||!world.runtime.registry().get(s.agent).is_some_and(|r|r.life.is_alive())){return Err(NavigationError::InvalidRoute.into())}
         world.lod=LodController::restore(saved.lod).ok_or(NavigationError::InvalidRoute)?;
@@ -51,7 +54,7 @@ impl LivingWorld {
                 let p=world.navigation.portal(*id).ok_or(NavigationError::InvalidRoute)?;
                 if p.from!=record.region||t.progress_units>p.travel_ticks*1000||t.local_progress_units>t.local_path().map_or(0,|p|p.travel_ticks*1000){return Err(NavigationError::InvalidRoute.into())}
             }else if t.progress_units!=0||t.status!=TravelStatus::Arrived{return Err(NavigationError::InvalidRoute.into())}
-            t.route.revision=0; // force topology revalidation at next boundary
+            if saved.topology_revision==0{t.route.revision=0;}else if t.route.revision>saved.topology_revision{return Err(NavigationError::InvalidRoute.into())}
             if world.travel.insert(t.agent,t).is_some(){return Err(NavigationError::InvalidRoute.into())}
         }
         let tick=world.runtime.clock().tick();
@@ -61,7 +64,9 @@ impl LivingWorld {
         }
         let missing:Vec<_>=world.travel.keys().filter(|id|!world.travel_at.contains_key(id)).copied().collect();
         for id in missing{world.reschedule_travel(id,tick);}
-        world.topology_seen=world.navigation.revision();
+        world.topology_seen=if saved.topology_revision==0{world.navigation.revision()}else{saved.topology_seen};
+        if world.topology_seen>world.navigation.revision(){return Err(NavigationError::InvalidRoute.into())}
+        world.runtime.registry_mut().take_dirty();
         Ok(world)
     }
     pub fn sync_online<B:AgentBackend>(&mut self,backend:&mut B)->Vec<(AgentId,Result<(),BridgeError>)>{

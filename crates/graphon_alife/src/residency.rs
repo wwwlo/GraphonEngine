@@ -82,7 +82,7 @@ pub trait RegionBackend {
 }
 impl ResidencyRegistry {
     pub fn commit_load<B:RegionBackend>(&mut self,t:RegionToken,prepared:B::Prepared,backend:&mut B)->Result<(),ResidencyError>{
-        let ids=B::entity_ids(&prepared);self.validate_load(t,&ids)?;
+        let ids=B::entity_ids(&prepared);if let Err(e)=self.validate_load(t,&ids){let _=self.rollback(t);return Err(e)}
         if let Err(e)=backend.attach(prepared){self.rollback(t)?;return Err(e)}
         self.finish_load(t,&ids)
     }

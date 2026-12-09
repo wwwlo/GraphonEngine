@@ -73,6 +73,7 @@ pub struct NavigationGraph {
 
 impl NavigationGraph {
     pub fn revision(&self)->u64 { self.revision }
+    pub(crate) fn restore_revision(&mut self,revision:u64)->Result<(),NavigationError>{if revision<self.revision{return Err(NavigationError::InvalidRoute)}self.revision=revision;self.cache.clear();Ok(())}
     pub fn regions(&self)->impl Iterator<Item=&RegionDefinition>{self.regions.values()}
     pub fn portals(&self)->impl Iterator<Item=&Portal>{self.portals.values()}
     pub fn from_definitions(regions:Vec<RegionDefinition>,portals:Vec<Portal>)->Result<Self,NavigationError>{

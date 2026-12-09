@@ -68,6 +68,7 @@ pub struct AlifeSave {
     pub primary:RegionId,
     pub loaded:Vec<(RegionId,Vec<u64>)>,
     pub bindings:Vec<(AgentId,u64,Vec<u64>)>,
+    #[serde(default)] pub corpses:Vec<(AgentId,RegionId,Vec<u64>)>,
     #[serde(default)] pub presentation:BTreeMap<AgentId,AgentPresentation>,
     #[serde(default)] pub streaming:Vec<RegionStreamingPolicy>,
 }
@@ -98,19 +99,20 @@ impl AlifeSession {
         Ok(())
     }
     fn save(&self)->AlifeSave{
-        AlifeSave{logical:self.living.checkpoint(),primary:self.primary,loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),presentation:self.presentation.clone(),streaming:self.streaming.clone()}
+        AlifeSave{logical:self.living.checkpoint(),primary:self.primary,loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),presentation:self.presentation.clone(),streaming:self.streaming.clone()}
     }
     fn request_load(&mut self,world:&World,region:RegionId)->Result<(),String>{
         let uid=self.living.residency.scene(region).ok_or("unknown A-Life region")?;
         let rel=world.assets.path_of(uid.get()).ok_or("region scene UID not resolved")?.to_owned();
         let path=crate::gltf::resolve_asset_path(&rel).to_string_lossy().to_string();
         let assets=world.assets.clone();
+        let mut used:std::collections::HashSet<_>=world.alife_entity_ids().into_iter().collect();
         let token=self.living.residency.begin(region,ResidencyState::Loading).map_err(|e|format!("{e:?}"))?;
         let io=self.io.get_or_insert_with(||crate::background::BackgroundExecutor::new(1,8));
         let key=crate::background::TaskKey::new("alife-region",region.get().to_string(),token.generation);
         match io.try_submit(key,move |cancel|{
             if cancel.is_cancelled(){return Err("cancelled".to_owned())}
-            let scene=crate::scene::SceneData::load(&path,&assets)?;
+            let scene=crate::scene::SceneData::load_with_used(&path,&assets,&mut used)?;
             let nav=read_navmesh(scene.navmesh_rel.as_deref())?;
             Ok(PreparedRegion{scene,nav})
         }){
@@ -164,7 +166,7 @@ impl AlifeSession {
         let token=self.living.residency.begin(region,ResidencyState::Unloading).map_err(|e|format!("{e:?}"))?;
         let mut backend=WorldRegionBackend{world,nav:None};
         self.living.residency.commit_unload(token,&mut backend).map_err(|e|format!("{e:?}"))?;
-        self.static_entities.remove(&region);Ok(())
+        self.static_entities.remove(&region);self.living.bridge.forget_region_corpses(region);Ok(())
     }
 }
 struct PreparedRegion {scene:crate::scene::SceneData,nav:Option<Arc<crate::nav::NavMeshData>>}
@@ -231,9 +233,11 @@ impl RegionBackend for WorldRegionBackend<'_>{
         self.nav=nav;
         let first=self.world.instances.len();
         self.world.adopt_scene_additive(additive);
+        let mut valid=true;
         if let Some(physics)=self.world.play_physics.as_mut(){
-            for o in &self.world.instances[first..]{World::add_play_object_body(&self.world.meshes,physics,o);}
+            for o in &self.world.instances[first..]{if o.enabled&&!o.nav_source&&o.physics.is_some()&&!World::add_play_object_body(&self.world.meshes,physics,o){valid=false;}}
         }
+        if !valid{self.world.alife_remove_entities(&ids);return Err(ResidencyError::Backend)}
         for id in &ids{
             let assignment=self.world.instances.iter().find(|o|o.id==*id).map(|o|(o.behavior_graph.clone(),o.script_params.clone()))
                 .or_else(||self.world.groups.iter().find(|o|o.id==*id).map(|o|(o.behavior_graph.clone(),o.script_params.clone())))
@@ -307,6 +311,8 @@ impl World {
     fn alife_remove_entities(&mut self,ids:&[u64]){
         let set:BTreeSet<_>=ids.iter().copied().collect();
         self.play_bg.retain(|p|!set.contains(&p.entity));
+        self.bg_sounds.retain(|s|!set.contains(&s.owner));
+        self.play_fx.retain(|(id,_)|!set.contains(id));
         for id in ids{self.remove_gameplay_object(*id);}
         self.prefab_instances.retain(|p|!p.entity_ids.iter().any(|id|set.contains(id)));
         self.rebuild_prefab_links();
@@ -319,7 +325,7 @@ impl World {
         let path=self.project_path.parent().unwrap_or(std::path::Path::new(".")).join("alife_world.yaml");
         let text=match std::fs::read_to_string(&path){Ok(t)=>t,Err(e)=>{log::warn!("A-Life {}: {e}",path.display());return}};
         let def:AlifeWorldDefinition=match serde_yaml_ng::from_str(&text){Ok(v)=>v,Err(e)=>{log::warn!("A-Life definitions: {e}");return}};
-        if let Err(e)=self.alife_start_definition(def){log::warn!("A-Life start: {e}");}else if let Some(s)=self.alife_session.as_mut(){s.initial=true;}
+        if let Err(e)=self.alife_start_definition(def){log::warn!("A-Life start: {e}");}else{if let Some(s)=self.alife_session.as_mut(){s.initial=true;}self.alife_frame(0.0);}
     }
     pub fn alife_start_definition(&mut self,def:AlifeWorldDefinition)->Result<(),String>{
         if !self.playing||!self.project.alife.is_enabled()||self.alife_session.is_some(){return Err("A-Life requires an opt-in Play session".into())}
@@ -360,6 +366,7 @@ impl World {
         living.initialize_decisions();
         let mut session=AlifeSession::new(living,def.primary);
         session.navmeshes=navmeshes;session.presentation=presentation;session.streaming=def.streaming;
+        let settings=self.project.alife.settings();session.lod_config.max_online=settings.max_active_agents as usize;session.lod_config.max_changes=settings.max_materializations_per_frame as usize;
         session.mark_loaded(def.primary,self.alife_entity_ids(),self.navmesh.clone())?;
         session.living.residency.pin(def.primary,Pin::Player).map_err(|e|format!("{e:?}"))?;
         self.alife_session=Some(session);Ok(())
@@ -374,7 +381,7 @@ impl World {
     }
     pub fn alife_pin_region(&mut self,region:RegionId,pin:Pin)->Result<(),String>{self.alife_session.as_mut().ok_or("no A-Life session")?.living.residency.pin(region,pin).map_err(|e|format!("{e:?}"))}
     pub fn alife_unpin_region(&mut self,region:RegionId,pin:Pin){if let Some(s)=self.alife_session.as_mut(){s.living.residency.unpin(region,pin);}}
-    pub(super) fn alife_on_destroy(&mut self,id:u64){if let Some(s)=self.alife_session.as_mut(){s.living.residency.release_entity(id);s.living.bridge.forget_child(id);}}
+    pub(super) fn alife_on_destroy(&mut self,id:u64){if let Some(s)=self.alife_session.as_mut(){s.living.residency.release_entity(id);s.living.bridge.forget_child(id);s.living.bridge.forget_corpse_entity(id);}}
     pub(super) fn alife_behavior_interval(&self,entity:u64)->f32{self.alife_session.as_ref().and_then(|s|s.living.bridge.agent_for(entity).map(|id|s.living.lod.current(id))).map_or(0.,|lod|if lod==AiLod::Reduced{0.2}else{0.})}
     pub fn alife_nav_for(&self,entity:u64)->Option<Arc<crate::nav::NavMeshData>>{
         if let Some(s)=&self.alife_session{
@@ -452,11 +459,25 @@ impl World {
         for (_,result) in s.living.sync_online(&mut backend){if let Err(e)=result{log::warn!("A-Life observation: {e:?}");}}
         self.alife_session=Some(s);
     }
+    pub(super) fn alife_health(&self,entity:u64,var:&str)->Option<f32>{
+        let s=self.alife_session.as_ref()?;let id=s.living.bridge.agent_for(entity)?;
+        if s.presentation.get(&id)?.health_variable.as_deref()!=Some(var){return None}
+        s.living.runtime().registry().get(id).map(|r|r.health)
+    }
+    pub(super) fn alife_set_health(&mut self,entity:u64,var:&str,value:f32)->Option<bool>{
+        let s=self.alife_session.as_mut()?;let id=s.living.bridge.agent_for(entity)?;
+        if s.presentation.get(&id)?.health_variable.as_deref()!=Some(var){return None}
+        let record=s.living.runtime().registry().get(id)?;
+        let command=Command{actor:id,expected_revision:record.revision,action:Action::SetHealth(value)};
+        let ok=s.living.runtime_mut().apply_owner_command(command).is_ok();
+        if ok{self.bg_set_var_f32(entity,var,value);}Some(ok)
+    }
     pub(super) fn alife_capture(&self)->Option<AlifeSave>{self.alife_session.as_ref().map(AlifeSession::save)}
     pub(super) fn alife_restore(&mut self,save:AlifeSave)->Result<(),String>{
         let living=LivingWorld::restore(save.logical).map_err(|e|format!("{e:?}"))?;
         let mut s=AlifeSession::new(living,save.primary);
         s.presentation=save.presentation;s.streaming=save.streaming;
+        let settings=self.project.alife.settings();s.lod_config.max_online=settings.max_active_agents as usize;s.lod_config.max_changes=settings.max_materializations_per_frame as usize;
         for region in s.living.navigation.regions(){if region.id!=s.primary{if let Some(nav)=read_region_nav(&self.assets,region)?{s.navmeshes.insert(region.id,nav);}}}
         for (region,ids) in save.loaded{
             if ids.iter().any(|id|!self.alife_entity_exists(*id)){return Err("missing saved region entity".into())}
@@ -467,6 +488,11 @@ impl World {
         for (id,root,entities) in save.bindings{
             if entities.iter().any(|e|!self.alife_entity_exists(*e)){return Err("missing saved agent entity".into())}
             s.living.adopt_binding(id,EntityBinding{root,entities}).map_err(|e|format!("{e:?}"))?;
+        }
+        for (id,region,entities) in save.corpses{
+            if !s.living.runtime().registry().get(id).is_some_and(|r|r.life==LifeState::Dead)||entities.iter().any(|e|s.living.residency.owner(*e)!=Some(region)){return Err("invalid saved corpse ownership".into())}
+            let set:BTreeSet<_>=entities.iter().copied().collect();self.play_bg.retain(|p|!set.contains(&p.entity));self.bg_sounds.retain(|p|!set.contains(&p.owner));
+            s.living.bridge.restore_corpse(id,region,entities);
         }
         if s.living.runtime().registry().records().any(|r|r.life==LifeState::Active&&s.living.bridge.binding(r.id).is_none()){return Err("missing active agent binding".into())}
         self.alife_session=Some(s);Ok(())

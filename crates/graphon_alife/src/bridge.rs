@@ -25,8 +25,12 @@ pub trait AgentBackend {
     fn retire_into_region(&mut self,binding:&EntityBinding)->Result<Vec<u64>,BridgeError>{self.retire(binding)?;Ok(Vec::new())}
 }
 #[derive(Default)]
-pub struct OnlineBridge {active:BTreeMap<AgentId,ActiveBinding>,reverse:BTreeMap<u64,AgentId>}
+pub struct OnlineBridge {active:BTreeMap<AgentId,ActiveBinding>,reverse:BTreeMap<u64,AgentId>,corpses:BTreeMap<AgentId,(RegionId,Vec<u64>)>}
 impl OnlineBridge {
+    pub fn corpses(&self)->impl Iterator<Item=(AgentId,RegionId,&[u64])>+'_ {self.corpses.iter().map(|(id,(r,ids))|(*id,*r,ids.as_slice()))}
+    pub fn restore_corpse(&mut self,id:AgentId,region:RegionId,ids:Vec<u64>){self.corpses.insert(id,(region,ids));}
+    pub fn forget_region_corpses(&mut self,region:RegionId){self.corpses.retain(|_,(r,_)|*r!=region);}
+    pub fn forget_corpse_entity(&mut self,entity:u64){self.corpses.retain(|_,(_,ids)|{ids.retain(|id|*id!=entity);!ids.is_empty()});}
     pub fn len(&self)->usize{self.active.len()}
     pub fn agents(&self)->impl Iterator<Item=AgentId>+'_ {self.active.keys().copied()}
     pub fn region(&self,id:AgentId)->Option<RegionId>{self.active.get(&id).map(|a|a.region)}
@@ -106,6 +110,7 @@ impl OnlineBridge {
                 let retained=backend.retire_into_region(&active.binding)?;
                 if retained.iter().any(|e|!active.binding.entities.contains(e)){return Err(BridgeError::InvalidBinding)}
                 residency.adopt_entities(active.region,&retained).map_err(|_|BridgeError::InvalidBinding)?;
+                if !retained.is_empty(){self.corpses.insert(id,(active.region,retained));}
             },
             LifeState::Removed=>backend.despawn(&active.binding)?,_=>return Err(BridgeError::Stale)
         }

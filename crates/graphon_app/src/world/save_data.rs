@@ -676,6 +676,7 @@ impl World {
                 save.version
             ));
         }
+        if let Some(alife)=&save.runtime.alife { graphon_alife::LivingWorld::restore(alife.logical.clone()).map_err(|e|format!("A-Life save: {e:?}"))?; }
         let scene = SceneData::from_ges_str(&save.ges, &self.assets)
             .map_err(|e| format!("контент сейва: {e}"))?;
         let was_playing = self.playing;
