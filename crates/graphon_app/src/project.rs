@@ -74,6 +74,9 @@ pub struct ProjectSettings {
     /// (папка «build», версия из имени проекта), в файл не пишутся.
     #[serde(default, skip_serializing_if = "BuildSettings::is_default")]
     pub build: BuildSettings,
+    /// A-Life opt-in settings. Old projects omit this field and stay disabled.
+    #[serde(default, skip_serializing_if = "graphon_alife::SimulationConfig::is_default")]
+    pub alife: graphon_alife::SimulationConfig,
     /// Аудио-микшер: шины/группы источников (множитель громкости поверх
     /// master_gain). Пустой список — дефолт, в файл не пишется.
     #[serde(default, skip_serializing_if = "AudioMixerSettings::is_default")]
@@ -458,6 +461,7 @@ impl Default for ProjectSettings {
             collision: default_collision(),
             tags: Vec::new(),
             build: BuildSettings::default(),
+            alife: graphon_alife::SimulationConfig::default(),
             audio: AudioMixerSettings::default(),
             surfaces: Vec::new(),
             default_surface: String::new(),
@@ -781,6 +785,29 @@ mod tests {
         let parsed = ProjectSettings::from_gproj_str(&text).unwrap();
         assert!(parsed.build.player.autosave_on_exit);
         assert!(!parsed.build.player.continue_last_save);
+    }
+
+    #[test]
+    fn gproj_alife_opt_in_round_trip_and_legacy_default() {
+        let old = ProjectSettings::from_gproj_str("name: Legacy").unwrap();
+        assert!(!old.alife.is_enabled());
+        assert!(!old.to_gproj_string().unwrap().contains("alife:"));
+        let enabled = ProjectSettings::from_gproj_str(
+            "name: New\nalife:\n  enabled: true\n  seed: 123\n",
+        ).unwrap();
+        assert!(enabled.alife.is_enabled());
+        assert_eq!(enabled.alife.seed(), 123);
+        let serialized = enabled.to_gproj_string().unwrap();
+        assert_eq!(ProjectSettings::from_gproj_str(&serialized).unwrap(), enabled);
+    }
+
+    #[test]
+    fn gproj_alife_invalid_values_report_error() {
+        let err = ProjectSettings::from_gproj_str(
+            "alife:\n  enabled: true\n  tick_micros: 0\n",
+        ).unwrap_err();
+        assert!(err.to_string().contains("alife.tick_micros"));
+        assert!(ProjectSettings::from_gproj_str("alife:\n  tick_micros: .nan").is_err());
     }
 
     /// Отсутствующий файл — дефолтный проект без ошибки.
