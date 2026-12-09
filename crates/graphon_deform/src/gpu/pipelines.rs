@@ -353,7 +353,11 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
             spec(6, "render_tangent", ReadWrite, 16),
         ]],
         Stage::VtContactGrad => vec![
-            vec![spec(0, "sim", Uniform, 256), spec(1, "faces", ReadOnly, 16)],
+            vec![
+                spec(0, "sim", Uniform, 256),
+                spec(1, "faces", ReadOnly, 16),
+                spec(7, "rest_pos", ReadOnly, 16),
+            ],
             vec![
                 spec(0, "pos_curr", ReadWrite, 16),
                 spec(3, "candidate", ReadWrite, 16),
@@ -365,7 +369,11 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
             ],
         ],
         Stage::EeContactGrad => vec![
-            vec![spec(0, "sim", Uniform, 256), spec(6, "edges", ReadOnly, 8)],
+            vec![
+                spec(0, "sim", Uniform, 256),
+                spec(6, "edges", ReadOnly, 8),
+                spec(7, "rest_pos", ReadOnly, 16),
+            ],
             vec![
                 spec(0, "pos_curr", ReadWrite, 16),
                 spec(3, "candidate", ReadWrite, 16),
@@ -493,7 +501,9 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
                 spec(0, "dat", Uniform, 128),
                 spec(1, "faces", ReadOnly, 16),
                 spec(2, "vt_pairs", ReadOnly, 8),
-                spec(3, "pair_counts", ReadOnly, 4),
+                spec(3, "pair_counts", ReadOnly, 16),
+                spec(7, "rest_pos", ReadOnly, 16),
+                spec(8, "sim", Uniform, 256),
             ],
             vec![
                 spec(2, "candidate", ReadWrite, 16),
@@ -507,6 +517,8 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
                 spec(3, "pair_counts", ReadOnly, 4),
                 spec(4, "edges", ReadOnly, 8),
                 spec(5, "ee_pairs", ReadOnly, 8),
+                spec(7, "rest_pos", ReadOnly, 16),
+                spec(8, "sim", Uniform, 256),
             ],
             vec![
                 spec(2, "candidate", ReadWrite, 16),
