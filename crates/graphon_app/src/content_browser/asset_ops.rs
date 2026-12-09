@@ -2012,6 +2012,59 @@ pub(crate) fn new_scene_file(session: &mut EditorSession, dir: &str) {
     log::info!("создана сцена: {rel}");
 }
 
+/// Creates a native deformable source or material with a stable UID.
+pub(crate) fn new_deformable_file(
+    session: &mut EditorSession, dir: &str, kind: &str,
+) -> Result<String, String> {
+    use graphon_deform::{
+        asset_formats::{DeformableAssetFile, DeformableMaterialFile, ASSET_VERSION},
+        mesh::DeformableMesh, topology::DeformableTopology,
+        material::DeformableMaterial,
+    };
+    let (stem, extension, meta) = match kind {
+        "cloth" => ("Новая ткань", "gdf", crate::asset_ids::MetaKind::DeformableAsset),
+        "soft_body" => ("Новое мягкое тело", "gdf", crate::asset_ids::MetaKind::DeformableAsset),
+        "rods" => ("Новые стержни", "gdf", crate::asset_ids::MetaKind::DeformableAsset),
+        "material" => ("Новый физический материал", "gdfm", crate::asset_ids::MetaKind::DeformableMaterial),
+        _ => return Err(format!("unknown deformable asset type: {kind}")),
+    };
+    let root = PathBuf::from(ROOT);
+    let rel = (0..1000).map(|i| {
+        let name = if i == 0 { format!("{stem}.{extension}") }
+            else { format!("{stem}_{}.{}", i + 1, extension) };
+        if dir.is_empty() { name } else { format!("{dir}/{name}") }
+    }).find(|rel| !root.join(rel).exists())
+        .ok_or("no available deformable asset filename")?;
+    let path = root.join(&rel);
+    if kind == "material" {
+        DeformableMaterialFile {
+            version: ASSET_VERSION, material: DeformableMaterial::default(),
+        }.save(&path)?;
+    } else {
+        let mesh = match kind {
+            "cloth" => DeformableMesh {
+                rest_positions: vec![[-0.5, 0.0, -0.5], [0.5, 0.0, -0.5],
+                    [-0.5, 0.0, 0.5], [0.5, 0.0, 0.5]],
+                topology: DeformableTopology::Triangles(vec![[0, 1, 2], [1, 3, 2]]),
+            },
+            "soft_body" => DeformableMesh {
+                rest_positions: vec![[0., 0.5, 0.], [-0.5, -0.5, -0.5],
+                    [0.5, -0.5, -0.5], [0., -0.5, 0.5]],
+                topology: DeformableTopology::Tetrahedra(vec![[0, 1, 2, 3]]),
+            },
+            _ => DeformableMesh {
+                rest_positions: vec![[0., 0., 0.], [0., -0.5, 0.], [0., -1., 0.]],
+                topology: DeformableTopology::Segments(vec![[0, 1], [1, 2]]),
+            },
+        };
+        DeformableAssetFile { version: ASSET_VERSION, mesh, material: None }.save(&path)?;
+    }
+    crate::asset_ids::ensure_uid(&path, meta);
+    session.browser.listing = None;
+    log::info!("создан деформируемый ассет: {rel}");
+    Ok(rel)
+}
+
 /// «Создать кривую/градиент» (ПКМ по пустому месту браузера): .gecv-ассет
 /// дефолтного содержимого (затухание 1→0.2 / белый→прозрачный) в показанной
 /// папке + sidecar .meta с uid. Двойной клик открывает редактор кривой.
