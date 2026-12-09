@@ -1,4 +1,4 @@
-//! One-way fixed-step rigid/deformable bridge. Jolt owns rigid state.
+//! Two-way fixed-step rigid/deformable bridge. Jolt owns Hybrid rigid state.
 use std::collections::BTreeMap;
 use glam::{Quat,Vec3};
 use graphon_physics::{ColliderSnapshot,ColliderSnapshotShape,PhysicsWorld};
@@ -95,6 +95,7 @@ pub mod rigid_gpu;
 #[derive(Clone, Copy, Debug)]
 pub struct RigidReaction {
     pub tick: u64,
+    pub substep: u32,
     pub entity: u64,
     pub generation: u64,
     pub center: Vec3,
@@ -119,7 +120,7 @@ impl Default for ReactionLimits {
 /// One aggregate reaction per body and tick. Rejects stale generations and duplicate packets.
 #[derive(Default)]
 pub struct ReactionConsumer {
-    last: BTreeMap<(u64, u64), u64>,
+    last: BTreeMap<(u64, u64), (u64, u32)>,
 }
 impl ReactionConsumer {
     pub fn apply(&mut self, world: &mut PhysicsWorld, packet: RigidReaction,
@@ -127,7 +128,7 @@ impl ReactionConsumer {
         let Some(age) = current_tick.checked_sub(packet.tick) else { return false; };
         let key = (packet.entity, packet.generation);
         if packet.generation != generation || age > limits.max_age
-            || self.last.get(&key).is_some_and(|&last| last >= packet.tick)
+            || self.last.get(&key).is_some_and(|&last| last >= (packet.tick, packet.substep))
             || !packet.center.is_finite() || !packet.impulse.is_finite()
             || !packet.angular_impulse.is_finite()
             || !limits.max_linear.is_finite() || limits.max_linear < 0.0
@@ -142,8 +143,8 @@ impl ReactionConsumer {
             .clamp_length_max(limits.max_angular);
         if !linear.is_finite() || !angular.is_finite() { return false; }
         if !world.apply_impulse(packet.entity, linear) { return false; }
-        world.apply_angular_impulse(packet.entity, angular);
-        self.last.insert(key, packet.tick);
+        if !world.apply_angular_impulse(packet.entity, angular) { return false; }
+        self.last.insert(key, (packet.tick, packet.substep));
         true
     }
     pub fn invalidate(&mut self, entity: u64) {
