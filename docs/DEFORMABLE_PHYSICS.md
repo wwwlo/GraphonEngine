@@ -459,3 +459,39 @@ Tests in tests/sdf.rs cover size, closure policy, cache key, serialized asset
 integrity and WGSL validation; GPU numerical and performance validation remain
 required.
 
+
+
+## Stage 19 — One-way Jolt coupling
+
+Jolt remains authoritative. RigidHistory::capture records CPU snapshots after
+each fixed update; supply virtual character capsules and other non-rigid-body
+proxies as extra snapshots. Real rigid bodies take precedence by entity ID.
+Collider-origin velocity includes the angular correction from center of mass.
+
+RigidHistory::pack_at interpolates positions, rotations and velocities between
+the latest two CPU snapshots. Sampling outside this interval clamps to the
+nearest endpoint; no extrapolation is performed. New bodies appear at their
+current pose, removed bodies disappear, and teleport/recreation requires
+invalidate_previous after capture. Reset the history on world restart.
+
+Provide conservative world-space QueryBounds for each deformable, including
+motion and deformation margin. Proxies overlapping these bounds are sorted
+nearest first; compound children are flattened and layer/owner/sensor filters
+are retained. The selection is CPU linear scanning, not a spatial index.
+The proxy buffer retains the Stage 16 ABI and configurable capacities.
+
+Use GpuSolverScheduler::advance_frame_with_rigid with a callback returning
+history.pack_at(sample_time, filter, material, bounds). The solver preflights
+all substep packs before submitting a fixed tick. Each substep uploads its
+own pack and submits before the next upload. The CPU and GPU clocks must share
+the same time origin. For catch-up across multiple CPU ticks, advance the
+deformable solver immediately after each CPU tick: the history stores only two
+snapshots. Ordinary advance_frame retains its existing batched submission.
+
+No impulses, forces or transforms are written back to Jolt. Existing rigid
+vehicle bodies and dynamic objects are supported; virtual characters and
+raycast wheels require caller-supplied proxies. App fixed-update wiring and
+automated bounds extraction are not included. Mesh geometry is currently
+copied/repacked per snapshot; static geometry caching is future optimization.
+Tests cover interpolation, lifetime, teleport invalidation, selection and
+invalid time/bounds; runtime GPU and scene validation remain required.
