@@ -361,6 +361,24 @@ impl Renderer {
             buf.unmap();
         }
     }
+    /// Publish final GPU positions, normals and tangents from a deformable
+    /// solver. No GPU->CPU transfer occurs. A MeshId must have one deformed
+    /// owner; multiple objects sharing topology use distinct MeshIds that
+    /// still intern the same static GPU index buffer.
+    pub fn publish_gpu_deformable(
+        &mut self, stream: crate::deformable_gpu::GpuDeformableStream
+    ) -> Result<(), String> {
+        self.resources.deformable_gpu.publish(stream)
+    }
+
+    pub fn remove_gpu_deformable(&mut self, object_id: u64) {
+        self.resources.deformable_gpu.remove(object_id);
+    }
+
+    pub fn clear_gpu_deformables(&mut self) {
+        self.resources.deformable_gpu.clear();
+    }
+
     pub fn new(
         device: &Device,
         target_format: wgpu::TextureFormat,
@@ -1850,6 +1868,31 @@ impl Renderer {
             &csm,
             photo,
         );
+        // Stage V: static GPU meshes are uploaded by prepare_frame_uniforms.
+        // Bake final solver positions into isolated raster VB before any
+        // shadow/depth/gbuffer/forward/RT encode. The same queue submission
+        // precedes all render-range submissions.
+        if self.resources.deformable_gpu.is_active()
+            || self.resources.deformable_gpu.has_published() {
+            let mut deform_encoder = device.create_command_encoder(
+                &wgpu::CommandEncoderDescriptor {
+                    label: Some("GPU deformable stream before raster"),
+                },
+            );
+            let result = self.resources.deformable_gpu.encode(
+                device, queue, &mut deform_encoder, snapshot,
+                &self.resources.meshes,
+                self.prev_view_proj.is_none() || snapshot.reset_history || scene_changed,
+            );
+            match result {
+                Ok(count) if count > 0 => { queue.submit([deform_encoder.finish()]); }
+                Ok(_) => {}
+                Err(error) => {
+                    log::error!("deformable GPU render bridge: {error}");
+                    self.resources.deformable_gpu.clear();
+                }
+            }
+        }
         crate::resources::dither_camera::DitherCamera::bind(
             &mut self.resources,
             device,
