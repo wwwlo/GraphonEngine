@@ -504,7 +504,7 @@ The GPU solver provides both modes through
 
 - **Hybrid**: CPU `graphon_physics::PhysicsWorld` (graphon_jolt) remains
   authoritative. `HybridCoupling::new` takes stable body IDs, a generation
-  map, bounds, and a preallocated staging ring. `capture_jolt_bodies` imports
+  map, impulse limits, and a preallocated staging ring. `capture_jolt_bodies` imports
   the CPU sphere/box collider shape, orientation, linear/angular velocity,
   mass and inertia. Body removal/recreation requires a changed generation;
   stale packets never modify a replacement.
