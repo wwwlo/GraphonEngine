@@ -92,3 +92,26 @@ fn multi_body_portal_translation_keeps_joint_and_velocity(){
     assert!((phys.body_transform(b.id).unwrap().w_axis-phys.body_transform(a.id).unwrap().w_axis-relative).length()<1e-4);
     assert_eq!(phys.body_velocities(a.id).unwrap().0,Vec3::X);
 }
+
+#[test]
+fn loot_presentation_is_unique_and_rematerializes_after_destroy(){
+    let mut world=World::from_scene(&crate::scene::SceneData::demo());world.start_play();
+    let region=RegionId::new(1).unwrap();
+    let mut registry=AgentRegistry::default();
+    let id=registry.spawn(AssetUid::new(1).unwrap(),region,100.).unwrap();
+    registry.set_inventory(id,0,vec![InventoryItem{id:ItemInstanceId::new(1).unwrap(),asset:AssetUid::new(2).unwrap(),quantity:1}]).unwrap();
+    registry.kill(id,1).unwrap();
+    let runtime=SimulationRuntime::new(world.project.alife,registry);
+    let mut session=AlifeSession::new(LivingWorld::new(runtime),region);
+    session.living.residency.register(region,AssetUid::new(1).unwrap()).unwrap();
+    session.mark_loaded(region,vec![],None).unwrap();
+    session.sync_loot_visuals(&mut world);
+    let first=session.loot_visuals[&id].root;
+    for _ in 0..10{session.sync_loot_visuals(&mut world);assert_eq!(session.loot_visuals[&id].root,first);}
+    world.remove_gameplay_object(first);
+    session.sync_loot_visuals(&mut world);
+    let second=session.loot_visuals[&id].root;assert_ne!(first,second);
+    assert_eq!(session.living.runtime().registry().loot(id).unwrap().items.len(),1);
+    assert_eq!(session.living.residency.owner(first),None);
+    assert_eq!(session.living.residency.owner(second),Some(region));
+}
