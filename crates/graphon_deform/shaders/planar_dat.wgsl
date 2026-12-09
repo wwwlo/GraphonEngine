@@ -7,6 +7,41 @@
 // Every entry point strictly uses <= 8 storage buffers/stage.
 // ============================================================================
 
+struct SimParams {
+    num_verts: u32,
+    num_faces: u32,
+    num_hinges: u32,
+    num_edges: u32,
+    dt: f32,
+    gravity: f32,
+    damping: f32,
+    mu: f32,
+    bulk: f32,
+    stretch_slope: f32,
+    contact_r: f32,
+    contact_k: f32,
+    friction: f32,
+    friction_eps: f32,
+    query_radius: f32,
+    curv_thresh: f32,          // >0.5 => spinning sphere (omega_y = sphere_vel.y)
+    pull_target: vec4<f32>,    // xyz = cursor 3D pos, w = stiffness (0 = inactive)
+    pull_vertex: u32,
+    max_vt_pairs: u32,
+    rest_excl_r2: f32,         // Squared rest-pose exclusion radius for same-layer neighbors
+    hash_table_mask: u32,      // power-of-2 - 1 (e.g. 16383)
+    sphere_pos: vec4<f32>,     // xyz = center, w = radius
+    sphere_vel: vec4<f32>,     // xyz = vel/omega, w = sdf_stiffness
+    // Oriented Rigid ABD Box collider
+    box_pos: vec4<f32>,        // xyz = center, w = active (>0.5)
+    box_half: vec4<f32>,       // xyz = half extents, w = pinch_radius (e.g. 0.085)
+    box_rot0: vec4<f32>,       // xyz = local X axis in world, w = box_vx
+    box_rot1: vec4<f32>,       // xyz = local Y axis in world, w = box_vy
+    box_rot2: vec4<f32>,       // xyz = local Z axis in world, w = box_vz
+    ee_params: vec4<u32>,      // x = max_ee_pairs, y = enable_ee, z = num_capsules, w = use_pin_targets
+    wind_vec: vec4<f32>,       // xyz = wind velocity (m/s), w = aero drag coeff (0 = off)
+    aniso_params: vec4<f32>,   // x = warp_scale, y = weft_scale, z = aero_lift, w = floor_y
+};
+
 struct DatParams {
     num_verts: u32,
     num_faces: u32,
@@ -45,6 +80,8 @@ struct CapsuleSet {
 @group(0) @binding(4) var<storage, read> edges: array<vec2<u32>>;
 @group(0) @binding(5) var<storage, read> ee_pairs: array<vec2<u32>>;
 @group(0) @binding(6) var<uniform> cap_set: CapsuleSet;
+@group(0) @binding(7) var<storage, read> rest_pos: array<vec4<f32>>;
+@group(0) @binding(8) var<uniform> sim: SimParams;
 
 @group(1) @binding(0) var<storage, read_write> pos_curr: array<vec4<f32>>;
 @group(1) @binding(1) var<storage, read_write> vel_curr: array<vec4<f32>>;
@@ -173,13 +210,57 @@ fn dat_init(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
-// 2a. Planar-DAT VT separator truncation (Indirect dispatch offset 0)
-@compute @workgroup_size(64)
-fn dat_vt_truncate(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let pair_idx = gid.x;
-    if (pair_idx >= pair_counts[0]) { return; }
 
-    let pair = vt_pairs[pair_idx];
+// On a bounded contact-stream overflow, enumerate all eligible pairs directly
+// inside the existing indirect dispatch (stride = allocated pair capacity).
+// The same rest-neighbor and AABB filters are used by physics_grad.wgsl.
+fn overflow_vt_candidate(v_id: u32, f_id: u32) -> bool {
+    let f = faces[f_id];
+    if (f.w != 0u || v_id == f.x || v_id == f.y || v_id == f.z) { return false; }
+    let rv = rest_pos[v_id];
+    let ra = rest_pos[f.x];
+    if (abs(rv.w - ra.w) < 0.5) {
+        let center = (ra.xyz + rest_pos[f.y].xyz + rest_pos[f.z].xyz) * (1.0 / 3.0);
+        let diff = rv.xyz - center;
+        if (dot(diff, diff) < sim.rest_excl_r2) { return false; }
+    }
+    let p = candidate[v_id].xyz;
+    let a = candidate[f.x].xyz;
+    let b = candidate[f.y].xyz;
+    let c = candidate[f.z].xyz;
+    let lo = min(a, min(b, c));
+    let hi = max(a, max(b, c));
+    let gap = max(max(lo - p, p - hi), vec3<f32>(0.0));
+    return dot(gap, gap) <= sim.query_radius * sim.query_radius;
+}
+fn overflow_ee_candidate(e0: u32, e1: u32) -> bool {
+    let ea = edges[e0];
+    let eb = edges[e1];
+    if (ea.x == 0xffffffffu || ea.y == 0xffffffffu ||
+        eb.x == 0xffffffffu || eb.y == 0xffffffffu) { return false; }
+    if (ea.x == eb.x || ea.x == eb.y || ea.y == eb.x || ea.y == eb.y) { return false; }
+    let ra = rest_pos[ea.x];
+    let rb = rest_pos[eb.x];
+    if (abs(ra.w - rb.w) < 0.5) {
+        let m0 = 0.5 * (ra.xyz + rest_pos[ea.y].xyz);
+        let m1 = 0.5 * (rb.xyz + rest_pos[eb.y].xyz);
+        let diff = m0 - m1;
+        if (dot(diff, diff) < sim.rest_excl_r2) { return false; }
+    }
+    let p0 = candidate[ea.x].xyz;
+    let q0 = candidate[ea.y].xyz;
+    let p1 = candidate[eb.x].xyz;
+    let q1 = candidate[eb.y].xyz;
+    let lo0 = min(p0, q0);
+    let hi0 = max(p0, q0);
+    let lo1 = min(p1, q1);
+    let hi1 = max(p1, q1);
+    let gap = max(max(lo0 - hi1, lo1 - hi0), vec3<f32>(0.0));
+    return dot(gap, gap) <= sim.query_radius * sim.query_radius;
+}
+
+// 2a. Planar-DAT VT separator truncation (Indirect dispatch offset 0)
+fn apply_vt_truncation(pair: vec2<u32>) {
     let v = pair.x;
     let f = faces[pair.y];
     let pv = candidate[v].xyz;
@@ -223,13 +304,26 @@ fn dat_vt_truncate(@builtin(global_invocation_id) gid: vec3<u32>) {
     clip_vertex(f.z, p2, d2, -n, plane);
 }
 
-// 2b. Planar-DAT EE separator truncation (Indirect dispatch offset 16)
 @compute @workgroup_size(64)
-fn dat_ee_truncate(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn dat_vt_truncate(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pair_idx = gid.x;
-    if (pair_idx >= pair_counts[1]) { return; }
+    let pair_count = pair_counts[0];
+    if (pair_idx >= pair_count) { return; }
+    if ((pair_counts[2] & 1u) != 0u) {
+        for (var v = pair_idx; v < sim.num_verts; v += pair_count) {
+            for (var f = 0u; f < sim.num_faces; f++) {
+                if (overflow_vt_candidate(v, f)) {
+                    apply_vt_truncation(vec2<u32>(v, f));
+                }
+            }
+        }
+        return;
+    }
+    apply_vt_truncation(vt_pairs[pair_idx]);
+}
 
-    let pair = ee_pairs[pair_idx];
+// 2b. Planar-DAT EE separator truncation (Indirect dispatch offset 16)
+fn apply_ee_truncation(pair: vec2<u32>) {
     let ea = edges[pair.x];
     let eb = edges[pair.y];
     let p1 = candidate[ea.x].xyz; let q1 = candidate[ea.y].xyz;
@@ -268,16 +362,30 @@ fn dat_ee_truncate(@builtin(global_invocation_id) gid: vec3<u32>) {
     clip_vertex(eb.y, q2, dq2, -n, plane);
 }
 
+@compute @workgroup_size(64)
+fn dat_ee_truncate(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let pair_idx = gid.x;
+    let pair_count = pair_counts[1];
+    if (pair_idx >= pair_count) { return; }
+    if ((pair_counts[2] & 2u) != 0u) {
+        for (var e0 = pair_idx; e0 < sim.num_edges; e0 += pair_count) {
+            for (var e1 = e0 + 1u; e1 < sim.num_edges; e1++) {
+                if (overflow_ee_candidate(e0, e1)) {
+                    apply_ee_truncation(vec2<u32>(e0, e1));
+                }
+            }
+        }
+        return;
+    }
+    apply_ee_truncation(ee_pairs[pair_idx]);
+}
+
 // 2c. Apply Planar-DAT truncated ballistic prediction (or kinematic bone pin move)
 @compute @workgroup_size(64)
 fn dat_apply_pred(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i >= dat.num_verts) { return; }
-    // Fail closed on an incomplete contact set, including kinematic pins.
-    if (pair_counts[3] != 0u) {
-        candidate[i] = vec4<f32>(pos_curr[i].xyz, vel_curr[i].w);
-        return;
-    }
+    // Pair overflow is resolved by lossless direct enumeration above.
     let cur = pos_curr[i].xyz;
     let pinned = vel_curr[i].w > 0.5;
     var prop = cur;
@@ -301,11 +409,7 @@ fn dat_apply_pred(@builtin(global_invocation_id) gid: vec3<u32>) {
 fn dat_apply_and_accept(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i >= dat.num_verts) { return; }
-    // Fail closed on an incomplete contact set, including kinematic pins.
-    if (pair_counts[3] != 0u) {
-        candidate[i] = vec4<f32>(pos_curr[i].xyz, vel_curr[i].w);
-        return;
-    }
+    // Pair overflow is resolved by lossless direct enumeration above.
 
     let cur = candidate[i].xyz;
     let pinned = vel_curr[i].w > 0.5;
