@@ -67,13 +67,18 @@ pub struct ClothPlayFrame {
 /// Snapshot live Stage 11 inputs after animation/Behavior Graph updates.
 /// Material overrides were already resolved by DeformablePlayState.
 pub fn collect_cloth_frames(world: &World) -> Vec<ClothPlayFrame> {
+    collect_cloth_frames_with_colliders(world, Arc::new(world.deformable_collider_snapshots()))
+}
+
+fn collect_cloth_frames_with_colliders(
+    world: &World, rigid_colliders: Arc<Vec<ColliderSnapshot>>
+) -> Vec<ClothPlayFrame> {
     if !world.playing {
         return Vec::new();
     }
     let Some(state) = world.deformable_play.as_ref() else {
         return Vec::new();
     };
-    let rigid_colliders = Arc::new(world.deformable_collider_snapshots());
     let mut frames = Vec::new();
     for (&object_id, active) in &state.entities {
         let (Some(component), Some(asset)) = (active.components.cloth, active.asset.as_ref()) else {
@@ -118,13 +123,18 @@ pub struct SoftBodyPlayFrame {
 
 /// Snapshot live Stage 12 inputs after animation/Behavior Graph updates.
 pub fn collect_soft_body_frames(world: &World) -> Vec<SoftBodyPlayFrame> {
+    collect_soft_body_frames_with_colliders(world, Arc::new(world.deformable_collider_snapshots()))
+}
+
+fn collect_soft_body_frames_with_colliders(
+    world: &World, rigid_colliders: Arc<Vec<ColliderSnapshot>>
+) -> Vec<SoftBodyPlayFrame> {
     if !world.playing {
         return Vec::new();
     }
     let Some(state) = world.deformable_play.as_ref() else {
         return Vec::new();
     };
-    let rigid_colliders = Arc::new(world.deformable_collider_snapshots());
     let mut frames = Vec::new();
     for (&object_id, active) in &state.entities {
         let (Some(component), Some(asset)) =
@@ -205,9 +215,14 @@ pub struct RodPlayFrame {
 }
 
 pub fn collect_rod_frames(world: &World) -> Vec<RodPlayFrame> {
+    collect_rod_frames_with_colliders(world, Arc::new(world.deformable_collider_snapshots()))
+}
+
+fn collect_rod_frames_with_colliders(
+    world: &World, rigid_colliders: Arc<Vec<ColliderSnapshot>>
+) -> Vec<RodPlayFrame> {
     if !world.playing { return Vec::new(); }
     let Some(state) = world.deformable_play.as_ref() else { return Vec::new(); };
-    let rigid_colliders = Arc::new(world.deformable_collider_snapshots());
     let mut frames = Vec::new();
     for (&object_id, active) in &state.entities {
         let Some(asset) = active.asset.as_ref() else { continue; };
@@ -234,6 +249,21 @@ pub fn collect_rod_frames(world: &World) -> Vec<RodPlayFrame> {
         });
     }
     frames
+}
+
+/// Extract a single immutable fixed-tick physics snapshot for all deformable
+/// types; large mesh collider geometry is not cloned three times per frame.
+pub fn collect_play_frames(world: &World) -> (
+    Vec<ClothPlayFrame>,
+    Vec<SoftBodyPlayFrame>,
+    Vec<RodPlayFrame>,
+) {
+    let rigid_colliders = Arc::new(world.deformable_collider_snapshots());
+    (
+        collect_cloth_frames_with_colliders(world, Arc::clone(&rigid_colliders)),
+        collect_soft_body_frames_with_colliders(world, Arc::clone(&rigid_colliders)),
+        collect_rod_frames_with_colliders(world, rigid_colliders),
+    )
 }
 
 /// Convert a single authoritative Play snapshot to per-object collision proxies.
