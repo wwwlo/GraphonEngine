@@ -1029,6 +1029,7 @@ impl SceneData {
                 name: self.name.clone(),
             },
             settings: GesSettings {
+                alife_authoring:self.alife_authoring.clone(),
                 custom_params: self.custom_params.clone(),
                 camera: self.camera,
                 sun: self.sun,
@@ -1127,6 +1128,7 @@ impl SceneData {
         };
         let mut out = Self {
             name: doc.scene.name.clone(),
+            alife_authoring:doc.settings.alife_authoring.clone(),
             camera: doc.settings.camera,
             custom_params: doc.settings.custom_params,
             objects: Vec::new(),

@@ -64,3 +64,12 @@ pub use economy::*;
 pub use population::*;
 pub use events::*;
 pub use strategic::*;
+
+mod quests;
+mod authoring;
+mod debugger;
+mod persistence;
+pub use quests::*;
+pub use authoring::*;
+pub use debugger::*;
+pub use persistence::*;

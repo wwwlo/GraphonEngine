@@ -266,7 +266,7 @@ impl StrategicRuntime {
         Ok(receipt)
     }
     fn auto_engage(&mut self,now:SimulationTick,seed:u64,registry:&AgentRegistry,
-        knowledge:&mut KnowledgeSystem,max_new:usize) {
+        knowledge:&mut KnowledgeSystem,quests:&QuestSystem,max_new:usize) {
         if !self.automatic_combat{return}
         let mut groups=BTreeMap::<RegionId,Vec<AgentId>>::new();
         for r in registry.records().filter(|r|r.life==LifeState::Unmaterialized
@@ -283,7 +283,7 @@ impl StrategicRuntime {
                     if self.combat.active_for(b).is_some(){continue}
                     let ar=registry.get(a).expect("group");
                     let br=registry.get(b).expect("group");
-                    if !self.factions.hostile(ar.faction,br.faction){continue}
+                    if !self.factions.hostile(ar.faction,br.faction)||quests.forbids_combat(a,now)||quests.forbids_combat(b,now){continue}
                     let Some(pa)=self.combat_profiles.get(&ar.archetype).cloned()else{continue};
                     let Some(pb)=self.combat_profiles.get(&br.archetype).cloned()else{continue};
                     let distance=(0..3).map(|axis|(ar.position[axis]-br.position[axis]).powi(2))
@@ -312,7 +312,7 @@ impl StrategicRuntime {
     /// tick. Failed delivery is observable; no implicit entity materialization.
     pub fn tick(&mut self,now:SimulationTick,quantum:u64,seed:u64,
         registry:&mut AgentRegistry,cognition:&mut CognitionRuntime,
-        navigation:&mut NavigationGraph,max_work:usize)->Result<StrategicTick,StrategicError>{
+        navigation:&mut NavigationGraph,quests:&QuestSystem,max_work:usize)->Result<StrategicTick,StrategicError>{
         let mut out=StrategicTick::default();
         if max_work==0{return Ok(out)}
         self.trade.expire(now,registry);
@@ -379,6 +379,7 @@ impl StrategicRuntime {
                     if let (Some(a),Some(b))=(registry.get(*attacker),registry.get(*defender)){
                         if let (Some(pa),Some(pb))=(self.combat_profiles.get(&a.archetype),
                             self.combat_profiles.get(&b.archetype)){
+                            if quests.forbids_combat(*attacker,now)||quests.forbids_combat(*defender,now){continue}
                             let _=self.combat.begin(*attacker,*defender,pa.clone(),pb.clone(),10,now,seed,
                                 registry,&self.factions,&cognition.knowledge,120);
                         }
@@ -389,7 +390,10 @@ impl StrategicRuntime {
             out.events.push(event);
         }
         self.squads.reconcile(registry);
-        self.auto_engage(now,seed,registry,&mut cognition.knowledge,max_work/4+1);
+        let protected:Vec<_>=self.combat.engagements().filter(|e|
+            quests.forbids_combat(e.a,now)||quests.forbids_combat(e.b,now)).map(|e|e.id).collect();
+        for engagement in protected{self.combat.stop(engagement);}
+        self.auto_engage(now,seed,registry,&mut cognition.knowledge,quests,max_work/4+1);
         let reports=self.combat.advance(now,registry,&self.factions,max_work);
         for report in &reports {
             for id in &report.dead {
@@ -448,7 +452,7 @@ impl StrategicRuntime {
         let births=self.population.tick(now,day_ticks,seed,max_work/2+1,
             registry,&mut self.economy,|region,point|{
                 self.observers.iter().any(|volume|volume.contains(region,point))
-            });
+            },|agent|quests.protects(agent,now));
         for birth in &births {
             self.emit(birth.agent.get(),now,EventScope{region:Some(birth.region),
                 faction:None,agent:Some(birth.agent)},

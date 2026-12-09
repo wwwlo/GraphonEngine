@@ -1656,6 +1656,8 @@ pub struct World {
     /// Игровое время Play (сек; для нод Time и Delay). Пауза не тикает.
     play_time_s: f32,
     pub alife_session: Option<alife::AlifeSession>,
+    /// Authored A-Life .ges components; no runtime NPC state persisted here.
+    pub alife_authoring: Option<graphon_alife::SceneAlifeAuthoring>,
     /// Загруженные .geb по uid (этап 23b; сцена/панель/браузер).
     pub behavior_graphs: HashMap<u64, crate::behavior_graph::BehaviorGraph>,
     /// Скомпилированные планы .geb по uid (кеш): назначение/нода «Вызвать

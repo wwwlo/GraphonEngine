@@ -57,6 +57,8 @@ pub const GES_VERSION: u32 = 1;
 /// Сцена: объекты, свет, солнце, окружение и стартовая камера.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneData {
+    /// A-Life authored scene components. Never contains live NPC records.
+    pub alife_authoring: Option<graphon_alife::SceneAlifeAuthoring>,
     pub name: String,
     /// Стартовая орбитальная камера демо-режима.
     pub camera: SceneCamera,
@@ -891,6 +893,8 @@ pub struct GesHeader {
 /// Глобальные настройки (всё, что не нода): камера, солнце, окружение, звук.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct GesSettings {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub alife_authoring: Option<graphon_alife::SceneAlifeAuthoring>,
     pub camera: SceneCamera,
     pub sun: SceneSun,
     pub ambient: SceneAmbient,

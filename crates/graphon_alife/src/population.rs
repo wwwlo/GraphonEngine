@@ -76,7 +76,8 @@ impl PopulationSystem {
     }
     pub fn tick(&mut self,now:SimulationTick,day_ticks:u64,seed:u64,max_spawns:usize,
         registry:&mut AgentRegistry,economy:&mut EconomySystem,
-        visible:impl Fn(RegionId,[f32;3])->bool)->Vec<PopulationEvent>{
+        visible:impl Fn(RegionId,[f32;3])->bool,
+        quest_protected:impl Fn(AgentId)->bool)->Vec<PopulationEvent>{
         // Mortality is optional and never affects protected or active agents.
         let mut events=Vec::new();
         let aged:Vec<_>=self.born_at.iter().filter_map(|(&id,&born)|{
@@ -84,7 +85,8 @@ impl PopulationSystem {
             let rule=self.spawners.values().find(|s|s.rule.archetype==record.archetype
                 && s.rule.region==record.region)?;
             (rule.rule.max_age_ticks>0&&now.get().saturating_sub(born.get())>=rule.rule.max_age_ticks
-                && record.life==LifeState::Unmaterialized && !self.protected.contains(&id))
+                && record.life==LifeState::Unmaterialized && !self.protected.contains(&id)
+                && !quest_protected(id))
                 .then_some((id,record.region,record.archetype))
         }).collect();
         for (id,region,archetype) in aged {
@@ -124,7 +126,8 @@ impl PopulationSystem {
             let predator_penalty=if let Some(prey)=rule.prey{
                 let prey_agents:Vec<_>=registry.by_region(rule.region).filter(|id|registry.get(*id)
                     .is_some_and(|r|r.life==LifeState::Unmaterialized
-                        && r.archetype==prey && r.task.is_none() && !self.protected.contains(id))).collect();
+                        && r.archetype==prey && r.task.is_none() && !self.protected.contains(id)
+                        && !quest_protected(*id))).collect();
                 if !prey_agents.is_empty() && rule.predator_pressure>0.0 {
                     let predators=registry.by_region(rule.region).filter(|id|registry.get(*id)
                         .is_some_and(|r|r.life.is_alive()&&r.archetype==rule.archetype)).count();

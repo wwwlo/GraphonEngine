@@ -397,6 +397,9 @@ impl SaveFile {
                 f.version
             ));
         }
+        if f.runtime.alife.as_ref().is_some_and(|a|a.schema>2||a.logical.schema>2){
+            return Err("unsupported A-Life save schema".into());
+        }
         let active = crate::mods::stamps();
         if f.mods != active {
             log::warn!(
@@ -416,7 +419,23 @@ impl SaveFile {
                 std::fs::create_dir_all(parent).map_err(|e| format!("создание {parent:?}: {e}"))?;
             }
         }
-        std::fs::write(path, body).map_err(|e| format!("запись {path:?}: {e}"))
+        use std::io::Write;
+        static NEXT_TEMP:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
+        let suffix=NEXT_TEMP.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        let temp=path.with_extension(format!("gesave.tmp-{}-{suffix}",std::process::id()));
+        let mut file=std::fs::OpenOptions::new().write(true).create_new(true)
+            .open(&temp).map_err(|e|format!("save temp {temp:?}: {e}"))?;
+        let write=file.write_all(body.as_bytes()).and_then(|_|file.sync_all());
+        drop(file);
+        if let Err(e)=write {
+            let _=std::fs::remove_file(&temp);
+            return Err(format!("save sync {temp:?}: {e}"));
+        }
+        if let Err(e)=std::fs::rename(&temp,path){
+            let _=std::fs::remove_file(&temp);
+            return Err(format!("atomic save replace {path:?}: {e}"));
+        }
+        Ok(())
     }
 
     /// Чтение из файла.

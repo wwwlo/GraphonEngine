@@ -951,6 +951,7 @@ impl EditorUi {
             // из ленты «Файл» — рядом с прочими окнами, до грипсов кэпшена.
             crate::editor::settings_window::settings_window_ui(ctx, world, session);
             crate::editor::dithering_window::show(ctx, world, session);
+            crate::editor::alife_panel::show(ctx,world,session);
             // Грипсы ресайза рамлесс-окна (caption.rs): после всех панелей
             // и плавающих окон (Area между панелями ломает следующую панель
             // — egui-layout-guard, ловушка 4), до попапов.

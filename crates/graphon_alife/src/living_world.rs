@@ -13,6 +13,8 @@ pub struct LivingWorld {
     pub bridge:OnlineBridge,
     pub cognition:CognitionRuntime,
     pub strategic:StrategicRuntime,
+    pub quests:QuestSystem,
+    pub debugger:SimulationDebugger,
     travel:BTreeMap<AgentId,OfflineTravel>,
     travel_due:BTreeMap<(SimulationTick,AgentId),()>,
     travel_at:BTreeMap<AgentId,SimulationTick>,
@@ -22,7 +24,7 @@ pub struct LivingWorld {
     lod_assessments:Vec<LodAssessment>,
 }
 #[derive(Clone,Debug,PartialEq)]
-pub enum WorldSimulationError { Runtime(RuntimeError), Navigation(NavigationError), Registry(RegistryError), Bridge(BridgeError), Residency(ResidencyError), Cognition(CognitionError), Strategic(StrategicError) }
+pub enum WorldSimulationError { Runtime(RuntimeError), Navigation(NavigationError), Registry(RegistryError), Bridge(BridgeError), Residency(ResidencyError), Cognition(CognitionError), Strategic(StrategicError), Quest(QuestError) }
 impl From<RuntimeError> for WorldSimulationError{fn from(e:RuntimeError)->Self{Self::Runtime(e)}}
 impl From<NavigationError> for WorldSimulationError{fn from(e:NavigationError)->Self{Self::Navigation(e)}}
 impl From<RegistryError> for WorldSimulationError{fn from(e:RegistryError)->Self{Self::Registry(e)}}
@@ -30,6 +32,7 @@ impl From<BridgeError> for WorldSimulationError{fn from(e:BridgeError)->Self{Sel
 impl From<ResidencyError> for WorldSimulationError{fn from(e:ResidencyError)->Self{Self::Residency(e)}}
 impl From<CognitionError> for WorldSimulationError{fn from(e:CognitionError)->Self{Self::Cognition(e)}}
 impl From<StrategicError> for WorldSimulationError{fn from(e:StrategicError)->Self{Self::Strategic(e)}}
+impl From<QuestError> for WorldSimulationError{fn from(e:QuestError)->Self{Self::Quest(e)}}
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct LivingWorldCheckpoint {
     pub runtime:RuntimeCheckpoint,
@@ -45,12 +48,15 @@ pub struct LivingWorldCheckpoint {
     #[serde(default)] pub region_pins:Vec<(RegionId,Pin)>,
     #[serde(default)] pub cognition:Option<CognitionCheckpoint>,
     #[serde(default)] pub strategic:Option<StrategicCheckpoint>,
+    #[serde(default)] pub quests:Option<QuestCheckpoint>,
+    #[serde(default)] pub schema:u32,
 }
 impl LivingWorld {
     pub fn checkpoint(&self)->LivingWorldCheckpoint{
-        LivingWorldCheckpoint{runtime:self.runtime.checkpoint(),regions:self.navigation.regions().cloned().collect(),portals:self.navigation.portals().cloned().collect(),travel:self.travel.values().cloned().collect(),local_bakes:self.navigation.bakes(),lod:self.lod.checkpoint(),travel_due:self.travel_at.iter().map(|(a,t)|(*a,*t)).collect(),topology_revision:self.navigation.revision(),topology_seen:self.topology_seen,portal_capacity:self.portal_capacity.clone(),region_pins:self.residency.external_pins(),cognition:Some(self.cognition.checkpoint()),strategic:Some(self.strategic.checkpoint())}
+        LivingWorldCheckpoint{runtime:self.runtime.checkpoint(),regions:self.navigation.regions().cloned().collect(),portals:self.navigation.portals().cloned().collect(),travel:self.travel.values().cloned().collect(),local_bakes:self.navigation.bakes(),lod:self.lod.checkpoint(),travel_due:self.travel_at.iter().map(|(a,t)|(*a,*t)).collect(),topology_revision:self.navigation.revision(),topology_seen:self.topology_seen,portal_capacity:self.portal_capacity.clone(),region_pins:self.residency.external_pins(),cognition:Some(self.cognition.checkpoint()),strategic:Some(self.strategic.checkpoint()),quests:Some(self.quests.checkpoint()),schema:2}
     }
     pub fn restore(saved:LivingWorldCheckpoint)->Result<Self,WorldSimulationError>{
+        if saved.schema>2{return Err(QuestError::Invalid.into())}
         let mut world=Self::new(SimulationRuntime::restore(saved.runtime)?);
         world.navigation=NavigationGraph::from_definitions(saved.regions,saved.portals)?;
         for bake in saved.local_bakes{world.navigation.set_bake(bake)?;}
@@ -90,6 +96,9 @@ impl LivingWorld {
         if let Some(strategy)=saved.strategic {
             world.strategic=StrategicRuntime::restore(strategy,world.runtime.registry(),world.runtime.clock().tick())?;
         }
+        if let Some(quest)=saved.quests {
+            world.quests=QuestSystem::restore(quest,world.runtime.clock().tick())?;
+        }
         world.runtime.registry_mut().take_dirty();
         Ok(world)
     }
@@ -115,6 +124,7 @@ impl LivingWorld {
     }
     pub fn mark_dead(&mut self,id:AgentId)->Result<(),RegistryError>{
         let record=self.runtime.registry().get(id).cloned().ok_or(RegistryError::MissingAgent)?;
+        if self.quests.protects(id,self.runtime.clock().tick()){return Err(RegistryError::InvalidLifecycle)}
         self.runtime.apply_owner_command(Command{actor:id,expected_revision:record.revision,action:Action::SetHealth(0.)})?;
         let _=self.strategic.events.emit(id.get(),self.runtime.clock().tick(),120,
             EventScope{region:Some(record.region),faction:record.faction,agent:Some(id)},
@@ -126,7 +136,7 @@ impl LivingWorld {
         let day_ticks=(86_400_000_000u64/runtime.clock().tick_micros()).max(1);
         let mut spatial=AgentSpatialIndex::default();
         for r in runtime.registry().records().filter(|r|r.life.is_alive()){spatial.update(r.id,r.region,r.position);}
-        Self{runtime,navigation:NavigationGraph::default(),residency:ResidencyRegistry::default(),lod:LodController::default(),spatial,bridge:OnlineBridge::default(),cognition:CognitionRuntime::new(day_ticks),strategic:StrategicRuntime::default(),travel:BTreeMap::new(),travel_due:BTreeMap::new(),travel_at:BTreeMap::new(),topology_seen:0,portal_capacity:BTreeMap::new(),lod_diagnostics:Vec::new(),lod_assessments:Vec::new()}
+        Self{runtime,navigation:NavigationGraph::default(),residency:ResidencyRegistry::default(),lod:LodController::default(),spatial,bridge:OnlineBridge::default(),cognition:CognitionRuntime::new(day_ticks),strategic:StrategicRuntime::default(),quests:QuestSystem::new(),debugger:SimulationDebugger::default(),travel:BTreeMap::new(),travel_due:BTreeMap::new(),travel_at:BTreeMap::new(),topology_seen:0,portal_capacity:BTreeMap::new(),lod_diagnostics:Vec::new(),lod_assessments:Vec::new()}
     }
     /// Apply authored strategy transactionally: rejected definitions do not
     /// alter the live registry or any active system.
@@ -161,6 +171,13 @@ impl LivingWorld {
         }
         Ok(())
     }
+    pub fn enforce_quest_constraints(&mut self,id:AgentId)->Result<(),QuestError>{
+        let now=self.runtime.clock().tick();
+        if self.quests.forbids_combat(id,now){self.strategic.combat.stop_for(id);}
+        if let Some(record)=self.runtime.registry().get(id){
+            if self.quests.audit_actor(record,now).is_empty(){Ok(())}else{Err(QuestError::Protected)}
+        }else{Err(QuestError::Invalid)}
+    }
     pub fn initialize_decisions(&mut self){self.cognition.seed(self.runtime.registry(),self.runtime.clock().tick());let ids:Vec<_>=self.runtime.registry().records().filter(|r|r.life==LifeState::Unmaterialized).map(|r|r.id).collect();if let Ok(due)=self.runtime.clock().tick().checked_next(){let interval=AiLod::Event.interval_ticks(self.runtime.clock().tick_micros());for id in ids{let _=self.runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});}}}
     pub fn take_loot_item(&mut self,source:AgentId,loot_revision:u64,item:ItemInstanceId,recipient:AgentId,recipient_revision:u64)->Result<(),RegistryError>{self.runtime.registry_mut().take_loot_item(source,loot_revision,item,recipient,recipient_revision)}
     pub fn set_inventory(&mut self,id:AgentId,revision:u64,inventory:Vec<InventoryItem>)->Result<(),RegistryError>{self.runtime.registry_mut().set_inventory(id,revision,inventory)}
@@ -193,6 +210,7 @@ impl LivingWorld {
         self.set_destination_profile(id,destination,class,danger_weight,load_permille,1000)
     }
     pub fn set_destination_profile(&mut self,id:AgentId,destination:RegionId,class:u8,danger_weight:u32,load_permille:u16,speed_permille:u32)->Result<(),WorldSimulationError>{
+        if !self.quests.allowed_region(id,destination,self.runtime.clock().tick()){return Err(QuestError::Protected.into())}
         let r=self.runtime.registry().get(id).ok_or(RegistryError::MissingAgent)?;
         let danger_weight=danger_weight.saturating_add(self.strategic.factions.route_danger(
             r.faction,self.strategic.territories.owner(destination)));
@@ -203,6 +221,7 @@ impl LivingWorld {
         self.set_destination_from_paths_profile(id,destination,class,danger_weight,load_permille,1000,paths)
     }
     pub fn set_destination_from_paths_profile(&mut self,id:AgentId,destination:RegionId,class:u8,danger_weight:u32,load_permille:u16,speed_permille:u32,paths:&BTreeMap<PortalId,LocalPath>)->Result<(),WorldSimulationError>{
+        if !self.quests.allowed_region(id,destination,self.runtime.clock().tick()){return Err(QuestError::Protected.into())}
         let r=self.runtime.registry().get(id).ok_or(RegistryError::MissingAgent)?;
         if paths.values().any(|p|p.points.first().is_none_or(|point|point.iter().zip(r.position).map(|(x,y)|(f64::from(*x)-f64::from(y)).powi(2)).sum::<f64>()>4.)){return Err(NavigationError::InvalidRoute.into())}
         let danger_weight=danger_weight.saturating_add(self.strategic.factions.route_danger(
@@ -254,6 +273,7 @@ impl LivingWorld {
         let seed=self.runtime.config().seed();
         let mut new_agents=Vec::new();
         let work_budget=self.runtime.config().settings().max_work_per_tick as usize;
+        let quests=&mut self.quests;
         let mut failure=None;
         let result=self.runtime.advance_with_observer(dt,executor,evaluate,reports,|runtime,tick|{
             let registry=runtime.registry_mut();
@@ -283,6 +303,7 @@ impl LivingWorld {
                     failure=Some(WorldSimulationError::Navigation(e));if let Ok(t)=tick.checked_next(){queue(due,at,id,t);}continue
                 }
                 next.last_health_permille=health(&record);
+                if !quests.allowed_region(id,region,tick) {next.status=TravelStatus::Waiting;pos=record.position;region=record.region;}
                 if region!=record.region||pos!=record.position{
                     if let Err(e)=registry.set_location(id,record.revision,region,pos){for portal in claimed{if let Some(n)=admitted.get_mut(&portal){*n-=1;}}failure=Some(e.into());if let Ok(t)=tick.checked_next(){queue(due,at,id,t);}continue}
                 }
@@ -291,8 +312,12 @@ impl LivingWorld {
                     if let Some(t)=tick.get().checked_add(delay){queue(due,at,id,SimulationTick::new(t));}
                 }
             }
+            quests.expire(tick);
+            for failed in quests.fail_expired(tick){
+                cognition.clear_requested_goal(failed.assigned.unwrap_or_else(||AgentId::new(1).unwrap()),tick);
+            }
             cognition.tick(tick,quantum,registry,work_budget);
-            match strategic.tick(tick,quantum,seed,registry,cognition,navigation,work_budget){
+            match strategic.tick(tick,quantum,seed,registry,cognition,navigation,quests,work_budget){
                 Ok(progress)=>new_agents.extend(progress.spawned),
                 Err(e)=>failure=Some(WorldSimulationError::Strategic(e)),
             }
@@ -315,7 +340,7 @@ impl LivingWorld {
         }
         let migrants=self.strategic.population.migrations(self.runtime.registry(),work_budget/8+1);
         for (agent,region) in migrants {
-            if !self.travel.contains_key(&agent){let _=self.set_destination(agent,region,0,1,0);}
+            if !self.travel.contains_key(&agent) && self.quests.allowed_region(agent,region,now) {let _=self.set_destination(agent,region,0,1,0);}
         }
         // Strategic directives are independent of loaded scenes. Issue bounded
         // squad orders from authored portal positions; never invent a rally point.
