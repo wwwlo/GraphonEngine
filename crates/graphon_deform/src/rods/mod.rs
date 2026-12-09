@@ -148,6 +148,7 @@ impl RodComponent {
         let mut adjacency = vec![BTreeSet::<u32>::new(); total_vertices];
         let mut root_vertices = Vec::with_capacity(chains.len());
         let mut root_segments = Vec::with_capacity(chains.len());
+        let mut chain_ranges = Vec::with_capacity(chains.len());
         let mut max_segment = 0.0f64;
         let mut twist_diagonal = vec![0.0f32; total_segments];
         let area = std::f64::consts::PI * f64::from(self.radius).powi(2);
@@ -157,6 +158,12 @@ impl RodComponent {
             let segment_base = mesh.rod_segs.len();
             root_vertices.push(vertex_base as u32);
             root_segments.push(segment_base as u32);
+            chain_ranges.push(RodChainRange {
+                first_vertex: vertex_base as u32,
+                vertex_count: chain.points.len() as u32,
+                first_segment: segment_base as u32,
+                segment_count: (chain.points.len() - 1) as u32,
+            });
 
             for (local, point) in chain.points.iter().copied().enumerate() {
                 mesh.positions.push([point[0], point[1], point[2], 0.0]);
@@ -305,6 +312,7 @@ impl RodComponent {
             mesh,
             root_vertices,
             root_segments,
+            chain_ranges,
         })
     }
 
@@ -397,11 +405,30 @@ pub struct RodRootPose {
     pub director: [f32; 3],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RodChainRange {
+    pub first_vertex: u32,
+    pub vertex_count: u32,
+    pub first_segment: u32,
+    pub segment_count: u32,
+}
+
+impl RodChainRange {
+    /// First ribbon vertex and vertex count for a triangle-strip draw.
+    pub fn ribbon_draw_range(self) -> Option<(u32, u32)> {
+        Some((
+            self.first_vertex.checked_mul(2)?,
+            self.vertex_count.checked_mul(2)?,
+        ))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PreparedRod {
     pub mesh: PreparedMesh,
     pub root_vertices: Vec<u32>,
     pub root_segments: Vec<u32>,
+    pub chain_ranges: Vec<RodChainRange>,
 }
 
 impl PreparedRod {
