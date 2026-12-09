@@ -18,6 +18,8 @@ pub struct PeerMesh {
     pub positions: wgpu::Buffer,
     pub faces: wgpu::Buffer,
     pub face_count: u32,
+    pub edges: wgpu::Buffer,
+    pub edge_count: u32,
 }
 
 struct ExpandDispatch {
@@ -30,6 +32,21 @@ pub struct InterObjectGpuContacts {
     clear: wgpu::ComputePipeline,
     insert: wgpu::ComputePipeline,
     query: wgpu::ComputePipeline,
+    edge_expand: wgpu::ComputePipeline,
+    edge_clear: wgpu::ComputePipeline,
+    edge_insert: wgpu::ComputePipeline,
+    edge_query: wgpu::ComputePipeline,
+    scene_edges: Option<wgpu::Buffer>,
+    edge_hash_head: Option<wgpu::Buffer>,
+    edge_hash_next: Option<wgpu::Buffer>,
+    edge_info: Option<wgpu::Buffer>,
+    edge_clear_group: Option<wgpu::BindGroup>,
+    edge_insert_group: Option<wgpu::BindGroup>,
+    edge_expands: Vec<ExpandDispatch>,
+    edge_count: u32,
+    edge_hash_mask: u32,
+    edge_capacity: u32,
+    edge_hash_capacity: u32,
     scene_faces: Option<wgpu::Buffer>,
     hash_head: Option<wgpu::Buffer>,
     hash_next: Option<wgpu::Buffer>,
@@ -101,11 +118,19 @@ impl InterObjectGpuContacts {
         let clear = make("clear_hash");
         let insert = make("insert_faces");
         let query = make("query_vertices");
+        let edge_expand = make("expand_edges");
+        let edge_clear = make("clear_edge_hash");
+        let edge_insert = make("insert_edges");
+        let edge_query = make("query_local_edges");
         if let Some(error) = pollster::block_on(device.pop_error_scope()) {
             return Err(format!("inter-object GPU shader validation: {error}"));
         }
         Ok(Self {
             expand, clear, insert, query,
+            edge_expand, edge_clear, edge_insert, edge_query,
+            scene_edges: None, edge_hash_head: None, edge_hash_next: None, edge_info: None,
+            edge_clear_group: None, edge_insert_group: None, edge_expands: Vec::new(),
+            edge_count: 0, edge_hash_mask: 0, edge_capacity: 0, edge_hash_capacity: 0,
             scene_faces: None, hash_head: None, hash_next: None, scene_info: None,
             clear_group: None, insert_group: None, expands: Vec::new(),
             triangle_count: 0, hash_mask: 0, face_capacity: 0, hash_capacity: 0,
@@ -121,74 +146,139 @@ impl InterObjectGpuContacts {
         meshes: &[PeerMesh],
     ) -> Result<(), String> {
         self.expands.clear();
-        let count = meshes.iter().try_fold(0u32, |sum, peer| {
+        self.edge_expands.clear();
+        self.triangle_count = 0;
+        self.edge_count = 0;
+        self.clear_group = None;
+        self.insert_group = None;
+        self.edge_clear_group = None;
+        self.edge_insert_group = None;
+        let face_count = meshes.iter().try_fold(0u32, |sum, peer| {
             sum.checked_add(peer.face_count).ok_or("inter-object triangle count overflow")
         })?;
-        self.triangle_count = 0;
-        if count == 0 { return Ok(()); }
+        let edge_count = meshes.iter().try_fold(0u32, |sum, peer| {
+            sum.checked_add(peer.edge_count).ok_or("inter-object edge count overflow")
+        })?;
         let groups_limit = device.limits().max_compute_workgroups_per_dimension;
-        if count.div_ceil(64) > groups_limit {
-            return Err("inter-object triangle dispatch exceeds GPU limit".into());
+        if face_count.div_ceil(64) > groups_limit || edge_count.div_ceil(64) > groups_limit {
+            return Err("inter-object broadphase dispatch exceeds GPU limit".into());
         }
-        let desired_hash = count.checked_mul(2)
-            .and_then(u32::checked_next_power_of_two)
-            .ok_or("inter-object hash capacity overflow")?;
-        if count > self.face_capacity || desired_hash > self.hash_capacity {
-            let face_capacity = count.checked_next_power_of_two().unwrap_or(count);
-            let hash_capacity = desired_hash;
-            self.scene_faces = Some(new_storage(
-                device, "deform scene triangles", u64::from(face_capacity) * 64
-            )?);
-            self.hash_next = Some(new_storage(
-                device, "deform scene hash next", u64::from(face_capacity) * 4
-            )?);
-            self.hash_head = Some(new_storage(
-                device, "deform scene hash heads", u64::from(hash_capacity) * 4
-            )?);
-            self.face_capacity = face_capacity;
-            self.hash_capacity = hash_capacity;
-        }
-        let scene = self.scene_faces.as_ref().expect("face buffer allocated");
-        let heads = self.hash_head.as_ref().expect("hash buffer allocated");
-        let next = self.hash_next.as_ref().expect("hash next allocated");
-        let scene_info = new_uniform(device, "deform broadphase info");
-        queue.write_buffer(&scene_info, 0, &uniform_bytes([
-            count, desired_hash - 1, 0, 0, 0, 0, 0, 0
-        ]));
-        self.clear_group = Some(bind(device, &self.clear, "deform hash clear group", &[
-            wgpu::BindGroupEntry { binding: 4, resource: heads.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 6, resource: scene_info.as_entire_binding() },
-        ]));
-        self.insert_group = Some(bind(device, &self.insert, "deform hash insert group", &[
-            wgpu::BindGroupEntry { binding: 3, resource: scene.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 4, resource: heads.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 5, resource: next.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 6, resource: scene_info.as_entire_binding() },
-        ]));
-        let mut offset = 0u32;
-        for peer in meshes.iter().filter(|peer| peer.face_count != 0) {
-            if peer.face_count.div_ceil(64) > groups_limit {
-                return Err("inter-object peer dispatch exceeds GPU limit".into());
+
+        if face_count > 0 {
+            let hash_size = face_count.checked_mul(2)
+                .and_then(u32::checked_next_power_of_two)
+                .ok_or("inter-object triangle hash capacity overflow")?;
+            if face_count > self.face_capacity || hash_size > self.hash_capacity {
+                let capacity = face_count.checked_next_power_of_two().unwrap_or(face_count);
+                self.scene_faces = Some(new_storage(
+                    device, "deform scene triangles", u64::from(capacity) * 64
+                )?);
+                self.hash_next = Some(new_storage(
+                    device, "deform triangle hash next", u64::from(capacity) * 4
+                )?);
+                self.hash_head = Some(new_storage(
+                    device, "deform triangle hash heads", u64::from(hash_size) * 4
+                )?);
+                self.face_capacity = capacity;
+                self.hash_capacity = hash_size;
             }
-            let info = new_uniform(device, "deform peer mesh info");
+            let faces = self.scene_faces.as_ref().unwrap();
+            let heads = self.hash_head.as_ref().unwrap();
+            let next = self.hash_next.as_ref().unwrap();
+            let info = new_uniform(device, "deform triangle broadphase info");
             queue.write_buffer(&info, 0, &uniform_bytes([
-                offset, peer.face_count, peer.object_id as u32,
-                (peer.object_id >> 32) as u32, 0, 0, 0, 0
+                face_count, hash_size - 1, 0, 0, 0, 0, 0, 0
             ]));
-            let group = bind(device, &self.expand, "deform peer geometry upload", &[
-                wgpu::BindGroupEntry { binding: 0, resource: info.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: peer.positions.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: peer.faces.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: scene.as_entire_binding() },
-            ]);
-            self.expands.push(ExpandDispatch {
-                group, workgroups: peer.face_count.div_ceil(64),
-            });
-            offset += peer.face_count;
+            self.clear_group = Some(bind(device, &self.clear, "deform triangle hash clear", &[
+                wgpu::BindGroupEntry { binding: 4, resource: heads.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: info.as_entire_binding() },
+            ]));
+            self.insert_group = Some(bind(device, &self.insert, "deform triangle hash insert", &[
+                wgpu::BindGroupEntry { binding: 3, resource: faces.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: heads.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: next.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: info.as_entire_binding() },
+            ]));
+            let mut offset = 0u32;
+            for peer in meshes.iter().filter(|peer| peer.face_count != 0) {
+                let params = new_uniform(device, "deform triangle source info");
+                queue.write_buffer(&params, 0, &uniform_bytes([
+                    offset, peer.face_count, peer.object_id as u32,
+                    (peer.object_id >> 32) as u32, 0, 0, 0, 0
+                ]));
+                let group = bind(device, &self.expand, "deform triangle source", &[
+                    wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: peer.positions.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: peer.faces.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: faces.as_entire_binding() },
+                ]);
+                self.expands.push(ExpandDispatch {
+                    group, workgroups: peer.face_count.div_ceil(64)
+                });
+                offset += peer.face_count;
+            }
+            self.scene_info = Some(info);
+            self.hash_mask = hash_size - 1;
+            self.triangle_count = face_count;
         }
-        self.scene_info = Some(scene_info);
-        self.hash_mask = desired_hash - 1;
-        self.triangle_count = count;
+
+        if edge_count > 0 {
+            let hash_size = edge_count.checked_mul(2)
+                .and_then(u32::checked_next_power_of_two)
+                .ok_or("inter-object edge hash capacity overflow")?;
+            if edge_count > self.edge_capacity || hash_size > self.edge_hash_capacity {
+                let capacity = edge_count.checked_next_power_of_two().unwrap_or(edge_count);
+                self.scene_edges = Some(new_storage(
+                    device, "deform scene edges", u64::from(capacity) * 48
+                )?);
+                self.edge_hash_next = Some(new_storage(
+                    device, "deform edge hash next", u64::from(capacity) * 4
+                )?);
+                self.edge_hash_head = Some(new_storage(
+                    device, "deform edge hash heads", u64::from(hash_size) * 4
+                )?);
+                self.edge_capacity = capacity;
+                self.edge_hash_capacity = hash_size;
+            }
+            let edges = self.scene_edges.as_ref().unwrap();
+            let heads = self.edge_hash_head.as_ref().unwrap();
+            let next = self.edge_hash_next.as_ref().unwrap();
+            let info = new_uniform(device, "deform edge broadphase info");
+            queue.write_buffer(&info, 0, &uniform_bytes([
+                edge_count, hash_size - 1, 0, 0, 0, 0, 0, 0
+            ]));
+            self.edge_clear_group = Some(bind(device, &self.edge_clear, "deform edge hash clear", &[
+                wgpu::BindGroupEntry { binding: 11, resource: heads.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 14, resource: info.as_entire_binding() },
+            ]));
+            self.edge_insert_group = Some(bind(device, &self.edge_insert, "deform edge hash insert", &[
+                wgpu::BindGroupEntry { binding: 10, resource: edges.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 11, resource: heads.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 12, resource: next.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 14, resource: info.as_entire_binding() },
+            ]));
+            let mut offset = 0u32;
+            for peer in meshes.iter().filter(|peer| peer.edge_count != 0) {
+                let params = new_uniform(device, "deform edge source info");
+                queue.write_buffer(&params, 0, &uniform_bytes([
+                    offset, peer.edge_count, peer.object_id as u32,
+                    (peer.object_id >> 32) as u32, 0, 0, 0, 0
+                ]));
+                let group = bind(device, &self.edge_expand, "deform edge source", &[
+                    wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: peer.positions.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 9, resource: peer.edges.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 10, resource: edges.as_entire_binding() },
+                ]);
+                self.edge_expands.push(ExpandDispatch {
+                    group, workgroups: peer.edge_count.div_ceil(64)
+                });
+                offset += peer.edge_count;
+            }
+            self.edge_info = Some(info);
+            self.edge_hash_mask = hash_size - 1;
+            self.edge_count = edge_count;
+        }
         Ok(())
     }
 
@@ -200,54 +290,73 @@ impl InterObjectGpuContacts {
         buffers: &SimulationBuffers,
         options: StepOptions,
     ) -> Result<PeerContactHooks<'_>, String> {
-        let vertices = buffers.topology_counts().vertices;
-        if self.triangle_count == 0 || vertices == 0 {
-            return Ok(PeerContactHooks { scene: Some(self), query_group: None, groups: 0 });
-        }
+        let counts = buffers.topology_counts();
         let radius = options.contact_radius.max(1.0e-5) as f32;
         let search = (options.query_radius.max(options.contact_radius)) as f32;
-        if !radius.is_finite() || !search.is_finite() {
-            return Err("non-finite inter-object contact radius".into());
+        let stiffness = options.contact_stiffness as f32;
+        if !radius.is_finite() || !search.is_finite() || !stiffness.is_finite()
+            || radius <= 0.0 || search <= 0.0 || stiffness <= 0.0
+        {
+            return Err("invalid inter-object contact settings".into());
         }
-        let info = new_uniform(device, "deform inter-object contact uniform");
-        queue.write_buffer(&info, 0, &uniform_bytes([
-            self.triangle_count, self.hash_mask, vertices, owner as u32,
-            (owner >> 32) as u32, search.to_bits(), radius.to_bits(),
-            (options.contact_stiffness as f32).to_bits(),
-        ]));
-        let group = bind(device, &self.query, "deform peer contact query", &[
-            wgpu::BindGroupEntry {
-                binding: 3, resource: self.scene_faces.as_ref().unwrap().as_entire_binding()
-            },
-            wgpu::BindGroupEntry {
-                binding: 4, resource: self.hash_head.as_ref().unwrap().as_entire_binding()
-            },
-            wgpu::BindGroupEntry {
-                binding: 5, resource: self.hash_next.as_ref().unwrap().as_entire_binding()
-            },
-            wgpu::BindGroupEntry { binding: 6, resource: info.as_entire_binding() },
-            wgpu::BindGroupEntry {
-                binding: 7, resource: buffers.get("candidate").as_entire_binding()
-            },
-            wgpu::BindGroupEntry {
-                binding: 8, resource: buffers.get("grad_u32").as_entire_binding()
-            },
-        ]);
+        let query_group = if self.triangle_count > 0 && counts.vertices > 0 {
+            let info = new_uniform(device, "deform peer vertex contact info");
+            queue.write_buffer(&info, 0, &uniform_bytes([
+                self.triangle_count, self.hash_mask, counts.vertices, owner as u32,
+                (owner >> 32) as u32, search.to_bits(), radius.to_bits(),
+                stiffness.to_bits(),
+            ]));
+            Some(bind(device, &self.query, "deform peer vertex contact query", &[
+                wgpu::BindGroupEntry { binding: 3, resource: self.scene_faces.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: self.hash_head.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: self.hash_next.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: info.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 7, resource: buffers.get("candidate").as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 8, resource: buffers.get("grad_u32").as_entire_binding() },
+            ]))
+        } else { None };
+        let edge_group = if self.edge_count > 0 && counts.edges > 0 {
+            let info = new_uniform(device, "deform peer edge contact info");
+            queue.write_buffer(&info, 0, &uniform_bytes([
+                self.edge_count, self.edge_hash_mask, counts.edges, owner as u32,
+                (owner >> 32) as u32, search.to_bits(), radius.to_bits(),
+                stiffness.to_bits(),
+            ]));
+            Some(bind(device, &self.edge_query, "deform peer edge contact query", &[
+                wgpu::BindGroupEntry { binding: 7, resource: buffers.get("candidate").as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 8, resource: buffers.get("grad_u32").as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 10, resource: self.scene_edges.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 11, resource: self.edge_hash_head.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 12, resource: self.edge_hash_next.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 13, resource: buffers.get("edges").as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 14, resource: info.as_entire_binding() },
+            ]))
+        } else { None };
         Ok(PeerContactHooks {
-            scene: Some(self), query_group: Some(group), groups: vertices.div_ceil(64),
+            scene: Some(self),
+            query_group,
+            edge_group,
+            groups: counts.vertices.div_ceil(64),
+            edge_groups: counts.edges.div_ceil(64),
         })
     }
+
 }
 
 /// A hook lives for one solver call and advances at fixed substep boundaries.
 pub struct PeerContactHooks<'a> {
     scene: Option<&'a InterObjectGpuContacts>,
     query_group: Option<wgpu::BindGroup>,
+    edge_group: Option<wgpu::BindGroup>,
     groups: u32,
+    edge_groups: u32,
 }
 impl PeerContactHooks<'_> {
     pub fn disabled() -> Self {
-        Self { scene: None, query_group: None, groups: 0 }
+        Self {
+            scene: None, query_group: None, edge_group: None,
+            groups: 0, edge_groups: 0,
+        }
     }
 }
 
@@ -276,25 +385,46 @@ impl SolverHooks for PeerContactHooks<'_> {
         _buffers: &SimulationBuffers,
     ) {
         let Some(scene) = self.scene else { return; };
-        if self.query_group.is_none() { return; }
         match point {
             HookPoint::AfterPredict => {
-                pass.set_pipeline(&scene.expand);
-                for dispatch in &scene.expands {
-                    pass.set_bind_group(0, &dispatch.group, &[]);
-                    pass.dispatch_workgroups(dispatch.workgroups, 1, 1);
+                if self.query_group.is_some() {
+                    pass.set_pipeline(&scene.expand);
+                    for dispatch in &scene.expands {
+                        pass.set_bind_group(0, &dispatch.group, &[]);
+                        pass.dispatch_workgroups(dispatch.workgroups, 1, 1);
+                    }
+                    pass.set_pipeline(&scene.clear);
+                    pass.set_bind_group(0, scene.clear_group.as_ref().unwrap(), &[]);
+                    pass.dispatch_workgroups((scene.hash_mask + 1).div_ceil(64), 1, 1);
+                    pass.set_pipeline(&scene.insert);
+                    pass.set_bind_group(0, scene.insert_group.as_ref().unwrap(), &[]);
+                    pass.dispatch_workgroups(scene.triangle_count.div_ceil(64), 1, 1);
                 }
-                pass.set_pipeline(&scene.clear);
-                pass.set_bind_group(0, scene.clear_group.as_ref().unwrap(), &[]);
-                pass.dispatch_workgroups(scene.hash_mask.saturating_add(1).div_ceil(64), 1, 1);
-                pass.set_pipeline(&scene.insert);
-                pass.set_bind_group(0, scene.insert_group.as_ref().unwrap(), &[]);
-                pass.dispatch_workgroups(scene.triangle_count.div_ceil(64), 1, 1);
+                if self.edge_group.is_some() {
+                    pass.set_pipeline(&scene.edge_expand);
+                    for dispatch in &scene.edge_expands {
+                        pass.set_bind_group(0, &dispatch.group, &[]);
+                        pass.dispatch_workgroups(dispatch.workgroups, 1, 1);
+                    }
+                    pass.set_pipeline(&scene.edge_clear);
+                    pass.set_bind_group(0, scene.edge_clear_group.as_ref().unwrap(), &[]);
+                    pass.dispatch_workgroups((scene.edge_hash_mask + 1).div_ceil(64), 1, 1);
+                    pass.set_pipeline(&scene.edge_insert);
+                    pass.set_bind_group(0, scene.edge_insert_group.as_ref().unwrap(), &[]);
+                    pass.dispatch_workgroups(scene.edge_count.div_ceil(64), 1, 1);
+                }
             }
             HookPoint::AfterContact => {
-                pass.set_pipeline(&scene.query);
-                pass.set_bind_group(0, self.query_group.as_ref().unwrap(), &[]);
-                pass.dispatch_workgroups(self.groups, 1, 1);
+                if let Some(group) = self.query_group.as_ref() {
+                    pass.set_pipeline(&scene.query);
+                    pass.set_bind_group(0, group, &[]);
+                    pass.dispatch_workgroups(self.groups, 1, 1);
+                }
+                if let Some(group) = self.edge_group.as_ref() {
+                    pass.set_pipeline(&scene.edge_query);
+                    pass.set_bind_group(0, group, &[]);
+                    pass.dispatch_workgroups(self.edge_groups, 1, 1);
+                }
             }
             _ => {}
         }
