@@ -34,3 +34,74 @@ fn rejects_duplicate_time_and_invalid_bounds(){
     assert!(history.capture_snapshots(1.,[character(1,1.).snapshot()]).is_err());
     assert!(QueryBounds{min:Vec3::ONE,max:Vec3::ZERO,margin:0.}.validate().is_err());
 }
+
+
+#[test]
+fn jolt_two_way_reaction_changes_linear_and_angular_momentum() {
+    use glam::Mat4;
+    use graphon_physics::{BodyKind, BodyParams, ColliderKind, PhysicsWorld};
+    use graphon_deform::coupling::{ReactionConsumer, ReactionLimits, RigidReaction};
+    let mut world = PhysicsWorld::new(Vec3::ZERO);
+    world.add_body(77, &BodyParams {
+        kind: BodyKind::Dynamic, collider: ColliderKind::Box, mass: 10.0,
+        ..BodyParams::default()
+    }, Mat4::IDENTITY);
+    let center = world.body_center_of_mass_world(77).unwrap();
+    let mut bridge = ReactionConsumer::default();
+    let packet = RigidReaction {
+        entity: 77, generation: 1, tick: 9, substep: 0,
+        center: center + Vec3::Y, impulse: Vec3::X * 2.0,
+        angular_impulse: Vec3::ZERO,
+    };
+    assert!(bridge.apply(&mut world, packet, 10, 1, ReactionLimits::default()));
+    let (linear, angular) = world.body_velocities(77).unwrap();
+    assert!(linear.x > 0.0);
+    assert!(angular.z < 0.0, "offset reaction must induce angular momentum");
+    assert!(!bridge.apply(&mut world, packet, 10, 1, ReactionLimits::default()),
+        "repeated packet double-applied a contact");
+    assert!(bridge.apply(&mut world, RigidReaction { substep: 1, ..packet },
+        10, 1, ReactionLimits::default()));
+    assert!(!bridge.apply(&mut world, RigidReaction { substep: 2, ..packet },
+        11, 2, ReactionLimits::default()), "recreated entity received stale impulse");
+    assert!(!bridge.apply(&mut world, RigidReaction { tick: 0, ..packet },
+        10, 1, ReactionLimits::default()), "old frame impulse must expire");
+}
+
+#[test]
+fn jolt_rigid_export_preserves_authoritative_mass_and_kinematics() {
+    use std::collections::BTreeMap;
+    use glam::Mat4;
+    use graphon_physics::{BodyKind, BodyParams, ColliderKind, PhysicsWorld};
+    use graphon_deform::coupling::jolt_bridge::capture_jolt_bodies;
+    let mut world = PhysicsWorld::new(Vec3::ZERO);
+    world.add_body(7, &BodyParams {
+        kind: BodyKind::Dynamic, collider: ColliderKind::Box, mass: 20.0,
+        ..BodyParams::default()
+    }, Mat4::from_translation(Vec3::new(1.0, 3.0, 0.0)));
+    world.add_body(9, &BodyParams {
+        kind: BodyKind::Kinematic, collider: ColliderKind::Sphere,
+        ..BodyParams::default()
+    }, Mat4::IDENTITY);
+    assert!(world.set_body_velocities(7, Vec3::X * 2.0, Vec3::Y));
+    let generations = BTreeMap::from([(7, 3), (9, 4)]);
+    let (bodies, targets) = capture_jolt_bodies(&world, &[9, 7], &generations).unwrap();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!((targets[0].entity, targets[0].generation), (9, 4));
+    assert_eq!(bodies[0].pos_invm[3], 0.0, "kinematic rigid gets force");
+    assert!((bodies[1].pos_invm[3] - 0.05).abs() < 1e-6);
+    assert!((bodies[1].vel_rad[0] - 2.0).abs() < 1e-6);
+    assert!(capture_jolt_bodies(&world, &[7, 7], &generations).is_err());
+    assert!(capture_jolt_bodies(&world, &[7, 10], &generations).is_err());
+}
+
+#[test]
+fn rigid_coupling_wgsl_parses_and_validates() {
+    use graphon_deform::coupling::rigid_gpu::SOURCE;
+    let module = naga::front::wgsl::parse_str(SOURCE).unwrap();
+    naga::valid::Validator::new(naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all()).validate(&module).unwrap();
+    for entry in ["rigid_clear_forces", "rigid_contact_couple",
+        "rigid_project_sdf", "rigid_integrate"] {
+        assert!(module.entry_points.iter().any(|ep| ep.name == entry), "{entry}");
+    }
+}
