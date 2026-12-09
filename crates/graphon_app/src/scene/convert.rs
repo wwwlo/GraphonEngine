@@ -598,6 +598,7 @@ impl SceneData {
         for c in &self.cameras {
             let node = GesNode {
                 nav_source: false,
+                deformable: self.deformables.get(&c.id).cloned(),
                 id: c.id,
                 name: c.name.clone(),
                 kind: GesKind::Camera,
@@ -910,6 +911,7 @@ impl SceneData {
         for pn in &self.particles {
             let node = GesNode {
                 nav_source: false,
+                deformable: self.deformables.get(&pn.id).cloned(),
                 id: pn.id,
                 name: pn.name.clone(),
                 kind: GesKind::Particles,
@@ -1130,6 +1132,7 @@ impl SceneData {
             camera: doc.settings.camera,
             custom_params: doc.settings.custom_params,
             objects: Vec::new(),
+            deformables: BTreeMap::new(),
             lights: Vec::new(),
             sun: doc.settings.sun,
             ambient: doc.settings.ambient,
@@ -1480,6 +1483,7 @@ pub(crate) fn tree_node(
                 instance: None,
                 physics: o.physics,
                 nav_source: o.nav_source,
+                deformable: scene.deformables.get(&o.id).cloned(),
                 ragdoll: o.ragdoll,
                 script_params: o.script_params.clone(),
                 behavior_graph: o
@@ -1570,6 +1574,7 @@ pub(crate) fn tree_node(
             stack.remove(&g.id);
             GesNode {
                 nav_source: false,
+                deformable: scene.deformables.get(&g.id).cloned(),
                 id: g.id,
                 name: g.name.clone(),
                 kind: GesKind::Group,
@@ -1684,6 +1689,12 @@ pub(crate) fn walk_nodes(
 ) {
     for n in nodes {
         let id = take_node_id(n.id, used, &mut out.warnings, remap);
+        if let Some(components) = &n.deformable {
+            match components.validate() {
+                Ok(()) => { out.deformables.insert(id, components.clone()); }
+                Err(error) => { out.warnings.push(format!("deformable node {id}: {error}")); }
+            }
+        }
         let t = &n.transform;
         let local = trs(
             vec3(t.pos[0], t.pos[1], t.pos[2]),
