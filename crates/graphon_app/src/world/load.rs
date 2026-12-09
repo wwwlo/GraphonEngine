@@ -786,6 +786,7 @@ impl World {
             navmesh: None,
             navmesh_rel: None,
             ui_doc: scene.ui_doc.clone(),
+            alife_region_ui: Default::default(),
             sequence_ref: scene.sequence.clone(),
             sequence_refs: scene.sequences.clone(),
             sequence_active: scene.active_sequence as usize,

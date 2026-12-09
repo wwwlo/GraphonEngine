@@ -17,6 +17,10 @@ impl World {
     /// Принять аддитивную сцену (временный мир) в живой мир. Возвращает
     /// id принятых сущностей — реестр сцены сессии (`LoadedScene`).
     pub fn adopt_scene_additive(&mut self, additive: World) -> Vec<u64> {
+        self.adopt_scene_content(additive, false)
+    }
+
+    pub(super) fn adopt_scene_content(&mut self, mut additive: World, streaming: bool) -> Vec<u64> {
         // Библиотеки: слияние по именам + таблицы ремапа. Процедурные
         // слоты/белый слой совпадают по имени — ремап даёт тождество.
         let mesh_remap = std::sync::Arc::make_mut(&mut self.meshes).merge_from(&additive.meshes);
@@ -159,6 +163,15 @@ impl World {
                 self.decals.len(),
                 graphon_render::snapshot::MAX_DECALS
             );
+        }
+
+        if streaming {
+            ids.extend(additive.fog_volume_nodes.iter().map(|v| v.id));
+            ids.extend(additive.reflection_probe_nodes.iter().map(|v| v.id));
+            self.fog_volume_nodes.append(&mut additive.fog_volume_nodes);
+            self.reflection_probe_nodes.append(&mut additive.reflection_probe_nodes);
+            self.probe_volumes.append(&mut additive.probe_volumes);
+            for (rel, doc) in additive.ui_src { self.ui_src.entry(rel).or_insert(doc); }
         }
 
         // Явный порядок детей (v2): аддитивные корни и дети дописываются

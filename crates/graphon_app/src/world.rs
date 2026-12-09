@@ -2108,6 +2108,8 @@ pub struct World {
     /// (копия SceneData.ui_doc) и рантайм документа. RefCell: extract(&self)
     /// печёт кадр (bake) в снапшот, ввод и свойства — из обработчиков app.
     pub ui_doc: Option<String>,
+    /// Additional level UI documents, isolated by region namespace during Play.
+    pub(crate) alife_region_ui: std::collections::BTreeMap<graphon_alife::RegionId, String>,
     /// Постановочная последовательность сцены (`.geseq`): ссылка из
     /// settings, загруженный ассет и rel-путь. Play разыгрывает таймлайн;
     /// редактор — превью. Пусто — обычная сцена.
