@@ -202,7 +202,8 @@ impl<'a> GpuSolverScheduler<'a> {
         Ok(PublishedRodRibbons {
             positions,
             normals,
-            vertices: nodes.saturating_mul(2),
+            // SimulationBuffers::plan rejects ribbon output counts above u32::MAX.
+            vertices: nodes * 2,
         })
     }
 
