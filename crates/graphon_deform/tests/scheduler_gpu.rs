@@ -8,7 +8,7 @@ use graphon_deform::{
         uniforms::CapsuleSet,
         weights::WeightPrecision,
     },
-    DeformableBackend, DeformableGpuState, DeformableSolverConfig,
+    DeformableBackend, DeformableGpuState, DeformableSolverConfig, RodChain, RodComponent,
 };
 
 fn read_positions(device: &wgpu::Device, queue: &wgpu::Queue, geometry: PublishedGeometry<'_>) -> Vec<f32> {
@@ -114,4 +114,180 @@ fn gpu_fixed_timestep_trajectory() {
             }
         }
     }
+}
+
+
+fn read_storage_f32(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    source: &wgpu::Buffer,
+    floats: usize,
+) -> Vec<f32> {
+    let size = (floats * std::mem::size_of::<f32>()) as u64;
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rod scheduler test readback"),
+        size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_buffer(source, 0, &readback, 0, size);
+    queue.submit([encoder.finish()]);
+    let slice = readback.slice(..);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        sender.send(result).unwrap();
+    });
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    receiver.recv().unwrap().unwrap();
+    let mapped = slice.get_mapped_range().unwrap();
+    let values = bytemuck::cast_slice::<u8, f32>(&mapped).to_vec();
+    drop(mapped);
+    readback.unmap();
+    values
+}
+
+fn segment_length_error(values: &[f32], rest_lengths: &[f32]) -> f32 {
+    let mut error = 0.0;
+    for (segment, rest) in rest_lengths.iter().copied().enumerate() {
+        let a = segment * 4;
+        let b = (segment + 1) * 4;
+        let dx = values[b] - values[a];
+        let dy = values[b + 1] - values[a + 1];
+        let dz = values[b + 2] - values[a + 2];
+        error += ((dx * dx + dy * dy + dz * dz).sqrt() - rest).abs();
+    }
+    error
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn gpu_rod_recovers_stretch_and_keeps_material_frames() {
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(
+        instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
+    )
+    .unwrap();
+    let (device, queue) = pollster::block_on(
+        adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: adapter.features() & wgpu::Features::SHADER_F16,
+            required_limits: graphon_gfx::desktop_limits(&adapter),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let mut gpu = DeformableGpuState::new(&device, &queue);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let component = RodComponent {
+        stretch_stiffness: 64.0,
+        bend_stiffness: 0.02,
+        twist_stiffness: 0.01,
+        ..RodComponent::default()
+    };
+    let prepared = component
+        .prepare(&[RodChain::new(vec![
+            [0.0, 2.0, 0.0],
+            [1.0, 2.0, 0.0],
+            [2.0, 2.0, 0.0],
+        ])])
+        .unwrap();
+    let rest_lengths: Vec<f32> = prepared
+        .mesh
+        .rod_seg_meta
+        .iter()
+        .map(|meta| meta[0])
+        .collect();
+    let config = DeformableSolverConfig {
+        backend: DeformableBackend::Gpu,
+        substeps: 2,
+        iterations: 4,
+        ..Default::default()
+    };
+    let tier = ShaderTier::Fp32;
+    let weights = gpu
+        .shared_weights_for(&root, WeightPrecision::Fp32)
+        .unwrap();
+    let pipelines = pollster::block_on(ComputePipelines::create(&device, tier)).unwrap();
+    let buffers = SimulationBuffers::create(
+        &mut gpu.pool,
+        &prepared.mesh,
+        BufferConfig::default(),
+        false,
+    )
+    .unwrap();
+
+    let mut displaced = prepared.mesh.positions.clone();
+    displaced[1][0] += 0.40;
+    displaced[2][0] += 0.40;
+    let bytes = bytemuck::cast_slice(&displaced);
+    for name in ["pos_curr", "pos_prev", "candidate", "inertial"] {
+        queue.write_buffer(buffers.get(name), 0, bytes);
+    }
+    let before_flat: Vec<f32> = displaced.iter().flatten().copied().collect();
+    let before_error = segment_length_error(&before_flat, &rest_lengths);
+
+    let solver = pollster::block_on(GpuSolverScheduler::new(
+        &device,
+        &queue,
+        &pipelines,
+        &buffers,
+        weights,
+    ))
+    .unwrap();
+    let mut clock = FrameClock::new(&config, 8).unwrap();
+    let mut options = StepOptions {
+        gravity: 0.0,
+        floor_y: -100.0,
+        ..Default::default()
+    };
+    component.configure_step(&mut options, [0.0, 0.0, 0.0]);
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    for _ in 0..30 {
+        solver
+            .advance_frame(
+                &mut clock,
+                &config,
+                f64::from(config.fixed_dt),
+                0,
+                |_| (options, CapsuleSet::default()),
+                &mut (),
+            )
+            .unwrap();
+    }
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    assert!(
+        pollster::block_on(scope.pop()).is_none(),
+        "rod GPU validation"
+    );
+
+    let positions = read_positions(&device, &queue, solver.geometry());
+    let after_error = segment_length_error(&positions, &rest_lengths);
+    assert!(
+        after_error < before_error,
+        "rod did not recover stretch: before={before_error}, after={after_error}"
+    );
+    assert!((positions[0] - displaced[0][0]).abs() < 1.0e-5);
+    assert!((positions[1] - displaced[0][1]).abs() < 1.0e-5);
+    assert!((positions[2] - displaced[0][2]).abs() < 1.0e-5);
+
+    let geometry = solver.geometry();
+    let director_buffer = geometry.rod_directors.expect("rod director buffer");
+    let directors = read_storage_f32(
+        &device,
+        &queue,
+        director_buffer,
+        geometry.rod_segments as usize * 4,
+    );
+    assert!(directors.iter().all(|value| value.is_finite()));
+    for director in directors.chunks_exact(4) {
+        let length = (director[0] * director[0]
+            + director[1] * director[1]
+            + director[2] * director[2])
+            .sqrt();
+        assert!((length - 1.0).abs() < 1.0e-3);
+    }
+
+    drop(solver);
+    buffers.retire(&mut gpu.pool);
 }
