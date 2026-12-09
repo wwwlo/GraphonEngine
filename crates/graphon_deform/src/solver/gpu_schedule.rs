@@ -212,3 +212,6 @@ impl<'a> GpuSolverScheduler<'a> {
         Ok(report)
     }
 }
+
+#[cfg(test)]
+mod conformance;

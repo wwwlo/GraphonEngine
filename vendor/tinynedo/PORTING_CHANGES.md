@@ -29,3 +29,14 @@ Original V3 binaries and manifest remain unchanged in vendor/tinynedo/weights. T
 |---|---|---|
 | step_sequence.js | crates/graphon_deform/src/solver/schedule.rs | Typed streamed dispatch order, fixed-tick clock, bounded iteration and catch-up settings |
 | step_sequence.js; engine.js | crates/graphon_deform/src/solver/gpu_schedule.rs | Persistent prediction/update bindings, fixed-time inputs, per-tick queue submission and geometry publication |
+
+
+## Numerical conformance
+
+The original pinned conformance goldens, manifests, fingerprints, tolerances,
+README, compare.mjs, scenes.mjs, pack_scenes.mjs, lib/tnpk.mjs, .gitignore and
+mesh.js are copied byte-for-byte (verified Git blob SHA). A minimal local
+package.json selects ES modules without dependencies. The Rust test runner
+under crates/graphon_deform/src/solver/gpu_schedule/conformance.rs adapts the
+upstream run_webgpu.mjs and TNPK format to GraphonEngine's production wgpu
+solver. Original Apache-2.0 notices remain applicable.

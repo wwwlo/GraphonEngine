@@ -43,3 +43,34 @@ tick on the same queue. Render integration, scene authoring and end-to-end GPU
 trajectory parity are separate tasks; this is the standalone execution API.
 
 Validation commands: `cargo test -p graphon_deform --test scheduler` and `cargo test -p graphon_deform --test scheduler_gpu -- --ignored --nocapture`. The latter compares GPU trajectories at nominal 30/60/120 FPS in FP32 and, if supported, FP16, and checks pool allocation counters. GPU execution must be verified on a supported adapter.
+
+
+## Numerical conformance against tinyNeDO
+
+The original pinned conformance suite lives under vendor/tinynedo/conformance:
+12 binary goldens (six scenes, two weight precisions), original tolerances.json,
+scene pack generator, reference mesh.js, and compare.mjs. The Rust test runner
+loads the exact TNPK input arrays (including the original CSR, masses and layer
+IDs), checks the golden pack fingerprints, and records the actual GPU buffers
+from GraphonEngine, not upstream execution. It covers both neural forward inputs,
+proposed log scales, physical gradients, first frame, late trajectory checkpoints,
+and pinned vertices. Scripted capsules and pin targets use the original 1-based
+frame rules; the broadphase is rebuilt every fourth iteration as in engine.js.
+All six trajectories are mandatory; no self-contact scene is skipped.
+
+FP32 weights use goldens/f32; FP16 weights use goldens/f16 (original FP16
+weights widened to FP32 for the reference). The comparator selects the original
+software or hardware tolerance tier by adapter name and checks finite values,
+pin drift, floor/sphere/capsule penetration, layer crossings and strain.
+No tolerance edits or golden regeneration are permitted. FP16 shader execution
+requires SHADER_F16; unsupported devices print an explicit skip.
+
+Run from repository root (Node.js is needed only for testing):
+```
+cargo test -p graphon_deform --lib conformance
+cargo test -p graphon_deform --lib tiny_nedo_gpu_conformance -- --ignored --nocapture
+```
+The second command writes per-scene TNPK outputs and JSON report to
+vendor/tinynedo/conformance/out/graphon-results-<pid>. Upstream comparator failure
+fails the Rust test. Numerical parity is not established until this test passes
+on the relevant adapter(s).
