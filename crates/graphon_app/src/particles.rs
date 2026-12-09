@@ -979,6 +979,8 @@ pub struct ParticleSimulator {
 }
 
 impl ParticleSimulator {
+    /// Release the entire CPU particle pool immediately on runtime unload.
+    pub(crate) fn forget_system(&mut self,id:u64){ self.states.remove(&id); }
     /// Состояния эмиссии для сейва рантайма (Э3): часы/аккумуляторы/rng
     /// каждой заведённой системы.
     pub fn save_states(&self) -> Vec<ParticleSystemSave> {

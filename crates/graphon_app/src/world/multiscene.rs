@@ -70,6 +70,14 @@ impl World {
         for (uid, p) in additive.shader_function_paths {
             self.shader_function_paths.entry(uid).or_insert(p);
         }
+        // Animation resources are addressed by stable asset UID, not by
+        // the additive world's local mesh indices.
+        for (uid, v) in additive.nla_assets { self.nla_assets.entry(uid).or_insert(v); }
+        for (uid, v) in additive.nla_paths { self.nla_paths.entry(uid).or_insert(v); }
+        for (uid, v) in additive.machines { self.machines.entry(uid).or_insert(v); }
+        for (uid, v) in additive.machine_paths { self.machine_paths.entry(uid).or_insert(v); }
+        for (uid, v) in additive.skeleton_assets { self.skeleton_assets.entry(uid).or_insert(v); }
+        for (uid, v) in additive.skeleton_paths { self.skeleton_paths.entry(uid).or_insert(v); }
         // Кэши резолва материалов/параметров описывают прежний состав мира.
         self.material_asset_cache.borrow_mut().clear();
         self.sg_param_cache.borrow_mut().clear();

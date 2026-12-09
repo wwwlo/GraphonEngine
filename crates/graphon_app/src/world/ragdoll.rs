@@ -142,6 +142,11 @@ pub(crate) struct Ragdoll {
 }
 
 impl Ragdoll {
+    /// Drop every physical bone, including its joints, before the owning entity disappears.
+    pub(crate) fn remove_bodies(&self, physics:&mut ReplayWorld) {
+        for id in self.body_of.iter().flatten(){ physics.remove_body(*id); }
+    }
+
     /// Число физических тел куклы.
     pub fn num_bodies(&self) -> usize {
         self.body_of.iter().filter(|b| b.is_some()).count()

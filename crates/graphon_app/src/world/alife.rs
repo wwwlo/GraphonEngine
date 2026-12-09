@@ -139,8 +139,12 @@ impl AlifeSession {
             };
             // Scene parsing/IO above is off-thread. World construction and
             // all mutation below stay on the owner thread.
+            let ready=match ReadyRegion::prepare(world,prepared){
+                Ok(ready)=>ready,
+                Err(e)=>{let _=self.living.residency.rollback(token);log::warn!("A-Life region prepare: {e:?}");continue}
+            };
             let mut backend=WorldRegionBackend{world,nav:None};
-            let result=self.living.residency.commit_load(token,prepared,&mut backend);
+            let result=self.living.residency.commit_load(token,ready,&mut backend);
             match result{
                 Ok(())=>{
                     if let Some(nav)=backend.nav.take(){self.navmeshes.insert(token.region,nav);}
@@ -212,51 +216,68 @@ fn start_paths(graph:&NavigationGraph,region:RegionId,position:[f32;3],nav:&crat
 }
 #[derive(Clone,Debug)]
 struct OnlinePath {portal:PortalId,points:Vec<Vec3>,cursor:usize,last_replan:SimulationTick}
-/// Currently supported runtime additive payload: ordinary mesh/group/light
-/// scenes. Reject content with unsupported ownership/cleanup BEFORE mutation.
+/// Global scene-level render/UI settings are not additive. Reject them
+/// explicitly instead of claiming their entity handles were streamed.
 fn supported_scene(scene:&crate::scene::SceneData)->bool{
-    scene.cameras.is_empty()&&scene.decals.is_empty()&&scene.audio.is_empty()&&scene.particles.is_empty()
-        &&scene.post_volumes.is_empty()&&scene.instances.is_empty()&&scene.objects.iter().all(|o|!o.ragdoll)
+    scene.fog_volumes.is_empty()&&scene.reflection_probes.is_empty()&&scene.probe_volumes.is_empty()
+        &&scene.ui_doc.is_none()&&scene.objects.iter().all(|o|o.canvas.is_none())
+}
+fn supported_agent_template(scene:&crate::scene::SceneData)->bool{
+    supported_scene(scene)&&scene.cameras.is_empty()&&scene.post_volumes.is_empty()&&scene.instances.is_empty()
+}
+/// Construct the actual additive world before publishing any residency IDs:
+/// nested prefab children are derived here, not guessed from the raw scene.
+struct ReadyRegion{additive:World,nav:Option<Arc<crate::nav::NavMeshData>>,ids:Vec<u64>}
+impl ReadyRegion{
+    fn prepare(world:&World,mut prepared:PreparedRegion)->Result<Self,ResidencyError>{
+        if !supported_scene(&prepared.scene){return Err(ResidencyError::Backend)}
+        if prepared.scene.navmesh_rel.is_some()&&prepared.nav.is_none(){return Err(ResidencyError::Backend)}
+        prepared.scene.navmesh_rel=None;
+        let mut additive=World::from_scene_in(&prepared.scene,&world.assets);
+        if !additive.fog_volume_nodes.is_empty()||!additive.reflection_probe_nodes.is_empty()||!additive.probe_volumes.is_empty()||additive.instances.iter().any(|o|o.canvas.is_some()){return Err(ResidencyError::Backend)}
+        let ids=additive.alife_entity_ids();
+        let unique:BTreeSet<_>=ids.iter().copied().collect();
+        if unique.len()!=ids.len()||ids.iter().any(|id|*id==0||world.alife_entity_exists(*id)){return Err(ResidencyError::InvalidEntities)}
+        if additive.physics_joints.iter().any(|j|!unique.contains(&j.a)||!unique.contains(&j.b)){return Err(ResidencyError::InvalidEntities)}
+        // A streamed camera never steals the currently active camera.
+        for camera in &mut additive.cameras{camera.active=false;}
+        Ok(Self{additive,nav:prepared.nav,ids})
+    }
 }
 struct WorldRegionBackend<'a>{world:&'a mut World,nav:Option<Arc<crate::nav::NavMeshData>>}
 impl RegionBackend for WorldRegionBackend<'_>{
-    type Prepared=PreparedRegion;
-    fn entity_ids(prepared:&Self::Prepared)->Vec<u64>{
-        let s=&prepared.scene;
-        s.objects.iter().map(|o|o.id).chain(s.groups.iter().map(|o|o.id)).chain(s.lights.iter().map(|o|o.id)).collect()
-    }
-    fn attach(&mut self,mut prepared:Self::Prepared)->Result<(),ResidencyError>{
-        if !supported_scene(&prepared.scene){return Err(ResidencyError::Backend)}
-        let ids=Self::entity_ids(&prepared);
-        let nav=prepared.nav.take();
-        let mut scene=prepared.scene;
-        if scene.navmesh_rel.is_some()&&nav.is_none(){return Err(ResidencyError::Backend)}
-        scene.navmesh_rel=None;
+    type Prepared=ReadyRegion;
+    fn entity_ids(prepared:&Self::Prepared)->Vec<u64>{prepared.ids.clone()}
+    fn attach(&mut self,prepared:Self::Prepared)->Result<(),ResidencyError>{
+        let ReadyRegion{additive,nav,ids}=prepared;
         if ids.iter().any(|id|self.world.alife_entity_exists(*id)){return Err(ResidencyError::InvalidEntities)}
-        let additive=World::from_scene_in(&scene,&self.world.assets);
-        if !additive.physics_joints.is_empty(){return Err(ResidencyError::Backend)}
-        let actual=additive.alife_entity_ids();
-        if actual.iter().copied().collect::<BTreeSet<_>>()!=ids.iter().copied().collect(){return Err(ResidencyError::InvalidEntities)}
         self.nav=nav;
         let first=self.world.instances.len();
+        let first_joint=self.world.physics_joints.len();
+        let old_camera=self.world.play_source_camera_id();
         self.world.adopt_scene_additive(additive);
+        if let Some(id)=old_camera{for camera in &mut self.world.cameras{camera.active=camera.id==id;}}
         let mut valid=true;
         if let Some(physics)=self.world.play_physics.as_mut(){
             for o in &self.world.instances[first..]{if o.enabled&&!o.nav_source&&o.physics.is_some()&&!World::add_play_object_body(&self.world.meshes,physics,o){valid=false;}}
+            for j in &self.world.physics_joints[first_joint..]{if !physics.add_joint(j.a,j.b,j.kind,j.anchor_a,j.anchor_b){valid=false;}}
         }
+        for index in first..self.world.instances.len(){if !self.world.build_play_ragdoll(index){valid=false;}}
         if !valid{self.world.alife_remove_entities(&ids);return Err(ResidencyError::Backend)}
         for id in &ids{
             let assignment=self.world.instances.iter().find(|o|o.id==*id).map(|o|(o.behavior_graph.clone(),o.script_params.clone()))
                 .or_else(||self.world.groups.iter().find(|o|o.id==*id).map(|o|(o.behavior_graph.clone(),o.script_params.clone())))
-                .or_else(||self.world.lights.iter().find(|o|o.id==*id).map(|o|(o.behavior_graph.clone(),o.script_params.clone())));
+                .or_else(||self.world.lights.iter().find(|o|o.id==*id).map(|o|(o.behavior_graph.clone(),o.script_params.clone())))
+                .or_else(||self.world.cameras.iter().find(|o|o.id==*id).map(|o|(o.behavior_graph.clone(),o.script_params.clone())));
             if let Some((uids,params))=assignment{self.world.start_assigned_graphs(*id,uids,&params);}
         }
+        self.world.tag_version=self.world.tag_version.wrapping_add(1);self.world.bg_spatial_stamp=f32::NEG_INFINITY;
         Ok(())
     }
     fn detach(&mut self,ids:&[u64])->Result<(),ResidencyError>{
+        if self.world.play_source_camera_id().is_some_and(|id|ids.contains(&id)){return Err(ResidencyError::Pinned)}
         if ids.iter().any(|id|self.world.alife_entity_exists(*id)&&!self.world.alife_supported_entity(*id)){return Err(ResidencyError::InvalidEntities)}
-        self.world.alife_remove_entities(ids);
-        Ok(())
+        self.world.alife_remove_entities(ids);Ok(())
     }
 }
 struct WorldAgentBackend<'a>{world:&'a mut World,primary:RegionId,navmeshes:&'a BTreeMap<RegionId,Arc<crate::nav::NavMeshData>>,regions:BTreeMap<u64,RegionId>,presentation:&'a BTreeMap<AgentId,AgentPresentation>,root_agents:BTreeMap<u64,AgentId>,animation_cache:&'a mut BTreeMap<AgentId,String>,initial:bool}
@@ -278,7 +299,7 @@ impl AgentBackend for WorldAgentBackend<'_>{
         let rel=self.world.assets.path_of(agent.archetype.get()).ok_or(BridgeError::Backend)?.to_owned();
         let disk=crate::gltf::resolve_asset_path(&rel).to_string_lossy().to_string();
         let template=crate::scene::SceneData::load(&disk,&self.world.assets).map_err(|_|BridgeError::Backend)?;
-        if !supported_scene(&template){return Err(BridgeError::Backend)}
+        if !supported_agent_template(&template){return Err(BridgeError::Backend)}
         let policy=self.presentation.get(&agent.id).cloned().unwrap_or_default();
         let root=self.world.spawn_gameplay_template(&rel,&template,Vec3::from_array(position)+Vec3::Y*policy.root_height).map_err(|_|BridgeError::Backend)?;
         let entities=self.world.prefab_instances.iter().find(|i|i.root_entity==root).map(|i|i.entity_ids.clone()).ok_or(BridgeError::InvalidBinding)?;
@@ -327,6 +348,9 @@ impl AgentBackend for WorldAgentBackend<'_>{
         self.world.bg_sounds.retain(|p|!owned.contains(&p.owner));
         if let Some(id)=self.root_agents.get(&binding.root){self.animation_cache.remove(id);}
         for id in &existing{self.world.bg_forget_entity(*id);}
+        // Activate an authored ragdoll if available; otherwise preserve the
+        // existing dead visual and body without creating a live agent.
+        for id in &existing { self.world.set_ragdoll_active(*id,true); }
         Ok(existing)
     }
 }
@@ -335,14 +359,21 @@ impl World {
         self.instances.iter().map(|o|o.id).chain(self.groups.iter().map(|o|o.id)).chain(self.lights.iter().map(|o|o.id)).chain(self.cameras.iter().map(|o|o.id)).chain(self.emitters.iter().map(|o|o.id)).chain(self.particles.iter().map(|o|o.id)).chain(self.decals.iter().map(|o|o.id)).chain(self.post_volumes.iter().map(|o|o.id)).collect()
     }
     fn alife_entity_exists(&self,id:u64)->bool{self.alife_entity_ids().contains(&id)}
-    fn alife_supported_entity(&self,id:u64)->bool{self.instances.iter().any(|o|o.id==id)||self.groups.iter().any(|o|o.id==id)||self.lights.iter().any(|o|o.id==id)}
+    fn alife_supported_entity(&self,id:u64)->bool{self.alife_entity_exists(id)}
     fn alife_region_entities(&self,region:RegionId,residency:&ResidencyRegistry)->Vec<u64>{self.alife_entity_ids().into_iter().filter(|id|residency.owner(*id)==Some(region)).collect()}
-    fn alife_remove_entities(&mut self,ids:&[u64]){
+    pub(super) fn alife_remove_entities(&mut self,ids:&[u64]){
         let set:BTreeSet<_>=ids.iter().copied().collect();
         self.play_bg.retain(|p|!set.contains(&p.entity));
         self.bg_sounds.retain(|s|!set.contains(&s.owner));
         self.play_fx.retain(|(id,_)|!set.contains(id));
-        for id in ids{self.remove_gameplay_object(*id);}
+        for id in ids{
+            if self.remove_gameplay_object(*id){continue}
+            let slot=[EntityId::Camera(*id),EntityId::Decal(*id),EntityId::Emitter(*id),EntityId::Particles(*id),EntityId::PostVolume(*id)].into_iter().find_map(|e|self.slot_of(e));
+            if let Some(slot)=slot{self.detach_children_of(*id);self.remove_entity(slot);self.particle_sim.forget_system(*id);self.bg_forget_entity(*id);if self.view_camera==Some(*id){self.view_camera=None;}}
+        }
+        self.child_order.roots.retain(|id|!set.contains(id));
+        self.child_order.by_parent.retain(|id,children|{children.retain(|e|!set.contains(e));!set.contains(id)});
+        self.recompute_hierarchy();self.touch();self.tag_version=self.tag_version.wrapping_add(1);
         self.prefab_instances.retain(|p|!p.entity_ids.iter().any(|id|set.contains(id)));
         self.rebuild_prefab_links();
         self.physics_joints.retain(|j|!set.contains(&j.a)&&!set.contains(&j.b));

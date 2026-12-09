@@ -16,7 +16,8 @@ fn world_region_backend_attach_detach_real_entities(){
     let mut residency=ResidencyRegistry::default();residency.register(region,AssetUid::new(1).unwrap()).unwrap();
     let t=residency.begin(region,ResidencyState::Loading).unwrap();
     let mut backend=WorldRegionBackend{world:&mut world,nav:None};
-    residency.commit_load(t,PreparedRegion{scene,nav:None},&mut backend).unwrap();
+    let ready=ReadyRegion::prepare(backend.world,PreparedRegion{scene,nav:None}).unwrap();
+    residency.commit_load(t,ready,&mut backend).unwrap();
     assert_eq!(backend.world.instances.len(),before+1);
     assert_eq!(residency.owner(id),Some(region));
     let u=residency.begin(region,ResidencyState::Unloading).unwrap();

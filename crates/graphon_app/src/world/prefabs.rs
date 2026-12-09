@@ -153,10 +153,9 @@ impl World {
             || !template.post_volumes.is_empty()
             || !template.instances.is_empty()
             || !template.objects.iter().any(|o| o.parent.is_none())
-            || template.objects.iter().any(|o| o.ragdoll)
         {
             return Err(
-                "нужен корневой меш; камеры, пост-вольюмы и ragdoll пока не поддерживаются".into(),
+                "нужен корневой меш; камеры, пост-вольюмы и вложенные префабы не поддерживаются".into(),
             );
         }
         let first = self.instances.len();
@@ -186,6 +185,12 @@ impl World {
             self.ensure_animator(index);
         }
         self.apply_prefab_animation(instance_id, template);
+        for index in first..self.instances.len() {
+            if !self.build_play_ragdoll(index) {
+                self.alife_remove_entities(&ids);
+                return Err("не удалось создать ragdoll игрового префаба".into());
+            }
+        }
         for id in ids {
             let assignment = self
                 .instances

@@ -3195,7 +3195,7 @@ impl World {
                 self.nav_inflight.remove(&key);
             }
             match completion.downcast::<crate::world::NavTaskResult>() {
-                Ok(done) if current && generation == self.nav_epoch => {
+                Ok(done) if current && generation == self.nav_epoch && request_key.is_some() => {
                     self.nav_ready.insert(
                         done.key,
                         crate::world::NavReady {
@@ -3821,6 +3821,18 @@ impl World {
     }
 
     /// Единый путь регистрации тела: старт Play, спавн и enable.
+    /// Build a ragdoll for a newly streamed or spawned skinned instance.
+    pub(super) fn build_play_ragdoll(&mut self, index: usize) -> bool {
+        let Some(object) = self.instances.get(index) else { return false };
+        if !object.ragdoll || !object.enabled { return true }
+        if self.ragdolls.contains_key(&index) { return true }
+        let Some(skin) = self.meshes.skin_of(object.instance.mesh) else { return false };
+        let skel = crate::world::anim::pick_skeleton(self.animators.iter().find(|a| a.instance == index).and_then(|a| a.skeleton_asset).and_then(|u| self.skeleton_assets.get(&u)).map(|s| &**s), &skin.skeleton);
+        let Some(physics) = self.play_physics.as_mut() else { return false };
+        let rd = crate::world::ragdoll::build(object.id, object.instance.transform, skel, physics);
+        self.ragdolls.insert(index, rd); true
+    }
+
     pub(super) fn add_play_object_body(
         meshes: &MeshLibrary,
         phys: &mut graphon_physics::ReplayWorld,
