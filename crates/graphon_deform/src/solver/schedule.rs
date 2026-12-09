@@ -98,6 +98,9 @@ pub struct TopologyCounts {
     pub tets: u32,
     pub rod_segments: u32,
     pub rod_bends: u32,
+    pub damage_faces: u32,
+    pub damage_edges: u32,
+    pub damage_hinges: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,7 +150,8 @@ impl StepPlan {
             return Err("invalid solver mesh or hash size");
         }
         if [counts.vertices, counts.faces, counts.hinges, counts.edges, counts.tets,
-            counts.rod_segments, counts.rod_bends, hash_size]
+            counts.rod_segments, counts.rod_bends,
+            counts.damage_faces, counts.damage_edges, counts.damage_hinges, hash_size]
             .iter().any(|n| n.div_ceil(64) > dispatch_limit)
         {
             return Err("solver dispatch limit");
@@ -240,6 +244,15 @@ impl StepPlan {
                 emit(Direct(RodOrient, self.counts.rod_segments.div_ceil(64)));
             }
             emit(Direct(FinishStep, vertices));
+            if self.counts.damage_faces > 0 {
+                emit(Direct(TearPlastic, self.counts.damage_faces.div_ceil(64)));
+            }
+            if self.counts.damage_edges > 0 {
+                emit(Direct(TearEdges, self.counts.damage_edges.div_ceil(64)));
+            }
+            if self.counts.damage_hinges > 0 {
+                emit(Direct(TearHinges, self.counts.damage_hinges.div_ceil(64)));
+            }
             emit(Hook(AfterSubstep, context));
         }
     }
