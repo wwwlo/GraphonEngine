@@ -69,6 +69,7 @@ impl SceneData {
             },
             custom_params: Default::default(),
             objects: Vec::new(),
+            deformables: BTreeMap::new(),
             lights: Vec::new(),
             sun: SceneSun {
                 dir: [0.0; 3],

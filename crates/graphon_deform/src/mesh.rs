@@ -1,6 +1,7 @@
 use crate::topology::DeformableTopology;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeformableMesh {
     pub rest_positions: Vec<[f32; 3]>,
     pub topology: DeformableTopology,

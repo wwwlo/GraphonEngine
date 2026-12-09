@@ -52,6 +52,10 @@ pub enum Job {
     /// другие обрабатываются ≤2 за кадр.
     Frame {
         snapshot: Box<RenderSnapshot>,
+        /// Stage 11 cloth inputs captured after main-thread Play/animation.
+        cloth: Vec<crate::deformable_runtime::ClothPlayFrame>,
+        soft_body: Vec<crate::deformable_runtime::SoftBodyPlayFrame>,
+        rods: Vec<crate::deformable_runtime::RodPlayFrame>,
         /// Замеры фаз главного потока для FrameReport.
         update_ms: f32,
         extract_ms: f32,
@@ -159,6 +163,9 @@ enum Pending<S> {
     },
     Frame {
         snapshot: S,
+        cloth: Vec<crate::deformable_runtime::ClothPlayFrame>,
+        soft_body: Vec<crate::deformable_runtime::SoftBodyPlayFrame>,
+        rods: Vec<crate::deformable_runtime::RodPlayFrame>,
         update_ms: f32,
         extract_ms: f32,
         photo: Option<std::path::PathBuf>,
@@ -187,6 +194,9 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
         Job::Exit => Pending::Exit,
         Job::Frame {
             snapshot,
+            cloth,
+            soft_body,
+            rods,
             update_ms,
             extract_ms,
             photo,
@@ -198,6 +208,9 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
             probe_bake,
         } => Pending::Frame {
             snapshot,
+            cloth,
+            soft_body,
+            rods,
             update_ms,
             extract_ms,
             photo,
@@ -214,6 +227,9 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
 /// Кадр в разобранном виде (поля [`Job::Frame`]).
 struct FrameJob<S> {
     snapshot: S,
+    cloth: Vec<crate::deformable_runtime::ClothPlayFrame>,
+        soft_body: Vec<crate::deformable_runtime::SoftBodyPlayFrame>,
+        rods: Vec<crate::deformable_runtime::RodPlayFrame>,
     update_ms: f32,
     extract_ms: f32,
     photo: Option<std::path::PathBuf>,
@@ -368,6 +384,9 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
             }
             Pending::Frame {
                 snapshot,
+                cloth,
+                soft_body,
+                rods,
                 update_ms,
                 extract_ms,
                 photo,
@@ -381,6 +400,9 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
                 batch.frame = Some(match batch.frame.take() {
                     None => FrameJob {
                         snapshot,
+                        cloth,
+                        soft_body,
+                        rods,
                         update_ms,
                         extract_ms,
                         photo,
@@ -393,6 +415,9 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
                     },
                     Some(mut prev) => {
                         prev.snapshot = snapshot;
+                        prev.cloth = cloth;
+                        prev.soft_body = soft_body;
+                        prev.rods = rods;
                         prev.update_ms = update_ms;
                         prev.extract_ms = extract_ms;
                         prev.photo = prev.photo.or(photo);
@@ -724,6 +749,16 @@ fn run(
     let mut last_watchdog_redraw: Option<Instant> = None;
     let mut renderer = Renderer::new(&gfx.device, gfx.surface_format(), initial, render_scale);
     renderer.prewarm_requested_ray_pipelines(&gfx.device);
+    let mut cloth_runtime = crate::deformable_runtime::ClothGpuRuntime::default();
+    let mut soft_body_runtime = crate::deformable_runtime::SoftBodyGpuRuntime::default();
+    let mut rod_runtime = crate::deformable_runtime::RodGpuRuntime::default();
+    let mut interobject = match crate::deformable_interobject::InterObjectGpuContacts::new(&gfx.device) {
+        Ok(scene) => Some(scene),
+        Err(error) => {
+            log::error!("Stage 17 GPU deformable inter-object initialization: {error}");
+            None
+        }
+    };
     // Отчёт кадра (RG-a): цикл забирает его из рендерера после render(),
     // дозаписывает кадровые тайминги (submit/present/pacing) и публикует
     // в ячейку целиком: UI не видит полупустой отчёт (гонка чтения между
@@ -931,7 +966,10 @@ fn run(
             continue;
         };
         let FrameJob {
-            snapshot,
+            mut snapshot,
+            cloth,
+            soft_body,
+            rods,
             update_ms,
             extract_ms,
             photo,
@@ -942,6 +980,53 @@ fn run(
             ui_designer: ui_designer_request,
             probe_bake,
         } = frame_job;
+        // Unified scene-wide broadphase. GPU positions remain owned by each
+        // fixed-step instance; the hash is rebuilt at each solver substep.
+        let active_ids: std::collections::BTreeSet<u64> = cloth.iter().map(|f| f.object_id)
+            .chain(soft_body.iter().map(|f| f.object_id))
+            .chain(rods.iter().map(|f| f.object_id))
+            .collect();
+        let peer_meshes = cloth_runtime.peer_meshes().into_iter()
+            .chain(soft_body_runtime.peer_meshes())
+            .chain(rod_runtime.peer_meshes())
+            .filter(|mesh| active_ids.contains(&mesh.object_id))
+            .collect::<Vec<_>>();
+        if let Some(scene) = interobject.as_mut() {
+            if let Err(error) = scene.prepare(&gfx.device, &gfx.queue, &peer_meshes) {
+                log::error!("Stage 17 GPU deformable broadphase: {error}");
+            }
+        }
+        if let Err(error) = cloth_runtime.update_and_publish_with_peers(
+            &gfx.device,
+            &gfx.queue,
+            &mut renderer,
+            &mut snapshot,
+            &cloth,
+            interobject.as_ref(),
+        ) {
+            log::error!("Stage 11 cloth runtime: {error}");
+        }
+        if let Err(error) = soft_body_runtime.update_and_publish_with_peers(
+            &gfx.device,
+            &gfx.queue,
+            &mut renderer,
+            &mut snapshot,
+            &soft_body,
+            interobject.as_ref(),
+        ) {
+            log::error!("Stage 12 soft body runtime: {error}");
+        }
+        if let Err(error) = rod_runtime.update_and_publish_with_peers(
+            &gfx.device,
+            &gfx.queue,
+            &mut renderer,
+            &mut snapshot,
+            &rods,
+            interobject.as_ref(),
+        ) {
+            log::error!("Stage 13 rod/hair runtime: {error}");
+        }
+
         // Бейк reflection-пробы (этап В): форс-слот до кодирования кадра
         // (prepare подхватит), ответ — после submit (service_probe_bake).
         if let Some(req) = probe_bake {
@@ -1626,6 +1711,7 @@ mod tests {
     fn fr(snapshot: i32, photo: Option<&str>, ui: bool, previews: &[(u32, &str)]) -> Pending<i32> {
         Pending::Frame {
             snapshot,
+            cloth: Vec::new(),
             update_ms: snapshot as f32,
             extract_ms: snapshot as f32 + 0.5,
             photo: photo.map(std::path::PathBuf::from),

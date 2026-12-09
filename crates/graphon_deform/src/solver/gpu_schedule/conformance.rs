@@ -243,6 +243,10 @@ impl Pack {
             mesh.tet_mat = records_as_arrays(self.f("m.tet_mat"));
         }
         mesh.render_to_physics = (0..mesh.positions.len() as u32).collect();
+        // Stage 11 extends the common GPU ABI with a face fiber basis.
+        // Pinned conformance packs predate this record; the geometric basis
+        // reproduces the previous isotropic/legacy anisotropy behavior.
+        mesh.face_fiber = vec![[1.0, 0.0, 0.0, 1.0]; mesh.faces.len()];
         mesh
     }
 
@@ -337,7 +341,7 @@ impl Pack {
                 }
             })
             .collect();
-        assert!(capsules.len() <= MAX_CAPSULES);
+        assert!(capsules.len() <= LEGACY_CAPSULE_SET_CAPACITY);
         CapsuleSet::from_capsules(&capsules)
     }
 }

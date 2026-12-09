@@ -991,3 +991,79 @@ mod tests {
         );
     }
 }
+
+/// Selected deformable authoring controls, or all controls when the existing
+/// Colliders overlay is enabled. No GPU readback or asset IO in the UI frame.
+pub(crate) fn deformable_overlay_ui(ctx:&egui::Context,world:&World,session:&EditorSession){
+    if world.playing || world.deformable_scene.is_empty(){return;}
+    let selected=session.anchor_id(world);
+    if selected.is_none()&&!session.show_colliders{return;}
+    let Some(rect)=ctx.input(|i|i.raw.screen_rect) else{return;};
+    let ppp=ctx.pixels_per_point();let w=rect.width()*ppp;let h=rect.height()*ppp;
+    if w<=0.0||h<=0.0{return;}
+    let (fov,near,far)=world.view_params();
+    let (_,view,proj)=world.camera(w/h,fov,near,far);
+    let vp=proj*view;
+    let mut painter=ctx.layer_painter(egui::LayerId::background());
+    painter.set_clip_rect(rect);
+    let transform=|id:u64|world.instances.iter().find(|o|o.id==id).map(|o|o.instance.transform)
+        .or_else(||world.groups.iter().find(|g|g.id==id).map(|g|g.transform));
+    let draw=|lines:&[Vec<Vec3>],color:egui::Color32|{
+        draw_world_polylines(&painter,lines,vp,w,h,ppp,egui::Stroke::new(1.5,color));
+    };
+    let mark=|pos:Vec3,text:&str,color:egui::Color32|{
+        if let Some(s)=to_screen(vp,w,h,pos){
+            let s=s/ppp;
+            painter.circle_stroke(s,5.0,egui::Stroke::new(1.5,color));
+            painter.text(s+egui::vec2(8.0,-6.0),egui::Align2::LEFT_BOTTOM,text,egui::FontId::proportional(11.0),color);
+        }
+    };
+    let wind_color=egui::Color32::from_rgb(103,201,235);
+    let sdf_color=egui::Color32::from_rgb(182,140,237);
+    let pin_color=egui::Color32::from_rgb(255,195,82);
+    for (&id,c) in &world.deformable_scene{
+        let owner_selected=selected==Some(id);
+        if !owner_selected&&!session.show_colliders&&!c.attachments.iter().any(|a|selected==Some(a.target_entity)){continue;}
+        let Some(model)=transform(id) else{continue;};
+        let center=model.w_axis.truncate();
+        if owner_selected||session.show_colliders{
+            for wind in &c.wind_volumes{
+                let form=ColliderForm{center:Vec3::ZERO,basis:[Vec3::X,Vec3::Y,Vec3::Z],size:wind.half_extents};
+                let mut lines=form_polylines(ColliderKind::Box,&form);
+                for line in &mut lines{for p in line{*p=model.transform_point3(*p);}}
+                let velocity=Vec3::from_array(wind.velocity);
+                if velocity.length_squared()>1.0e-8{
+                    let direction=velocity.normalize();
+                    let tip=center+direction*velocity.length().min(4.0);
+                    let helper=if direction.y.abs()<0.9{Vec3::Y}else{Vec3::X};
+                    let side=direction.cross(helper).normalize_or_zero();
+                    let tail=tip-direction*0.2;
+                    lines.push(vec![center,tip]);
+                    lines.push(vec![tail+side*0.1,tip,tail-side*0.1]);
+                }
+                draw(&lines,wind_color);mark(center,"Wind Volume",wind_color);
+            }
+            for collider in &c.colliders{
+                if !collider.enabled{continue;}
+                // The built-in analytic sphere has known local radius. Do not
+                // fabricate a bounding shape for arbitrary external SDF data.
+                if collider.sdf.uid==0&&collider.sdf.path=="deformables/presets/sphere.gsdf"{
+                    let mut lines=Vec::new();
+                    for axis in [Vec3::X,Vec3::Y,Vec3::Z]{
+                        lines.push(ring_polyline(Vec3::ZERO,axis,0.5).into_iter().map(|p|model.transform_point3(p)).collect());
+                    }
+                    draw(&lines,sdf_color);
+                }
+                mark(center,"SDF Collider",sdf_color);
+            }
+        }
+        for a in &c.attachments{
+            if !owner_selected&&!session.show_colliders&&selected!=Some(a.target_entity){continue;}
+            if let Some(target)=transform(a.target_entity){
+                let point=target.transform_point3(Vec3::from_array(a.local_offset));
+                draw(&[vec![center,point]],pin_color);
+                mark(point,&format!("Pin {}",a.vertex),pin_color);
+            }
+        }
+    }
+}

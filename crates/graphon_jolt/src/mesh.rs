@@ -93,6 +93,17 @@ impl TriMesh {
         self.bounds
     }
 
+    /// Исходные локальные вершины. Read-only view используется адаптерами,
+    /// которым нужна точная геометрия без доступа к внутреннему BVH.
+    pub fn vertices(&self) -> &[Vec3] {
+        &self.vertices
+    }
+
+    /// Исходные индексы треугольников в том же порядке, в котором строился BVH.
+    pub fn triangles(&self) -> &[[u32; 3]] {
+        &self.triangles
+    }
+
     pub fn vertex(&self, i: u32) -> Vec3 {
         self.vertices[i as usize]
     }

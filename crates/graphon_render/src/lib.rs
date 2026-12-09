@@ -11,6 +11,7 @@ pub mod bvh;
 pub mod compute_preview;
 pub mod csm;
 pub mod debug_view;
+pub mod deformable_gpu;
 pub mod draw_list;
 pub mod gem;
 pub mod gpu_timer;

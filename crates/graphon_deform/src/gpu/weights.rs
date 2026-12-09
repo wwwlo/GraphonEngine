@@ -1,6 +1,7 @@
 use super::{buffers, DeformableGpuState};
 use crate::solver::weights::{ModelWeights, WeightError, WeightPrecision};
 use std::{path::Path, sync::Arc};
+use wgpu::util::DeviceExt;
 
 /// Device-owned shared immutable weights. Instances hold an Arc, not their own buffer.
 pub struct GpuWeights {
@@ -9,6 +10,32 @@ pub struct GpuWeights {
     checksum: [u8; 32],
 }
 impl GpuWeights {
+    /// Load and validate the pinned model, then allocate one immutable storage
+    /// buffer on an existing renderer device. This is the non-borrowing path
+    /// used by persistent render-thread runtimes.
+    pub fn load(
+        device: &wgpu::Device,
+        root: &Path,
+        precision: WeightPrecision,
+    ) -> Result<Arc<Self>, WeightError> {
+        if precision == WeightPrecision::Fp16
+            && !device.features().contains(wgpu::Features::SHADER_F16)
+        {
+            return Err(WeightError::Gpu("shader-f16 unavailable"));
+        }
+        let model = ModelWeights::load(root, precision)?;
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("tinyNeDO V3 shared weights"),
+            contents: model.bytes(),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        });
+        Ok(Arc::new(Self {
+            buffer,
+            precision,
+            checksum: model.checksum(),
+        }))
+    }
+
     pub fn buffer(&self) -> &wgpu::Buffer {
         &self.buffer
     }

@@ -246,6 +246,13 @@ fn viewport_asset_drop_preview(
                 (false, "Выделите объект, группу или камеру".to_string())
             }
         }
+        AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider => {
+            if session.selected.is_some() || session.selected_group.is_some() {
+                (true, format!("Назначить «{}» компоненту деформации", drag.label))
+            } else {
+                (false, "Сначала выделите объект или группу".to_string())
+            }
+        }
         AssetKind::DecalMaterial => {
             if texture_drag_decal_target(world, session).is_some() {
                 (true, format!("Назначить «{}» декали", drag.label))
@@ -259,6 +266,8 @@ fn viewport_asset_drop_preview(
         | AssetKind::NlaComposition
         | AssetKind::AnimMachine
         | AssetKind::Sequence
+        | AssetKind::DeformableMaterial
+        | AssetKind::SdfCollider
         | AssetKind::Curve => (
             false,
             format!("{} не размещается во viewport", kind_name(drag.kind)),
@@ -365,6 +374,8 @@ pub(crate) fn slot_accepts(kind: AssetKind, slot: crate::world::EntitySlot) -> b
         ),
         AssetKind::Texture => matches!(slot, EntitySlot::Decal(_) | EntitySlot::FogVolume(_)),
         AssetKind::DecalMaterial => matches!(slot, EntitySlot::Decal(_)),
+        AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider =>
+            matches!(slot, EntitySlot::Object(_) | EntitySlot::Group(_)),
         _ => false,
     }
 }
@@ -391,6 +402,53 @@ pub(crate) fn assign_drag_to_slot(
     }
     let target = world.entity_name(slot);
     match drag.kind {
+        AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider => {
+            let entity = match slot {
+                EntitySlot::Object(index) => world.instances[index].id,
+                EntitySlot::Group(index) => world.groups[index].id,
+                _ => return Err("недопустимый носитель деформируемого компонента".into()),
+            };
+            let reference = crate::scene::GesRef {
+                uid: world.assets.uid_of(&drag.key).unwrap_or(0),
+                path: drag.key.clone(),
+            };
+            let mut bundle = world.deformable_scene.get(&entity).cloned().unwrap_or_default();
+            let disk = std::path::Path::new(ROOT).join(&drag.key);
+            match drag.kind {
+                AssetKind::DeformableAsset => {
+                    let source = graphon_deform::asset_formats::DeformableAssetFile::load(&disk)?;
+                    bundle.asset = Some(reference);
+                    bundle.cloth = None;
+                    bundle.soft_body = None;
+                    bundle.rod = None;
+                    bundle.hair = None;
+                    match source.kind() {
+                        "cloth" => bundle.cloth = Some(Default::default()),
+                        "soft_body" => bundle.soft_body = Some(Default::default()),
+                        _ => bundle.rod = Some(Default::default()),
+                    }
+                }
+                AssetKind::DeformableMaterial => {
+                    graphon_deform::asset_formats::DeformableMaterialFile::load(&disk)?;
+                    bundle.material_asset = Some(reference);
+                    bundle.physical_material = None;
+                }
+                AssetKind::SdfCollider => {
+                    graphon_deform::asset_formats::BakedSdfFile::load(&disk)?;
+                    if !bundle.colliders.iter().any(|c| c.sdf.uid != 0
+                        && c.sdf.uid == reference.uid || c.sdf.path == reference.path) {
+                        bundle.colliders.push(crate::deformable_assets::DeformableCollider {
+                            sdf: reference, enabled: true, friction: 0.5,
+                        });
+                    }
+                }
+                _ => unreachable!(),
+            }
+            bundle.validate()?;
+            world.deformable_scene.insert(entity, bundle);
+            world.touch();
+            Ok(format!("{} → {target}", kind_name(drag.kind)))
+        }
         AssetKind::ShaderGraph => {
             if let EntitySlot::FogVolume(index) = slot {
                 let uid = world
@@ -569,6 +627,12 @@ fn assign_drag_to_viewport(
 ) -> Result<String, String> {
     use crate::world::EntitySlot;
     let (slot, surface) = match drag.kind {
+        AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider => (
+            session.selected.map(EntitySlot::Object)
+                .or_else(|| session.selected_group.map(EntitySlot::Group))
+                .ok_or_else(|| "Выделите объект или группу".to_string())?,
+            None,
+        ),
         AssetKind::Material => (
             session
                 .selected
@@ -881,6 +945,10 @@ pub(crate) fn drop_payload(
             ),
         ),
         // Последовательность (.geseq): назначается сцене кнопкой в её окне.
+        AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider => {
+            let result = assign_drag_to_viewport(world, session, &drag);
+            report_assignment(session, result);
+        },
         AssetKind::Sequence => unsupported_drop(
             session,
             format!(
@@ -1117,7 +1185,7 @@ pub fn import_dialog(world: &mut World, session: &mut EditorSession) {
             &[
                 "gltf", "glb", "blend", "gem", "xml", "gesk", "gskel", "gean", "png", "jpg",
                 "jpeg", "tga", "exr", "hdr", "ges", "gesp", "genav", "wav", "ogg", "mp3", "flac",
-                "gsg", "geb", "wgsl",
+                "gsg", "geb", "wgsl", "gdf", "gdfm", "gsdf",
             ],
         )
         .set_title("Импорт ассетов")
@@ -1249,6 +1317,7 @@ pub(crate) fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) 
         // Последовательность (.geseq): данные без загрузки — окно читает
         // черновик с диска, мир — по ссылке settings.sequence.
         AssetKind::Sequence => {}
+        AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider => {}
         AssetKind::Mesh => {
             // Нативный .gem (этап 16c): читается напрямую, один меш на файл.
             if is_gem(&dest) {
@@ -1941,6 +2010,59 @@ pub(crate) fn new_scene_file(session: &mut EditorSession, dir: &str) {
     crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::Scene);
     session.browser.listing = None;
     log::info!("создана сцена: {rel}");
+}
+
+/// Creates a native deformable source or material with a stable UID.
+pub(crate) fn new_deformable_file(
+    session: &mut EditorSession, dir: &str, kind: &str,
+) -> Result<String, String> {
+    use graphon_deform::{
+        asset_formats::{DeformableAssetFile, DeformableMaterialFile, ASSET_VERSION},
+        mesh::DeformableMesh, topology::DeformableTopology,
+        material::DeformableMaterial,
+    };
+    let (stem, extension, meta) = match kind {
+        "cloth" => ("Новая ткань", "gdf", crate::asset_ids::MetaKind::DeformableAsset),
+        "soft_body" => ("Новое мягкое тело", "gdf", crate::asset_ids::MetaKind::DeformableAsset),
+        "rods" => ("Новые стержни", "gdf", crate::asset_ids::MetaKind::DeformableAsset),
+        "material" => ("Новый физический материал", "gdfm", crate::asset_ids::MetaKind::DeformableMaterial),
+        _ => return Err(format!("unknown deformable asset type: {kind}")),
+    };
+    let root = PathBuf::from(ROOT);
+    let rel = (0..1000).map(|i| {
+        let name = if i == 0 { format!("{stem}.{extension}") }
+            else { format!("{stem}_{}.{}", i + 1, extension) };
+        if dir.is_empty() { name } else { format!("{dir}/{name}") }
+    }).find(|rel| !root.join(rel).exists())
+        .ok_or("no available deformable asset filename")?;
+    let path = root.join(&rel);
+    if kind == "material" {
+        DeformableMaterialFile {
+            version: ASSET_VERSION, material: DeformableMaterial::default(),
+        }.save(&path)?;
+    } else {
+        let mesh = match kind {
+            "cloth" => DeformableMesh {
+                rest_positions: vec![[-0.5, 0.0, -0.5], [0.5, 0.0, -0.5],
+                    [-0.5, 0.0, 0.5], [0.5, 0.0, 0.5]],
+                topology: DeformableTopology::Triangles(vec![[0, 1, 2], [1, 3, 2]]),
+            },
+            "soft_body" => DeformableMesh {
+                rest_positions: vec![[0., 0.5, 0.], [-0.5, -0.5, -0.5],
+                    [0.5, -0.5, -0.5], [0., -0.5, 0.5]],
+                topology: DeformableTopology::Tetrahedra(vec![[0, 1, 2, 3]]),
+            },
+            _ => DeformableMesh {
+                rest_positions: vec![[0., 0., 0.], [0., -0.5, 0.], [0., -1., 0.]],
+                topology: DeformableTopology::Segments(vec![[0, 1], [1, 2]]),
+            },
+        };
+        DeformableAssetFile { version: ASSET_VERSION, mesh, material: None }.save(&path)?;
+    }
+    crate::asset_ids::ensure_uid(&path, meta);
+    session.browser.listing = None;
+    log::info!("создан деформируемый ассет: {rel}");
+    Ok(rel)
 }
 
 /// «Создать кривую/градиент» (ПКМ по пустому месту браузера): .gecv-ассет

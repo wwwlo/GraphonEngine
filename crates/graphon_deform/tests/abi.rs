@@ -1,4 +1,7 @@
-use graphon_deform::solver::uniforms::*;
+use graphon_deform::{
+    collision::{CollisionParams, GpuCollider, GpuTriangle},
+    solver::uniforms::*,
+};
 use std::mem::{align_of, offset_of, size_of};
 #[test]
 fn offsets() {
@@ -47,6 +50,26 @@ fn offsets() {
     assert_eq!(offset_of!(CapsuleSet, caps), 16);
     assert_eq!(size_of::<CapsuleSet>(), 1552);
     assert_eq!(align_of::<CapsuleSet>(), 16);
+    assert_eq!(offset_of!(CollisionParams, count), 0);
+    assert_eq!(offset_of!(CollisionParams, deform_layer), 4);
+    assert_eq!(size_of::<CollisionParams>(), 16);
+    assert_eq!(align_of::<CollisionParams>(), 16);
+    assert_eq!(offset_of!(GpuCollider, meta), 0);
+    assert_eq!(offset_of!(GpuCollider, entity), 16);
+    assert_eq!(offset_of!(GpuCollider, center_radius), 32);
+    assert_eq!(offset_of!(GpuCollider, rotation), 48);
+    assert_eq!(offset_of!(GpuCollider, shape), 64);
+    assert_eq!(offset_of!(GpuCollider, motion_origin), 80);
+    assert_eq!(offset_of!(GpuCollider, linear_friction), 96);
+    assert_eq!(offset_of!(GpuCollider, angular_stiffness), 112);
+    assert_eq!(offset_of!(GpuCollider, material), 128);
+    assert_eq!(size_of::<GpuCollider>(), 144);
+    assert_eq!(align_of::<GpuCollider>(), 16);
+    assert_eq!(offset_of!(GpuTriangle, a), 0);
+    assert_eq!(offset_of!(GpuTriangle, b), 16);
+    assert_eq!(offset_of!(GpuTriangle, c), 32);
+    assert_eq!(size_of::<GpuTriangle>(), 48);
+    assert_eq!(align_of::<GpuTriangle>(), 16);
     assert_eq!(offset_of!(DatParams, num_verts), 0);
     assert_eq!(offset_of!(DatParams, num_faces), 4);
     assert_eq!(offset_of!(DatParams, dt), 8);
@@ -64,11 +87,37 @@ fn offsets() {
     assert_eq!(size_of::<DatParams>(), 128);
     assert_eq!(align_of::<DatParams>(), 16);
     assert_eq!(offset_of!(TetParams, num_tets), 0);
-    assert_eq!(offset_of!(TetParams, _p0), 4);
-    assert_eq!(offset_of!(TetParams, _p1), 8);
-    assert_eq!(offset_of!(TetParams, _p2), 12);
+    assert_eq!(offset_of!(TetParams, inversion_min_j), 4);
+    assert_eq!(offset_of!(TetParams, inversion_stiffness), 8);
+    assert_eq!(offset_of!(TetParams, inversion_max_stress), 12);
     assert_eq!(size_of::<TetParams>(), 16);
     assert_eq!(align_of::<TetParams>(), 16);
+    assert_eq!(offset_of!(RodParams, num_segs), 0);
+    assert_eq!(offset_of!(RodParams, num_bends), 4);
+    assert_eq!(offset_of!(RodParams, dt), 8);
+    assert_eq!(offset_of!(RodParams, angular_damping), 12);
+    assert_eq!(offset_of!(RodParams, wind_drag), 16);
+    assert_eq!(size_of::<RodParams>(), 32);
+    assert_eq!(align_of::<RodParams>(), 16);
+    assert_eq!(offset_of!(RibbonParams, num_nodes), 0);
+    assert_eq!(offset_of!(RibbonParams, cam_pos_width), 16);
+    assert_eq!(size_of::<RibbonParams>(), 32);
+    assert_eq!(align_of::<RibbonParams>(), 16);
+    assert_eq!(offset_of!(TearParams, num_faces), 0);
+    assert_eq!(offset_of!(TearParams, mode), 12);
+    assert_eq!(offset_of!(TearParams, enable_tear), 16);
+    assert_eq!(offset_of!(TearParams, yield_thresh), 32);
+    assert_eq!(offset_of!(TearParams, weakening_start), 48);
+    assert_eq!(offset_of!(TearParams, dt), 60);
+    assert_eq!(size_of::<TearParams>(), 64);
+    assert_eq!(align_of::<TearParams>(), 16);
+    assert_eq!(offset_of!(UpsampleParams, num_fine_verts), 0);
+    assert_eq!(size_of::<UpsampleParams>(), 16);
+    assert_eq!(align_of::<UpsampleParams>(), 16);
+    assert_eq!(offset_of!(NormParams, num_verts), 0);
+    assert_eq!(offset_of!(NormParams, num_faces), 4);
+    assert_eq!(size_of::<NormParams>(), 16);
+    assert_eq!(align_of::<NormParams>(), 16);
     assert_eq!(offset_of!(NedoUniforms, num_verts), 0);
     assert_eq!(offset_of!(NedoUniforms, num_reduce_parts), 4);
     assert_eq!(offset_of!(NedoUniforms, num_clusters), 8);
@@ -165,7 +214,9 @@ fn wgsl_struct_layouts() {
             Some("DatParams") => 128,
             Some("Capsule") => 48,
             Some("CapsuleSet") => 1552,
-            Some("NedoUniforms" | "TetParams" | "SuperParams" | "IndParams") => 16,
+            Some("NedoUniforms" | "TetParams" | "SuperParams" | "IndParams" | "UpsampleParams" | "NormParams") => 16,
+            Some("RodParams" | "RibbonParams") => 32,
+            Some("TearParams") => 64,
             _ => continue,
         };
         let naga::TypeInner::Struct { span, .. } = &ty.inner else {
@@ -212,7 +263,9 @@ fn capsule_and_binding_contract() {
     assert_eq!(CapsuleSet::from_capsules(&capsules).count, 32);
     assert_eq!(CapsuleSet::from_capsules(&[]), CapsuleSet::default());
     assert_eq!(NedoUniforms::new(65, 3).num_reduce_parts, 2);
-    assert_eq!(Stage::ALL.len(), 33);
+    assert_eq!(size_of::<graphon_deform::CageBinding>(), 48);
+    assert_eq!(align_of::<graphon_deform::CageBinding>(), 16);
+    assert_eq!(Stage::ALL.len(), 44);
     for stage in Stage::ALL {
         let groups = stage_groups(*stage, false);
         for group in groups {

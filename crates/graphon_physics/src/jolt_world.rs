@@ -16,7 +16,10 @@ use graphon_jolt::mesh::TriMesh;
 use graphon_jolt::shapes::{CompoundChild, Shape};
 use graphon_jolt::world::{BodyId, PhysicsSystem, QueryFilter};
 
-use crate::{BakedShape, BodyKind, BodyParams, ColliderKind, JointKind, FRICTION};
+use crate::{
+    BakedShape, BodyKind, BodyParams, ColliderKind, ColliderSnapshot,
+    ColliderSnapshotChild, ColliderSnapshotShape, JointKind, FRICTION,
+};
 
 pub use graphon_jolt::ContactEventKind;
 
@@ -176,6 +179,57 @@ pub struct PhysicsWorldJolt {
     /// Матрица коллизий слоёв (ПР3): строка на слой — битмаска. Дефолт —
     /// все слои со всеми; старт Play ставит матрицу проекта.
     layer_masks: [u16; 16],
+}
+
+fn collider_snapshot_shape(shape: &Shape) -> ColliderSnapshotShape {
+    match shape {
+        Shape::Sphere { radius } => ColliderSnapshotShape::Sphere { radius: *radius },
+        Shape::Box { half } => ColliderSnapshotShape::Box { half: *half },
+        Shape::Capsule {
+            half_height,
+            radius,
+        } => ColliderSnapshotShape::Capsule {
+            half_height: *half_height,
+            radius: *radius,
+        },
+        Shape::Cylinder {
+            half_height,
+            radius,
+        } => ColliderSnapshotShape::Cylinder {
+            half_height: *half_height,
+            radius: *radius,
+        },
+        Shape::Cone {
+            half_height,
+            radius,
+        } => ColliderSnapshotShape::Cone {
+            half_height: *half_height,
+            radius: *radius,
+        },
+        Shape::Hull { points, .. } => ColliderSnapshotShape::Hull {
+            points: points.clone(),
+            triangles: shape
+                .hull_faces()
+                .unwrap_or(&[])
+                .iter()
+                .map(|face| [face[0] as u32, face[1] as u32, face[2] as u32])
+                .collect(),
+        },
+        Shape::Mesh { mesh } => ColliderSnapshotShape::Mesh {
+            vertices: mesh.vertices().to_vec(),
+            triangles: mesh.triangles().to_vec(),
+        },
+        Shape::Compound { children } => ColliderSnapshotShape::Compound {
+            children: children
+                .iter()
+                .map(|child| ColliderSnapshotChild {
+                    translation: child.translation,
+                    rotation: child.rotation,
+                    shape: collider_snapshot_shape(&child.shape),
+                })
+                .collect(),
+        },
+    }
 }
 
 impl PhysicsWorldJolt {
@@ -1134,6 +1188,33 @@ impl PhysicsWorldJolt {
         } else {
             0.0
         })
+    }
+
+    /// Полный read-only снимок формы и движения runtime-коллайдера.
+    pub fn collider_snapshot(&self, id: u64) -> Option<ColliderSnapshot> {
+        let body = self.sys.body(*self.ids.get(&id)?)?;
+        Some(ColliderSnapshot {
+            entity_id: body.user_id,
+            position: body.position,
+            rotation: body.rotation,
+            // Snapshot velocity is at the shape origin, not the center of mass.
+            linear_velocity: body.linear_velocity + body.angular_velocity.cross(body.position - body.center_of_mass_world()),
+            angular_velocity: body.angular_velocity,
+            friction: body.friction,
+            collision_layer: body.collision_layer,
+            layer_mask: body.layer_mask,
+            sensor: body.is_sensor,
+            shape: collider_snapshot_shape(&body.shape),
+        })
+    }
+
+    /// Снимки в стабильном порядке вставки тел. Сенсоры также возвращаются:
+    /// конкретная внешняя collision system сама решает, участвуют ли они.
+    pub fn collider_snapshots(&self) -> Vec<ColliderSnapshot> {
+        self.order
+            .iter()
+            .filter_map(|&id| self.collider_snapshot(id))
+            .collect()
     }
 
     /// Физические свойства поверхности runtime-тела.

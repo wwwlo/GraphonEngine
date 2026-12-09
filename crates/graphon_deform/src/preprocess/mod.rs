@@ -5,8 +5,8 @@ mod cloth;
 mod tet;
 pub mod cache;
 pub use graph::{Csr, ClusterGraph};
-pub use cloth::build_cloth;
-pub use tet::build_tets;
+pub use cloth::{build_cloth, build_cloth_with_uvs};
+pub use tet::{build_tets, build_tets_with_materials};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -48,12 +48,50 @@ pub struct PreparedMesh {
     pub faces: Vec<[u32; 4]>,
     pub face_dm_inv: Vec<[f32; 4]>,
     pub face_area: Vec<f32>,
+    /// Per-face local fiber directions: warp.xy, weft.zw.
+    #[serde(default)]
+    pub face_fiber: Vec<[f32; 4]>,
     pub hinges: Vec<[u32; 4]>,
     pub hinge_weight: Vec<f32>,
     pub edges: Vec<[u32; 2]>,
     pub tets: Vec<[u32; 4]>,
     pub tet_dm_inv: Vec<[[f32; 4]; 3]>,
     pub tet_mat: Vec<[f32; 4]>,
+    /// [min determinant, barrier stiffness multiplier, max stress, reserved].
+    /// Zeroed for the original tinyNeDO path; SoftBodyComponent enables it.
+    #[serde(default)]
+    pub tet_inversion: [f32; 4],
+    #[serde(default)]
+    pub rod_segs: Vec<[u32; 2]>,
+    #[serde(default)]
+    pub rod_seg_meta: Vec<[f32; 4]>,
+    #[serde(default)]
+    pub rod_bends: Vec<[u32; 4]>,
+    #[serde(default)]
+    pub rod_bend_meta: Vec<[f32; 4]>,
+    #[serde(default)]
+    pub rod_bend_rest: Vec<[f32; 4]>,
+    #[serde(default)]
+    pub rod_twist_links: Vec<[u32; 2]>,
+    #[serde(default)]
+    pub rod_twist_meta: Vec<[f32; 4]>,
+    #[serde(default)]
+    pub rod_rest_director: Vec<[f32; 4]>,
+    #[serde(default)]
+    pub rod_director: Vec<[f32; 4]>,
+    #[serde(default)]
+    pub rod_root_director: Vec<[f32; 4]>,
+    #[serde(default)]
+    pub rod_ribbon_nodes: Vec<[u32; 4]>,
+    /// Output node index for each prepared ribbon node. Identity for ordinary
+    /// RodComponent preparation; Editor Play may remap back to source vertex
+    /// identity after directed-chain preprocessing.
+    #[serde(default)]
+    pub rod_ribbon_output: Vec<u32>,
+    #[serde(default)]
+    pub rod_ribbon_u: Vec<f32>,
+    #[serde(default)]
+    pub rod_angular_damping: f32,
     pub fine: Csr,
     pub coarse: ClusterGraph,
     pub super_graph: ClusterGraph,
@@ -103,11 +141,30 @@ fn remap<const N: usize>(e:[u32;N],map:&[u32])->Result<[u32;N], &'static str> {
 }
 fn repeated<const N:usize>(e:[u32;N])->bool { (0..N).any(|i| e[..i].contains(&e[i])) }
 fn finish(out:&mut PreparedMesh,adj:Vec<BTreeSet<u32>>,size:usize)->Result<(), &'static str> {
+    // Triangle-only anisotropy data is optional for non-cloth producers
+    // (tet boundary surfaces/legacy fixtures). Supply the isotropic local
+    // basis so all GPU pipelines share one stable ABI.
+    if out.face_fiber.is_empty() && !out.faces.is_empty() {
+        out.face_fiber = vec![[1.0, 0.0, 0.0, 1.0]; out.faces.len()];
+    }
+    if out.face_fiber.len() != out.faces.len() {
+        return Err("invalid face fiber count");
+    }
     out.fine=Csr::from_sets(adj)?;
     out.coarse=ClusterGraph::build(&out.fine,size)?;
     out.super_graph=ClusterGraph::build(&out.coarse.adjacency,size)?;
     if out.positions.iter().flatten().chain(out.face_dm_inv.iter().flatten()).chain(out.face_area.iter())
-        .chain(out.hinge_weight.iter()).chain(out.tet_dm_inv.iter().flatten().flatten())
-        .chain(out.tet_mat.iter().flatten()).any(|x| !x.is_finite()) { return Err("physical data overflow"); }
+        .chain(out.face_fiber.iter().flatten()).chain(out.hinge_weight.iter()).chain(out.tet_dm_inv.iter().flatten().flatten())
+        .chain(out.tet_mat.iter().flatten())
+        .chain(out.rod_seg_meta.iter().flatten())
+        .chain(out.rod_bend_meta.iter().flatten())
+        .chain(out.rod_bend_rest.iter().flatten())
+        .chain(out.rod_twist_meta.iter().flatten())
+        .chain(out.rod_rest_director.iter().flatten())
+        .chain(out.rod_director.iter().flatten())
+        .chain(out.rod_root_director.iter().flatten())
+        .chain(out.rod_ribbon_u.iter())
+        .chain(std::iter::once(&out.rod_angular_damping))
+        .any(|x| !x.is_finite()) { return Err("physical data overflow"); }
     Ok(())
 }

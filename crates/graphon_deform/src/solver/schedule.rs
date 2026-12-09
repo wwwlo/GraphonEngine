@@ -55,6 +55,11 @@ impl FrameClock {
         })
     }
 
+    /// Submitted fixed ticks plus the unconsumed catch-up time.
+    pub fn elapsed_time(&self) -> f64 {
+        self.ticks as f64 * self.dt + self.pending.max(0.0)
+    }
+
     /// The callback samples physics inputs at fixed tick time, not render time.
     /// On failure, completed ticks stay committed; the failed tick remains pending.
     pub fn advance(
@@ -96,6 +101,11 @@ pub struct TopologyCounts {
     pub hinges: u32,
     pub edges: u32,
     pub tets: u32,
+    pub rod_segments: u32,
+    pub rod_bends: u32,
+    pub damage_faces: u32,
+    pub damage_edges: u32,
+    pub damage_hinges: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +137,7 @@ pub struct StepPlan {
     counts: TopologyCounts,
     config: DeformableSolverConfig,
     hash_groups: u32,
+    enable_vt: bool,
     enable_ee: bool,
     broadphase_every: u32,
 }
@@ -140,11 +151,27 @@ impl StepPlan {
         broadphase_every: u32,
         dispatch_limit: u32,
     ) -> Result<Self, &'static str> {
+        Self::new_with_contacts(
+            counts, config, hash_size, true, enable_ee, broadphase_every, dispatch_limit,
+        )
+    }
+
+    pub fn new_with_contacts(
+        counts: TopologyCounts,
+        config: DeformableSolverConfig,
+        hash_size: u32,
+        enable_vt: bool,
+        enable_ee: bool,
+        broadphase_every: u32,
+        dispatch_limit: u32,
+    ) -> Result<Self, &'static str> {
         config.validate()?;
         if counts.vertices == 0 || !hash_size.is_power_of_two() || dispatch_limit == 0 {
             return Err("invalid solver mesh or hash size");
         }
-        if [counts.vertices, counts.faces, counts.hinges, counts.edges, counts.tets, hash_size]
+        if [counts.vertices, counts.faces, counts.hinges, counts.edges, counts.tets,
+            counts.rod_segments, counts.rod_bends,
+            counts.damage_faces, counts.damage_edges, counts.damage_hinges, hash_size]
             .iter().any(|n| n.div_ceil(64) > dispatch_limit)
         {
             return Err("solver dispatch limit");
@@ -153,6 +180,7 @@ impl StepPlan {
             counts,
             config,
             hash_groups: hash_size.div_ceil(64),
+            enable_vt: enable_vt && counts.faces > 0,
             enable_ee: enable_ee && counts.edges > 0,
             broadphase_every,
         })
@@ -162,7 +190,7 @@ impl StepPlan {
         use Stage::*;
         use SolverCommand::Direct;
         emit(Direct(HashClear, self.hash_groups));
-        if self.counts.faces > 0 {
+        if self.enable_vt {
             emit(Direct(HashInsert, self.counts.faces.div_ceil(64)));
             emit(Direct(HashQuery, self.counts.vertices.div_ceil(64)));
         }
@@ -179,9 +207,9 @@ impl StepPlan {
         use SolverCommand::{Direct, Indirect};
         let vertices = self.counts.vertices.div_ceil(64);
         emit(Direct(DatInit, vertices));
-        // Even with no faces, the cleared VT counter produces a zero dispatch,
-        // matching the pinned JavaScript sequence.
-        emit(Indirect { stage: DatVtTrunc, offset: VT_ARGS, prediction });
+        if self.enable_vt {
+            emit(Indirect { stage: DatVtTrunc, offset: VT_ARGS, prediction });
+        }
         if self.enable_ee {
             emit(Indirect { stage: DatEeTrunc, offset: EE_ARGS, prediction });
         }
@@ -190,22 +218,17 @@ impl StepPlan {
 
     /// Streams the schedule without allocating a dispatch list each tick.
     pub fn visit(&self, mut emit: impl FnMut(SolverCommand)) {
-        use HookPoint::*;
-        use SolverCommand::*;
-        use Stage::*;
         for substep in 0..self.config.substeps {
             self.visit_substep(substep, &mut emit);
         }
     }
 
-    /// Visit only one GPU substep. Splitting submissions at this boundary
-    /// permits uploads of interpolated rigid-body poses without a queue race.
     pub fn visit_substep(&self, substep: u32, mut emit: impl FnMut(SolverCommand)) {
         use HookPoint::*;
         use SolverCommand::*;
         use Stage::*;
-        assert!(substep < self.config.substeps, "substep index out of bounds");
         let vertices = self.counts.vertices.div_ceil(64);
+        assert!(substep < self.config.substeps);
         {
             let context = SubstepContext { substep, iteration: None };
             emit(Direct(Prepare, vertices));
@@ -225,8 +248,12 @@ impl StepPlan {
                 if self.counts.tets > 0 {
                     emit(Direct(TetElastic, self.counts.tets.div_ceil(64)));
                 }
+                let rods = self.counts.rod_segments.max(self.counts.rod_bends);
+                if rods > 0 {
+                    emit(Direct(RodElastic, rods.div_ceil(64)));
+                }
                 emit(Hook(AfterElastic, context));
-                if self.counts.faces > 0 {
+                if self.enable_vt {
                     emit(Indirect { stage: VtContactGrad, offset: VT_ARGS, prediction: false });
                 }
                 if self.enable_ee {
@@ -238,7 +265,22 @@ impl StepPlan {
                 emit(Hook(AfterApply, context));
                 emit(CommitScale);
             }
+            if self.counts.rod_bends > 0 {
+                emit(Direct(RodTwistGrad, self.counts.rod_bends.div_ceil(64)));
+            }
+            if self.counts.rod_segments > 0 {
+                emit(Direct(RodOrient, self.counts.rod_segments.div_ceil(64)));
+            }
             emit(Direct(FinishStep, vertices));
+            if self.counts.damage_faces > 0 {
+                emit(Direct(TearPlastic, self.counts.damage_faces.div_ceil(64)));
+            }
+            if self.counts.damage_edges > 0 {
+                emit(Direct(TearEdges, self.counts.damage_edges.div_ceil(64)));
+            }
+            if self.counts.damage_hinges > 0 {
+                emit(Direct(TearHinges, self.counts.damage_hinges.div_ceil(64)));
+            }
             emit(Hook(AfterSubstep, context));
         }
     }

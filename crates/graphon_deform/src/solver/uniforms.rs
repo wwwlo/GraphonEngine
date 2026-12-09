@@ -80,9 +80,68 @@ pub struct DatParams {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct TetParams {
     pub num_tets: u32,
+    pub inversion_min_j: f32,
+    pub inversion_stiffness: f32,
+    pub inversion_max_stress: f32,
+}
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct RodParams {
+    pub num_segs: u32,
+    pub num_bends: u32,
+    pub dt: f32,
+    pub angular_damping: f32,
+    pub wind_drag: [f32; 4],
+}
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct RibbonParams {
+    pub num_nodes: u32,
     pub _p0: u32,
     pub _p1: u32,
     pub _p2: u32,
+    pub cam_pos_width: [f32; 4],
+}
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct TearParams {
+    pub num_faces: u32,
+    pub num_hinges: u32,
+    pub num_edges: u32,
+    pub mode: u32,
+    pub enable_tear: u32,
+    pub enable_plastic: u32,
+    pub max_events: u32,
+    pub _p0: u32,
+    pub yield_thresh: f32,
+    pub yield_rate: f32,
+    pub tear_thresh: f32,
+    pub min_dm_scale: f32,
+    pub weakening_start: f32,
+    pub weakening_rate: f32,
+    pub min_strength: f32,
+    pub dt: f32,
+}
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct UpsampleParams {
+    pub num_fine_verts: u32,
+    pub num_splats: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+}
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct NormParams {
+    pub num_verts: u32,
+    pub num_faces: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
 }
 
 #[repr(C, align(16))]
@@ -112,14 +171,16 @@ pub struct IndParams {
     pub _p1: u32,
 }
 
-pub const MAX_CAPSULES: usize = 32;
+/// Upstream compatibility ABI only. Scene collisions use the dynamically sized
+/// collider storage in crate::collision and are not constrained by this value.
+pub const LEGACY_CAPSULE_SET_CAPACITY: usize = 32;
 pub const HASH_TABLE_SIZE: u32 = 16384;
 pub const MAX_VT_PAIRS: u32 = 65536;
 pub const MAX_EE_PAIRS: u32 = 65536;
 
 impl CapsuleSet {
     pub fn from_capsules(capsules: &[Capsule]) -> Self {
-        let count = capsules.len().min(MAX_CAPSULES);
+        let count = capsules.len().min(LEGACY_CAPSULE_SET_CAPACITY);
         let mut result = Self {
             count: count as u32,
             ..Self::default()

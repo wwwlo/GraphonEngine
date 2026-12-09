@@ -1443,6 +1443,15 @@ pub(crate) struct NavReady {
 pub struct World {
     /// Имя сцены (из файла/демо) — панель и заголовок редактора.
     pub scene_name: String,
+    /// Stage 21 authoring map; stable node IDs survive Save/Load/Prefab/Stop.
+    pub deformable_scene: std::collections::BTreeMap<u64, crate::deformable_assets::SceneDeformableComponents>,
+    /// Runtime-only, shared loaded assets; rebuilt at Play and dropped at Stop.
+    pub deformable_play: Option<crate::deformable_assets::DeformablePlayState>,
+    pub deformable_load_error: Option<String>,
+    /// Original meshes and IDs for isolated per-object deformation streams.
+    pub(crate) play_deformable_original_meshes: Option<Arc<MeshLibrary>>,
+    pub(crate) play_deformable_mesh_aliases:
+        std::collections::BTreeMap<u64, graphon_render::mesh::MeshId>,
     /// Путь, откуда загружена сцена (дефолт сохранения Ctrl+S); пусто,
     /// если мир собран from_scene напрямую (тесты).
     pub scene_path: String,
@@ -2454,6 +2463,30 @@ fn bg_spline_sample(sample: crate::spline::SplineSample) -> graphon_behavior::Bg
 }
 
 impl crate::behavior_graph::BgHost for World {
+    fn deformable_vertex_count(&self,id:u64)->Option<u32>{
+        let active=self.deformable_play.as_ref()?.entities.get(&id)?;
+        u32::try_from(active.asset.as_ref()?.mesh().rest_positions.len()).ok()
+    }
+    fn deformable_set_wind(&mut self,id:u64,index:u32,velocity:[f32;3],turbulence:f32)->bool{
+        let Some(wind)=self.deformable_play.as_mut().and_then(|s|s.entities.get_mut(&id))
+            .and_then(|a|a.components.wind_volumes.get_mut(index as usize)) else{return false;};
+        let next=crate::deformable_assets::WindVolume{velocity,turbulence,..wind.clone()};
+        if next.validate().is_err(){return false;}
+        *wind=next;true
+    }
+    fn deformable_set_attachment(&mut self,id:u64,vertex:u32,target:u64,offset:[f32;3])->bool{
+        if !offset.iter().all(|v|v.is_finite()) || !(self.instances.iter().any(|o|o.id==target)||self.groups.iter().any(|g|g.id==target)){return false;}
+        let Some(attachment)=self.deformable_play.as_mut().and_then(|s|s.entities.get_mut(&id))
+            .and_then(|a|a.components.attachments.iter_mut().find(|a|a.vertex==vertex)) else{return false;};
+        let changed=attachment.target_entity!=target || attachment.local_offset!=offset;
+        attachment.target_entity=target;attachment.local_offset=offset;
+        if changed{self.reset_deformable_animation(id);}
+        true
+    }
+    fn deformable_reset_animation(&mut self,id:u64)->bool{
+        if self.deformable_vertex_count(id).is_none(){return false;}
+        self.reset_deformable_animation(id);true
+    }
     fn vehicle_report(&mut self, report: graphon_behavior::vehicle_debug::VehicleTelemetry) {
         if self.playing && report.chassis != 0 {
             self.vehicle_telemetry.insert(report.chassis, report);
@@ -4123,6 +4156,7 @@ pub struct PlayBg {
 /// Снимок мутируемого контента мира для Play/Stop (этап 21c).
 #[derive(Clone)]
 pub struct WorldSnapshot {
+    pub deformable_scene: std::collections::BTreeMap<u64, crate::deformable_assets::SceneDeformableComponents>,
     pub instances: Vec<WorldObject>,
     pub lights: Vec<PointLight>,
     pub groups: Vec<GroupNode>,
@@ -4446,6 +4480,19 @@ impl World {
                 );
             }
         }
+    }
+}
+
+impl World {
+    /// Stage 16: read-only authoritative collider poses after the fixed Play tick.
+    /// PhysicsWorld itself stays on the main thread.
+    pub(crate) fn deformable_collider_snapshots(&self) -> Vec<graphon_physics::ColliderSnapshot> {
+        if !self.playing {
+            return Vec::new();
+        }
+        self.play_physics
+            .as_ref()
+            .map_or_else(Vec::new, |physics| physics.collider_snapshots())
     }
 }
 

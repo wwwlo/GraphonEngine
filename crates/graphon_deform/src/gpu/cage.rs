@@ -267,7 +267,7 @@ impl GpuSimulationCage {
         });
         let up_shader=device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label:Some("simulation cage upsample"),
-            source:wgpu::ShaderSource::Wgsl(include_str!("../../shaders/upsample_cage.wgsl").into()),
+            source:wgpu::ShaderSource::Wgsl(include_str!("../../shaders/cage_upsample.wgsl").into()),
         });
         let pack_group=device.create_bind_group(&wgpu::BindGroupDescriptor {
             label:Some("cage Play vertex packing group"),
@@ -284,7 +284,7 @@ impl GpuSimulationCage {
         });
         let normal_shader=device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label:Some("simulation cage normal reconstruction"),
-            source:wgpu::ShaderSource::Wgsl(include_str!("../../shaders/normals.wgsl").into()),
+            source:wgpu::ShaderSource::Wgsl(include_str!("../../shaders/cage_normals.wgsl").into()),
         });
         let pack_shader=device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label:Some("simulation cage Play packing"),
@@ -388,6 +388,14 @@ pub struct CagePublishHook<'a, H: SolverHooks, S: CageRenderSink> {
     pub queue: &'a wgpu::Queue,
 }
 impl<H: SolverHooks,S: CageRenderSink> SolverHooks for CagePublishHook<'_,H,S> {
+    fn requires_substep_submission(&self) -> bool { self.inner.requires_substep_submission() }
+    fn available_substep_readbacks(&self) -> usize { self.inner.available_substep_readbacks() }
+    fn before_substep_submission(&mut self, queue: &wgpu::Queue, tick: FixedTick, substep: u32) -> Result<(), String> {
+        self.inner.before_substep_submission(queue, tick, substep)
+    }
+    fn after_substep_submission(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, tick: FixedTick, substep: u32) -> Result<(), String> {
+        self.inner.after_substep_submission(device, queue, tick, substep)
+    }
     fn before_substep(&mut self, tick:FixedTick, substep:u32, total_substeps:u32,
         queue:&wgpu::Queue) -> Result<(),String> {
         self.inner.before_substep(tick,substep,total_substeps,queue)

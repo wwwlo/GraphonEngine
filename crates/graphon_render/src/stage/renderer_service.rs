@@ -361,6 +361,24 @@ impl Renderer {
             buf.unmap();
         }
     }
+    /// Publish final GPU positions, normals and tangents from a deformable
+    /// solver. No GPU->CPU transfer occurs. A MeshId must have one deformed
+    /// owner; multiple objects sharing topology use distinct MeshIds that
+    /// still intern the same static GPU index buffer.
+    pub fn publish_gpu_deformable(
+        &mut self, stream: crate::deformable_gpu::GpuDeformableStream
+    ) -> Result<(), String> {
+        self.resources.deformable_gpu.publish(stream)
+    }
+
+    pub fn remove_gpu_deformable(&mut self, object_id: u64) {
+        self.resources.deformable_gpu.remove(object_id);
+    }
+
+    pub fn clear_gpu_deformables(&mut self) {
+        self.resources.deformable_gpu.clear();
+    }
+
     pub fn new(
         device: &Device,
         target_format: wgpu::TextureFormat,
@@ -1743,7 +1761,8 @@ impl Renderer {
         // shadow_taa за счёт prev_csm=None пишет историю весом 1.0, а
         // point_shadow гасит атлас огней прежней сцены (№6 аудита смены сцен).
         let scene_changed = snapshot.scene_serial != self.prev_scene_serial;
-        if snapshot.reset_history || scene_changed {
+        if snapshot.reset_history || scene_changed
+            || self.resources.deformable_gpu.needs_history_reset(&snapshot.meshes) {
             self.pyramid_valid = false;
             self.ray_scene.reset_shared_history();
             self.prev_view_proj = None;

@@ -1,4 +1,5 @@
-#[derive(Clone, Debug)]
+use serde::{Deserialize, Serialize};
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum DeformableTopology {
     Triangles(Vec<[u32; 3]>),
     Tetrahedra(Vec<[u32; 4]>),

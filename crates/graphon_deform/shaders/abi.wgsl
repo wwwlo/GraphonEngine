@@ -46,6 +46,28 @@ struct CapsuleSet {
     _p2: u32,
     caps: array<Capsule, 32>,
 }
+struct CollisionParams {
+    count: u32,
+    deform_layer: u32,
+    owner_lo: u32,
+    owner_hi: u32,
+}
+struct SceneCollider {
+    meta: vec4<u32>,
+    entity: vec4<u32>,
+    center_radius: vec4<f32>,
+    rotation: vec4<f32>,
+    shape: vec4<f32>,
+    motion_origin: vec4<f32>,
+    linear_friction: vec4<f32>,
+    angular_stiffness: vec4<f32>,
+    material: vec4<f32>,
+}
+struct SceneTriangle {
+    a: vec4<f32>,
+    b: vec4<f32>,
+    c: vec4<f32>,
+}
 struct DatParams {
     num_verts: u32,
     num_faces: u32,
@@ -64,9 +86,53 @@ struct DatParams {
 }
 struct TetParams {
     num_tets: u32,
+    inversion_min_j: f32,
+    inversion_stiffness: f32,
+    inversion_max_stress: f32,
+}
+struct RodParams {
+    num_segs: u32,
+    num_bends: u32,
+    dt: f32,
+    angular_damping: f32,
+    wind_drag: vec4<f32>,
+}
+struct RibbonParams {
+    num_nodes: u32,
     _p0: u32,
     _p1: u32,
     _p2: u32,
+    cam_pos_width: vec4<f32>,
+}
+struct TearParams {
+    num_faces: u32,
+    num_hinges: u32,
+    num_edges: u32,
+    mode: u32,
+    enable_tear: u32,
+    enable_plastic: u32,
+    max_events: u32,
+    _p0: u32,
+    yield_thresh: f32,
+    yield_rate: f32,
+    tear_thresh: f32,
+    min_dm_scale: f32,
+    weakening_start: f32,
+    weakening_rate: f32,
+    min_strength: f32,
+    dt: f32,
+}
+struct UpsampleParams {
+    num_fine_verts: u32,
+    num_splats: u32,
+    _pad0: u32,
+    _pad1: u32,
+}
+struct NormParams {
+    num_verts: u32,
+    num_faces: u32,
+    _pad0: u32,
+    _pad1: u32,
 }
 struct NedoUniforms {
     num_verts: u32,

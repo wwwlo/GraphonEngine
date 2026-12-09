@@ -202,6 +202,14 @@ pub struct PrimitiveCollisionHook<'a,H:SolverHooks> {
     pub collision:&'a mut GpuPrimitiveCollisions,
 }
 impl<H:SolverHooks> SolverHooks for PrimitiveCollisionHook<'_,H> {
+    fn requires_substep_submission(&self) -> bool { true }
+    fn available_substep_readbacks(&self) -> usize { self.inner.available_substep_readbacks() }
+    fn before_substep_submission(&mut self, queue: &wgpu::Queue, tick: FixedTick, substep: u32) -> Result<(), String> {
+        self.inner.before_substep_submission(queue, tick, substep)
+    }
+    fn after_substep_submission(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, tick: FixedTick, substep: u32) -> Result<(), String> {
+        self.inner.after_substep_submission(device, queue, tick, substep)
+    }
     fn before_substep(&mut self,tick:FixedTick,substep:u32,total:u32,
         queue:&wgpu::Queue)->Result<(),String> {
         self.inner.before_substep(tick,substep,total,queue)?;

@@ -61,6 +61,8 @@ pub struct SceneData {
     /// Стартовая орбитальная камера демо-режима.
     pub camera: SceneCamera,
     pub objects: Vec<SceneObject>,
+    /// Additive Stage 21 components, keyed by stable .ges node ID.
+    pub deformables: BTreeMap<u64, crate::deformable_assets::SceneDeformableComponents>,
     pub lights: Vec<SceneLight>,
     pub sun: SceneSun,
     pub ambient: SceneAmbient,
@@ -1519,6 +1521,9 @@ pub struct GesNode {
     pub reflection_probe: Option<GesReflectionProbe>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub physics: Option<GesPhysics>,
+    /// Stage 21: optional deformable component bundle on any .ges node.
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub deformable: Option<crate::deformable_assets::SceneDeformableComponents>,
     /// Источник navmesh из импортированной ноды/меша с суффиксом `_walk`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub nav_source: bool,
@@ -1604,6 +1609,7 @@ impl GesNode {
             fog_volume: None,
             reflection_probe: None,
             physics: None,
+            deformable: None,
             nav_source: false,
             ragdoll: false,
             script_params: std::collections::BTreeMap::new(),

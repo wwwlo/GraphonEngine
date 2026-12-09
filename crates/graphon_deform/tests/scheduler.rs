@@ -61,7 +61,10 @@ fn upstream_order_and_dat_binding_selection() {
     use SolverCommand::*;
     use Stage::*;
     let config = DeformableSolverConfig { substeps: 1, iterations: 1, ..Default::default() };
-    let counts = TopologyCounts { vertices: 65, faces: 1, hinges: 2, edges: 3, tets: 1 };
+    let counts = TopologyCounts {
+        vertices: 65, faces: 1, hinges: 2, edges: 3, tets: 1,
+        ..Default::default()
+    };
     let plan = StepPlan::new(counts, config, 16384, true, 0, 65535).unwrap();
     let mut commands = Vec::new();
     plan.visit(|command| commands.push(command));
@@ -100,8 +103,136 @@ fn empty_contacts_and_broadphase_rebuild() {
     assert_eq!(commands.iter().filter(|c| **c == CommitScale).count(), 6);
     assert_eq!(commands.iter().filter(|c| **c == Direct(FinishStep, 1)).count(), 2);
     assert!(!commands.iter().any(|c| matches!(c,
-        Direct(HashInsert | HashQuery | HashClearEE | HashInsertEE | HashQueryEE | ElasticGrad | TetElastic, _)
+        Direct(HashInsert | HashQuery | HashClearEE | HashInsertEE | HashQueryEE
+            | ElasticGrad | TetElastic | RodElastic | RodTwistGrad | RodOrient, _)
         | Indirect { stage: VtContactGrad | EeContactGrad | DatEeTrunc, .. }
     )));
     assert!(StepPlan::new(counts, config, 16384, true, 0, 1).is_err());
+}
+
+
+#[test]
+fn rod_stages_wrap_the_shared_optimizer_update() {
+    use HookPoint::*;
+    use SolverCommand::*;
+    use Stage::*;
+    let config = DeformableSolverConfig {
+        substeps: 1,
+        iterations: 3,
+        ..Default::default()
+    };
+    let counts = TopologyCounts {
+        vertices: 3,
+        edges: 2,
+        rod_segments: 2,
+        rod_bends: 1,
+        ..Default::default()
+    };
+    let plan = StepPlan::new(counts, config, 16384, false, 0, 65535).unwrap();
+    let mut commands = Vec::new();
+    plan.visit(|command| commands.push(command));
+    let elastic = commands
+        .iter()
+        .position(|command| *command == Direct(RodElastic, 1))
+        .unwrap();
+    let after_elastic = commands
+        .iter()
+        .position(|command| matches!(command, Hook(AfterElastic, _)))
+        .unwrap();
+    let apply = commands
+        .iter()
+        .position(|command| *command == Direct(DatApply, 1))
+        .unwrap();
+    let after_apply = commands
+        .iter()
+        .rposition(|command| matches!(command, Hook(AfterApply, _)))
+        .unwrap();
+    let twist = commands
+        .iter()
+        .position(|command| *command == Direct(RodTwistGrad, 1))
+        .unwrap();
+    let orient = commands
+        .iter()
+        .position(|command| *command == Direct(RodOrient, 1))
+        .unwrap();
+    let finish = commands
+        .iter()
+        .position(|command| *command == Direct(FinishStep, 1))
+        .unwrap();
+    assert!(elastic < after_elastic);
+    assert!(apply < after_apply && after_apply < twist && twist < orient && orient < finish);
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| **command == Direct(RodTwistGrad, 1))
+            .count(),
+        1
+    );
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| **command == Direct(RodOrient, 1))
+            .count(),
+        1
+    );
+}
+
+
+#[test]
+fn damage_stages_run_after_finish_step() {
+    use SolverCommand::*;
+    use Stage::*;
+    let config = DeformableSolverConfig {
+        substeps: 2,
+        iterations: 1,
+        ..Default::default()
+    };
+    let counts = TopologyCounts {
+        vertices: 8,
+        faces: 6,
+        hinges: 3,
+        edges: 9,
+        damage_faces: 6,
+        damage_edges: 9,
+        damage_hinges: 3,
+        ..Default::default()
+    };
+    let plan = StepPlan::new(counts, config, 16384, true, 0, 65535).unwrap();
+    let mut commands = Vec::new();
+    plan.visit(|command| commands.push(command));
+
+    assert_eq!(
+        commands.iter().filter(|command| **command == Direct(TearPlastic, 1)).count(),
+        2
+    );
+    assert_eq!(
+        commands.iter().filter(|command| **command == Direct(TearEdges, 1)).count(),
+        2
+    );
+    assert_eq!(
+        commands.iter().filter(|command| **command == Direct(TearHinges, 1)).count(),
+        2
+    );
+
+    for substep in 0..2 {
+        let finish = commands
+            .iter()
+            .position(|command| {
+                *command
+                    == Hook(
+                        HookPoint::AfterSubstep,
+                        SubstepContext {
+                            substep,
+                            iteration: None,
+                        },
+                    )
+            })
+            .unwrap();
+        let prefix = &commands[..finish];
+        let last_finish = prefix.iter().rposition(|command| *command == Direct(FinishStep, 1)).unwrap();
+        let tear = prefix.iter().rposition(|command| *command == Direct(TearPlastic, 1)).unwrap();
+        let edges = prefix.iter().rposition(|command| *command == Direct(TearEdges, 1)).unwrap();
+        let hinges = prefix.iter().rposition(|command| *command == Direct(TearHinges, 1)).unwrap();
+        assert!(last_finish < tear && tear < edges && edges < hinges);
+    }
 }

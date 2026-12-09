@@ -1,63 +1,93 @@
-// GPU render upsample from persistent low-resolution simulation positions.
-// The fourth cage vertex is used for tetrahedra; surface bindings carry a
-// rotating tangent-space offset to preserve visual thickness.
-struct Parameters {
-    vertex_count: u32,
+// ============================================================================
+// Coarse-to-Fine GPU Visual Upsampler.
+//
+// Upstream: wrong-nebula/tinyNeDO d191873e9884e951caafde9fc64914d63d9a00c0
+// Apache-2.0. Modified for GraphonEngine:
+//   * arbitrary imported render meshes via PreparedRenderMesh
+//   * robust local-frame fallback for degenerate deformed cage triangles
+//   * output buffers are renderer-consumable and reconstructed outside solver
+// ============================================================================
+
+struct UpsampleParams {
+    num_fine_verts: u32,
+    num_splats: u32,
     _pad0: u32,
     _pad1: u32,
-    _pad2: u32,
 };
-struct Binding {
-    indices: vec4<u32>,
-    weights: vec4<f32>,
+
+struct CageBinding {
+    idx: vec4<u32>,
+    w: vec4<f32>,
     offset: vec4<f32>,
 };
 
-@group(0) @binding(0) var<uniform> params: Parameters;
-@group(0) @binding(1) var<storage, read> sim_current: array<vec4<f32>>;
-@group(0) @binding(2) var<storage, read> sim_previous: array<vec4<f32>>;
-@group(0) @binding(3) var<storage, read> cage: array<Binding>;
-@group(0) @binding(4) var<storage, read_write> render_current: array<vec4<f32>>;
-@group(0) @binding(5) var<storage, read_write> render_previous: array<vec4<f32>>;
+@group(0) @binding(0) var<uniform> up: UpsampleParams;
+@group(0) @binding(1) var<storage, read> coarse_pos: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> bindings: array<CageBinding>;
+@group(0) @binding(3) var<storage, read_write> fine_pos: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read_write> fine_normal: array<vec4<f32>>;
+// World/simulation-space animation targets with a fractional skin blend.
+// This affects visual reconstruction only, not the physical position buffer.
+@group(0) @binding(5) var<storage, read> anim_targets: array<vec4<f32>>;
 
-fn sample_cage(binding: Binding, a: vec3<f32>, b: vec3<f32>,
-               c: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
-    var p = binding.weights.x*a + binding.weights.y*b
-          + binding.weights.z*c + binding.weights.w*d;
-    if binding.offset.w < 0.5 {
-        var t = vec3<f32>(1.0, 0.0, 0.0);
-        let edge = b-a;
-        if dot(edge, edge) > 1e-16 {
-            t = normalize(edge);
-        }
-        let area = cross(edge, c-a);
-        var normal = vec3<f32>(0.0, 1.0, 0.0);
-        if dot(area, area) > 1e-20 {
-            normal = normalize(area);
-        } else {
-            // A collapsed triangle must not poison the render frame with NaNs.
-            let fallback = select(vec3<f32>(0.0, 0.0, 1.0),
-                vec3<f32>(0.0, 1.0, 0.0), abs(t.y) < 0.9);
-            normal = normalize(cross(t, fallback));
-        }
-        let bitangent = cross(normal, t);
-        p += t*binding.offset.x + bitangent*binding.offset.y
-           + normal*binding.offset.z;
+fn visual_cage_position(i: u32) -> vec3<f32> {
+    let p = coarse_pos[i].xyz;
+    let target = anim_targets[i];
+    // Hard pins are already enforced by the solver. Do not apply a second
+    // deformation to a physically pinned vertex.
+    if (target.w > 0.0 && target.w < 1.0) {
+        return mix(p, target.xyz, target.w);
     }
     return p;
 }
 
+fn safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+    let len2 = dot(v, v);
+    if (len2 <= 1.0e-20) {
+        return fallback;
+    }
+    return v * inverseSqrt(len2);
+}
+
 @compute @workgroup_size(64)
-fn upsample_cage(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn upsample_render_mesh(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
-    if i >= params.vertex_count { return; }
-    let b = cage[i];
-    let c = sample_cage(
-        b, sim_current[b.indices.x].xyz, sim_current[b.indices.y].xyz,
-        sim_current[b.indices.z].xyz, sim_current[b.indices.w].xyz);
-    let p = sample_cage(
-        b, sim_previous[b.indices.x].xyz, sim_previous[b.indices.y].xyz,
-        sim_previous[b.indices.z].xyz, sim_previous[b.indices.w].xyz);
-    render_current[i] = vec4<f32>(c, 1.0);
-    render_previous[i] = vec4<f32>(p, 1.0);
+    if (i >= up.num_fine_verts) { return; }
+
+    let b = bindings[i];
+    let p0 = visual_cage_position(b.idx.x);
+    let p1 = visual_cage_position(b.idx.y);
+    let p2 = visual_cage_position(b.idx.z);
+    let p3 = visual_cage_position(b.idx.w);
+
+    let e1 = p1 - p0;
+    let e2 = p2 - p0;
+    let t1 = safe_normalize(e1, vec3<f32>(1.0, 0.0, 0.0));
+    var n = safe_normalize(cross(e1, e2), vec3<f32>(0.0, 1.0, 0.0));
+    var t2 = cross(n, t1);
+    if (dot(t2, t2) <= 1.0e-20) {
+        let ref_axis = select(
+            vec3<f32>(0.0, 0.0, 1.0),
+            vec3<f32>(0.0, 1.0, 0.0),
+            abs(t1.y) < 0.95
+        );
+        t2 = safe_normalize(cross(ref_axis, t1), vec3<f32>(0.0, 0.0, 1.0));
+        n = safe_normalize(cross(t1, t2), n);
+    } else {
+        t2 = normalize(t2);
+    }
+
+    let base_p =
+        b.w.x * p0 +
+        b.w.y * p1 +
+        b.w.z * p2 +
+        b.w.w * p3;
+    let displaced =
+        base_p +
+        b.offset.x * t1 +
+        b.offset.y * t2 +
+        b.offset.z * n;
+
+    fine_pos[i] = vec4<f32>(displaced, 1.0);
+    fine_normal[i] = vec4<f32>(n, 0.0);
 }

@@ -7,7 +7,7 @@
 use crate::preprocess::PreparedMesh;
 use bytemuck::{Pod, Zeroable};
 
-/// 48-byte GPU ABI shared with shaders/upsample_cage.wgsl.
+/// 48-byte GPU ABI shared with shaders/cage_upsample.wgsl.
 /// offset.w = 0 for a surface triangle (local tangent/bitangent/normal offset);
 /// offset.w = 1 for an affine tetrahedral binding.
 #[repr(C)]

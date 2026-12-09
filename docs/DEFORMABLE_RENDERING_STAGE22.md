@@ -1,0 +1,60 @@
+# Stage 22 — GPU deformable rendering integration
+
+The final local-space GPU stream is baked once into an isolated canonical raster
+vertex buffer. Stable-topology deformables keep sharing the source index/edge
+buffers. Topology-changing Stage 14 streams instead publish a
+`GpuDeformableTopology` containing replacement triangle indices, current-vertex
+to source-vertex lineage and per-material section ranges.
+
+All effective mesh consumers use the same positions, normals, tangents and
+current topology. The vertex packing compute pass uses lineage when a crack
+duplicates a material vertex, so immutable source attributes such as UV, color
+and material payload are duplicated without GPU-to-CPU vertex readback. The
+bridge creates replacement index/edge buffers when `topology_generation`
+changes and resets temporal history on that frame.
+
+CPU-authored draw arguments also query the dynamic topology. G-Buffer, Forward,
+Depth Prepass, CSM/point shadows, shadow graph passes, planar shadows, material
+passes and the deformable motion overlay therefore draw the current triangle and
+material-section ranges instead of the source MeshId ranges.
+
+The triangle arena transfers those same packed vertices before BLAS build/refit
+and TLAS build. For topology-changing streams the RT scene builds its CPU
+topology mirror from the current indices plus lineage and includes
+`topology_generation` in the BLAS generation key. A fracture therefore rebuilds
+the BLAS topology; later position-only frames can use the normal deformable
+update/refit path. The two-phase occlusion path continues to derive dynamic
+bounds from current BLAS roots and remains fail-open when no valid GPU bounds are
+available.
+
+The final-stream marker suppresses built-in skin/morph application, raster
+tessellation and generated surface/glass vertex displacement in supported
+templates. Raw shader programs are rejected rather than silently
+double-deforming.
+
+## Stage ownership
+
+- Stage 11 Cloth owns a persistent Play solver and publishes Simulation Cage
+  output through this bridge.
+- Stage 12 Soft Body publishes four-weight tetrahedral reconstruction.
+- Stage 13 Rod/Hair publishes camera-facing GPU ribbons.
+- Stage 14 Tearing/Plasticity now publishes topology-changing cloth after the
+  safe damage synchronization/rebuild point.
+- Stage 15 Simulation Cage allows the Cloth owner to publish a visual vertex
+  stream denser than its physics cage; Stage 22 still consumes only the final
+  reconstructed GPU positions/normals/tangents.
+
+## Remaining validation / limitations
+
+- Dynamic Vertex Split currently requires one-to-one simulation/render vertices
+  and an un-LODed source mesh. A high-resolution Simulation Cage needs a
+  fracture-aware render binding/topology remap rather than the ordinary
+  barycentric cage reconstruction.
+- Arbitrary raw vertex code and custom geometry material passes still need a
+  dedicated composition contract. Transparent deformable motion remains outside
+  the opaque motion overlay.
+- The GPU bounds and native/software RT paths still require physical-hardware
+  acceptance; no benchmark claim is implied by compilation alone.
+- The implementation remains GPU-resident for vertex deformation. The bounded
+  Stage 14 fracture event/state readback occurs only at the explicit safe
+  topology mutation boundary; it is not a per-vertex render readback.

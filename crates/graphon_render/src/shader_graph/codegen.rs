@@ -962,6 +962,13 @@ fn generate_fragment(
     out = elide_fixed_probe_prelude(out, &block);
     // (vs_mesh и vs_mesh_skinned). Нет ноды VertexOutput — маркеры пусты.
     let mut vblock = vertex_block(graph, inline_consts, &env)?;
+    // params5.z == -2 marks a final-local GPU solver stream. Its positions,
+    // normals and tangents already contain the upstream vertex deformation.
+    if !inline_consts && !vblock.is_empty()
+        && [MESH_WGSL, MESH_FORWARD_WGSL, MESH_FORWARD_FILL_WGSL, SG_SHADOW_WGSL, GLASS_WGSL].contains(&base)
+    {
+        vblock = format!("if object.params5.z != -2.0 {{\n{vblock}\n}}\n");
+    }
     // The map is published only for the live, compatible triangle scene.
     // Other instances keep the exact generated raster deformation.
     if !inline_consts

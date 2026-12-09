@@ -428,6 +428,9 @@ pub(crate) fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::NlaComposition => "NLA-композиция",
         AssetKind::AnimMachine => "Анимационная машина",
         AssetKind::Sequence => "Последовательность",
+        AssetKind::DeformableAsset => "Деформируемый меш",
+        AssetKind::DeformableMaterial => "Физический материал",
+        AssetKind::SdfCollider => "SDF-коллайдер",
         AssetKind::Folder => "Папка",
     }
 }
@@ -526,6 +529,8 @@ pub(crate) fn entry_tiles(
         AssetKind::NlaComposition => nla_tile(ui, world, session, e),
         AssetKind::AnimMachine => machine_tile(ui, world, session, e),
         AssetKind::Sequence => sequence_tile(ui, world, session, e),
+        AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider =>
+            deformable_tile(ui, world, session, e),
         AssetKind::Folder => folder_tile(ui, world, session, e),
         AssetKind::Mesh => mesh_entry_tiles(ui, world, session, previews, e),
         AssetKind::Texture => texture_tile(ui, world, session, e),
@@ -1556,4 +1561,13 @@ fn mesh_tile_actions(
             key,
         );
     }
+}
+
+/// Stage 21: standard reusable asset tile with drag and context-menu support.
+fn deformable_tile(ui: &mut egui::Ui, world: &mut World,
+    session: &mut EditorSession, e: &AssetEntry) {
+    let rel = e.rel.clone();
+    let resp = tile_frame(ui, session, e.kind, (e.size, e.modified),
+        &rel, &e.name, rel.clone(), |p, rect| paint_scene_big(p, rect));
+    tile_drag_and_menu(ui, world, session, &resp, e.kind, &rel, &e.name, &rel);
 }

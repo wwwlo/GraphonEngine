@@ -1819,6 +1819,8 @@ pub fn ribbon_popup_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
                             session.add_trigger_volume(world, at);
                             chosen = true;
                         }
+                        ui.separator();
+                        crate::editor::deformable_create_menu(ui,world,session,at,&mut chosen);
                     }
                     RibbonPopup::Gameplay => {
                         ui.label(egui::RichText::new("Игровое").weak());
