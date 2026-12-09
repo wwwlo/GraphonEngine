@@ -82,7 +82,11 @@ impl RigidGpu {
             || !bodies.iter().all(validate_body)
             || !bytemuck::cast_slice::<RigidParams, f32>(std::slice::from_ref(&params))[2..].iter().all(|v| v.is_finite())
             || params.contact_r < 0.0 || params.sdf_k < 0.0 || params.friction < 0.0
-            || params.impulse_gain < 0.0 || params.lin_damp < 0.0 || params.ang_damp < 0.0 {
+            || params.impulse_gain < 0.0 || params.impulse_gain > 8.0
+            || params.lin_damp < 0.0 || params.ang_damp < 0.0
+            || params.dt > 0.2 || params.gravity.abs() > 1000.0
+            || params.contact_r > 4.0 || params.sdf_k > 1.0e6
+            || !(0.0..=1.0).contains(&params.restitution) {
             return Err("invalid rigid coupling inputs".into());
         }
         let limit = device.limits().max_compute_workgroups_per_dimension;
