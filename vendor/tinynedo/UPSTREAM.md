@@ -6,11 +6,11 @@ Tree: ac0928c86da2b2e5f822e81562ea58475222aa3d
 License: Apache-2.0; original LICENSE and NOTICE preserved here.
 Original research: Neural Deformable Optimizer (NeDO), Jingyu Zhou et al.; https://zhoujingyu.com/nedo/ ; https://github.com/zhojyu/nedo (Apache-2.0).
 
-Stage 1 imports legal documents only. No solver code, weights, demo assets, submodules or dependencies are vendored yet. All subsequent imports must use this exact revision, or record a reviewed pin change. Submodules and external assets require separate review.
+Stage 1 imports legal documents and the original v2/v3 FP16 and FP32 weights and manifests for development at the project owner's request. No solver code, demo assets, submodules or dependencies are vendored yet. All subsequent imports must use this exact revision, or record a reviewed pin change. Submodules and external assets require separate review.
 
 ## Weight provenance and release gate
 
-Upstream README describes self-supervised PyTorch training on simulated cloth and tetrahedral scenes. `train/train_tiny_nedo_v2.py` supports training from scratch, optional v1 checkpoint warm-start and resume. `train/train_tiny_nedo_v3.py` warm-starts from the v2 FP32 binary. The exact training history of the shipped v2 checkpoint (including any v1 initialization) is not established by the manifests. The root Apache-2.0 license covers the repository as published, but independent rights/provenance of checkpoint inputs have not been established. Do not redistribute pretrained weights until this is resolved by upstream confirmation or documented clean retraining. The PPO policy is out of scope and also not approved for redistribution.
+Upstream README describes self-supervised PyTorch training on simulated cloth and tetrahedral scenes. `train/train_tiny_nedo_v2.py` supports training from scratch, optional v1 checkpoint warm-start and resume. `train/train_tiny_nedo_v3.py` warm-starts from the v2 FP32 binary. The exact training history of the shipped v2 checkpoint (including any v1 initialization) is not established by the manifests. The root Apache-2.0 license covers the repository as published, but independent rights/provenance of checkpoint inputs have not been established. Weights are included in the repository under the published upstream Apache-2.0 license at the owner's request. Independent checkpoint provenance remains unresolved; packaged release redistribution remains pending upstream confirmation or documented clean retraining. The PPO policy is out of scope and also not approved for redistribution.
 
 Pinned upstream Git blob IDs (not SHA-256):
 
@@ -23,4 +23,4 @@ Pinned upstream Git blob IDs (not SHA-256):
 | tiny_nedo_v3_w32.f32.bin | 53536 | 2ab570c90dfccfc87c0da5466efcbdbca3453846 |
 | tiny_nedo_v3_w32.manifest.json | 3174 | 77d4538b05929b27d8d63ed3ec938558ba8ab31c |
 
-Before importing weights, verify actual bytes against the pinned Git object and record SHA-256, license evidence, training lineage and tensor layout. Metadata inspection is not byte verification.
+All six files were transferred as base64 and their newly created Git blob IDs matched the pinned upstream IDs exactly. SHA-256 and independent training lineage remain to be recorded before release; original manifests provide tensor layout. Runtime loading and packaging integration are not implemented.
