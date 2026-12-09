@@ -37,6 +37,19 @@ pub struct PublishedDamageTopology<'a> {
     pub face_count: u32,
 }
 
+/// GPU-resident high-resolution visual geometry reconstructed from the
+/// low-resolution simulation cage. These counts never enter StepPlan.
+pub struct PublishedRenderMesh<'a> {
+    pub positions: &'a wgpu::Buffer,
+    pub normals: &'a wgpu::Buffer,
+    pub tangents: &'a wgpu::Buffer,
+    pub uvs: &'a wgpu::Buffer,
+    pub indices: &'a wgpu::Buffer,
+    pub vertices: u32,
+    pub faces: u32,
+    pub index_count: u32,
+}
+
 /// Camera-facing two-vertex ribbon stream generated from arbitrary rod chains.
 pub struct PublishedRodRibbons<'a> {
     pub positions: &'a wgpu::Buffer,
@@ -99,6 +112,11 @@ impl<'a> GpuSolverScheduler<'a> {
             }
             if buffers.damage_enabled() {
                 for stage in [TearPlastic, TearEdges, TearHinges] {
+                    result.push(Self::bind(device, pipelines, buffers, stage, false)?);
+                }
+            }
+            if buffers.render_mesh_enabled() {
+                for stage in [UpsampleRender, ClearNormals, AccumNormals, FinalizeNormals] {
                     result.push(Self::bind(device, pipelines, buffers, stage, false)?);
                 }
             }
@@ -182,6 +200,49 @@ impl<'a> GpuSolverScheduler<'a> {
             rod_directors: self.buffers.rod_directors(),
             rod_segments: self.buffers.rod_counts().0,
         }
+    }
+
+    /// Reconstructs high-resolution positions, normals and tangents entirely
+    /// on the GPU after the latest physics submission.
+    pub fn reconstruct_render_mesh(&self) -> Result<PublishedRenderMesh<'_>, String> {
+        let (vertices, faces, index_count) = self.buffers.render_mesh_counts();
+        if vertices == 0 || faces == 0 || index_count == 0 {
+            return Err("solver instance has no prepared render mesh".into());
+        }
+
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("deform render cage reconstruction"),
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("deform render cage reconstruction"),
+                ..Default::default()
+            });
+            self.bind_stage(&mut pass, Stage::UpsampleRender, false);
+            pass.dispatch_workgroups(vertices.div_ceil(64), 1, 1);
+            self.bind_stage(&mut pass, Stage::ClearNormals, false);
+            pass.dispatch_workgroups(vertices.div_ceil(64), 1, 1);
+            self.bind_stage(&mut pass, Stage::AccumNormals, false);
+            pass.dispatch_workgroups(faces.div_ceil(64), 1, 1);
+            self.bind_stage(&mut pass, Stage::FinalizeNormals, false);
+            pass.dispatch_workgroups(vertices.div_ceil(64), 1, 1);
+        }
+        self.queue.submit([encoder.finish()]);
+
+        let (positions, normals, tangents, uvs, indices) = self
+            .buffers
+            .render_mesh_buffers()
+            .expect("render counts imply render buffers");
+        Ok(PublishedRenderMesh {
+            positions,
+            normals,
+            tangents,
+            uvs,
+            indices,
+            vertices,
+            faces,
+            index_count,
+        })
     }
 
     pub fn damage_render_topology(&self) -> Option<PublishedDamageTopology<'_>> {
