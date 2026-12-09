@@ -70,6 +70,8 @@ pub struct AlifeWorldDefinition {
     #[serde(default)] pub local_bakes:Vec<RegionNavBake>,
     #[serde(default)] pub portal_capacity:BTreeMap<PortalId,u32>,
     #[serde(default)] pub portal_markers:Vec<PortalMarkers>,
+    /// Allow the initial scene's entities to unload after the player leaves.
+    #[serde(default)] pub stream_primary:bool,
     #[serde(default)] pub loot_prefab:Option<AssetUid>,
     #[serde(default)] pub lod:LodConfig,
 }
@@ -86,6 +88,21 @@ impl AssetKeep{
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct LootVisual {pub region:RegionId,pub root:u64,pub entities:Vec<u64>}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct DormantBody{entity:u64,pose:[f32;16],linear:[f32;3],angular:[f32;3]}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct DormantRegion{
+    ges:String,
+    entities:Vec<u64>,
+    bodies:Vec<DormantBody>,
+}
+impl DormantRegion{
+    fn valid(&self)->bool{
+        let ids:BTreeSet<_>=self.entities.iter().copied().collect();
+        let mut bodies=BTreeSet::new();
+        !ids.contains(&0)&&ids.len()==self.entities.len()&&self.bodies.iter().all(|b|ids.contains(&b.entity)&&bodies.insert(b.entity)&&b.pose.iter().chain(&b.linear).chain(&b.angular).all(|n|n.is_finite()))
+    }
+}
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct AlifeSave {
     pub logical:LivingWorldCheckpoint,
@@ -105,6 +122,8 @@ pub struct AlifeSave {
     #[serde(default)] pub loot_visuals:BTreeMap<AgentId,LootVisual>,
     #[serde(default)] pub asset_keep:Option<AssetKeep>,
     #[serde(default)] pub portal_yaw:BTreeMap<PortalId,f32>,
+    #[serde(default)] pub stream_primary:bool,
+    #[serde(default)] pub dormant:BTreeMap<RegionId,DormantRegion>,
 }
 pub struct AlifeSession {
     pub living:LivingWorld,
@@ -132,10 +151,12 @@ pub struct AlifeSession {
     asset_keep:Option<AssetKeep>,
     gc_pending:bool,
     portal_yaw:BTreeMap<PortalId,f32>,
+    stream_primary:bool,
+    dormant:BTreeMap<RegionId,DormantRegion>,
 }
 impl AlifeSession {
     fn new(living:LivingWorld,primary:RegionId)->Self{
-        Self{living,primary,player_region:primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),reports:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),animation_cache:BTreeMap::new(),initial:false,templates:BTreeMap::new(),lod_overrides:BTreeMap::new(),retry_lod:BTreeMap::new(),region_ui:BTreeMap::new(),region_probes:BTreeMap::new(),loot_prefab:None,loot_visuals:BTreeMap::new(),asset_keep:None,gc_pending:false,portal_yaw:BTreeMap::new()}
+        Self{living,primary,player_region:primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),reports:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),animation_cache:BTreeMap::new(),initial:false,templates:BTreeMap::new(),lod_overrides:BTreeMap::new(),retry_lod:BTreeMap::new(),region_ui:BTreeMap::new(),region_probes:BTreeMap::new(),loot_prefab:None,loot_visuals:BTreeMap::new(),asset_keep:None,gc_pending:false,portal_yaw:BTreeMap::new(),stream_primary:false,dormant:BTreeMap::new()}
     }
     fn mark_loaded(&mut self,region:RegionId,ids:Vec<u64>,nav:Option<Arc<crate::nav::NavMeshData>>)->Result<(),String>{
         let t=self.living.residency.begin(region,ResidencyState::Loading).map_err(|e|format!("{e:?}"))?;
@@ -145,20 +166,21 @@ impl AlifeSession {
         Ok(())
     }
     fn save(&self)->AlifeSave{
-        AlifeSave{logical:self.living.checkpoint(),primary:self.primary,player_region:Some(self.player_region),loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),animation_cache:self.animation_cache.clone(),presentation:self.presentation.clone(),streaming:self.streaming.clone(),lod:self.lod_config,lod_overrides:self.lod_overrides.clone(),region_ui:self.region_ui.clone(),region_probes:self.region_probes.clone(),loot_prefab:self.loot_prefab,loot_visuals:self.loot_visuals.clone(),asset_keep:self.asset_keep.clone(),portal_yaw:self.portal_yaw.clone()}
+        AlifeSave{logical:self.living.checkpoint(),primary:self.primary,player_region:Some(self.player_region),loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),animation_cache:self.animation_cache.clone(),presentation:self.presentation.clone(),streaming:self.streaming.clone(),lod:self.lod_config,lod_overrides:self.lod_overrides.clone(),region_ui:self.region_ui.clone(),region_probes:self.region_probes.clone(),loot_prefab:self.loot_prefab,loot_visuals:self.loot_visuals.clone(),asset_keep:self.asset_keep.clone(),portal_yaw:self.portal_yaw.clone(),stream_primary:self.stream_primary,dormant:self.dormant.clone()}
     }
     fn request_load(&mut self,world:&World,region:RegionId)->Result<(),String>{
         let uid=self.living.residency.scene(region).ok_or("unknown A-Life region")?;
-        let rel=world.assets.path_of(uid.get()).ok_or("region scene UID not resolved")?.to_owned();
-        let path=crate::gltf::resolve_asset_path(&rel).to_string_lossy().to_string();
+        let dormant=self.dormant.get(&region).cloned();
+        let path=if dormant.is_some(){String::new()}else{let rel=world.assets.path_of(uid.get()).ok_or("region scene UID not resolved")?;crate::gltf::resolve_asset_path(rel).to_string_lossy().to_string()};
         let assets=world.assets.clone();
         let mut used:std::collections::HashSet<_>=world.alife_entity_ids().into_iter().collect();
+        used.extend(self.dormant.values().flat_map(|d|d.entities.iter().copied()));
         let token=self.living.residency.begin(region,ResidencyState::Loading).map_err(|e|format!("{e:?}"))?;
         let io=self.io.get_or_insert_with(||crate::background::BackgroundExecutor::new(1,8));
         let key=crate::background::TaskKey::new("alife-region",region.get().to_string(),token.generation);
         match io.try_submit(key,move |cancel|{
             if cancel.is_cancelled(){return Err("cancelled".to_owned())}
-            let scene=crate::scene::SceneData::load_with_used(&path,&assets,&mut used)?;
+            let scene=if let Some(snapshot)=&dormant{crate::scene::SceneData::from_ges_str(&snapshot.ges,&assets)?}else{crate::scene::SceneData::load_with_used(&path,&assets,&mut used)?};
             let nav=read_navmesh(scene.navmesh_rel.as_deref())?;
             Ok(PreparedRegion{scene,nav})
         }){
@@ -182,8 +204,15 @@ impl AlifeSession {
                 Ok(ready)=>ready,
                 Err(e)=>{let _=self.living.residency.rollback(token);log::warn!("A-Life region prepare: {e:?}");continue}
             };
-            let ui=ready.additive.ui_doc.clone();
-            let names=ready.qualify_probes(token.region);
+            let dormant=self.dormant.get(&token.region);
+            if self.dormant.iter().any(|(region,snapshot)|*region!=token.region&&ready.ids.iter().any(|id|snapshot.entities.contains(id))){let _=self.living.residency.rollback(token);log::warn!("A-Life region overlaps reserved dormant identity");continue}
+            let ui=if token.region==self.primary{None}else{ready.additive.ui_doc.clone()};
+            let names=if let Some(snapshot)=dormant{
+                let expected:BTreeSet<_>=snapshot.entities.iter().copied().collect();
+                if ready.ids.iter().copied().collect::<BTreeSet<_>>()!=expected{let _=self.living.residency.rollback(token);log::warn!("A-Life dormant entity identity mismatch");continue}
+                ready.body_states=snapshot.bodies.clone();
+                ready.additive.probe_volumes.iter().map(|p|p.name.clone()).collect()
+            }else{ready.qualify_probes(token.region)};
             if names.iter().any(|name|world.probe_volumes.iter().any(|p|p.name==*name)){
                 let _=self.living.residency.rollback(token);log::warn!("A-Life APV name collision");continue
             }
@@ -194,6 +223,7 @@ impl AlifeSession {
                     if let Some(nav)=backend.nav.take(){self.navmeshes.insert(token.region,nav);}
                     self.static_entities.insert(token.region,backend.world.alife_region_entities(token.region,&self.living.residency));
                     self.region_probes.insert(token.region,names);
+                    self.dormant.remove(&token.region);
                     if let Some(rel)=ui{self.region_ui.insert(token.region,rel.clone());backend.world.alife_region_ui.insert(token.region,rel);}
                     backend.world.rebuild_ui();
                 }
@@ -208,7 +238,7 @@ impl AlifeSession {
     }
     fn auto_stream(&mut self,world:&mut World){
         for policy in self.streaming.clone(){
-            if policy.region==self.primary{continue}
+            if policy.region==self.primary&&!self.stream_primary{continue}
             let distance=policy.distance(world.play_cam.pos);
             if distance==0.{let _=self.living.residency.pin(policy.region,Pin::Observer);}else{self.living.residency.unpin(policy.region,Pin::Observer);}
             match self.living.residency.state(policy.region){
@@ -220,7 +250,9 @@ impl AlifeSession {
         }
     }
     fn unload(&mut self,world:&mut World,region:RegionId)->Result<(),String>{
-        if region==self.primary{return Err("primary region is pinned".into())}
+        if region==self.primary&&!self.stream_primary{return Err("primary region is pinned".into())}
+        if self.living.residency.pinned(region){return Err("region is pinned".into())}
+        let snapshot=self.capture_dormant(world,region)?;
         let token=self.living.residency.begin(region,ResidencyState::Unloading).map_err(|e|format!("{e:?}"))?;
         let mut backend=WorldRegionBackend{world,nav:None};
         self.living.residency.commit_unload(token,&mut backend).map_err(|e|format!("{e:?}"))?;
@@ -229,6 +261,7 @@ impl AlifeSession {
         backend.world.rebuild_ui();
         self.loot_visuals.retain(|_,v|v.region!=region);
         self.static_entities.remove(&region);self.living.bridge.forget_region_corpses(region);
+        self.dormant.insert(region,snapshot);
         self.gc_pending=true;self.collect_unused_assets(backend.world);Ok(())
     }
 }
@@ -280,7 +313,7 @@ fn supported_agent_template(scene:&crate::scene::SceneData)->bool{
 }
 /// Construct the actual additive world before publishing any residency IDs:
 /// nested prefab children are derived here, not guessed from the raw scene.
-struct ReadyRegion{additive:World,nav:Option<Arc<crate::nav::NavMeshData>>,ids:Vec<u64>}
+struct ReadyRegion{additive:World,nav:Option<Arc<crate::nav::NavMeshData>>,ids:Vec<u64>,body_states:Vec<DormantBody>}
 impl ReadyRegion{
     fn prepare(world:&World,mut prepared:PreparedRegion)->Result<Self,ResidencyError>{
         if !supported_scene(&prepared.scene){return Err(ResidencyError::Backend)}
@@ -295,7 +328,7 @@ impl ReadyRegion{
         if additive.physics_joints.iter().any(|j|!unique.contains(&j.a)||!unique.contains(&j.b)){return Err(ResidencyError::InvalidEntities)}
         // A streamed camera never steals the currently active camera.
         for camera in &mut additive.cameras{camera.active=false;}
-        Ok(Self{additive,nav:prepared.nav,ids})
+        Ok(Self{additive,nav:prepared.nav,ids,body_states:Vec::new()})
     }
     fn qualify_probes(&mut self,region:RegionId)->Vec<String>{
         self.additive.probe_volumes.iter_mut().enumerate().map(|(i,p)|{p.name=format!("@alife/{}/{i}/{}",region.get(),p.name);p.name.clone()}).collect()
@@ -306,7 +339,7 @@ impl RegionBackend for WorldRegionBackend<'_>{
     type Prepared=ReadyRegion;
     fn entity_ids(prepared:&Self::Prepared)->Vec<u64>{prepared.ids.clone()}
     fn attach(&mut self,prepared:Self::Prepared)->Result<(),ResidencyError>{
-        let ReadyRegion{additive,nav,ids}=prepared;
+        let ReadyRegion{additive,nav,ids,body_states}=prepared;
         if ids.iter().any(|id|self.world.alife_entity_exists(*id)){return Err(ResidencyError::InvalidEntities)}
         self.nav=nav;
         let first=self.world.instances.len();
@@ -319,6 +352,7 @@ impl RegionBackend for WorldRegionBackend<'_>{
         if let Some(physics)=self.world.play_physics.as_mut(){
             for o in &self.world.instances[first..]{if o.enabled&&!o.nav_source&&o.physics.is_some()&&!World::add_play_object_body(&self.world.meshes,physics,o){valid=false;}}
             for j in &self.world.physics_joints[first_joint..]{if !physics.add_joint(j.a,j.b,j.kind,j.anchor_a,j.anchor_b){valid=false;}}
+            for body in &body_states{if !physics.teleport_body(body.entity,Mat4::from_cols_array(&body.pose))||!physics.set_body_velocities(body.entity,Vec3::from_array(body.linear),Vec3::from_array(body.angular)){valid=false;}}
         }
         for index in first..self.world.instances.len(){if !self.world.build_play_ragdoll(index){valid=false;}}
         if !valid{self.world.alife_remove_entities(&ids);self.world.probe_volumes.truncate(previous_probe_count);return Err(ResidencyError::Backend)}
@@ -503,12 +537,16 @@ impl World {
         if def.streaming.iter().any(|p|!p.valid()||living.navigation.region(p.region).is_none()){return Err("invalid streaming policy".into())}
         living.initialize_decisions();
         let mut session=AlifeSession::new(living,def.primary);
-        session.portal_yaw=portal_yaw;
+        session.portal_yaw=portal_yaw;session.stream_primary=def.stream_primary;
         session.loot_prefab=def.loot_prefab;session.asset_keep=Some(AssetKeep::capture(self));
         session.navmeshes=navmeshes;session.presentation=presentation;session.streaming=def.streaming;session.lod_config=def.lod;
         let settings=self.project.alife.settings();session.lod_config.max_online=settings.max_active_agents as usize;session.lod_config.max_changes=settings.max_materializations_per_frame as usize;
         session.mark_loaded(def.primary,self.alife_entity_ids(),self.navmesh.clone())?;
-        session.living.residency.pin(def.primary,Pin::Session).map_err(|e|format!("{e:?}"))?;
+        if !session.stream_primary{session.living.residency.pin(def.primary,Pin::Session).map_err(|e|format!("{e:?}"))?;}
+        else{
+            let names=self.probe_volumes.iter_mut().enumerate().map(|(i,p)|{p.name=format!("@alife/{}/{i}/{}",def.primary.get(),p.name);p.name.clone()}).collect();
+            session.region_probes.insert(def.primary,names);
+        }
         session.living.residency.pin(def.primary,Pin::Player).map_err(|e|format!("{e:?}"))?;
         self.alife_session=Some(session);Ok(())
     }
@@ -621,6 +659,7 @@ impl World {
                 return s.navmeshes.get(&region).cloned()
             }
         }
+        if let Some(s)=&self.alife_session{return s.navmeshes.get(&s.player_region).cloned()}
         self.navmesh.clone()
     }
     pub(super) fn alife_frame(&mut self,dt:f32){
@@ -747,6 +786,7 @@ impl World {
         let living=LivingWorld::restore(save.logical).map_err(|e|format!("{e:?}"))?;
         let mut s=AlifeSession::new(living,save.primary);
         s.player_region=save.player_region.unwrap_or(save.primary);
+        s.stream_primary=save.stream_primary;s.dormant=save.dormant;
         s.portal_yaw=save.portal_yaw;
         if s.portal_yaw.iter().any(|(id,yaw)|!yaw.is_finite()||s.living.navigation.portal(*id).is_none()){return Err("invalid saved portal orientation".into())}
         s.region_ui=save.region_ui;s.region_probes=save.region_probes;s.loot_prefab=save.loot_prefab;s.asset_keep=save.asset_keep.or_else(||Some(AssetKeep::capture(self)));
@@ -759,8 +799,13 @@ impl World {
             let nav=if region==s.primary{self.navmesh.clone()}else{s.navmeshes.get(&region).cloned()};
             s.mark_loaded(region,ids,nav)?;
         }
-        if !s.living.residency.loaded(s.primary)||!s.living.residency.loaded(s.player_region){return Err("saved player/base region is not loaded".into())}
-        s.living.residency.pin(s.primary,Pin::Session).map_err(|e|format!("{e:?}"))?;
+        if (!s.stream_primary&&!s.living.residency.loaded(s.primary))||!s.living.residency.loaded(s.player_region){return Err("saved player/base region is not loaded".into())}
+        if !s.stream_primary{s.living.residency.pin(s.primary,Pin::Session).map_err(|e|format!("{e:?}"))?;}
+        let mut dormant_ids=BTreeSet::new();
+        for (region,snapshot) in &s.dormant{
+            if s.living.navigation.region(*region).is_none()||s.living.residency.loaded(*region)||!snapshot.valid()||snapshot.entities.iter().any(|id|!dormant_ids.insert(*id)||self.alife_entity_exists(*id)){return Err("invalid dormant region ownership".into())}
+        }
+        if s.stream_primary&&!s.living.residency.loaded(s.primary)&&!s.dormant.contains_key(&s.primary){return Err("missing dormant primary region".into())}
         if s.player_region!=s.primary{s.living.residency.unpin(s.primary,Pin::Player);}
         s.living.residency.pin(s.player_region,Pin::Player).map_err(|e|format!("{e:?}"))?;
         for (id,root,entities) in save.bindings{
@@ -802,6 +847,55 @@ impl World {
 }
 
 impl AlifeSession {
+    /// Capture the region's *current* owned content, not the original file.
+    /// This preserves destroyed/moved entities, and prevents re-spawning the
+    /// player when the initial region is loaded again. Corpse and loot
+    /// presentations are transient; their authoritative records stay in A-Life.
+    fn capture_dormant(&self,world:&World,region:RegionId)->Result<DormantRegion,String>{
+        let mut ids:BTreeSet<_>=self.living.residency.entities(region).ok_or("unknown region")?.into_iter().filter(|id|world.alife_entity_exists(*id)).collect();
+        for (_,r,corpse) in self.living.bridge.corpses(){if r==region{for id in corpse{ids.remove(id);}}}
+        for v in self.loot_visuals.values().filter(|v|v.region==region){for id in &v.entities{ids.remove(id);}}
+        if world.alife_entity_ids().iter().any(|id|world.entity_local_parent_of(*id).and_then(|(_,p)|p).is_some_and(|p|ids.contains(id)!=ids.contains(&p))){return Err("region contains a cross-residency hierarchy".into())}
+        if world.physics_joints.iter().any(|j|ids.contains(&j.a)!=ids.contains(&j.b)){return Err("region contains a cross-residency joint".into())}
+        if world.ragdolls.iter().any(|(i,r)|r.active&&world.instances.get(*i).is_some_and(|o|ids.contains(&o.id))){return Err("active authored ragdoll pins its region".into())}
+        let mut prefab_ids=BTreeSet::new();
+        for p in &world.prefab_instances{
+            if p.entity_ids.iter().any(|id|ids.contains(id)){
+                if !p.entity_ids.iter().all(|id|ids.contains(id)){return Err("region contains a split prefab".into())}
+                prefab_ids.insert(p.instance_id);
+            }
+        }
+        let mut scene=crate::scene::SceneData::from_world(world);
+        scene.objects.retain(|o|ids.contains(&o.id));scene.groups.retain(|o|ids.contains(&o.id));scene.lights.retain(|o|ids.contains(&o.id));
+        scene.cameras.retain(|o|ids.contains(&o.id));scene.audio.retain(|o|ids.contains(&o.id));scene.particles.retain(|o|ids.contains(&o.id));
+        scene.decals.retain(|o|ids.contains(&o.id));scene.post_volumes.retain(|o|ids.contains(&o.id));
+        scene.fog_volumes.retain(|o|ids.contains(&o.id));scene.reflection_probes.retain(|o|ids.contains(&o.id));
+        scene.instances.retain(|p|prefab_ids.contains(&p.id));
+        scene.physics.joints.retain(|j|ids.contains(&j.a)&&ids.contains(&j.b));
+        scene.child_order.roots.retain(|id|ids.contains(id)||prefab_ids.contains(id));
+        scene.child_order.by_parent.retain(|id,kids|{kids.retain(|kid|ids.contains(kid)||prefab_ids.contains(kid));ids.contains(id)});
+        scene.probe_volumes.retain(|p|self.region_probes.get(&region).is_some_and(|names|names.contains(&p.name)));
+        scene.ui_doc=if region==self.primary{None}else{self.region_ui.get(&region).cloned()};
+        // The global world remains alive. Do not copy its timeline or
+        // full-screen shader chains into the region's dormant content.
+        scene.sequence=None;scene.sequences.clear();scene.sequence_takes.clear();scene.active_sequence=0;scene.active_take=0;
+        scene.post_graphs.clear();scene.post_params.clear();scene.compute_graphs.clear();scene.compute_params.clear();
+        // Keep the correct region navmesh reference, not the global scene's.
+        if region!=self.primary{
+            let uid=self.living.residency.scene(region).ok_or("unknown region scene")?;
+            let rel=world.assets.path_of(uid.get()).ok_or("region scene UID not resolved")?;
+            let source=crate::scene::SceneData::load(&crate::gltf::resolve_asset_path(rel).to_string_lossy(),&world.assets)?;
+            scene.navmesh_rel=source.navmesh_rel;
+        }
+        let bodies=world.play_physics.as_ref().map(|phys|ids.iter().filter_map(|id|{
+            let pose=phys.body_transform(*id)?;let (linear,angular)=phys.body_velocities(*id)?;
+            Some(DormantBody{entity:*id,pose:pose.to_cols_array(),linear:linear.to_array(),angular:angular.to_array()})
+        }).collect()).unwrap_or_default();
+        let snapshot=DormantRegion{ges:scene.to_ges_string(Some(&world.assets))?,entities:ids.into_iter().collect(),bodies};
+        if !snapshot.valid(){return Err("invalid dormant region snapshot".into())}
+        Ok(snapshot)
+    }
+
     /// Keep the primary scene's asset names and trace all direct runtime
     /// mesh/material handles plus typed shader/material/particle dependencies.
     /// Opaque shader code retains the conservative fallback.

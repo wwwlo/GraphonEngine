@@ -153,3 +153,25 @@ fn typed_asset_collection_keeps_referenced_textures_and_retires_unrelated_slots(
     assert_eq!(world.textures.id_of("textures/alife_unused"),None);
     assert_eq!(world.textures.len(),unused as usize);
 }
+
+#[test]
+fn dormant_primary_snapshot_does_not_respawn_moved_or_destroyed_entities(){
+    let mut scene=crate::scene::SceneData::demo();
+    scene.objects.truncate(1);scene.groups.clear();scene.cameras.clear();scene.lights.clear();scene.decals.clear();scene.audio.clear();scene.particles.clear();scene.post_volumes.clear();scene.instances.clear();scene.physics.joints.clear();scene.fog_volumes.clear();scene.reflection_probes.clear();scene.probe_volumes.clear();scene.ui_doc=None;
+    let mut world=World::from_scene(&scene);world.start_play();
+    let base=RegionId::new(1).unwrap();let next=RegionId::new(2).unwrap();let uid=AssetUid::new(1).unwrap();
+    let runtime=SimulationRuntime::new(world.project.alife,AgentRegistry::default());
+    let mut session=AlifeSession::new(LivingWorld::new(runtime),base);session.stream_primary=true;
+    for r in [base,next]{session.living.residency.register(r,uid).unwrap();}
+    let keep=world.instances[0].id;
+    let moved=world.spawn_gameplay_object("moved","cube",Mat4::IDENTITY,None);
+    let destroyed=world.spawn_gameplay_object("destroyed","cube",Mat4::IDENTITY,None);
+    session.mark_loaded(base,vec![keep,moved,destroyed],None).unwrap();
+    session.mark_loaded(next,vec![],None).unwrap();
+    session.living.residency.transfer_entities(base,next,&[moved]).unwrap();
+    world.remove_gameplay_object(destroyed);session.living.residency.release_entity(destroyed);
+    let snap=session.capture_dormant(&world,base).unwrap();
+    assert_eq!(snap.entities,vec![keep]);
+    let restored=crate::scene::SceneData::from_ges_str(&snap.ges,&world.assets).unwrap();
+    assert_eq!(restored.objects.iter().map(|o|o.id).collect::<Vec<_>>(),vec![keep]);
+}
