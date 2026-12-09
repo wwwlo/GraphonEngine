@@ -14,6 +14,18 @@ use crate::{
     DeformableBackend, DeformableSolverConfig,
 };
 
+/// Latest broadphase counts and sticky overflow bits since explicit reset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContactDiagnostics {
+    pub vt_pairs: u32,
+    pub ee_pairs: u32,
+    pub current_overflow: u32,
+    pub sticky_overflow: u32,
+}
+impl ContactDiagnostics {
+    pub fn overflowed(self) -> bool { self.sticky_overflow != 0 }
+}
+
 struct BoundStage {
     stage: Stage,
     prediction: bool,
@@ -257,6 +269,36 @@ impl<'a> GpuSolverScheduler<'a> {
     /// Synchronizes damage/topology state back to the CPU in one staging copy.
     /// Call only when damage events need to be consumed; normal simulation has
     /// no readback dependency.
+    pub fn collect_contact_diagnostics(&self) -> Result<ContactDiagnostics, String> {
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("deform contact diagnostics"),
+            size: 16,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(self.buffers.get("pair_counts"), 0, &staging, 0, 16);
+        self.queue.submit([encoder.finish()]);
+        let slice = staging.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| { let _ = sender.send(result); });
+        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
+        receiver.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        let mapped = slice.get_mapped_range();
+        let words = bytemuck::cast_slice::<u8, u32>(&mapped);
+        let result = ContactDiagnostics { vt_pairs: words[0], ee_pairs: words[1],
+            current_overflow: words[2], sticky_overflow: words[3] };
+        drop(mapped);
+        staging.unmap();
+        Ok(result)
+    }
+
+    /// Explicitly resume after resolving insufficient contact capacity.
+    /// Call between frame submissions only.
+    pub fn reset_contact_overflow(&self) {
+        self.queue.write_buffer(self.buffers.get("pair_counts"), 8, bytemuck::cast_slice(&[0u32; 2]));
+    }
+
     pub fn collect_damage_readback(&self) -> Result<DamageReadback, String> {
         if !self.buffers.damage_enabled() {
             return Err("solver instance has no tearing component".into());
