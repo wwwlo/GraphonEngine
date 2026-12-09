@@ -66,6 +66,14 @@ fn segment_directors_are_orthogonal_and_authored_twist_is_preserved() {
     }
     let rest_twist = prepared.mesh.rod_twist_meta[0][0].abs();
     assert!((rest_twist - std::f32::consts::FRAC_PI_2).abs() < 1.0e-4);
+    assert_eq!(
+        prepared.mesh.rod_rest_director[0][3],
+        RodComponent::default().twist_stiffness
+    );
+    assert_eq!(
+        prepared.mesh.rod_rest_director[1][3],
+        RodComponent::default().twist_stiffness
+    );
 }
 
 #[test]
