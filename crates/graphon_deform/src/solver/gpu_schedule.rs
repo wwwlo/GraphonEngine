@@ -28,6 +28,13 @@ pub struct PublishedGeometry<'a> {
     pub rod_segments: u32,
 }
 
+/// Camera-facing two-vertex ribbon stream generated from arbitrary rod chains.
+pub struct PublishedRodRibbons<'a> {
+    pub positions: &'a wgpu::Buffer,
+    pub normals: &'a wgpu::Buffer,
+    pub vertices: u32,
+}
+
 /// Extensions may record dispatches at the same synchronization points as tinyNeDO.
 /// Topology-changing operations must rebuild buffers/bindings outside the compute pass.
 pub trait SolverHooks {
@@ -74,7 +81,7 @@ impl<'a> GpuSolverScheduler<'a> {
             for stage in [Prepare, HashClear, HashInsert, HashQuery, HashClearEE, HashInsertEE,
                 HashQueryEE, BuildIndirect, DatInit, DatVtTrunc, DatEeTrunc, DatApplyPred,
                 VertexGrad, ElasticGrad, TetElastic, RodElastic, RodTwistGrad, RodOrient,
-                VtContactGrad, EeContactGrad, DatApply, FinishStep]
+                RodRibbon, VtContactGrad, EeContactGrad, DatApply, FinishStep]
             {
                 result.push(Self::bind(device, pipelines, buffers, stage, stage == DatApplyPred)?);
                 if matches!(stage, DatVtTrunc | DatEeTrunc) {
@@ -161,6 +168,42 @@ impl<'a> GpuSolverScheduler<'a> {
             rod_directors: self.buffers.rod_directors(),
             rod_segments: self.buffers.rod_counts().0,
         }
+    }
+
+    /// Builds the upstream-style tapered camera-facing ribbon stream without
+    /// CPU readback. Queue order guarantees that it sees the latest submitted
+    /// rod positions/directors and that a renderer using the same queue sees
+    /// the completed output buffers.
+    pub fn build_rod_ribbons(
+        &self,
+        camera_position: [f32; 3],
+        base_half_width: f32,
+    ) -> Result<PublishedRodRibbons<'_>, String> {
+        let nodes = self.buffers.rod_ribbon_nodes();
+        if nodes == 0 {
+            return Err("solver instance has no rod ribbon nodes".into());
+        }
+        self.buffers
+            .update_ribbon_params(self.queue, camera_position, base_half_width)?;
+
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("rod ribbon extrusion"),
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("rod ribbon extrusion"),
+                ..Default::default()
+            });
+            self.bind_stage(&mut pass, Stage::RodRibbon, false);
+            pass.dispatch_workgroups(nodes.div_ceil(64), 1, 1);
+        }
+        self.queue.submit([encoder.finish()]);
+        let (positions, normals) = self.buffers.rod_ribbon_buffers();
+        Ok(PublishedRodRibbons {
+            positions,
+            normals,
+            vertices: nodes.saturating_mul(2),
+        })
     }
 
     /// Uploads animated root positions and material directors before advancing.
