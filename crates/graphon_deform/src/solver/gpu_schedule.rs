@@ -5,9 +5,10 @@ use super::{
     multigrid::{GridCounts, MultigridCycle},
     schedule::{FixedTick, FrameClock, FrameReport, HookPoint, SolverCommand, StepPlan, SubstepContext},
     step_params::{StepMeshCounts, StepOptions},
-    uniforms::{CapsuleSet, MAX_CAPSULES},
+    uniforms::{CapsuleSet, LEGACY_CAPSULE_SET_CAPACITY},
 };
 use crate::{
+    collision::{CollisionFilter, CollisionScene, ContactMaterial, PackedCollisionScene},
     damage::{DamageEventBatch, DamageReadback, DamageRuntimeSnapshot},
     gpu::{compute::ComputePipelines, pipelines::{stage_groups, Stage}, simulation_buffers::SimulationBuffers, weights::GpuWeights},
     DeformableBackend, DeformableSolverConfig,
@@ -412,6 +413,36 @@ impl<'a> GpuSolverScheduler<'a> {
             .update_rod_root_directors(self.queue, director_targets)
     }
 
+    /// Upload an already packed collision scene.
+    pub fn update_collision_scene(
+        &self,
+        scene: &PackedCollisionScene,
+    ) -> Result<(), String> {
+        self.buffers.update_collision_scene(self.queue, scene)
+    }
+
+    /// Snapshot all currently collidable graphon_physics bodies and upload them
+    /// for the next deformable step. Call after rigid-body poses/velocities are
+    /// current; moving surfaces then contribute both linear and angular velocity.
+    pub fn sync_physics_colliders(
+        &self,
+        physics: &graphon_physics::PhysicsWorld,
+        filter: &CollisionFilter,
+        defaults: ContactMaterial,
+    ) -> Result<usize, String> {
+        let scene = CollisionScene::from_physics(physics, filter.clone(), defaults)?;
+        let packed = scene.pack()?;
+        let count = packed.colliders.len();
+        self.update_collision_scene(&packed)?;
+        Ok(count)
+    }
+
+    /// Disable Stage 16 scene collisions without reallocating GPU buffers.
+    pub fn clear_collision_scene(&self, filter: &CollisionFilter) -> Result<(), String> {
+        let empty = PackedCollisionScene::empty(filter)?;
+        self.update_collision_scene(&empty)
+    }
+
     /// Samples input once per fixed tick. Each tick is submitted before uploading the next
     /// uniforms, so queue writes cannot overwrite earlier recorded dispatch parameters.
     /// Previous render positions are snapshotted once, including zero-tick frames.
@@ -438,8 +469,8 @@ impl<'a> GpuSolverScheduler<'a> {
         let mut damage_events_cleared = false;
         let report = clock.advance(config, elapsed, |tick| {
             let (mut options, capsules) = inputs(tick);
-            if capsules.count > MAX_CAPSULES as u32 {
-                return Err("capsule count exceeds capacity".into());
+            if capsules.count > LEGACY_CAPSULE_SET_CAPACITY as u32 {
+                return Err("legacy CapsuleSet exceeds its 32-entry compatibility ABI".into());
             }
             options.dt = tick.dt;
             options.substeps = config.substeps;
