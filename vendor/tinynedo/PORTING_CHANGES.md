@@ -19,3 +19,6 @@ The six v2/v3 FP16, FP32 and manifest files under upstream weights/ are copied u
 | engine.js | tests/reference/step.mjs | Extracted packStepUniforms fixture harness |
 
 All are derived from the pinned revision above. The generated fixture binaries contain synthetic test data, not model weights.
+## Stage 4
+
+Original V3 binaries and manifest remain unchanged in vendor/tinynedo/weights. The new Rust loader in crates/graphon_deform/src/solver/weights.rs implements validation, SHA-256 integrity and conversion; gpu/weights.rs owns the shared device-context cache. No additional upstream code or weights are copied.

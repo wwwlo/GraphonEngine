@@ -122,3 +122,19 @@ pub fn create_indirect_buffer(
         bytemuck::bytes_of(args),
     )
 }
+
+/// Immutable storage after initial mapped upload; no COPY_DST usage.
+pub fn upload_readonly_storage(
+    gpu: &DeformableGpuState<'_>,
+    label: &str,
+    data: &[u8],
+) -> Result<wgpu::Buffer, &'static str> {
+    allocate(
+        gpu,
+        label,
+        data.len() as u64,
+        16,
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        data,
+    )
+}

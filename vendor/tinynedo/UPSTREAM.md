@@ -24,3 +24,12 @@ Pinned upstream Git blob IDs (not SHA-256):
 | tiny_nedo_v3_w32.manifest.json | 3174 | 77d4538b05929b27d8d63ed3ec938558ba8ab31c |
 
 All six files were transferred as base64 and their newly created Git blob IDs matched the pinned upstream IDs exactly. SHA-256 and independent training lineage remain to be recorded before release; original manifests provide tensor layout. Runtime loading and packaging integration are not implemented.
+
+## Stage 4 integrity verification (V3)
+
+SHA-256 of original binary files:
+- tiny_nedo_v3_w32.f16.bin: d700d18e84e3bcfa5d6d875dee2042414ba02f8734d7bcb8e3e0b428b81731a6
+- tiny_nedo_v3_w32.f32.bin: 72b518e2f42c788a4bb2090f354611052b607dc972e4bbea0f942b801737a9b1
+- tiny_nedo_v3_w32.manifest.json (LF-normalized): b7ff7415b211b6df3cc5684ee0472a5f5d87b160345a4b0ca1c86e30022c2245
+
+The loader checks the binary hashes and validates every manifest field semantically (independent of checkout line endings). This establishes file integrity, not training provenance. The original FP32 values round to the exact published FP16 file. No change to release redistribution restrictions.

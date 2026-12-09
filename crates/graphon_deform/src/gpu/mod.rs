@@ -2,6 +2,7 @@ pub mod allocator;
 pub mod buffers;
 pub mod capabilities;
 pub mod pipelines;
+pub mod weights;
 
 use capabilities::DeformableGpuCapabilities;
 
@@ -10,6 +11,7 @@ pub struct DeformableGpuState<'a> {
     device: &'a wgpu::Device,
     queue: &'a wgpu::Queue,
     capabilities: DeformableGpuCapabilities,
+    weights: weights::WeightCache,
 }
 
 impl<'a> DeformableGpuState<'a> {
@@ -18,6 +20,7 @@ impl<'a> DeformableGpuState<'a> {
             device,
             queue,
             capabilities: DeformableGpuCapabilities::from_device(device),
+            weights: Default::default(),
         }
     }
     pub fn from_gfx(gfx: &'a graphon_gfx::Gfx) -> Self {
