@@ -104,4 +104,18 @@ fn rigid_coupling_wgsl_parses_and_validates() {
         "rigid_project_sdf", "rigid_integrate"] {
         assert!(module.entry_points.iter().any(|ep| ep.name == entry), "{entry}");
     }
+    use graphon_deform::coupling::rigid_gpu::{RigidBody, RigidParams};
+    assert_eq!(std::mem::size_of::<RigidBody>(), 80);
+    assert_eq!(std::mem::size_of::<RigidParams>(), 48);
+    for (_, ty) in module.types.iter() {
+        let expected = match ty.name.as_deref() {
+            Some("RigidBody") => 80,
+            Some("RigidParams") => 48,
+            _ => continue,
+        };
+        let naga::TypeInner::Struct { span, .. } = &ty.inner else {
+            panic!("rigid ABI type must be a WGSL struct");
+        };
+        assert_eq!(*span, expected, "{:?}", ty.name);
+    }
 }
