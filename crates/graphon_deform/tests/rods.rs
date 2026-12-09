@@ -164,3 +164,16 @@ fn invalid_rods_are_rejected() {
         ])])
         .is_err());
 }
+
+
+#[test]
+fn root_orientation_pin_is_independent_from_position_pin() {
+    let component = RodComponent {
+        pin_roots: false,
+        pin_root_orientation: true,
+        ..RodComponent::default()
+    };
+    let prepared = component.prepare(&[curved_chain()]).unwrap();
+    assert_eq!(prepared.mesh.pinned[0], 0.0);
+    assert_eq!(prepared.mesh.rod_seg_meta[0][3], 1.0);
+}
