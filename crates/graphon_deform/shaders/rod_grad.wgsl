@@ -272,3 +272,69 @@ fn rod_orientation_integrate(@builtin(global_invocation_id) gid: vec3<u32>) {
     rod_director[segment_index] = vec4<f32>(director, angular_velocity);
     atomicStore(&rod_torque_orient[segment_index], 0u);
 }
+
+
+// --------------------------------------------------------------------------
+// Upstream tapered ribbon extrusion, generalized to variable-length chains.
+// --------------------------------------------------------------------------
+
+struct RibbonParams {
+    num_nodes: u32,
+    _p0: u32,
+    _p1: u32,
+    _p2: u32,
+    cam_pos_width: vec4<f32>, // xyz camera position, w base half-width
+};
+
+@group(3) @binding(0) var<uniform> rbp: RibbonParams;
+@group(3) @binding(1) var<storage, read> rod_ribbon_nodes: array<vec4<u32>>; // prev,current,next,segment
+@group(3) @binding(2) var<storage, read> rod_ribbon_u: array<f32>;
+@group(3) @binding(3) var<storage, read> pos_curr_rb: array<vec4<f32>>;
+@group(3) @binding(4) var<storage, read> rod_director_rb: array<vec4<f32>>;
+@group(3) @binding(5) var<storage, read_write> ribbon_pos: array<vec4<f32>>;
+@group(3) @binding(6) var<storage, read_write> ribbon_norm: array<vec4<f32>>;
+
+@compute @workgroup_size(64)
+fn build_rod_ribbons(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let idx = gid.x;
+    if (idx >= rbp.num_nodes) { return; }
+
+    let node = rod_ribbon_nodes[idx];
+    let p = pos_curr_rb[node.y].xyz;
+    let p_prev = pos_curr_rb[node.x].xyz;
+    let p_next = pos_curr_rb[node.z].xyz;
+    var tangent = p_next - p_prev;
+    let tangent_length = length(tangent);
+    if (tangent_length > 1.0e-6) {
+        tangent /= tangent_length;
+    } else {
+        tangent = vec3<f32>(0.0, -1.0, 0.0);
+    }
+
+    let camera_delta = rbp.cam_pos_width.xyz - p;
+    let camera_length = length(camera_delta);
+    let to_camera = select(
+        vec3<f32>(0.0, 0.0, 1.0),
+        camera_delta / max(camera_length, 1.0e-6),
+        camera_length > 1.0e-6
+    );
+    var side = cross(tangent, to_camera);
+    let side_length = length(side);
+    if (side_length > 1.0e-5) {
+        side /= side_length;
+    } else {
+        side = safe_perpendicular(rod_director_rb[node.w].xyz, tangent);
+    }
+    var normal = cross(side, tangent);
+    normal /= max(length(normal), 1.0e-6);
+
+    let u = clamp(rod_ribbon_u[idx], 0.0, 1.0);
+    // Preserve the upstream smooth taper: wide root, fine wisp at the tip.
+    let half_width = rbp.cam_pos_width.w * (1.0 - 0.85 * u * u);
+    ribbon_pos[idx * 2u + 0u] = vec4<f32>(p - side * half_width, 1.0);
+    ribbon_pos[idx * 2u + 1u] = vec4<f32>(p + side * half_width, 1.0);
+    ribbon_norm[idx * 2u + 0u] =
+        vec4<f32>(normalize(normal - side * 0.25), 0.0);
+    ribbon_norm[idx * 2u + 1u] =
+        vec4<f32>(normalize(normal + side * 0.25), 0.0);
+}
