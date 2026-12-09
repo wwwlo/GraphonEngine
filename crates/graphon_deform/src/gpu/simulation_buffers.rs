@@ -2,7 +2,7 @@
 //! Based on tinyNeDO, Copyright 2026 wrong-nebula, Apache-2.0; modified for Rust pooling.
 use std::collections::BTreeMap;
 use super::allocator::{BufferPool,PooledBuffer};
-use crate::{preprocess::PreparedMesh,solver::uniforms::*};
+use crate::{preprocess::PreparedMesh,solver::{schedule::TopologyCounts, uniforms::*}};
 
 const STORAGE:wgpu::BufferUsages=wgpu::BufferUsages::STORAGE.union(wgpu::BufferUsages::COPY_DST).union(wgpu::BufferUsages::COPY_SRC);
 const UNIFORM:wgpu::BufferUsages=wgpu::BufferUsages::UNIFORM.union(wgpu::BufferUsages::COPY_DST);
@@ -52,7 +52,7 @@ pub fn plan(mesh:&PreparedMesh,cfg:BufferConfig)->Result<Vec<BufferSpec>,&'stati
     Ok(out)
 }
 
-pub struct SimulationBuffers {buffers:BTreeMap<&'static str,PooledBuffer>,pub config:BufferConfig,counts:(u32,u32,u32),fp16:bool}
+pub struct SimulationBuffers {buffers:BTreeMap<&'static str,PooledBuffer>,pub config:BufferConfig,counts:(u32,u32,u32),topology:TopologyCounts,fp16:bool}
 impl SimulationBuffers {
     pub fn create(pool:&mut BufferPool<'_>,mesh:&PreparedMesh,cfg:BufferConfig,fp16:bool)->Result<Self,&'static str>{
         let limits=pool.limits();
@@ -68,7 +68,14 @@ impl SimulationBuffers {
                 Err(e)=>{pool.retire(buffers.into_values());return Err(e);}
             }
         }
-        let result=Self{buffers,config:cfg,counts:(mesh.positions.len() as u32,mesh.coarse.inv_size.len() as u32,mesh.super_graph.inv_size.len() as u32),fp16};
+        let topology = TopologyCounts {
+            vertices: mesh.positions.len() as u32,
+            faces: mesh.faces.len() as u32,
+            hinges: mesh.hinges.len() as u32,
+            edges: mesh.edges.len() as u32,
+            tets: mesh.tets.len() as u32,
+        };
+        let result=Self{buffers,config:cfg,topology,counts:(mesh.positions.len() as u32,mesh.coarse.inv_size.len() as u32,mesh.super_graph.inv_size.len() as u32),fp16};
         // Reset reused storage before any dispatch, without a new GPU buffer.
         // Chunked queue writes keep temporary host memory bounded.
         let zero=[0u8;65536];
@@ -102,6 +109,7 @@ impl SimulationBuffers {
         Ok(result)
     }
     pub fn counts(&self)->(u32,u32,u32){self.counts}
+    pub fn topology_counts(&self) -> TopologyCounts { self.topology }
     pub fn fp16(&self)->bool{self.fp16}
     pub fn get(&self,name:&str)->&wgpu::Buffer {self.buffers[name].buffer()}
     pub fn lookup(&self,name:&str)->Option<&wgpu::Buffer>{self.buffers.get(name).map(PooledBuffer::buffer)}

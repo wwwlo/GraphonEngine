@@ -27,14 +27,11 @@ impl Default for DeformableSolverConfig {
 
 impl DeformableSolverConfig {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if !self.fixed_dt.is_finite() || self.fixed_dt <= 0.0 {
-            return Err("fixed_dt must be finite and positive");
+        if !self.fixed_dt.is_finite() || !(0.001..=0.1).contains(&self.fixed_dt) {
+            return Err("fixed_dt must be between 1 ms and 100 ms");
         }
-        if self.substeps == 0 || self.iterations == 0 {
-            return Err("substeps and iterations must be positive");
-        }
-        if self.fixed_dt / self.substeps as f32 == 0.0 {
-            return Err("substep duration underflows");
+        if !(1..=16).contains(&self.substeps) || !(1..=64).contains(&self.iterations) {
+            return Err("substeps must be 1..=16 and iterations 1..=64");
         }
         Ok(())
     }

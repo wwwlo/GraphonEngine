@@ -22,3 +22,10 @@ All are derived from the pinned revision above. The generated fixture binaries c
 ## Stage 4
 
 Original V3 binaries and manifest remain unchanged in vendor/tinynedo/weights. The new Rust loader in crates/graphon_deform/src/solver/weights.rs implements validation, SHA-256 integrity and conversion; gpu/weights.rs owns the shared device-context cache. No additional upstream code or weights are copied.
+
+## Solver scheduler
+
+| Upstream | GraphonEngine | Modification |
+|---|---|---|
+| step_sequence.js | crates/graphon_deform/src/solver/schedule.rs | Typed streamed dispatch order, fixed-tick clock, bounded iteration and catch-up settings |
+| step_sequence.js; engine.js | crates/graphon_deform/src/solver/gpu_schedule.rs | Persistent prediction/update bindings, fixed-time inputs, per-tick queue submission and geometry publication |

@@ -1,0 +1,107 @@
+use graphon_deform::{
+    gpu::pipelines::Stage,
+    solver::schedule::*,
+    DeformableSolverConfig,
+};
+
+#[test]
+fn fixed_clock_is_independent_of_render_partition() {
+    let config = DeformableSolverConfig::default();
+    let dt = f64::from(config.fixed_dt);
+    let simulate = |frames: u32| {
+        let mut clock = FrameClock::new(&config, 8).unwrap();
+        let mut position = 0.0;
+        let mut velocity = 0.0;
+        let mut ticks = Vec::new();
+        for _ in 0..frames {
+            clock.advance(&config, dt * 120.0 / f64::from(frames), |tick| {
+                ticks.push(tick.index);
+                velocity += -9.81 * tick.dt;
+                position += velocity * tick.dt;
+                Ok(())
+            }).unwrap();
+        }
+        assert_eq!(ticks.len(), 120);
+        (ticks, position, velocity)
+    };
+    assert_eq!(simulate(60), simulate(120));
+    assert_eq!(simulate(120), simulate(288));
+}
+
+#[test]
+fn catch_up_retains_debt_and_rejects_bad_inputs() {
+    let config = DeformableSolverConfig::default();
+    let dt = f64::from(config.fixed_dt);
+    let mut clock = FrameClock::new(&config, 2).unwrap();
+    assert!(clock.advance(&config, f64::NAN, |_| Ok(())).is_err());
+    let report = clock.advance(&config, 5.0 * dt, |_| Ok(())).unwrap();
+    assert_eq!(report.steps, 2);
+    assert!((report.pending_seconds - 3.0 * dt).abs() < 1e-12);
+    assert_eq!(clock.advance(&config, 0.0, |_| Ok(())).unwrap().steps, 2);
+    assert_eq!(clock.advance(&config, 0.0, |_| Ok(())).unwrap().total_ticks, 5);
+    assert_eq!(clock.advance(&config, 0.0, |_| Ok(())).unwrap().steps, 0);
+    assert!(clock.advance(&config, dt, |_| Err("failure".into())).is_err());
+    assert_eq!(clock.advance(&config, 0.0, |tick| {
+        assert_eq!(tick.index, 5);
+        Ok(())
+    }).unwrap().total_ticks, 6);
+    assert!(FrameClock::new(&config, 0).is_err());
+    for bad in [
+        DeformableSolverConfig { fixed_dt: 1.0, ..config },
+        DeformableSolverConfig { substeps: 17, ..config },
+        DeformableSolverConfig { iterations: 65, ..config },
+    ] {
+        assert!(bad.validate().is_err());
+    }
+}
+
+#[test]
+fn upstream_order_and_dat_binding_selection() {
+    use HookPoint::*;
+    use SolverCommand::*;
+    use Stage::*;
+    let config = DeformableSolverConfig { substeps: 1, iterations: 1, ..Default::default() };
+    let counts = TopologyCounts { vertices: 65, faces: 1, hinges: 2, edges: 3, tets: 1 };
+    let plan = StepPlan::new(counts, config, 16384, true, 0, 65535).unwrap();
+    let mut commands = Vec::new();
+    plan.visit(|command| commands.push(command));
+    let sub = SubstepContext { substep: 0, iteration: None };
+    let iter = SubstepContext { substep: 0, iteration: Some(0) };
+    assert_eq!(commands, vec![
+        Direct(Prepare, 2), Direct(HashClear, 256), Direct(HashInsert, 1),
+        Direct(HashQuery, 2), Direct(HashClearEE, 256), Direct(HashInsertEE, 1),
+        Direct(HashQueryEE, 1), Direct(BuildIndirect, 1), Direct(DatInit, 2),
+        Indirect { stage: DatVtTrunc, offset: 0, prediction: true },
+        Indirect { stage: DatEeTrunc, offset: 16, prediction: true },
+        Direct(DatApplyPred, 2), Hook(AfterPredict, sub),
+        Direct(VertexGrad, 2), Direct(ElasticGrad, 1), Direct(TetElastic, 1),
+        Hook(AfterElastic, iter),
+        Indirect { stage: VtContactGrad, offset: 0, prediction: false },
+        Indirect { stage: EeContactGrad, offset: 16, prediction: false },
+        Hook(AfterContact, iter), NeuralCycle, Direct(DatInit, 2),
+        Indirect { stage: DatVtTrunc, offset: 0, prediction: false },
+        Indirect { stage: DatEeTrunc, offset: 16, prediction: false },
+        Direct(DatApply, 2), Hook(AfterApply, iter), CommitScale,
+        Direct(FinishStep, 2), Hook(AfterSubstep, sub),
+    ]);
+}
+
+#[test]
+fn empty_contacts_and_broadphase_rebuild() {
+    use SolverCommand::*;
+    use Stage::*;
+    let config = DeformableSolverConfig { substeps: 2, iterations: 3, ..Default::default() };
+    let counts = TopologyCounts { vertices: 1, ..Default::default() };
+    let plan = StepPlan::new(counts, config, 16384, true, 2, 65535).unwrap();
+    let mut commands = Vec::new();
+    plan.visit(|command| commands.push(command));
+    assert_eq!(commands.iter().filter(|c| **c == Direct(BuildIndirect, 1)).count(), 6);
+    assert_eq!(commands.iter().filter(|c| **c == NeuralCycle).count(), 6);
+    assert_eq!(commands.iter().filter(|c| **c == CommitScale).count(), 6);
+    assert_eq!(commands.iter().filter(|c| **c == Direct(FinishStep, 1)).count(), 2);
+    assert!(!commands.iter().any(|c| matches!(c,
+        Direct(HashInsert | HashQuery | HashClearEE | HashInsertEE | HashQueryEE | ElasticGrad | TetElastic, _)
+        | Indirect { stage: VtContactGrad | EeContactGrad | DatEeTrunc, .. }
+    )));
+    assert!(StepPlan::new(counts, config, 16384, true, 0, 1).is_err());
+}

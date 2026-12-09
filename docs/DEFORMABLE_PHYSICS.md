@@ -16,3 +16,28 @@ ModelWeights loads the pinned external V3 manifest and FP16/FP32 files from an e
 DeformableGpuState owns a lazy WeightCache: retain one GPU context per device and share Arc<GpuWeights> across cloth/soft-body instances. The cache holds at most one buffer per precision; FP16 is selected only when SHADER_F16 is enabled on the existing device, otherwise FP32. An explicit FP32 request supports reference comparisons. Weight buffers have STORAGE and COPY_SRC usage, not COPY_DST. No runtime JS, Python or ML framework, no binary embedding or per-instance allocation. No solver dispatch or app integration yet; callers must retain the shared GPU context. SHA-256 uses the new sha2 dependency; half, serde, serde_json and thiserror were already in the workspace lockfile.
 
 Validation: original files, exact FP32-to-FP16 parity, round trip, bad manifests and binary corruption, missing-file fallback, shared GPU allocation on Vulkan RTX 4070 Ti. Release provenance restriction remains unchanged.
+
+## Solver scheduler
+
+The standalone GPU runtime now exposes `solver::gpu_schedule::GpuSolverScheduler` and
+`solver::schedule::FrameClock`. Build the scheduler once per instance using the shared
+device, queue, pipelines, V3 weights and persistent SimulationBuffers. Select the Gpu
+backend in DeformableSolverConfig. The fixed tick is divided into 1–16 substeps, with
+1–64 solver iterations per substep; fixed_dt is restricted to 1–100 ms. The caller
+sets a catch-up budget of 1–32 ticks per render frame (recommended 8). Backlog is
+retained and reported, not discarded. Recreate the clock on a fixed_dt change.
+
+The order follows pinned step_sequence.js: prepare, broadphase, DAT prediction,
+then per iteration optional broadphase rebuild, vertex/elastic/tet gradients,
+VT/EE contact gradients, three-level V-cycle, DAT update and scale commit; finish
+updates velocity. VT/EE dispatches use indirect byte offsets 0/16. Prediction reads
+pred_disp, update reads update_out. SolverHooks expose afterPredict, afterElastic,
+afterContact, afterApply, afterSubstep and publication. They are extension points,
+not implementations of SDF, rods, rigid coupling or tearing. Tearing must rebuild
+topology/bindings at a safe boundary outside the pass.
+
+advance_frame samples inputs at fixed tick start time and submits each tick before
+uploading the next uniforms. It snapshots previous render-frame positions once
+(including zero-tick frames) and publishes current/previous buffers after the last
+tick on the same queue. Render integration, scene authoring and end-to-end GPU
+trajectory parity are separate tasks; this is the standalone execution API.
