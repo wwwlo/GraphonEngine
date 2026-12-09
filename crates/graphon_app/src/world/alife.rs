@@ -16,6 +16,9 @@ pub struct AgentPresentation {
     /// movement when there is no authored graph attached to the root.
     pub route_goal_variable:Option<String>,
     pub route_active_variable:Option<String>,
+    /// Required together with route_goal_variable for graph-driven travel.
+    /// A-Life writes the canonical Online/Offline speed in metres/second.
+    pub route_speed_variable:Option<String>,
     /// Optional stable AgentId mirror for authored Behavior graphs.
     pub agent_id_variable:Option<String>,
     /// Optional revisioned YAML mirror of target/task/claim/inventory/intent.
@@ -25,14 +28,15 @@ pub struct AgentPresentation {
     pub capsule_half_height:f32,
 }
 impl Default for AgentPresentation {
-    fn default()->Self{Self{critical:false,root_height:0.,health_variable:Some("hp".into()),route_goal_variable:None,route_active_variable:None,agent_id_variable:None,handoff_variable:None,speed_mps:2.,capsule_radius:0.3,capsule_half_height:0.6}}
+    fn default()->Self{Self{critical:false,root_height:0.,health_variable:Some("hp".into()),route_goal_variable:None,route_active_variable:None,route_speed_variable:None,agent_id_variable:None,handoff_variable:None,speed_mps:2.,capsule_radius:0.3,capsule_half_height:0.6}}
 }
 impl AgentPresentation{
     fn valid(&self)->bool{
         let name=|v:&Option<String>|v.as_ref().is_none_or(|s|!s.trim().is_empty());
         [self.root_height,self.speed_mps,self.capsule_radius,self.capsule_half_height].iter().all(|n|n.is_finite()&&*n>=0.)
             &&self.speed_mps>0.&&self.capsule_radius>0.
-            &&name(&self.health_variable)&&name(&self.route_goal_variable)&&name(&self.route_active_variable)
+            &&name(&self.health_variable)&&name(&self.route_goal_variable)&&name(&self.route_active_variable)&&name(&self.route_speed_variable)
+            &&self.route_goal_variable.is_some()==self.route_speed_variable.is_some()
             &&name(&self.agent_id_variable)&&name(&self.handoff_variable)
     }
 }
@@ -1212,17 +1216,26 @@ impl AlifeSession {
             let policy=self.presentation.get(&id).cloned().unwrap_or_default();
             let Some(pos)=world.bg_self_pos(root).map(|p|p-Vec3::Y*policy.root_height)else{continue};
             let goal=Vec3::from_array(portal.exit);
+            let health=self.living.runtime().registry().get(id).map_or(1.,|r|(r.health/r.max_health).clamp(0.1,1.));
+            let load=1000./(1000.+f32::from(t.load_permille));
+            let canonical_speed=2.*(t.speed_permille as f32/1000.)*health*load;
             if pos.distance(goal)<0.6{
                 if let Some(var)=policy.route_active_variable.as_deref(){world.bg_set_var(root,var,crate::behavior_graph::BgValue::Bool(false));}
                 departed.push(id);continue
             }
-            if let Some(var)=policy.route_goal_variable.as_deref(){
-                world.bg_set_var(root,var,crate::behavior_graph::BgValue::Vec3(goal+Vec3::Y*policy.root_height));
-                if let Some(var)=policy.route_active_variable.as_deref(){world.bg_set_var(root,var,crate::behavior_graph::BgValue::Bool(true));}
+            if let (Some(goal_var),Some(speed_var))=(policy.route_goal_variable.as_deref(),policy.route_speed_variable.as_deref()){
+                let goal_ok=world.bg_set_var(root,goal_var,crate::behavior_graph::BgValue::Vec3(goal+Vec3::Y*policy.root_height));
+                let speed_ok=world.bg_set_var_f32(root,speed_var,canonical_speed);
+                if goal_ok&&speed_ok{
+                    if let Some(var)=policy.route_active_variable.as_deref(){world.bg_set_var(root,var,crate::behavior_graph::BgValue::Bool(true));}
+                }else{
+                    log::warn!("A-Life agent {id:?}: authored route goal/speed variables are missing or have incompatible types");
+                }
                 continue
             }
             // Never run the built-in mover concurrently with a graph which
-            // could own locomotion. Such prefabs must author a goal variable.
+            // could own locomotion. Graph-driven travel must author both the
+            // goal and canonical speed variables.
             if world.play_bg.iter().any(|p|binding.entities.contains(&p.entity)){continue}
             let Some(nav)=self.navmeshes.get(&portal.from)else{continue};
             let replan=self.online_paths.get(&id).is_none_or(|p|p.portal!=portal_id||tick.get().saturating_sub(p.last_replan.get())>=10);
@@ -1232,10 +1245,7 @@ impl AlifeSession {
             let Some(path)=self.online_paths.get_mut(&id)else{continue};
             while path.cursor<path.points.len()&&pos.distance(path.points[path.cursor])<0.35{path.cursor+=1;}
             let Some(next)=path.points.get(path.cursor).copied()else{continue};
-            let health=self.living.runtime().registry().get(id).map_or(1.,|r|(r.health/r.max_health).clamp(0.1,1.));
             if dt.is_finite()&&dt>0.{
-                let load=1000./(1000.+f32::from(t.load_permille));
-                let canonical_speed=2.*(t.speed_permille as f32/1000.)*health*load;
                 let delta=(next-pos).clamp_length_max(canonical_speed*dt.min(0.1));
                 world.bg_move_character(root,delta,policy.capsule_radius,policy.capsule_half_height,dt.min(0.1));
             }
