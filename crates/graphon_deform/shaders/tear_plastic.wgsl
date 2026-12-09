@@ -38,7 +38,7 @@ struct TearParams {
 
 // Per-edge topology:
 // edge_meta = [v0, v1, incident_face0, incident_face1] (u32::MAX for boundary face1)
-// edge_data = [rest_length, accumulated_damage, current_effective_strength, reserved]
+// edge_data = [rest_length, accumulated_damage, current_effective_strength, undamaged_hinge_weight]
 // edge_aux  = [hinge_index_or_u32_MAX, fracture_state]
 @group(0) @binding(7) var<storage, read> edge_meta: array<vec4<u32>>;
 @group(0) @binding(8) var<storage, read_write> edge_data: array<vec4<f32>>;
