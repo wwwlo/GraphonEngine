@@ -137,6 +137,9 @@ impl ReactionConsumer {
             || !limits.delay_damping.is_finite() || limits.delay_damping < 0.0 {
             return false;
         }
+        if world.body_kind_of(packet.entity) != Some(graphon_physics::BodyKind::Dynamic) {
+            return false;
+        }
         let Some(center) = world.body_center_of_mass_world(packet.entity) else { return false; };
         let scale = 1.0 / (1.0 + age as f32 * limits.delay_damping);
         let linear = (packet.impulse * scale).clamp_length_max(limits.max_linear);
