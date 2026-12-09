@@ -15,7 +15,7 @@ use crate::{
     solver::uniforms::TearParams,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 const INVALID: u32 = u32::MAX;
 const EVENT_HEADER_WORDS: usize = 4;
@@ -175,10 +175,14 @@ impl PreparedDamage {
 
         let mut incidents = BTreeMap::<(u32, u32), Vec<u32>>::new();
         for (face_index, face) in mesh.faces.iter().copied().enumerate() {
-            if face.w != 0 || mesh.face_area[face_index] <= 0.0 {
+            if face[3] != 0 || mesh.face_area[face_index] <= 0.0 {
                 continue;
             }
-            for (a, b) in [(face.x(), face.y()), (face.y(), face.z()), (face.z(), face.x())] {
+            for (a, b) in [
+                (face[0], face[1]),
+                (face[1], face[2]),
+                (face[2], face[0]),
+            ] {
                 incidents.entry(edge_key(a, b)).or_default().push(face_index as u32);
             }
         }
@@ -248,17 +252,6 @@ impl PreparedDamage {
     pub fn tear_params(&self, mesh: &PreparedMesh, dt: f32) -> TearParams {
         self.component.tear_params(mesh, dt)
     }
-}
-
-trait FaceComponents {
-    fn x(self) -> u32;
-    fn y(self) -> u32;
-    fn z(self) -> u32;
-}
-impl FaceComponents for [u32; 4] {
-    fn x(self) -> u32 { self[0] }
-    fn y(self) -> u32 { self[1] }
-    fn z(self) -> u32 { self[2] }
 }
 
 #[repr(u32)]
