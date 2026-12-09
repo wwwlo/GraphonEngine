@@ -632,9 +632,16 @@ current pose, removed bodies disappear, and teleport/recreation requires
 invalidate_previous after capture. Reset the history on world restart.
 
 Provide conservative world-space QueryBounds for each deformable, including
-motion and deformation margin. Proxies overlapping these bounds are sorted
-nearest first; compound children are flattened and layer/owner/sensor filters
-are retained. The selection is CPU linear scanning, not a spatial index.
+motion and deformation margin. QueryBounds::from_positions and
+QueryBounds::from_mesh construct a validated mesh AABB with a caller-provided
+max_motion margin; RigidHistory::pack_at_mesh applies those bounds to
+interpolated collider snapshots. The mesh helper uses the positions supplied
+by the caller: for a live GPU-only deformable the caller must provide a
+conservative displacement envelope or updated CPU bounds, rather than assuming
+the initial rest mesh is a live dynamic AABB. Proxies overlapping the bounds
+are sorted nearest first; compound children are flattened and
+layer/owner/sensor filters are retained. The selection is CPU linear scanning,
+not a spatial index.
 The proxy buffer retains the Stage 16 ABI and configurable capacities.
 
 Use GpuSolverScheduler::advance_frame_with_rigid with a callback returning
