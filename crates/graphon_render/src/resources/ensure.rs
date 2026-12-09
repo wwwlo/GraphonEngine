@@ -5051,7 +5051,7 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
 
     /// GPU-буферы меша (к моменту пассов `ensure_meshes` уже отработал).
     pub fn mesh(&self, id: MeshId) -> &GpuMesh {
-        &self.meshes[&id]
+        self.deformable_gpu.mesh(id).unwrap_or(&self.meshes[&id])
     }
 
     /// Вариант без паники: меши заливаются лениво по плану кадра —
