@@ -66,3 +66,16 @@ The upstream demo performs element deactivation only; the dynamic vertex split,
 multigrid repair, allocation strategy and typed damage-event system are
 GraphonEngine extensions. The modified WGSL file carries the pinned-revision
 and modification notice in its header.
+
+## Stage 15 — Simulation Cage and Render Mesh
+
+| Upstream | GraphonEngine | Modification |
+|---|---|---|
+| `shaders/upsample_cage.wgsl` | `crates/graphon_deform/shaders/upsample_cage.wgsl` | Ported the 48-byte cage binding and coarse-to-fine local-frame deformation. Added robust frame fallback and a renderer-facing output path independent of solver dispatches. |
+| `shaders/normals.wgsl` | `crates/graphon_deform/shaders/normals.wgsl` | Ported GPU fixed-point normal accumulation. Extended it with UV-derived tangent and bitangent accumulation, Gram-Schmidt orthogonalization and tangent handedness. |
+| 4x Loop cage construction in `demo.js` | `crates/graphon_deform/src/render_mesh/mod.rs` | Re-authored as typed Rust preprocessing with crease-preserving Loop stencils. Added arbitrary imported high-poly surface binding using closest-triangle barycentric coordinates plus a local-frame rest offset. |
+| post-solver upsample/normal dispatches in `demo.js` | `GpuSolverScheduler::reconstruct_render_mesh` and optional render buffers in `SimulationBuffers` | Render-only compute work is submitted explicitly after physics and is excluded from `StepPlan`, `NedoUniforms` and multigrid counts. Added GPU tangent output and index/UV publication. |
+
+The upstream demo generated its fine topology from the simulation surface.
+GraphonEngine additionally supports an independent imported render mesh and
+keeps its vertex/face counts outside all Neural Solver dimensions.
