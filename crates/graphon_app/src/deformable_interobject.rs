@@ -153,6 +153,11 @@ impl InterObjectGpuContacts {
         self.insert_group = None;
         self.edge_clear_group = None;
         self.edge_insert_group = None;
+        // A single owner cannot have inter-object contacts; avoid all
+        // hash uploads/dispatches in the common single-cloth Play case.
+        let mut owners = std::collections::BTreeSet::new();
+        owners.extend(meshes.iter().map(|peer| peer.object_id));
+        if owners.len() < 2 { return Ok(()); }
         let face_count = meshes.iter().try_fold(0u32, |sum, peer| {
             sum.checked_add(peer.face_count).ok_or("inter-object triangle count overflow")
         })?;
