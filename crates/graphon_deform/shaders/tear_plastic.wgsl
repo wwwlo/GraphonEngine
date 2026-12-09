@@ -48,6 +48,7 @@ struct TearParams {
 // Each event is 8 u32 words:
 // kind, index, a, b, payload0, payload1, payload2, payload3.
 @group(0) @binding(10) var<storage, read_write> damage_events: array<atomic<u32>>;
+@group(0) @binding(11) var<storage, read_write> live_edges: array<vec2<u32>>;
 
 const EVENT_FACE_DISABLED: u32 = 1u;
 const EVENT_EDGE_BROKEN: u32 = 2u;
@@ -190,6 +191,9 @@ fn cloth_damage_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     aux.y = 1u;
     edge_aux[ei] = aux;
+    // Remove the fractured segment from subsequent EE broadphase passes.
+    // CPU topology keeps its own copy until a safe DynamicVertexSplit rebuild.
+    live_edges[ei] = vec2<u32>(INVALID_INDEX, INVALID_INDEX);
 
     if (aux.x != INVALID_INDEX && aux.x < tp.num_hinges) {
         if (hinge_weight[aux.x] > 0.0) {
