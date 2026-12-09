@@ -40,3 +40,16 @@ package.json selects ES modules without dependencies. The Rust test runner
 under crates/graphon_deform/src/solver/gpu_schedule/conformance.rs adapts the
 upstream run_webgpu.mjs and TNPK format to GraphonEngine's production wgpu
 solver. Original Apache-2.0 notices remain applicable.
+
+
+## Stage 13 — Cosserat Hair / Elastic Rods
+
+| Upstream | GraphonEngine | Modification |
+|---|---|---|
+| `shaders/rod_grad.wgsl` | `crates/graphon_deform/shaders/rod_grad.wgsl` | Ported axial stretch, discrete curvature bending and cross-wind drag from pinned upstream. Extended bending with authored rest curvature; added per-segment material directors, signed torsion after parallel transport, kinematic root orientation, angular damping, diagonal-implicit torsional stabilization and bounded per-substep frame rotation. |
+| rod setup in `demo.js` | `crates/graphon_deform/src/rods/mod.rs` | Re-authored as typed Rust preprocessing/components for arbitrary variable-length chains, physical nodal mass/torsional inertia, CSR hierarchy, root targets and character capsule integration. |
+
+The upstream rod shader did not provide a torsional rotational degree of freedom;
+the director/twist state and its GPU integration are GraphonEngine extensions.
+The modified WGSL file carries an explicit pinned-revision and modification
+notice in its header.
