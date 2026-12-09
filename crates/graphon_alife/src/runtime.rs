@@ -146,6 +146,11 @@ pub struct RuntimeMetrics {
     pub evaluated_jobs: usize,
     pub oldest_due_age: u64,
     pub pending_ticks: u64,
+    pub selection_nanos: u128,
+    pub snapshot_nanos: u128,
+    /// Number of AgentRecord clones copied into the immutable snapshot on the
+    /// latest tick. Normally this is the dirty-record count after warm-up.
+    pub snapshot_records_copied: usize,
     pub evaluate_nanos: u128,
     pub commit_nanos: u128,
     /// Number of scratch buffers whose capacity grew during the latest tick.
@@ -341,22 +346,35 @@ impl SimulationRuntime {
             self.snapshot.records.capacity(), self.selected.capacity(), self.jobs.capacity(),
             self.output.capacity(), self.commands.capacity(),
         ];
-        let due_jobs = self.scheduler.due_count(tick);
-        self.scheduler.select_into(tick, self.config.settings().max_work_per_tick as usize, &mut self.selected);
-        let oldest_due_age = self.scheduler.jobs().next()
-            .map_or(0, |job| tick.get().saturating_sub(job.due.get()));
+        let selection_start = Instant::now();
+        let selection = self.scheduler.select_into_with_stats(
+            tick,
+            self.config.settings().max_work_per_tick as usize,
+            &mut self.selected,
+        );
+        let selection_nanos = selection_start.elapsed().as_nanos();
+        let due_jobs = selection.due_jobs;
+        let oldest_due_age = selection.oldest_due_age;
+
         self.jobs.clear();
         self.output.clear();
         self.commands.clear();
+
+        let mut snapshot_nanos = 0u128;
+        let mut snapshot_records_copied = 0usize;
         if !self.selected.is_empty() {
-            // No executor is permitted to mutate this snapshot. If it retained
-            // an Arc, allocate a new version instead of changing its contents.
-            if Arc::get_mut(&mut self.snapshot).is_none() {
+            let snapshot_start = Instant::now();
+            // No executor is permitted to mutate this snapshot. If an
+            // evaluator retained an Arc, allocate a fresh canonical buffer.
+            let force_full = Arc::get_mut(&mut self.snapshot).is_none();
+            if force_full {
                 self.snapshot = Arc::new(SimulationSnapshot::default());
             }
             let snapshot = Arc::get_mut(&mut self.snapshot).expect("unique snapshot");
-            snapshot.records.clear();
-            snapshot.records.extend(self.registry.records().cloned());
+            snapshot_records_copied =
+                self.registry.sync_snapshot_records(&mut snapshot.records, force_full);
+            snapshot_nanos = snapshot_start.elapsed().as_nanos();
+
             self.jobs.extend(self.selected.iter().map(|scheduled| EvaluationJob {
                 scheduled: *scheduled,
                 commit_tick: tick,
@@ -409,6 +427,9 @@ impl SimulationRuntime {
             evaluated_jobs: self.selected.len(),
             oldest_due_age,
             pending_ticks: self.clock.pending_ticks(),
+            selection_nanos,
+            snapshot_nanos,
+            snapshot_records_copied,
             evaluate_nanos,
             commit_nanos: commit_start.elapsed().as_nanos(),
             scratch_growths: capacities.iter().zip(after).filter(|(before, end)| **before < *end).count(),

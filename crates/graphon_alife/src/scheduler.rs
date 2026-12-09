@@ -1,6 +1,7 @@
 use crate::{AgentId, SimulationTick};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -10,6 +11,12 @@ pub struct ScheduledJob {
     pub priority: i32,
     /// Zero is a one-shot job; positive intervals repeat from the original due tick.
     pub interval: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SelectionStats {
+    pub due_jobs: usize,
+    pub oldest_due_age: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -49,15 +56,57 @@ impl Scheduler {
 
     /// Stable priority + ageing, then earliest due tick and persistent ID.
     /// No dependence on hash iteration, elapsed CPU time or worker completion.
+    ///
+    /// Selection keeps only the best `budget` ranks in a max-heap. A large
+    /// overdue backlog therefore costs O(due * log(budget)) instead of sorting
+    /// every due job. The final sort is bounded by the configured work budget.
     pub fn select_into(&self, tick: SimulationTick, budget: usize, output: &mut Vec<ScheduledJob>) {
+        let _ = self.select_into_with_stats(tick, budget, output);
+    }
+
+    pub(crate) fn select_into_with_stats(
+        &self,
+        tick: SimulationTick,
+        budget: usize,
+        output: &mut Vec<ScheduledJob>,
+    ) -> SelectionStats {
+        type Rank = (Reverse<i128>, SimulationTick, AgentId);
+
         output.clear();
-        output.extend(self.queue.values().take_while(|job| job.due <= tick).copied());
-        output.sort_unstable_by_key(|job| {
+        let mut selected = BinaryHeap::<Rank>::with_capacity(budget.min(self.queue.len()));
+        let mut due_jobs = 0usize;
+        let mut oldest_due_age = 0u64;
+
+        for job in self.queue.values().take_while(|job| job.due <= tick) {
             let age = tick.get() - job.due.get();
+            if due_jobs == 0 {
+                oldest_due_age = age;
+            }
+            due_jobs += 1;
+            if budget == 0 {
+                continue;
+            }
+
             let effective_priority = i128::from(job.priority) + i128::from(age);
-            (std::cmp::Reverse(effective_priority), job.due, job.agent)
-        });
-        output.truncate(budget);
+            let rank = (Reverse(effective_priority), job.due, job.agent);
+            if selected.len() < budget {
+                selected.push(rank);
+            } else if selected.peek().is_some_and(|worst| rank < *worst) {
+                selected.pop();
+                selected.push(rank);
+            }
+        }
+
+        let mut ranks = selected.into_vec();
+        ranks.sort_unstable();
+        output.reserve(ranks.len());
+        for (_, due, agent) in ranks {
+            if let Some(job) = self.queue.get(&(due, agent)) {
+                output.push(*job);
+            }
+        }
+
+        SelectionStats { due_jobs, oldest_due_age }
     }
 
     /// A delayed recurring job retains its original cadence. Each selected job

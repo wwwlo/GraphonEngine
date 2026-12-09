@@ -62,6 +62,10 @@ pub struct AgentRegistry {
     targets: Index<AgentId>,
     claims: BTreeMap<ClaimKey, AgentId>,
     dirty: BTreeSet<AgentId>,
+    /// Records that changed since the last immutable evaluation snapshot.
+    /// Kept separate from `dirty` because World/LivingWorld consumes that set
+    /// independently after commit.
+    snapshot_dirty: BTreeSet<AgentId>,
     items:BTreeMap<ItemInstanceId,AgentId>,
     loot:BTreeMap<AgentId,LootRecord>,
     loot_items:BTreeMap<ItemInstanceId,AgentId>,
@@ -78,6 +82,7 @@ impl Default for AgentRegistry {
             targets: BTreeMap::new(),
             claims: BTreeMap::new(),
             dirty: BTreeSet::new(),
+            snapshot_dirty: BTreeSet::new(),
             items:BTreeMap::new(),
             loot:BTreeMap::new(),
             loot_items:BTreeMap::new(),
@@ -91,6 +96,44 @@ impl AgentRegistry {
     }
 
     pub(crate) fn take_dirty(&mut self) -> BTreeSet<AgentId> { std::mem::take(&mut self.dirty) }
+
+    /// Synchronize a canonical, sorted immutable snapshot without cloning the
+    /// complete registry on every decision tick. Records are tombstoned rather
+    /// than erased, so incremental replacement/insertion is sufficient.
+    ///
+    /// `force_full` is used when an evaluator retained the previous Arc and
+    /// the runtime had to allocate a fresh snapshot buffer.
+    pub(crate) fn sync_snapshot_records(
+        &mut self,
+        records: &mut Vec<AgentRecord>,
+        force_full: bool,
+    ) -> usize {
+        let changed = std::mem::take(&mut self.snapshot_dirty);
+        if force_full || (records.is_empty() && !self.agents.is_empty()) {
+            records.clear();
+            records.extend(self.records().cloned());
+            return records.len();
+        }
+
+        let mut copied = 0usize;
+        for id in changed {
+            let Some(record) = self.agents.get(&id) else { continue };
+            match records.binary_search_by_key(&id, |r| r.id) {
+                Ok(index) => records[index] = record.clone(),
+                Err(index) => records.insert(index, record.clone()),
+            }
+            copied += 1;
+        }
+
+        // Defensive recovery if a future registry operation introduces a
+        // physical erase without teaching the incremental snapshot path.
+        if records.len() != self.agents.len() {
+            records.clear();
+            records.extend(self.records().cloned());
+            return records.len();
+        }
+        copied
+    }
 
     pub fn records(&self) -> impl Iterator<Item = &AgentRecord> {
         self.agents.values()
@@ -173,6 +216,7 @@ impl AgentRegistry {
         self.validate_links(&agent)?;
         self.index(&agent);
         self.dirty.insert(agent.id);
+        self.snapshot_dirty.insert(agent.id);
         self.agents.insert(agent.id, agent);
         self.next_id = self.next_id.max(next);
         Ok(())
@@ -209,6 +253,7 @@ impl AgentRegistry {
             registry.validate_links(&record)?;
             registry.index(&record);
             registry.dirty.insert(id);
+            registry.snapshot_dirty.insert(id);
         }
         // Older checkpoints stored the dead inventory on the tombstone.
         // Migrate it once to independent loot; no physical corpse is needed.
@@ -328,6 +373,7 @@ impl AgentRegistry {
         self.index(&new);
         self.agents.insert(id, new);
         self.dirty.insert(id);
+        self.snapshot_dirty.insert(id);
         Ok(())
     }
 
@@ -437,6 +483,7 @@ impl AgentRegistry {
             record.target = None;
             record.revision += 1;
             self.dirty.insert(other);
+            self.snapshot_dirty.insert(other);
         }
         self.targets.remove(&id);
         self.unindex(&old);
@@ -456,6 +503,7 @@ impl AgentRegistry {
         self.index(&terminal);
         self.agents.insert(id, terminal);
         self.dirty.insert(id);
+        self.snapshot_dirty.insert(id);
         Ok(())
     }
 }
