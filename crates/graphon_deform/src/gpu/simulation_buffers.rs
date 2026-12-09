@@ -21,7 +21,9 @@ pub fn plan(mesh:&PreparedMesh,cfg:BufferConfig)->Result<Vec<BufferSpec>,&'stati
     let n=mesh.positions.len() as u64;
     let c=mesh.coarse.inv_size.len() as u64;
     let s=mesh.super_graph.inv_size.len() as u64;
-    if n==0||c==0||s==0||[n,c,s].iter().any(|&v|v>u32::MAX as u64){return Err("invalid mesh counts");}
+    let ribbon_nodes=mesh.rod_ribbon_nodes.len() as u64;
+    let ribbon_vertices=ribbon_nodes.checked_mul(2).ok_or("size overflow")?;
+    if n==0||c==0||s==0||[n,c,s,ribbon_nodes].iter().any(|&v|v>u32::MAX as u64){return Err("invalid mesh counts");}
     let mut out=Vec::new();
     let mut add=|name,bytes,usage|out.push(BufferSpec{name,bytes,usage});
     for name in ["pos_curr","pos_prev"]{add(name,n*16,VERTEX);}
@@ -36,7 +38,7 @@ pub fn plan(mesh:&PreparedMesh,cfg:BufferConfig)->Result<Vec<BufferSpec>,&'stati
     add("vt_pairs",u64::from(cfg.max_vt_pairs)*8,STORAGE);
     add("ee_pairs",u64::from(cfg.max_ee_pairs)*8,STORAGE);
     add("pair_counts",16,STORAGE);add("indirect",32,INDIRECT);
-    for (name,bytes) in [("sim",256),("dat",128),("tp",16),("rod_params",32),("u_nedo",16),("sp",16),("ip",16),("cap_set",1552)] {add(name,bytes,UNIFORM);}
+    for (name,bytes) in [("sim",256),("dat",128),("tp",16),("rod_params",32),("ribbon_params",32),("u_nedo",16),("sp",16),("ip",16),("cap_set",1552)] {add(name,bytes,UNIFORM);}
     for (name,count,stride) in [
         ("rest_pos",mesh.rest_pos.len(),16),("faces",mesh.faces.len(),16),
         ("face_dm_area",mesh.face_dm_inv.len(),16),("face_area",mesh.face_area.len(),4),
@@ -49,12 +51,15 @@ pub fn plan(mesh:&PreparedMesh,cfg:BufferConfig)->Result<Vec<BufferSpec>,&'stati
         ("rod_twist_meta",mesh.rod_twist_meta.len(),16),("rod_rest_director",mesh.rod_rest_director.len(),16),
         ("rod_director",mesh.rod_director.len(),16),("rod_root_director",mesh.rod_root_director.len(),16),
         ("rod_torque_u32",mesh.rod_segs.len(),4),
+        ("rod_ribbon_nodes",mesh.rod_ribbon_nodes.len(),16),("rod_ribbon_u",mesh.rod_ribbon_u.len(),4),
         ("csr_row_ptr",mesh.fine.row_ptr.len(),4),("csr_neighbors",mesh.fine.neighbors.len(),4),
         ("cluster_id",mesh.coarse.id.len(),4),("cluster_inv_size",mesh.coarse.inv_size.len(),4),
         ("coarse_row_ptr",mesh.coarse.adjacency.row_ptr.len(),4),("coarse_neighbors",mesh.coarse.adjacency.neighbors.len(),4),
         ("super_id",mesh.super_graph.id.len(),4),("super_inv_size",mesh.super_graph.inv_size.len(),4),
         ("super_row_ptr",mesh.super_graph.adjacency.row_ptr.len(),4),("super_neighbors",mesh.super_graph.adjacency.neighbors.len(),4)
     ] {add(name,(count as u64).checked_mul(stride).ok_or("size overflow")?.max(stride),STORAGE);}
+    add("ribbon_pos",ribbon_vertices.checked_mul(16).ok_or("size overflow")?.max(16),VERTEX);
+    add("ribbon_norm",ribbon_vertices.checked_mul(16).ok_or("size overflow")?.max(16),VERTEX);
     Ok(out)
 }
 
@@ -64,6 +69,7 @@ pub struct SimulationBuffers {
     counts:(u32,u32,u32),
     topology:TopologyCounts,
     rod_counts:(u32,u32),
+    rod_ribbon_nodes:u32,
     rod_angular_damping:f32,
     fp16:bool,
 }
@@ -71,7 +77,7 @@ impl SimulationBuffers {
     pub fn create(pool:&mut BufferPool<'_>,mesh:&PreparedMesh,cfg:BufferConfig,fp16:bool)->Result<Self,&'static str>{
         let limits=pool.limits();
         let max_dispatch=u64::from(limits.max_compute_workgroups_per_dimension);
-        if [mesh.positions.len() as u64,mesh.faces.len() as u64,mesh.edges.len() as u64,mesh.hinges.len() as u64,mesh.tets.len() as u64,mesh.rod_segs.len() as u64,mesh.rod_bends.len() as u64,u64::from(cfg.max_vt_pairs),u64::from(cfg.max_ee_pairs),u64::from(cfg.hash_size)].iter().any(|n|n.div_ceil(64)>max_dispatch)
+        if [mesh.positions.len() as u64,mesh.faces.len() as u64,mesh.edges.len() as u64,mesh.hinges.len() as u64,mesh.tets.len() as u64,mesh.rod_segs.len() as u64,mesh.rod_bends.len() as u64,mesh.rod_ribbon_nodes.len() as u64,u64::from(cfg.max_vt_pairs),u64::from(cfg.max_ee_pairs),u64::from(cfg.hash_size)].iter().any(|n|n.div_ceil(64)>max_dispatch)
             || mesh.coarse.inv_size.len() as u64>max_dispatch || mesh.super_graph.inv_size.len() as u64>max_dispatch {return Err("dispatch limit");}
         if mesh.pinned.len()!=mesh.positions.len() || mesh.rest_pos.len()!=mesh.positions.len(){return Err("invalid mesh vertex arrays");}
         let specs=plan(mesh,cfg)?;
@@ -92,10 +98,11 @@ impl SimulationBuffers {
             rod_bends: mesh.rod_bends.len() as u32,
         };
         let rod_counts=(mesh.rod_segs.len() as u32,mesh.rod_bends.len() as u32);
+        let rod_ribbon_nodes=mesh.rod_ribbon_nodes.len() as u32;
         let result=Self{
             buffers,config:cfg,topology,
             counts:(mesh.positions.len() as u32,mesh.coarse.inv_size.len() as u32,mesh.super_graph.inv_size.len() as u32),
-            rod_counts,rod_angular_damping:mesh.rod_angular_damping,fp16
+            rod_counts,rod_ribbon_nodes,rod_angular_damping:mesh.rod_angular_damping,fp16
         };
         // Reset reused storage before any dispatch, without a new GPU buffer.
         // Chunked queue writes keep temporary host memory bounded.
@@ -122,6 +129,7 @@ impl SimulationBuffers {
             "rod_bend_rest"=>&mesh.rod_bend_rest,"rod_twist_links"=>&mesh.rod_twist_links,
             "rod_twist_meta"=>&mesh.rod_twist_meta,"rod_rest_director"=>&mesh.rod_rest_director,
             "rod_director"=>&mesh.rod_director,"rod_root_director"=>&mesh.rod_root_director,
+            "rod_ribbon_nodes"=>&mesh.rod_ribbon_nodes,"rod_ribbon_u"=>&mesh.rod_ribbon_u,
             "csr_row_ptr"=>&mesh.fine.row_ptr,"csr_neighbors"=>&mesh.fine.neighbors,
             "cluster_id"=>&mesh.coarse.id,"cluster_inv_size"=>&mesh.coarse.inv_size,
             "coarse_row_ptr"=>&mesh.coarse.adjacency.row_ptr,"coarse_neighbors"=>&mesh.coarse.adjacency.neighbors,
@@ -139,6 +147,11 @@ impl SimulationBuffers {
             dt:0.0,
             angular_damping:mesh.rod_angular_damping,
             wind_drag:[0.0;4],
+        }));
+        write("ribbon_params",bytemuck::bytes_of(&RibbonParams{
+            num_nodes:mesh.rod_ribbon_nodes.len() as u32,
+            _p0:0,_p1:0,_p2:0,
+            cam_pos_width:[0.0;4],
         }));
         write("u_nedo",bytemuck::bytes_of(&NedoUniforms::new(mesh.positions.len() as u32,mesh.coarse.inv_size.len() as u32)));
         write("sp",bytemuck::bytes_of(&SuperParams{num_clusters:mesh.coarse.inv_size.len() as u32,num_supers:mesh.super_graph.inv_size.len() as u32,is_f16:u32::from(fp16),..Default::default()}));
@@ -187,6 +200,28 @@ impl SimulationBuffers {
         (self.rod_counts.0>0).then(||self.get("rod_director"))
     }
     pub fn rod_counts(&self)->(u32,u32){self.rod_counts}
+    pub fn rod_ribbon_nodes(&self)->u32{self.rod_ribbon_nodes}
+    pub fn update_ribbon_params(
+        &self,
+        queue:&wgpu::Queue,
+        camera:[f32;3],
+        half_width:f32,
+    )->Result<(),&'static str>{
+        if camera.iter().any(|value|!value.is_finite())
+            || !half_width.is_finite() || half_width<=0.0 {
+            return Err("invalid rod ribbon parameters");
+        }
+        let params=RibbonParams{
+            num_nodes:self.rod_ribbon_nodes,
+            _p0:0,_p1:0,_p2:0,
+            cam_pos_width:[camera[0],camera[1],camera[2],half_width],
+        };
+        queue.write_buffer(self.get("ribbon_params"),0,bytemuck::bytes_of(&params));
+        Ok(())
+    }
+    pub fn rod_ribbon_buffers(&self)->(&wgpu::Buffer,&wgpu::Buffer){
+        (self.get("ribbon_pos"),self.get("ribbon_norm"))
+    }
 
     /// Drop all bind groups first and submit all recorded work before retiring.
     pub fn retire(self,pool:&mut BufferPool<'_>){pool.retire(self.buffers.into_values());}
