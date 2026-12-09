@@ -18,7 +18,7 @@ use super::{
     rigid_gpu::{
         CouplingMode, ReactionReadback, ReactionTarget, RigidBody, RigidGpu, RigidParams,
     },
-    ReactionConsumer, ReactionLimits,
+    ReactionConsumer, ReactionLimits, RigidHistory,
 };
 
 fn vec4(v: Vec3, w: f32) -> [f32; 4] { [v.x, v.y, v.z, w] }
@@ -78,6 +78,8 @@ pub struct HybridCoupling {
     consumer: ReactionConsumer,
     entity_ids: Vec<u64>,
     targets: Vec<ReactionTarget>,
+    bodies: Vec<RigidBody>,
+    history: RigidHistory,
     limits: ReactionLimits,
     substeps: u32,
 }
@@ -95,11 +97,16 @@ impl HybridCoupling {
     ) -> Result<Self, String> {
         if substeps == 0 { return Err("zero coupling substeps".into()); }
         let (bodies, targets) = capture_jolt_bodies(world, &ids, generations)?;
+        let mut history = RigidHistory::default();
+        let initial = ids.iter().map(|&id| {
+            world.collider_snapshot(id).ok_or_else(|| format!("missing collider {id}"))
+        }).collect::<Result<Vec<_>, _>>()?;
+        history.capture_snapshots(0.0, initial)?;
         let gpu = RigidGpu::new(device, buffers, params, &bodies, CouplingMode::Hybrid).await?;
         let readback = ReactionReadback::new(device, &gpu, staging_slots)?;
         Ok(Self {
             gpu, readback, consumer: ReactionConsumer::default(), entity_ids: ids,
-            targets, limits, substeps,
+            targets, bodies, history, limits, substeps,
         })
     }
 
@@ -123,18 +130,29 @@ impl HybridCoupling {
         Ok(applied)
     }
 
-    /// Upload the current Jolt rigid state for the next GPU fixed tick.
-    /// CPU physics must not be stepped again until this tick is submitted.
+    /// Capture authoritative post-CPU-step poses at the fixed tick boundary.
+    /// Actual GPU uploads occur before each deformable substep, interpolated
+    /// between the previous and current rigid captures.
     pub fn sync_jolt(
         &mut self,
         world: &PhysicsWorld,
-        queue: &wgpu::Queue,
+        tick: FixedTick,
         generations: &BTreeMap<u64, u64>,
     ) -> Result<(), String> {
         let (bodies, targets) = capture_jolt_bodies(world, &self.entity_ids, generations)?;
-        self.gpu.upload_hybrid(queue, &bodies)?;
+        let snapshots = self.entity_ids.iter().map(|&id| {
+            world.collider_snapshot(id).ok_or_else(|| format!("missing collider {id}"))
+        }).collect::<Result<Vec<_>, _>>()?;
+        self.history.capture_snapshots((tick.index + 1) as f64 * tick.dt, snapshots)?;
+        self.bodies = bodies;
         self.targets = targets;
         Ok(())
+    }
+    /// Reset interpolation after teleport, otherwise interpolation would
+    /// sweep an object across the world in one fixed step.
+    pub fn invalidate_previous_pose(&mut self, entity: u64) {
+        self.history.invalidate_previous(entity);
+        self.consumer.invalidate(entity);
     }
 
     pub fn pending_readbacks(&self) -> usize { self.readback.pending() }
@@ -151,6 +169,26 @@ impl SolverHooks for HybridCoupling {
     fn publish(&mut self, _geometry: PublishedGeometry<'_>, _report: FrameReport) {}
     fn requires_substep_submission(&self) -> bool { true }
     fn available_substep_readbacks(&self) -> usize { self.readback.free_slots() }
+    fn before_substep_submission(
+        &mut self, queue: &wgpu::Queue, tick: FixedTick, substep: u32,
+    ) -> Result<(), String> {
+        if substep >= self.substeps { return Err("invalid rigid coupling substep".into()); }
+        let time = tick.start_time()
+            + tick.dt * f64::from(substep + 1) / f64::from(self.substeps);
+        let sample: BTreeMap<_, _> = self.history.sample(time)?.into_iter()
+            .map(|s| (s.entity_id, s)).collect();
+        for (index, &id) in self.entity_ids.iter().enumerate() {
+            let s = sample.get(&id).ok_or_else(|| format!("missing interpolated collider {id}"))?;
+            let body = &mut self.bodies[index];
+            body.pos_invm[..3].copy_from_slice(&s.position.to_array());
+            body.vel_rad[..3].copy_from_slice(&s.linear_velocity.to_array());
+            body.omega_invi[..3].copy_from_slice(&s.angular_velocity.to_array());
+            let q = s.rotation.normalize();
+            body.quat = [q.x, q.y, q.z, q.w];
+            self.targets[index].center = s.position;
+        }
+        self.gpu.upload_hybrid(queue, &self.bodies)
+    }
     fn after_substep_submission(
         &mut self, device: &wgpu::Device, queue: &wgpu::Queue,
         tick: FixedTick, substep: u32,
