@@ -90,6 +90,7 @@ impl RigidHistory {
 }
 
 pub mod rigid_gpu;
+pub mod jolt_bridge;
 
 /// CPU reaction packet carries the source tick and stable caller-managed body generation.
 #[derive(Clone, Copy, Debug)]
