@@ -79,6 +79,10 @@ pub struct PreparedMesh {
     #[serde(default)]
     pub rod_root_director: Vec<[f32; 4]>,
     #[serde(default)]
+    pub rod_ribbon_nodes: Vec<[u32; 4]>,
+    #[serde(default)]
+    pub rod_ribbon_u: Vec<f32>,
+    #[serde(default)]
     pub rod_angular_damping: f32,
     pub fine: Csr,
     pub coarse: ClusterGraph,
@@ -142,6 +146,7 @@ fn finish(out:&mut PreparedMesh,adj:Vec<BTreeSet<u32>>,size:usize)->Result<(), &
         .chain(out.rod_rest_director.iter().flatten())
         .chain(out.rod_director.iter().flatten())
         .chain(out.rod_root_director.iter().flatten())
+        .chain(out.rod_ribbon_u.iter())
         .chain(std::iter::once(&out.rod_angular_damping))
         .any(|x| !x.is_finite()) { return Err("physical data overflow"); }
     Ok(())
