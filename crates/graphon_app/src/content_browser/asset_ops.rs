@@ -246,6 +246,13 @@ fn viewport_asset_drop_preview(
                 (false, "Выделите объект, группу или камеру".to_string())
             }
         }
+        AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider => {
+            if session.selected.is_some() || session.selected_group.is_some() {
+                (true, format!("Назначить «{}» компоненту деформации", drag.label))
+            } else {
+                (false, "Сначала выделите объект или группу".to_string())
+            }
+        }
         AssetKind::DecalMaterial => {
             if texture_drag_decal_target(world, session).is_some() {
                 (true, format!("Назначить «{}» декали", drag.label))
@@ -367,6 +374,8 @@ pub(crate) fn slot_accepts(kind: AssetKind, slot: crate::world::EntitySlot) -> b
         ),
         AssetKind::Texture => matches!(slot, EntitySlot::Decal(_) | EntitySlot::FogVolume(_)),
         AssetKind::DecalMaterial => matches!(slot, EntitySlot::Decal(_)),
+        AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider =>
+            matches!(slot, EntitySlot::Object(_) | EntitySlot::Group(_)),
         _ => false,
     }
 }
@@ -393,6 +402,53 @@ pub(crate) fn assign_drag_to_slot(
     }
     let target = world.entity_name(slot);
     match drag.kind {
+        AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider => {
+            let entity = match slot {
+                EntitySlot::Object(index) => world.instances[index].id,
+                EntitySlot::Group(index) => world.groups[index].id,
+                _ => return Err("недопустимый носитель деформируемого компонента".into()),
+            };
+            let reference = crate::scene::GesRef {
+                uid: world.assets.uid_of(&drag.key).unwrap_or(0),
+                path: drag.key.clone(),
+            };
+            let mut bundle = world.deformable_scene.get(&entity).cloned().unwrap_or_default();
+            let disk = std::path::Path::new(ROOT).join(&drag.key);
+            match drag.kind {
+                AssetKind::DeformableAsset => {
+                    let source = graphon_deform::asset_formats::DeformableAssetFile::load(&disk)?;
+                    bundle.asset = Some(reference);
+                    bundle.cloth = None;
+                    bundle.soft_body = None;
+                    bundle.rod = None;
+                    bundle.hair = None;
+                    match source.kind() {
+                        "cloth" => bundle.cloth = Some(Default::default()),
+                        "soft_body" => bundle.soft_body = Some(Default::default()),
+                        _ => bundle.rod = Some(Default::default()),
+                    }
+                }
+                AssetKind::DeformableMaterial => {
+                    graphon_deform::asset_formats::DeformableMaterialFile::load(&disk)?;
+                    bundle.material_asset = Some(reference);
+                    bundle.physical_material = None;
+                }
+                AssetKind::SdfCollider => {
+                    graphon_deform::asset_formats::BakedSdfFile::load(&disk)?;
+                    if !bundle.colliders.iter().any(|c| c.sdf.uid != 0
+                        && c.sdf.uid == reference.uid || c.sdf.path == reference.path) {
+                        bundle.colliders.push(crate::deformable_assets::DeformableCollider {
+                            sdf: reference, enabled: true, friction: 0.5,
+                        });
+                    }
+                }
+                _ => unreachable!(),
+            }
+            bundle.validate()?;
+            world.deformable_scene.insert(entity, bundle);
+            world.touch();
+            Ok(format!("{} → {target}", kind_name(drag.kind)))
+        }
         AssetKind::ShaderGraph => {
             if let EntitySlot::FogVolume(index) = slot {
                 let uid = world
@@ -571,6 +627,12 @@ fn assign_drag_to_viewport(
 ) -> Result<String, String> {
     use crate::world::EntitySlot;
     let (slot, surface) = match drag.kind {
+        AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider => (
+            session.selected.map(EntitySlot::Object)
+                .or_else(|| session.selected_group.map(EntitySlot::Group))
+                .ok_or_else(|| "Выделите объект или группу".to_string())?,
+            None,
+        ),
         AssetKind::Material => (
             session
                 .selected
@@ -883,9 +945,10 @@ pub(crate) fn drop_payload(
             ),
         ),
         // Последовательность (.geseq): назначается сцене кнопкой в её окне.
-        AssetKind::DeformableMaterial | AssetKind::SdfCollider => unsupported_drop(
-            session, "Для физического материала или SDF выберите поле в компоненте деформации",
-        ),
+        AssetKind::DeformableAsset | AssetKind::DeformableMaterial | AssetKind::SdfCollider => {
+            let result = assign_drag_to_viewport(world, session, &drag);
+            report_assignment(session, result);
+        },
         AssetKind::Sequence => unsupported_drop(
             session,
             format!(
@@ -1122,7 +1185,7 @@ pub fn import_dialog(world: &mut World, session: &mut EditorSession) {
             &[
                 "gltf", "glb", "blend", "gem", "xml", "gesk", "gskel", "gean", "png", "jpg",
                 "jpeg", "tga", "exr", "hdr", "ges", "gesp", "genav", "wav", "ogg", "mp3", "flac",
-                "gsg", "geb", "wgsl",
+                "gsg", "geb", "wgsl", "gdf", "gdfm", "gsdf",
             ],
         )
         .set_title("Импорт ассетов")
