@@ -39,10 +39,13 @@ fn tagged(object: &super::super::WorldObject, tag: &str) -> bool {
 }
 
 fn mounts(world: &World, chassis: u64) -> impl Iterator<Item = u64> + '_ {
-    world.instances.iter().filter(move |object| {
-        object.parent == Some(chassis) && object.physics.is_none()
-            && tagged(object, MOUNT_TAG)
-    }).map(|object| object.id)
+    world
+        .instances
+        .iter()
+        .filter(move |object| {
+            object.parent == Some(chassis) && object.physics.is_none() && tagged(object, MOUNT_TAG)
+        })
+        .map(|object| object.id)
 }
 
 pub(super) fn has_mount(world: &World, chassis: u64) -> bool {
@@ -51,8 +54,10 @@ pub(super) fn has_mount(world: &World, chassis: u64) -> bool {
 
 fn mount_position(world: &World, chassis: u64, mount: u64) -> Option<Vec3> {
     let object = world.instances.iter().find(|object| {
-        object.id == mount && object.parent == Some(chassis)
-            && object.physics.is_none() && tagged(object, MOUNT_TAG)
+        object.id == mount
+            && object.parent == Some(chassis)
+            && object.physics.is_none()
+            && tagged(object, MOUNT_TAG)
     })?;
     let pose = world.play_physics.as_ref()?.body_transform(chassis)?;
     let position = (pose * object.local).transform_point3(Vec3::ZERO);
@@ -60,13 +65,17 @@ fn mount_position(world: &World, chassis: u64, mount: u64) -> Option<Vec3> {
 }
 
 fn anchor_position(world: &World, chassis: u64, anchor: u64) -> Option<Vec3> {
-    let object = world.instances.iter().find(|object| {
-        object.id == anchor && anchor != chassis && tagged(object, ANCHOR_TAG)
-    })?;
+    let object = world
+        .instances
+        .iter()
+        .find(|object| object.id == anchor && anchor != chassis && tagged(object, ANCHOR_TAG))?;
     if object.physics?.sensor {
         return None;
     }
-    let position = world.play_physics.as_ref()?.body_transform(anchor)?
+    let position = world
+        .play_physics
+        .as_ref()?
+        .body_transform(anchor)?
         .transform_point3(Vec3::ZERO);
     position.is_finite().then_some(position)
 }
@@ -78,8 +87,11 @@ fn next_id(ids: &[u64], current: Option<u64>) -> Option<u64> {
 
 /// A cable can pull but never push. Damping uses relative endpoint velocity.
 fn cable_force(extension: f32, separating_speed: f32, mass: f32) -> f32 {
-    if !extension.is_finite() || !separating_speed.is_finite()
-        || !mass.is_finite() || mass <= 0.0 || extension <= 0.0
+    if !extension.is_finite()
+        || !separating_speed.is_finite()
+        || !mass.is_finite()
+        || mass <= 0.0
+        || extension <= 0.0
     {
         return 0.0;
     }
@@ -106,7 +118,11 @@ impl WinchState {
     }
 
     pub(super) fn load(&self) -> f32 {
-        if self.limit > 0.0 { (self.tension / self.limit).clamp(0.0, 1.0) } else { 0.0 }
+        if self.limit > 0.0 {
+            (self.tension / self.limit).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
     }
 
     fn release(&mut self, message: &'static str) {
@@ -119,7 +135,10 @@ impl WinchState {
 
     pub(super) fn command(&mut self, world: &World, chassis: u64, action: &str) {
         if self.chassis != Some(chassis) {
-            *self = Self { chassis: Some(chassis), ..Self::default() };
+            *self = Self {
+                chassis: Some(chassis),
+                ..Self::default()
+            };
         }
         if !has_mount(world, chassis) {
             self.release("Лебёдка не установлена");
@@ -150,14 +169,18 @@ impl WinchState {
             self.message = "Нет физической точки крепления";
             return;
         };
-        let mut candidates: Vec<_> = world.instances.iter().filter_map(|object| {
-            if !tagged(object, ANCHOR_TAG) {
-                return None;
-            }
-            let point = anchor_position(world, chassis, object.id)?;
-            let distance = point.distance(position);
-            (distance >= MIN_LENGTH && distance <= MAX_LENGTH).then_some((object.id, distance))
-        }).collect();
+        let mut candidates: Vec<_> = world
+            .instances
+            .iter()
+            .filter_map(|object| {
+                if !tagged(object, ANCHOR_TAG) {
+                    return None;
+                }
+                let point = anchor_position(world, chassis, object.id)?;
+                let distance = point.distance(position);
+                (distance >= MIN_LENGTH && distance <= MAX_LENGTH).then_some((object.id, distance))
+            })
+            .collect();
         candidates.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         let ids: Vec<_> = candidates.iter().map(|candidate| candidate.0).collect();
         if action == "winch_anchor" {
@@ -169,9 +192,16 @@ impl WinchState {
             self.message = "Якорь вне зоны. Выберите новый";
             return;
         }
-        self.message = if self.anchor.is_some() { "Якорь выбран" } else { "Нет якорей в радиусе 20 м" };
+        self.message = if self.anchor.is_some() {
+            "Якорь выбран"
+        } else {
+            "Нет якорей в радиусе 20 м"
+        };
         if action == "winch_attach" {
-            if let Some((_, distance)) = candidates.iter().find(|candidate| Some(candidate.0) == self.anchor) {
+            if let Some((_, distance)) = candidates
+                .iter()
+                .find(|candidate| Some(candidate.0) == self.anchor)
+            {
                 self.length = Some(*distance);
                 self.reel = Reel::Hold;
                 self.message = "";
@@ -186,7 +216,9 @@ impl WinchState {
         let attached = self.chassis == Some(chassis) && self.attached();
         match action {
             "winch_mount" | "winch_anchor" | "winch_attach" if attached => "Сначала отцепите трос",
-            "winch_in" | "winch_out" | "winch_hold" | "winch_release" if !attached => "Сначала подключите трос",
+            "winch_in" | "winch_out" | "winch_hold" | "winch_release" if !attached => {
+                "Сначала подключите трос"
+            }
             "winch_mount" => "Выбрать следующую точку на кузове",
             "winch_anchor" => "Выбрать следующий якорь в радиусе 20 м",
             "winch_attach" => "Закрепить трос на выбранном якоре",
@@ -223,15 +255,23 @@ impl WinchState {
         if self.chassis != Some(chassis) {
             return "Точка / якорь: —".into();
         }
-        let name = |id| world.instances.iter().find(|object| Some(object.id) == id)
-            .map_or("—", |object| object.name.as_str());
+        let name = |id| {
+            world
+                .instances
+                .iter()
+                .find(|object| Some(object.id) == id)
+                .map_or("—", |object| object.name.as_str())
+        };
         format!("{} → {}", name(self.mount), name(self.anchor))
     }
 
     /// Called once per fixed step, after vehicle Behavior and before solver.
     pub(super) fn step(&mut self, world: &mut World, dt: f32) {
         let (Some(chassis), Some(mount), Some(anchor), Some(length)) =
-            (self.chassis, self.mount, self.anchor, self.length) else { return; };
+            (self.chassis, self.mount, self.anchor, self.length)
+        else {
+            return;
+        };
         if !dt.is_finite() || dt <= 0.0 {
             return;
         }
@@ -247,14 +287,18 @@ impl WinchState {
             self.release("Нет физического мира");
             return;
         };
-        let Some(mass) = physics.body_mass(chassis).filter(|m| m.is_finite() && *m > 0.0) else {
+        let Some(mass) = physics
+            .body_mass(chassis)
+            .filter(|m| m.is_finite() && *m > 0.0)
+        else {
             self.release("Нет динамического кузова");
             return;
         };
         let delta = b - a;
         let distance = delta.length();
         let length = reel_length(length, self.reel, dt);
-        if !distance.is_finite() || distance > MAX_LENGTH + BREAK_EXTENSION
+        if !distance.is_finite()
+            || distance > MAX_LENGTH + BREAK_EXTENSION
             || distance - length > BREAK_EXTENSION
         {
             self.release("Трос сорван: перегрузка");
@@ -267,8 +311,10 @@ impl WinchState {
             return;
         }
         let axis = delta / distance;
-        let (Some(va), Some(vb)) = (physics.body_velocity_at_point(chassis, a),
-            physics.body_velocity_at_point(anchor, b)) else {
+        let (Some(va), Some(vb)) = (
+            physics.body_velocity_at_point(chassis, a),
+            physics.body_velocity_at_point(anchor, b),
+        ) else {
             self.release("Физическое тело потеряно");
             return;
         };
@@ -319,7 +365,8 @@ mod tests {
         use crate::asset_ids::AssetRegistry;
         use crate::scene::SceneData;
 
-        let scene = SceneData::from_ges_str(r#"
+        let scene = SceneData::from_ges_str(
+            r#"
 scene:
   version: 1
   name: Winch physics test
@@ -352,7 +399,10 @@ nodes:
   mesh:
     source: {path: "procedural:cube"}
   physics: {body: dynamic, collider: box, mass: 10}
-"#, &AssetRegistry::empty()).unwrap();
+"#,
+            &AssetRegistry::empty(),
+        )
+        .unwrap();
         let mut world = World::from_scene(&scene);
         world.start_play();
         let mut state = WinchState::default();
@@ -382,7 +432,12 @@ nodes:
     fn winch_selection_wraps_and_release_clears_force() {
         assert_eq!(next_id(&[], None), None);
         assert_eq!(next_id(&[8, 2], Some(2)), Some(8));
-        let mut state = WinchState { length: Some(5.0), reel: Reel::In, tension: 10.0, ..Default::default() };
+        let mut state = WinchState {
+            length: Some(5.0),
+            reel: Reel::In,
+            tension: 10.0,
+            ..Default::default()
+        };
         state.release("released");
         assert!(!state.attached());
         assert_eq!(state.tension, 0.0);

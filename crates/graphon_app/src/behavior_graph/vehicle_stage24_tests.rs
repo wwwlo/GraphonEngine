@@ -83,7 +83,9 @@ fn stage23_vehicle_proving_ground_contains_all_drive_zones() {
     assert_eq!(
         car.children
             .iter()
-            .filter(|n| n.mesh.is_some() && n.tags.iter().any(|tag| tag.starts_with("vehicle.wheel.")))
+            .filter(
+                |n| n.mesh.is_some() && n.tags.iter().any(|tag| tag.starts_with("vehicle.wheel."))
+            )
             .count(),
         4,
         "four tagged wheel meshes; equipment meshes are not wheels"
@@ -131,7 +133,11 @@ fn proving_ground_has_four_distinct_drivable_vehicles() {
         .iter()
         .filter(|node| node.tags.iter().any(|tag| tag == "vehicle"))
         .collect();
-    assert_eq!(vehicles.len(), 4, "test track should contain four usable cars");
+    assert_eq!(
+        vehicles.len(),
+        4,
+        "test track should contain four usable cars"
+    );
 
     for (id, asset, mass, drive) in [
         (40, "vehicle_test.gevc", 25.0_f32, 2.0_f32),
@@ -188,7 +194,10 @@ fn proving_ground_has_four_distinct_drivable_vehicles() {
         ));
         let mounts = std::array::from_fn(|index| {
             let suffix = ["lf", "rf", "lr", "rr"][index];
-            match config.parameters.get(&format!("wheel_{suffix}.local_position")) {
+            match config
+                .parameters
+                .get(&format!("wheel_{suffix}.local_position"))
+            {
                 Some(BgParamValue::Vec3(pos)) => *pos,
                 _ => panic!("missing wheel_{suffix}.local_position for car {id}"),
             }

@@ -2457,18 +2457,33 @@ impl crate::behavior_graph::BgHost for World {
         }
     }
 
-    fn vehicle_resource_limits(&mut self, chassis: u64, controller: &mut graphon_behavior::vehicle::VehicleController) {
+    fn vehicle_resource_limits(
+        &mut self,
+        chassis: u64,
+        controller: &mut graphon_behavior::vehicle::VehicleController,
+    ) {
         self.apply_vehicle_resource_limits(chassis, controller);
     }
 
-    fn vehicle_resource_tick(&mut self, chassis: u64, step: &graphon_behavior::vehicle::VehicleStepResult, dt: f32, engine_on: bool) {
+    fn vehicle_resource_tick(
+        &mut self,
+        chassis: u64,
+        step: &graphon_behavior::vehicle::VehicleStepResult,
+        dt: f32,
+        engine_on: bool,
+    ) {
         if let Some(resources) = self.vehicle_resources.get_mut(&chassis) {
             resources.tick(step.engine_rpm, step.engine_torque, dt, engine_on);
         }
     }
 
-    fn vehicle_wheel_grip_scales(&self, chassis: u64) -> [f32; graphon_behavior::vehicle::WHEEL_COUNT] {
-        self.vehicle_resources.get(&chassis).map_or([1.0; 4], |resources| resources.grip_scales())
+    fn vehicle_wheel_grip_scales(
+        &self,
+        chassis: u64,
+    ) -> [f32; graphon_behavior::vehicle::WHEEL_COUNT] {
+        self.vehicle_resources
+            .get(&chassis)
+            .map_or([1.0; 4], |resources| resources.grip_scales())
     }
 
     fn vehicle_auxiliary_handbrake(&self, chassis: u64) -> bool {
@@ -2485,7 +2500,10 @@ impl crate::behavior_graph::BgHost for World {
         &mut self,
         chassis: u64,
     ) -> Vec<graphon_behavior::vehicle::DrivetrainCommand> {
-        let commands = self.vehicle_drivetrain_commands.remove(&chassis).unwrap_or_default();
+        let commands = self
+            .vehicle_drivetrain_commands
+            .remove(&chassis)
+            .unwrap_or_default();
         if self.playing && self.has_tag(chassis, "vehicle.occupied", false) {
             commands
         } else {

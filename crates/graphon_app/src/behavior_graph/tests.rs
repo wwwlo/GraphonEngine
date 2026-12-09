@@ -2910,7 +2910,9 @@ fn vehicle_character_test_scene_loads_and_compiles() {
     assert_eq!(
         car.children
             .iter()
-            .filter(|n| n.mesh.is_some() && n.tags.iter().any(|tag| tag.starts_with("vehicle.wheel.")))
+            .filter(
+                |n| n.mesh.is_some() && n.tags.iter().any(|tag| tag.starts_with("vehicle.wheel."))
+            )
             .count(),
         4,
         "four tagged wheel meshes; equipment meshes are not wheels"

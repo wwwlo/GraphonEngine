@@ -26,8 +26,11 @@ pub(super) struct ComponentDamage {
 
 impl ComponentDamage {
     fn is_damaged(self) -> bool {
-        self.engine > 0.0 || self.transmission > 0.0 || self.suspension > 0.0
-            || self.tank > 0.0 || self.tires.iter().any(|&damage| damage > 0.0)
+        self.engine > 0.0
+            || self.transmission > 0.0
+            || self.suspension > 0.0
+            || self.tank > 0.0
+            || self.tires.iter().any(|&damage| damage > 0.0)
     }
 
     fn impact(&mut self, delta_v: f32, local: Vec3) {
@@ -54,16 +57,23 @@ impl ComponentDamage {
     pub(super) fn label(self) -> String {
         format!(
             "ДВС {}%  КПП {}%  Подвеска {}%\nШины ЛП/ПП/ЛЗ/ПЗ {}/{}/{}/{}%  Бак {}%",
-            Self::percent(self.engine), Self::percent(self.transmission),
-            Self::percent(self.suspension), Self::percent(self.tires[0]),
-            Self::percent(self.tires[1]), Self::percent(self.tires[2]),
-            Self::percent(self.tires[3]), Self::percent(self.tank)
+            Self::percent(self.engine),
+            Self::percent(self.transmission),
+            Self::percent(self.suspension),
+            Self::percent(self.tires[0]),
+            Self::percent(self.tires[1]),
+            Self::percent(self.tires[2]),
+            Self::percent(self.tires[3]),
+            Self::percent(self.tank)
         )
     }
 
     pub(super) fn maximum(self) -> f32 {
         self.tires.into_iter().fold(
-            self.engine.max(self.transmission).max(self.suspension).max(self.tank),
+            self.engine
+                .max(self.transmission)
+                .max(self.suspension)
+                .max(self.tank),
             f32::max,
         )
     }
@@ -112,7 +122,11 @@ impl VehicleResources {
     }
 
     fn apply(&self, controller: &mut VehicleController) {
-        let engine = if self.fuel_l > 0.0 { 1.0 - self.damage.engine } else { 0.0 };
+        let engine = if self.fuel_l > 0.0 {
+            1.0 - self.damage.engine
+        } else {
+            0.0
+        };
         controller.drivetrain.peak_torque_nm *= engine;
         // A broken gearbox cannot transmit positive engine torque.
         controller.drivetrain.efficiency *= 1.0 - self.damage.transmission;
@@ -130,10 +144,17 @@ impl VehicleResources {
     }
 
     pub(super) fn fuel_label(&self) -> String {
-        let warning = if self.fuel_l <= 0.0 { " | ПУСТО" }
-            else if self.fuel_fraction() <= 0.15 { " | МАЛО" } else { "" };
-        format!("{:.1}/{:.1} л • {:.1} л/ч{warning}",
-            self.fuel_l, self.capacity_l, self.consumption_lph)
+        let warning = if self.fuel_l <= 0.0 {
+            " | ПУСТО"
+        } else if self.fuel_fraction() <= 0.15 {
+            " | МАЛО"
+        } else {
+            ""
+        };
+        format!(
+            "{:.1}/{:.1} л • {:.1} л/ч{warning}",
+            self.fuel_l, self.capacity_l, self.consumption_lph
+        )
     }
 }
 
@@ -145,17 +166,26 @@ pub(super) enum Service {
 
 impl Service {
     fn tag(self) -> &'static str {
-        match self { Self::Refuel => FUEL_STATION, Self::Repair => REPAIR_STATION }
+        match self {
+            Self::Refuel => FUEL_STATION,
+            Self::Repair => REPAIR_STATION,
+        }
     }
 }
 
 impl World {
-    pub(super) fn apply_vehicle_resource_limits(&mut self, chassis: u64, controller: &mut VehicleController) {
+    pub(super) fn apply_vehicle_resource_limits(
+        &mut self,
+        chassis: u64,
+        controller: &mut VehicleController,
+    ) {
         if !self.playing {
             return;
         }
         if !self.vehicle_resources.contains_key(&chassis) {
-            let Some(index) = self.vehicle_object_index(chassis) else { return; };
+            let Some(index) = self.vehicle_object_index(chassis) else {
+                return;
+            };
             let object = &self.instances[index];
             if !object.enabled || !object.tags.iter().any(|tag| tag == RESOURCE_TAG) {
                 return;
@@ -166,7 +196,8 @@ impl World {
             };
             let capacity = number("fuel_capacity_l", 40.0).clamp(0.1, 2000.0);
             let initial = number("initial_fuel_l", capacity);
-            self.vehicle_resources.insert(chassis, VehicleResources::new(capacity, initial));
+            self.vehicle_resources
+                .insert(chassis, VehicleResources::new(capacity, initial));
         }
         if let Some(resources) = self.vehicle_resources.get(&chassis) {
             resources.apply(controller);
@@ -174,43 +205,78 @@ impl World {
     }
 
     pub(super) fn vehicle_resource_impact(&mut self, chassis: u64, impulse: f32, point: Vec3) {
-        let Some(resources) = self.vehicle_resources.get_mut(&chassis) else { return; };
-        let Some(physics) = self.play_physics.as_ref() else { return; };
-        let Some(mass) = physics.body_mass(chassis).filter(|m| *m > 0.0 && m.is_finite()) else { return; };
-        let Some(pose) = physics.body_transform(chassis) else { return; };
-        resources.damage.impact(impulse / mass, pose.inverse().transform_point3(point));
+        let Some(resources) = self.vehicle_resources.get_mut(&chassis) else {
+            return;
+        };
+        let Some(physics) = self.play_physics.as_ref() else {
+            return;
+        };
+        let Some(mass) = physics
+            .body_mass(chassis)
+            .filter(|m| *m > 0.0 && m.is_finite())
+        else {
+            return;
+        };
+        let Some(pose) = physics.body_transform(chassis) else {
+            return;
+        };
+        resources
+            .damage
+            .impact(impulse / mass, pose.inverse().transform_point3(point));
     }
 
     /// Returns the reason a service cannot be performed; the same predicate
     /// gates HUD actions and authoritative mutations.
-    pub(super) fn vehicle_service_unavailable(&self, chassis: u64, service: Service) -> Option<&'static str> {
+    pub(super) fn vehicle_service_unavailable(
+        &self,
+        chassis: u64,
+        service: Service,
+    ) -> Option<&'static str> {
         let Some(resources) = self.vehicle_resources.get(&chassis) else {
             return Some("Ресурсы для этой машины отключены");
         };
-        if !self.playing || !self.player_control_enabled || !self.has_tag(chassis, "vehicle.occupied", false) {
+        if !self.playing
+            || !self.player_control_enabled
+            || !self.has_tag(chassis, "vehicle.occupied", false)
+        {
             return Some("Сначала сядьте за руль");
         }
-        let Some(physics) = self.play_physics.as_ref() else { return Some("Нет физического мира"); };
+        let Some(physics) = self.play_physics.as_ref() else {
+            return Some("Нет физического мира");
+        };
         let Some((velocity, angular)) = physics.body_velocities(chassis) else {
             return Some("Нет физического кузова");
         };
-        if !velocity.is_finite() || !angular.is_finite()
-            || velocity.length() > SERVICE_SPEED || angular.length() > SERVICE_SPEED
+        if !velocity.is_finite()
+            || !angular.is_finite()
+            || velocity.length() > SERVICE_SPEED
+            || angular.length() > SERVICE_SPEED
         {
             return Some("Остановите автомобиль");
         }
-        let Some(position) = physics.body_position(chassis) else { return Some("Нет физического кузова"); };
-        if !self.instances.iter().any(|object| object.enabled
-            && object.id != chassis && object.tags.iter().any(|tag| tag == service.tag())
-            && object.instance.transform.transform_point3(Vec3::ZERO).distance(position) <= SERVICE_RADIUS)
-        {
+        let Some(position) = physics.body_position(chassis) else {
+            return Some("Нет физического кузова");
+        };
+        if !self.instances.iter().any(|object| {
+            object.enabled
+                && object.id != chassis
+                && object.tags.iter().any(|tag| tag == service.tag())
+                && object
+                    .instance
+                    .transform
+                    .transform_point3(Vec3::ZERO)
+                    .distance(position)
+                    <= SERVICE_RADIUS
+        }) {
             return Some(match service {
                 Service::Refuel => "Подъедьте к АЗС (6 м)",
                 Service::Repair => "Подъедьте к ремонтной зоне (6 м)",
             });
         }
         match service {
-            Service::Refuel if resources.fuel_l >= resources.capacity_l - 0.0001 => Some("Бак уже полный"),
+            Service::Refuel if resources.fuel_l >= resources.capacity_l - 0.0001 => {
+                Some("Бак уже полный")
+            }
             Service::Repair if !resources.damage.is_damaged() => Some("Машина не повреждена"),
             _ => None,
         }
@@ -220,7 +286,9 @@ impl World {
         if self.vehicle_service_unavailable(chassis, service).is_some() {
             return false;
         }
-        let Some(resources) = self.vehicle_resources.get_mut(&chassis) else { return false; };
+        let Some(resources) = self.vehicle_resources.get_mut(&chassis) else {
+            return false;
+        };
         match service {
             Service::Refuel => resources.fuel_l = resources.capacity_l,
             Service::Repair => resources.damage = ComponentDamage::default(),
@@ -257,8 +325,14 @@ mod tests {
         let mut effective = authored;
         resources.apply(&mut effective);
         assert_eq!(effective.drivetrain.peak_torque_nm, 0.0);
-        assert_eq!(effective.brakes.max_brake_force, authored.brakes.max_brake_force);
-        assert_eq!(effective.wheels[0].spring_rate, authored.wheels[0].spring_rate);
+        assert_eq!(
+            effective.brakes.max_brake_force,
+            authored.brakes.max_brake_force
+        );
+        assert_eq!(
+            effective.wheels[0].spring_rate,
+            authored.wheels[0].spring_rate
+        );
     }
 
     #[test]
@@ -285,7 +359,8 @@ mod tests {
         use crate::asset_ids::AssetRegistry;
         use crate::scene::SceneData;
 
-        let scene = SceneData::from_ges_str(r#"
+        let scene = SceneData::from_ges_str(
+            r#"
 scene:
   version: 1
   name: Resource service test
@@ -312,7 +387,10 @@ nodes:
   transform: {pos: [3, 2, 0], scale: [1, 1, 1]}
   mesh:
     source: {path: "procedural:cube"}
-"#, &AssetRegistry::empty()).unwrap();
+"#,
+            &AssetRegistry::empty(),
+        )
+        .unwrap();
         let mut world = World::from_scene(&scene);
         world.start_play();
         let mut controller = VehicleController::default();
@@ -320,23 +398,48 @@ nodes:
         assert!(world.vehicle_resources.contains_key(&1));
         assert_eq!(world.vehicle_resources[&1].fuel_l, 5.0);
         assert!(!world.vehicle_service(1, Service::Refuel));
-        world.instances.iter_mut().find(|object| object.id == 1).unwrap()
-            .tags.push("vehicle.occupied".into());
+        world
+            .instances
+            .iter_mut()
+            .find(|object| object.id == 1)
+            .unwrap()
+            .tags
+            .push("vehicle.occupied".into());
         world.player_control_enabled = true;
-        world.play_physics.as_mut().unwrap().set_body_velocities(1, Vec3::X, Vec3::ZERO);
+        world
+            .play_physics
+            .as_mut()
+            .unwrap()
+            .set_body_velocities(1, Vec3::X, Vec3::ZERO);
         assert!(!world.vehicle_service(1, Service::Refuel));
-        world.play_physics.as_mut().unwrap().set_body_velocities(1, Vec3::ZERO, Vec3::ZERO);
+        world
+            .play_physics
+            .as_mut()
+            .unwrap()
+            .set_body_velocities(1, Vec3::ZERO, Vec3::ZERO);
         assert!(world.vehicle_service(1, Service::Refuel));
         assert_eq!(world.vehicle_resources[&1].fuel_l, 20.0);
         assert!(!world.vehicle_service(1, Service::Refuel));
         world.vehicle_resource_impact(1, 250.0, Vec3::new(0.0, 2.0, -0.5));
         assert!(world.vehicle_resources[&1].damage.engine > 0.0);
-        let station = world.instances.iter_mut().find(|object| object.id == 2).unwrap();
+        let station = world
+            .instances
+            .iter_mut()
+            .find(|object| object.id == 2)
+            .unwrap();
         station.enabled = false;
         assert!(!world.vehicle_service(1, Service::Repair));
-        world.instances.iter_mut().find(|object| object.id == 2).unwrap().enabled = true;
+        world
+            .instances
+            .iter_mut()
+            .find(|object| object.id == 2)
+            .unwrap()
+            .enabled = true;
         assert!(world.vehicle_service(1, Service::Repair));
-        assert_eq!(world.vehicle_resources[&1].damage, ComponentDamage::default());
+        assert_eq!(
+            world.vehicle_resources[&1].damage,
+            ComponentDamage::default()
+        );
     }
 
     #[test]
