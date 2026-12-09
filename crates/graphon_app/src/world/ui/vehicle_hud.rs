@@ -1,4 +1,4 @@
-//! Read-only gameplay HUD projection of the latest solved vehicle state.
+//! Gameplay HUD projection and possession-scoped Advanced Mode.
 //! Possession is authoritative; editor selection and unoccupied reports are not.
 use super::World;
 use crate::scene::SceneCanvas;
@@ -14,6 +14,178 @@ pub(super) fn owns_canvas(canvas: &SceneCanvas) -> bool {
         .strip_prefix("assets/")
         .unwrap_or(&canvas.view_model)
         == SCHEMA_PATH
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct AdvancedModeState {
+    chassis: Option<u64>,
+    selected: usize,
+    release_gate: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Action {
+    path: &'static str,
+    label: &'static str,
+    command: Option<DrivetrainCommand>,
+}
+
+const ACTIONS: &[Action] = &[
+    Action { path: "toggle_awd", label: "AWD / RWD", command: Some(DrivetrainCommand::ToggleAwd) },
+    Action { path: "toggle_diff", label: "Diff Lock", command: Some(DrivetrainCommand::ToggleDiffLock) },
+    Action { path: "toggle_park", label: "Parking Brake", command: Some(DrivetrainCommand::ToggleParkingBrake) },
+    Action { path: "gear_auto", label: "Автоматическая передача", command: Some(DrivetrainCommand::Automatic) },
+    Action { path: "gear_reverse", label: "Задняя передача", command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Reverse)) },
+    Action { path: "gear_neutral", label: "Нейтраль", command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Neutral)) },
+    Action { path: "gear_one", label: "Передача 1", command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Forward1)) },
+    Action { path: "gear_two", label: "Передача 2", command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Forward2)) },
+    Action { path: "gear_three", label: "Передача 3", command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Forward3)) },
+    Action { path: "gear_four", label: "Передача 4", command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Forward4)) },
+    Action { path: "gear_five", label: "Передача 5", command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Forward5)) },
+    Action { path: "resume_camera", label: "Вернуться к управлению", command: None },
+];
+
+impl Action {
+    fn unavailable(self, report: &VehicleTelemetry) -> Option<&'static str> {
+        match self.command {
+            Some(DrivetrainCommand::ToggleAwd) if !report.awd_available =>
+                Some("Нет переключаемого полного привода"),
+            Some(DrivetrainCommand::ToggleDiffLock) if !report.diff_lock_available =>
+                Some("Нет пары ведущих колёс на одной оси"),
+            Some(DrivetrainCommand::ToggleParkingBrake) if !report.parking_brake_available =>
+                Some("Стояночный тормоз не оборудован"),
+            Some(DrivetrainCommand::Automatic | DrivetrainCommand::SelectGear(_))
+                if !report.gear_selector_available => Some("Селектор недоступен для этой конфигурации"),
+            _ => None,
+        }
+    }
+
+    fn hint(self, report: &VehicleTelemetry) -> &'static str {
+        if let Some(reason) = self.unavailable(report) {
+            return reason;
+        }
+        match self.command {
+            Some(DrivetrainCommand::ToggleAwd) => "Подключить или отключить переднюю ведущую ось. Z",
+            Some(DrivetrainCommand::ToggleDiffLock) => "Связать ведущие колёса оси. X",
+            Some(DrivetrainCommand::ToggleParkingBrake) => "Зафиксировать или отпустить тормоз. P",
+            Some(DrivetrainCommand::Automatic) => "Вернуть автоматическое переключение передач",
+            Some(DrivetrainCommand::SelectGear(TransmissionGear::Reverse)) =>
+                "Задний ход включится после снижения скорости",
+            Some(DrivetrainCommand::SelectGear(TransmissionGear::Neutral)) =>
+                "Разомкнуть передачу момента двигателя",
+            Some(DrivetrainCommand::SelectGear(_)) =>
+                "Запросить ручную передачу; действует защита направления",
+            None => "Закрыть панель и вернуть управление автомобилем",
+        }
+    }
+}
+
+fn occupied_chassis(world: &World) -> Option<u64> {
+    if !world.playing {
+        return None;
+    }
+    let mut occupied = world.instances.iter().filter(|object| {
+        object.enabled && object.tags.iter().any(|tag| tag == "vehicle.occupied")
+    });
+    let chassis = occupied.next()?.id;
+    occupied.next().is_none().then_some(chassis)
+}
+
+pub(super) fn owns_navigation(world: &World) -> bool {
+    if occupied_chassis(world).is_none() || world.ui.borrow().is_none() {
+        return false;
+    }
+    world.instances.iter().any(|object| object.canvas.as_ref().is_some_and(owns_canvas))
+        || world.groups.iter().any(|group| group.canvas.as_ref().is_some_and(owns_canvas))
+        || world.cameras.iter().any(|camera| camera.canvas.as_ref().is_some_and(owns_canvas))
+}
+
+fn open(world: &mut World) {
+    if !world.player_control_enabled || !owns_navigation(world) {
+        return;
+    }
+    let Some(chassis) = occupied_chassis(world) else { return; };
+    if !world.vehicle_telemetry.contains_key(&chassis) {
+        return;
+    }
+    world.vehicle_advanced.chassis = Some(chassis);
+    world.vehicle_advanced.selected = 0;
+    world.vehicle_advanced.release_gate = false;
+    world.play_input_state.release_all();
+    world.play_fixed_input_state.release_all();
+    world.cursor_capture_request = Some(false);
+}
+
+fn close(world: &mut World) {
+    if world.vehicle_advanced.chassis.take().is_some() {
+        world.vehicle_advanced.release_gate = true;
+        if world.playing && world.player_control_enabled {
+            world.cursor_capture_request = Some(true);
+        }
+    }
+}
+
+pub(super) fn reconcile(world: &mut World) {
+    if let Some(chassis) = world.vehicle_advanced.chassis {
+        if !world.player_control_enabled
+            || occupied_chassis(world) != Some(chassis)
+            || !world.vehicle_telemetry.contains_key(&chassis)
+            || !owns_navigation(world)
+        {
+            close(world);
+        }
+    }
+}
+
+fn activate(world: &mut World, index: usize) {
+    reconcile(world);
+    let Some(chassis) = world.vehicle_advanced.chassis else { return; };
+    let Some(action) = ACTIONS.get(index).copied() else { return; };
+    world.vehicle_advanced.selected = index;
+    let Some(command) = action.command else { close(world); return; };
+    let Some(report) = world.vehicle_telemetry.get(&chassis) else { return; };
+    if action.unavailable(report).is_some() {
+        return;
+    }
+    let queue = world.vehicle_drivetrain_commands.entry(chassis).or_default();
+    if queue.len() < 32 {
+        queue.push(command);
+    }
+}
+
+/// Render-frame input is consumed here, never repeated by multiple FixedPre
+/// ticks. The release gate prevents PadEast (also vehicle_exit) from leaking.
+pub(super) fn update_input(world: &mut World, input: &crate::input::InputState) -> bool {
+    reconcile(world);
+    if world.vehicle_advanced.release_gate {
+        let held = ["vehicle_advanced", "vehicle_advanced_cancel", "vehicle_advanced_accept",
+            "vehicle_advanced_prev", "vehicle_advanced_next", "vehicle_exit", "pause"]
+            .iter().any(|action| input.action(action));
+        world.vehicle_advanced.release_gate = held;
+        return true;
+    }
+    if world.vehicle_advanced.chassis.is_some() {
+        if input.pressed("vehicle_advanced") || input.pressed("vehicle_advanced_cancel") || input.pressed("pause") {
+            close(world);
+        } else {
+            let previous = input.pressed("vehicle_advanced_prev");
+            let next = input.pressed("vehicle_advanced_next");
+            if previous != next {
+                let count = ACTIONS.len();
+                world.vehicle_advanced.selected =
+                    (world.vehicle_advanced.selected + if previous { count - 1 } else { 1 }) % count;
+            }
+            if input.pressed("vehicle_advanced_accept") {
+                activate(world, world.vehicle_advanced.selected);
+            }
+        }
+        return true;
+    }
+    if input.pressed("vehicle_advanced") && world.player_control_enabled {
+        open(world);
+        return world.vehicle_advanced.chassis.is_some();
+    }
+    false
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -40,6 +212,13 @@ pub(super) struct VehicleHudState {
     diff_locked: bool,
     park_active: bool,
     selected_gear: Option<i32>,
+    advanced_visible: bool,
+    advanced_selection: String,
+    advanced_hint: String,
+    advanced_selected: Option<usize>,
+    diff_available: bool,
+    park_available: bool,
+    gear_available: bool,
 }
 
 fn nonnegative_display(value: f32) -> i64 {
@@ -82,6 +261,9 @@ impl VehicleHudState {
             state.tcs_active = report.wheels.iter().any(|wheel| wheel.tcs_cut > 0.01);
             state.esc_active = report.esc_brake_total > 0.01;
             state.awd_available = report.awd_available;
+            state.diff_available = report.diff_lock_available;
+            state.park_available = report.parking_brake_available;
+            state.gear_available = report.gear_selector_available;
             state.awd_active = report.drive_layout == DriveLayout::Awd;
             state.diff_locked = report.differential == DifferentialMode::Locked;
             state.park_active = report.parking_brake;
@@ -130,12 +312,34 @@ impl VehicleHudState {
         if occupied.next().is_some() {
             return Self::default();
         }
-        Self::from_vehicle(&vehicle.name, world.vehicle_telemetry.get(&vehicle.id))
+        let report = world.vehicle_telemetry.get(&vehicle.id);
+        let mut state = Self::from_vehicle(&vehicle.name, report);
+        if world.vehicle_advanced.chassis == Some(vehicle.id) {
+            if let Some(report) = report {
+                let index = world.vehicle_advanced.selected.min(ACTIONS.len() - 1);
+                let action = ACTIONS[index];
+                state.advanced_visible = true;
+                state.advanced_selected = Some(index);
+                state.advanced_selection = action.label.to_owned();
+                state.advanced_hint = action.hint(report).to_owned();
+            }
+        }
+        state
     }
 
     pub(super) fn publish(&self, registry: &mut UiViewModelRegistry, owner: u64) {
         use UiVmValue::{Bool, Color, Float, Int, String as Text};
-        let button_color = |active| Color(if active { [0.34, 0.48, 0.28, 1.0] } else { [0.12, 0.17, 0.16, 1.0] });
+        let button_color = |index, available, active| {
+            Color(if self.advanced_selected == Some(index) {
+                if available { [0.58, 0.43, 0.19, 1.0] } else { [0.34, 0.27, 0.20, 1.0] }
+            } else if !available {
+                [0.09, 0.10, 0.10, 1.0]
+            } else if active {
+                [0.34, 0.48, 0.28, 1.0]
+            } else {
+                [0.12, 0.17, 0.16, 1.0]
+            })
+        };
         let handbrake_label = if self.handbrake {
             "РУЧНИК: ВКЛ"
         } else {
@@ -176,17 +380,21 @@ impl VehicleHudState {
             ("diff_label", Text(self.diff_label.clone())),
             ("park_label", Text(self.park_label.clone())),
             ("selector_label", Text(self.selector_label.clone())),
-            ("awd_color", button_color(self.awd_active)),
-            ("diff_color", button_color(self.diff_locked)),
-            ("park_color", button_color(self.park_active)),
-            ("gear_auto_color", button_color(self.has_telemetry && self.selected_gear == None)),
-            ("gear_reverse_color", button_color(self.has_telemetry && self.selected_gear == Some(-1))),
-            ("gear_neutral_color", button_color(self.has_telemetry && self.selected_gear == Some(0))),
-            ("gear_one_color", button_color(self.has_telemetry && self.selected_gear == Some(1))),
-            ("gear_two_color", button_color(self.has_telemetry && self.selected_gear == Some(2))),
-            ("gear_three_color", button_color(self.has_telemetry && self.selected_gear == Some(3))),
-            ("gear_four_color", button_color(self.has_telemetry && self.selected_gear == Some(4))),
-            ("gear_five_color", button_color(self.has_telemetry && self.selected_gear == Some(5))),
+            ("advanced_visible", Bool(self.advanced_visible)),
+            ("advanced_selection", Text(self.advanced_selection.clone())),
+            ("advanced_hint", Text(self.advanced_hint.clone())),
+            ("advanced_close_color", button_color(11, true, false)),
+            ("awd_color", button_color(0, self.awd_available, self.awd_active)),
+            ("diff_color", button_color(1, self.diff_available, self.diff_locked)),
+            ("park_color", button_color(2, self.park_available, self.park_active)),
+            ("gear_auto_color", button_color(3, self.gear_available, self.has_telemetry && self.selected_gear == None)),
+            ("gear_reverse_color", button_color(4, self.gear_available, self.has_telemetry && self.selected_gear == Some(-1))),
+            ("gear_neutral_color", button_color(5, self.gear_available, self.has_telemetry && self.selected_gear == Some(0))),
+            ("gear_one_color", button_color(6, self.gear_available, self.has_telemetry && self.selected_gear == Some(1))),
+            ("gear_two_color", button_color(7, self.gear_available, self.has_telemetry && self.selected_gear == Some(2))),
+            ("gear_three_color", button_color(8, self.gear_available, self.has_telemetry && self.selected_gear == Some(3))),
+            ("gear_four_color", button_color(9, self.gear_available, self.has_telemetry && self.selected_gear == Some(4))),
+            ("gear_five_color", button_color(10, self.gear_available, self.has_telemetry && self.selected_gear == Some(5))),
         ];
         for (name, value) in values {
             if let Err(error) = registry.set(owner, name, value) {
@@ -196,55 +404,32 @@ impl VehicleHudState {
     }
 }
 
-/// Only clicks from the reserved HUD canvas become commands. The target
-/// is the occupied live chassis, never the editor selection or canvas id.
+/// Route mouse click and hover only from the reserved HUD canvas.
 pub(super) fn handle_event(world: &mut World, event: &graphon_ui::UiEvent) -> bool {
-    if event.kind != graphon_ui::UiEventKind::Click || !world.playing {
+    use graphon_ui::UiEventKind::{Click, Hover};
+    if !matches!(event.kind, Click | Hover) || !world.playing {
         return false;
     }
-    let Some((head, path)) = event.path.split_once('/') else {
-        return false;
-    };
-    let Some(owner) = head.strip_prefix('#').and_then(|id| id.parse::<u64>().ok()) else {
-        return false;
-    };
+    let Some((head, path)) = event.path.split_once('/') else { return false; };
+    let Some(owner) = head.strip_prefix('#').and_then(|id| id.parse::<u64>().ok()) else { return false; };
     if !world.canvas_of(owner).is_some_and(owns_canvas) {
         return false;
     }
-    let command = match path {
-        "toggle_awd" => DrivetrainCommand::ToggleAwd,
-        "toggle_diff" => DrivetrainCommand::ToggleDiffLock,
-        "toggle_park" => DrivetrainCommand::ToggleParkingBrake,
-        "gear_auto" => DrivetrainCommand::Automatic,
-        "gear_reverse" => DrivetrainCommand::SelectGear(TransmissionGear::Reverse),
-        "gear_neutral" => DrivetrainCommand::SelectGear(TransmissionGear::Neutral),
-        "gear_one" => DrivetrainCommand::SelectGear(TransmissionGear::Forward1),
-        "gear_two" => DrivetrainCommand::SelectGear(TransmissionGear::Forward2),
-        "gear_three" => DrivetrainCommand::SelectGear(TransmissionGear::Forward3),
-        "gear_four" => DrivetrainCommand::SelectGear(TransmissionGear::Forward4),
-        "gear_five" => DrivetrainCommand::SelectGear(TransmissionGear::Forward5),
-        "resume_camera" => {
-            if world.instances.iter().any(|object| {
-                object.enabled && object.tags.iter().any(|tag| tag == "vehicle.occupied")
-            }) {
-                world.cursor_capture_request = Some(true);
-            }
-            return true;
+    if path == "open_advanced" {
+        if event.kind == Click {
+            if world.vehicle_advanced.chassis.is_some() { close(world); } else { open(world); }
         }
-        _ => return false,
-    };
-    let mut occupied = world.instances.iter().filter(|object| {
-        object.enabled && object.tags.iter().any(|tag| tag == "vehicle.occupied")
-    });
-    let Some(chassis) = occupied.next().map(|object| object.id) else {
-        return true;
-    };
-    if occupied.next().is_some() || !world.vehicle_telemetry.contains_key(&chassis) {
         return true;
     }
-    let queue = world.vehicle_drivetrain_commands.entry(chassis).or_default();
-    if queue.len() < 32 {
-        queue.push(command);
+    let Some(index) = ACTIONS.iter().position(|action| action.path == path) else {
+        return false;
+    };
+    reconcile(world);
+    if world.vehicle_advanced.chassis.is_some() {
+        world.vehicle_advanced.selected = index;
+        if event.kind == Click {
+            activate(world, index);
+        }
     }
     true
 }
@@ -269,6 +454,9 @@ mod tests {
             requested_gear: gear,
             automatic: true,
             awd_available: true,
+            diff_lock_available: true,
+            parking_brake_available: true,
+            gear_selector_available: true,
             drive_layout: DriveLayout::Awd,
             differential: DifferentialMode::Open,
             parking_brake: false,
@@ -360,6 +548,9 @@ mod tests {
             index: None,
         };
         assert!(handle_event(&mut world, &click));
+        assert!(world.vehicle_drivetrain_commands.is_empty());
+        open(&mut world);
+        assert!(handle_event(&mut world, &click));
         assert_eq!(
             graphon_behavior::BgHost::vehicle_take_drivetrain_commands(&mut world, first_id),
             vec![DrivetrainCommand::SelectGear(TransmissionGear::Reverse)],
@@ -376,6 +567,7 @@ mod tests {
             UiValue::F32(0.75),
         );
 
+        close(&mut world);
         world.instances[first]
             .tags
             .retain(|tag| tag != "vehicle.occupied");
@@ -391,10 +583,13 @@ mod tests {
         assert_property(&world, owner, "speed.text.value", UiValue::Str("18".into()));
         assert_property(&world, owner, "gear.text.value", UiValue::Str("R".into()));
 
+        open(&mut world);
         assert!(handle_event(&mut world, &click));
         assert!(world.vehicle_drivetrain_commands.contains_key(&second_id));
         assert!(world.remove_tag(second_id, "vehicle.occupied"));
         assert!(!world.vehicle_drivetrain_commands.contains_key(&second_id));
+        reconcile(&mut world);
+        assert!(world.vehicle_advanced.chassis.is_none());
         assert!(handle_event(&mut world, &click));
         assert!(world.vehicle_drivetrain_commands.is_empty());
         world.sync_ui_bindings();

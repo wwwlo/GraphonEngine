@@ -1610,6 +1610,7 @@ pub struct World {
     /// Values are not inferred by the editor and cannot diverge from tire forces.
     pub vehicle_telemetry:
         std::collections::HashMap<u64, graphon_behavior::vehicle_debug::VehicleTelemetry>,
+    pub(crate) vehicle_advanced: ui::AdvancedModeState,
     pub(crate) vehicle_drivetrain_commands:
         std::collections::HashMap<u64, Vec<graphon_behavior::vehicle::DrivetrainCommand>>,
     /// grounded последнего шага персонажа (bg_move_character пишет,

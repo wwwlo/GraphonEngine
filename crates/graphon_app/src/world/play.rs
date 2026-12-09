@@ -2074,6 +2074,7 @@ impl World {
         self.playing = true;
         self.vehicle_telemetry.clear();
         self.vehicle_drivetrain_commands.clear();
+        self.vehicle_advanced = Default::default();
         // Edit-only skeleton drafts must never leak into gameplay poses.
         for animator in &mut self.animators {
             animator.controller.pose_preview = None;
@@ -2395,6 +2396,7 @@ impl World {
         self.behavior_debug_draw.clear();
         self.vehicle_telemetry.clear();
         self.vehicle_drivetrain_commands.clear();
+        self.vehicle_advanced = Default::default();
         self.play_fixed_input_state.release_all();
         self.bg_grounded.clear();
         self.bg_ground_entity.clear();
@@ -4759,6 +4761,11 @@ impl World {
     /// ([`World::sync_play_camera_to_node`]): Stop откатит мир снимком.
     pub fn play_update(&mut self, input: &crate::input::InputState, dt: f32) {
         if !self.playing {
+            return;
+        }
+        if self.update_vehicle_advanced(input) {
+            self.play_input_state.release_all();
+            self.play_fixed_input_state.release_all();
             return;
         }
         // Снимок ввода кадра — поведениями (FpsController и пр.).

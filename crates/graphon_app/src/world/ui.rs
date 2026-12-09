@@ -10,6 +10,7 @@
 use crate::world::World;
 
 mod vehicle_hud;
+pub(crate) use vehicle_hud::AdvancedModeState;
 use std::path::Path;
 
 fn fonts_root() -> std::path::PathBuf {
@@ -340,6 +341,7 @@ impl World {
     /// Sync Behavior-owned state into typed UI ViewModels. The bindings
     /// themselves are compiled on rebuild; revisions guard individual targets.
     pub(crate) fn sync_ui_bindings(&mut self) {
+        vehicle_hud::reconcile(self);
         if self.ui.borrow().is_none() {
             return;
         }
@@ -433,6 +435,14 @@ impl World {
                 load_doc_images(ui);
             }
         }
+    }
+
+    pub(crate) fn vehicle_hud_owns_navigation(&self) -> bool {
+        vehicle_hud::owns_navigation(self)
+    }
+
+    pub(crate) fn update_vehicle_advanced(&mut self, input: &crate::input::InputState) -> bool {
+        vehicle_hud::update_input(self, input)
     }
 
     pub(crate) fn handle_vehicle_hud_event(&mut self, event: &graphon_ui::UiEvent) -> bool {

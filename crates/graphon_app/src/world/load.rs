@@ -485,6 +485,7 @@ impl World {
             behavior_debug_draw: Vec::new(),
             vehicle_telemetry: Default::default(),
             vehicle_drivetrain_commands: Default::default(),
+            vehicle_advanced: Default::default(),
             bg_grounded: std::collections::HashMap::new(),
             bg_ground_entity: std::collections::HashMap::new(),
             footsteps: super::footsteps::FootstepRuntime::default(),
