@@ -84,6 +84,14 @@ fn play_reuses_shared_asset_but_separates_instance_and_material_overrides() {
     assert!(Arc::ptr_eq(one, two), "identical asset/material should be cached");
     assert_ne!(first.handles[&1], first.handles[&2]);
     assert_eq!(first.instances.len(), 2);
+    let authored_cloth = shared.cloth.unwrap();
+    let effective = one.material();
+    assert_eq!(effective.density, authored_cloth.density);
+    assert_eq!(effective.stretch_stiffness, authored_cloth.stretch_stiffness);
+    assert_eq!(effective.bending_stiffness, authored_cloth.bending_stiffness);
+    assert_eq!(effective.thickness, authored_cloth.thickness);
+    assert_eq!(effective.damping, authored_cloth.damping);
+    assert_eq!(effective.friction, authored_cloth.friction);
 
     let mut other = shared.clone();
     other.physical_material = Some(DeformableMaterial {

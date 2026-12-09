@@ -33,6 +33,8 @@ jobs:
         run: cargo check --locked -p graphon_app -p graphon_deform
       - name: Run Stage 11 CPU acceptance
         run: cargo test --locked -p graphon_deform --test cloth_stage11_gpu
+      - name: Verify Play material precedence and lifecycle
+        run: cargo test --locked -p graphon_app --test deformable_stage21
       - name: Validate tinyNeDO WGSL and preprocessing parity
         run: cargo test --locked -p graphon_deform --test stage567 --no-fail-fast
       - name: Compile physical-GPU acceptance
