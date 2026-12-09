@@ -38,7 +38,11 @@ impl AgentPresentation{
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AgentHandoffPacket{revision:u64,state:AgentHandoffState}
+struct AgentHandoffPacket{
+    revision:u64,
+    base:AgentHandoffState,
+    state:AgentHandoffState,
+}
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct RegionStreamingPolicy {
     pub region:RegionId,
@@ -427,17 +431,20 @@ impl RegionBackend for WorldRegionBackend<'_>{
 }
 struct WorldAgentBackend<'a>{world:&'a mut World,primary:RegionId,navmeshes:&'a BTreeMap<RegionId,Arc<crate::nav::NavMeshData>>,regions:BTreeMap<u64,RegionId>,presentation:&'a BTreeMap<AgentId,AgentPresentation>,root_agents:BTreeMap<u64,AgentId>,animation_cache:&'a mut BTreeMap<AgentId,String>,templates:&'a mut BTreeMap<AssetUid,(String,Arc<crate::scene::SceneData>)>,initial:bool,visibility_distance:f32}
 impl WorldAgentBackend<'_>{
-    fn write_handoff(&mut self,agent:&AgentRecord,root:u64)->Result<(),BridgeError>{
-        let policy=self.presentation.get(&agent.id).cloned().unwrap_or_default();
+    fn write_handoff_state(&mut self,agent:AgentId,root:u64,revision:u64,state:AgentHandoffState)->Result<(),BridgeError>{
+        let policy=self.presentation.get(&agent).cloned().unwrap_or_default();
         if let Some(var)=policy.agent_id_variable.as_deref(){
-            if !self.world.bg_set_var(root,var,crate::behavior_graph::BgValue::Str(agent.id.get().to_string())){return Err(BridgeError::Backend)}
+            if !self.world.bg_set_var(root,var,crate::behavior_graph::BgValue::Str(agent.get().to_string())){return Err(BridgeError::Backend)}
         }
         if let Some(var)=policy.handoff_variable.as_deref(){
-            let packet=AgentHandoffPacket{revision:agent.revision,state:AgentHandoffState::from_record(agent)};
+            let packet=AgentHandoffPacket{revision,base:state.clone(),state};
             let text=serde_yaml_ng::to_string(&packet).map_err(|_|BridgeError::Backend)?;
             if !self.world.bg_set_var(root,var,crate::behavior_graph::BgValue::Str(text)){return Err(BridgeError::Backend)}
         }
         Ok(())
+    }
+    fn write_handoff(&mut self,agent:&AgentRecord,root:u64,revision:u64)->Result<(),BridgeError>{
+        self.write_handoff_state(agent.id,root,revision,AgentHandoffState::from_record(agent))
     }
 }
 impl AgentBackend for WorldAgentBackend<'_>{
@@ -484,7 +491,8 @@ impl AgentBackend for WorldAgentBackend<'_>{
         // on activation; a later combat adapter will route all writes.
         self.root_agents.insert(root,agent.id);
         if let Some(var)=policy.health_variable.as_deref(){self.world.bg_set_var_f32(root,var,agent.health);}
-        if let Err(e)=self.write_handoff(agent,root){self.world.alife_remove_entities(&entities);return Err(e)}
+        let expected_active_revision=agent.revision.checked_add(3).ok_or(BridgeError::Stale)?;
+        if let Err(e)=self.write_handoff(agent,root,expected_active_revision){self.world.alife_remove_entities(&entities);return Err(e)}
         if let Some(text)=self.animation_cache.remove(&agent.id){
             match serde_yaml_ng::from_str::<Vec<super::save_data::AnimatorSave>>(&text){
                 Ok(mut states)=>{
@@ -506,16 +514,33 @@ impl AgentBackend for WorldAgentBackend<'_>{
                 _=>return Err(BridgeError::Stale),
             }
         }
+        let current=AgentHandoffState::from_record(agent);
         let state=if let Some(var)=policy.handoff_variable.as_deref(){
             match self.world.bg_var(binding.root,var){
                 Some(crate::behavior_graph::BgValue::Str(text))=>{
                     let packet=serde_yaml_ng::from_str::<AgentHandoffPacket>(&text).map_err(|_|BridgeError::Backend)?;
-                    if packet.revision==agent.revision{packet.state}
-                    else{self.write_handoff(agent,binding.root)?;AgentHandoffState::from_record(agent)}
+                    // Revision equality is the fast path. If only health/pose
+                    // changed, base still equals current handoff state, so an
+                    // online edit remains valid. A persistent task/inventory/
+                    // claim/etc. change makes base differ and wins the conflict.
+                    if packet.revision==agent.revision||packet.base==current{
+                        let proposed=packet.state;
+                        let will_commit=proposed!=current||position.to_array()!=agent.position;
+                        if will_commit{
+                            let next=agent.revision.checked_add(1).ok_or(BridgeError::Stale)?;
+                            self.write_handoff_state(agent.id,binding.root,next,proposed.clone())?;
+                        }else if packet.revision!=agent.revision{
+                            self.write_handoff_state(agent.id,binding.root,agent.revision,current.clone())?;
+                        }
+                        proposed
+                    }else{
+                        self.write_handoff(agent,binding.root,agent.revision)?;
+                        current.clone()
+                    }
                 },
                 _=>return Err(BridgeError::Backend),
             }
-        }else{AgentHandoffState::from_record(agent)};
+        }else{current};
         Ok(LocalObservation{region:self.regions.get(&binding.root).copied().unwrap_or(self.primary),position:position.to_array(),state})
     }
     fn despawn(&mut self,binding:&EntityBinding)->Result<(),BridgeError>{
