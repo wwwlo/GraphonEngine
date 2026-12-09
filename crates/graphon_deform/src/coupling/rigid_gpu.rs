@@ -144,64 +144,100 @@ pub struct ReactionTarget {
     pub generation: u64,
     pub center: glam::Vec3,
 }
+
 struct Pending {
-    buffer: wgpu::Buffer,
-    completion: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    ready: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
     tick: u64,
+    substep: u32,
     dt: f32,
     targets: Vec<ReactionTarget>,
 }
-/// Bounded, nonblocking staging queue. Call after the corresponding substep
-/// submission and before the next dispatch clears the force accumulator.
+struct Slot {
+    buffer: wgpu::Buffer,
+    pending: Option<Pending>,
+}
+/// Preallocated bounded staging ring. Each completed GPU substep is copied
+/// before the next clear; polling is nonblocking and never stalls CPU physics.
 pub struct ReactionReadback {
-    pending: std::collections::VecDeque<Pending>,
-    capacity: usize,
+    slots: Vec<Slot>,
+    order: std::collections::VecDeque<usize>,
+    free: std::collections::VecDeque<usize>,
 }
 impl ReactionReadback {
-    pub fn new(capacity: usize) -> Result<Self, String> {
-        if capacity == 0 { return Err("zero readback capacity".into()); }
-        Ok(Self { pending: Default::default(), capacity })
-    }
-    pub fn enqueue(&mut self, device: &wgpu::Device, queue: &wgpu::Queue,
-        gpu: &RigidGpu, tick: u64, targets: &[ReactionTarget]) -> Result<(), String> {
-        if gpu.mode != CouplingMode::Hybrid || targets.len() != gpu.params.num_bodies as usize
-            || self.pending.len() >= self.capacity {
-            return Err("invalid or full hybrid readback queue".into());
+    pub fn new(device: &wgpu::Device, gpu: &RigidGpu, capacity: usize) -> Result<Self, String> {
+        if gpu.mode != CouplingMode::Hybrid || capacity == 0 || capacity > 64 {
+            return Err("invalid hybrid readback ring capacity".into());
         }
+        let bytes = u64::from(gpu.params.num_bodies) * 32;
+        let mut slots = Vec::with_capacity(capacity);
+        for _ in 0..capacity {
+            slots.push(Slot {
+                buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("hybrid rigid staging"), size: bytes,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                }),
+                pending: None,
+            });
+        }
+        Ok(Self { slots, order: Default::default(), free: (0..capacity).collect() })
+    }
+    pub fn pending(&self) -> usize { self.order.len() }
+    pub fn enqueue(&mut self, device: &wgpu::Device, queue: &wgpu::Queue,
+        gpu: &RigidGpu, tick: u64, substep: u32,
+        targets: &[ReactionTarget]) -> Result<(), String> {
+        if gpu.mode != CouplingMode::Hybrid || targets.len() != gpu.params.num_bodies as usize {
+            return Err("invalid hybrid reaction targets".into());
+        }
+        let index = self.free.pop_front().ok_or("hybrid readback ring exhausted")?;
+        let slot = &mut self.slots[index];
         let size = u64::from(gpu.params.num_bodies) * 32;
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("hybrid rigid staging"), size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
         let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&gpu.accumulator, 0, &buffer, 0, size);
+        encoder.copy_buffer_to_buffer(&gpu.accumulator, 0, &slot.buffer, 0, size);
         queue.submit([encoder.finish()]);
-        let (sender, completion) = std::sync::mpsc::channel();
-        buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| { let _ = sender.send(result); });
-        self.pending.push_back(Pending { buffer, completion, tick, dt: gpu.params.dt, targets: targets.to_vec() });
+        let (sender, ready) = std::sync::mpsc::channel();
+        slot.buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        slot.pending = Some(Pending {
+            ready, tick, substep, dt: gpu.params.dt, targets: targets.to_vec(),
+        });
+        self.order.push_back(index);
         Ok(())
     }
-    /// The caller must drive device polling; this method never waits.
+    /// The caller drives device.poll; this method itself never blocks.
+    /// Strict FIFO prevents a later reaction overtaking an earlier substep.
     pub fn try_collect(&mut self) -> Result<Option<Vec<super::RigidReaction>>, String> {
         use std::sync::mpsc::TryRecvError;
-        let Some(front) = self.pending.front() else { return Ok(None); };
-        match front.completion.try_recv() {
+        let Some(&index) = self.order.front() else { return Ok(None); };
+        let pending = self.slots[index].pending.as_ref().expect("pending ring slot");
+        match pending.ready.try_recv() {
             Err(TryRecvError::Empty) => return Ok(None),
-            Ok(Ok(())) => {},
-            _ => { self.pending.pop_front(); return Err("rigid readback failed".into()); }
+            Ok(Ok(())) => {}
+            _ => {
+                self.slots[index].pending.take();
+                self.order.pop_front();
+                self.free.push_back(index);
+                return Err("rigid readback map failed".into());
+            }
         }
-        let p = self.pending.pop_front().expect("pending front");
-        let mapped = p.buffer.slice(..).get_mapped_range();
+        let p = self.slots[index].pending.take().expect("pending ring slot");
+        let mapped = self.slots[index].buffer.slice(..).get_mapped_range()
+            .map_err(|error| error.to_string())?;
         let words: &[i32] = bytemuck::cast_slice(&mapped);
         let scale = p.dt / 1024.0;
         let packets = p.targets.iter().zip(words.chunks_exact(8)).map(|(target, w)| {
             let v = |i: usize| glam::Vec3::new(w[i] as f32, w[i+1] as f32, w[i+2] as f32) * scale;
-            super::RigidReaction { tick: p.tick, entity: target.entity, generation: target.generation,
-                center: target.center, impulse: v(0), angular_impulse: v(3) }
+            super::RigidReaction {
+                tick: p.tick, substep: p.substep, entity: target.entity,
+                generation: target.generation, center: target.center,
+                impulse: v(0), angular_impulse: v(3),
+            }
         }).collect();
         drop(mapped);
-        p.buffer.unmap();
+        self.slots[index].buffer.unmap();
+        self.order.pop_front();
+        self.free.push_back(index);
         Ok(Some(packets))
     }
 }
