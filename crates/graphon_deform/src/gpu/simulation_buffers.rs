@@ -372,6 +372,27 @@ impl SimulationBuffers {
             );
             write("tear_params",bytemuck::bytes_of(&damage.tear_params(mesh,0.0)));
         }
+        if let Some(render)=render {
+            upload!(
+                "cage_bindings"=>&render.bindings,
+                "render_faces"=>&render.faces,
+                "render_uv"=>&render.uvs
+            );
+            write("render_pos",bytemuck::cast_slice(&render.rest_positions));
+            write("render_indices",bytemuck::cast_slice(&render.indices));
+            write("upsample_params",bytemuck::bytes_of(&UpsampleParams{
+                num_fine_verts:render.vertex_count(),
+                num_splats:0,
+                _pad0:0,
+                _pad1:0,
+            }));
+            write("norm_params",bytemuck::bytes_of(&NormParams{
+                num_verts:render.vertex_count(),
+                num_faces:render.face_count(),
+                _pad0:0,
+                _pad1:0,
+            }));
+        }
         Ok(result)
     }
     pub fn counts(&self)->(u32,u32,u32){self.counts}
@@ -457,6 +478,19 @@ impl SimulationBuffers {
     }
     pub fn rod_ribbon_buffers(&self)->(&wgpu::Buffer,&wgpu::Buffer){
         (self.get("ribbon_pos"),self.get("ribbon_norm"))
+    }
+    pub fn render_mesh_enabled(&self)->bool{self.render_counts.0>0}
+    pub fn render_mesh_counts(&self)->(u32,u32,u32){self.render_counts}
+    pub fn render_mesh_buffers(
+        &self,
+    )->Option<(&wgpu::Buffer,&wgpu::Buffer,&wgpu::Buffer,&wgpu::Buffer,&wgpu::Buffer)>{
+        self.render_mesh_enabled().then(||(
+            self.get("render_pos"),
+            self.get("render_normal"),
+            self.get("render_tangent"),
+            self.get("render_uv"),
+            self.get("render_indices"),
+        ))
     }
     pub fn damage_enabled(&self)->bool{self.damage_component.is_some()}
     pub fn damage_component(&self)->Option<TearingComponent>{self.damage_component}
