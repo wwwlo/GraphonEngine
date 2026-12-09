@@ -97,6 +97,16 @@ pub struct RodParams {
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct RibbonParams {
+    pub num_nodes: u32,
+    pub _p0: u32,
+    pub _p1: u32,
+    pub _p2: u32,
+    pub cam_pos_width: [f32; 4],
+}
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct NedoUniforms {
     pub num_verts: u32,
     pub num_reduce_parts: u32,
