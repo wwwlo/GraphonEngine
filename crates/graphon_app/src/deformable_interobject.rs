@@ -202,7 +202,7 @@ impl InterObjectGpuContacts {
     ) -> Result<PeerContactHooks<'_>, String> {
         let vertices = buffers.topology_counts().vertices;
         if self.triangle_count == 0 || vertices == 0 {
-            return Ok(PeerContactHooks { scene: self, query_group: None, groups: 0 });
+            return Ok(PeerContactHooks { scene: Some(self), query_group: None, groups: 0 });
         }
         let radius = options.contact_radius.max(1.0e-5) as f32;
         let search = (options.query_radius.max(options.contact_radius)) as f32;
@@ -234,17 +234,38 @@ impl InterObjectGpuContacts {
             },
         ]);
         Ok(PeerContactHooks {
-            scene: self, query_group: Some(group), groups: vertices.div_ceil(64),
+            scene: Some(self), query_group: Some(group), groups: vertices.div_ceil(64),
         })
     }
 }
 
 /// A hook lives for one solver call and advances at fixed substep boundaries.
 pub struct PeerContactHooks<'a> {
-    scene: &'a InterObjectGpuContacts,
+    scene: Option<&'a InterObjectGpuContacts>,
     query_group: Option<wgpu::BindGroup>,
     groups: u32,
 }
+impl PeerContactHooks<'_> {
+    pub fn disabled() -> Self {
+        Self { scene: None, query_group: None, groups: 0 }
+    }
+}
+
+/// A missing or unsupported GPU pipeline only disables inter-object contacts.
+pub fn make_peer_hooks<'a>(
+    scene: Option<&'a InterObjectGpuContacts>,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    owner: u64,
+    buffers: &SimulationBuffers,
+    options: StepOptions,
+) -> Result<PeerContactHooks<'a>, String> {
+    match scene {
+        Some(scene) => scene.hooks_for(device, queue, owner, buffers, options),
+        None => Ok(PeerContactHooks::disabled()),
+    }
+}
+
 impl SolverHooks for PeerContactHooks<'_> {
     fn encode(
         &mut self,
@@ -254,23 +275,24 @@ impl SolverHooks for PeerContactHooks<'_> {
         pass: &mut wgpu::ComputePass<'_>,
         _buffers: &SimulationBuffers,
     ) {
+        let Some(scene) = self.scene else { return; };
         if self.query_group.is_none() { return; }
         match point {
             HookPoint::AfterPredict => {
-                pass.set_pipeline(&self.scene.expand);
-                for dispatch in &self.scene.expands {
+                pass.set_pipeline(&scene.expand);
+                for dispatch in &scene.expands {
                     pass.set_bind_group(0, &dispatch.group, &[]);
                     pass.dispatch_workgroups(dispatch.workgroups, 1, 1);
                 }
-                pass.set_pipeline(&self.scene.clear);
-                pass.set_bind_group(0, self.scene.clear_group.as_ref().unwrap(), &[]);
-                pass.dispatch_workgroups(self.scene.hash_mask.saturating_add(1).div_ceil(64), 1, 1);
-                pass.set_pipeline(&self.scene.insert);
-                pass.set_bind_group(0, self.scene.insert_group.as_ref().unwrap(), &[]);
-                pass.dispatch_workgroups(self.scene.triangle_count.div_ceil(64), 1, 1);
+                pass.set_pipeline(&scene.clear);
+                pass.set_bind_group(0, scene.clear_group.as_ref().unwrap(), &[]);
+                pass.dispatch_workgroups(scene.hash_mask.saturating_add(1).div_ceil(64), 1, 1);
+                pass.set_pipeline(&scene.insert);
+                pass.set_bind_group(0, scene.insert_group.as_ref().unwrap(), &[]);
+                pass.dispatch_workgroups(scene.triangle_count.div_ceil(64), 1, 1);
             }
             HookPoint::AfterContact => {
-                pass.set_pipeline(&self.scene.query);
+                pass.set_pipeline(&scene.query);
                 pass.set_bind_group(0, self.query_group.as_ref().unwrap(), &[]);
                 pass.dispatch_workgroups(self.groups, 1, 1);
             }
