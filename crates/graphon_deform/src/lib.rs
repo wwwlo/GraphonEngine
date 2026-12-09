@@ -11,6 +11,7 @@ pub mod material;
 pub mod mesh;
 pub mod preprocess;
 pub mod rods;
+pub mod render_mesh;
 pub mod soft_body;
 pub mod solver;
 pub mod topology;
@@ -27,5 +28,8 @@ pub use damage::{
 pub use material::{DeformableMaterial, LameCoefficients, NeoHookeanMaterial};
 pub use rods::{
     HairSimulationComponent, PreparedRod, RodChain, RodChainRange, RodComponent, RodRootPose,
+};
+pub use render_mesh::{
+    CageBinding, PreparedRenderMesh, RenderMeshAsset, SimulationCageComponent,
 };
 pub use world::{DeformableHandle, DeformableInstance, DeformableWorld};
