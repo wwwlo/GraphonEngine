@@ -1004,6 +1004,21 @@ impl AlifeSession {
             let paths:BTreeSet<_>=world.shader_graphs.values().chain(world.shader_functions.values().map(|f|&f.graph)).flat_map(|g|g.nodes.iter()).filter_map(|n|match &n.kind{graphon_render::SgNodeKind::SampleCubemap{path}=>Some(path.clone()),_=>None}).collect();
             world.sg_envs.borrow_mut().retire_unused(&paths)
         };
+        // PCM assets are name-addressed; retain current emitters, loops,
+        // queued one-shots and the project surface catalogue. Behavior audio
+        // reloads lazily on the next explicit playback request.
+        let mut audio_live:BTreeSet<String>=world.emitters.iter().map(|e|e.buffer.clone()).chain(world.bg_sounds.iter().map(|e|e.buffer.clone())).chain(world.play_sound_requests.iter().map(|e|e.buffer.clone())).collect();
+        for reference in world.project.surface_audio_refs(){
+            let key=if reference.uid!=0{world.assets.path_of(reference.uid).unwrap_or(&reference.path)}else{&reference.path};
+            if let Some(key)=super::load::normalize_audio_buffer_key(key){audio_live.insert(key);}
+        }
+        let audio_normalized: BTreeSet<_>=audio_live.iter().map(|s|super::load::normalize_audio_buffer_key(s).unwrap_or_else(||s.clone())).collect();
+        for i in 0..world.audio_buffers.len(){
+            let name=&world.audio_buffers.asset(i).name;
+            if audio_normalized.contains(&super::load::normalize_audio_buffer_key(name).unwrap_or_else(||name.clone())){audio_live.insert(name.clone());}
+        }
+        let reclaimed_audio=Arc::make_mut(&mut world.audio_buffers).retire_unused(&audio_live);
+        if reclaimed_audio>0{log::debug!("A-Life released {reclaimed_audio} decoded audio assets");}
         if reclaimed_mesh+reclaimed_tex+reclaimed_env>0{
             world.particle_frame=Default::default();
             world.material_asset_cache.borrow_mut().clear();world.sg_param_cache.borrow_mut().clear();

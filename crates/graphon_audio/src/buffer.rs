@@ -86,7 +86,7 @@ impl AudioLibrary {
             freq,
             channels,
         });
-        self.version = self.version.wrapping_add(1);
+        self.version = NEXT_LIBRARY_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.assets.len() - 1
     }
 
@@ -120,8 +120,18 @@ impl AudioLibrary {
         asset.samples = samples;
         asset.freq = freq;
         asset.channels = channels;
-        self.version = self.version.wrapping_add(1);
+        self.version = NEXT_LIBRARY_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         true
+    }
+
+    /// Audio consumers resolve buffers by name, never by a retained index.
+    /// Keep procedural sounds and release decoded PCM that has no live use.
+    pub fn retire_unused(&mut self, live:&std::collections::BTreeSet<String>)->usize{
+        let before=self.assets.len();
+        self.assets.retain(|asset|asset.name.starts_with("procedural:")||live.contains(&asset.name));
+        let removed=before-self.assets.len();
+        if removed!=0{self.version=NEXT_LIBRARY_VERSION.fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
+        removed
     }
 
     pub fn len(&self) -> usize {
@@ -486,5 +496,20 @@ mod tests {
 
         let err = load_wav("нет/такого/файла.wav").unwrap_err();
         assert!(err.contains("нет"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod alife_audio_residency_tests {
+    use super::*;
+    #[test]
+    fn release_pcm_without_losing_named_shared_or_procedural_buffers(){
+        let mut a=AudioLibrary::default();
+        for name in ["assets/region_a.wav","assets/shared.wav","procedural:ping"]{a.push(name.into(),vec![0.;8],44100,1);}
+        let before=a.version();
+        assert_eq!(a.retire_unused(&std::collections::BTreeSet::from(["assets/shared.wav".into()])),1);
+        assert!(a.id_of("assets/region_a.wav").is_none());assert!(a.id_of("assets/shared.wav").is_some());assert!(a.id_of("procedural:ping").is_some());assert_ne!(a.version(),before);
+        a.push("assets/region_a.wav".into(),vec![1.;8],44100,1);
+        assert!(a.id_of("assets/region_a.wav").is_some());
     }
 }

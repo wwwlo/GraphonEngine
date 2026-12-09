@@ -4349,6 +4349,8 @@ impl World {
         pitch: f32,
         trim: (f32, f32),
     ) {
+        let normalized=if self.alife_session.is_some(){self.ensure_audio_buffer(buffer);super::load::normalize_audio_buffer_key(buffer)}else{None};
+        let buffer=normalized.as_deref().unwrap_or(buffer);
         let pos = self.bg_self_pos(id).unwrap_or(Vec3::ZERO);
         self.play_sound_requests.push(PlaySoundRequest {
             buffer: buffer.to_string(),
@@ -4375,6 +4377,8 @@ impl World {
         pitch: f32,
         trim: (f32, f32),
     ) {
+        let normalized=if self.alife_session.is_some(){self.ensure_audio_buffer(buffer);super::load::normalize_audio_buffer_key(buffer)}else{None};
+        let buffer=normalized.as_deref().unwrap_or(buffer);
         if let Some(s) = self.bg_sounds.iter_mut().find(|s| s.name == key) {
             if s.buffer != buffer {
                 s.buffer = buffer.to_string();

@@ -435,6 +435,7 @@ impl World {
     pub(super) fn capture_alife_region_runtime(&self,ids:&std::collections::BTreeSet<u64>)->Result<String,String>{
         let reg=crate::behavior_graph::bg_registry();
         let state=RuntimeSave{
+            play_time_s:self.play_time_s,
             bg:self.play_bg.iter().filter(|p|ids.contains(&p.entity)).map(|p|BgInstanceSave{
                 entity:p.entity,graph_uid:p.graph_uid,
                 rt:crate::behavior_graph::save_runtime(&p.rt,&p.plan.graph,&reg,"A-Life dormant region"),
@@ -452,8 +453,8 @@ impl World {
         let mut graphs=std::collections::BTreeSet::new();
         let mut animators=std::collections::BTreeSet::new();
         let mut particles=std::collections::BTreeSet::new();
-        if state.alife.is_some()||!state.physics.is_empty()||!state.ragdolls.is_empty()
-            ||state.bg.iter().any(|g|!ids.contains(&g.entity)||!graphs.insert((g.entity,g.graph_uid)))
+        if !state.play_time_s.is_finite()||state.play_time_s<0.||state.alife.is_some()||!state.physics.is_empty()||!state.ragdolls.is_empty()
+            ||state.bg.iter().any(|g|!ids.contains(&g.entity)||!graphs.insert((g.entity,g.graph_uid))||g.rt.pending.iter().any(|(due,_)|!due.is_finite()))
             ||state.animators.iter().any(|a|!ids.contains(&a.entity)||!animators.insert(a.entity))
             ||state.particles.iter().any(|p|!ids.contains(&p.node)||!particles.insert(p.node)||!p.time.is_finite()||!p.spawn_acc.is_finite()){
             return Err("invalid regional runtime ownership".into())
@@ -461,7 +462,8 @@ impl World {
         Ok(state)
     }
 
-    pub(super) fn restore_alife_region_runtime(&mut self,state:RuntimeSave){
+    pub(super) fn restore_alife_region_runtime(&mut self,mut state:RuntimeSave){
+        for g in &mut state.bg{for (due,_) in &mut g.rt.pending{*due=self.play_time_s+(*due-state.play_time_s).max(0.);}}
         let save=SaveFile{version:GESAVE_VERSION,name:"A-Life dormant region".into(),scene:String::new(),mods:Vec::new(),ges:String::new(),runtime:state};
         self.apply_save_bg(&save);
         self.apply_save_anim(&save);
@@ -469,6 +471,9 @@ impl World {
     }
 
     pub fn capture_save(&self, name: &str) -> Result<SaveFile, String> {
+        if self.alife_session.is_some()&&self.play_bg.iter().any(|p|p.rt.async_pending_count()!=0){
+            return Err("A-Life save requires a safe point: Behavior async tasks are still running".into())
+        }
         let scene = SceneData::from_world(self);
         let ges = scene.to_ges_string(Some(&self.assets))?;
         let reg = crate::behavior_graph::bg_registry();
