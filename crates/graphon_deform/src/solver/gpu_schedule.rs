@@ -8,6 +8,7 @@ use super::{
     uniforms::{CapsuleSet, MAX_CAPSULES},
 };
 use crate::{
+    damage::{DamageEventBatch, DamageReadback, DamageRuntimeSnapshot},
     gpu::{compute::ComputePipelines, pipelines::{stage_groups, Stage}, simulation_buffers::SimulationBuffers, weights::GpuWeights},
     DeformableBackend, DeformableSolverConfig,
 };
@@ -86,6 +87,11 @@ impl<'a> GpuSolverScheduler<'a> {
                 result.push(Self::bind(device, pipelines, buffers, stage, stage == DatApplyPred)?);
                 if matches!(stage, DatVtTrunc | DatEeTrunc) {
                     result.push(Self::bind(device, pipelines, buffers, stage, true)?);
+                }
+            }
+            if buffers.damage_enabled() {
+                for stage in [TearPlastic, TearEdges, TearHinges] {
+                    result.push(Self::bind(device, pipelines, buffers, stage, false)?);
                 }
             }
             Ok::<_, String>(result)
@@ -170,6 +176,116 @@ impl<'a> GpuSolverScheduler<'a> {
         }
     }
 
+    /// Synchronizes damage/topology state back to the CPU in one staging copy.
+    /// Call only when damage events need to be consumed; normal simulation has
+    /// no readback dependency.
+    pub fn collect_damage_readback(&self) -> Result<DamageReadback, String> {
+        if !self.buffers.damage_enabled() {
+            return Err("solver instance has no tearing component".into());
+        }
+        let counts = self.buffers.topology_counts();
+        let event_words = self.buffers.damage_event_words() as usize;
+        let event_bytes = event_words.checked_mul(4).ok_or("damage readback size overflow")?;
+        let pos_bytes = counts.vertices as usize * 16;
+        let vel_bytes = pos_bytes;
+        let dm_bytes = counts.faces as usize * 16;
+        let area_bytes = counts.faces as usize * 4;
+        let hinge_bytes = counts.hinges as usize * 4;
+        let edge_bytes = counts.edges as usize * 16;
+
+        fn align16(value: usize) -> usize { (value + 15) & !15 }
+        let mut cursor = 0usize;
+        let mut reserve = |bytes: usize| {
+            let offset = cursor;
+            cursor = cursor.saturating_add(align16(bytes));
+            offset
+        };
+        let event_off = reserve(event_bytes);
+        let pos_off = reserve(pos_bytes);
+        let vel_off = reserve(vel_bytes);
+        let dm_off = reserve(dm_bytes);
+        let area_off = reserve(area_bytes);
+        let hinge_off = reserve(hinge_bytes);
+        let edge_off = reserve(edge_bytes);
+        if cursor == 0 {
+            return Err("empty damage readback".into());
+        }
+
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("deform damage readback"),
+            size: cursor as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("deform damage readback"),
+        });
+        let mut copy = |name: &str, offset: usize, bytes: usize| {
+            if bytes > 0 {
+                encoder.copy_buffer_to_buffer(
+                    self.buffers.get(name),
+                    0,
+                    &staging,
+                    offset as u64,
+                    bytes as u64,
+                );
+            }
+        };
+        copy("damage_events", event_off, event_bytes);
+        copy("pos_curr", pos_off, pos_bytes);
+        copy("vel_curr", vel_off, vel_bytes);
+        copy("face_dm_area", dm_off, dm_bytes);
+        copy("face_area", area_off, area_bytes);
+        copy("hinge_weight", hinge_off, hinge_bytes);
+        copy("damage_edge_data", edge_off, edge_bytes);
+        self.queue.submit([encoder.finish()]);
+
+        let slice = staging.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|error| error.to_string())?;
+        receiver
+            .recv()
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+
+        let mapped = slice.get_mapped_range();
+        let words = bytemuck::cast_slice::<u8, u32>(
+            &mapped[event_off..event_off + event_bytes],
+        );
+        let component = self.buffers.damage_component().expect("checked above");
+        let events = DamageEventBatch::decode(words, component.event_capacity)
+            .map_err(str::to_owned)?;
+
+        fn vec4s(bytes: &[u8]) -> Vec<[f32; 4]> {
+            bytemuck::cast_slice::<u8, f32>(bytes)
+                .chunks_exact(4)
+                .map(|v| [v[0], v[1], v[2], v[3]])
+                .collect()
+        }
+        let runtime = DamageRuntimeSnapshot {
+            positions: vec4s(&mapped[pos_off..pos_off + pos_bytes]),
+            velocities: vec4s(&mapped[vel_off..vel_off + vel_bytes]),
+            face_dm_inv: vec4s(&mapped[dm_off..dm_off + dm_bytes]),
+            face_area: bytemuck::cast_slice::<u8, f32>(
+                &mapped[area_off..area_off + area_bytes],
+            )
+            .to_vec(),
+            hinge_weight: bytemuck::cast_slice::<u8, f32>(
+                &mapped[hinge_off..hinge_off + hinge_bytes],
+            )
+            .to_vec(),
+            edge_data: vec4s(&mapped[edge_off..edge_off + edge_bytes]),
+        };
+        drop(mapped);
+        staging.unmap();
+        Ok(DamageReadback { events, runtime })
+    }
+
     /// Builds the upstream-style tapered camera-facing ribbon stream without
     /// CPU readback. Queue order guarantees that it sees the latest submitted
     /// rod positions/directors and that a renderer using the same queue sees
@@ -235,6 +351,9 @@ impl<'a> GpuSolverScheduler<'a> {
         if config.backend != DeformableBackend::Gpu {
             return Err("GPU solver requires GPU backend".into());
         }
+        // Events accumulate across all fixed ticks/substeps produced by this
+        // render-frame call and are consumed explicitly by collect_damage_readback.
+        self.buffers.clear_damage_events(self.queue);
         let counts = self.buffers.topology_counts();
         let capacity = self.buffers.config;
         let limit = self.device.limits().max_compute_workgroups_per_dimension;
