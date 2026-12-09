@@ -1263,6 +1263,15 @@ impl World {
                 active:false},0,true);
         true
     }
+    pub fn alife_set_adaptive_budget(&mut self,budget:AdaptiveBudget)->Result<(),String>{
+        let session=self.alife_session.as_mut().ok_or("no A-Life Play session")?;
+        session.living.set_adaptive_budget(budget).map_err(|e|format!("{e:?}"))
+    }
+    pub fn alife_performance_gate(&self,gate:PerformanceGate)->Option<GateStatus>{
+        let session=self.alife_session.as_ref()?;
+        let count=session.living.runtime().registry().len();
+        Some(gate.assess(&session.living.performance,count))
+    }
     pub fn alife_debug_enable(&mut self,enabled:bool)->Result<(),String>{
         let session=self.alife_session.as_mut().ok_or("no A-Life Play session")?;
         session.living.debugger.enable(enabled);Ok(())

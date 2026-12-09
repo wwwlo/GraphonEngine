@@ -89,6 +89,18 @@ fn build(opt:&Options)->Result<LivingWorld,String>{
             world.cognition.configure(archetype,goals)
                 .map_err(|e|format!("goals: {e:?}"))?;
         }
+        for (agent,facts) in cognition.facts {
+            if world.runtime().registry().get(agent).is_none(){
+                return Err("unknown A-Life fact owner".into())
+            }
+            world.cognition.set_facts(agent,facts);
+        }
+        for observation in cognition.knowledge {
+            if world.runtime().registry().get(observation.observer).is_none() ||
+                !world.cognition.knowledge.observe(observation.observer,observation.observation){
+                return Err("invalid headless knowledge seed".into())
+            }
+        }
         let strategic:StrategicDefinition=read_yaml(root,"alife_strategic.yaml")?;
         world.configure_strategy(strategic).map_err(|e|format!("strategy: {e:?}"))?;
         let quests:AlifeQuestDefinition=read_yaml(root,"alife_quests.yaml")?;
@@ -149,12 +161,19 @@ fn main(){
         let (digest,records)=run(world,&options)?;
         if let Some(path)=&options.csv{write_csv(path,&records)?;}
         let mut wall=records.iter().map(|s|s.1).collect::<Vec<_>>();
-        wall.sort_unstable();
-        let p=|pct:usize|wall[(wall.len()-1)*pct/100];
-        let max_due=records.iter().map(|r|r.4).max().unwrap_or(0);
-        println!("ALIFE_RESULT seed={} agents={} ticks={} fingerprint={:016x} wall_p50_us={} wall_p95_us={} wall_p99_us={} max_deferred={} elapsed_ms={} roundtrip={}",
-            options.seed,agents,options.ticks,digest,p(50),p(95),p(99),max_due,
-            total.elapsed().as_millis(),options.roundtrip);
+        let mut core=records.iter().map(|s|s.2).collect::<Vec<_>>();
+        wall.sort_unstable();core.sort_unstable();
+        let p=|samples:&Vec<u64>,pct:usize|samples[(samples.len()-1)*pct/100];
+        let max_deferred=records.iter().map(|r|r.4).max().unwrap_or(0);
+        let max_age=records.iter().map(|r|r.5).max().unwrap_or(0);
+        println!("ALIFE_RESULT seed={} agents={} ticks={} fingerprint={:016x} wall_p50_us={} wall_p95_us={} wall_p99_us={} core_p50_us={} core_p95_us={} core_p99_us={} max_deferred={} max_due_age={} elapsed_ms={} roundtrip={}",
+            options.seed,agents,options.ticks,digest,
+            p(&wall,50),p(&wall,95),p(&wall,99),
+            p(&core,50),p(&core,95),p(&core,99),
+            max_deferred,max_age,total.elapsed().as_millis(),options.roundtrip);
+        if options.fixture.is_none() && agents==1000 {
+            println!("ALIFE_GATE status=NOT_MEASURED reason=synthetic fixture has no materialized Play agents; core_us excludes strategic and rendering/physics costs");
+        }
         Ok(())
     })();
     if let Err(message)=result{eprintln!("ALIFE_ERROR {message}");std::process::exit(1);}
