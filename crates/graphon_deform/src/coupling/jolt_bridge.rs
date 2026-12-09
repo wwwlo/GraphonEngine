@@ -95,7 +95,9 @@ impl HybridCoupling {
         substeps: u32,
         staging_slots: usize,
     ) -> Result<Self, String> {
-        if substeps == 0 { return Err("zero coupling substeps".into()); }
+        if substeps == 0 || staging_slots < substeps as usize {
+            return Err("staging ring must hold at least one full fixed tick".into());
+        }
         let (bodies, targets) = capture_jolt_bodies(world, &ids, generations)?;
         let mut history = RigidHistory::default();
         let initial = ids.iter().map(|&id| {
