@@ -71,7 +71,7 @@ impl ClusterGraph {
         csr.validate()?;
         if target == 0 { return Err("zero cluster size"); }
         let n = csr.row_ptr.len().checked_sub(1).ok_or("empty CSR")?;
-        if previous.id.len() != n {
+        if previous.id.len() > n {
             return Self::build(csr, target);
         }
         if dirty_vertices.iter().any(|&v| v as usize >= n) {
@@ -83,7 +83,9 @@ impl ClusterGraph {
 
         let mut affected_clusters = BTreeSet::new();
         for &vertex in dirty_vertices {
-            affected_clusters.insert(previous.id[vertex as usize]);
+            if let Some(&cluster) = previous.id.get(vertex as usize) {
+                affected_clusters.insert(cluster);
+            }
         }
         let mut affected = vec![false; n];
         for (vertex, &cluster) in previous.id.iter().enumerate() {
@@ -91,12 +93,15 @@ impl ClusterGraph {
                 affected[vertex] = true;
             }
         }
+        for vertex in previous.id.len()..n {
+            affected[vertex] = true;
+        }
 
         let mut id = vec![u32::MAX; n];
         let mut remap = std::collections::BTreeMap::<u32, u32>::new();
         let mut counts = Vec::<usize>::new();
 
-        for vertex in 0..n {
+        for vertex in 0..previous.id.len() {
             if affected[vertex] { continue; }
             let old = previous.id[vertex];
             let next = if let Some(&mapped) = remap.get(&old) {
