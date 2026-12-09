@@ -273,6 +273,11 @@ fn dat_ee_truncate(@builtin(global_invocation_id) gid: vec3<u32>) {
 fn dat_apply_pred(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i >= dat.num_verts) { return; }
+    // Fail closed on an incomplete contact set, including kinematic pins.
+    if (pair_counts[3] != 0u) {
+        candidate[i] = vec4<f32>(pos_curr[i].xyz, vel_curr[i].w);
+        return;
+    }
     let cur = pos_curr[i].xyz;
     let pinned = vel_curr[i].w > 0.5;
     var prop = cur;
@@ -296,6 +301,11 @@ fn dat_apply_pred(@builtin(global_invocation_id) gid: vec3<u32>) {
 fn dat_apply_and_accept(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i >= dat.num_verts) { return; }
+    // Fail closed on an incomplete contact set, including kinematic pins.
+    if (pair_counts[3] != 0u) {
+        candidate[i] = vec4<f32>(pos_curr[i].xyz, vel_curr[i].w);
+        return;
+    }
 
     let cur = candidate[i].xyz;
     let pinned = vel_curr[i].w > 0.5;
