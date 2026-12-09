@@ -147,6 +147,7 @@ impl RodComponent {
         let mut root_vertices = Vec::with_capacity(chains.len());
         let mut root_segments = Vec::with_capacity(chains.len());
         let mut max_segment = 0.0f64;
+        let mut twist_diagonal = vec![0.0f32; total_segments];
         let area = std::f64::consts::PI * f64::from(self.radius).powi(2);
         let mut vertex_base = 0usize;
 
@@ -250,6 +251,8 @@ impl RodComponent {
                 mesh.rod_twist_links.push([seg0, seg1]);
                 mesh.rod_twist_meta
                     .push([rest_twist as f32, self.twist_stiffness, 0.0, 0.0]);
+                twist_diagonal[seg0 as usize] += self.twist_stiffness;
+                twist_diagonal[seg1 as usize] += self.twist_stiffness;
 
                 // The two-hop centerline edge improves the shared GNN graph.
                 adjacency[v0 as usize].insert(v2);
@@ -257,6 +260,16 @@ impl RodComponent {
             }
 
             vertex_base += chain.points.len();
+        }
+
+        for (director, diagonal) in mesh
+            .rod_rest_director
+            .iter_mut()
+            .zip(twist_diagonal)
+        {
+            // w stores the diagonal torsional Hessian approximation used by
+            // the stable semi-implicit angular update.
+            director[3] = diagonal;
         }
 
         if mesh.positions.iter().any(|p| p[3] <= 0.0 || !p[3].is_finite()) {
