@@ -56,6 +56,7 @@ fn entry(stage: Stage) -> (Module, &'static str) {
         RodElastic => (Rod,"rod_stretch_bend_grad"),
         RodTwistGrad => (Rod,"rod_twist_grad"),
         RodOrient => (Rod,"rod_orientation_integrate"),
+        RodRibbon => (Rod,"build_rod_ribbons"),
         VtContactGrad => (Physics,"cloth_vt_contact_grad"),
         EeContactGrad => (Physics,"cloth_ee_contact_grad"),
         NedoReduce => (Neural,"nedo_reduce"),
