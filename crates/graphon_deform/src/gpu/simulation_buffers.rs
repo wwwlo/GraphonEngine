@@ -36,13 +36,19 @@ pub fn plan(mesh:&PreparedMesh,cfg:BufferConfig)->Result<Vec<BufferSpec>,&'stati
     add("vt_pairs",u64::from(cfg.max_vt_pairs)*8,STORAGE);
     add("ee_pairs",u64::from(cfg.max_ee_pairs)*8,STORAGE);
     add("pair_counts",16,STORAGE);add("indirect",32,INDIRECT);
-    for (name,bytes) in [("sim",256),("dat",128),("tp",16),("u_nedo",16),("sp",16),("ip",16),("cap_set",1552)] {add(name,bytes,UNIFORM);}
+    for (name,bytes) in [("sim",256),("dat",128),("tp",16),("rod_params",32),("u_nedo",16),("sp",16),("ip",16),("cap_set",1552)] {add(name,bytes,UNIFORM);}
     for (name,count,stride) in [
         ("rest_pos",mesh.rest_pos.len(),16),("faces",mesh.faces.len(),16),
         ("face_dm_area",mesh.face_dm_inv.len(),16),("face_area",mesh.face_area.len(),4),
         ("hinges",mesh.hinges.len(),16),("hinge_weight",mesh.hinge_weight.len(),4),
         ("edges",mesh.edges.len(),8),("tets",mesh.tets.len(),16),
         ("tet_dm_inv",mesh.tet_dm_inv.len(),48),("tet_mat",mesh.tet_mat.len(),16),
+        ("rod_segs",mesh.rod_segs.len(),8),("rod_seg_meta",mesh.rod_seg_meta.len(),16),
+        ("rod_bends",mesh.rod_bends.len(),16),("rod_bend_meta",mesh.rod_bend_meta.len(),16),
+        ("rod_bend_rest",mesh.rod_bend_rest.len(),16),("rod_twist_links",mesh.rod_twist_links.len(),8),
+        ("rod_twist_meta",mesh.rod_twist_meta.len(),16),("rod_rest_director",mesh.rod_rest_director.len(),16),
+        ("rod_director",mesh.rod_director.len(),16),("rod_root_director",mesh.rod_root_director.len(),16),
+        ("rod_torque_u32",mesh.rod_segs.len(),4),
         ("csr_row_ptr",mesh.fine.row_ptr.len(),4),("csr_neighbors",mesh.fine.neighbors.len(),4),
         ("cluster_id",mesh.coarse.id.len(),4),("cluster_inv_size",mesh.coarse.inv_size.len(),4),
         ("coarse_row_ptr",mesh.coarse.adjacency.row_ptr.len(),4),("coarse_neighbors",mesh.coarse.adjacency.neighbors.len(),4),
@@ -52,12 +58,20 @@ pub fn plan(mesh:&PreparedMesh,cfg:BufferConfig)->Result<Vec<BufferSpec>,&'stati
     Ok(out)
 }
 
-pub struct SimulationBuffers {buffers:BTreeMap<&'static str,PooledBuffer>,pub config:BufferConfig,counts:(u32,u32,u32),topology:TopologyCounts,fp16:bool}
+pub struct SimulationBuffers {
+    buffers:BTreeMap<&'static str,PooledBuffer>,
+    pub config:BufferConfig,
+    counts:(u32,u32,u32),
+    topology:TopologyCounts,
+    rod_counts:(u32,u32),
+    rod_angular_damping:f32,
+    fp16:bool,
+}
 impl SimulationBuffers {
     pub fn create(pool:&mut BufferPool<'_>,mesh:&PreparedMesh,cfg:BufferConfig,fp16:bool)->Result<Self,&'static str>{
         let limits=pool.limits();
         let max_dispatch=u64::from(limits.max_compute_workgroups_per_dimension);
-        if [mesh.positions.len() as u64,mesh.faces.len() as u64,mesh.edges.len() as u64,mesh.hinges.len() as u64,mesh.tets.len() as u64,u64::from(cfg.max_vt_pairs),u64::from(cfg.max_ee_pairs),u64::from(cfg.hash_size)].iter().any(|n|n.div_ceil(64)>max_dispatch)
+        if [mesh.positions.len() as u64,mesh.faces.len() as u64,mesh.edges.len() as u64,mesh.hinges.len() as u64,mesh.tets.len() as u64,mesh.rod_segs.len() as u64,mesh.rod_bends.len() as u64,u64::from(cfg.max_vt_pairs),u64::from(cfg.max_ee_pairs),u64::from(cfg.hash_size)].iter().any(|n|n.div_ceil(64)>max_dispatch)
             || mesh.coarse.inv_size.len() as u64>max_dispatch || mesh.super_graph.inv_size.len() as u64>max_dispatch {return Err("dispatch limit");}
         if mesh.pinned.len()!=mesh.positions.len() || mesh.rest_pos.len()!=mesh.positions.len(){return Err("invalid mesh vertex arrays");}
         let specs=plan(mesh,cfg)?;
@@ -74,8 +88,15 @@ impl SimulationBuffers {
             hinges: mesh.hinges.len() as u32,
             edges: mesh.edges.len() as u32,
             tets: mesh.tets.len() as u32,
+            rod_segments: mesh.rod_segs.len() as u32,
+            rod_bends: mesh.rod_bends.len() as u32,
         };
-        let result=Self{buffers,config:cfg,topology,counts:(mesh.positions.len() as u32,mesh.coarse.inv_size.len() as u32,mesh.super_graph.inv_size.len() as u32),fp16};
+        let rod_counts=(mesh.rod_segs.len() as u32,mesh.rod_bends.len() as u32);
+        let result=Self{
+            buffers,config:cfg,topology,
+            counts:(mesh.positions.len() as u32,mesh.coarse.inv_size.len() as u32,mesh.super_graph.inv_size.len() as u32),
+            rod_counts,rod_angular_damping:mesh.rod_angular_damping,fp16
+        };
         // Reset reused storage before any dispatch, without a new GPU buffer.
         // Chunked queue writes keep temporary host memory bounded.
         let zero=[0u8;65536];
@@ -96,6 +117,11 @@ impl SimulationBuffers {
         upload!("rest_pos"=>&mesh.rest_pos,"faces"=>&mesh.faces,"face_dm_area"=>&mesh.face_dm_inv,
             "face_area"=>&mesh.face_area,"hinges"=>&mesh.hinges,"hinge_weight"=>&mesh.hinge_weight,
             "edges"=>&mesh.edges,"tets"=>&mesh.tets,"tet_dm_inv"=>&mesh.tet_dm_inv,"tet_mat"=>&mesh.tet_mat,
+            "rod_segs"=>&mesh.rod_segs,"rod_seg_meta"=>&mesh.rod_seg_meta,
+            "rod_bends"=>&mesh.rod_bends,"rod_bend_meta"=>&mesh.rod_bend_meta,
+            "rod_bend_rest"=>&mesh.rod_bend_rest,"rod_twist_links"=>&mesh.rod_twist_links,
+            "rod_twist_meta"=>&mesh.rod_twist_meta,"rod_rest_director"=>&mesh.rod_rest_director,
+            "rod_director"=>&mesh.rod_director,"rod_root_director"=>&mesh.rod_root_director,
             "csr_row_ptr"=>&mesh.fine.row_ptr,"csr_neighbors"=>&mesh.fine.neighbors,
             "cluster_id"=>&mesh.coarse.id,"cluster_inv_size"=>&mesh.coarse.inv_size,
             "coarse_row_ptr"=>&mesh.coarse.adjacency.row_ptr,"coarse_neighbors"=>&mesh.coarse.adjacency.neighbors,
@@ -106,6 +132,13 @@ impl SimulationBuffers {
             inversion_min_j:mesh.tet_inversion[0],
             inversion_stiffness:mesh.tet_inversion[1],
             inversion_max_stress:mesh.tet_inversion[2],
+        }));
+        write("rod_params",bytemuck::bytes_of(&RodParams{
+            num_segs:mesh.rod_segs.len() as u32,
+            num_bends:mesh.rod_bends.len() as u32,
+            dt:0.0,
+            angular_damping:mesh.rod_angular_damping,
+            wind_drag:[0.0;4],
         }));
         write("u_nedo",bytemuck::bytes_of(&NedoUniforms::new(mesh.positions.len() as u32,mesh.coarse.inv_size.len() as u32)));
         write("sp",bytemuck::bytes_of(&SuperParams{num_clusters:mesh.coarse.inv_size.len() as u32,num_supers:mesh.super_graph.inv_size.len() as u32,is_f16:u32::from(fp16),..Default::default()}));
@@ -128,8 +161,33 @@ impl SimulationBuffers {
         if sim.max_vt_pairs>self.config.max_vt_pairs||sim.ee_params[0]>self.config.max_ee_pairs||sim.hash_table_mask!=self.config.hash_size-1{return Err("uniform capacity mismatch");}
         queue.write_buffer(self.get("sim"),0,bytemuck::bytes_of(sim));
         queue.write_buffer(self.get("dat"),0,bytemuck::bytes_of(dat));
-        queue.write_buffer(self.get("cap_set"),0,bytemuck::bytes_of(caps));Ok(())
+        queue.write_buffer(self.get("cap_set"),0,bytemuck::bytes_of(caps));
+        if self.rod_counts.0 > 0 {
+            let rod=RodParams{
+                num_segs:self.rod_counts.0,
+                num_bends:self.rod_counts.1,
+                dt:sim.dt,
+                angular_damping:self.rod_angular_damping,
+                wind_drag:sim.wind_vec,
+            };
+            queue.write_buffer(self.get("rod_params"),0,bytemuck::bytes_of(&rod));
+        }
+        Ok(())
     }
+    pub fn update_pin_targets(&self,queue:&wgpu::Queue,targets:&[[f32;4]])->Result<(),&'static str>{
+        if targets.len()!=self.counts.0 as usize{return Err("pin target count mismatch");}
+        queue.write_buffer(self.get("pin_targets"),0,bytemuck::cast_slice(targets));Ok(())
+    }
+    pub fn update_rod_root_directors(&self,queue:&wgpu::Queue,targets:&[[f32;4]])->Result<(),&'static str>{
+        if targets.len()!=self.rod_counts.0 as usize{return Err("rod root director count mismatch");}
+        if !targets.is_empty(){queue.write_buffer(self.get("rod_root_director"),0,bytemuck::cast_slice(targets));}
+        Ok(())
+    }
+    pub fn rod_directors(&self)->Option<&wgpu::Buffer>{
+        (self.rod_counts.0>0).then(||self.get("rod_director"))
+    }
+    pub fn rod_counts(&self)->(u32,u32){self.rod_counts}
+
     /// Drop all bind groups first and submit all recorded work before retiring.
     pub fn retire(self,pool:&mut BufferPool<'_>){pool.retire(self.buffers.into_values());}
 }
