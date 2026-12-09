@@ -518,6 +518,43 @@ impl SimulationBuffers {
         }
         Ok(())
     }
+    /// Amortized growth of the two scene-only buffers. Simulation positions,
+    /// velocities, neural state and topology are never rebuilt or reset.
+    /// Call before creating solver bind groups; the next upload is complete.
+    pub fn ensure_collision_capacity(
+        &mut self,
+        device: &wgpu::Device,
+        scene: &PackedCollisionScene,
+    ) -> Result<bool, String> {
+        let needed_colliders = u32::try_from(scene.colliders.len())
+            .map_err(|_| "collider stream exceeds u32 index space")?;
+        let needed_triangles = u32::try_from(scene.triangles.len())
+            .map_err(|_| "collider triangle stream exceeds u32 index space")?;
+        let mut grew = false;
+        for (name, needed, capacity) in [
+            ("scene_colliders", needed_colliders, &mut self.config.max_colliders),
+            ("collision_tris", needed_triangles, &mut self.config.max_collision_triangles),
+        ] {
+            if needed <= *capacity { continue; }
+            let new_capacity = needed.checked_next_power_of_two().unwrap_or(needed);
+            let stride = if name == "scene_colliders" {
+                std::mem::size_of::<GpuCollider>() as u64
+            } else {
+                std::mem::size_of::<GpuTriangle>() as u64
+            };
+            let bytes = u64::from(new_capacity)
+                .checked_mul(stride).ok_or("collision buffer size overflow")?;
+            let old = self.buffers.get(name).ok_or("missing collision GPU stream")?;
+            let replacement = PooledBuffer::allocate_scene_stream(
+                device, name, bytes, old.buffer().usage()
+            ).map_err(str::to_owned)?;
+            self.buffers.insert(name, replacement);
+            *capacity = new_capacity;
+            grew = true;
+        }
+        Ok(grew)
+    }
+
     /// Uploads the complete scene collider snapshot. Old records need not be
     /// cleared because CollisionParams::count is authoritative.
     pub fn update_collision_scene(
