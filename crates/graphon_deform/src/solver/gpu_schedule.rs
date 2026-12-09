@@ -376,10 +376,6 @@ impl<'a> GpuSolverScheduler<'a> {
         let mut snapshot = true;
         let mut damage_events_cleared = false;
         let report = clock.advance(config, elapsed, |tick| {
-            if !damage_events_cleared {
-                self.buffers.clear_damage_events(self.queue);
-                damage_events_cleared = true;
-            }
             let (mut options, capsules) = inputs(tick);
             if capsules.count > MAX_CAPSULES as u32 {
                 return Err("capsule count exceeds capacity".into());
@@ -395,6 +391,10 @@ impl<'a> GpuSolverScheduler<'a> {
             sim.ee_params[0] = capacity.max_ee_pairs;
             sim.hash_table_mask = capacity.hash_size - 1;
             self.buffers.update_uniforms(self.queue, &sim, &dat, &capsules)?;
+            if !damage_events_cleared {
+                self.buffers.clear_damage_events(self.queue);
+                damage_events_cleared = true;
+            }
             let mut encoder = self.device.create_command_encoder(&Default::default());
             if snapshot {
                 self.buffers.snapshot_previous(&mut encoder);
