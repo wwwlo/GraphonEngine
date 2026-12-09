@@ -7,7 +7,7 @@
 // LayerNorms, and dot accumulators in full `f32`.
 // ============================================================================
 enable f16;
-enable subgroups;
+// GraphonEngine: subgroup builtins are enabled by the wgpu device feature.
 
 const W: u32 = 32u;
 const HIDDEN: u32 = 64u;

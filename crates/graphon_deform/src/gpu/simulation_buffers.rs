@@ -52,7 +52,7 @@ pub fn plan(mesh:&PreparedMesh,cfg:BufferConfig)->Result<Vec<BufferSpec>,&'stati
     Ok(out)
 }
 
-pub struct SimulationBuffers {buffers:BTreeMap<&'static str,PooledBuffer>,pub config:BufferConfig}
+pub struct SimulationBuffers {buffers:BTreeMap<&'static str,PooledBuffer>,pub config:BufferConfig,counts:(u32,u32,u32),fp16:bool}
 impl SimulationBuffers {
     pub fn create(pool:&mut BufferPool<'_>,mesh:&PreparedMesh,cfg:BufferConfig,fp16:bool)->Result<Self,&'static str>{
         let limits=pool.limits();
@@ -68,7 +68,7 @@ impl SimulationBuffers {
                 Err(e)=>{pool.retire(buffers.into_values());return Err(e);}
             }
         }
-        let result=Self{buffers,config:cfg};
+        let result=Self{buffers,config:cfg,counts:(mesh.positions.len() as u32,mesh.coarse.inv_size.len() as u32,mesh.super_graph.inv_size.len() as u32),fp16};
         // Reset reused storage before any dispatch, without a new GPU buffer.
         // Chunked queue writes keep temporary host memory bounded.
         let zero=[0u8;65536];
@@ -101,6 +101,8 @@ impl SimulationBuffers {
         write("indirect",bytemuck::cast_slice(&[0u32,1,1,0,0,1,1,0]));
         Ok(result)
     }
+    pub fn counts(&self)->(u32,u32,u32){self.counts}
+    pub fn fp16(&self)->bool{self.fp16}
     pub fn get(&self,name:&str)->&wgpu::Buffer {self.buffers[name].buffer()}
     pub fn lookup(&self,name:&str)->Option<&wgpu::Buffer>{self.buffers.get(name).map(PooledBuffer::buffer)}
     pub fn bytes(&self)->u64{self.buffers.values().map(PooledBuffer::capacity).sum()}
