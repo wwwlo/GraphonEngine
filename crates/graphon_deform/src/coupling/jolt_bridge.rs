@@ -150,6 +150,7 @@ impl SolverHooks for HybridCoupling {
     }
     fn publish(&mut self, _geometry: PublishedGeometry<'_>, _report: FrameReport) {}
     fn requires_substep_submission(&self) -> bool { true }
+    fn available_substep_readbacks(&self) -> usize { self.readback.free_slots() }
     fn after_substep_submission(
         &mut self, device: &wgpu::Device, queue: &wgpu::Queue,
         tick: FixedTick, substep: u32,
