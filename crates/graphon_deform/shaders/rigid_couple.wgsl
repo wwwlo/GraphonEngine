@@ -1,11 +1,12 @@
 // Derived from tinyNeDO, Apache-2.0; see vendor/tinynedo/LICENSE and NOTICE.
 // ============================================================================
-// Tiny-NeDO v3 — Zero-Readback Two-Way GPU Rigid-Deformable Coupling (WGSL)
+// Tiny-NeDO v3 — GPU Rigid-Deformable Coupling (WGSL)
 // ============================================================================
 // Deformable cloth/tet vertices accumulate Newton's 3rd-law reaction forces
 // (+F) and contact lever-arm torques (r x F) atomically into `rigid_acc`, and
 // `rigid_integrate` advances linear velocity, angular velocity, position, and
-// unit quaternion purely on GPU — with zero CPU readbacks!
+// unit quaternion purely on GPU. GraphonEngine's GPU-only mode has no readback;
+// Hybrid mode asynchronously reads only the compact reaction accumulator.
 // ============================================================================
 
 const FORCE_SCALE: f32 = 1024.0;
