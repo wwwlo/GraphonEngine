@@ -1443,6 +1443,11 @@ pub(crate) struct NavReady {
 pub struct World {
     /// Имя сцены (из файла/демо) — панель и заголовок редактора.
     pub scene_name: String,
+    /// Stage 21 authoring map; stable node IDs survive Save/Load/Prefab/Stop.
+    pub deformable_scene: std::collections::BTreeMap<u64, crate::deformable_assets::SceneDeformableComponents>,
+    /// Runtime-only, shared loaded assets; rebuilt at Play and dropped at Stop.
+    pub deformable_play: Option<crate::deformable_assets::DeformablePlayState>,
+    pub deformable_load_error: Option<String>,
     /// Путь, откуда загружена сцена (дефолт сохранения Ctrl+S); пусто,
     /// если мир собран from_scene напрямую (тесты).
     pub scene_path: String,
@@ -4120,6 +4125,7 @@ pub struct PlayBg {
 /// Снимок мутируемого контента мира для Play/Stop (этап 21c).
 #[derive(Clone)]
 pub struct WorldSnapshot {
+    pub deformable_scene: std::collections::BTreeMap<u64, crate::deformable_assets::SceneDeformableComponents>,
     pub instances: Vec<WorldObject>,
     pub lights: Vec<PointLight>,
     pub groups: Vec<GroupNode>,
