@@ -34,3 +34,7 @@ properties:
   gear_three_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
   gear_four_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
   gear_five_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  advanced_visible: {type: bool, default: false}
+  advanced_selection: {type: string, default: ""}
+  advanced_hint: {type: string, default: ""}
+  advanced_close_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}

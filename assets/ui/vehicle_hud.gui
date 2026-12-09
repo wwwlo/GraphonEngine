@@ -6,7 +6,7 @@ elements:
     transform:
       anchor_min: [1, 1]
       anchor_max: [1, 1]
-      offsets: [-330, -360, -18, -18]
+      offsets: [-330, -281, -18, -18]
     components:
       - panel: {color: [0.035, 0.045, 0.05, 0.88], corner_radius: 5}
   - name: vehicle_name
@@ -104,68 +104,111 @@ elements:
     transform: {offsets: [206, 198, 298, 218]}
     components:
       - text: {value: "", size: 12, color: [0.83, 0.88, 0.86, 1]}
-  - name: toggle_awd
-    parent: readings
-    transform: {offsets: [14, 220, 106, 247]}
-    components:
-      - button: {text: "AWD [Z]", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
-  - name: toggle_diff
-    parent: readings
-    transform: {offsets: [110, 220, 202, 247]}
-    components:
-      - button: {text: "LOCK [X]", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
-  - name: toggle_park
-    parent: readings
-    transform: {offsets: [206, 220, 298, 247]}
-    components:
-      - button: {text: "PARK [P]", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
   - name: selector_status
     parent: readings
-    transform: {offsets: [14, 252, 296, 272]}
+    transform: {offsets: [14, 220, 296, 239]}
     components:
       - text: {value: "", size: 12, color: [0.83, 0.88, 0.86, 1]}
+  - name: open_advanced
+    parent: readings
+    transform: {offsets: [14, 233, 298, 262]}
+    components:
+      - button: {text: "Advanced Mode [M / Y]", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
+  - name: advanced_panel
+    visible: false
+    transform:
+      anchor_min: [0, 1]
+      anchor_max: [0, 1]
+      offsets: [18, -334, 350, -18]
+    components:
+      - panel: {color: [0.035, 0.045, 0.05, 0.94], corner_radius: 5}
+  - name: advanced_title
+    parent: advanced_panel
+    transform: {offsets: [14, 10, 318, 32]}
+    components:
+      - text: {value: "ADVANCED MODE", size: 18, color: [0.83, 0.88, 0.86, 1]}
+  - name: advanced_nav
+    parent: advanced_panel
+    transform: {offsets: [14, 36, 318, 56]}
+    components:
+      - text: {value: "← → / ↑ ↓ / D-pad   Enter / A", size: 12, color: [0.67, 0.73, 0.72, 1]}
+  - name: toggle_awd
+    parent: advanced_panel
+    transform: {offsets: [14, 62, 112, 91]}
+    components:
+      - button: {text: "AWD [Z]", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
+  - name: toggle_diff
+    parent: advanced_panel
+    transform: {offsets: [116, 62, 214, 91]}
+    components:
+      - button: {text: "LOCK [X]", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
+  - name: toggle_park
+    parent: advanced_panel
+    transform: {offsets: [218, 62, 318, 91]}
+    components:
+      - button: {text: "PARK [P]", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
+  - name: advanced_gear_title
+    parent: advanced_panel
+    transform: {offsets: [14, 104, 318, 122]}
+    components:
+      - text: {value: "Селектор передач", size: 13, color: [0.83, 0.88, 0.86, 1]}
   - name: gear_auto
-    parent: readings
-    transform: {offsets: [14, 274, 46, 301]}
+    parent: advanced_panel
+    transform: {offsets: [14, 126, 48, 155]}
     components:
-      - button: {text: "A", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+      - button: {text: "A", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
   - name: gear_reverse
-    parent: readings
-    transform: {offsets: [50, 274, 82, 301]}
+    parent: advanced_panel
+    transform: {offsets: [52, 126, 86, 155]}
     components:
-      - button: {text: "R", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+      - button: {text: "R", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
   - name: gear_neutral
-    parent: readings
-    transform: {offsets: [86, 274, 118, 301]}
+    parent: advanced_panel
+    transform: {offsets: [90, 126, 124, 155]}
     components:
-      - button: {text: "N", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+      - button: {text: "N", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
   - name: gear_one
-    parent: readings
-    transform: {offsets: [122, 274, 154, 301]}
+    parent: advanced_panel
+    transform: {offsets: [128, 126, 162, 155]}
     components:
-      - button: {text: "1", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+      - button: {text: "1", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
   - name: gear_two
-    parent: readings
-    transform: {offsets: [158, 274, 190, 301]}
+    parent: advanced_panel
+    transform: {offsets: [166, 126, 200, 155]}
     components:
-      - button: {text: "2", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+      - button: {text: "2", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
   - name: gear_three
-    parent: readings
-    transform: {offsets: [194, 274, 226, 301]}
+    parent: advanced_panel
+    transform: {offsets: [204, 126, 238, 155]}
     components:
-      - button: {text: "3", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+      - button: {text: "3", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
   - name: gear_four
-    parent: readings
-    transform: {offsets: [230, 274, 262, 301]}
+    parent: advanced_panel
+    transform: {offsets: [242, 126, 276, 155]}
     components:
-      - button: {text: "4", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+      - button: {text: "4", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
   - name: gear_five
-    parent: readings
-    transform: {offsets: [266, 274, 298, 301]}
+    parent: advanced_panel
+    transform: {offsets: [280, 126, 314, 155]}
     components:
-      - button: {text: "5", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+      - button: {text: "5", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
+  - name: advanced_selection
+    parent: advanced_panel
+    transform: {offsets: [14, 168, 318, 191]}
+    components:
+      - text: {value: "", size: 15, color: [0.98, 0.80, 0.46, 1]}
+  - name: advanced_hint
+    parent: advanced_panel
+    transform: {offsets: [14, 195, 318, 237]}
+    components:
+      - text: {value: "", size: 13, color: [0.83, 0.88, 0.86, 1], wrap: true}
+  - name: advanced_future
+    parent: advanced_panel
+    transform: {offsets: [14, 246, 318, 268]}
+    components:
+      - text: {value: "Лебёдка / ремонт / заправка: недоступны", size: 12, color: [0.49, 0.54, 0.52, 1]}
   - name: resume_camera
-    parent: readings
-    transform: {offsets: [14, 309, 298, 336]}
+    parent: advanced_panel
+    transform: {offsets: [14, 273, 318, 302]}
     components:
-      - button: {text: "Камера / Esc: курсор", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1]}
+      - button: {text: "Закрыть [M / Esc / B]", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}

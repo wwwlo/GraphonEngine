@@ -2394,7 +2394,6 @@ nodes:
     - {var: handbrake_label, path: handbrake.text.value}
     - {var: contacts_label, path: contacts.text.value}
     - {var: assists_label, path: assists.text.value}
-    - {var: awd_available, path: toggle_awd.visible}
     - {var: drive_label, path: drive_status.text.value}
     - {var: diff_label, path: diff_status.text.value}
     - {var: park_label, path: park_status.text.value}
@@ -2410,3 +2409,7 @@ nodes:
     - {var: gear_three_color, path: gear_three.button.normal}
     - {var: gear_four_color, path: gear_four.button.normal}
     - {var: gear_five_color, path: gear_five.button.normal}
+    - {var: advanced_visible, path: advanced_panel.visible}
+    - {var: advanced_selection, path: advanced_selection.text.value}
+    - {var: advanced_hint, path: advanced_hint.text.value}
+    - {var: advanced_close_color, path: resume_camera.button.normal}

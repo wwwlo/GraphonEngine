@@ -144,6 +144,45 @@ impl InputMapAsset {
                     bindings: vec![Binding::Key(KeyCode::KeyP)],
                 },
                 InputAction {
+                    name: "vehicle_advanced".into(),
+                    bindings: vec![
+                        Binding::Key(KeyCode::KeyM),
+                        Binding::Pad(gilrs::Button::North),
+                    ],
+                },
+                InputAction {
+                    name: "vehicle_advanced_prev".into(),
+                    bindings: vec![
+                        Binding::Key(KeyCode::ArrowUp),
+                        Binding::Key(KeyCode::ArrowLeft),
+                        Binding::Pad(gilrs::Button::DPadUp),
+                        Binding::Pad(gilrs::Button::DPadLeft),
+                    ],
+                },
+                InputAction {
+                    name: "vehicle_advanced_next".into(),
+                    bindings: vec![
+                        Binding::Key(KeyCode::ArrowDown),
+                        Binding::Key(KeyCode::ArrowRight),
+                        Binding::Pad(gilrs::Button::DPadDown),
+                        Binding::Pad(gilrs::Button::DPadRight),
+                    ],
+                },
+                InputAction {
+                    name: "vehicle_advanced_accept".into(),
+                    bindings: vec![
+                        Binding::Key(KeyCode::Enter),
+                        Binding::Pad(gilrs::Button::South),
+                    ],
+                },
+                InputAction {
+                    name: "vehicle_advanced_cancel".into(),
+                    bindings: vec![
+                        Binding::Key(KeyCode::Backspace),
+                        Binding::Pad(gilrs::Button::East),
+                    ],
+                },
+                InputAction {
                     name: "fire".into(),
                     bindings: vec![Binding::Mouse(MouseButton::Left)],
                 },
@@ -575,6 +614,11 @@ mod tests {
             "vehicle_toggle_awd",
             "vehicle_toggle_diff_lock",
             "vehicle_toggle_parking_brake",
+            "vehicle_advanced",
+            "vehicle_advanced_prev",
+            "vehicle_advanced_next",
+            "vehicle_advanced_accept",
+            "vehicle_advanced_cancel",
             "fire",
             "reload",
             "pause",
@@ -674,6 +718,11 @@ mod tests {
                 "vehicle_toggle_awd",
                 "vehicle_toggle_diff_lock",
                 "vehicle_toggle_parking_brake",
+                "vehicle_advanced",
+                "vehicle_advanced_prev",
+                "vehicle_advanced_next",
+                "vehicle_advanced_accept",
+                "vehicle_advanced_cancel",
                 "fire",
                 "reload",
                 "pause",
