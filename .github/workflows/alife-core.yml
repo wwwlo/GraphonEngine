@@ -1,0 +1,35 @@
+name: A-Life core
+
+'on':
+  push:
+    branches:
+      - master
+      - 'feature/alife-*'
+    paths:
+      - 'crates/graphon_alife/**'
+      - 'crates/graphon_app/src/project.rs'
+      - 'crates/graphon_app/Cargo.toml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/alife-core.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Core tests
+        run: cargo test --locked -p graphon_alife
+
+  project-config:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Project configuration tests
+        run: cargo test --locked -p graphon_app --lib project::tests::gproj
