@@ -785,6 +785,20 @@ fn cloth_elastic_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
 // ============================================================================
 // 4. Zero-Readback Spatial Hash Broadphase (VT + EE, Reuses hash_head!)
 // ============================================================================
+// Reserve a bounded slot without allowing a u32 counter to wrap.
+fn reserve_contact_slot(kind: u32, capacity: u32) -> u32 {
+    var count = atomicLoad(&pair_counts[kind]);
+    loop {
+        if (count >= capacity) {
+            atomicOr(&pair_counts[2], 1u << kind);
+            atomicOr(&pair_counts[3], 1u << kind);
+            return 0xffffffffu;
+        }
+        let result = atomicCompareExchangeWeak(&pair_counts[kind], count, count + 1u);
+        if (result.exchanged) { return count; }
+        count = result.old_value;
+    }
+}
 fn cell_hash(c: vec3<i32>, mask: u32) -> u32 {
     let h = (bitcast<u32>(c.x) * 73856093u) ^ (bitcast<u32>(c.y) * 19349663u) ^ (bitcast<u32>(c.z) * 83492791u);
     return h & mask;
@@ -796,6 +810,7 @@ fn hash_clear(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i == 0u) {
         atomicStore(&pair_counts[0], 0u);
         atomicStore(&pair_counts[1], 0u);
+        atomicStore(&pair_counts[2], 0u);
     }
     if (i <= sim.hash_table_mask) {
         atomicStore(&hash_head[i], 0xffffffffu);
@@ -840,12 +855,18 @@ fn hash_query_vt(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var dz: i32 = -1; dz <= 1; dz++) {
         for (var dy: i32 = -1; dy <= 1; dy++) {
             for (var dx: i32 = -1; dx <= 1; dx++) {
-                let bucket = cell_hash(base_c + vec3<i32>(dx, dy, dz), sim.hash_table_mask);
+                let query_cell = base_c + vec3<i32>(dx, dy, dz);
+                let bucket = cell_hash(query_cell, sim.hash_table_mask);
                 var f_id = atomicLoad(&hash_head[bucket]);
                 var hops: u32 = 0u;
-                while (f_id != 0xffffffffu && hops < 64u) {
+                while (f_id != 0xffffffffu && hops < sim.num_faces) {
                     hops++;
                     let f = faces[f_id];
+                    let center = (candidate[f.x].xyz + candidate[f.y].xyz + candidate[f.z].xyz) / 3.0;
+                    if (any(vec3<i32>(floor(center / cell_size)) != query_cell)) {
+                        f_id = prim_next[f_id];
+                        continue;
+                    }
                     if (v_id != f.x && v_id != f.y && v_id != f.z) {
                         let ra = rest_pos[f.x];
                         var same_nb = false;
@@ -862,7 +883,7 @@ fn hash_query_vt(@builtin(global_invocation_id) gid: vec3<u32>) {
                             let hi = max(a, max(b, c));
                             let gap = max(max(lo - p, p - hi), vec3<f32>(0.0));
                             if (dot(gap, gap) <= r2) {
-                                let slot = atomicAdd(&pair_counts[0], 1u);
+                                let slot = reserve_contact_slot(0u, min(sim.max_vt_pairs, arrayLength(&vt_pairs)));
                                 if (slot < sim.max_vt_pairs) {
                                     vt_pairs[slot] = vec2<u32>(v_id, f_id);
                                 }
@@ -911,13 +932,19 @@ fn hash_query_ee(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var dz: i32 = -1; dz <= 1; dz++) {
         for (var dy: i32 = -1; dy <= 1; dy++) {
             for (var dx: i32 = -1; dx <= 1; dx++) {
-                let bucket = cell_hash(base_c + vec3<i32>(dx, dy, dz), sim.hash_table_mask);
+                let query_cell = base_c + vec3<i32>(dx, dy, dz);
+                let bucket = cell_hash(query_cell, sim.hash_table_mask);
                 var e1 = atomicLoad(&hash_head[bucket]);
                 var hops: u32 = 0u;
-                while (e1 != 0xffffffffu && hops < 48u) {
+                while (e1 != 0xffffffffu && hops < sim.num_edges) {
                     hops++;
                     if (e0 < e1) {
                         let eb = edges[e1];
+                        let center = 0.5 * (candidate[eb.x].xyz + candidate[eb.y].xyz);
+                        if (any(vec3<i32>(floor(center / cell_size)) != query_cell)) {
+                            e1 = prim_next[e1];
+                            continue;
+                        }
                         if (ea.x != eb.x && ea.x != eb.y && ea.y != eb.x && ea.y != eb.y) {
                             let rb0 = rest_pos[eb.x];
                             var same_nb = false;
@@ -933,7 +960,7 @@ fn hash_query_ee(@builtin(global_invocation_id) gid: vec3<u32>) {
                                 let hi1 = max(p1, q1);
                                 let gap = max(max(lo0 - hi1, lo1 - hi0), vec3<f32>(0.0));
                                 if (dot(gap, gap) <= r2) {
-                                    let slot = atomicAdd(&pair_counts[1], 1u);
+                                    let slot = reserve_contact_slot(1u, min(max_ee, arrayLength(&ee_pairs)));
                                     if (slot < max_ee) {
                                         ee_pairs[slot] = vec2<u32>(e0, e1);
                                     }
