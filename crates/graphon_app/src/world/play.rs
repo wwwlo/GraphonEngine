@@ -1401,6 +1401,7 @@ impl World {
         self.materialize_surface_materials();
         self.recompute_hierarchy();
         self.touch();
+        if let Err(e)=self.alife_register_spawn(&[id],transform.w_axis.truncate()){log::warn!("{e}");self.remove_gameplay_object(id);return 0;}
         id
     }
 
@@ -1428,6 +1429,7 @@ impl World {
         });
         self.recompute_hierarchy();
         self.touch();
+        if let Err(e)=self.alife_register_spawn(&[id],pos){log::warn!("{e}");self.remove_gameplay_object(id);return 0;}
         id
     }
 

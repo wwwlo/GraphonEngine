@@ -2300,6 +2300,11 @@ mod alife_particle_pool_tests{
         let yaml=serde_yaml_ng::to_string(&pools).unwrap();
         let back:Vec<ParticlePoolSave>=serde_yaml_ng::from_str(&yaml).unwrap();
         assert!(back[0].valid());assert_eq!(back[0].live[0].slot,3);assert_eq!(back[0].live[0].pos,[1.,0.,0.]);
+        let node=crate::world::ParticlesNode{id,name:"pool".into(),tags:Vec::new(),parent:None,local:glam::Mat4::IDENTITY,transform:glam::Mat4::IDENTITY,params:ParticleParams{capacity:8,..Default::default()}};
+        let clocks=simulator.save_states();simulator.forget_system(id);simulator.apply_states(std::slice::from_ref(&node),&clocks);
+        assert!(simulator.restore_pools(std::slice::from_ref(&node),&back));
+        let state=&simulator.states[&id];assert_eq!(state.free,7);assert!(state.pool[3].alive);assert_eq!(state.pool[3].vel,Vec3::Y);assert_eq!(state.pool[3].age,0.2);
         let mut invalid=back[0].clone();invalid.live.push(invalid.live[0].clone());assert!(!invalid.valid());
+        assert!(!simulator.restore_pools(&[node],&[invalid]));assert_eq!(simulator.states[&id].free,7);
     }
 }

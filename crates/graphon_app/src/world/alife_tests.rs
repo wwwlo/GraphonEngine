@@ -193,3 +193,38 @@ fn opaque_shader_leases_require_the_original_slot_and_name(){
     lease.color.insert(slot,"textures/opaque_lease".into());assert!(lease.valid_in(&world));
     lease.color.insert(slot,"textures/wrong".into());assert!(!lease.valid_in(&world));
 }
+
+#[test]
+fn actual_dormant_region_one_hundred_round_trips(){
+    let mut scene=crate::scene::SceneData::demo();
+    scene.objects.truncate(1);
+    let obj=&mut scene.objects[0];obj.parent=None;obj.mesh="cube".into();obj.pos=[100.,5.,100.];obj.scale=[1.;3];obj.enabled=true;obj.ragdoll=false;obj.nav_source=false;obj.canvas=None;obj.behavior_graph.clear();
+    obj.physics=Some(crate::scene::GesPhysics{body:crate::scene::GesBodyKind::Dynamic,..Default::default()});
+    let id=obj.id;
+    scene.groups.clear();scene.lights.clear();scene.cameras.clear();scene.decals.clear();scene.audio.clear();scene.particles.clear();scene.post_volumes.clear();scene.instances.clear();scene.physics.joints.clear();scene.fog_volumes.clear();scene.reflection_probes.clear();scene.probe_volumes.clear();scene.ui_doc=None;scene.navmesh_rel=None;
+    let mut world=World::from_scene(&scene);world.start_play();
+    let region=RegionId::new(1).unwrap();
+    let runtime=SimulationRuntime::new(world.project.alife,AgentRegistry::default());
+    let mut s=AlifeSession::new(LivingWorld::new(runtime),region);s.stream_primary=true;
+    s.living.residency.register(region,AssetUid::new(1).unwrap()).unwrap();
+    s.mark_loaded(region,vec![id],None).unwrap();
+    let start=world.play_physics.as_ref().unwrap().body_transform(id).unwrap();
+    let velocity=Vec3::new(1.,2.,3.);
+    assert!(world.play_physics.as_mut().unwrap().set_body_velocities(id,velocity,Vec3::Y));
+    for _ in 0..100{
+        s.unload(&mut world,region).unwrap();
+        assert_eq!(world.instances.len(),0);assert_eq!(world.physics_body_count(),0);
+        let snap=s.dormant.get(&region).unwrap().clone();
+        let scene=crate::scene::SceneData::from_ges_str(&snap.ges,&world.assets).unwrap();
+        let mut ready=ReadyRegion::prepare(&world,PreparedRegion{scene,nav:None}).unwrap();
+        assert_eq!(ready.ids,vec![id]);ready.body_states=snap.bodies;ready.particle_pools=snap.particle_pools;ready.ragdoll_states=snap.ragdoll_states;
+        ready.runtime=Some(World::parse_alife_region_runtime(&snap.runtime,&BTreeSet::from([id])).unwrap());
+        let token=s.living.residency.begin(region,ResidencyState::Loading).unwrap();
+        s.living.residency.commit_load(token,ready,&mut WorldRegionBackend{world:&mut world,nav:None}).unwrap();
+        s.static_entities.insert(region,vec![id]);s.dormant.remove(&region);
+        assert_eq!(world.instances.len(),1);assert_eq!(world.physics_body_count(),1);assert_eq!(s.living.residency.owner(id),Some(region));
+        let p=world.play_physics.as_ref().unwrap();
+        assert!((p.body_transform(id).unwrap().w_axis-start.w_axis).length()<1e-4);
+        assert_eq!(p.body_velocities(id).unwrap(),(velocity,Vec3::Y));
+    }
+}

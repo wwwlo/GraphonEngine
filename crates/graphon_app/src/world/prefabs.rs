@@ -193,6 +193,7 @@ impl World {
                 return Err("не удалось создать ragdoll игрового префаба".into());
             }
         }
+        if let Err(e)=self.alife_register_spawn(&ids,position){self.alife_remove_entities(&ids);return Err(e)}
         for id in ids {
             let assignment = self
                 .instances

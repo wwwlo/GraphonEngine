@@ -692,6 +692,15 @@ impl World {
     }
     pub fn alife_pin_region(&mut self,region:RegionId,pin:Pin)->Result<(),String>{self.alife_session.as_mut().ok_or("no A-Life session")?.living.residency.pin(region,pin).map_err(|e|format!("{e:?}"))}
     pub fn alife_unpin_region(&mut self,region:RegionId,pin:Pin){if let Some(s)=self.alife_session.as_mut(){s.living.residency.unpin(region,pin);}}
+    /// Ordinary gameplay spawns (not bridge-owned NPCs) acquire region
+    /// ownership immediately; the region containing the spawn position wins,
+    /// with the player's loaded region as the deterministic fallback.
+    pub(super) fn alife_register_spawn(&mut self,ids:&[u64],position:Vec3)->Result<(),String>{
+        let Some(s)=self.alife_session.as_mut()else{return Ok(())};
+        if !position.is_finite(){return Err("invalid regional spawn position".into())}
+        let region=s.streaming.iter().filter(|p|s.living.residency.loaded(p.region)&&p.distance(position)==0.).map(|p|p.region).min().unwrap_or(s.player_region);
+        s.living.residency.adopt_entities(region,ids).map_err(|e|format!("regional spawn: {e:?}"))
+    }
     pub(super) fn alife_on_destroy(&mut self,id:u64){if let Some(s)=self.alife_session.as_mut(){s.living.residency.release_entity(id);s.living.bridge.forget_child(id);s.living.bridge.forget_corpse_entity(id);s.gc_pending=true;}}
     pub(super) fn alife_behavior_interval(&self,entity:u64)->f32{self.alife_session.as_ref().and_then(|s|s.living.bridge.agent_for(entity).map(|id|s.living.lod.current(id))).map_or(0.,|lod|if lod==AiLod::Reduced{0.2}else{0.})}
     pub fn alife_nav_for(&self,entity:u64)->Option<Arc<crate::nav::NavMeshData>>{
@@ -897,6 +906,8 @@ impl AlifeSession {
         let mut ids:BTreeSet<_>=self.living.residency.entities(region).ok_or("unknown region")?.into_iter().filter(|id|world.alife_entity_exists(*id)).collect();
         for (_,r,corpse) in self.living.bridge.corpses(){if r==region{for id in corpse{ids.remove(id);}}}
         for v in self.loot_visuals.values().filter(|v|v.region==region){for id in &v.entities{ids.remove(id);}}
+        // FX are transient and must not become permanent after restoring.
+        for (id,_) in &world.play_fx{ids.remove(id);}
         if world.alife_entity_ids().iter().any(|id|world.entity_local_parent_of(*id).and_then(|(_,p)|p).is_some_and(|p|ids.contains(id)!=ids.contains(&p))){return Err("region contains a cross-residency hierarchy".into())}
         if world.physics_joints.iter().any(|j|ids.contains(&j.a)!=ids.contains(&j.b)){return Err("region contains a cross-residency joint".into())}
         // Async work contains nonserializable closures. Do not lose side

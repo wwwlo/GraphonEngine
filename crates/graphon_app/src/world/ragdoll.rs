@@ -671,6 +671,27 @@ mod tests {
     }
 
     #[test]
+    fn alife_ragdoll_residency_round_trip_keeps_partial_motion(){
+        let skel=test_skeleton();let mut phys=ReplayWorld::new(Vec3::new(0.,-9.81,0.));
+        let mut rd=build(7,Mat4::IDENTITY,&skel,&mut phys);
+        assert!(set_joint_weight(&mut rd,&mut phys,1,0.7,None));
+        rd.blend=0.4;
+        let id=bone_body_id(7,1);
+        assert!(phys.set_body_velocities(id,Vec3::X,Vec3::Z));
+        let before=phys.body_transform(id).unwrap();
+        let saved=rd.capture_regional(&phys,&rd.pose).unwrap();
+        let yaml=serde_yaml_ng::to_string(&saved).unwrap();
+        let saved:RegionalRagdollState=serde_yaml_ng::from_str(&yaml).unwrap();
+        rd.remove_bodies(&mut phys);assert_eq!(phys.len(),0);
+        let mut restored=build(7,Mat4::IDENTITY,&skel,&mut phys);
+        assert!(restored.restore_regional(&mut phys,&saved));
+        assert_eq!(restored.weights,vec![0.,0.7,0.]);assert!(restored.active);assert_eq!(restored.blend,0.4);
+        assert_eq!(phys.body_kind(id),Some(BodyKind::Dynamic));assert_eq!(phys.body_kind(bone_body_id(7,0)),Some(BodyKind::Kinematic));
+        assert_eq!(phys.body_velocities(id).unwrap(),(Vec3::X,Vec3::Z));assert!((phys.body_transform(id).unwrap().w_axis-before.w_axis).length()<1e-5);
+        assert_eq!(phys.joint_count(),2);
+    }
+
+    #[test]
     fn builds_capsule_chain_with_swing_twist_joints() {
         let skel = test_skeleton();
         let mut phys = ReplayWorld::new(Vec3::new(0.0, -9.81, 0.0));
