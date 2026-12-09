@@ -83,6 +83,15 @@ pub trait SolverHooks {
     ) {}
 
     fn publish(&mut self, _geometry: PublishedGeometry<'_>, _report: FrameReport) {}
+
+    /// Hybrid hooks need a command submission after every substep to copy
+    /// the reaction accumulator before the next iteration resets it.
+    fn requires_substep_submission(&self) -> bool { false }
+    fn available_substep_readbacks(&self) -> usize { usize::MAX }
+    fn after_substep_submission(
+        &mut self, _device: &wgpu::Device, _queue: &wgpu::Queue,
+        _tick: FixedTick, _substep: u32,
+    ) -> Result<(), String> { Ok(()) }
 }
 
 impl SolverHooks for () {}
@@ -531,8 +540,24 @@ impl<'a> GpuSolverScheduler<'a> {
         config: &DeformableSolverConfig,
         elapsed: f64,
         broadphase_every: u32,
-        mut inputs: impl FnMut(FixedTick) -> (StepOptions, CapsuleSet),
+        inputs: impl FnMut(FixedTick) -> (StepOptions, CapsuleSet),
         hooks: &mut impl SolverHooks,
+    ) -> Result<FrameReport, String> {
+        self.advance_frame_with_tick_sync(clock, config, elapsed, broadphase_every,
+            inputs, hooks, |_tick, _hooks| Ok(()))
+    }
+
+    /// Calls pre_tick once for every fixed physics tick, before any GPU submission.
+    /// The callback may advance authoritative CPU physics and refresh rigid buffers.
+    pub fn advance_frame_with_tick_sync<H: SolverHooks>(
+        &self,
+        clock: &mut FrameClock,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        broadphase_every: u32,
+        mut inputs: impl FnMut(FixedTick) -> (StepOptions, CapsuleSet),
+        hooks: &mut H,
+        mut pre_tick: impl FnMut(FixedTick, &mut H) -> Result<(), String>,
     ) -> Result<FrameReport, String> {
         if config.backend != DeformableBackend::Gpu {
             return Err("GPU solver requires GPU backend".into());
@@ -546,6 +571,11 @@ impl<'a> GpuSolverScheduler<'a> {
         let mut snapshot = true;
         let mut damage_events_cleared = false;
         let report = clock.advance(config, elapsed, |tick| {
+            if hooks.requires_substep_submission()
+                && hooks.available_substep_readbacks() < config.substeps as usize {
+                return Err("hybrid reaction staging ring full; fixed tick not submitted".into());
+            }
+            pre_tick(tick, hooks)?;
             let (mut options, capsules) = inputs(tick);
             if capsules.count > LEGACY_CAPSULE_SET_CAPACITY as u32 {
                 return Err("legacy CapsuleSet exceeds its 32-entry compatibility ABI".into());
@@ -560,6 +590,10 @@ impl<'a> GpuSolverScheduler<'a> {
             sim.max_vt_pairs = capacity.max_vt_pairs;
             sim.ee_params[0] = capacity.max_ee_pairs;
             sim.hash_table_mask = capacity.hash_size - 1;
+            if hooks.requires_substep_submission()
+                && hooks.available_substep_readbacks() < config.substeps as usize {
+                return Err("hybrid reaction staging ring full; fixed tick not submitted".into());
+            }
             self.buffers.update_uniforms(self.queue, &sim, &dat, &capsules)?;
             if !damage_events_cleared {
                 self.buffers.clear_damage_events(self.queue);
@@ -570,8 +604,18 @@ impl<'a> GpuSolverScheduler<'a> {
                 self.buffers.snapshot_previous(&mut encoder);
                 snapshot = false;
             }
-            self.encode_step(&mut encoder, &plan, tick, hooks);
-            self.queue.submit([encoder.finish()]);
+            if hooks.requires_substep_submission() {
+                self.queue.submit([encoder.finish()]);
+                for substep in 0..config.substeps {
+                    let mut encoder = self.device.create_command_encoder(&Default::default());
+                    self.encode_substep(&mut encoder, &plan, tick, substep, hooks);
+                    self.queue.submit([encoder.finish()]);
+                    hooks.after_substep_submission(self.device, self.queue, tick, substep)?;
+                }
+            } else {
+                self.encode_step(&mut encoder, &plan, tick, hooks);
+                self.queue.submit([encoder.finish()]);
+            }
             Ok(())
         })?;
         if snapshot {
@@ -649,6 +693,7 @@ impl<'a> GpuSolverScheduler<'a> {
                 let mut encoder = self.device.create_command_encoder(&Default::default());
                 self.encode_substep(&mut encoder, &plan, tick, substep as u32, hooks);
                 self.queue.submit([encoder.finish()]);
+                hooks.after_substep_submission(self.device, self.queue, tick, substep as u32)?;
             }
             Ok(())
         })?;
