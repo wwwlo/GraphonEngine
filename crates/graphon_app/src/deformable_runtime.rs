@@ -11,6 +11,7 @@ use glam::{Mat4, Vec3};
 use graphon_deform::{
     animation::{AnimationCursor, AnimationFrame, AnimationSample},
     cloth::ClothComponent,
+    collision::{CollisionFilter, CollisionScene, ContactMaterial, PackedCollisionScene},
     damage::{DynamicClothTopology, TearingComponent},
     gpu::{
         allocator::BufferPool,
@@ -33,6 +34,7 @@ use graphon_deform::{
     mesh::DeformableMesh,
     DeformableAsset, DeformableBackend, DeformableSolverConfig,
 };
+use graphon_physics::ColliderSnapshot;
 use graphon_render::{
     deformable_gpu::{GpuDeformableStream, GpuDeformableTopology},
     mesh::{MeshAsset, MeshId},
@@ -58,6 +60,8 @@ pub struct ClothPlayFrame {
     pub wind: [f64; 3],
     pub animation: Option<AnimationFrame>,
     pub reset_epoch: u64,
+    /// Fixed-tick rigid collider snapshots; the physics world never crosses threads.
+    pub rigid_colliders: Arc<Vec<ColliderSnapshot>>,
 }
 
 /// Snapshot live Stage 11 inputs after animation/Behavior Graph updates.
@@ -69,6 +73,7 @@ pub fn collect_cloth_frames(world: &World) -> Vec<ClothPlayFrame> {
     let Some(state) = world.deformable_play.as_ref() else {
         return Vec::new();
     };
+    let rigid_colliders = Arc::new(world.deformable_collider_snapshots());
     let mut frames = Vec::new();
     for (&object_id, active) in &state.entities {
         let (Some(component), Some(asset)) = (active.components.cloth, active.asset.as_ref()) else {
@@ -90,6 +95,7 @@ pub fn collect_cloth_frames(world: &World) -> Vec<ClothPlayFrame> {
             wind,
             animation: state.animation_frames.get(&object_id).cloned(),
             reset_epoch: state.animation_epochs.get(&object_id).copied().unwrap_or(0),
+            rigid_colliders: Arc::clone(&rigid_colliders),
         });
     }
     frames
@@ -106,6 +112,8 @@ pub struct SoftBodyPlayFrame {
     pub model: Mat4,
     pub animation: Option<AnimationFrame>,
     pub reset_epoch: u64,
+    /// Fixed-tick rigid collider snapshots; the physics world never crosses threads.
+    pub rigid_colliders: Arc<Vec<ColliderSnapshot>>,
 }
 
 /// Snapshot live Stage 12 inputs after animation/Behavior Graph updates.
@@ -116,6 +124,7 @@ pub fn collect_soft_body_frames(world: &World) -> Vec<SoftBodyPlayFrame> {
     let Some(state) = world.deformable_play.as_ref() else {
         return Vec::new();
     };
+    let rigid_colliders = Arc::new(world.deformable_collider_snapshots());
     let mut frames = Vec::new();
     for (&object_id, active) in &state.entities {
         let (Some(component), Some(asset)) =
@@ -134,6 +143,7 @@ pub fn collect_soft_body_frames(world: &World) -> Vec<SoftBodyPlayFrame> {
             model: object.instance.transform,
             animation: state.animation_frames.get(&object_id).cloned(),
             reset_epoch: state.animation_epochs.get(&object_id).copied().unwrap_or(0),
+            rigid_colliders: Arc::clone(&rigid_colliders),
         });
     }
     frames
@@ -190,11 +200,14 @@ pub struct RodPlayFrame {
     pub wind: [f64; 3],
     pub animation: Option<AnimationFrame>,
     pub reset_epoch: u64,
+    /// Fixed-tick rigid collider snapshots; the physics world never crosses threads.
+    pub rigid_colliders: Arc<Vec<ColliderSnapshot>>,
 }
 
 pub fn collect_rod_frames(world: &World) -> Vec<RodPlayFrame> {
     if !world.playing { return Vec::new(); }
     let Some(state) = world.deformable_play.as_ref() else { return Vec::new(); };
+    let rigid_colliders = Arc::new(world.deformable_collider_snapshots());
     let mut frames = Vec::new();
     for (&object_id, active) in &state.entities {
         let Some(asset) = active.asset.as_ref() else { continue; };
@@ -217,9 +230,37 @@ pub fn collect_rod_frames(world: &World) -> Vec<RodPlayFrame> {
             wind: effective_wind(object.instance.transform, &active.components.wind_volumes),
             animation: state.animation_frames.get(&object_id).cloned(),
             reset_epoch: state.animation_epochs.get(&object_id).copied().unwrap_or(0),
+            rigid_colliders: Arc::clone(&rigid_colliders),
         });
     }
     frames
+}
+
+/// Convert a single authoritative Play snapshot to per-object collision proxies.
+fn packed_play_colliders(snapshots: &[ColliderSnapshot], owner: u64) -> Result<PackedCollisionScene, String> {
+    let filter = CollisionFilter {
+        owner_entity: Some(owner),
+        ..CollisionFilter::default()
+    };
+    CollisionScene::from_snapshots(snapshots, filter, ContactMaterial::default())?.pack()
+}
+
+/// Reserve enough collision storage for the actual Play scene at construction,
+/// rather than silently truncating a changing collider stream.
+fn play_buffer_config(
+    mesh: &PreparedMesh,
+    snapshots: &[ColliderSnapshot],
+    owner: u64,
+) -> Result<BufferConfig, String> {
+    let packed = packed_play_colliders(snapshots, owner)?;
+    let mut config = BufferConfig::for_mesh(mesh).map_err(str::to_owned)?;
+    config.max_colliders = config.max_colliders.max(
+        u32::try_from(packed.colliders.len()).map_err(|_| "Play collider count exceeds u32")?
+    );
+    config.max_collision_triangles = config.max_collision_triangles.max(
+        u32::try_from(packed.triangles.len()).map_err(|_| "Play collider triangles exceed u32")?
+    );
+    Ok(config)
 }
 
 fn effective_wind(model: Mat4, volumes: &[crate::deformable_assets::WindVolume]) -> [f64; 3] {
@@ -511,6 +552,8 @@ impl ClothGpuRuntime {
                     &instance.buffers,
                     Arc::clone(&context.weights),
                 ))?;
+                let collider_scene = packed_play_colliders(&frame.rigid_colliders, frame.object_id)?;
+                scheduler.update_collision_scene(&collider_scene)?;
                 let mut options = StepOptions::default();
                 instance.component.configure_step(&mut options, frame.wind);
                 options.rest_excl_r2 = instance.prepared.rest_excl_r2;
@@ -569,7 +612,7 @@ impl ClothGpuRuntime {
                     let damage = topology.prepare_damage()?;
                     let capacity = topology.capacity();
                     let mesh = topology.mesh().clone();
-                    let buffer_config = BufferConfig::for_mesh(&mesh).map_err(str::to_owned)?;
+                    let buffer_config = play_buffer_config(&mesh, &frame.rigid_colliders, frame.object_id)?;
                     let mut pool = BufferPool::new(device, queue, 1024 * 1024 * 1024);
                     let new_buffers = SimulationBuffers::create_with_damage_and_render_mesh(
                         &mut pool,
@@ -680,7 +723,7 @@ fn build_instance(
             let topology = DynamicClothTopology::new(prepared, tearing)?;
             let (render, gpu_topology) = build_tearing_render_mesh(source, &topology)?;
             let damage = topology.prepare_damage()?;
-            let buffer_config = BufferConfig::for_mesh(topology.mesh()).map_err(str::to_owned)?;
+            let buffer_config = play_buffer_config(topology.mesh(), &frame.rigid_colliders, frame.object_id)?;
             let buffers = SimulationBuffers::create_with_damage_and_render_mesh(
                 &mut pool,
                 topology.mesh(),
@@ -702,7 +745,7 @@ fn build_instance(
             )
         } else {
             let render = frame.simulation_cage.bind(&prepared, &visual)?;
-            let buffer_config = BufferConfig::for_mesh(&prepared).map_err(str::to_owned)?;
+            let buffer_config = play_buffer_config(&prepared, &frame.rigid_colliders, frame.object_id)?;
             let buffers = SimulationBuffers::create_with_render_mesh(
                 &mut pool,
                 &prepared,
@@ -858,6 +901,8 @@ impl SoftBodyGpuRuntime {
                 Arc::clone(&context.weights),
             ))?;
 
+            let collider_scene = packed_play_colliders(&frame.rigid_colliders, frame.object_id)?;
+            scheduler.update_collision_scene(&collider_scene)?;
             let mut options = StepOptions::default();
             options.rest_excl_r2 = instance.prepared.rest_excl_r2;
 
@@ -974,7 +1019,7 @@ fn build_soft_body_instance(
         backend: DeformableBackend::Gpu,
     };
     config.validate().map_err(str::to_owned)?;
-    let buffer_config = BufferConfig::for_mesh(&prepared_soft.mesh).map_err(str::to_owned)?;
+    let buffer_config = play_buffer_config(&prepared_soft.mesh, &frame.rigid_colliders, frame.object_id)?;
     let mut pool = BufferPool::new(device, queue, 1024 * 1024 * 1024);
     let buffers = SimulationBuffers::create_with_render_mesh(
         &mut pool,
@@ -1222,6 +1267,8 @@ impl RodGpuRuntime {
             let scheduler = pollster::block_on(GpuSolverScheduler::new(
                 device, queue, &context.pipelines, &instance.buffers, Arc::clone(&context.weights)
             ))?;
+            let collider_scene = packed_play_colliders(&frame.rigid_colliders, frame.object_id)?;
+            scheduler.update_collision_scene(&collider_scene)?;
             let mut options = StepOptions::default();
             instance.component.configure_step(&mut options, frame.wind);
             options.rest_excl_r2 = instance.prepared.mesh.rest_excl_r2;
@@ -1307,7 +1354,7 @@ fn build_rod_instance(
         fixed_dt: 1.0 / 60.0, substeps: 2, iterations: 8, backend: DeformableBackend::Gpu,
     };
     config.validate().map_err(str::to_owned)?;
-    let buffer_config = BufferConfig::for_mesh(&prepared.mesh).map_err(str::to_owned)?;
+    let buffer_config = play_buffer_config(&prepared.mesh, &frame.rigid_colliders, frame.object_id)?;
     let mut pool = BufferPool::new(device, queue, 1024 * 1024 * 1024);
     let buffers = SimulationBuffers::create(&mut pool, &prepared.mesh, buffer_config, context.fp16)
         .map_err(str::to_owned)?;
