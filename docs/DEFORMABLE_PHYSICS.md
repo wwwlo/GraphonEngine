@@ -368,3 +368,51 @@ cargo test -p graphon_deform --test stage567
 cargo test -p graphon_deform --test abi
 cargo test -p graphon_deform --test scheduler_gpu gpu_render_cage_reconstructs_normals_and_tangents -- --ignored --nocapture
 ```
+
+
+## Stage 16 — Primitive collisions and graphon_physics integration
+
+Stage 16 adds a collision bridge from the live rigid-body world into each GPU
+deformable solver. `PhysicsWorld::collider_snapshots()` exports shape,
+transform, collision-layer mask, friction and linear/angular velocity without
+giving the deformable system mutable access to the rigid solver. Compound
+colliders are flattened into leaf proxies while preserving the rigid body's
+motion origin.
+
+### Collision representation
+
+The GPU stream is independent from Tiny-NeDO's legacy `CapsuleSet[32]` ABI.
+`BufferConfig::max_colliders` and `max_collision_triangles` are allocation
+capacities chosen per solver instance; they can be increased for a scene and do
+not impose a special capsule count. Sphere, Capsule, Box/OBB and Plane use
+analytic signed-distance queries. Cylinder and Cone have dedicated analytic
+queries. Convex Hull uses its outward hull planes; Triangle Mesh uses a signed
+nearest-triangle SDF query. Both geometry-backed paths use a conservative
+bounding sphere before touching triangle storage.
+
+### Contact and filtering
+
+Each proxy carries its rigid entity id, the body's collision-layer mask,
+friction, contact stiffness and contact thickness. `CollisionFilter` selects
+the deformable layer, owning entity and arbitrary excluded entities. Sensors
+are omitted. The shader repeats owner/layer checks for uploaded custom proxies.
+
+For moving colliders, the contact surface velocity is:
+
+`v_surface = v_linear + omega x (contact_point - rigid_body_origin)`.
+
+Friction therefore reacts to translating and rotating rigid geometry rather
+than treating every scene collider as static.
+
+Call `GpuSolverScheduler::sync_physics_colliders()` after rigid-body transforms
+and velocities are current and before advancing the deformable solver. The
+upload reuses persistent buffers; reducing the collider count does not require
+clearing stale records because `CollisionParams::count` is authoritative.
+
+### Relevant checks
+
+```
+cargo test -p graphon_deform --test collision
+cargo test -p graphon_deform --test abi
+cargo test -p graphon_deform --test stage567
+```
