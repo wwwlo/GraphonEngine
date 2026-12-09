@@ -1161,6 +1161,8 @@ pub struct FrameResources {
     /// One Arc per *distinct GPU geometry*. Many MeshIds and many scene
     /// instances may refer to exactly the same vertex/index/skin buffers.
     pub meshes: HashMap<MeshId, std::sync::Arc<GpuMesh>>,
+    /// Per-object dynamic raster meshes use the same static index/edge streams.
+    pub(crate) deformable_gpu: crate::deformable_gpu::DeformableGpuBridge,
     /// Cached byte fingerprints (only recomputed on mesh-generation change).
     pub(crate) mesh_geometry_fingerprints: HashMap<MeshId, u64>,
     /// Fingerprint -> candidate MeshIds; exact CPU comparison prevents hash
