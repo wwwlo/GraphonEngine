@@ -8,7 +8,8 @@ use graphon_deform::{
         uniforms::CapsuleSet,
         weights::WeightPrecision,
     },
-    DeformableBackend, DeformableGpuState, DeformableSolverConfig, RodChain, RodComponent,
+    DeformableBackend, DeformableGpuState, DeformableSolverConfig, DynamicClothTopology,
+    RodChain, RodComponent, TearingComponent, TearingMode,
 };
 
 fn read_positions(device: &wgpu::Device, queue: &wgpu::Queue, geometry: PublishedGeometry<'_>) -> Vec<f32> {
@@ -311,4 +312,219 @@ fn gpu_rod_recovers_stretch_and_keeps_material_frames() {
 
     drop(solver);
     buffers.retire(&mut gpu.pool);
+}
+
+
+#[test]
+#[ignore = "requires GPU"]
+fn gpu_tearing_splits_render_topology_and_solver_continues() {
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(
+        instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
+    )
+    .unwrap();
+    let (device, queue) = pollster::block_on(
+        adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: adapter.features() & wgpu::Features::SHADER_F16,
+            required_limits: graphon_gfx::desktop_limits(&adapter),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+
+    let mut gpu = DeformableGpuState::new(&device, &queue);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mesh = build_cloth(
+        &[
+            [0.0, 2.0, 0.0],
+            [0.28, 2.0, 0.0],
+            [0.0, 2.0, 0.28],
+            [-0.28, 2.0, 0.0],
+            [0.0, 2.0, -0.28],
+        ],
+        &[[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1]],
+        &[true, false, false, false, false],
+        MeshOptions {
+            cluster_size: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let tearing = TearingComponent {
+        mode: TearingMode::DynamicVertexSplit,
+        enable_plasticity: false,
+        yield_threshold: 1.01,
+        tear_threshold: 1.08,
+        weakening_start: 1.01,
+        weakening_rate: 200.0,
+        min_strength: 1.02,
+        event_capacity: 256,
+        cluster_size: 2,
+        reserve_ratio: 0.5,
+        local_rebuild_rings: 1,
+        ..TearingComponent::default()
+    };
+    let mut topology = DynamicClothTopology::new(mesh, tearing).unwrap();
+    let damage = topology.prepare_damage().unwrap();
+    let capacity = topology.capacity();
+
+    let tier = ShaderTier::Fp32;
+    let weights = gpu
+        .shared_weights_for(&root, WeightPrecision::Fp32)
+        .unwrap();
+    let pipelines = pollster::block_on(ComputePipelines::create(&device, tier)).unwrap();
+    let buffers = SimulationBuffers::create_with_damage(
+        &mut gpu.pool,
+        topology.mesh(),
+        BufferConfig::default(),
+        false,
+        &damage,
+        capacity,
+        None,
+    )
+    .unwrap();
+
+    // Stretch all four radial material connections far beyond the fracture
+    // threshold while keeping the root vertex fixed.
+    let mut displaced = topology.mesh().positions.clone();
+    for position in &mut displaced[1..] {
+        let dx = position[0] - displaced[0][0];
+        let dz = position[2] - displaced[0][2];
+        position[0] = displaced[0][0] + dx * 2.4;
+        position[2] = displaced[0][2] + dz * 2.4;
+    }
+    let bytes = bytemuck::cast_slice(&displaced);
+    for name in ["pos_curr", "pos_prev", "candidate", "inertial"] {
+        queue.write_buffer(buffers.get(name), 0, bytes);
+    }
+
+    let solver = pollster::block_on(GpuSolverScheduler::new(
+        &device,
+        &queue,
+        &pipelines,
+        &buffers,
+        weights.clone(),
+    ))
+    .unwrap();
+    let config = DeformableSolverConfig {
+        backend: DeformableBackend::Gpu,
+        substeps: 1,
+        iterations: 1,
+        ..Default::default()
+    };
+    let mut clock = FrameClock::new(&config, 8).unwrap();
+    let options = StepOptions {
+        gravity: 0.0,
+        floor_y: -100.0,
+        mu: 0.0,
+        ka: 0.0,
+        damping: 0.0,
+        enable_ee: false,
+        ..Default::default()
+    };
+
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    solver
+        .advance_frame(
+            &mut clock,
+            &config,
+            f64::from(config.fixed_dt),
+            0,
+            |_| (options, CapsuleSet::default()),
+            &mut (),
+        )
+        .unwrap();
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    assert!(
+        pollster::block_on(scope.pop()).is_none(),
+        "tear fracture GPU validation"
+    );
+
+    let readback = solver.collect_damage_readback().unwrap();
+    assert!(
+        readback.events.events.iter().filter(|event| {
+            event.kind == graphon_deform::DamageEventKind::EdgeBroken
+        }).count() >= 2,
+        "expected multiple radial fracture events"
+    );
+    let old_vertex_count = topology.mesh().positions.len();
+    drop(solver);
+
+    let update = topology.apply_readback(&readback).unwrap();
+    assert!(update.changed, "fracture did not split material topology");
+    assert!(update.new_vertices > 0);
+    assert_eq!(
+        update.render_indices.len(),
+        topology.mesh().faces.len() * 3,
+        "dynamic split must keep active triangles visible"
+    );
+    assert!(
+        update
+            .render_indices
+            .iter()
+            .any(|&index| index as usize >= old_vertex_count),
+        "render topology does not reference duplicated crack vertices"
+    );
+
+    buffers.retire(&mut gpu.pool);
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    gpu.pool.collect();
+
+    // Rebuild only at the safe synchronization point and continue the same
+    // physical motion with duplicated velocities and plastic/damage history.
+    let rebuilt_damage = topology.prepare_damage().unwrap();
+    let rebuilt_buffers = SimulationBuffers::create_with_damage(
+        &mut gpu.pool,
+        topology.mesh(),
+        BufferConfig::default(),
+        false,
+        &rebuilt_damage,
+        update.capacity,
+        Some(&update.velocities),
+    )
+    .unwrap();
+    let rebuilt_solver = pollster::block_on(GpuSolverScheduler::new(
+        &device,
+        &queue,
+        &pipelines,
+        &rebuilt_buffers,
+        weights,
+    ))
+    .unwrap();
+    let mut rebuilt_clock = FrameClock::new(&config, 8).unwrap();
+    let stable_options = StepOptions {
+        gravity: 0.0,
+        floor_y: -100.0,
+        mu: 18.0,
+        ka: 22.0,
+        damping: 0.3,
+        enable_ee: true,
+        ..Default::default()
+    };
+
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    for _ in 0..8 {
+        rebuilt_solver
+            .advance_frame(
+                &mut rebuilt_clock,
+                &config,
+                f64::from(config.fixed_dt),
+                0,
+                |_| (stable_options, CapsuleSet::default()),
+                &mut (),
+            )
+            .unwrap();
+    }
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    assert!(
+        pollster::block_on(scope.pop()).is_none(),
+        "post-tear solver GPU validation"
+    );
+    let final_positions = read_positions(&device, &queue, rebuilt_solver.geometry());
+    assert!(final_positions.iter().all(|value| value.is_finite()));
+
+    drop(rebuilt_solver);
+    rebuilt_buffers.retire(&mut gpu.pool);
 }
