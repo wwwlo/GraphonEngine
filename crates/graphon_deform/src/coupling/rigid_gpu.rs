@@ -109,6 +109,7 @@ impl RigidGpu {
         if let Some(error) = scope.pop().await { return Err(error.to_string()); }
         Ok(Self { mode, params, bodies, accumulator, clear, contact, project, integrate })
     }
+    pub fn substep_dt(&self) -> f32 { self.params.dt }
     pub fn body_buffer(&self) -> &wgpu::Buffer { &self.bodies }
     pub fn reaction_buffer(&self) -> &wgpu::Buffer { &self.accumulator }
     pub fn upload_hybrid(&self, queue: &wgpu::Queue, bodies: &[RigidBody]) -> Result<(), String> {
