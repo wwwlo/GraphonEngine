@@ -33,6 +33,25 @@ pub struct RigidParams {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CouplingMode { Hybrid, GpuOnly }
 
+fn validate_body(body: &RigidBody) -> bool {
+    if !bytemuck::cast_slice::<RigidBody, f32>(std::slice::from_ref(body))
+        .iter().all(|v| v.is_finite())
+        || body.pos_invm[3] < 0.0 || body.vel_rad[3] < 0.0
+        || body.omega_invi[3] < 0.0 {
+        return false;
+    }
+    let kind = body.half_kind[3];
+    let q = body.quat;
+    let norm = q.iter().map(|&v| v * v).sum::<f32>();
+    if norm < 0.9 || norm > 1.1 { return false; }
+    match kind {
+        0.0 => true, // disabled GPU slot
+        1.0 => body.vel_rad[3] > 0.0,
+        2.0 => body.half_kind[..3].iter().all(|&x| x > 0.0),
+        _ => false,
+    }
+}
+
 struct Dispatch {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
@@ -60,7 +79,7 @@ impl RigidGpu {
         if bodies.is_empty() || bodies.len() != params.num_bodies as usize
             || params.num_verts != buffers.counts().0 || params.num_verts == 0
             || params.num_bodies > u32::MAX / 8 || !params.dt.is_finite() || params.dt <= 0.0
-            || !bytemuck::cast_slice::<RigidBody, f32>(bodies).iter().all(|v| v.is_finite())
+            || !bodies.iter().all(validate_body)
             || !bytemuck::cast_slice::<RigidParams, f32>(std::slice::from_ref(&params))[2..].iter().all(|v| v.is_finite())
             || params.contact_r < 0.0 || params.sdf_k < 0.0 || params.friction < 0.0
             || params.impulse_gain < 0.0 || params.lin_damp < 0.0 || params.ang_damp < 0.0 {
@@ -114,7 +133,7 @@ impl RigidGpu {
     pub fn reaction_buffer(&self) -> &wgpu::Buffer { &self.accumulator }
     pub fn upload_hybrid(&self, queue: &wgpu::Queue, bodies: &[RigidBody]) -> Result<(), String> {
         if self.mode != CouplingMode::Hybrid || bodies.len() != self.params.num_bodies as usize
-            || !bytemuck::cast_slice::<RigidBody, f32>(bodies).iter().all(|v| v.is_finite()) {
+            || !bodies.iter().all(validate_body) {
             return Err("invalid hybrid rigid upload".into());
         }
         queue.write_buffer(&self.bodies, 0, bytemuck::cast_slice(bodies));
@@ -224,8 +243,15 @@ impl ReactionReadback {
             }
         }
         let p = self.slots[index].pending.take().expect("pending ring slot");
-        let mapped = self.slots[index].buffer.slice(..).get_mapped_range()
-            .map_err(|error| error.to_string())?;
+        let mapped = match self.slots[index].buffer.slice(..).get_mapped_range() {
+            Ok(view) => view,
+            Err(error) => {
+                self.slots[index].buffer.unmap();
+                self.order.pop_front();
+                self.free.push_back(index);
+                return Err(error.to_string());
+            }
+        };
         let words: &[i32] = bytemuck::cast_slice(&mapped);
         let scale = p.dt / 1024.0;
         let packets = p.targets.iter().zip(words.chunks_exact(8)).map(|(target, w)| {
