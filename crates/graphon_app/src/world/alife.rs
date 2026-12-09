@@ -529,12 +529,12 @@ impl AgentBackend for WorldAgentBackend<'_>{
                     // claim/etc. change makes base differ and wins the conflict.
                     if packet.revision==agent.revision||packet.base==current{
                         let proposed=packet.state;
-                        let will_commit=proposed!=current||position.to_array()!=agent.position;
-                        if will_commit{
+                        // Position/health may advance AgentRecord.revision every
+                        // frame but do not invalidate this handoff base. Only a
+                        // handoff-state edit needs a new packet base/revision.
+                        if proposed!=current{
                             let next=agent.revision.checked_add(1).ok_or(BridgeError::Stale)?;
                             self.write_handoff_state(agent.id,binding.root,next,proposed.clone())?;
-                        }else if packet.revision!=agent.revision{
-                            self.write_handoff_state(agent.id,binding.root,agent.revision,current.clone())?;
                         }
                         proposed
                     }else{
