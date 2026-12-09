@@ -3,7 +3,7 @@ use super::{PreparedMesh,MeshOptions,build_cloth,build_tets};
 use serde::{Serialize,Deserialize};
 use sha2::{Sha256,Digest};
 use std::path::Path;
-pub const VERSION:u32=2;
+pub const VERSION:u32=3;
 #[derive(Serialize,Deserialize)]
 struct Baked { version:u32, source_hash:[u8;32], data_hash:[u8;32], data:PreparedMesh }
 fn hash(bytes:&[u8])->[u8;32] { Sha256::digest(bytes).into() }
