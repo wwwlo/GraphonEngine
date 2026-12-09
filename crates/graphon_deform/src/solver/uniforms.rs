@@ -128,6 +128,24 @@ pub struct TearParams {
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct UpsampleParams {
+    pub num_fine_verts: u32,
+    pub num_splats: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+}
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct NormParams {
+    pub num_verts: u32,
+    pub num_faces: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+}
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct NedoUniforms {
     pub num_verts: u32,
     pub num_reduce_parts: u32,
