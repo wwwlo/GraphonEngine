@@ -5,7 +5,8 @@
 //   - Inertial + gravity + soft Gaussian multi-vertex finger pinch spring
 //   - Kinematic moving bone pins (per-vertex pin_targets GPU buffer)
 //   - Analytical SDF colliders: Floor + Moving/Spinning Sphere + Oriented Rigid ABD Box
-//     + Dynamic Capsule Set (up to 32 character limb/torso capsules in constant cache)
+//     + Legacy CapsuleSet compatibility input (32 entries, not an engine scene limit)
+//   - GraphonEngine Stage 16 dynamic scene colliders: primitives + Hull/Mesh SDF
 //   - Stable Neo-Hookean + Anisotropic Warp/Weft membrane + dihedral hinge bending
 //   - Directional wind + aerodynamic lift & drag per triangle
 //   - Zero-readback Spatial-Hash Broadphase for BOTH VT & EE with indirect GPU dispatch
@@ -60,6 +61,31 @@ struct CapsuleSet {
     caps: array<Capsule, 32>,
 };
 
+struct CollisionParams {
+    count: u32,
+    deform_layer: u32,
+    owner_lo: u32,
+    owner_hi: u32,
+};
+
+struct SceneCollider {
+    meta: vec4<u32>,
+    entity: vec4<u32>,
+    center_radius: vec4<f32>,
+    rotation: vec4<f32>,
+    shape: vec4<f32>,
+    motion_origin: vec4<f32>,
+    linear_friction: vec4<f32>,
+    angular_stiffness: vec4<f32>,
+    material: vec4<f32>,
+};
+
+struct SceneTriangle {
+    a: vec4<f32>,
+    b: vec4<f32>,
+    c: vec4<f32>,
+};
+
 // Group 0: Uniforms & static mesh topology
 @group(0) @binding(0) var<uniform> sim: SimParams;
 @group(0) @binding(1) var<storage, read> faces: array<vec4<u32>>;
@@ -85,9 +111,12 @@ struct CapsuleSet {
 @group(2) @binding(3) var<storage, read_write> pair_counts: array<atomic<u32>>; // [0]=vt, [1]=ee
 @group(2) @binding(4) var<storage, read_write> ee_pairs: array<vec2<u32>>;      // [max_ee_pairs]
 
-// Group 3: Dynamic character capsules (uniform) + kinematic moving bone pins (read-only storage)
+// Group 3: legacy inputs + Stage 16 dynamic scene collider stream
 @group(3) @binding(0) var<uniform> cap_set: CapsuleSet;
 @group(3) @binding(1) var<storage, read> pin_targets: array<vec4<f32>>; // xyz = target, w > 0.5 active
+@group(3) @binding(2) var<uniform> collision_params: CollisionParams;
+@group(3) @binding(3) var<storage, read> scene_colliders: array<SceneCollider>;
+@group(3) @binding(4) var<storage, read> collision_tris: array<SceneTriangle>;
 
 fn atomicAddF32(idx: u32, delta: f32) {
     if (delta == 0.0) { return; }
@@ -176,6 +205,274 @@ fn eval_box_sdf(p: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(wn, dist);
 }
 
+
+fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    let t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
+fn quat_inv_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    return quat_rotate(vec4<f32>(-q.xyz, q.w), v);
+}
+
+fn sign_nonzero(v: f32) -> f32 {
+    return select(-1.0, 1.0, v >= 0.0);
+}
+
+fn eval_local_box_sdf(p: vec3<f32>, half: vec3<f32>) -> vec4<f32> {
+    let q = abs(p) - half;
+    let out_v = max(q, vec3<f32>(0.0));
+    let out_d = length(out_v);
+    let sg = vec3<f32>(sign_nonzero(p.x), sign_nonzero(p.y), sign_nonzero(p.z));
+    if (out_d > 1.0e-7) {
+        return vec4<f32>(sg * (out_v / out_d), out_d);
+    }
+    if (q.x >= q.y && q.x >= q.z) {
+        return vec4<f32>(sg.x, 0.0, 0.0, q.x);
+    }
+    if (q.y >= q.z) {
+        return vec4<f32>(0.0, sg.y, 0.0, q.y);
+    }
+    return vec4<f32>(0.0, 0.0, sg.z, q.z);
+}
+
+fn eval_cylinder_sdf(p: vec3<f32>, radius: f32, half_height: f32) -> vec4<f32> {
+    let rho = length(p.xz);
+    var radial = vec2<f32>(1.0, 0.0);
+    if (rho > 1.0e-7) {
+        radial = p.xz / rho;
+    }
+    let dx = rho - radius;
+    let dy = abs(p.y) - half_height;
+    let outside = vec2<f32>(max(dx, 0.0), max(dy, 0.0));
+    let out_d = length(outside);
+    let dist = min(max(dx, dy), 0.0) + out_d;
+    let sy = sign_nonzero(p.y);
+    var n = vec3<f32>(radial.x, 0.0, radial.y);
+    if (out_d > 1.0e-7) {
+        if (outside.x > 0.0 && outside.y > 0.0) {
+            n = vec3<f32>(
+                radial.x * outside.x / out_d,
+                sy * outside.y / out_d,
+                radial.y * outside.x / out_d
+            );
+        } else if (outside.y > 0.0) {
+            n = vec3<f32>(0.0, sy, 0.0);
+        }
+    } else if (dy > dx) {
+        n = vec3<f32>(0.0, sy, 0.0);
+    }
+    return vec4<f32>(n, dist);
+}
+
+fn eval_cone_sdf(p: vec3<f32>, radius: f32, half_height: f32) -> vec4<f32> {
+    let h = max(half_height, 1.0e-7);
+    let rho = length(p.xz);
+    var radial = vec2<f32>(1.0, 0.0);
+    if (rho > 1.0e-7) {
+        radial = p.xz / rho;
+    }
+    let a = vec2<f32>(radius, -h);
+    let b = vec2<f32>(0.0, h);
+    let q = vec2<f32>(rho, p.y);
+    let ab = b - a;
+    let side_t = clamp(dot(q - a, ab) / max(dot(ab, ab), 1.0e-12), 0.0, 1.0);
+    let side = a + side_t * ab;
+    let side_delta = q - side;
+    let side_d2 = dot(side_delta, side_delta);
+    let base = vec2<f32>(clamp(rho, 0.0, radius), -h);
+    let base_delta = q - base;
+    let base_d2 = dot(base_delta, base_delta);
+    let allowed_radius = radius * clamp((h - p.y) / (2.0 * h), 0.0, 1.0);
+    let inside = p.y >= -h && p.y <= h && rho <= allowed_radius;
+    let signed = select(1.0, -1.0, inside);
+    if (side_d2 <= base_d2) {
+        let n2 = normalize(vec2<f32>(2.0 * h, radius));
+        return vec4<f32>(
+            radial.x * n2.x,
+            n2.y,
+            radial.y * n2.x,
+            signed * sqrt(max(side_d2, 0.0))
+        );
+    }
+    return vec4<f32>(0.0, -1.0, 0.0, signed * sqrt(max(base_d2, 0.0)));
+}
+
+fn closest_point_scene_triangle(
+    p: vec3<f32>,
+    a: vec3<f32>,
+    b: vec3<f32>,
+    c: vec3<f32>,
+) -> vec3<f32> {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = dot(ab, ap);
+    let d2 = dot(ac, ap);
+    if (d1 <= 0.0 && d2 <= 0.0) { return a; }
+    let bp = p - b;
+    let d3 = dot(ab, bp);
+    let d4 = dot(ac, bp);
+    if (d3 >= 0.0 && d4 <= d3) { return b; }
+    let vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+        let v = d1 / (d1 - d3);
+        return a + v * ab;
+    }
+    let cp = p - c;
+    let d5 = dot(ab, cp);
+    let d6 = dot(ac, cp);
+    if (d6 >= 0.0 && d5 <= d6) { return c; }
+    let vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+        let w = d2 / (d2 - d6);
+        return a + w * ac;
+    }
+    let va = d3 * d6 - d5 * d4;
+    if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return b + w * (c - b);
+    }
+    let inv = 1.0 / max(va + vb + vc, 1.0e-20);
+    let v = vb * inv;
+    let w = vc * inv;
+    return a + v * ab + w * ac;
+}
+
+fn scene_collider_enabled(c: SceneCollider) -> bool {
+    let layer = collision_params.deform_layer & 0xffu;
+    if (layer >= 16u) { return false; }
+    if ((c.meta.y & (1u << layer)) == 0u) { return false; }
+    if ((collision_params.deform_layer & 0x80000000u) != 0u
+        && c.entity.x == collision_params.owner_lo
+        && c.entity.y == collision_params.owner_hi) {
+        return false;
+    }
+    return true;
+}
+
+fn eval_hull_scene_sdf(c: SceneCollider, p: vec3<f32>) -> vec4<f32> {
+    var best_d = -1.0e30;
+    var best_n = vec3<f32>(0.0, 1.0, 0.0);
+    let tri_len = arrayLength(&collision_tris);
+    let end = min(c.meta.z + c.meta.w, tri_len);
+    for (var index = c.meta.z; index < end; index++) {
+        let tri = collision_tris[index];
+        let raw_n = cross(tri.b.xyz - tri.a.xyz, tri.c.xyz - tri.a.xyz);
+        let n_len = length(raw_n);
+        if (n_len <= 1.0e-8) { continue; }
+        let n = raw_n / n_len;
+        let d = dot(p - tri.a.xyz, n);
+        if (d > best_d) {
+            best_d = d;
+            best_n = n;
+        }
+    }
+    return vec4<f32>(best_n, best_d);
+}
+
+fn eval_mesh_scene_sdf(c: SceneCollider, p: vec3<f32>) -> vec4<f32> {
+    var best_d2 = 1.0e30;
+    var best_delta = vec3<f32>(0.0);
+    var best_face_n = vec3<f32>(0.0, 1.0, 0.0);
+    let tri_len = arrayLength(&collision_tris);
+    let end = min(c.meta.z + c.meta.w, tri_len);
+    for (var index = c.meta.z; index < end; index++) {
+        let tri = collision_tris[index];
+        let raw_n = cross(tri.b.xyz - tri.a.xyz, tri.c.xyz - tri.a.xyz);
+        let n_len = length(raw_n);
+        if (n_len <= 1.0e-8) { continue; }
+        let closest = closest_point_scene_triangle(p, tri.a.xyz, tri.b.xyz, tri.c.xyz);
+        let delta = p - closest;
+        let d2 = dot(delta, delta);
+        if (d2 < best_d2) {
+            best_d2 = d2;
+            best_delta = delta;
+            best_face_n = raw_n / n_len;
+        }
+    }
+    if (best_d2 >= 9.0e29) {
+        return vec4<f32>(0.0, 1.0, 0.0, 1.0e30);
+    }
+    let d = sqrt(max(best_d2, 0.0));
+    let side = select(-1.0, 1.0, dot(best_delta, best_face_n) >= 0.0);
+    var n = best_face_n;
+    if (d > 1.0e-7) {
+        n = side * best_delta / d;
+    }
+    return vec4<f32>(n, side * d);
+}
+
+fn eval_scene_sdf(c: SceneCollider, p_world: vec3<f32>) -> vec4<f32> {
+    if (!scene_collider_enabled(c)) {
+        return vec4<f32>(0.0, 1.0, 0.0, 1.0e30);
+    }
+    let bound = c.material.y;
+    if (bound > 0.0
+        && distance(p_world, c.center_radius.xyz) > bound + max(c.material.x, 0.0)) {
+        return vec4<f32>(0.0, 1.0, 0.0, 1.0e30);
+    }
+
+    let local = quat_inv_rotate(c.rotation, p_world - c.center_radius.xyz);
+    var result = vec4<f32>(0.0, 1.0, 0.0, 1.0e30);
+    switch c.meta.x {
+        case 1u: {
+            let d = max(length(local), 1.0e-7);
+            result = vec4<f32>(local / d, d - c.center_radius.w);
+        }
+        case 2u: {
+            let hh = c.shape.y;
+            result = eval_capsule_sdf(
+                local,
+                vec3<f32>(0.0, -hh, 0.0),
+                vec3<f32>(0.0, hh, 0.0),
+                c.shape.x
+            );
+        }
+        case 3u: {
+            result = eval_local_box_sdf(local, c.shape.xyz);
+        }
+        case 4u: {
+            let n = normalize(c.shape.xyz);
+            result = vec4<f32>(n, dot(local, n));
+        }
+        case 5u: {
+            result = eval_cylinder_sdf(local, c.shape.x, c.shape.y);
+        }
+        case 6u: {
+            result = eval_cone_sdf(local, c.shape.x, c.shape.y);
+        }
+        case 7u: {
+            result = eval_hull_scene_sdf(c, local);
+        }
+        case 8u: {
+            result = eval_mesh_scene_sdf(c, local);
+        }
+        default: {}
+    }
+
+    let local_n_len = length(result.xyz);
+    if (local_n_len <= 1.0e-8 || result.w >= 9.0e29) {
+        return vec4<f32>(0.0, 1.0, 0.0, result.w);
+    }
+    let world_n = normalize(quat_rotate(c.rotation, result.xyz / local_n_len));
+    return vec4<f32>(world_n, result.w);
+}
+
+fn project_scene_colliders(p: vec3<f32>) -> vec3<f32> {
+    var projected = p;
+    let count = min(collision_params.count, arrayLength(&scene_colliders));
+    for (var ci: u32 = 0u; ci < count; ci++) {
+        let c = scene_colliders[ci];
+        let sdf = eval_scene_sdf(c, projected);
+        let thickness = max(c.material.x, 0.0);
+        if (sdf.w < thickness) {
+            projected += (thickness - sdf.w) * sdf.xyz;
+        }
+    }
+    return projected;
+}
+
 // ============================================================================
 // 1. prepare_step — Ballistic gravity predictor + kinematic bone pins
 // ============================================================================
@@ -230,6 +527,7 @@ fn prepare_step(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
     }
+    pred = project_scene_colliders(pred);
     candidate[i] = vec4<f32>(p.xyz, v.w);
     pred_disp[i] = vec4<f32>(pred - p.xyz, 0.0);
 }
@@ -301,6 +599,34 @@ fn vertex_grad_sdf(@builtin(global_invocation_id) gid: vec3<u32>) {
                     sim.contact_r, sim.sphere_vel.w, sim.friction, eps
                 );
             }
+        }
+    }
+
+    // Stage 16 scene colliders. Surface velocity includes rigid angular motion.
+    let scene_count = min(collision_params.count, arrayLength(&scene_colliders));
+    for (var sci: u32 = 0u; sci < scene_count; sci++) {
+        let collider = scene_colliders[sci];
+        let scene_sdf = eval_scene_sdf(collider, x);
+        let thickness = max(collider.material.x, 0.0);
+        if (scene_sdf.w < thickness) {
+            let surface_velocity = collider.linear_friction.xyz
+                + cross(collider.angular_stiffness.xyz, x - collider.motion_origin.xyz);
+            let rel_u = (x - x_prev) - sim.dt * surface_velocity;
+            let stiffness = select(
+                sim.contact_k,
+                collider.angular_stiffness.w,
+                collider.angular_stiffness.w > 0.0
+            );
+            let friction = 0.5 * (sim.friction + max(collider.linear_friction.w, 0.0));
+            g += eval_contact_and_friction(
+                scene_sdf.w,
+                scene_sdf.xyz,
+                rel_u,
+                thickness,
+                stiffness,
+                friction,
+                eps
+            );
         }
     }
 
