@@ -53,3 +53,16 @@ The upstream rod shader did not provide a torsional rotational degree of freedom
 the director/twist state and its GPU integration are GraphonEngine extensions.
 The modified WGSL file carries an explicit pinned-revision and modification
 notice in its header.
+
+## Stage 14 — Tearing and Elastoplasticity
+
+| Upstream | GraphonEngine | Modification |
+|---|---|---|
+| `shaders/tear_plastic.wgsl` | `crates/graphon_deform/shaders/tear_plastic.wgsl` | Ported per-face stretch fracture, residual `face_dm_area` relaxation and hinge failure from the pinned revision. Added explicit deactivation/split modes, time-scaled plasticity, progressive edge weakening, edge fracture state, live-edge removal, bounded typed damage events and overflow reporting. |
+| tear preset, tear uniform packing and `afterSubstep` scheduling in `demo.js` | `crates/graphon_deform/src/damage/mod.rs`; `src/solver/schedule.rs`; `src/solver/gpu_schedule.rs`; `src/gpu/simulation_buffers.rs` | Re-authored as typed Rust configuration and runtime integration. Damage stages run after `FinishStep`. GraphonEngine adds safe CPU-side dynamic vertex splitting, adjacency/hinge regeneration, local fine/coarse/super multigrid rebuild, render-index regeneration, velocity/mass preservation and pooled dynamic topology capacity. |
+| torn-face culling behavior in `demo.js`/render path | `GpuSolverScheduler::damage_render_topology`; `TopologyUpdate::render_indices` | Separates upstream element culling from full dynamic material separation. The former publishes live GPU face state; the latter returns remapped triangle indices referencing duplicated crack vertices. |
+
+The upstream demo performs element deactivation only; the dynamic vertex split,
+multigrid repair, allocation strategy and typed damage-event system are
+GraphonEngine extensions. The modified WGSL file carries the pinned-revision
+and modification notice in its header.
