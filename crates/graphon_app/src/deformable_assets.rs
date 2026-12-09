@@ -152,6 +152,7 @@ pub struct ActiveDeformable {
 pub struct DeformablePlayState {
     pub entities: BTreeMap<u64, ActiveDeformable>,
     pub assets: BTreeMap<String, Arc<DeformableAsset>>,
+    pub source_files: BTreeMap<String, Arc<DeformableAssetFile>>,
     pub sdf_cache: BTreeMap<String, Arc<BakedSdfFile>>,
 }
 impl DeformablePlayState {
@@ -167,28 +168,39 @@ impl DeformablePlayState {
             let asset = if components.has_simulator() {
                 let reference = components.asset.as_ref().expect("validated .gdf");
                 let (rel, disk) = open_ref(reference, registry, "gdf")?;
-                if !runtime.assets.contains_key(&rel) {
-                    let source = DeformableAssetFile::load(&disk)?;
-                    let expected = if components.cloth.is_some() { "cloth" }
-                        else if components.soft_body.is_some() { "soft_body" } else { "rods" };
-                    if source.kind() != expected {
-                        return Err(format!("entity {entity}: expected {expected}, found {}", source.kind()));
-                    }
-                    // Material priority: component inline override, explicit
-                    // .gdfm binding, inherited .gdf reference, then defaults.
-                    let material = if let Some(material) = components.physical_material {
-                        material
-                    } else if let Some(reference) = components.material_asset.as_ref() {
-                        DeformableMaterialFile::load(&open_ref(reference, registry, "gdfm")?.1)?.material
-                    } else if let Some(reference) = source.material.as_ref() {
-                        let linked = GesRef { uid: reference.uid, path: reference.path.clone() };
-                        DeformableMaterialFile::load(&open_ref(&linked, registry, "gdfm")?.1)?.material
-                    } else { DeformableMaterial::default() };
-                    runtime.assets.insert(rel.clone(),
-                        Arc::new(DeformableAsset::new(source.mesh, material)
-                            .map_err(str::to_string)?));
+                if !runtime.source_files.contains_key(&rel) {
+                    runtime.source_files.insert(rel.clone(),
+                        Arc::new(DeformableAssetFile::load(&disk)?));
                 }
-                Some(Arc::clone(runtime.assets.get(&rel).expect("cache populated")))
+                let source = runtime.source_files.get(&rel).expect("source cached");
+                let expected = if components.cloth.is_some() { "cloth" }
+                    else if components.soft_body.is_some() { "soft_body" } else { "rods" };
+                if source.kind() != expected {
+                    return Err(format!("entity {entity}: expected {expected}, found {}", source.kind()));
+                }
+                // Material priority: component inline override, explicit
+                // .gdfm binding, inherited .gdf reference, then defaults.
+                let material = if let Some(material) = components.physical_material {
+                    material
+                } else if let Some(reference) = components.material_asset.as_ref() {
+                    DeformableMaterialFile::load(&open_ref(reference, registry, "gdfm")?.1)?.material
+                } else if let Some(reference) = source.material.as_ref() {
+                    let linked = GesRef { uid: reference.uid, path: reference.path.clone() };
+                    DeformableMaterialFile::load(&open_ref(&linked, registry, "gdfm")?.1)?.material
+                } else { DeformableMaterial::default() };
+                // A shared physical mesh may have different per-instance
+                // material overrides. Do not silently reuse the first material.
+                let key = format!("{rel}#{:08x}{:08x}{:08x}{:08x}{:08x}",
+                    material.density.to_bits(),
+                    material.stretch_stiffness.to_bits(),
+                    material.bending_stiffness.to_bits(),
+                    material.damping.to_bits(),
+                    material.friction.to_bits());
+                if !runtime.assets.contains_key(&key) {
+                    runtime.assets.insert(key.clone(), Arc::new(
+                        DeformableAsset::new(source.mesh.clone(), material).map_err(str::to_string)?));
+                }
+                Some(Arc::clone(runtime.assets.get(&key).expect("material variant cached")))
             } else { None };
             if let Some(asset) = &asset {
                 for attachment in &components.attachments {
