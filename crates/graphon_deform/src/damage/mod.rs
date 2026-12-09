@@ -485,9 +485,6 @@ impl DynamicClothTopology {
         self.mesh.face_area.clone_from(&readback.runtime.face_area);
         self.mesh.hinge_weight.clone_from(&readback.runtime.hinge_weight);
 
-        if readback.runtime.edge_data.len() != self.mesh.edges.len() {
-            return Err("damage edge snapshot length mismatch".into());
-        }
         for (edge_index, &edge) in self.mesh.edges.iter().enumerate() {
             let source = edge_key(
                 self.material_vertex[edge[0] as usize],
@@ -612,6 +609,7 @@ impl DynamicClothTopology {
             || runtime.face_dm_inv.len() != self.mesh.faces.len()
             || runtime.face_area.len() != self.mesh.faces.len()
             || runtime.hinge_weight.len() != self.mesh.hinges.len()
+            || runtime.edge_data.len() != self.mesh.edges.len()
         {
             return Err("damage runtime snapshot topology mismatch".into());
         }
@@ -620,6 +618,7 @@ impl DynamicClothTopology {
             || runtime.face_dm_inv.iter().flatten().any(|v| !v.is_finite())
             || runtime.face_area.iter().any(|v| !v.is_finite())
             || runtime.hinge_weight.iter().any(|v| !v.is_finite())
+            || runtime.edge_data.iter().flatten().any(|v| !v.is_finite())
         {
             return Err("damage runtime snapshot contains non-finite values".into());
         }
