@@ -629,6 +629,7 @@ impl World {
             self.particle_frame.draws.clear();
         }
         // Визуальные скрипты Play (этап 23b): события кадра → exec-проход.
+        if self.playing { self.alife_frame(dt); }
         self.play_bg_before_physics(dt);
         // Ragdoll: снимок аним-поз костей кадра для переноса импульса при
         // будущей активации (скорость кости = (now − prev)/dt; снимок
@@ -2345,6 +2346,7 @@ impl World {
         // Секвенция сцены: плеер на t=0 + кадр/кат/события t=0. После
         // инициализации play_cam — трек активной камеры перекрывает её.
         self.start_sequence_play();
+        self.alife_start();
         log::info!(
             "play: камера в {:?}, yaw {:.2}, pitch {:.2}{}",
             [
@@ -2366,6 +2368,7 @@ impl World {
         if !self.playing {
             return;
         }
+        self.alife_session = None;
         self.playing = false;
         // Реплей (В2-12): дамп оп-лога ввода физики сессии — отладка
         // «почему тело улетело у пользователя»: файл проигрывается
@@ -3233,7 +3236,7 @@ impl World {
                 if self.nav_inflight.contains_key(&key) {
                     continue;
                 }
-                let path = self.navmesh.clone().and_then(|nav| {
+                let path = self.alife_nav_for(key.0).and_then(|nav| {
                     let mut scratch = crate::nav::NavPathScratch::default();
                     crate::nav::find_path_partial_detailed(
                         &nav,
@@ -3268,7 +3271,7 @@ impl World {
             if self.nav_inflight.contains_key(&key) {
                 continue;
             }
-            let Some(nav) = self.navmesh.clone() else {
+            let Some(nav) = self.alife_nav_for(key.0) else {
                 self.nav_ready.insert(
                     key,
                     crate::world::NavReady {
@@ -3519,6 +3522,7 @@ impl World {
         }
         // Data-binding (Этап 4.2): переменные графов → свойства канвасов —
         // после всех тиков, читаем записанное ими.
+        self.alife_after_gameplay();
         self.sync_ui_bindings();
         // Fixed/physics события после Frame-фазы живут до следующего кадра;
         // события самой camera-фазы по-прежнему остаются однокадровыми.

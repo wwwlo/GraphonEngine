@@ -43,6 +43,8 @@ pub struct SaveSlotInfo {
 /// Рантайм-состояние, не покрываемое .ges.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Default)]
 pub struct RuntimeSave {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alife: Option<super::alife::AlifeSave>,
     #[serde(default)]
     pub play_time_s: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -448,6 +450,7 @@ impl World {
             mods: crate::mods::stamps(),
             ges,
             runtime: RuntimeSave {
+                alife: self.alife_capture(),
                 play_time_s: self.play_time_s,
                 play_cam: Some(self.play_cam.into()),
                 machine_fade_scale: self.machine_fade_scale,
@@ -695,6 +698,8 @@ impl World {
             self.apply_save_physics(save);
             self.apply_save_particles(save);
             self.apply_save_anim(save);
+            self.alife_session = None;
+            if let Some(alife) = &save.runtime.alife { self.alife_restore(alife.clone())?; }
         }
         // Мутации UI-документа: и в Play (правки ui-set-*), и в редакторе
         // (док пересобран из тех же ui_src — замена эквивалентна).
@@ -739,6 +744,10 @@ impl World {
     /// Stop возвращает редакторскую сцену (снапшот Stop не трогается),
     /// Ctrl+S после Stop не должен писать в файл ноды.
     pub fn load_play_scene(&mut self, rel: &str) {
+        if self.alife_session.is_some() {
+            log::warn!("A-Life: use region streaming instead of destructive scene replacement: {rel}");
+            return;
+        }
         let path = crate::gltf::resolve_asset_path(rel);
         let path = path.to_string_lossy().to_string();
         match crate::scene::SceneData::load(&path, &self.assets) {

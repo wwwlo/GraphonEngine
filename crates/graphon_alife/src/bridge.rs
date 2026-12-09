@@ -25,6 +25,27 @@ pub trait AgentBackend {
 pub struct OnlineBridge {active:BTreeMap<AgentId,ActiveBinding>,reverse:BTreeMap<u64,AgentId>}
 impl OnlineBridge {
     pub fn len(&self)->usize{self.active.len()}
+    pub fn agents(&self)->impl Iterator<Item=AgentId>+'_ {self.active.keys().copied()}
+    pub fn region(&self,id:AgentId)->Option<RegionId>{self.active.get(&id).map(|a|a.region)}
+    pub fn sync_observation<B:AgentBackend>(&self,registry:&mut AgentRegistry,backend:&B,id:AgentId)->Result<(),BridgeError>{
+        let active=self.active.get(&id).ok_or(BridgeError::Stale)?;
+        let record=registry.get(id).ok_or(RegistryError::MissingAgent)?;
+        if record.life!=LifeState::Active||record.generation!=active.generation{return Err(BridgeError::Stale)}
+        let observation=backend.observe(&active.binding)?;
+        if observation.region!=active.region||observation.position.iter().any(|v|!v.is_finite()){return Err(BridgeError::UnsafePosition)}
+        if record.position!=observation.position {registry.set_location(id,record.revision,observation.region,observation.position)?;}
+        Ok(())
+    }
+    /// Reconcile an existing prefab after a save restore. No new entity is spawned.
+    pub fn adopt_existing(&mut self,registry:&AgentRegistry,residency:&mut ResidencyRegistry,id:AgentId,binding:EntityBinding)->Result<(),BridgeError>{
+        let record=registry.get(id).ok_or(RegistryError::MissingAgent)?;
+        if record.life!=LifeState::Active||!residency.loaded(record.region)||self.active.contains_key(&id){return Err(BridgeError::Stale)}
+        let unique:BTreeSet<_>=binding.entities.iter().copied().collect();
+        if binding.root==0||!unique.contains(&binding.root)||unique.len()!=binding.entities.len()||unique.iter().any(|e|*e==0||self.reverse.contains_key(e)||residency.owner(*e).is_some()){return Err(BridgeError::InvalidBinding)}
+        residency.pin(record.region,Pin::Agent(id)).map_err(|_|BridgeError::NotResident)?;
+        for e in &binding.entities{self.reverse.insert(*e,id);}
+        self.active.insert(id,ActiveBinding{binding,region:record.region,generation:record.generation});Ok(())
+    }
     pub fn is_empty(&self)->bool{self.active.is_empty()}
     pub fn agent_for(&self,entity:u64)->Option<AgentId>{self.reverse.get(&entity).copied()}
     pub fn binding(&self,id:AgentId)->Option<&EntityBinding>{self.active.get(&id).map(|a|&a.binding)}

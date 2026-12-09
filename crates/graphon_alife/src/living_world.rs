@@ -1,6 +1,7 @@
 use crate::*;
 use std::collections::BTreeMap;
 use std::time::Duration;
+use serde::{Serialize,Deserialize};
 
 /// World simulation is owned by a logical play session, not a loaded region.
 pub struct LivingWorld {
@@ -19,7 +20,48 @@ impl From<NavigationError> for WorldSimulationError{fn from(e:NavigationError)->
 impl From<RegistryError> for WorldSimulationError{fn from(e:RegistryError)->Self{Self::Registry(e)}}
 impl From<BridgeError> for WorldSimulationError{fn from(e:BridgeError)->Self{Self::Bridge(e)}}
 impl From<ResidencyError> for WorldSimulationError{fn from(e:ResidencyError)->Self{Self::Residency(e)}}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct LivingWorldCheckpoint {
+    pub runtime:RuntimeCheckpoint,
+    pub regions:Vec<RegionDefinition>,
+    pub portals:Vec<Portal>,
+    pub travel:Vec<OfflineTravel>,
+}
 impl LivingWorld {
+    pub fn checkpoint(&self)->LivingWorldCheckpoint{
+        LivingWorldCheckpoint{runtime:self.runtime.checkpoint(),regions:self.navigation.regions().cloned().collect(),portals:self.navigation.portals().cloned().collect(),travel:self.travel.values().cloned().collect()}
+    }
+    pub fn restore(saved:LivingWorldCheckpoint)->Result<Self,WorldSimulationError>{
+        let mut world=Self::new(SimulationRuntime::restore(saved.runtime)?);
+        world.navigation=NavigationGraph::from_definitions(saved.regions,saved.portals)?;
+        for r in world.navigation.regions(){world.residency.register(r.id,r.scene)?;}
+        for mut t in saved.travel{
+            let record=world.runtime.registry().get(t.agent).ok_or(RegistryError::MissingAgent)?;
+            if !record.life.is_alive()||t.cursor>t.route.portals.len()||t.class>=64||t.load_permille>1000||t.last_tick>world.runtime.clock().tick()||world.navigation.region(t.route.destination).is_none(){return Err(NavigationError::InvalidRoute.into())}
+            if let Some(id)=t.route.portals.get(t.cursor){
+                let p=world.navigation.portal(*id).ok_or(NavigationError::InvalidRoute)?;
+                if p.from!=record.region||t.progress_units>p.travel_ticks*1000{return Err(NavigationError::InvalidRoute.into())}
+            }else if t.progress_units!=0||t.status!=TravelStatus::Arrived{return Err(NavigationError::InvalidRoute.into())}
+            t.route.revision=0; // force topology revalidation at next boundary
+            if world.travel.insert(t.agent,t).is_some(){return Err(NavigationError::InvalidRoute.into())}
+        }
+        Ok(world)
+    }
+    pub fn sync_online<B:AgentBackend>(&mut self,backend:&mut B)->Vec<(AgentId,Result<(),BridgeError>)>{
+        let ids:Vec<_>=self.bridge.agents().collect();
+        ids.into_iter().map(|id|{
+            let alive=self.runtime.registry().get(id).is_some_and(|r|r.life.is_alive());
+            let result=if alive{self.bridge.sync_observation(self.runtime.registry_mut(),backend,id)}else{self.bridge.reconcile_death(self.runtime.registry(),&mut self.residency,backend,id)};
+            (id,result)
+        }).collect()
+    }
+    pub fn adopt_binding(&mut self,id:AgentId,binding:EntityBinding)->Result<(),BridgeError>{
+        self.bridge.adopt_existing(self.runtime.registry(),&mut self.residency,id,binding)
+    }
+    pub fn mark_dead(&mut self,id:AgentId)->Result<(),RegistryError>{
+        let rev=self.runtime.registry().get(id).ok_or(RegistryError::MissingAgent)?.revision;
+        self.runtime.apply_owner_command(Command{actor:id,expected_revision:rev,action:Action::SetHealth(0.)})
+    }
     pub fn new(runtime:SimulationRuntime)->Self{
         let mut spatial=AgentSpatialIndex::default();
         for r in runtime.registry().records().filter(|r|r.life.is_alive()){spatial.update(r.id,r.region,r.position);}
@@ -78,7 +120,13 @@ impl LivingWorld {
             }else if !d.desired.online()&&actual_online{
                 self.bridge.dematerialize(self.runtime.registry_mut(),&mut self.residency,backend,d.agent)
             }else{Ok(())};
-            if result.is_ok(){self.lod.confirm(d.agent,d.desired,tick);}
+            if result.is_ok(){
+                self.lod.confirm(d.agent,d.desired,tick);
+                if d.desired.online(){self.runtime.cancel(d.agent);}else if let Ok(due)=tick.checked_next(){
+                    let interval=d.desired.interval_ticks(self.runtime.clock().tick_micros());
+                    let _=self.runtime.schedule(ScheduledJob{agent:d.agent,due,priority:0,interval});
+                }
+            }
             results.push((d.agent,result));
         }results
     }

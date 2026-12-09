@@ -5,6 +5,10 @@ use serde::{Serialize,Deserialize};
 pub enum AiLod { Full, Reduced, Abstract, Strategic, Event }
 impl AiLod {
     pub fn online(self)->bool{matches!(self,Self::Full|Self::Reduced)}
+    pub fn interval_ticks(self, tick_micros:u64)->u64 {
+        let micros=match self {Self::Full=>100_000,Self::Reduced=>200_000,Self::Abstract=>1_000_000,Self::Strategic=>10_000_000,Self::Event=>60_000_000};
+        (micros as u64).div_ceil(tick_micros.max(1)).max(1)
+    }
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum LodReason { Distance, Critical, Override, NotResident, Budget, Hysteresis, Dwell }

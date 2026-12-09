@@ -152,6 +152,7 @@ mod load;
 mod machine;
 mod material_pass;
 mod multiscene;
+pub mod alife;
 pub mod navmesh;
 mod nla;
 mod play;
@@ -1654,6 +1655,7 @@ pub struct World {
     bg_air_carrier_velocity: std::collections::HashMap<u64, Vec3>,
     /// Игровое время Play (сек; для нод Time и Delay). Пауза не тикает.
     play_time_s: f32,
+    pub alife_session: Option<alife::AlifeSession>,
     /// Загруженные .geb по uid (этап 23b; сцена/панель/браузер).
     pub behavior_graphs: HashMap<u64, crate::behavior_graph::BehaviorGraph>,
     /// Скомпилированные планы .geb по uid (кеш): назначение/нода «Вызвать

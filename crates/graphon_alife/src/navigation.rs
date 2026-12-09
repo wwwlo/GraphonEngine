@@ -42,6 +42,14 @@ pub struct NavigationGraph {
 
 impl NavigationGraph {
     pub fn revision(&self)->u64 { self.revision }
+    pub fn regions(&self)->impl Iterator<Item=&RegionDefinition>{self.regions.values()}
+    pub fn portals(&self)->impl Iterator<Item=&Portal>{self.portals.values()}
+    pub fn from_definitions(regions:Vec<RegionDefinition>,portals:Vec<Portal>)->Result<Self,NavigationError>{
+        let mut graph=Self::default();
+        for r in regions {graph.add_region(r)?;}
+        for p in portals {graph.add_portal(p)?;}
+        Ok(graph)
+    }
     pub fn region(&self,id:RegionId)->Option<&RegionDefinition>{ self.regions.get(&id) }
     pub fn portal(&self,id:PortalId)->Option<&Portal>{ self.portals.get(&id) }
     fn changed(&mut self)->Result<(),NavigationError>{
@@ -55,7 +63,7 @@ impl NavigationGraph {
     pub fn add_portal(&mut self,portal:Portal)->Result<(),NavigationError>{
         if self.portals.contains_key(&portal.id){return Err(NavigationError::Duplicate)}
         if !self.regions.contains_key(&portal.from)||!self.regions.contains_key(&portal.to){return Err(NavigationError::MissingRegion)}
-        if portal.from==portal.to||portal.travel_ticks==0||portal.allowed_classes==0||portal.exit.iter().chain(portal.entry.iter()).any(|x|!x.is_finite()){return Err(NavigationError::InvalidEdge)}
+        if portal.from==portal.to||portal.travel_ticks==0||portal.travel_ticks>u64::MAX/1000||portal.allowed_classes==0||portal.exit.iter().chain(portal.entry.iter()).any(|x|!x.is_finite()){return Err(NavigationError::InvalidEdge)}
         self.changed()?; self.outgoing.entry(portal.from).or_default().insert(portal.id);
         self.portals.insert(portal.id,portal); Ok(())
     }
@@ -99,7 +107,7 @@ pub struct OfflineTravel {
     pub agent: AgentId,
     pub route: Route,
     pub cursor: usize,
-    pub progress_units: u128,
+    pub progress_units: u64,
     pub last_tick: SimulationTick,
     pub class:u8,
     pub danger_weight:u32,
@@ -130,9 +138,9 @@ impl OfflineTravel {
                 }
             }
             let p=graph.portal(id).ok_or(NavigationError::InvalidRoute)?;
-            let required=u128::from(p.travel_ticks)*1000;
+            let required=p.travel_ticks*1000;
             if self.progress_units>required{return Err(NavigationError::InvalidRoute)}
-            let step=remaining.min(required-self.progress_units);self.progress_units+=step;remaining-=step;
+            let step=remaining.min(u128::from(required-self.progress_units));self.progress_units+=step as u64;remaining-=step;
             if self.progress_units<required{self.status=TravelStatus::Moving;return Ok(())}
             if !can_enter(p.to){self.status=TravelStatus::Waiting;return Ok(())}
             *region=p.to;*position=p.entry;self.cursor+=1;self.progress_units=0;
