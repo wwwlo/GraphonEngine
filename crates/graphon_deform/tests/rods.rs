@@ -20,6 +20,11 @@ fn arbitrary_rest_curvature_has_zero_centerline_energy() {
     assert_eq!(prepared.mesh.rod_segs.len(), 2);
     assert_eq!(prepared.mesh.rod_bends.len(), 1);
     assert_eq!(prepared.mesh.rod_twist_links, vec![[0, 1]]);
+    assert_eq!(
+        prepared.mesh.rod_ribbon_nodes,
+        vec![[0, 0, 1, 0], [0, 1, 2, 1], [1, 2, 2, 1]]
+    );
+    assert_eq!(prepared.mesh.rod_ribbon_u, vec![0.0, 0.5, 1.0]);
     assert_eq!(prepared.mesh.pinned[0], 1.0);
     assert!(prepared.mesh.positions.iter().all(|position| position[3] > 0.0));
 
@@ -176,4 +181,26 @@ fn root_orientation_pin_is_independent_from_position_pin() {
     let prepared = component.prepare(&[curved_chain()]).unwrap();
     assert_eq!(prepared.mesh.pinned[0], 0.0);
     assert_eq!(prepared.mesh.rod_seg_meta[0][3], 1.0);
+}
+
+
+#[test]
+fn variable_length_chains_build_independent_ribbon_maps() {
+    let prepared = RodComponent::default()
+        .prepare(&[
+            RodChain::new(vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+            RodChain::new(vec![
+                [2.0, 0.0, 0.0],
+                [2.0, 1.0, 0.0],
+                [2.0, 2.0, 0.0],
+                [2.0, 3.0, 0.0],
+            ]),
+        ])
+        .unwrap();
+    assert_eq!(prepared.mesh.rod_ribbon_nodes.len(), 6);
+    assert_eq!(prepared.mesh.rod_ribbon_u, vec![0.0, 1.0, 0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]);
+    assert_eq!(prepared.mesh.rod_ribbon_nodes[0], [0, 0, 1, 0]);
+    assert_eq!(prepared.mesh.rod_ribbon_nodes[1], [0, 1, 1, 0]);
+    assert_eq!(prepared.mesh.rod_ribbon_nodes[2], [2, 2, 3, 1]);
+    assert_eq!(prepared.mesh.rod_ribbon_nodes[5], [4, 5, 5, 3]);
 }
