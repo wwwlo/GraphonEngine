@@ -49,14 +49,16 @@ fn cloth() -> graphon_deform::preprocess::PreparedMesh {
         MeshOptions::default(),
     ).unwrap()
 }
-fn read_body(device: &wgpu::Device, queue: &wgpu::Queue, gpu: &RigidGpu) -> Vec<f32> {
+fn read_storage(device: &wgpu::Device, queue: &wgpu::Queue,
+    source: &wgpu::Buffer, count: usize) -> Vec<f32> {
+    let size = (count * 4) as u64;
     let staging = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("GPU-only test readback"), size: 80,
+        label: Some("coupling acceptance readback"), size,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_buffer_to_buffer(gpu.body_buffer(), 0, &staging, 0, 80);
+    encoder.copy_buffer_to_buffer(source, 0, &staging, 0, size);
     queue.submit([encoder.finish()]);
     let slice = staging.slice(..);
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -88,11 +90,11 @@ fn hybrid_heavy_box_deforms_cloth_and_receives_measurable_reaction() {
         ComputePipelines::create(&device, ShaderTier::Fp32)).unwrap();
     let solver = pollster::block_on(GpuSolverScheduler::new(
         &device, &queue, &pipelines, &buffers, weights)).unwrap();
-    let mut physics = PhysicsWorld::new(Vec3::ZERO);
+    let mut physics = PhysicsWorld::new(Vec3::new(0.0, -9.81, 0.0));
     physics.add_body(7, &BodyParams {
         kind: BodyKind::Dynamic, collider: ColliderKind::Box, mass: 10.0,
         ..BodyParams::default()
-    }, Mat4::from_translation(Vec3::new(0.25, 1.65, 0.0)));
+    }, Mat4::from_translation(Vec3::new(0.25, 2.35, 0.0)));
     let generations = BTreeMap::from([(7, 1)]);
     let mut coupled = pollster::block_on(HybridCoupling::new(
         &device, &buffers, params(&config, 0.0, 350.0), &physics,
@@ -113,8 +115,12 @@ fn hybrid_heavy_box_deforms_cloth_and_receives_measurable_reaction() {
     assert_eq!(applied, 2, "each substep must produce one rigid reaction");
     assert_eq!(coupled.pending_readbacks(), 0);
     let (v, _) = physics.body_velocities(7).unwrap();
-    assert!(v.y < -1e-5, "cloth did not push back on the heavy Jolt body: {v:?}");
-    assert!(solver.geometry().vertices == 4);
+    let free_fall = -9.81 * config.fixed_dt;
+    assert!(v.y > free_fall + 1e-5,
+        "cloth did not exert an upward reaction on the heavy Jolt body: {v:?}");
+    let deformation = read_storage(&device, &queue, solver.geometry().current, 16);
+    assert!(deformation[9] < 2.0 || deformation[13] < 2.0,
+        "heavy object did not deform unpinned cloth vertices");
 }
 
 #[test]
@@ -157,7 +163,7 @@ fn gpu_only_rigid_advances_without_host_reaction_readback() {
     assert!(pollster::block_on(scope.pop()).is_none(), "GPU-only rigid validation");
     // Explicit readback is only for this test; the GPU-only runtime does not
     // allocate staging buffers or depend on any CPU rigid state.
-    let values = read_body(&device, &queue, &rigid);
+    let values = read_storage(&device, &queue, rigid.body_buffer(), 20);
     assert!(values[1] < body.pos_invm[1], "GPU rigid position was not integrated");
     assert!(values[5] < 0.0, "GPU rigid velocity was not integrated");
 }
