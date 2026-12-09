@@ -665,6 +665,7 @@ impl World {
         // Композиция иерархии: прикрепленные к прыгуну объекты едут с ним
         // каждый кадр (prev детей честно считается от prev родителя).
         self.recompute_hierarchy();
+        self.update_deformable_animation(dt);
         self.process_footsteps();
 
         // FX (этап 46): истёкшие трейсеры/вспышки — вон (после тика
@@ -1219,9 +1220,18 @@ impl World {
     /// активации): та же оценка, что в extract перед сборкой палитры
     /// (контроллер слоёв + NLA-композиция), без рендер-части.
     pub(crate) fn anim_bone_worlds(&self, idx: usize) -> Option<Vec<Mat4>> {
+        self.deformable_bone_worlds(idx, false)
+    }
+
+    // Ragdoll pose matching intentionally uses animation-only; deformables
+    // need the final visual pose after NLA and physical pose blending.
+    fn deformable_bone_worlds(&self, idx: usize, final_pose: bool) -> Option<Vec<Mat4>> {
         let o = self.instances.get(idx)?;
         let skin = self.meshes.skin_of(o.instance.mesh)?;
-        let a = self.animators.iter().find(|a| a.instance == idx)?;
+        let Some(a) = self.animators.iter().find(|a| a.instance == idx) else {
+            return final_pose.then(|| skin.skeleton.model_pose(&skin.skeleton.rest_local).iter()
+                .map(|m| o.instance.transform * m).collect());
+        };
         // Тот же эффективный скелет, что в extract (поза для pose-match
         // обязана совпадать с рендер-позой побайтово).
         let skel = crate::world::anim::pick_skeleton(
@@ -1251,12 +1261,91 @@ impl World {
                 graphon_render::nla::apply_to_pose(asset, &mut merged, frame, &ctx);
             }
         }
-        Some(
-            skel.model_pose(&merged)
-                .iter()
-                .map(|m| o.instance.transform * m)
-                .collect(),
-        )
+        if final_pose {
+            if let (Some(rp),Some(rd)) = (self.ragdoll_poses.get(&idx),self.ragdolls.get(&idx)) {
+                let weights = if rd.recovering { &rd.recovery_weights } else { &rd.weights };
+                crate::world::ragdoll::blend_pose_weighted(&mut merged,rp,rd.blend,weights);
+            }
+        }
+        Some(skel.model_pose(&merged).iter().map(|m| o.instance.transform * m).collect())
+    }
+
+    pub(crate) fn requires_deformable_pose(&self, entity:u64) -> bool {
+        self.deformable_play.as_ref().is_some_and(|state| state.entities.values().any(|active|
+            active.components.animation.as_ref().is_some_and(|binding| binding.target_entity == entity)))
+    }
+
+    fn reset_deformable_animation(&mut self, entity:u64) {
+        if let Some(state) = self.deformable_play.as_mut() {
+            for (&id, active) in &state.entities {
+                if id == entity || active.components.animation.as_ref().is_some_and(|b| b.target_entity == entity)
+                    || active.components.attachments.iter().any(|a| a.target_entity == entity) {
+                    let epoch = state.animation_epochs.entry(id).or_default();
+                    *epoch = epoch.wrapping_add(1);
+                }
+            }
+        }
+    }
+
+    /// Collect final world-space targets once after hierarchy, animation and
+    /// ragdoll updates. Stable entity IDs and bone names survive index changes.
+    fn update_deformable_animation(&mut self, dt:f32) {
+        use graphon_deform::animation::{AnimationFrame,AnimationSample};
+        let Some(state) = self.deformable_play.as_ref() else { return; };
+        let mut poses = std::collections::BTreeMap::new();
+        for active in state.entities.values() {
+            let Some(binding) = &active.components.animation else { continue; };
+            if poses.contains_key(&binding.target_entity) { continue; }
+            let pose = self.instances.iter().position(|o|o.id == binding.target_entity).and_then(|i| {
+                let skin = self.meshes.skin_of(self.instances[i].instance.mesh)?;
+                let worlds = self.deformable_bone_worlds(i,true)?;
+                if worlds.len() != skin.skeleton.names.len() { return None; }
+                let mut bones = std::collections::BTreeMap::new();
+                for (name,world) in skin.skeleton.names.iter().zip(worlds) {
+                    if bones.insert(name.clone(),world).is_some() { return None; }
+                }
+                Some(bones)
+            });
+            poses.insert(binding.target_entity,pose);
+        }
+        let transforms:std::collections::BTreeMap<_,_> = self.instances.iter().map(|o|(o.id,o.instance.transform))
+            .chain(self.groups.iter().map(|g|(g.id,g.transform))).collect();
+        let state = self.deformable_play.as_mut().expect("live Play state");
+        for (&id,active) in &state.entities {
+            let Some(asset) = &active.asset else { continue; };
+            if active.components.animation.is_none() && active.components.attachments.is_empty() { continue; }
+            if !transforms.contains_key(&id) { state.animation_frames.remove(&id); continue; }
+            let sample = (|| -> Result<AnimationSample,String> {
+                let vertices = asset.mesh().rest_positions.len();
+                let mut sample = if let Some(binding) = &active.components.animation {
+                    binding.sample(poses.get(&binding.target_entity).and_then(Option::as_ref)
+                        .ok_or("animated target missing or skeleton ambiguous")?,vertices)?
+                } else { AnimationSample::empty(vertices) };
+                for a in &active.components.attachments {
+                    let transform = transforms.get(&a.target_entity).ok_or("attachment target missing")?;
+                    sample.set_pin(a.vertex,transform.transform_point3(Vec3::from_array(a.local_offset)),a.stiffness)?;
+                }
+                Ok(sample)
+            })();
+            match sample {
+                Ok(sample) => {
+                    let epoch = *state.animation_epochs.entry(id).or_default();
+                    let frame = AnimationFrame::next(state.animation_frames.get(&id),sample,dt,epoch);
+                    state.animation_frames.insert(id,frame);
+                    state.animation_errors.remove(&id);
+                }
+                Err(error) => {
+                    if state.animation_errors.get(&id) != Some(&error) {
+                        log::warn!("deformable animation {id}: {error}");
+                    }
+                    state.animation_errors.insert(id,error);
+                    if state.animation_frames.remove(&id).is_some() {
+                        let epoch = state.animation_epochs.entry(id).or_default();
+                        *epoch = epoch.wrapping_add(1);
+                    }
+                }
+            }
+        }
     }
 
     /// Мир сущности ПОСЛЕ шага физики (52c): симулируемое тело — свежая
@@ -2406,6 +2495,7 @@ impl World {
         // Секвенция сцены: плеер на t=0 + кадр/кат/события t=0. После
         // инициализации play_cam — трек активной камеры перекрывает её.
         self.start_sequence_play();
+        self.update_deformable_animation(0.0);
         log::info!(
             "play: камера в {:?}, yaw {:.2}, pitch {:.2}{}",
             [
@@ -4039,6 +4129,8 @@ impl World {
         self.bg_air_carrier_velocity.remove(&id);
         self.footsteps.reset_entity(id);
         self.recompute_hierarchy();
+        self.reset_deformable_animation(id);
+        self.update_deformable_animation(0.0);
         // Камера-ребёнок следует за новой мировой позой сразу.
         if let Some(camera) = self.play_source_camera_id() {
             let mut current = self.parent_of_id(camera);

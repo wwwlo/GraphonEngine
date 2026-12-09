@@ -552,6 +552,37 @@ impl SimulationBuffers {
         (self.config.max_colliders,self.config.max_collision_triangles)
     }
 
+    /// Upload only animated inputs; the simulation position buffer stays GPU-owned.
+    /// Call mark_hard_pins before allocating this instance.
+    pub fn upload_animation_sample(&self, queue:&wgpu::Queue, sample:&crate::animation::AnimationSample,
+        rest_directors:&[[f32;4]]) -> Result<(),String> {
+        if sample.targets.len() != self.counts.0 as usize || rest_directors.len() != self.rod_counts.0 as usize
+            || sample.directors.keys().any(|&i| i as usize >= rest_directors.len()) {
+            return Err("animation GPU target mapping mismatch".into());
+        }
+        let mut directors = rest_directors.to_vec();
+        for (&i,&d) in &sample.directors { directors[i as usize] = [d[0],d[1],d[2],0.0]; }
+        self.update_pin_targets(queue,&sample.pin_buffer()).map_err(str::to_string)?;
+        self.update_rod_root_directors(queue,&directors).map_err(str::to_string)
+    }
+
+    /// Explicit teleport/restart only. Caller provides prepared mass and pin
+    /// values and a fresh world-space pose; no readback or per-frame geometry upload.
+    pub fn reset_animation_pose(&self, queue:&wgpu::Queue, mesh:&PreparedMesh) -> Result<(),String> {
+        if mesh.positions.len() != self.counts.0 as usize || mesh.pinned.len() != mesh.positions.len()
+            || mesh.positions.iter().flatten().any(|x| !x.is_finite()) {
+            return Err("animation reset pose mismatch".into());
+        }
+        for name in ["pos_curr","pos_prev","candidate","inertial"] {
+            queue.write_buffer(self.get(name),0,bytemuck::cast_slice(&mesh.positions));
+        }
+        let velocity:Vec<[f32;4]>=mesh.pinned.iter().map(|&p|[0.,0.,0.,p]).collect();
+        queue.write_buffer(self.get("vel_curr"),0,bytemuck::cast_slice(&velocity));
+        let log=1e-4f32.ln();
+        queue.write_buffer(self.get("log_scale"),0,bytemuck::cast_slice(&[log,log,log,0.,log,log,log,0.]));
+        Ok(())
+    }
+
     pub fn update_pin_targets(&self,queue:&wgpu::Queue,targets:&[[f32;4]])->Result<(),&'static str>{
         if targets.len()!=self.counts.0 as usize{return Err("pin target count mismatch");}
         queue.write_buffer(self.get("pin_targets"),0,bytemuck::cast_slice(targets));Ok(())

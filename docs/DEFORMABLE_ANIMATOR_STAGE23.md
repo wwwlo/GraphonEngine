@@ -1,0 +1,54 @@
+# Stage 23 — Animator integration
+
+The authoring field `animation` on SceneDeformableComponents binds a simulation
+mesh to a stable character entity ID. Bone names resolve against the final
+Animator pose after NLA, Root Motion, hierarchy and ragdoll blending. Named
+weighted pins support up to four influences. Importers may use
+`skin_weight_pin` with an explicit simulation-to-render vertex mapping and
+inverse bind matrices. Hard pin flags must be applied to PreparedMesh with
+`mark_hard_pins` before allocating SimulationBuffers. Fractional blend is
+exposed as a reference function, not a physical spring.
+
+Example component fragment:
+```yaml
+animation:
+  target_entity: 42
+  pins:
+    - vertex: 0
+      blend: 1.0
+      influences:
+        - bone: Spine
+          offset: [0.0, 0.1, 0.0]
+          weight: 1.0
+  capsules:
+    - bone: UpperArm
+      start: [0.0, 0.0, 0.0]
+      end: [0.0, 0.3, 0.0]
+      radius: 0.07
+  hair_roots: []
+```
+
+Play collects AnimationFrame per deformable instance. A frame stores previous
+and current targets, capsule translation velocities, root directors and reset
+epoch. Teleport invalidates the epoch; missing targets report explicit errors.
+The renderer forces full animation evaluation for referenced actors even at
+distant Animation LOD. Existing non-deformable animation sampling is unchanged.
+
+GpuSolverScheduler::animation_tick uploads interpolated pin targets and rod
+directors, returning StepOptions and CapsuleSet for the fixed tick. It does
+not read back simulation vertices. The owner must use the matching physics
+vertex mapping, call reset_animation_pose on teleport/restart, and pass the
+resulting reset flag to GPU rendering. CapsuleSet is limited to 32 entries;
+larger rigs require integration with dynamic scene collider storage.
+
+## Not yet integrated / acceptance
+
+The persistent GPU solver owner in Editor Play is still missing (Stage 22
+dependency). Consequently the collected animation frames are not automatically
+consumed by a running GPU solver in the editor. The solver API and authoring
+runtime are connected only through their explicit data contract. Fractional
+skin/cloth blend must still be integrated into GPU render reconstruction;
+animated soft attachment springs, angular capsule motion and automatic
+hair root mapping are not implemented. No claim is made that cape, skirt or
+hair scene acceptance tests pass until the full Play runtime and GPU checks
+are available.

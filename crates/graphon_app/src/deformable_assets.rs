@@ -75,6 +75,8 @@ pub struct SceneDeformableComponents {
     pub hair: Option<HairSimulationComponent>,
     #[serde(skip_serializing_if="Vec::is_empty")]
     pub attachments: Vec<DeformableAttachment>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub animation: Option<graphon_deform::animation::AnimationBinding>,
     #[serde(skip_serializing_if="Vec::is_empty")]
     pub colliders: Vec<DeformableCollider>,
     #[serde(skip_serializing_if="Vec::is_empty")]
@@ -104,6 +106,13 @@ impl SceneDeformableComponents {
                 || !attachment.stiffness.is_finite()
                 || !(0.0..=1.0).contains(&attachment.stiffness) {
                 return Err("invalid or duplicate deformable attachment".into());
+            }
+        }
+        if let Some(binding) = &self.animation {
+            binding.validate()?;
+            if !self.has_simulator() { return Err("animation binding requires a simulator".into()); }
+            for vertex in binding.pins.iter().map(|p| p.vertex).chain(binding.hair_roots.iter().map(|r| r.vertex)) {
+                if !vertices.insert(vertex) { return Err("duplicate entity/bone attachment vertex".into()); }
             }
         }
         for collider in &self.colliders {
@@ -158,6 +167,9 @@ pub struct DeformablePlayState {
     pub assets: BTreeMap<String, Arc<DeformableAsset>>,
     pub source_files: BTreeMap<String, Arc<DeformableAssetFile>>,
     pub sdf_cache: BTreeMap<String, Arc<BakedSdfFile>>,
+    pub animation_frames: BTreeMap<u64, graphon_deform::animation::AnimationFrame>,
+    pub animation_epochs: BTreeMap<u64, u64>,
+    pub animation_errors: BTreeMap<u64, String>,
 }
 impl DeformablePlayState {
     /// Build the complete Play state transactionally: a failed load cannot
@@ -217,6 +229,12 @@ impl DeformablePlayState {
                 Some(Arc::clone(runtime.assets.get(&key).expect("material variant cached")))
             } else { None };
             if let Some(asset) = &asset {
+                if let Some(binding) = &components.animation {
+                    let n = asset.mesh().rest_positions.len();
+                    if binding.pins.iter().map(|p|p.vertex).chain(binding.hair_roots.iter().map(|r|r.vertex)).any(|v|v as usize >= n) {
+                        return Err(format!("entity {entity}: bone attachment vertex out of range"));
+                    }
+                }
                 for attachment in &components.attachments {
                     if attachment.vertex as usize >= asset.mesh().rest_positions.len() {
                         return Err(format!("entity {entity}: attachment vertex out of range"));

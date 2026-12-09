@@ -1,0 +1,278 @@
+//! Animation-to-deformable contract. All target positions are in simulation
+//! space (world space for the scene runtime). No solver readback is needed.
+use std::collections::{BTreeMap, BTreeSet};
+use glam::{Mat4, Vec3};
+use serde::{Deserialize, Serialize};
+use crate::{preprocess::PreparedMesh, solver::{uniforms::{Capsule, CapsuleSet, LEGACY_CAPSULE_SET_CAPACITY}, step_params::StepOptions}};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BoneInfluence {
+    pub bone: String,
+    /// Position in the named bone's bind-local space.
+    pub offset: [f32; 3],
+    pub weight: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BonePin {
+    pub vertex: u32,
+    pub influences: Vec<BoneInfluence>,
+    /// 1 = hard pin; fractional values specify a render skin/cloth blend.
+    pub blend: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BoneCapsule {
+    pub bone: String,
+    pub start: [f32; 3],
+    pub end: [f32; 3],
+    pub radius: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HairRoot {
+    pub vertex: u32,
+    pub segment: u32,
+    pub bone: String,
+    pub offset: [f32; 3],
+    pub director: [f32; 3],
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationBinding {
+    pub target_entity: u64,
+    #[serde(default)]
+    pub pins: Vec<BonePin>,
+    #[serde(default)]
+    pub capsules: Vec<BoneCapsule>,
+    #[serde(default)]
+    pub hair_roots: Vec<HairRoot>,
+}
+
+fn finite(v: [f32; 3]) -> bool { v.iter().all(|v| v.is_finite()) }
+
+impl AnimationBinding {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.target_entity == 0 { return Err("animation binding requires a target entity".into()); }
+        let mut vertices = BTreeSet::new();
+        let mut segments = BTreeSet::new();
+        for p in &self.pins {
+            if !vertices.insert(p.vertex) || !p.blend.is_finite() || !(0.0..=1.0).contains(&p.blend)
+                || p.influences.is_empty() || p.influences.len() > 4
+                || p.influences.iter().any(|i| i.bone.trim().is_empty() || !finite(i.offset)
+                    || !i.weight.is_finite() || i.weight <= 0.0)
+                || !p.influences.iter().map(|i| i.weight).sum::<f32>().is_finite()
+            { return Err("invalid or duplicate weighted bone pin".into()); }
+        }
+        if self.capsules.len() > LEGACY_CAPSULE_SET_CAPACITY {
+            return Err("animated capsule count exceeds legacy solver ABI; use scene colliders for larger rigs".into());
+        }
+        for c in &self.capsules {
+            if c.bone.trim().is_empty() || !finite(c.start) || !finite(c.end)
+                || !c.radius.is_finite() || c.radius <= 0.0
+            { return Err("invalid bone capsule".into()); }
+        }
+        for r in &self.hair_roots {
+            if !vertices.insert(r.vertex) || !segments.insert(r.segment) || r.bone.trim().is_empty()
+                || !finite(r.offset) || !finite(r.director) || Vec3::from_array(r.director).length_squared() < 1e-10
+            { return Err("invalid or duplicate hair root".into()); }
+        }
+        Ok(())
+    }
+
+    pub fn sample(&self, bones: &BTreeMap<String, Mat4>, vertices: usize) -> Result<AnimationSample, String> {
+        self.validate()?;
+        let bone = |name: &str| bones.get(name).copied().filter(|m| m.is_finite())
+            .ok_or_else(|| format!("missing/invalid animation bone {name}"));
+        let mut sample = AnimationSample::empty(vertices);
+        for p in &self.pins {
+            let mut target = Vec3::ZERO;
+            let sum = p.influences.iter().map(|i| i.weight).sum::<f32>();
+            for i in &p.influences {
+                target += bone(&i.bone)?.transform_point3(Vec3::from_array(i.offset)) * (i.weight / sum);
+            }
+            sample.set_pin(p.vertex, target, p.blend)?;
+        }
+        for r in &self.hair_roots {
+            let m = bone(&r.bone)?;
+            sample.set_pin(r.vertex, m.transform_point3(Vec3::from_array(r.offset)), 1.0)?;
+            let d = m.transform_vector3(Vec3::from_array(r.director)).normalize_or_zero();
+            if !d.is_finite() || d == Vec3::ZERO { return Err("invalid transformed hair director".into()); }
+            sample.directors.insert(r.segment, d.to_array());
+        }
+        for c in &self.capsules {
+            let m = bone(&c.bone)?;
+            let a = m.transform_point3(Vec3::from_array(c.start));
+            let b = m.transform_point3(Vec3::from_array(c.end));
+            let scale = m.x_axis.truncate().length().max(m.y_axis.truncate().length()).max(m.z_axis.truncate().length());
+            let radius = c.radius * scale;
+            if !a.is_finite() || !b.is_finite() || !radius.is_finite() || radius <= 0.0 {
+                return Err("invalid transformed bone capsule".into());
+            }
+            sample.capsules.push(Capsule { p0_r: a.extend(radius).to_array(), p1_pad: b.extend(0.0).to_array(), vel: [0.0; 4] });
+        }
+        Ok(sample)
+    }
+}
+
+/// Convert the four imported skin weights into named bind-local influences.
+/// The caller supplies explicit simulation/render vertex correspondence.
+pub fn skin_weight_pin(vertex: u32, rest: [f32; 3], joints: [u32; 4], weights: [f32; 4],
+    names: &[String], inverse_binds: &[Mat4], blend: f32) -> Result<BonePin, String> {
+    let mut influences = Vec::new();
+    if !finite(rest) || !blend.is_finite() || !(0.0..=1.0).contains(&blend) {
+        return Err("invalid skin pin position/blend".into());
+    }
+    for (joint, weight) in joints.into_iter().zip(weights) {
+        if !weight.is_finite() || weight < 0.0 { return Err("invalid skin weight".into()); }
+        if weight == 0.0 { continue; }
+        let bone = names.get(joint as usize).ok_or("skin joint out of range")?.clone();
+        let inverse = inverse_binds.get(joint as usize).ok_or("inverse bind out of range")?;
+        let offset = inverse.transform_point3(Vec3::from_array(rest)).to_array();
+        if !finite(offset) || bone.trim().is_empty() { return Err("invalid inverse bind".into()); }
+        influences.push(BoneInfluence { bone, offset, weight });
+    }
+    if influences.is_empty() || !influences.iter().map(|i| i.weight).sum::<f32>().is_finite() {
+        return Err("skin pin has no valid weights".into());
+    }
+    Ok(BonePin { vertex, influences, blend })
+}
+
+#[derive(Clone, Debug)]
+pub struct AnimationSample {
+    /// xyz = skin target, w = skin/cloth blend (1 = hard pin).
+    pub targets: Vec<[f32; 4]>,
+    pub capsules: Vec<Capsule>,
+    pub directors: BTreeMap<u32, [f32; 3]>,
+}
+impl AnimationSample {
+    pub fn empty(vertices: usize) -> Self {
+        Self { targets: vec![[0.0; 4]; vertices], capsules: Vec::new(), directors: BTreeMap::new() }
+    }
+    pub fn set_pin(&mut self, vertex: u32, position: Vec3, blend: f32) -> Result<(), String> {
+        if !position.is_finite() || !blend.is_finite() || !(0.0..=1.0).contains(&blend) {
+            return Err("invalid animation target".into());
+        }
+        let slot = self.targets.get_mut(vertex as usize).ok_or("animation pin vertex out of range")?;
+        if slot[3] > 0.0 { return Err("duplicate animation target".into()); }
+        *slot = position.extend(blend).to_array();
+        Ok(())
+    }
+
+    /// Apply before allocating SimulationBuffers; retain original static pins.
+    /// The solver's pin flag is separate from target activation.
+    pub fn mark_hard_pins(&self, mesh: &mut PreparedMesh) -> Result<(), String> {
+        if self.targets.len() != mesh.pinned.len() || mesh.positions.len() != mesh.pinned.len() {
+            return Err("animation/physical mesh vertex mapping mismatch".into());
+        }
+        if self.directors.keys().any(|&i| i as usize >= mesh.rod_segs.len()) {
+            return Err("animation hair segment out of range".into());
+        }
+        for (&segment, _) in &self.directors {
+            let root = mesh.rod_segs[segment as usize][0] as usize;
+            if self.targets.get(root).is_none_or(|target| target[3] != 1.0) {
+                return Err("animated director must belong to a pinned root segment".into());
+            }
+        }
+        for (flag, target) in mesh.pinned.iter_mut().zip(&self.targets) {
+            if target[3] == 1.0 { *flag = 1.0; }
+        }
+        Ok(())
+    }
+
+    pub fn pin_buffer(&self) -> Vec<[f32; 4]> {
+        self.targets.iter().map(|&v| if v[3] == 1.0 { v } else { [0.0; 4] }).collect()
+    }
+    /// Reference skin/cloth composition for a renderer or cage publisher.
+    pub fn blend_position(&self, vertex: usize, simulated: Vec3) -> Option<Vec3> {
+        let v = *self.targets.get(vertex)?;
+        Some(simulated.lerp(Vec3::new(v[0], v[1], v[2]), v[3]))
+    }
+    pub fn step_inputs(&self, mut options: StepOptions) -> (StepOptions, CapsuleSet) {
+        let mut caps = CapsuleSet::default();
+        for (dst, src) in caps.caps.iter_mut().zip(&self.capsules) { *dst = *src; }
+        caps.count = self.capsules.len().min(caps.caps.len()) as u32;
+        options.use_pin_targets = true;
+        options.num_capsules = caps.count;
+        (options, caps)
+    }
+}
+
+/// Consecutive animation poses. A reset epoch prevents interpolating across
+/// teleport, binding changes or Animator recreation.
+#[derive(Clone, Debug)]
+pub struct AnimationFrame {
+    pub previous: AnimationSample,
+    pub current: AnimationSample,
+    pub seconds: f32,
+    pub reset_epoch: u64,
+}
+impl AnimationFrame {
+    pub fn next(previous: Option<&Self>, mut current: AnimationSample, seconds: f32, reset_epoch: u64) -> Self {
+        let compatible = previous.filter(|p| p.reset_epoch == reset_epoch
+            && p.current.targets.len() == current.targets.len()
+            && p.current.capsules.len() == current.capsules.len()
+            && p.current.directors.keys().eq(current.directors.keys())
+            && p.current.targets.iter().zip(&current.targets).all(|(a,b)| a[3] == b[3]));
+        if let Some(old) = compatible.filter(|_| seconds.is_finite() && seconds > 0.0) {
+            for (cap, prev) in current.capsules.iter_mut().zip(&old.current.capsules) {
+                let xyz = |v: [f32; 4]| Vec3::new(v[0],v[1],v[2]);
+                let velocity = (xyz(cap.p0_r) + xyz(cap.p1_pad) - xyz(prev.p0_r) - xyz(prev.p1_pad)) * (0.5 / seconds);
+                cap.vel = if velocity.is_finite() { velocity.extend(0.0).to_array() } else { [0.0; 4] };
+            }
+            Self { previous: old.current.clone(), current, seconds, reset_epoch }
+        } else {
+            for cap in &mut current.capsules { cap.vel = [0.0; 4]; }
+            Self { previous: current.clone(), current, seconds: 0.0, reset_epoch }
+        }
+    }
+    pub fn sample(&self, alpha: f32) -> AnimationSample {
+        let t = if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 1.0 };
+        let mut out = self.current.clone();
+        let lerp = |a: [f32; 4], b: [f32; 4]| std::array::from_fn(|i| a[i] + (b[i]-a[i])*t);
+        for ((target,a),b) in out.targets.iter_mut().zip(&self.previous.targets).zip(&self.current.targets) {
+            *target = lerp(*a,*b);
+        }
+        for ((cap,a),b) in out.capsules.iter_mut().zip(&self.previous.capsules).zip(&self.current.capsules) {
+            cap.p0_r = lerp(a.p0_r,b.p0_r);
+            cap.p1_pad = lerp(a.p1_pad,b.p1_pad);
+        }
+        for (i,d) in &mut out.directors {
+            let end = Vec3::from_array(*d);
+            let dir = Vec3::from_array(self.previous.directors[i]).lerp(end,t).normalize_or_zero();
+            *d = if dir == Vec3::ZERO { end.to_array() } else { dir.to_array() };
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn weighted_pins_and_capsules_follow_pose_without_teleport_velocity() {
+        let binding = AnimationBinding { target_entity: 7, pins: vec![BonePin {vertex: 0, blend: 1.0,
+            influences: vec![BoneInfluence {bone:"a".into(), offset:[0.;3], weight:1.0},
+                BoneInfluence {bone:"b".into(), offset:[0.;3], weight:3.0}]}],
+            capsules:vec![BoneCapsule{bone:"a".into(),start:[0.;3],end:[0.,1.,0.],radius:0.2}], hair_roots:vec![] };
+        let bones = |x| BTreeMap::from([("a".into(), Mat4::from_translation(Vec3::X*x)), ("b".into(), Mat4::from_translation(Vec3::X*(x+4.0)))]);
+        let a = AnimationFrame::next(None,binding.sample(&bones(0.0),2).unwrap(),0.0,0);
+        let b = AnimationFrame::next(Some(&a),binding.sample(&bones(2.0),2).unwrap(),0.5,0);
+        assert_eq!(b.sample(0.5).targets[0],[4.,0.,0.,1.]);
+        assert_eq!(b.current.capsules[0].vel[0],4.0);
+        let c = AnimationFrame::next(Some(&b),binding.sample(&bones(100.0),2).unwrap(),0.5,1);
+        assert_eq!(c.previous.targets,c.current.targets);
+        assert_eq!(c.current.capsules[0].vel,[0.;4]);
+        assert!(binding.sample(&BTreeMap::new(),2).is_err());
+    }
+    #[test]
+    fn imported_weights_and_partial_blend() {
+        let pin=skin_weight_pin(0,[1.,0.,0.],[0,1,0,0],[0.25,0.75,0.,0.],
+            &["a".into(),"b".into()], &[Mat4::IDENTITY;2],0.5).unwrap();
+        let b=AnimationBinding { target_entity:1,pins:vec![pin],capsules:vec![],hair_roots:vec![] };
+        let s=b.sample(&BTreeMap::from([("a".into(),Mat4::IDENTITY),("b".into(),Mat4::from_translation(Vec3::X*4.))]),1).unwrap();
+        assert_eq!(s.blend_position(0,Vec3::ZERO),Some(Vec3::X*2.));
+        assert_eq!(s.pin_buffer()[0],[0.;4]);
+    }
+}

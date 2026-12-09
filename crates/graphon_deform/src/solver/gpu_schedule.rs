@@ -482,6 +482,19 @@ impl<'a> GpuSolverScheduler<'a> {
         })
     }
 
+    /// Prepare a fixed-tick pose (interpolation alpha supplied by the owning clock).
+    /// Use the returned inputs for the corresponding advance_frame tick.
+    pub fn animation_tick(&self, frame:&crate::animation::AnimationFrame, alpha:f32,
+        options:StepOptions, rest_directors:&[[f32;4]]) -> Result<(StepOptions,CapsuleSet),String> {
+        let sample = frame.sample(alpha);
+        self.buffers.upload_animation_sample(self.queue,&sample,rest_directors)?;
+        Ok(sample.step_inputs(options))
+    }
+
+    pub fn reset_animation_pose(&self, mesh:&crate::preprocess::PreparedMesh) -> Result<(),String> {
+        self.buffers.reset_animation_pose(self.queue,mesh)
+    }
+
     /// Uploads animated root positions and material directors before advancing.
     /// The arrays are complete GPU-sized target arrays produced by PreparedRod::root_targets.
     pub fn update_rod_roots(
