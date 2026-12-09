@@ -1721,7 +1721,7 @@ impl BgNodeDef for VehicleControllerStep {
             dynamics.shift_down_held = down;
             if selector != GearSelector::Automatic || !use_actions {
                 dynamics.selector = selector;
-            } else if up_edge ^ down_edge {
+            } else if (up_edge ^ down_edge) && DrivetrainControls::gear_selector_available(&controller) {
                 if dynamics.selector != GearSelector::Manual {
                     dynamics.requested_gear = dynamics.gear;
                 }

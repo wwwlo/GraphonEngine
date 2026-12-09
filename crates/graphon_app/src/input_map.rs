@@ -734,6 +734,25 @@ mod tests {
 
     /// Мышь: fire по ЛКМ из дефолтной карты.
     #[test]
+    fn vehicle_advanced_keyboard_and_gamepad_share_named_actions() {
+        let mut manager = InputManager::new(InputMapAsset::default_map());
+        manager.set_key(KeyCode::KeyM, true);
+        assert!(manager.state().pressed("vehicle_advanced"));
+        manager.release_all();
+        manager.set_pad_button(gilrs::Button::North, true);
+        assert!(manager.state().pressed("vehicle_advanced"));
+        manager.set_pad_button(gilrs::Button::DPadDown, true);
+        assert!(manager.state().pressed("vehicle_advanced_next"));
+        manager.set_pad_button(gilrs::Button::South, true);
+        assert!(manager.state().pressed("vehicle_advanced_accept"));
+        manager.set_pad_button(gilrs::Button::East, true);
+        assert!(manager.state().pressed("vehicle_advanced_cancel"));
+        manager.end_frame();
+        assert!(!manager.state().pressed("vehicle_advanced_accept"));
+        assert!(manager.state().action("vehicle_advanced_accept"));
+    }
+
+    #[test]
     fn manager_mouse_binding() {
         let mut m = InputManager::new(InputMapAsset::default_map());
         m.set_mouse(MouseButton::Left, true);

@@ -65,9 +65,9 @@ impl Action {
             return reason;
         }
         match self.command {
-            Some(DrivetrainCommand::ToggleAwd) => "Подключить или отключить переднюю ведущую ось. Z",
-            Some(DrivetrainCommand::ToggleDiffLock) => "Связать ведущие колёса оси. X",
-            Some(DrivetrainCommand::ToggleParkingBrake) => "Зафиксировать или отпустить тормоз. P",
+            Some(DrivetrainCommand::ToggleAwd) => "Подключить или отключить переднюю ведущую ось",
+            Some(DrivetrainCommand::ToggleDiffLock) => "Связать ведущие колёса оси",
+            Some(DrivetrainCommand::ToggleParkingBrake) => "Зафиксировать или отпустить тормоз",
             Some(DrivetrainCommand::Automatic) => "Вернуть автоматическое переключение передач",
             Some(DrivetrainCommand::SelectGear(TransmissionGear::Reverse)) =>
                 "Задний ход включится после снижения скорости",
@@ -92,7 +92,7 @@ fn occupied_chassis(world: &World) -> Option<u64> {
 }
 
 pub(super) fn owns_navigation(world: &World) -> bool {
-    if occupied_chassis(world).is_none() || world.ui.borrow().is_none() {
+    if !world.player_control_enabled || occupied_chassis(world).is_none() || world.ui.borrow().is_none() {
         return false;
     }
     world.instances.iter().any(|object| object.canvas.as_ref().is_some_and(owns_canvas))
@@ -176,7 +176,8 @@ pub(super) fn update_input(world: &mut World, input: &crate::input::InputState) 
                     (world.vehicle_advanced.selected + if previous { count - 1 } else { 1 }) % count;
             }
             if input.pressed("vehicle_advanced_accept") {
-                activate(world, world.vehicle_advanced.selected);
+                let selected = world.vehicle_advanced.selected;
+                activate(world, selected);
             }
         }
         return true;
@@ -501,6 +502,79 @@ mod tests {
             VehicleHudState::from_vehicle("Truck", Some(&telemetry)).gear,
             "N"
         );
+    }
+
+    #[test]
+    fn vehicle_advanced_mode_routes_input_and_rejects_unavailable_actions() {
+        let assets = super::super::ui_assets_root();
+        let source = std::fs::read_to_string(assets.join("scenes/vehicle_character_test.ges"))
+            .expect("vehicle test scene");
+        let scene = SceneData::from_ges_str(&source, &AssetRegistry::empty()).unwrap();
+        let canvas = scene
+            .groups
+            .iter()
+            .find(|group| group.canvas.as_ref().is_some_and(owns_canvas))
+            .expect("authored HUD canvas");
+        let owner = canvas.id;
+        let doc = canvas.canvas.as_ref().unwrap().doc.clone();
+        let mut world = World::from_scene(&scene);
+        world.load_ui_source(&doc).unwrap();
+        let car = world.instances.iter().find(|object| {
+            object.tags.iter().any(|tag| tag == "vehicle")
+        }).unwrap().id;
+        world.playing = true;
+        let mut input = crate::input::InputState::default();
+        input.set_action("vehicle_advanced", true);
+        assert!(!update_input(&mut world, &input));
+        assert!(world.vehicle_advanced.chassis.is_none());
+        world.instances.iter_mut().find(|object| object.id == car).unwrap()
+            .tags.push("vehicle.occupied".into());
+        let mut telemetry = report(car, 0.0, 1);
+        telemetry.awd_available = false;
+        world.vehicle_telemetry.insert(car, telemetry);
+        assert!(update_input(&mut world, &input));
+        assert_eq!(world.vehicle_advanced.chassis, Some(car));
+        assert_eq!(world.cursor_capture_request, Some(false));
+        world.sync_ui_bindings();
+        assert_property(&world, owner, "advanced_panel.visible", UiValue::Bool(true));
+        assert_property(&world, owner, "advanced_hint.text.value",
+            UiValue::Str("Нет переключаемого полного привода".into()));
+        let mut accept = crate::input::InputState::default();
+        accept.set_action("vehicle_advanced_accept", true);
+        assert!(update_input(&mut world, &accept));
+        assert!(world.vehicle_drivetrain_commands.is_empty());
+
+        let mut next = crate::input::InputState::default();
+        next.set_action("vehicle_advanced_next", true);
+        assert!(update_input(&mut world, &next));
+        assert_eq!(world.vehicle_advanced.selected, 1);
+        assert!(update_input(&mut world, &accept));
+        assert_eq!(graphon_behavior::BgHost::vehicle_take_drivetrain_commands(&mut world, car),
+            vec![DrivetrainCommand::ToggleDiffLock]);
+
+        let event = graphon_ui::UiEvent {
+            kind: graphon_ui::UiEventKind::Hover,
+            path: format!("#{owner}/toggle_park"),
+            value: None,
+            index: None,
+        };
+        assert!(handle_event(&mut world, &event));
+        assert_eq!(world.vehicle_advanced.selected, 2);
+        assert!(world.vehicle_drivetrain_commands.is_empty());
+
+        let mut cancel = crate::input::InputState::default();
+        cancel.set_action("vehicle_advanced_cancel", true);
+        cancel.set_action("vehicle_exit", true);
+        world.play_update(&cancel, 1.0 / 60.0);
+        assert!(world.vehicle_advanced.chassis.is_none());
+        assert_eq!(world.cursor_capture_request, Some(true));
+        assert!(!world.play_input_state.action("vehicle_exit"));
+        world.play_update(&cancel, 1.0 / 60.0);
+        assert!(!world.play_input_state.action("vehicle_exit"));
+        world.sync_ui_bindings();
+        assert_property(&world, owner, "advanced_panel.visible", UiValue::Bool(false));
+        assert!(world.remove_tag(car, "vehicle.occupied"));
+        assert!(!owns_navigation(&world));
     }
 
     #[test]
