@@ -1,14 +1,90 @@
-# A-Life: living world (6–10)
+# A-Life — симуляция мира, этапы 6–10
 
-Headless implementation in graphon_alife. No new dependencies.
+Ветка: feature/alife-world-simulation-20261209.
+План: [ALIFE_IMPLEMENTATION_PLAN.md](ALIFE_IMPLEMENTATION_PLAN.md).
+Дата: 2026-12-09. Код расширен после первоначального headless-варианта.
 
-- navigation.rs: directed region/portal graph, stable Dijkstra, class masks, danger weights, topology revision and bounded route cache. Portal data includes local exit/entry positions and travel duration. Authoring marker/.genav baking and intra-region node graph are not yet integrated.
-- OfflineTravel: fixed-tick progress, health/load modifiers, portal closure/replan, explicit waiting/arrival/unreachable. Crossing is abstract; positions change on entry. Local approach to exit, continuous local movement and traffic arbitration are not implemented.
-- residency.rs: region state machine, unique ownership, generation tokens, pins, transactional backend attach/detach. Backend contract requires atomic failure and owner-thread commit. Actual async scene loading, physics/navmesh/assets and additive World adapter remain open.
-- lod.rs: five tiers, distance/critical/visibility/audibility/override, residency guard, online budget, dwell, hysteresis, staged changes and region spatial cells. Critical promotion may exceed ordinary budget. Decision frequency integration with Scheduler and incremental dirty updates remain open; current LivingWorld refreshes spatial membership per tick.
-- bridge.rs: safe-position and visibility callbacks, generation-checked lifecycle, entity reverse map, pins, spawn/despawn rollback and separate terminal retirement. Backend must supply real prefab, NavMesh and physics/Behavior integration. Inventory, animation and intent fields are future subsystems; not claimed complete.
-- living_world.rs: session-owned coordinator, per-committed-tick offline movement, LOD transitions via backend, persistent registry authority. No automatic World::update hook yet. Travel checkpoint persistence and active binding reconciliation on save/load remain open. No gameplay smoke has been run.
+## Реализовано в коде
 
-Tests in crates/graphon_alife/tests/living_world.rs cover three-region routes and closures, FPS parity, 100 residency cycles and rollback, 100 logical materialization cycles with mock backend, health/task retention and LOD boundaries. Mock backend is not an engine integration test.
+| Этап | Результат |
+|---|---|
+| 6 | Global NavigationGraph, RegionDefinition/Portal, Dijkstra по endpoint-узлам, directed links, class mask, danger cost, revision/cache, RegionNavBake. Bake из координат авторских порталов и .genav через существующий NavMesh A*. Разрыв локальных островов учитывается при выборе межрегионального маршрута. |
+| 7 | OfflineTravel: отдельные local/crossing progress, полилинии, скорость с учётом здоровья и груза, логические deadlines, topology replan, waiting/arrival/unreachable. Уже начатый переход завершается при закрытии портала. Online driver — authored Behavior goal variable либо существующий collision-aware character mover для graph-free prefab. Возврат в Offline перестраивает путь из актуальной позиции. |
+| 8 | ResidencyRegistry, RegionToken, ownership, pins, rollback. Конкретный WorldRegionBackend: SceneData::load_with_used в bounded BackgroundExecutor, чтение .genav в worker, owner-thread World::from_scene_in/adopt_scene_additive, регистрация physics bodies и Behavior, выгрузка и очистка. Автозагрузка по bounds/load_distance/unload_distance, cancel по generation. Per-region NavMesh для async/serial Behavior path requests. |
+| 9 | LOD0–4, hysteresis/dwell, critical priority, budgets из SimulationConfig, настройка расстояний, dirty spatial index, query nearby + tracked/critical/online. Offline due queue с cadence 1/10/60 sec для Abstract/Strategic/Event (возможна настройка simulation tick), точные deadlines переходов. Reduced Frame graphs ограничиваются 5 Hz, Fixed physics не тормозится. |
+| 10 | OnlineBridge, WorldAgentBackend со spawn_gameplay_template, reverse mapping, residency pin, safe NavMesh snap, camera visibility gate, health synchronization/host commit, real physics/animation/Behavior creation и удаление. Persistent inventory и intent остаются в AgentRecord; item IDs индексируются и валидируются. Animation checkpoint через template_id и существующий restore_animators (clip layers/NLA/machine). Dead presentation передаётся во владение региона как corpse, без живого AgentId binding. |
 
-Run cargo test --locked -p graphon_alife. Desktop Commander offline at implementation; compilation and tests not confirmed.
+## Игровая интеграция
+
+World::start_play → alife_start; World::update → alife_frame до Frame Behavior; после игровой фазы → alife_after_gameplay до save/load; World::stop_play освобождает сессию. При disabled (default) старый проект не запускает A-Life. RuntimeSave.alife содержит logical checkpoint, региональное владение, agent bindings, corpse ownership, authoring policy и animation cache. При restore не создаются дубли активных NPC: существующие entity IDs проверяются и привязываются к AgentId. Восстановление logical checkpoint выполняется до замены мира. Полная транзакционность всей .gesave загрузки относится к этапу 28.
+
+### Авторинг
+
+В project.gproj включить:
+```yaml
+alife:
+  enabled: true
+  seed: 42
+```
+
+В каталоге project.gproj создать alife_world.yaml. Числа ниже **пример схемы, не реальные UID репозитория**: region.scene и agent.prefab должны быть UID существующих .ges/.gesp из AssetRegistry. primary обозначает уже загруженную сцену. Портальные координаты и AABB регионов задаются в общей системе координат additive World.
+
+```yaml
+primary: 1
+regions:
+  - {id: 1, scene: 1001}
+  - {id: 2, scene: 1002}
+portals:
+  - id: 1
+    from: 1
+    to: 2
+    exit: [40.0, 0.0, 0.0]
+    entry: [60.0, 0.0, 0.0]
+    travel_ticks: 20
+    allowed_classes: 1
+    danger_cost: 0
+    open: true
+agents:
+  - id: 1
+    prefab: 2001
+    region: 1
+    position: [10.0, 0.0, 0.0]
+    max_health: 100.0
+    destination: 2
+    presentation:
+      root_height: 0.9
+      speed_mps: 2.0
+      health_variable: hp
+      route_goal_variable: travel_goal
+      route_active_variable: travelling
+streaming:
+  - region: 2
+    min: [50.0, -20.0, -50.0]
+    max: [150.0, 50.0, 50.0]
+    load_distance: 100.0
+    unload_distance: 150.0
+```
+
+NavMesh каждого региона должен быть доступен через scene.navmesh_rel. Portal bake выполняется при старте, либо подаётся заранее как local_bakes. World::alife_request_region / alife_unload_region / alife_pin_region / alife_unpin_region позволяют управлять residency без EditorSession. World::alife_inventory и alife_intent читают единственный authoritative record.
+
+## Что остаётся незакрытым
+
+- Успешная компиляция/тесты всех изменений не подтверждены. Desktop Commander offline; Linux-контейнер без Rust и доступа к GitHub; GitHub Actions завершает оба job failure без шагов и с HTTP 404 при получении логов. Нельзя считать этапы production-ready.
+- Additive backend сейчас ограничен mesh/group/light сценами без ragdoll, joints, nested prefab, camera/audio/particle/decal/post-volume payload. Unsupported content отклоняется до commit. SceneData и NavMesh готовятся асинхронно; фактическое построение World/декод остальных ассетов выполняется на owner thread. Полная универсальность стриминга, независимая выгрузка общих asset caches, перенос базовой сцены и отдельные region-local transforms не закрыты.
+- Старый destructive Load Scene во время A-Life сессии блокируется, чтобы не потерять persistent registry. Gameplay player portal adapter и редакторская разметка portal markers не реализованы; сейчас авторинг задаёт UID и координаты в YAML. Основной регион pinned.
+- Local paths bake с nominal speed 2 м/с; online driver может задержаться из-за коллизий и видимости. Exact FPS parity headless не означает одинаковые физические траектории Jolt. Graph-driven movement требует authored goal variable. Generic graph runtime (все vars, pending async, entity references), full combat authority для direct own-variable writes и action-state transfer относятся к более поздним этапам.
+- Inventory/intent сохранены как authoritative data, но не полноценная игровая система предметов, торговли, лута, pickup/drop (этапы 20/22). Corpse visual retains existing body in loaded region; после unload не создаётся новый corpse prefab; отдельные loot entities и ragdoll corpse assets ещё не реализованы. Animation cache сохраняет совместимые clips/NLA/machine, не всю физическую позу.
+- Event/Strategic cadence и travel deadlines реализованы; squad-level aggregation, economy and autonomous AI decisions отсутствуют до следующих очередей плана. Default World evaluator пока Action::None. LOD classification не заменяет эти подсистемы.
+- Нет живого Windows gameplay smoke и замеров latency. Все результаты ниже — написанные тесты, не успешные выполнения.
+
+## Проверки
+
+```sh
+cargo test --locked -p graphon_alife
+cargo test --locked -p graphon_app --lib world::alife::tests
+cargo test --locked -p graphon_app --lib alife_executor::tests
+```
+
+Core: three-region Dijkstra/closure/disconnected island, local movement, exact deadline and save/resume, 30/60/144 FPS, in-flight closure, 100 residency cycles and rollback, 100 online/offline cycles with health/task/inventory/intent retention, duplicate item owner, LOD hysteresis. App: actual WorldRegionBackend attach/detach regression. CI extended with app integration test. Full 100 real-World materialization cycles and save/restore gameplay smoke still need execution.
+
+**Статус:** функциональность значительно расширена до конкретной интеграции с World, Play, NavMesh, Behavior, physics и saves. Этапы 6–10 не объявляются полностью закрытыми: ограничения и отсутствующие проверки перечислены выше.

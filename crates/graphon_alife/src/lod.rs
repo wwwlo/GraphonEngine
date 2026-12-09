@@ -12,7 +12,8 @@ impl AiLod {
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum LodReason { Distance, Critical, Override, NotResident, Budget, Hysteresis, Dwell }
-#[derive(Clone,Copy,Debug)]
+#[derive(Clone,Copy,Debug,Serialize,Deserialize)]
+#[serde(default,deny_unknown_fields)]
 pub struct LodConfig {pub full:f32,pub reduced:f32,pub strategic:f32,pub event:f32,pub hysteresis:f32,pub dwell_ticks:u64,pub max_online:usize,pub max_changes:usize}
 impl Default for LodConfig{fn default()->Self{Self{full:50.,reduced:100.,strategic:500.,event:1500.,hysteresis:10.,dwell_ticks:5,max_online:64,max_changes:8}}}
 impl LodConfig{pub fn valid(self)->bool{[self.full,self.reduced,self.strategic,self.event,self.hysteresis].iter().all(|n|n.is_finite()&&*n>=0.)&&self.full<self.reduced&&self.reduced<self.strategic&&self.strategic<self.event&&self.hysteresis<self.full&&self.max_online>0&&self.max_changes>0}}

@@ -134,6 +134,7 @@ fn hierarchical_routes_respect_disconnected_local_islands(){
 fn local_motion_save_resume_and_exact_arrival(){
     let(mut w,id)=fixture();
     // Start -> portal 3: 4 ticks walking, then 10 ticks crossing.
+    w.runtime_mut().apply_owner_command(Command{actor:id,expected_revision:0,action:Action::SetLocation{region:region(1),position:[4.,0.,0.]}}).unwrap();
     let mut paths=std::collections::BTreeMap::new();
     paths.insert(PortalId::new(3).unwrap(),LocalPath{points:vec![[4.,0.,0.],[0.,0.,0.]],travel_ticks:4});
     w.set_destination_from_paths(id,region(3),0,0,0,&paths).unwrap();

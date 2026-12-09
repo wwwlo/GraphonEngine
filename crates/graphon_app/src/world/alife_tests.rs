@@ -7,7 +7,7 @@ fn world_region_backend_attach_detach_real_entities(){
     let mut scene=crate::scene::SceneData::demo();
     scene.objects.truncate(1);
     assert!(!scene.objects.is_empty());
-    let id=super::super::new_scene_id();
+    let id=crate::scene::new_scene_id();
     scene.objects[0].id=id;scene.objects[0].parent=None;scene.objects[0].ragdoll=false;
     scene.objects[0].physics=None;
     scene.groups.clear();scene.lights.clear();scene.cameras.clear();scene.decals.clear();scene.audio.clear();scene.particles.clear();scene.post_volumes.clear();scene.instances.clear();

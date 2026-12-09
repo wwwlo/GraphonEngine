@@ -71,7 +71,7 @@ impl LivingWorld {
     }
     pub fn sync_online<B:AgentBackend>(&mut self,backend:&mut B)->Vec<(AgentId,Result<(),BridgeError>)>{
         let ids:Vec<_>=self.bridge.agents().collect();
-        let results=ids.into_iter().map(|id|{
+        let results:Vec<(AgentId,Result<(),BridgeError>)>=ids.into_iter().map(|id|{
             let alive=self.runtime.registry().get(id).is_some_and(|r|r.life.is_alive());
             let result=if alive{self.bridge.sync_observation(self.runtime.registry_mut(),backend,id)}else{self.bridge.reconcile_death(self.runtime.registry(),&mut self.residency,backend,id)};
             (id,result)
@@ -121,6 +121,7 @@ impl LivingWorld {
     }
     pub fn set_destination_from_paths(&mut self,id:AgentId,destination:RegionId,class:u8,danger_weight:u32,load_permille:u16,paths:&BTreeMap<PortalId,LocalPath>)->Result<(),WorldSimulationError>{
         let r=self.runtime.registry().get(id).ok_or(RegistryError::MissingAgent)?;
+        if paths.values().any(|p|p.points.first().is_none_or(|point|point.iter().zip(r.position).map(|(x,y)|(f64::from(*x)-f64::from(y)).powi(2)).sum::<f64>()>4.)){return Err(NavigationError::InvalidRoute.into())}
         let route=self.navigation.route_from_paths(r.region,destination,class,danger_weight,paths)?;
         self.install_route(id,route,class,danger_weight,load_permille)
     }

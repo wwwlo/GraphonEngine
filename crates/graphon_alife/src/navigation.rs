@@ -129,7 +129,7 @@ impl NavigationGraph {
     /// region centroid. Missing paths mean unreachable exits.
     pub fn route_from_paths(&self,start:RegionId,destination:RegionId,class:u8,danger_weight:u32,paths:&BTreeMap<PortalId,LocalPath>)->Result<Route,NavigationError>{
         for (id,path) in paths{
-            if !path.valid()||!self.portal(*id).is_some_and(|p|p.from==start){return Err(NavigationError::InvalidRoute)}
+            if !path.valid()||!self.portal(*id).is_some_and(|p|p.from==start&&path.points.last().is_some_and(|point|point.iter().zip(p.exit).map(|(x,y)|(f64::from(*x)-f64::from(y)).powi(2)).sum::<f64>()<=4.)){return Err(NavigationError::InvalidRoute)}
         }
         self.route_internal(start,destination,class,danger_weight,None,Some(paths))
     }

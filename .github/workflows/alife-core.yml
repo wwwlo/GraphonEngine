@@ -8,6 +8,9 @@ name: A-Life core
     paths:
       - 'crates/graphon_alife/**'
       - 'crates/graphon_app/src/project.rs'
+      - 'crates/graphon_app/src/world/**'
+      - 'crates/graphon_app/src/world.rs'
+      - 'crates/graphon_app/src/alife_executor.rs'
       - 'crates/graphon_app/Cargo.toml'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -36,3 +39,6 @@ jobs:
 
       - name: A-Life shared executor tests
         run: cargo test --locked -p graphon_app --lib alife_executor::tests
+
+      - name: A-Life World integration tests
+        run: cargo test --locked -p graphon_app --lib world::alife::tests

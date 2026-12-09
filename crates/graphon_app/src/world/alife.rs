@@ -63,6 +63,7 @@ pub struct AlifeWorldDefinition {
     pub agents:Vec<AlifeAgentDefinition>,
     #[serde(default)] pub streaming:Vec<RegionStreamingPolicy>,
     #[serde(default)] pub local_bakes:Vec<RegionNavBake>,
+    #[serde(default)] pub lod:LodConfig,
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct AlifeSave {
@@ -74,6 +75,7 @@ pub struct AlifeSave {
     #[serde(default)] pub animation_cache:BTreeMap<AgentId,String>,
     #[serde(default)] pub presentation:BTreeMap<AgentId,AgentPresentation>,
     #[serde(default)] pub streaming:Vec<RegionStreamingPolicy>,
+    #[serde(default)] pub lod:LodConfig,
 }
 pub struct AlifeSession {
     pub living:LivingWorld,
@@ -103,7 +105,7 @@ impl AlifeSession {
         Ok(())
     }
     fn save(&self)->AlifeSave{
-        AlifeSave{logical:self.living.checkpoint(),primary:self.primary,loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),animation_cache:self.animation_cache.clone(),presentation:self.presentation.clone(),streaming:self.streaming.clone()}
+        AlifeSave{logical:self.living.checkpoint(),primary:self.primary,loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),animation_cache:self.animation_cache.clone(),presentation:self.presentation.clone(),streaming:self.streaming.clone(),lod:self.lod_config}
     }
     fn request_load(&mut self,world:&World,region:RegionId)->Result<(),String>{
         let uid=self.living.residency.scene(region).ok_or("unknown A-Life region")?;
@@ -388,10 +390,11 @@ impl World {
             }
             presentation.insert(a.id,a.presentation);
         }
+        if !def.lod.valid(){return Err("invalid LOD configuration".into())}
         if def.streaming.iter().any(|p|!p.valid()||living.navigation.region(p.region).is_none()){return Err("invalid streaming policy".into())}
         living.initialize_decisions();
         let mut session=AlifeSession::new(living,def.primary);
-        session.navmeshes=navmeshes;session.presentation=presentation;session.streaming=def.streaming;
+        session.navmeshes=navmeshes;session.presentation=presentation;session.streaming=def.streaming;session.lod_config=def.lod;
         let settings=self.project.alife.settings();session.lod_config.max_online=settings.max_active_agents as usize;session.lod_config.max_changes=settings.max_materializations_per_frame as usize;
         session.mark_loaded(def.primary,self.alife_entity_ids(),self.navmesh.clone())?;
         session.living.residency.pin(def.primary,Pin::Player).map_err(|e|format!("{e:?}"))?;
@@ -504,7 +507,8 @@ impl World {
     pub(super) fn alife_restore(&mut self,save:AlifeSave)->Result<(),String>{
         let living=LivingWorld::restore(save.logical).map_err(|e|format!("{e:?}"))?;
         let mut s=AlifeSession::new(living,save.primary);
-        s.presentation=save.presentation;s.streaming=save.streaming;s.animation_cache=save.animation_cache;
+        s.presentation=save.presentation;s.streaming=save.streaming;s.animation_cache=save.animation_cache;s.lod_config=save.lod;
+        if !s.lod_config.valid(){return Err("invalid saved LOD configuration".into())}
         let settings=self.project.alife.settings();s.lod_config.max_online=settings.max_active_agents as usize;s.lod_config.max_changes=settings.max_materializations_per_frame as usize;
         for region in s.living.navigation.regions(){if region.id!=s.primary{if let Some(nav)=read_region_nav(&self.assets,region)?{s.navmeshes.insert(region.id,nav);}}}
         for (region,ids) in save.loaded{
@@ -572,8 +576,12 @@ impl AlifeSession {
         for id in departed{
             let regions=self.living.bridge.agents().filter_map(|id|Some((self.living.bridge.binding(id)?.root,self.living.bridge.region(id)?))).collect();
             let root_agents=self.living.bridge.agents().filter_map(|id|Some((self.living.bridge.binding(id)?.root,id))).collect();
-            let mut backend=WorldAgentBackend{world,primary:self.primary,navmeshes:&self.navmeshes,regions,presentation:&self.presentation,root_agents,initial:false};
+            let mut backend=WorldAgentBackend{world,primary:self.primary,navmeshes:&self.navmeshes,regions,presentation:&self.presentation,root_agents,animation_cache:&mut self.animation_cache,initial:false};
             if self.living.depart_online_at_exit(&mut backend,id).is_ok(){self.online_paths.remove(&id);}
         }
     }
 }
+
+#[cfg(test)]
+#[path = "alife_tests.rs"]
+mod tests;
