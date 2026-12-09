@@ -1,0 +1,214 @@
+//! Stage 21: scene authoring, shared asset resolution, and Play lifecycle.
+//! Data and runtime are separate: only SceneDeformableComponents is serialized.
+use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::Arc};
+use serde::{Deserialize, Serialize};
+use graphon_deform::{
+    asset::DeformableAsset,
+    asset_formats::{AssetLink, BakedSdfFile, DeformableAssetFile, DeformableMaterialFile},
+    cloth::ClothComponent,
+    material::DeformableMaterial,
+    rods::{HairSimulationComponent, RodComponent},
+    soft_body::SoftBodyComponent,
+};
+use crate::{asset_ids::AssetRegistry, scene::GesRef};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct DeformableAttachment {
+    pub vertex: u32,
+    pub target_entity: u64,
+    #[serde(default)]
+    pub local_offset: [f32; 3],
+    #[serde(default = "one")]
+    pub stiffness: f32,
+}
+fn one() -> f32 { 1.0 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct DeformableCollider {
+    pub sdf: GesRef,
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+    #[serde(default = "one")]
+    pub friction: f32,
+}
+fn enabled() -> bool { true }
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct WindVolume {
+    pub half_extents: [f32; 3],
+    pub velocity: [f32; 3],
+    #[serde(default)]
+    pub turbulence: f32,
+}
+impl WindVolume {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.half_extents.iter().any(|&v| !v.is_finite() || v <= 0.0)
+            || self.velocity.iter().any(|v| !v.is_finite())
+            || !self.turbulence.is_finite() || self.turbulence < 0.0 {
+            return Err("invalid wind volume".into());
+        }
+        Ok(())
+    }
+}
+
+/// Optional component set attached to a stable .ges node ID.
+/// Multiple simulators on one node are intentionally rejected; attachments,
+/// local colliders and wind volumes may coexist with a simulator.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SceneDeformableComponents {
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub asset: Option<GesRef>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub material_asset: Option<GesRef>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub physical_material: Option<DeformableMaterial>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub cloth: Option<ClothComponent>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub soft_body: Option<SoftBodyComponent>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub rod: Option<RodComponent>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub hair: Option<HairSimulationComponent>,
+    #[serde(skip_serializing_if="Vec::is_empty")]
+    pub attachments: Vec<DeformableAttachment>,
+    #[serde(skip_serializing_if="Vec::is_empty")]
+    pub colliders: Vec<DeformableCollider>,
+    #[serde(skip_serializing_if="Vec::is_empty")]
+    pub wind_volumes: Vec<WindVolume>,
+}
+impl SceneDeformableComponents {
+    pub fn validate(&self) -> Result<(), String> {
+        let n = usize::from(self.cloth.is_some()) + usize::from(self.soft_body.is_some())
+            + usize::from(self.rod.is_some()) + usize::from(self.hair.is_some());
+        if n > 1 { return Err("only one deformable simulator may be active on a node".into()); }
+        if n == 1 && self.asset.is_none() {
+            return Err("deformable simulator requires a .gdf asset".into());
+        }
+        if let Some(asset) = &self.asset { validate_ref(asset, "gdf")?; }
+        if let Some(asset) = &self.material_asset { validate_ref(asset, "gdfm")?; }
+        if let Some(material) = &self.physical_material {
+            material.validate().map_err(str::to_string)?;
+        }
+        if let Some(v) = self.cloth { v.validate().map_err(str::to_string)?; }
+        if let Some(v) = &self.soft_body { v.validate().map_err(str::to_string)?; }
+        if let Some(v) = self.rod { v.validate().map_err(str::to_string)?; }
+        if let Some(v) = self.hair { v.validate().map_err(str::to_string)?; }
+        let mut vertices = std::collections::BTreeSet::new();
+        for attachment in &self.attachments {
+            if attachment.target_entity == 0 || !vertices.insert(attachment.vertex)
+                || attachment.local_offset.iter().any(|v| !v.is_finite())
+                || !attachment.stiffness.is_finite()
+                || !(0.0..=1.0).contains(&attachment.stiffness) {
+                return Err("invalid or duplicate deformable attachment".into());
+            }
+        }
+        for collider in &self.colliders {
+            validate_ref(&collider.sdf, "gsdf")?;
+            if !collider.friction.is_finite() || collider.friction < 0.0 {
+                return Err("invalid deformable collider friction".into());
+            }
+        }
+        for wind in &self.wind_volumes { wind.validate()?; }
+        Ok(())
+    }
+    pub fn has_simulator(&self) -> bool {
+        self.cloth.is_some() || self.soft_body.is_some()
+            || self.rod.is_some() || self.hair.is_some()
+    }
+    pub fn is_empty(&self) -> bool { self == &Self::default() }
+}
+fn validate_ref(reference: &GesRef, extension: &str) -> Result<(), String> {
+    AssetLink { uid: reference.uid, path: reference.path.clone() }.validate(extension)
+}
+fn relative_path(reference: &GesRef, registry: &AssetRegistry, extension: &str)
+    -> Result<String, String> {
+    validate_ref(reference, extension)?;
+    let rel = registry.path_of(reference.uid).unwrap_or(&reference.path);
+    let rel = rel.strip_prefix("assets/").unwrap_or(rel);
+    AssetLink { uid: reference.uid, path: rel.to_string() }.validate(extension)?;
+    Ok(rel.to_string())
+}
+fn physical_path(relative: &str) -> PathBuf {
+    crate::asset_mounts::resolve_asset(&format!("assets/{relative}"))
+        .unwrap_or_else(|| Path::new("assets").join(relative))
+}
+/// Validates the fully resolved path before opening it, including mounted
+/// assets. A UID has precedence over a stale path, per the existing registry.
+fn open_ref(reference: &GesRef, registry: &AssetRegistry, ext: &str)
+    -> Result<(String, PathBuf), String> {
+    let relative = relative_path(reference, registry, ext)?;
+    Ok((relative.clone(), physical_path(&relative)))
+}
+
+#[derive(Clone)]
+pub struct ActiveDeformable {
+    pub components: SceneDeformableComponents,
+    pub asset: Option<Arc<DeformableAsset>>,
+    pub sdf_colliders: Vec<Arc<BakedSdfFile>>,
+}
+#[derive(Default)]
+pub struct DeformablePlayState {
+    pub entities: BTreeMap<u64, ActiveDeformable>,
+    pub assets: BTreeMap<String, Arc<DeformableAsset>>,
+    pub sdf_cache: BTreeMap<String, Arc<BakedSdfFile>>,
+}
+impl DeformablePlayState {
+    /// Build the complete Play state transactionally: a failed load cannot
+    /// leave half-instantiated entities or stale GPU resources from old Play.
+    pub fn instantiate(
+        authored: &BTreeMap<u64, SceneDeformableComponents>,
+        registry: &AssetRegistry,
+    ) -> Result<Self, String> {
+        let mut runtime = Self::default();
+        for (&entity, components) in authored {
+            components.validate().map_err(|e| format!("entity {entity}: {e}"))?;
+            let asset = if components.has_simulator() {
+                let reference = components.asset.as_ref().expect("validated .gdf");
+                let (rel, disk) = open_ref(reference, registry, "gdf")?;
+                if !runtime.assets.contains_key(&rel) {
+                    let source = DeformableAssetFile::load(&disk)?;
+                    let expected = if components.cloth.is_some() { "cloth" }
+                        else if components.soft_body.is_some() { "soft_body" } else { "rods" };
+                    if source.kind() != expected {
+                        return Err(format!("entity {entity}: expected {expected}, found {}", source.kind()));
+                    }
+                    // Material priority: component inline override, explicit
+                    // .gdfm binding, inherited .gdf reference, then defaults.
+                    let material = if let Some(material) = components.physical_material {
+                        material
+                    } else if let Some(reference) = components.material_asset.as_ref() {
+                        DeformableMaterialFile::load(&open_ref(reference, registry, "gdfm")?.1)?.material
+                    } else if let Some(reference) = source.material.as_ref() {
+                        let linked = GesRef { uid: reference.uid, path: reference.path.clone() };
+                        DeformableMaterialFile::load(&open_ref(&linked, registry, "gdfm")?.1)?.material
+                    } else { DeformableMaterial::default() };
+                    runtime.assets.insert(rel.clone(),
+                        Arc::new(DeformableAsset::new(source.mesh, material)
+                            .map_err(str::to_string)?));
+                }
+                Some(Arc::clone(runtime.assets.get(&rel).expect("cache populated")))
+            } else { None };
+            if let Some(asset) = &asset {
+                for attachment in &components.attachments {
+                    if attachment.vertex as usize >= asset.mesh().rest_positions.len() {
+                        return Err(format!("entity {entity}: attachment vertex out of range"));
+                    }
+                }
+            }
+            let mut sdf_colliders = Vec::new();
+            for collider in components.colliders.iter().filter(|c| c.enabled) {
+                let (rel, disk) = open_ref(&collider.sdf, registry, "gsdf")?;
+                if !runtime.sdf_cache.contains_key(&rel) {
+                    runtime.sdf_cache.insert(rel.clone(), Arc::new(BakedSdfFile::load(&disk)?));
+                }
+                sdf_colliders.push(Arc::clone(runtime.sdf_cache.get(&rel).unwrap()));
+            }
+            runtime.entities.insert(entity, ActiveDeformable {
+                components: components.clone(), asset, sdf_colliders,
+            });
+        }
+        Ok(runtime)
+    }
+}
