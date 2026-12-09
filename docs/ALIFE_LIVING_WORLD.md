@@ -88,3 +88,9 @@ cargo test --locked -p graphon_app --lib alife_executor::tests
 Core: three-region Dijkstra/closure/disconnected island, local movement, exact deadline and save/resume, 30/60/144 FPS, in-flight closure, 100 residency cycles and rollback, 100 online/offline cycles with health/task/inventory/intent retention, duplicate item owner, LOD hysteresis. App: actual WorldRegionBackend attach/detach regression. CI extended with app integration test. Full 100 real-World materialization cycles and save/restore gameplay smoke still need execution.
 
 **Статус:** функциональность значительно расширена до конкретной интеграции с World, Play, NavMesh, Behavior, physics и saves. Этапы 6–10 не объявляются полностью закрытыми: ограничения и отсутствующие проверки перечислены выше.
+
+## Дополнение: пропускная способность порталов и pins
+
+- `portal_capacity` задаёт лимит завершённых проходов через каждый портал на логический тик. При достижении лимита агент сохраняет прогресс и переходит в Waiting. Старые ожидающие агенты имеют приоритет, далее стабильный AgentId.
+- Лимиты и внешние pins (игрок, квест, переход, взаимодействие) сериализуются в LivingWorldCheckpoint. Agent pins восстанавливаются по привязкам. Pin не позволяет автоматическому стримингу отменить загрузку региона.
+- Добавлен API `alife_cancel_region_load` с отказом для pinned региона. Добавлен тест конкуренции двух агентов и восстановления очереди через YAML.

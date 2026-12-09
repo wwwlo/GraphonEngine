@@ -1,9 +1,10 @@
 use crate::{AgentId, RegionId, AssetUid};
 use std::collections::{BTreeMap,BTreeSet};
+use serde::{Serialize,Deserialize};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum ResidencyError { Unknown, Duplicate, Busy, Pinned, Stale, InvalidEntities, Exhausted, Backend }
-#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord,Serialize,Deserialize)]
 pub enum Pin { Player, Quest(u64), Transition(AgentId), Interaction(AgentId), Agent(AgentId) }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum ResidencyState { Unloaded, Loading, Loaded, Unloading }
@@ -31,6 +32,9 @@ impl ResidencyRegistry {
         if e.state==ResidencyState::Unloading{return Err(ResidencyError::Busy)}
         e.pins.insert(pin);Ok(())
     }
+    /// Agent pins are derived from active bindings; external pins are persistent facts.
+    pub fn external_pins(&self)->Vec<(RegionId,Pin)>{self.entries.iter().flat_map(|(r,e)|e.pins.iter().filter(|p|!matches!(p,Pin::Agent(_))).map(|p|(*r,*p))).collect()}
+    pub fn pinned(&self,region:RegionId)->bool{self.entries.get(&region).is_some_and(|e|!e.pins.is_empty())}
     pub fn unpin(&mut self,region:RegionId,pin:Pin){if let Some(e)=self.entries.get_mut(&region){e.pins.remove(&pin);}}
     pub fn begin(&mut self,region:RegionId,phase:ResidencyState)->Result<RegionToken,ResidencyError>{
         let e=self.entries.get_mut(&region).ok_or(ResidencyError::Unknown)?;

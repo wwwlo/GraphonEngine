@@ -63,6 +63,7 @@ pub struct AlifeWorldDefinition {
     pub agents:Vec<AlifeAgentDefinition>,
     #[serde(default)] pub streaming:Vec<RegionStreamingPolicy>,
     #[serde(default)] pub local_bakes:Vec<RegionNavBake>,
+    #[serde(default)] pub portal_capacity:BTreeMap<PortalId,u32>,
     #[serde(default)] pub lod:LodConfig,
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
@@ -160,8 +161,8 @@ impl AlifeSession {
             let distance=policy.distance(world.play_cam.pos);
             if distance==0.{let _=self.living.residency.pin(policy.region,Pin::Player);}else{self.living.residency.unpin(policy.region,Pin::Player);}
             match self.living.residency.state(policy.region){
-                Some(ResidencyState::Unloaded) if distance<=policy.load_distance=>{if let Err(e)=self.request_load(world,policy.region){log::warn!("A-Life load: {e}");}},
-                Some(ResidencyState::Loading) if distance>policy.unload_distance=>self.cancel_load(policy.region),
+                Some(ResidencyState::Unloaded) if distance<=policy.load_distance||self.living.residency.pinned(policy.region)=>{if let Err(e)=self.request_load(world,policy.region){log::warn!("A-Life load: {e}");}},
+                Some(ResidencyState::Loading) if distance>policy.unload_distance&&!self.living.residency.pinned(policy.region)=>self.cancel_load(policy.region),
                 Some(ResidencyState::Loaded) if distance>policy.unload_distance=>{let _=self.unload(world,policy.region);},
                 _=>{}
             }
@@ -380,6 +381,7 @@ impl World {
                 living.navigation.set_bake(bake).map_err(|e|format!("{e:?}"))?;
             }
         }
+        for (portal,capacity) in def.portal_capacity{living.set_portal_capacity(portal,capacity).map_err(|e|format!("{e:?}"))?;}
         let mut presentation=BTreeMap::new();
         for a in def.agents{
             if living.navigation.region(a.region).is_none(){return Err("agent references unknown region".into())}
@@ -403,6 +405,12 @@ impl World {
     pub fn alife_request_region(&mut self,region:RegionId)->Result<(),String>{
         let mut s=self.alife_session.take().ok_or("no A-Life session")?;
         let result=s.request_load(self,region);self.alife_session=Some(s);result
+    }
+    pub fn alife_cancel_region_load(&mut self,region:RegionId)->Result<(),String>{
+        let s=self.alife_session.as_mut().ok_or("no A-Life session")?;
+        if s.living.residency.state(region)!=Some(ResidencyState::Loading){return Err("region is not loading".into())}
+        if s.living.residency.pinned(region){return Err("region is pinned".into())}
+        s.cancel_load(region);Ok(())
     }
     pub fn alife_unload_region(&mut self,region:RegionId)->Result<(),String>{
         let mut s=self.alife_session.take().ok_or("no A-Life session")?;

@@ -15,6 +15,7 @@ pub struct LivingWorld {
     travel_due:BTreeMap<(SimulationTick,AgentId),()>,
     travel_at:BTreeMap<AgentId,SimulationTick>,
     topology_seen:u64,
+    portal_capacity:BTreeMap<PortalId,u32>,
 }
 #[derive(Clone,Debug,PartialEq)]
 pub enum WorldSimulationError { Runtime(RuntimeError), Navigation(NavigationError), Registry(RegistryError), Bridge(BridgeError), Residency(ResidencyError) }
@@ -34,10 +35,12 @@ pub struct LivingWorldCheckpoint {
     #[serde(default)] pub travel_due:Vec<(AgentId,SimulationTick)>,
     #[serde(default)] pub topology_revision:u64,
     #[serde(default)] pub topology_seen:u64,
+    #[serde(default)] pub portal_capacity:BTreeMap<PortalId,u32>,
+    #[serde(default)] pub region_pins:Vec<(RegionId,Pin)>,
 }
 impl LivingWorld {
     pub fn checkpoint(&self)->LivingWorldCheckpoint{
-        LivingWorldCheckpoint{runtime:self.runtime.checkpoint(),regions:self.navigation.regions().cloned().collect(),portals:self.navigation.portals().cloned().collect(),travel:self.travel.values().cloned().collect(),local_bakes:self.navigation.bakes(),lod:self.lod.checkpoint(),travel_due:self.travel_at.iter().map(|(a,t)|(*a,*t)).collect(),topology_revision:self.navigation.revision(),topology_seen:self.topology_seen}
+        LivingWorldCheckpoint{runtime:self.runtime.checkpoint(),regions:self.navigation.regions().cloned().collect(),portals:self.navigation.portals().cloned().collect(),travel:self.travel.values().cloned().collect(),local_bakes:self.navigation.bakes(),lod:self.lod.checkpoint(),travel_due:self.travel_at.iter().map(|(a,t)|(*a,*t)).collect(),topology_revision:self.navigation.revision(),topology_seen:self.topology_seen,portal_capacity:self.portal_capacity.clone(),region_pins:self.residency.external_pins()}
     }
     pub fn restore(saved:LivingWorldCheckpoint)->Result<Self,WorldSimulationError>{
         let mut world=Self::new(SimulationRuntime::restore(saved.runtime)?);
@@ -45,11 +48,16 @@ impl LivingWorld {
         for bake in saved.local_bakes{world.navigation.set_bake(bake)?;}
         if saved.topology_revision!=0{world.navigation.restore_revision(saved.topology_revision)?;}
         for r in world.navigation.regions(){world.residency.register(r.id,r.scene)?;}
+        for (portal,capacity) in saved.portal_capacity { world.set_portal_capacity(portal,capacity)?; }
+        for (region,pin) in saved.region_pins {
+            if matches!(pin,Pin::Agent(_)){return Err(ResidencyError::InvalidEntities.into())}
+            world.residency.pin(region,pin)?;
+        }
         if saved.lod.iter().any(|s|s.changed>world.runtime.clock().tick()||!world.runtime.registry().get(s.agent).is_some_and(|r|r.life.is_alive())){return Err(NavigationError::InvalidRoute.into())}
         world.lod=LodController::restore(saved.lod).ok_or(NavigationError::InvalidRoute)?;
         for mut t in saved.travel{
             let record=world.runtime.registry().get(t.agent).ok_or(RegistryError::MissingAgent)?;
-            if !record.life.is_alive()||t.cursor>t.route.portals.len()||t.class>=64||t.load_permille>1000||t.last_health_permille>1000||(!t.route.local_paths.is_empty()&&t.route.local_paths.len()!=t.route.portals.len())||t.route.local_paths.iter().flatten().any(|p|!p.valid())||t.last_tick>world.runtime.clock().tick()||world.navigation.region(t.route.destination).is_none(){return Err(NavigationError::InvalidRoute.into())}
+            if !record.life.is_alive()||t.cursor>t.route.portals.len()||t.class>=64||t.load_permille>1000||t.last_health_permille>1000||(!t.route.local_paths.is_empty()&&t.route.local_paths.len()!=t.route.portals.len())||t.route.local_paths.iter().flatten().any(|p|!p.valid())||t.wait_since.is_some_and(|x|x>t.last_tick)||t.last_tick>world.runtime.clock().tick()||world.navigation.region(t.route.destination).is_none(){return Err(NavigationError::InvalidRoute.into())}
             if let Some(id)=t.route.portals.get(t.cursor){
                 let p=world.navigation.portal(*id).ok_or(NavigationError::InvalidRoute)?;
                 if p.from!=record.region||t.progress_units>p.travel_ticks*1000||t.local_progress_units>t.local_path().map_or(0,|p|p.travel_ticks*1000){return Err(NavigationError::InvalidRoute.into())}
@@ -94,13 +102,16 @@ impl LivingWorld {
     pub fn new(runtime:SimulationRuntime)->Self{
         let mut spatial=AgentSpatialIndex::default();
         for r in runtime.registry().records().filter(|r|r.life.is_alive()){spatial.update(r.id,r.region,r.position);}
-        Self{runtime,navigation:NavigationGraph::default(),residency:ResidencyRegistry::default(),lod:LodController::default(),spatial,bridge:OnlineBridge::default(),travel:BTreeMap::new(),travel_due:BTreeMap::new(),travel_at:BTreeMap::new(),topology_seen:0}
+        Self{runtime,navigation:NavigationGraph::default(),residency:ResidencyRegistry::default(),lod:LodController::default(),spatial,bridge:OnlineBridge::default(),travel:BTreeMap::new(),travel_due:BTreeMap::new(),travel_at:BTreeMap::new(),topology_seen:0,portal_capacity:BTreeMap::new()}
     }
     pub fn initialize_decisions(&mut self){let ids:Vec<_>=self.runtime.registry().records().filter(|r|r.life==LifeState::Unmaterialized).map(|r|r.id).collect();if let Ok(due)=self.runtime.clock().tick().checked_next(){let interval=AiLod::Event.interval_ticks(self.runtime.clock().tick_micros());for id in ids{let _=self.runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});}}}
     pub fn set_inventory(&mut self,id:AgentId,revision:u64,inventory:Vec<InventoryItem>)->Result<(),RegistryError>{self.runtime.registry_mut().set_inventory(id,revision,inventory)}
     pub fn set_intent(&mut self,id:AgentId,revision:u64,intent:Option<AgentIntent>)->Result<(),RegistryError>{self.runtime.registry_mut().set_intent(id,revision,intent)}
     pub fn runtime(&self)->&SimulationRuntime{&self.runtime}
     pub fn runtime_mut(&mut self)->&mut SimulationRuntime{&mut self.runtime}
+    /// Maximum completed arrivals per portal per logical tick. Zero closes
+    /// traffic admission without invalidating the topology. Absent = unlimited.
+    pub fn set_portal_capacity(&mut self,id:PortalId,capacity:u32)->Result<(),NavigationError>{if self.navigation.portal(id).is_none(){return Err(NavigationError::InvalidEdge)}self.portal_capacity.insert(id,capacity);Ok(())}
     pub fn travel(&self,id:AgentId)->Option<&OfflineTravel>{self.travel.get(&id)}
     fn queue_travel(&mut self,id:AgentId,due:SimulationTick){queue(&mut self.travel_due,&mut self.travel_at,id,due);}
     fn reschedule_travel(&mut self,id:AgentId,tick:SimulationTick){
@@ -161,6 +172,7 @@ impl LivingWorld {
         let travel=&mut self.travel;let navigation=&mut self.navigation;let spatial=&mut self.spatial;let lod=&mut self.lod;
         let due=&mut self.travel_due;let at=&mut self.travel_at;let topology=&mut self.topology_seen;
         let quantum=self.runtime.clock().tick_micros();
+        let capacity=&self.portal_capacity;
         let mut failure=None;
         let result=self.runtime.advance_with_observer(dt,executor,evaluate,reports,|runtime,tick|{
             let registry=runtime.registry_mut();
@@ -168,6 +180,11 @@ impl LivingWorld {
             let mut ids:BTreeSet<_>=due.range(..=(tick,AgentId::new(u64::MAX).unwrap())).map(|((_,id),_)|*id).collect();
             ids.extend(dirty.iter().filter(|id|travel.contains_key(id)).copied());
             if *topology!=navigation.revision(){ids.extend(travel.keys().copied());*topology=navigation.revision();}
+            // Waiting agents have priority over new arrivals, then oldest
+            // logical wait and stable AgentId. No worker/wall-clock ordering.
+            let mut ids:Vec<_>=ids.into_iter().collect();
+            ids.sort_by_key(|id|(travel.get(id).map_or(true,|t|t.status!=TravelStatus::Waiting),travel.get(id).and_then(|t|t.wait_since).unwrap_or(tick),*id));
+            let mut admitted=BTreeMap::<PortalId,u32>::new();
             for id in ids{
                 cancel(due,at,id);
                 let Some(record)=registry.get(id).cloned()else{travel.remove(&id);spatial.remove(id);continue};
@@ -176,12 +193,17 @@ impl LivingWorld {
                 if record.life!=LifeState::Unmaterialized{state.last_tick=tick;continue}
                 let mut next=state.clone();let mut region=record.region;let mut pos=record.position;
                 let old_health=next.last_health_permille;
-                if let Err(e)=next.advance(navigation,&mut region,&mut pos,tick,old_health,|_|true){
+                let mut claimed=Vec::new();
+                if let Err(e)=next.advance_with_gate(navigation,&mut region,&mut pos,tick,old_health,|portal,_|{
+                    if let Some(limit)=capacity.get(&portal){let used=admitted.entry(portal).or_default();if *used>=*limit{return false}*used+=1;claimed.push(portal);}
+                    true
+                }){
+                    for portal in claimed {if let Some(n)=admitted.get_mut(&portal){*n-=1;}}
                     failure=Some(WorldSimulationError::Navigation(e));if let Ok(t)=tick.checked_next(){queue(due,at,id,t);}continue
                 }
                 next.last_health_permille=health(&record);
                 if region!=record.region||pos!=record.position{
-                    if let Err(e)=registry.set_location(id,record.revision,region,pos){failure=Some(e.into());if let Ok(t)=tick.checked_next(){queue(due,at,id,t);}continue}
+                    if let Err(e)=registry.set_location(id,record.revision,region,pos){for portal in claimed{if let Some(n)=admitted.get_mut(&portal){*n-=1;}}failure=Some(e.into());if let Ok(t)=tick.checked_next(){queue(due,at,id,t);}continue}
                 }
                 *state=next;spatial.update(id,region,pos);
                 if let Some(delay)=state.next_delay(navigation,state.last_health_permille,lod.current(id).interval_ticks(quantum)){

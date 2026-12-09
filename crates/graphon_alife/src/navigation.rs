@@ -191,6 +191,7 @@ pub struct OfflineTravel {
     pub danger_weight:u32,
     pub load_permille:u16,
     pub status:TravelStatus,
+    #[serde(default)] pub wait_since:Option<SimulationTick>,
     #[serde(default = "healthy_permille")]
     pub last_health_permille:u16,
 }
@@ -199,7 +200,7 @@ fn healthy_permille()->u16{1000}
 impl OfflineTravel {
     pub fn new(agent:AgentId,route:Route,tick:SimulationTick,class:u8,danger_weight:u32)->Self{
         let status=if route.portals.is_empty(){TravelStatus::Arrived}else{TravelStatus::Moving};
-        Self{agent,route,cursor:0,progress_units:0,local_progress_units:0,departing:false,last_tick:tick,class,danger_weight,load_permille:0,status,last_health_permille:1000}
+        Self{agent,route,cursor:0,progress_units:0,local_progress_units:0,departing:false,last_tick:tick,class,danger_weight,load_permille:0,status,wait_since:None,last_health_permille:1000}
     }
     pub fn next_delay(&self,graph:&NavigationGraph,health_permille:u16,cadence:u64)->Option<u64>{
         if matches!(self.status,TravelStatus::Arrived|TravelStatus::Unreachable){return None}
@@ -212,6 +213,11 @@ impl OfflineTravel {
     }
     pub fn local_path(&self)->Option<&LocalPath>{self.route.local_paths.get(self.cursor).and_then(Option::as_ref)}
     pub fn advance(&mut self,graph:&mut NavigationGraph,region:&mut RegionId,position:&mut [f32;3],tick:SimulationTick,health_permille:u16,can_enter:impl Fn(RegionId)->bool)->Result<(),NavigationError>{
+        self.advance_with_gate(graph,region,position,tick,health_permille,|_,region|can_enter(region))
+    }
+    /// Capacity is checked only when the edge traversal is complete. A denied
+    /// arrival keeps the full progress and retries on a later logical tick.
+    pub fn advance_with_gate(&mut self,graph:&mut NavigationGraph,region:&mut RegionId,position:&mut [f32;3],tick:SimulationTick,health_permille:u16,mut can_enter:impl FnMut(PortalId,RegionId)->bool)->Result<(),NavigationError>{
         if tick<self.last_tick||health_permille>1000||self.load_permille>1000||self.cursor>self.route.portals.len(){return Err(NavigationError::InvalidRoute)}
         let delta=tick.get()-self.last_tick.get();
         self.last_tick=tick;
@@ -246,7 +252,8 @@ impl OfflineTravel {
             if self.progress_units>required{return Err(NavigationError::InvalidRoute)}
             let step=remaining.min(u128::from(required-self.progress_units));self.progress_units+=step as u64;remaining-=step;
             if self.progress_units<required{self.status=TravelStatus::Moving;return Ok(())}
-            if !can_enter(p.to){self.status=TravelStatus::Waiting;return Ok(())}
+            if !can_enter(id,p.to){self.status=TravelStatus::Waiting;self.wait_since.get_or_insert(tick);return Ok(())}
+            self.wait_since=None;
             *region=p.to;*position=p.entry;self.cursor+=1;self.progress_units=0;self.local_progress_units=0;self.departing=false;
         }
     }

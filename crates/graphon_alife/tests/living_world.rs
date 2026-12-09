@@ -179,3 +179,23 @@ fn inventory_is_not_duplicated_or_lost_on_death(){
     assert_eq!(restored.get(a).unwrap().inventory,vec![item.clone()]);
     assert_eq!(restored.item_owner(item.id),Some(a));
 }
+
+#[test]
+fn portal_capacity_queues_and_pins_survive_checkpoint(){
+    let(mut w,first)=fixture();
+    let second=w.runtime_mut().spawn(asset(1),region(1),100.).unwrap();
+    let portal=PortalId::new(1).unwrap();
+    w.set_portal_capacity(portal,1).unwrap();
+    w.residency.pin(region(2),Pin::Quest(17)).unwrap();
+    w.set_destination(first,region(2),0,0,0).unwrap();
+    w.set_destination(second,region(2),0,0,0).unwrap();
+    let mut reports=Vec::new();
+    w.advance(Duration::from_millis(200),&mut SerialExecutor,|_|Action::None,&mut reports).unwrap();
+    assert_eq!(w.travel(first).unwrap().status,TravelStatus::Arrived);
+    assert_eq!(w.travel(second).unwrap().status,TravelStatus::Waiting);
+    let yaml=serde_yaml_ng::to_string(&w.checkpoint()).unwrap();
+    let mut restored=LivingWorld::restore(serde_yaml_ng::from_str(&yaml).unwrap()).unwrap();
+    assert!(restored.residency.pinned(region(2)));
+    restored.advance(Duration::from_millis(100),&mut SerialExecutor,|_|Action::None,&mut reports).unwrap();
+    assert_eq!(restored.travel(second).unwrap().status,TravelStatus::Arrived);
+}
