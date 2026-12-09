@@ -414,6 +414,7 @@ pub struct DynamicClothTopology {
     component: TearingComponent,
     material_vertex: Vec<u32>,
     damage_history: BTreeMap<(u32, u32), f32>,
+    pending_broken_edges: BTreeSet<(u32, u32)>,
     render_indices: Vec<u32>,
     generation: u64,
     capacity: DynamicTopologyCapacity,
@@ -431,6 +432,7 @@ impl DynamicClothTopology {
             component,
             material_vertex,
             damage_history: BTreeMap::new(),
+            pending_broken_edges: BTreeSet::new(),
             render_indices,
             generation: 0,
             capacity,
@@ -503,7 +505,9 @@ impl DynamicClothTopology {
                     {
                         return Err("edge fracture event out of range".into());
                     }
-                    broken.insert(edge_key(event.a, event.b));
+                    let key=edge_key(event.a, event.b);
+                    broken.insert(key);
+                    self.pending_broken_edges.insert(key);
                     let source = edge_key(
                         self.material_vertex[event.a as usize],
                         self.material_vertex[event.b as usize],
@@ -518,7 +522,12 @@ impl DynamicClothTopology {
         }
 
         if self.component.mode == TearingMode::DynamicVertexSplit && !broken.is_empty() {
-            self.split_edges(&broken, &readback.runtime.velocities)
+            let pending=self.pending_broken_edges.clone();
+            let update=self.split_edges(&pending, &readback.runtime.velocities)?;
+            if update.changed {
+                self.pending_broken_edges.clear();
+            }
+            Ok(update)
         } else {
             self.render_indices = active_render_indices(&self.mesh);
             Ok(TopologyUpdate {
