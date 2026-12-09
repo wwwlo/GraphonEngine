@@ -259,7 +259,7 @@ impl<'a> GpuSolverScheduler<'a> {
         );
         let component = self.buffers.damage_component().expect("checked above");
         let events = DamageEventBatch::decode(words, component.event_capacity)
-            .map_err(str::to_owned)?;
+            .map_err(|error| error.to_owned())?;
 
         fn vec4s(bytes: &[u8]) -> Vec<[f32; 4]> {
             bytemuck::cast_slice::<u8, f32>(bytes)
