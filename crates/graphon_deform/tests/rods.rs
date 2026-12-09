@@ -203,4 +203,7 @@ fn variable_length_chains_build_independent_ribbon_maps() {
     assert_eq!(prepared.mesh.rod_ribbon_nodes[1], [0, 1, 1, 0]);
     assert_eq!(prepared.mesh.rod_ribbon_nodes[2], [2, 2, 3, 1]);
     assert_eq!(prepared.mesh.rod_ribbon_nodes[5], [4, 5, 5, 3]);
+    assert_eq!(prepared.chain_ranges.len(), 2);
+    assert_eq!(prepared.chain_ranges[0].ribbon_draw_range(), Some((0, 4)));
+    assert_eq!(prepared.chain_ranges[1].ribbon_draw_range(), Some((4, 8)));
 }
