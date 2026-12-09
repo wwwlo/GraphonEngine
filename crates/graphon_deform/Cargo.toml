@@ -6,7 +6,9 @@ license.workspace = true
 
 [dependencies]
 graphon_gfx = { path = "../graphon_gfx" }
+graphon_physics = { path = "../graphon_physics" }
 wgpu = "30.0.1"
+glam = "0.33.8"
 
 bytemuck = { version = "1.25.2", features = ["derive"] }
 sha2 = "0.10.9"
