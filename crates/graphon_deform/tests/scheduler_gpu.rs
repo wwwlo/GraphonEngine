@@ -681,6 +681,19 @@ fn gpu_render_cage_reconstructs_normals_and_tangents() {
     assert!(tangents.iter().all(|value| value.is_finite()));
     assert!((positions[4 * 4 + 1] - 1.10).abs() < 1.0e-4);
 
+    // Half skin / half simulated pose: translate every cage target by two
+    // metres relative to the simulated pose. The visual mesh moves by one
+    // metre without changing the solver's authoritative position buffer.
+    let mut anim = graphon_deform::animation::AnimationSample::empty(deformed.len());
+    for (i,p) in deformed.iter().enumerate() {
+        anim.set_pin(i as u32, glam::Vec3::new(p[0],p[1]+2.0,p[2]),0.5).unwrap();
+    }
+    buffers.upload_animation_sample(&queue,&anim,&[]).unwrap();
+    let blended = solver.reconstruct_render_mesh().unwrap();
+    let blended_positions = read_storage_f32(&device,&queue,blended.positions,blended.vertices as usize * 4);
+    assert!((blended_positions[4 * 4 + 1] - 2.10).abs() < 1.0e-4);
+    assert_eq!(read_positions(&device,&queue,solver.geometry()),deformed.iter().flatten().copied().collect::<Vec<_>>());
+
     for (normal, tangent) in normals
         .chunks_exact(4)
         .zip(tangents.chunks_exact(4))

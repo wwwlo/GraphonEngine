@@ -145,6 +145,7 @@ fn append_render_plan(
     add("upsample_params",16,UNIFORM);
     add("norm_params",16,UNIFORM);
     add("cage_bindings",vertices.checked_mul(48).ok_or("size overflow")?,STORAGE);
+    add("render_anim_targets",u64::from(render.simulation_vertices).checked_mul(16).ok_or("size overflow")?,STORAGE);
     add("render_pos",vertices.checked_mul(16).ok_or("size overflow")?,VERTEX);
     add("render_normal",vertices.checked_mul(16).ok_or("size overflow")?,VERTEX);
     add("render_tangent",vertices.checked_mul(16).ok_or("size overflow")?,VERTEX);
@@ -557,12 +558,18 @@ impl SimulationBuffers {
     pub fn upload_animation_sample(&self, queue:&wgpu::Queue, sample:&crate::animation::AnimationSample,
         rest_directors:&[[f32;4]]) -> Result<(),String> {
         if sample.targets.len() != self.counts.0 as usize || rest_directors.len() != self.rod_counts.0 as usize
-            || sample.directors.keys().any(|&i| i as usize >= rest_directors.len()) {
+            || sample.directors.keys().any(|&i| i as usize >= rest_directors.len())
+            || sample.targets.iter().any(|v| v.iter().any(|x| !x.is_finite()) || !(0.0..=1.0).contains(&v[3]))
+            || sample.directors.values().any(|v| v.iter().any(|x| !x.is_finite()))
+            || sample.capsules.len() > LEGACY_CAPSULE_SET_CAPACITY {
             return Err("animation GPU target mapping mismatch".into());
         }
         let mut directors = rest_directors.to_vec();
         for (&i,&d) in &sample.directors { directors[i as usize] = [d[0],d[1],d[2],0.0]; }
         self.update_pin_targets(queue,&sample.pin_buffer()).map_err(str::to_string)?;
+        if self.render_mesh_enabled() {
+            queue.write_buffer(self.get("render_anim_targets"),0,bytemuck::cast_slice(&sample.targets));
+        }
         self.update_rod_root_directors(queue,&directors).map_err(str::to_string)
     }
 

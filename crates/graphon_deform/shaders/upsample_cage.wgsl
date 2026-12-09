@@ -26,6 +26,20 @@ struct CageBinding {
 @group(0) @binding(2) var<storage, read> bindings: array<CageBinding>;
 @group(0) @binding(3) var<storage, read_write> fine_pos: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> fine_normal: array<vec4<f32>>;
+// World/simulation-space animation targets with a fractional skin blend.
+// This affects visual reconstruction only, not the physical position buffer.
+@group(0) @binding(5) var<storage, read> anim_targets: array<vec4<f32>>;
+
+fn visual_cage_position(i: u32) -> vec3<f32> {
+    let p = coarse_pos[i].xyz;
+    let target = anim_targets[i];
+    // Hard pins are already enforced by the solver. Do not apply a second
+    // deformation to a physically pinned vertex.
+    if (target.w > 0.0 && target.w < 1.0) {
+        return mix(p, target.xyz, target.w);
+    }
+    return p;
+}
 
 fn safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
     let len2 = dot(v, v);
@@ -41,10 +55,10 @@ fn upsample_render_mesh(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= up.num_fine_verts) { return; }
 
     let b = bindings[i];
-    let p0 = coarse_pos[b.idx.x].xyz;
-    let p1 = coarse_pos[b.idx.y].xyz;
-    let p2 = coarse_pos[b.idx.z].xyz;
-    let p3 = coarse_pos[b.idx.w].xyz;
+    let p0 = visual_cage_position(b.idx.x);
+    let p1 = visual_cage_position(b.idx.y);
+    let p2 = visual_cage_position(b.idx.z);
+    let p3 = visual_cage_position(b.idx.w);
 
     let e1 = p1 - p0;
     let e2 = p2 - p0;

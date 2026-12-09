@@ -320,6 +320,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
             spec(2, "cage_bindings", ReadOnly, 48),
             spec(3, "render_pos", ReadWrite, 16),
             spec(4, "render_normal", ReadWrite, 16),
+            spec(5, "render_anim_targets", ReadOnly, 16),
         ]],
         Stage::ClearNormals => vec![vec![
             spec(0, "norm_params", Uniform, 16),

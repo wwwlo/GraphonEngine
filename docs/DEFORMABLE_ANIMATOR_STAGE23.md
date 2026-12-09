@@ -6,8 +6,9 @@ Animator pose after NLA, Root Motion, hierarchy and ragdoll blending. Named
 weighted pins support up to four influences. Importers may use
 `skin_weight_pin` with an explicit simulation-to-render vertex mapping and
 inverse bind matrices. Hard pin flags must be applied to PreparedMesh with
-`mark_hard_pins` before allocating SimulationBuffers. Fractional blend is
-exposed as a reference function, not a physical spring.
+`mark_hard_pins` before allocating SimulationBuffers. Fractional blend is applied during GPU cage reconstruction, before normal and
+tangent regeneration; hard pins are not applied twice. It is not a physical
+spring.
 
 Example component fragment:
 ```yaml
@@ -46,9 +47,9 @@ larger rigs require integration with dynamic scene collider storage.
 The persistent GPU solver owner in Editor Play is still missing (Stage 22
 dependency). Consequently the collected animation frames are not automatically
 consumed by a running GPU solver in the editor. The solver API and authoring
-runtime are connected only through their explicit data contract. Fractional
-skin/cloth blend must still be integrated into GPU render reconstruction;
-animated soft attachment springs, angular capsule motion and automatic
+runtime are connected only through their explicit data contract. Fractional skin/cloth blend uses the GPU cage (not independent weights on
+individual high-resolution visual vertices). Animated soft attachment springs,
+angular capsule motion and automatic
 hair root mapping are not implemented. No claim is made that cape, skirt or
 hair scene acceptance tests pass until the full Play runtime and GPU checks
 are available.
