@@ -4480,6 +4480,19 @@ impl World {
     }
 }
 
+impl World {
+    /// Stage 16: read-only authoritative collider poses after the fixed Play tick.
+    /// PhysicsWorld itself stays on the main thread.
+    pub(crate) fn deformable_collider_snapshots(&self) -> Vec<graphon_physics::ColliderSnapshot> {
+        if !self.playing {
+            return Vec::new();
+        }
+        self.play_physics
+            .as_ref()
+            .map_or_else(Vec::new, |physics| physics.collider_snapshots())
+    }
+}
+
 impl Default for World {
     fn default() -> Self {
         Self::new()
