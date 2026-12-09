@@ -511,6 +511,11 @@ pub trait BgHost {
     fn sequence_is_playing(&self) -> bool {
         false
     }
+    /// Runtime-only deformable inputs. Defaults fail closed on non-World hosts.
+    fn deformable_vertex_count(&self,_id:u64)->Option<u32>{None}
+    fn deformable_set_wind(&mut self,_id:u64,_index:u32,_velocity:[f32;3],_turbulence:f32)->bool{false}
+    fn deformable_set_attachment(&mut self,_id:u64,_vertex:u32,_target:u64,_offset:[f32;3])->bool{false}
+    fn deformable_reset_animation(&mut self,_id:u64)->bool{false}
     /// Скомпозированный мировой transform сущности. Дефолт использует
     /// существующий `entity_transform`, поэтому старые BgHost-реализации,
     /// уже отдающие world transform, автоматически получают новый API.

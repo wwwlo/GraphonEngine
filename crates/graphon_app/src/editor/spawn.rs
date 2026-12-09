@@ -1807,3 +1807,38 @@ mod tests {
         assert!(p == Vec3::ZERO && up.abs_diff_eq(n, 1e-6));
     }
 }
+
+#[cfg(test)]
+mod deformable_create_tests {
+    use super::*;
+    use crate::deformable_assets::DeformablePreset;
+    #[test]
+    fn create_presets_and_attachment_are_one_undo_redo_step() {
+        let mut world=World::new();
+        let mut session=crate::editor::test_session();
+        for preset in DeformablePreset::ALL.into_iter().filter(|p|*p!=DeformablePreset::Attachment){
+            let undo_len=session.undo.len();
+            session.add_deformable_preset(&mut world,(100.,100.),preset).unwrap();
+            let id=session.anchor_id(&world).unwrap();
+            let components=world.deformable_scene[&id].clone();
+            assert_eq!(session.undo.len(),undo_len+1);
+            components.validate().unwrap();
+            session.undo(&mut world);
+            assert!(!world.deformable_scene.contains_key(&id));
+            session.redo(&mut world);
+            assert_eq!(world.deformable_scene.get(&id),Some(&components));
+        }
+        session.add_deformable_preset(&mut world,(100.,100.),DeformablePreset::Cloth).unwrap();
+        let owner=session.anchor_id(&world).unwrap();
+        let undo_len=session.undo.len();
+        session.add_deformable_preset(&mut world,(100.,100.),DeformablePreset::Attachment).unwrap();
+        let attachment=world.deformable_scene[&owner].attachments[0].clone();
+        assert_eq!(session.undo.len(),undo_len+1);
+        assert!(world.groups.iter().any(|g|g.id==attachment.target_entity));
+        session.undo(&mut world);
+        assert!(world.deformable_scene[&owner].attachments.is_empty());
+        assert!(!world.groups.iter().any(|g|g.id==attachment.target_entity));
+        session.redo(&mut world);
+        assert_eq!(world.deformable_scene[&owner].attachments,[attachment]);
+    }
+}

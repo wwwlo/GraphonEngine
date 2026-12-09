@@ -569,7 +569,7 @@ pub(crate) fn deformable_create_menu(ui:&mut egui::Ui,world:&mut World,session:&
             if preset==DeformablePreset::Attachment {button=button.on_disabled_hover_text("Select a deformable simulator first");}
             if button.clicked(){
                 match session.add_deformable_preset(world,at,preset) {
-                    Ok(())=>{*chosen=true;ui.close();}
+                    Ok(())=>{*chosen=true;}
                     Err(error)=>session.add_toast(crate::toast::Kind::Warn,error),
                 }
             }

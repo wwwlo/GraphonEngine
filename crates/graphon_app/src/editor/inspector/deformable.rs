@@ -14,7 +14,6 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, sessio
     let before = world.deformable_scene.get(&entity).cloned().unwrap_or_default();
     let mut value = before.clone();
     let mut dirty = false;
-    let vertex_count=before.asset.as_ref().and_then(|r|crate::deformable_assets::load_source_asset(r,&world.assets).ok()).map(|a|a.mesh.rest_positions.len());
     section_ui(ui, "node_deformable", "Деформируемая физика", |ui| {
         if let Some(asset) = value.asset.as_ref() {
             ui.label(format!("Источник: {}", asset.path));
@@ -103,21 +102,18 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, sessio
 
         ui.separator();
         ui.label("Точки крепления");
-        let next_vertex=vertex_count.and_then(|n|crate::deformable_assets::next_attachment_vertex(&value,n));
-        if ui.add_enabled(next_vertex.is_some(),egui::Button::new("+ Точка")).clicked() {
-            let next_vertex=next_vertex.expect("enabled only with free vertex");
-            value.attachments.push(DeformableAttachment {
-                vertex: next_vertex, target_entity: entity, local_offset: [0.; 3], stiffness: 1.0,
-            });
-            dirty = true;
+        if ui.add_enabled(value.has_simulator(),egui::Button::new("+ Точка")).clicked() {
+            match free_vertex(&value,world) {
+                Ok(vertex)=>{value.attachments.push(DeformableAttachment {vertex,target_entity:entity,local_offset:[0.;3],stiffness:1.0});dirty=true;}
+                Err(e)=>{ui.colored_label(egui::Color32::RED,e);}
+            }
         }
         let mut remove = None;
         for (i, attachment) in value.attachments.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 ui.label(format!("#{i}"));
                 dirty |= ui.add(egui::DragValue::new(&mut attachment.vertex).prefix("Vertex ")).changed();
-                dirty |= ui.add(egui::DragValue::new(&mut attachment.target_entity)
-                    .prefix("Entity ")).changed();
+                dirty |= entity_picker(ui,world,("attachment_target",entity,i),&mut attachment.target_entity,false);
                 dirty |= ui.add(egui::DragValue::new(&mut attachment.stiffness)
                     .speed(0.01).range(0.0..=1.0).prefix("K ")).changed();
                 if ui.small_button("−").clicked() { remove = Some(i); }
@@ -132,15 +128,20 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, sessio
         if let Some(i) = remove { value.attachments.remove(i); dirty = true; }
 
         ui.separator();
+        animation_authoring_ui(ui,world,entity,&mut value,&mut dirty);
+        ui.separator();
         ui.label("SDF-коллайдеры");
-        for collider in &mut value.colliders {
+        let mut remove_sdf=None;
+        for (i,collider) in value.colliders.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 dirty |= ui.checkbox(&mut collider.enabled, "").changed();
                 ui.label(collider.sdf.path.as_str());
                 dirty |= ui.add(egui::DragValue::new(&mut collider.friction)
                     .speed(0.01).range(0.0..=4.0).prefix("μ ")).changed();
+                if ui.small_button("−").clicked(){remove_sdf=Some(i);}
             });
         }
+        if let Some(i)=remove_sdf{value.colliders.remove(i);dirty=true;}
         if ui.button("Удалить все SDF").clicked() && !value.colliders.is_empty() {
             value.colliders.clear();
             dirty = true;
@@ -181,7 +182,21 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, sessio
         }
     });
     if dirty && value != before {
-        match value.validate() {
+        let valid=value.validate().and_then(|_| {
+            // Validate indices against the source only on actual changes to the bindings.
+            if value.attachments!=before.attachments || value.animation!=before.animation || value.asset!=before.asset {
+                if value.has_simulator() {
+                    let source=crate::deformable_assets::load_source_asset(value.asset.as_ref().ok_or("Missing .gdf")?,&world.assets)?;
+                    let n=source.mesh.rest_positions.len();
+                    if value.attachments.iter().map(|a|a.vertex).chain(value.animation.iter().flat_map(|b|b.pins.iter().map(|p|p.vertex)))
+                        .chain(value.animation.iter().flat_map(|b|b.hair_roots.iter().map(|r|r.vertex))).any(|v|v as usize>=n) {
+                        return Err("Attachment vertex out of range".into());
+                    }
+                }
+            }
+            Ok(())
+        });
+        match valid {
             Ok(()) => {
                 let after=(!value.is_empty()).then_some(value);
                 match &after { Some(c)=>{world.deformable_scene.insert(entity,c.clone());},None=>{world.deformable_scene.remove(&entity);} }
@@ -198,4 +213,138 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, sessio
 fn scalar(ui: &mut egui::Ui, name: &str, value: &mut f32, step: f64) -> bool {
     ui.add(egui::DragValue::new(value).speed(step).range(0.0..=1.0e9)
         .prefix(format!("{name}: "))).changed()
+}
+
+fn free_vertex(value:&SceneDeformableComponents,world:&World)->Result<u32,String>{
+    let source=crate::deformable_assets::load_source_asset(value.asset.as_ref().ok_or("Missing .gdf")?,&world.assets)?;
+    crate::deformable_assets::next_attachment_vertex(value,source.mesh.rest_positions.len()).ok_or_else(||"No free attachment vertices".into())
+}
+
+fn entity_picker(ui:&mut egui::Ui,world:&World,id:impl std::hash::Hash,target:&mut u64,skinned:bool)->bool{
+    let old=*target;
+    let label=world.instances.iter().find(|o|o.id==*target).map(|o|o.name.as_str())
+        .or_else(||world.groups.iter().find(|g|g.id==*target).map(|g|g.name.as_str())).unwrap_or("Missing entity");
+    egui::ComboBox::from_id_salt(id).selected_text(label).show_ui(ui,|ui|{
+        for o in &world.instances{
+            if !skinned || world.meshes.skin_of(o.instance.mesh).is_some(){
+                ui.selectable_value(target,o.id,format!("{} (#{} )",o.name,o.id));
+            }
+        }
+        if !skinned{for g in &world.groups{ui.selectable_value(target,g.id,format!("{} (#{} )",g.name,g.id));}}
+    });
+    old!=*target
+}
+
+fn vector(ui:&mut egui::Ui,label:&str,value:&mut [f32;3])->bool{
+    let mut dirty=false;
+    ui.horizontal(|ui|{
+        ui.label(label);
+        for (i,x) in value.iter_mut().enumerate(){dirty|=ui.add(egui::DragValue::new(x).speed(0.01).prefix(["X ","Y ","Z "][i])).changed();}
+    });
+    dirty
+}
+
+fn bone_picker(ui:&mut egui::Ui,id:impl std::hash::Hash,bone:&mut String,names:&[String])->bool{
+    let before=bone.clone();
+    egui::ComboBox::from_id_salt(id).selected_text(bone.as_str()).show_ui(ui,|ui|{
+        for name in names{ui.selectable_value(bone,name.clone(),name.as_str());}
+    });
+    *bone!=before
+}
+
+fn animation_authoring_ui(ui:&mut egui::Ui,world:&World,entity:u64,value:&mut SceneDeformableComponents,dirty:&mut bool){
+    use graphon_deform::animation::{AnimationBinding,BonePin,BoneInfluence,BoneCapsule,HairRoot};
+    ui.label("Animator bindings");
+    let actor=world.instances.iter().find(|o|o.id==entity && world.meshes.skin_of(o.instance.mesh).is_some())
+        .or_else(||world.instances.iter().find(|o|world.meshes.skin_of(o.instance.mesh).is_some()));
+    let mut enabled=value.animation.is_some();
+    if ui.add_enabled(value.has_simulator() && (enabled || actor.is_some()),egui::Checkbox::new(&mut enabled,"Bind Animator")).changed(){
+        value.animation=if enabled{actor.map(|o|AnimationBinding{target_entity:o.id,pins:vec![],capsules:vec![],hair_roots:vec![]})}else{None};
+        *dirty=true;
+    }
+    let Some(binding)=value.animation.as_ref() else{return};
+    let mut target=binding.target_entity;
+    if entity_picker(ui,world,("anim_target",entity),&mut target,true){
+        // Keep authored names/offsets when retargeting. The user can fix
+        // missing names using the new skeleton's picker.
+        let b=value.animation.as_mut().unwrap();
+        b.target_entity=target;
+        *dirty=true;
+    }
+    let names=world.instances.iter().find(|o|o.id==target).and_then(|o|world.meshes.skin_of(o.instance.mesh))
+        .map(|s|s.skeleton.names.as_slice()).unwrap_or(&[]);
+    let Some(first)=names.first() else{ui.small("No skeleton available");return;};
+    if ui.button("+ Bone Pin").clicked(){
+        match free_vertex(value,world){
+            Ok(vertex)=>{value.animation.as_mut().unwrap().pins.push(BonePin{vertex,blend:1.0,influences:vec![BoneInfluence{bone:first.clone(),offset:[0.;3],weight:1.0}]});*dirty=true;}
+            Err(e)=>{ui.colored_label(egui::Color32::RED,e);}
+        }
+    }
+    if ui.add_enabled(value.animation.as_ref().unwrap().capsules.len()<32,egui::Button::new("+ Bone Capsule")).clicked(){
+        value.animation.as_mut().unwrap().capsules.push(BoneCapsule{bone:first.clone(),start:[0.;3],end:[0.,0.2,0.],radius:0.05});*dirty=true;
+    }
+    if ui.add_enabled(value.hair.is_some() || value.rod.is_some(),egui::Button::new("+ Hair / Rod Root")).clicked(){
+        let result=(||->Result<(u32,u32),String>{
+            let source=crate::deformable_assets::load_source_asset(value.asset.as_ref().ok_or("Missing .gdf")?,&world.assets)?;
+            let graphon_deform::topology::DeformableTopology::Segments(segments)=&source.mesh.topology else{return Err("Rod topology required".into());};
+            let used:std::collections::BTreeSet<u32>=value.attachments.iter().map(|a|a.vertex)
+                .chain(value.animation.iter().flat_map(|a|a.pins.iter().map(|p|p.vertex)))
+                .chain(value.animation.iter().flat_map(|a|a.hair_roots.iter().map(|r|r.vertex))).collect();
+            // The authored chain starts at a vertex with no incoming edge.
+            let ends:std::collections::BTreeSet<u32>=segments.iter().map(|e|e[1]).collect();
+            segments.iter().enumerate().find(|(_,s)|!ends.contains(&s[0])&&!used.contains(&s[0]))
+                .map(|(i,s)|(s[0],i as u32)).ok_or_else(||"No unused rod roots".into())
+        })();
+        match result{Ok((vertex,segment))=>{value.animation.as_mut().unwrap().hair_roots.push(HairRoot{vertex,segment,bone:first.clone(),offset:[0.;3],director:[1.,0.,0.]});*dirty=true;},Err(e)=>{ui.colored_label(egui::Color32::RED,e);}}
+    }
+    let b=value.animation.as_mut().unwrap();
+    let mut remove=None;
+    for (i,p) in b.pins.iter_mut().enumerate(){
+        ui.push_id(("bone_pin",entity,i),|ui|{
+            ui.horizontal(|ui|{
+                *dirty|=ui.add(egui::DragValue::new(&mut p.vertex).prefix("Vertex ")).changed();
+                *dirty|=ui.add(egui::Slider::new(&mut p.blend,0.0..=1.0).text("Blend")).changed();
+                if ui.small_button("−").clicked(){remove=Some(i);}
+            });
+            let mut drop_influence=None;
+            for (j,influence) in p.influences.iter_mut().enumerate(){
+                ui.horizontal(|ui|{
+                    *dirty|=bone_picker(ui,("bone",j),&mut influence.bone,names);
+                    *dirty|=ui.add(egui::DragValue::new(&mut influence.weight).speed(0.01).range(0.0001..=1.0).prefix("Weight ")).changed();
+                    if ui.small_button("−").clicked(){drop_influence=Some(j);}
+                });
+                *dirty|=vector(ui,"Offset",&mut influence.offset);
+            }
+            if let Some(j)=drop_influence.filter(|_|p.influences.len()>1){p.influences.remove(j);*dirty=true;}
+            if ui.add_enabled(p.influences.len()<4,egui::Button::new("+ Influence")).clicked(){
+                p.influences.push(BoneInfluence{bone:first.clone(),offset:[0.;3],weight:1.0});*dirty=true;
+            }
+        });
+    }
+    if let Some(i)=remove{b.pins.remove(i);*dirty=true;}
+    let mut remove=None;
+    for (i,c) in b.capsules.iter_mut().enumerate(){
+        ui.push_id(("bone_capsule",entity,i),|ui|{
+            ui.horizontal(|ui|{
+                *dirty|=bone_picker(ui,"bone",&mut c.bone,names);
+                *dirty|=ui.add(egui::DragValue::new(&mut c.radius).range(0.001..=100.0).speed(0.005).prefix("Radius ")).changed();
+                if ui.small_button("−").clicked(){remove=Some(i);}
+            });
+            *dirty|=vector(ui,"Start",&mut c.start);*dirty|=vector(ui,"End",&mut c.end);
+        });
+    }
+    if let Some(i)=remove{b.capsules.remove(i);*dirty=true;}
+    let mut remove=None;
+    for (i,r) in b.hair_roots.iter_mut().enumerate(){
+        ui.push_id(("hair_root",entity,i),|ui|{
+            ui.horizontal(|ui|{
+                *dirty|=ui.add(egui::DragValue::new(&mut r.vertex).prefix("Root ")).changed();
+                *dirty|=ui.add(egui::DragValue::new(&mut r.segment).prefix("Segment ")).changed();
+                if ui.small_button("−").clicked(){remove=Some(i);}
+            });
+            *dirty|=bone_picker(ui,"bone",&mut r.bone,names);
+            *dirty|=vector(ui,"Offset",&mut r.offset);*dirty|=vector(ui,"Director",&mut r.director);
+        });
+    }
+    if let Some(i)=remove{b.hair_roots.remove(i);*dirty=true;}
 }

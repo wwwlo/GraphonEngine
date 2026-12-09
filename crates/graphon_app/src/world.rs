@@ -2460,6 +2460,30 @@ fn bg_spline_sample(sample: crate::spline::SplineSample) -> graphon_behavior::Bg
 }
 
 impl crate::behavior_graph::BgHost for World {
+    fn deformable_vertex_count(&self,id:u64)->Option<u32>{
+        let active=self.deformable_play.as_ref()?.entities.get(&id)?;
+        u32::try_from(active.asset.as_ref()?.mesh().rest_positions.len()).ok()
+    }
+    fn deformable_set_wind(&mut self,id:u64,index:u32,velocity:[f32;3],turbulence:f32)->bool{
+        let Some(wind)=self.deformable_play.as_mut().and_then(|s|s.entities.get_mut(&id))
+            .and_then(|a|a.components.wind_volumes.get_mut(index as usize)) else{return false;};
+        let next=crate::deformable_assets::WindVolume{velocity,turbulence,..wind.clone()};
+        if next.validate().is_err(){return false;}
+        *wind=next;true
+    }
+    fn deformable_set_attachment(&mut self,id:u64,vertex:u32,target:u64,offset:[f32;3])->bool{
+        if !offset.iter().all(|v|v.is_finite()) || !(self.instances.iter().any(|o|o.id==target)||self.groups.iter().any(|g|g.id==target)){return false;}
+        let Some(attachment)=self.deformable_play.as_mut().and_then(|s|s.entities.get_mut(&id))
+            .and_then(|a|a.components.attachments.iter_mut().find(|a|a.vertex==vertex)) else{return false;};
+        let changed=attachment.target_entity!=target || attachment.local_offset!=offset;
+        attachment.target_entity=target;attachment.local_offset=offset;
+        if changed{self.reset_deformable_animation(id);}
+        true
+    }
+    fn deformable_reset_animation(&mut self,id:u64)->bool{
+        if self.deformable_vertex_count(id).is_none(){return false;}
+        self.reset_deformable_animation(id);true
+    }
     fn vehicle_report(&mut self, report: graphon_behavior::vehicle_debug::VehicleTelemetry) {
         if self.playing && report.chassis != 0 {
             self.vehicle_telemetry.insert(report.chassis, report);

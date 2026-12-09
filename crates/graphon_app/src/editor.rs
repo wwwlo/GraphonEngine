@@ -46,7 +46,6 @@ mod gizmo;
 mod grass_brush;
 pub(crate) mod inspector;
 mod menus;
-pub(crate) use menus::deformable_create_menu;
 pub mod navmesh_overlay;
 pub mod probe_overlay;
 mod project_window;

@@ -10,10 +10,18 @@ Attachment requires a selected simulator. It creates a movable anchor at an
 unused physical source vertex and records the stable target ID on the simulator.
 SDF Collider creates a group with a bundled analytic 32^3 sphere GSDF; Wind
 Volume creates a group with a nonzero wind vector and 2 m half extents.
-The Inspector edits existing data. Creation and attachment assignment are
-one undo/redo batch, and Inspector component edits are undoable.
+The Inspector supports entity and bone pickers, weighted bone pins, capsule
+parameters, rod/hair root bindings and individual SDF removal. It validates
+source indices on edits, not on every UI frame. Creation and attachment
+assignment are one undo/redo batch; Inspector edits are undoable.
+
+Behavior Graph registers Has Deformable Runtime, Deformable Vertex Count,
+Set Wind Volume Input, Set Deformable Attachment Target and Reset Deformable
+Animation History. Actions are main-thread, validate runtime IDs, and route
+failures through an error exec output. They mutate Play state only; wind input
+and resets are not automatically consumed by a running GPU solver yet.
 
 Remaining: automatic persistent GPU solver ownership and publishing from Play
-(Stage 22 dependency), full runtime Behavior Graph mutation, physical gizmos,
+(Stage 22 dependency), GPU consumption of Behavior Graph inputs, physical gizmos,
 pin painting, per-instance authoring of cage mapping and topology. Preview
 assets are not proof that deformation runs in Play. No GPU validation claimed.
