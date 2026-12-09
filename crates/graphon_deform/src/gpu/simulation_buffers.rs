@@ -176,7 +176,17 @@ pub struct SimulationBuffers {
 }
 impl SimulationBuffers {
     pub fn create(pool:&mut BufferPool<'_>,mesh:&PreparedMesh,cfg:BufferConfig,fp16:bool)->Result<Self,&'static str>{
-        Self::create_internal(pool,mesh,cfg,fp16,None,None,None)
+        Self::create_internal(pool,mesh,cfg,fp16,None,None,None,None)
+    }
+
+    pub fn create_with_render_mesh(
+        pool:&mut BufferPool<'_>,
+        mesh:&PreparedMesh,
+        cfg:BufferConfig,
+        fp16:bool,
+        render:&PreparedRenderMesh,
+    )->Result<Self,&'static str>{
+        Self::create_internal(pool,mesh,cfg,fp16,None,None,None,Some(render))
     }
 
     pub fn create_with_damage(
@@ -189,7 +199,22 @@ impl SimulationBuffers {
         initial_velocities:Option<&[[f32;4]]>,
     )->Result<Self,&'static str>{
         Self::create_internal(
-            pool,mesh,cfg,fp16,Some(damage),Some(capacity),initial_velocities
+            pool,mesh,cfg,fp16,Some(damage),Some(capacity),initial_velocities,None
+        )
+    }
+
+    pub fn create_with_damage_and_render_mesh(
+        pool:&mut BufferPool<'_>,
+        mesh:&PreparedMesh,
+        cfg:BufferConfig,
+        fp16:bool,
+        damage:&PreparedDamage,
+        capacity:DynamicTopologyCapacity,
+        initial_velocities:Option<&[[f32;4]]>,
+        render:&PreparedRenderMesh,
+    )->Result<Self,&'static str>{
+        Self::create_internal(
+            pool,mesh,cfg,fp16,Some(damage),Some(capacity),initial_velocities,Some(render)
         )
     }
 
@@ -201,6 +226,7 @@ impl SimulationBuffers {
         damage:Option<&PreparedDamage>,
         capacity:Option<DynamicTopologyCapacity>,
         initial_velocities:Option<&[[f32;4]]>,
+        render:Option<&PreparedRenderMesh>,
     )->Result<Self,&'static str>{
         let limits=pool.limits();
         let max_dispatch=u64::from(limits.max_compute_workgroups_per_dimension);
@@ -225,6 +251,12 @@ impl SimulationBuffers {
             {return Err("invalid rod ribbon topology");}
         }
         if damage.is_some()!=capacity.is_some(){return Err("damage capacity mismatch");}
+        if let Some(render)=render {
+            render.validate_for(mesh)?;
+            if [u64::from(render.vertex_count()),u64::from(render.face_count())]
+                .iter().any(|count|count.div_ceil(64)>max_dispatch)
+            {return Err("render reconstruction dispatch limit");}
+        }
         if let Some(damage)=damage {
             if damage.edge_meta.len()!=mesh.edges.len()
                 || damage.edge_data.len()!=mesh.edges.len()
@@ -235,11 +267,14 @@ impl SimulationBuffers {
             if velocities.len()!=mesh.positions.len(){return Err("initial velocity count mismatch");}
             if velocities.iter().flatten().any(|v|!v.is_finite()){return Err("non-finite initial velocities");}
         }
-        let specs=match (damage,capacity) {
+        let mut specs=match (damage,capacity) {
             (Some(damage),Some(capacity))=>plan_dynamic(mesh,cfg,capacity,damage)?,
             (None,None)=>plan(mesh,cfg)?,
             _=>return Err("damage capacity mismatch"),
         };
+        if let Some(render)=render {
+            append_render_plan(&mut specs,render)?;
+        }
         let mut buffers=BTreeMap::new();
         for spec in specs {
             match pool.acquire(spec.name,spec.bytes,spec.usage){
@@ -267,6 +302,9 @@ impl SimulationBuffers {
             rod_counts,rod_ribbon_nodes,rod_angular_damping:mesh.rod_angular_damping,
             damage_component:damage.map(|prepared|prepared.component),
             damage_event_words:damage.map(|prepared|prepared.event_words() as u32).unwrap_or(0),
+            render_counts:render
+                .map(|prepared|(prepared.vertex_count(),prepared.face_count(),prepared.index_count()))
+                .unwrap_or((0,0,0)),
             fp16
         };
         // Reset reused storage before any dispatch, without a new GPU buffer.
