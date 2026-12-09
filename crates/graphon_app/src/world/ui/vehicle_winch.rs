@@ -14,7 +14,7 @@ const DAMPER_PER_KG: f32 = 6.0;
 const MAX_PULL_PER_KG: f32 = 12.0;
 const BREAK_EXTENSION: f32 = 2.5;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Reel {
     #[default]
     Hold,
@@ -22,7 +22,7 @@ enum Reel {
     Out,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct WinchState {
     chassis: Option<u64>,
     mount: Option<u64>,
@@ -32,14 +32,6 @@ pub(super) struct WinchState {
     tension: f32,
     limit: f32,
     message: &'static str,
-}
-
-impl std::fmt::Debug for WinchState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WinchState").field("chassis", &self.chassis)
-            .field("mount", &self.mount).field("anchor", &self.anchor)
-            .field("length", &self.length).finish()
-    }
 }
 
 fn tagged(object: &super::super::WorldObject, tag: &str) -> bool {
@@ -143,6 +135,9 @@ impl WinchState {
             }
             return;
         }
+        if !matches!(action, "winch_mount" | "winch_anchor" | "winch_attach") {
+            return;
+        }
         let mut points: Vec<_> = mounts(world, chassis).collect();
         points.sort_unstable();
         if action == "winch_mount" {
@@ -167,8 +162,12 @@ impl WinchState {
         let ids: Vec<_> = candidates.iter().map(|candidate| candidate.0).collect();
         if action == "winch_anchor" {
             self.anchor = next_id(&ids, self.anchor);
-        } else if !self.anchor.is_some_and(|id| ids.contains(&id)) {
+        } else if self.anchor.is_none() {
             self.anchor = ids.first().copied();
+        } else if !self.anchor.is_some_and(|id| ids.contains(&id)) {
+            self.anchor = None;
+            self.message = "Якорь вне зоны. Выберите новый";
+            return;
         }
         self.message = if self.anchor.is_some() { "Якорь выбран" } else { "Нет якорей в радиусе 20 м" };
         if action == "winch_attach" {
@@ -313,6 +312,66 @@ mod tests {
         assert_eq!(reel_length(10.0, Reel::Hold, 0.5), 10.0);
         assert_eq!(reel_length(MIN_LENGTH, Reel::In, 1.0), MIN_LENGTH);
         assert_eq!(reel_length(MAX_LENGTH, Reel::Out, 1.0), MAX_LENGTH);
+    }
+
+    #[test]
+    fn winch_applies_equal_opposite_forces_in_physics_world() {
+        use crate::asset_ids::AssetRegistry;
+        use crate::scene::SceneData;
+
+        let scene = SceneData::from_ges_str(r#"
+scene:
+  version: 1
+  name: Winch physics test
+nodes:
+- id: 1
+  name: Chassis
+  kind: mesh
+  tags: [vehicle, vehicle.occupied]
+  transform: {pos: [0, 5, 0], scale: [1, 1, 1]}
+  mesh:
+    source: {path: "procedural:cube"}
+  physics: {body: dynamic, collider: box, mass: 10}
+  children:
+  - id: 2
+    name: Mount
+    kind: mesh
+    tags: [vehicle.winch.mount]
+    transform: {pos: [0.5, 0, 0], scale: [0.1, 0.1, 0.1]}
+    mesh:
+      source: {path: "procedural:cube"}
+- id: 3
+  name: Dynamic anchor
+  kind: mesh
+  tags: [vehicle.winch.anchor]
+  transform: {pos: [5, 5, 0], scale: [1, 1, 1]}
+  mesh:
+    source: {path: "procedural:cube"}
+  physics: {body: dynamic, collider: box, mass: 10}
+"#, &AssetRegistry::empty()).unwrap();
+        let mut world = World::from_scene(&scene);
+        world.start_play();
+        let mut state = WinchState::default();
+        state.command(&world, 1, "winch_attach");
+        assert_eq!(state.mount, Some(2));
+        assert_eq!(state.anchor, Some(3));
+        assert!(state.attached());
+        state.command(&world, 1, "winch_in");
+        let dt = 1.0 / 60.0;
+        state.step(&mut world, dt);
+        assert!(state.tension > 0.0);
+        let physics = world.play_physics.as_mut().unwrap();
+        physics.step(dt);
+        let (chassis_v, _) = physics.body_velocities(1).unwrap();
+        let (anchor_v, _) = physics.body_velocities(3).unwrap();
+        assert!(chassis_v.x > 0.0);
+        assert!(anchor_v.x < 0.0);
+        let momentum = chassis_v.x * physics.body_mass(1).unwrap()
+            + anchor_v.x * physics.body_mass(3).unwrap();
+        assert!(momentum.abs() < 0.01, "horizontal momentum: {momentum}");
+        state.command(&world, 1, "winch_release");
+        assert!(!state.attached());
+        assert_eq!(state.tension, 0.0);
     }
 
     #[test]

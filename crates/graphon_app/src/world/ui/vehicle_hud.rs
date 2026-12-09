@@ -677,6 +677,9 @@ mod tests {
         assert!(!world.vehicle_drivetrain_commands.contains_key(&second_id));
         assert_property(&world, owner, "hud.visible", UiValue::Bool(true));
         assert_property(&world, owner, "speed.text.value", UiValue::Str("36".into()));
+        assert_property(&world, owner, "winch_status.text.value",
+            UiValue::Str("Лебёдка: свободна".into()));
+        assert_property(&world, owner, "winch_load.progress_bar.value", UiValue::F32(0.0));
         assert_property(&world, owner, "gear.text.value", UiValue::Str("2".into()));
         assert_property(
             &world,
