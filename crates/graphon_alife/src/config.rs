@@ -43,9 +43,24 @@ impl Default for SimulationConfig {
 impl SimulationConfig {
     pub fn try_new(settings: SimulationSettings) -> Result<Self, AlifeError> {
         check_range("tick_micros", settings.tick_micros, 1_000, 60_000_000)?;
-        check_range("max_catch_up_ticks", u64::from(settings.max_catch_up_ticks), 1, 1024)?;
-        check_range("max_work_per_tick", u64::from(settings.max_work_per_tick), 1, 1_000_000)?;
-        check_range("max_active_agents", u64::from(settings.max_active_agents), 1, 1_000_000)?;
+        check_range(
+            "max_catch_up_ticks",
+            u64::from(settings.max_catch_up_ticks),
+            1,
+            1024,
+        )?;
+        check_range(
+            "max_work_per_tick",
+            u64::from(settings.max_work_per_tick),
+            1,
+            1_000_000,
+        )?;
+        check_range(
+            "max_active_agents",
+            u64::from(settings.max_active_agents),
+            1,
+            1_000_000,
+        )?;
         check_range(
             "max_materializations_per_frame",
             u64::from(settings.max_materializations_per_frame),
@@ -94,7 +109,12 @@ fn check_range(field: &'static str, actual: u64, min: u64, max: u64) -> Result<(
     if (min..=max).contains(&actual) {
         Ok(())
     } else {
-        Err(AlifeError::InvalidConfig { field, min, max, actual })
+        Err(AlifeError::InvalidConfig {
+            field,
+            min,
+            max,
+            actual,
+        })
     }
 }
 
@@ -108,7 +128,10 @@ mod tests {
         assert!(!config.is_enabled());
         assert!(config.is_default());
         assert_eq!(config.tick_micros(), 100_000);
-        assert_eq!(SimulationConfig::try_new(config.settings()).unwrap(), config);
+        assert_eq!(
+            SimulationConfig::try_new(config.settings()).unwrap(),
+            config
+        );
     }
 
     #[test]
@@ -118,7 +141,10 @@ mod tests {
         assert_eq!(config.seed(), 42);
         assert_eq!(config.tick_micros(), 100_000);
         let yaml = serde_yaml_ng::to_string(&config).unwrap();
-        assert_eq!(serde_yaml_ng::from_str::<SimulationConfig>(&yaml).unwrap(), config);
+        assert_eq!(
+            serde_yaml_ng::from_str::<SimulationConfig>(&yaml).unwrap(),
+            config
+        );
     }
 
     #[test]
@@ -126,13 +152,17 @@ mod tests {
         let error = SimulationConfig::try_new(SimulationSettings {
             tick_micros: 0,
             ..Default::default()
-        }).unwrap_err();
-        assert_eq!(error, AlifeError::InvalidConfig {
-            field: "tick_micros",
-            min: 1_000,
-            max: 60_000_000,
-            actual: 0,
-        });
+        })
+        .unwrap_err();
+        assert_eq!(
+            error,
+            AlifeError::InvalidConfig {
+                field: "tick_micros",
+                min: 1_000,
+                max: 60_000_000,
+                actual: 0,
+            }
+        );
         assert!(error.to_string().contains("alife.tick_micros"));
     }
 

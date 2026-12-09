@@ -72,7 +72,10 @@ impl SimulationTick {
     }
 
     pub fn checked_next(self) -> Result<Self, AlifeError> {
-        self.0.checked_add(1).map(Self).ok_or(AlifeError::TimeOverflow)
+        self.0
+            .checked_add(1)
+            .map(Self)
+            .ok_or(AlifeError::TimeOverflow)
     }
 }
 

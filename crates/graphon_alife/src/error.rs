@@ -2,7 +2,9 @@ use std::fmt;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AlifeError {
-    ZeroId { kind: &'static str },
+    ZeroId {
+        kind: &'static str,
+    },
     InvalidConfig {
         field: &'static str,
         min: u64,

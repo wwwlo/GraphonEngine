@@ -794,18 +794,23 @@ mod tests {
         assert!(!old.to_gproj_string().unwrap().contains("alife:"));
         let enabled = ProjectSettings::from_gproj_str(
             "name: New\nalife:\n  enabled: true\n  seed: 123\n",
-        ).unwrap();
+        )
+        .unwrap();
         assert!(enabled.alife.is_enabled());
         assert_eq!(enabled.alife.seed(), 123);
         let serialized = enabled.to_gproj_string().unwrap();
-        assert_eq!(ProjectSettings::from_gproj_str(&serialized).unwrap(), enabled);
+        assert_eq!(
+            ProjectSettings::from_gproj_str(&serialized).unwrap(),
+            enabled
+        );
     }
 
     #[test]
     fn gproj_alife_invalid_values_report_error() {
         let err = ProjectSettings::from_gproj_str(
             "alife:\n  enabled: true\n  tick_micros: 0\n",
-        ).unwrap_err();
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("alife.tick_micros"));
         assert!(ProjectSettings::from_gproj_str("alife:\n  tick_micros: .nan").is_err());
     }

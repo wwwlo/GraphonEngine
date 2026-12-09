@@ -155,7 +155,10 @@ mod tests {
             assert_eq!(clock.accrue_seconds(seconds), Err(AlifeError::InvalidDelta));
             assert_eq!(clock, before);
         }
-        assert_eq!(clock.accrue_seconds(f64::MAX), Err(AlifeError::TimeOverflow));
+        assert_eq!(
+            clock.accrue_seconds(f64::MAX),
+            Err(AlifeError::TimeOverflow)
+        );
         assert_eq!(clock.accrue(Duration::MAX), Err(AlifeError::TimeOverflow));
         assert_eq!(clock, before);
     }
