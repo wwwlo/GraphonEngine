@@ -495,3 +495,78 @@ automated bounds extraction are not included. Mesh geometry is currently
 copied/repacked per snapshot; static geometry caching is future optimization.
 Tests cover interpolation, lifetime, teleport invalidation, selection and
 invalid time/bounds; runtime GPU and scene validation remain required.
+
+
+## Stage 20 — Bidirectional rigid/deformable coupling
+
+The GPU solver provides both modes through
+`graphon_deform::coupling::rigid_gpu::{RigidGpu, CouplingMode}`:
+
+- **Hybrid**: CPU `graphon_physics::PhysicsWorld` (graphon_jolt) remains
+  authoritative. `HybridCoupling::new` takes stable body IDs, a generation
+  map, bounds, and a preallocated staging ring. `capture_jolt_bodies` imports
+  the CPU sphere/box collider shape, orientation, linear/angular velocity,
+  mass and inertia. Body removal/recreation requires a changed generation;
+  stale packets never modify a replacement.
+- **GPU-only**: `CouplingMode::GpuOnly` leaves rigid bodies and force/torque
+  accumulators GPU-resident. `rigid_integrate` advances velocities,
+  orientation and position at `AfterSubstep`. Neither the solver nor
+  `RigidGpu` requests a staging readback. An explicit debugging/test copy
+  of the body storage buffer is still possible.
+- Both modes use the upstream tinyNeDO `rigid_couple.wgsl` contacts and
+  reaction force with bounded fixed-point atomics. Reaction forces are
+  **recomputed after each contact iteration**; only the final estimate is
+  consumed for a substep rather than summing all nonlinear solver iterations.
+
+### Fixed-tick execution contract
+
+1. Initialize `GpuSolverScheduler`, `RigidGpu` (or
+   `HybridCoupling`), and a `FrameClock` for one config.
+   Set `RigidParams.dt = config.fixed_dt / config.substeps as f32`.
+2. Call `GpuSolverScheduler::advance_frame_hybrid` with the mutable Jolt
+   world, entity generation map, and `cpu_step` closure. The closure must
+   execute the authoritative physics step **once per fixed tick**. Do not
+   also step the same CPU world elsewhere for that tick.
+3. At each tick boundary, the scheduler polls wgpu **without waiting**,
+   applies completed reaction packets to Jolt, executes `cpu_step`, then
+   uploads the latest authoritative rigid-body state.
+4. For every deformable substep the scheduler dispatches tinyNeDO and
+   submits the GPU work. It then copies its 8 × i32 / body impulse
+   accumulator to one preallocated staging slot **before the next clear**.
+   No blocking readback occurs in the physics loop. When the ring is full,
+   the next fixed tick is not submitted and must be retried after polling;
+   packets are not silently dropped.
+5. The consumer uses (tick, substep, entity ID, generation), rejects
+   duplicates, future packets, stale packets and missing bodies, scales
+   late reactions through `ReactionLimits::delay_damping`, applies capped
+   linear impulse and angular impulse including center-of-mass offset.
+6. The coupled path clears the separate Stage 16 scene collision buffer so
+   the same rigid object is not counted twice. The caller must not re-add
+   identical bodies through legacy collision options in the same step.
+
+### Deliberate scope limits
+
+The port matches the original tinyNeDO GPU rigid model (spheres and oriented
+boxes, scalar GPU inverse inertia, single rigid integration and floor contact).
+This **is not a complete graphon_jolt GPU port**: Jolt joints, arbitrary mesh
+and compound rigid colliders, and full rigid-rigid ABD contact are not exposed
+as supported by `capture_jolt_bodies`. Unsupported CPU collider types are
+rejected rather than silently approximated. Rebuild the coupling when body
+count/order changes. Only already-identified, non-sensor bodies may exchange
+forces. GPU-only body state is not mirrored to Jolt.
+
+### Acceptance checks
+
+- `cargo test --locked -p graphon_deform --test coupling` validates
+  Jolt snapshot conversion, force/torque response, generation and timestep
+  guards, and Naga validation of all four WGSL compute entrypoints.
+- `cargo test --locked -p graphon_deform --test coupling_gpu -- --ignored`
+  requires a GPU. It verifies a heavy CPU Jolt box pushes cloth down and
+  receives upward response, plus GPU-only gravity integration without an
+  implicit CPU readback dependency.
+- `.github/workflows/tinynedo-stage20.yml` builds the bridge and compiles
+  both acceptance suites on CI. GPU tests are intentionally opt-in because
+  GitHub-hosted CI runners need not expose a compatible physical adapter.
+
+The supplied tests are the acceptance procedure, not a claim that they passed
+on a machine without an available Rust runner or GPU.
