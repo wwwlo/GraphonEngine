@@ -141,6 +141,9 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
             vec![
                 spec(0, "cap_set", Uniform, 1552),
                 spec(1, "pin_targets", ReadOnly, 16),
+                spec(2, "collision_params", Uniform, 16),
+                spec(3, "scene_colliders", ReadOnly, 144),
+                spec(4, "collision_tris", ReadOnly, 48),
             ],
         ],
         Stage::HashClear => vec![
@@ -216,7 +219,12 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
                 spec(4, "grad_u32", ReadWrite, 4),
             ],
             vec![],
-            vec![spec(0, "cap_set", Uniform, 1552)],
+            vec![
+                spec(0, "cap_set", Uniform, 1552),
+                spec(2, "collision_params", Uniform, 16),
+                spec(3, "scene_colliders", ReadOnly, 144),
+                spec(4, "collision_tris", ReadOnly, 48),
+            ],
         ],
         Stage::ElasticGrad => vec![
             vec![
