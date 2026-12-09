@@ -136,7 +136,7 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, entity
         for collider in &mut value.colliders {
             ui.horizontal(|ui| {
                 dirty |= ui.checkbox(&mut collider.enabled, "").changed();
-                ui.label(&collider.sdf.path);
+                ui.label(collider.sdf.path.as_str());
                 dirty |= ui.add(egui::DragValue::new(&mut collider.friction)
                     .speed(0.01).range(0.0..=4.0).prefix("μ ")).changed();
             });
