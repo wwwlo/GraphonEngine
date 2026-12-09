@@ -23,6 +23,8 @@ pub struct PopulationRule {
     #[serde(default)] pub prey:Option<AssetUid>,
     #[serde(default)] pub predator_pressure:f32,
     #[serde(default)] pub active_window:Option<(u64,u64)>,
+    /// (inclusive day, exclusive day, repeating season length in days).
+    #[serde(default)] pub season_days:Option<(u64,u64,u64)>,
 }
 impl PopulationRule {
     pub fn valid(&self)->bool {
@@ -31,7 +33,9 @@ impl PopulationRule {
             && !self.markers.is_empty() && self.markers.iter().flatten().all(|v|v.is_finite())
             && self.predator_pressure.is_finite() && (0.0..=1.0).contains(&self.predator_pressure)
             && self.resource.is_none_or(|(_,cost)|cost>0)
+            && self.prey.is_none_or(|prey|prey!=self.archetype)
             && self.active_window.is_none_or(|(from,to)|from<to)
+            && self.season_days.is_none_or(|(from,to,cycle)|cycle>0&&from<to&&to<=cycle)
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -59,8 +63,8 @@ pub struct PopulationSystem {
 impl PopulationSystem {
     pub fn define(&mut self,spawner:PopulationSpawner)->Result<(),PopulationError>{
         if !spawner.rule.valid(){return Err(PopulationError::Invalid)}
-        if self.spawners.insert(spawner.rule.id,spawner).is_some(){return Err(PopulationError::Duplicate)}
-        Ok(())
+        if self.spawners.contains_key(&spawner.rule.id){return Err(PopulationError::Duplicate)}
+        self.spawners.insert(spawner.rule.id,spawner);Ok(())
     }
     pub fn protect(&mut self,agent:AgentId,protected:bool) {
         if protected{self.protected.insert(agent);}else{self.protected.remove(&agent);}
@@ -97,6 +101,13 @@ impl PopulationSystem {
             let rule=&spawner.rule;
             let tick_window=if day_ticks==0 {0}else{now.get()%day_ticks};
             if rule.active_window.is_some_and(|(from,to)|tick_window<from||tick_window>=to){
+                spawner.next_spawn=SimulationTick::new(now.get().saturating_add(rule.min_cooldown_ticks));
+                continue;
+            }
+            if rule.season_days.is_some_and(|(from,to,cycle)|{
+                let day=now.get()/day_ticks.max(1)%cycle;
+                day<from || day>=to
+            }){
                 spawner.next_spawn=SimulationTick::new(now.get().saturating_add(rule.min_cooldown_ticks));
                 continue;
             }

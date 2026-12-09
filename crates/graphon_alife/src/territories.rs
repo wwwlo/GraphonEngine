@@ -48,11 +48,15 @@ pub struct TerritoryTransition {
     pub at:SimulationTick,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct TerritoriesCheckpoint {pub regions:Vec<TerritoryRecord>}
+pub struct TerritoriesCheckpoint {
+    pub regions:Vec<TerritoryRecord>,
+    #[serde(default)] pub cursor:Option<RegionId>,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerritoryError {Duplicate,Missing,Invalid}
 #[derive(Default)]
-pub struct TerritorySystem {regions:BTreeMap<RegionId,TerritoryRecord>, directives:Vec<StrategyDirective>}
+pub struct TerritorySystem {regions:BTreeMap<RegionId,TerritoryRecord>,
+    directives:Vec<StrategyDirective>,cursor:Option<RegionId>}
 impl TerritorySystem {
     pub fn define(&mut self,record:TerritoryRecord)->Result<(),TerritoryError>{
         if self.regions.contains_key(&record.definition.region){return Err(TerritoryError::Duplicate)}
@@ -76,7 +80,12 @@ impl TerritorySystem {
         let ownership:BTreeMap<_,_>=self.regions.iter().map(|(r,t)|(*r,t.owner)).collect();
         let counts: BTreeMap<FactionId,usize>=self.regions.values().filter_map(|t|t.owner)
             .fold(BTreeMap::new(),|mut map,id|{*map.entry(id).or_default()+=1;map});
-        let candidates:Vec<_>=self.regions.keys().copied().take(max_regions).collect();
+        let ids:Vec<_>=self.regions.keys().copied().collect();
+        let start=self.cursor.map_or(0,|cursor|ids.partition_point(|id|*id<=cursor));
+        let candidates:Vec<_>=if ids.is_empty(){Vec::new()}else{
+            (0..max_regions.min(ids.len())).map(|i|ids[(start+i)%ids.len()]).collect()
+        };
+        if let Some(last)=candidates.last(){self.cursor=Some(*last);}
         let mut changes=Vec::new();
         for region in candidates {
             let Some(state)=self.regions.get_mut(&region)else{continue};
@@ -113,7 +122,7 @@ impl TerritorySystem {
                 if owner==Some(**f){return false}
                 let policy=factions.policy(**f);
                 policy.is_some_and(|p|p.expansion&&p.military&&(
-                    counts.get(f).copied().unwrap_or(0)<p.max_territories as usize)
+                    counts.get(*f).copied().unwrap_or(0)<p.max_territories as usize)
                     && (owner.is_none() || factions.can_attack(Some(**f),owner))
                     && definition.neighbors.iter().any(|neighbor|
                         ownership.get(neighbor).copied().flatten()==Some(**f)))
@@ -147,13 +156,17 @@ impl TerritorySystem {
         }
         changes
     }
-    pub fn checkpoint(&self)->TerritoriesCheckpoint{TerritoriesCheckpoint{regions:self.regions.values().cloned().collect()}}
+    pub fn checkpoint(&self)->TerritoriesCheckpoint{
+        TerritoriesCheckpoint{regions:self.regions.values().cloned().collect(),cursor:self.cursor}
+    }
     pub fn restore(saved:TerritoriesCheckpoint,now:SimulationTick)->Result<Self,TerritoryError>{
         let mut sys=Self::default();
         for state in saved.regions {
             if state.last_tick>now || !state.definition.valid(){return Err(TerritoryError::Invalid)}
             sys.define(state)?;
         }
+        if saved.cursor.is_some_and(|id|!sys.regions.contains_key(&id)){return Err(TerritoryError::Invalid)}
+        sys.cursor=saved.cursor;
         if sys.regions.values().any(|s|s.definition.neighbors.iter().any(|id|!sys.regions.contains_key(id))){
             return Err(TerritoryError::Missing)
         }

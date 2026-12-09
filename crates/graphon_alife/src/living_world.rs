@@ -317,6 +317,34 @@ impl LivingWorld {
         for (agent,region) in migrants {
             if !self.travel.contains_key(&agent){let _=self.set_destination(agent,region,0,1,0);}
         }
+        // Strategic directives are independent of loaded scenes. Issue bounded
+        // squad orders from authored portal positions; never invent a rally point.
+        let directives:Vec<_>=self.strategic.territories.directives().iter()
+            .take(work_budget/8+1).cloned().collect();
+        let now=self.runtime.clock().tick();
+        for directive in directives {
+            if !matches!(directive.action,StrategicAction::Defend|StrategicAction::Capture
+                |StrategicAction::Reinforce|StrategicAction::Supply){continue}
+            let candidate=self.strategic.squads.records().find(|s|
+                s.faction==Some(directive.faction)
+                && s.order.as_ref().is_none_or(|order|
+                    order.destination!=directive.region && order.priority < directive.priority.min(i32::MAX as u32) as i32
+                    && now.get().saturating_sub(order.issued.get())>=10))
+                .map(|s|s.id);
+            let Some(squad)=candidate else{continue};
+            let rally=self.navigation.portals().find(|portal|portal.to==directive.region)
+                .map(|portal|portal.entry)
+                .or_else(||{
+                    let leader=self.strategic.squads.squad(squad)?.leader;
+                    self.runtime.registry().get(leader).filter(|r|r.region==directive.region)
+                        .map(|r|r.position)
+                });
+            let Some(rally)=rally else{continue};
+            let _=self.issue_squad_order(squad,SquadOrder{
+                destination:directive.region,rally,goal:None,issued:now,
+                priority:directive.priority.min(i32::MAX as u32) as i32,
+            });
+        }
         Ok(())
     }
     pub fn lod_diagnostics(&self)->&[(LodDecision,Result<(),BridgeError>)]{&self.lod_diagnostics}

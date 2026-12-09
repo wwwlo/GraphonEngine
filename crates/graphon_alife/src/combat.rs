@@ -20,7 +20,9 @@ impl CombatProfile {
     pub fn valid(&self)->bool {
         [self.power,self.accuracy,self.cover,self.morale,self.retreat_below,self.range]
             .iter().all(|v|v.is_finite())
-            && self.power>=0.0 && self.range>=0.0 && self.accuracy>=0.0 && self.accuracy<=1.0
+            && (0.0..=1_000_000.0).contains(&self.power) && self.range>=0.0
+            && self.accuracy>=0.0 && self.accuracy<=1.0
+            && (self.ammo.is_none() || self.ammo_per_volley>0)
             && (0.0..=1.0).contains(&self.cover) && (0.0..=1.0).contains(&self.morale)
             && (0.0..=1.0).contains(&self.retreat_below)
     }
@@ -187,7 +189,7 @@ impl CombatSystem {
     pub fn restore(saved:CombatCheckpoint,now:SimulationTick,registry:&AgentRegistry)->Result<Self,CombatError>{
         let mut system=Self::default();
         for e in saved.engagements {
-            if e.id==0||e.id>=saved.next_id||e.interval_ticks==0 || e.next_due<=now
+            if e.id==0||e.id>=saved.next_id||e.interval_ticks==0 || e.next_due==SimulationTick::ZERO
                 || !e.a_profile.valid()||!e.b_profile.valid()||e.a==e.b
                 || !registry.get(e.a).is_some_and(|r|r.life==LifeState::Unmaterialized)
                 || !registry.get(e.b).is_some_and(|r|r.life==LifeState::Unmaterialized)

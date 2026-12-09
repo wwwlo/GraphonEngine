@@ -45,6 +45,9 @@ impl SquadSystem {
             || !squad.morale.is_finite() || !(0.0..=1.0).contains(&squad.morale)
             || !Self::valid_order(squad.order.as_ref()) {return Err(SquadError::Invalid)}
         let records = self.members_preflight(&squad.roles,registry,squad.faction)?;
+        for role in squad.roles.values_mut(){
+            if *role==SquadRole::Leader{*role=SquadRole::Fighter;}
+        }
         squad.roles.insert(squad.leader,SquadRole::Leader);
         squad.revision=0;
         for (agent,revision,faction) in records {

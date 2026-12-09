@@ -412,7 +412,7 @@ impl StrategicRuntime {
         // idle agents. A task is retained until resolved or the agent dies.
         let active_tasks:BTreeSet<_>=self.economy.tasks().map(|t|t.id).collect();
         let stale:Vec<_>=self.assigned_tasks.iter().filter(|(task,id)|
-            !active_tasks.contains(task)||!registry.get(**id).is_some_and(|r|r.life.is_alive()))
+            !active_tasks.contains(*task)||!registry.get(**id).is_some_and(|r|r.life.is_alive()))
             .map(|(task,id)|(*task,*id)).collect();
         for (task,agent) in stale {
             self.assigned_tasks.remove(&task);
