@@ -267,6 +267,7 @@ fn remap_instance(
     for sm in o.instance.surface_mats.values_mut() {
         remap_material(&mut sm.material, tex_remap, data_remap);
     }
+    if let Some(scatter)=&mut o.scatter{for ty in &mut scatter.types{for variant in &mut ty.variants{variant.mesh=mesh_remap[variant.mesh.0 as usize];if let Some(mat)=&mut variant.material{remap_material(mat,tex_remap,data_remap);}}}}
 }
 
 fn remap_material(
@@ -278,4 +279,5 @@ fn remap_material(
     m.texture_emissive = tex_remap[m.texture_emissive as usize];
     m.texture_normal = data_remap[m.texture_normal as usize];
     m.texture_mr = data_remap[m.texture_mr as usize];
+    m.texture_height = data_remap[m.texture_height as usize];
 }

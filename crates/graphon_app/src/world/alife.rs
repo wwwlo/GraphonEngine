@@ -73,6 +73,17 @@ pub struct AlifeWorldDefinition {
     #[serde(default)] pub loot_prefab:Option<AssetUid>,
     #[serde(default)] pub lod:LodConfig,
 }
+#[derive(Clone,Debug,Default,Serialize,Deserialize)]
+pub struct AssetKeep{
+    meshes:BTreeSet<String>,color:BTreeSet<String>,data:BTreeSet<String>,
+}
+impl AssetKeep{
+    fn capture(world:&World)->Self{Self{
+        meshes:(0..world.meshes.len()).filter_map(|i|world.meshes.try_asset(graphon_render::mesh::MeshId(i as u32)).map(|a|a.name.clone())).collect(),
+        color:(0..world.textures.len()).map(|i|world.textures.name_of(i as u32).to_owned()).collect(),
+        data:(0..world.textures_data.len()).map(|i|world.textures_data.name_of(i as u32).to_owned()).collect(),
+    }}
+}
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct LootVisual {pub region:RegionId,pub root:u64,pub entities:Vec<u64>}
 #[derive(Clone,Debug,Serialize,Deserialize)]
@@ -92,6 +103,7 @@ pub struct AlifeSave {
     #[serde(default)] pub region_probes:BTreeMap<RegionId,Vec<String>>,
     #[serde(default)] pub loot_prefab:Option<AssetUid>,
     #[serde(default)] pub loot_visuals:BTreeMap<AgentId,LootVisual>,
+    #[serde(default)] pub asset_keep:Option<AssetKeep>,
 }
 pub struct AlifeSession {
     pub living:LivingWorld,
@@ -116,10 +128,12 @@ pub struct AlifeSession {
     region_probes:BTreeMap<RegionId,Vec<String>>,
     loot_prefab:Option<AssetUid>,
     loot_visuals:BTreeMap<AgentId,LootVisual>,
+    asset_keep:Option<AssetKeep>,
+    gc_pending:bool,
 }
 impl AlifeSession {
     fn new(living:LivingWorld,primary:RegionId)->Self{
-        Self{living,primary,player_region:primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),reports:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),animation_cache:BTreeMap::new(),initial:false,templates:BTreeMap::new(),lod_overrides:BTreeMap::new(),retry_lod:BTreeMap::new(),region_ui:BTreeMap::new(),region_probes:BTreeMap::new(),loot_prefab:None,loot_visuals:BTreeMap::new()}
+        Self{living,primary,player_region:primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),reports:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),animation_cache:BTreeMap::new(),initial:false,templates:BTreeMap::new(),lod_overrides:BTreeMap::new(),retry_lod:BTreeMap::new(),region_ui:BTreeMap::new(),region_probes:BTreeMap::new(),loot_prefab:None,loot_visuals:BTreeMap::new(),asset_keep:None,gc_pending:false}
     }
     fn mark_loaded(&mut self,region:RegionId,ids:Vec<u64>,nav:Option<Arc<crate::nav::NavMeshData>>)->Result<(),String>{
         let t=self.living.residency.begin(region,ResidencyState::Loading).map_err(|e|format!("{e:?}"))?;
@@ -129,7 +143,7 @@ impl AlifeSession {
         Ok(())
     }
     fn save(&self)->AlifeSave{
-        AlifeSave{logical:self.living.checkpoint(),primary:self.primary,player_region:Some(self.player_region),loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),animation_cache:self.animation_cache.clone(),presentation:self.presentation.clone(),streaming:self.streaming.clone(),lod:self.lod_config,lod_overrides:self.lod_overrides.clone(),region_ui:self.region_ui.clone(),region_probes:self.region_probes.clone(),loot_prefab:self.loot_prefab,loot_visuals:self.loot_visuals.clone()}
+        AlifeSave{logical:self.living.checkpoint(),primary:self.primary,player_region:Some(self.player_region),loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),animation_cache:self.animation_cache.clone(),presentation:self.presentation.clone(),streaming:self.streaming.clone(),lod:self.lod_config,lod_overrides:self.lod_overrides.clone(),region_ui:self.region_ui.clone(),region_probes:self.region_probes.clone(),loot_prefab:self.loot_prefab,loot_visuals:self.loot_visuals.clone(),asset_keep:self.asset_keep.clone()}
     }
     fn request_load(&mut self,world:&World,region:RegionId)->Result<(),String>{
         let uid=self.living.residency.scene(region).ok_or("unknown A-Life region")?;
@@ -212,7 +226,8 @@ impl AlifeSession {
         self.region_ui.remove(&region);backend.world.alife_region_ui.remove(&region);
         backend.world.rebuild_ui();
         self.loot_visuals.retain(|_,v|v.region!=region);
-        self.static_entities.remove(&region);self.living.bridge.forget_region_corpses(region);Ok(())
+        self.static_entities.remove(&region);self.living.bridge.forget_region_corpses(region);
+        self.gc_pending=true;self.collect_unused_assets(backend.world);Ok(())
     }
 }
 struct PreparedRegion {scene:crate::scene::SceneData,nav:Option<Arc<crate::nav::NavMeshData>>}
@@ -486,7 +501,7 @@ impl World {
         if def.streaming.iter().any(|p|!p.valid()||living.navigation.region(p.region).is_none()){return Err("invalid streaming policy".into())}
         living.initialize_decisions();
         let mut session=AlifeSession::new(living,def.primary);
-        session.loot_prefab=def.loot_prefab;
+        session.loot_prefab=def.loot_prefab;session.asset_keep=Some(AssetKeep::capture(self));
         session.navmeshes=navmeshes;session.presentation=presentation;session.streaming=def.streaming;session.lod_config=def.lod;
         let settings=self.project.alife.settings();session.lod_config.max_online=settings.max_active_agents as usize;session.lod_config.max_changes=settings.max_materializations_per_frame as usize;
         session.mark_loaded(def.primary,self.alife_entity_ids(),self.navmesh.clone())?;
@@ -590,7 +605,7 @@ impl World {
     }
     pub fn alife_pin_region(&mut self,region:RegionId,pin:Pin)->Result<(),String>{self.alife_session.as_mut().ok_or("no A-Life session")?.living.residency.pin(region,pin).map_err(|e|format!("{e:?}"))}
     pub fn alife_unpin_region(&mut self,region:RegionId,pin:Pin){if let Some(s)=self.alife_session.as_mut(){s.living.residency.unpin(region,pin);}}
-    pub(super) fn alife_on_destroy(&mut self,id:u64){if let Some(s)=self.alife_session.as_mut(){s.living.residency.release_entity(id);s.living.bridge.forget_child(id);s.living.bridge.forget_corpse_entity(id);}}
+    pub(super) fn alife_on_destroy(&mut self,id:u64){if let Some(s)=self.alife_session.as_mut(){s.living.residency.release_entity(id);s.living.bridge.forget_child(id);s.living.bridge.forget_corpse_entity(id);s.gc_pending=true;}}
     pub(super) fn alife_behavior_interval(&self,entity:u64)->f32{self.alife_session.as_ref().and_then(|s|s.living.bridge.agent_for(entity).map(|id|s.living.lod.current(id))).map_or(0.,|lod|if lod==AiLod::Reduced{0.2}else{0.})}
     pub fn alife_nav_for(&self,entity:u64)->Option<Arc<crate::nav::NavMeshData>>{
         if let Some(s)=&self.alife_session{
@@ -646,12 +661,15 @@ impl World {
             }
         }
         s.drive_online(self,dt);
+        if was_online.iter().any(|id|s.living.bridge.binding(*id).is_none()){s.gc_pending=true;}
         s.sync_loot_visuals(self);
+        s.collect_unused_assets(self);
         self.alife_session=Some(s);
     }
     pub(super) fn alife_after_gameplay(&mut self){
         let Some(mut s)=self.alife_session.take()else{return};
         let ids:Vec<_>=s.living.bridge.agents().collect();
+        let active_before=ids.len();
         for id in ids{
             if let Some(b)=s.living.bridge.binding(id){
                 if !self.alife_entity_exists(b.root){let _=s.living.mark_dead(id);}
@@ -672,7 +690,9 @@ impl World {
         let mut backend=WorldAgentBackend{world:self,primary:s.primary,navmeshes:&s.navmeshes,regions,presentation:&s.presentation,root_agents,animation_cache:&mut s.animation_cache,templates:&mut s.templates,initial:false};
         for (_,result) in s.living.sync_online(&mut backend){if let Err(e)=result{log::warn!("A-Life observation: {e:?}");}}
         drop(backend);
+        if s.living.bridge.len()<active_before{s.gc_pending=true;}
         s.sync_loot_visuals(self);
+        s.collect_unused_assets(self);
         self.alife_session=Some(s);
     }
     pub fn alife_set_lod_override(&mut self,agent:AgentId,lod:Option<AiLod>)->Result<(),String>{
@@ -719,7 +739,7 @@ impl World {
         let living=LivingWorld::restore(save.logical).map_err(|e|format!("{e:?}"))?;
         let mut s=AlifeSession::new(living,save.primary);
         s.player_region=save.player_region.unwrap_or(save.primary);
-        s.region_ui=save.region_ui;s.region_probes=save.region_probes;s.loot_prefab=save.loot_prefab;
+        s.region_ui=save.region_ui;s.region_probes=save.region_probes;s.loot_prefab=save.loot_prefab;s.asset_keep=save.asset_keep.or_else(||Some(AssetKeep::capture(self)));
         s.presentation=save.presentation;s.streaming=save.streaming;s.animation_cache=save.animation_cache;s.lod_config=save.lod;s.lod_overrides=save.lod_overrides;
         if !s.lod_config.valid(){return Err("invalid saved LOD configuration".into())}
         let settings=self.project.alife.settings();s.lod_config.max_online=settings.max_active_agents as usize;s.lod_config.max_changes=settings.max_materializations_per_frame as usize;
@@ -772,6 +792,39 @@ impl World {
 }
 
 impl AlifeSession {
+    /// Keep the primary scene's asset names and trace all direct runtime
+    /// mesh/material handles. Indirect shader/material/particle references
+    /// conservatively pin texture layers until a typed dependency graph
+    /// exists; never reclaim a potentially baked shader layer.
+    fn collect_unused_assets(&mut self,world:&mut World){
+        if !self.gc_pending{return}self.gc_pending=false;
+        let Some(keep)=&self.asset_keep else{return};
+        let mut meshes=BTreeSet::new();let mut color=BTreeSet::new();let mut data=BTreeSet::new();
+        let mut material=|m:&graphon_render::snapshot::MaterialSnapshot|{
+            color.extend([m.texture,m.texture_emissive]);data.extend([m.texture_normal,m.texture_mr,m.texture_height]);
+        };
+        for o in &world.instances{
+            meshes.insert(o.instance.mesh.0);material(&o.instance.material);
+            for sm in o.instance.surface_mats.values(){material(&sm.material);}
+            if let Some(scatter)=&o.scatter{for ty in &scatter.types{for v in &ty.variants{meshes.insert(v.mesh.0);if let Some(m)=&v.material{material(m);}}}}
+        }
+        for animator in world.animators.iter().chain(world.animator_undo_cache.values()){meshes.insert(animator.mesh.0);}
+        for decal in &world.decals{color.insert(decal.snapshot.albedo_layer);data.extend([decal.snapshot.normal_layer,decal.snapshot.mr_layer]);}
+        for o in &world.instances{if let Some(scatter)=&o.scatter{for ty in &scatter.types{if let Some(path)=&ty.noise_texture{if let Some(id)=world.textures.id_of(path){color.insert(id);}if let Some(id)=world.textures_data.id_of(path){data.insert(id);}}}}}
+        let reclaimed_mesh=Arc::make_mut(&mut world.meshes).retire_unused(&meshes,&keep.meshes);
+        let mut reclaimed_tex=0;
+        let indirect=!world.shader_graphs.is_empty()||!world.shader_codes.is_empty()||!world.shader_functions.is_empty()||!world.materials.is_empty()||!world.decal_materials.is_empty()||world.free_light.is_some()||!world.free_compute.is_empty()||!world.particles.is_empty()||!world.fog_volume_nodes.is_empty();
+        if !indirect{
+            reclaimed_tex+=Arc::make_mut(&mut world.textures).retire_unused(&color,&keep.color);
+            reclaimed_tex+=Arc::make_mut(&mut world.textures_data).retire_unused(&data,&keep.data);
+        }
+        if reclaimed_mesh+reclaimed_tex>0{
+            world.material_asset_cache.borrow_mut().clear();world.sg_param_cache.borrow_mut().clear();
+            world.invalidate_sg_identity_cache();world.touch();
+            log::debug!("A-Life reclaimed {reclaimed_mesh} mesh and {reclaimed_tex} texture slots");
+        }
+    }
+
     /// One presentation per authoritative stash. Removal/unload never deletes
     /// the item record; loading the region recreates its presentation.
     fn sync_loot_visuals(&mut self,world:&mut World){
@@ -780,6 +833,7 @@ impl AlifeSession {
             ||v.entities.iter().any(|e|!world.alife_entity_exists(*e))).map(|(id,_)|*id).collect();
         for id in remove{
             if let Some(v)=self.loot_visuals.remove(&id){
+                self.gc_pending=true;
                 world.alife_remove_entities(&v.entities);
                 for e in v.entities{self.living.residency.release_entity(e);}
             }
