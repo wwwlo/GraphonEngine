@@ -74,3 +74,20 @@ The second command writes per-scene TNPK outputs and JSON report to
 vendor/tinynedo/conformance/out/graphon-results-<pid>. Upstream comparator failure
 fails the Rust test. Numerical parity is not established until this test passes
 on the relevant adapter(s).
+
+### Verified hardware run (2026-12-09)
+
+Windows, NVIDIA GeForce RTX 4070 Ti (driver 581.80), Rust 1.95.0, Debug:
+2 CPU tests passed; the GPU conformance test passed all 184 original comparator
+checks across 6 scenes and 2 precision variants. All six regenerated scene-pack
+fingerprints matched both original golden families. The worst measured errors
+were forward 4.3631e-6 (limit 3e-5), forward.small 3.2014e-5 (1.5e-4),
+gradient 1.5197e-6 (1e-5), log scale 9.5368e-6 (1e-4), first frame
+0.12654 mm (scene limit 0.5 mm), late centroid 7.2447 mm (40 mm), late
+extent 28.1669 mm (100 mm), and mean strain 0.002792 (jelly_tet limit 0.05).
+Pinned drift, floor/sphere/capsule penetration and layer crossings were zero.
+No tolerances or goldens were changed. All trajectories ran without skips.
+The report and per-scene GPU outputs are in conformance/out/graphon-results-13840.
+Bit-exact fingerprints, software rasterizer limits and the subgroup shader tier
+were not checked by this hardware run. Numerical parity is specific to the
+original scene/checkpoint coverage and is not a claim of bitwise determinism.
