@@ -22,9 +22,11 @@ gizmos manipulate the group nodes.
 Behavior Graph registers Has Deformable Runtime, Deformable Vertex Count,
 Set Wind Volume Input, Set Deformable Attachment Target and Reset Deformable
 Animation History. Actions are main-thread, validate runtime IDs, and route
-failures through an error exec output. They mutate Play state only. For Stage 11 cloth, the render-thread owner now
-collects the mutated Wind Volume/attachment state and animation reset epoch on
-the following frame, so those inputs reach the running GPU solver.
+failures through an error exec output. They mutate Play state only. The main-thread Play state is collected on
+the following frame and transferred to persistent render-thread Cloth, Soft
+Body and Rod/Hair GPU owners. The Cloth owner consumes Wind Volume and
+attachment updates; all three accept animation reset epochs and the
+corresponding bound targets. Their renderer streams are GPU-resident.
 
 Remaining: interactive size/vertex gizmos, pin painting, and fracture-aware
 high-resolution cage topology remapping for Dynamic Vertex Split. Per-instance
