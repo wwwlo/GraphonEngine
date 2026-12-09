@@ -706,6 +706,13 @@ fn append_triangles(
 ) -> Result<(u32, u32), String> {
     let offset =
         u32::try_from(output.len()).map_err(|_| "collision triangle offset exceeds u32")?;
+    let total = output
+        .len()
+        .checked_add(triangles.len())
+        .ok_or("collision triangle count overflow")?;
+    if total > u32::MAX as usize {
+        return Err("collision triangle storage exceeds u32 index space".into());
+    }
     for triangle in triangles {
         let [ia, ib, ic] = *triangle;
         let a = *vertices
