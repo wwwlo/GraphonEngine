@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Csr { pub row_ptr: Vec<u32>, pub neighbors: Vec<u32> }
 impl Csr {
-    pub(super) fn from_sets(mut sets:Vec<BTreeSet<u32>>)->Result<Self,&'static str>{
+    pub(crate) fn from_sets(mut sets:Vec<BTreeSet<u32>>)->Result<Self,&'static str>{
         let mut out=Self{row_ptr:vec![0],neighbors:Vec::new()};
         for (i,s) in sets.iter_mut().enumerate() {
             s.insert(i as u32);
