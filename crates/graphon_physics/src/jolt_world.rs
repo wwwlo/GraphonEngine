@@ -1133,7 +1133,8 @@ impl PhysicsWorldJolt {
             entity_id: body.user_id,
             position: body.position,
             rotation: body.rotation,
-            linear_velocity: body.linear_velocity,
+            // Snapshot velocity is at the shape origin, not the center of mass.
+            linear_velocity: body.linear_velocity + body.angular_velocity.cross(body.position - body.center_of_mass_world()),
             angular_velocity: body.angular_velocity,
             friction: body.friction,
             collision_layer: body.collision_layer,
