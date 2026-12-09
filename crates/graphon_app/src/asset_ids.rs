@@ -105,6 +105,12 @@ pub enum MetaKind {
     /// света/поста, анимации и событий. Сцена ссылается uid-ом в
     /// `settings.sequence`; Play разыгрывает таймлайн.
     Sequence,
+    /// Reusable deformable mesh (.gdf).
+    DeformableAsset,
+    /// Shared deformable physical material (.gdfm).
+    DeformableMaterial,
+    /// Baked 3D SDF collider (.gsdf).
+    SdfCollider,
 }
 
 /// Тип ассета по расширению имени (None — не ассет, .meta не заводим).
@@ -145,6 +151,9 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "genla" => Some(MetaKind::NlaComposition),
         "geam" => Some(MetaKind::AnimMachine),
         "geseq" => Some(MetaKind::Sequence),
+        "gdf" => Some(MetaKind::DeformableAsset),
+        "gdfm" => Some(MetaKind::DeformableMaterial),
+        "gsdf" => Some(MetaKind::SdfCollider),
         _ => None,
     }
 }
