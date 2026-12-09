@@ -23,6 +23,28 @@ impl PooledBuffer {
     pub fn buffer(&self) -> &wgpu::Buffer { &self.buffer }
     pub fn logical_size(&self) -> u64 { self.logical_size }
     pub fn capacity(&self) -> u64 { self.buffer.size() }
+
+    /// Recreate an isolated stream when scene collider counts grow at Play.
+    /// No old content is copied: the complete collision scene is uploaded again.
+    pub fn allocate_scene_stream(
+        device: &wgpu::Device,
+        label: &str,
+        logical_size: u64,
+        usage: wgpu::BufferUsages,
+    ) -> Result<Self, &'static str> {
+        let limits = device.limits();
+        let limit = limits.max_buffer_size.min(limits.max_storage_buffer_binding_size as u64);
+        let size = padded_size(logical_size, 16, limit)?;
+        Ok(Self {
+            buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage,
+                mapped_at_creation: false,
+            }),
+            logical_size,
+        })
+    }
 }
 struct Pending {
     buffer: PooledBuffer,
