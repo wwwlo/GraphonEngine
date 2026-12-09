@@ -21,6 +21,12 @@ tags:
 - vehicle.resources
 - vehicle.service.fuel
 - vehicle.service.repair
+- vehicle.hitch
+- vehicle.trailer
+- vehicle.trailer.drawbar
+- vehicle.cargo
+- vehicle.cargo.lift
+- vehicle.map.landmark
 - player.camera
 - player.combat
 - viewmodel

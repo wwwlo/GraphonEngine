@@ -199,6 +199,11 @@ impl BgNodeDef for VehiclePossession {
         let player_tag = node.param_str_or("player_tag", "player");
         let vehicle_tag = node.param_str_or("vehicle_tag", "vehicle");
         let occupied = cx.host.has_tag(car, OCCUPIED, false);
+        // A map-driven vehicle switch transfers the occupied tag outside this
+        // node. Drop stale local driver state on the next unoccupied frame.
+        if !occupied {
+            *cx.rt.local_entry(cx.node, Possession::default) = Possession::default();
+        }
         if occupied && cx.frame.input.action_pressed("vehicle_exit") {
             let state = cx.rt.local_entry(cx.node, Possession::default);
             let player = if state.occupant != 0 {

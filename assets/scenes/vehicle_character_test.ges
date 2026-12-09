@@ -40,6 +40,7 @@ nodes:
 - id: 2
   name: 'Западная прямая — старт автомобиля (асфальт)'
   kind: mesh
+  tags: [vehicle.map.landmark]
   transform:
     pos: [-10.000, 0.060, 0.000]
     scale: [8.000, 0.140, 60.000]
@@ -62,6 +63,7 @@ nodes:
 - id: 3
   name: 'Северный поворот'
   kind: mesh
+  tags: [vehicle.map.landmark]
   transform:
     pos: [0.000, 0.060, -27.000]
     scale: [28.000, 0.140, 8.000]
@@ -84,6 +86,7 @@ nodes:
 - id: 4
   name: 'Восточная прямая — возврат (лёд)'
   kind: mesh
+  tags: [vehicle.map.landmark]
   transform:
     pos: [10.000, 0.060, 0.000]
     scale: [8.000, 0.140, 60.000]
@@ -106,6 +109,7 @@ nodes:
 - id: 5
   name: 'Южный поворот — финиш'
   kind: mesh
+  tags: [vehicle.map.landmark]
   transform:
     pos: [0.000, 0.060, 27.000]
     scale: [28.000, 0.140, 8.000]
@@ -1073,6 +1077,20 @@ nodes:
   - vehicle.resources
   - vehicle.winch.anchor
   children:
+  - id: 93003
+    name: 'Фаркоп'
+    kind: mesh
+    tags: [vehicle.hitch]
+    transform:
+      pos: [0.0, -0.15, 0.57]
+      scale: [0.11, 0.20, 0.11]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.70, 0.70, 0.70]
+        roughness: 0.65
+        metalness: 0.15
   - id: 91001
     name: 'Передняя проушина'
     kind: mesh
@@ -1404,6 +1422,34 @@ nodes:
   - vehicle.resources
   - vehicle.winch.anchor
   children:
+  - id: 93001
+    name: 'Фаркоп'
+    kind: mesh
+    tags: [vehicle.hitch]
+    transform:
+      pos: [0.0, -0.15, 0.57]
+      scale: [0.11, 0.20, 0.11]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.70, 0.70, 0.70]
+        roughness: 0.65
+        metalness: 0.15
+  - id: 93002
+    name: 'Грузовой подъёмник'
+    kind: mesh
+    tags: [vehicle.cargo.lift]
+    transform:
+      pos: [0.65, 0.0, 0.10]
+      scale: [0.10, 0.50, 0.10]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.85, 0.62, 0.15]
+        roughness: 0.65
+        metalness: 0.15
   - id: 91003
     name: 'Передняя проушина'
     kind: mesh
@@ -2522,6 +2568,60 @@ nodes:
   physics:
     body: static
     collider: box
+- id: 93010
+  name: 'Прицеп — грузовая платформа'
+  kind: mesh
+  tags: [vehicle.trailer]
+  transform:
+    pos: [-16, 0.7, 48.5]
+    scale: [1.8, 0.4, 2.8]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.35, 0.40, 0.30]
+      roughness: 0.65
+      metalness: 0.15
+  physics:
+    body: dynamic
+    collider: box
+    size: [0.9, 0.55, 1.4]
+    mass: 30
+    friction: 0.25
+  children:
+  - id: 93011
+    name: 'Дышло'
+    kind: mesh
+    tags: [vehicle.trailer.drawbar]
+    transform:
+      pos: [0, 0.5, -0.83]
+      scale: [0.1, 0.22, 0.3]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.65, 0.65, 0.65]
+        roughness: 0.65
+        metalness: 0.15
+- id: 93012
+  name: 'Ящик для подъёмника'
+  kind: mesh
+  tags: [vehicle.cargo]
+  transform:
+    pos: [-13.6, 0.7, 44.4]
+    scale: [0.8, 0.8, 0.8]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.63, 0.37, 0.16]
+      roughness: 0.65
+      metalness: 0.15
+  physics:
+    body: dynamic
+    collider: box
+    mass: 12
+    friction: 0.65
 - id: 90000
   name: 'Vehicle HUD'
   kind: group
@@ -2578,3 +2678,14 @@ nodes:
     - {var: service_label, path: service_status.text.value}
     - {var: refuel_color, path: resource_refuel.button.normal}
     - {var: repair_color, path: resource_repair.button.normal}
+    - {var: compass_label, path: compass.text.value}
+    - {var: map_selection, path: map_selection.text.value}
+    - {var: equipment_label, path: equipment_status.text.value}
+    - {var: offroad_next_color, path: offroad_next.button.normal}
+    - {var: offroad_switch_color, path: offroad_switch.button.normal}
+    - {var: offroad_hitch_color, path: offroad_hitch.button.normal}
+    - {var: offroad_grab_color, path: offroad_grab.button.normal}
+    - {var: offroad_up_color, path: offroad_up.button.normal}
+    - {var: offroad_down_color, path: offroad_down.button.normal}
+    - {var: visible, path: compass_panel.visible}
+    - {var: advanced_visible, path: offroad_map.visible}

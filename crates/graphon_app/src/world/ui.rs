@@ -11,6 +11,7 @@ use crate::world::World;
 
 mod vehicle_hud;
 mod vehicle_winch;
+mod vehicle_offroad;
 pub(crate) use vehicle_hud::AdvancedModeState;
 use std::path::Path;
 
@@ -417,6 +418,7 @@ impl World {
                 for owner in hud_owners {
                     if ui.view_models().instance(owner).is_some() {
                         hud.publish(ui.view_models_mut(), owner);
+                        hud.publish_map(ui, owner);
                     }
                 }
             }
@@ -447,6 +449,9 @@ impl World {
         let mut winch = std::mem::take(&mut self.vehicle_advanced.winch);
         winch.step(self, dt);
         self.vehicle_advanced.winch = winch;
+        let mut offroad = std::mem::take(&mut self.vehicle_advanced.offroad);
+        offroad.step(self, dt);
+        self.vehicle_advanced.offroad = offroad;
     }
 
     pub(crate) fn update_vehicle_advanced(&mut self, input: &crate::input::InputState) -> bool {
