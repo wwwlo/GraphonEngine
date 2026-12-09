@@ -1574,6 +1574,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphon_deform"
+version = "0.1.0"
+dependencies = [
+ "graphon_gfx",
+ "wgpu",
+]
+
+[[package]]
 name = "graphon_gfx"
 version = "0.1.0"
 dependencies = [

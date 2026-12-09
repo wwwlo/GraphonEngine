@@ -1,0 +1,9 @@
+[package]
+name = "graphon_deform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+graphon_gfx = { path = "../graphon_gfx" }
+wgpu = "30.0.1"

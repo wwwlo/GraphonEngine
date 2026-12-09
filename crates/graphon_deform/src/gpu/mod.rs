@@ -1,0 +1,35 @@
+pub mod allocator;
+pub mod buffers;
+pub mod capabilities;
+pub mod pipelines;
+
+use capabilities::DeformableGpuCapabilities;
+
+/// Borrows the existing renderer device and queue; never requests another adapter.
+pub struct DeformableGpuState<'a> {
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    capabilities: DeformableGpuCapabilities,
+}
+
+impl<'a> DeformableGpuState<'a> {
+    pub fn new(device: &'a wgpu::Device, queue: &'a wgpu::Queue) -> Self {
+        Self {
+            device,
+            queue,
+            capabilities: DeformableGpuCapabilities::from_device(device),
+        }
+    }
+    pub fn from_gfx(gfx: &'a graphon_gfx::Gfx) -> Self {
+        Self::new(&gfx.device, &gfx.queue)
+    }
+    pub fn device(&self) -> &wgpu::Device {
+        self.device
+    }
+    pub fn queue(&self) -> &wgpu::Queue {
+        self.queue
+    }
+    pub fn capabilities(&self) -> &DeformableGpuCapabilities {
+        &self.capabilities
+    }
+}
