@@ -5,6 +5,7 @@ use super::allocator::{BufferPool,PooledBuffer};
 use crate::{
     damage::{DynamicTopologyCapacity, PreparedDamage, TearingComponent},
     preprocess::PreparedMesh,
+    render_mesh::PreparedRenderMesh,
     solver::{schedule::TopologyCounts, uniforms::*},
 };
 
@@ -12,6 +13,7 @@ const STORAGE:wgpu::BufferUsages=wgpu::BufferUsages::STORAGE.union(wgpu::BufferU
 const UNIFORM:wgpu::BufferUsages=wgpu::BufferUsages::UNIFORM.union(wgpu::BufferUsages::COPY_DST);
 const VERTEX:wgpu::BufferUsages=STORAGE.union(wgpu::BufferUsages::VERTEX);
 const INDIRECT:wgpu::BufferUsages=STORAGE.union(wgpu::BufferUsages::INDIRECT);
+const INDEX:wgpu::BufferUsages=STORAGE.union(wgpu::BufferUsages::INDEX);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BufferConfig {pub max_vt_pairs:u32,pub max_ee_pairs:u32,pub hash_size:u32}
@@ -67,6 +69,30 @@ pub fn plan(mesh:&PreparedMesh,cfg:BufferConfig)->Result<Vec<BufferSpec>,&'stati
     add("ribbon_pos",ribbon_vertices.checked_mul(16).ok_or("size overflow")?.max(16),VERTEX);
     add("ribbon_norm",ribbon_vertices.checked_mul(16).ok_or("size overflow")?.max(16),VERTEX);
     Ok(out)
+}
+
+fn append_render_plan(
+    out:&mut Vec<BufferSpec>,
+    render:&PreparedRenderMesh,
+)->Result<(),&'static str>{
+    let vertices=u64::from(render.vertex_count());
+    let faces=u64::from(render.face_count());
+    let indices=u64::from(render.index_count());
+    if vertices==0 || faces==0 || indices==0 {
+        return Err("invalid render mesh counts");
+    }
+    let mut add=|name,bytes,usage|out.push(BufferSpec{name,bytes,usage});
+    add("upsample_params",16,UNIFORM);
+    add("norm_params",16,UNIFORM);
+    add("cage_bindings",vertices.checked_mul(48).ok_or("size overflow")?,STORAGE);
+    add("render_pos",vertices.checked_mul(16).ok_or("size overflow")?,VERTEX);
+    add("render_normal",vertices.checked_mul(16).ok_or("size overflow")?,VERTEX);
+    add("render_tangent",vertices.checked_mul(16).ok_or("size overflow")?,VERTEX);
+    add("render_uv",vertices.checked_mul(8).ok_or("size overflow")?,VERTEX);
+    add("render_faces",faces.checked_mul(16).ok_or("size overflow")?,STORAGE);
+    add("render_indices",indices.checked_mul(4).ok_or("size overflow")?,INDEX);
+    add("render_frame_acc",vertices.checked_mul(48).ok_or("size overflow")?,STORAGE);
+    Ok(())
 }
 
 fn plan_dynamic(
@@ -145,6 +171,7 @@ pub struct SimulationBuffers {
     rod_angular_damping:f32,
     damage_component:Option<TearingComponent>,
     damage_event_words:u32,
+    render_counts:(u32,u32,u32),
     fp16:bool,
 }
 impl SimulationBuffers {
