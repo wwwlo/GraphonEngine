@@ -6,7 +6,7 @@ mod tet;
 pub mod cache;
 pub use graph::{Csr, ClusterGraph};
 pub use cloth::build_cloth;
-pub use tet::build_tets;
+pub use tet::{build_tets, build_tets_with_materials};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -54,6 +54,10 @@ pub struct PreparedMesh {
     pub tets: Vec<[u32; 4]>,
     pub tet_dm_inv: Vec<[[f32; 4]; 3]>,
     pub tet_mat: Vec<[f32; 4]>,
+    /// [min determinant, barrier stiffness multiplier, max stress, reserved].
+    /// Zeroed for the original tinyNeDO path; SoftBodyComponent enables it.
+    #[serde(default)]
+    pub tet_inversion: [f32; 4],
     pub fine: Csr,
     pub coarse: ClusterGraph,
     pub super_graph: ClusterGraph,

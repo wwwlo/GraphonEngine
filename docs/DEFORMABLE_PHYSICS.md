@@ -91,3 +91,58 @@ The report and per-scene GPU outputs are in conformance/out/graphon-results-1384
 Bit-exact fingerprints, software rasterizer limits and the subgroup shader tier
 were not checked by this hardware run. Numerical parity is specific to the
 original scene/checkpoint coverage and is not a claim of bitwise determinism.
+
+
+## Stage 12 — Soft Body Physics
+
+`SoftBodyComponent` prepares tetrahedral volume assets for the existing fixed-step
+GPU deformable scheduler. The authoring material uses density, Young's modulus and
+Poisson's ratio; import converts these to per-tetrahedron Lamé `mu`/`lambda`.
+A `.gtet` asset may contain a material table plus one material id per tetrahedron,
+so stiffness and density can vary spatially inside one body. The preprocessing path
+lumps each tetrahedron's mass onto its four vertices and exposes total mass, center
+of mass and inertia computed from those exact solver masses.
+
+The stable Neo-Hookean tet kernel remains the tinyNeDO-derived model, with the
+volumetric derivative written as `lambda*(J-1)-mu` (algebraically equivalent to
+the original expression without division by `lambda`). GraphonEngine adds an
+opt-in anti-inversion cubic barrier controlled by minimum determinant, stiffness
+multiplier and stress cap. Legacy/conformance meshes leave these values zero;
+`SoftBodyComponent` enables them by default before `J` reaches zero.
+
+Boundary faces are extracted from the tetrahedral volume and therefore participate
+in the existing VT/EE broadphase/contact stages. The solver publishes deformed
+physics vertices exactly like cloth. `VisualBinding` binds arbitrary render
+vertices inside/on the volume to a rest tetrahedron with barycentric weights and
+reconstructs the visual mesh from deformed physics positions.
+
+### Tetrahedral assets and generator
+
+GraphonEngine's native interchange format is JSON `.gtet` version 1. Import also
+accepts TetGen `.node` + `.ele` pairs. Runtime loading never tetrahedralizes a
+surface implicitly.
+
+A separate import-time tool generates `.gtet` from suitable closed OBJ meshes:
+
+```
+cargo run -p graphon_deform --bin softbody_tetrahedralize -- input.obj output.gtet
+cargo run -p graphon_deform --bin softbody_tetrahedralize -- input.obj output.gtet --interior x y z
+```
+
+The generator validates a closed two-manifold surface, repairs consistent winding,
+computes (or accepts) an interior point and only emits a fan tetrahedralization when
+that point lies in the surface kernel. Open, non-orientable, degenerate or unsuitable
+non-star-shaped surfaces are rejected instead of producing overlapping/inverted
+tetrahedra. Complex non-star-shaped production meshes should be tetrahedralized by a
+constrained-Delaunay tool and imported through TetGen or converted to `.gtet`.
+
+Relevant CPU checks:
+
+```
+cargo test -p graphon_deform --test soft_body
+cargo test -p graphon_deform --test stage567
+cargo test -p graphon_deform --test abi
+```
+
+The existing ignored GPU scheduler/conformance tests remain the end-to-end hardware
+verification path for collisions, deformation and recovery.

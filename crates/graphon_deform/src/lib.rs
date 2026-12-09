@@ -18,5 +18,5 @@ pub mod world;
 pub use asset::{DeformableAsset, DeformableKind};
 pub use config::{DeformableBackend, DeformableSolverConfig};
 pub use gpu::DeformableGpuState;
-pub use material::DeformableMaterial;
+pub use material::{DeformableMaterial, LameCoefficients, NeoHookeanMaterial};
 pub use world::{DeformableHandle, DeformableInstance, DeformableWorld};

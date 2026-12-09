@@ -64,9 +64,9 @@ struct DatParams {
 }
 struct TetParams {
     num_tets: u32,
-    _p0: u32,
-    _p1: u32,
-    _p2: u32,
+    inversion_min_j: f32,
+    inversion_stiffness: f32,
+    inversion_max_stress: f32,
 }
 struct NedoUniforms {
     num_verts: u32,

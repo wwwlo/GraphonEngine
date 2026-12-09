@@ -10,9 +10,9 @@
 
 struct TetParams {
     num_tets: u32,
-    _p0: u32,
-    _p1: u32,
-    _p2: u32,
+    inversion_min_j: f32,
+    inversion_stiffness: f32,
+    inversion_max_stress: f32,
 };
 
 @group(0) @binding(0) var<uniform> tp: TetParams;
@@ -70,7 +70,21 @@ fn tet_elastic_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
     let vol = mat.x;
     let mu = mat.y;
     let lam = mat.z;
-    let scale_j = lam * (J - 1.0 - mu / max(lam, 1.0e-6));
+    // Algebraically equivalent stable Neo-Hookean volumetric derivative:
+    // lambda * (J - 1 - mu/lambda) == lambda*(J-1) - mu.
+    // This form is well-defined for lambda == 0.
+    var scale_j = lam * (J - 1.0) - mu;
+
+    // GraphonEngine extension: a cubic energy barrier activates before a tet
+    // reaches J=0. The original tinyNeDO path keeps inversion_min_j == 0, so
+    // conformance behavior remains unchanged unless SoftBodyComponent enables it.
+    if (tp.inversion_min_j > 0.0 && J < tp.inversion_min_j && tp.inversion_stiffness > 0.0) {
+        let d = tp.inversion_min_j - J;
+        let k = tp.inversion_stiffness * max(mu, abs(lam));
+        let raw_stress = k * d * d;
+        let cap = select(3.0e38, tp.inversion_max_stress, tp.inversion_max_stress > 0.0);
+        scale_j -= min(raw_stress, cap);
+    }
 
     // First Piola-Kirchhoff stress columns p0, p1, p2
     let p0 = vol * (mu * f0 + scale_j * c0);

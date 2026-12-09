@@ -64,9 +64,9 @@ fn offsets() {
     assert_eq!(size_of::<DatParams>(), 128);
     assert_eq!(align_of::<DatParams>(), 16);
     assert_eq!(offset_of!(TetParams, num_tets), 0);
-    assert_eq!(offset_of!(TetParams, _p0), 4);
-    assert_eq!(offset_of!(TetParams, _p1), 8);
-    assert_eq!(offset_of!(TetParams, _p2), 12);
+    assert_eq!(offset_of!(TetParams, inversion_min_j), 4);
+    assert_eq!(offset_of!(TetParams, inversion_stiffness), 8);
+    assert_eq!(offset_of!(TetParams, inversion_max_stress), 12);
     assert_eq!(size_of::<TetParams>(), 16);
     assert_eq!(align_of::<TetParams>(), 16);
     assert_eq!(offset_of!(NedoUniforms, num_verts), 0);

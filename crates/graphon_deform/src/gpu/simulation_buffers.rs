@@ -101,7 +101,12 @@ impl SimulationBuffers {
             "coarse_row_ptr"=>&mesh.coarse.adjacency.row_ptr,"coarse_neighbors"=>&mesh.coarse.adjacency.neighbors,
             "super_id"=>&mesh.super_graph.id,"super_inv_size"=>&mesh.super_graph.inv_size,
             "super_row_ptr"=>&mesh.super_graph.adjacency.row_ptr,"super_neighbors"=>&mesh.super_graph.adjacency.neighbors);
-        write("tp",bytemuck::bytes_of(&TetParams{num_tets:mesh.tets.len() as u32,..Default::default()}));
+        write("tp",bytemuck::bytes_of(&TetParams{
+            num_tets:mesh.tets.len() as u32,
+            inversion_min_j:mesh.tet_inversion[0],
+            inversion_stiffness:mesh.tet_inversion[1],
+            inversion_max_stress:mesh.tet_inversion[2],
+        }));
         write("u_nedo",bytemuck::bytes_of(&NedoUniforms::new(mesh.positions.len() as u32,mesh.coarse.inv_size.len() as u32)));
         write("sp",bytemuck::bytes_of(&SuperParams{num_clusters:mesh.coarse.inv_size.len() as u32,num_supers:mesh.super_graph.inv_size.len() as u32,is_f16:u32::from(fp16),..Default::default()}));
         write("ip",bytemuck::bytes_of(&IndParams{max_vt:cfg.max_vt_pairs,max_ee:cfg.max_ee_pairs,..Default::default()}));

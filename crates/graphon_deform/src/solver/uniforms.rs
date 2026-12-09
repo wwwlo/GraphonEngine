@@ -80,9 +80,9 @@ pub struct DatParams {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct TetParams {
     pub num_tets: u32,
-    pub _p0: u32,
-    pub _p1: u32,
-    pub _p2: u32,
+    pub inversion_min_j: f32,
+    pub inversion_stiffness: f32,
+    pub inversion_max_stress: f32,
 }
 
 #[repr(C, align(16))]
