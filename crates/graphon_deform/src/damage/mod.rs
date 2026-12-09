@@ -501,11 +501,11 @@ impl DynamicClothTopology {
                     }
                     let key=edge_key(event.a, event.b);
                     broken.insert(key);
-                    self.pending_broken_edges.insert(key);
                     let source = edge_key(
                         self.material_vertex[event.a as usize],
                         self.material_vertex[event.b as usize],
                     );
+                    self.pending_broken_edges.insert(source);
                     self.damage_history.insert(source, 1.0);
                 }
             }
@@ -516,10 +516,10 @@ impl DynamicClothTopology {
         }
 
         if self.component.mode == TearingMode::DynamicVertexSplit && !broken.is_empty() {
-            let pending=self.pending_broken_edges.clone();
+            let pending=self.current_pending_edges();
             let update=self.split_edges(&pending, &readback.runtime.velocities)?;
             if update.changed {
-                self.pending_broken_edges.clear();
+                self.retain_pending_interior_material_edges();
             }
             Ok(update)
         } else {
@@ -535,6 +535,50 @@ impl DynamicClothTopology {
                 capacity_grew: false,
             })
         }
+    }
+
+    fn current_pending_edges(&self) -> BTreeSet<(u32, u32)> {
+        self.mesh
+            .edges
+            .iter()
+            .copied()
+            .filter_map(|edge| {
+                let source = edge_key(
+                    self.material_vertex[edge[0] as usize],
+                    self.material_vertex[edge[1] as usize],
+                );
+                self.pending_broken_edges
+                    .contains(&source)
+                    .then_some(edge_key(edge[0], edge[1]))
+            })
+            .collect()
+    }
+
+    fn retain_pending_interior_material_edges(&mut self) {
+        let mut incidence = BTreeMap::<(u32, u32), u32>::new();
+        for (face_index, face) in self.mesh.faces.iter().copied().enumerate() {
+            if face[3] != 0 || self.mesh.face_area[face_index] <= 0.0 {
+                continue;
+            }
+            for (a, b) in [
+                (face[0], face[1]),
+                (face[1], face[2]),
+                (face[2], face[0]),
+            ] {
+                *incidence.entry(edge_key(a, b)).or_default() += 1;
+            }
+        }
+        let mut still_interior = BTreeSet::new();
+        for (&edge, &count) in &incidence {
+            if count < 2 { continue; }
+            let source = edge_key(
+                self.material_vertex[edge.0 as usize],
+                self.material_vertex[edge.1 as usize],
+            );
+            still_interior.insert(source);
+        }
+        self.pending_broken_edges
+            .retain(|source| still_interior.contains(source));
     }
 
     fn validate_runtime(&self, runtime: &DamageRuntimeSnapshot) -> Result<(), String> {
