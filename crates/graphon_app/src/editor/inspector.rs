@@ -85,7 +85,7 @@ pub(crate) fn inspect_group(
     }
 
     node_script_section_ui(ui, world, session, EntitySlot::Group(gi));
-    deformable_section_ui(ui, world, before.id);
+    deformable_section_ui(ui, world, session, before.id);
     if before.canvas.is_some() {
         let guis = gui_assets_of(world);
         canvas_section_ui(ui, &guis, &mut canvas, &mut dirty_canvas);

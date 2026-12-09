@@ -505,7 +505,7 @@ pub(crate) fn inspect_object(
     }
     // Общая секция ноды (как у Unigine): имя + видимость, тип, id.
     common_object_section(ui, world, session, idx, &mut edits);
-    deformable_section_ui(ui, world, obj_id);
+    deformable_section_ui(ui, world, session, obj_id);
     // Ragdoll (В2-15): только у скин-нод (кукла строится из скелета
     // скина меша). Чекбокс — полноценная undo-правка (ObjectEdits).
     // Место — сразу под общей секцией: флаг корневой, в окне виден без

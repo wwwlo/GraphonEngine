@@ -1,0 +1,120 @@
+{
+  "asset": {
+    "version": "2.0",
+    "generator": "GraphonEngine Deformable Create presets"
+  },
+  "scene": 0,
+  "scenes": [
+    {
+      "nodes": [
+        0
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "rope",
+      "mesh": 0
+    }
+  ],
+  "meshes": [
+    {
+      "name": "rope",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 0,
+            "NORMAL": 1,
+            "TEXCOORD_0": 2
+          },
+          "indices": 3,
+          "material": 0
+        }
+      ]
+    }
+  ],
+  "materials": [
+    {
+      "name": "Preview",
+      "doubleSided": true,
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.55,
+          0.65,
+          0.75,
+          1
+        ],
+        "metallicFactor": 0,
+        "roughnessFactor": 0.8
+      }
+    }
+  ],
+  "buffers": [
+    {
+      "byteLength": 1888,
+      "uri": "data:application/octet-stream;base64,vHSTvAAAAIAAAAAAvHSTPAAAAIAAAAAAvHSTvKuqKr0AAAAAvHSTPKuqKr0AAAAAvHSTvKuqqr0AAAAAvHSTPKuqqr0AAAAAvHSTvAAAAL4AAAAAvHSTPAAAAL4AAAAAvHSTvKuqKr4AAAAAvHSTPKuqKr4AAAAAvHSTvFVVVb4AAAAAvHSTPFVVVb4AAAAAvHSTvAAAgL4AAAAAvHSTPAAAgL4AAAAAvHSTvFVVlb4AAAAAvHSTPFVVlb4AAAAAvHSTvKuqqr4AAAAAvHSTPKuqqr4AAAAAvHSTvAAAwL4AAAAAvHSTPAAAwL4AAAAAvHSTvFVV1b4AAAAAvHSTPFVV1b4AAAAAvHSTvKuq6r4AAAAAvHSTPKuq6r4AAAAAvHSTvAAAAL8AAAAAvHSTPAAAAL8AAAAAvHSTvKuqCr8AAAAAvHSTPKuqCr8AAAAAvHSTvFVVFb8AAAAAvHSTPFVVFb8AAAAAvHSTvAAAIL8AAAAAvHSTPAAAIL8AAAAAvHSTvKuqKr8AAAAAvHSTPKuqKr8AAAAAvHSTvFVVNb8AAAAAvHSTPFVVNb8AAAAAvHSTvAAAQL8AAAAAvHSTPAAAQL8AAAAAvHSTvKuqSr8AAAAAvHSTPKuqSr8AAAAAvHSTvFVVVb8AAAAAvHSTPFVVVb8AAAAAvHSTvAAAYL8AAAAAvHSTPAAAYL8AAAAAvHSTvKuqar8AAAAAvHSTPKuqar8AAAAAvHSTvFVVdb8AAAAAvHSTPFVVdb8AAAAAvHSTvAAAgL8AAAAAvHSTPAAAgL8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/tMj2PgAAwD+mmwQ/AADAP7TI9j6rqro/ppsEP6uquj+0yPY+VVW1P6abBD9VVbU/tMj2PgAAsD+mmwQ/AACwP7TI9j6rqqo/ppsEP6uqqj+0yPY+VVWlP6abBD9VVaU/tMj2PgAAoD+mmwQ/AACgP7TI9j6rqpo/ppsEP6uqmj+0yPY+VVWVP6abBD9VVZU/tMj2PgAAkD+mmwQ/AACQP7TI9j6rqoo/ppsEP6uqij+0yPY+VVWFP6abBD9VVYU/tMj2PgAAgD+mmwQ/AACAP7TI9j5VVXU/ppsEP1VVdT+0yPY+q6pqP6abBD+rqmo/tMj2PgAAYD+mmwQ/AABgP7TI9j5VVVU/ppsEP1VVVT+0yPY+q6pKP6abBD+rqko/tMj2PgAAQD+mmwQ/AABAP7TI9j5VVTU/ppsEP1VVNT+0yPY+q6oqP6abBD+rqio/tMj2PgAAID+mmwQ/AAAgP7TI9j5VVRU/ppsEP1VVFT+0yPY+q6oKP6abBD+rqgo/tMj2PgAAAD+mmwQ/AAAAPwAAAgABAAEAAgADAAIABAADAAMABAAFAAQABgAFAAUABgAHAAYACAAHAAcACAAJAAgACgAJAAkACgALAAoADAALAAsADAANAAwADgANAA0ADgAPAA4AEAAPAA8AEAARABAAEgARABEAEgATABIAFAATABMAFAAVABQAFgAVABUAFgAXABYAGAAXABcAGAAZABgAGgAZABkAGgAbABoAHAAbABsAHAAdABwAHgAdAB0AHgAfAB4AIAAfAB8AIAAhACAAIgAhACEAIgAjACIAJAAjACMAJAAlACQAJgAlACUAJgAnACYAKAAnACcAKAApACgAKgApACkAKgArACoALAArACsALAAtACwALgAtAC0ALgAvAC4AMAAvAC8AMAAxAA=="
+    }
+  ],
+  "bufferViews": [
+    {
+      "buffer": 0,
+      "byteOffset": 0,
+      "byteLength": 600,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 600,
+      "byteLength": 600,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 1200,
+      "byteLength": 400,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 1600,
+      "byteLength": 288,
+      "target": 34963
+    }
+  ],
+  "accessors": [
+    {
+      "bufferView": 0,
+      "componentType": 5126,
+      "count": 50,
+      "type": "VEC3",
+      "min": [
+        -0.018,
+        -1,
+        0
+      ],
+      "max": [
+        0.018,
+        0,
+        0
+      ]
+    },
+    {
+      "bufferView": 1,
+      "componentType": 5126,
+      "count": 50,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 2,
+      "componentType": 5126,
+      "count": 50,
+      "type": "VEC2"
+    },
+    {
+      "bufferView": 3,
+      "componentType": 5123,
+      "count": 144,
+      "type": "SCALAR"
+    }
+  ]
+}

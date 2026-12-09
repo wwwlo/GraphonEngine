@@ -1,0 +1,120 @@
+{
+  "asset": {
+    "version": "2.0",
+    "generator": "GraphonEngine Deformable Create presets"
+  },
+  "scene": 0,
+  "scenes": [
+    {
+      "nodes": [
+        0
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "elastic_rod",
+      "mesh": 0
+    }
+  ],
+  "meshes": [
+    {
+      "name": "elastic_rod",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 0,
+            "NORMAL": 1,
+            "TEXCOORD_0": 2
+          },
+          "indices": 3,
+          "material": 0
+        }
+      ]
+    }
+  ],
+  "materials": [
+    {
+      "name": "Preview",
+      "doubleSided": true,
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.55,
+          0.65,
+          0.75,
+          1
+        ],
+        "metallicFactor": 0,
+        "roughnessFactor": 0.8
+      }
+    }
+  ],
+  "buffers": [
+    {
+      "byteLength": 976,
+      "uri": "data:application/octet-stream;base64,CtcjvAAAAIAAAAAACtcjPAAAAIAAAAAACtcjvKuqqr0AAAAACtcjPKuqqr0AAAAACtcjvKuqKr4AAAAACtcjPKuqKr4AAAAACtcjvAAAgL4AAAAACtcjPAAAgL4AAAAACtcjvKuqqr4AAAAACtcjPKuqqr4AAAAACtcjvFVV1b4AAAAACtcjPFVV1b4AAAAACtcjvAAAAL8AAAAACtcjPAAAAL8AAAAACtcjvFVVFb8AAAAACtcjPFVVFb8AAAAACtcjvKuqKr8AAAAACtcjPKuqKr8AAAAACtcjvAAAQL8AAAAACtcjPAAAQL8AAAAACtcjvFVVVb8AAAAACtcjPFVVVb8AAAAACtcjvKuqar8AAAAACtcjPKuqar8AAAAACtcjvAAAgL8AAAAACtcjPAAAgL8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/SOH6PgAAwD9cjwI/AADAP0jh+j5VVbU/XI8CP1VVtT9I4fo+q6qqP1yPAj+rqqo/SOH6PgAAoD9cjwI/AACgP0jh+j5VVZU/XI8CP1VVlT9I4fo+q6qKP1yPAj+rqoo/SOH6PgAAgD9cjwI/AACAP0jh+j6rqmo/XI8CP6uqaj9I4fo+VVVVP1yPAj9VVVU/SOH6PgAAQD9cjwI/AABAP0jh+j6rqio/XI8CP6uqKj9I4fo+VVUVP1yPAj9VVRU/SOH6PgAAAD9cjwI/AAAAPwAAAgABAAEAAgADAAIABAADAAMABAAFAAQABgAFAAUABgAHAAYACAAHAAcACAAJAAgACgAJAAkACgALAAoADAALAAsADAANAAwADgANAA0ADgAPAA4AEAAPAA8AEAARABAAEgARABEAEgATABIAFAATABMAFAAVABQAFgAVABUAFgAXABYAGAAXABcAGAAZAA=="
+    }
+  ],
+  "bufferViews": [
+    {
+      "buffer": 0,
+      "byteOffset": 0,
+      "byteLength": 312,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 312,
+      "byteLength": 312,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 624,
+      "byteLength": 208,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 832,
+      "byteLength": 144,
+      "target": 34963
+    }
+  ],
+  "accessors": [
+    {
+      "bufferView": 0,
+      "componentType": 5126,
+      "count": 26,
+      "type": "VEC3",
+      "min": [
+        -0.01,
+        -1,
+        0
+      ],
+      "max": [
+        0.01,
+        0,
+        0
+      ]
+    },
+    {
+      "bufferView": 1,
+      "componentType": 5126,
+      "count": 26,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 2,
+      "componentType": 5126,
+      "count": 26,
+      "type": "VEC2"
+    },
+    {
+      "bufferView": 3,
+      "componentType": 5123,
+      "count": 72,
+      "type": "SCALAR"
+    }
+  ]
+}

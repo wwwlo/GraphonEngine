@@ -25,6 +25,66 @@ pub struct DeformableAttachment {
 }
 fn one() -> f32 { 1.0 }
 
+/// Shared preset IDs used by the ribbon and viewport Create menus.
+/// Rope is a flexible RodComponent preset, not a second solver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeformablePreset {
+    Cloth, SoftBody, ElasticRod, Hair, Rope, Attachment, SdfCollider, WindVolume,
+}
+impl DeformablePreset {
+    pub const ALL: [Self;8] = [Self::Cloth,Self::SoftBody,Self::ElasticRod,Self::Hair,
+        Self::Rope,Self::Attachment,Self::SdfCollider,Self::WindVolume];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cloth=>"Cloth", Self::SoftBody=>"Soft Body", Self::ElasticRod=>"Elastic Rod",
+            Self::Hair=>"Hair", Self::Rope=>"Rope", Self::Attachment=>"Deformable Attachment",
+            Self::SdfCollider=>"SDF Collider", Self::WindVolume=>"Wind Volume",
+        }
+    }
+    pub fn stem(self) -> Option<&'static str> {
+        match self {
+            Self::Cloth=>Some("cloth"), Self::SoftBody=>Some("soft_body"),
+            Self::ElasticRod=>Some("elastic_rod"), Self::Hair=>Some("hair"),Self::Rope=>Some("rope"),
+            _=>None,
+        }
+    }
+    pub fn visual_ref(self) -> Option<String> {
+        self.stem().map(|name|format!("file:assets/deformables/presets/{name}.gltf#{name}"))
+    }
+    pub fn components(self) -> Option<SceneDeformableComponents> {
+        let mut c = SceneDeformableComponents::default();
+        c.asset = self.stem().map(|name|GesRef {uid:0,path:format!("deformables/presets/{name}.gdf")});
+        match self {
+            Self::Cloth=>c.cloth=Some(ClothComponent::default()),
+            Self::SoftBody=>c.soft_body=Some(SoftBodyComponent::default()),
+            Self::ElasticRod=>c.rod=Some(RodComponent::default()),
+            Self::Hair=>c.hair=Some(HairSimulationComponent::default()),
+            Self::Rope=>c.rod=Some(RodComponent { radius:0.018, contact_radius:0.019,
+                bend_stiffness:0.0005, twist_stiffness:0.0002, pin_root_orientation:false,
+                ..RodComponent::default() }),
+            Self::SdfCollider=>c.colliders.push(DeformableCollider {
+                sdf:GesRef{uid:0,path:"deformables/presets/sphere.gsdf".into()},enabled:true,friction:0.4,
+            }),
+            Self::WindVolume=>c.wind_volumes.push(WindVolume{half_extents:[2.;3],velocity:[2.,0.,0.],turbulence:0.0}),
+            Self::Attachment=>return None,
+        }
+        Some(c)
+    }
+}
+
+/// Pick an unused source vertex, including reservations from bone pins and
+/// hair roots. No infinite search and no out-of-range authored vertex.
+pub fn next_attachment_vertex(c:&SceneDeformableComponents, count:usize) -> Option<u32> {
+    let used:std::collections::BTreeSet<u32> = c.attachments.iter().map(|a|a.vertex)
+        .chain(c.animation.iter().flat_map(|b|b.pins.iter().map(|p|p.vertex)))
+        .chain(c.animation.iter().flat_map(|b|b.hair_roots.iter().map(|r|r.vertex))).collect();
+    (0..count.min(u32::MAX as usize) as u32).find(|v|!used.contains(v))
+}
+
+pub(crate) fn load_source_asset(reference:&GesRef, registry:&AssetRegistry) -> Result<DeformableAssetFile,String> {
+    DeformableAssetFile::load(&open_ref(reference,registry,"gdf")?.1)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct DeformableCollider {
     pub sdf: GesRef,

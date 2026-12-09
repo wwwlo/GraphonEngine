@@ -44,6 +44,70 @@ impl EditorSession {
         );
     }
 
+    /// Author a component and its matching preview object as one undo step.
+    pub fn add_deformable_preset(&mut self, world:&mut World, at_px:(f32,f32), preset:crate::deformable_assets::DeformablePreset) -> Result<(),String> {
+        use crate::deformable_assets::{DeformablePreset,DeformableAttachment,load_source_asset,next_attachment_vertex};
+        if world.playing { return Err("Create Deformable is disabled during Play".into()); }
+        if preset == DeformablePreset::Attachment {
+            let owner = self.anchor_id(world).ok_or("Select a deformable simulator first")?;
+            let before = world.deformable_scene.get(&owner).filter(|c|c.has_simulator()).cloned()
+                .ok_or("Select a deformable simulator first")?;
+            let source = load_source_asset(before.asset.as_ref().ok_or("Missing .gdf")?,&world.assets)?;
+            let vertex = next_attachment_vertex(&before,source.mesh.rest_positions.len()).ok_or("No free attachment vertices")?;
+            let model = world.instances.iter().find(|o|o.id==owner).map(|o|o.instance.transform)
+                .or_else(||world.groups.iter().find(|g|g.id==owner).map(|g|g.transform)).ok_or("Attachment owner missing")?;
+            let position = model.transform_point3(Vec3::from_array(source.mesh.rest_positions[vertex as usize]));
+            if !position.is_finite() { return Err("Invalid attachment position".into()); }
+            self.add_group(world,at_px);
+            let idx = world.groups.len()-1;
+            let anchor = &mut world.groups[idx];
+            anchor.name = format!("Deformable Attachment {}",self.spawned);
+            anchor.local = Mat4::from_translation(position);
+            anchor.transform = anchor.local;
+            anchor.prev_transform = anchor.local;
+            let target = anchor.id;
+            if let Some(Command::GroupAdd {node,..}) = self.undo.last_mut() { *node = anchor.clone(); }
+            let mut after = before.clone();
+            after.attachments.push(DeformableAttachment {vertex,target_entity:target,local_offset:[0.;3],stiffness:1.0});
+            world.deformable_scene.insert(owner,after.clone());
+            let add = self.undo.pop().expect("group creation pushes undo");
+            self.push(Command::Batch {cmds:vec![add,Command::DeformableEdit {entity:owner,before:Some(before),after:Some(after)}]});
+            world.recompute_hierarchy(); world.touch();
+            return Ok(());
+        }
+        let components = preset.components().ok_or("Unknown deformable preset")?;
+        components.validate()?;
+        if let Some(asset) = &components.asset { load_source_asset(asset,&world.assets)?; }
+        let entity = if let Some(mesh) = preset.visual_ref() {
+            crate::world::ensure_file_mesh(std::sync::Arc::make_mut(&mut world.meshes),&mesh);
+            if world.meshes.id_of(&mesh).is_none() { return Err(format!("Cannot load preset mesh {mesh}")); }
+            let idx = world.instances.len();
+            self.add_object(world,at_px,&mesh);
+            if world.instances.len()!=idx+1 { return Err("Preset mesh was not created".into()); }
+            self.spawned += 1;
+            let name = format!("{} {}",preset.label(),self.spawned);
+            self.patch_spawned_object(world,idx,|o| {
+                o.name=name;
+                let lift=if preset==DeformablePreset::SoftBody {0.5} else {1.5};
+                let t=Mat4::from_translation(Vec3::Y*lift);
+                o.local=t*o.local; o.instance.transform=t*o.instance.transform;
+                o.instance.prev_transform=o.instance.transform;
+            });
+            world.instances[idx].id
+        } else {
+            self.add_group(world,at_px);
+            let idx=world.groups.len()-1;
+            world.groups[idx].name=format!("{} {}",preset.label(),self.spawned);
+            if let Some(Command::GroupAdd{node,..})=self.undo.last_mut(){*node=world.groups[idx].clone();}
+            world.groups[idx].id
+        };
+        world.deformable_scene.insert(entity,components.clone());
+        let add=self.undo.pop().expect("preset spawn pushes undo");
+        self.push(Command::Batch{cmds:vec![add,Command::DeformableEdit{entity,before:None,after:Some(components)}]});
+        world.touch();
+        Ok(())
+    }
+
     /// Пустая gameplay-сущность для назначения .geb. Использует тот же
     /// GroupNode, что обычная пустышка, но имеет явное имя в Hierarchy.
     /// Переименование складывается в исходный GroupAdd — один шаг undo.

@@ -10,10 +10,11 @@ use graphon_deform::{
 
 /// Shared Inspector section for mesh and group nodes. The authoring data
 /// persists through SceneData and .ges, never through an unsafe GPU pointer.
-pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, entity: u64) {
+pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, session:&mut EditorSession, entity: u64) {
     let before = world.deformable_scene.get(&entity).cloned().unwrap_or_default();
     let mut value = before.clone();
     let mut dirty = false;
+    let vertex_count=before.asset.as_ref().and_then(|r|crate::deformable_assets::load_source_asset(r,&world.assets).ok()).map(|a|a.mesh.rest_positions.len());
     section_ui(ui, "node_deformable", "Деформируемая физика", |ui| {
         if let Some(asset) = value.asset.as_ref() {
             ui.label(format!("Источник: {}", asset.path));
@@ -102,10 +103,9 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, entity
 
         ui.separator();
         ui.label("Точки крепления");
-        if ui.button("+ Точка").clicked() {
-            let next_vertex = (0..u32::MAX)
-                .find(|id| value.attachments.iter().all(|a| a.vertex != *id))
-                .unwrap_or(0);
+        let next_vertex=vertex_count.and_then(|n|crate::deformable_assets::next_attachment_vertex(&value,n));
+        if ui.add_enabled(next_vertex.is_some(),egui::Button::new("+ Точка")).clicked() {
+            let next_vertex=next_vertex.expect("enabled only with free vertex");
             value.attachments.push(DeformableAttachment {
                 vertex: next_vertex, target_entity: entity, local_offset: [0.; 3], stiffness: 1.0,
             });
@@ -183,8 +183,9 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, entity
     if dirty && value != before {
         match value.validate() {
             Ok(()) => {
-                if value.is_empty() { world.deformable_scene.remove(&entity); }
-                else { world.deformable_scene.insert(entity, value); }
+                let after=(!value.is_empty()).then_some(value);
+                match &after { Some(c)=>{world.deformable_scene.insert(entity,c.clone());},None=>{world.deformable_scene.remove(&entity);} }
+                session.push(Command::DeformableEdit{entity,before:(!before.is_empty()).then_some(before),after});
                 world.touch();
             }
             Err(error) => {
