@@ -96,11 +96,12 @@ unchanged authored components remain in the editor. `WorldSnapshot`
 includes the authoring map so Play changes/scene swaps are restorable.
 
 **Scope:** This stage establishes the scene/asset/component lifecycle.
-It does not itself wire per-instance deformable GPU simulation updates into
-the renderer's live frame loop; stage 20's GPU solver and Jolt coupling
-remain separate simulation systems until the runtime scheduling and render
-integration stage. A loaded component is therefore not proof of an animated
-cloth in the main editor viewport.
+Stage 11 cloth now has a render-thread Play owner: an active cloth component
+is converted to a persistent GPU solver, advanced with fixed ticks and
+published through the deformable renderer bridge. Soft-body/rod/hair runtime
+ownership and the broader Stage 20 coupling paths remain separate integration
+work; loading one of those authoring components is not by itself proof of a
+live GPU simulation.
 
 ## Acceptance commands
 

@@ -8,7 +8,7 @@ The final-stream marker suppresses built-in skin/morph application, raster tesse
 
 ## Remaining validation / limitations
 
-- The renderer API accepts GPU streams but editor Play must still construct and drive the persistent GPU solver and publish its outputs. The existing CPU authoring runtime alone is not that integration.
+- Stage 11 cloth now constructs/drives a persistent Play solver on the render thread and publishes its cage output through this API. Equivalent ownership for soft bodies, rods/hair and Stage 14 topology-changing tearing remains to be completed.
 - Arbitrary raw vertex code and custom geometry material passes need a dedicated composition contract. Transparent motion vectors and topology-changing tearing are not covered by the opaque overlay.
 - The GPU bounds and native/software RT paths require hardware validation; no benchmark or scene-level visual acceptance is claimed here.
 - The implementation uses a GPU packing/transfer pass, not a CPU readback. The RT triangle arena is used only when requested or required for supported occlusion bounds; analytic proxy GI is not a triangle-accurate deformation representation.

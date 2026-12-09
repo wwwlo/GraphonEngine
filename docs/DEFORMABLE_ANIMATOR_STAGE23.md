@@ -46,11 +46,12 @@ larger rigs require integration with dynamic scene collider storage.
 
 ## Not yet integrated / acceptance
 
-The persistent GPU solver owner in Editor Play is still missing (Stage 22
-dependency). Consequently the collected animation frames are not automatically
-consumed by a running GPU solver in the editor. The solver API and authoring
-runtime are connected only through their explicit data contract. Fractional skin/cloth blend uses the GPU cage (not independent weights on
-individual high-resolution visual vertices). Animated soft attachment springs,
+The Stage 11 cloth Play owner now consumes collected AnimationFrame values on
+the render thread, including hard pins, fractional cage skin/cloth blend,
+capsules and reset epochs. Persistent Play ownership for the remaining
+deformable types is still separate work. Fractional skin/cloth blend uses the
+GPU cage (not independent weights on individual high-resolution visual
+vertices). Animated soft attachment springs,
 angular capsule motion and automatic
 hair root mapping are not implemented. No claim is made that cape, skirt or
 hair scene acceptance tests pass until the full Play runtime and GPU checks

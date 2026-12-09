@@ -22,10 +22,11 @@ gizmos manipulate the group nodes.
 Behavior Graph registers Has Deformable Runtime, Deformable Vertex Count,
 Set Wind Volume Input, Set Deformable Attachment Target and Reset Deformable
 Animation History. Actions are main-thread, validate runtime IDs, and route
-failures through an error exec output. They mutate Play state only; wind input
-and resets are not automatically consumed by a running GPU solver yet.
+failures through an error exec output. They mutate Play state only. For Stage 11 cloth, the render-thread owner now
+collects the mutated Wind Volume/attachment state and animation reset epoch on
+the following frame, so those inputs reach the running GPU solver.
 
-Remaining: automatic persistent GPU solver ownership and publishing from Play
-(Stage 22 dependency), GPU consumption of Behavior Graph inputs, interactive size/vertex gizmos,
+Remaining: equivalent persistent ownership/input consumption for the other
+deformable types, interactive size/vertex gizmos,
 pin painting, per-instance authoring of cage mapping and topology. Preview
 assets are not proof that deformation runs in Play. No GPU validation claimed.

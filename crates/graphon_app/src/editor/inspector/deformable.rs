@@ -4,7 +4,7 @@ use crate::deformable_assets::{
     DeformableAttachment, SceneDeformableComponents, WindVolume,
 };
 use graphon_deform::{
-    cloth::ClothComponent, material::DeformableMaterial,
+    cloth::{ClothComponent, ClothPreset}, material::DeformableMaterial,
     rods::{HairSimulationComponent, RodComponent}, soft_body::SoftBodyComponent,
 };
 
@@ -53,16 +53,46 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, sessio
             dirty = true;
         }
         if let Some(cloth) = value.cloth.as_mut() {
+            let mut preset = None;
+            egui::ComboBox::from_id_salt(("cloth_preset", entity))
+                .selected_text("Применить материал…")
+                .show_ui(ui, |ui| {
+                    for (label, candidate) in [
+                        ("Silk", ClothPreset::Silk),
+                        ("Linen", ClothPreset::Linen),
+                        ("Denim", ClothPreset::Denim),
+                        ("Rubber", ClothPreset::Rubber),
+                        ("Leather", ClothPreset::Leather),
+                        ("Canvas", ClothPreset::Canvas),
+                    ] {
+                        if ui.selectable_label(false, label).clicked() {
+                            preset = Some(candidate);
+                        }
+                    }
+                });
+            if let Some(preset) = preset {
+                *cloth = cloth.with_material(preset.material());
+                dirty = true;
+            }
             dirty |= scalar(ui, "Плотность", &mut cloth.density, 0.01);
             dirty |= scalar(ui, "Растяжение", &mut cloth.stretch_stiffness, 1.0);
-            dirty |= scalar(ui, "Изгиб", &mut cloth.bending_stiffness, 0.1);
+            dirty |= scalar(ui, "Изгиб", &mut cloth.bending_stiffness, 0.001);
             dirty |= scalar(ui, "Демпфирование", &mut cloth.damping, 0.005);
-            dirty |= scalar(ui, "Толщина", &mut cloth.thickness, 0.001);
-            dirty |= ui.checkbox(&mut cloth.self_collision, "Самоколлизии").changed();
-            dirty |= ui.add(egui::DragValue::new(&mut cloth.substeps).range(1..=32)
+            dirty |= scalar(ui, "Трение", &mut cloth.friction, 0.01);
+            dirty |= scalar(ui, "Толщина", &mut cloth.thickness, 0.0001);
+            dirty |= scalar(ui, "Гравитация", &mut cloth.gravity, 0.1);
+            dirty |= scalar(ui, "Wind Drag", &mut cloth.wind_drag, 0.01);
+            dirty |= scalar(ui, "Wind Lift", &mut cloth.wind_lift, 0.01);
+            dirty |= scalar(ui, "Warp", &mut cloth.warp_scale, 0.01);
+            dirty |= scalar(ui, "Weft", &mut cloth.weft_scale, 0.01);
+            dirty |= ui.checkbox(&mut cloth.self_collision, "Самоколлизии VT + EE").changed();
+            dirty |= ui.add(egui::DragValue::new(&mut cloth.substeps).range(1..=16)
                 .prefix("Подшаги ")).changed();
             dirty |= ui.add(egui::DragValue::new(&mut cloth.iterations).range(1..=64)
                 .prefix("Итерации ")).changed();
+            dirty |= ui.add(egui::DragValue::new(&mut cloth.cluster_size).range(1..=256)
+                .prefix("Cluster ")).changed();
+            dirty |= ui.checkbox(&mut cloth.weld_exact_vertices, "Exact seam weld").changed();
         }
         if let Some(soft) = value.soft_body.as_mut() {
             dirty |= ui.add(egui::DragValue::new(&mut soft.material.density)
@@ -96,7 +126,8 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, sessio
         if let Some(material) = value.physical_material.as_mut() {
             dirty |= scalar(ui, "Масса/плотность", &mut material.density, 0.01);
             dirty |= scalar(ui, "Жёсткость", &mut material.stretch_stiffness, 1.0);
-            dirty |= scalar(ui, "Изгиб материала", &mut material.bending_stiffness, 0.1);
+            dirty |= scalar(ui, "Изгиб материала", &mut material.bending_stiffness, 0.001);
+            dirty |= scalar(ui, "Толщина материала", &mut material.thickness, 0.0001);
             dirty |= scalar(ui, "Трение", &mut material.friction, 0.01);
         }
 

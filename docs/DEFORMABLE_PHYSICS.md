@@ -93,6 +93,86 @@ were not checked by this hardware run. Numerical parity is specific to the
 original scene/checkpoint coverage and is not a claim of bitwise determinism.
 
 
+## Stage 11 — GPU Cloth Simulation
+
+Stage 11 is the first deformable type wired end-to-end through normal Editor
+Play. `ClothComponent` accepts arbitrary triangle simulation meshes and owns
+surface density, stretch/compression stiffness, hinge bending, damping,
+friction, physical thickness, gravity, VT+EE self-collision, fixed substeps and
+solver iterations. Hard attachment/bone targets become pinned solver vertices;
+fractional animation targets remain a render-cage skin/cloth blend.
+
+### Aerodynamics and anisotropy
+
+Wind volumes are collected after Behavior Graph/animation updates, transformed
+from the cloth node's local frame to world space and averaged into the fixed
+solver input. `wind_drag` and `wind_lift` drive the existing GPU aerodynamic
+term. `warp_scale` and `weft_scale` now act along a per-face fiber basis
+derived from render UV tangent/bitangent directions when simulation/render
+vertex mapping is one-to-one. Missing or degenerate UVs deliberately fall back
+to the geometric local triangle basis. Directional scales both above and below
+1.0 are supported, so a fiber family can be stiffer or softer than the
+isotropic base.
+
+The shared compute ABI stores the basis in `face_fiber` as
+`warp.xy, weft.zw`. Legacy/conformance meshes synthesize
+`[1, 0, 0, 1]`, preserving the pinned tinyNeDO reference behavior.
+
+### Play and rendering
+
+The main thread sends immutable `ClothPlayFrame` inputs only. The render
+thread owns `ClothGpuRuntime`, the existing renderer `Device/Queue`, shared
+V3 weights/pipelines, persistent `SimulationBuffers`, per-object
+`FrameClock` and animation cursor. No second GPU device is created.
+
+Each active cloth entity uses the per-entity forked `MeshId`, prepares the
+simulation mesh in world space, advances tinyNeDO at a fixed 60 Hz with bounded
+catch-up, reconstructs the visual mesh through `SimulationCageComponent`, and
+publishes GPU-resident positions/normals/tangents directly through
+`GpuDeformableStream`. The draw model is set to identity for that stream so
+the original scene transform is not applied twice. Removed/Stopped Play
+instances remove their published stream and GPU runtime state.
+
+Behavior changes to Wind Volume, attachment targets and animation reset epochs
+are therefore consumed by the running cloth solver on the following render
+frame. A source mesh with a different visual vertex count is supported by cage
+mapping; animated hard-pin targets require an explicit one-to-one simulation
+vertex mapping if exact seam welding changes physical vertex identity.
+
+### Material presets
+
+The planned presets are represented both in `ClothPreset` and as native
+`.gdfm` assets under `assets/deformables/materials/`:
+
+| Preset | Density kg/m² | Thickness m | Stretch | Bend |
+|---|---:|---:|---:|---:|
+| Silk | 0.08 | 0.0004 | 12 | 0.00002 |
+| Linen | 0.28 | 0.0010 | 30 | 0.00012 |
+| Denim | 0.42 | 0.0018 | 75 | 0.0008 |
+| Rubber | 0.90 | 0.0030 | 15 | 0.001 |
+| Leather | 0.75 | 0.0025 | 100 | 0.004 |
+| Canvas | 0.55 | 0.0020 | 90 | 0.002 |
+
+The Inspector can apply these presets and then override the complete Stage 11
+parameter set per instance.
+
+### Acceptance
+
+CPU/ABI coverage is part of the normal crate tests. The physical-GPU acceptance
+test creates a pinned Canvas flag, enables wind and non-isotropic UV fibers,
+runs the fixed solver, reconstructs the cage and verifies that pinned vertices
+stay fixed while free vertices deform with finite positions/normals:
+
+```
+cargo test --locked -p graphon_deform --test cloth_stage11_gpu
+cargo test --locked -p graphon_deform --test cloth_stage11_gpu -- --ignored --nocapture
+cargo check --locked -p graphon_app -p graphon_deform
+```
+
+The ignored command is the hardware acceptance path; passing compilation alone
+is not reported as a successful GPU run.
+
+
 ## Stage 12 — Soft Body Physics
 
 `SoftBodyComponent` prepares tetrahedral volume assets for the existing fixed-step
