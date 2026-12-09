@@ -23,6 +23,7 @@ pub struct LodDecision {pub agent:AgentId,pub previous:AiLod,pub desired:AiLod,p
 #[derive(Default)]
 pub struct LodController {states:BTreeMap<AgentId,(AiLod,SimulationTick)>}
 impl LodController {
+    pub fn tracked(&self)->impl Iterator<Item=AgentId>+'_ {self.states.iter().filter(|(_,s)|s.0!=AiLod::Event).map(|(id,_)|*id)}
     pub fn current(&self,id:AgentId)->AiLod{self.states.get(&id).map_or(AiLod::Event,|s|s.0)}
     /// Commit only after the presentation adapter confirms the transition.
     pub fn confirm(&mut self,id:AgentId,lod:AiLod,tick:SimulationTick){if self.current(id)!=lod{self.states.insert(id,(lod,tick));}}

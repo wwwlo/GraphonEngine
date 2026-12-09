@@ -60,6 +60,7 @@ pub struct AgentRegistry {
     squads: Index<SquadId>,
     targets: Index<AgentId>,
     claims: BTreeMap<ClaimKey, AgentId>,
+    dirty: BTreeSet<AgentId>,
 }
 
 impl Default for AgentRegistry {
@@ -72,6 +73,7 @@ impl Default for AgentRegistry {
             squads: BTreeMap::new(),
             targets: BTreeMap::new(),
             claims: BTreeMap::new(),
+            dirty: BTreeSet::new(),
         }
     }
 }
@@ -80,6 +82,8 @@ impl AgentRegistry {
     pub fn get(&self, id: AgentId) -> Option<&AgentRecord> {
         self.agents.get(&id)
     }
+
+    pub(crate) fn take_dirty(&mut self) -> BTreeSet<AgentId> { std::mem::take(&mut self.dirty) }
 
     pub fn records(&self) -> impl Iterator<Item = &AgentRecord> {
         self.agents.values()
@@ -133,6 +137,7 @@ impl AgentRegistry {
         Self::validate_record(&agent)?;
         self.validate_links(&agent)?;
         self.index(&agent);
+        self.dirty.insert(agent.id);
         self.agents.insert(agent.id, agent);
         self.next_id = self.next_id.max(next);
         Ok(())
@@ -167,6 +172,7 @@ impl AgentRegistry {
             let record = registry.agents[&id].clone();
             registry.validate_links(&record)?;
             registry.index(&record);
+            registry.dirty.insert(id);
         }
         Ok(registry)
     }
@@ -269,6 +275,7 @@ impl AgentRegistry {
         self.unindex(&old);
         self.index(&new);
         self.agents.insert(id, new);
+        self.dirty.insert(id);
         Ok(())
     }
 
@@ -375,6 +382,7 @@ impl AgentRegistry {
             let record = self.agents.get_mut(&other).expect("target index");
             record.target = None;
             record.revision += 1;
+            self.dirty.insert(other);
         }
         self.targets.remove(&id);
         self.unindex(&old);
@@ -386,6 +394,7 @@ impl AgentRegistry {
         terminal.claim = None;
         terminal.revision += 1;
         self.agents.insert(id, terminal);
+        self.dirty.insert(id);
         Ok(())
     }
 }

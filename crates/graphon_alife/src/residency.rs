@@ -21,6 +21,9 @@ impl ResidencyRegistry {
     pub fn scene(&self,region:RegionId)->Option<AssetUid>{self.entries.get(&region).map(|e|e.scene)}
     pub fn state(&self,region:RegionId)->Option<ResidencyState>{self.entries.get(&region).map(|e|e.state)}
     pub fn loaded(&self,region:RegionId)->bool{self.state(region)==Some(ResidencyState::Loaded)}
+    pub fn entities(&self,region:RegionId)->Option<Vec<u64>>{self.entries.get(&region).map(|e|e.entities.iter().copied().collect())}
+    pub fn can_adopt(&self,region:RegionId,ids:&[u64])->bool{let mut seen=BTreeSet::new();self.loaded(region)&&ids.iter().all(|id|*id!=0&&!self.owners.contains_key(id)&&seen.insert(*id))}
+    pub fn adopt_entities(&mut self,region:RegionId,ids:&[u64])->Result<(),ResidencyError>{if !self.can_adopt(region,ids){return Err(ResidencyError::InvalidEntities)} let e=self.entries.get_mut(&region).unwrap();for id in ids{e.entities.insert(*id);self.owners.insert(*id,region);}Ok(())}
     pub fn owner(&self,entity:u64)->Option<RegionId>{self.owners.get(&entity).copied()}
     pub fn pin(&mut self,region:RegionId,pin:Pin)->Result<(),ResidencyError>{
         let e=self.entries.get_mut(&region).ok_or(ResidencyError::Unknown)?;

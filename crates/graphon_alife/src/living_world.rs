@@ -49,11 +49,13 @@ impl LivingWorld {
     }
     pub fn sync_online<B:AgentBackend>(&mut self,backend:&mut B)->Vec<(AgentId,Result<(),BridgeError>)>{
         let ids:Vec<_>=self.bridge.agents().collect();
-        ids.into_iter().map(|id|{
+        let results=ids.into_iter().map(|id|{
             let alive=self.runtime.registry().get(id).is_some_and(|r|r.life.is_alive());
             let result=if alive{self.bridge.sync_observation(self.runtime.registry_mut(),backend,id)}else{self.bridge.reconcile_death(self.runtime.registry(),&mut self.residency,backend,id)};
             (id,result)
-        }).collect()
+        }).collect();
+        for id in self.runtime.registry_mut().take_dirty(){if let Some(r)=self.runtime.registry().get(id).filter(|r|r.life.is_alive()){self.spatial.update(id,r.region,r.position)}else{self.spatial.remove(id);self.lod.forget(id);}}
+        results
     }
     pub fn adopt_binding(&mut self,id:AgentId,binding:EntityBinding)->Result<(),BridgeError>{
         self.bridge.adopt_existing(self.runtime.registry(),&mut self.residency,id,binding)
@@ -101,9 +103,8 @@ impl LivingWorld {
                 }
                 *state=next;spatial.update(id,region,pos);
             }
-            // Refresh spatial membership of changed facts, including deaths.
-            // Full scan is a correctness fallback until registry dirty feed.
-            for record in registry.records(){if record.life.is_alive(){spatial.update(record.id,record.region,record.position)}else{spatial.remove(record.id);lod.forget(record.id);}}
+            // Registry mutations feed the spatial index; no all-agent scan.
+            for id in registry.take_dirty(){if let Some(record)=registry.get(id).filter(|r|r.life.is_alive()){spatial.update(id,record.region,record.position)}else{spatial.remove(id);lod.forget(id);}}
         });
         result?;if let Some(e)=failure{return Err(e)}Ok(())
     }
