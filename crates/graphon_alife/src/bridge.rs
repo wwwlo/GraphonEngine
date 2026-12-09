@@ -51,6 +51,7 @@ impl OnlineBridge {
     }
     pub fn is_empty(&self)->bool{self.active.is_empty()}
     pub fn agent_for(&self,entity:u64)->Option<AgentId>{self.reverse.get(&entity).copied()}
+    pub fn forget_child(&mut self,entity:u64){if let Some(id)=self.reverse.get(&entity).copied(){if let Some(a)=self.active.get_mut(&id){if a.binding.root!=entity{a.binding.entities.retain(|e|*e!=entity);self.reverse.remove(&entity);}}}}
     pub fn binding(&self,id:AgentId)->Option<&EntityBinding>{self.active.get(&id).map(|a|&a.binding)}
     fn remove_binding(&mut self,id:AgentId){if let Some(active)=self.active.remove(&id){for entity in active.binding.entities{self.reverse.remove(&entity);}}}
     pub fn materialize<B:AgentBackend>(&mut self,registry:&mut AgentRegistry,residency:&mut ResidencyRegistry,backend:&mut B,id:AgentId)->Result<(),BridgeError>{

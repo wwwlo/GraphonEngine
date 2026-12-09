@@ -184,6 +184,7 @@ pub struct OfflineTravel {
     pub progress_units: u64,
     #[serde(default)]
     pub local_progress_units:u64,
+    #[serde(default)] pub departing:bool,
     pub last_tick: SimulationTick,
     pub class:u8,
     pub danger_weight:u32,
@@ -197,7 +198,7 @@ fn healthy_permille()->u16{1000}
 impl OfflineTravel {
     pub fn new(agent:AgentId,route:Route,tick:SimulationTick,class:u8,danger_weight:u32)->Self{
         let status=if route.portals.is_empty(){TravelStatus::Arrived}else{TravelStatus::Moving};
-        Self{agent,route,cursor:0,progress_units:0,local_progress_units:0,last_tick:tick,class,danger_weight,load_permille:0,status,last_health_permille:1000}
+        Self{agent,route,cursor:0,progress_units:0,local_progress_units:0,departing:false,last_tick:tick,class,danger_weight,load_permille:0,status,last_health_permille:1000}
     }
     pub fn next_delay(&self,graph:&NavigationGraph,health_permille:u16,cadence:u64)->Option<u64>{
         if matches!(self.status,TravelStatus::Arrived|TravelStatus::Unreachable){return None}
@@ -234,17 +235,18 @@ impl OfflineTravel {
             // agent. Before entry, replan at the known exit anchor.
             if self.progress_units==0&&(!NavigationGraph::allowed(p,self.class)||self.route.revision!=graph.revision()){
                 match graph.route_from_anchor(*region,self.route.destination,self.class,self.danger_weight,LocalAnchor::Exit(id)){
-                    Ok(route)=>{self.route=route;self.cursor=0;self.progress_units=0;self.local_progress_units=0;continue;}
+                    Ok(route)=>{self.route=route;self.cursor=0;self.progress_units=0;self.local_progress_units=0;self.departing=false;continue;}
                     Err(NavigationError::Unreachable)=>{self.status=TravelStatus::Unreachable;return Ok(())}
                     Err(e)=>return Err(e),
                 }
             }
+            self.departing=true;
             let required=p.travel_ticks*1000;
             if self.progress_units>required{return Err(NavigationError::InvalidRoute)}
             let step=remaining.min(u128::from(required-self.progress_units));self.progress_units+=step as u64;remaining-=step;
             if self.progress_units<required{self.status=TravelStatus::Moving;return Ok(())}
             if !can_enter(p.to){self.status=TravelStatus::Waiting;return Ok(())}
-            *region=p.to;*position=p.entry;self.cursor+=1;self.progress_units=0;self.local_progress_units=0;
+            *region=p.to;*position=p.entry;self.cursor+=1;self.progress_units=0;self.local_progress_units=0;self.departing=false;
         }
     }
 }

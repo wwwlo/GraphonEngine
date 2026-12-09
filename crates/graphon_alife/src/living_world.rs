@@ -71,24 +71,27 @@ impl LivingWorld {
             let result=if alive{self.bridge.sync_observation(self.runtime.registry_mut(),backend,id)}else{self.bridge.reconcile_death(self.runtime.registry(),&mut self.residency,backend,id)};
             (id,result)
         }).collect();
-        for id in self.runtime.registry_mut().take_dirty(){if let Some(r)=self.runtime.registry().get(id).filter(|r|r.life.is_alive()){self.spatial.update(id,r.region,r.position)}else{self.spatial.remove(id);self.lod.forget(id);}}
+        // Keep the registry dirty feed for the next simulation tick (health
+        // changes can wake a sleeping travel job). Update online spatial facts
+        // directly without draining unrelated changes.
+        for (id,_) in &results{if let Some(r)=self.runtime.registry().get(*id).filter(|r|r.life.is_alive()){self.spatial.update(*id,r.region,r.position)}else{self.spatial.remove(*id);self.lod.forget(*id);self.cancel_travel(*id);}}
         results
     }
     pub fn adopt_binding(&mut self,id:AgentId,binding:EntityBinding)->Result<(),BridgeError>{
-        self.bridge.adopt_existing(self.runtime.registry(),&mut self.residency,id,binding)
+        self.bridge.adopt_existing(self.runtime.registry(),&mut self.residency,id,binding)?;
+        self.runtime.cancel(id);cancel(&mut self.travel_due,&mut self.travel_at,id);
+        if !self.lod.current(id).online(){self.lod.confirm(id,AiLod::Full,self.runtime.clock().tick());}Ok(())
     }
     pub fn mark_dead(&mut self,id:AgentId)->Result<(),RegistryError>{
         let rev=self.runtime.registry().get(id).ok_or(RegistryError::MissingAgent)?.revision;
         self.runtime.apply_owner_command(Command{actor:id,expected_revision:rev,action:Action::SetHealth(0.)})
     }
-    pub fn new(mut runtime:SimulationRuntime)->Self{
+    pub fn new(runtime:SimulationRuntime)->Self{
         let mut spatial=AgentSpatialIndex::default();
         for r in runtime.registry().records().filter(|r|r.life.is_alive()){spatial.update(r.id,r.region,r.position);}
-        let agents:Vec<_>=runtime.registry().records().filter(|r|r.life==LifeState::Unmaterialized).map(|r|r.id).collect();
-        let scheduled:BTreeSet<_>=runtime.scheduler().jobs().map(|j|j.agent).collect();
-        if let Ok(due)=runtime.clock().tick().checked_next(){let interval=AiLod::Event.interval_ticks(runtime.clock().tick_micros());for id in agents{if !scheduled.contains(&id){let _=runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});}}}
         Self{runtime,navigation:NavigationGraph::default(),residency:ResidencyRegistry::default(),lod:LodController::default(),spatial,bridge:OnlineBridge::default(),travel:BTreeMap::new(),travel_due:BTreeMap::new(),travel_at:BTreeMap::new(),topology_seen:0}
     }
+    pub fn initialize_decisions(&mut self){let ids:Vec<_>=self.runtime.registry().records().filter(|r|r.life==LifeState::Unmaterialized).map(|r|r.id).collect();if let Ok(due)=self.runtime.clock().tick().checked_next(){let interval=AiLod::Event.interval_ticks(self.runtime.clock().tick_micros());for id in ids{let _=self.runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});}}}
     pub fn runtime(&self)->&SimulationRuntime{&self.runtime}
     pub fn runtime_mut(&mut self)->&mut SimulationRuntime{&mut self.runtime}
     pub fn travel(&self,id:AgentId)->Option<&OfflineTravel>{self.travel.get(&id)}
@@ -123,14 +126,25 @@ impl LivingWorld {
         travel.load_permille=load_permille;travel.last_health_permille=health(r);
         self.travel.insert(id,travel);self.reschedule_travel(id,tick);Ok(())
     }
+    pub fn mark_travel_unreachable(&mut self,id:AgentId){if let Some(t)=self.travel.get_mut(&id){t.status=TravelStatus::Unreachable;}cancel(&mut self.travel_due,&mut self.travel_at,id);}
     pub fn cancel_travel(&mut self,id:AgentId){self.travel.remove(&id);cancel(&mut self.travel_due,&mut self.travel_at,id);}
     /// After local locomotion reaches an exit, return to offline ownership
     /// without restarting the completed approach or portal duration.
     pub fn resume_at_exit(&mut self,id:AgentId)->Result<(),NavigationError>{
         let t=self.travel.get_mut(&id).ok_or(NavigationError::InvalidRoute)?;
         if let Some(path)=t.local_path(){t.local_progress_units=path.travel_ticks*1000;}
+        t.departing=true;
         t.last_tick=self.runtime.clock().tick();
         self.reschedule_travel(id,self.runtime.clock().tick());Ok(())
+    }
+    pub fn depart_online_at_exit<B:AgentBackend>(&mut self,backend:&mut B,id:AgentId)->Result<(),BridgeError>{
+        if self.travel.get(&id).is_none(){return Err(BridgeError::Stale)}
+        self.bridge.dematerialize(self.runtime.registry_mut(),&mut self.residency,backend,id)?;
+        let tick=self.runtime.clock().tick();
+        self.lod.confirm(id,AiLod::Abstract,tick);
+        self.resume_at_exit(id).map_err(|_|BridgeError::Stale)?;
+        if let Ok(due)=tick.checked_next(){let interval=AiLod::Abstract.interval_ticks(self.runtime.clock().tick_micros());let _=self.runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});}
+        Ok(())
     }
     /// Tick observer is invoked after each committed tick, not once per frame.
     /// This preserves time semantics when catch-up executes multiple ticks.
@@ -180,7 +194,7 @@ impl LivingWorld {
             let record=self.runtime.registry().get(d.agent);
             if !record.is_some_and(|r|r.life.is_alive()){self.lod.forget(d.agent);continue}
             // Do not activate in the middle of an abstract portal crossing.
-            let crossing=self.travel.get(&d.agent).is_some_and(|t|t.progress_units!=0&&t.status!=TravelStatus::Arrived);
+            let crossing=self.travel.get(&d.agent).is_some_and(|t|(t.departing||t.progress_units!=0)&&matches!(t.status,TravelStatus::Moving|TravelStatus::Waiting));
             let actual_online=self.bridge.binding(d.agent).is_some();
             let result=if d.desired.online()&&!actual_online{
                 if crossing{Err(BridgeError::UnsafePosition)}else{self.bridge.materialize(self.runtime.registry_mut(),&mut self.residency,backend,d.agent)}

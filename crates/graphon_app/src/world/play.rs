@@ -2961,7 +2961,7 @@ impl World {
                 None => ent.map(|m| (m.pos - camera_pos).length()).unwrap_or(0.0),
             };
             let tick_interval = if schedule == crate::behavior_graph::BgSchedule::Frame {
-                entry.plan.tick_interval_at(camera_distance)
+                entry.plan.tick_interval_at(camera_distance).max(self.alife_behavior_interval(entity))
             } else {
                 0.0
             };
@@ -4602,7 +4602,7 @@ impl World {
 
     /// Забыть сущность в рантайме отрядов: групповые Entity-переменные и
     /// заявки слотов (как цель, так и агент) на неё больше не живые.
-    fn bg_forget_entity(&mut self, id: u64) {
+    pub(super) fn bg_forget_entity(&mut self, id: u64) {
         self.bg_group_vars
             .retain(|_, v| !matches!(v, crate::behavior_graph::BgValue::Entity(e) if *e == id));
         self.bg_slots.remove(&id);
@@ -4627,6 +4627,7 @@ impl World {
         // (камера/эмиттер/декаль) остаётся целью — inner вернул false.
         if removed || !self.entity_exists(id) {
             self.bg_forget_entity(id);
+            self.alife_on_destroy(id);
             self.vehicle_telemetry.remove(&id);
             self.vehicle_resources.remove(&id);
             self.vehicle_drivetrain_commands.remove(&id);
