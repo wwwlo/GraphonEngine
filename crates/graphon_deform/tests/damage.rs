@@ -25,6 +25,25 @@ fn fan_mesh() -> PreparedMesh {
     .unwrap()
 }
 
+fn closed_tetra_mesh() -> PreparedMesh {
+    build_cloth(
+        &[
+            [0.0, 0.8, 0.0],
+            [-0.7, -0.4, 0.6],
+            [0.7, -0.4, 0.6],
+            [0.0, -0.4, -0.8],
+        ],
+        &[[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]],
+        &[],
+        MeshOptions {
+            cluster_size: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+
 fn snapshot(mesh: &PreparedMesh, edge_data: Vec<[f32; 4]>) -> DamageRuntimeSnapshot {
     DamageRuntimeSnapshot {
         positions: mesh.positions.clone(),
@@ -152,7 +171,7 @@ fn plastic_update_survives_cpu_topology_mirror() {
 
 #[test]
 fn crack_tip_is_retained_until_a_second_edge_opens_the_vertex_fan() {
-    let mesh = fan_mesh();
+    let mesh = closed_tetra_mesh();
     let initial_mass: f32 = mesh.positions.iter().map(|position| position[3]).sum();
     let component = TearingComponent {
         reserve_ratio: 0.0,
@@ -164,18 +183,18 @@ fn crack_tip_is_retained_until_a_second_edge_opens_the_vertex_fan() {
 
     let first = DamageReadback {
         events: DamageEventBatch {
-            events: vec![edge_event(0, 2)],
+            events: vec![edge_event(0, 1)],
             ..Default::default()
         },
         runtime: runtime.clone(),
     };
     let first_update = topology.apply_readback(&first).unwrap();
     assert!(!first_update.changed);
-    assert_eq!(topology.mesh().positions.len(), 5);
+    assert_eq!(topology.mesh().positions.len(), 4);
 
     let second = DamageReadback {
         events: DamageEventBatch {
-            events: vec![edge_event(0, 4)],
+            events: vec![edge_event(0, 2)],
             ..Default::default()
         },
         runtime,
