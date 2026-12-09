@@ -31,7 +31,7 @@ fn invalid_mesh_and_welding(){
 }
 #[test]
 fn validate_all_wgsl(){
- for (name,src) in [("physics",PHYSICS),("tet",TET),("fp32",NEDO_FP32),("fp16",NEDO_FP16),("subgroup",NEDO_SUBGROUP),("super",SUPER),("dat",DAT),("indirect",INDIRECT)]{
+ for (name,src) in [("physics",PHYSICS),("tet",TET),("rod",ROD),("fp32",NEDO_FP32),("fp16",NEDO_FP16),("subgroup",NEDO_SUBGROUP),("super",SUPER),("dat",DAT),("indirect",INDIRECT)]{
  let m=naga::front::wgsl::parse_str(src).unwrap_or_else(|e|panic!("{name}: {}",e.emit_to_string(src)));
  naga::valid::Validator::new(naga::valid::ValidationFlags::all(),naga::valid::Capabilities::all()).validate(&m).unwrap_or_else(|e|panic!("{name}: {e:?}"));
  println!("{name}: {} entry points",m.entry_points.len());
@@ -47,7 +47,7 @@ fn device()->(wgpu::Device,wgpu::Queue){
 #[ignore="GPU"]
 fn all_compute_pipelines(){
  let (d,_)=device();let mut failures=vec![];
- for tier in [ShaderTier::Fp32,ShaderTier::Fp16,ShaderTier::Fp16Subgroup]{if tier.supported(&d){match pollster::block_on(ComputePipelines::create(&d,tier)){Ok(p)=>{assert_eq!(p.stages.len(),33);println!("{tier:?}: 33 pipelines");},Err(e)=>failures.push(format!("{tier:?}: {e}"))}}}
+ for tier in [ShaderTier::Fp32,ShaderTier::Fp16,ShaderTier::Fp16Subgroup]{if tier.supported(&d){match pollster::block_on(ComputePipelines::create(&d,tier)){Ok(p)=>{assert_eq!(p.stages.len(),36);println!("{tier:?}: 36 pipelines");},Err(e)=>failures.push(format!("{tier:?}: {e}"))}}}
  assert!(failures.is_empty(),"{}",failures.join("\n"));
 }
 #[test]
