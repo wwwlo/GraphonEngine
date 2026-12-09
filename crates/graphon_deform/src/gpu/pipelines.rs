@@ -151,7 +151,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
             vec![],
             vec![
                 spec(0, "hash_head", ReadWrite, 4),
-                spec(3, "pair_counts", ReadWrite, 4),
+                spec(3, "pair_counts", ReadWrite, 16),
             ],
         ],
         Stage::HashClearEE => vec![
@@ -159,7 +159,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
             vec![],
             vec![
                 spec(0, "hash_head", ReadWrite, 4),
-                spec(3, "pair_counts", ReadWrite, 4),
+                spec(3, "pair_counts", ReadWrite, 16),
             ],
         ],
         Stage::HashInsert => vec![
@@ -181,7 +181,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
                 spec(0, "hash_head", ReadWrite, 4),
                 spec(1, "prim_next", ReadWrite, 4),
                 spec(2, "vt_pairs", ReadWrite, 8),
-                spec(3, "pair_counts", ReadWrite, 4),
+                spec(3, "pair_counts", ReadWrite, 16),
             ],
         ],
         Stage::HashInsertEE => vec![
@@ -202,7 +202,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
             vec![
                 spec(0, "hash_head", ReadWrite, 4),
                 spec(1, "prim_next", ReadWrite, 4),
-                spec(3, "pair_counts", ReadWrite, 4),
+                spec(3, "pair_counts", ReadWrite, 16),
                 spec(4, "ee_pairs", ReadWrite, 8),
             ],
         ],
@@ -357,7 +357,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
             ],
             vec![
                 spec(2, "vt_pairs", ReadWrite, 8),
-                spec(3, "pair_counts", ReadWrite, 4),
+                spec(3, "pair_counts", ReadWrite, 16),
             ],
         ],
         Stage::EeContactGrad => vec![
@@ -368,7 +368,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
                 spec(4, "grad_u32", ReadWrite, 4),
             ],
             vec![
-                spec(3, "pair_counts", ReadWrite, 4),
+                spec(3, "pair_counts", ReadWrite, 16),
                 spec(4, "ee_pairs", ReadWrite, 8),
             ],
         ],
@@ -513,6 +513,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
         Stage::DatApplyPred => vec![
             vec![
                 spec(0, "dat", Uniform, 128),
+                spec(3, "pair_counts", ReadOnly, 16),
                 spec(6, "cap_set", Uniform, 1552),
             ],
             vec![
@@ -526,6 +527,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
         Stage::DatApply => vec![
             vec![
                 spec(0, "dat", Uniform, 128),
+                spec(3, "pair_counts", ReadOnly, 16),
                 spec(6, "cap_set", Uniform, 1552),
             ],
             vec![
