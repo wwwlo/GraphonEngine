@@ -41,6 +41,7 @@ use graphon_render::{
     RenderSnapshot, Renderer,
 };
 
+use crate::deformable_interobject::{make_peer_hooks, InterObjectGpuContacts, PeerMesh};
 use crate::world::World;
 
 /// CPU-side inputs for one cloth object. All referenced simulation/animation
@@ -499,6 +500,16 @@ fn build_tearing_render_mesh(
 }
 
 impl ClothGpuRuntime {
+    pub fn peer_meshes(&self) -> Vec<PeerMesh> {
+        self.instances.iter().filter(|(_, instance)| !instance.prepared.faces.is_empty())
+            .map(|(&object_id, instance)| PeerMesh {
+                object_id,
+                positions: instance.buffers.get("pos_curr").clone(),
+                faces: instance.buffers.get("faces").clone(),
+                face_count: instance.prepared.faces.len() as u32,
+            }).collect()
+    }
+
     pub fn update_and_publish(
         &mut self,
         device: &wgpu::Device,
@@ -506,6 +517,18 @@ impl ClothGpuRuntime {
         renderer: &mut Renderer,
         snapshot: &mut RenderSnapshot,
         frames: &[ClothPlayFrame],
+    ) -> Result<(), String> {
+        self.update_and_publish_with_peers(device, queue, renderer, snapshot, frames, None)
+    }
+
+    pub fn update_and_publish_with_peers(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        renderer: &mut Renderer,
+        snapshot: &mut RenderSnapshot,
+        frames: &[ClothPlayFrame],
+        peers: Option<&InterObjectGpuContacts>,
     ) -> Result<(), String> {
         if frames.is_empty() {
             for object_id in self.instances.keys().copied().collect::<Vec<_>>() {
@@ -856,6 +879,16 @@ pub struct SoftBodyGpuRuntime {
 }
 
 impl SoftBodyGpuRuntime {
+    pub fn peer_meshes(&self) -> Vec<PeerMesh> {
+        self.instances.iter().filter(|(_, instance)| !instance.prepared.faces.is_empty())
+            .map(|(&object_id, instance)| PeerMesh {
+                object_id,
+                positions: instance.buffers.get("pos_curr").clone(),
+                faces: instance.buffers.get("faces").clone(),
+                face_count: instance.prepared.faces.len() as u32,
+            }).collect()
+    }
+
     pub fn update_and_publish(
         &mut self,
         device: &wgpu::Device,
@@ -863,6 +896,18 @@ impl SoftBodyGpuRuntime {
         renderer: &mut Renderer,
         snapshot: &mut RenderSnapshot,
         frames: &[SoftBodyPlayFrame],
+    ) -> Result<(), String> {
+        self.update_and_publish_with_peers(device, queue, renderer, snapshot, frames, None)
+    }
+
+    pub fn update_and_publish_with_peers(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        renderer: &mut Renderer,
+        snapshot: &mut RenderSnapshot,
+        frames: &[SoftBodyPlayFrame],
+        peers: Option<&InterObjectGpuContacts>,
     ) -> Result<(), String> {
         if frames.is_empty() {
             for object_id in self.instances.keys().copied().collect::<Vec<_>>() {
@@ -1242,6 +1287,16 @@ pub struct RodGpuRuntime {
     last_time_s: Option<f32>,
 }
 impl RodGpuRuntime {
+    pub fn peer_meshes(&self) -> Vec<PeerMesh> {
+        self.instances.iter().filter(|(_, instance)| !instance.prepared.mesh.faces.is_empty())
+            .map(|(&object_id, instance)| PeerMesh {
+                object_id,
+                positions: instance.buffers.get("pos_curr").clone(),
+                faces: instance.buffers.get("faces").clone(),
+                face_count: instance.prepared.mesh.faces.len() as u32,
+            }).collect()
+    }
+
     pub fn update_and_publish(
         &mut self,
         device: &wgpu::Device,
@@ -1249,6 +1304,18 @@ impl RodGpuRuntime {
         renderer: &mut Renderer,
         snapshot: &mut RenderSnapshot,
         frames: &[RodPlayFrame],
+    ) -> Result<(), String> {
+        self.update_and_publish_with_peers(device, queue, renderer, snapshot, frames, None)
+    }
+
+    pub fn update_and_publish_with_peers(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        renderer: &mut Renderer,
+        snapshot: &mut RenderSnapshot,
+        frames: &[RodPlayFrame],
+        peers: Option<&InterObjectGpuContacts>,
     ) -> Result<(), String> {
         if frames.is_empty() {
             for object_id in self.instances.keys().copied().collect::<Vec<_>>() {
