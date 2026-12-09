@@ -803,9 +803,8 @@ impl World {
 
 impl AlifeSession {
     /// Keep the primary scene's asset names and trace all direct runtime
-    /// mesh/material handles. Indirect shader/material/particle references
-    /// conservatively pin texture layers until a typed dependency graph
-    /// exists; never reclaim a potentially baked shader layer.
+    /// mesh/material handles plus typed shader/material/particle dependencies.
+    /// Opaque shader code retains the conservative fallback.
     fn collect_unused_assets(&mut self,world:&mut World){
         if !self.gc_pending{return}self.gc_pending=false;
         let Some(keep)=&self.asset_keep else{return};
@@ -823,12 +822,57 @@ impl AlifeSession {
         for o in &world.instances{if let Some(scatter)=&o.scatter{for ty in &scatter.types{if let Some(path)=&ty.noise_texture{if let Some(id)=world.textures.id_of(path){color.insert(id);}if let Some(id)=world.textures_data.id_of(path){data.insert(id);}}}}}
         let reclaimed_mesh=Arc::make_mut(&mut world.meshes).retire_unused(&meshes,&keep.meshes);
         let mut reclaimed_tex=0;
-        let indirect=!world.shader_graphs.is_empty()||!world.shader_codes.is_empty()||!world.shader_functions.is_empty()||!world.materials.is_empty()||!world.decal_materials.is_empty()||world.free_light.is_some()||!world.free_compute.is_empty()||!world.particles.is_empty()||!world.fog_volume_nodes.is_empty();
-        if !indirect{
-            reclaimed_tex+=Arc::make_mut(&mut world.textures).retire_unused(&color,&keep.color);
-            reclaimed_tex+=Arc::make_mut(&mut world.textures_data).retire_unused(&data,&keep.data);
+        // A handwritten shader can use numeric layers directly. Typed graph
+        // sources and material assets instead contribute explicit dependencies.
+        let opaque=!world.shader_codes.is_empty()||world.free_light.is_some()||!world.free_compute.is_empty();
+        if !opaque{
+            let (mut color_names,mut data_names)=(keep.color.clone(),keep.data.clone());
+            let mut names=BTreeSet::<String>::new();
+            let mut visit_param=|value:&SgParamValue|{if let SgParamValue::Texture(t)=value{names.insert(t.path.clone());}};
+            for graph in world.shader_graphs.values().chain(world.shader_functions.values().map(|f|&f.graph)){
+                for p in &graph.params{visit_param(&p.default);}
+            }
+            for mat in world.materials.values(){
+                for v in mat.sg_params.values(){visit_param(v);}
+                for pass in &mat.passes{for v in pass.params.values(){visit_param(v);}}
+                for reference in [&mat.texture,&mat.texture_emissive].into_iter().flatten(){color_names.insert(crate::scene::asset_key(&world.assets,reference));}
+                for reference in [&mat.texture_normal,&mat.texture_mr,&mat.texture_height].into_iter().flatten(){data_names.insert(crate::scene::asset_key(&world.assets,reference));}
+            }
+            for mat in world.decal_materials.values(){
+                for v in mat.sg_params.values(){visit_param(v);}
+                if let Some(reference)=&mat.albedo{color_names.insert(crate::scene::asset_key(&world.assets,reference));}
+                for reference in [&mat.normal,&mat.mr].into_iter().flatten(){data_names.insert(crate::scene::asset_key(&world.assets,reference));}
+            }
+            for o in &world.instances{
+                for v in o.instance.sg_params.values(){visit_param(v);}
+                for sm in o.instance.surface_mats.values(){for v in sm.sg_params.values(){visit_param(v);}}
+            }
+            for params in world.post_sg_params.values().chain(world.compute_sg_params.values()){for v in params.values(){visit_param(v);}}
+            for volume in &world.post_volumes{for v in volume.overrides.values(){visit_param(v);}}
+            drop(visit_param);
+            for graph in world.shader_graphs.values().chain(world.shader_functions.values().map(|f|&f.graph)){
+                for node in &graph.nodes{
+                    if let graphon_render::SgNodeKind::ConstantTexture{path,..}=&node.kind{names.insert(path.clone());}
+                }
+            }
+            // Pin both roles for exposed graph textures: the same path can
+            // be sampled in either domain, depending on graph compilation.
+            color_names.extend(names.iter().cloned());data_names.extend(names);
+            for p in &world.particles{
+                color_names.extend(p.params.texture.iter().cloned());
+                data_names.extend(p.params.normal_texture.iter().chain(p.params.flow_texture.iter()).chain(p.params.distortion_texture.iter()).cloned());
+            }
+            for v in &world.fog_volume_nodes{color_names.extend(v.texture.iter().cloned());}
+            // Include the normalized spelling used by the asset resolver.
+            let normalized_color:BTreeSet<_>=color_names.iter().map(|s|graph_rel_key(s)).collect();
+            let normalized_data:BTreeSet<_>=data_names.iter().map(|s|graph_rel_key(s)).collect();
+            for i in 0..world.textures.len() as u32{if normalized_color.contains(&graph_rel_key(world.textures.name_of(i))){color.insert(i);}}
+            for i in 0..world.textures_data.len() as u32{if normalized_data.contains(&graph_rel_key(world.textures_data.name_of(i))){data.insert(i);}}
+            reclaimed_tex+=Arc::make_mut(&mut world.textures).retire_unused(&color,&color_names);
+            reclaimed_tex+=Arc::make_mut(&mut world.textures_data).retire_unused(&data,&data_names);
         }
         if reclaimed_mesh+reclaimed_tex>0{
+            world.particle_frame=Default::default();
             world.material_asset_cache.borrow_mut().clear();world.sg_param_cache.borrow_mut().clear();
             world.invalidate_sg_identity_cache();world.touch();
             log::debug!("A-Life reclaimed {reclaimed_mesh} mesh and {reclaimed_tex} texture slots");

@@ -135,3 +135,21 @@ fn portal_marker_heading_and_motion_preserve_up(){
     assert!((map.transform_point3(p)-dst).length()<1e-5);
     assert!((map.transform_vector3(Vec3::Y)-Vec3::Y).length()<1e-5);
 }
+
+#[test]
+fn typed_asset_collection_keeps_referenced_textures_and_retires_unrelated_slots(){
+    let mut world=World::from_scene(&crate::scene::SceneData::demo());
+    // Isolate typed material dependencies from optional demo raw shaders.
+    world.shader_codes.clear();world.free_light=None;world.free_compute.clear();
+    let region=RegionId::new(1).unwrap();
+    let runtime=SimulationRuntime::new(world.project.alife,AgentRegistry::default());
+    let mut session=AlifeSession::new(LivingWorld::new(runtime),region);
+    session.asset_keep=Some(AssetKeep::capture(&world));
+    let live=Arc::make_mut(&mut world.textures).push("textures/alife_live".into(),&[255;4],1,1);
+    let unused=Arc::make_mut(&mut world.textures).push("textures/alife_unused".into(),&[255;4],1,1);
+    world.instances[0].instance.material.texture=live;
+    session.gc_pending=true;session.collect_unused_assets(&mut world);
+    assert_eq!(world.textures.id_of("textures/alife_live"),Some(live));
+    assert_eq!(world.textures.id_of("textures/alife_unused"),None);
+    assert_eq!(world.textures.len(),unused as usize);
+}
