@@ -564,6 +564,7 @@ impl DynamicClothTopology {
     ) -> Result<TopologyUpdate, String> {
         let old_vertex_count = self.mesh.positions.len();
         let old_coarse = self.mesh.coarse.clone();
+        let old_super = self.mesh.super_graph.clone();
         let old_faces = self.mesh.faces.clone();
         let active: Vec<bool> = old_faces
             .iter()
@@ -693,6 +694,7 @@ impl DynamicClothTopology {
             &mut self.mesh,
             self.component,
             &old_coarse,
+            &old_super,
             &mut dirty,
         )?;
         expand_dirty(&self.mesh.fine, &mut dirty, 1);
@@ -719,6 +721,7 @@ fn rebuild_cloth_connectivity(
     mesh: &mut PreparedMesh,
     component: TearingComponent,
     old_coarse: &ClusterGraph,
+    old_super: &ClusterGraph,
     dirty: &mut BTreeSet<u32>,
 ) -> Result<(), String> {
     let n = mesh.positions.len();
@@ -782,11 +785,44 @@ fn rebuild_cloth_connectivity(
     )
     .map_err(|error| error.to_owned())?;
 
-    // Level 2 is tiny relative to the fine graph. Its CSR is regenerated from
-    // the locally changed coarse graph to guarantee valid compact IDs.
-    mesh.super_graph =
-        ClusterGraph::build(&mesh.coarse.adjacency, component.cluster_size)
-            .map_err(|error| error.to_owned())?;
+    // Project untouched new coarse clusters back to their previous super IDs,
+    // then locally rebuild only super-clusters touched by the crack neighborhood.
+    let mut projected_super_ids = vec![u32::MAX; mesh.coarse.inv_size.len()];
+    for vertex in 0..old_coarse.id.len().min(mesh.coarse.id.len()) {
+        if dirty.contains(&(vertex as u32)) { continue; }
+        let old_cluster = old_coarse.id[vertex] as usize;
+        let new_cluster = mesh.coarse.id[vertex] as usize;
+        if let Some(&super_id) = old_super.id.get(old_cluster) {
+            match projected_super_ids[new_cluster] {
+                u32::MAX => projected_super_ids[new_cluster] = super_id,
+                existing if existing == super_id => {}
+                _ => projected_super_ids[new_cluster] = u32::MAX,
+            }
+        }
+    }
+    let mut dirty_coarse = BTreeSet::new();
+    for &vertex in dirty.iter() {
+        if let Some(&cluster) = mesh.coarse.id.get(vertex as usize) {
+            dirty_coarse.insert(cluster);
+        }
+    }
+    for (cluster, &old_super_id) in projected_super_ids.iter().enumerate() {
+        if old_super_id == u32::MAX {
+            dirty_coarse.insert(cluster as u32);
+        }
+    }
+    let projected_super = ClusterGraph {
+        id: projected_super_ids,
+        inv_size: old_super.inv_size.clone(),
+        adjacency: old_super.adjacency.clone(),
+    };
+    mesh.super_graph = ClusterGraph::rebuild_local(
+        &projected_super,
+        &mesh.coarse.adjacency,
+        &dirty_coarse,
+        component.cluster_size,
+    )
+    .map_err(|error| error.to_owned())?;
     Ok(())
 }
 
