@@ -10,6 +10,7 @@ pub use tetrahedral::{
 use crate::{
     material::NeoHookeanMaterial,
     preprocess::{build_tets, build_tets_with_materials, MeshOptions, PreparedMesh},
+    render_mesh::{CageBinding, PreparedRenderMesh, RenderMeshAsset},
 };
 use serde::{Deserialize, Serialize};
 
@@ -140,6 +141,29 @@ pub struct PreparedSoftBody {
     pub mesh: PreparedMesh,
     pub mass_properties: MassProperties,
     pub visual_binding: Option<VisualBinding>,
+}
+
+impl PreparedSoftBody {
+    /// Convert the volumetric tetrahedral binding into the shared GPU render
+    /// reconstruction format. Every render vertex keeps all four tetrahedral
+    /// barycentric weights; no surface projection is substituted here.
+    pub fn bind_render_mesh(&self, render: &RenderMeshAsset) -> Result<PreparedRenderMesh, String> {
+        let binding = self.visual_binding.as_ref()
+            .ok_or_else(|| "soft body was prepared without a visual binding".to_owned())?;
+        if binding.vertices.len() != render.positions.len() {
+            return Err("soft body visual binding vertex count mismatch".into());
+        }
+        let bindings = binding.vertices.iter().map(|vertex| CageBinding {
+            indices: vertex.vertices,
+            weights: vertex.weights,
+            offset: [0.0; 4],
+        }).collect();
+        PreparedRenderMesh::from_bindings(
+            render.clone(),
+            bindings,
+            self.mesh.positions.len(),
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

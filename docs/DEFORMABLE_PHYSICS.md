@@ -216,17 +216,29 @@ non-star-shaped surfaces are rejected instead of producing overlapping/inverted
 tetrahedra. Complex non-star-shaped production meshes should be tetrahedralized by a
 constrained-Delaunay tool and imported through TetGen or converted to `.gtet`.
 
-Relevant CPU checks:
+### Play / GPU scene acceptance
+
+Stage 12 is wired through normal Play, not only the standalone scheduler.
+`collect_soft_body_frames` snapshots the live scene component and isolated
+per-entity `MeshId`. The render thread owns `SoftBodyGpuRuntime`, prepares the
+world-space tetrahedral mesh, preserves four-weight volumetric visual binding,
+advances the fixed GPU solver and publishes reconstructed positions/normals/tangents
+through the same `GpuDeformableStream` used by the renderer.
+
+Scene acceptance and the physical GPU path are covered separately:
 
 ```
-cargo test -p graphon_deform --test soft_body
-cargo test -p graphon_deform --test stage567
-cargo test -p graphon_deform --test abi
-cargo test -p graphon_deform --test scheduler_gpu -- --ignored --nocapture
+cargo test --locked -p graphon_app --test deformable_stage12
+cargo test --locked -p graphon_app --test deformable_stage12 -- --ignored --nocapture
+cargo test --locked -p graphon_deform --test soft_body
+cargo check --locked -p graphon_app -p graphon_deform
 ```
 
-The existing ignored GPU scheduler/conformance tests remain the end-to-end hardware
-verification path for collisions, deformation and recovery.
+The ignored test starts a real `World` from the Soft Body preset, enters Play,
+collects the Stage 12 frame, executes the tetrahedral GPU solver, reconstructs the
+visual mesh, publishes it to the renderer bridge and renders an offscreen frame under
+a WGPU validation scope. It is the Stage 12 hardware acceptance gate; compilation
+alone is not reported as a successful GPU run.
 
 
 ## Stage 13 — Cosserat Hair / Elastic Rods

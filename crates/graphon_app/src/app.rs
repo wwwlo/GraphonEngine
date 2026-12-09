@@ -1221,9 +1221,11 @@ impl App {
                 snapshot.reflection_probes_enabled = true;
             }
             let cloth = crate::deformable_runtime::collect_cloth_frames(&self.world);
+            let soft_body = crate::deformable_runtime::collect_soft_body_frames(&self.world);
             render.send(Job::Frame {
                 snapshot: Box::new(snapshot),
                 cloth,
+                soft_body,
                 update_ms,
                 extract_ms,
                 photo,

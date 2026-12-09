@@ -329,6 +329,17 @@ pub struct PreparedRenderMesh {
 }
 
 impl PreparedRenderMesh {
+    /// Build a render mesh from caller-provided simulation-cage bindings.
+    /// Soft bodies use four tetrahedral barycentric weights; surface cages
+    /// normally use three weights plus an optional local-frame offset.
+    pub fn from_bindings(
+        asset: RenderMeshAsset,
+        bindings: Vec<CageBinding>,
+        simulation_vertices: usize,
+    ) -> Result<Self, String> {
+        Self::new(asset, bindings, simulation_vertices)
+    }
+
     fn new(
         asset: RenderMeshAsset,
         bindings: Vec<CageBinding>,

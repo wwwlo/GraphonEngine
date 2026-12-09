@@ -54,6 +54,7 @@ pub enum Job {
         snapshot: Box<RenderSnapshot>,
         /// Stage 11 cloth inputs captured after main-thread Play/animation.
         cloth: Vec<crate::deformable_runtime::ClothPlayFrame>,
+        soft_body: Vec<crate::deformable_runtime::SoftBodyPlayFrame>,
         /// Замеры фаз главного потока для FrameReport.
         update_ms: f32,
         extract_ms: f32,
@@ -162,6 +163,7 @@ enum Pending<S> {
     Frame {
         snapshot: S,
         cloth: Vec<crate::deformable_runtime::ClothPlayFrame>,
+        soft_body: Vec<crate::deformable_runtime::SoftBodyPlayFrame>,
         update_ms: f32,
         extract_ms: f32,
         photo: Option<std::path::PathBuf>,
@@ -191,6 +193,7 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
         Job::Frame {
             snapshot,
             cloth,
+            soft_body,
             update_ms,
             extract_ms,
             photo,
@@ -203,6 +206,7 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
         } => Pending::Frame {
             snapshot,
             cloth,
+            soft_body,
             update_ms,
             extract_ms,
             photo,
@@ -220,6 +224,7 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
 struct FrameJob<S> {
     snapshot: S,
     cloth: Vec<crate::deformable_runtime::ClothPlayFrame>,
+        soft_body: Vec<crate::deformable_runtime::SoftBodyPlayFrame>,
     update_ms: f32,
     extract_ms: f32,
     photo: Option<std::path::PathBuf>,
@@ -375,6 +380,7 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
             Pending::Frame {
                 snapshot,
                 cloth,
+                soft_body,
                 update_ms,
                 extract_ms,
                 photo,
@@ -389,6 +395,7 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
                     None => FrameJob {
                         snapshot,
                         cloth,
+                        soft_body,
                         update_ms,
                         extract_ms,
                         photo,
@@ -402,6 +409,7 @@ fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) ->
                     Some(mut prev) => {
                         prev.snapshot = snapshot;
                         prev.cloth = cloth;
+                        prev.soft_body = soft_body;
                         prev.update_ms = update_ms;
                         prev.extract_ms = extract_ms;
                         prev.photo = prev.photo.or(photo);
@@ -734,6 +742,7 @@ fn run(
     let mut renderer = Renderer::new(&gfx.device, gfx.surface_format(), initial, render_scale);
     renderer.prewarm_requested_ray_pipelines(&gfx.device);
     let mut cloth_runtime = crate::deformable_runtime::ClothGpuRuntime::default();
+    let mut soft_body_runtime = crate::deformable_runtime::SoftBodyGpuRuntime::default();
     // Отчёт кадра (RG-a): цикл забирает его из рендерера после render(),
     // дозаписывает кадровые тайминги (submit/present/pacing) и публикует
     // в ячейку целиком: UI не видит полупустой отчёт (гонка чтения между
@@ -943,6 +952,7 @@ fn run(
         let FrameJob {
             mut snapshot,
             cloth,
+            soft_body,
             update_ms,
             extract_ms,
             photo,
@@ -961,6 +971,15 @@ fn run(
             &cloth,
         ) {
             log::error!("Stage 11 cloth runtime: {error}");
+        }
+        if let Err(error) = soft_body_runtime.update_and_publish(
+            &gfx.device,
+            &gfx.queue,
+            &mut renderer,
+            &mut snapshot,
+            &soft_body,
+        ) {
+            log::error!("Stage 12 soft body runtime: {error}");
         }
 
         // Бейк reflection-пробы (этап В): форс-слот до кодирования кадра
