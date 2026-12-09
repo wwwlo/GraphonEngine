@@ -113,6 +113,13 @@ pub fn layout(
                 rect.h = content[i][1];
             }
         }
+        if e.components.iter().any(|component| {
+            matches!(component, Component::ScrollView(scroll) if scroll.fit_parent_height)
+        }) {
+            let bottom = (rect.y + rect.h).min(parent_rect.y + parent_rect.h);
+            rect.y = rect.y.max(parent_rect.y);
+            rect.h = (bottom - rect.y).max(0.0);
+        }
         rects[i] = ElementLayout {
             rect,
             content: content[i],

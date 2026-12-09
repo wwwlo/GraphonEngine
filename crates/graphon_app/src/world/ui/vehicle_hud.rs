@@ -23,9 +23,20 @@ pub(super) fn owns_canvas(canvas: &SceneCanvas) -> bool {
 pub(crate) struct AdvancedModeState {
     chassis: Option<u64>,
     selected: usize,
+    reveal_selection: bool,
     release_gate: bool,
     pub(super) winch: super::vehicle_winch::WinchState,
     pub(super) offroad: super::vehicle_offroad::OffroadState,
+}
+
+impl AdvancedModeState {
+    pub(super) fn take_scroll_target(&mut self) -> Option<&'static str> {
+        if std::mem::take(&mut self.reveal_selection) && self.chassis.is_some() {
+            Some(ACTIONS[self.selected].path)
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -38,17 +49,17 @@ struct Action {
 const ACTIONS: &[Action] = &[
     Action {
         path: "toggle_awd",
-        label: "AWD / RWD",
+        label: "Полный привод",
         command: Some(DrivetrainCommand::ToggleAwd),
     },
     Action {
         path: "toggle_diff",
-        label: "Diff Lock",
+        label: "Блокировка дифференциала",
         command: Some(DrivetrainCommand::ToggleDiffLock),
     },
     Action {
         path: "toggle_park",
-        label: "Parking Brake",
+        label: "Стояночный тормоз",
         command: Some(DrivetrainCommand::ToggleParkingBrake),
     },
     Action {
@@ -275,6 +286,7 @@ fn open(world: &mut World) {
     }
     world.vehicle_advanced.chassis = Some(chassis);
     world.vehicle_advanced.selected = 0;
+    world.vehicle_advanced.reveal_selection = true;
     world.vehicle_advanced.release_gate = false;
     world.play_input_state.release_all();
     world.play_fixed_input_state.release_all();
@@ -389,6 +401,7 @@ pub(super) fn update_input(world: &mut World, input: &crate::input::InputState) 
                 world.vehicle_advanced.selected = (world.vehicle_advanced.selected
                     + if previous { count - 1 } else { 1 })
                     % count;
+                world.vehicle_advanced.reveal_selection = true;
             }
             if input.pressed("vehicle_advanced_accept") {
                 let selected = world.vehicle_advanced.selected;
@@ -1122,6 +1135,27 @@ mod tests {
         assert!(handle_event(&mut world, &event));
         assert_eq!(world.vehicle_advanced.selected, 2);
         assert!(world.vehicle_drivetrain_commands.is_empty());
+
+        world
+            .ui
+            .borrow_mut()
+            .as_mut()
+            .unwrap()
+            .set_viewport([960.0, 540.0]);
+        while ACTIONS[world.vehicle_advanced.selected].path != "offroad_trailer_brake" {
+            assert!(update_input(&mut world, &next));
+        }
+        world.sync_ui_bindings();
+        {
+            let mut ui = world.ui.borrow_mut();
+            let ui = ui.as_mut().unwrap();
+            let index = ui
+                .doc()
+                .find(&format!("#{owner}/offroad_trailer_brake"))
+                .unwrap();
+            let rect = ui.layout_rect(index).unwrap();
+            assert!(rect.y >= 52.0 && rect.y + rect.h <= 540.0);
+        }
 
         let mut cancel = crate::input::InputState::default();
         cancel.set_action("vehicle_advanced_cancel", true);

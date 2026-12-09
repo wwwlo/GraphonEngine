@@ -418,7 +418,7 @@ impl World {
         }
         if let Some(ui) = self.ui.borrow_mut().as_mut() {
             if let Some(hud) = hud {
-                for owner in hud_owners {
+                for &owner in &hud_owners {
                     if ui.view_models().instance(owner).is_some() {
                         hud.publish(ui.view_models_mut(), owner);
                         hud.publish_map(ui, owner);
@@ -432,6 +432,11 @@ impl World {
             }
             for error in ui.sync_view_model_bindings() {
                 log::warn!("UI binding: {error}");
+            }
+            if let Some(target) = self.vehicle_advanced.take_scroll_target() {
+                for owner in hud_owners {
+                    ui.scroll_child_into_view(&format!("#{owner}/{target}"));
+                }
             }
             let (errors, _) = ui.sync_item_templates();
             for error in errors {

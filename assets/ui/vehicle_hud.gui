@@ -6,14 +6,15 @@ elements:
     transform:
       anchor_min: [1, 1]
       anchor_max: [1, 1]
-      offsets: [-330, -440, -18, -18]
+      offsets: [-330, -416, -18, -18]
     components:
-      - panel: {color: [0.035, 0.045, 0.05, 0.88], corner_radius: 5}
+      - panel: {color: [0.035, 0.045, 0.05, 1], corner_radius: 5}
+      - scroll_view: {fit_parent_height: true, bar_width: 4}
   - name: vehicle_name
     parent: hud
-    transform: {offsets: [14, 8, 298, 32]}
+    transform: {offsets: [14, 16, 298, 33]}
     components:
-      - text: {value: "Vehicle", size: 15, color: [0.83, 0.88, 0.86, 1]}
+      - text: {value: "Автомобиль", size: 15, color: [0.83, 0.88, 0.86, 1]}
   - name: pending
     parent: hud
     visible: false
@@ -24,126 +25,131 @@ elements:
     parent: hud
     visible: false
     transform: {anchor_min: [0, 0], anchor_max: [1, 1], offsets: [0, 0, 0, 0]}
+  - name: instrument_face
+    parent: readings
+    transform: {offsets: [8, 33, 304, 102]}
+    components:
+      - panel: {color: [0.065, 0.095, 0.10, 1], corner_radius: 4}
   - name: speed
     parent: readings
-    transform: {offsets: [14, 31, 115, 77]}
+    transform: {offsets: [18, 66, 122, 85]}
     components:
-      - text: {value: "0", size: 35, color: [0.94, 0.96, 0.93, 1]}
+      - text: {value: "0", size: 39, color: [0.94, 0.96, 0.93, 1]}
   - name: speed_unit
     parent: readings
-    transform: {offsets: [14, 77, 115, 96]}
+    transform: {offsets: [18, 88, 122, 101]}
     components:
       - text: {value: "км/ч", size: 12, color: [0.67, 0.73, 0.72, 1]}
   - name: gear
     parent: readings
-    transform: {offsets: [128, 31, 182, 77]}
+    transform: {offsets: [123, 66, 195, 85]}
     components:
-      - text: {value: "N", size: 35, color: [0.94, 0.96, 0.93, 1]}
+      - text: {value: "N", size: 30, align: center, color: [0.94, 0.96, 0.93, 1]}
   - name: gear_label
     parent: readings
-    transform: {offsets: [128, 77, 194, 96]}
+    transform: {offsets: [123, 88, 195, 101]}
     components:
-      - text: {value: "Передача", size: 12, color: [0.67, 0.73, 0.72, 1]}
+      - text: {value: "Передача", size: 12, align: center, color: [0.67, 0.73, 0.72, 1]}
   - name: rpm
     parent: readings
-    transform: {offsets: [205, 40, 298, 77]}
+    transform: {offsets: [200, 66, 294, 85]}
     components:
       - text: {value: "0", size: 25, align: right, color: [0.94, 0.96, 0.93, 1]}
   - name: rpm_label
     parent: readings
-    transform: {offsets: [205, 77, 298, 96]}
+    transform: {offsets: [200, 88, 294, 101]}
     components:
       - text: {value: "об/мин", size: 12, align: right, color: [0.67, 0.73, 0.72, 1]}
   - name: throttle_label
     parent: readings
-    transform: {offsets: [14, 103, 70, 122]}
+    transform: {offsets: [14, 124, 47, 140]}
     components:
       - text: {value: "Газ", size: 13, color: [0.83, 0.88, 0.86, 1]}
   - name: throttle
     parent: readings
-    transform: {offsets: [72, 109, 298, 117]}
+    transform: {offsets: [49, 116, 148, 124]}
     components:
       - progress_bar: {value: 0, fill: [0.52, 0.69, 0.45, 1], back: [0.15, 0.18, 0.18, 1]}
   - name: brake_label
     parent: readings
-    transform: {offsets: [14, 125, 70, 144]}
+    transform: {offsets: [160, 124, 212, 140]}
     components:
       - text: {value: "Тормоз", size: 13, color: [0.83, 0.88, 0.86, 1]}
   - name: brake
     parent: readings
-    transform: {offsets: [72, 131, 298, 139]}
+    transform: {offsets: [216, 116, 298, 124]}
     components:
       - progress_bar: {value: 0, fill: [0.81, 0.56, 0.35, 1], back: [0.15, 0.18, 0.18, 1]}
   - name: handbrake
     parent: readings
-    transform: {offsets: [14, 150, 172, 170]}
+    transform: {offsets: [14, 147, 172, 163]}
     components:
       - text: {value: "", size: 13, color: [0.83, 0.88, 0.86, 1]}
   - name: contacts
     parent: readings
-    transform: {offsets: [176, 150, 298, 170]}
+    transform: {offsets: [176, 147, 298, 163]}
     components:
       - text: {value: "", size: 13, align: right, color: [0.83, 0.88, 0.86, 1]}
   - name: assists
     parent: readings
-    transform: {offsets: [14, 173, 298, 193]}
+    transform: {offsets: [14, 167, 298, 181]}
     components:
       - text: {value: "", size: 13, color: [0.67, 0.73, 0.72, 1]}
   - name: drive_status
     parent: readings
-    transform: {offsets: [14, 198, 106, 218]}
+    transform: {offsets: [14, 182, 106, 202]}
     components:
       - text: {value: "", size: 12, color: [0.83, 0.88, 0.86, 1]}
   - name: diff_status
     parent: readings
-    transform: {offsets: [110, 198, 200, 218]}
+    transform: {offsets: [110, 182, 200, 202]}
     components:
       - text: {value: "", size: 12, color: [0.83, 0.88, 0.86, 1]}
   - name: park_status
     parent: readings
-    transform: {offsets: [206, 198, 298, 218]}
+    transform: {offsets: [206, 182, 298, 202]}
     components:
       - text: {value: "", size: 12, color: [0.83, 0.88, 0.86, 1]}
   - name: selector_status
     parent: readings
-    transform: {offsets: [14, 220, 296, 239]}
+    transform: {offsets: [14, 204, 296, 223]}
     components:
       - text: {value: "", size: 12, color: [0.83, 0.88, 0.86, 1]}
   - name: winch_status
     parent: readings
-    transform: {offsets: [14, 243, 298, 263]}
+    transform: {offsets: [14, 240, 298, 252]}
     components:
       - text: {value: "", size: 12, color: [0.83, 0.88, 0.86, 1]}
   - name: winch_load
     parent: readings
-    transform: {offsets: [14, 269, 298, 275]}
+    transform: {offsets: [14, 253, 298, 259]}
     components:
       - progress_bar: {value: 0, fill: [0.81, 0.56, 0.35, 1], back: [0.15, 0.18, 0.18, 1]}
   - name: fuel_status
     parent: readings
-    transform: {offsets: [14, 282, 298, 302]}
+    transform: {offsets: [14, 279, 298, 289]}
     components:
       - text: {value: "", size: 12, color: [0.83, 0.88, 0.86, 1]}
   - name: fuel_level
     parent: readings
-    transform: {offsets: [14, 306, 298, 312]}
+    transform: {offsets: [14, 290, 298, 296]}
     components:
       - progress_bar: {value: 0, fill: [0.52, 0.69, 0.45, 1], back: [0.15, 0.18, 0.18, 1]}
   - name: damage_status
     parent: readings
-    transform: {offsets: [14, 318, 298, 360]}
+    transform: {offsets: [14, 313, 298, 346]}
     components:
       - text: {value: "", size: 12, wrap: true, color: [0.83, 0.88, 0.86, 1]}
   - name: damage_level
     parent: readings
-    transform: {offsets: [14, 365, 298, 371]}
+    transform: {offsets: [14, 349, 298, 355]}
     components:
       - progress_bar: {value: 0, fill: [0.82, 0.35, 0.26, 1], back: [0.15, 0.18, 0.18, 1]}
   - name: open_advanced
     parent: readings
-    transform: {offsets: [14, 379, 298, 408]}
+    transform: {offsets: [14, 359, 298, 389]}
     components:
-      - button: {text: "Advanced Mode [M / Y]", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
+      - button: {text: "Управление автомобилем [M / Y]", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
   - name: advanced_panel
     visible: false
     transform:
@@ -151,32 +157,33 @@ elements:
       anchor_max: [0, 1]
       offsets: [18, -550, 350, -18]
     components:
-      - panel: {color: [0.035, 0.045, 0.05, 0.94], corner_radius: 5}
+      - panel: {color: [0.035, 0.045, 0.05, 1], corner_radius: 5}
+      - scroll_view: {fit_parent_height: true, bar_width: 4}
   - name: advanced_title
     parent: advanced_panel
-    transform: {offsets: [14, 10, 318, 32]}
+    transform: {offsets: [14, 21, 318, 40]}
     components:
-      - text: {value: "ADVANCED MODE", size: 18, color: [0.83, 0.88, 0.86, 1]}
+      - text: {value: "Управление автомобилем", size: 18, color: [0.83, 0.88, 0.86, 1]}
   - name: advanced_nav
     parent: advanced_panel
-    transform: {offsets: [14, 36, 318, 56]}
+    transform: {offsets: [14, 42, 318, 58]}
     components:
-      - text: {value: "← → / ↑ ↓ / D-pad   Enter / A", size: 12, color: [0.67, 0.73, 0.72, 1]}
+      - text: {value: "Стрелки / D-pad — выбор    Enter / A — применить", size: 12, color: [0.67, 0.73, 0.72, 1]}
   - name: toggle_awd
     parent: advanced_panel
     transform: {offsets: [14, 62, 112, 91]}
     components:
-      - button: {text: "AWD", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
+      - button: {text: "Привод", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
   - name: toggle_diff
     parent: advanced_panel
     transform: {offsets: [116, 62, 214, 91]}
     components:
-      - button: {text: "LOCK", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
+      - button: {text: "Блокировка", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
   - name: toggle_park
     parent: advanced_panel
     transform: {offsets: [218, 62, 318, 91]}
     components:
-      - button: {text: "PARK", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
+      - button: {text: "Стояночный", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
   - name: advanced_gear_title
     parent: advanced_panel
     transform: {offsets: [14, 104, 318, 122]}
@@ -305,7 +312,7 @@ elements:
       anchor_max: [0.5, 0]
       offsets: [-100, 10, 100, 44]
     components:
-      - panel: {color: [0.035, 0.045, 0.05, 0.9], corner_radius: 5}
+      - panel: {color: [0.035, 0.045, 0.05, 1], corner_radius: 5}
   - name: compass
     parent: compass_panel
     transform: {offsets: [8, 4, 192, 30]}
@@ -318,7 +325,8 @@ elements:
       anchor_max: [0.5, 0]
       offsets: [-154, 52, 154, 615]
     components:
-      - panel: {color: [0.035, 0.045, 0.05, 0.94], corner_radius: 5}
+      - panel: {color: [0.035, 0.045, 0.05, 1], corner_radius: 5}
+      - scroll_view: {fit_parent_height: true, bar_width: 4}
   - name: map_title
     parent: offroad_map
     transform: {offsets: [12, 8, 296, 29]}

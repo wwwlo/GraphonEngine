@@ -1184,6 +1184,9 @@ impl Default for Slider {
 /// при каждой раскладке и на колесе.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScrollView {
+    /// Keep the anchored scroll viewport inside its parent vertically.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fit_parent_height: bool,
     #[serde(default)]
     pub scroll_x: f32,
     #[serde(default)]
@@ -1217,6 +1220,7 @@ fn default_bar_handle() -> [f32; 4] {
 impl Default for ScrollView {
     fn default() -> Self {
         Self {
+            fit_parent_height: false,
             scroll_x: 0.0,
             scroll_y: 0.0,
             virtual_content: [0.0; 2],

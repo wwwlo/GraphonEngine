@@ -354,6 +354,87 @@ fn runtime_with_font(doc: UiDocument) -> UiRuntime {
 }
 
 #[test]
+fn vehicle_hud_scroll_reaches_last_command_at_960x540() {
+    let doc: UiDocument =
+        serde_yaml_ng::from_str(include_str!("../../../assets/ui/vehicle_hud.gui")).unwrap();
+    let mut rt = runtime_with_font(doc);
+    rt.set_viewport([960.0, 540.0]);
+    for name in ["hud", "readings", "advanced_panel", "offroad_map"] {
+        rt.set_property(&format!("{name}.visible"), UiValue::Bool(true))
+            .unwrap();
+        let index = rt.doc().find(name).unwrap();
+        let rect = rt.layout_rect(index).unwrap();
+        assert!(rect.y >= 0.0 && rect.y + rect.h <= 540.0, "{name}");
+    }
+
+    let button = rt.doc().find("offroad_trailer_brake").unwrap();
+    assert!(rt.layout_rect(button).unwrap().y >= 540.0);
+    assert!(rt.on_mouse_wheel(0.0, -3.0, 480.0, 460.0));
+    let rect = rt.layout_rect(button).unwrap();
+    assert!(rect.y >= 52.0 && rect.y + rect.h <= 540.0);
+    let x = rect.x + rect.w / 2.0;
+    let y = rect.y + rect.h / 2.0;
+    rt.on_mouse_button(0, true, x, y);
+    rt.on_mouse_button(0, false, x, y);
+    assert!(rt.take_events().iter().any(|event| {
+        event.kind == UiEventKind::Click && event.path == "offroad_trailer_brake"
+    }));
+
+    rt.set_viewport([1280.0, 720.0]);
+    assert_eq!(rt.layout_rect(button).unwrap().y, 565.0);
+    assert_eq!(
+        rt.get_property("offroad_map.scroll_view.scroll_y").unwrap(),
+        UiValue::F32(0.0)
+    );
+}
+
+#[test]
+fn vehicle_hud_button_labels_are_vertically_centered() {
+    let doc: UiDocument =
+        serde_yaml_ng::from_str(include_str!("../../../assets/ui/vehicle_hud.gui")).unwrap();
+    let buttons =
+        ["toggle_diff", "gear_auto", "resume_camera"].map(|name| (name, doc.find(name).unwrap()));
+    let mut rt = runtime_with_font(doc);
+    rt.set_viewport([1280.0, 720.0]);
+    rt.set_property("advanced_panel.visible", UiValue::Bool(true))
+        .unwrap();
+    for (name, _) in buttons {
+        rt.set_property(
+            &format!("{name}.button.text_color"),
+            UiValue::Color([1.0, 0.0, 0.0, 1.0]),
+        )
+        .unwrap();
+    }
+    let frame = rt.bake();
+    let mut pixels = vec![0; 1280 * 720 * 4];
+    crate::render::rasterize(
+        &frame,
+        rt.atlas().image(),
+        rt.atlas().size(),
+        &mut pixels,
+        [1280, 720],
+        crate::render::UiView::identity(),
+    );
+    for (name, index) in buttons {
+        let rect = rt.layout_rect(index).unwrap();
+        let rows = (0..rect.h as usize)
+            .filter(|row| {
+                (0..rect.w as usize).any(|col| {
+                    let pixel = ((rect.y as usize + row) * 1280 + rect.x as usize + col) * 4;
+                    pixels[pixel] > 160 && pixels[pixel + 1] < 64
+                })
+            })
+            .collect::<Vec<_>>();
+        let top = *rows.first().expect("visible button text");
+        let bottom = rect.h as usize - 1 - rows.last().unwrap();
+        assert!(
+            top.abs_diff(bottom) <= 2,
+            "{name}: top={top}, bottom={bottom}"
+        );
+    }
+}
+
+#[test]
 fn button_click_event_and_hover() {
     let doc: UiDocument = serde_yaml_ng::from_str(
         r#"

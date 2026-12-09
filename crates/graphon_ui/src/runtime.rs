@@ -875,6 +875,40 @@ impl UiRuntime {
         self.laid.as_ref()?.rects.get(idx).map(|l| l.rect)
     }
 
+    /// Reveal a direct child of a vertically scrollable panel after navigation.
+    pub fn scroll_child_into_view(&mut self, name: &str) {
+        let Some(child) = self.doc.find(name) else {
+            return;
+        };
+        let Some(parent) = self.doc.elements[child]
+            .parent
+            .as_deref()
+            .and_then(|p| self.doc.find(p))
+        else {
+            return;
+        };
+        self.ensure_layout();
+        let Some(layout) = &self.laid else { return };
+        let view = layout.rects[parent];
+        let rect = layout.rects[child].rect;
+        let delta = if rect.y < view.rect.y {
+            rect.y - view.rect.y
+        } else {
+            (rect.y + rect.h - view.rect.y - view.rect.h).max(0.0)
+        };
+        if delta == 0.0 {
+            return;
+        }
+        for component in &mut self.doc.elements[parent].components {
+            if let Component::ScrollView(scroll) = component {
+                scroll.scroll_y =
+                    (scroll.scroll_y + delta).clamp(0.0, (view.content[1] - view.rect.h).max(0.0));
+                self.invalidate();
+                return;
+            }
+        }
+    }
+
     /// Full virtual scroll extent, independent of materialized children.
     /// Clamps scroll after collection shrink/viewport resize.
     pub(crate) fn set_virtual_collection_extent(
@@ -3174,11 +3208,18 @@ fn emit_component(
                 emit_rounded_fill(rt, builder, rect, color, b.corner_radius, clip);
             }
             let layout = rt.fonts.layout(&b.font, b.size, &b.text, None);
-            let offset = [
-                rect.x + (rect.w - layout.width) * 0.5,
-                rect.y + (rect.h - layout.height) * 0.5,
-            ];
-            emit_glyphs(rt, builder, &layout, offset, b.text_color, clip);
+            if let Some((top, bottom)) = layout
+                .glyphs
+                .iter()
+                .map(|glyph| (glyph.y, glyph.y + glyph.h))
+                .reduce(|(top, bottom), (y0, y1)| (top.min(y0), bottom.max(y1)))
+            {
+                let offset = [
+                    rect.x + (rect.w - layout.width) * 0.5,
+                    rect.y + (rect.h - top - bottom) * 0.5,
+                ];
+                emit_glyphs(rt, builder, &layout, offset, b.text_color, clip);
+            }
         }
         Component::CheckBox(cb) => {
             // Бокс — слева по центру; фон по hover-статусу, при checked
@@ -4140,6 +4181,7 @@ fn set_component_field(c: &mut Component, comp: &str, field: &str, value: &UiVal
         ("scroll_view", Component::ScrollView(b)) => field!(b, {
             "scroll_x" => f32_field!(&mut b.scroll_x),
             "scroll_y" => f32_field!(&mut b.scroll_y),
+            "fit_parent_height" => bool_field!(&mut b.fit_parent_height),
             "wheel_step" => f32_field!(&mut b.wheel_step),
             "bar_width" => f32_field!(&mut b.bar_width),
             "bar_track" => color_field!(&mut b.bar_track),
@@ -4369,6 +4411,7 @@ fn get_component_field(c: &Component, comp: &str, field: &str) -> Option<UiValue
         ("scroll_view", Component::ScrollView(b)) => match field {
             "scroll_x" => Some(UiValue::F32(b.scroll_x)),
             "scroll_y" => Some(UiValue::F32(b.scroll_y)),
+            "fit_parent_height" => Some(UiValue::Bool(b.fit_parent_height)),
             "wheel_step" => Some(UiValue::F32(b.wheel_step)),
             "bar_width" => Some(UiValue::F32(b.bar_width)),
             "bar_track" => Some(UiValue::Color(b.bar_track)),

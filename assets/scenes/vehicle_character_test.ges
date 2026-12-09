@@ -5,1068 +5,2392 @@ settings:
   camera:
     orbit_radius: 46.0
     height: 23.0
-    target: [-3.0, 0.8, 0.0]
+    target:
+    - -3.0
+    - 0.8
+    - 0.0
   sun:
-    dir: [0.42, 0.70, 0.58]
-    color: [1.0, 0.96, 0.91]
+    dir:
+    - 0.4194132
+    - 0.69902205
+    - 0.57918966
+    color:
+    - 1.0
+    - 0.96
+    - 0.91
     intensity: 7.0
   ambient:
-    sky: [0.20, 0.30, 0.44]
-    sky_gain: 0.24
-    ground: [0.19, 0.17, 0.15]
-    ground_gain: 0.17
+    sky:
+    - 0.048
+    - 0.072000004
+    - 0.1056
+    sky_gain: 1.0
+    ground:
+    - 0.0323
+    - 0.028900001
+    - 0.025500001
+    ground_gain: 1.0
+  audio:
+    master_gain: 1.0
+    doppler_factor: 1.0
+    reverb_preset: off
+    reverb_wet: 0.4
+    echo_wet: 0.0
+    echo:
+      delay: 0.09
+      feedback: 0.35
+      damping: 0.3
 nodes:
 - id: 1
-  name: 'Земля — фон и физическая опора'
+  name: Земля — фон и физическая опора
   kind: mesh
   transform:
-    pos: [0.000, 0.000, 0.000]
-    scale: [280.000, 1.000, 280.000]
+    scale:
+    - 280.0
+    - 1.0
+    - 280.0
   mesh:
     source:
       path: procedural:plane
+    transparent: false
     material:
-      albedo: [0.25, 0.35, 0.27]
+      albedo:
+      - 0.25
+      - 0.35
+      - 0.27
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: true
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.25
+        - 0.35
+        - 0.27
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: true
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
     vehicle_surface: grass
 - id: 2
-  name: 'Западная прямая — старт автомобиля (асфальт)'
+  name: Западная прямая — старт автомобиля (асфальт)
   kind: mesh
-  tags: [vehicle.map.landmark, vehicle.map.road]
   transform:
-    pos: [-10.000, 0.060, 0.000]
-    scale: [8.000, 0.140, 60.000]
+    pos:
+    - -10.0
+    - 0.06
+    - 0.0
+    scale:
+    - 8.0
+    - 0.14
+    - 60.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.18, 0.20, 0.23]
+      albedo:
+      - 0.18
+      - 0.2
+      - 0.23
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.18
+        - 0.2
+        - 0.23
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
     friction: 0.87
     vehicle_surface: asphalt
+  tags:
+  - vehicle.map.landmark
+  - vehicle.map.road
 - id: 3
-  name: 'Северный поворот'
+  name: Северный поворот
   kind: mesh
-  tags: [vehicle.map.landmark, vehicle.map.road]
   transform:
-    pos: [0.000, 0.060, -27.000]
-    scale: [28.000, 0.140, 8.000]
+    pos:
+    - 0.0
+    - 0.06
+    - -27.0
+    scale:
+    - 28.0
+    - 0.14
+    - 8.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.18, 0.20, 0.23]
+      albedo:
+      - 0.18
+      - 0.2
+      - 0.23
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.18
+        - 0.2
+        - 0.23
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
     friction: 0.87
     vehicle_surface: dirt
+  tags:
+  - vehicle.map.landmark
+  - vehicle.map.road
 - id: 4
-  name: 'Восточная прямая — возврат (лёд)'
+  name: Восточная прямая — возврат (лёд)
   kind: mesh
-  tags: [vehicle.map.landmark, vehicle.map.road]
   transform:
-    pos: [10.000, 0.060, 0.000]
-    scale: [8.000, 0.140, 60.000]
+    pos:
+    - 10.0
+    - 0.06
+    - 0.0
+    scale:
+    - 8.0
+    - 0.14
+    - 60.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.57, 0.73, 0.82]
-      roughness: 0.20
-      metalness: 0
-      emissive: 0
+      albedo:
+      - 0.57
+      - 0.73
+      - 0.82
+      roughness: 0.2
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.57
+        - 0.73
+        - 0.82
+        roughness: 0.2
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
     friction: 0.87
     vehicle_surface: ice
+  tags:
+  - vehicle.map.landmark
+  - vehicle.map.road
 - id: 5
-  name: 'Южный поворот — финиш'
+  name: Южный поворот — финиш
   kind: mesh
-  tags: [vehicle.map.landmark, vehicle.map.road]
   transform:
-    pos: [0.000, 0.060, 27.000]
-    scale: [28.000, 0.140, 8.000]
+    pos:
+    - 0.0
+    - 0.06
+    - 27.0
+    scale:
+    - 28.0
+    - 0.14
+    - 8.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.18, 0.20, 0.23]
+      albedo:
+      - 0.18
+      - 0.2
+      - 0.23
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.18
+        - 0.2
+        - 0.23
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
     friction: 0.87
     vehicle_surface: gravel
+  tags:
+  - vehicle.map.landmark
+  - vehicle.map.road
 - id: 100
-  name: 'Разметка запад 1'
+  name: Разметка запад 1
   kind: mesh
   transform:
-    pos: [-10.000, 0.145, 23.000]
-    scale: [0.140, 0.017, 2.400]
+    pos:
+    - -10.0
+    - 0.145
+    - 23.0
+    scale:
+    - 0.14
+    - 0.017
+    - 2.4
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.96, 0.89, 0.54]
+      albedo:
+      - 0.96
+      - 0.89
+      - 0.54
       roughness: 0.82
-      metalness: 0
+      metalness: 0.0
       emissive: 0.16
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.96
+        - 0.89
+        - 0.54
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.16
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 101
-  name: 'Разметка запад 2'
+  name: Разметка запад 2
   kind: mesh
   transform:
-    pos: [-10.000, 0.145, 16.900]
-    scale: [0.140, 0.017, 2.400]
+    pos:
+    - -10.0
+    - 0.145
+    - 16.9
+    scale:
+    - 0.14
+    - 0.017
+    - 2.4
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.96, 0.89, 0.54]
+      albedo:
+      - 0.96
+      - 0.89
+      - 0.54
       roughness: 0.82
-      metalness: 0
+      metalness: 0.0
       emissive: 0.16
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.96
+        - 0.89
+        - 0.54
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.16
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 102
-  name: 'Разметка запад 3'
+  name: Разметка запад 3
   kind: mesh
   transform:
-    pos: [-10.000, 0.145, 10.800]
-    scale: [0.140, 0.017, 2.400]
+    pos:
+    - -10.0
+    - 0.145
+    - 10.8
+    scale:
+    - 0.14
+    - 0.017
+    - 2.4
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.96, 0.89, 0.54]
+      albedo:
+      - 0.96
+      - 0.89
+      - 0.54
       roughness: 0.82
-      metalness: 0
+      metalness: 0.0
       emissive: 0.16
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.96
+        - 0.89
+        - 0.54
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.16
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 103
-  name: 'Разметка запад 4'
+  name: Разметка запад 4
   kind: mesh
   transform:
-    pos: [-10.000, 0.145, 4.700]
-    scale: [0.140, 0.017, 2.400]
+    pos:
+    - -10.0
+    - 0.145
+    - 4.7
+    scale:
+    - 0.14
+    - 0.017
+    - 2.4
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.96, 0.89, 0.54]
+      albedo:
+      - 0.96
+      - 0.89
+      - 0.54
       roughness: 0.82
-      metalness: 0
+      metalness: 0.0
       emissive: 0.16
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.96
+        - 0.89
+        - 0.54
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.16
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 104
-  name: 'Разметка запад 5'
+  name: Разметка запад 5
   kind: mesh
   transform:
-    pos: [-10.000, 0.145, -1.400]
-    scale: [0.140, 0.017, 2.400]
+    pos:
+    - -10.0
+    - 0.145
+    - -1.4
+    scale:
+    - 0.14
+    - 0.017
+    - 2.4
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.96, 0.89, 0.54]
+      albedo:
+      - 0.96
+      - 0.89
+      - 0.54
       roughness: 0.82
-      metalness: 0
+      metalness: 0.0
       emissive: 0.16
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.96
+        - 0.89
+        - 0.54
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.16
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 105
-  name: 'Разметка запад 6'
+  name: Разметка запад 6
   kind: mesh
   transform:
-    pos: [-10.000, 0.145, -7.500]
-    scale: [0.140, 0.017, 2.400]
+    pos:
+    - -10.0
+    - 0.145
+    - -7.5
+    scale:
+    - 0.14
+    - 0.017
+    - 2.4
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.96, 0.89, 0.54]
+      albedo:
+      - 0.96
+      - 0.89
+      - 0.54
       roughness: 0.82
-      metalness: 0
+      metalness: 0.0
       emissive: 0.16
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.96
+        - 0.89
+        - 0.54
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.16
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 106
-  name: 'Разметка запад 7'
+  name: Разметка запад 7
   kind: mesh
   transform:
-    pos: [-10.000, 0.145, -13.600]
-    scale: [0.140, 0.017, 2.400]
+    pos:
+    - -10.0
+    - 0.145
+    - -13.6
+    scale:
+    - 0.14
+    - 0.017
+    - 2.4
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.96, 0.89, 0.54]
+      albedo:
+      - 0.96
+      - 0.89
+      - 0.54
       roughness: 0.82
-      metalness: 0
+      metalness: 0.0
       emissive: 0.16
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.96
+        - 0.89
+        - 0.54
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.16
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 107
-  name: 'Разметка запад 8'
+  name: Разметка запад 8
   kind: mesh
   transform:
-    pos: [-10.000, 0.145, -19.700]
-    scale: [0.140, 0.017, 2.400]
+    pos:
+    - -10.0
+    - 0.145
+    - -19.7
+    scale:
+    - 0.14
+    - 0.017
+    - 2.4
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.96, 0.89, 0.54]
+      albedo:
+      - 0.96
+      - 0.89
+      - 0.54
       roughness: 0.82
-      metalness: 0
+      metalness: 0.0
       emissive: 0.16
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.96
+        - 0.89
+        - 0.54
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.16
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 108
-  name: 'Разметка восток 1'
+  name: Разметка восток 1
   kind: mesh
   transform:
-    pos: [10.000, 0.145, -22.000]
-    scale: [0.140, 0.017, 2.400]
+    pos:
+    - 10.0
+    - 0.145
+    - -22.0
+    scale:
+    - 0.14
+    - 0.017
+    - 2.4
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.96, 0.89, 0.54]
+      albedo:
+      - 0.96
+      - 0.89
+      - 0.54
       roughness: 0.82
-      metalness: 0
+      metalness: 0.0
       emissive: 0.16
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.96
+        - 0.89
+        - 0.54
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.16
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 109
-  name: 'Разметка восток 2'
+  name: Разметка восток 2
   kind: mesh
   transform:
-    pos: [10.000, 0.145, -15.500]
-    scale: [0.140, 0.017, 2.400]
+    pos:
+    - 10.0
+    - 0.145
+    - -15.5
+    scale:
+    - 0.14
+    - 0.017
+    - 2.4
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.96, 0.89, 0.54]
+      albedo:
+      - 0.96
+      - 0.89
+      - 0.54
       roughness: 0.82
-      metalness: 0
+      metalness: 0.0
       emissive: 0.16
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.96
+        - 0.89
+        - 0.54
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.16
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 110
-  name: 'Разметка восток 3'
+  name: Разметка восток 3
   kind: mesh
   transform:
-    pos: [10.000, 0.145, -9.000]
-    scale: [0.140, 0.017, 2.400]
+    pos:
+    - 10.0
+    - 0.145
+    - -9.0
+    scale:
+    - 0.14
+    - 0.017
+    - 2.4
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.96, 0.89, 0.54]
+      albedo:
+      - 0.96
+      - 0.89
+      - 0.54
       roughness: 0.82
-      metalness: 0
+      metalness: 0.0
       emissive: 0.16
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.96
+        - 0.89
+        - 0.54
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.16
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 111
-  name: 'Разметка восток 4'
+  name: Разметка восток 4
   kind: mesh
   transform:
-    pos: [10.000, 0.145, -2.500]
-    scale: [0.140, 0.017, 2.400]
+    pos:
+    - 10.0
+    - 0.145
+    - -2.5
+    scale:
+    - 0.14
+    - 0.017
+    - 2.4
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.96, 0.89, 0.54]
+      albedo:
+      - 0.96
+      - 0.89
+      - 0.54
       roughness: 0.82
-      metalness: 0
+      metalness: 0.0
       emissive: 0.16
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.96
+        - 0.89
+        - 0.54
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.16
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 112
-  name: 'Разметка восток 5'
+  name: Разметка восток 5
   kind: mesh
   transform:
-    pos: [10.000, 0.145, 4.000]
-    scale: [0.140, 0.017, 2.400]
+    pos:
+    - 10.0
+    - 0.145
+    - 4.0
+    scale:
+    - 0.14
+    - 0.017
+    - 2.4
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.96, 0.89, 0.54]
+      albedo:
+      - 0.96
+      - 0.89
+      - 0.54
       roughness: 0.82
-      metalness: 0
+      metalness: 0.0
       emissive: 0.16
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.96
+        - 0.89
+        - 0.54
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.16
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 113
-  name: 'Разметка восток 6'
+  name: Разметка восток 6
   kind: mesh
   transform:
-    pos: [10.000, 0.145, 10.500]
-    scale: [0.140, 0.017, 2.400]
+    pos:
+    - 10.0
+    - 0.145
+    - 10.5
+    scale:
+    - 0.14
+    - 0.017
+    - 2.4
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.96, 0.89, 0.54]
+      albedo:
+      - 0.96
+      - 0.89
+      - 0.54
       roughness: 0.82
-      metalness: 0
+      metalness: 0.0
       emissive: 0.16
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.96
+        - 0.89
+        - 0.54
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.16
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 114
-  name: 'Разметка восток 7'
+  name: Разметка восток 7
   kind: mesh
   transform:
-    pos: [10.000, 0.145, 17.000]
-    scale: [0.140, 0.017, 2.400]
+    pos:
+    - 10.0
+    - 0.145
+    - 17.0
+    scale:
+    - 0.14
+    - 0.017
+    - 2.4
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.96, 0.89, 0.54]
+      albedo:
+      - 0.96
+      - 0.89
+      - 0.54
       roughness: 0.82
-      metalness: 0
+      metalness: 0.0
       emissive: 0.16
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.96
+        - 0.89
+        - 0.54
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.16
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 115
-  name: 'Слалом 1'
+  name: Слалом 1
   kind: mesh
   transform:
-    pos: [-7.550, 0.650, 14.000]
-    scale: [0.600, 1.150, 0.600]
+    pos:
+    - -7.55
+    - 0.65
+    - 14.0
+    scale:
+    - 0.6
+    - 1.15
+    - 0.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.95, 0.35, 0.08]
+      albedo:
+      - 0.95
+      - 0.35
+      - 0.08
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.95
+        - 0.35
+        - 0.08
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 116
-  name: 'Слалом 2'
+  name: Слалом 2
   kind: mesh
   transform:
-    pos: [-12.450, 0.650, 8.600]
-    scale: [0.600, 1.150, 0.600]
+    pos:
+    - -12.45
+    - 0.65
+    - 8.6
+    scale:
+    - 0.6
+    - 1.15
+    - 0.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.95, 0.35, 0.08]
+      albedo:
+      - 0.95
+      - 0.35
+      - 0.08
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.95
+        - 0.35
+        - 0.08
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 117
-  name: 'Слалом 3'
+  name: Слалом 3
   kind: mesh
   transform:
-    pos: [-7.550, 0.650, 3.200]
-    scale: [0.600, 1.150, 0.600]
+    pos:
+    - -7.55
+    - 0.65
+    - 3.2
+    scale:
+    - 0.6
+    - 1.15
+    - 0.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.95, 0.35, 0.08]
+      albedo:
+      - 0.95
+      - 0.35
+      - 0.08
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.95
+        - 0.35
+        - 0.08
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 118
-  name: 'Слалом 4'
+  name: Слалом 4
   kind: mesh
   transform:
-    pos: [-12.450, 0.650, -2.200]
-    scale: [0.600, 1.150, 0.600]
+    pos:
+    - -12.45
+    - 0.65
+    - -2.2
+    scale:
+    - 0.6
+    - 1.15
+    - 0.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.95, 0.35, 0.08]
+      albedo:
+      - 0.95
+      - 0.35
+      - 0.08
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.95
+        - 0.35
+        - 0.08
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 119
-  name: 'Слалом 5'
+  name: Слалом 5
   kind: mesh
   transform:
-    pos: [-7.550, 0.650, -7.600]
-    scale: [0.600, 1.150, 0.600]
+    pos:
+    - -7.55
+    - 0.65
+    - -7.6
+    scale:
+    - 0.6
+    - 1.15
+    - 0.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.95, 0.35, 0.08]
+      albedo:
+      - 0.95
+      - 0.35
+      - 0.08
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.95
+        - 0.35
+        - 0.08
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 120
-  name: 'Слалом 6'
+  name: Слалом 6
   kind: mesh
   transform:
-    pos: [-12.450, 0.650, -13.000]
-    scale: [0.600, 1.150, 0.600]
+    pos:
+    - -12.45
+    - 0.65
+    - -13.0
+    scale:
+    - 0.6
+    - 1.15
+    - 0.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.95, 0.35, 0.08]
+      albedo:
+      - 0.95
+      - 0.35
+      - 0.08
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.95
+        - 0.35
+        - 0.08
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 121
-  name: 'Слалом 7'
+  name: Слалом 7
   kind: mesh
   transform:
-    pos: [-7.550, 0.650, -18.400]
-    scale: [0.600, 1.150, 0.600]
+    pos:
+    - -7.55
+    - 0.65
+    - -18.4
+    scale:
+    - 0.6
+    - 1.15
+    - 0.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.95, 0.35, 0.08]
+      albedo:
+      - 0.95
+      - 0.35
+      - 0.08
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.95
+        - 0.35
+        - 0.08
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 122
-  name: 'Лежачий полицейский 1'
+  name: Лежачий полицейский 1
   kind: mesh
   transform:
-    pos: [-10.000, 0.280, 10.000]
-    scale: [7.200, 0.350, 0.480]
+    pos:
+    - -10.0
+    - 0.28
+    - 10.0
+    scale:
+    - 7.2
+    - 0.35
+    - 0.48
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.91, 0.73, 0.11]
+      albedo:
+      - 0.91
+      - 0.73
+      - 0.11
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.91
+        - 0.73
+        - 0.11
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 123
-  name: 'Лежачий полицейский 2'
+  name: Лежачий полицейский 2
   kind: mesh
   transform:
-    pos: [-10.000, 0.240, -10.000]
-    scale: [7.200, 0.260, 0.480]
+    pos:
+    - -10.0
+    - 0.24
+    - -10.0
+    scale:
+    - 7.2
+    - 0.26
+    - 0.48
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.91, 0.73, 0.11]
+      albedo:
+      - 0.91
+      - 0.73
+      - 0.11
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.91
+        - 0.73
+        - 0.11
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 124
-  name: 'Пандус автомобильный'
+  name: Пандус автомобильный
   kind: mesh
   transform:
-    pos: [-10.000, 0.420, -21.000]
-    scale: [7.100, 0.420, 5.000]
+    pos:
+    - -10.0
+    - 0.42
+    - -21.0
     rot_x: -0.1
+    scale:
+    - 7.1
+    - 0.42000002
+    - 5.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.45, 0.52, 0.57]
+      albedo:
+      - 0.45
+      - 0.52
+      - 0.57
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.45
+        - 0.52
+        - 0.57
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 125
-  name: 'Блок для столкновений 1'
+  name: Блок для столкновений 1
   kind: mesh
   transform:
-    pos: [9.000, 0.650, -14.000]
-    scale: [1.100, 1.100, 1.100]
+    pos:
+    - 9.0
+    - 0.65
+    - -14.0
+    scale:
+    - 1.1
+    - 1.1
+    - 1.1
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.34, 0.66, 0.82]
+      albedo:
+      - 0.34
+      - 0.66
+      - 0.82
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.34
+        - 0.66
+        - 0.82
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: dynamic
     collider: box
-    mass: 3
+    mass: 3.0
     friction: 0.8
 - id: 126
-  name: 'Блок для столкновений 2'
+  name: Блок для столкновений 2
   kind: mesh
   transform:
-    pos: [11.000, 0.650, -17.000]
-    scale: [1.100, 1.100, 1.100]
+    pos:
+    - 11.0
+    - 0.65
+    - -17.0
+    scale:
+    - 1.1
+    - 1.1
+    - 1.1
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.88, 0.55, 0.18]
+      albedo:
+      - 0.88
+      - 0.55
+      - 0.18
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.88
+        - 0.55
+        - 0.18
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: dynamic
     collider: box
     mass: 4.5
     friction: 0.8
 - id: 127
-  name: 'Финишная балка'
+  name: Финишная балка
   kind: mesh
   transform:
-    pos: [-10.000, 3.800, -28.000]
-    scale: [8.000, 0.400, 0.450]
+    pos:
+    - -10.0
+    - 3.8
+    - -28.0
+    scale:
+    - 8.0
+    - 0.4
+    - 0.45
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.94, 0.96, 0.96]
+      albedo:
+      - 0.94
+      - 0.96
+      - 0.96
       roughness: 0.82
-      metalness: 0
+      metalness: 0.0
       emissive: 0.1
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.94
+        - 0.96
+        - 0.96
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.1
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 128
-  name: 'Финишный пилон левый'
+  name: Финишный пилон левый
   kind: mesh
   transform:
-    pos: [-14.000, 1.800, -28.000]
-    scale: [0.400, 3.500, 0.400]
+    pos:
+    - -14.0
+    - 1.8
+    - -28.0
+    scale:
+    - 0.4
+    - 3.5
+    - 0.4
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.91, 0.26, 0.23]
+      albedo:
+      - 0.91
+      - 0.26
+      - 0.23
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.91
+        - 0.26
+        - 0.23
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 129
-  name: 'Финишный пилон правый'
+  name: Финишный пилон правый
   kind: mesh
   transform:
-    pos: [-6.000, 1.800, -28.000]
-    scale: [0.400, 3.500, 0.400]
+    pos:
+    - -6.0
+    - 1.8
+    - -28.0
+    scale:
+    - 0.4
+    - 3.5
+    - 0.4
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.91, 0.26, 0.23]
+      albedo:
+      - 0.91
+      - 0.26
+      - 0.23
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.91
+        - 0.26
+        - 0.23
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 130
-  name: 'Ограждение 1'
+  name: Ограждение 1
   kind: mesh
   transform:
-    pos: [-15.000, 0.480, 19.000]
-    scale: [0.350, 0.860, 6.600]
+    pos:
+    - -15.0
+    - 0.48
+    - 19.0
+    scale:
+    - 0.35
+    - 0.86
+    - 6.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.73, 0.80, 0.85]
+      albedo:
+      - 0.73
+      - 0.8
+      - 0.85
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.73
+        - 0.8
+        - 0.85
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 131
-  name: 'Ограждение 2'
+  name: Ограждение 2
   kind: mesh
   transform:
-    pos: [-15.000, 0.480, 11.000]
-    scale: [0.350, 0.860, 6.600]
+    pos:
+    - -15.0
+    - 0.48
+    - 11.0
+    scale:
+    - 0.35
+    - 0.86
+    - 6.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.73, 0.80, 0.85]
+      albedo:
+      - 0.73
+      - 0.8
+      - 0.85
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.73
+        - 0.8
+        - 0.85
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 132
-  name: 'Ограждение 3'
+  name: Ограждение 3
   kind: mesh
   transform:
-    pos: [-15.000, 0.480, 3.000]
-    scale: [0.350, 0.860, 6.600]
+    pos:
+    - -15.0
+    - 0.48
+    - 3.0
+    scale:
+    - 0.35
+    - 0.86
+    - 6.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.73, 0.80, 0.85]
+      albedo:
+      - 0.73
+      - 0.8
+      - 0.85
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.73
+        - 0.8
+        - 0.85
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 133
-  name: 'Ограждение 4'
+  name: Ограждение 4
   kind: mesh
   transform:
-    pos: [-15.000, 0.480, -5.000]
-    scale: [0.350, 0.860, 6.600]
+    pos:
+    - -15.0
+    - 0.48
+    - -5.0
+    scale:
+    - 0.35
+    - 0.86
+    - 6.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.73, 0.80, 0.85]
+      albedo:
+      - 0.73
+      - 0.8
+      - 0.85
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.73
+        - 0.8
+        - 0.85
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 134
-  name: 'Ограждение 5'
+  name: Ограждение 5
   kind: mesh
   transform:
-    pos: [-15.000, 0.480, -13.000]
-    scale: [0.350, 0.860, 6.600]
+    pos:
+    - -15.0
+    - 0.48
+    - -13.0
+    scale:
+    - 0.35
+    - 0.86
+    - 6.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.73, 0.80, 0.85]
+      albedo:
+      - 0.73
+      - 0.8
+      - 0.85
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.73
+        - 0.8
+        - 0.85
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 135
-  name: 'Ограждение 6'
+  name: Ограждение 6
   kind: mesh
   transform:
-    pos: [-15.000, 0.480, -21.000]
-    scale: [0.350, 0.860, 6.600]
+    pos:
+    - -15.0
+    - 0.48
+    - -21.0
+    scale:
+    - 0.35
+    - 0.86
+    - 6.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.73, 0.80, 0.85]
+      albedo:
+      - 0.73
+      - 0.8
+      - 0.85
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.73
+        - 0.8
+        - 0.85
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 136
-  name: 'Пешеходная зона — старт'
+  name: Пешеходная зона — старт
   kind: mesh
   transform:
-    pos: [19.000, 0.120, 24.000]
-    scale: [8.000, 0.220, 10.000]
+    pos:
+    - 19.0
+    - 0.12
+    - 24.0
+    scale:
+    - 8.0
+    - 0.22
+    - 10.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.43, 0.45, 0.48]
+      albedo:
+      - 0.43
+      - 0.45
+      - 0.48
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.43
+        - 0.45
+        - 0.48
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 137
-  name: 'Ступень платформера 1'
+  name: Ступень платформера 1
   kind: mesh
   transform:
-    pos: [19.000, 0.170, 15.000]
-    scale: [3.000, 0.320, 2.600]
+    pos:
+    - 19.0
+    - 0.17
+    - 15.0
+    scale:
+    - 3.0
+    - 0.32
+    - 2.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.33, 0.66, 0.50]
+      albedo:
+      - 0.33
+      - 0.66
+      - 0.5
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.33
+        - 0.66
+        - 0.5
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 138
-  name: 'Ступень платформера 2'
+  name: Ступень платформера 2
   kind: mesh
   transform:
-    pos: [19.000, 0.380, 10.500]
-    scale: [3.000, 0.320, 2.600]
+    pos:
+    - 19.0
+    - 0.38
+    - 10.5
+    scale:
+    - 3.0
+    - 0.32
+    - 2.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.39, 0.60, 0.54]
+      albedo:
+      - 0.39
+      - 0.6
+      - 0.54
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.39
+        - 0.6
+        - 0.54
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 139
-  name: 'Ступень платформера 3'
+  name: Ступень платформера 3
   kind: mesh
   transform:
-    pos: [19.000, 0.590, 6.000]
-    scale: [3.000, 0.320, 2.600]
+    pos:
+    - 19.0
+    - 0.59
+    - 6.0
+    scale:
+    - 3.0
+    - 0.32
+    - 2.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.44, 0.55, 0.57]
+      albedo:
+      - 0.44
+      - 0.55
+      - 0.57
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.44
+        - 0.55
+        - 0.57
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 140
-  name: 'Ступень платформера 4'
+  name: Ступень платформера 4
   kind: mesh
   transform:
-    pos: [19.000, 0.800, 1.500]
-    scale: [3.000, 0.320, 2.600]
+    pos:
+    - 19.0
+    - 0.8
+    - 1.5
+    scale:
+    - 3.0
+    - 0.32
+    - 2.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.49, 0.49, 0.60]
+      albedo:
+      - 0.49
+      - 0.49
+      - 0.6
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.49
+        - 0.49
+        - 0.6
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 141
-  name: 'Ступень платформера 5'
+  name: Ступень платформера 5
   kind: mesh
   transform:
-    pos: [19.000, 1.010, -3.000]
-    scale: [3.000, 0.320, 2.600]
+    pos:
+    - 19.0
+    - 1.01
+    - -3.0
+    scale:
+    - 3.0
+    - 0.32
+    - 2.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.55, 0.44, 0.64]
+      albedo:
+      - 0.55
+      - 0.44
+      - 0.64
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.55
+        - 0.44
+        - 0.64
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 142
-  name: 'Узкий мост'
+  name: Узкий мост
   kind: mesh
   transform:
-    pos: [19.000, 1.200, -11.000]
-    scale: [1.450, 0.240, 7.000]
+    pos:
+    - 19.0
+    - 1.2
+    - -11.0
+    scale:
+    - 1.45
+    - 0.24
+    - 7.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.32, 0.56, 0.67]
+      albedo:
+      - 0.32
+      - 0.56
+      - 0.67
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.32
+        - 0.56
+        - 0.67
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 143
-  name: 'Сход с моста'
+  name: Сход с моста
   kind: mesh
   transform:
-    pos: [19.000, 0.850, -16.300]
-    scale: [2.000, 0.320, 2.700]
+    pos:
+    - 19.0
+    - 0.85
+    - -16.3
+    scale:
+    - 2.0
+    - 0.32
+    - 2.7
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.46, 0.65, 0.49]
+      albedo:
+      - 0.46
+      - 0.65
+      - 0.49
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.46
+        - 0.65
+        - 0.49
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 144
-  name: 'Стена для проверки коллизий'
+  name: Стена для проверки коллизий
   kind: mesh
   transform:
-    pos: [19.000, 1.600, -21.000]
-    scale: [4.000, 3.000, 0.480]
+    pos:
+    - 19.0
+    - 1.6
+    - -21.0
+    scale:
+    - 4.0
+    - 3.0
+    - 0.48
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.83, 0.24, 0.28]
+      albedo:
+      - 0.83
+      - 0.24
+      - 0.28
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.83
+        - 0.24
+        - 0.28
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 145
-  name: 'Арка - потолок для приседания'
+  name: Арка - потолок для приседания
   kind: mesh
   transform:
-    pos: [23.000, 1.480, -4.000]
-    scale: [3.000, 0.380, 4.000]
+    pos:
+    - 23.0
+    - 1.48
+    - -4.0
+    scale:
+    - 3.0
+    - 0.38
+    - 4.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.70, 0.47, 0.23]
+      albedo:
+      - 0.7
+      - 0.47
+      - 0.23
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.7
+        - 0.47
+        - 0.23
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
 - id: 146
-  name: 'Ящик для толкания 1'
+  name: Ящик для толкания 1
   kind: mesh
   transform:
-    pos: [19.000, 1.100, 10.000]
-    scale: [1.000, 1.000, 1.000]
+    pos:
+    - 19.0
+    - 1.1
+    - 10.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.87, 0.59, 0.22]
+      albedo:
+      - 0.87
+      - 0.59
+      - 0.22
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.87
+        - 0.59
+        - 0.22
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: dynamic
     collider: box
-    mass: 2
+    mass: 2.0
     friction: 0.65
 - id: 147
-  name: 'Ящик для толкания 2'
+  name: Ящик для толкания 2
   kind: mesh
   transform:
-    pos: [21.000, 1.100, 7.000]
-    scale: [1.300, 1.300, 1.300]
+    pos:
+    - 21.0
+    - 1.1
+    - 7.0
+    scale:
+    - 1.3
+    - 1.3
+    - 1.3
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.25, 0.55, 0.91]
+      albedo:
+      - 0.25
+      - 0.55
+      - 0.91
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.25
+        - 0.55
+        - 0.91
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: dynamic
     collider: box
     mass: 3.5
     friction: 0.65
 - id: 40
-  name: 'Автомобиль — Behavior Rigidbody'
+  name: Автомобиль — Behavior Rigidbody
   kind: mesh
   transform:
-    pos: [-10.000, 1.050, 24.000]
-    scale: [1.720, 0.560, 3.250]
+    pos:
+    - -10.0
+    - 1.05
+    - 24.0
+    scale:
+    - 1.72
+    - 0.56
+    - 3.25
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.12, 0.39, 0.82]
+      albedo:
+      - 0.12
+      - 0.39
+      - 0.82
       roughness: 0.35
       metalness: 0.18
-      emissive: 0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.12
+        - 0.39
+        - 0.82
+        roughness: 0.35
+        metalness: 0.18
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: dynamic
     collider: box
-    mass: 25
+    mass: 25.0
     friction: 0.55
-    size: [0.86, 0.60, 1.55]
+    size:
+    - 0.86
+    - 0.6
+    - 1.55
   behavior_graph:
   - uid: 8100465171032472
     path: behaviors/vehicle_controller.geb
@@ -1078,186 +2402,426 @@ nodes:
   - vehicle.winch.anchor
   children:
   - id: 93003
-    name: 'Фаркоп'
+    name: Фаркоп
     kind: mesh
-    tags: [vehicle.hitch]
     transform:
-      pos: [0.0, -0.15, 0.57]
-      scale: [0.11, 0.20, 0.11]
+      pos:
+      - 0.0
+      - -0.1500001
+      - 0.5699997
+      scale:
+      - 0.10999999
+      - 0.19999999
+      - 0.10999999
     mesh:
       source:
         path: procedural:cube
+      transparent: false
       material:
-        albedo: [0.70, 0.70, 0.70]
+        albedo:
+        - 0.7
+        - 0.7
+        - 0.7
         roughness: 0.65
         metalness: 0.15
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.7
+          - 0.7
+          - 0.7
+          roughness: 0.65
+          metalness: 0.15
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.hitch
   - id: 91001
-    name: 'Передняя проушина'
+    name: Передняя проушина
     kind: mesh
-    tags: [vehicle.winch.mount]
     transform:
-      pos: [0.0, 0.0, -0.52]
-      scale: [0.09, 0.20, 0.05]
+      pos:
+      - 0.0
+      - -1.1920929e-7
+      - -0.52000046
+      scale:
+      - 0.09
+      - 0.19999999
+      - 0.05
     mesh:
       source:
         path: procedural:cube
+      transparent: false
       material:
-        albedo: [0.92, 0.66, 0.18]
+        albedo:
+        - 0.92
+        - 0.66
+        - 0.18
         roughness: 0.55
         metalness: 0.5
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.92
+          - 0.66
+          - 0.18
+          roughness: 0.55
+          metalness: 0.5
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.winch.mount
   - id: 91002
-    name: 'Задняя проушина'
+    name: Задняя проушина
     kind: mesh
-    tags: [vehicle.winch.mount]
     transform:
-      pos: [0.0, 0.0, 0.52]
-      scale: [0.09, 0.20, 0.05]
+      pos:
+      - 0.0
+      - -1.1920929e-7
+      - 0.5199995
+      scale:
+      - 0.09
+      - 0.19999999
+      - 0.05
     mesh:
       source:
         path: procedural:cube
+      transparent: false
       material:
-        albedo: [0.92, 0.66, 0.18]
+        albedo:
+        - 0.92
+        - 0.66
+        - 0.18
         roughness: 0.55
         metalness: 0.5
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.92
+          - 0.66
+          - 0.18
+          roughness: 0.55
+          metalness: 0.5
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.winch.mount
   - id: 900
-    name: 'Колесо Л перед'
-    tags: [vehicle.wheel.lf]
+    name: Колесо Л перед
     kind: mesh
     transform:
-      pos: [-0.525, -1.100, -0.355]
-      scale: [0.070, 0.536, 0.092]
+      pos:
+      - -0.5249996
+      - -1.1
+      - -0.3550005
+      scale:
+      - 0.07
+      - 0.536
+      - 0.09199999
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.92
-        metalness: 0
-        emissive: 0
+        metalness: 0.0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.92
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.lf
   - id: 901
-    name: 'Колесо Л зад'
-    tags: [vehicle.wheel.lr]
+    name: Колесо Л зад
     kind: mesh
     transform:
-      pos: [-0.525, -1.100, 0.355]
-      scale: [0.070, 0.536, 0.092]
+      pos:
+      - -0.5249996
+      - -1.1
+      - 0.35499954
+      scale:
+      - 0.07
+      - 0.536
+      - 0.09199999
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.92
-        metalness: 0
-        emissive: 0
+        metalness: 0.0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.92
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.lr
   - id: 902
-    name: 'Колесо П перед'
-    tags: [vehicle.wheel.rf]
+    name: Колесо П перед
     kind: mesh
     transform:
-      pos: [0.525, -1.100, -0.355]
-      scale: [0.070, 0.536, 0.092]
+      pos:
+      - 0.5250001
+      - -1.1
+      - -0.3550005
+      scale:
+      - 0.07
+      - 0.536
+      - 0.09199999
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.92
-        metalness: 0
-        emissive: 0
+        metalness: 0.0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.92
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.rf
   - id: 903
-    name: 'Колесо П зад'
-    tags: [vehicle.wheel.rr]
+    name: Колесо П зад
     kind: mesh
     transform:
-      pos: [0.525, -1.100, 0.355]
-      scale: [0.070, 0.536, 0.092]
+      pos:
+      - 0.5250001
+      - -1.1
+      - 0.35499954
+      scale:
+      - 0.07
+      - 0.536
+      - 0.09199999
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.92
-        metalness: 0
-        emissive: 0
+        metalness: 0.0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.92
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.rr
   - id: 1001
-    name: 'Камера автомобиля'
+    name: Камера автомобиля
     kind: camera
-    tags: [vehicle.camera]
     transform:
-      pos: [0.0, 5.714286, 2.0]
-      rot_x: -0.4
+      pos:
+      - 0.0
+      - 5.714286
+      - 2.0
+      rot_x: -0.39999995
     camera:
       fov: 65.0
       near: 0.1
       far: 180.0
-      fly: false
-      active: false
+      speed: 6.0
+      sensitivity: 2.2
     behavior_graph:
     - uid: 5210613160172998579
       path: behaviors/vehicle_chase_camera.geb
-
-# Стоянка пресетов автомобилей: доступна с южного соединительного участка.
+    tags:
+    - vehicle.camera
 - id: 303
-  name: 'Стоянка — три разных автомобиля'
+  name: Стоянка — три разных автомобиля
   kind: mesh
   transform:
-    pos: [-16.500, 0.060, 44.000]
-    scale: [23.000, 0.140, 14.000]
+    pos:
+    - -16.5
+    - 0.06
+    - 44.0
+    scale:
+    - 23.0
+    - 0.14
+    - 14.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.23, 0.25, 0.27]
+      albedo:
+      - 0.23
+      - 0.25
+      - 0.27
       roughness: 0.86
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.23
+        - 0.25
+        - 0.27
+        roughness: 0.86
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.90
+    friction: 0.9
     vehicle_surface: asphalt
 - id: 300
-  name: 'Спорткупе — AWD, высокий момент'
+  name: Спорткупе — AWD, высокий момент
   kind: mesh
   transform:
-    pos: [-24.000, 1.050, 44.000]
-    scale: [1.800, 0.470, 3.000]
+    pos:
+    - -24.0
+    - 1.05
+    - 44.0
+    scale:
+    - 1.8
+    - 0.47
+    - 3.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.83, 0.12, 0.11]
+      albedo:
+      - 0.83
+      - 0.12
+      - 0.11
       roughness: 0.35
       metalness: 0.18
-      emissive: 0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.83
+        - 0.12
+        - 0.11
+        roughness: 0.35
+        metalness: 0.18
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: dynamic
     collider: box
-    mass: 38
+    mass: 38.0
     friction: 0.55
-    size: [0.90, 0.50, 1.50]
+    size:
+    - 0.9
+    - 0.5
+    - 1.5
   behavior_graph:
   - uid: 8100465171032472
     path: behaviors/vehicle_controller.geb
-  - uid: 4941533195085410030
+  - uid: 4941533195085410028
     path: behaviors/vehicle_possession.geb
   script_params:
     vehicle_config: vehicle_configs/vehicle_sport.gevc
@@ -1266,154 +2830,333 @@ nodes:
   - vehicle.resources
   children:
   - id: 3000
-    name: 'Колесо Л перед'
-    tags: [vehicle.wheel.lf]
+    name: Колесо Л перед
     kind: mesh
     transform:
-      pos: [-0.5, -1.5, -0.383]
-      scale: [0.072, 0.638, 0.100]
+      pos:
+      - -0.5
+      - -1.5
+      - -0.38299942
+      scale:
+      - 0.072
+      - 0.638
+      - 0.10000001
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.92
-        metalness: 0
-        emissive: 0
+        metalness: 0.0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.92
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.lf
   - id: 3001
-    name: 'Колесо Л зад'
-    tags: [vehicle.wheel.lr]
+    name: Колесо Л зад
     kind: mesh
     transform:
-      pos: [-0.5, -1.5, 0.383]
-      scale: [0.072, 0.638, 0.100]
+      pos:
+      - -0.5
+      - -1.5
+      - 0.38299942
+      scale:
+      - 0.072
+      - 0.638
+      - 0.10000001
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.92
-        metalness: 0
-        emissive: 0
+        metalness: 0.0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.92
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.lr
   - id: 3002
-    name: 'Колесо П перед'
-    tags: [vehicle.wheel.rf]
+    name: Колесо П перед
     kind: mesh
     transform:
-      pos: [0.5, -1.5, -0.383]
-      scale: [0.072, 0.638, 0.100]
+      pos:
+      - 0.5
+      - -1.5
+      - -0.38299942
+      scale:
+      - 0.072
+      - 0.638
+      - 0.10000001
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.92
-        metalness: 0
-        emissive: 0
+        metalness: 0.0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.92
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.rf
   - id: 3003
-    name: 'Колесо П зад'
-    tags: [vehicle.wheel.rr]
+    name: Колесо П зад
     kind: mesh
     transform:
-      pos: [0.5, -1.5, 0.383]
-      scale: [0.072, 0.638, 0.100]
+      pos:
+      - 0.5
+      - -1.5
+      - 0.38299942
+      scale:
+      - 0.072
+      - 0.638
+      - 0.10000001
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.92
-        metalness: 0
-        emissive: 0
+        metalness: 0.0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.92
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.rr
   - id: 3005
-    name: 'Кабина — спорткупе'
+    name: Кабина — спорткупе
     kind: mesh
     transform:
-      pos: [0, 0.62, 0]
-      scale: [0.72, 0.54, 0.43]
+      pos:
+      - 0.0
+      - 0.6199999
+      - 0.0
+      scale:
+      - 0.72
+      - 0.54
+      - 0.43
     mesh:
       source:
         path: procedural:cube
+      transparent: false
       material:
-        albedo: [0.09, 0.16, 0.22]
+        albedo:
+        - 0.09
+        - 0.16
+        - 0.22
         roughness: 0.36
         metalness: 0.12
-        emissive: 0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.09
+          - 0.16
+          - 0.22
+          roughness: 0.36
+          metalness: 0.12
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
   - id: 3006
-    name: 'Спойлер — спорткупе'
+    name: Спойлер — спорткупе
     kind: mesh
     transform:
-      pos: [0, 0.48, 0.44]
-      scale: [0.92, 0.11, 0.08]
+      pos:
+      - 0.0
+      - 0.48000002
+      - 0.43999958
+      scale:
+      - 0.9200001
+      - 0.11
+      - 0.08
     mesh:
       source:
         path: procedural:cube
+      transparent: false
       material:
-        albedo: [0.14, 0.14, 0.16]
+        albedo:
+        - 0.14
+        - 0.14
+        - 0.16
         roughness: 0.36
         metalness: 0.35
-        emissive: 0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.14
+          - 0.14
+          - 0.16
+          roughness: 0.36
+          metalness: 0.35
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
   - id: 3004
-    name: 'Камера автомобиля'
+    name: Камера автомобиля
     kind: camera
-    tags: [vehicle.camera]
     transform:
-      pos: [0.0, 5.714286, 2.0]
-      rot_x: -0.4
+      pos:
+      - 0.0
+      - 5.714286
+      - 2.0
+      rot_x: -0.39999995
     camera:
       fov: 65.0
       near: 0.1
       far: 180.0
-      fly: false
-      active: false
+      speed: 6.0
+      sensitivity: 2.2
     behavior_graph:
-    - uid: 5210613160172998580
+    - uid: 5210613160172998579
       path: behaviors/vehicle_chase_camera.geb
+    tags:
+    - vehicle.camera
 - id: 301
-  name: 'Внедорожник — AWD, длинноходная подвеска'
+  name: Внедорожник — AWD, длинноходная подвеска
   kind: mesh
   transform:
-    pos: [-16.000, 1.200, 44.000]
-    scale: [1.900, 0.750, 3.600]
+    pos:
+    - -16.0
+    - 1.2
+    - 44.0
+    scale:
+    - 1.9
+    - 0.75
+    - 3.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.79, 0.56, 0.12]
+      albedo:
+      - 0.79
+      - 0.56
+      - 0.12
       roughness: 0.35
       metalness: 0.18
-      emissive: 0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.79
+        - 0.56
+        - 0.12
+        roughness: 0.35
+        metalness: 0.18
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: dynamic
     collider: box
-    mass: 60
+    mass: 60.0
     friction: 0.55
-    size: [0.95, 0.75, 1.80]
+    size:
+    - 0.95
+    - 0.75
+    - 1.8
   behavior_graph:
   - uid: 8100465171032472
     path: behaviors/vehicle_controller.geb
-  - uid: 4941533195085410031
+  - uid: 4941533195085410028
     path: behaviors/vehicle_possession.geb
   script_params:
     vehicle_config: vehicle_configs/vehicle_offroad.gevc
@@ -1423,227 +3166,546 @@ nodes:
   - vehicle.winch.anchor
   children:
   - id: 93001
-    name: 'Фаркоп'
+    name: Фаркоп
     kind: mesh
-    tags: [vehicle.hitch]
     transform:
-      pos: [0.0, -0.15, 0.57]
-      scale: [0.11, 0.20, 0.11]
+      pos:
+      - 0.0
+      - -0.14999998
+      - 0.56999874
+      scale:
+      - 0.11
+      - 0.20000002
+      - 0.11000001
     mesh:
       source:
         path: procedural:cube
+      transparent: false
       material:
-        albedo: [0.70, 0.70, 0.70]
+        albedo:
+        - 0.7
+        - 0.7
+        - 0.7
         roughness: 0.65
         metalness: 0.15
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.7
+          - 0.7
+          - 0.7
+          roughness: 0.65
+          metalness: 0.15
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.hitch
   - id: 93002
-    name: 'Грузовой подъёмник'
+    name: Грузовой подъёмник
     kind: mesh
-    tags: [vehicle.cargo.lift]
     transform:
-      pos: [0.65, 0.0, 0.10]
-      scale: [0.10, 0.50, 0.10]
+      pos:
+      - 0.6499996
+      - 0.0
+      - 0.09999943
+      scale:
+      - 0.1
+      - 0.5
+      - 0.1
     mesh:
       source:
         path: procedural:cube
+      transparent: false
       material:
-        albedo: [0.85, 0.62, 0.15]
+        albedo:
+        - 0.85
+        - 0.62
+        - 0.15
         roughness: 0.65
         metalness: 0.15
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.85
+          - 0.62
+          - 0.15
+          roughness: 0.65
+          metalness: 0.15
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.cargo.lift
   - id: 91003
-    name: 'Передняя проушина'
+    name: Передняя проушина
     kind: mesh
-    tags: [vehicle.winch.mount]
     transform:
-      pos: [0.0, 0.0, -0.52]
-      scale: [0.09, 0.20, 0.05]
+      pos:
+      - 0.0
+      - 0.0
+      - -0.5200014
+      scale:
+      - 0.09
+      - 0.20000002
+      - 0.05
     mesh:
       source:
         path: procedural:cube
+      transparent: false
       material:
-        albedo: [0.92, 0.66, 0.18]
+        albedo:
+        - 0.92
+        - 0.66
+        - 0.18
         roughness: 0.55
         metalness: 0.5
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.92
+          - 0.66
+          - 0.18
+          roughness: 0.55
+          metalness: 0.5
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.winch.mount
   - id: 91004
-    name: 'Задняя проушина'
+    name: Задняя проушина
     kind: mesh
-    tags: [vehicle.winch.mount]
     transform:
-      pos: [0.0, 0.0, 0.52]
-      scale: [0.09, 0.20, 0.05]
+      pos:
+      - 0.0
+      - 0.0
+      - 0.52000046
+      scale:
+      - 0.09
+      - 0.20000002
+      - 0.05
     mesh:
       source:
         path: procedural:cube
+      transparent: false
       material:
-        albedo: [0.92, 0.66, 0.18]
+        albedo:
+        - 0.92
+        - 0.66
+        - 0.18
         roughness: 0.55
         metalness: 0.5
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.92
+          - 0.66
+          - 0.18
+          roughness: 0.55
+          metalness: 0.5
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.winch.mount
   - id: 3010
-    name: 'Колесо Л перед'
-    tags: [vehicle.wheel.lf]
+    name: Колесо Л перед
     kind: mesh
     transform:
-      pos: [-0.526, -1.11, -0.368]
-      scale: [0.072, 0.493, 0.103]
+      pos:
+      - -0.526
+      - -1.11
+      - -0.36800003
+      scale:
+      - 0.072
+      - 0.493
+      - 0.103
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.92
-        metalness: 0
-        emissive: 0
+        metalness: 0.0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.92
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.lf
   - id: 3011
-    name: 'Колесо Л зад'
-    tags: [vehicle.wheel.lr]
+    name: Колесо Л зад
     kind: mesh
     transform:
-      pos: [-0.526, -1.11, 0.368]
-      scale: [0.072, 0.493, 0.103]
+      pos:
+      - -0.526
+      - -1.11
+      - 0.36799908
+      scale:
+      - 0.072
+      - 0.493
+      - 0.103
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.92
-        metalness: 0
-        emissive: 0
+        metalness: 0.0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.92
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.lr
   - id: 3012
-    name: 'Колесо П перед'
-    tags: [vehicle.wheel.rf]
+    name: Колесо П перед
     kind: mesh
     transform:
-      pos: [0.526, -1.11, -0.368]
-      scale: [0.072, 0.493, 0.103]
+      pos:
+      - 0.526
+      - -1.11
+      - -0.36800003
+      scale:
+      - 0.072
+      - 0.493
+      - 0.103
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.92
-        metalness: 0
-        emissive: 0
+        metalness: 0.0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.92
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.rf
   - id: 3013
-    name: 'Колесо П зад'
-    tags: [vehicle.wheel.rr]
+    name: Колесо П зад
     kind: mesh
     transform:
-      pos: [0.526, -1.11, 0.368]
-      scale: [0.072, 0.493, 0.103]
+      pos:
+      - 0.526
+      - -1.11
+      - 0.36799908
+      scale:
+      - 0.072
+      - 0.493
+      - 0.103
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.92
-        metalness: 0
-        emissive: 0
+        metalness: 0.0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.92
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.rr
   - id: 3015
-    name: 'Кабина — внедорожник'
+    name: Кабина — внедорожник
     kind: mesh
     transform:
-      pos: [0, 0.72, 0]
-      scale: [0.88, 0.84, 0.64]
+      pos:
+      - 0.0
+      - 0.72
+      - 0.0
+      scale:
+      - 0.88
+      - 0.84000003
+      - 0.64
     mesh:
       source:
         path: procedural:cube
+      transparent: false
       material:
-        albedo: [0.09, 0.16, 0.22]
+        albedo:
+        - 0.09
+        - 0.16
+        - 0.22
         roughness: 0.36
         metalness: 0.12
-        emissive: 0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.09
+          - 0.16
+          - 0.22
+          roughness: 0.36
+          metalness: 0.12
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
   - id: 3016
-    name: 'Левый рейлинг'
+    name: Левый рейлинг
     kind: mesh
     transform:
-      pos: [-0.41, 1.18, 0]
-      scale: [0.09, 0.1, 0.65]
+      pos:
+      - -0.40999985
+      - 1.1800001
+      - 0.0
+      scale:
+      - 0.09
+      - 0.10000001
+      - 0.65000004
     mesh:
       source:
         path: procedural:cube
+      transparent: false
       material:
-        albedo: [0.11, 0.12, 0.13]
+        albedo:
+        - 0.11
+        - 0.12
+        - 0.13
         roughness: 0.36
         metalness: 0.45
-        emissive: 0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.11
+          - 0.12
+          - 0.13
+          roughness: 0.36
+          metalness: 0.45
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
   - id: 3017
-    name: 'Правый рейлинг'
+    name: Правый рейлинг
     kind: mesh
     transform:
-      pos: [0.41, 1.18, 0]
-      scale: [0.09, 0.1, 0.65]
+      pos:
+      - 0.40999985
+      - 1.1800001
+      - 0.0
+      scale:
+      - 0.09
+      - 0.10000001
+      - 0.65000004
     mesh:
       source:
         path: procedural:cube
+      transparent: false
       material:
-        albedo: [0.11, 0.12, 0.13]
+        albedo:
+        - 0.11
+        - 0.12
+        - 0.13
         roughness: 0.36
         metalness: 0.45
-        emissive: 0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.11
+          - 0.12
+          - 0.13
+          roughness: 0.36
+          metalness: 0.45
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
   - id: 3014
-    name: 'Камера автомобиля'
+    name: Камера автомобиля
     kind: camera
-    tags: [vehicle.camera]
     transform:
-      pos: [0.0, 5.714286, 2.0]
-      rot_x: -0.4
+      pos:
+      - 0.0
+      - 5.714286
+      - 2.0
+      rot_x: -0.39999995
     camera:
       fov: 65.0
       near: 0.1
       far: 180.0
-      fly: false
-      active: false
+      speed: 6.0
+      sensitivity: 2.2
     behavior_graph:
-    - uid: 5210613160172998581
+    - uid: 5210613160172998579
       path: behaviors/vehicle_chase_camera.geb
+    tags:
+    - vehicle.camera
 - id: 302
-  name: 'Компакт — FWD, лёгкий городской'
+  name: Компакт — FWD, лёгкий городской
   kind: mesh
   transform:
-    pos: [-8.000, 1.000, 44.000]
-    scale: [1.550, 0.550, 2.700]
+    pos:
+    - -8.0
+    - 1.0
+    - 44.0
+    scale:
+    - 1.55
+    - 0.55
+    - 2.7
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.15, 0.63, 0.34]
+      albedo:
+      - 0.15
+      - 0.63
+      - 0.34
       roughness: 0.35
       metalness: 0.18
-      emissive: 0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.15
+        - 0.63
+        - 0.34
+        roughness: 0.35
+        metalness: 0.18
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: dynamic
     collider: box
-    mass: 18
+    mass: 18.0
     friction: 0.55
-    size: [0.775, 0.55, 1.35]
+    size:
+    - 0.775
+    - 0.55
+    - 1.35
   behavior_graph:
   - uid: 8100465171032472
     path: behaviors/vehicle_controller.geb
-  - uid: 4941533195085410032
+  - uid: 4941533195085410028
     path: behaviors/vehicle_possession.geb
   script_params:
     vehicle_config: vehicle_configs/vehicle_compact.gevc
@@ -1652,110 +3714,238 @@ nodes:
   - vehicle.resources
   children:
   - id: 3020
-    name: 'Колесо Л перед'
-    tags: [vehicle.wheel.lf]
+    name: Колесо Л перед
     kind: mesh
     transform:
-      pos: [-0.5, -1.31, -0.361]
-      scale: [0.082, 0.509, 0.104]
+      pos:
+      - -0.5
+      - -1.31
+      - -0.36099815
+      scale:
+      - 0.08200001
+      - 0.50900006
+      - 0.10400001
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.92
-        metalness: 0
-        emissive: 0
+        metalness: 0.0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.92
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.lf
   - id: 3021
-    name: 'Колесо Л зад'
-    tags: [vehicle.wheel.lr]
+    name: Колесо Л зад
     kind: mesh
     transform:
-      pos: [-0.5, -1.31, 0.361]
-      scale: [0.082, 0.509, 0.104]
+      pos:
+      - -0.5
+      - -1.31
+      - 0.36100197
+      scale:
+      - 0.08200001
+      - 0.50900006
+      - 0.10400001
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.92
-        metalness: 0
-        emissive: 0
+        metalness: 0.0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.92
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.lr
   - id: 3022
-    name: 'Колесо П перед'
-    tags: [vehicle.wheel.rf]
+    name: Колесо П перед
     kind: mesh
     transform:
-      pos: [0.5, -1.31, -0.361]
-      scale: [0.082, 0.509, 0.104]
+      pos:
+      - 0.5
+      - -1.31
+      - -0.36099815
+      scale:
+      - 0.08200001
+      - 0.50900006
+      - 0.10400001
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.92
-        metalness: 0
-        emissive: 0
+        metalness: 0.0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.92
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.rf
   - id: 3023
-    name: 'Колесо П зад'
-    tags: [vehicle.wheel.rr]
+    name: Колесо П зад
     kind: mesh
     transform:
-      pos: [0.5, -1.31, 0.361]
-      scale: [0.082, 0.509, 0.104]
+      pos:
+      - 0.5
+      - -1.31
+      - 0.36100197
+      scale:
+      - 0.08200001
+      - 0.50900006
+      - 0.10400001
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.92
-        metalness: 0
-        emissive: 0
+        metalness: 0.0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.92
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.rr
   - id: 3025
-    name: 'Кабина — компакт'
+    name: Кабина — компакт
     kind: mesh
     transform:
-      pos: [0, 0.62, 0]
-      scale: [0.73, 0.72, 0.44]
+      pos:
+      - 0.0
+      - 0.62000024
+      - 0.0000019073486
+      scale:
+      - 0.7300001
+      - 0.7200001
+      - 0.44
     mesh:
       source:
         path: procedural:cube
+      transparent: false
       material:
-        albedo: [0.09, 0.16, 0.22]
+        albedo:
+        - 0.09
+        - 0.16
+        - 0.22
         roughness: 0.36
         metalness: 0.12
-        emissive: 0
+        emissive: 0.0
         checker: false
         transmission: 0.0
         ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.09
+          - 0.16
+          - 0.22
+          roughness: 0.36
+          metalness: 0.12
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
   - id: 3024
-    name: 'Камера автомобиля'
+    name: Камера автомобиля
     kind: camera
-    tags: [vehicle.camera]
     transform:
-      pos: [0.0, 5.714286, 2.0]
-      rot_x: -0.4
+      pos:
+      - 0.0
+      - 5.714286
+      - 2.0
+      rot_x: -0.39999995
     camera:
       fov: 65.0
       near: 0.1
       far: 180.0
-      fly: false
-      active: false
+      speed: 6.0
+      sensitivity: 2.2
     behavior_graph:
-    - uid: 5210613160172998582
+    - uid: 5210613160172998579
       path: behaviors/vehicle_chase_camera.geb
+    tags:
+    - vehicle.camera
 - id: 10
   name: Игрок — полоса препятствий
   kind: mesh
@@ -1815,7 +4005,6 @@ nodes:
   - id: 11
     name: Глаза FPS
     kind: camera
-    tags: [player.camera]
     transform:
       pos:
       - 0.0
@@ -1834,923 +4023,2110 @@ nodes:
       path: behaviors/first_person.geb
     - uid: 8530201927465011397
       path: behaviors/fps_camera_polish.geb
+    tags:
+    - player.camera
 - id: 1000
-  name: 'Камера общего плана — выбрать в редакторе'
+  name: Камера общего плана — выбрать в редакторе
   kind: camera
   transform:
-    pos: [-4.0, 25.0, 35.0]
-    rot_x: -0.5
+    pos:
+    - -4.0
+    - 25.0
+    - 35.0
+    rot_x: -0.50000006
   camera:
     fov: 63.0
     near: 0.1
     far: 180.0
-    active: false
     speed: 9.0
     sensitivity: 2.2
-
-# Этап 23 — расширенный автополигон. Все элементы — отдельные сущности для Inspector.
 - id: 200
-  name: 'Полигон — соединение с южным поворотом'
+  name: Полигон — соединение с южным поворотом
   kind: mesh
   transform:
-    pos: [-22.000, 0.070, 32.000]
-    scale: [30.000, 0.140, 8.000]
+    pos:
+    - -22.0
+    - 0.07
+    - 32.0
+    scale:
+    - 30.0
+    - 0.14
+    - 8.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.180, 0.210, 0.250]
+      albedo:
+      - 0.18
+      - 0.21
+      - 0.25
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.18
+        - 0.21
+        - 0.25
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.900
+    friction: 0.9
 - id: 201
-  name: 'Полигон — западная испытательная полоса'
+  name: Полигон — западная испытательная полоса
   kind: mesh
   transform:
-    pos: [-35.000, 0.060, -23.000]
-    scale: [8.000, 0.120, 142.000]
+    pos:
+    - -35.0
+    - 0.06
+    - -23.0
+    scale:
+    - 8.0
+    - 0.12
+    - 142.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.180, 0.210, 0.250]
+      albedo:
+      - 0.18
+      - 0.21
+      - 0.25
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.18
+        - 0.21
+        - 0.25
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.920
+    friction: 0.92
 - id: 202
-  name: 'Торможение — старт 40 м'
+  name: Торможение — старт 40 м
   kind: mesh
   transform:
-    pos: [-35.000, 0.145, 40.000]
-    scale: [7.600, 0.015, 0.260]
+    pos:
+    - -35.0
+    - 0.145
+    - 40.0
+    scale:
+    - 7.6
+    - 0.015
+    - 0.26
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.870, 0.870, 0.810]
+      albedo:
+      - 0.87
+      - 0.87
+      - 0.81
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.87
+        - 0.87
+        - 0.81
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 203
-  name: 'Торможение — отметка 30 м'
+  name: Торможение — отметка 30 м
   kind: mesh
   transform:
-    pos: [-35.000, 0.145, 30.000]
-    scale: [7.600, 0.015, 0.220]
+    pos:
+    - -35.0
+    - 0.145
+    - 30.0
+    scale:
+    - 7.6
+    - 0.015
+    - 0.22
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.900, 0.690, 0.140]
+      albedo:
+      - 0.9
+      - 0.69
+      - 0.14
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.9
+        - 0.69
+        - 0.14
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 204
-  name: 'Торможение — отметка 20 м'
+  name: Торможение — отметка 20 м
   kind: mesh
   transform:
-    pos: [-35.000, 0.145, 20.000]
-    scale: [7.600, 0.015, 0.220]
+    pos:
+    - -35.0
+    - 0.145
+    - 20.0
+    scale:
+    - 7.6
+    - 0.015
+    - 0.22
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.900, 0.690, 0.140]
+      albedo:
+      - 0.9
+      - 0.69
+      - 0.14
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.9
+        - 0.69
+        - 0.14
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 205
-  name: 'Торможение — стоп-линия'
+  name: Торможение — стоп-линия
   kind: mesh
   transform:
-    pos: [-35.000, 0.145, 15.000]
-    scale: [7.600, 0.015, 0.380]
+    pos:
+    - -35.0
+    - 0.145
+    - 15.0
+    scale:
+    - 7.6
+    - 0.015
+    - 0.38
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.840, 0.230, 0.170]
+      albedo:
+      - 0.84
+      - 0.23
+      - 0.17
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.84
+        - 0.23
+        - 0.17
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 206
-  name: 'Покрытие — сухой асфальт mu 0.95'
+  name: Покрытие — сухой асфальт mu 0.95
   kind: mesh
   transform:
-    pos: [-35.000, 0.150, 9.000]
-    scale: [7.600, 0.180, 9.000]
+    pos:
+    - -35.0
+    - 0.15
+    - 9.0
+    scale:
+    - 7.6
+    - 0.18
+    - 9.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.240, 0.260, 0.270]
+      albedo:
+      - 0.24
+      - 0.26
+      - 0.27
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.24
+        - 0.26
+        - 0.27
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.950
+    friction: 0.95
 - id: 207
-  name: 'Покрытие — гравий mu 0.48'
+  name: Покрытие — гравий mu 0.48
   kind: mesh
   transform:
-    pos: [-35.000, 0.150, 0.000]
-    scale: [7.600, 0.180, 9.000]
+    pos:
+    - -35.0
+    - 0.15
+    - 0.0
+    scale:
+    - 7.6
+    - 0.18
+    - 9.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.430, 0.350, 0.290]
+      albedo:
+      - 0.43
+      - 0.35
+      - 0.29
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.43
+        - 0.35
+        - 0.29
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.480
+    friction: 0.48
 - id: 208
-  name: 'Покрытие — мокрое mu 0.16'
+  name: Покрытие — мокрое mu 0.16
   kind: mesh
   transform:
-    pos: [-35.000, 0.150, -9.000]
-    scale: [7.600, 0.180, 9.000]
+    pos:
+    - -35.0
+    - 0.15
+    - -9.0
+    scale:
+    - 7.6
+    - 0.18
+    - 9.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.130, 0.220, 0.290]
+      albedo:
+      - 0.13
+      - 0.22
+      - 0.29
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.13
+        - 0.22
+        - 0.29
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.160
+    friction: 0.16
 - id: 209
-  name: 'Неровность — малая 0.15 м'
+  name: Неровность — малая 0.15 м
   kind: mesh
   transform:
-    pos: [-35.000, 0.220, -18.500]
-    scale: [7.600, 0.280, 0.650]
+    pos:
+    - -35.0
+    - 0.22
+    - -18.5
+    scale:
+    - 7.6
+    - 0.28
+    - 0.65
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.900, 0.690, 0.140]
+      albedo:
+      - 0.9
+      - 0.69
+      - 0.14
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.9
+        - 0.69
+        - 0.14
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.850
+    friction: 0.85
 - id: 210
-  name: 'Неровность — большая 0.27 м'
+  name: Неровность — большая 0.27 м
   kind: mesh
   transform:
-    pos: [-35.000, 0.275, -23.000]
-    scale: [7.600, 0.390, 0.650]
+    pos:
+    - -35.0
+    - 0.275
+    - -23.0
+    scale:
+    - 7.6
+    - 0.39
+    - 0.65
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.900, 0.690, 0.140]
+      albedo:
+      - 0.9
+      - 0.69
+      - 0.14
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.9
+        - 0.69
+        - 0.14
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.850
+    friction: 0.85
 - id: 211
-  name: 'Бордюр левый 0.30 м'
+  name: Бордюр левый 0.30 м
   kind: mesh
   transform:
-    pos: [-39.250, 0.190, -17.000]
-    scale: [0.440, 0.320, 12.000]
+    pos:
+    - -39.25
+    - 0.19
+    - -17.0
+    scale:
+    - 0.44
+    - 0.32
+    - 12.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.700, 0.670, 0.600]
+      albedo:
+      - 0.7
+      - 0.67
+      - 0.6
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.7
+        - 0.67
+        - 0.6
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.820
+    friction: 0.82
 - id: 212
-  name: 'Бордюр правый 0.30 м'
+  name: Бордюр правый 0.30 м
   kind: mesh
   transform:
-    pos: [-30.750, 0.190, -17.000]
-    scale: [0.440, 0.320, 12.000]
+    pos:
+    - -30.75
+    - 0.19
+    - -17.0
+    scale:
+    - 0.44
+    - 0.32
+    - 12.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.700, 0.670, 0.600]
+      albedo:
+      - 0.7
+      - 0.67
+      - 0.6
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.7
+        - 0.67
+        - 0.6
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.820
+    friction: 0.82
 - id: 213
-  name: 'Трамплин — короткий вылет'
+  name: Трамплин — короткий вылет
   kind: mesh
   transform:
-    pos: [-35.000, 0.380, -33.500]
-    scale: [7.600, 0.230, 7.000]
-    rot_x: 0.140
+    pos:
+    - -35.0
+    - 0.38
+    - -33.5
+    rot_x: 0.14
+    scale:
+    - 7.6
+    - 0.23
+    - 7.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.340, 0.470, 0.510]
+      albedo:
+      - 0.34
+      - 0.47
+      - 0.51
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.34
+        - 0.47
+        - 0.51
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.850
+    friction: 0.85
 - id: 214
-  name: 'Уклон — переход перед подъёмом'
+  name: Уклон — переход перед подъёмом
   kind: mesh
   transform:
-    pos: [-35.000, 0.170, -40.000]
-    scale: [7.600, 0.180, 5.000]
+    pos:
+    - -35.0
+    - 0.17
+    - -40.0
+    scale:
+    - 7.6
+    - 0.18
+    - 5.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.420, 0.430, 0.380]
+      albedo:
+      - 0.42
+      - 0.43
+      - 0.38
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.42
+        - 0.43
+        - 0.38
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.850
+    friction: 0.85
 - id: 215
-  name: 'Крутой подъём — 15 градусов'
+  name: Крутой подъём — 15 градусов
   kind: mesh
   transform:
-    pos: [-35.000, 2.200, -49.000]
-    scale: [7.600, 0.300, 16.000]
-    rot_x: 0.262
+    pos:
+    - -35.0
+    - 2.2
+    - -49.0
+    rot_x: 0.26200002
+    scale:
+    - 7.6
+    - 0.3
+    - 16.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.420, 0.430, 0.380]
+      albedo:
+      - 0.42
+      - 0.43
+      - 0.38
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.42
+        - 0.43
+        - 0.38
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.900
+    friction: 0.9
 - id: 216
-  name: 'Уклон — верхняя площадка'
+  name: Уклон — верхняя площадка
   kind: mesh
   transform:
-    pos: [-35.000, 4.270, -61.500]
-    scale: [7.600, 0.220, 10.000]
+    pos:
+    - -35.0
+    - 4.27
+    - -61.5
+    scale:
+    - 7.6
+    - 0.22
+    - 10.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.340, 0.440, 0.380]
+      albedo:
+      - 0.34
+      - 0.44
+      - 0.38
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.34
+        - 0.44
+        - 0.38
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.900
+    friction: 0.9
 - id: 217
-  name: 'Вывешивание — въезд на эстакаду'
+  name: Вывешивание — въезд на эстакаду
   kind: mesh
   transform:
-    pos: [-35.000, 4.270, -70.500]
-    scale: [7.600, 0.220, 8.000]
+    pos:
+    - -35.0
+    - 4.27
+    - -70.5
+    scale:
+    - 7.6
+    - 0.22
+    - 8.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.340, 0.440, 0.380]
+      albedo:
+      - 0.34
+      - 0.44
+      - 0.38
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.34
+        - 0.44
+        - 0.38
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.900
+    friction: 0.9
 - id: 218
-  name: 'Вывешивание — только левая колея'
+  name: Вывешивание — только левая колея
   kind: mesh
   transform:
-    pos: [-35.900, 4.270, -77.000]
-    scale: [2.250, 0.220, 5.000]
+    pos:
+    - -35.9
+    - 4.27
+    - -77.0
+    scale:
+    - 2.25
+    - 0.22
+    - 5.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.340, 0.440, 0.380]
+      albedo:
+      - 0.34
+      - 0.44
+      - 0.38
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.34
+        - 0.44
+        - 0.38
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.900
+    friction: 0.9
 - id: 219
-  name: 'Вывешивание — восстановление 4 контактов'
+  name: Вывешивание — восстановление 4 контактов
   kind: mesh
   transform:
-    pos: [-35.000, 4.270, -84.500]
-    scale: [7.600, 0.220, 10.000]
+    pos:
+    - -35.0
+    - 4.27
+    - -84.5
+    scale:
+    - 7.6
+    - 0.22
+    - 10.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.340, 0.440, 0.380]
+      albedo:
+      - 0.34
+      - 0.44
+      - 0.38
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.34
+        - 0.44
+        - 0.38
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.900
+    friction: 0.9
 - id: 220
-  name: 'Вывешивание — спуск с эстакады'
+  name: Вывешивание — спуск с эстакады
   kind: mesh
   transform:
-    pos: [-35.000, 2.270, -94.500]
-    scale: [7.600, 0.220, 12.000]
-    rot_x: -0.340
+    pos:
+    - -35.0
+    - 2.27
+    - -94.5
+    rot_x: -0.33999997
+    scale:
+    - 7.6
+    - 0.22
+    - 12.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.420, 0.430, 0.380]
+      albedo:
+      - 0.42
+      - 0.43
+      - 0.38
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.42
+        - 0.43
+        - 0.38
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.900
+    friction: 0.9
 - id: 221
-  name: 'Поворот с виражом — поперечный уклон'
+  name: Поворот с виражом — поперечный уклон
   kind: mesh
   transform:
-    pos: [-47.500, 0.550, -103.000]
-    scale: [25.000, 0.220, 10.000]
-    rot_z: -0.040
+    pos:
+    - -47.5
+    - 0.55
+    - -103.0
+    rot_z: -0.039999995
+    scale:
+    - 25.0
+    - 0.22
+    - 10.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.340, 0.470, 0.510]
+      albedo:
+      - 0.34
+      - 0.47
+      - 0.51
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.34
+        - 0.47
+        - 0.51
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.900
+    friction: 0.9
 - id: 222
-  name: 'Поворот с виражом — выход'
+  name: Поворот с виражом — выход
   kind: mesh
   transform:
-    pos: [-58.000, 0.240, -94.000]
-    scale: [9.000, 0.220, 10.000]
+    pos:
+    - -58.0
+    - 0.24
+    - -94.0
     rot_z: -0.035
+    scale:
+    - 9.0
+    - 0.22
+    - 10.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.340, 0.470, 0.510]
+      albedo:
+      - 0.34
+      - 0.47
+      - 0.51
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.34
+        - 0.47
+        - 0.51
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.900
+    friction: 0.9
 - id: 223
-  name: 'Высокая скорость — ровная прямая 145 м'
+  name: Высокая скорость — ровная прямая 145 м
   kind: mesh
   transform:
-    pos: [-58.000, 0.070, -20.000]
-    scale: [9.000, 0.140, 144.000]
+    pos:
+    - -58.0
+    - 0.07
+    - -20.0
+    scale:
+    - 9.0
+    - 0.14
+    - 144.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.180, 0.210, 0.250]
+      albedo:
+      - 0.18
+      - 0.21
+      - 0.25
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.18
+        - 0.21
+        - 0.25
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.950
+    friction: 0.95
 - id: 224
-  name: 'Высокая скорость — разворот к старту'
+  name: Высокая скорость — разворот к старту
   kind: mesh
   transform:
-    pos: [-46.500, 0.070, 48.000]
-    scale: [29.000, 0.140, 9.000]
+    pos:
+    - -46.5
+    - 0.07
+    - 48.0
+    scale:
+    - 29.0
+    - 0.14
+    - 9.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.180, 0.210, 0.250]
+      albedo:
+      - 0.18
+      - 0.21
+      - 0.25
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.18
+        - 0.21
+        - 0.25
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
-    friction: 0.950
+    friction: 0.95
 - id: 225
-  name: 'Высокая скорость — осевая -65 м'
+  name: Высокая скорость — осевая -65 м
   kind: mesh
   transform:
-    pos: [-58.000, 0.157, -65.000]
-    scale: [0.180, 0.014, 7.000]
+    pos:
+    - -58.0
+    - 0.157
+    - -65.0
+    scale:
+    - 0.18
+    - 0.014
+    - 7.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.870, 0.870, 0.810]
+      albedo:
+      - 0.87
+      - 0.87
+      - 0.81
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.87
+        - 0.87
+        - 0.81
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 226
-  name: 'Высокая скорость — осевая -45 м'
+  name: Высокая скорость — осевая -45 м
   kind: mesh
   transform:
-    pos: [-58.000, 0.157, -45.000]
-    scale: [0.180, 0.014, 7.000]
+    pos:
+    - -58.0
+    - 0.157
+    - -45.0
+    scale:
+    - 0.18
+    - 0.014
+    - 7.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.870, 0.870, 0.810]
+      albedo:
+      - 0.87
+      - 0.87
+      - 0.81
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.87
+        - 0.87
+        - 0.81
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 227
-  name: 'Высокая скорость — осевая -25 м'
+  name: Высокая скорость — осевая -25 м
   kind: mesh
   transform:
-    pos: [-58.000, 0.157, -25.000]
-    scale: [0.180, 0.014, 7.000]
+    pos:
+    - -58.0
+    - 0.157
+    - -25.0
+    scale:
+    - 0.18
+    - 0.014
+    - 7.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.870, 0.870, 0.810]
+      albedo:
+      - 0.87
+      - 0.87
+      - 0.81
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.87
+        - 0.87
+        - 0.81
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 228
-  name: 'Высокая скорость — осевая -5 м'
+  name: Высокая скорость — осевая -5 м
   kind: mesh
   transform:
-    pos: [-58.000, 0.157, -5.000]
-    scale: [0.180, 0.014, 7.000]
+    pos:
+    - -58.0
+    - 0.157
+    - -5.0
+    scale:
+    - 0.18
+    - 0.014
+    - 7.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.870, 0.870, 0.810]
+      albedo:
+      - 0.87
+      - 0.87
+      - 0.81
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.87
+        - 0.87
+        - 0.81
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 229
-  name: 'Высокая скорость — осевая 15 м'
+  name: Высокая скорость — осевая 15 м
   kind: mesh
   transform:
-    pos: [-58.000, 0.157, 15.000]
-    scale: [0.180, 0.014, 7.000]
+    pos:
+    - -58.0
+    - 0.157
+    - 15.0
+    scale:
+    - 0.18
+    - 0.014
+    - 7.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.870, 0.870, 0.810]
+      albedo:
+      - 0.87
+      - 0.87
+      - 0.81
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.87
+        - 0.87
+        - 0.81
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 230
-  name: 'Высокая скорость — осевая 35 м'
+  name: Высокая скорость — осевая 35 м
   kind: mesh
   transform:
-    pos: [-58.000, 0.157, 35.000]
-    scale: [0.180, 0.014, 7.000]
+    pos:
+    - -58.0
+    - 0.157
+    - 35.0
+    scale:
+    - 0.18
+    - 0.014
+    - 7.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.870, 0.870, 0.810]
+      albedo:
+      - 0.87
+      - 0.87
+      - 0.81
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.87
+        - 0.87
+        - 0.81
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 231
-  name: 'Высокая скорость — финишная отметка'
+  name: Высокая скорость — финишная отметка
   kind: mesh
   transform:
-    pos: [-58.000, 0.157, 43.000]
-    scale: [8.600, 0.014, 0.450]
+    pos:
+    - -58.0
+    - 0.157
+    - 43.0
+    scale:
+    - 8.6
+    - 0.014
+    - 0.45
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.900, 0.690, 0.140]
+      albedo:
+      - 0.9
+      - 0.69
+      - 0.14
       roughness: 0.82
-      metalness: 0
-      emissive: 0
+      metalness: 0.0
+      emissive: 0.0
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.9
+        - 0.69
+        - 0.14
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 91010
-  name: 'Стационарный якорь A'
+  name: Стационарный якорь A
   kind: mesh
-  tags: [vehicle.winch.anchor]
   transform:
-    pos: [-14, 0.8, 17]
-    scale: [0.6, 1.6, 0.6]
+    pos:
+    - -14.0
+    - 0.8
+    - 17.0
+    scale:
+    - 0.6
+    - 1.6
+    - 0.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.78, 0.43, 0.12]
+      albedo:
+      - 0.78
+      - 0.43
+      - 0.12
       roughness: 0.7
       metalness: 0.25
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.78
+        - 0.43
+        - 0.12
+        roughness: 0.7
+        metalness: 0.25
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
+  tags:
+  - vehicle.winch.anchor
 - id: 91011
-  name: 'Стационарный якорь B'
+  name: Стационарный якорь B
   kind: mesh
-  tags: [vehicle.winch.anchor]
   transform:
-    pos: [-16, 0.8, 37]
-    scale: [0.6, 1.6, 0.6]
+    pos:
+    - -16.0
+    - 0.8
+    - 37.0
+    scale:
+    - 0.6
+    - 1.6
+    - 0.6
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.78, 0.43, 0.12]
+      albedo:
+      - 0.78
+      - 0.43
+      - 0.12
       roughness: 0.7
       metalness: 0.25
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.78
+        - 0.43
+        - 0.12
+        roughness: 0.7
+        metalness: 0.25
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
+  tags:
+  - vehicle.winch.anchor
 - id: 91012
-  name: 'Подвижный якорь'
+  name: Подвижный якорь
   kind: mesh
-  tags: [vehicle.winch.anchor]
   transform:
-    pos: [-13, 0.7, 29]
-    scale: [0.8, 0.8, 0.8]
+    pos:
+    - -13.0
+    - 0.7
+    - 29.0
+    scale:
+    - 0.8
+    - 0.8
+    - 0.8
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.78, 0.43, 0.12]
+      albedo:
+      - 0.78
+      - 0.43
+      - 0.12
       roughness: 0.7
       metalness: 0.25
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.78
+        - 0.43
+        - 0.12
+        roughness: 0.7
+        metalness: 0.25
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: dynamic
     collider: box
-    mass: 20
+    mass: 20.0
+  tags:
+  - vehicle.winch.anchor
 - id: 92001
-  name: 'АЗС — зона заправки'
+  name: АЗС — зона заправки
   kind: mesh
-  tags: [vehicle.service.fuel]
   transform:
-    pos: [-20, 0.8, 39]
-    scale: [1.0, 1.5, 1.0]
+    pos:
+    - -20.0
+    - 0.8
+    - 39.0
+    scale:
+    - 1.0
+    - 1.5
+    - 1.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.15, 0.65, 0.35]
+      albedo:
+      - 0.15
+      - 0.65
+      - 0.35
       roughness: 0.65
       metalness: 0.15
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.15
+        - 0.65
+        - 0.35
+        roughness: 0.65
+        metalness: 0.15
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
+  tags:
+  - vehicle.service.fuel
 - id: 92002
-  name: 'Сервис — зона ремонта'
+  name: Сервис — зона ремонта
   kind: mesh
-  tags: [vehicle.service.repair]
   transform:
-    pos: [-12, 0.8, 39]
-    scale: [1.0, 1.5, 1.0]
+    pos:
+    - -12.0
+    - 0.8
+    - 39.0
+    scale:
+    - 1.0
+    - 1.5
+    - 1.0
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.8, 0.4, 0.1]
+      albedo:
+      - 0.8
+      - 0.4
+      - 0.1
       roughness: 0.65
       metalness: 0.15
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.8
+        - 0.4
+        - 0.1
+        roughness: 0.65
+        metalness: 0.15
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: static
     collider: box
+  tags:
+  - vehicle.service.repair
 - id: 93010
-  name: 'Прицеп — грузовая платформа'
+  name: Прицеп — грузовая платформа
   kind: mesh
-  tags: [vehicle.trailer]
   transform:
-    pos: [-16, 0.95, 48.5]
-    scale: [1.8, 0.4, 2.8]
+    pos:
+    - -16.0
+    - 0.95
+    - 48.5
+    scale:
+    - 1.8
+    - 0.4
+    - 2.8
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.35, 0.40, 0.30]
+      albedo:
+      - 0.35
+      - 0.4
+      - 0.3
       roughness: 0.65
       metalness: 0.15
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.35
+        - 0.4
+        - 0.3
+        roughness: 0.65
+        metalness: 0.15
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: dynamic
     collider: box
-    size: [0.9, 0.22, 1.4]
-    mass: 30
+    mass: 30.0
     friction: 0.25
+    size:
+    - 0.9
+    - 0.22
+    - 1.4
   behavior_graph:
   - uid: 8100465171032472
     path: behaviors/vehicle_controller.geb
   script_params:
     vehicle_config: vehicle_configs/vehicle_trailer.gevc
+  tags:
+  - vehicle.trailer
   children:
   - id: 93011
-    name: 'Дышло'
+    name: Дышло
     kind: mesh
-    tags: [vehicle.trailer.drawbar]
     transform:
-      pos: [0, 0.5, -0.83]
-      scale: [0.1, 0.22, 0.3]
+      pos:
+      - 0.0
+      - 0.50000024
+      - -0.8299999
+      scale:
+      - 0.09999999
+      - 0.22
+      - 0.29999998
     mesh:
       source:
         path: procedural:cube
+      transparent: false
       material:
-        albedo: [0.65, 0.65, 0.65]
+        albedo:
+        - 0.65
+        - 0.65
+        - 0.65
         roughness: 0.65
         metalness: 0.15
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.65
+          - 0.65
+          - 0.65
+          roughness: 0.65
+          metalness: 0.15
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.trailer.drawbar
   - id: 93020
-    name: 'Колесо прицепа LF'
+    name: Колесо прицепа LF
     kind: mesh
-    tags: [vehicle.wheel.lf]
     transform:
-      pos: [-0.55, -1.5, -0.36]
-      scale: [0.07, 0.75, 0.11]
+      pos:
+      - -0.5500002
+      - -1.4999999
+      - -0.3599987
+      scale:
+      - 0.07
+      - 0.75
+      - 0.10999999
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.9
-        metalness: 0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.lf
   - id: 93021
-    name: 'Колесо прицепа RF'
+    name: Колесо прицепа RF
     kind: mesh
-    tags: [vehicle.wheel.rf]
     transform:
-      pos: [0.55, -1.5, -0.36]
-      scale: [0.07, 0.75, 0.11]
+      pos:
+      - 0.5500002
+      - -1.4999999
+      - -0.3599987
+      scale:
+      - 0.07
+      - 0.75
+      - 0.10999999
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.9
-        metalness: 0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.rf
   - id: 93022
-    name: 'Колесо прицепа LR'
+    name: Колесо прицепа LR
     kind: mesh
-    tags: [vehicle.wheel.lr]
     transform:
-      pos: [-0.55, -1.5, 0.36]
-      scale: [0.07, 0.75, 0.11]
+      pos:
+      - -0.5500002
+      - -1.4999999
+      - 0.3600006
+      scale:
+      - 0.07
+      - 0.75
+      - 0.10999999
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.9
-        metalness: 0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.lr
   - id: 93023
-    name: 'Колесо прицепа RR'
+    name: Колесо прицепа RR
     kind: mesh
-    tags: [vehicle.wheel.rr]
     transform:
-      pos: [0.55, -1.5, 0.36]
-      scale: [0.07, 0.75, 0.11]
+      pos:
+      - 0.5500002
+      - -1.4999999
+      - 0.3600006
+      scale:
+      - 0.07
+      - 0.75
+      - 0.10999999
     mesh:
       source:
         path: procedural:sphere
+      transparent: false
       material:
-        albedo: [0.06, 0.07, 0.07]
+        albedo:
+        - 0.06
+        - 0.07
+        - 0.07
         roughness: 0.9
-        metalness: 0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.06
+          - 0.07
+          - 0.07
+          roughness: 0.9
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+    tags:
+    - vehicle.wheel.rr
 - id: 93012
-  name: 'Ящик для подъёмника'
+  name: Ящик для подъёмника
   kind: mesh
-  tags: [vehicle.cargo]
   transform:
-    pos: [-13.6, 0.7, 44.4]
-    scale: [0.8, 0.8, 0.8]
+    pos:
+    - -13.6
+    - 0.7
+    - 44.4
+    scale:
+    - 0.8
+    - 0.8
+    - 0.8
   mesh:
     source:
       path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.63, 0.37, 0.16]
+      albedo:
+      - 0.63
+      - 0.37
+      - 0.16
       roughness: 0.65
       metalness: 0.15
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.63
+        - 0.37
+        - 0.16
+        roughness: 0.65
+        metalness: 0.15
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
   physics:
     body: dynamic
     collider: box
-    mass: 12
+    mass: 12.0
     friction: 0.65
+  tags:
+  - vehicle.cargo
 - id: 90000
-  name: 'Vehicle HUD'
+  name: Vehicle HUD
   kind: group
+  transform: {}
   canvas:
-    doc: {path: ui/vehicle_hud.gui}
+    doc:
+      uid: 8464513391917303011
+      path: ui/vehicle_hud.gui
     order: 20
-    view_model: ui/viewmodels/vehicle_hud.guivm
     bindings:
-    - {var: visible, path: hud.visible}
-    - {var: has_telemetry, path: readings.visible}
-    - {var: awaiting_telemetry, path: pending.visible}
-    - {var: vehicle_name, path: vehicle_name.text.value}
-    - {var: speed_kmh, path: speed.text.value}
-    - {var: rpm, path: rpm.text.value}
-    - {var: gear, path: gear.text.value}
-    - {var: throttle, path: throttle.progress_bar.value}
-    - {var: brake, path: brake.progress_bar.value}
-    - {var: handbrake_label, path: handbrake.text.value}
-    - {var: contacts_label, path: contacts.text.value}
-    - {var: assists_label, path: assists.text.value}
-    - {var: drive_label, path: drive_status.text.value}
-    - {var: diff_label, path: diff_status.text.value}
-    - {var: park_label, path: park_status.text.value}
-    - {var: selector_label, path: selector_status.text.value}
-    - {var: awd_color, path: toggle_awd.button.normal}
-    - {var: diff_color, path: toggle_diff.button.normal}
-    - {var: park_color, path: toggle_park.button.normal}
-    - {var: gear_auto_color, path: gear_auto.button.normal}
-    - {var: gear_reverse_color, path: gear_reverse.button.normal}
-    - {var: gear_neutral_color, path: gear_neutral.button.normal}
-    - {var: gear_one_color, path: gear_one.button.normal}
-    - {var: gear_two_color, path: gear_two.button.normal}
-    - {var: gear_three_color, path: gear_three.button.normal}
-    - {var: gear_four_color, path: gear_four.button.normal}
-    - {var: gear_five_color, path: gear_five.button.normal}
-    - {var: advanced_visible, path: advanced_panel.visible}
-    - {var: advanced_selection, path: advanced_selection.text.value}
-    - {var: advanced_hint, path: advanced_hint.text.value}
-    - {var: advanced_close_color, path: resume_camera.button.normal}
-    - {var: winch_label, path: winch_status.text.value}
-    - {var: winch_detail, path: winch_detail.text.value}
-    - {var: winch_load, path: winch_load.progress_bar.value}
-    - {var: winch_mount_color, path: winch_mount.button.normal}
-    - {var: winch_anchor_color, path: winch_anchor.button.normal}
-    - {var: winch_attach_color, path: winch_attach.button.normal}
-    - {var: winch_in_color, path: winch_in.button.normal}
-    - {var: winch_out_color, path: winch_out.button.normal}
-    - {var: winch_hold_color, path: winch_hold.button.normal}
-    - {var: winch_release_color, path: winch_release.button.normal}
-    - {var: fuel_label, path: fuel_status.text.value}
-    - {var: fuel_fraction, path: fuel_level.progress_bar.value}
-    - {var: damage_label, path: damage_status.text.value}
-    - {var: damage_fraction, path: damage_level.progress_bar.value}
-    - {var: service_label, path: service_status.text.value}
-    - {var: refuel_color, path: resource_refuel.button.normal}
-    - {var: repair_color, path: resource_repair.button.normal}
-    - {var: compass_label, path: compass.text.value}
-    - {var: map_selection, path: map_selection.text.value}
-    - {var: equipment_label, path: equipment_status.text.value}
-    - {var: offroad_next_color, path: offroad_next.button.normal}
-    - {var: offroad_switch_color, path: offroad_switch.button.normal}
-    - {var: offroad_hitch_color, path: offroad_hitch.button.normal}
-    - {var: offroad_grab_color, path: offroad_grab.button.normal}
-    - {var: offroad_up_color, path: offroad_up.button.normal}
-    - {var: offroad_down_color, path: offroad_down.button.normal}
-    - {var: visible, path: compass_panel.visible}
-    - {var: advanced_visible, path: offroad_map.visible}
-    - {var: offroad_trailer_brake_color, path: offroad_trailer_brake.button.normal}
-    - {var: hitch_text, path: offroad_hitch.button.text}
-    - {var: cargo_text, path: offroad_grab.button.text}
-    - {var: trailer_brake_text, path: offroad_trailer_brake.button.text}
+    - var: visible
+      path: hud.visible
+    - var: has_telemetry
+      path: readings.visible
+    - var: awaiting_telemetry
+      path: pending.visible
+    - var: vehicle_name
+      path: vehicle_name.text.value
+    - var: speed_kmh
+      path: speed.text.value
+    - var: rpm
+      path: rpm.text.value
+    - var: gear
+      path: gear.text.value
+    - var: throttle
+      path: throttle.progress_bar.value
+    - var: brake
+      path: brake.progress_bar.value
+    - var: handbrake_label
+      path: handbrake.text.value
+    - var: contacts_label
+      path: contacts.text.value
+    - var: assists_label
+      path: assists.text.value
+    - var: drive_label
+      path: drive_status.text.value
+    - var: diff_label
+      path: diff_status.text.value
+    - var: park_label
+      path: park_status.text.value
+    - var: selector_label
+      path: selector_status.text.value
+    - var: awd_color
+      path: toggle_awd.button.normal
+    - var: diff_color
+      path: toggle_diff.button.normal
+    - var: park_color
+      path: toggle_park.button.normal
+    - var: gear_auto_color
+      path: gear_auto.button.normal
+    - var: gear_reverse_color
+      path: gear_reverse.button.normal
+    - var: gear_neutral_color
+      path: gear_neutral.button.normal
+    - var: gear_one_color
+      path: gear_one.button.normal
+    - var: gear_two_color
+      path: gear_two.button.normal
+    - var: gear_three_color
+      path: gear_three.button.normal
+    - var: gear_four_color
+      path: gear_four.button.normal
+    - var: gear_five_color
+      path: gear_five.button.normal
+    - var: advanced_visible
+      path: advanced_panel.visible
+    - var: advanced_selection
+      path: advanced_selection.text.value
+    - var: advanced_hint
+      path: advanced_hint.text.value
+    - var: advanced_close_color
+      path: resume_camera.button.normal
+    - var: winch_label
+      path: winch_status.text.value
+    - var: winch_detail
+      path: winch_detail.text.value
+    - var: winch_load
+      path: winch_load.progress_bar.value
+    - var: winch_mount_color
+      path: winch_mount.button.normal
+    - var: winch_anchor_color
+      path: winch_anchor.button.normal
+    - var: winch_attach_color
+      path: winch_attach.button.normal
+    - var: winch_in_color
+      path: winch_in.button.normal
+    - var: winch_out_color
+      path: winch_out.button.normal
+    - var: winch_hold_color
+      path: winch_hold.button.normal
+    - var: winch_release_color
+      path: winch_release.button.normal
+    - var: fuel_label
+      path: fuel_status.text.value
+    - var: fuel_fraction
+      path: fuel_level.progress_bar.value
+    - var: damage_label
+      path: damage_status.text.value
+    - var: damage_fraction
+      path: damage_level.progress_bar.value
+    - var: service_label
+      path: service_status.text.value
+    - var: refuel_color
+      path: resource_refuel.button.normal
+    - var: repair_color
+      path: resource_repair.button.normal
+    - var: compass_label
+      path: compass.text.value
+    - var: map_selection
+      path: map_selection.text.value
+    - var: equipment_label
+      path: equipment_status.text.value
+    - var: offroad_next_color
+      path: offroad_next.button.normal
+    - var: offroad_switch_color
+      path: offroad_switch.button.normal
+    - var: offroad_hitch_color
+      path: offroad_hitch.button.normal
+    - var: offroad_grab_color
+      path: offroad_grab.button.normal
+    - var: offroad_up_color
+      path: offroad_up.button.normal
+    - var: offroad_down_color
+      path: offroad_down.button.normal
+    - var: visible
+      path: compass_panel.visible
+    - var: advanced_visible
+      path: offroad_map.visible
+    - var: offroad_trailer_brake_color
+      path: offroad_trailer_brake.button.normal
+    - var: hitch_text
+      path: offroad_hitch.button.text
+    - var: cargo_text
+      path: offroad_grab.button.text
+    - var: trailer_brake_text
+      path: offroad_trailer_brake.button.text
+    view_model: ui/viewmodels/vehicle_hud.guivm
