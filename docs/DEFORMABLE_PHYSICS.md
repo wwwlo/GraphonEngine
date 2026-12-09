@@ -280,11 +280,12 @@ are emitted as typed `DamageEvent` records. The GPU queue is bounded by
 `event_capacity`; overflow is reported and topology mutation is rejected rather
 than silently dropping fracture state.
 
-`advance_frame()` clears the damage-event header at the start of each call.
-Applications that consume damage must therefore call
-`collect_damage_readback()` after that `advance_frame()` and before the next
-one. Simulation itself remains zero-readback when damage events do not need to
-be consumed.
+`advance_frame()` clears the damage-event header immediately before the first
+fixed tick actually executed by that call; a zero-tick render frame preserves
+unread events. Applications that consume damage must call
+`collect_damage_readback()` after a ticking `advance_frame()` and before the
+next ticking call. Simulation itself remains zero-readback when damage events
+do not need to be consumed.
 
 ### Relevant checks
 
