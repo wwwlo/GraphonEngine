@@ -197,11 +197,18 @@ impl StepPlan {
 
     /// Streams the schedule without allocating a dispatch list each tick.
     pub fn visit(&self, mut emit: impl FnMut(SolverCommand)) {
+        for substep in 0..self.config.substeps {
+            self.visit_substep(substep, &mut emit);
+        }
+    }
+
+    pub fn visit_substep(&self, substep: u32, mut emit: impl FnMut(SolverCommand)) {
         use HookPoint::*;
         use SolverCommand::*;
         use Stage::*;
         let vertices = self.counts.vertices.div_ceil(64);
-        for substep in 0..self.config.substeps {
+        assert!(substep < self.config.substeps);
+        {
             let context = SubstepContext { substep, iteration: None };
             emit(Direct(Prepare, vertices));
             self.broadphase(&mut emit);
