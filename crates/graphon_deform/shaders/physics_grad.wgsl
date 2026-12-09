@@ -552,6 +552,7 @@ fn hash_insert_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
     let e_id = gid.x;
     if (sim.ee_params.y == 0u || e_id >= sim.num_edges) { return; }
     let e = edges[e_id];
+    if (e.x == 0xffffffffu || e.y == 0xffffffffu) { return; }
     let mid = 0.5 * (candidate[e.x].xyz + candidate[e.y].xyz);
     let cell_size = max(sim.query_radius * 2.5, 0.06);
     let c = vec3<i32>(floor(mid / cell_size));
@@ -565,6 +566,7 @@ fn hash_query_ee(@builtin(global_invocation_id) gid: vec3<u32>) {
     let e0 = gid.x;
     if (sim.ee_params.y == 0u || e0 >= sim.num_edges) { return; }
     let ea = edges[e0];
+    if (ea.x == 0xffffffffu || ea.y == 0xffffffffu) { return; }
     let p0 = candidate[ea.x].xyz;
     let q0 = candidate[ea.y].xyz;
     let lo0 = min(p0, q0);
