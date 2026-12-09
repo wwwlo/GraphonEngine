@@ -184,6 +184,7 @@ impl ReactionReadback {
         Ok(Self { slots, order: Default::default(), free: (0..capacity).collect() })
     }
     pub fn pending(&self) -> usize { self.order.len() }
+    pub fn free_slots(&self) -> usize { self.free.len() }
     pub fn enqueue(&mut self, device: &wgpu::Device, queue: &wgpu::Queue,
         gpu: &RigidGpu, tick: u64, substep: u32,
         targets: &[ReactionTarget]) -> Result<(), String> {
