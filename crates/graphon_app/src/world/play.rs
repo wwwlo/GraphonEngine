@@ -2117,6 +2117,32 @@ impl World {
                 None
             }
         };
+        // Each deforming entity requires a distinct raster MeshId, but
+        // static topology/index data remain interned by the Global Mesh
+        // Atlas. Fork only when a scene object actually has a GPU deformable
+        // authoring component. Source geometry remains unchanged.
+        self.play_deformable_mesh_aliases.clear();
+        self.play_deformable_original_meshes = None;
+        let fork_plan: Vec<_> = self.instances.iter()
+            .filter(|o| self.deformable_scene.get(&o.id)
+                .is_some_and(|component| component.has_simulator()))
+            .map(|o| (o.id, o.instance.mesh)).collect();
+        if !fork_plan.is_empty() {
+            self.play_deformable_original_meshes = Some(Arc::clone(&self.meshes));
+        }
+        for (entity, source_mesh) in fork_plan {
+            match Arc::make_mut(&mut self.meshes).fork_for_deformation(source_mesh, entity) {
+                Ok(forked_mesh) => {
+                    if let Some(object) = self.instances.iter_mut().find(|o| o.id == entity) {
+                        object.instance.mesh = forked_mesh;
+                        self.play_deformable_mesh_aliases.insert(entity, source_mesh);
+                    }
+                }
+                Err(error) => {
+                    log::warn!("deformable object {entity}: mesh isolation failed: {error}");
+                }
+            }
+        }
         self.vehicle_telemetry.clear();
         self.vehicle_resources.clear();
         self.vehicle_drivetrain_commands.clear();
@@ -2404,6 +2430,15 @@ impl World {
         self.playing = false;
         self.deformable_play = None;
         self.deformable_load_error = None;
+        for object in &mut self.instances {
+            if let Some(original) = self.play_deformable_mesh_aliases.get(&object.id) {
+                object.instance.mesh = *original;
+            }
+        }
+        self.play_deformable_mesh_aliases.clear();
+        if let Some(originals) = self.play_deformable_original_meshes.take() {
+            self.meshes = originals;
+        }
         // Реплей (В2-12): дамп оп-лога ввода физики сессии — отладка
         // «почему тело улетело у пользователя»: файл проигрывается
         // раннером graphon_physics (examples/replay.rs) бит-в-бит.
