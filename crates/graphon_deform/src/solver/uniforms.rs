@@ -87,6 +87,16 @@ pub struct TetParams {
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct RodParams {
+    pub num_segs: u32,
+    pub num_bends: u32,
+    pub dt: f32,
+    pub angular_damping: f32,
+    pub wind_drag: [f32; 4],
+}
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct NedoUniforms {
     pub num_verts: u32,
     pub num_reduce_parts: u32,
