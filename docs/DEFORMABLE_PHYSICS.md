@@ -496,13 +496,34 @@ dispatch dimensions continue to use simulation-cage vertices/faces/clusters.
 instances. `create_with_damage_and_render_mesh()` provides the corresponding
 Stage 14 + Stage 15 allocation path.
 
+### Scene authoring and Play ownership
+
+`SceneDeformableComponents::simulation_cage` stores the per-instance cage
+mapping settings in `.ges`. Existing scenes remain byte-stable when the default
+component is used because the default value is omitted from serialization.
+The Inspector exposes binding distance and the subdivision smooth-edge threshold.
+
+The Cloth Play owner forwards the authored component into
+`ClothGpuRuntime`. For ordinary cloth it binds the scene's visual MeshId to the
+prepared low-poly simulation surface and allocates the resulting
+`PreparedRenderMesh`. A change to cage authoring invalidates/rebuilds that
+runtime instance. The visual MeshId may contain many more vertices than the
+`.gdf` physics mesh; only the render reconstruction dispatch scales with that
+visual count.
+
+The Stage 15 acceptance scene deliberately pairs an 81-vertex render mesh with
+a 4-vertex physics cage. The ignored hardware gate advances the real GPU solver,
+reconstructs all 81 visual vertices, publishes them through Stage 22 and renders
+an offscreen frame under a WGPU validation scope.
+
 ### Relevant checks
 
 ```
-cargo test -p graphon_deform --test render_mesh
-cargo test -p graphon_deform --test stage567
-cargo test -p graphon_deform --test abi
-cargo test -p graphon_deform --test scheduler_gpu gpu_render_cage_reconstructs_normals_and_tangents -- --ignored --nocapture
+cargo test --locked -p graphon_deform --test render_mesh
+cargo test --locked -p graphon_app --test deformable_stage15
+cargo test --locked -p graphon_deform --test scheduler_gpu gpu_render_cage_reconstructs_normals_and_tangents -- --ignored --nocapture
+cargo test --locked -p graphon_app --test deformable_stage15 -- --ignored --nocapture
+cargo check --locked -p graphon_app -p graphon_deform -p graphon_render
 ```
 
 

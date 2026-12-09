@@ -48,6 +48,9 @@ Attach a deformable section to a mesh or group node in `.ges`:
       self_collision: true
       substeps: 2
       iterations: 3
+    simulation_cage:
+      max_binding_distance: 0.05
+      subdivision_smooth_cosine: 0.72
     attachments:
       - vertex: 0
         target_entity: 101
@@ -77,8 +80,9 @@ coexist. `DeformableMaterial` can be linked or overridden per instance.
   topology to assign the correct default component. Drag a `.gdfm`
   to override its physical material, or drag an existing `.gsdf`
   to attach an SDF collider.
-- The **Деформируемая физика** Inspector edits parameters, attachments,
-  physical material overrides, SDF colliders, and local wind volumes.
+- The **Деформируемая физика** Inspector edits parameters, Simulation Cage
+  mapping limits, attachments, physical material overrides, SDF colliders, and
+  local wind volumes.
 - Saving the scene stores only authoring components with stable node IDs
   and UID+path refs. Prefabs derive unique IDs and remap internal attachment
   targets for each instance.

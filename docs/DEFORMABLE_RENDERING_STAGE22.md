@@ -40,6 +40,9 @@ double-deforming.
 - Stage 13 Rod/Hair publishes camera-facing GPU ribbons.
 - Stage 14 Tearing/Plasticity now publishes topology-changing cloth after the
   safe damage synchronization/rebuild point.
+- Stage 15 Simulation Cage allows the Cloth owner to publish a visual vertex
+  stream denser than its physics cage; Stage 22 still consumes only the final
+  reconstructed GPU positions/normals/tangents.
 
 ## Remaining validation / limitations
 

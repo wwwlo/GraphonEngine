@@ -10,6 +10,7 @@ use graphon_deform::{
     cloth::ClothComponent,
     damage::TearingComponent,
     material::DeformableMaterial,
+    render_mesh::SimulationCageComponent,
     rods::{HairSimulationComponent, RodComponent},
     soft_body::SoftBodyComponent,
 };
@@ -128,6 +129,8 @@ pub struct SceneDeformableComponents {
     pub physical_material: Option<DeformableMaterial>,
     #[serde(skip_serializing_if="Option::is_none")]
     pub cloth: Option<ClothComponent>,
+    #[serde(default, skip_serializing_if="is_default_simulation_cage")]
+    pub simulation_cage: SimulationCageComponent,
     #[serde(skip_serializing_if="Option::is_none")]
     pub tearing: Option<TearingComponent>,
     #[serde(skip_serializing_if="Option::is_none")]
@@ -159,6 +162,10 @@ impl SceneDeformableComponents {
             material.validate().map_err(str::to_string)?;
         }
         if let Some(v) = self.cloth { v.validate().map_err(str::to_string)?; }
+        self.simulation_cage.validate().map_err(str::to_string)?;
+        if self.cloth.is_none() && !is_default_simulation_cage(&self.simulation_cage) {
+            return Err("simulation cage authoring requires ClothComponent".into());
+        }
         if let Some(v) = self.tearing {
             v.validate().map_err(str::to_string)?;
             if self.cloth.is_none() {
@@ -199,6 +206,10 @@ impl SceneDeformableComponents {
     }
     pub fn is_empty(&self) -> bool { self == &Self::default() }
 }
+fn is_default_simulation_cage(value: &SimulationCageComponent) -> bool {
+    *value == SimulationCageComponent::default()
+}
+
 fn validate_ref(reference: &GesRef, extension: &str) -> Result<(), String> {
     AssetLink { uid: reference.uid, path: reference.path.clone() }.validate(extension)
 }

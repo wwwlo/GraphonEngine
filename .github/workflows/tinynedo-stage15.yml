@@ -1,0 +1,42 @@
+name: tinyNeDO Stage 15 Simulation Cage
+
+on:
+  push:
+    branches:
+      - feature/cloth-tinynedo-20261209
+    paths:
+      - assets/deformables/presets/cloth_cage_low.gdf
+      - crates/graphon_deform/src/render_mesh/**
+      - crates/graphon_deform/shaders/upsample_cage.wgsl
+      - crates/graphon_deform/shaders/normals.wgsl
+      - crates/graphon_deform/tests/render_mesh.rs
+      - crates/graphon_app/src/deformable_assets.rs
+      - crates/graphon_app/src/deformable_runtime.rs
+      - crates/graphon_app/src/editor/inspector/deformable.rs
+      - crates/graphon_app/tests/deformable_stage15.rs
+      - docs/DEFORMABLE_PHYSICS.md
+      - docs/DEFORMABLE_ASSETS.md
+      - docs/DEFORMABLE_EDITOR_STAGE24.md
+      - docs/DEFORMABLE_RENDERING_STAGE22.md
+      - .github/workflows/tinynedo-stage15.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cage-acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: deform-stage15
+      - name: Compile Stage 15 integration
+        run: cargo check --locked -p graphon_app -p graphon_deform -p graphon_render
+      - name: Simulation Cage unit coverage
+        run: cargo test --locked -p graphon_deform --test render_mesh
+      - name: Play authoring and solver-cost isolation
+        run: cargo test --locked -p graphon_app --test deformable_stage15

@@ -41,6 +41,7 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, sessio
             });
         if next != current {
             value.cloth = None;
+            value.simulation_cage = Default::default();
             value.tearing = None;
             value.soft_body = None;
             value.rod = None;
@@ -95,6 +96,24 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, sessio
             dirty |= ui.add(egui::DragValue::new(&mut cloth.cluster_size).range(1..=256)
                 .prefix("Cluster ")).changed();
             dirty |= ui.checkbox(&mut cloth.weld_exact_vertices, "Exact seam weld").changed();
+        }
+        if value.cloth.is_some() {
+            ui.collapsing("Simulation Cage", |ui| {
+                ui.small("Привязка визуального меша к низкополигональной физической сетке.");
+                dirty |= ui.add(
+                    egui::DragValue::new(&mut value.simulation_cage.max_binding_distance)
+                        .speed(0.001)
+                        .range(0.0..=1.0e6)
+                        .prefix("Max binding distance "),
+                ).changed();
+                dirty |= ui.add(
+                    egui::DragValue::new(&mut value.simulation_cage.subdivision_smooth_cosine)
+                        .speed(0.01)
+                        .range(-1.0..=1.0)
+                        .prefix("Subdivision smooth cosine "),
+                ).changed();
+                ui.small("Subdivision smooth cosine используется инструментом subdivide_once; Play binding использует imported visual mesh.");
+            });
         }
         if value.cloth.is_some() {
             let mut enabled = value.tearing.is_some();

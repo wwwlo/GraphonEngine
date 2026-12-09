@@ -49,6 +49,7 @@ pub struct ClothPlayFrame {
     pub mesh: MeshId,
     pub asset: Arc<DeformableAsset>,
     pub component: ClothComponent,
+    pub simulation_cage: SimulationCageComponent,
     pub tearing: Option<TearingComponent>,
     /// World transform at the latest main-thread simulation point. The GPU
     /// cloth itself runs in world space; this transform is used for rebuilds
@@ -83,6 +84,7 @@ pub fn collect_cloth_frames(world: &World) -> Vec<ClothPlayFrame> {
             mesh: object.instance.mesh,
             asset: Arc::clone(asset),
             component,
+            simulation_cage: active.components.simulation_cage,
             tearing: active.components.tearing,
             model: object.instance.transform,
             wind,
@@ -260,6 +262,7 @@ struct ClothGpuInstance {
     mesh: MeshId,
     source_generation: u64,
     component: ClothComponent,
+    simulation_cage: SimulationCageComponent,
     tearing: Option<TearingComponent>,
     reset_epoch: u64,
     prepared: PreparedMesh,
@@ -475,6 +478,7 @@ impl ClothGpuRuntime {
                 instance.mesh != frame.mesh
                     || instance.source_generation != source_generation
                     || instance.component != frame.component
+                    || instance.simulation_cage != frame.simulation_cage
                     || instance.tearing != frame.tearing
                     || instance.reset_epoch != frame.reset_epoch
             });
@@ -697,7 +701,7 @@ fn build_instance(
                 buffers,
             )
         } else {
-            let render = SimulationCageComponent::default().bind(&prepared, &visual)?;
+            let render = frame.simulation_cage.bind(&prepared, &visual)?;
             let buffer_config = BufferConfig::for_mesh(&prepared).map_err(str::to_owned)?;
             let buffers = SimulationBuffers::create_with_render_mesh(
                 &mut pool,
@@ -713,6 +717,7 @@ fn build_instance(
         mesh: frame.mesh,
         source_generation: source.generation,
         component: frame.component,
+        simulation_cage: frame.simulation_cage,
         tearing: frame.tearing,
         reset_epoch: frame.reset_epoch,
         prepared,

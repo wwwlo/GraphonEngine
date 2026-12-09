@@ -26,7 +26,8 @@ failures through an error exec output. They mutate Play state only. For Stage 11
 collects the mutated Wind Volume/attachment state and animation reset epoch on
 the following frame, so those inputs reach the running GPU solver.
 
-Remaining: equivalent persistent ownership/input consumption for the other
-deformable types, interactive size/vertex gizmos,
-pin painting, per-instance authoring of cage mapping and topology. Preview
-assets are not proof that deformation runs in Play. No GPU validation claimed.
+Remaining: interactive size/vertex gizmos, pin painting, and fracture-aware
+high-resolution cage topology remapping for Dynamic Vertex Split. Per-instance
+Simulation Cage mapping parameters are now authored in the Inspector and
+consumed by the Cloth Play owner. Preview assets by themselves are still not a
+GPU validation claim.
