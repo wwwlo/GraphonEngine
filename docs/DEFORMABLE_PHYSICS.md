@@ -384,8 +384,10 @@ motion origin.
 The GPU stream is independent from Tiny-NeDO's legacy `CapsuleSet[32]` ABI.
 `BufferConfig::max_colliders` and `max_collision_triangles` are allocation
 capacities chosen per solver instance; they can be increased for a scene and do
-not impose a special capsule count. Sphere, Capsule, Box/OBB and Plane use
-analytic signed-distance queries. Cylinder and Cone have dedicated analytic
+not impose a special capsule count. Sphere, Capsule and Box/OBB use analytic signed-distance queries from native
+`graphon_physics` snapshots. `graphon_physics::ColliderKind` currently has no
+native infinite Plane; Stage 16 exposes `ColliderProxy::plane` as the analytical
+plane path for scene/world-plane integration. Cylinder and Cone have dedicated analytic
 queries. Convex Hull uses its outward hull planes; Triangle Mesh uses a signed
 nearest-triangle SDF query. Both geometry-backed paths use a conservative
 bounding sphere before touching triangle storage.
