@@ -627,6 +627,36 @@ impl<'a> GpuSolverScheduler<'a> {
         Ok(report)
     }
 
+    /// Authoritative CPU Jolt step + Hybrid GPU coupling on the same fixed clock.
+    /// cpu_step executes physics exactly once per fixed tick; do not step the
+    /// same world a second time in the host loop.
+    /// The separate Stage 16 rigid proxy buffer is cleared: the same body
+    /// must not contribute both the one-way SDF gradient and coupled contact.
+    pub fn advance_frame_hybrid(
+        &self,
+        clock: &mut FrameClock,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        broadphase_every: u32,
+        inputs: impl FnMut(FixedTick) -> (StepOptions, CapsuleSet),
+        world: &mut graphon_physics::PhysicsWorld,
+        generations: &std::collections::BTreeMap<u64, u64>,
+        coupling: &mut crate::coupling::jolt_bridge::HybridCoupling,
+        mut cpu_step: impl FnMut(FixedTick, &mut graphon_physics::PhysicsWorld) -> Result<(), String>,
+    ) -> Result<FrameReport, String> {
+        self.clear_collision_scene(&CollisionFilter::default())?;
+        self.advance_frame_with_tick_sync(
+            clock, config, elapsed, broadphase_every, inputs, coupling,
+            |tick, coupling| {
+                self.device.poll(wgpu::PollType::Poll).map_err(|error| error.to_string())?;
+                coupling.apply_ready(world, tick.index, generations)?;
+                cpu_step(tick, world)?;
+                coupling.sync_jolt(world, self.queue, generations)?;
+                Ok(())
+            },
+        )
+    }
+
     /// The callback uploads authoritative rigid proxies before each substep.
     /// Each upload is followed by its own submission, preserving queue ordering.
     pub fn advance_frame_with_rigid(
