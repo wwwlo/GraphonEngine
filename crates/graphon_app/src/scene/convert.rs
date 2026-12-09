@@ -1690,10 +1690,12 @@ pub(crate) fn walk_nodes(
     for n in nodes {
         let id = take_node_id(n.id, used, &mut out.warnings, remap);
         if let Some(components) = &n.deformable {
-            match components.validate() {
-                Ok(()) => { out.deformables.insert(id, components.clone()); }
-                Err(error) => { out.warnings.push(format!("deformable node {id}: {error}")); }
+            if let Err(error) = components.validate() {
+                out.warnings.push(format!("deformable node {id}: {error}"));
             }
+            // Preserve even invalid authored data, so Save/Load never drops
+            // an unknown/mistyped component silently. Play validates again.
+            out.deformables.insert(id, components.clone());
         }
         let t = &n.transform;
         let local = trs(
