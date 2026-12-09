@@ -405,6 +405,9 @@ pub struct TopologyUpdate {
     pub new_vertices: usize,
     pub dirty_vertices: Vec<u32>,
     pub render_indices: Vec<u32>,
+    /// Current vertex -> original material vertex. Use it to duplicate UVs,
+    /// material attributes and kinematic pin targets after a split.
+    pub vertex_lineage: Vec<u32>,
     pub velocities: Vec<[f32; 4]>,
     pub capacity: DynamicTopologyCapacity,
     pub capacity_grew: bool,
@@ -443,8 +446,22 @@ impl DynamicClothTopology {
 
     pub fn mesh(&self) -> &PreparedMesh { &self.mesh }
     pub fn render_indices(&self) -> &[u32] { &self.render_indices }
+    pub fn vertex_lineage(&self) -> &[u32] { &self.material_vertex }
     pub fn generation(&self) -> u64 { self.generation }
     pub fn capacity(&self) -> DynamicTopologyCapacity { self.capacity }
+
+    pub fn expand_pin_targets(
+        &self,
+        source_targets: &[[f32; 4]],
+    ) -> Result<Vec<[f32; 4]>, &'static str> {
+        if self.material_vertex.iter().any(|&source| source as usize >= source_targets.len()) {
+            return Err("pin target source count is smaller than material lineage");
+        }
+        Ok(self.material_vertex
+            .iter()
+            .map(|&source| source_targets[source as usize])
+            .collect())
+    }
 
     pub fn prepare_damage(&self) -> Result<PreparedDamage, String> {
         PreparedDamage::from_mesh(
@@ -537,6 +554,7 @@ impl DynamicClothTopology {
                 new_vertices: 0,
                 dirty_vertices: Vec::new(),
                 render_indices: self.render_indices.clone(),
+                vertex_lineage: self.material_vertex.clone(),
                 velocities: readback.runtime.velocities.clone(),
                 capacity: self.capacity,
                 capacity_grew: false,
@@ -735,6 +753,7 @@ impl DynamicClothTopology {
                 new_vertices: 0,
                 dirty_vertices: dirty.into_iter().collect(),
                 render_indices: self.render_indices.clone(),
+                vertex_lineage: self.material_vertex.clone(),
                 velocities: old_velocities.to_vec(),
                 capacity: self.capacity,
                 capacity_grew: false,
@@ -779,6 +798,7 @@ impl DynamicClothTopology {
             new_vertices: self.mesh.positions.len() - old_vertex_count,
             dirty_vertices: dirty.into_iter().collect(),
             render_indices: self.render_indices.clone(),
+            vertex_lineage: self.material_vertex.clone(),
             velocities,
             capacity: self.capacity,
             capacity_grew,
