@@ -69,7 +69,7 @@ impl Default for TearingComponent {
             weakening_start: 1.06,
             weakening_rate: 2.4,
             min_strength: 1.08,
-            event_capacity: 4096,
+            event_capacity: 16384,
             cluster_size: 16,
             bending_stiffness: 1.0e-3,
             reserve_ratio: 0.35,
@@ -81,6 +81,7 @@ impl Default for TearingComponent {
 impl TearingComponent {
     pub fn validate(self) -> Result<(), &'static str> {
         if self.event_capacity == 0
+            || self.event_capacity > 1_048_576
             || self.cluster_size == 0
             || self.local_rebuild_rings > 8
             || !self.yield_threshold.is_finite()
