@@ -46,7 +46,7 @@ solver. Original Apache-2.0 notices remain applicable.
 
 | Upstream | GraphonEngine | Modification |
 |---|---|---|
-| `shaders/rod_grad.wgsl` | `crates/graphon_deform/shaders/rod_grad.wgsl` | Ported axial stretch, discrete curvature bending and cross-wind drag from pinned upstream. Extended bending with authored rest curvature; added per-segment material directors, signed torsion after parallel transport, kinematic root orientation, angular damping, diagonal-implicit torsional stabilization and bounded per-substep frame rotation. |
+| `shaders/rod_grad.wgsl` | `crates/graphon_deform/shaders/rod_grad.wgsl` | Ported axial stretch, discrete curvature bending, cross-wind drag and tapered ribbon extrusion from pinned upstream. Extended bending with authored rest curvature; added per-segment material directors, signed torsion after parallel transport, kinematic root orientation, angular damping, diagonal-implicit torsional stabilization and bounded per-substep frame rotation. Ribbon extrusion was generalized from fixed `num_strands * nodes_per_strand` topology to explicit per-node prev/current/next mappings, allowing variable-length GraphonEngine chains. |
 | rod setup in `demo.js` | `crates/graphon_deform/src/rods/mod.rs` | Re-authored as typed Rust preprocessing/components for arbitrary variable-length chains, physical nodal mass/torsional inertia, CSR hierarchy, root targets and character capsule integration. |
 
 The upstream rod shader did not provide a torsional rotational degree of freedom;
