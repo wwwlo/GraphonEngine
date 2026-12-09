@@ -323,6 +323,10 @@ mod tests {
 scene:
   version: 1
   name: Winch physics test
+settings:
+  camera: {orbit_radius: 10.0, height: 5.0, target: [0.0, 0.0, 0.0]}
+  sun: {dir: [0.42, 0.70, 0.58], color: [1.0, 0.96, 0.91], intensity: 7.0}
+  ambient: {sky: [0.20, 0.30, 0.44], sky_gain: 0.24, ground: [0.19, 0.17, 0.15], ground_gain: 0.17}
 nodes:
 - id: 1
   name: Chassis

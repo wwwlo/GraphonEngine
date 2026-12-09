@@ -2907,7 +2907,14 @@ fn vehicle_character_test_scene_loads_and_compiles() {
                 .iter()
                 .any(|b| b.path == "behaviors/vehicle_controller.geb")
     );
-    assert_eq!(car.children.iter().filter(|n| n.mesh.is_some()).count(), 4);
+    assert_eq!(
+        car.children
+            .iter()
+            .filter(|n| n.mesh.is_some() && n.tags.iter().any(|tag| tag.starts_with("vehicle.wheel.")))
+            .count(),
+        4,
+        "four tagged wheel meshes; equipment meshes are not wheels"
+    );
     for tag in [
         "vehicle.wheel.lf",
         "vehicle.wheel.rf",

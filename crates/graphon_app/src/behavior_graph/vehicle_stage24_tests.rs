@@ -80,7 +80,14 @@ fn stage23_vehicle_proving_ground_contains_all_drive_zones() {
         .behavior_graph
         .iter()
         .any(|b| b.path == "behaviors/vehicle_possession.geb"));
-    assert_eq!(car.children.iter().filter(|n| n.mesh.is_some()).count(), 4);
+    assert_eq!(
+        car.children
+            .iter()
+            .filter(|n| n.mesh.is_some() && n.tags.iter().any(|tag| tag.starts_with("vehicle.wheel.")))
+            .count(),
+        4,
+        "four tagged wheel meshes; equipment meshes are not wheels"
+    );
     let character = scene.nodes.iter().find(|n| n.id == 10).unwrap();
     assert!(character
         .behavior_graph
