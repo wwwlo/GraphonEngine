@@ -1,6 +1,7 @@
 //! Stage 21 acceptance: GES scene serialization, asset re-use, Play/Stop.
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+use glam::{Mat4, Vec3};
 
 use graphon_app::{
     asset_ids::AssetRegistry,
@@ -114,4 +115,23 @@ fn full_play_stop_disposes_runtime_and_preserves_authoring() {
     assert!(world.deformable_play.is_none());
     world.restore(before);
     assert_eq!(world.deformable_scene.get(&73), scene.deformables.get(&73));
+}
+
+#[test]
+fn separate_scene_transforms_produce_independent_rest_states() {
+    let registry = AssetRegistry::empty();
+    let mut value = cloth();
+    value.attachments.clear();
+    value.wind_volumes.clear();
+    let authoring = BTreeMap::from([(1, value.clone()), (2, value)]);
+    let transforms = BTreeMap::from([
+        (1, Mat4::IDENTITY),
+        (2, Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0))),
+    ]);
+    let state = DeformablePlayState::instantiate_with_transforms(
+        &authoring, &registry, &transforms).unwrap();
+    let first = state.instances.get(state.handles[&1]).unwrap().positions()[0];
+    let second = state.instances.get(state.handles[&2]).unwrap().positions()[0];
+    assert!((second[0] - first[0] - 5.0).abs() < 1e-6);
+    assert_eq!(first[1], second[1]);
 }
