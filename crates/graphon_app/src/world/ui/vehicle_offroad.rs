@@ -311,6 +311,12 @@ impl OffroadState {
     }
 
     pub(super) fn unavailable(&self, world: &World, current: u64, action: &str) -> Option<&'static str> {
+        if !world.playing || !world.player_control_enabled || !dynamic(world, current)
+            || !world.has_tag(current, "vehicle.occupied", false)
+            || world.instances.iter().filter(|o| tagged(o, "vehicle.occupied")).count() != 1
+        {
+            return Some("Нет управления машиной");
+        }
         match action {
             "offroad_next" => (vehicle_ids(world).len() < 2).then_some("Нет других машин"),
             "offroad_switch" => match self.selected(world, current) {
@@ -428,7 +434,8 @@ impl OffroadState {
         if !dt.is_finite() || dt <= 0.0 { return; }
         self.hitches.retain(|&chassis, link| step_link(world, chassis, link, false));
         self.cargo.retain(|&chassis, link| step_link(world, chassis, link, true));
-        self.trailer_brakes.retain(|id| self.hitches.values().any(|link| link.target == *id));
+        let hitches = &self.hitches;
+        self.trailer_brakes.retain(|id| hitches.values().any(|link| link.target == *id));
     }
 }
 
@@ -470,6 +477,198 @@ fn step_link(world: &mut World, chassis: u64, link: &Link, cargo: bool) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn test_world() -> World {
+        use crate::asset_ids::AssetRegistry;
+        use crate::scene::SceneData;
+
+        let scene = SceneData::from_ges_str(r#"
+scene:
+  version: 1
+  name: Offroad physics test
+nodes:
+- id: 1
+  name: Tow vehicle
+  kind: mesh
+  tags: [vehicle]
+  transform: {pos: [0, 5, 0], scale: [1, 1, 1]}
+  mesh:
+    source: {path: "procedural:cube"}
+  physics: {body: dynamic, collider: box, mass: 40}
+  children:
+  - id: 11
+    name: Hitch
+    kind: mesh
+    tags: [vehicle.hitch]
+    transform: {pos: [0.8, 0, 0], scale: [0.1, 0.1, 0.1]}
+    mesh:
+      source: {path: "procedural:cube"}
+  - id: 12
+    name: Lift
+    kind: mesh
+    tags: [vehicle.cargo.lift]
+    transform: {pos: [0, 0, 1.3], scale: [0.1, 0.1, 0.1]}
+    mesh:
+      source: {path: "procedural:cube"}
+  - id: 13
+    name: Vehicle camera A
+    kind: camera
+    tags: [vehicle.camera]
+    transform: {pos: [0, 3, 5]}
+    camera: {fov: 65.0, active: true}
+- id: 2
+  name: Second vehicle
+  kind: mesh
+  tags: [vehicle]
+  transform: {pos: [10, 5, 0], scale: [1, 1, 1]}
+  mesh:
+    source: {path: "procedural:cube"}
+  physics: {body: dynamic, collider: box, mass: 40}
+  children:
+  - id: 21
+    name: Vehicle camera B
+    kind: camera
+    tags: [vehicle.camera]
+    transform: {pos: [0, 3, 5]}
+    camera: {fov: 65.0, active: false}
+- id: 3
+  name: Trailer
+  kind: mesh
+  tags: [vehicle.trailer]
+  transform: {pos: [3, 5, 0], scale: [1, 1, 1]}
+  mesh:
+    source: {path: "procedural:cube"}
+  physics: {body: dynamic, collider: box, mass: 20}
+  children:
+  - id: 31
+    name: Drawbar
+    kind: mesh
+    tags: [vehicle.trailer.drawbar]
+    transform: {pos: [-1.5, 0, 0], scale: [0.1, 0.1, 0.1]}
+    mesh:
+      source: {path: "procedural:cube"}
+- id: 4
+  name: Cargo
+  kind: mesh
+  tags: [vehicle.cargo]
+  transform: {pos: [0, 5, 2], scale: [1, 1, 1]}
+  mesh:
+    source: {path: "procedural:cube"}
+  physics: {body: dynamic, collider: box, mass: 10}
+- id: 5
+  name: Driver
+  kind: mesh
+  tags: [player]
+  transform: {pos: [20, 5, 0]}
+  mesh:
+    source: {path: "procedural:cube"}
+  children:
+  - id: 51
+    name: Driver camera
+    kind: camera
+    tags: [player.camera]
+    camera: {fov: 60.0, active: false}
+- id: 6
+  name: Road
+  kind: mesh
+  tags: [vehicle.map.road, vehicle.map.landmark]
+  transform: {pos: [5, 0, 0], scale: [20, 0.1, 4]}
+  mesh:
+    source: {path: "procedural:cube"}
+"#, &AssetRegistry::empty()).unwrap();
+        let mut world = World::from_scene(&scene);
+        world.start_play();
+        world.player_control_enabled = true;
+        world.instances.iter_mut().find(|o| o.id == 5).unwrap().enabled = false;
+        world.add_tag(1, "vehicle.occupied");
+        assert!(world.activate_play_camera(13));
+        world
+    }
+
+    fn register_vehicle(world: &mut World, id: u64) {
+        use graphon_behavior::vehicle::{VehicleController, VehicleInput};
+        use graphon_behavior::vehicle_debug::VehicleTelemetry;
+        let config = VehicleController::default();
+        let input = VehicleInput::default();
+        let step = config.fixed_pre_step(world, id, input, 1.0 / 60.0).unwrap();
+        world.vehicle_telemetry.insert(id, VehicleTelemetry::from_step(id, &step, &config, input, 0.0));
+    }
+
+    #[test]
+    fn offroad_map_selection_switches_only_stationary_vehicles_and_cameras() {
+        let mut world = test_world();
+        register_vehicle(&mut world, 1);
+        register_vehicle(&mut world, 2);
+        let mut offroad = OffroadState::default();
+        let map = map_data(&world, 1, offroad.selected(&world, 1));
+        assert_eq!(map.roads.len(), 1);
+        assert!(map.markers.iter().any(|marker| marker.id == 3 && !marker.vehicle));
+        let slot = map.markers.iter().position(|marker| marker.id == 2).unwrap();
+        offroad.remember_markers(&map);
+        offroad.select_marker(&world, slot);
+        assert_eq!(offroad.selected(&world, 1), Some(2));
+        world.play_physics.as_mut().unwrap().set_body_velocities(2, Vec3::X, Vec3::ZERO);
+        assert!(!offroad.command(&mut world, 1, "offroad_switch"));
+        assert_eq!(world.play_source_camera_id(), Some(13));
+        assert!(world.has_tag(1, "vehicle.occupied", false));
+        world.play_physics.as_mut().unwrap().set_body_velocities(2, Vec3::ZERO, Vec3::ZERO);
+        assert!(offroad.command(&mut world, 1, "offroad_switch"));
+        assert!(!world.has_tag(1, "vehicle.occupied", false));
+        assert!(world.has_tag(2, "vehicle.occupied", false));
+        assert_eq!(world.play_source_camera_id(), Some(21));
+        assert!(!world.instances.iter().find(|o| o.id == 5).unwrap().enabled);
+    }
+
+    #[test]
+    fn offroad_hitch_brake_and_physical_pull() {
+        let mut world = test_world();
+        let mut state = OffroadState::default();
+        assert!(state.trailer_brake(3));
+        state.command(&mut world, 1, "offroad_hitch");
+        assert!(state.hitch_attached(1));
+        assert!(!state.trailer_brake(3));
+        state.command(&mut world, 1, "offroad_trailer_brake");
+        assert!(state.trailer_brake(3));
+        state.command(&mut world, 1, "offroad_trailer_brake");
+        assert!(!state.trailer_brake(3));
+        let dt = 1.0 / 60.0;
+        state.step(&mut world, dt);
+        let physics = world.play_physics.as_mut().unwrap();
+        physics.step(dt);
+        let (tow, _) = physics.body_velocities(1).unwrap();
+        let (trailer, _) = physics.body_velocities(3).unwrap();
+        assert!(tow.x > 0.0 && trailer.x < 0.0);
+        let momentum = tow.x * physics.body_mass(1).unwrap()
+            + trailer.x * physics.body_mass(3).unwrap();
+        assert!(momentum.abs() < 0.01, "horizontal momentum: {momentum}");
+        physics.set_body_velocities(1, Vec3::ZERO, Vec3::ZERO);
+        physics.set_body_velocities(3, Vec3::ZERO, Vec3::ZERO);
+        state.command(&mut world, 1, "offroad_hitch");
+        assert!(!state.hitch_attached(1));
+        assert!(state.trailer_brake(3));
+    }
+
+    #[test]
+    fn offroad_cargo_lifts_with_reaction_and_releases() {
+        let mut world = test_world();
+        let mut state = OffroadState::default();
+        state.command(&mut world, 1, "offroad_grab");
+        assert!(state.cargo_attached(1));
+        for _ in 0..10 { state.command(&mut world, 1, "offroad_up"); }
+        assert_eq!(state.cargo[&1].lift, MAX_LIFT);
+        state.command(&mut world, 1, "offroad_down");
+        assert_eq!(state.cargo[&1].lift, MAX_LIFT - 0.25);
+        let dt = 1.0 / 60.0;
+        state.step(&mut world, dt);
+        let physics = world.play_physics.as_mut().unwrap();
+        physics.step(dt);
+        let (vehicle, _) = physics.body_velocities(1).unwrap();
+        let (cargo, _) = physics.body_velocities(4).unwrap();
+        assert!(cargo.y > 0.0 && vehicle.y < 0.0);
+        physics.set_body_velocities(1, Vec3::ZERO, Vec3::ZERO);
+        state.command(&mut world, 1, "offroad_grab");
+        assert!(!state.cargo_attached(1));
+    }
+
     #[test]
     fn offroad_compass_cardinal_axes_and_map_projection() {
         assert_eq!(heading(Vec3::NEG_Z), Some(0.0));

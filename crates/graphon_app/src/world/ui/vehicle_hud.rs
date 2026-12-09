@@ -447,6 +447,9 @@ impl VehicleHudState {
 
     pub(super) fn publish_map(&self, ui: &mut graphon_ui::UiRuntime, owner: u64) {
         use graphon_ui::UiValue;
+        if !self.advanced_visible {
+            return;
+        }
         let title = format!("КАРТА • С ↑ • {:.0} м", self.map_data.span_m);
         let title_path = format!("#{owner}/map_title.text.value");
         let value = UiValue::Str(title);
@@ -828,6 +831,11 @@ mod tests {
         assert!(handle_event(&mut world, &click));
         assert!(world.vehicle_drivetrain_commands.is_empty());
         open(&mut world);
+        world.sync_ui_bindings();
+        assert_property(&world, owner, "compass_panel.visible", UiValue::Bool(true));
+        assert_property(&world, owner, "offroad_map.visible", UiValue::Bool(true));
+        assert_property(&world, owner, "map_marker_0.visible", UiValue::Bool(true));
+        assert_property(&world, owner, "map_road_0.visible", UiValue::Bool(true));
         assert!(handle_event(&mut world, &click));
         assert_eq!(
             graphon_behavior::BgHost::vehicle_take_drivetrain_commands(&mut world, first_id),
@@ -877,6 +885,8 @@ mod tests {
         assert!(world.vehicle_drivetrain_commands.is_empty());
         world.sync_ui_bindings();
         assert_property(&world, owner, "hud.visible", UiValue::Bool(false));
+        assert_property(&world, owner, "compass_panel.visible", UiValue::Bool(false));
+        assert_property(&world, owner, "offroad_map.visible", UiValue::Bool(false));
         world.instances[first].tags.push("vehicle.occupied".into());
         world.sync_ui_bindings();
         assert_property(&world, owner, "hud.visible", UiValue::Bool(true));

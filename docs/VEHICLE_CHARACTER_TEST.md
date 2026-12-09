@@ -801,4 +801,7 @@ HUD выводит литры, расход л/ч, предупреждение 
 не сериализуются в savegame. Не реализованы отдельный крановый скелет,
 аутригеры и крепление груза на платформе.
 
-Тесты: `cargo test -p graphon_app --lib offroad`.
+Тесты: `cargo test -p graphon_app --lib offroad` (проекция, выбор,
+смена камеры, сцепка, тормоз, силы и подъём груза) и
+`cargo test -p graphon_app --lib vehicle_hud_scene_binding_follows_possession_and_resets`
+(видимость карты и компаса и реальные привязки UI).
