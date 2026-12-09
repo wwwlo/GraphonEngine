@@ -2082,6 +2082,17 @@ impl World {
             return;
         }
         self.playing = true;
+        self.deformable_load_error = None;
+        self.deformable_play = match crate::deformable_assets::DeformablePlayState::instantiate(
+            &self.deformable_scene, &self.assets,
+        ) {
+            Ok(state) => Some(state),
+            Err(error) => {
+                log::error!("deformable Play initialization: {error}");
+                self.deformable_load_error = Some(error);
+                None
+            }
+        };
         self.vehicle_telemetry.clear();
         self.vehicle_resources.clear();
         self.vehicle_drivetrain_commands.clear();
@@ -2367,6 +2378,8 @@ impl World {
             return;
         }
         self.playing = false;
+        self.deformable_play = None;
+        self.deformable_load_error = None;
         // Реплей (В2-12): дамп оп-лога ввода физики сессии — отладка
         // «почему тело улетело у пользователя»: файл проигрывается
         // раннером graphon_physics (examples/replay.rs) бит-в-бит.
@@ -4869,6 +4882,7 @@ impl World {
     /// трогает; scene_version не входит — restore делает touch().
     pub fn snapshot(&self) -> WorldSnapshot {
         WorldSnapshot {
+            deformable_scene: self.deformable_scene.clone(),
             instances: self.instances.clone(),
             lights: self.lights.clone(),
             groups: self.groups.clone(),
@@ -4898,6 +4912,9 @@ impl World {
     /// Восстановление мира из снимка (On Stop). Симуляция частиц —
     /// с нуля: пулы — runtime-состояние, авторские ноды вернул снимок.
     pub fn restore(&mut self, s: WorldSnapshot) {
+        self.deformable_scene = s.deformable_scene;
+        self.deformable_play = None;
+        self.deformable_load_error = None;
         self.instances = s.instances;
         // Теги могли измениться за сессию Play — кэш запросов протух.
         self.tag_version += 1;
