@@ -225,17 +225,25 @@ impl PreparedDamage {
             let strength = (component.tear_threshold * (1.0 - 0.65 * damage))
                 .max(component.min_strength);
 
+            let hinge_index = hinge_by_edge.get(&key).copied().unwrap_or(INVALID);
+            let original_hinge_weight = if hinge_index == INVALID {
+                0.0
+            } else {
+                mesh.hinge_weight[hinge_index as usize]
+            };
             edge_meta.push([
                 edge[0],
                 edge[1],
                 faces.first().copied().unwrap_or(INVALID),
                 faces.get(1).copied().unwrap_or(INVALID),
             ]);
-            edge_data.push([rest as f32, damage, strength, 0.0]);
-            edge_aux.push([
-                hinge_by_edge.get(&key).copied().unwrap_or(INVALID),
-                0,
+            edge_data.push([
+                rest as f32,
+                damage,
+                strength,
+                original_hinge_weight,
             ]);
+            edge_aux.push([hinge_index, 0]);
         }
 
         Ok(Self {
