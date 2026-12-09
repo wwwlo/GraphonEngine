@@ -1030,6 +1030,56 @@ fn hash_query_ee(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
+
+ // Overflow fallback predicates mirror the bounded spatial-hash query.
+ // They deliberately enumerate the whole mesh only when the GPU pair stream
+ // overflows, avoiding any lost pair in the current physics step.
+fn overflow_vt_candidate(v_id: u32, f_id: u32) -> bool {
+    let f = faces[f_id];
+    if (f.w != 0u || v_id == f.x || v_id == f.y || v_id == f.z) { return false; }
+    let rv = rest_pos[v_id];
+    let ra = rest_pos[f.x];
+    if (abs(rv.w - ra.w) < 0.5) {
+        let center = (ra.xyz + rest_pos[f.y].xyz + rest_pos[f.z].xyz) * (1.0 / 3.0);
+        let diff = rv.xyz - center;
+        if (dot(diff, diff) < sim.rest_excl_r2) { return false; }
+    }
+    let p = candidate[v_id].xyz;
+    let a = candidate[f.x].xyz;
+    let b = candidate[f.y].xyz;
+    let c = candidate[f.z].xyz;
+    let lo = min(a, min(b, c));
+    let hi = max(a, max(b, c));
+    let gap = max(max(lo - p, p - hi), vec3<f32>(0.0));
+    return dot(gap, gap) <= sim.query_radius * sim.query_radius;
+}
+
+fn overflow_ee_candidate(e0: u32, e1: u32) -> bool {
+    let ea = edges[e0];
+    let eb = edges[e1];
+    if (ea.x == 0xffffffffu || ea.y == 0xffffffffu ||
+        eb.x == 0xffffffffu || eb.y == 0xffffffffu) { return false; }
+    if (ea.x == eb.x || ea.x == eb.y || ea.y == eb.x || ea.y == eb.y) { return false; }
+    let ra = rest_pos[ea.x];
+    let rb = rest_pos[eb.x];
+    if (abs(ra.w - rb.w) < 0.5) {
+        let m0 = 0.5 * (ra.xyz + rest_pos[ea.y].xyz);
+        let m1 = 0.5 * (rb.xyz + rest_pos[eb.y].xyz);
+        let diff = m0 - m1;
+        if (dot(diff, diff) < sim.rest_excl_r2) { return false; }
+    }
+    let p0 = candidate[ea.x].xyz;
+    let q0 = candidate[ea.y].xyz;
+    let p1 = candidate[eb.x].xyz;
+    let q1 = candidate[eb.y].xyz;
+    let lo0 = min(p0, q0);
+    let hi0 = max(p0, q0);
+    let lo1 = min(p1, q1);
+    let hi1 = max(p1, q1);
+    let gap = max(max(lo0 - hi1, lo1 - hi0), vec3<f32>(0.0));
+    return dot(gap, gap) <= sim.query_radius * sim.query_radius;
+}
+
 // Closest point on triangle (Ericson)
 fn tri_closest_bary(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
     let ab = b - a; let ac = c - a; let ap = p - a;
@@ -1103,13 +1153,10 @@ fn seg_seg_closest(p1: vec3<f32>, q1: vec3<f32>, p2: vec3<f32>, q2: vec3<f32>) -
 // ============================================================================
 // 5. cloth_vt_contact_grad & cloth_ee_contact_grad (Indirect Dispatches!)
 // ============================================================================
-@compute @workgroup_size(64)
-fn cloth_vt_contact_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let pair_idx = gid.x;
-    let vt_n = atomicLoad(&pair_counts[0]);
-    if (pair_idx >= vt_n) { return; }
-
-    let pair = vt_pairs[pair_idx];
+// Process bounded candidates normally. When that stream overflows, each
+// available invocation owns a strided range of vertices/edges and enumerates
+// every eligible pair, so the current substep never discards contacts.
+fn apply_vt_contact(pair: vec2<u32>) {
     let v_id = pair.x;
     let f = faces[pair.y];
     let p = candidate[v_id].xyz;
@@ -1140,12 +1187,24 @@ fn cloth_vt_contact_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 @compute @workgroup_size(64)
-fn cloth_ee_contact_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn cloth_vt_contact_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pair_idx = gid.x;
-    let ee_n = atomicLoad(&pair_counts[1]);
-    if (pair_idx >= ee_n) { return; }
+    let vt_n = atomicLoad(&pair_counts[0]);
+    if (pair_idx >= vt_n) { return; }
+    if ((atomicLoad(&pair_counts[2]) & 1u) != 0u) {
+        for (var v = pair_idx; v < sim.num_verts; v += vt_n) {
+            for (var f = 0u; f < sim.num_faces; f++) {
+                if (overflow_vt_candidate(v, f)) {
+                    apply_vt_contact(vec2<u32>(v, f));
+                }
+            }
+        }
+        return;
+    }
+    apply_vt_contact(vt_pairs[pair_idx]);
+}
 
-    let pair = ee_pairs[pair_idx];
+fn apply_ee_contact(pair: vec2<u32>) {
     let ea = edges[pair.x];
     let eb = edges[pair.y];
     let p1 = candidate[ea.x].xyz; let q1 = candidate[ea.y].xyz;
@@ -1172,3 +1231,22 @@ fn cloth_ee_contact_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
     add_grad_vec3(eb.x, -(1.0 - t) * force);
     add_grad_vec3(eb.y, -t * force);
 }
+
+@compute @workgroup_size(64)
+fn cloth_ee_contact_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let pair_idx = gid.x;
+    let ee_n = atomicLoad(&pair_counts[1]);
+    if (pair_idx >= ee_n) { return; }
+    if ((atomicLoad(&pair_counts[2]) & 2u) != 0u) {
+        for (var e0 = pair_idx; e0 < sim.num_edges; e0 += ee_n) {
+            for (var e1 = e0 + 1u; e1 < sim.num_edges; e1++) {
+                if (overflow_ee_candidate(e0, e1)) {
+                    apply_ee_contact(vec2<u32>(e0, e1));
+                }
+            }
+        }
+        return;
+    }
+    apply_ee_contact(ee_pairs[pair_idx]);
+}
+
