@@ -5058,7 +5058,8 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
     /// инстанс с cast_shadows может ссылаться на меш вне плана (тени
     /// зеркала, Э4, идут по инстансам, а не по draw-листам).
     pub fn mesh_opt(&self, id: MeshId) -> Option<&GpuMesh> {
-        self.meshes.get(&id).map(std::sync::Arc::as_ref)
+        self.deformable_gpu.mesh(id)
+            .or_else(|| self.meshes.get(&id).map(std::sync::Arc::as_ref))
     }
 
     /// Состояние тесселяции меша; None — меш не теселируется в этом кадре.
