@@ -79,3 +79,19 @@ and modification notice in its header.
 The upstream demo generated its fine topology from the simulation surface.
 GraphonEngine additionally supports an independent imported render mesh and
 keeps its vertex/face counts outside all Neural Solver dimensions.
+
+
+### Stage 20 — Rigid/deformable two-way coupling (2026-12-09)
+
+- Ported upstream `shaders/rigid_couple.wgsl` to
+  `crates/graphon_deform/shaders/rigid_couple.wgsl` under Apache-2.0.
+- Added bounded fixed-point force/torque atomic accumulation, robust sphere
+  normal at a coincident center and bounded contact penetration.
+- Split the integration into CPU-Jolt-authoritative Hybrid (asynchronous,
+  preallocated per-substep readback ring, generation/tick guards) and a
+  GPU-resident rigid path without implicit CPU readback.
+- Added interpolation of Jolt transforms/velocities at every GPU substep
+  through `RigidHistory`, plus bidirectional coupling smoke tests.
+- Original upstream GPU-only rigid integration is intentionally distinct
+  from a complete graphon_jolt GPU port, particularly for rigid-rigid
+  collisions, arbitrary colliders and joints.
