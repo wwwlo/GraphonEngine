@@ -201,6 +201,12 @@ impl AnimationSample {
 
 /// Consecutive animation poses. A reset epoch prevents interpolating across
 /// teleport, binding changes or Animator recreation.
+/// Per-solver cursor, retained by its Play owner across render frames.
+#[derive(Default, Debug)]
+pub struct AnimationCursor {
+    pub(crate) epoch: Option<u64>,
+}
+
 #[derive(Clone, Debug)]
 pub struct AnimationFrame {
     pub previous: AnimationSample,
@@ -226,6 +232,11 @@ impl AnimationFrame {
             for cap in &mut current.capsules { cap.vel = [0.0; 4]; }
             Self { previous: current.clone(), current, seconds: 0.0, reset_epoch }
         }
+    }
+    /// Fixed tick end time on the same timeline as the frame clock.
+    pub fn alpha_at(&self, time: f64, frame_end: f64) -> f32 {
+        if self.seconds <= 0.0 || !time.is_finite() || !frame_end.is_finite() { return 1.0; }
+        ((time - frame_end + f64::from(self.seconds)) / f64::from(self.seconds)).clamp(0.0,1.0) as f32
     }
     pub fn sample(&self, alpha: f32) -> AnimationSample {
         let t = if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 1.0 };
@@ -260,6 +271,8 @@ mod tests {
         let a = AnimationFrame::next(None,binding.sample(&bones(0.0),2).unwrap(),0.0,0);
         let b = AnimationFrame::next(Some(&a),binding.sample(&bones(2.0),2).unwrap(),0.5,0);
         assert_eq!(b.sample(0.5).targets[0],[4.,0.,0.,1.]);
+        assert_eq!(b.alpha_at(0.75,1.0),0.5);
+        assert_eq!(b.alpha_at(0.25,1.0),0.0);
         assert_eq!(b.current.capsules[0].vel[0],4.0);
         let c = AnimationFrame::next(Some(&b),binding.sample(&bones(100.0),2).unwrap(),0.5,1);
         assert_eq!(c.previous.targets,c.current.targets);

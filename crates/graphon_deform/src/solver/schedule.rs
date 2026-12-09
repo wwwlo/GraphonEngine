@@ -55,6 +55,11 @@ impl FrameClock {
         })
     }
 
+    /// Submitted fixed ticks plus the unconsumed catch-up time.
+    pub fn elapsed_time(&self) -> f64 {
+        self.ticks as f64 * self.dt + self.pending.max(0.0)
+    }
+
     /// The callback samples physics inputs at fixed tick time, not render time.
     /// On failure, completed ticks stay committed; the failed tick remains pending.
     pub fn advance(

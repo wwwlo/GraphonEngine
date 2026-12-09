@@ -482,6 +482,41 @@ impl<'a> GpuSolverScheduler<'a> {
         })
     }
 
+    /// Advance the normal fixed-step solver with animation targets sampled at
+    /// each physics tick. On a teleport the caller must supply a fresh prepared
+    /// pose (world-space positions with mass and static pin flags preserved).
+    /// A zero-tick frame still uploads the latest visual skin blend.
+    pub fn advance_animated_frame<H: SolverHooks>(
+        &self, clock:&mut FrameClock, config:&DeformableSolverConfig, elapsed:f64,
+        broadphase_every:u32, animation:&crate::animation::AnimationFrame,
+        cursor:&mut crate::animation::AnimationCursor,
+        reset_pose:Option<&crate::preprocess::PreparedMesh>,
+        rest_directors:&[[f32;4]], mut options:impl FnMut(FixedTick)->StepOptions,
+        hooks:&mut H,
+    ) -> Result<FrameReport,String> {
+        if !elapsed.is_finite() || elapsed < 0.0 { return Err("invalid animation frame elapsed time".into()); }
+        if cursor.epoch.is_some_and(|epoch|epoch != animation.reset_epoch) {
+            let pose = reset_pose.ok_or("animation epoch changed: reset pose required")?;
+            self.reset_animation_pose(pose)?;
+        } else if cursor.epoch.is_none() {
+            if let Some(pose) = reset_pose { self.reset_animation_pose(pose)?; }
+        }
+        // Preflight even if no physics tick is due.
+        self.buffers.upload_animation_sample(self.queue,&animation.current,rest_directors)?;
+        cursor.epoch = Some(animation.reset_epoch);
+        let end = clock.elapsed_time() + elapsed;
+        let inputs = std::cell::Cell::new(None);
+        let report = self.advance_frame_with_tick_sync(clock,config,elapsed,broadphase_every,
+            |_tick| inputs.take().expect("animation pre-tick supplies inputs"),hooks,
+            |tick,_hooks| {
+                let alpha = animation.alpha_at(tick.start_time()+tick.dt,end);
+                inputs.set(Some(self.animation_tick(animation,alpha,options(tick),rest_directors)?));
+                Ok(())
+            })?;
+        self.buffers.upload_animation_sample(self.queue,&animation.current,rest_directors)?;
+        Ok(report)
+    }
+
     /// Prepare a fixed-tick pose (interpolation alpha supplied by the owning clock).
     /// Use the returned inputs for the corresponding advance_frame tick.
     pub fn animation_tick(&self, frame:&crate::animation::AnimationFrame, alpha:f32,

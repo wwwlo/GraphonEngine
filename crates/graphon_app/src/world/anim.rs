@@ -159,6 +159,7 @@ impl World {
             .collect();
         for id in ids {
             self.footsteps.reset_entity(id);
+            self.reset_deformable_animation(id);
         }
     }
 
@@ -301,6 +302,7 @@ impl World {
             base.controller.stop(from, 0.0);
         }
         base.controller.jump_window(resolved);
+        self.reset_deformable_animator(instance);
     }
 
     /// Цель aim-модификаторам инстанса — точка в координатах мира;
@@ -756,6 +758,7 @@ impl World {
         self.skeleton_paths.insert(uid, graph_rel_key(rel));
         // Привязка изменилась — разрешаем предупреждение о рассинхроне заново.
         self.skeleton_warned.remove(&instance);
+        self.reset_deformable_animator(instance);
         self.touch();
         Ok(())
     }
@@ -766,6 +769,7 @@ impl World {
             a.skeleton_asset = None;
         }
         self.skeleton_warned.remove(&instance);
+        self.reset_deformable_animator(instance);
         self.touch();
     }
 
@@ -873,6 +877,7 @@ impl World {
             .map(|s| s.sections.clone());
         if let Some(sections) = some_sections {
             a.controller.jump_section_on(layer, &sections, section);
+            self.reset_deformable_animator(instance);
         }
     }
 
@@ -936,6 +941,7 @@ impl World {
             .update(&skin.clips, &skin.blend_spaces, 0.0, &self.sync_groups);
         if let Some(entity) = self.instances.get(instance).map(|o| o.id) {
             self.footsteps.reset_entity(entity);
+            self.reset_deformable_animation(entity);
         }
     }
 

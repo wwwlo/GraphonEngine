@@ -1275,15 +1275,33 @@ impl World {
             active.components.animation.as_ref().is_some_and(|binding| binding.target_entity == entity)))
     }
 
-    fn reset_deformable_animation(&mut self, entity:u64) {
-        if let Some(state) = self.deformable_play.as_mut() {
-            for (&id, active) in &state.entities {
-                if id == entity || active.components.animation.as_ref().is_some_and(|b| b.target_entity == entity)
-                    || active.components.attachments.iter().any(|a| a.target_entity == entity) {
-                    let epoch = state.animation_epochs.entry(id).or_default();
-                    *epoch = epoch.wrapping_add(1);
-                }
+    pub(crate) fn reset_deformable_animation(&mut self, entity:u64) {
+        let Some(state) = self.deformable_play.as_ref() else { return; };
+        // A teleport of any parent also moves its attachments. Traverse the
+        // actual scene hierarchy with cycle protection rather than index IDs.
+        let affected = |mut id:u64| {
+            let mut visited = std::collections::BTreeSet::new();
+            while visited.insert(id) {
+                if id == entity { return true; }
+                let Some(parent) = self.parent_of_id(id) else { break; };
+                id = parent;
             }
+            false
+        };
+        let ids:Vec<u64> = state.entities.iter().filter_map(|(&id,active)| {
+            (affected(id) || active.components.animation.as_ref().is_some_and(|b| affected(b.target_entity))
+                || active.components.attachments.iter().any(|a| affected(a.target_entity))).then_some(id)
+        }).collect();
+        let state = self.deformable_play.as_mut().expect("live Play state");
+        for id in ids {
+            let epoch = state.animation_epochs.entry(id).or_default();
+            *epoch = epoch.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn reset_deformable_animator(&mut self, instance:usize) {
+        if let Some(id) = self.instances.get(instance).map(|o|o.id) {
+            self.reset_deformable_animation(id);
         }
     }
 

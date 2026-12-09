@@ -35,11 +35,13 @@ epoch. Teleport invalidates the epoch; missing targets report explicit errors.
 The renderer forces full animation evaluation for referenced actors even at
 distant Animation LOD. Existing non-deformable animation sampling is unchanged.
 
-GpuSolverScheduler::animation_tick uploads interpolated pin targets and rod
-directors, returning StepOptions and CapsuleSet for the fixed tick. It does
-not read back simulation vertices. The owner must use the matching physics
-vertex mapping, call reset_animation_pose on teleport/restart, and pass the
-resulting reset flag to GPU rendering. CapsuleSet is limited to 32 entries;
+GpuSolverScheduler::advance_animated_frame samples and uploads animation inputs
+at fixed tick end times and delegates to the existing solver. An AnimationCursor
+retains the reset epoch; changed epochs require an explicit reset pose. The
+owner must use the matching physics vertex mapping and forward the reset flag
+to GPU rendering. There is no simulation vertex readback. Parent teleports,
+explicit animation seeks, montage jumps and skeleton reassignment invalidate
+the deformation epoch. CapsuleSet is limited to 32 entries;
 larger rigs require integration with dynamic scene collider storage.
 
 ## Not yet integrated / acceptance
