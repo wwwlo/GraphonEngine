@@ -1,5 +1,6 @@
 //! Deformable simulation foundation with an explicit graphon_physics collision bridge.
 pub mod asset;
+pub mod asset_formats;
 pub mod cloth;
 pub mod collision;
 pub mod config;
