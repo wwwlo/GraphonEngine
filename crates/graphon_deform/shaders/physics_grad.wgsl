@@ -589,7 +589,7 @@ fn vertex_grad_sdf(@builtin(global_invocation_id) gid: vec3<u32>) {
         );
     }
 
-    // Dynamic Capsule Set (skinned character limbs/torso, up to 32 capsules)
+    // Legacy CapsuleSet compatibility ABI (32 entries; scene colliders use the dynamic stream)
     let ncap = min(sim.ee_params.z, 32u);
     for (var ci: u32 = 0u; ci < ncap; ci++) {
         let cap = cap_set.caps[ci];
