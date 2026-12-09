@@ -1,6 +1,7 @@
 //! Stage 21: scene authoring, shared asset resolution, and Play lifecycle.
 //! Data and runtime are separate: only SceneDeformableComponents is serialized.
 use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::Arc};
+use glam::Mat4;
 use serde::{Deserialize, Serialize};
 use graphon_deform::{
     asset::DeformableAsset,
@@ -165,6 +166,16 @@ impl DeformablePlayState {
         authored: &BTreeMap<u64, SceneDeformableComponents>,
         registry: &AssetRegistry,
     ) -> Result<Self, String> {
+        Self::instantiate_with_transforms(authored, registry, &BTreeMap::new())
+    }
+
+    /// The authoring mesh is local-space; runtime vertex positions must be
+    /// initialized in the corresponding scene node's world-space transform.
+    pub fn instantiate_with_transforms(
+        authored: &BTreeMap<u64, SceneDeformableComponents>,
+        registry: &AssetRegistry,
+        transforms: &BTreeMap<u64, Mat4>,
+    ) -> Result<Self, String> {
         let mut runtime = Self::default();
         for (&entity, components) in authored {
             components.validate().map_err(|e| format!("entity {entity}: {e}"))?;
@@ -221,7 +232,9 @@ impl DeformablePlayState {
                 sdf_colliders.push(Arc::clone(runtime.sdf_cache.get(&rel).unwrap()));
             }
             if let Some(asset) = asset.as_ref() {
-                let handle = runtime.instances.spawn(Arc::clone(asset)).map_err(str::to_string)?;
+                let transform = transforms.get(&entity).copied().unwrap_or(Mat4::IDENTITY);
+                let handle = runtime.instances.spawn_transformed(Arc::clone(asset), transform)
+                    .map_err(str::to_string)?;
                 runtime.handles.insert(entity, handle);
             }
             runtime.entities.insert(entity, ActiveDeformable {
