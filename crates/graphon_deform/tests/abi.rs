@@ -80,6 +80,14 @@ fn offsets() {
     assert_eq!(offset_of!(RibbonParams, cam_pos_width), 16);
     assert_eq!(size_of::<RibbonParams>(), 32);
     assert_eq!(align_of::<RibbonParams>(), 16);
+    assert_eq!(offset_of!(TearParams, num_faces), 0);
+    assert_eq!(offset_of!(TearParams, mode), 12);
+    assert_eq!(offset_of!(TearParams, enable_tear), 16);
+    assert_eq!(offset_of!(TearParams, yield_thresh), 32);
+    assert_eq!(offset_of!(TearParams, weakening_start), 48);
+    assert_eq!(offset_of!(TearParams, dt), 60);
+    assert_eq!(size_of::<TearParams>(), 64);
+    assert_eq!(align_of::<TearParams>(), 16);
     assert_eq!(offset_of!(NedoUniforms, num_verts), 0);
     assert_eq!(offset_of!(NedoUniforms, num_reduce_parts), 4);
     assert_eq!(offset_of!(NedoUniforms, num_clusters), 8);
@@ -178,6 +186,7 @@ fn wgsl_struct_layouts() {
             Some("CapsuleSet") => 1552,
             Some("NedoUniforms" | "TetParams" | "SuperParams" | "IndParams") => 16,
             Some("RodParams" | "RibbonParams") => 32,
+            Some("TearParams") => 64,
             _ => continue,
         };
         let naga::TypeInner::Struct { span, .. } = &ty.inner else {
@@ -224,7 +233,7 @@ fn capsule_and_binding_contract() {
     assert_eq!(CapsuleSet::from_capsules(&capsules).count, 32);
     assert_eq!(CapsuleSet::from_capsules(&[]), CapsuleSet::default());
     assert_eq!(NedoUniforms::new(65, 3).num_reduce_parts, 2);
-    assert_eq!(Stage::ALL.len(), 37);
+    assert_eq!(Stage::ALL.len(), 40);
     for stage in Stage::ALL {
         let groups = stage_groups(*stage, false);
         for group in groups {
