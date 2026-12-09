@@ -226,6 +226,30 @@ fn crack_tip_is_retained_until_a_second_edge_opens_the_vertex_fan() {
     assert!(rebuilt.edge_data.iter().all(|edge| edge[0] > 0.0));
 }
 
+
+#[test]
+fn overflowed_event_batch_does_not_mutate_cpu_topology() {
+    let mesh = fan_mesh();
+    let component = TearingComponent::default();
+    let prepared = component.prepare(&mesh).unwrap();
+    let mut runtime = snapshot(&mesh, prepared.edge_data.clone());
+    runtime.positions[0][0] += 10.0;
+
+    let mut topology = DynamicClothTopology::new(mesh.clone(), component).unwrap();
+    let before = topology.mesh().positions.clone();
+    let result = topology.apply_readback(&DamageReadback {
+        events: DamageEventBatch {
+            events: vec![edge_event(0, 2)],
+            overflowed: true,
+            reported_count: component.event_capacity + 1,
+            ..Default::default()
+        },
+        runtime,
+    });
+    assert!(result.is_err());
+    assert_eq!(topology.mesh().positions, before);
+}
+
 #[test]
 fn invalid_tearing_parameters_are_rejected() {
     assert!(TearingComponent {
