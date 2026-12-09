@@ -168,6 +168,9 @@ impl InterObjectGpuContacts {
             let hash_size = face_count.checked_mul(2)
                 .and_then(u32::checked_next_power_of_two)
                 .ok_or("inter-object triangle hash capacity overflow")?;
+            if hash_size.div_ceil(64) > groups_limit {
+                return Err("inter-object triangle hash dispatch exceeds GPU limit".into());
+            }
             if face_count > self.face_capacity || hash_size > self.hash_capacity {
                 let capacity = face_count.checked_next_power_of_two().unwrap_or(face_count);
                 self.scene_faces = Some(new_storage(
@@ -226,6 +229,9 @@ impl InterObjectGpuContacts {
             let hash_size = edge_count.checked_mul(2)
                 .and_then(u32::checked_next_power_of_two)
                 .ok_or("inter-object edge hash capacity overflow")?;
+            if hash_size.div_ceil(64) > groups_limit {
+                return Err("inter-object edge hash dispatch exceeds GPU limit".into());
+            }
             if edge_count > self.edge_capacity || hash_size > self.edge_hash_capacity {
                 let capacity = edge_count.checked_next_power_of_two().unwrap_or(edge_count);
                 self.scene_edges = Some(new_storage(
