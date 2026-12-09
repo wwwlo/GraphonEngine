@@ -109,7 +109,35 @@ impl BakedSdfFile {
     }
     pub fn load(path: &Path) -> Result<Self, String> {
         check_ext(path, "gsdf")?;
-        let mut file: Self = read(path)?;
+        let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        // Legacy JSON .gsdf is supported for migration. New files are compact
+        // little-endian binary: GSDF, version, N, signed_u32, min/max, RGBA16F.
+        let mut file = if bytes.starts_with(b"{") {
+            serde_json::from_slice::<Self>(&bytes).map_err(|e| e.to_string())?
+        } else {
+            if bytes.len() < 40 || &bytes[..4] != b"GSDF" {
+                return Err("invalid GSDF file header".into());
+            }
+            let word = |offset: usize| {
+                u32::from_le_bytes(bytes[offset..offset+4].try_into().unwrap())
+            };
+            let version = word(4);
+            check_version(version)?;
+            let resolution = word(8);
+            let signed = match word(12) {
+                0 => false, 1 => true, _ => return Err("invalid SDF sign flag".into()),
+            };
+            let min = [f32::from_bits(word(16)), f32::from_bits(word(20)), f32::from_bits(word(24))];
+            let max = [f32::from_bits(word(28)), f32::from_bits(word(32)), f32::from_bits(word(36))];
+            if ![32, 64, 128, 256].contains(&resolution) {
+                return Err("unsupported SDF resolution".into());
+            }
+            let expected = 40usize + resolution as usize * resolution as usize * resolution as usize * 8;
+            if bytes.len() != expected { return Err("truncated or oversized SDF payload".into()); }
+            let texels = bytes[40..].chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+            Self { version, resolution, min, max, signed, texels }
+        };
         file.validate()?;
         file.version = ASSET_VERSION;
         Ok(file)
@@ -117,7 +145,19 @@ impl BakedSdfFile {
     pub fn save(&self, path: &Path) -> Result<(), String> {
         check_ext(path, "gsdf")?;
         self.validate()?;
-        write(path, &Self { version: ASSET_VERSION, ..self.clone() })
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut bytes = Vec::with_capacity(40 + self.texels.len() * 2);
+        bytes.extend_from_slice(b"GSDF");
+        bytes.extend_from_slice(&ASSET_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&self.resolution.to_le_bytes());
+        bytes.extend_from_slice(&(self.signed as u32).to_le_bytes());
+        for v in self.min.into_iter().chain(self.max) {
+            bytes.extend_from_slice(&v.to_bits().to_le_bytes());
+        }
+        for word in &self.texels { bytes.extend_from_slice(&word.to_le_bytes()); }
+        fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
     }
 }
 fn check_version(version: u32) -> Result<(), String> {
