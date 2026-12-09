@@ -12,10 +12,11 @@
 const FORCE_SCALE: f32 = 1024.0;
 struct RigidBody {
     pos_invm: vec4<f32>,    // xyz = center, w = inv_mass (0 = kinematic)
-    vel_rad: vec4<f32>,     // xyz = linear vel, w = sphere radius (if kind == 0)
+    vel_rad: vec4<f32>,     // xyz = linear velocity; w = radius of sphere/capsule/cylinder/cone
     quat: vec4<f32>,        // xyzw = unit orientation quaternion
     omega_invi: vec4<f32>,  // xyz = angular vel, w = inv_inertia
-    half_kind: vec4<f32>,   // xyz = box half extents, w = kind (0=off, 1=sphere, 2=box)
+    half_kind: vec4<f32>,   // xyz = OBB half extents, y = axial half-height for rounded shapes
+                            // w = kind (0=off, 1=sphere, 2=box, 3=capsule, 4=cylinder, 5=cone)
 };
 
 struct RigidParams {
@@ -74,15 +75,68 @@ fn quat_inv_rot(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     return quat_rot(qc, v);
 }
 
+// Exact capped-cone SDF in radial/axial space: base at -h, tip at +h.
+fn rigid_cone_sdf(p: vec3<f32>, h: f32, radius: f32) -> f32 {
+    let q = vec2<f32>(length(p.xz), p.y);
+    let tip = vec2<f32>(0.0, h);
+    let side = vec2<f32>(-radius, 2.0 * h);
+    let cap = vec2<f32>(q.x - min(q.x, select(radius, 0.0, q.y > 0.0)), abs(q.y) - h);
+    let wall = q - tip + side * clamp(dot(tip - q, side) / dot(side, side), 0.0, 1.0);
+    let sign = select(1.0, -1.0, wall.x < 0.0 && cap.y < 0.0);
+    return sign * sqrt(min(dot(cap, cap), dot(wall, wall)));
+}
+
 fn eval_rigid_sdf(b: RigidBody, p: vec3<f32>) -> vec4<f32> {
     let rel = p - b.pos_invm.xyz;
-    if (b.half_kind.w < 1.5) {
+    let kind = b.half_kind.w;
+    if (kind < 1.5) {
         // Sphere
         let d = length(rel);
         return vec4<f32>(select(vec3<f32>(0.0, 1.0, 0.0), rel / max(d, 1.0e-6), d > 1.0e-6), d - b.vel_rad.w);
     }
-    // Oriented box from unit quaternion
     let lp = quat_inv_rot(b.quat, rel);
+    if (kind >= 2.5 && kind < 3.5) {
+        // Axis-aligned capsule in local space, rotated by the rigid quaternion.
+        let axis_point = vec3<f32>(0.0, clamp(lp.y, -b.half_kind.y, b.half_kind.y), 0.0);
+        let sep = lp - axis_point;
+        let dist = length(sep);
+        let normal = select(vec3<f32>(0.0, 1.0, 0.0), sep / max(dist, 1.0e-6), dist > 1.0e-6);
+        return vec4<f32>(normalize(quat_rot(b.quat, normal)), dist - b.vel_rad.w);
+    }
+    if (kind >= 3.5 && kind < 4.5) {
+        // Exact SDF for an oriented finite cylinder.
+        let radial = length(lp.xz);
+        let q = vec2<f32>(radial - b.vel_rad.w, abs(lp.y) - b.half_kind.y);
+        let outside = max(q, vec2<f32>(0.0));
+        let dist = length(outside) + min(max(q.x, q.y), 0.0);
+        let side_normal = vec3<f32>(lp.x / max(radial, 1.0e-6), 0.0, lp.z / max(radial, 1.0e-6));
+        let cap_normal = vec3<f32>(0.0, select(-1.0, 1.0, lp.y >= 0.0), 0.0);
+        var normal = select(cap_normal, side_normal, q.x > q.y);
+        if (q.x > 0.0 && q.y > 0.0) {
+            normal = (q.x * side_normal + q.y * cap_normal) / max(length(outside), 1.0e-6);
+        }
+        if (dot(normal, normal) < 1.0e-10) { normal = cap_normal; }
+        return vec4<f32>(normalize(quat_rot(b.quat, normal)), dist);
+    }
+    if (kind >= 4.5) {
+        // Cone's signed-distance derivative is sampled locally; no mesh proxy
+        // or GPU-to-CPU geometry transfer is required.
+        let h = b.half_kind.y;
+        let r = b.vel_rad.w;
+        let dist = rigid_cone_sdf(lp, h, r);
+        let e = 1.0e-4 * max(1.0, max(h, r));
+        let dx = vec3<f32>(e, 0.0, 0.0);
+        let dy = vec3<f32>(0.0, e, 0.0);
+        let dz = vec3<f32>(0.0, 0.0, e);
+        var normal = vec3<f32>(
+            rigid_cone_sdf(lp + dx, h, r) - rigid_cone_sdf(lp - dx, h, r),
+            rigid_cone_sdf(lp + dy, h, r) - rigid_cone_sdf(lp - dy, h, r),
+            rigid_cone_sdf(lp + dz, h, r) - rigid_cone_sdf(lp - dz, h, r)
+        );
+        if (dot(normal, normal) < 1.0e-10) { normal = vec3<f32>(0.0, 1.0, 0.0); }
+        return vec4<f32>(normalize(quat_rot(b.quat, normalize(normal))), dist);
+    }
+    // Oriented box from unit quaternion
     let q = abs(lp) - b.half_kind.xyz;
     let sgn = vec3<f32>(
         select(-1.0, 1.0, lp.x >= 0.0),
@@ -212,7 +266,13 @@ fn rigid_integrate(@builtin(global_invocation_id) gid: vec3<u32>) {
     var pos = b.pos_invm.xyz + rp.dt * v;
 
     // Floor contact for rigid body
-    let min_y = select(b.vel_rad.w, length(b.half_kind.xyz) * 0.65, b.half_kind.w >= 1.5);
+    var min_y = b.vel_rad.w;
+    if (b.half_kind.w >= 1.5 && b.half_kind.w < 2.5) {
+        min_y = length(b.half_kind.xyz) * 0.65;
+    } else if (b.half_kind.w >= 2.5) {
+        // Conservative floor support for rotated axial primitives.
+        min_y = b.half_kind.y + b.vel_rad.w;
+    }
     if (pos.y < rp.floor_y + min_y) {
         pos.y = rp.floor_y + min_y;
         if (v.y < 0.0) { v.y = -v.y * rp.restitution; }
