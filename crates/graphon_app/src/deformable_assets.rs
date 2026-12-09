@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::Arc};
 use serde::{Deserialize, Serialize};
 use graphon_deform::{
     asset::DeformableAsset,
+    world::{DeformableHandle, DeformableWorld},
     asset_formats::{AssetLink, BakedSdfFile, DeformableAssetFile, DeformableMaterialFile},
     cloth::ClothComponent,
     material::DeformableMaterial,
@@ -151,6 +152,8 @@ pub struct ActiveDeformable {
 #[derive(Default)]
 pub struct DeformablePlayState {
     pub entities: BTreeMap<u64, ActiveDeformable>,
+    pub handles: BTreeMap<u64, DeformableHandle>,
+    pub instances: DeformableWorld,
     pub assets: BTreeMap<String, Arc<DeformableAsset>>,
     pub source_files: BTreeMap<String, Arc<DeformableAssetFile>>,
     pub sdf_cache: BTreeMap<String, Arc<BakedSdfFile>>,
@@ -216,6 +219,10 @@ impl DeformablePlayState {
                     runtime.sdf_cache.insert(rel.clone(), Arc::new(BakedSdfFile::load(&disk)?));
                 }
                 sdf_colliders.push(Arc::clone(runtime.sdf_cache.get(&rel).unwrap()));
+            }
+            if let Some(asset) = asset.as_ref() {
+                let handle = runtime.instances.spawn(Arc::clone(asset)).map_err(str::to_string)?;
+                runtime.handles.insert(entity, handle);
             }
             runtime.entities.insert(entity, ActiveDeformable {
                 components: components.clone(), asset, sdf_colliders,
