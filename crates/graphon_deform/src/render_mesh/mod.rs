@@ -334,6 +334,17 @@ impl PreparedRenderMesh {
         if bindings.len() != asset.positions.len() {
             return Err("cage binding count mismatch".into());
         }
+        let index_count = asset
+            .triangles
+            .len()
+            .checked_mul(3)
+            .ok_or("render mesh index count overflow")?;
+        if asset.positions.len() > u32::MAX as usize
+            || asset.triangles.len() > u32::MAX as usize
+            || index_count > u32::MAX as usize
+        {
+            return Err("render mesh exceeds u32 GPU index space".into());
+        }
         if simulation_vertices == 0 || simulation_vertices > u32::MAX as usize {
             return Err("invalid simulation cage vertex count".into());
         }
