@@ -139,10 +139,38 @@ pub struct SimulationBuffers {
     rod_counts:(u32,u32),
     rod_ribbon_nodes:u32,
     rod_angular_damping:f32,
+    damage_component:Option<TearingComponent>,
+    damage_event_words:u32,
     fp16:bool,
 }
 impl SimulationBuffers {
     pub fn create(pool:&mut BufferPool<'_>,mesh:&PreparedMesh,cfg:BufferConfig,fp16:bool)->Result<Self,&'static str>{
+        Self::create_internal(pool,mesh,cfg,fp16,None,None,None)
+    }
+
+    pub fn create_with_damage(
+        pool:&mut BufferPool<'_>,
+        mesh:&PreparedMesh,
+        cfg:BufferConfig,
+        fp16:bool,
+        damage:&PreparedDamage,
+        capacity:DynamicTopologyCapacity,
+        initial_velocities:Option<&[[f32;4]]>,
+    )->Result<Self,&'static str>{
+        Self::create_internal(
+            pool,mesh,cfg,fp16,Some(damage),Some(capacity),initial_velocities
+        )
+    }
+
+    fn create_internal(
+        pool:&mut BufferPool<'_>,
+        mesh:&PreparedMesh,
+        cfg:BufferConfig,
+        fp16:bool,
+        damage:Option<&PreparedDamage>,
+        capacity:Option<DynamicTopologyCapacity>,
+        initial_velocities:Option<&[[f32;4]]>,
+    )->Result<Self,&'static str>{
         let limits=pool.limits();
         let max_dispatch=u64::from(limits.max_compute_workgroups_per_dimension);
         if [mesh.positions.len() as u64,mesh.faces.len() as u64,mesh.edges.len() as u64,mesh.hinges.len() as u64,mesh.tets.len() as u64,mesh.rod_segs.len() as u64,mesh.rod_bends.len() as u64,mesh.rod_ribbon_nodes.len() as u64,u64::from(cfg.max_vt_pairs),u64::from(cfg.max_ee_pairs),u64::from(cfg.hash_size)].iter().any(|n|n.div_ceil(64)>max_dispatch)
@@ -165,7 +193,16 @@ impl SimulationBuffers {
                 || node[3] as usize>=mesh.rod_segs.len()
             {return Err("invalid rod ribbon topology");}
         }
-        let specs=plan(mesh,cfg)?;
+        if damage.is_some()!=capacity.is_some(){return Err("damage capacity mismatch");}
+        if let Some(velocities)=initial_velocities {
+            if velocities.len()!=mesh.positions.len(){return Err("initial velocity count mismatch");}
+            if velocities.iter().flatten().any(|v|!v.is_finite()){return Err("non-finite initial velocities");}
+        }
+        let specs=match (damage,capacity) {
+            (Some(damage),Some(capacity))=>plan_dynamic(mesh,cfg,capacity,damage)?,
+            (None,None)=>plan(mesh,cfg)?,
+            _=>return Err("damage capacity mismatch"),
+        };
         let mut buffers=BTreeMap::new();
         for spec in specs {
             match pool.acquire(spec.name,spec.bytes,spec.usage){
@@ -181,13 +218,19 @@ impl SimulationBuffers {
             tets: mesh.tets.len() as u32,
             rod_segments: mesh.rod_segs.len() as u32,
             rod_bends: mesh.rod_bends.len() as u32,
+            damage_faces: if damage.is_some(){mesh.faces.len() as u32}else{0},
+            damage_edges: if damage.is_some(){mesh.edges.len() as u32}else{0},
+            damage_hinges: if damage.is_some(){mesh.hinges.len() as u32}else{0},
         };
         let rod_counts=(mesh.rod_segs.len() as u32,mesh.rod_bends.len() as u32);
         let rod_ribbon_nodes=mesh.rod_ribbon_nodes.len() as u32;
         let result=Self{
             buffers,config:cfg,topology,
             counts:(mesh.positions.len() as u32,mesh.coarse.inv_size.len() as u32,mesh.super_graph.inv_size.len() as u32),
-            rod_counts,rod_ribbon_nodes,rod_angular_damping:mesh.rod_angular_damping,fp16
+            rod_counts,rod_ribbon_nodes,rod_angular_damping:mesh.rod_angular_damping,
+            damage_component:damage.map(|prepared|prepared.component),
+            damage_event_words:damage.map(|prepared|prepared.event_words() as u32).unwrap_or(0),
+            fp16
         };
         // Reset reused storage before any dispatch, without a new GPU buffer.
         // Chunked queue writes keep temporary host memory bounded.
@@ -202,7 +245,11 @@ impl SimulationBuffers {
         let q=pool.queue();
         let write=|name,bytes:&[u8]|{if !bytes.is_empty(){q.write_buffer(result.get(name),0,bytes);}};
         for name in ["pos_curr","pos_prev","candidate","inertial"]{write(name,bytemuck::cast_slice(&mesh.positions));}
-        let velocity:Vec<_>=mesh.pinned.iter().map(|&p|[0f32,0.,0.,p]).collect();
+        let velocity:Vec<[f32;4]>=if let Some(initial)=initial_velocities {
+            initial.iter().zip(&mesh.pinned).map(|(value,&p)|[value[0],value[1],value[2],p]).collect()
+        } else {
+            mesh.pinned.iter().map(|&p|[0f32,0.,0.,p]).collect()
+        };
         write("vel_curr",bytemuck::cast_slice(&velocity));
         let log=1e-4f32.ln();write("log_scale",bytemuck::cast_slice(&[log,log,log,0.,log,log,log,0.]));
         macro_rules! upload {($($name:literal => $data:expr),* $(,)?)=>{$(write($name,bytemuck::cast_slice($data));)*};}
@@ -242,6 +289,14 @@ impl SimulationBuffers {
         write("sp",bytemuck::bytes_of(&SuperParams{num_clusters:mesh.coarse.inv_size.len() as u32,num_supers:mesh.super_graph.inv_size.len() as u32,is_f16:u32::from(fp16),..Default::default()}));
         write("ip",bytemuck::bytes_of(&IndParams{max_vt:cfg.max_vt_pairs,max_ee:cfg.max_ee_pairs,..Default::default()}));
         write("indirect",bytemuck::cast_slice(&[0u32,1,1,0,0,1,1,0]));
+        if let Some(damage)=damage {
+            upload!(
+                "damage_edge_meta"=>&damage.edge_meta,
+                "damage_edge_data"=>&damage.edge_data,
+                "damage_edge_aux"=>&damage.edge_aux
+            );
+            write("tear_params",bytemuck::bytes_of(&damage.tear_params(mesh,0.0)));
+        }
         Ok(result)
     }
     pub fn counts(&self)->(u32,u32,u32){self.counts}
