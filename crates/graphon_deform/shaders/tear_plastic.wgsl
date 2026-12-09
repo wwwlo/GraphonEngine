@@ -187,6 +187,14 @@ fn cloth_damage_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
     data.z = effective_threshold;
     edge_data[ei] = data;
 
+    // Progressive physical weakening before fracture. data.w stores the
+    // undamaged hinge weight generated with the topology. Use min so a hinge
+    // independently failed by cloth_tear_hinges can never be resurrected.
+    if (aux.x != INVALID_INDEX && aux.x < tp.num_hinges && data.w > 0.0) {
+        let weakened_weight = data.w * max(1.0 - 0.85 * data.y, 0.0);
+        hinge_weight[aux.x] = min(hinge_weight[aux.x], weakened_weight);
+    }
+
     if (stretch <= effective_threshold && data.y < 1.0) { return; }
 
     aux.y = 1u;
