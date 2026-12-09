@@ -5,6 +5,7 @@ pub mod collision;
 pub mod config;
 pub mod coupling;
 pub mod debug;
+pub mod damage;
 pub mod gpu;
 pub mod material;
 pub mod mesh;
@@ -18,6 +19,11 @@ pub mod world;
 pub use asset::{DeformableAsset, DeformableKind};
 pub use config::{DeformableBackend, DeformableSolverConfig};
 pub use gpu::DeformableGpuState;
+pub use damage::{
+    DamageEvent, DamageEventBatch, DamageEventKind, DamageReadback, DamageRuntimeSnapshot,
+    DynamicClothTopology, DynamicTopologyCapacity, PreparedDamage, TearingComponent, TearingMode,
+    TopologyUpdate,
+};
 pub use material::{DeformableMaterial, LameCoefficients, NeoHookeanMaterial};
 pub use rods::{
     HairSimulationComponent, PreparedRod, RodChain, RodChainRange, RodComponent, RodRootPose,
