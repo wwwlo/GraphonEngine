@@ -24,13 +24,16 @@ impl CageBinding {
             return Err("cage binding index out of range");
         }
         let p = self.indices.map(|index| cage_positions[index as usize]);
-        let frame = surface_frame(p[0], p[1], p[2])?;
         let mut base = [0.0f32; 3];
         for corner in 0..4 {
             for axis in 0..3 {
                 base[axis] += self.weights[corner] * p[corner][axis];
             }
         }
+        if self.offset[..3].iter().all(|value| value.abs() <= 1.0e-12) {
+            return Ok(base);
+        }
+        let frame = surface_frame(p[0], p[1], p[2])?;
         Ok([
             base[0]
                 + self.offset[0] * frame.tangent[0]
