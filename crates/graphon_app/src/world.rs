@@ -1448,6 +1448,10 @@ pub struct World {
     /// Runtime-only, shared loaded assets; rebuilt at Play and dropped at Stop.
     pub deformable_play: Option<crate::deformable_assets::DeformablePlayState>,
     pub deformable_load_error: Option<String>,
+    /// Original meshes and IDs for isolated per-object deformation streams.
+    pub(crate) play_deformable_original_meshes: Option<Arc<MeshLibrary>>,
+    pub(crate) play_deformable_mesh_aliases:
+        std::collections::BTreeMap<u64, graphon_render::mesh::MeshId>,
     /// Путь, откуда загружена сцена (дефолт сохранения Ctrl+S); пусто,
     /// если мир собран from_scene напрямую (тесты).
     pub scene_path: String,
