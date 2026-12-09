@@ -562,6 +562,27 @@ impl DrivetrainControls {
             && config.wheels[2..].iter().any(|w| w.valid() && w.driven)
     }
 
+    pub fn diff_lock_available(config: &VehicleController) -> bool {
+        let driven = config.drivetrain.driven_mask(&config.wheels);
+        (driven[0] && driven[1]) || (driven[2] && driven[3])
+    }
+
+    pub fn parking_brake_available(config: &VehicleController) -> bool {
+        let axle = match config.brakes.handbrake_axle {
+            HandbrakeAxle::Front => &config.wheels[..2],
+            HandbrakeAxle::Rear => &config.wheels[2..],
+        };
+        config.brakes.handbrake_force.is_finite()
+            && config.brakes.handbrake_force > 0.0
+            && axle.iter().any(|wheel| wheel.valid())
+    }
+
+    pub fn gear_selector_available(config: &VehicleController) -> bool {
+        config.drivetrain.driven_mask(&config.wheels).into_iter().any(|driven| driven)
+            && config.drivetrain.peak_torque_nm > 0.0
+            && config.drivetrain.final_drive > 0.0
+    }
+
     pub fn effective(self, mut config: VehicleController) -> VehicleController {
         if Self::awd_available(&config) && self.awd_override == Some(false) {
             config.drivetrain.drive_layout = DriveLayout::Rwd;
@@ -587,17 +608,22 @@ impl DrivetrainControls {
                 self.awd_override = Some(!self.awd_override.unwrap_or(true));
             }
             DrivetrainCommand::ToggleAwd => {}
-            DrivetrainCommand::ToggleDiffLock => {
+            DrivetrainCommand::ToggleDiffLock if Self::diff_lock_available(&self.effective(*config)) => {
                 let locked =
                     self.effective(*config).drivetrain.differential == DifferentialMode::Locked;
                 self.lock_override = Some(!locked);
             }
-            DrivetrainCommand::ToggleParkingBrake => self.parking_brake = !self.parking_brake,
-            DrivetrainCommand::Automatic => dynamics.selector = GearSelector::Automatic,
-            DrivetrainCommand::SelectGear(gear) => {
+            DrivetrainCommand::ToggleParkingBrake if Self::parking_brake_available(config) => {
+                self.parking_brake = !self.parking_brake;
+            }
+            DrivetrainCommand::Automatic if Self::gear_selector_available(config) => {
+                dynamics.selector = GearSelector::Automatic;
+            }
+            DrivetrainCommand::SelectGear(gear) if Self::gear_selector_available(config) => {
                 dynamics.selector = GearSelector::Manual;
                 dynamics.requested_gear = gear;
             }
+            _ => {}
         }
     }
 }
@@ -3443,6 +3469,30 @@ mod tests {
         assert!(!result.wheels[2].load_bearing);
         assert_eq!(result.wheels[2].applied_force, Vec3::ZERO);
         assert!(result.wheels[3].tire_fx > 0.0);
+    }
+
+    #[test]
+    fn unavailable_drivetrain_commands_do_not_change_state() {
+        let mut config = VehicleController::default();
+        config.drivetrain.drive_layout = DriveLayout::Fwd;
+        config.wheels[0].driven = false;
+        config.wheels[1].driven = false;
+        config.brakes.handbrake_force = 0.0;
+        let mut controls = DrivetrainControls::default();
+        let mut dynamics = VehicleWheelDynamics::default();
+        for command in [
+            DrivetrainCommand::ToggleAwd,
+            DrivetrainCommand::ToggleDiffLock,
+            DrivetrainCommand::ToggleParkingBrake,
+            DrivetrainCommand::SelectGear(TransmissionGear::Reverse),
+        ] {
+            controls.apply(command, &config, &mut dynamics);
+        }
+        let effective = controls.effective(config);
+        assert_eq!(effective.drivetrain.drive_layout, DriveLayout::Fwd);
+        assert_eq!(effective.drivetrain.differential, DifferentialMode::Open);
+        assert!(!controls.parking_brake);
+        assert_eq!(dynamics.selector, GearSelector::Automatic);
     }
 
     #[test]

@@ -1556,6 +1556,8 @@ impl BgNodeDef for VehicleControllerStep {
             }
         }
         let use_actions = node.param_bool("input.use_actions", false);
+        let selector_input = cx.eval_in_f32(6);
+        let manual_selector_available = use_actions && selector_input > -0.5 && selector_input < 0.5;
         let mut commands = cx.host.vehicle_take_drivetrain_commands(target);
         let runtime = cx.rt.local_entry(cx.node, VehicleNodeRuntime::default);
         if runtime.controls_target != target {
@@ -1586,6 +1588,11 @@ impl BgNodeDef for VehicleControllerStep {
         }
         if controls_enabled && use_actions {
             for command in commands {
+                if matches!(command, DrivetrainCommand::Automatic | DrivetrainCommand::SelectGear(_))
+                    && !manual_selector_available
+                {
+                    continue;
+                }
                 runtime.driver_controls.apply(command, &authored_controller, &mut runtime.dynamics);
             }
         }
@@ -1664,7 +1671,6 @@ impl BgNodeDef for VehicleControllerStep {
             }
         });
         let visual_mounts = controller.wheels;
-        let selector_input = cx.eval_in_f32(6);
         let selector = if selector_input <= -0.5 {
             GearSelector::Reverse
         } else if selector_input >= 1.5 {
@@ -1757,7 +1763,10 @@ impl BgNodeDef for VehicleControllerStep {
                 filtered_input,
                 filtered_handbrake,
             );
-            report.awd_available = DrivetrainControls::awd_available(&authored_controller);
+            report.awd_available = use_actions && DrivetrainControls::awd_available(&authored_controller);
+            report.diff_lock_available &= use_actions;
+            report.parking_brake_available &= use_actions;
+            report.gear_selector_available &= manual_selector_available;
             report.parking_brake = parking_brake;
             report.automatic = selector != GearSelector::Manual;
             report.requested_gear = if report.automatic {
