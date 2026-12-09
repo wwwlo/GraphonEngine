@@ -752,6 +752,13 @@ fn run(
     let mut cloth_runtime = crate::deformable_runtime::ClothGpuRuntime::default();
     let mut soft_body_runtime = crate::deformable_runtime::SoftBodyGpuRuntime::default();
     let mut rod_runtime = crate::deformable_runtime::RodGpuRuntime::default();
+    let mut interobject = match crate::deformable_interobject::InterObjectGpuContacts::new(&gfx.device) {
+        Ok(scene) => Some(scene),
+        Err(error) => {
+            log::error!("Stage 17 GPU deformable inter-object initialization: {error}");
+            None
+        }
+    };
     // Отчёт кадра (RG-a): цикл забирает его из рендерера после render(),
     // дозаписывает кадровые тайминги (submit/present/pacing) и публикует
     // в ячейку целиком: UI не видит полупустой отчёт (гонка чтения между
@@ -973,30 +980,49 @@ fn run(
             ui_designer: ui_designer_request,
             probe_bake,
         } = frame_job;
-        if let Err(error) = cloth_runtime.update_and_publish(
+        // Unified scene-wide broadphase. GPU positions remain owned by each
+        // fixed-step instance; the hash is rebuilt at each solver substep.
+        let active_ids: std::collections::BTreeSet<u64> = cloth.iter().map(|f| f.object_id)
+            .chain(soft_body.iter().map(|f| f.object_id))
+            .chain(rods.iter().map(|f| f.object_id))
+            .collect();
+        let peer_meshes = cloth_runtime.peer_meshes().into_iter()
+            .chain(soft_body_runtime.peer_meshes())
+            .chain(rod_runtime.peer_meshes())
+            .filter(|mesh| active_ids.contains(&mesh.object_id))
+            .collect::<Vec<_>>();
+        if let Some(scene) = interobject.as_mut() {
+            if let Err(error) = scene.prepare(&gfx.device, &gfx.queue, &peer_meshes) {
+                log::error!("Stage 17 GPU deformable broadphase: {error}");
+            }
+        }
+        if let Err(error) = cloth_runtime.update_and_publish_with_peers(
             &gfx.device,
             &gfx.queue,
             &mut renderer,
             &mut snapshot,
             &cloth,
+            interobject.as_ref(),
         ) {
             log::error!("Stage 11 cloth runtime: {error}");
         }
-        if let Err(error) = soft_body_runtime.update_and_publish(
+        if let Err(error) = soft_body_runtime.update_and_publish_with_peers(
             &gfx.device,
             &gfx.queue,
             &mut renderer,
             &mut snapshot,
             &soft_body,
+            interobject.as_ref(),
         ) {
             log::error!("Stage 12 soft body runtime: {error}");
         }
-        if let Err(error) = rod_runtime.update_and_publish(
+        if let Err(error) = rod_runtime.update_and_publish_with_peers(
             &gfx.device,
             &gfx.queue,
             &mut renderer,
             &mut snapshot,
             &rods,
+            interobject.as_ref(),
         ) {
             log::error!("Stage 13 rod/hair runtime: {error}");
         }
