@@ -13,7 +13,11 @@ Volume creates a group with a nonzero wind vector and 2 m half extents.
 The Inspector supports entity and bone pickers, weighted bone pins, capsule
 parameters, rod/hair root bindings and individual SDF removal. It validates
 source indices on edits, not on every UI frame. Creation and attachment
-assignment are one undo/redo batch; Inspector edits are undoable.
+assignment are one undo/redo batch; Inspector edits are undoable. The viewport
+shows attachment targets, wind bounds and direction, and the bundled SDF sphere.
+Controls appear when selected or with the existing Colliders overlay enabled;
+custom SDF assets display a marker rather than invented bounds. Normal transform
+gizmos manipulate the group nodes.
 
 Behavior Graph registers Has Deformable Runtime, Deformable Vertex Count,
 Set Wind Volume Input, Set Deformable Attachment Target and Reset Deformable
@@ -22,6 +26,6 @@ failures through an error exec output. They mutate Play state only; wind input
 and resets are not automatically consumed by a running GPU solver yet.
 
 Remaining: automatic persistent GPU solver ownership and publishing from Play
-(Stage 22 dependency), GPU consumption of Behavior Graph inputs, physical gizmos,
+(Stage 22 dependency), GPU consumption of Behavior Graph inputs, interactive size/vertex gizmos,
 pin painting, per-instance authoring of cage mapping and topology. Preview
 assets are not proof that deformation runs in Play. No GPU validation claimed.
