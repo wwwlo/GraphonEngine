@@ -2083,8 +2083,27 @@ impl World {
         }
         self.playing = true;
         self.deformable_load_error = None;
+        // Ignore components whose nodes were deleted in Edit and may still
+        // live in the undo history. They cannot create hidden physics bodies.
+        let live_deformable_ids: std::collections::BTreeSet<u64> = self.instances.iter()
+            .map(|v| v.id)
+            .chain(self.groups.iter().map(|v| v.id))
+            .chain(self.cameras.iter().map(|v| v.id))
+            .chain(self.lights.iter().map(|v| v.id))
+            .chain(self.decals.iter().map(|v| v.id))
+            .chain(self.emitters.iter().map(|v| v.id))
+            .chain(self.particles.iter().map(|v| v.id))
+            .chain(self.post_volumes.iter().map(|v| v.id))
+            .chain(self.fog_volume_nodes.iter().map(|v| v.id))
+            .chain(self.reflection_probe_nodes.iter().map(|v| v.id))
+            .collect();
+        let authored_deformables: std::collections::BTreeMap<_, _> =
+            self.deformable_scene.iter()
+                .filter(|(id, _)| live_deformable_ids.contains(id))
+                .map(|(&id, components)| (id, components.clone()))
+                .collect();
         self.deformable_play = match crate::deformable_assets::DeformablePlayState::instantiate(
-            &self.deformable_scene, &self.assets,
+            &authored_deformables, &self.assets,
         ) {
             Ok(state) => Some(state),
             Err(error) => {
