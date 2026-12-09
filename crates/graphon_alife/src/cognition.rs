@@ -100,6 +100,12 @@ impl CognitionRuntime {
         self.wake(agent,now);
         Ok(())
     }
+    pub fn set_threat(&mut self,agent:AgentId,threat:f32,now:SimulationTick){
+        if threat.is_finite() && (0.0..=1.0).contains(&threat) {
+            let context=self.contexts.entry(agent).or_default();
+            if context.threat!=threat {context.threat=threat;self.wake(agent,now);}
+        }
+    }
     pub fn request_goal(&mut self,agent:AgentId,goal:AssetUid,now:SimulationTick) {
         self.requested.insert(agent,goal); self.wake(agent,now);
     }

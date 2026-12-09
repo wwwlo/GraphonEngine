@@ -408,6 +408,44 @@ impl AgentRegistry {
     }
 
     pub fn set_inventory(&mut self,id:AgentId,revision:u64,inventory:Vec<InventoryItem>)->Result<(),RegistryError>{self.update(id,revision,|r|{r.inventory=inventory;Ok(())})}
+
+    /// Two-inventory atomic commit. Internal indices are changed only after
+    /// both revision and ownership preconditions pass. Minted split-stack
+    /// instance IDs must be absent from every registered inventory and loot.
+    pub fn replace_two_inventories(&mut self, a:AgentId, a_revision:u64,
+        a_inventory:Vec<InventoryItem>, b:AgentId, b_revision:u64,
+        b_inventory:Vec<InventoryItem>)->Result<(),RegistryError>{
+        if a==b{return Err(RegistryError::InvalidReference)}
+        self.require_revision(a,a_revision)?;
+        self.require_revision(b,b_revision)?;
+        let old_a=self.get(a).cloned().ok_or(RegistryError::MissingAgent)?;
+        let old_b=self.get(b).cloned().ok_or(RegistryError::MissingAgent)?;
+        let mut next_a=old_a.clone();
+        let mut next_b=old_b.clone();
+        next_a.inventory=a_inventory;next_b.inventory=b_inventory;
+        next_a.revision=old_a.revision.checked_add(1).ok_or(RegistryError::Exhausted)?;
+        next_b.revision=old_b.revision.checked_add(1).ok_or(RegistryError::Exhausted)?;
+        Self::validate_record(&next_a)?;Self::validate_record(&next_b)?;
+        // Item ownership changes between the two participants are allowed;
+        // third-party and loot ownership never is.
+        let mut seen=BTreeSet::new();
+        for item in next_a.inventory.iter().chain(&next_b.inventory){
+            if !seen.insert(item.id) || self.loot_items.contains_key(&item.id)
+                || self.items.get(&item.id).is_some_and(|owner|*owner!=a&&*owner!=b){
+                return Err(RegistryError::InvalidReference)
+            }
+        }
+        let mut validation_a=next_a.clone();validation_a.inventory.clear();
+        let mut validation_b=next_b.clone();validation_b.inventory.clear();
+        self.validate_links(&validation_a)?;
+        self.validate_links(&validation_b)?;
+        self.unindex(&old_a);self.unindex(&old_b);
+        self.index(&next_a);self.index(&next_b);
+        self.agents.insert(a,next_a);self.agents.insert(b,next_b);
+        self.dirty.extend([a,b]);self.snapshot_dirty.extend([a,b]);
+        Ok(())
+    }
+
     pub fn set_intent(&mut self,id:AgentId,revision:u64,intent:Option<AgentIntent>)->Result<(),RegistryError>{self.update(id,revision,|r|{r.intent=intent;Ok(())})}
 
     pub fn validate_online_state(&self,id:AgentId,region:RegionId,position:[f32;3],state:&AgentHandoffState)->Result<(),RegistryError>{

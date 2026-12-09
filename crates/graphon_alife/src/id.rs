@@ -43,7 +43,9 @@ persistent_ids!(
     SquadId,
     FactionId,
     EventId,
+    ItemId,
     ItemInstanceId,
+    SpawnerId,
     AssetUid,
 );
 

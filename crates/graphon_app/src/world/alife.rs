@@ -635,6 +635,17 @@ impl World {
                 Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
                 Err(e)=>log::warn!("A-Life cognition {}: {e}",policy_path.display()),
             }
+            let strategy_path=path.with_file_name("alife_strategic.yaml");
+            match std::fs::read_to_string(&strategy_path){
+                Ok(content)=>match serde_yaml_ng::from_str::<StrategicDefinition>(&content){
+                    Ok(def)=>if let Err(e)=self.alife_configure_strategy(def){
+                        log::warn!("A-Life strategy: {e}");
+                    },
+                    Err(e)=>log::warn!("A-Life strategy {}: {e}",strategy_path.display()),
+                },
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                Err(e)=>log::warn!("A-Life strategy {}: {e}",strategy_path.display()),
+            }
             if let Some(s)=self.alife_session.as_mut(){s.initial=true;}
             self.alife_frame(0.0);
         }
@@ -819,6 +830,9 @@ impl World {
     }
     pub(super) fn alife_frame(&mut self,dt:f32){
         let Some(mut s)=self.alife_session.take()else{return};
+        let _=s.living.set_observers(&[ObservationVolume{
+            region:s.player_region,position:self.play_cam.pos.to_array(),radius:96.0
+        }]);
         s.poll_loads(self);
         s.auto_stream(self);
         if dt.is_finite()&&dt>=0.{
@@ -828,6 +842,16 @@ impl World {
                 let elapsed=Duration::from_nanos(nanos.floor() as u64);
                 let mut executor=crate::alife_executor::AlifeBatchExecutor::new(&self.behavior_executor,64);
                 if let Err(e)=s.living.advance(elapsed,&mut executor,|_|Action::None,&mut s.reports){log::warn!("A-Life advance: {e:?}");}
+                for delivery in s.living.strategic.drain_deliveries(){
+                    let Some(agent)=AgentId::new(delivery.listener).ok()else{continue};
+                    let Some(binding)=s.living.bridge.binding(agent)else{continue};
+                    let event=&delivery.event;
+                    <World as crate::behavior_graph::BgHost>::post_event(self,crate::behavior_graph::BgEvent::new(
+                        "alife-world-event",0,binding.root,
+                        [("kind",crate::behavior_graph::BgValue::Str(format!("{:?}",event.kind.class()))),
+                         ("id",crate::behavior_graph::BgValue::Str(event.id.get().to_string())),
+                         ("key",crate::behavior_graph::BgValue::Str(event.key.to_string()))]));
+                }
                 for event in s.living.cognition.behavior.drain_events() {
                     let (name,agent,action,token)=match event{
                         BehaviorEvent::Requested(t)=>("alife-action-request",t.token.agent,t.action.get().to_string(),t.token.generation.to_string()),
@@ -976,6 +1000,50 @@ impl World {
         s.living.cognition.seed(s.living.runtime().registry(),tick);
         Ok(())
     }
+
+    /// Programmatic authoring API, also used by alife_strategic.yaml at Play start.
+    pub fn alife_configure_strategy(&mut self,def:StrategicDefinition)->Result<(),String>{
+        let s=self.alife_session.as_mut().ok_or("no A-Life session")?;
+        s.living.configure_strategy(def).map_err(|e|format!("{e:?}"))
+    }
+    pub fn alife_squad_order(&mut self,id:SquadId,order:SquadOrder)->Result<(),String>{
+        let s=self.alife_session.as_mut().ok_or("no A-Life session")?;
+        s.living.issue_squad_order(id,order).map_err(|e|format!("{e:?}"))
+    }
+    pub fn alife_trade(&mut self,terms:TradeTerms)->Result<TradeReceipt,String>{
+        let s=self.alife_session.as_mut().ok_or("no A-Life session")?;
+        s.living.exchange(terms).map_err(|e|format!("{e:?}"))
+    }
+    pub fn alife_wallet(&self,id:AgentId)->Option<u64>{
+        self.alife_session.as_ref().map(|s|s.living.strategic.trade.balance(id))
+    }
+    pub fn alife_market_price(&self,region:RegionId,asset:AssetUid)->Option<u64>{
+        self.alife_session.as_ref()?.living.strategic.economy.price(region,asset)
+    }
+    pub fn alife_faction_relation(&self,a:FactionId,b:FactionId)->Option<Diplomacy>{
+        let s=self.alife_session.as_ref()?;
+        s.living.strategic.factions.policy(a)?;
+        s.living.strategic.factions.policy(b)?;
+        Some(s.living.strategic.factions.diplomacy(a,b))
+    }
+    pub fn alife_adjust_faction_relation(&mut self,a:FactionId,b:FactionId,delta:i32)->Result<i32,String>{
+        let s=self.alife_session.as_mut().ok_or("no A-Life session")?;
+        let next=s.living.strategic.factions.adjust_standing(a,b,delta).map_err(|e|format!("{e:?}"))?;
+        let tick=s.living.runtime().clock().tick();
+        let affected:Vec<_>=s.living.runtime().registry().records()
+            .filter(|r|r.faction==Some(a)||r.faction==Some(b)).map(|r|r.id).collect();
+        for agent in affected {s.living.cognition.wake(agent,tick);}
+        Ok(next)
+    }
+    pub fn alife_schedule_world_event(&mut self,event:WorldEvent)->Result<(),String>{
+        let s=self.alife_session.as_mut().ok_or("no A-Life session")?;
+        if event.scheduled<s.living.runtime().clock().tick(){return Err("event scheduled in the past".into())}
+        s.living.strategic.events.publish(event).map_err(|e|format!("{e:?}"))
+    }
+    pub fn alife_strategic_snapshot(&self)->Option<StrategicCheckpoint>{
+        self.alife_session.as_ref().map(|s|s.living.strategic.checkpoint())
+    }
+
     pub fn alife_get_need(&self,entity:u64,need:NeedKind)->Option<f32>{
         let s=self.alife_session.as_ref()?;
         s.living.cognition.needs.urgency(s.living.bridge.agent_for(entity)?,need)
