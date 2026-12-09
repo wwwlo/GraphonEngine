@@ -48,6 +48,10 @@ fn validate_body(body: &RigidBody) -> bool {
     match kind {
         1.0 => body.vel_rad[3] > 0.0,
         2.0 => body.half_kind[..3].iter().all(|&x| x > 0.0),
+        // Axial primitives use vel_rad.w = radius and half_kind.y = half-height.
+        3.0..=5.0 => body.vel_rad[3] > 0.0 && body.half_kind[1] > 0.0
+            && body.half_kind[0] == 0.0 && body.half_kind[2] == 0.0
+            && kind.fract() == 0.0,
         _ => false,
     }
 }
