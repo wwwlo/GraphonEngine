@@ -3,7 +3,7 @@
 Дата: 2026-12-09.
 Аудированная ревизия: [42c9194911338b42137a339a1b4c338e1edbeaa7](https://github.com/wwwlo/GraphonEngine/tree/42c9194911338b42137a339a1b4c338e1edbeaa7).
 Основной план: [ALIFE_IMPLEMENTATION_PLAN.md](ALIFE_IMPLEMENTATION_PLAN.md).
-Статус: статический аудит и проектные контракты готовы; измеряемый CPU/RAM baseline заблокирован (Windows-устройство offline, Rust toolchain в доступном контейнере отсутствует). Это не реализация runtime и не подтверждение производительности.
+Статус: этап 1 закрыт. Статический аудит, проектные контракты и измеряемый CPU/RAM/tick baseline готовы. Результаты: [ALIFE_BASELINE.md](ALIFE_BASELINE.md). Это не реализация runtime и не подтверждение производительности будущей A-Life.
 
 ## 1. Карта существующих контрактов
 
@@ -160,19 +160,18 @@ Clock: накопление логического времени с debt, fixed
 | Existing smoke metrics | artifacts/ai_64_agents_perf.csv: agents,budget,queue_after_16,moved_after_120,wall_ms. wall_ms включает создание World/bake/setup/120 ticks, не чистый p95 AI frame |
 | A-Life current runtime | отсутствует в Cargo workspace; 0 новых simulation jobs. Не интерпретировать как измеренный нулевой CPU/RAM overhead |
 
-### 9.2 Измерения
+### 9.2 Измерения (Windows, 2026-12-09)
 
-| Метрика | Значение |
-|---|---|
-| Эталонный CPU, RAM, OS, rustc, количество worker threads | Не получено |
-| 64-agent fixture: wall_ms, actual CPU time | Не измерено |
-| Peak working set / private bytes | Не измерено |
-| Behavior serial/parallel wall, p50/p95/p99 | Не измерено |
-| Existing AI smoke exit code, moved count, final queue | Не получено |
+Подробная конфигурация, все сырые результаты и метод: [ALIFE_BASELINE.md](ALIFE_BASELINE.md).
 
-Причина: Desktop Commander вернул единственное Windows-устройство со статусом Offline. В доступной рабочей среде нет checkout и cargo. Исторический FPS из памяти не является сопоставимым baseline. Не использовать расчётные цифры вместо измерений.
+- Ryzen 7 5800X, 8/16, RAM 63.91 GiB, Windows 10 Pro 19045, Rust 1.95.0.
+- Исходный smoke упал (65 графов вместо 64); исправлена изоляция fixture и добавлены замеры tick latency, без изменений runtime.
+- Debug test build: exit 0. Прогрев и 5 измеряемых запусков: все exit 0, 64/64 moved, очереди 0.
+- Медианы: p50/p95/p99 tick 0.200/0.216/0.232 ms; CPU time 93.75 ms; peak working set 22.87 MiB, max 23.03 MiB; sampled private memory 14.78 MiB.
+- Behavior MT enabled, 8 workers, но 0 parallel jobs в этой нагрузке. Отдельный controlled A/B на worker-eligible jobs — этап 5.
+- Не экстраполировать baseline на будущую A-Life или полный игровой кадр.
 
-### 9.3 Воспроизводимый протокол закрытия блокера
+### 9.3 Воспроизводимый протокол повторного измерения
 
 1. На доступном Windows PC использовать отдельный чистый checkout аудированной ревизии (не переключать и не очищать рабочую копию пользователя). Зафиксировать commit SHA, OS, CPU/logical cores, RAM, Rust/Cargo versions, profile Debug, worker count, nav async mode. Не обновлять зависимости.
 2. Скомпилировать только существующий профильный тест: `cargo test -p graphon_app --lib --locked --no-run --message-format=json`. Из compiler-artifact взять executable тестового target graphon_app; сохранить build log и exit code.
@@ -189,14 +188,14 @@ Clock: накопление логического времени с debt, fixed
 - Stage 11–25: exclusive claims, bounded GOAP, no duplicate damage/loot, inventory conservation, knowledge not omniscient, stable squad/agent identity.
 - Stage 26–34: protected quests, save/load all transition phases, old v1 saves, legacy scene/Behavior unchanged when disabled, Windows live smoke, performance comparisons.
 
-Существующие подходящие тесты (прочитаны, не запускались): ai_64_agents_budget_and_movement_smoke; background.rs typed_batch_reuses_buffers_and_preserves_order, typed_batch_isolates_panics_and_failed_chunks, batch_results_preserve_submission_order; nav.rs delayed_path_does_not_return_to_request_start и offmesh_jump_moves_capsule_and_survives_save; perception.rs memory_holds_target_after_los_loss; nav/asset.rs genav_round_trip; save_data.rs save_round_trip_preserves_state, future_version_rejected, apply_during_play_keeps_playing, save_preserves_behavior_runtime, save_preserves_group_vars_and_slots; asset_ids.rs ensure_uid_is_stable и merge_uids_keeps_base_uid_and_adds_mod_uid; editor/scenes.rs scene_of_entity_finds_owner.
+Существующие подходящие тесты (прочитаны; запущен только ai_64_agents_budget_and_movement_smoke): ai_64_agents_budget_and_movement_smoke; background.rs typed_batch_reuses_buffers_and_preserves_order, typed_batch_isolates_panics_and_failed_chunks, batch_results_preserve_submission_order; nav.rs delayed_path_does_not_return_to_request_start и offmesh_jump_moves_capsule_and_survives_save; perception.rs memory_holds_target_after_los_loss; nav/asset.rs genav_round_trip; save_data.rs save_round_trip_preserves_state, future_version_rejected, apply_during_play_keeps_playing, save_preserves_behavior_runtime, save_preserves_group_vars_and_slots; asset_ids.rs ensure_uid_is_stable и merge_uids_keeps_base_uid_and_adds_mod_uid; editor/scenes.rs scene_of_entity_finds_owner.
 
 ## 11. Статус этапа 1
 
 - [x] Изучены профильные исходники World/Play, BgHost/Behavior scheduling, worker pool, NavMesh, local combat/perception, multiscene, asset UID и save pipeline.
 - [x] Зафиксированы карта зависимостей, ownership, единицы, compatibility, точки интеграции и отсутствующие API.
 - [x] Определён минимальный путь расширения без изменений solver/renderer, статические baseline параметры и воспроизводимый протокол измерений.
-- [ ] Получены фактические CPU/RAM baseline и результаты профильного smoke на эталонной машине — заблокировано доступностью Windows PC.
-- [ ] Подтверждение критериев этапа 1 в полном объёме после фиксации baseline; до этого не отмечать этап полностью закрытым.
+- [x] Получены фактические CPU/RAM/tick baseline и результаты профильного smoke на эталонной машине — [ALIFE_BASELINE.md](ALIFE_BASELINE.md).
+- [x] Критерии этапа 1 выполнены: аудит, контракты, измеренный baseline и открытые API. Отдельный MT A/B — этап 5.
 
-Контракты — принятые проектные предложения для последующих этапов, а не подтверждённые реализованные интерфейсы. Численный quantum, порядок phases, ID strategy и точные hook signatures выбраны предварительно в рамках этого аудита; изменения фиксировать в документе до реализации соответствующего API. Сборка не запускалась, поскольку изменений Rust-кода нет, а необходимый профильный baseline не может быть выполнен в текущей среде.
+Контракты — принятые проектные предложения для последующих этапов, а не подтверждённые реализованные интерфейсы. Численный quantum, порядок phases, ID strategy и точные hook signatures выбраны предварительно в рамках этого аудита; изменения фиксировать в документе до реализации соответствующего API. Профильная Debug test-сборка выполнена успешно после изоляции тестовой нагрузки; все шесть исправленных прогонов прошли. Полный suite не запускался. Runtime-код не изменён.
