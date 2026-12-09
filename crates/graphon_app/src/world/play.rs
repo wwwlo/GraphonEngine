@@ -2371,6 +2371,7 @@ impl World {
             return;
         }
         self.alife_session = None;
+        self.alife_region_ui.clear();
         self.playing = false;
         // Реплей (В2-12): дамп оп-лога ввода физики сессии — отладка
         // «почему тело улетело у пользователя»: файл проигрывается

@@ -7,6 +7,10 @@ name: A-Life core
       - 'feature/alife-*'
     paths:
       - 'crates/graphon_alife/**'
+      - 'crates/graphon_render/src/mesh.rs'
+      - 'crates/graphon_render/src/textures.rs'
+      - 'crates/graphon_render/src/resources/ensure.rs'
+      - 'crates/graphon_physics/src/jolt_world.rs'
       - 'crates/graphon_app/src/project.rs'
       - 'crates/graphon_app/src/world/**'
       - 'crates/graphon_app/src/world.rs'
@@ -42,3 +46,6 @@ jobs:
 
       - name: A-Life World integration tests
         run: cargo test --locked -p graphon_app --lib world::alife::tests
+
+      - name: A-Life render asset residency tests
+        run: cargo test --locked -p graphon_render --lib alife_residency_tests
