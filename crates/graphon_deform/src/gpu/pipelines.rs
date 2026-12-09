@@ -284,8 +284,6 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
         Stage::TearEdges => vec![vec![
             spec(0, "tear_params", Uniform, 64),
             spec(1, "pos_curr", ReadOnly, 16),
-            spec(2, "faces", ReadWrite, 16),
-            spec(4, "face_area", ReadWrite, 4),
             spec(6, "hinge_weight", ReadWrite, 4),
             spec(7, "damage_edge_meta", ReadOnly, 16),
             spec(8, "damage_edge_data", ReadWrite, 16),
