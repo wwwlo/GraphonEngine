@@ -141,7 +141,7 @@ pub struct PreparedDamage {
     pub component: TearingComponent,
     /// [v0, v1, incident_face0, incident_face1]
     pub edge_meta: Vec<[u32; 4]>,
-    /// [rest_length, accumulated_damage, effective_strength, reserved]
+    /// [rest_length, accumulated_damage, effective_strength, undamaged_hinge_weight]
     pub edge_data: Vec<[f32; 4]>,
     /// [hinge_index_or_u32_max, fracture_state]
     pub edge_aux: Vec<[u32; 2]>,
