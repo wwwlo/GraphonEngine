@@ -155,7 +155,13 @@ impl HybridCoupling {
     }
 
     pub fn pending_readbacks(&self) -> usize { self.readback.pending() }
-    pub fn max_pending_readbacks(&self) -> usize { self.substeps as usize }
+    pub fn validate_timestep(&self, config: &crate::DeformableSolverConfig) -> Result<(), String> {
+        if self.substeps != config.substeps
+            || (self.gpu.substep_dt() - config.fixed_dt / config.substeps.max(1) as f32).abs() > 1e-6 {
+            return Err("Hybrid GPU/Jolt fixed timestep mismatch".into());
+        }
+        Ok(())
+    }
     pub fn invalidate(&mut self, entity: u64) { self.consumer.invalidate(entity); }
 }
 impl SolverHooks for HybridCoupling {
