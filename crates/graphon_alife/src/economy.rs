@@ -22,12 +22,28 @@ pub struct SupplyRoute {
     pub travel_ticks:u64,
     pub agent_class:u8,
 }
+/// Conversion tracks explicit input/output quantities; unlike production,
+/// recipes cannot create output without consuming their required inputs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessingRecipe {
+    pub region:RegionId,
+    pub inputs:BTreeMap<AssetUid,u64>,
+    pub outputs:BTreeMap<AssetUid,u64>,
+    pub max_batches_per_interval:u64,
+}
+impl ProcessingRecipe {
+    pub fn valid(&self)->bool {
+        self.max_batches_per_interval>0 && !self.inputs.is_empty() && !self.outputs.is_empty()
+            && self.inputs.values().chain(self.outputs.values()).all(|n|*n>0)
+            && self.inputs.keys().all(|asset|!self.outputs.contains_key(asset))
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shipment {
     pub id:u64,pub from:RegionId,pub to:RegionId,pub cargo:AssetUid,
     pub quantity:u64,pub arrival:SimulationTick,pub class:u8,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum EconomicTaskKind {Find, Purchase, Deliver, Escort}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EconomicTask {
@@ -43,12 +59,15 @@ pub struct EconomicLedger {
     pub production:BTreeMap<AssetUid,u64>,
     pub consumption:BTreeMap<AssetUid,u64>,
     pub losses:BTreeMap<AssetUid,u64>,
+    #[serde(default)] pub transformed_in:BTreeMap<AssetUid,u64>,
+    #[serde(default)] pub transformed_out:BTreeMap<AssetUid,u64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EconomyCheckpoint {
     pub interval_ticks:u64,
     pub markets:Vec<Market>,
     pub routes:Vec<SupplyRoute>,
+    #[serde(default)] pub recipes:Vec<ProcessingRecipe>,
     pub shipments:Vec<Shipment>,
     pub tasks:Vec<EconomicTask>,
     pub next_shipment:u64,
@@ -62,6 +81,7 @@ pub struct EconomySystem {
     interval_ticks:u64,
     markets:BTreeMap<RegionId,Market>,
     routes:Vec<SupplyRoute>,
+    recipes:Vec<ProcessingRecipe>,
     shipments:BTreeMap<u64,Shipment>,
     tasks:BTreeMap<(RegionId,AssetUid),EconomicTask>,
     next_shipment:u64,
@@ -94,6 +114,49 @@ impl EconomySystem {
             return Err(EconomyError::Missing)
         }
         self.routes.push(route);self.routes.sort_by_key(|r|(r.to,r.from,r.cargo));Ok(())
+    }
+    pub fn define_recipe(&mut self,recipe:ProcessingRecipe)->Result<(),EconomyError>{
+        if !recipe.valid() || self.recipes.contains(&recipe){return Err(EconomyError::Invalid)}
+        let market=self.market(recipe.region).ok_or(EconomyError::Missing)?;
+        if recipe.inputs.keys().chain(recipe.outputs.keys()).any(|i|!market.capacity.contains_key(i)){
+            return Err(EconomyError::Invalid)
+        }
+        self.recipes.push(recipe);
+        self.recipes.sort_by_key(|r|(r.region,r.inputs.keys().next().copied()));
+        Ok(())
+    }
+    fn process_recipe(&mut self,recipe:&ProcessingRecipe,periods:u64)->Result<(),EconomyError>{
+        let market=self.market(recipe.region).ok_or(EconomyError::Missing)?;
+        let mut batches=recipe.max_batches_per_interval.saturating_mul(periods);
+        for (&item,&qty) in &recipe.inputs {
+            batches=batches.min(market.stock.get(&item).copied().unwrap_or(0)/qty);
+        }
+        for (&item,&qty) in &recipe.outputs {
+            let cap=market.capacity.get(&item).copied().ok_or(EconomyError::Missing)?;
+            let stock=market.stock.get(&item).copied().unwrap_or(0);
+            batches=batches.min(cap.saturating_sub(stock)/qty);
+        }
+        if batches==0{return Ok(())}
+        let input:Vec<_>=recipe.inputs.iter().map(|(i,q)|(*i,q.saturating_mul(batches))).collect();
+        let output:Vec<_>=recipe.outputs.iter().map(|(i,q)|(*i,q.saturating_mul(batches))).collect();
+        for (item,qty) in &input {
+            let old=self.ledger.transformed_in.get(item).copied().unwrap_or(0);
+            old.checked_add(*qty).ok_or(EconomyError::Overflow)?;
+        }
+        for (item,qty) in &output {
+            let old=self.ledger.transformed_out.get(item).copied().unwrap_or(0);
+            old.checked_add(*qty).ok_or(EconomyError::Overflow)?;
+        }
+        let market=self.markets.get_mut(&recipe.region).unwrap();
+        for (item,qty) in input {
+            *market.stock.get_mut(&item).expect("preflight recipe")-=qty;
+            *self.ledger.transformed_in.entry(item).or_default()+=qty;
+        }
+        for (item,qty) in output {
+            *market.stock.entry(item).or_default()+=qty;
+            *self.ledger.transformed_out.entry(item).or_default()+=qty;
+        }
+        Ok(())
     }
     pub fn price(&self,region:RegionId,item:AssetUid)->Option<u64>{
         let market=self.market(region)?;
@@ -138,10 +201,12 @@ impl EconomySystem {
             if intervals==0{continue}
             let productions:Vec<_>=m.production.iter().map(|(i,q)|(*i,*q)).collect();
             let consumptions:Vec<_>=m.consumption.iter().map(|(i,q)|(*i,*q)).collect();
+            let recipes:Vec<_>=self.recipes.iter().filter(|r|r.region==region).cloned().collect();
             // Count explicit source/sink volume, including elapsed sparse time.
             for (item,rate) in productions {
                 self.produce(region,item,rate.saturating_mul(intervals))?;
             }
+            for recipe in &recipes {self.process_recipe(recipe,intervals)?;}
             for (item,rate) in consumptions {
                 let have=self.market(region).and_then(|m|m.stock.get(&item)).copied().unwrap_or(0);
                 self.consume(region,item,have.min(rate.saturating_mul(intervals)))?;
@@ -207,6 +272,9 @@ impl EconomySystem {
                     let kind=if inbound>0{EconomicTaskKind::Escort}
                         else if self.routes.iter().any(|r|r.to==m.region&&r.cargo==*item){
                             EconomicTaskKind::Deliver
+                        }else if self.markets.values().any(|other|other.region!=m.region
+                            && other.stock.get(item).copied().unwrap_or(0)>0){
+                            EconomicTaskKind::Purchase
                         }else{EconomicTaskKind::Find};
                     let task=EconomicTask{id,region:m.region,item:*item,missing,kind,raised:now};
                     self.tasks.insert(key,task.clone());raised.push(task);
@@ -218,7 +286,7 @@ impl EconomySystem {
     }
     pub fn checkpoint(&self)->EconomyCheckpoint {
         EconomyCheckpoint{interval_ticks:self.interval_ticks,markets:self.markets.values().cloned().collect(),
-            routes:self.routes.clone(),shipments:self.shipments.values().cloned().collect(),
+            routes:self.routes.clone(),recipes:self.recipes.clone(),shipments:self.shipments.values().cloned().collect(),
             tasks:self.tasks.values().cloned().collect(),next_shipment:self.next_shipment,
             next_task:self.next_task,ledger:self.ledger.clone()}
     }
@@ -229,6 +297,7 @@ impl EconomySystem {
             economy.define_market(market)?;
         }
         for route in saved.routes {economy.define_route(route)?;}
+        for recipe in saved.recipes {economy.define_recipe(recipe)?;}
         for shipment in saved.shipments {
             if shipment.id==0||shipment.id>=saved.next_shipment||shipment.quantity==0
                 || !economy.markets.contains_key(&shipment.from)

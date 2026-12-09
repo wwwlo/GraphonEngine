@@ -424,6 +424,12 @@ pub trait BgHost {
     fn alife_emit_event(&mut self, _entity:u64, _event:&str)->bool{false}
     fn alife_observe_entity(&mut self, _observer:u64, _target:u64, _source:&str, _confidence:f32)->bool{false}
     fn alife_share_knowledge(&mut self, _sender:u64, _recipient:u64, _target:&str, _confidence:f32)->bool{false}
+    /// Persistent squad ID, leader AgentId and order destination RegionId.
+    fn alife_squad_data(&self, _entity:u64)->(String,String,String){(String::new(),String::new(),String::new())}
+    fn alife_faction_id(&self, _entity:u64)->String{String::new()}
+    fn alife_wallet_balance(&self, _entity:u64)->String{String::new()}
+    fn alife_trade_items(&mut self, _seller:u64, _buyer:u64,
+        _item_instance:&str, _quantity:u32, _price:&str)->bool{false}
 
     // ─── Мир-операции для яровых дефов (трансформы, спавн, удаление) ──
 

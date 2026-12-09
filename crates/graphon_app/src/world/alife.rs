@@ -830,9 +830,15 @@ impl World {
     }
     pub(super) fn alife_frame(&mut self,dt:f32){
         let Some(mut s)=self.alife_session.take()else{return};
-        let _=s.living.set_observers(&[ObservationVolume{
+        let mut volumes=vec![ObservationVolume{
             region:s.player_region,position:self.play_cam.pos.to_array(),radius:96.0
-        }]);
+        }];
+        for agent in s.living.bridge.agents().take(2048) {
+            if let Some(r)=s.living.runtime().registry().get(agent){
+                volumes.push(ObservationVolume{region:r.region,position:r.position,radius:45.0});
+            }
+        }
+        let _=s.living.set_observers(&volumes);
         s.poll_loads(self);
         s.auto_stream(self);
         if dt.is_finite()&&dt>=0.{

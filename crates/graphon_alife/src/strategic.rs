@@ -12,6 +12,21 @@ pub struct FactionStanding {
 pub struct FactionAssignment {pub agent:AgentId,pub faction:FactionId}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WalletDefinition {pub agent:AgentId,pub currency:u64,pub capacity_weight:Option<u64>}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShelterRule {
+    pub region:RegionId,
+    pub terrain:TerrainId,
+    pub job:TaskId,
+    pub minimum_threat:f32,
+    pub ttl_ticks:u64,
+    pub goal:Option<AssetUid>,
+}
+impl ShelterRule {
+    pub fn valid(&self)->bool {
+        self.minimum_threat.is_finite() && (0.0..=1.0).contains(&self.minimum_threat)
+            && self.ttl_ticks>0
+    }
+}
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default,deny_unknown_fields)]
 pub struct StrategicDefinition {
@@ -22,6 +37,9 @@ pub struct StrategicDefinition {
     pub territories:Vec<TerritoryRecord>,
     pub markets:Vec<Market>,
     pub supply_routes:Vec<SupplyRoute>,
+    pub processing:Vec<ProcessingRecipe>,
+    pub economic_goals:BTreeMap<EconomicTaskKind,AssetUid>,
+    pub shelters:Vec<ShelterRule>,
     pub item_catalog:Vec<ItemDefinition>,
     pub wallets:Vec<WalletDefinition>,
     pub populations:Vec<PopulationSpawner>,
@@ -60,6 +78,9 @@ pub struct StrategicCheckpoint {
     pub combat_profiles:BTreeMap<AssetUid,CombatProfile>,
     pub automatic_combat:bool,
     #[serde(default)] pub hazards:BTreeMap<RegionId,(f32,SimulationTick)>,
+    #[serde(default)] pub economic_goals:BTreeMap<EconomicTaskKind,AssetUid>,
+    #[serde(default)] pub assigned_tasks:BTreeMap<TaskId,AgentId>,
+    #[serde(default)] pub shelters:Vec<ShelterRule>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct EventDelivery {
@@ -105,6 +126,9 @@ pub struct StrategicRuntime {
     pub combat_profiles:BTreeMap<AssetUid,CombatProfile>,
     pub automatic_combat:bool,
     pub hazards:BTreeMap<RegionId,(f32,SimulationTick)>,
+    economic_goals:BTreeMap<EconomicTaskKind,AssetUid>,
+    assigned_tasks:BTreeMap<TaskId,AgentId>,
+    shelters:Vec<ShelterRule>,
     deliveries:Vec<EventDelivery>,
     observers:Vec<ObservationVolume>,
 }
@@ -115,6 +139,7 @@ impl Default for StrategicRuntime {
             trade:TradeSystem::default(),economy:EconomySystem::new(300).expect("nonzero interval"),
             population:PopulationSystem::default(),events:WorldEvents::new(4096,1024),
             combat_profiles:BTreeMap::new(),automatic_combat:false,hazards:BTreeMap::new(),
+            economic_goals:BTreeMap::new(),assigned_tasks:BTreeMap::new(),shelters:Vec::new(),
             deliveries:Vec::new(),observers:Vec::new()}
     }
 }
@@ -125,7 +150,7 @@ impl StrategicRuntime {
     }
     pub fn drain_deliveries(&mut self)->Vec<EventDelivery>{std::mem::take(&mut self.deliveries)}
     pub fn configure(&mut self,def:StrategicDefinition,registry:&mut AgentRegistry,
-        navigation:&NavigationGraph,now:SimulationTick)->Result<(),StrategicError>{
+        navigation:&NavigationGraph,cognition:&CognitionRuntime,now:SimulationTick)->Result<(),StrategicError>{
         for faction in def.factions{self.factions.define(faction)?;}
         for standing in def.standing{self.factions.set_standing(standing.a,standing.b,standing.score)?;}
         for member in def.faction_members{
@@ -148,6 +173,16 @@ impl StrategicRuntime {
         }
         for route in def.supply_routes{
             self.economy.define_route(route)?;
+        }
+        for recipe in def.processing {self.economy.define_recipe(recipe)?;}
+        self.economic_goals=def.economic_goals;
+        for shelter in def.shelters {
+            if !shelter.valid() || navigation.region(shelter.region).is_none()
+                || !cognition.terrains.get(shelter.terrain).is_some_and(|t|
+                    t.region==shelter.region&&t.jobs.iter().any(|j|j.id==shelter.job)){
+                return Err(StrategicError::Invalid)
+            }
+            self.shelters.push(shelter);
         }
         for item in def.item_catalog{self.trade.define(item)?;}
         for wallet in def.wallets{
@@ -180,7 +215,8 @@ impl StrategicRuntime {
             trade:self.trade.checkpoint(),economy:self.economy.checkpoint(),
             population:self.population.checkpoint(),events:self.events.checkpoint(),
             combat_profiles:self.combat_profiles.clone(),automatic_combat:self.automatic_combat,
-            hazards:self.hazards.clone()}
+            hazards:self.hazards.clone(),economic_goals:self.economic_goals.clone(),
+            assigned_tasks:self.assigned_tasks.clone(),shelters:self.shelters.clone()}
     }
     pub fn restore(saved:StrategicCheckpoint,registry:&AgentRegistry,
         now:SimulationTick)->Result<Self,StrategicError>{
@@ -199,6 +235,14 @@ impl StrategicRuntime {
             return Err(StrategicError::Invalid)
         }
         runtime.hazards=saved.hazards;
+        runtime.economic_goals=saved.economic_goals;
+        runtime.shelters=saved.shelters;
+        if runtime.shelters.iter().any(|s|!s.valid()) ||
+            saved.assigned_tasks.iter().any(|(task,id)|!runtime.economy.tasks().any(|t|t.id==*task)
+                || !registry.get(*id).is_some_and(|r|r.life.is_alive()&&r.task==Some(*task))){
+            return Err(StrategicError::Invalid)
+        }
+        runtime.assigned_tasks=saved.assigned_tasks;
         runtime.automatic_combat=saved.automatic_combat;
         Ok(runtime)
     }
@@ -222,7 +266,7 @@ impl StrategicRuntime {
         Ok(receipt)
     }
     fn auto_engage(&mut self,now:SimulationTick,seed:u64,registry:&AgentRegistry,
-        knowledge:&KnowledgeSystem,max_new:usize) {
+        knowledge:&mut KnowledgeSystem,max_new:usize) {
         if !self.automatic_combat{return}
         let mut groups=BTreeMap::<RegionId,Vec<AgentId>>::new();
         for r in registry.records().filter(|r|r.life==LifeState::Unmaterialized
@@ -242,6 +286,16 @@ impl StrategicRuntime {
                     if !self.factions.hostile(ar.faction,br.faction){continue}
                     let Some(pa)=self.combat_profiles.get(&ar.archetype).cloned()else{continue};
                     let Some(pb)=self.combat_profiles.get(&br.archetype).cloned()else{continue};
+                    let distance=(0..3).map(|axis|(ar.position[axis]-br.position[axis]).powi(2))
+                        .sum::<f32>().sqrt();
+                    if distance>pa.range.max(pb.range).min(60.0){continue}
+                    if knowledge.remembered(a,b,now,120).is_none()
+                        && knowledge.remembered(b,a,now,120).is_none(){
+                        let probability=(1.0-distance/60.0).clamp(0.0,1.0)*0.25;
+                        let fact=KnownTarget{target:b,region:br.region,last_position:br.position,
+                            observed:now,confidence:0.65,source:EvidenceSource::WorldEvent};
+                        let _=knowledge.witnessed_event(a,fact,probability,seed);
+                    }
                     if self.combat.begin(a,b,pa,pb,10,now,seed,registry,
                         &self.factions,knowledge,120).is_ok(){started+=1;break}
                 }
@@ -250,7 +304,8 @@ impl StrategicRuntime {
     }
     fn emit(&mut self,key:u64,now:SimulationTick,scope:EventScope,
         event:WorldEventKind,critical:bool)->Result<(),StrategicError>{
-        self.events.emit(key,now,120,scope,event,0,critical)?;
+        let scoped_key=key.wrapping_mul(0x9e3779b97f4a7c15) ^ event.class() as u64;
+        self.events.emit(scoped_key.max(1),now,120,scope,event,0,critical)?;
         Ok(())
     }
     /// Advances both regional and individual strategy after a committed A-Life
@@ -268,6 +323,19 @@ impl StrategicRuntime {
             for id in registry.by_region(region) {cognition.set_threat(id,0.0,now);}
         }
         for event in self.events.due(now,max_work){
+            // Scope and semantic events wake persistent agents even when
+            // their physical region has been unloaded.
+            let waking:Vec<_>=if let Some(agent)=event.scope.agent {
+                vec![agent]
+            } else if let Some(faction)=event.scope.faction {
+                registry.by_faction(faction).filter(|id|event.scope.region.is_none_or(|r|
+                    registry.get(*id).is_some_and(|a|a.region==r))).collect()
+            } else if let Some(region)=event.scope.region {
+                registry.by_region(region).collect()
+            } else {
+                registry.records().filter(|r|r.life.is_alive()).map(|r|r.id).collect()
+            };
+            for id in waking {cognition.wake(id,now);}
             let listeners=self.events.recipients(&event);
             for listener in listeners {
                 self.deliveries.push(EventDelivery{listener,event:event.clone()});
@@ -275,9 +343,28 @@ impl StrategicRuntime {
             match &event.kind {
                 WorldEventKind::Hazard{region,intensity,duration}=>{
                     self.hazards.insert(*region,(*intensity,SimulationTick::new(now.get().saturating_add(*duration))));
-                    for id in registry.by_region(*region) {
-                        cognition.set_threat(id,*intensity,now);
+                    let affected:Vec<_>=registry.by_region(*region).collect();
+                    for id in affected {
+                        let cancelled_task=cognition.active_action(id).and_then(|ticket|ticket.task);
                         cognition.cancel(id,now);
+                        cognition.set_threat(id,*intensity,now);
+                        if let Some(record)=registry.get(id).cloned(){
+                            if cancelled_task.is_some() && record.task==cancelled_task {
+                                let _=registry.set_task(id,record.revision,None);
+                            }
+                        }
+                        let Some(agent)=registry.get(id).cloned()else{continue};
+                        if agent.task.is_some() {continue}
+                        let Some(shelter)=self.shelters.iter().find(|rule|
+                            rule.region==*region&&*intensity>=rule.minimum_threat)else{continue};
+                        if let Ok(lease)=cognition.terrains.claim(&agent,shelter.terrain,
+                            shelter.job,now,shelter.ttl_ticks,*intensity){
+                            if registry.set_task(id,agent.revision,Some(shelter.job)).is_ok(){
+                                if let Some(goal)=shelter.goal{cognition.request_goal(id,goal,now);}
+                            }else{
+                                let _=cognition.terrains.release(lease);
+                            }
+                        }
                     }
                 },
                 WorldEventKind::PortalState{portal,open}=>{
@@ -302,7 +389,7 @@ impl StrategicRuntime {
             out.events.push(event);
         }
         self.squads.reconcile(registry);
-        self.auto_engage(now,seed,registry,&cognition.knowledge,max_work/4+1);
+        self.auto_engage(now,seed,registry,&mut cognition.knowledge,max_work/4+1);
         let reports=self.combat.advance(now,registry,&self.factions,max_work);
         for report in &reports {
             for id in &report.dead {
@@ -321,6 +408,35 @@ impl StrategicRuntime {
                     region:shortage.region,item:shortage.item,shortage:shortage.missing},false)?;
         }
         out.shortages=economy;
+        // Assign data-driven purchase/delivery/escort/search goals only to
+        // idle agents. A task is retained until resolved or the agent dies.
+        let active_tasks:BTreeSet<_>=self.economy.tasks().map(|t|t.id).collect();
+        let stale:Vec<_>=self.assigned_tasks.iter().filter(|(task,id)|
+            !active_tasks.contains(task)||!registry.get(**id).is_some_and(|r|r.life.is_alive()))
+            .map(|(task,id)|(*task,*id)).collect();
+        for (task,agent) in stale {
+            self.assigned_tasks.remove(&task);
+            if let Some(r)=registry.get(agent).cloned().filter(|r|r.life.is_alive()&&r.task==Some(task)){
+                let _=registry.set_task(agent,r.revision,None);
+            }
+            cognition.clear_requested_goal(agent,now);
+        }
+        let tasks:Vec<_>=self.economy.tasks().cloned().collect();
+        for task in tasks.into_iter().take(max_work) {
+            if self.assigned_tasks.contains_key(&task.id){continue}
+            let Some(goal)=self.economic_goals.get(&task.kind).copied()else{continue};
+            let candidates:Vec<_>=registry.by_region(task.region).collect();
+            for id in candidates {
+                let Some(record)=registry.get(id).cloned().filter(|r|r.life.is_alive()&&r.task.is_none())else{continue};
+                if !cognition.programs(record.archetype).is_some_and(|programs|
+                    programs.iter().any(|p|p.goal.id==goal)){continue}
+                if registry.set_task(id,record.revision,Some(task.id)).is_ok(){
+                    cognition.request_goal(id,goal,now);
+                    self.assigned_tasks.insert(task.id,id);
+                    break;
+                }
+            }
+        }
         let territories=self.territories.tick(now,registry,&self.factions,&self.economy,max_work);
         for change in &territories {
             self.emit(change.region.get(),now,EventScope{region:Some(change.region),

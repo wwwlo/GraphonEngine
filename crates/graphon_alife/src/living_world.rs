@@ -114,8 +114,13 @@ impl LivingWorld {
         if !self.lod.current(id).online(){self.lod.confirm(id,AiLod::Full,self.runtime.clock().tick());}Ok(())
     }
     pub fn mark_dead(&mut self,id:AgentId)->Result<(),RegistryError>{
-        let rev=self.runtime.registry().get(id).ok_or(RegistryError::MissingAgent)?.revision;
-        self.runtime.apply_owner_command(Command{actor:id,expected_revision:rev,action:Action::SetHealth(0.)})
+        let record=self.runtime.registry().get(id).cloned().ok_or(RegistryError::MissingAgent)?;
+        self.runtime.apply_owner_command(Command{actor:id,expected_revision:record.revision,action:Action::SetHealth(0.)})?;
+        let _=self.strategic.events.emit(id.get(),self.runtime.clock().tick(),120,
+            EventScope{region:Some(record.region),faction:record.faction,agent:Some(id)},
+            WorldEventKind::Death{agent:id},0,true);
+        self.strategic.combat.stop_for(id);
+        Ok(())
     }
     pub fn new(runtime:SimulationRuntime)->Self{
         let day_ticks=(86_400_000_000u64/runtime.clock().tick_micros()).max(1);
@@ -128,7 +133,7 @@ impl LivingWorld {
     pub fn configure_strategy(&mut self,def:StrategicDefinition)->Result<(),StrategicError>{
         let mut registry=self.runtime.registry().clone();
         let mut system=StrategicRuntime::default();
-        system.configure(def,&mut registry,&self.navigation,self.runtime.clock().tick())?;
+        system.configure(def,&mut registry,&self.navigation,&self.cognition,self.runtime.clock().tick())?;
         *self.runtime.registry_mut()=registry;
         self.strategic=system;
         Ok(())
@@ -141,9 +146,6 @@ impl LivingWorld {
     }
     pub fn issue_squad_order(&mut self,squad:SquadId,order:SquadOrder)->Result<(),StrategicError>{
         let faction=self.strategic.squads.squad(squad).ok_or(StrategicError::Unknown)?.faction;
-        if faction.is_some_and(|id|!self.strategic.factions.policy(id).is_some_and(|p|p.expansion)){
-            return Err(StrategicError::Invalid)
-        }
         self.strategic.squads.issue(squad,order.clone())?;
         let _=self.strategic.events.emit(squad.get(),self.runtime.clock().tick(),120,
             EventScope{region:Some(order.destination),faction,agent:None},
@@ -192,6 +194,8 @@ impl LivingWorld {
     }
     pub fn set_destination_profile(&mut self,id:AgentId,destination:RegionId,class:u8,danger_weight:u32,load_permille:u16,speed_permille:u32)->Result<(),WorldSimulationError>{
         let r=self.runtime.registry().get(id).ok_or(RegistryError::MissingAgent)?;
+        let danger_weight=danger_weight.saturating_add(self.strategic.factions.route_danger(
+            r.faction,self.strategic.territories.owner(destination)));
         let route=self.navigation.route(r.region,destination,class,danger_weight)?;
         self.install_route(id,route,class,danger_weight,load_permille,speed_permille)
     }
@@ -201,6 +205,8 @@ impl LivingWorld {
     pub fn set_destination_from_paths_profile(&mut self,id:AgentId,destination:RegionId,class:u8,danger_weight:u32,load_permille:u16,speed_permille:u32,paths:&BTreeMap<PortalId,LocalPath>)->Result<(),WorldSimulationError>{
         let r=self.runtime.registry().get(id).ok_or(RegistryError::MissingAgent)?;
         if paths.values().any(|p|p.points.first().is_none_or(|point|point.iter().zip(r.position).map(|(x,y)|(f64::from(*x)-f64::from(y)).powi(2)).sum::<f64>()>4.)){return Err(NavigationError::InvalidRoute.into())}
+        let danger_weight=danger_weight.saturating_add(self.strategic.factions.route_danger(
+            r.faction,self.strategic.territories.owner(destination)));
         let route=self.navigation.route_from_paths(r.region,destination,class,danger_weight,paths)?;
         self.install_route(id,route,class,danger_weight,load_permille,speed_permille)
     }

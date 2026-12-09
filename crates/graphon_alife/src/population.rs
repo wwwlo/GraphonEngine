@@ -111,9 +111,30 @@ impl PopulationSystem {
                 continue;
             }
             let predator_penalty=if let Some(prey)=rule.prey{
-                let prey_count=registry.by_region(rule.region).filter(|id|registry.get(*id)
-                    .is_some_and(|r|r.life.is_alive()&&r.archetype==prey)).count();
-                if prey_count==0 && rule.predator_pressure>0.0 {true}else{false}
+                let prey_agents:Vec<_>=registry.by_region(rule.region).filter(|id|registry.get(*id)
+                    .is_some_and(|r|r.life==LifeState::Unmaterialized
+                        && r.archetype==prey && r.task.is_none() && !self.protected.contains(id))).collect();
+                if !prey_agents.is_empty() && rule.predator_pressure>0.0 {
+                    let predators=registry.by_region(rule.region).filter(|id|registry.get(*id)
+                        .is_some_and(|r|r.life.is_alive()&&r.archetype==rule.archetype)).count();
+                    if predators>0 {
+                        let entropy=seed ^ rule.id.get().rotate_left(17)
+                            ^ now.get().wrapping_mul(0x9e3779b97f4a7c15);
+                        let sample=(entropy ^ entropy.rotate_left(11)) as f64 / u64::MAX as f64;
+                        let chance=(f64::from(rule.predator_pressure)*predators as f64
+                            /prey_agents.len() as f64).min(1.0);
+                        if sample<chance {
+                            let victim=prey_agents[(entropy as usize)%prey_agents.len()];
+                            if let Some(record)=registry.get(victim).cloned() {
+                                if registry.kill(victim,record.revision).is_ok() {
+                                    events.push(PopulationEvent{region:rule.region,
+                                        archetype:prey,agent:victim,born:false});
+                                }
+                            }
+                        }
+                    }
+                }
+                prey_agents.is_empty() && rule.predator_pressure>0.0
             }else{false};
             if predator_penalty {
                 spawner.next_spawn=SimulationTick::new(now.get().saturating_add(rule.min_cooldown_ticks));continue;

@@ -102,10 +102,8 @@ impl WorldEvents {
     }
     pub fn subscribe(&mut self,subscriber:EventSubscription)->Result<(),EventsError>{
         if subscriber.id==0{return Err(EventsError::Invalid)}
-        if self.subscriptions.insert(subscriber.id,subscriber).is_some(){
-            return Err(EventsError::Duplicate)
-        }
-        Ok(())
+        if self.subscriptions.contains_key(&subscriber.id){return Err(EventsError::Duplicate)}
+        self.subscriptions.insert(subscriber.id,subscriber);Ok(())
     }
     pub fn unsubscribe(&mut self,id:u64){self.subscriptions.remove(&id);}
     pub fn subscriptions(&self)->impl Iterator<Item=&EventSubscription>{self.subscriptions.values()}
@@ -115,7 +113,6 @@ impl WorldEvents {
         let id=EventId::new(self.next_id).map_err(|_|EventsError::Exhausted)?;
         self.publish(WorldEvent{id,key,scheduled:now,expires:SimulationTick::new(expires),scope,
             kind,repeat_ticks,critical})?;
-        self.next_id=self.next_id.checked_add(1).ok_or(EventsError::Exhausted)?;
         Ok(id)
     }
     pub fn publish(&mut self,event:WorldEvent)->Result<(),EventsError>{
@@ -142,13 +139,17 @@ impl WorldEvents {
             // A recurring event receives a fresh identity, while the history
             // keeps the original occurrence and deduplication key.
             if event.repeat_ticks>0 {
-                if let Some(tick)=event.scheduled.get().checked_add(event.repeat_ticks) {
-                    if tick>now.get() && self.pending.len()<self.max_pending {
-                        if let Ok(id)=EventId::new(self.next_id) {
-                            if let Some(expires)=event.expires.get().checked_add(event.repeat_ticks) {
+                let elapsed=now.get().saturating_sub(event.scheduled.get());
+                let jumps=elapsed/event.repeat_ticks+1;
+                if let Some(offset)=jumps.checked_mul(event.repeat_ticks) {
+                    if let (Some(tick),Some(expires))=(
+                        event.scheduled.get().checked_add(offset),
+                        event.expires.get().checked_add(offset)) {
+                        if tick>now.get() && self.pending.len()<self.max_pending {
+                            if let Ok(id)=EventId::new(self.next_id) {
                                 let future=WorldEvent{id,scheduled:SimulationTick::new(tick),
                                     expires:SimulationTick::new(expires),..event.clone()};
-                                if self.publish(future).is_ok() {self.next_id=self.next_id.saturating_add(1);}
+                                let _=self.publish(future);
                             }
                         }
                     }

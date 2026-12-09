@@ -109,6 +109,9 @@ impl CognitionRuntime {
     pub fn request_goal(&mut self,agent:AgentId,goal:AssetUid,now:SimulationTick) {
         self.requested.insert(agent,goal); self.wake(agent,now);
     }
+    pub fn clear_requested_goal(&mut self,agent:AgentId,now:SimulationTick){
+        if self.requested.remove(&agent).is_some(){self.wake(agent,now);}
+    }
     pub fn wake(&mut self,agent:AgentId,now:SimulationTick) {
         self.next_decision.entry(agent).and_modify(|due|*due=(*due).min(now)).or_insert(now);
     }

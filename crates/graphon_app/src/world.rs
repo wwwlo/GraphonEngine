@@ -2518,8 +2518,52 @@ impl crate::behavior_graph::BgHost for World {
         let Some(target)=target.parse::<u64>().ok().and_then(|v|graphon_alife::AgentId::new(v).ok())else{return false};
         World::alife_share_knowledge(self,sender,recipient,target,confidence)
     }
+    fn alife_squad_data(&self,entity:u64)->(String,String,String){
+        let Some(s)=self.alife_session.as_ref()else{return Default::default()};
+        let Some(agent)=s.living.bridge.agent_for(entity)else{return Default::default()};
+        let Some(id)=s.living.strategic.squads.of(agent)else{return Default::default()};
+        let Some(squad)=s.living.strategic.squads.squad(id)else{return Default::default()};
+        (id.get().to_string(),squad.leader.get().to_string(),
+            s.living.strategic.squads.order_for(agent).map_or_else(String::new,
+                |o|o.destination.get().to_string()))
+    }
+    fn alife_faction_id(&self,entity:u64)->String{
+        let Some(s)=self.alife_session.as_ref()else{return String::new()};
+        let Some(id)=s.living.bridge.agent_for(entity)else{return String::new()};
+        s.living.runtime().registry().get(id).and_then(|r|r.faction)
+            .map_or_else(String::new,|f|f.get().to_string())
+    }
+    fn alife_wallet_balance(&self,entity:u64)->String{
+        let Some(id)=self.alife_agent_for_entity(entity)else{return String::new()};
+        self.alife_wallet(id).map_or_else(String::new,|n|n.to_string())
+    }
+    fn alife_trade_items(&mut self,seller:u64,buyer:u64,item_instance:&str,
+        quantity:u32,price:&str)->bool {
+        let Some(from)=self.alife_agent_for_entity(seller)else{return false};
+        let Some(to)=self.alife_agent_for_entity(buyer)else{return false};
+        let Some(instance)=item_instance.parse::<u64>().ok()
+            .and_then(|n|graphon_alife::ItemInstanceId::new(n).ok())else{return false};
+        let Some(amount)=price.parse::<u64>().ok()else{return false};
+        if quantity==0{return false}
+        self.alife_trade(graphon_alife::TradeTerms{
+            from,to,from_items:vec![graphon_alife::TradeLine{instance,quantity}],
+            to_items:Vec::new(),from_currency:0,to_currency:amount,
+            reservation_token:None,
+        }).is_ok()
+    }
     fn alife_emit_event(&mut self,entity:u64,name:&str)->bool {
-        if self.alife_agent_for_entity(entity).is_none() || name.trim().is_empty() || name.len()>96{return false}
+        if name.trim().is_empty() || name.len()>96{return false}
+        let Some(s)=self.alife_session.as_mut()else{return false};
+        let Some(agent)=s.living.bridge.agent_for(entity)else{return false};
+        let Some(record)=s.living.runtime().registry().get(agent).cloned()else{return false};
+        let uid=name.bytes().fold(0xcbf29ce484222325u64,
+            |hash,b|hash.wrapping_mul(0x100000001b3) ^ u64::from(b)).max(1);
+        let Some(key)=graphon_alife::AssetUid::new(uid).ok()else{return false};
+        let now=s.living.runtime().clock().tick();
+        if s.living.strategic.events.emit(uid ^ agent.get().rotate_left(19),now,64,
+            graphon_alife::EventScope{region:Some(record.region),
+                faction:record.faction,agent:Some(agent)},
+            graphon_alife::WorldEventKind::Quest{key,active:true},0,false).is_err(){return false}
         <Self as crate::behavior_graph::BgHost>::post_event(self,crate::behavior_graph::BgEvent::new(
             &format!("alife:{}",name),entity,0,[]));
         true

@@ -13,6 +13,9 @@ pub(super) fn alife_defs()->Vec<Arc<dyn BgNodeDef>> {
         Arc::new(AlifeRead::new("alife-get-intent","GetIntent",Read::Intent)),
         Arc::new(AlifeRead::new("alife-get-goal","GetGoal",Read::Goal)),
         Arc::new(AlifeRead::new("alife-resolve-target","ResolveTarget",Read::Target)),
+        Arc::new(AlifeRead::new("alife-squad","GetSquad",Read::Squad)),
+        Arc::new(AlifeRead::new("alife-faction","GetFaction",Read::Faction)),
+        Arc::new(AlifeRead::new("alife-wallet","GetWallet",Read::Wallet)),
         Arc::new(AlifeExec::new("alife-request-goal","RequestGoal",Execute::Goal)),
         Arc::new(AlifeExec::new("alife-claim-job","ClaimJob",Execute::Claim)),
         Arc::new(AlifeExec::new("alife-complete-action","CompleteAction",Execute::Complete)),
@@ -20,11 +23,13 @@ pub(super) fn alife_defs()->Vec<Arc<dyn BgNodeDef>> {
         Arc::new(AlifeExec::new("alife-emit-world-event","EmitWorldEvent",Execute::Event)),
         Arc::new(AlifeExec::new("alife-observe-target","ObserveTarget",Execute::Observe)),
         Arc::new(AlifeExec::new("alife-share-knowledge","ShareKnowledge",Execute::Share)),
+        Arc::new(AlifeExec::new("alife-trade","Trade",Execute::Trade)),
         Arc::new(OnAlifeAction),
+        Arc::new(OnAlifeWorldEvent),
     ]
 }
 #[derive(Clone,Copy)]
-enum Read{Agent,Need,Intent,Goal,Target}
+enum Read{Agent,Need,Intent,Goal,Target,Squad,Faction,Wallet}
 struct AlifeRead{kind:&'static str,title:&'static str,read:Read}
 impl AlifeRead{fn new(kind:&'static str,title:&'static str,read:Read)->Self{Self{kind,title,read}}}
 impl BgNodeDef for AlifeRead {
@@ -43,7 +48,10 @@ impl BgNodeDef for AlifeRead {
         const INTENT:&[BgPort]=&[data_out("action UID",BgType::Str),data_out("token",BgType::Str)];
         const GOAL:&[BgPort]=&[data_out("goal UID",BgType::Str)];
         const TARGET:&[BgPort]=&[data_out("entity",BgType::Entity),data_out("last known",BgType::Vec3)];
-        match self.read{Read::Agent=>ID,Read::Need=>NEED,Read::Intent=>INTENT,Read::Goal=>GOAL,Read::Target=>TARGET}
+        const SQUAD:&[BgPort]=&[data_out("SquadId",BgType::Str),data_out("leader AgentId",BgType::Str),
+            data_out("destination RegionId",BgType::Str)];
+        match self.read{Read::Agent=>ID,Read::Need=>NEED,Read::Intent=>INTENT,Read::Goal=>GOAL,
+            Read::Target=>TARGET,Read::Squad=>SQUAD,Read::Faction|Read::Wallet=>ID}
     }
     fn eval_out(&self,_node:&BgNode,port:u32,cx:&mut EvalCx)->Option<BgValue>{
         match self.read {
@@ -63,11 +71,22 @@ impl BgNodeDef for AlifeRead {
                     _=>None,
                 }
             },
+            Read::Squad=>{
+                let (squad,leader,destination)=cx.host.alife_squad_data(cx.self_id);
+                match port{
+                    0=>Some(BgValue::Str(squad)),
+                    1=>Some(BgValue::Str(leader)),
+                    2=>Some(BgValue::Str(destination)),
+                    _=>None
+                }
+            },
+            Read::Faction=>(port==0).then(||BgValue::Str(cx.host.alife_faction_id(cx.self_id))),
+            Read::Wallet=>(port==0).then(||BgValue::Str(cx.host.alife_wallet_balance(cx.self_id))),
         }
     }
 }
 #[derive(Clone,Copy)]
-enum Execute {Goal,Claim,Complete,Fail,Event,Observe,Share}
+enum Execute {Goal,Claim,Complete,Fail,Event,Observe,Share,Trade}
 struct AlifeExec{kind:&'static str,title:&'static str,exec:Execute}
 impl AlifeExec{fn new(kind:&'static str,title:&'static str,exec:Execute)->Self{Self{kind,title,exec}}}
 impl BgNodeDef for AlifeExec{
@@ -88,9 +107,15 @@ impl BgNodeDef for AlifeExec{
         const SHARE:&[BgPort]=&[EXEC_IN,data_in("recipient",BgValue::Entity(0)),
             data_in("target AgentId",BgValue::Str(String::new())),
             data_in("attenuation",BgValue::F32(0.75))];
+        const TRADE:&[BgPort]=&[EXEC_IN,data_in("seller",BgValue::Entity(0)),
+            data_in("buyer",BgValue::Entity(0)),
+            data_in("ItemInstanceId",BgValue::Str(String::new())),
+            data_in("quantity",BgValue::F32(1.0)),
+            data_in("currency",BgValue::Str(String::new()))];
         match self.exec{
             Execute::Goal=>GOAL,Execute::Claim=>CLAIM,Execute::Complete=>COMPLETE,
-            Execute::Fail=>FAIL,Execute::Event=>EVENT,Execute::Observe=>OBSERVE,Execute::Share=>SHARE
+            Execute::Fail=>FAIL,Execute::Event=>EVENT,Execute::Observe=>OBSERVE,
+            Execute::Share=>SHARE,Execute::Trade=>TRADE
         }
     }
     fn outputs(&self)->&'static [BgPort]{
@@ -130,6 +155,14 @@ impl BgNodeDef for AlifeExec{
                 let attenuation=cx.eval_in_f32(3);
                 recipient!=0&&cx.host.alife_share_knowledge(cx.self_id,recipient,&target,attenuation)
             },
+            Execute::Trade=>{
+                let seller=cx.eval_in_entity(1);let buyer=cx.eval_in_entity(2);
+                let item=cx.eval_in_str(3);let quantity=cx.eval_in_f32(4);
+                let price=cx.eval_in_str(5);
+                let seller=if seller==0{cx.self_id}else{seller};
+                quantity.is_finite()&&quantity>=1.0&&quantity<=65535.0
+                    &&cx.host.alife_trade_items(seller,buyer,&item,quantity as u32,&price)
+            },
         };
         if ok{cx.next()}else{cx.walk_to(1)}
     }
@@ -156,6 +189,37 @@ impl BgNodeDef for OnAlifeAction{
             1=>Some(BgValue::Str(event.str_of("action").into())),
             2=>Some(BgValue::Str(event.str_of("token").into())),
             _=>None,
+        }
+    }
+}
+
+
+/// Subscription IDs are persistent AgentId values; World maps them to the
+/// current materialized root entity without losing messages for offline NPCs.
+struct OnAlifeWorldEvent;
+impl BgNodeDef for OnAlifeWorldEvent {
+    fn kind_id(&self)->&'static str{"on-alife-world-event"}
+    fn title(&self)->&'static str{"On A-Life World Event"}
+    fn category(&self)->BgNodeCategory{BgNodeCategory::Events}
+    fn is_event(&self)->bool{true}
+    fn inputs(&self)->&'static [BgPort]{&[]}
+    fn outputs(&self)->&'static [BgPort]{
+        const OUT:&[BgPort]=&[EXEC_NEXT,data_out("class",BgType::Str),
+            data_out("EventId",BgType::Str),data_out("key",BgType::Str)];
+        OUT
+    }
+    fn activates_frame(&self,node:&BgNode,frame:&BgFrame,self_id:u64,rt:&mut BgRuntime)->bool{
+        if let Some(event)=frame.events.iter().find(|ev|ev.name=="alife-world-event"&&ev.target==self_id){
+            rt.payload_set(node.id,event.clone());true
+        }else{false}
+    }
+    fn eval_out(&self,_node:&BgNode,port:u32,cx:&mut EvalCx)->Option<BgValue>{
+        let event=cx.payload::<BgEvent>()?;
+        match port{
+            1=>Some(BgValue::Str(event.str_of("kind").to_string())),
+            2=>Some(BgValue::Str(event.str_of("id").to_string())),
+            3=>Some(BgValue::Str(event.str_of("key").to_string())),
+            _=>None
         }
     }
 }
