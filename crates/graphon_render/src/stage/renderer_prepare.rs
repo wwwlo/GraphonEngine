@@ -343,7 +343,7 @@ impl Renderer {
         }
         self.frame_lods = select_frame_lods(snapshot, &mut self.lod_state);
         let scene_assets_start = Instant::now();
-        self.upload_scene_assets(device, queue, uploads, snapshot, aspect);
+        self.upload_scene_assets(device, queue, uploads, snapshot, aspect, view_proj);
         self.last_prep_breakdown.scene_assets_ms =
             scene_assets_start.elapsed().as_secs_f32() * 1000.0;
         let cull_data_start = Instant::now();
@@ -1198,6 +1198,7 @@ impl Renderer {
         uploads: &mut FrameUploads,
         snapshot: &RenderSnapshot,
         aspect: f32,
+        view_proj: Mat4,
     ) {
         let cam = &snapshot.camera;
         // Reserve room for every live instance before constructing uploads.
@@ -1230,7 +1231,7 @@ impl Renderer {
                 device, queue, &mut deform_encoder, snapshot,
                 &self.resources.meshes,
                 self.prev_view_proj.is_none() || snapshot.reset_history,
-                self.prev_view_proj,
+                view_proj, self.prev_view_proj,
             );
             match result {
                 Ok(count) if count > 0 => { queue.submit([deform_encoder.finish()]); }

@@ -69,6 +69,7 @@ struct RasterGeometry {
     previous: Buffer,
     // Last actually rendered local-space positions (not the last physics tick).
     history: Buffer,
+    last_model: Mat4,
     cfg: Buffer,
     motion_uniform: Buffer,
     motion_group: BindGroup,
@@ -265,7 +266,7 @@ impl DeformableGpuBridge {
         device: &Device, queue: &Queue, encoder: &mut CommandEncoder,
         snapshot: &RenderSnapshot,
         static_meshes: &HashMap<MeshId, Arc<GpuMesh>>,
-        reset_temporal: bool, previous_view_proj: Option<Mat4>,
+        reset_temporal: bool, current_view_proj: Mat4, previous_view_proj: Option<Mat4>,
     ) -> Result<usize, String> {
         let mut processed = 0usize;
         let mut live = HashSet::new();
@@ -346,7 +347,7 @@ impl DeformableGpuBridge {
                         skin_buffer: None,
                         lod_ranges: source.lod_ranges.clone(),
                     }),
-                    previous, history, cfg, motion_uniform, motion_group,
+                    previous, history, last_model: Mat4::IDENTITY, cfg, motion_uniform, motion_group,
                     vertices: stream.vertices,
                     base_generation: asset.generation,
                     topology_generation: stream.topology_generation,
@@ -360,12 +361,14 @@ impl DeformableGpuBridge {
                     && instance.mesh == stream.mesh)
                 .expect("validated owner in this frame");
             let reset = reset_temporal || stream.reset_history || rebuild;
-            let now_vp = snapshot.camera.view_proj;
+            // Match the G-buffer's actual jittered projection for depth equality.
+            let now_vp = current_view_proj;
             let previous_vp = if reset { now_vp } else { previous_view_proj.unwrap_or(now_vp) };
-            let prev_model = if reset { model.model } else { model.prev_model };
+            let out = self.raster.get_mut(&stream.mesh).expect("raster stream allocated");
+            let prev_model = if reset { model.model } else { out.last_model };
             let frame = [now_vp.to_cols_array(), previous_vp.to_cols_array(),
                 model.model.to_cols_array(), prev_model.to_cols_array()];
-            let out = &self.raster[&stream.mesh];
+            out.last_model = model.model;
             let uniforms = [stream.vertices, u32::from(reset), 0, 0];
             let matrices: Vec<f32> = frame.into_iter().flatten().collect();
             queue.write_buffer(&out.motion_uniform, 0, unsafe {
@@ -474,6 +477,16 @@ pub fn validate_deformation_domain(domain: DeformationDomain) -> Result<(), &'st
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deformable_shaders_validate() {
+        for (name, source) in [("vertex bake", COMPUTE_SHADER), ("motion", MOTION_SHADER)] {
+            let module = naga::front::wgsl::parse_str(source)
+                .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(source)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all(),
+            ).validate(&module).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
     #[test]
     fn final_stream_composition_contract() {
         assert!(validate_deformation_domain(DeformationDomain::FinalLocal).is_ok());
