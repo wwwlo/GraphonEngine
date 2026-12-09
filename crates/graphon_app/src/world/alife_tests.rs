@@ -70,3 +70,25 @@ fn actual_world_prefab_one_hundred_online_offline_cycles(){
         assert_eq!(registry.get(id).unwrap().life,LifeState::Unmaterialized);
     }
 }
+
+#[test]
+fn multi_body_portal_translation_keeps_joint_and_velocity(){
+    let mut scene=crate::scene::SceneData::demo();
+    scene.objects.truncate(1);
+    let mut a=scene.objects[0].clone();a.id=crate::scene::new_scene_id();a.parent=None;a.pos=[100.,4.,100.];a.mesh="cube".into();a.scale=[1.;3];a.ragdoll=false;a.nav_source=false;a.enabled=true;a.behavior_graph.clear();a.canvas=None;a.physics=Some(crate::scene::GesPhysics{body:crate::scene::GesBodyKind::Dynamic,..Default::default()});
+    let mut b=a.clone();b.id=crate::scene::new_scene_id();b.pos[0]+=2.;
+    let ids=BTreeSet::from([a.id,b.id]);
+    scene.objects=vec![a.clone(),b.clone()];scene.physics.joints.clear();scene.groups.clear();scene.cameras.clear();scene.lights.clear();scene.decals.clear();scene.audio.clear();scene.particles.clear();scene.post_volumes.clear();scene.instances.clear();
+    let mut world=World::from_scene(&scene);world.start_play();
+    let phys=world.play_physics.as_mut().unwrap();
+    assert!(phys.add_joint(a.id,b.id,graphon_physics::JointKind::Fixed,Vec3::X,-Vec3::X));
+    assert!(phys.set_body_velocities(a.id,Vec3::X,Vec3::ZERO));
+    let before=phys.body_transform(a.id).unwrap();let relative=phys.body_transform(b.id).unwrap().w_axis-before.w_axis;let joints=phys.joint_count();
+    let delta=Vec3::new(0.,0.,100.);
+    world.alife_translate_assembly(&ids,delta).unwrap();
+    let phys=world.play_physics.as_ref().unwrap();
+    assert_eq!(phys.joint_count(),joints);
+    assert!((phys.body_transform(a.id).unwrap().w_axis.truncate()-before.w_axis.truncate()-delta).length()<1e-4);
+    assert!((phys.body_transform(b.id).unwrap().w_axis-phys.body_transform(a.id).unwrap().w_axis-relative).length()<1e-4);
+    assert_eq!(phys.body_velocities(a.id).unwrap().0,Vec3::X);
+}

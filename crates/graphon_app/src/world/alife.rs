@@ -508,9 +508,9 @@ impl World {
         Ok(())
     }
     pub fn alife_player_region(&self)->Option<RegionId>{self.alife_session.as_ref().map(|s|s.player_region)}
-    /// Transfer the player root and its entire owned hierarchy through a
-    /// loaded portal. Complex multi-body actors require their own transition
-    /// adapter; reject them rather than leaving half a vehicle behind.
+    /// Transfer a closed player/vehicle assembly through a loaded portal.
+    /// Descendants, joint-connected bodies and complete prefab instances
+    /// move together, preserving their IDs, velocities and joint anchors.
     pub fn alife_transition_player(&mut self,portal_id:PortalId,root:u64,class:u8,root_height:f32,radius:f32,half_height:f32)->Result<(),String>{
         let mut s=self.alife_session.take().ok_or("no A-Life session")?;
         let result=(||{
@@ -524,20 +524,42 @@ impl World {
             let current=self.bg_self_pos(root).ok_or("player pose is missing")?;
             if (current-Vec3::Y*root_height).distance(Vec3::from_array(portal.exit))>2.{return Err("player is outside the portal exit".into())}
             let mut ids=BTreeSet::from([root]);
-            loop{let previous=ids.len();for id in self.alife_entity_ids(){if self.entity_local_parent_of(id).and_then(|(_,p)|p).is_some_and(|p|ids.contains(&p)){ids.insert(id);}}if ids.len()==previous{break}}
-            if self.instances.iter().any(|o|ids.contains(&o.id)&&o.id!=root&&(o.physics.is_some()||o.ragdoll)){return Err("multi-body player transfer requires a vehicle adapter".into())}
-            if self.prefab_instances.iter().any(|p|p.entity_ids.iter().any(|id|ids.contains(id))&&p.entity_ids.iter().any(|id|!ids.contains(id))){return Err("player hierarchy does not contain its entire prefab".into())}
-            if self.physics_joints.iter().any(|j|ids.contains(&j.a)||ids.contains(&j.b)){return Err("jointed player transfer requires a vehicle adapter".into())}
-            let ids:Vec<_>=ids.into_iter().collect();
-            s.living.residency.validate_transfer(portal.from,portal.to,&ids).map_err(|e|format!("{e:?}"))?;
+            // Fixed-point closure: a trailer can be joined but not parented,
+            // and its prefab may contain further children or other joints.
+            loop{
+                let previous=ids.len();
+                for id in self.alife_entity_ids(){
+                    if self.entity_local_parent_of(id).and_then(|(_,p)|p).is_some_and(|p|ids.contains(&p)){ids.insert(id);}
+                }
+                for joint in &self.physics_joints{
+                    if ids.contains(&joint.a)||ids.contains(&joint.b){ids.insert(joint.a);ids.insert(joint.b);}
+                }
+                for prefab in &self.prefab_instances{
+                    if prefab.entity_ids.iter().any(|id|ids.contains(id)){ids.extend(prefab.entity_ids.iter().copied());}
+                }
+                if ids.len()==previous{break}
+            }
+            // Do not drag a fixed anchor, world geometry, or another NPC.
+            if self.instances.iter().any(|o|ids.contains(&o.id)&&(o.ragdoll||o.physics.is_some_and(|p|p.kind==graphon_physics::BodyKind::Static))){return Err("assembly contains a static anchor or ragdoll".into())}
+            if ids.iter().any(|id|s.living.bridge.agent_for(*id).is_some()){return Err("assembly contains an independently owned NPC".into())}
+            if ids.iter().any(|id|self.entity_local_parent_of(*id).is_none_or(|(_,parent)|parent.is_some_and(|p|!ids.contains(&p)))){return Err("assembly contains an external parent".into())}
+            let entities:Vec<_>=ids.iter().copied().collect();
+            s.living.residency.validate_transfer(portal.from,portal.to,&entities).map_err(|e|format!("{e:?}"))?;
             let nav=s.navmeshes.get(&portal.to).ok_or("destination NavMesh is missing")?;
             let entry=Vec3::from_array(portal.entry);
             let snapped=crate::nav::snap_to_navmesh(nav,entry).filter(|p|p.distance(entry)<=2.).ok_or("portal entry is not navigable")?;
+            let delta=snapped+Vec3::Y*root_height-current;
             let center=snapped+Vec3::Y*root_height.max(radius+half_height);
             let phys=self.play_physics.as_ref().ok_or("physics world is missing")?;
-            if phys.overlap_capsule(center,radius,half_height,glam::Quat::IDENTITY,u16::MAX,false,Some(root)).iter().any(|(_,depth)|*depth>1e-4){return Err("portal entry is occupied".into())}
-            if !self.teleport_entity(root,snapped+Vec3::Y*root_height,true){return Err("player teleport failed".into())}
-            s.living.residency.transfer_entities(portal.from,portal.to,&ids).map_err(|e|format!("{e:?}"))?;
+            if phys.overlap_capsule(center,radius,half_height,glam::Quat::IDENTITY,u16::MAX,false,Some(root)).iter().any(|(id,depth)|!ids.contains(id)&&*depth>1e-4){return Err("portal entry is occupied".into())}
+            for id in &ids{
+                if phys.body_kind(*id).is_some(){
+                    let hits=phys.overlap_body_translated(*id,delta).ok_or("missing assembly collider")?;
+                    if hits.iter().any(|(other,depth)|!ids.contains(other)&&*depth>1e-4){return Err("assembly destination collider overlaps the world".into())}
+                }
+            }
+            self.alife_translate_assembly(&ids,delta)?;
+            s.living.residency.transfer_entities(portal.from,portal.to,&entities).map_err(|e|format!("{e:?}"))?;
             s.living.residency.pin(portal.to,Pin::Player).map_err(|e|format!("{e:?}"))?;
             s.living.residency.unpin(portal.from,Pin::Player);s.player_region=portal.to;Ok(())
         })();

@@ -4009,6 +4009,66 @@ impl World {
         true
     }
 
+    /// Translate a closed assembly without recreating bodies or joints.
+    /// All physics poses are preflighted; world transforms publish only after
+    /// the complete physics operation succeeds. No fixed step runs in between.
+    pub(super) fn alife_translate_assembly(&mut self,ids:&std::collections::BTreeSet<u64>,delta:Vec3)->Result<(),String>{
+        if !self.playing||!delta.is_finite()||ids.is_empty(){return Err("invalid assembly translation".into())}
+        let translation=Mat4::from_translation(delta);
+        let mut roots=Vec::new();
+        for id in ids {
+            let (local,parent)=self.entity_local_parent_of(*id).ok_or("missing assembly node")?;
+            if parent.is_some_and(|p|!ids.contains(&p)){return Err("assembly has an external parent".into())}
+            if parent.is_none(){
+                let next=translation*local;
+                if !next.is_finite(){return Err("invalid translated local transform".into())}
+                if !self.instances.iter().any(|o|o.id==*id)&&!self.groups.iter().any(|o|o.id==*id){return Err("assembly root must be an object or group".into())}
+                roots.push((*id,next));
+            }
+        }
+        let phys=self.play_physics.as_mut().ok_or("physics world is missing")?;
+        let mut poses=Vec::new();
+        for id in ids {
+            if let Some(old)=phys.body_transform(*id){
+                let next=translation*old;
+                if !next.is_finite(){return Err("invalid translated body pose".into())}
+                let (lin,ang)=phys.body_velocities(*id).ok_or("missing body velocities")?;
+                poses.push((*id,old,next,lin,ang));
+            }
+        }
+        let mut applied=0;
+        let mut success=true;
+        for (id,_,next,lin,ang) in &poses{
+            if !phys.teleport_body(*id,*next){success=false;break}
+            applied+=1;
+            // Keep the relative motion of the assembly and all joint anchors.
+            if !phys.set_body_velocities(*id,*lin,*ang){success=false;break}
+        }
+        if !success||applied!=poses.len(){
+            for (id,old,_,lin,ang) in &poses[..applied]{phys.teleport_body(*id,*old);phys.set_body_velocities(*id,*lin,*ang);}
+            return Err("assembly physics teleport failed".into())
+        }
+        for (id,local) in roots{
+            if let Some(o)=self.instances.iter_mut().find(|o|o.id==id){o.local=local;}
+            else if let Some(g)=self.groups.iter_mut().find(|g|g.id==id){g.local=local;}
+        }
+        self.recompute_hierarchy();
+        for o in &mut self.instances {
+            if ids.contains(&o.id){
+                o.instance.prev_transform=o.instance.transform;
+                self.play_fixed_previous.insert(o.id,o.local);
+                self.bg_grounded.remove(&o.id);self.bg_ground_entity.remove(&o.id);
+                self.bg_air_carrier_velocity.remove(&o.id);self.footsteps.reset_entity(o.id);
+            }
+        }
+        // Contacts against the old region must not carry the assembly back.
+        self.bg_ground_entity.retain(|_,ground|!ids.contains(ground));
+        if self.play_source_camera_id().is_some_and(|id|ids.contains(&id)){self.play_cam.pos+=delta;}
+        *self.play_render_cache.get_mut()=PlayRenderCache::default();
+        self.refresh_camera_render_models();
+        Ok(())
+    }
+
     /// Телепорт сущности в точку (SetPosition; поворот и масштаб ноды
     /// сохраняются).
     /// Камеры (35b): активная — в play_cam, прочие — мировая поза ноды.

@@ -592,6 +592,16 @@ impl PhysicsWorldJolt {
         results
     }
 
+    /// Query the actual cooked collider at a translated pose. Unlike
+    /// testing a visual mesh AABB, this respects compound/primitive shapes.
+    pub fn overlap_body_translated(&self,id:u64,delta:Vec3)->Option<Vec<(u64,f32)>>{
+        if !delta.is_finite(){return None}
+        let body_id=*self.ids.get(&id)?;
+        let b=self.sys.body(body_id)?;
+        if b.is_sensor{return Some(Vec::new())}
+        Some(self.overlap_entities(self.sys.overlap_shape(&b.shape,b.position+delta,b.rotation,Some(body_id),b.layer_mask,false)))
+    }
+
     pub fn overlap_sphere(
         &self,
         center: Vec3,
