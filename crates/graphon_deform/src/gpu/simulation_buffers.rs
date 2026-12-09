@@ -38,10 +38,37 @@ impl Default for BufferConfig {
         }
     }
 }
+impl BufferConfig {
+    /// Mesh-relative initial allocation; pair budgets are estimates, not
+    /// worst-case guarantees. Overflow is handled by the GPU fail-closed path.
+    pub fn for_mesh(mesh: &PreparedMesh) -> Result<Self, &'static str> {
+        let vertices = u32::try_from(mesh.positions.len()).map_err(|_| "vertex count overflow")?;
+        let faces = u32::try_from(mesh.faces.len()).map_err(|_| "face count overflow")?;
+        let edges = u32::try_from(mesh.edges.len()).map_err(|_| "edge count overflow")?;
+        let hash_size = faces.max(edges).max(1).checked_mul(2)
+            .and_then(u32::checked_next_power_of_two).ok_or("hash capacity overflow")?;
+        let max_vt_pairs = vertices.checked_mul(16).ok_or("VT capacity overflow")?.max(1);
+        let max_ee_pairs = edges.checked_mul(16).ok_or("EE capacity overflow")?.max(1);
+        Ok(Self { hash_size, max_vt_pairs, max_ee_pairs, ..Self::default() })
+    }
+
+    /// Recommended larger allocation for rebuilding the solver after overflow.
+    pub fn grow_contacts(self, flags: u32) -> Result<Self, &'static str> {
+        let mut next = self;
+        if flags & 1 != 0 {
+            next.max_vt_pairs = self.max_vt_pairs.max(1).checked_mul(2).ok_or("VT capacity overflow")?;
+        }
+        if flags & 2 != 0 {
+            next.max_ee_pairs = self.max_ee_pairs.max(1).checked_mul(2).ok_or("EE capacity overflow")?;
+        }
+        Ok(next)
+    }
+}
 #[derive(Clone, Copy, Debug)]
 pub struct BufferSpec {pub name:&'static str,pub bytes:u64,pub usage:wgpu::BufferUsages}
 pub fn plan(mesh:&PreparedMesh,cfg:BufferConfig)->Result<Vec<BufferSpec>,&'static str>{
     if !cfg.hash_size.is_power_of_two(){return Err("hash size must be a power of two");}
+    if cfg.max_vt_pairs == 0 || cfg.max_ee_pairs == 0 { return Err("contact capacity must be positive"); }
     let n=mesh.positions.len() as u64;
     let c=mesh.coarse.inv_size.len() as u64;
     let s=mesh.super_graph.inv_size.len() as u64;
