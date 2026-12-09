@@ -46,13 +46,15 @@ larger rigs require integration with dynamic scene collider storage.
 
 ## Not yet integrated / acceptance
 
-The Stage 11 cloth Play owner now consumes collected AnimationFrame values on
-the render thread, including hard pins, fractional cage skin/cloth blend,
-capsules and reset epochs. Persistent Play ownership for the remaining
-deformable types is still separate work. Fractional skin/cloth blend uses the
-GPU cage (not independent weights on individual high-resolution visual
-vertices). Animated soft attachment springs,
-angular capsule motion and automatic
-hair root mapping are not implemented. No claim is made that cape, skirt or
-hair scene acceptance tests pass until the full Play runtime and GPU checks
-are available.
+Cloth, Soft Body and Rod/Hair now have separate persistent render-thread
+Play runtime owners. All three accept collected AnimationFrame inputs and
+interpolate them at solver fixed-step times. The Cloth owner also applies
+fractional skin/cloth blend to its visual GPU cage; this is a rendering
+composition rather than a physical spring. Hair roots and directors are
+remapped to the rod solver's directed topology before publication.
+
+Remaining: animated soft attachment springs, angular capsule motion and
+automatic hair-root mapping from a source skeleton/skin are not implemented.
+Fractional skin/cloth blend uses the GPU cage (not independent weights on each
+high-resolution visual vertex). No physical-GPU or Play scene acceptance
+claim is made without executing the relevant hardware checks.
