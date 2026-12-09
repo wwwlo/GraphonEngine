@@ -1532,7 +1532,12 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
     Some(SceneObject {
         id: o.id,
         name: o.name.clone(),
-        mesh: world.meshes.name_of(o.instance.mesh).to_string(),
+        mesh: if let Some(original) = world.play_deformable_mesh_aliases.get(&o.id) {
+            world.play_deformable_original_meshes.as_ref()
+                .unwrap_or(&world.meshes).name_of(*original).to_string()
+        } else {
+            world.meshes.name_of(o.instance.mesh).to_string()
+        },
         pos: [pos.x, pos.y, pos.z],
         rot_x: rot.x,
         rot_y: rot.y,
