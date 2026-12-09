@@ -171,14 +171,16 @@ pub struct IndParams {
     pub _p1: u32,
 }
 
-pub const MAX_CAPSULES: usize = 32;
+/// Upstream compatibility ABI only. Scene collisions use the dynamically sized
+/// collider storage in crate::collision and are not constrained by this value.
+pub const LEGACY_CAPSULE_SET_CAPACITY: usize = 32;
 pub const HASH_TABLE_SIZE: u32 = 16384;
 pub const MAX_VT_PAIRS: u32 = 65536;
 pub const MAX_EE_PAIRS: u32 = 65536;
 
 impl CapsuleSet {
     pub fn from_capsules(capsules: &[Capsule]) -> Self {
-        let count = capsules.len().min(MAX_CAPSULES);
+        let count = capsules.len().min(LEGACY_CAPSULE_SET_CAPACITY);
         let mut result = Self {
             count: count as u32,
             ..Self::default()
