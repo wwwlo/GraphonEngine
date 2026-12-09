@@ -137,6 +137,16 @@ fn loop_subdivision_builds_four_visual_triangles_per_cage_triangle() {
     assert!(prepared.bindings[3..].iter().all(|binding| {
         (binding.weights.iter().sum::<f32>() - 1.0).abs() < 1.0e-6
     }));
+
+    let rest: Vec<[f32; 3]> = cage
+        .rest_pos
+        .iter()
+        .map(|p| [p[0], p[1], p[2]])
+        .collect();
+    let reconstructed = prepared.reconstruct_cpu(&rest).unwrap();
+    assert_eq!(reconstructed.len(), prepared.vertex_count() as usize);
+    assert_eq!(&reconstructed[..3], &rest[..3]);
+    assert!(reconstructed.iter().flatten().all(|value| value.is_finite()));
 }
 
 #[test]
@@ -171,14 +181,14 @@ fn visual_vertex_count_is_not_a_neural_solver_dimension() {
     assert_eq!(prepared.vertex_count(), 5);
 
     // Render-only stages are intentionally absent from the physics plan.
-    assert!(!commands.iter().any(|command| matches!(
-        command,
-        SolverCommand::Direct(
+    assert!(!commands.iter().any(|command| match command {
+        SolverCommand::Direct(stage, _) => matches!(
+            stage,
             Stage::UpsampleRender
                 | Stage::ClearNormals
                 | Stage::AccumNormals
-                | Stage::FinalizeNormals,
-            _
-        )
-    )));
+                | Stage::FinalizeNormals
+        ),
+        _ => false,
+    }));
 }
