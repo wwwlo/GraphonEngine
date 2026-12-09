@@ -5,7 +5,7 @@ mod cloth;
 mod tet;
 pub mod cache;
 pub use graph::{Csr, ClusterGraph};
-pub use cloth::build_cloth;
+pub use cloth::{build_cloth, build_cloth_with_uvs};
 pub use tet::{build_tets, build_tets_with_materials};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,6 +48,9 @@ pub struct PreparedMesh {
     pub faces: Vec<[u32; 4]>,
     pub face_dm_inv: Vec<[f32; 4]>,
     pub face_area: Vec<f32>,
+    /// Per-face local fiber directions: warp.xy, weft.zw.
+    #[serde(default)]
+    pub face_fiber: Vec<[f32; 4]>,
     pub hinges: Vec<[u32; 4]>,
     pub hinge_weight: Vec<f32>,
     pub edges: Vec<[u32; 2]>,
@@ -137,7 +140,7 @@ fn finish(out:&mut PreparedMesh,adj:Vec<BTreeSet<u32>>,size:usize)->Result<(), &
     out.coarse=ClusterGraph::build(&out.fine,size)?;
     out.super_graph=ClusterGraph::build(&out.coarse.adjacency,size)?;
     if out.positions.iter().flatten().chain(out.face_dm_inv.iter().flatten()).chain(out.face_area.iter())
-        .chain(out.hinge_weight.iter()).chain(out.tet_dm_inv.iter().flatten().flatten())
+        .chain(out.face_fiber.iter().flatten()).chain(out.hinge_weight.iter()).chain(out.tet_dm_inv.iter().flatten().flatten())
         .chain(out.tet_mat.iter().flatten())
         .chain(out.rod_seg_meta.iter().flatten())
         .chain(out.rod_bend_meta.iter().flatten())

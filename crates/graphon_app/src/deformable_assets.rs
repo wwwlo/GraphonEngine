@@ -276,10 +276,11 @@ impl DeformablePlayState {
                 } else { DeformableMaterial::default() };
                 // A shared physical mesh may have different per-instance
                 // material overrides. Do not silently reuse the first material.
-                let key = format!("{rel}#{:08x}{:08x}{:08x}{:08x}{:08x}",
+                let key = format!("{rel}#{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}",
                     material.density.to_bits(),
                     material.stretch_stiffness.to_bits(),
                     material.bending_stiffness.to_bits(),
+                    material.thickness.to_bits(),
                     material.damping.to_bits(),
                     material.friction.to_bits());
                 if !runtime.assets.contains_key(&key) {

@@ -6,9 +6,15 @@ pub struct DeformableMaterial {
     pub density: f32,
     pub stretch_stiffness: f32,
     pub bending_stiffness: f32,
+    /// Full physical thickness in metres. Cloth uses a half-thickness
+    /// collision shell on either side of the surface.
+    #[serde(default = "default_thickness")]
+    pub thickness: f32,
     pub damping: f32,
     pub friction: f32,
 }
+
+fn default_thickness() -> f32 { 0.001 }
 
 impl Default for DeformableMaterial {
     fn default() -> Self {
@@ -16,6 +22,7 @@ impl Default for DeformableMaterial {
             density: 1.0,
             stretch_stiffness: 100.0,
             bending_stiffness: 1.0,
+            thickness: default_thickness(),
             damping: 0.02,
             friction: 0.5,
         }
@@ -30,6 +37,7 @@ impl DeformableMaterial {
         if [
             self.stretch_stiffness,
             self.bending_stiffness,
+            self.thickness,
             self.damping,
             self.friction,
         ]

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "material": {
+    "density": 0.28,
+    "stretch_stiffness": 30,
+    "bending_stiffness": 0.00012,
+    "thickness": 0.001,
+    "damping": 0.02,
+    "friction": 0.5
+  }
+}

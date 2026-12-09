@@ -110,6 +110,7 @@ pub fn plan(mesh:&PreparedMesh,cfg:BufferConfig)->Result<Vec<BufferSpec>,&'stati
     for (name,count,stride) in [
         ("rest_pos",mesh.rest_pos.len(),16),("faces",mesh.faces.len(),16),
         ("face_dm_area",mesh.face_dm_inv.len(),16),("face_area",mesh.face_area.len(),4),
+        ("face_fiber",mesh.face_fiber.len(),16),
         ("hinges",mesh.hinges.len(),16),("hinge_weight",mesh.hinge_weight.len(),4),
         ("edges",mesh.edges.len(),8),("tets",mesh.tets.len(),16),
         ("tet_dm_inv",mesh.tet_dm_inv.len(),48),("tet_mat",mesh.tet_mat.len(),16),
@@ -192,6 +193,7 @@ fn plan_dynamic(
     set(&mut out,"faces",f.checked_mul(16).ok_or("size overflow")?);
     set(&mut out,"face_dm_area",f.checked_mul(16).ok_or("size overflow")?);
     set(&mut out,"face_area",f.checked_mul(4).ok_or("size overflow")?);
+    set(&mut out,"face_fiber",f.checked_mul(16).ok_or("size overflow")?);
     set(&mut out,"hinges",h.checked_mul(16).ok_or("size overflow")?);
     set(&mut out,"hinge_weight",h.checked_mul(4).ok_or("size overflow")?);
     set(&mut out,"edges",e.checked_mul(8).ok_or("size overflow")?);
@@ -294,6 +296,7 @@ impl SimulationBuffers {
         if [mesh.positions.len() as u64,mesh.faces.len() as u64,mesh.edges.len() as u64,mesh.hinges.len() as u64,mesh.tets.len() as u64,mesh.rod_segs.len() as u64,mesh.rod_bends.len() as u64,mesh.rod_ribbon_nodes.len() as u64,u64::from(cfg.max_vt_pairs),u64::from(cfg.max_ee_pairs),u64::from(cfg.hash_size)].iter().any(|n|n.div_ceil(64)>max_dispatch)
             || mesh.coarse.inv_size.len() as u64>max_dispatch || mesh.super_graph.inv_size.len() as u64>max_dispatch {return Err("dispatch limit");}
         if mesh.pinned.len()!=mesh.positions.len() || mesh.rest_pos.len()!=mesh.positions.len(){return Err("invalid mesh vertex arrays");}
+        if mesh.face_fiber.len()!=mesh.faces.len(){return Err("invalid cloth fiber array");}
         if mesh.rod_seg_meta.len()!=mesh.rod_segs.len()
             || mesh.rod_rest_director.len()!=mesh.rod_segs.len()
             || mesh.rod_director.len()!=mesh.rod_segs.len()
@@ -390,7 +393,8 @@ impl SimulationBuffers {
         let log=1e-4f32.ln();write("log_scale",bytemuck::cast_slice(&[log,log,log,0.,log,log,log,0.]));
         macro_rules! upload {($($name:literal => $data:expr),* $(,)?)=>{$(write($name,bytemuck::cast_slice($data));)*};}
         upload!("rest_pos"=>&mesh.rest_pos,"faces"=>&mesh.faces,"face_dm_area"=>&mesh.face_dm_inv,
-            "face_area"=>&mesh.face_area,"hinges"=>&mesh.hinges,"hinge_weight"=>&mesh.hinge_weight,
+            "face_area"=>&mesh.face_area,"face_fiber"=>&mesh.face_fiber,
+            "hinges"=>&mesh.hinges,"hinge_weight"=>&mesh.hinge_weight,
             "edges"=>&mesh.edges,"tets"=>&mesh.tets,"tet_dm_inv"=>&mesh.tet_dm_inv,"tet_mat"=>&mesh.tet_mat,
             "rod_segs"=>&mesh.rod_segs,"rod_seg_meta"=>&mesh.rod_seg_meta,
             "rod_bends"=>&mesh.rod_bends,"rod_bend_meta"=>&mesh.rod_bend_meta,

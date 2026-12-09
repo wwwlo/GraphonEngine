@@ -95,6 +95,7 @@ struct SceneTriangle {
 @group(0) @binding(5) var<storage, read> hinge_weight: array<f32>;
 @group(0) @binding(6) var<storage, read> edges: array<vec2<u32>>;
 @group(0) @binding(7) var<storage, read> rest_pos: array<vec4<f32>>; // (rx, ry, rz, layer_id)
+@group(0) @binding(8) var<storage, read> face_fiber: array<vec4<f32>>; // warp.xy, weft.zw
 
 // Group 1: Dynamic per-vertex state
 @group(1) @binding(0) var<storage, read_write> pos_curr: array<vec4<f32>>;
@@ -699,13 +700,22 @@ fn cloth_elastic_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
 
             let ku = sim.mu * max(warp_s - base_s, 0.0);
             let kv = sim.mu * max(weft_s - base_s, 0.0);
+            let fiber = face_fiber[idx];
             if (ku > 0.0) {
-                let l0 = max(length(f0), 1.0e-6);
-                p0 += (area * ku * (1.0 - 1.0 / l0)) * f0;
+                let direction = fiber.xy;
+                let deformed = f0 * direction.x + f1 * direction.y;
+                let length_fiber = max(length(deformed), 1.0e-6);
+                let scale = area * ku * (1.0 - 1.0 / length_fiber);
+                p0 += scale * deformed * direction.x;
+                p1 += scale * deformed * direction.y;
             }
             if (kv > 0.0) {
-                let l1 = max(length(f1), 1.0e-6);
-                p1 += (area * kv * (1.0 - 1.0 / l1)) * f1;
+                let direction = fiber.zw;
+                let deformed = f0 * direction.x + f1 * direction.y;
+                let length_fiber = max(length(deformed), 1.0e-6);
+                let scale = area * kv * (1.0 - 1.0 / length_fiber);
+                p0 += scale * deformed * direction.x;
+                p1 += scale * deformed * direction.y;
             }
 
             let g1 = p0 * dm.x + p1 * dm.z;

@@ -234,6 +234,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
                 spec(3, "face_area", ReadOnly, 4),
                 spec(4, "hinges", ReadOnly, 16),
                 spec(5, "hinge_weight", ReadOnly, 4),
+                spec(8, "face_fiber", ReadOnly, 16),
             ],
             vec![
                 spec(1, "vel_curr", ReadWrite, 16),
