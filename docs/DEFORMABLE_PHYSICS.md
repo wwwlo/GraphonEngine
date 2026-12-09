@@ -142,6 +142,7 @@ Relevant CPU checks:
 cargo test -p graphon_deform --test soft_body
 cargo test -p graphon_deform --test stage567
 cargo test -p graphon_deform --test abi
+cargo test -p graphon_deform --test scheduler_gpu -- --ignored --nocapture
 ```
 
 The existing ignored GPU scheduler/conformance tests remain the end-to-end hardware
@@ -187,7 +188,10 @@ Runtime flow for animated hair is:
    `HairSimulationComponent::configure_step`.
 5. Render the published centerline positions and optional
    `PublishedGeometry::rod_directors`; the latter is the material orientation
-   required for ribbon/tube/hair reconstruction.
+   required for tube/hair reconstruction. For upstream-style camera-facing
+   hair ribbons call `GpuSolverScheduler::build_rod_ribbons`; the generalized
+   GPU extruder accepts variable-length chains and returns GPU-resident
+   `ribbon_pos`/`ribbon_norm` buffers without readback.
 
 Typical uses all share the same elastic-rod representation: hair guide strands,
 tails, cables, ropes, hoses and flexible branches. Radius, density, axial
