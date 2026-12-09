@@ -75,6 +75,13 @@ struct RodParams {
     angular_damping: f32,
     wind_drag: vec4<f32>,
 }
+struct RibbonParams {
+    num_nodes: u32,
+    _p0: u32,
+    _p1: u32,
+    _p2: u32,
+    cam_pos_width: vec4<f32>,
+}
 struct NedoUniforms {
     num_verts: u32,
     num_reduce_parts: u32,
