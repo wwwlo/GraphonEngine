@@ -29,6 +29,14 @@ pub struct PublishedGeometry<'a> {
     pub rod_segments: u32,
 }
 
+/// GPU topology used by element-deactivation rendering. Faces with w != 0
+/// or zero face_area are physically disabled and must be culled by the draw path.
+pub struct PublishedDamageTopology<'a> {
+    pub faces: &'a wgpu::Buffer,
+    pub face_area: &'a wgpu::Buffer,
+    pub face_count: u32,
+}
+
 /// Camera-facing two-vertex ribbon stream generated from arbitrary rod chains.
 pub struct PublishedRodRibbons<'a> {
     pub positions: &'a wgpu::Buffer,
@@ -174,6 +182,14 @@ impl<'a> GpuSolverScheduler<'a> {
             rod_directors: self.buffers.rod_directors(),
             rod_segments: self.buffers.rod_counts().0,
         }
+    }
+
+    pub fn damage_render_topology(&self) -> Option<PublishedDamageTopology<'_>> {
+        self.buffers.damage_enabled().then(|| PublishedDamageTopology {
+            faces: self.buffers.get("faces"),
+            face_area: self.buffers.get("face_area"),
+            face_count: self.buffers.topology_counts().faces,
+        })
     }
 
     /// Synchronizes damage/topology state back to the CPU in one staging copy.
