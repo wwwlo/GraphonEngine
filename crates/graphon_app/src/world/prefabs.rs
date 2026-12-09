@@ -546,6 +546,20 @@ impl World {
                 params: pn.params.clone(),
             });
         }
+        // Stage 21: instantiate authored components with the same derived
+        // IDs as scene objects/groups. Attachment targets within the prefab
+        // must resolve to this instance, never another copy of the template.
+        for (&template_id, components) in &content.deformables {
+            if let Some(&id) = id_map.get(&template_id) {
+                let mut components = components.clone();
+                for attachment in &mut components.attachments {
+                    if let Some(&new_target) = id_map.get(&attachment.target_entity) {
+                        attachment.target_entity = new_target;
+                    }
+                }
+                self.deformable_scene.insert(id, components);
+            }
+        }
         // Связи + запись инстанса.
         let entity_ids: Vec<u64> = derived.iter().map(|(s, _)| *s).collect();
         for (sid, tid) in &derived {
@@ -737,6 +751,7 @@ impl World {
                 removed.push((EntitySlot::Group(i), v));
             }
         }
+        for id in &inst.entity_ids { self.deformable_scene.remove(id); }
         self.prefab_instances
             .retain(|i| i.instance_id != instance_id);
         for id in &inst.entity_ids {
