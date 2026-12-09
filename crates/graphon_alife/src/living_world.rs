@@ -17,6 +17,7 @@ pub struct LivingWorld {
     topology_seen:u64,
     portal_capacity:BTreeMap<PortalId,u32>,
     lod_diagnostics:Vec<(LodDecision,Result<(),BridgeError>)>,
+    lod_assessments:Vec<LodAssessment>,
 }
 #[derive(Clone,Debug,PartialEq)]
 pub enum WorldSimulationError { Runtime(RuntimeError), Navigation(NavigationError), Registry(RegistryError), Bridge(BridgeError), Residency(ResidencyError) }
@@ -58,7 +59,7 @@ impl LivingWorld {
         world.lod=LodController::restore(saved.lod).ok_or(NavigationError::InvalidRoute)?;
         for mut t in saved.travel{
             let record=world.runtime.registry().get(t.agent).ok_or(RegistryError::MissingAgent)?;
-            if !record.life.is_alive()||t.cursor>t.route.portals.len()||t.class>=64||t.load_permille>1000||t.last_health_permille>1000||(!t.route.local_paths.is_empty()&&t.route.local_paths.len()!=t.route.portals.len())||t.route.local_paths.iter().flatten().any(|p|!p.valid())||t.wait_since.is_some_and(|x|x>t.last_tick)||t.last_tick>world.runtime.clock().tick()||world.navigation.region(t.route.destination).is_none(){return Err(NavigationError::InvalidRoute.into())}
+            if !record.life.is_alive()||t.cursor>t.route.portals.len()||t.class>=64||t.load_permille>1000||t.speed_permille==0||t.last_health_permille>1000||(!t.route.local_paths.is_empty()&&t.route.local_paths.len()!=t.route.portals.len())||t.route.local_paths.iter().flatten().any(|p|!p.valid())||t.wait_since.is_some_and(|x|x>t.last_tick)||t.last_tick>world.runtime.clock().tick()||world.navigation.region(t.route.destination).is_none(){return Err(NavigationError::InvalidRoute.into())}
             if let Some(id)=t.route.portals.get(t.cursor){
                 let p=world.navigation.portal(*id).ok_or(NavigationError::InvalidRoute)?;
                 if p.from!=record.region||t.progress_units>p.travel_ticks*1000||t.local_progress_units>t.local_path().map_or(0,|p|p.travel_ticks*1000){return Err(NavigationError::InvalidRoute.into())}
@@ -103,7 +104,7 @@ impl LivingWorld {
     pub fn new(runtime:SimulationRuntime)->Self{
         let mut spatial=AgentSpatialIndex::default();
         for r in runtime.registry().records().filter(|r|r.life.is_alive()){spatial.update(r.id,r.region,r.position);}
-        Self{runtime,navigation:NavigationGraph::default(),residency:ResidencyRegistry::default(),lod:LodController::default(),spatial,bridge:OnlineBridge::default(),travel:BTreeMap::new(),travel_due:BTreeMap::new(),travel_at:BTreeMap::new(),topology_seen:0,portal_capacity:BTreeMap::new(),lod_diagnostics:Vec::new()}
+        Self{runtime,navigation:NavigationGraph::default(),residency:ResidencyRegistry::default(),lod:LodController::default(),spatial,bridge:OnlineBridge::default(),travel:BTreeMap::new(),travel_due:BTreeMap::new(),travel_at:BTreeMap::new(),topology_seen:0,portal_capacity:BTreeMap::new(),lod_diagnostics:Vec::new(),lod_assessments:Vec::new()}
     }
     pub fn initialize_decisions(&mut self){let ids:Vec<_>=self.runtime.registry().records().filter(|r|r.life==LifeState::Unmaterialized).map(|r|r.id).collect();if let Ok(due)=self.runtime.clock().tick().checked_next(){let interval=AiLod::Event.interval_ticks(self.runtime.clock().tick_micros());for id in ids{let _=self.runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});}}}
     pub fn take_loot_item(&mut self,source:AgentId,loot_revision:u64,item:ItemInstanceId,recipient:AgentId,recipient_revision:u64)->Result<(),RegistryError>{self.runtime.registry_mut().take_loot_item(source,loot_revision,item,recipient,recipient_revision)}
@@ -128,23 +129,29 @@ impl LivingWorld {
         }
     }
     pub fn set_destination(&mut self,id:AgentId,destination:RegionId,class:u8,danger_weight:u32,load_permille:u16)->Result<(),WorldSimulationError>{
+        self.set_destination_profile(id,destination,class,danger_weight,load_permille,1000)
+    }
+    pub fn set_destination_profile(&mut self,id:AgentId,destination:RegionId,class:u8,danger_weight:u32,load_permille:u16,speed_permille:u32)->Result<(),WorldSimulationError>{
         let r=self.runtime.registry().get(id).ok_or(RegistryError::MissingAgent)?;
         let route=self.navigation.route(r.region,destination,class,danger_weight)?;
-        self.install_route(id,route,class,danger_weight,load_permille)
+        self.install_route(id,route,class,danger_weight,load_permille,speed_permille)
     }
     pub fn set_destination_from_paths(&mut self,id:AgentId,destination:RegionId,class:u8,danger_weight:u32,load_permille:u16,paths:&BTreeMap<PortalId,LocalPath>)->Result<(),WorldSimulationError>{
+        self.set_destination_from_paths_profile(id,destination,class,danger_weight,load_permille,1000,paths)
+    }
+    pub fn set_destination_from_paths_profile(&mut self,id:AgentId,destination:RegionId,class:u8,danger_weight:u32,load_permille:u16,speed_permille:u32,paths:&BTreeMap<PortalId,LocalPath>)->Result<(),WorldSimulationError>{
         let r=self.runtime.registry().get(id).ok_or(RegistryError::MissingAgent)?;
         if paths.values().any(|p|p.points.first().is_none_or(|point|point.iter().zip(r.position).map(|(x,y)|(f64::from(*x)-f64::from(y)).powi(2)).sum::<f64>()>4.)){return Err(NavigationError::InvalidRoute.into())}
         let route=self.navigation.route_from_paths(r.region,destination,class,danger_weight,paths)?;
-        self.install_route(id,route,class,danger_weight,load_permille)
+        self.install_route(id,route,class,danger_weight,load_permille,speed_permille)
     }
-    fn install_route(&mut self,id:AgentId,route:Route,class:u8,danger_weight:u32,load_permille:u16)->Result<(),WorldSimulationError>{
-        if load_permille>1000{return Err(NavigationError::InvalidRoute.into())}
+    fn install_route(&mut self,id:AgentId,route:Route,class:u8,danger_weight:u32,load_permille:u16,speed_permille:u32)->Result<(),WorldSimulationError>{
+        if load_permille>1000||speed_permille==0{return Err(NavigationError::InvalidRoute.into())}
         let r=self.runtime.registry().get(id).ok_or(RegistryError::MissingAgent)?;
         if r.life!=LifeState::Unmaterialized{return Err(RegistryError::InvalidLifecycle.into())}
         let tick=self.runtime.clock().tick();
         let mut travel=OfflineTravel::new(id,route,tick,class,danger_weight);
-        travel.load_permille=load_permille;travel.last_health_permille=health(r);
+        travel.load_permille=load_permille;travel.speed_permille=speed_permille;travel.last_health_permille=health(r);
         self.travel.insert(id,travel);self.reschedule_travel(id,tick);Ok(())
     }
     pub fn mark_travel_unreachable(&mut self,id:AgentId){if let Some(t)=self.travel.get_mut(&id){t.status=TravelStatus::Unreachable;}cancel(&mut self.travel_due,&mut self.travel_at,id);}
@@ -221,8 +228,12 @@ impl LivingWorld {
         result?;if let Some(e)=failure{return Err(e)}Ok(())
     }
     pub fn lod_diagnostics(&self)->&[(LodDecision,Result<(),BridgeError>)]{&self.lod_diagnostics}
+    pub fn lod_assessments(&self)->&[LodAssessment]{&self.lod_assessments}
     pub fn apply_lod<B:AgentBackend>(&mut self,config:LodConfig,inputs:&[LodInput],backend:&mut B)->Vec<(AgentId,Result<(),BridgeError>)>{
-        let tick=self.runtime.clock().tick();let decisions=self.lod.classify(config,tick,inputs);let mut results=Vec::new();self.lod_diagnostics.clear();
+        let tick=self.runtime.clock().tick();
+        self.lod_assessments=self.lod.assess(config,tick,inputs);
+        let decisions:Vec<_>=self.lod_assessments.iter().filter(|a|a.allowed).map(|a|a.decision).collect();
+        let mut results=Vec::new();self.lod_diagnostics.clear();
         for d in decisions{
             let record=self.runtime.registry().get(d.agent);
             if !record.is_some_and(|r|r.life.is_alive()){self.lod.forget(d.agent);continue}

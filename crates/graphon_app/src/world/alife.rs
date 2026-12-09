@@ -16,16 +16,29 @@ pub struct AgentPresentation {
     /// movement when there is no authored graph attached to the root.
     pub route_goal_variable:Option<String>,
     pub route_active_variable:Option<String>,
+    /// Optional stable AgentId mirror for authored Behavior graphs.
+    pub agent_id_variable:Option<String>,
+    /// Optional revisioned YAML mirror of target/task/claim/inventory/intent.
+    pub handoff_variable:Option<String>,
     pub speed_mps:f32,
     pub capsule_radius:f32,
     pub capsule_half_height:f32,
 }
 impl Default for AgentPresentation {
-    fn default()->Self{Self{critical:false,root_height:0.,health_variable:Some("hp".into()),route_goal_variable:None,route_active_variable:None,speed_mps:2.,capsule_radius:0.3,capsule_half_height:0.6}}
+    fn default()->Self{Self{critical:false,root_height:0.,health_variable:Some("hp".into()),route_goal_variable:None,route_active_variable:None,agent_id_variable:None,handoff_variable:None,speed_mps:2.,capsule_radius:0.3,capsule_half_height:0.6}}
 }
 impl AgentPresentation{
-    fn valid(&self)->bool{[self.root_height,self.speed_mps,self.capsule_radius,self.capsule_half_height].iter().all(|n|n.is_finite()&&*n>=0.)&&self.speed_mps>0.&&self.capsule_radius>0.}
+    fn valid(&self)->bool{
+        let name=|v:&Option<String>|v.as_ref().is_none_or(|s|!s.trim().is_empty());
+        [self.root_height,self.speed_mps,self.capsule_radius,self.capsule_half_height].iter().all(|n|n.is_finite()&&*n>=0.)
+            &&self.speed_mps>0.&&self.capsule_radius>0.
+            &&name(&self.health_variable)&&name(&self.route_goal_variable)&&name(&self.route_active_variable)
+            &&name(&self.agent_id_variable)&&name(&self.handoff_variable)
+    }
 }
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentHandoffPacket{revision:u64,state:AgentHandoffState}
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct RegionStreamingPolicy {
     pub region:RegionId,
@@ -326,6 +339,9 @@ pub fn bake_region_portals(graph:&NavigationGraph,region:RegionId,nav:&crate::na
 fn start_paths(graph:&NavigationGraph,region:RegionId,position:[f32;3],nav:&crate::nav::NavMeshData,quantum:u64)->BTreeMap<PortalId,LocalPath>{
     graph.portals().filter(|p|p.from==region).filter_map(|p|Some((p.id,local_path(nav,position,p.exit,quantum,2.)?))).collect()
 }
+fn travel_speed_permille(speed_mps:f32)->u32{
+    (f64::from(speed_mps)*500.).round().clamp(1.,f64::from(u32::MAX)) as u32
+}
 #[derive(Clone,Debug)]
 struct OnlinePath {portal:PortalId,points:Vec<Vec3>,cursor:usize,last_replan:SimulationTick}
 /// Global scene-level render/UI settings are not additive. Reject them
@@ -409,7 +425,21 @@ impl RegionBackend for WorldRegionBackend<'_>{
         self.world.alife_remove_entities(ids);Ok(())
     }
 }
-struct WorldAgentBackend<'a>{world:&'a mut World,primary:RegionId,navmeshes:&'a BTreeMap<RegionId,Arc<crate::nav::NavMeshData>>,regions:BTreeMap<u64,RegionId>,presentation:&'a BTreeMap<AgentId,AgentPresentation>,root_agents:BTreeMap<u64,AgentId>,animation_cache:&'a mut BTreeMap<AgentId,String>,templates:&'a mut BTreeMap<AssetUid,(String,Arc<crate::scene::SceneData>)>,initial:bool}
+struct WorldAgentBackend<'a>{world:&'a mut World,primary:RegionId,navmeshes:&'a BTreeMap<RegionId,Arc<crate::nav::NavMeshData>>,regions:BTreeMap<u64,RegionId>,presentation:&'a BTreeMap<AgentId,AgentPresentation>,root_agents:BTreeMap<u64,AgentId>,animation_cache:&'a mut BTreeMap<AgentId,String>,templates:&'a mut BTreeMap<AssetUid,(String,Arc<crate::scene::SceneData>)>,initial:bool,visibility_distance:f32}
+impl WorldAgentBackend<'_>{
+    fn write_handoff(&mut self,agent:&AgentRecord,root:u64)->Result<(),BridgeError>{
+        let policy=self.presentation.get(&agent.id).cloned().unwrap_or_default();
+        if let Some(var)=policy.agent_id_variable.as_deref(){
+            if !self.world.bg_set_var(root,var,crate::behavior_graph::BgValue::Str(agent.id.get().to_string())){return Err(BridgeError::Backend)}
+        }
+        if let Some(var)=policy.handoff_variable.as_deref(){
+            let packet=AgentHandoffPacket{revision:agent.revision,state:AgentHandoffState::from_record(agent)};
+            let text=serde_yaml_ng::to_string(&packet).map_err(|_|BridgeError::Backend)?;
+            if !self.world.bg_set_var(root,var,crate::behavior_graph::BgValue::Str(text)){return Err(BridgeError::Backend)}
+        }
+        Ok(())
+    }
+}
 impl AgentBackend for WorldAgentBackend<'_>{
     fn safe_position(&self,agent:&AgentRecord)->Option<[f32;3]>{
         let nav=self.navmeshes.get(&agent.region)?;
@@ -433,9 +463,9 @@ impl AgentBackend for WorldAgentBackend<'_>{
     fn visible(&self,_region:RegionId,position:[f32;3])->bool{
         if self.initial{return false}
         let delta=Vec3::from_array(position)-self.world.play_cam.pos;
-        // Conservative broad camera cone, near safety radius. No occlusion
-        // assumption: an unverified point is not considered hidden nearby.
-        delta.length_squared()<15.*15.||delta.normalize_or_zero().dot(super::camera::camera_dir(self.world.play_cam.yaw,self.world.play_cam.pitch))>0.
+        let distance2=delta.length_squared();
+        let limit=self.visibility_distance.max(15.);
+        distance2<15.*15.||(distance2<=limit*limit&&delta.normalize_or_zero().dot(super::camera::camera_dir(self.world.play_cam.yaw,self.world.play_cam.pitch))>0.3)
     }
     fn spawn(&mut self,agent:&AgentRecord,position:[f32;3])->Result<EntityBinding,BridgeError>{
         if !self.templates.contains_key(&agent.archetype){
@@ -454,6 +484,7 @@ impl AgentBackend for WorldAgentBackend<'_>{
         // on activation; a later combat adapter will route all writes.
         self.root_agents.insert(root,agent.id);
         if let Some(var)=policy.health_variable.as_deref(){self.world.bg_set_var_f32(root,var,agent.health);}
+        if let Err(e)=self.write_handoff(agent,root){self.world.alife_remove_entities(&entities);return Err(e)}
         if let Some(text)=self.animation_cache.remove(&agent.id){
             match serde_yaml_ng::from_str::<Vec<super::save_data::AnimatorSave>>(&text){
                 Ok(mut states)=>{
@@ -466,10 +497,26 @@ impl AgentBackend for WorldAgentBackend<'_>{
         }
         Ok(EntityBinding{root,entities})
     }
-    fn observe(&self,binding:&EntityBinding)->Result<LocalObservation,BridgeError>{
-        let height=self.root_agents.get(&binding.root).and_then(|id|self.presentation.get(id)).map_or(0.,|p|p.root_height);
-        let position=self.world.bg_self_pos(binding.root).ok_or(BridgeError::Stale)?-Vec3::Y*height;
-        Ok(LocalObservation{region:self.regions.get(&binding.root).copied().unwrap_or(self.primary),position:position.to_array()})
+    fn observe(&mut self,agent:&AgentRecord,binding:&EntityBinding)->Result<LocalObservation,BridgeError>{
+        let policy=self.presentation.get(&agent.id).cloned().unwrap_or_default();
+        let position=self.world.bg_self_pos(binding.root).ok_or(BridgeError::Stale)?-Vec3::Y*policy.root_height;
+        if let Some(var)=policy.agent_id_variable.as_deref(){
+            match self.world.bg_var(binding.root,var){
+                Some(crate::behavior_graph::BgValue::Str(value)) if value==agent.id.get().to_string()=>{},
+                _=>return Err(BridgeError::Stale),
+            }
+        }
+        let state=if let Some(var)=policy.handoff_variable.as_deref(){
+            match self.world.bg_var(binding.root,var){
+                Some(crate::behavior_graph::BgValue::Str(text))=>{
+                    let packet=serde_yaml_ng::from_str::<AgentHandoffPacket>(&text).map_err(|_|BridgeError::Backend)?;
+                    if packet.revision==agent.revision{packet.state}
+                    else{self.write_handoff(agent,binding.root)?;AgentHandoffState::from_record(agent)}
+                },
+                _=>return Err(BridgeError::Backend),
+            }
+        }else{AgentHandoffState::from_record(agent)};
+        Ok(LocalObservation{region:self.regions.get(&binding.root).copied().unwrap_or(self.primary),position:position.to_array(),state})
     }
     fn despawn(&mut self,binding:&EntityBinding)->Result<(),BridgeError>{
         if self.world.play_bg.iter().any(|p|binding.entities.contains(&p.entity)&&p.rt.async_pending_count()!=0){return Err(BridgeError::Backend)}
@@ -567,7 +614,7 @@ impl World {
             if let Some(to)=a.destination{
                 let nav=navmeshes.get(&a.region).ok_or("agent route requires region NavMesh")?;
                 let paths=start_paths(&living.navigation,a.region,a.position,nav,quantum);
-                living.set_destination_from_paths(a.id,to,a.class,1,0,&paths).map_err(|e|format!("{e:?}"))?;
+                living.set_destination_from_paths_profile(a.id,to,a.class,1,0,travel_speed_permille(a.presentation.speed_mps),&paths).map_err(|e|format!("{e:?}"))?;
             }
             presentation.insert(a.id,a.presentation);
         }
@@ -742,7 +789,7 @@ impl World {
         let regions=s.living.bridge.agents().filter_map(|id|Some((s.living.bridge.binding(id)?.root,s.living.bridge.region(id)?))).collect();
         let root_agents=s.living.bridge.agents().filter_map(|id|Some((s.living.bridge.binding(id)?.root,id))).collect();
         let was_online:BTreeSet<_>=s.living.bridge.agents().collect();
-        let mut backend=WorldAgentBackend{world:self,primary:s.primary,navmeshes:&s.navmeshes,regions,presentation:&s.presentation,root_agents,animation_cache:&mut s.animation_cache,templates:&mut s.templates,initial:s.initial};
+        let mut backend=WorldAgentBackend{world:self,primary:s.primary,navmeshes:&s.navmeshes,regions,presentation:&s.presentation,root_agents,animation_cache:&mut s.animation_cache,templates:&mut s.templates,initial:s.initial,visibility_distance:s.lod_config.reduced};
         let changes=s.living.apply_lod(s.lod_config,&inputs,&mut backend);
         s.initial=false;
         drop(backend);
@@ -752,7 +799,7 @@ impl World {
                 if let Some(t)=s.living.travel(id).cloned().filter(|t|matches!(t.status,TravelStatus::Moving|TravelStatus::Waiting)){
                     let record=s.living.runtime().registry().get(id).unwrap();
                     let paths=s.navmeshes.get(&record.region).map(|nav|start_paths(&s.living.navigation,record.region,record.position,nav,s.living.runtime().clock().tick_micros()));
-                    if paths.as_ref().is_none_or(|paths|s.living.set_destination_from_paths(id,t.route.destination,t.class,t.danger_weight,t.load_permille,paths).is_err()){s.living.mark_travel_unreachable(id);}
+                    if paths.as_ref().is_none_or(|paths|s.living.set_destination_from_paths_profile(id,t.route.destination,t.class,t.danger_weight,t.load_permille,t.speed_permille,paths).is_err()){s.living.mark_travel_unreachable(id);}
                 }
                 s.online_paths.remove(&id);
             }
@@ -784,7 +831,7 @@ impl World {
         }
         let regions=s.living.bridge.agents().filter_map(|id|Some((s.living.bridge.binding(id)?.root,s.living.bridge.region(id)?))).collect();
         let root_agents=s.living.bridge.agents().filter_map(|id|Some((s.living.bridge.binding(id)?.root,id))).collect();
-        let mut backend=WorldAgentBackend{world:self,primary:s.primary,navmeshes:&s.navmeshes,regions,presentation:&s.presentation,root_agents,animation_cache:&mut s.animation_cache,templates:&mut s.templates,initial:false};
+        let mut backend=WorldAgentBackend{world:self,primary:s.primary,navmeshes:&s.navmeshes,regions,presentation:&s.presentation,root_agents,animation_cache:&mut s.animation_cache,templates:&mut s.templates,initial:false,visibility_distance:s.lod_config.reduced};
         for (_,result) in s.living.sync_online(&mut backend){if let Err(e)=result{log::warn!("A-Life observation: {e:?}");}}
         drop(backend);
         if s.living.bridge.len()<active_before{s.gc_pending=true;}
@@ -799,6 +846,10 @@ impl World {
         s.retry_lod.remove(&agent);Ok(())
     }
     pub fn alife_lod_diagnostics(&self)->Option<&[(LodDecision,Result<(),BridgeError>)]>{self.alife_session.as_ref().map(|s|s.living.lod_diagnostics())}
+    pub fn alife_lod_assessments(&self)->Option<&[LodAssessment]>{self.alife_session.as_ref().map(|s|s.living.lod_assessments())}
+    pub fn alife_navigation_diagnostics(&self,class:u8)->Result<NavigationDiagnostics,String>{self.alife_session.as_ref().ok_or("no A-Life session")?.living.navigation.diagnostics(class).map_err(|e|format!("{e:?}"))}
+    pub fn alife_residency_diagnostics(&self)->Option<ResidencyDiagnostics>{self.alife_session.as_ref().map(|s|s.living.residency.diagnostics())}
+    pub fn alife_validate_residency(&self)->Result<(),String>{self.alife_session.as_ref().ok_or("no A-Life session")?.living.residency.validate().map_err(|e|format!("{e:?}"))}
     pub fn alife_loot(&self,source:AgentId)->Option<&LootRecord>{self.alife_session.as_ref()?.living.runtime().registry().loot(source)}
     pub fn alife_loot_for_entity(&self,entity:u64)->Option<&LootRecord>{
         let s=self.alife_session.as_ref()?;
@@ -1158,14 +1209,16 @@ impl AlifeSession {
             let Some(next)=path.points.get(path.cursor).copied()else{continue};
             let health=self.living.runtime().registry().get(id).map_or(1.,|r|(r.health/r.max_health).clamp(0.1,1.));
             if dt.is_finite()&&dt>0.{
-                let delta=(next-pos).clamp_length_max(policy.speed_mps*health*dt.min(0.1));
+                let load=1000./(1000.+f32::from(t.load_permille));
+                let canonical_speed=2.*(t.speed_permille as f32/1000.)*health*load;
+                let delta=(next-pos).clamp_length_max(canonical_speed*dt.min(0.1));
                 world.bg_move_character(root,delta,policy.capsule_radius,policy.capsule_half_height,dt.min(0.1));
             }
         }
         for id in departed{
             let regions=self.living.bridge.agents().filter_map(|id|Some((self.living.bridge.binding(id)?.root,self.living.bridge.region(id)?))).collect();
             let root_agents=self.living.bridge.agents().filter_map(|id|Some((self.living.bridge.binding(id)?.root,id))).collect();
-            let mut backend=WorldAgentBackend{world,primary:self.primary,navmeshes:&self.navmeshes,regions,presentation:&self.presentation,root_agents,animation_cache:&mut self.animation_cache,templates:&mut self.templates,initial:false};
+            let mut backend=WorldAgentBackend{world,primary:self.primary,navmeshes:&self.navmeshes,regions,presentation:&self.presentation,root_agents,animation_cache:&mut self.animation_cache,templates:&mut self.templates,initial:false,visibility_distance:self.lod_config.reduced};
             if self.living.depart_online_at_exit(&mut backend,id).is_ok(){self.online_paths.remove(&id);}
         }
     }

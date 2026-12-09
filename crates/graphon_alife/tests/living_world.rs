@@ -59,7 +59,7 @@ impl AgentBackend for Host{
         if self.fail{return Err(BridgeError::Backend)}
         self.next+=1;let root=1000+self.next;self.entities.insert(root);Ok(EntityBinding{root,entities:vec![root]})
     }
-    fn observe(&self,_:&EntityBinding)->Result<LocalObservation,BridgeError>{Ok(LocalObservation{region:region(1),position:[1.,2.,3.]})}
+    fn observe(&mut self,a:&AgentRecord,_:&EntityBinding)->Result<LocalObservation,BridgeError>{Ok(LocalObservation{region:region(1),position:[1.,2.,3.],state:AgentHandoffState::from_record(a)})}
     fn despawn(&mut self,b:&EntityBinding)->Result<(),BridgeError>{if self.fail{return Err(BridgeError::Backend)}for id in &b.entities{self.entities.remove(id);}Ok(())}
     fn retire(&mut self,b:&EntityBinding)->Result<(),BridgeError>{self.despawn(b)}
 }
