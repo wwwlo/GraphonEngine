@@ -88,7 +88,7 @@ impl StepOptions {
         if self.substeps == 0
             || !self.dt.is_finite()
             || self.dt <= 0.
-            || self.num_capsules > MAX_CAPSULES as u32
+            || self.num_capsules > LEGACY_CAPSULE_SET_CAPACITY as u32
         {
             return Err("invalid step configuration");
         }
