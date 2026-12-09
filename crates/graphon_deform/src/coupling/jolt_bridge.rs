@@ -148,11 +148,10 @@ impl HybridCoupling {
         self.targets = targets;
         Ok(())
     }
-    /// Reset interpolation after teleport, otherwise interpolation would
-    /// sweep an object across the world in one fixed step.
+    /// Reset interpolation after a teleport. The caller must also increase
+    /// the entity generation to invalidate reactions already in flight.
     pub fn invalidate_previous_pose(&mut self, entity: u64) {
         self.history.invalidate_previous(entity);
-        self.consumer.invalidate(entity);
     }
 
     pub fn pending_readbacks(&self) -> usize { self.readback.pending() }
