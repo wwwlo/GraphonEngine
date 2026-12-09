@@ -184,3 +184,12 @@ fn dormant_runtime_rejects_foreign_entity_state(){
     assert!(World::parse_alife_region_runtime(&yaml,&BTreeSet::from([1])).is_err());
     assert!(World::parse_alife_region_runtime(&yaml,&BTreeSet::from([999])).is_ok());
 }
+
+#[test]
+fn opaque_shader_leases_require_the_original_slot_and_name(){
+    let mut world=World::from_scene(&crate::scene::SceneData::demo());
+    let slot=Arc::make_mut(&mut world.textures).push("textures/opaque_lease".into(),&[255;4],1,1);
+    let mut lease=OpaqueShaderLease::default();
+    lease.color.insert(slot,"textures/opaque_lease".into());assert!(lease.valid_in(&world));
+    lease.color.insert(slot,"textures/wrong".into());assert!(!lease.valid_in(&world));
+}

@@ -59,6 +59,24 @@ pub struct AlifeAgentDefinition {
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortalMarkers {pub portal:PortalId,pub exit_entity:u64,pub entry_entity:u64}
+/// Explicit residency contract for shader code whose texture addressing is
+/// not represented by typed graph nodes. The author declares every layer
+/// the code can access, including dynamic index ranges. Exact slot/name
+/// matches are mandatory; missing or changed code disables reclamation.
+#[derive(Clone,Debug,Default,Serialize,Deserialize)]
+#[serde(default,deny_unknown_fields)]
+pub struct OpaqueShaderLease{
+    pub color:BTreeMap<u32,String>,
+    pub data:BTreeMap<u32,String>,
+    pub environment:BTreeMap<u32,String>,
+}
+impl OpaqueShaderLease{
+    fn valid_in(&self,world:&World)->bool{
+        self.color.iter().all(|(slot,name)|world.textures.id_of(name)==Some(*slot))
+        &&self.data.iter().all(|(slot,name)|world.textures_data.id_of(name)==Some(*slot))
+        &&self.environment.iter().all(|(slot,name)|world.sg_envs.borrow().id_of(name)==Some(*slot))
+    }
+}
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AlifeWorldDefinition {
@@ -72,6 +90,7 @@ pub struct AlifeWorldDefinition {
     #[serde(default)] pub portal_markers:Vec<PortalMarkers>,
     /// Allow the initial scene's entities to unload after the player leaves.
     #[serde(default)] pub stream_primary:bool,
+    #[serde(default)] pub opaque_shader_leases:BTreeMap<u64,OpaqueShaderLease>,
     #[serde(default)] pub loot_prefab:Option<AssetUid>,
     #[serde(default)] pub lod:LodConfig,
 }
@@ -127,6 +146,7 @@ pub struct AlifeSave {
     #[serde(default)] pub portal_yaw:BTreeMap<PortalId,f32>,
     #[serde(default)] pub stream_primary:bool,
     #[serde(default)] pub dormant:BTreeMap<RegionId,DormantRegion>,
+    #[serde(default)] pub opaque_shader_leases:BTreeMap<u64,OpaqueShaderLease>,
 }
 pub struct AlifeSession {
     pub living:LivingWorld,
@@ -156,10 +176,11 @@ pub struct AlifeSession {
     portal_yaw:BTreeMap<PortalId,f32>,
     stream_primary:bool,
     dormant:BTreeMap<RegionId,DormantRegion>,
+    opaque_shader_leases:BTreeMap<u64,OpaqueShaderLease>,
 }
 impl AlifeSession {
     fn new(living:LivingWorld,primary:RegionId)->Self{
-        Self{living,primary,player_region:primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),reports:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),animation_cache:BTreeMap::new(),initial:false,templates:BTreeMap::new(),lod_overrides:BTreeMap::new(),retry_lod:BTreeMap::new(),region_ui:BTreeMap::new(),region_probes:BTreeMap::new(),loot_prefab:None,loot_visuals:BTreeMap::new(),asset_keep:None,gc_pending:false,portal_yaw:BTreeMap::new(),stream_primary:false,dormant:BTreeMap::new()}
+        Self{living,primary,player_region:primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),reports:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),animation_cache:BTreeMap::new(),initial:false,templates:BTreeMap::new(),lod_overrides:BTreeMap::new(),retry_lod:BTreeMap::new(),region_ui:BTreeMap::new(),region_probes:BTreeMap::new(),loot_prefab:None,loot_visuals:BTreeMap::new(),asset_keep:None,gc_pending:false,portal_yaw:BTreeMap::new(),stream_primary:false,dormant:BTreeMap::new(),opaque_shader_leases:BTreeMap::new()}
     }
     fn mark_loaded(&mut self,region:RegionId,ids:Vec<u64>,nav:Option<Arc<crate::nav::NavMeshData>>)->Result<(),String>{
         let t=self.living.residency.begin(region,ResidencyState::Loading).map_err(|e|format!("{e:?}"))?;
@@ -169,7 +190,7 @@ impl AlifeSession {
         Ok(())
     }
     fn save(&self)->AlifeSave{
-        AlifeSave{logical:self.living.checkpoint(),primary:self.primary,player_region:Some(self.player_region),loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),animation_cache:self.animation_cache.clone(),presentation:self.presentation.clone(),streaming:self.streaming.clone(),lod:self.lod_config,lod_overrides:self.lod_overrides.clone(),region_ui:self.region_ui.clone(),region_probes:self.region_probes.clone(),loot_prefab:self.loot_prefab,loot_visuals:self.loot_visuals.clone(),asset_keep:self.asset_keep.clone(),portal_yaw:self.portal_yaw.clone(),stream_primary:self.stream_primary,dormant:self.dormant.clone()}
+        AlifeSave{logical:self.living.checkpoint(),primary:self.primary,player_region:Some(self.player_region),loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),animation_cache:self.animation_cache.clone(),presentation:self.presentation.clone(),streaming:self.streaming.clone(),lod:self.lod_config,lod_overrides:self.lod_overrides.clone(),region_ui:self.region_ui.clone(),region_probes:self.region_probes.clone(),loot_prefab:self.loot_prefab,loot_visuals:self.loot_visuals.clone(),asset_keep:self.asset_keep.clone(),portal_yaw:self.portal_yaw.clone(),stream_primary:self.stream_primary,dormant:self.dormant.clone(),opaque_shader_leases:self.opaque_shader_leases.clone()}
     }
     fn request_load(&mut self,world:&World,region:RegionId)->Result<(),String>{
         let uid=self.living.residency.scene(region).ok_or("unknown A-Life region")?;
@@ -451,6 +472,7 @@ impl AgentBackend for WorldAgentBackend<'_>{
         Ok(LocalObservation{region:self.regions.get(&binding.root).copied().unwrap_or(self.primary),position:position.to_array()})
     }
     fn despawn(&mut self,binding:&EntityBinding)->Result<(),BridgeError>{
+        if self.world.play_bg.iter().any(|p|binding.entities.contains(&p.entity)&&p.rt.async_pending_count()!=0){return Err(BridgeError::Backend)}
         if binding.entities.iter().any(|id|self.world.alife_entity_exists(*id)&&!self.world.alife_supported_entity(*id)){return Err(BridgeError::InvalidBinding)}
         if let Some(agent)=self.root_agents.get(&binding.root).copied(){
             let ids:BTreeSet<_>=binding.entities.iter().copied().collect();
@@ -553,7 +575,7 @@ impl World {
         if def.streaming.iter().any(|p|!p.valid()||living.navigation.region(p.region).is_none()){return Err("invalid streaming policy".into())}
         living.initialize_decisions();
         let mut session=AlifeSession::new(living,def.primary);
-        session.portal_yaw=portal_yaw;session.stream_primary=def.stream_primary;
+        session.portal_yaw=portal_yaw;session.stream_primary=def.stream_primary;session.opaque_shader_leases=def.opaque_shader_leases;
         session.loot_prefab=def.loot_prefab;session.asset_keep=Some(AssetKeep::capture(self));
         session.navmeshes=navmeshes;session.presentation=presentation;session.streaming=def.streaming;session.lod_config=def.lod;
         let settings=self.project.alife.settings();session.lod_config.max_online=settings.max_active_agents as usize;session.lod_config.max_changes=settings.max_materializations_per_frame as usize;
@@ -592,6 +614,9 @@ impl World {
         }
         Ok(yaw)
     }
+    /// Current source fingerprints for authoring explicit opaque shader leases.
+    /// A failed graph serialization returns an error, never a partial set.
+    pub fn alife_opaque_shader_fingerprints(&self)->Result<Vec<(String,u64)>,String>{opaque_shader_fingerprints(self)}
     pub fn alife_player_region(&self)->Option<RegionId>{self.alife_session.as_ref().map(|s|s.player_region)}
     /// Transfer a closed player/vehicle assembly through a loaded portal.
     /// Descendants, joint-connected bodies and complete prefab instances
@@ -802,7 +827,7 @@ impl World {
         let living=LivingWorld::restore(save.logical).map_err(|e|format!("{e:?}"))?;
         let mut s=AlifeSession::new(living,save.primary);
         s.player_region=save.player_region.unwrap_or(save.primary);
-        s.stream_primary=save.stream_primary;s.dormant=save.dormant;
+        s.stream_primary=save.stream_primary;s.dormant=save.dormant;s.opaque_shader_leases=save.opaque_shader_leases;
         s.portal_yaw=save.portal_yaw;
         if s.portal_yaw.iter().any(|(id,yaw)|!yaw.is_finite()||s.living.navigation.portal(*id).is_none()){return Err("invalid saved portal orientation".into())}
         s.region_ui=save.region_ui;s.region_probes=save.region_probes;s.loot_prefab=save.loot_prefab;s.asset_keep=save.asset_keep.or_else(||Some(AssetKeep::capture(self)));
@@ -950,7 +975,17 @@ impl AlifeSession {
         let mut reclaimed_tex=0;
         // A handwritten shader can use numeric layers directly. Typed graph
         // sources and material assets instead contribute explicit dependencies.
-        let opaque=!world.shader_codes.is_empty()||world.free_light.is_some()||!world.free_compute.is_empty()||world.shader_graphs.values().chain(world.shader_functions.values().map(|f|&f.graph)).any(|g|g.nodes.iter().any(|n|matches!(&n.kind,graphon_render::SgNodeKind::CustomExpr{..}|graphon_render::SgNodeKind::BakedTexture{..}|graphon_render::SgNodeKind::TriplanarBaked{..}|graphon_render::SgNodeKind::BakedCubemap{..})));
+        let fingerprints=opaque_shader_fingerprints(world);
+        let leases=fingerprints.as_ref().ok().and_then(|sources|sources.iter().map(|(_,hash)|self.opaque_shader_leases.get(hash).filter(|lease|lease.valid_in(world))).collect::<Option<Vec<_>>>());
+        let opaque=leases.is_none();
+        let mut fixed_env_prefix=0;
+        let mut fixed_env_names=BTreeSet::new();
+        if let Some(leases)=leases{
+            for lease in leases{
+                color.extend(lease.color.keys().copied());data.extend(lease.data.keys().copied());
+                for (slot,name) in &lease.environment{fixed_env_prefix=fixed_env_prefix.max(*slot as usize+1);fixed_env_names.insert(name.clone());}
+            }
+        }
         if !opaque{
             let (mut color_names,mut data_names)=(keep.color.clone(),keep.data.clone());
             let mut names=BTreeSet::<String>::new();
@@ -1001,8 +1036,9 @@ impl AlifeSession {
             reclaimed_tex+=Arc::make_mut(&mut world.textures_data).retire_unused(&data,&data_names);
         }
         let reclaimed_env=if opaque{0}else{
-            let paths:BTreeSet<_>=world.shader_graphs.values().chain(world.shader_functions.values().map(|f|&f.graph)).flat_map(|g|g.nodes.iter()).filter_map(|n|match &n.kind{graphon_render::SgNodeKind::SampleCubemap{path}=>Some(path.clone()),_=>None}).collect();
-            world.sg_envs.borrow_mut().retire_unused(&paths)
+            let mut paths:BTreeSet<_>=world.shader_graphs.values().chain(world.shader_functions.values().map(|f|&f.graph)).flat_map(|g|g.nodes.iter()).filter_map(|n|match &n.kind{graphon_render::SgNodeKind::SampleCubemap{path}=>Some(path.clone()),_=>None}).collect();
+            paths.extend(fixed_env_names);
+            world.sg_envs.borrow_mut().retire_unused_with_fixed_prefix(&paths,fixed_env_prefix)
         };
         // PCM assets are name-addressed; retain current emitters, loops,
         // queued one-shots and the project surface catalogue. Behavior audio
@@ -1132,3 +1168,25 @@ mod tests;
 /// Preserve world up (gravity) and ignore marker scale and pitch.
 fn portal_heading(m:Mat4)->Option<f32>{let f=m.z_axis.truncate();let h=Vec3::new(f.x,0.,f.z);(h.is_finite()&&h.length_squared()>1e-8).then(||h.x.atan2(h.z))}
 fn portal_motion(from:Vec3,to:Vec3,rotation:glam::Quat)->Mat4{Mat4::from_translation(to)*Mat4::from_quat(rotation)*Mat4::from_translation(-from)}
+
+fn opaque_graph(graph:&graphon_render::ShaderGraph)->bool{
+    graph.nodes.iter().any(|n|matches!(&n.kind,graphon_render::SgNodeKind::CustomExpr{..}|graphon_render::SgNodeKind::BakedTexture{..}|graphon_render::SgNodeKind::TriplanarBaked{..}|graphon_render::SgNodeKind::BakedCubemap{..}))
+}
+fn graph_fingerprint(graph:&graphon_render::ShaderGraph)->Result<u64,String>{
+    let source=graph.to_gsg_string().map_err(|e|e.to_string())?;
+    Ok(graphon_render::hash::fnv1a(source.as_bytes()))
+}
+fn opaque_shader_fingerprints(world:&World)->Result<Vec<(String,u64)>,String>{
+    let mut result=Vec::new();
+    for code in world.shader_codes.values(){result.push((code.rel.clone(),code.identity_hash));}
+    for (uid,g) in &world.shader_graphs{if opaque_graph(g){result.push((world.shader_rel_of(*uid).unwrap_or_else(||format!("graph:{uid}")),graph_fingerprint(g)?));}}
+    for f in world.shader_functions.values(){if opaque_graph(&f.graph){result.push((f.rel.clone(),graph_fingerprint(&f.graph)?));}}
+    for (name,free) in world.free_light.iter().map(|f|("free-light".to_owned(),f)).chain(world.free_compute.iter().enumerate().map(|(i,f)|(format!("free-compute:{i}"),f))){
+        let mut bytes=Vec::new();
+        for graph in std::iter::once(&free.graph).chain(free.fns.iter()){
+            bytes.extend_from_slice(&graph_fingerprint(graph)?.to_le_bytes());
+        }
+        result.push((name,graphon_render::hash::fnv1a(&bytes)));
+    }
+    result.sort();result.dedup();Ok(result)
+}

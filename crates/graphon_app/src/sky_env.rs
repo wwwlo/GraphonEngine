@@ -167,8 +167,15 @@ impl SgEnvRegistry {
     /// Callers must invalidate baked shader identities after compaction.
     /// Failed capacity lookups are retried once slots become available.
     pub(crate) fn retire_unused(&mut self,paths:&std::collections::BTreeSet<String>)->usize{
+        self.retire_unused_with_fixed_prefix(paths,0)
+    }
+
+    /// Numeric WGSL references require stable indices. Keep that fixed prefix
+    /// and compact only the tail, whose typed graph references are rebaked.
+    pub(crate) fn retire_unused_with_fixed_prefix(&mut self,paths:&std::collections::BTreeSet<String>,fixed_prefix:usize)->usize{
         let before=self.layers.len();
-        self.layers.retain(|layer|paths.contains(&layer.rel));
+        let mut index=0;
+        self.layers.retain(|layer|{let keep=index<fixed_prefix||paths.contains(&layer.rel);index+=1;keep});
         let removed=before-self.layers.len();
         if removed>0{self.failed.clear();self.overflow_warned=false;}
         removed
