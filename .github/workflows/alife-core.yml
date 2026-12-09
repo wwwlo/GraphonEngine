@@ -33,3 +33,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Project configuration tests
         run: cargo test --locked -p graphon_app --lib project::tests::gproj
+
+      - name: A-Life shared executor tests
+        run: cargo test --locked -p graphon_app --lib alife_executor::tests

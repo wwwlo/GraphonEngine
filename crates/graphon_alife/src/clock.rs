@@ -1,4 +1,5 @@
 use crate::{AlifeError, SimulationConfig, SimulationTick};
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 const NANOS_PER_MICRO: u128 = 1000;
@@ -17,7 +18,45 @@ pub struct WorldClock {
     fractional_nanos: f64,
 }
 
+/// Save only integer debt and its sub-nanosecond remainder, never wall time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClockCheckpoint {
+    pub tick: SimulationTick,
+    pub tick_micros: u64,
+    pub pending_micros: u64,
+    pub pending_submicro_nanos: u16,
+    pub fractional_nanos: f64,
+}
+
 impl WorldClock {
+    pub fn checkpoint(&self) -> ClockCheckpoint {
+        ClockCheckpoint {
+            tick: self.tick,
+            tick_micros: self.tick_micros,
+            pending_micros: (self.pending_nanos / NANOS_PER_MICRO) as u64,
+            pending_submicro_nanos: (self.pending_nanos % NANOS_PER_MICRO) as u16,
+            fractional_nanos: self.fractional_nanos,
+        }
+    }
+
+    pub fn restore(config: &SimulationConfig, saved: ClockCheckpoint) -> Result<Self, AlifeError> {
+        if saved.tick_micros != config.tick_micros()
+            || saved.pending_submicro_nanos >= 1000
+            || !saved.fractional_nanos.is_finite()
+            || !(0.0..1.0).contains(&saved.fractional_nanos)
+        {
+            return Err(AlifeError::InvalidDelta);
+        }
+        Ok(Self {
+            tick: saved.tick,
+            tick_micros: saved.tick_micros,
+            pending_nanos: u128::from(saved.pending_micros) * NANOS_PER_MICRO
+                + u128::from(saved.pending_submicro_nanos),
+            fractional_nanos: saved.fractional_nanos,
+        })
+    }
+
     pub fn new(config: &SimulationConfig) -> Self {
         Self {
             tick: SimulationTick::ZERO,
