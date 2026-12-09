@@ -1,6 +1,7 @@
 pub mod allocator;
 pub mod buffers;
 pub mod capabilities;
+pub mod compute;
 pub mod pipelines;
 pub mod weights;
 

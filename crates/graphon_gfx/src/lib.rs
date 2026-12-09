@@ -379,6 +379,8 @@ impl Gfx {
         if std::env::var("GRAPHON_RT_CACHE").as_deref() != Ok("0") {
             required_features |= adapter.features() & wgpu::Features::PIPELINE_CACHE;
         }
+        // Optional deformable compute tiers; FP32 remains available on every device.
+        required_features |= adapter.features() & (wgpu::Features::SHADER_F16 | wgpu::Features::SUBGROUP);
         let descriptor = wgpu::DeviceDescriptor {
             label: Some("graphon device"),
             required_features,
