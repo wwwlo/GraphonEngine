@@ -180,6 +180,7 @@ pub struct SimulationRuntime {
     clock: WorldClock,
     scheduler: Scheduler,
     paused: bool,
+    single_step: bool,
     scale_ppm: u32,
     scale_remainder: u32,
     snapshot: Arc<SimulationSnapshot>,
@@ -198,6 +199,7 @@ impl SimulationRuntime {
             clock: WorldClock::new(&config),
             scheduler: Scheduler::default(),
             paused: false,
+            single_step: false,
             scale_ppm: SCALE_ONE,
             scale_remainder: 0,
             snapshot: Arc::new(SimulationSnapshot::default()),
@@ -239,6 +241,10 @@ impl SimulationRuntime {
     }
 
     pub fn set_paused(&mut self, paused: bool) { self.paused = paused; }
+    /// Run exactly one pending logical tick, independent of pause and time
+    /// scale. The step request is transient and never serialized.
+    pub fn request_single_step(&mut self){self.single_step=true;}
+    pub fn paused(&self)->bool{self.paused}
 
     /// Integer parts per million; 1_000_000 is normal speed. The carry
     /// preserves fractional nanoseconds across frame boundaries and scale changes.
@@ -320,12 +326,18 @@ impl SimulationRuntime {
           O: FnMut(&mut Self, SimulationTick),
     {
         reports.clear();
-        if !self.config.is_enabled() || self.paused || self.scale_ppm == 0 {
+        let step=self.single_step;
+        if !self.config.is_enabled() || !step && (self.paused || self.scale_ppm == 0) {
             return Ok(());
         }
-        self.accrue(elapsed)?;
+        if step {
+            self.clock.accrue(Duration::from_micros(self.config.tick_micros()))?;
+        }else{
+            self.accrue(elapsed)?;
+        }
         let evaluate = Arc::new(evaluate);
-        for _ in 0..self.config.settings().max_catch_up_ticks {
+        let limit=if step{1}else{self.config.settings().max_catch_up_ticks};
+        for _ in 0..limit {
             let mut next_clock = self.clock.clone();
             let Some(tick) = next_clock.take_tick()? else { break; };
             let evaluate = Arc::clone(&evaluate);
@@ -336,6 +348,7 @@ impl SimulationRuntime {
             reports.push(report);
         }
         self.metrics.pending_ticks = self.clock.pending_ticks();
+        if step{self.single_step=false;}
         Ok(())
     }
 

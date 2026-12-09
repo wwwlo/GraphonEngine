@@ -20,6 +20,16 @@ pub enum QuestConstraint {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConstraintStrength { Hard, Soft }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuestLeaseSeed {
+    pub quest:AssetUid,
+    pub owner:AgentId,
+    pub constraint:QuestConstraint,
+    pub strength:ConstraintStrength,
+    pub priority:i32,
+    pub ttl_ticks:u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConstraintLease {
     pub quest:AssetUid,
     pub owner:AgentId,
@@ -107,7 +117,8 @@ impl QuestSystem {
         }
         for key in superseded{self.leases.remove(&key);}
         let generation=self.next_generation;
-        self.next_generation=generation.checked_add(1).ok_or(QuestError::Exhausted)?;
+        let next_generation=generation.checked_add(1).ok_or(QuestError::Exhausted)?;
+        self.next_generation=next_generation;
         let lease=ConstraintLease{quest,owner,constraint,strength,priority,expires,generation};
         self.leases.insert((quest,generation),lease);
         Ok(LeaseToken{quest,generation})
@@ -141,6 +152,21 @@ impl QuestSystem {
         self.leases.values().any(|l|l.strength==ConstraintStrength::Hard && l.expires>now
             && l.constraint==QuestConstraint::LockSchedule(id))
     }
+    pub fn claim_reserved(&self,claim:ClaimKey,owner:AgentId,now:SimulationTick)->bool{
+        self.leases.values().any(|lease|lease.expires>now
+            && lease.strength==ConstraintStrength::Hard && lease.owner!=owner
+            && matches!(lease.constraint,
+                QuestConstraint::ReserveClaim(key) if key==claim)
+            || lease.expires>now && lease.strength==ConstraintStrength::Hard
+                && lease.owner!=owner && matches!(lease.constraint,
+                    QuestConstraint::ReserveObject(object) if object==claim.object))
+    }
+    pub fn terrain_reserved(&self,terrain:TerrainId,job:TaskId,owner:AgentId,
+        now:SimulationTick)->bool{
+        self.leases.values().any(|lease|lease.expires>now
+            && lease.strength==ConstraintStrength::Hard && lease.owner!=owner
+            && lease.constraint==QuestConstraint::ReserveTerrain(terrain,job))
+    }
     pub fn item_reserved(&self,item:ItemInstanceId,owner:AgentId,now:SimulationTick)->bool{
         self.leases.values().any(|l|l.strength==ConstraintStrength::Hard && l.expires>now
             && l.owner!=owner && l.constraint==QuestConstraint::ReserveItem(item))
@@ -149,6 +175,9 @@ impl QuestSystem {
         self.leases.values().filter(|l|l.strength==ConstraintStrength::Soft && l.expires>now
             && matches!(l.constraint,QuestConstraint::Stay(agent,locked) if agent==id&&locked!=region))
             .map(|l|l.priority.max(0) as u32).sum()
+    }
+    pub fn is_player_authorized(&self,id:AgentId)->bool{
+        self.authorized_player.contains(&id)
     }
     pub fn authorize_player(&mut self,id:AgentId,authorized:bool){
         if authorized{self.authorized_player.insert(id);}else{self.authorized_player.remove(&id);}
@@ -190,6 +219,11 @@ impl QuestSystem {
         let task=self.tasks.get_mut(&id).ok_or(QuestError::Stale)?;
         if task.finished||task.assigned.is_some_and(|assigned|assigned!=actor)
             || task.player_only && (!player || !self.authorized_player.contains(&actor)){
+            return Err(QuestError::Protected)
+        }
+        if self.leases.values().any(|lease|lease.quest==task.origin
+            && lease.constraint==QuestConstraint::RequirePlayerCompletion)
+            && (!player||!self.authorized_player.contains(&actor)){
             return Err(QuestError::Protected)
         }
         task.finished=true;Ok(())

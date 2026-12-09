@@ -18,6 +18,7 @@ struct PanelState {
     draft_goal:String,
     draft_region:String,
     draft_agent:String,
+    debug_agent:String,
 }
 impl PanelState {
     fn push_undo(&mut self,old:SceneAlifeAuthoring){
@@ -55,7 +56,8 @@ fn add(ui:&mut egui::Ui,doc:&mut SceneAlifeAuthoring,state:&mut PanelState){
         if ui.button("AlifeAgent").clicked(){
             doc.components.push(scene_node(SceneAlifeComponent::Agent{
                 agent:AgentId::new(next_id()).unwrap(),archetype:uid(next_id()),
-                region:first,faction:None,squad:None}));
+                region:first,position:[0.0;3],max_health:100.0,
+                faction:None,squad:None}));
             ui.close_menu();
         }
         if ui.button("AlifePortal").clicked(){
@@ -91,7 +93,8 @@ fn add(ui:&mut egui::Ui,doc:&mut SceneAlifeAuthoring,state:&mut PanelState){
         }
         if ui.button("QuestConstraint").clicked(){
             doc.components.push(scene_node(SceneAlifeComponent::QuestConstraint{
-                quest:uid(next_id()),constraint:QuestConstraint::RequirePlayerCompletion}));
+                quest:uid(next_id()),constraint:QuestConstraint::RequirePlayerCompletion,
+                owner:None,priority:100,ttl_ticks:600,soft:false}));
             ui.close_menu();
         }
         if let Some(last)=doc.components.last(){state.selected=Some(last.entity)}
@@ -119,10 +122,12 @@ fn inspector(ui:&mut egui::Ui,doc:&mut SceneAlifeAuthoring,selected:Option<u64>)
     ui.strong(label(&node.component));
     ui.label(format!("Scene entity: {}",node.entity));
     match &mut node.component {
-        SceneAlifeComponent::Agent{agent,archetype,region,faction,squad}=>{
+        SceneAlifeComponent::Agent{agent,archetype,region,position,max_health,faction,squad}=>{
             let mut id=agent.get();if edit_uint(ui,"AgentId",&mut id){if let Ok(v)=AgentId::new(id){*agent=v;}}
             let mut id=archetype.get();if edit_uint(ui,"Archetype UID",&mut id){*archetype=uid(id);}
             let mut id=region.get();if edit_uint(ui,"RegionId",&mut id){*region=region_id(id);}
+            edit_vec3(ui,"Position",position);
+            ui.add(egui::DragValue::new(max_health).range(1.0..=100_000.0).prefix("Max Health "));
             ui.label(format!("Faction: {:?}, Squad: {:?}",faction,squad));
         },
         SceneAlifeComponent::Region{region,scene}=>{
@@ -162,8 +167,13 @@ fn inspector(ui:&mut egui::Ui,doc:&mut SceneAlifeAuthoring,selected:Option<u64>)
             for marker in &mut rule.markers{edit_vec3(ui,"Spawn",marker);}
             if ui.button("Add marker").clicked(){rule.markers.push([0.0;3]);}
         },
-        SceneAlifeComponent::QuestConstraint{quest,constraint}=>{
+        SceneAlifeComponent::QuestConstraint{quest,constraint,owner,priority,ttl_ticks,soft}=>{
             let mut id=quest.get();if edit_uint(ui,"Quest UID",&mut id){*quest=uid(id);}
+            let mut raw=owner.map_or(0,|id|id.get());
+            if edit_uint(ui,"Owner AgentId",&mut raw){*owner=AgentId::new(raw).ok();}
+            ui.add(egui::DragValue::new(priority).prefix("Priority "));
+            ui.add(egui::DragValue::new(ttl_ticks).range(1..=u64::MAX).prefix("TTL ticks "));
+            ui.checkbox(soft,"Soft constraint");
             ui.label(format!("Constraint: {constraint:?}"));
         },
     }
@@ -196,22 +206,27 @@ pub(crate) fn show(ctx:&egui::Context,world:&mut World,_session:&mut EditorSessi
         ctx.data_mut(|data|data.insert_temp(id,state));return
     }
     let mut open=state.open;
+    let mut debug_pause=None;
+    let mut debug_step=false;
+    let mut debug_select=None;
+    let mut debug_pin=None;
     egui::Window::new("A-Life — World Authoring")
         .id(egui::Id::new("graphon_alife_panel_window"))
         .open(&mut open).default_size(egui::vec2(460.0,530.0))
         .min_width(330.0).resizable(true).show(ctx,|ui|{
         let current=world.alife_authoring.get_or_insert_with(||SceneAlifeAuthoring::new(uid(next_id())));
         let before=current.clone();
+        let mut history_action=false;
         ui.horizontal(|ui|{
             add(ui,current,&mut state);
             if ui.button("Undo").clicked(){
                 if let Some(previous)=state.undo.pop(){
-                    state.redo.push(current.clone());*current=previous;
+                    state.redo.push(current.clone());*current=previous;history_action=true;
                 }
             }
             if ui.button("Redo").clicked(){
                 if let Some(next)=state.redo.pop(){
-                    state.undo.push(current.clone());*current=next;
+                    state.undo.push(current.clone());*current=next;history_action=true;
                 }
             }
             ui.checkbox(&mut state.preview,"Preview");
@@ -254,20 +269,77 @@ pub(crate) fn show(ctx:&egui::Context,world:&mut World,_session:&mut EditorSessi
             }
             if let Some(session)=world.alife_session.as_ref(){
                 let snapshot=session.living.debugger.snapshot(&session.living,None,128);
-                ui.separator();ui.strong("Simulation");
-                ui.label(format!("Tick: {}, agents: {}, active: {}, due: {}",
-                    snapshot.tick.get(),snapshot.total_agents,snapshot.active_agents,
-                    snapshot.jobs_due));
-                for agent in snapshot.agents.iter().take(8){
-                    ui.label(format!("{} · {:?} · region {} · goal {:?}",
-                        agent.id.get(),agent.lod,agent.region.get(),agent.goal));
+                ui.separator();ui.strong("Simulation debugger");
+                ui.horizontal(|ui|{
+                    let paused=session.living.debugger.paused_by_debugger();
+                    if ui.button(if paused{"Resume"}else{"Pause"}).clicked(){debug_pause=Some(!paused);}
+                    if ui.button("Step").clicked(){debug_step=true;}
+                    if ui.button("Pin selected region").clicked(){
+                        if let Some(id)=session.living.debugger.selected(){
+                            if let Some(record)=session.living.runtime().registry().get(id){
+                                debug_pin=Some(record.region);
+                            }
+                        }
+                    }
+                });
+                ui.label(format!("Seed: {}, tick: {}, agents: {}, online: {}, due jobs: {}",
+                    session.living.runtime().config().seed(),snapshot.tick.get(),
+                    snapshot.total_agents,snapshot.active_agents,snapshot.jobs_due));
+                ui.horizontal(|ui|{
+                    ui.label("AgentId");
+                    ui.text_edit_singleline(&mut state.debug_agent);
+                    if ui.button("Select").clicked(){
+                        debug_select=state.debug_agent.parse::<u64>().ok()
+                            .and_then(|id|AgentId::new(id).ok());
+                    }
+                });
+                let selected=session.living.debugger.selected();
+                for agent in snapshot.agents.iter().filter(|a|selected.is_none_or(|id|a.id==id)).take(15){
+                    ui.label(format!("{} · {:?} · region {} · health {:.1} · goal {:?}",
+                        agent.id.get(),agent.lod,agent.region.get(),agent.health,agent.goal));
+                    if selected==Some(agent.id){
+                        ui.label(format!("Action {:?}, task {:?}, claim {:?}, threat {:.2}",
+                            agent.action,agent.task,agent.claim,agent.threat));
+                        for score in agent.utility.iter().take(12){
+                            ui.label(format!("Utility {:?} {:.3} blocked={}",score.goal,
+                                score.score,score.blocked));
+                        }
+                        for fact in agent.knowledge.iter().take(8){
+                            ui.label(format!("Known {:?} confidence {:.2}",fact.target,fact.confidence));
+                        }
+                    }
                 }
+                ui.separator();ui.strong("Latency (µs)");
+                for stage in [graphon_alife::DebugStage::Scheduler,
+                    graphon_alife::DebugStage::Navigation,
+                    graphon_alife::DebugStage::Cognition,
+                    graphon_alife::DebugStage::Events,
+                    graphon_alife::DebugStage::LOD] {
+                    if let Some(m)=session.living.debugger.quantiles(stage){
+                        ui.label(format!("{stage:?}: p50={} p95={} p99={} n={}",
+                            m.p50_micros,m.p95_micros,m.p99_micros,m.count));
+                    }
+                }
+                ui.separator();ui.strong("Trace");
+                egui::ScrollArea::vertical().max_height(90.0).show(ui,|ui|{
+                    for entry in session.living.debugger.trace().rev().take(30) {
+                        ui.small(format!("{} {:?} {} {}",entry.tick.get(),entry.stage,
+                            entry.code,entry.details));
+                    }
+                });
+                ui.separator();ui.label(format!("Markets: {}, territories: {}, events: {}",
+                    snapshot.markets.len(),snapshot.territories.len(),snapshot.event_history.len()));
             }
         }
-        if *current!=before{state.push_undo(before);}
+        if !history_action && *current!=before{state.push_undo(before);}
         ui.separator();
         ui.small("A-Life is saved in scene .ges. Simulation state belongs to .gesave.");
     });
+    if state.preview{let _=world.alife_debug_enable(true);}
+    if let Some(paused)=debug_pause{let _=world.alife_debug_pause(paused);}
+    if debug_step{let _=world.alife_debug_step();}
+    if let Some(agent)=debug_select{let _=world.alife_debug_select(Some(agent));}
+    if let Some(region)=debug_pin{let _=world.alife_debug_pin_region(region,true);}
     state.open=open;
     ctx.data_mut(|data|data.insert_temp(id,state));
 }

@@ -131,6 +131,13 @@ pub struct AlifeKnowledgeSeed {
     pub observer:AgentId,
     pub observation:KnownTarget,
 }
+#[derive(Clone,Debug,Default,Serialize,Deserialize)]
+#[serde(default,deny_unknown_fields)]
+pub struct AlifeQuestDefinition {
+    pub leases:Vec<QuestLeaseSeed>,
+    pub authorized_players:BTreeSet<AgentId>,
+}
+
 
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct AssetKeep{
@@ -624,8 +631,25 @@ impl World {
     pub fn alife_start(&mut self){
         if !self.project.alife.is_enabled()||self.alife_session.is_some(){return}
         let path=self.project_path.parent().unwrap_or(std::path::Path::new(".")).join("alife_world.yaml");
-        let text=match std::fs::read_to_string(&path){Ok(t)=>t,Err(e)=>{log::warn!("A-Life {}: {e}",path.display());return}};
-        let def:AlifeWorldDefinition=match serde_yaml_ng::from_str(&text){Ok(v)=>v,Err(e)=>{log::warn!("A-Life definitions: {e}");return}};
+        let def:AlifeWorldDefinition=match std::fs::read_to_string(&path) {
+            Ok(text)=>match serde_yaml_ng::from_str(&text) {
+                Ok(v)=>v,Err(e)=>{log::warn!("A-Life definitions: {e}");return}
+            },
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound && self.alife_authoring.is_some()=>{
+                let Some(primary)=self.alife_authoring.as_ref().and_then(|author|
+                    author.components.iter().find_map(|node|match &node.component{
+                        SceneAlifeComponent::Region{region,..}=>Some(*region),_=>None,
+                    }))else{
+                    log::warn!("A-Life requires an authored primary region");return
+                };
+                AlifeWorldDefinition{primary,regions:Vec::new(),portals:Vec::new(),
+                    agents:Vec::new(),streaming:Vec::new(),local_bakes:Vec::new(),
+                    portal_capacity:BTreeMap::new(),portal_markers:Vec::new(),
+                    stream_primary:false,opaque_shader_leases:BTreeMap::new(),
+                    loot_prefab:None,lod:LodConfig::default()}
+            },
+            Err(e)=>{log::warn!("A-Life {}: {e}",path.display());return}
+        };
         if let Err(e)=self.alife_start_definition(def){log::warn!("A-Life start: {e}");}else{
             let policy_path=path.with_file_name("alife_cognition.yaml");
             match std::fs::read_to_string(&policy_path) {
@@ -635,6 +659,9 @@ impl World {
                 },
                 Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
                 Err(e)=>log::warn!("A-Life cognition {}: {e}",policy_path.display()),
+            }
+            if let Err(e)=self.alife_apply_authored_terrains(){
+                log::warn!("A-Life .ges SmartTerrain: {e}");
             }
             let strategy_path=path.with_file_name("alife_strategic.yaml");
             match std::fs::read_to_string(&strategy_path){
@@ -647,12 +674,26 @@ impl World {
                 Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
                 Err(e)=>log::warn!("A-Life strategy {}: {e}",strategy_path.display()),
             }
+            if let Err(e)=self.alife_apply_scene_authoring(){log::warn!("A-Life .ges authoring: {e}");}
+            let quests_path=path.with_file_name("alife_quests.yaml");
+            match std::fs::read_to_string(&quests_path){
+                Ok(content)=>match serde_yaml_ng::from_str::<AlifeQuestDefinition>(&content){
+                    Ok(policy)=>if let Err(e)=self.alife_configure_quests(policy){
+                        log::warn!("A-Life quests: {e}");
+                    },
+                    Err(e)=>log::warn!("A-Life quests {}: {e}",quests_path.display()),
+                },
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                Err(e)=>log::warn!("A-Life quests {}: {e}",quests_path.display()),
+            }
             if let Some(s)=self.alife_session.as_mut(){s.initial=true;}
             self.alife_frame(0.0);
         }
     }
     pub fn alife_start_definition(&mut self,mut def:AlifeWorldDefinition)->Result<(),String>{
         if !self.playing||!self.project.alife.is_enabled()||self.alife_session.is_some(){return Err("A-Life requires an opt-in Play session".into())}
+        if self.alife_authoring.is_some(){self.alife_validate_scene_authoring()?;}
+        self.alife_merge_authored(&mut def)?;
         let portal_yaw=self.alife_resolve_portal_markers(&mut def)?;
         let mut registry=AgentRegistry::default();
         for a in &def.agents{
@@ -979,6 +1020,10 @@ impl World {
     pub fn alife_set_handoff_state(&mut self,entity:u64,expected_revision:u64,state:AgentHandoffState)->Result<(),String>{
         let s=self.alife_session.as_mut().ok_or("no A-Life session")?;
         let id=s.living.bridge.agent_for(entity).ok_or("entity is not an online A-Life agent")?;
+        if state.claim.is_some_and(|claim|
+            s.living.quests.claim_reserved(claim,id,s.living.runtime().clock().tick())){
+            return Err("claim reserved by a quest".into());
+        }
         s.living.set_handoff_state(id,expected_revision,state).map_err(|e|e.to_string())
     }
 
@@ -1009,6 +1054,163 @@ impl World {
     }
 
     /// Programmatic authoring API, also used by alife_strategic.yaml at Play start.
+
+    pub fn alife_validate_scene_authoring(&self)->Result<AuthoringDiagnostics,String>{
+        let Some(doc)=self.alife_authoring.as_ref()else{return Err("no A-Life scene components".into())};
+        let mut catalog=AssetCatalog::default();
+        catalog.tag_dictionary.extend(self.project.tags.iter().cloned());
+        for entry in &doc.assets {
+            if self.assets.path_of(entry.id.get()).is_some(){
+                catalog.known.insert(entry.id,entry.kind);
+            }
+        }
+        for node in &doc.components {
+            match &node.component {
+                SceneAlifeComponent::Agent{archetype,..}=>{
+                    if self.assets.path_of(archetype.get()).is_some(){
+                        catalog.known.insert(*archetype,AlifeAssetType::AgentArchetype);
+                    }
+                },
+                SceneAlifeComponent::Region{scene,..}=>{
+                    if self.assets.path_of(scene.get()).is_some(){catalog.allowed_scenes.insert(*scene);}
+                },
+                SceneAlifeComponent::SmartObject{asset,..}=>{
+                    if self.assets.path_of(asset.get()).is_some(){
+                        catalog.known.insert(*asset,AlifeAssetType::SmartObject);
+                    }
+                },
+                _=>{}
+            }
+        }
+        let diagnostics=doc.validate(&catalog,
+            self.alife_session.as_ref().map(|session|&session.living.navigation));
+        if diagnostics.valid(){Ok(diagnostics)}
+        else{Err(format!("A-Life .ges authoring: {} validation error(s): {:?}",
+            diagnostics.issues.len(),diagnostics.issues.iter().take(6).collect::<Vec<_>>()))}
+    }
+    fn alife_merge_authored(&self,def:&mut AlifeWorldDefinition)->Result<(),String>{
+        let Some(author)=self.alife_authoring.as_ref()else{return Ok(())};
+        if author.version!=SceneAlifeAuthoring::VERSION {
+            return Err("unsupported A-Life .ges authoring version".into())
+        }
+        let mut unique=BTreeSet::new();
+        for node in &author.components {
+            if node.entity==0 || !unique.insert(node.entity){
+                return Err("duplicate A-Life scene entity".into())
+            }
+            match &node.component {
+                SceneAlifeComponent::Region{region,scene}=>{
+                    if let Some(existing)=def.regions.iter().find(|r|r.id==*region){
+                        if existing.scene!=*scene{return Err("conflicting A-Life scene RegionId".into())}
+                    } else {def.regions.push(RegionDefinition{id:*region,scene:*scene});}
+                },
+                SceneAlifeComponent::Portal{portal,from,to,marker_in,marker_out}=>{
+                    if marker_in.iter().chain(marker_out.iter()).any(|n|!n.is_finite()){
+                        return Err("invalid authored portal marker".into())
+                    }
+                    if let Some(existing)=def.portals.iter().find(|p|p.id==*portal){
+                        if existing.from!=*from || existing.to!=*to {
+                            return Err("conflicting A-Life PortalId".into())
+                        }
+                    } else {def.portals.push(Portal{id:*portal,from:*from,to:*to,
+                        entry:*marker_in,exit:*marker_out,travel_ticks:10,
+                        allowed_classes:u64::MAX,danger_cost:0,open:true});}
+                },
+                SceneAlifeComponent::Agent{agent,archetype,region,position,max_health,..}=>{
+                    if let Some(existing)=def.agents.iter().find(|a|a.id==*agent){
+                        if existing.prefab!=*archetype||existing.region!=*region{
+                            return Err("conflicting A-Life AgentId".into())
+                        }
+                    } else {
+                        def.agents.push(AlifeAgentDefinition{id:*agent,prefab:*archetype,region:*region,
+                            position:*position,max_health:*max_health,destination:None,class:0,
+                            presentation:AgentPresentation::default(),inventory:Vec::new(),
+                            intent:None});
+                    }
+                },
+                _=>{}
+            }
+        }
+        Ok(())
+    }
+    pub fn alife_configure_quests(&mut self,def:AlifeQuestDefinition)->Result<(),String>{
+        let s=self.alife_session.as_mut().ok_or("no A-Life session")?;
+        for agent in &def.authorized_players {
+            if s.living.runtime().registry().get(*agent).is_none(){
+                return Err("quest player identity missing".into())
+            }
+        }
+        s.living.configure_quests(&def.leases).map_err(|e|format!("{e:?}"))?;
+        for id in def.authorized_players{s.living.quests.authorize_player(id,true);}
+        Ok(())
+    }
+    fn alife_apply_authored_terrains(&mut self)->Result<(),String>{
+        let Some(doc)=self.alife_authoring.as_ref()else{return Ok(())};
+        let s=self.alife_session.as_mut().ok_or("no A-Life session")?;
+        for component in &doc.components{
+            if let SceneAlifeComponent::SmartTerrain{definition,..}=&component.component{
+                if s.living.cognition.terrains.get(definition.id).is_none(){
+                    s.living.cognition.terrains.define(definition.clone())
+                        .map_err(|e|format!("SmartTerrain {e:?}"))?;
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn alife_apply_scene_authoring(&mut self)->Result<(),String>{
+        let Some(author)=self.alife_authoring.clone() else{return Ok(())};
+        let s=self.alife_session.as_mut().ok_or("no A-Life session")?;
+        if author.version!=SceneAlifeAuthoring::VERSION{
+            return Err("unsupported A-Life .ges authoring version".into())
+        }
+        let now=s.living.runtime().clock().tick();
+        let mut leases=Vec::new();
+        for node in &author.components{
+            match node.component.clone() {
+                SceneAlifeComponent::Agent{agent,archetype,region,..}=>{
+                    if !s.living.runtime().registry().get(agent).is_some_and(|r|
+                        r.archetype==archetype&&r.region==region) {
+                        return Err("A-Life .ges agent not registered".into())
+                    }
+                },
+                SceneAlifeComponent::Region{region,scene}=>{
+                    if !s.living.navigation.region(region).is_some_and(|r|r.scene==scene){
+                        return Err("A-Life .ges region not registered".into())
+                    }
+                },
+                SceneAlifeComponent::Portal{portal,from,to,..}=>{
+                    if !s.living.navigation.portal(portal).is_some_and(|p|p.from==from&&p.to==to){
+                        return Err("A-Life .ges portal not registered".into())
+                    }
+                },
+                SceneAlifeComponent::SmartTerrain{ref definition,..}=>{
+                    if !s.living.cognition.terrains.definitions().any(|t|t.id==definition.id){
+                        s.living.cognition.terrains.define(definition.clone())
+                            .map_err(|e|format!("SmartTerrain {e:?}"))?;
+                    }
+                },
+                SceneAlifeComponent::PopulationSpawner{ref rule}=>{
+                    if !s.living.strategic.population.spawners().any(|p|p.rule.id==rule.id){
+                        s.living.strategic.population.define(PopulationSpawner{
+                            rule:rule.clone(),next_spawn:SimulationTick::new(now.get().saturating_add(1)),
+                            counter:0}).map_err(|e|format!("PopulationSpawner {e:?}"))?;
+                    }
+                },
+                SceneAlifeComponent::QuestConstraint{quest,constraint,owner,priority,ttl_ticks,soft}=>{
+                    let owner=owner.ok_or("quest constraint owner missing")?;
+                    leases.push(QuestLeaseSeed{quest,owner,constraint,
+                        strength:if soft{ConstraintStrength::Soft}else{ConstraintStrength::Hard},
+                        priority,ttl_ticks});
+                },
+                SceneAlifeComponent::SmartObject{capacity,..}=>{
+                    if capacity==0{return Err("SmartObject capacity is zero".into())}
+                },
+            }
+        }
+        s.living.configure_quests(&leases).map_err(|e|format!("{e:?}"))?;
+        Ok(())
+    }
+
     pub fn alife_configure_strategy(&mut self,def:StrategicDefinition)->Result<(),String>{
         let s=self.alife_session.as_mut().ok_or("no A-Life session")?;
         s.living.configure_strategy(def).map_err(|e|format!("{e:?}"))
@@ -1047,6 +1249,73 @@ impl World {
         if event.scheduled<s.living.runtime().clock().tick(){return Err("event scheduled in the past".into())}
         s.living.strategic.events.publish(event).map_err(|e|format!("{e:?}"))
     }
+
+    pub fn alife_complete_quest_task(&mut self,entity:u64,task:TaskId)->bool {
+        let Some(session)=self.alife_session.as_mut()else{return false};
+        let Some(actor)=session.living.bridge.agent_for(entity)else{return false};
+        let player=session.living.quests.is_player_authorized(actor);
+        if session.living.finish_quest_task(task,actor,player).is_err(){return false}
+        let tick=session.living.runtime().clock().tick();
+        let region=session.living.runtime().registry().get(actor).map(|r|r.region);
+        let _=session.living.strategic.events.emit(task.get(),tick,100,
+            EventScope{region,faction:None,agent:Some(actor)},
+            WorldEventKind::Quest{key:AssetUid::new(task.get()).expect("nonzero TaskId"),
+                active:false},0,true);
+        true
+    }
+    pub fn alife_debug_enable(&mut self,enabled:bool)->Result<(),String>{
+        let session=self.alife_session.as_mut().ok_or("no A-Life Play session")?;
+        session.living.debugger.enable(enabled);Ok(())
+    }
+    pub fn alife_debug_pause(&mut self,paused:bool)->Result<(),String>{
+        let session=self.alife_session.as_mut().ok_or("no A-Life Play session")?;
+        session.living.runtime_mut().set_paused(paused);
+        session.living.debugger.set_paused_by_debugger(paused);
+        Ok(())
+    }
+    /// One owner-thread A-Life step, without advancing unrelated graphics or
+    /// gameplay simulation. The previous pause state is restored afterwards.
+    pub fn alife_debug_step(&mut self)->Result<(),String>{
+        let session=self.alife_session.as_mut().ok_or("no A-Life Play session")?;
+        let before=session.living.runtime().clock().tick();
+        session.living.runtime_mut().set_paused(true);
+        session.living.runtime_mut().request_single_step();
+        self.alife_frame(0.0);
+        let session=self.alife_session.as_mut().ok_or("A-Life Play session ended")?;
+        session.living.runtime_mut().set_paused(true);
+        session.living.debugger.set_paused_by_debugger(true);
+        if session.living.runtime().clock().tick()<=before{
+            return Err("A-Life single step did not commit".into())
+        }
+        Ok(())
+    }
+    pub fn alife_debug_select(&mut self,agent:Option<AgentId>)->Result<(),String>{
+        let session=self.alife_session.as_mut().ok_or("no A-Life Play session")?;
+        if agent.is_some_and(|id|session.living.runtime().registry().get(id).is_none()){
+            return Err("unknown AgentId".into())
+        }
+        session.living.debugger.select(agent);Ok(())
+    }
+    pub fn alife_debug_snapshot(&self,region:Option<RegionId>,max_agents:usize)
+        ->Option<WorldDebugSnapshot>{
+        let session=self.alife_session.as_ref()?;
+        Some(session.living.debugger.snapshot(&session.living,region,max_agents.min(4096)))
+    }
+    pub fn alife_debug_trace(&self,max:usize)->Vec<TraceRecord>{
+        self.alife_session.as_ref().map_or_else(Vec::new,|session|
+            session.living.debugger.trace().rev().take(max.min(1024)).cloned().collect())
+    }
+    pub fn alife_debug_pin_region(&mut self,region:RegionId,enabled:bool)->Result<(),String>{
+        let session=self.alife_session.as_mut().ok_or("no A-Life Play session")?;
+        if session.living.navigation.region(region).is_none(){return Err("unknown A-Life region".into())}
+        if enabled {
+            session.living.residency.pin(region,Pin::Observer).map_err(|e|format!("{e:?}"))
+        }else{
+            session.living.residency.unpin(region,Pin::Observer);
+            Ok(())
+        }
+    }
+
     pub fn alife_strategic_snapshot(&self)->Option<StrategicCheckpoint>{
         self.alife_session.as_ref().map(|s|s.living.strategic.checkpoint())
     }
@@ -1076,6 +1345,7 @@ impl World {
         let Some(id)=s.living.bridge.agent_for(entity)else{return false};
         let Some(record)=s.living.runtime().registry().get(id).cloned()else{return false};
         let now=s.living.runtime().clock().tick();
+        if s.living.quests.terrain_reserved(terrain,job,id,now){return false}
         let threat=0.0;
         let Ok(lease)=s.living.cognition.terrains.claim(&record,terrain,job,now,ttl,threat)else{return false};
         if s.living.runtime_mut().apply_owner_command(Command{actor:id,expected_revision:record.revision,action:Action::SetTask(Some(job))}).is_err(){
@@ -1200,6 +1470,9 @@ impl World {
         let s=self.alife_session.as_mut()?;let id=s.living.bridge.agent_for(entity)?;
         if s.presentation.get(&id)?.health_variable.as_deref()!=Some(var){return None}
         let record=s.living.runtime().registry().get(id)?;
+        if value<=0.0 && s.living.quests.protects(id,s.living.runtime().clock().tick()){
+            return Some(false)
+        }
         let command=Command{actor:id,expected_revision:record.revision,action:Action::SetHealth(value)};
         let ok=s.living.runtime_mut().apply_owner_command(command).is_ok();
         if ok{self.bg_set_var_f32(entity,var,value);}Some(ok)

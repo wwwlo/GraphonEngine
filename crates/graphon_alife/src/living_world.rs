@@ -152,7 +152,13 @@ impl LivingWorld {
         self.strategic.set_observers(volumes)
     }
     pub fn exchange(&mut self,terms:TradeTerms)->Result<TradeReceipt,StrategicError>{
-        self.strategic.trade(terms,self.runtime.clock().tick(),self.runtime.registry_mut())
+        let now=self.runtime.clock().tick();
+        for (owner,items) in [(terms.from,&terms.from_items),(terms.to,&terms.to_items)]{
+            if items.iter().any(|line|self.quests.item_reserved(line.instance,owner,now)){
+                return Err(StrategicError::Invalid)
+            }
+        }
+        self.strategic.trade(terms,now,self.runtime.registry_mut())
     }
     pub fn issue_squad_order(&mut self,squad:SquadId,order:SquadOrder)->Result<(),StrategicError>{
         let faction=self.strategic.squads.squad(squad).ok_or(StrategicError::Unknown)?.faction;
@@ -162,6 +168,7 @@ impl LivingWorld {
             WorldEventKind::SquadOrder{squad,destination:order.destination},0,false);
         let agents:Vec<_>=self.strategic.squads.squad(squad).unwrap().roles.keys().copied().collect();
         for agent in agents {
+            if self.quests.schedule_locked(agent,self.runtime.clock().tick()){continue}
             let Some(r)=self.runtime.registry().get(agent).cloned()else{continue};
             if r.life==LifeState::Unmaterialized && r.region!=order.destination
                 && !self.travel.contains_key(&agent)
@@ -171,6 +178,35 @@ impl LivingWorld {
         }
         Ok(())
     }
+    pub fn configure_quests(&mut self,seeds:&[QuestLeaseSeed])->Result<(),QuestError>{
+        let now=self.runtime.clock().tick();
+        let mut candidate=QuestSystem::restore(self.quests.checkpoint(),now)?;
+        for seed in seeds{
+            if !self.runtime.registry().get(seed.owner).is_some_and(|r|r.life.is_alive()){
+                return Err(QuestError::Invalid)
+            }
+            candidate.claim(seed.quest,seed.owner,seed.constraint,seed.strength,
+                seed.priority,now,seed.ttl_ticks)?;
+        }
+        self.quests=candidate;
+        for seed in seeds{
+            match seed.constraint {
+                QuestConstraint::Protect(agent)=>self.strategic.population.protect(agent,true),
+                QuestConstraint::NoCombat(agent)=>{self.strategic.combat.stop_for(agent);},
+                QuestConstraint::Stay(agent,region)=>{
+                    if self.runtime.registry().get(agent).is_some_and(|r|r.region!=region){
+                        self.cancel_travel(agent);
+                    }
+                },
+                _=>{}
+            }
+        }
+        Ok(())
+    }
+    pub fn finish_quest_task(&mut self,task:TaskId,actor:AgentId,
+        player:bool)->Result<(),QuestError>{
+        self.quests.finish_task(task,actor,player)
+    }
     pub fn enforce_quest_constraints(&mut self,id:AgentId)->Result<(),QuestError>{
         let now=self.runtime.clock().tick();
         if self.quests.forbids_combat(id,now){self.strategic.combat.stop_for(id);}
@@ -179,7 +215,12 @@ impl LivingWorld {
         }else{Err(QuestError::Invalid)}
     }
     pub fn initialize_decisions(&mut self){self.cognition.seed(self.runtime.registry(),self.runtime.clock().tick());let ids:Vec<_>=self.runtime.registry().records().filter(|r|r.life==LifeState::Unmaterialized).map(|r|r.id).collect();if let Ok(due)=self.runtime.clock().tick().checked_next(){let interval=AiLod::Event.interval_ticks(self.runtime.clock().tick_micros());for id in ids{let _=self.runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});}}}
-    pub fn take_loot_item(&mut self,source:AgentId,loot_revision:u64,item:ItemInstanceId,recipient:AgentId,recipient_revision:u64)->Result<(),RegistryError>{self.runtime.registry_mut().take_loot_item(source,loot_revision,item,recipient,recipient_revision)}
+    pub fn take_loot_item(&mut self,source:AgentId,loot_revision:u64,item:ItemInstanceId,recipient:AgentId,recipient_revision:u64)->Result<(),RegistryError>{
+        if self.quests.item_reserved(item,recipient,self.runtime.clock().tick()){
+            return Err(RegistryError::ClaimOccupied)
+        }
+        self.runtime.registry_mut().take_loot_item(source,loot_revision,item,recipient,recipient_revision)
+    }
     pub fn set_inventory(&mut self,id:AgentId,revision:u64,inventory:Vec<InventoryItem>)->Result<(),RegistryError>{self.runtime.registry_mut().set_inventory(id,revision,inventory)}
     pub fn set_intent(&mut self,id:AgentId,revision:u64,intent:Option<AgentIntent>)->Result<(),RegistryError>{self.runtime.registry_mut().set_intent(id,revision,intent)}
     pub fn handoff_state(&self,id:AgentId)->Option<AgentHandoffState>{self.runtime.registry().get(id).map(AgentHandoffState::from_record)}
@@ -270,6 +311,7 @@ impl LivingWorld {
         let capacity=&self.portal_capacity;
         let cognition=&mut self.cognition;
         let strategic=&mut self.strategic;
+        let debugger=&mut self.debugger;
         let seed=self.runtime.config().seed();
         let mut new_agents=Vec::new();
         let work_budget=self.runtime.config().settings().max_work_per_tick as usize;
@@ -278,6 +320,7 @@ impl LivingWorld {
         let result=self.runtime.advance_with_observer(dt,executor,evaluate,reports,|runtime,tick|{
             let registry=runtime.registry_mut();
             let dirty=registry.take_dirty();
+            let trace_start=std::time::Instant::now();
             let mut ids:BTreeSet<_>=due.range(..=(tick,AgentId::new(u64::MAX).unwrap())).map(|((_,id),_)|*id).collect();
             ids.extend(dirty.iter().filter(|id|travel.contains_key(id)).copied());
             if *topology!=navigation.revision(){ids.extend(travel.keys().copied());*topology=navigation.revision();}
@@ -292,6 +335,12 @@ impl LivingWorld {
                 if !record.life.is_alive(){travel.remove(&id);spatial.remove(id);lod.forget(id);continue}
                 let state=travel.get_mut(&id).unwrap();
                 if record.life!=LifeState::Unmaterialized{state.last_tick=tick;continue}
+                if quests.schedule_locked(id,tick) ||
+                    !quests.allowed_region(id,state.route.destination,tick){
+                    state.last_tick=tick;
+                    if let Ok(next)=tick.checked_next(){queue(due,at,id,next);}
+                    continue
+                }
                 let mut next=state.clone();let mut region=record.region;let mut pos=record.position;
                 let old_health=next.last_health_permille;
                 let mut claimed=Vec::new();
@@ -303,7 +352,11 @@ impl LivingWorld {
                     failure=Some(WorldSimulationError::Navigation(e));if let Ok(t)=tick.checked_next(){queue(due,at,id,t);}continue
                 }
                 next.last_health_permille=health(&record);
-                if !quests.allowed_region(id,region,tick) {next.status=TravelStatus::Waiting;pos=record.position;region=record.region;}
+                if !quests.allowed_region(id,region,tick) {
+                    state.last_tick=tick;
+                    if let Ok(next)=tick.checked_next(){queue(due,at,id,next);}
+                    continue
+                }
                 if region!=record.region||pos!=record.position{
                     if let Err(e)=registry.set_location(id,record.revision,region,pos){for portal in claimed{if let Some(n)=admitted.get_mut(&portal){*n-=1;}}failure=Some(e.into());if let Ok(t)=tick.checked_next(){queue(due,at,id,t);}continue}
                 }
@@ -313,12 +366,40 @@ impl LivingWorld {
                 }
             }
             quests.expire(tick);
-            for failed in quests.fail_expired(tick){
-                cognition.clear_requested_goal(failed.assigned.unwrap_or_else(||AgentId::new(1).unwrap()),tick);
+            for (expired,alternative) in quests.resolve_deadlines(tick){
+                debugger.record(TraceRecord{tick,agent:None,stage:DebugStage::Events,
+                    code:"quest_deadline".into(),elapsed_micros:0,
+                    details:format!("task={} fallback={alternative:?}",expired.get())});
             }
-            cognition.tick(tick,quantum,registry,work_budget);
+            let nav_elapsed=trace_start.elapsed().as_micros().min(u64::MAX as u128) as u64;
+            debugger.record(TraceRecord{tick,agent:None,stage:DebugStage::Navigation,
+                code:"offline_advance".into(),elapsed_micros:nav_elapsed,
+                details:format!("pending_routes={}",travel.len())});
+            let cognition_start=std::time::Instant::now();
+            cognition.tick_filtered(tick,quantum,registry,work_budget,
+                |id|quests.schedule_locked(id,tick),
+                |id,terrain,job|!quests.terrain_reserved(terrain,job,id,tick));
+            debugger.record(TraceRecord{tick,agent:None,stage:DebugStage::Cognition,
+                code:"decision_tick".into(),
+                elapsed_micros:cognition_start.elapsed().as_micros().min(u64::MAX as u128) as u64,
+                details:format!("work_budget={work_budget}")});
+            let strategy_start=std::time::Instant::now();
             match strategic.tick(tick,quantum,seed,registry,cognition,navigation,quests,work_budget){
-                Ok(progress)=>new_agents.extend(progress.spawned),
+                Ok(progress)=>{
+                    for shortage in &progress.shortages {
+                        if let Some(goal)=strategic.economic_goal(shortage.kind){
+                            let _=quests.generate_from_shortage(shortage.item,goal,
+                                shortage.region,None,tick,1000,Vec::new());
+                        }
+                    }
+                    debugger.record(TraceRecord{tick,agent:None,stage:DebugStage::Events,
+                        code:"strategic_committed".into(),
+                        elapsed_micros:strategy_start.elapsed().as_micros().min(u64::MAX as u128) as u64,
+                        details:format!("combat={} territory={} shortage={} population={}",
+                            progress.combat.len(),progress.territories.len(),
+                            progress.shortages.len(),progress.population.len())});
+                    new_agents.extend(progress.spawned);
+                },
                 Err(e)=>failure=Some(WorldSimulationError::Strategic(e)),
             }
             // Only changed records update the spatial index.
@@ -329,6 +410,19 @@ impl LivingWorld {
         });
         result?;
         if let Some(e)=failure{return Err(e)}
+        let metrics=self.runtime.metrics();
+        let now=self.runtime.clock().tick();
+        for (stage,nanos) in [
+            (DebugStage::Scheduler,metrics.selection_nanos),
+            (DebugStage::Cognition,metrics.evaluate_nanos),
+            (DebugStage::Save,metrics.snapshot_nanos),
+            (DebugStage::Events,metrics.commit_nanos)] {
+            self.debugger.record(TraceRecord{tick:now,agent:None,stage,
+                code:"runtime_metric".into(),
+                elapsed_micros:(nanos/1000).min(u64::MAX as u128) as u64,
+                details:format!("due={} deferred={} evaluated={} scratch_growths={}",
+                    metrics.due_jobs,metrics.deferred_jobs,metrics.evaluated_jobs,metrics.scratch_growths)});
+        }
         if !new_agents.is_empty(){
             self.cognition.seed(self.runtime.registry(),self.runtime.clock().tick());
             if let Ok(due)=self.runtime.clock().tick().checked_next(){
@@ -340,7 +434,10 @@ impl LivingWorld {
         }
         let migrants=self.strategic.population.migrations(self.runtime.registry(),work_budget/8+1);
         for (agent,region) in migrants {
-            if !self.travel.contains_key(&agent) && self.quests.allowed_region(agent,region,now) {let _=self.set_destination(agent,region,0,1,0);}
+            if !self.travel.contains_key(&agent)
+                && self.quests.allowed_region(agent,region,self.runtime.clock().tick()) {
+                let _=self.set_destination(agent,region,0,1,0);
+            }
         }
         // Strategic directives are independent of loaded scenes. Issue bounded
         // squad orders from authored portal positions; never invent a rally point.
@@ -403,6 +500,12 @@ impl LivingWorld {
                     if actual_online{if let Some(t)=self.travel.get_mut(&d.agent){t.last_tick=tick;}}
                     self.reschedule_travel(d.agent,tick);
                 }
+            }
+            if self.debugger.enabled(){
+                self.debugger.record(TraceRecord{tick,agent:Some(d.agent),stage:DebugStage::LOD,
+                    code:format!("{:?}",d.reason),elapsed_micros:0,
+                    details:format!("{:?} -> {:?}; applied={}",
+                        d.previous,d.desired,result.is_ok())});
             }
             self.lod_diagnostics.push((d,result));
             results.push((d.agent,result));

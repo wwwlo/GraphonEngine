@@ -18,10 +18,13 @@ pub struct AssetReference {
     pub kind:AlifeAssetType,
     #[serde(default)] pub optional:bool,
 }
+fn default_agent_health()->f32{100.0}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag="type",content="data",rename_all="snake_case")]
 pub enum SceneAlifeComponent {
     Agent { agent:AgentId, archetype:AssetUid, region:RegionId,
+        #[serde(default)] position:[f32;3],
+        #[serde(default = "default_agent_health")] max_health:f32,
         #[serde(default)] faction:Option<FactionId>,
         #[serde(default)] squad:Option<SquadId> },
     Region { region:RegionId, scene:AssetUid },
@@ -31,7 +34,11 @@ pub enum SceneAlifeComponent {
     SmartObject { object:crate::SmartObjectId, region:RegionId,
         asset:AssetUid, capacity:u32 },
     PopulationSpawner { rule:PopulationRule },
-    QuestConstraint { quest:AssetUid, constraint:QuestConstraint },
+    QuestConstraint { quest:AssetUid, constraint:QuestConstraint,
+        #[serde(default)] owner:Option<AgentId>,
+        #[serde(default)] priority:i32,
+        #[serde(default)] ttl_ticks:u64,
+        #[serde(default)] soft:bool },
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -109,7 +116,8 @@ impl SceneAlifeAuthoring {
                 SceneAlifeComponent::SmartTerrain{terrain,..}=>("terrain",terrain.get()),
                 SceneAlifeComponent::SmartObject{object,..}=>("object",object.get()),
                 SceneAlifeComponent::PopulationSpawner{rule}=>("spawner",rule.id.get()),
-                SceneAlifeComponent::QuestConstraint{quest,..}=>("quest",quest.get()),
+                // Multiple constraints may legitimately belong to the same quest.
+                SceneAlifeComponent::QuestConstraint{..}=>("quest-rule",n.entity),
             };
             if !ids.insert((kind,id)){
                 push(AuthoringIssueKind::DuplicatePersistentId,Some(n.entity),"duplicate persistent UID");
@@ -127,7 +135,11 @@ impl SceneAlifeAuthoring {
         for n in &self.components{
             let eid=Some(n.entity);
             match &n.component{
-                SceneAlifeComponent::Agent{region,archetype,..}=>{
+                SceneAlifeComponent::Agent{region,archetype,position,max_health,..}=>{
+                    if position.iter().any(|v|!v.is_finite())
+                        || !max_health.is_finite() || *max_health<=0.0{
+                        push(AuthoringIssueKind::InvalidPosition,eid,"invalid NPC position/health");
+                    }
                     if !have_region(region){push(AuthoringIssueKind::MissingRegion,eid,"agent region missing")}
                     if catalog.known.get(archetype)!=Some(&AlifeAssetType::AgentArchetype){
                         push(AuthoringIssueKind::MissingAsset,eid,"agent archetype UID missing");
@@ -164,7 +176,12 @@ impl SceneAlifeAuthoring {
                     if !have_region(&rule.region){push(AuthoringIssueKind::MissingRegion,eid,"spawner region missing")}
                     if !rule.valid(){push(AuthoringIssueKind::InvalidCapacity,eid,"invalid population profile")}
                 },
-                SceneAlifeComponent::QuestConstraint{..}=>{},
+                SceneAlifeComponent::QuestConstraint{owner,ttl_ticks,..}=>{
+                    if owner.is_none()||*ttl_ticks==0{
+                        push(AuthoringIssueKind::ConflictingConstraint,eid,
+                            "quest requires owner AgentId and non-zero TTL");
+                    }
+                },
             }
         }
         AuthoringDiagnostics{issues,scene_count:1,region_count:regions.len(),

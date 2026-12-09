@@ -430,6 +430,7 @@ pub trait BgHost {
     fn alife_wallet_balance(&self, _entity:u64)->String{String::new()}
     fn alife_trade_items(&mut self, _seller:u64, _buyer:u64,
         _item_instance:&str, _quantity:u32, _price:&str)->bool{false}
+    fn alife_complete_quest_task(&mut self,_entity:u64,_task:&str)->bool{false}
 
     // ─── Мир-операции для яровых дефов (трансформы, спавн, удаление) ──
 

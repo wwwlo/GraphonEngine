@@ -189,6 +189,13 @@ impl CognitionRuntime {
     }
     pub fn tick(&mut self,now:SimulationTick,tick_micros:u64,registry:&mut AgentRegistry,
         max_work:usize) {
+        self.tick_filtered(now,tick_micros,registry,max_work,|_|false,|_,_,_|true)
+    }
+    /// Quest schedule locks suspend autonomous decisions without deleting
+    /// persistent state or consuming a pending action completion.
+    pub fn tick_filtered(&mut self,now:SimulationTick,tick_micros:u64,registry:&mut AgentRegistry,
+        max_work:usize,mut locked:impl FnMut(AgentId)->bool,
+        mut claim_allowed:impl FnMut(AgentId,TerrainId,TaskId)->bool) {
         if max_work==0{return}
         self.terrains.reap(now,|id|registry.get(id).is_some_and(|r|r.life.is_alive()));
         // Bounded logical work: advance needs analytically since the last
@@ -197,6 +204,10 @@ impl CognitionRuntime {
         due.sort();
         for (_,id) in due.into_iter().take(max_work) {
             self.next_decision.remove(&id);
+            if locked(id){
+                self.next_decision.insert(id,SimulationTick::new(now.get().saturating_add(1)));
+                continue;
+            }
             let Some(agent)=registry.get(id).cloned().filter(|r|r.life.is_alive()) else {
                 self.clear(id);continue;
             };
@@ -268,6 +279,7 @@ impl CognitionRuntime {
             let mut claim=None;
             if action.needs_claim {
                 for (terrain,job,_) in self.terrains.offers(&agent,now,context.threat) {
+                    if !claim_allowed(id,terrain,job){continue}
                     if self.terrains.get(terrain).is_some_and(|t|t.jobs.iter().any(|j|j.id==job&&j.action==action_id)) {
                         if let Ok(lease)=self.terrains.claim(&agent,terrain,job,now,action.cost as u64+10,context.threat){
                             claim=Some(lease);

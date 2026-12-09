@@ -24,6 +24,7 @@ pub(super) fn alife_defs()->Vec<Arc<dyn BgNodeDef>> {
         Arc::new(AlifeExec::new("alife-observe-target","ObserveTarget",Execute::Observe)),
         Arc::new(AlifeExec::new("alife-share-knowledge","ShareKnowledge",Execute::Share)),
         Arc::new(AlifeExec::new("alife-trade","Trade",Execute::Trade)),
+        Arc::new(AlifeExec::new("alife-complete-quest-task","CompleteQuestTask",Execute::QuestComplete)),
         Arc::new(OnAlifeAction),
         Arc::new(OnAlifeWorldEvent),
     ]
@@ -86,7 +87,7 @@ impl BgNodeDef for AlifeRead {
     }
 }
 #[derive(Clone,Copy)]
-enum Execute {Goal,Claim,Complete,Fail,Event,Observe,Share,Trade}
+enum Execute {Goal,Claim,Complete,Fail,Event,Observe,Share,Trade,QuestComplete}
 struct AlifeExec{kind:&'static str,title:&'static str,exec:Execute}
 impl AlifeExec{fn new(kind:&'static str,title:&'static str,exec:Execute)->Self{Self{kind,title,exec}}}
 impl BgNodeDef for AlifeExec{
@@ -112,10 +113,11 @@ impl BgNodeDef for AlifeExec{
             data_in("ItemInstanceId",BgValue::Str(String::new())),
             data_in("quantity",BgValue::F32(1.0)),
             data_in("currency",BgValue::Str(String::new()))];
+        const QUEST:&[BgPort]=&[EXEC_IN,data_in("TaskId",BgValue::Str(String::new()))];
         match self.exec{
             Execute::Goal=>GOAL,Execute::Claim=>CLAIM,Execute::Complete=>COMPLETE,
             Execute::Fail=>FAIL,Execute::Event=>EVENT,Execute::Observe=>OBSERVE,
-            Execute::Share=>SHARE,Execute::Trade=>TRADE
+            Execute::Share=>SHARE,Execute::Trade=>TRADE,Execute::QuestComplete=>QUEST
         }
     }
     fn outputs(&self)->&'static [BgPort]{
@@ -162,6 +164,10 @@ impl BgNodeDef for AlifeExec{
                 let seller=if seller==0{cx.self_id}else{seller};
                 quantity.is_finite()&&quantity>=1.0&&quantity<=65535.0
                     &&cx.host.alife_trade_items(seller,buyer,&item,quantity as u32,&price)
+            },
+            Execute::QuestComplete=>{
+                let task=cx.eval_in_str(1);
+                cx.host.alife_complete_quest_task(cx.self_id,&task)
             },
         };
         if ok{cx.next()}else{cx.walk_to(1)}

@@ -80,6 +80,9 @@ impl SimulationDebugger {
             capacity,samples:BTreeMap::new(),sample_limit,dropped:0}
     }
     pub fn enable(&mut self,enabled:bool){self.state.enabled=enabled;}
+    pub fn enabled(&self)->bool{self.state.enabled}
+    pub fn paused_by_debugger(&self)->bool{self.state.paused_by_debugger}
+    pub fn set_paused_by_debugger(&mut self,paused:bool){self.state.paused_by_debugger=paused;}
     pub fn select(&mut self,agent:Option<AgentId>){self.state.selected=agent;}
     pub fn set_filter(&mut self,stage:Option<DebugStage>){self.state.filter=stage;}
     pub fn selected(&self)->Option<AgentId>{self.state.selected}
@@ -97,7 +100,7 @@ impl SimulationDebugger {
         self.trace.push_back(record);
         while self.trace.len()>self.capacity{self.trace.pop_front();self.dropped+=1;}
     }
-    pub fn trace(&self)->impl Iterator<Item=&TraceRecord> {
+    pub fn trace(&self)->impl DoubleEndedIterator<Item=&TraceRecord> {
         self.trace.iter().filter(|r|self.state.filter.is_none_or(|stage|stage==r.stage))
     }
     pub fn quantiles(&self,stage:DebugStage)->Option<TimingQuantiles>{

@@ -149,6 +149,9 @@ impl StrategicRuntime {
         self.observers=volumes.to_vec();Ok(())
     }
     pub fn drain_deliveries(&mut self)->Vec<EventDelivery>{std::mem::take(&mut self.deliveries)}
+    pub fn economic_goal(&self,kind:EconomicTaskKind)->Option<AssetUid>{
+        self.economic_goals.get(&kind).copied()
+    }
     pub fn configure(&mut self,def:StrategicDefinition,registry:&mut AgentRegistry,
         navigation:&NavigationGraph,cognition:&CognitionRuntime,now:SimulationTick)->Result<(),StrategicError>{
         for faction in def.factions{self.factions.define(faction)?;}
@@ -357,6 +360,7 @@ impl StrategicRuntime {
                         if agent.task.is_some() {continue}
                         let Some(shelter)=self.shelters.iter().find(|rule|
                             rule.region==*region&&*intensity>=rule.minimum_threat)else{continue};
+                        if quests.terrain_reserved(shelter.terrain,shelter.job,id,now){continue}
                         if let Ok(lease)=cognition.terrains.claim(&agent,shelter.terrain,
                             shelter.job,now,shelter.ttl_ticks,*intensity){
                             if registry.set_task(id,agent.revision,Some(shelter.job)).is_ok(){

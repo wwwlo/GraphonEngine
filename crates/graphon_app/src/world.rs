@@ -2539,6 +2539,10 @@ impl crate::behavior_graph::BgHost for World {
         let Some(id)=self.alife_agent_for_entity(entity)else{return String::new()};
         self.alife_wallet(id).map_or_else(String::new,|n|n.to_string())
     }
+    fn alife_complete_quest_task(&mut self,entity:u64,task:&str)->bool{
+        task.parse::<u64>().ok().and_then(|n|graphon_alife::TaskId::new(n).ok())
+            .is_some_and(|id|World::alife_complete_quest_task(self,entity,id))
+    }
     fn alife_trade_items(&mut self,seller:u64,buyer:u64,item_instance:&str,
         quantity:u32,price:&str)->bool {
         let Some(from)=self.alife_agent_for_entity(seller)else{return false};
