@@ -96,12 +96,14 @@ pub struct DormantRegion{
     entities:Vec<u64>,
     bodies:Vec<DormantBody>,
     #[serde(default)] runtime:String,
+    #[serde(default)] particle_pools:Vec<crate::particles::ParticlePoolSave>,
+    #[serde(default)] ragdoll_states:Vec<super::ragdoll::RegionalRagdollState>,
 }
 impl DormantRegion{
     fn valid(&self)->bool{
         let ids:BTreeSet<_>=self.entities.iter().copied().collect();
-        let mut bodies=BTreeSet::new();
-        !ids.contains(&0)&&ids.len()==self.entities.len()&&self.bodies.iter().all(|b|ids.contains(&b.entity)&&bodies.insert(b.entity)&&b.pose.iter().chain(&b.linear).chain(&b.angular).all(|n|n.is_finite()))
+        let mut bodies=BTreeSet::new();let mut particles=BTreeSet::new();let mut ragdolls=BTreeSet::new();
+        self.particle_pools.iter().all(|p|ids.contains(&p.node)&&particles.insert(p.node)&&p.valid())&&self.ragdoll_states.iter().all(|r|ids.contains(&r.entity)&&ragdolls.insert(r.entity)&&r.valid())&& !ids.contains(&0)&&ids.len()==self.entities.len()&&self.bodies.iter().all(|b|ids.contains(&b.entity)&&bodies.insert(b.entity)&&b.pose.iter().chain(&b.linear).chain(&b.angular).all(|n|n.is_finite()))
     }
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
@@ -212,6 +214,8 @@ impl AlifeSession {
                 let expected:BTreeSet<_>=snapshot.entities.iter().copied().collect();
                 if ready.ids.iter().copied().collect::<BTreeSet<_>>()!=expected{let _=self.living.residency.rollback(token);log::warn!("A-Life dormant entity identity mismatch");continue}
                 ready.body_states=snapshot.bodies.clone();
+                if snapshot.particle_pools.iter().any(|p|!p.matches(&ready.additive.particles)){let _=self.living.residency.rollback(token);log::warn!("A-Life dormant particle capacity mismatch");continue}
+                ready.particle_pools=snapshot.particle_pools.clone();ready.ragdoll_states=snapshot.ragdoll_states.clone();
                 ready.runtime=match World::parse_alife_region_runtime(&snapshot.runtime,&expected){Ok(runtime)=>Some(runtime),Err(e)=>{let _=self.living.residency.rollback(token);log::warn!("A-Life dormant runtime: {e}");continue}};
                 ready.additive.probe_volumes.iter().map(|p|p.name.clone()).collect()
             }else{ready.qualify_probes(token.region)};
@@ -315,7 +319,7 @@ fn supported_agent_template(scene:&crate::scene::SceneData)->bool{
 }
 /// Construct the actual additive world before publishing any residency IDs:
 /// nested prefab children are derived here, not guessed from the raw scene.
-struct ReadyRegion{additive:World,nav:Option<Arc<crate::nav::NavMeshData>>,ids:Vec<u64>,body_states:Vec<DormantBody>,runtime:Option<super::save_data::RuntimeSave>}
+struct ReadyRegion{additive:World,nav:Option<Arc<crate::nav::NavMeshData>>,ids:Vec<u64>,body_states:Vec<DormantBody>,runtime:Option<super::save_data::RuntimeSave>,particle_pools:Vec<crate::particles::ParticlePoolSave>,ragdoll_states:Vec<super::ragdoll::RegionalRagdollState>}
 impl ReadyRegion{
     fn prepare(world:&World,mut prepared:PreparedRegion)->Result<Self,ResidencyError>{
         if !supported_scene(&prepared.scene){return Err(ResidencyError::Backend)}
@@ -330,7 +334,7 @@ impl ReadyRegion{
         if additive.physics_joints.iter().any(|j|!unique.contains(&j.a)||!unique.contains(&j.b)){return Err(ResidencyError::InvalidEntities)}
         // A streamed camera never steals the currently active camera.
         for camera in &mut additive.cameras{camera.active=false;}
-        Ok(Self{additive,nav:prepared.nav,ids,body_states:Vec::new(),runtime:None})
+        Ok(Self{additive,nav:prepared.nav,ids,body_states:Vec::new(),runtime:None,particle_pools:Vec::new(),ragdoll_states:Vec::new()})
     }
     fn qualify_probes(&mut self,region:RegionId)->Vec<String>{
         self.additive.probe_volumes.iter_mut().enumerate().map(|(i,p)|{p.name=format!("@alife/{}/{i}/{}",region.get(),p.name);p.name.clone()}).collect()
@@ -341,7 +345,7 @@ impl RegionBackend for WorldRegionBackend<'_>{
     type Prepared=ReadyRegion;
     fn entity_ids(prepared:&Self::Prepared)->Vec<u64>{prepared.ids.clone()}
     fn attach(&mut self,prepared:Self::Prepared)->Result<(),ResidencyError>{
-        let ReadyRegion{additive,nav,ids,body_states,runtime}=prepared;
+        let ReadyRegion{additive,nav,ids,body_states,runtime,particle_pools,ragdoll_states}=prepared;
         if ids.iter().any(|id|self.world.alife_entity_exists(*id)){return Err(ResidencyError::InvalidEntities)}
         self.nav=nav;
         let first=self.world.instances.len();
@@ -357,6 +361,14 @@ impl RegionBackend for WorldRegionBackend<'_>{
             for body in &body_states{if !physics.teleport_body(body.entity,Mat4::from_cols_array(&body.pose))||!physics.set_body_velocities(body.entity,Vec3::from_array(body.linear),Vec3::from_array(body.angular)){valid=false;}}
         }
         for index in first..self.world.instances.len(){if !self.world.build_play_ragdoll(index){valid=false;}}
+        if let Some(physics)=self.world.play_physics.as_mut(){
+            for state in &ragdoll_states{
+                let Some(index)=self.world.instances.iter().position(|o|o.id==state.entity)else{valid=false;break};
+                let Some(rd)=self.world.ragdolls.get_mut(&index)else{valid=false;break};
+                if !rd.restore_regional(physics,state){valid=false;break}
+                if rd.active||rd.recovering{self.world.ragdoll_poses.insert(index,rd.pose.clone());}
+            }
+        }else if !ragdoll_states.is_empty(){valid=false;}
         if !valid{self.world.alife_remove_entities(&ids);self.world.probe_volumes.truncate(previous_probe_count);return Err(ResidencyError::Backend)}
         for id in &ids{
             let assignment=self.world.instances.iter().find(|o|o.id==*id).map(|o|(o.behavior_graph.clone(),o.script_params.clone()))
@@ -366,6 +378,7 @@ impl RegionBackend for WorldRegionBackend<'_>{
             if let Some((uids,params))=assignment{self.world.start_assigned_graphs(*id,uids,&params);}
         }
         if let Some(runtime)=runtime{self.world.restore_alife_region_runtime(runtime);}
+        if !self.world.particle_sim.restore_pools(&self.world.particles,&particle_pools){self.world.alife_remove_entities(&ids);self.world.probe_volumes.truncate(previous_probe_count);return Err(ResidencyError::Backend)}
         self.world.tag_version=self.world.tag_version.wrapping_add(1);self.world.bg_spatial_stamp=f32::NEG_INFINITY;
         Ok(())
     }
@@ -861,7 +874,18 @@ impl AlifeSession {
         for v in self.loot_visuals.values().filter(|v|v.region==region){for id in &v.entities{ids.remove(id);}}
         if world.alife_entity_ids().iter().any(|id|world.entity_local_parent_of(*id).and_then(|(_,p)|p).is_some_and(|p|ids.contains(id)!=ids.contains(&p))){return Err("region contains a cross-residency hierarchy".into())}
         if world.physics_joints.iter().any(|j|ids.contains(&j.a)!=ids.contains(&j.b)){return Err("region contains a cross-residency joint".into())}
-        if world.ragdolls.iter().any(|(i,r)|r.active&&world.instances.get(*i).is_some_and(|o|ids.contains(&o.id))){return Err("active authored ragdoll pins its region".into())}
+        // Async work contains nonserializable closures. Do not lose side
+        // effects or pending results: keep the region resident until its
+        // owner runtimes have drained them. The automatic streamer retries.
+        if world.play_bg.iter().any(|p|ids.contains(&p.entity)&&p.rt.async_pending_count()!=0){return Err("region has in-flight Behavior tasks".into())}
+        let mut ragdoll_states=Vec::new();
+        for (i,rd) in &world.ragdolls{
+            if !world.instances.get(*i).is_some_and(|o|ids.contains(&o.id)){continue}
+            let phys=world.play_physics.as_ref().ok_or("ragdoll physics missing")?;
+            let pose=world.ragdoll_poses.get(i).unwrap_or(&rd.pose);
+            ragdoll_states.push(rd.capture_regional(phys,pose).ok_or("invalid ragdoll snapshot")?);
+        }
+        ragdoll_states.sort_by_key(|r|r.entity);
         let mut prefab_ids=BTreeSet::new();
         for p in &world.prefab_instances{
             if p.entity_ids.iter().any(|id|ids.contains(id)){
@@ -896,7 +920,8 @@ impl AlifeSession {
             Some(DormantBody{entity:*id,pose:pose.to_cols_array(),linear:linear.to_array(),angular:angular.to_array()})
         }).collect()).unwrap_or_default();
         let runtime=world.capture_alife_region_runtime(&ids)?;
-        let snapshot=DormantRegion{ges:scene.to_ges_string(Some(&world.assets))?,entities:ids.into_iter().collect(),bodies,runtime};
+        let particle_pools=world.particle_sim.capture_pools(&ids);
+        let snapshot=DormantRegion{ges:scene.to_ges_string(Some(&world.assets))?,entities:ids.into_iter().collect(),bodies,runtime,particle_pools,ragdoll_states};
         if !snapshot.valid(){return Err("invalid dormant region snapshot".into())}
         Ok(snapshot)
     }
