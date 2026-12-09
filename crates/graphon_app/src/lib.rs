@@ -22,6 +22,7 @@ pub mod curve;
 pub mod curve_editor;
 pub mod details;
 pub mod deformable_assets;
+pub mod deformable_interobject;
 pub mod deformable_runtime;
 pub mod editor;
 pub mod editor_hotkeys;
