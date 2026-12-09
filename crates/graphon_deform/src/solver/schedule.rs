@@ -96,6 +96,8 @@ pub struct TopologyCounts {
     pub hinges: u32,
     pub edges: u32,
     pub tets: u32,
+    pub rod_segments: u32,
+    pub rod_bends: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,7 +146,8 @@ impl StepPlan {
         if counts.vertices == 0 || !hash_size.is_power_of_two() || dispatch_limit == 0 {
             return Err("invalid solver mesh or hash size");
         }
-        if [counts.vertices, counts.faces, counts.hinges, counts.edges, counts.tets, hash_size]
+        if [counts.vertices, counts.faces, counts.hinges, counts.edges, counts.tets,
+            counts.rod_segments, counts.rod_bends, hash_size]
             .iter().any(|n| n.div_ceil(64) > dispatch_limit)
         {
             return Err("solver dispatch limit");
@@ -213,6 +216,10 @@ impl StepPlan {
                 if self.counts.tets > 0 {
                     emit(Direct(TetElastic, self.counts.tets.div_ceil(64)));
                 }
+                let rods = self.counts.rod_segments.max(self.counts.rod_bends);
+                if rods > 0 {
+                    emit(Direct(RodElastic, rods.div_ceil(64)));
+                }
                 emit(Hook(AfterElastic, context));
                 if self.counts.faces > 0 {
                     emit(Indirect { stage: VtContactGrad, offset: VT_ARGS, prediction: false });
@@ -223,6 +230,12 @@ impl StepPlan {
                 emit(Hook(AfterContact, context));
                 emit(NeuralCycle);
                 self.dat(false, &mut emit);
+                if self.counts.rod_bends > 0 {
+                    emit(Direct(RodTwistGrad, self.counts.rod_bends.div_ceil(64)));
+                }
+                if self.counts.rod_segments > 0 {
+                    emit(Direct(RodOrient, self.counts.rod_segments.div_ceil(64)));
+                }
                 emit(Hook(AfterApply, context));
                 emit(CommitScale);
             }
