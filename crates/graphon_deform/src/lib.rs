@@ -19,4 +19,5 @@ pub use asset::{DeformableAsset, DeformableKind};
 pub use config::{DeformableBackend, DeformableSolverConfig};
 pub use gpu::DeformableGpuState;
 pub use material::{DeformableMaterial, LameCoefficients, NeoHookeanMaterial};
+pub use rods::{HairSimulationComponent, PreparedRod, RodChain, RodComponent, RodRootPose};
 pub use world::{DeformableHandle, DeformableInstance, DeformableWorld};
