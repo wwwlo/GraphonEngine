@@ -12,7 +12,7 @@ impl DeformableGpuCapabilities {
         Self {
             shader_f16: device.features().contains(wgpu::Features::SHADER_F16),
             max_buffer_size: limits.max_buffer_size,
-            max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size as u64,
+            max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size,
             max_compute_workgroups_per_dimension: limits.max_compute_workgroups_per_dimension,
         }
     }

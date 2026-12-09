@@ -22,20 +22,11 @@ impl DeformableInstance {
     }
 }
 
+#[derive(Default)]
 pub struct DeformableWorld {
     config: DeformableSolverConfig,
     next_handle: u64,
     instances: BTreeMap<DeformableHandle, DeformableInstance>,
-}
-
-impl Default for DeformableWorld {
-    fn default() -> Self {
-        Self {
-            config: Default::default(),
-            next_handle: 0,
-            instances: BTreeMap::new(),
-        }
-    }
 }
 
 impl DeformableWorld {

@@ -8,7 +8,7 @@ pub fn create_storage_buffer(
 ) -> Result<wgpu::Buffer, &'static str> {
     let limits = gpu.capabilities();
     if size == 0
-        || size % 4 != 0
+        || !size.is_multiple_of(4)
         || size > limits.max_buffer_size
         || size > limits.max_storage_buffer_binding_size
     {
