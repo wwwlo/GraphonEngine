@@ -350,11 +350,21 @@ impl CollisionScene {
         filter: CollisionFilter,
         defaults: ContactMaterial,
     ) -> Result<Self, String> {
+        Self::from_snapshots(&physics.collider_snapshots(), filter, defaults)
+    }
+
+    /// Build a collision scene from the authoritative main-thread Play snapshot.
+    /// This keeps PhysicsWorld off the render thread without stale collider poses.
+    pub fn from_snapshots(
+        snapshots: &[ColliderSnapshot],
+        filter: CollisionFilter,
+        defaults: ContactMaterial,
+    ) -> Result<Self, String> {
         filter.validate()?;
         defaults.validate()?;
         let mut scene = Self::new(filter)?;
-        for snapshot in physics.collider_snapshots() {
-            if !scene.filter.accepts_snapshot(&snapshot) {
+        for snapshot in snapshots {
+            if !scene.filter.accepts_snapshot(snapshot) {
                 continue;
             }
             let position = snapshot.position;
