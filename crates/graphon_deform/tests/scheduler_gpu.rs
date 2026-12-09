@@ -9,7 +9,8 @@ use graphon_deform::{
         weights::WeightPrecision,
     },
     DeformableBackend, DeformableGpuState, DeformableSolverConfig, DynamicClothTopology,
-    RodChain, RodComponent, TearingComponent, TearingMode,
+    RenderMeshAsset, RodChain, RodComponent, SimulationCageComponent,
+    TearingComponent, TearingMode,
 };
 
 fn read_positions(device: &wgpu::Device, queue: &wgpu::Queue, geometry: PublishedGeometry<'_>) -> Vec<f32> {
@@ -552,4 +553,155 @@ fn gpu_tearing_splits_render_topology_and_solver_continues() {
 
     drop(rebuilt_solver);
     rebuilt_buffers.retire(&mut gpu.pool);
+}
+
+
+#[test]
+#[ignore = "requires GPU"]
+fn gpu_render_cage_reconstructs_normals_and_tangents() {
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(
+        instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
+    )
+    .unwrap();
+    let (device, queue) = pollster::block_on(
+        adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: adapter.features() & wgpu::Features::SHADER_F16,
+            required_limits: graphon_gfx::desktop_limits(&adapter),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+
+    let mut gpu = DeformableGpuState::new(&device, &queue);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mesh = build_cloth(
+        &[
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+        ],
+        &[[0, 2, 1], [1, 2, 3]],
+        &[],
+        MeshOptions {
+            cluster_size: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let render_asset = RenderMeshAsset {
+        positions: vec![
+            [0.0, 0.10, 0.0],
+            [1.0, 0.10, 0.0],
+            [0.0, 0.10, 1.0],
+            [1.0, 0.10, 1.0],
+            [0.5, 0.10, 0.5],
+        ],
+        triangles: vec![[0, 2, 4], [0, 4, 1], [1, 4, 3], [3, 4, 2]],
+        uvs: vec![
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [1.0, 1.0],
+            [0.5, 0.5],
+        ],
+    };
+    let render = SimulationCageComponent::default()
+        .bind(&mesh, &render_asset)
+        .unwrap();
+
+    let tier = ShaderTier::Fp32;
+    let weights = gpu
+        .shared_weights_for(&root, WeightPrecision::Fp32)
+        .unwrap();
+    let pipelines = pollster::block_on(ComputePipelines::create(&device, tier)).unwrap();
+    let buffers = SimulationBuffers::create_with_render_mesh(
+        &mut gpu.pool,
+        &mesh,
+        BufferConfig::default(),
+        false,
+        &render,
+    )
+    .unwrap();
+    let solver = pollster::block_on(GpuSolverScheduler::new(
+        &device,
+        &queue,
+        &pipelines,
+        &buffers,
+        weights,
+    ))
+    .unwrap();
+
+    let mut deformed = mesh.positions.clone();
+    for position in &mut deformed {
+        position[1] += 1.0;
+    }
+    queue.write_buffer(
+        buffers.get("pos_curr"),
+        0,
+        bytemuck::cast_slice(&deformed),
+    );
+
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let published = solver.reconstruct_render_mesh().unwrap();
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    assert!(
+        pollster::block_on(scope.pop()).is_none(),
+        "render cage GPU validation"
+    );
+
+    assert_eq!(solver.geometry().vertices, 4);
+    assert_eq!(published.vertices, 5);
+    assert_eq!(published.faces, 4);
+    assert_eq!(published.index_count, 12);
+
+    let positions = read_storage_f32(
+        &device,
+        &queue,
+        published.positions,
+        published.vertices as usize * 4,
+    );
+    let normals = read_storage_f32(
+        &device,
+        &queue,
+        published.normals,
+        published.vertices as usize * 4,
+    );
+    let tangents = read_storage_f32(
+        &device,
+        &queue,
+        published.tangents,
+        published.vertices as usize * 4,
+    );
+
+    assert!(positions.iter().all(|value| value.is_finite()));
+    assert!(normals.iter().all(|value| value.is_finite()));
+    assert!(tangents.iter().all(|value| value.is_finite()));
+    assert!((positions[4 * 4 + 1] - 1.10).abs() < 1.0e-4);
+
+    for (normal, tangent) in normals
+        .chunks_exact(4)
+        .zip(tangents.chunks_exact(4))
+    {
+        let n_len = (normal[0] * normal[0]
+            + normal[1] * normal[1]
+            + normal[2] * normal[2])
+            .sqrt();
+        let t_len = (tangent[0] * tangent[0]
+            + tangent[1] * tangent[1]
+            + tangent[2] * tangent[2])
+            .sqrt();
+        let dot = normal[0] * tangent[0]
+            + normal[1] * tangent[1]
+            + normal[2] * tangent[2];
+        assert!((n_len - 1.0).abs() < 1.0e-3);
+        assert!((t_len - 1.0).abs() < 1.0e-3);
+        assert!(dot.abs() < 1.0e-3);
+        assert!((tangent[3].abs() - 1.0).abs() < 1.0e-5);
+    }
+
+    drop(solver);
+    buffers.retire(&mut gpu.pool);
 }
