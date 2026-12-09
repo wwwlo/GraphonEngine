@@ -1,6 +1,6 @@
 use crate::{
     AgentId, AgentRecord, AssetUid, ClaimKey, FactionId, LifeState, RegionId, SquadId, TaskId,
-    TransitionToken,
+    TransitionToken, InventoryItem, ItemInstanceId, AgentIntent,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -61,6 +61,7 @@ pub struct AgentRegistry {
     targets: Index<AgentId>,
     claims: BTreeMap<ClaimKey, AgentId>,
     dirty: BTreeSet<AgentId>,
+    items:BTreeMap<ItemInstanceId,AgentId>,
 }
 
 impl Default for AgentRegistry {
@@ -74,6 +75,7 @@ impl Default for AgentRegistry {
             targets: BTreeMap::new(),
             claims: BTreeMap::new(),
             dirty: BTreeSet::new(),
+            items:BTreeMap::new(),
         }
     }
 }
@@ -108,6 +110,8 @@ impl AgentRegistry {
     pub fn by_squad(&self, id: SquadId) -> impl Iterator<Item = AgentId> + '_ {
         self.squads.get(&id).into_iter().flatten().copied()
     }
+
+    pub fn item_owner(&self,id:ItemInstanceId)->Option<AgentId>{self.items.get(&id).copied()}
 
     pub fn claim_owner(&self, key: ClaimKey) -> Option<AgentId> {
         self.claims.get(&key).copied()
@@ -178,6 +182,8 @@ impl AgentRegistry {
     }
 
     fn validate_record(record: &AgentRecord) -> Result<(), RegistryError> {
+        let mut items=BTreeSet::new();
+        if record.inventory.iter().any(|item|item.quantity==0||!items.insert(item.id)){return Err(RegistryError::InvalidRecord)}
         if !record.max_health.is_finite()
             || record.max_health <= 0.0
             || !record.health.is_finite()
@@ -197,6 +203,7 @@ impl AgentRegistry {
     }
 
     fn validate_links(&self, record: &AgentRecord) -> Result<(), RegistryError> {
+        if record.inventory.iter().any(|item|self.item_owner(item.id).is_some_and(|id|id!=record.id)){return Err(RegistryError::InvalidReference)}
         if let Some(target) = record.target {
             if target == record.id || !self.get(target).is_some_and(|r| r.life.is_alive()) {
                 return Err(RegistryError::InvalidReference);
@@ -211,6 +218,7 @@ impl AgentRegistry {
     }
 
     fn index(&mut self, record: &AgentRecord) {
+        for item in &record.inventory{self.items.insert(item.id,record.id);}
         if !record.life.is_alive() {
             return;
         }
@@ -230,6 +238,7 @@ impl AgentRegistry {
     }
 
     fn unindex(&mut self, record: &AgentRecord) {
+        for item in &record.inventory{self.items.remove(&item.id);}
         if !record.life.is_alive() {
             return;
         }
@@ -309,6 +318,8 @@ impl AgentRegistry {
         self.update(id, revision, |r| { r.claim = claim; Ok(()) })
     }
 
+    pub fn set_inventory(&mut self,id:AgentId,revision:u64,inventory:Vec<InventoryItem>)->Result<(),RegistryError>{self.update(id,revision,|r|{r.inventory=inventory;Ok(())})}
+    pub fn set_intent(&mut self,id:AgentId,revision:u64,intent:Option<AgentIntent>)->Result<(),RegistryError>{self.update(id,revision,|r|{r.intent=intent;Ok(())})}
     pub fn set_health(
         &mut self, id: AgentId, revision: u64, health: f32,
     ) -> Result<(), RegistryError> {
@@ -392,7 +403,9 @@ impl AgentRegistry {
         terminal.target = None;
         terminal.task = None;
         terminal.claim = None;
+        terminal.intent = None;
         terminal.revision += 1;
+        self.index(&terminal);
         self.agents.insert(id, terminal);
         self.dirty.insert(id);
         Ok(())

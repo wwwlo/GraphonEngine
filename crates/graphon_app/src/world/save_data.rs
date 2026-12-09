@@ -536,7 +536,7 @@ impl World {
 
     /// Аниматоры: стек клипов по слоям + NLA + машина; аниматоры без
     /// играющего контента не пишутся (статичные сцены не шумят в сейве).
-    fn capture_animators(&self) -> Vec<AnimatorSave> {
+    pub(super) fn capture_animators(&self) -> Vec<AnimatorSave> {
         self.animators
             .iter()
             .filter_map(|a| {
@@ -962,7 +962,11 @@ impl World {
     /// цельным плейбеком (bone_speeds/prev_pose — производные, пересчитаются
     /// первым тиком). Сущность без аниматора (контент разошёлся) — warn.
     pub(crate) fn apply_save_anim(&mut self, save: &SaveFile) {
-        for a in &save.runtime.animators {
+        self.restore_animators(&save.runtime.animators,&save.name);
+    }
+
+    pub(super) fn restore_animators(&mut self, states:&[AnimatorSave], name:&str) {
+        for a in states {
             let Some(idx) = self.instances.iter().position(|o| o.id == a.entity) else {
                 continue;
             };
@@ -981,7 +985,7 @@ impl World {
             let Some(an) = self.animators.iter_mut().find(|an| an.instance == idx) else {
                 log::warn!(
                     "сейв «{}»: аниматор сущности {} не восстановлен — аниматора нет",
-                    save.name,
+                    name,
                     a.entity
                 );
                 continue;

@@ -51,6 +51,8 @@ pub struct AlifeAgentDefinition {
     #[serde(default)]
     pub class:u8,
     #[serde(default)] pub presentation:AgentPresentation,
+    #[serde(default)] pub inventory:Vec<InventoryItem>,
+    #[serde(default)] pub intent:Option<AgentIntent>,
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,6 +71,7 @@ pub struct AlifeSave {
     pub loaded:Vec<(RegionId,Vec<u64>)>,
     pub bindings:Vec<(AgentId,u64,Vec<u64>)>,
     #[serde(default)] pub corpses:Vec<(AgentId,RegionId,Vec<u64>)>,
+    #[serde(default)] pub animation_cache:BTreeMap<AgentId,String>,
     #[serde(default)] pub presentation:BTreeMap<AgentId,AgentPresentation>,
     #[serde(default)] pub streaming:Vec<RegionStreamingPolicy>,
 }
@@ -85,11 +88,12 @@ pub struct AlifeSession {
     presentation:BTreeMap<AgentId,AgentPresentation>,
     streaming:Vec<RegionStreamingPolicy>,
     online_paths:BTreeMap<AgentId,OnlinePath>,
+    animation_cache:BTreeMap<AgentId,String>,
     initial:bool,
 }
 impl AlifeSession {
     fn new(living:LivingWorld,primary:RegionId)->Self{
-        Self{living,primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),reports:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),initial:false}
+        Self{living,primary,navmeshes:BTreeMap::new(),static_entities:BTreeMap::new(),io:None,pending:BTreeMap::new(),reports:Vec::new(),fractional_ns:0.,lod_config:LodConfig::default(),presentation:BTreeMap::new(),streaming:Vec::new(),online_paths:BTreeMap::new(),animation_cache:BTreeMap::new(),initial:false}
     }
     fn mark_loaded(&mut self,region:RegionId,ids:Vec<u64>,nav:Option<Arc<crate::nav::NavMeshData>>)->Result<(),String>{
         let t=self.living.residency.begin(region,ResidencyState::Loading).map_err(|e|format!("{e:?}"))?;
@@ -99,7 +103,7 @@ impl AlifeSession {
         Ok(())
     }
     fn save(&self)->AlifeSave{
-        AlifeSave{logical:self.living.checkpoint(),primary:self.primary,loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),presentation:self.presentation.clone(),streaming:self.streaming.clone()}
+        AlifeSave{logical:self.living.checkpoint(),primary:self.primary,loaded:self.static_entities.keys().filter_map(|r|self.living.residency.entities(*r).map(|ids|(*r,ids))).collect(),bindings:self.living.bridge.agents().filter_map(|id|self.living.bridge.binding(id).map(|b|(id,b.root,b.entities.clone()))).collect(),corpses:self.living.bridge.corpses().map(|(id,r,ids)|(id,r,ids.to_vec())).collect(),animation_cache:self.animation_cache.clone(),presentation:self.presentation.clone(),streaming:self.streaming.clone()}
     }
     fn request_load(&mut self,world:&World,region:RegionId)->Result<(),String>{
         let uid=self.living.residency.scene(region).ok_or("unknown A-Life region")?;
@@ -252,7 +256,7 @@ impl RegionBackend for WorldRegionBackend<'_>{
         Ok(())
     }
 }
-struct WorldAgentBackend<'a>{world:&'a mut World,primary:RegionId,navmeshes:&'a BTreeMap<RegionId,Arc<crate::nav::NavMeshData>>,regions:BTreeMap<u64,RegionId>,presentation:&'a BTreeMap<AgentId,AgentPresentation>,root_agents:BTreeMap<u64,AgentId>,initial:bool}
+struct WorldAgentBackend<'a>{world:&'a mut World,primary:RegionId,navmeshes:&'a BTreeMap<RegionId,Arc<crate::nav::NavMeshData>>,regions:BTreeMap<u64,RegionId>,presentation:&'a BTreeMap<AgentId,AgentPresentation>,root_agents:BTreeMap<u64,AgentId>,animation_cache:&'a mut BTreeMap<AgentId,String>,initial:bool}
 impl AgentBackend for WorldAgentBackend<'_>{
     fn safe_position(&self,agent:&AgentRecord)->Option<[f32;3]>{
         let nav=self.navmeshes.get(&agent.region)?;
@@ -280,6 +284,16 @@ impl AgentBackend for WorldAgentBackend<'_>{
         // on activation; a later combat adapter will route all writes.
         self.root_agents.insert(root,agent.id);
         if let Some(var)=policy.health_variable.as_deref(){self.world.bg_set_var_f32(root,var,agent.health);}
+        if let Some(text)=self.animation_cache.remove(&agent.id){
+            match serde_yaml_ng::from_str::<Vec<super::save_data::AnimatorSave>>(&text){
+                Ok(mut states)=>{
+                    let remap:BTreeMap<_,_>=entities.iter().filter_map(|id|self.world.prefab_links.get(id).map(|link|(link.template_id,*id))).collect();
+                    states.retain_mut(|a|if let Some(id)=remap.get(&a.entity){a.entity=*id;true}else{false});
+                    self.world.restore_animators(&states,"A-Life activation");
+                }
+                Err(e)=>log::warn!("A-Life animation checkpoint: {e}"),
+            }
+        }
         Ok(EntityBinding{root,entities})
     }
     fn observe(&self,binding:&EntityBinding)->Result<LocalObservation,BridgeError>{
@@ -289,6 +303,16 @@ impl AgentBackend for WorldAgentBackend<'_>{
     }
     fn despawn(&mut self,binding:&EntityBinding)->Result<(),BridgeError>{
         if binding.entities.iter().any(|id|self.world.alife_entity_exists(*id)&&!self.world.alife_supported_entity(*id)){return Err(BridgeError::InvalidBinding)}
+        if let Some(agent)=self.root_agents.get(&binding.root).copied(){
+            let ids:BTreeSet<_>=binding.entities.iter().copied().collect();
+            let mut states=self.world.capture_animators();
+            states.retain_mut(|a|{
+                if !ids.contains(&a.entity){return false}
+                if let Some(link)=self.world.prefab_links.get(&a.entity){a.entity=link.template_id;true}else{false}
+            });
+            let text=serde_yaml_ng::to_string(&states).map_err(|_|BridgeError::Backend)?;
+            self.animation_cache.insert(agent,text);
+        }
         self.world.alife_remove_entities(&binding.entities);Ok(())
     }
     fn retire(&mut self,binding:&EntityBinding)->Result<(),BridgeError>{self.world.alife_remove_entities(&binding.entities);Ok(())}
@@ -297,6 +321,8 @@ impl AgentBackend for WorldAgentBackend<'_>{
         if !existing.contains(&binding.root){self.world.alife_remove_entities(&existing);return Ok(Vec::new())}
         let owned:BTreeSet<_>=existing.iter().copied().collect();
         self.world.play_bg.retain(|p|!owned.contains(&p.entity));
+        self.world.bg_sounds.retain(|p|!owned.contains(&p.owner));
+        if let Some(id)=self.root_agents.get(&binding.root){self.animation_cache.remove(id);}
         for id in &existing{self.world.bg_forget_entity(*id);}
         Ok(existing)
     }
@@ -332,7 +358,7 @@ impl World {
         let mut registry=AgentRegistry::default();
         for a in &def.agents{
             if !a.presentation.valid(){return Err("invalid agent presentation".into())}
-            let mut r=AgentRecord::new(a.id,a.prefab,a.region,a.max_health);r.position=a.position;
+            let mut r=AgentRecord::new(a.id,a.prefab,a.region,a.max_health);r.position=a.position;r.inventory=a.inventory.clone();r.intent=a.intent;
             registry.register(r).map_err(|e|e.to_string())?;
         }
         let mut living=LivingWorld::new(SimulationRuntime::new(self.project.alife,registry));
@@ -418,7 +444,7 @@ impl World {
         let regions=s.living.bridge.agents().filter_map(|id|Some((s.living.bridge.binding(id)?.root,s.living.bridge.region(id)?))).collect();
         let root_agents=s.living.bridge.agents().filter_map(|id|Some((s.living.bridge.binding(id)?.root,id))).collect();
         let was_online:BTreeSet<_>=s.living.bridge.agents().collect();
-        let mut backend=WorldAgentBackend{world:self,primary:s.primary,navmeshes:&s.navmeshes,regions,presentation:&s.presentation,root_agents,initial:s.initial};
+        let mut backend=WorldAgentBackend{world:self,primary:s.primary,navmeshes:&s.navmeshes,regions,presentation:&s.presentation,root_agents,animation_cache:&mut s.animation_cache,initial:s.initial};
         let changes=s.living.apply_lod(s.lod_config,&inputs,&mut backend);
         s.initial=false;
         drop(backend);
@@ -455,10 +481,12 @@ impl World {
         }
         let regions=s.living.bridge.agents().filter_map(|id|Some((s.living.bridge.binding(id)?.root,s.living.bridge.region(id)?))).collect();
         let root_agents=s.living.bridge.agents().filter_map(|id|Some((s.living.bridge.binding(id)?.root,id))).collect();
-        let mut backend=WorldAgentBackend{world:self,primary:s.primary,navmeshes:&s.navmeshes,regions,presentation:&s.presentation,root_agents,initial:false};
+        let mut backend=WorldAgentBackend{world:self,primary:s.primary,navmeshes:&s.navmeshes,regions,presentation:&s.presentation,root_agents,animation_cache:&mut s.animation_cache,initial:false};
         for (_,result) in s.living.sync_online(&mut backend){if let Err(e)=result{log::warn!("A-Life observation: {e:?}");}}
         self.alife_session=Some(s);
     }
+    pub fn alife_inventory(&self,entity:u64)->Option<&[InventoryItem]>{let s=self.alife_session.as_ref()?;let id=s.living.bridge.agent_for(entity)?;Some(&s.living.runtime().registry().get(id)?.inventory)}
+    pub fn alife_intent(&self,entity:u64)->Option<AgentIntent>{let s=self.alife_session.as_ref()?;let id=s.living.bridge.agent_for(entity)?;s.living.runtime().registry().get(id)?.intent}
     pub(super) fn alife_health(&self,entity:u64,var:&str)->Option<f32>{
         let s=self.alife_session.as_ref()?;let id=s.living.bridge.agent_for(entity)?;
         if s.presentation.get(&id)?.health_variable.as_deref()!=Some(var){return None}
@@ -476,7 +504,7 @@ impl World {
     pub(super) fn alife_restore(&mut self,save:AlifeSave)->Result<(),String>{
         let living=LivingWorld::restore(save.logical).map_err(|e|format!("{e:?}"))?;
         let mut s=AlifeSession::new(living,save.primary);
-        s.presentation=save.presentation;s.streaming=save.streaming;
+        s.presentation=save.presentation;s.streaming=save.streaming;s.animation_cache=save.animation_cache;
         let settings=self.project.alife.settings();s.lod_config.max_online=settings.max_active_agents as usize;s.lod_config.max_changes=settings.max_materializations_per_frame as usize;
         for region in s.living.navigation.regions(){if region.id!=s.primary{if let Some(nav)=read_region_nav(&self.assets,region)?{s.navmeshes.insert(region.id,nav);}}}
         for (region,ids) in save.loaded{

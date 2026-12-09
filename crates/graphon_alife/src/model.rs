@@ -1,4 +1,4 @@
-use crate::{AgentId, AssetUid, FactionId, RegionId, SmartObjectId, SquadId, TaskId};
+use crate::{AgentId, AssetUid, FactionId, ItemInstanceId, RegionId, SmartObjectId, SquadId, TaskId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +25,13 @@ pub struct ClaimKey {
     pub slot: u32,
 }
 
+/// Minimal authoritative inventory payload. Transfers/economy build on this
+/// without copying item ownership into transient entity representations.
+#[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
+pub struct InventoryItem {pub id:ItemInstanceId,pub asset:AssetUid,pub quantity:u32}
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
+pub struct AgentIntent {pub action:AssetUid,pub cursor:u32}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentRecord {
@@ -42,6 +49,8 @@ pub struct AgentRecord {
     pub target: Option<AgentId>,
     pub task: Option<TaskId>,
     pub claim: Option<ClaimKey>,
+    #[serde(default)] pub inventory:Vec<InventoryItem>,
+    #[serde(default)] pub intent:Option<AgentIntent>,
 }
 
 impl AgentRecord {
@@ -61,6 +70,8 @@ impl AgentRecord {
             target: None,
             task: None,
             claim: None,
+            inventory:Vec::new(),
+            intent:None,
         }
     }
 }

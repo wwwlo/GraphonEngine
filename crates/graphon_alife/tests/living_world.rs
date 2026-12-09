@@ -84,6 +84,9 @@ fn region_cycles_pins_stale_tokens_and_rollback(){
 fn hundred_online_offline_cycles_preserve_authority(){
     let mut registry=AgentRegistry::default();let id=registry.spawn(asset(1),region(1),100.).unwrap();
     registry.set_health(id,0,65.).unwrap();registry.set_task(id,1,Some(TaskId::new(7).unwrap())).unwrap();
+    let inventory=vec![InventoryItem{id:ItemInstanceId::new(1).unwrap(),asset:asset(42),quantity:3}];
+    let intent=AgentIntent{action:asset(99),cursor:4};
+    registry.set_inventory(id,2,inventory.clone()).unwrap();registry.set_intent(id,3,Some(intent)).unwrap();
     let mut residency=ResidencyRegistry::default();residency.register(region(1),asset(1)).unwrap();
     let t=residency.begin(region(1),ResidencyState::Loading).unwrap();residency.finish_load(t,&[]).unwrap();
     let mut bridge=OnlineBridge::default();let mut host=Host::default();
@@ -97,7 +100,7 @@ fn hundred_online_offline_cycles_preserve_authority(){
         host.visible=false;
         bridge.dematerialize(&mut registry,&mut residency,&mut host,id).unwrap();
         assert!(host.entities.is_empty());assert!(bridge.is_empty());assert_eq!(bridge.agent_for(root),None);
-        let r=registry.get(id).unwrap();assert_eq!(r.health,65.);assert_eq!(r.task,Some(TaskId::new(7).unwrap()));assert_eq!(r.life,LifeState::Unmaterialized);
+        let r=registry.get(id).unwrap();assert_eq!(r.health,65.);assert_eq!(r.task,Some(TaskId::new(7).unwrap()));assert_eq!(r.life,LifeState::Unmaterialized);assert_eq!(r.inventory,inventory);assert_eq!(r.intent,Some(intent));
     }
     host.fail=true;assert_eq!(bridge.materialize(&mut registry,&mut residency,&mut host,id),Err(BridgeError::Backend));
     assert_eq!(registry.get(id).unwrap().life,LifeState::Unmaterialized);
@@ -112,4 +115,66 @@ fn lod_hysteresis_dwell_and_unloaded_critical(){
     assert_eq!(lod.classify(cfg,SimulationTick::new(10),&[input])[0].desired,AiLod::Abstract);
     input.critical=true;input.resident=false;
     assert_eq!(lod.classify(cfg,SimulationTick::new(10),&[input])[0].reason,LodReason::NotResident);
+}
+
+#[test]
+fn hierarchical_routes_respect_disconnected_local_islands(){
+    let mut g=graph();
+    g.set_bake(RegionNavBake{region:region(2),links:Vec::new()}).unwrap();
+    assert_eq!(g.route(region(1),region(3),0,0).unwrap().cost,10);
+    g.set_bake(RegionNavBake{region:region(2),links:vec![LocalNavLink{
+        from:LocalAnchor::Entry(PortalId::new(1).unwrap()),to:PortalId::new(2).unwrap(),
+        path:LocalPath{points:vec![[2.,0.,0.],[0.,0.,0.]],travel_ticks:2},
+    }]}).unwrap();
+    let route=g.route(region(1),region(3),0,0).unwrap();
+    assert_eq!(route.cost,7);
+    assert_eq!(route.local_paths[1].as_ref().unwrap().travel_ticks,2);
+}
+#[test]
+fn local_motion_save_resume_and_exact_arrival(){
+    let(mut w,id)=fixture();
+    // Start -> portal 3: 4 ticks walking, then 10 ticks crossing.
+    let mut paths=std::collections::BTreeMap::new();
+    paths.insert(PortalId::new(3).unwrap(),LocalPath{points:vec![[4.,0.,0.],[0.,0.,0.]],travel_ticks:4});
+    w.set_destination_from_paths(id,region(3),0,0,0,&paths).unwrap();
+    let mut reports=Vec::new();
+    w.advance(Duration::from_millis(100),&mut SerialExecutor,|_|Action::None,&mut reports).unwrap();
+    assert_eq!(w.runtime().registry().get(id).unwrap().position,[3.,0.,0.]);
+    let saved=serde_yaml_ng::to_string(&w.checkpoint()).unwrap();
+    let mut restored=LivingWorld::restore(serde_yaml_ng::from_str(&saved).unwrap()).unwrap();
+    assert_eq!(serde_yaml_ng::to_string(&restored.checkpoint()).unwrap(),saved);
+    for _ in 1..14{
+        w.advance(Duration::from_millis(100),&mut SerialExecutor,|_|Action::None,&mut reports).unwrap();
+        restored.advance(Duration::from_millis(100),&mut SerialExecutor,|_|Action::None,&mut reports).unwrap();
+        assert_eq!(serde_yaml_ng::to_string(&restored.checkpoint()).unwrap(),serde_yaml_ng::to_string(&w.checkpoint()).unwrap());
+    }
+    assert_eq!(w.runtime().registry().get(id).unwrap().region,region(3));
+    assert_eq!(w.travel(id).unwrap().status,TravelStatus::Arrived);
+}
+#[test]
+fn completed_portal_is_not_restarted_if_closed_in_flight(){
+    let mut g=graph();let id=AgentId::new(1).unwrap();
+    let route=g.route(region(1),region(3),0,0).unwrap();
+    let mut t=OfflineTravel::new(id,route,SimulationTick::ZERO,0,0);
+    let mut r=region(1);let mut pos=[0.;3];
+    t.advance(&mut g,&mut r,&mut pos,SimulationTick::new(1),1000,|_|true).unwrap();
+    g.set_open(PortalId::new(1).unwrap(),false).unwrap();
+    t.advance(&mut g,&mut r,&mut pos,SimulationTick::new(2),1000,|_|true).unwrap();
+    assert_eq!(r,region(2));
+    t.advance(&mut g,&mut r,&mut pos,SimulationTick::new(5),1000,|_|true).unwrap();
+    assert_eq!(r,region(3));assert_eq!(t.status,TravelStatus::Arrived);
+}
+#[test]
+fn inventory_is_not_duplicated_or_lost_on_death(){
+    let mut registry=AgentRegistry::default();
+    let a=registry.spawn(asset(1),region(1),100.).unwrap();
+    let b=registry.spawn(asset(1),region(1),100.).unwrap();
+    let item=InventoryItem{id:ItemInstanceId::new(9).unwrap(),asset:asset(2),quantity:5};
+    registry.set_inventory(a,0,vec![item.clone()]).unwrap();
+    assert_eq!(registry.set_inventory(b,0,vec![item.clone()]),Err(RegistryError::InvalidReference));
+    registry.kill(a,1).unwrap();
+    assert_eq!(registry.item_owner(item.id),Some(a));
+    let restored=AgentRegistry::restore(registry.checkpoint()).unwrap();
+    assert_eq!(restored.get(a).unwrap().inventory,vec![item.clone()]);
+    assert_eq!(restored.item_owner(item.id),Some(a));
 }
