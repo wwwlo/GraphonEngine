@@ -1,4 +1,7 @@
-use graphon_deform::solver::uniforms::*;
+use graphon_deform::{
+    collision::{CollisionParams, GpuCollider, GpuTriangle},
+    solver::uniforms::*,
+};
 use std::mem::{align_of, offset_of, size_of};
 #[test]
 fn offsets() {
@@ -47,6 +50,26 @@ fn offsets() {
     assert_eq!(offset_of!(CapsuleSet, caps), 16);
     assert_eq!(size_of::<CapsuleSet>(), 1552);
     assert_eq!(align_of::<CapsuleSet>(), 16);
+    assert_eq!(offset_of!(CollisionParams, count), 0);
+    assert_eq!(offset_of!(CollisionParams, deform_layer), 4);
+    assert_eq!(size_of::<CollisionParams>(), 16);
+    assert_eq!(align_of::<CollisionParams>(), 16);
+    assert_eq!(offset_of!(GpuCollider, meta), 0);
+    assert_eq!(offset_of!(GpuCollider, entity), 16);
+    assert_eq!(offset_of!(GpuCollider, center_radius), 32);
+    assert_eq!(offset_of!(GpuCollider, rotation), 48);
+    assert_eq!(offset_of!(GpuCollider, shape), 64);
+    assert_eq!(offset_of!(GpuCollider, motion_origin), 80);
+    assert_eq!(offset_of!(GpuCollider, linear_friction), 96);
+    assert_eq!(offset_of!(GpuCollider, angular_stiffness), 112);
+    assert_eq!(offset_of!(GpuCollider, material), 128);
+    assert_eq!(size_of::<GpuCollider>(), 144);
+    assert_eq!(align_of::<GpuCollider>(), 16);
+    assert_eq!(offset_of!(GpuTriangle, a), 0);
+    assert_eq!(offset_of!(GpuTriangle, b), 16);
+    assert_eq!(offset_of!(GpuTriangle, c), 32);
+    assert_eq!(size_of::<GpuTriangle>(), 48);
+    assert_eq!(align_of::<GpuTriangle>(), 16);
     assert_eq!(offset_of!(DatParams, num_verts), 0);
     assert_eq!(offset_of!(DatParams, num_faces), 4);
     assert_eq!(offset_of!(DatParams, dt), 8);
