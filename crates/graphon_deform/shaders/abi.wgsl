@@ -82,6 +82,24 @@ struct RibbonParams {
     _p2: u32,
     cam_pos_width: vec4<f32>,
 }
+struct TearParams {
+    num_faces: u32,
+    num_hinges: u32,
+    num_edges: u32,
+    mode: u32,
+    enable_tear: u32,
+    enable_plastic: u32,
+    max_events: u32,
+    _p0: u32,
+    yield_thresh: f32,
+    yield_rate: f32,
+    tear_thresh: f32,
+    min_dm_scale: f32,
+    weakening_start: f32,
+    weakening_rate: f32,
+    min_strength: f32,
+    dt: f32,
+}
 struct NedoUniforms {
     num_verts: u32,
     num_reduce_parts: u32,
