@@ -88,6 +88,9 @@ pub trait SolverHooks {
     /// the reaction accumulator before the next iteration resets it.
     fn requires_substep_submission(&self) -> bool { false }
     fn available_substep_readbacks(&self) -> usize { usize::MAX }
+    fn before_substep_submission(
+        &mut self, _queue: &wgpu::Queue, _tick: FixedTick, _substep: u32,
+    ) -> Result<(), String> { Ok(()) }
     fn after_substep_submission(
         &mut self, _device: &wgpu::Device, _queue: &wgpu::Queue,
         _tick: FixedTick, _substep: u32,
@@ -607,6 +610,7 @@ impl<'a> GpuSolverScheduler<'a> {
             if hooks.requires_substep_submission() {
                 self.queue.submit([encoder.finish()]);
                 for substep in 0..config.substeps {
+                    hooks.before_substep_submission(self.queue, tick, substep)?;
                     let mut encoder = self.device.create_command_encoder(&Default::default());
                     self.encode_substep(&mut encoder, &plan, tick, substep, hooks);
                     self.queue.submit([encoder.finish()]);
@@ -651,7 +655,7 @@ impl<'a> GpuSolverScheduler<'a> {
                 self.device.poll(wgpu::PollType::Poll).map_err(|error| error.to_string())?;
                 coupling.apply_ready(world, tick.index, generations)?;
                 cpu_step(tick, world)?;
-                coupling.sync_jolt(world, self.queue, generations)?;
+                coupling.sync_jolt(world, tick, generations)?;
                 Ok(())
             },
         )
@@ -720,6 +724,7 @@ impl<'a> GpuSolverScheduler<'a> {
             self.queue.submit([encoder.finish()]);
             for (substep, scene) in scenes.iter().enumerate() {
                 self.update_collision_scene(scene)?;
+                hooks.before_substep_submission(self.queue, tick, substep as u32)?;
                 let mut encoder = self.device.create_command_encoder(&Default::default());
                 self.encode_substep(&mut encoder, &plan, tick, substep as u32, hooks);
                 self.queue.submit([encoder.finish()]);
