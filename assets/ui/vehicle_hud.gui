@@ -6,7 +6,7 @@ elements:
     transform:
       anchor_min: [1, 1]
       anchor_max: [1, 1]
-      offsets: [-330, -294, -18, -18]
+      offsets: [-330, -342, -18, -18]
     components:
       - panel: {color: [0.035, 0.045, 0.05, 0.88], corner_radius: 5}
   - name: vehicle_name
@@ -109,9 +109,19 @@ elements:
     transform: {offsets: [14, 220, 296, 239]}
     components:
       - text: {value: "", size: 12, color: [0.83, 0.88, 0.86, 1]}
+  - name: winch_status
+    parent: readings
+    transform: {offsets: [14, 243, 298, 263]}
+    components:
+      - text: {value: "", size: 12, color: [0.83, 0.88, 0.86, 1]}
+  - name: winch_load
+    parent: readings
+    transform: {offsets: [14, 269, 298, 275]}
+    components:
+      - progress_bar: {value: 0, fill: [0.81, 0.56, 0.35, 1], back: [0.15, 0.18, 0.18, 1]}
   - name: open_advanced
     parent: readings
-    transform: {offsets: [14, 233, 298, 262]}
+    transform: {offsets: [14, 281, 298, 310]}
     components:
       - button: {text: "Advanced Mode [M / Y]", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
   - name: advanced_panel
@@ -119,7 +129,7 @@ elements:
     transform:
       anchor_min: [0, 1]
       anchor_max: [0, 1]
-      offsets: [18, -334, 350, -18]
+      offsets: [18, -490, 350, -18]
     components:
       - panel: {color: [0.035, 0.045, 0.05, 0.94], corner_radius: 5}
   - name: advanced_title
@@ -192,23 +202,68 @@ elements:
     transform: {offsets: [280, 126, 314, 155]}
     components:
       - button: {text: "5", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
+  - name: winch_title
+    parent: advanced_panel
+    transform: {offsets: [14, 164, 318, 184]}
+    components:
+      - text: {value: "Лебёдка", size: 14, color: [0.83, 0.88, 0.86, 1]}
+  - name: winch_detail
+    parent: advanced_panel
+    transform: {offsets: [14, 187, 318, 225]}
+    components:
+      - text: {value: "", size: 12, wrap: true, color: [0.83, 0.88, 0.86, 1]}
+  - name: winch_mount
+    parent: advanced_panel
+    transform: {offsets: [14, 230, 112, 259]}
+    components:
+      - button: {text: "Точка", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
+  - name: winch_anchor
+    parent: advanced_panel
+    transform: {offsets: [116, 230, 214, 259]}
+    components:
+      - button: {text: "Якорь", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
+  - name: winch_attach
+    parent: advanced_panel
+    transform: {offsets: [218, 230, 316, 259]}
+    components:
+      - button: {text: "Подцепить", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
+  - name: winch_in
+    parent: advanced_panel
+    transform: {offsets: [14, 263, 86, 292]}
+    components:
+      - button: {text: "Смотать", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
+  - name: winch_out
+    parent: advanced_panel
+    transform: {offsets: [90, 263, 162, 292]}
+    components:
+      - button: {text: "Размотать", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
+  - name: winch_hold
+    parent: advanced_panel
+    transform: {offsets: [166, 263, 238, 292]}
+    components:
+      - button: {text: "Стоп", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
+  - name: winch_release
+    parent: advanced_panel
+    transform: {offsets: [242, 263, 314, 292]}
+    components:
+      - button: {text: "Отцепить", size: 12, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}
   - name: advanced_selection
     parent: advanced_panel
-    transform: {offsets: [14, 168, 318, 191]}
+    transform: {offsets: [14, 309, 318, 332]}
     components:
       - text: {value: "", size: 15, color: [0.98, 0.80, 0.46, 1]}
   - name: advanced_hint
     parent: advanced_panel
-    transform: {offsets: [14, 195, 318, 237]}
+    transform: {offsets: [14, 336, 318, 378]}
     components:
       - text: {value: "", size: 13, color: [0.83, 0.88, 0.86, 1], wrap: true}
   - name: advanced_future
     parent: advanced_panel
-    transform: {offsets: [14, 246, 318, 268]}
+    transform: {offsets: [14, 389, 318, 411]}
     components:
-      - text: {value: "Лебёдка / ремонт / заправка: недоступны", size: 12, color: [0.49, 0.54, 0.52, 1]}
+      - text: {value: "Ремонт / заправка: недоступны", size: 12, color: [0.49, 0.54, 0.52, 1]}
   - name: resume_camera
     parent: advanced_panel
-    transform: {offsets: [14, 273, 318, 302]}
+    transform: {offsets: [14, 425, 318, 454]}
     components:
       - button: {text: "Закрыть [M / Esc / B]", size: 13, normal: [0.12, 0.17, 0.16, 1], hover: [0.24, 0.33, 0.28, 1], pressed: [0.30, 0.43, 0.32, 1], corner_radius: 3}

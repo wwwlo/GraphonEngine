@@ -16,6 +16,8 @@ tags:
 - vehicle.wheel.rf
 - vehicle.wheel.lr
 - vehicle.wheel.rr
+- vehicle.winch.mount
+- vehicle.winch.anchor
 - player.camera
 - player.combat
 - viewmodel

@@ -1070,7 +1070,36 @@ nodes:
     path: behaviors/vehicle_possession.geb
   tags:
   - vehicle
+  - vehicle.winch.anchor
   children:
+  - id: 91001
+    name: 'Передняя проушина'
+    kind: mesh
+    tags: [vehicle.winch.mount]
+    transform:
+      pos: [0.0, 0.0, -0.52]
+      scale: [0.09, 0.20, 0.05]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.92, 0.66, 0.18]
+        roughness: 0.55
+        metalness: 0.5
+  - id: 91002
+    name: 'Задняя проушина'
+    kind: mesh
+    tags: [vehicle.winch.mount]
+    transform:
+      pos: [0.0, 0.0, 0.52]
+      scale: [0.09, 0.20, 0.05]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.92, 0.66, 0.18]
+        roughness: 0.55
+        metalness: 0.5
   - id: 900
     name: 'Колесо Л перед'
     tags: [vehicle.wheel.lf]
@@ -1370,7 +1399,36 @@ nodes:
     vehicle_config: vehicle_configs/vehicle_offroad.gevc
   tags:
   - vehicle
+  - vehicle.winch.anchor
   children:
+  - id: 91003
+    name: 'Передняя проушина'
+    kind: mesh
+    tags: [vehicle.winch.mount]
+    transform:
+      pos: [0.0, 0.0, -0.52]
+      scale: [0.09, 0.20, 0.05]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.92, 0.66, 0.18]
+        roughness: 0.55
+        metalness: 0.5
+  - id: 91004
+    name: 'Задняя проушина'
+    kind: mesh
+    tags: [vehicle.winch.mount]
+    transform:
+      pos: [0.0, 0.0, 0.52]
+      scale: [0.09, 0.20, 0.05]
+    mesh:
+      source:
+        path: procedural:cube
+      material:
+        albedo: [0.92, 0.66, 0.18]
+        roughness: 0.55
+        metalness: 0.5
   - id: 3010
     name: 'Колесо Л перед'
     tags: [vehicle.wheel.lf]
@@ -2374,6 +2432,58 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+- id: 91010
+  name: 'Стационарный якорь A'
+  kind: mesh
+  tags: [vehicle.winch.anchor]
+  transform:
+    pos: [-14, 0.8, 17]
+    scale: [0.6, 1.6, 0.6]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.78, 0.43, 0.12]
+      roughness: 0.7
+      metalness: 0.25
+  physics:
+    body: static
+    collider: box
+- id: 91011
+  name: 'Стационарный якорь B'
+  kind: mesh
+  tags: [vehicle.winch.anchor]
+  transform:
+    pos: [-16, 0.8, 37]
+    scale: [0.6, 1.6, 0.6]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.78, 0.43, 0.12]
+      roughness: 0.7
+      metalness: 0.25
+  physics:
+    body: static
+    collider: box
+- id: 91012
+  name: 'Подвижный якорь'
+  kind: mesh
+  tags: [vehicle.winch.anchor]
+  transform:
+    pos: [-13, 0.7, 29]
+    scale: [0.8, 0.8, 0.8]
+  mesh:
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.78, 0.43, 0.12]
+      roughness: 0.7
+      metalness: 0.25
+  physics:
+    body: dynamic
+    collider: box
+    mass: 20
 - id: 90000
   name: 'Vehicle HUD'
   kind: group
@@ -2413,3 +2523,13 @@ nodes:
     - {var: advanced_selection, path: advanced_selection.text.value}
     - {var: advanced_hint, path: advanced_hint.text.value}
     - {var: advanced_close_color, path: resume_camera.button.normal}
+    - {var: winch_label, path: winch_status.text.value}
+    - {var: winch_detail, path: winch_detail.text.value}
+    - {var: winch_load, path: winch_load.progress_bar.value}
+    - {var: winch_mount_color, path: winch_mount.button.normal}
+    - {var: winch_anchor_color, path: winch_anchor.button.normal}
+    - {var: winch_attach_color, path: winch_attach.button.normal}
+    - {var: winch_in_color, path: winch_in.button.normal}
+    - {var: winch_out_color, path: winch_out.button.normal}
+    - {var: winch_hold_color, path: winch_hold.button.normal}
+    - {var: winch_release_color, path: winch_release.button.normal}

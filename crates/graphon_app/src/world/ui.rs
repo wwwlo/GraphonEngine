@@ -10,6 +10,7 @@
 use crate::world::World;
 
 mod vehicle_hud;
+mod vehicle_winch;
 pub(crate) use vehicle_hud::AdvancedModeState;
 use std::path::Path;
 
@@ -439,6 +440,13 @@ impl World {
 
     pub(crate) fn vehicle_hud_owns_navigation(&self) -> bool {
         vehicle_hud::owns_navigation(self)
+    }
+
+    pub(super) fn step_vehicle_winch(&mut self, dt: f32) {
+        vehicle_hud::reconcile(self);
+        let mut winch = std::mem::take(&mut self.vehicle_advanced.winch);
+        winch.step(self, dt);
+        self.vehicle_advanced.winch = winch;
     }
 
     pub(crate) fn update_vehicle_advanced(&mut self, input: &crate::input::InputState) -> bool {

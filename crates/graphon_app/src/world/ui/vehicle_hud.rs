@@ -21,6 +21,7 @@ pub(crate) struct AdvancedModeState {
     chassis: Option<u64>,
     selected: usize,
     release_gate: bool,
+    pub(super) winch: super::vehicle_winch::WinchState,
 }
 
 #[derive(Clone, Copy)]
@@ -42,6 +43,13 @@ const ACTIONS: &[Action] = &[
     Action { path: "gear_three", label: "Передача 3", command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Forward3)) },
     Action { path: "gear_four", label: "Передача 4", command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Forward4)) },
     Action { path: "gear_five", label: "Передача 5", command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Forward5)) },
+    Action { path: "winch_mount", label: "Точка крепления", command: None },
+    Action { path: "winch_anchor", label: "Якорь", command: None },
+    Action { path: "winch_attach", label: "Подключить трос", command: None },
+    Action { path: "winch_in", label: "Смотать", command: None },
+    Action { path: "winch_out", label: "Размотать", command: None },
+    Action { path: "winch_hold", label: "Стоп", command: None },
+    Action { path: "winch_release", label: "Отцепить", command: None },
     Action { path: "resume_camera", label: "Вернуться к управлению", command: None },
 ];
 
@@ -126,6 +134,11 @@ fn close(world: &mut World) {
 }
 
 pub(super) fn reconcile(world: &mut World) {
+    if world.vehicle_advanced.winch.chassis().is_some()
+        && (!world.player_control_enabled || occupied_chassis(world) != world.vehicle_advanced.winch.chassis())
+    {
+        world.vehicle_advanced.winch = Default::default();
+    }
     if let Some(chassis) = world.vehicle_advanced.chassis {
         if !world.player_control_enabled
             || occupied_chassis(world) != Some(chassis)
@@ -142,6 +155,12 @@ fn activate(world: &mut World, index: usize) {
     let Some(chassis) = world.vehicle_advanced.chassis else { return; };
     let Some(action) = ACTIONS.get(index).copied() else { return; };
     world.vehicle_advanced.selected = index;
+    if action.path.starts_with("winch_") {
+        let mut winch = std::mem::take(&mut world.vehicle_advanced.winch);
+        winch.command(world, chassis, action.path);
+        world.vehicle_advanced.winch = winch;
+        return;
+    }
     let Some(command) = action.command else { close(world); return; };
     let Some(report) = world.vehicle_telemetry.get(&chassis) else { return; };
     if action.unavailable(report).is_some() {
@@ -217,6 +236,11 @@ pub(super) struct VehicleHudState {
     advanced_selection: String,
     advanced_hint: String,
     advanced_selected: Option<usize>,
+    winch_label: String,
+    winch_load: f32,
+    winch_detail: String,
+    winch_available: bool,
+    winch_attached: bool,
     diff_available: bool,
     park_available: bool,
     gear_available: bool,
@@ -315,6 +339,12 @@ impl VehicleHudState {
         }
         let report = world.vehicle_telemetry.get(&vehicle.id);
         let mut state = Self::from_vehicle(&vehicle.name, report);
+        let winch = &world.vehicle_advanced.winch;
+        state.winch_available = super::vehicle_winch::has_mount(world, vehicle.id);
+        state.winch_attached = winch.chassis() == Some(vehicle.id) && winch.attached();
+        state.winch_label = winch.status(world, vehicle.id);
+        state.winch_detail = winch.selection(world, vehicle.id);
+        state.winch_load = if state.winch_attached { winch.load() } else { 0.0 };
         if world.vehicle_advanced.chassis == Some(vehicle.id) {
             if let Some(report) = report {
                 let index = world.vehicle_advanced.selected.min(ACTIONS.len() - 1);
@@ -322,7 +352,11 @@ impl VehicleHudState {
                 state.advanced_visible = true;
                 state.advanced_selected = Some(index);
                 state.advanced_selection = action.label.to_owned();
-                state.advanced_hint = action.hint(report).to_owned();
+                state.advanced_hint = if action.path.starts_with("winch_") {
+                    winch.hint(world, vehicle.id, action.path).to_owned()
+                } else {
+                    action.hint(report).to_owned()
+                };
             }
         }
         state
@@ -384,7 +418,17 @@ impl VehicleHudState {
             ("advanced_visible", Bool(self.advanced_visible)),
             ("advanced_selection", Text(self.advanced_selection.clone())),
             ("advanced_hint", Text(self.advanced_hint.clone())),
-            ("advanced_close_color", button_color(11, true, false)),
+            ("winch_label", Text(self.winch_label.clone())),
+            ("winch_detail", Text(self.winch_detail.clone())),
+            ("winch_load", Float(self.winch_load)),
+            ("winch_mount_color", button_color(11, self.winch_available && !self.winch_attached, false)),
+            ("winch_anchor_color", button_color(12, self.winch_available && !self.winch_attached, false)),
+            ("winch_attach_color", button_color(13, self.winch_available && !self.winch_attached, false)),
+            ("winch_in_color", button_color(14, self.winch_available && self.winch_attached, false)),
+            ("winch_out_color", button_color(15, self.winch_available && self.winch_attached, false)),
+            ("winch_hold_color", button_color(16, self.winch_available && self.winch_attached, false)),
+            ("winch_release_color", button_color(17, self.winch_available && self.winch_attached, false)),
+            ("advanced_close_color", button_color(ACTIONS.len() - 1, true, false)),
             ("awd_color", button_color(0, self.awd_available, self.awd_active)),
             ("diff_color", button_color(1, self.diff_available, self.diff_locked)),
             ("park_color", button_color(2, self.park_available, self.park_active)),

@@ -38,3 +38,13 @@ properties:
   advanced_selection: {type: string, default: ""}
   advanced_hint: {type: string, default: ""}
   advanced_close_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  winch_label: {type: string, default: ""}
+  winch_detail: {type: string, default: ""}
+  winch_load: {type: float, default: 0.0}
+  winch_mount_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  winch_anchor_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  winch_attach_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  winch_in_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  winch_out_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  winch_hold_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}
+  winch_release_color: {type: color, default: [0.12, 0.17, 0.16, 1.0]}

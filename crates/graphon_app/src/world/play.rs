@@ -766,6 +766,7 @@ impl World {
                     }
                 }
             }
+            self.step_vehicle_winch(FIXED);
             if let Some(phys) = self.play_physics.as_mut() {
                 phys.step(FIXED);
             }
