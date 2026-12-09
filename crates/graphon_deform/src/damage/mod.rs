@@ -677,30 +677,48 @@ impl DynamicClothTopology {
             if components.len() <= 1 { continue; }
 
             dirty.insert(vertex);
-            let copies = components.len();
-            let original_mass = self.mesh.positions[vertex as usize][3];
-            self.mesh.positions[vertex as usize][3] = original_mass / copies as f32;
+            let source = vertex as usize;
+            let original_position = self.mesh.positions[source];
+            let original_rest = self.mesh.rest_pos[source];
+            let original_pin = self.mesh.pinned[source];
+            let original_lineage = self.material_vertex[source];
+            let original_mass = original_position[3];
 
-            let mut first = true;
-            for component_faces in components.into_values() {
-                let target = if first {
-                    first = false;
+            let component_faces: Vec<Vec<usize>> = components.into_values().collect();
+            let weights: Vec<f32> = component_faces
+                .iter()
+                .map(|faces| {
+                    faces.iter()
+                        .map(|&face| self.mesh.face_area[face].max(0.0))
+                        .sum()
+                })
+                .collect();
+            let weight_sum: f32 = weights.iter().sum();
+            let equal_mass = original_mass / component_faces.len() as f32;
+
+            for (component_index, faces) in component_faces.into_iter().enumerate() {
+                let component_mass = if weight_sum > 1.0e-12 {
+                    original_mass * weights[component_index] / weight_sum
+                } else {
+                    equal_mass
+                };
+                let target = if component_index == 0 {
+                    self.mesh.positions[source][3] = component_mass;
                     vertex
                 } else {
                     let next = u32::try_from(self.mesh.positions.len())
                         .map_err(|_| "dynamic cloth vertex index overflow")?;
-                    let source = vertex as usize;
-                    let mut position = self.mesh.positions[source];
-                    position[3] = original_mass / copies as f32;
+                    let mut position = original_position;
+                    position[3] = component_mass;
                     self.mesh.positions.push(position);
-                    self.mesh.rest_pos.push(self.mesh.rest_pos[source]);
-                    self.mesh.pinned.push(self.mesh.pinned[source]);
-                    self.material_vertex.push(self.material_vertex[source]);
+                    self.mesh.rest_pos.push(original_rest);
+                    self.mesh.pinned.push(original_pin);
+                    self.material_vertex.push(original_lineage);
                     source_for_new.push(vertex);
                     dirty.insert(next);
                     next
                 };
-                for face_index in component_faces {
+                for face_index in faces {
                     face_vertex_remap.insert((face_index, vertex), target);
                 }
             }
