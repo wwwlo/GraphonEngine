@@ -143,6 +143,10 @@ fn rod_stages_wrap_the_shared_optimizer_update() {
         .iter()
         .position(|command| *command == Direct(DatApply, 1))
         .unwrap();
+    let after_apply = commands
+        .iter()
+        .position(|command| matches!(command, Hook(AfterApply, _)))
+        .unwrap();
     let twist = commands
         .iter()
         .position(|command| *command == Direct(RodTwistGrad, 1))
@@ -151,10 +155,24 @@ fn rod_stages_wrap_the_shared_optimizer_update() {
         .iter()
         .position(|command| *command == Direct(RodOrient, 1))
         .unwrap();
-    let after_apply = commands
+    let finish = commands
         .iter()
-        .position(|command| matches!(command, Hook(AfterApply, _)))
+        .position(|command| *command == Direct(FinishStep, 1))
         .unwrap();
     assert!(elastic < after_elastic);
-    assert!(apply < twist && twist < orient && orient < after_apply);
+    assert!(apply < after_apply && after_apply < twist && twist < orient && orient < finish);
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| **command == Direct(RodTwistGrad, 1))
+            .count(),
+        1
+    );
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| **command == Direct(RodOrient, 1))
+            .count(),
+        1
+    );
 }
