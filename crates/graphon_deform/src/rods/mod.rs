@@ -202,7 +202,7 @@ impl RodComponent {
                 let inertia =
                     (0.5 * segment_mass * f64::from(self.radius).powi(2)).max(1.0e-12);
                 let root_orientation =
-                    self.pin_root_orientation && local_seg == 0 && self.pin_roots;
+                    self.pin_root_orientation && local_seg == 0;
                 mesh.rod_segs.push([u, v]);
                 mesh.edges.push([u, v]);
                 mesh.rod_seg_meta.push([
