@@ -398,6 +398,9 @@ impl World {
         let reflection_probe_nodes = scene.to_reflection_probes();
         let mut world = Self {
             scene_name: scene.name.clone(),
+            deformable_scene: scene.deformables.clone(),
+            deformable_play: None,
+            deformable_load_error: None,
             scene_path: String::new(),
             scene_load_error: None,
             project: crate::project::ProjectSettings::default(),
