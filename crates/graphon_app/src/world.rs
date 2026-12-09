@@ -2467,6 +2467,10 @@ impl crate::behavior_graph::BgHost for World {
         }
     }
 
+    fn vehicle_wheel_grip_scales(&self, chassis: u64) -> [f32; graphon_behavior::vehicle::WHEEL_COUNT] {
+        self.vehicle_resources.get(&chassis).map_or([1.0; 4], |resources| resources.grip_scales())
+    }
+
     fn vehicle_resource_idle_tick(&mut self, chassis: u64, dt: f32) {
         if let Some(resources) = self.vehicle_resources.get_mut(&chassis) {
             resources.tick(0.0, 0.0, dt, false);

@@ -729,6 +729,8 @@ mod tests {
         assert_property(&world, owner, "winch_status.text.value",
             UiValue::Str("Лебёдка: свободна".into()));
         assert_property(&world, owner, "winch_load.progress_bar.value", UiValue::F32(0.0));
+        assert_property(&world, owner, "fuel_status.text.value", UiValue::Str("Ресурсы не активны".into()));
+        assert_property(&world, owner, "fuel_level.progress_bar.value", UiValue::F32(0.0));
         assert_property(&world, owner, "gear.text.value", UiValue::Str("2".into()));
         assert_property(
             &world,

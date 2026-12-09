@@ -71,8 +71,8 @@ impl ComponentDamage {
 
 #[derive(Clone, Debug)]
 pub(super) struct VehicleResources {
-    pub capacity_l: f32,
-    pub fuel_l: f32,
+    pub capacity_l: f64,
+    pub fuel_l: f64,
     pub consumption_lph: f32,
     pub damage: ComponentDamage,
 }
@@ -80,15 +80,15 @@ pub(super) struct VehicleResources {
 impl VehicleResources {
     fn new(capacity_l: f32, fuel_l: f32) -> Self {
         Self {
-            capacity_l,
-            fuel_l: fuel_l.clamp(0.0, capacity_l),
+            capacity_l: f64::from(capacity_l),
+            fuel_l: f64::from(fuel_l.clamp(0.0, capacity_l)),
             consumption_lph: 0.0,
             damage: ComponentDamage::default(),
         }
     }
 
     pub(super) fn fuel_fraction(&self) -> f32 {
-        self.fuel_l / self.capacity_l
+        (self.fuel_l / self.capacity_l) as f32
     }
 
     pub(super) fn tick(&mut self, rpm: f32, torque_nm: f32, dt: f32, engine_on: bool) {
@@ -106,9 +106,9 @@ impl VehicleResources {
             0.0
         };
         let leak = self.damage.tank * self.damage.tank * MAX_LEAK_LPH;
-        let used = ((engine_rate + leak) * dt / 3600.0).min(self.fuel_l);
+        let used = (f64::from(engine_rate + leak) * f64::from(dt) / 3600.0).min(self.fuel_l);
         self.fuel_l = (self.fuel_l - used).max(0.0);
-        self.consumption_lph = used * 3600.0 / dt;
+        self.consumption_lph = (used * 3600.0 / f64::from(dt)) as f32;
     }
 
     fn apply(&self, controller: &mut VehicleController) {
@@ -123,10 +123,10 @@ impl VehicleResources {
         }
         controller.suspension.front_anti_roll_rate *= suspension;
         controller.suspension.rear_anti_roll_rate *= suspension;
-        // Current tire model shares a compound across wheels; individual
-        // damage is tracked, but grip degradation uses the worst tire.
-        let worst_tire = self.damage.tires.into_iter().fold(0.0_f32, f32::max);
-        controller.tire_model.friction *= 1.0 - 0.85 * worst_tire;
+    }
+
+    pub(super) fn grip_scales(&self) -> [f32; 4] {
+        self.damage.tires.map(|damage| 1.0 - 0.85 * damage)
     }
 
     pub(super) fn fuel_label(&self) -> String {
@@ -276,7 +276,70 @@ mod tests {
         assert!(effective.drivetrain.peak_torque_nm < original.drivetrain.peak_torque_nm);
         assert!(effective.drivetrain.efficiency < original.drivetrain.efficiency);
         assert!(effective.wheels[0].spring_rate < original.wheels[0].spring_rate);
-        assert!(effective.tire_model.friction < original.tire_model.friction);
+        assert!(resources.grip_scales()[0] < 1.0);
+        assert_eq!(resources.grip_scales()[1..], [1.0; 3]);
+    }
+
+    #[test]
+    fn vehicle_resources_services_require_station_and_stationary_possession() {
+        use crate::asset_ids::AssetRegistry;
+        use crate::scene::SceneData;
+
+        let scene = SceneData::from_ges_str(r#"
+scene:
+  version: 1
+  name: Resource service test
+nodes:
+- id: 1
+  name: Chassis
+  kind: mesh
+  tags: [vehicle, vehicle.resources]
+  transform: {pos: [0, 2, 0], scale: [1, 1, 1]}
+  mesh:
+    source: {path: "procedural:cube"}
+  physics: {body: dynamic, collider: box, mass: 25}
+  script_params:
+    fuel_capacity_l: 20.0
+    initial_fuel_l: 5.0
+- id: 2
+  name: Workshop
+  kind: mesh
+  tags: [vehicle.service.repair, vehicle.service.fuel]
+  transform: {pos: [3, 2, 0], scale: [1, 1, 1]}
+  mesh:
+    source: {path: "procedural:cube"}
+"#, &AssetRegistry::empty()).unwrap();
+        let mut world = World::from_scene(&scene);
+        world.start_play();
+        let mut controller = VehicleController::default();
+        world.apply_vehicle_resource_limits(1, &mut controller);
+        assert!(world.vehicle_resources.contains_key(&1));
+        assert_eq!(world.vehicle_resources[&1].fuel_l, 5.0);
+        assert!(!world.vehicle_service(1, Service::Refuel));
+        world.instances.iter_mut().find(|object| object.id == 1).unwrap()
+            .tags.push("vehicle.occupied".into());
+        world.player_control_enabled = true;
+        world.play_physics.as_mut().unwrap().set_body_velocities(1, Vec3::X, Vec3::ZERO);
+        assert!(!world.vehicle_service(1, Service::Refuel));
+        world.play_physics.as_mut().unwrap().set_body_velocities(1, Vec3::ZERO, Vec3::ZERO);
+        assert!(world.vehicle_service(1, Service::Refuel));
+        assert_eq!(world.vehicle_resources[&1].fuel_l, 20.0);
+        assert!(!world.vehicle_service(1, Service::Refuel));
+        world.vehicle_resource_impact(1, 250.0, Vec3::new(0.0, 2.0, -0.5));
+        assert!(world.vehicle_resources[&1].damage.engine > 0.0);
+        let station = world.instances.iter_mut().find(|object| object.id == 2).unwrap();
+        station.enabled = false;
+        assert!(!world.vehicle_service(1, Service::Repair));
+        world.instances.iter_mut().find(|object| object.id == 2).unwrap().enabled = true;
+        assert!(world.vehicle_service(1, Service::Repair));
+        assert_eq!(world.vehicle_resources[&1].damage, ComponentDamage::default());
+    }
+
+    #[test]
+    fn vehicle_resources_large_tank_does_not_round_away_idle_consumption() {
+        let mut resources = VehicleResources::new(2000.0, 2000.0);
+        resources.tick(900.0, 0.0, 1.0 / 60.0, true);
+        assert!(resources.fuel_l < 2000.0);
     }
 
     #[test]

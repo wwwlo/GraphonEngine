@@ -1171,6 +1171,11 @@ pub trait BgHost {
     fn vehicle_resource_tick(&mut self, _chassis: u64, _step: &crate::vehicle::VehicleStepResult,
         _dt: f32, _engine_on: bool) {}
 
+    /// Per-wheel grip multipliers (LF, RF, LR, RR). Default preserves authored grip.
+    fn vehicle_wheel_grip_scales(&self, _chassis: u64) -> [f32; crate::vehicle::WHEEL_COUNT] {
+        [1.0; crate::vehicle::WHEEL_COUNT]
+    }
+
     /// Sleeping unoccupied vehicles still lose fuel through a damaged tank.
     fn vehicle_resource_idle_tick(&mut self, _chassis: u64, _dt: f32) {}
 

@@ -1654,9 +1654,10 @@ impl VehicleController {
 
         // One public Behavior API call for all four suspension contacts.
         // The application host overrides this with a fused single BroadTree traversal.
+        let grip_scales = host.vehicle_wheel_grip_scales(entity);
         let ray_hits = host.physics_raycast_batch(ray_queries);
         for (index, hit) in ray_hits.into_iter().enumerate() {
-            let Some(hit) = hit else {
+            let Some(mut hit) = hit else {
                 continue;
             };
             if !self.wheels[index].valid()
@@ -1670,6 +1671,18 @@ impl VehicleController {
                 || hit.normal.dot(state.body.up) <= 0.05
             {
                 continue;
+            }
+            // Scale each wheel's actual contact surface once, so the same
+            // damage affects both the differential's torque cap and tire forces.
+            let grip = grip_scales[index];
+            if grip.is_finite() && grip < 1.0 {
+                let scale = grip.clamp(0.0, 1.0);
+                hit.surface.vehicle_grip_longitudinal = Some(
+                    hit.surface.vehicle_grip_longitudinal.unwrap_or(hit.surface.friction) * scale,
+                );
+                hit.surface.vehicle_grip_lateral = Some(
+                    hit.surface.vehicle_grip_lateral.unwrap_or(hit.surface.friction) * scale,
+                );
             }
             let wheel = &mut wheels[index];
             let (length, compression) = self.suspension.sample_length(self.wheels[index], hit.dist);
