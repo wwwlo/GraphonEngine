@@ -14,6 +14,7 @@ pub mod rods;
 pub mod render_mesh;
 pub mod soft_body;
 pub mod solver;
+pub mod sdf;
 pub mod topology;
 pub mod world;
 
