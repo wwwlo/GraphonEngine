@@ -16,6 +16,7 @@ pub struct LivingWorld {
     travel_at:BTreeMap<AgentId,SimulationTick>,
     topology_seen:u64,
     portal_capacity:BTreeMap<PortalId,u32>,
+    lod_diagnostics:Vec<(LodDecision,Result<(),BridgeError>)>,
 }
 #[derive(Clone,Debug,PartialEq)]
 pub enum WorldSimulationError { Runtime(RuntimeError), Navigation(NavigationError), Registry(RegistryError), Bridge(BridgeError), Residency(ResidencyError) }
@@ -102,7 +103,7 @@ impl LivingWorld {
     pub fn new(runtime:SimulationRuntime)->Self{
         let mut spatial=AgentSpatialIndex::default();
         for r in runtime.registry().records().filter(|r|r.life.is_alive()){spatial.update(r.id,r.region,r.position);}
-        Self{runtime,navigation:NavigationGraph::default(),residency:ResidencyRegistry::default(),lod:LodController::default(),spatial,bridge:OnlineBridge::default(),travel:BTreeMap::new(),travel_due:BTreeMap::new(),travel_at:BTreeMap::new(),topology_seen:0,portal_capacity:BTreeMap::new()}
+        Self{runtime,navigation:NavigationGraph::default(),residency:ResidencyRegistry::default(),lod:LodController::default(),spatial,bridge:OnlineBridge::default(),travel:BTreeMap::new(),travel_due:BTreeMap::new(),travel_at:BTreeMap::new(),topology_seen:0,portal_capacity:BTreeMap::new(),lod_diagnostics:Vec::new()}
     }
     pub fn initialize_decisions(&mut self){let ids:Vec<_>=self.runtime.registry().records().filter(|r|r.life==LifeState::Unmaterialized).map(|r|r.id).collect();if let Ok(due)=self.runtime.clock().tick().checked_next(){let interval=AiLod::Event.interval_ticks(self.runtime.clock().tick_micros());for id in ids{let _=self.runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});}}}
     pub fn set_inventory(&mut self,id:AgentId,revision:u64,inventory:Vec<InventoryItem>)->Result<(),RegistryError>{self.runtime.registry_mut().set_inventory(id,revision,inventory)}
@@ -218,8 +219,9 @@ impl LivingWorld {
         });
         result?;if let Some(e)=failure{return Err(e)}Ok(())
     }
+    pub fn lod_diagnostics(&self)->&[(LodDecision,Result<(),BridgeError>)]{&self.lod_diagnostics}
     pub fn apply_lod<B:AgentBackend>(&mut self,config:LodConfig,inputs:&[LodInput],backend:&mut B)->Vec<(AgentId,Result<(),BridgeError>)>{
-        let tick=self.runtime.clock().tick();let decisions=self.lod.classify(config,tick,inputs);let mut results=Vec::new();
+        let tick=self.runtime.clock().tick();let decisions=self.lod.classify(config,tick,inputs);let mut results=Vec::new();self.lod_diagnostics.clear();
         for d in decisions{
             let record=self.runtime.registry().get(d.agent);
             if !record.is_some_and(|r|r.life.is_alive()){self.lod.forget(d.agent);continue}
@@ -241,6 +243,7 @@ impl LivingWorld {
                     self.reschedule_travel(d.agent,tick);
                 }
             }
+            self.lod_diagnostics.push((d,result));
             results.push((d.agent,result));
         }results
     }

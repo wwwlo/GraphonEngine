@@ -70,10 +70,10 @@ NavMesh каждого региона должен быть доступен ч�
 ## Что остаётся незакрытым
 
 - Успешная компиляция/тесты всех изменений не подтверждены. Desktop Commander offline; Linux-контейнер без Rust и доступа к GitHub; GitHub Actions завершает оба job failure без шагов и с HTTP 404 при получении логов. Нельзя считать этапы production-ready.
-- Additive backend сейчас ограничен mesh/group/light сценами без ragdoll, joints, nested prefab, camera/audio/particle/decal/post-volume payload. Unsupported content отклоняется до commit. SceneData и NavMesh готовятся асинхронно; фактическое построение World/декод остальных ассетов выполняется на owner thread. Полная универсальность стриминга, независимая выгрузка общих asset caches, перенос базовой сцены и отдельные region-local transforms не закрыты.
+- Additive backend расширен: mesh/group/light/camera/decal/audio/particle/post-volume, вложенные префабы региона, physics joints, ragdoll. SceneData и NavMesh готовятся асинхронно; фактическое построение World/декод остальных ассетов выполняется на owner thread. Глобальные UI/APV/fog/reflection settings и canvas не поддерживаются в streamed payload. Независимая выгрузка общих asset caches, перенос базовой сцены и отдельные region-local transforms не закрыты.
 - Старый destructive Load Scene во время A-Life сессии блокируется, чтобы не потерять persistent registry. Gameplay player portal adapter и редакторская разметка portal markers не реализованы; сейчас авторинг задаёт UID и координаты в YAML. Основной регион pinned.
 - Local paths bake с nominal speed 2 м/с; online driver может задержаться из-за коллизий и видимости. Exact FPS parity headless не означает одинаковые физические траектории Jolt. Graph-driven movement требует authored goal variable. Generic graph runtime (все vars, pending async, entity references), full combat authority для direct own-variable writes и action-state transfer относятся к более поздним этапам.
-- Inventory/intent сохранены как authoritative data, но не полноценная игровая система предметов, торговли, лута, pickup/drop (этапы 20/22). Corpse visual retains existing body in loaded region; после unload не создаётся новый corpse prefab; отдельные loot entities и ragdoll corpse assets ещё не реализованы. Animation cache сохраняет совместимые clips/NLA/machine, не всю физическую позу.
+- Inventory/intent сохранены как authoritative data, но не полноценная игровая система предметов, торговли, лута, pickup/drop (этапы 20/22). Corpse visual retains existing body in loaded region; после unload не создаётся новый corpse prefab; отдельные loot entities ещё не реализованы; для авторского ragdoll активируется физическая кукла. Animation cache сохраняет совместимые clips/NLA/machine, не всю физическую позу.
 - Event/Strategic cadence и travel deadlines реализованы; squad-level aggregation, economy and autonomous AI decisions отсутствуют до следующих очередей плана. Default World evaluator пока Action::None. LOD classification не заменяет эти подсистемы.
 - Нет живого Windows gameplay smoke и замеров latency. Все результаты ниже — написанные тесты, не успешные выполнения.
 
@@ -85,7 +85,7 @@ cargo test --locked -p graphon_app --lib world::alife::tests
 cargo test --locked -p graphon_app --lib alife_executor::tests
 ```
 
-Core: three-region Dijkstra/closure/disconnected island, local movement, exact deadline and save/resume, 30/60/144 FPS, in-flight closure, 100 residency cycles and rollback, 100 online/offline cycles with health/task/inventory/intent retention, duplicate item owner, LOD hysteresis. App: actual WorldRegionBackend attach/detach regression. CI extended with app integration test. Full 100 real-World materialization cycles and save/restore gameplay smoke still need execution.
+Core: three-region Dijkstra/closure/disconnected island, local movement, exact deadline and save/resume, 30/60/144 FPS, in-flight closure, 100 residency cycles and rollback, 100 online/offline cycles with health/task/inventory/intent retention, duplicate item owner, LOD hysteresis. App: actual WorldRegionBackend attach/detach regression. CI extended with app integration test. Добавлен тест 100 реальных циклов materialization/dematerialization через WorldAgentBackend с проверкой числа физических тел, уникальных EntityId и сохранения здоровья. Тесты и save/restore gameplay smoke ещё не выполнены.
 
 **Статус:** функциональность значительно расширена до конкретной интеграции с World, Play, NavMesh, Behavior, physics и saves. Этапы 6–10 не объявляются полностью закрытыми: ограничения и отсутствующие проверки перечислены выше.
 
@@ -94,3 +94,10 @@ Core: three-region Dijkstra/closure/disconnected island, local movement, exact d
 - `portal_capacity` задаёт лимит завершённых проходов через каждый портал на логический тик. При достижении лимита агент сохраняет прогресс и переходит в Waiting. Старые ожидающие агенты имеют приоритет, далее стабильный AgentId.
 - Лимиты и внешние pins (игрок, квест, переход, взаимодействие) сериализуются в LivingWorldCheckpoint. Agent pins восстанавливаются по привязкам. Pin не позволяет автоматическому стримингу отменить загрузку региона.
 - Добавлен API `alife_cancel_region_load` с отказом для pinned региона. Добавлен тест конкуренции двух агентов и восстановления очереди через YAML.
+
+## Дополнительные доработки
+
+- Save restore: подготовленный World и все A-Life bindings/ownership проверяются до замены текущей сцены. Повторный запуск авторского A-Life при загрузке сохранения отключён; corpse graphs отключаются после старта. Ошибочные привязки не уничтожают старую сессию.
+- Streamed ragdoll и physics joints создаются через существующий backend движка; при удалении reindex ragdoll, removal bone bodies и сброс particle pool. Просроченный async NavMesh completion для удалённого агента игнорируется.
+- Материализация: cache префабов на сессию, snap + capsule overlap + проверка занятости, отказ при недоступном месте; физические ошибки спавна откатывают созданные сущности.
+- LOD: сохранение ручных override, диагностика решения/результата перехода, cooldown неуспешной материализации, чтобы агент с заблокированной позицией не занимал весь transition budget каждый кадр.
