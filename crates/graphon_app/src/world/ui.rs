@@ -10,10 +10,10 @@
 use crate::world::World;
 
 mod vehicle_hud;
-mod vehicle_winch;
 mod vehicle_offroad;
-pub(crate) use vehicle_hud::AdvancedModeState;
+mod vehicle_winch;
 use std::path::Path;
+pub(crate) use vehicle_hud::AdvancedModeState;
 
 fn fonts_root() -> std::path::PathBuf {
     crate::asset_mounts::resolve_rel("fonts")
@@ -413,7 +413,9 @@ impl World {
         }
         // Publish the possession-selected vehicle before applying one-way bindings.
         let hud = (!hud_owners.is_empty()).then(|| vehicle_hud::VehicleHudState::from_world(self));
-        if let Some(hud) = &hud { hud.remember_map(self); }
+        if let Some(hud) = &hud {
+            hud.remember_map(self);
+        }
         if let Some(ui) = self.ui.borrow_mut().as_mut() {
             if let Some(hud) = hud {
                 for owner in hud_owners {
@@ -447,7 +449,10 @@ impl World {
 
     pub(super) fn offroad_trailer_brake(&self, chassis: u64) -> bool {
         self.vehicle_object_index(chassis).is_some_and(|index| {
-            self.instances[index].tags.iter().any(|tag| tag == "vehicle.trailer")
+            self.instances[index]
+                .tags
+                .iter()
+                .any(|tag| tag == "vehicle.trailer")
                 && self.vehicle_advanced.offroad.trailer_brake(chassis)
         })
     }

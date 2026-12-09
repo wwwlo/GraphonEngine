@@ -79,8 +79,12 @@ impl VehicleTelemetry {
             automatic: true,
             awd_available: crate::vehicle::DrivetrainControls::awd_available(config),
             diff_lock_available: crate::vehicle::DrivetrainControls::diff_lock_available(config),
-            parking_brake_available: crate::vehicle::DrivetrainControls::parking_brake_available(config),
-            gear_selector_available: crate::vehicle::DrivetrainControls::gear_selector_available(config),
+            parking_brake_available: crate::vehicle::DrivetrainControls::parking_brake_available(
+                config,
+            ),
+            gear_selector_available: crate::vehicle::DrivetrainControls::gear_selector_available(
+                config,
+            ),
             drive_layout: config.drivetrain.drive_layout,
             differential: config.drivetrain.differential,
             parking_brake: false,

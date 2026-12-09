@@ -1,9 +1,11 @@
 //! Gameplay HUD projection and possession-scoped Advanced Mode.
 //! Possession is authoritative; editor selection and unoccupied reports are not.
-use super::World;
 use super::super::vehicle_resources::Service;
+use super::World;
 use crate::scene::SceneCanvas;
-use graphon_behavior::vehicle::{DifferentialMode, DriveLayout, DrivetrainCommand, TransmissionGear};
+use graphon_behavior::vehicle::{
+    DifferentialMode, DriveLayout, DrivetrainCommand, TransmissionGear,
+};
 use graphon_behavior::vehicle_debug::VehicleTelemetry;
 use graphon_ui::{UiViewModelRegistry, UiVmValue};
 
@@ -34,47 +36,165 @@ struct Action {
 }
 
 const ACTIONS: &[Action] = &[
-    Action { path: "toggle_awd", label: "AWD / RWD", command: Some(DrivetrainCommand::ToggleAwd) },
-    Action { path: "toggle_diff", label: "Diff Lock", command: Some(DrivetrainCommand::ToggleDiffLock) },
-    Action { path: "toggle_park", label: "Parking Brake", command: Some(DrivetrainCommand::ToggleParkingBrake) },
-    Action { path: "gear_auto", label: "Автоматическая передача", command: Some(DrivetrainCommand::Automatic) },
-    Action { path: "gear_reverse", label: "Задняя передача", command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Reverse)) },
-    Action { path: "gear_neutral", label: "Нейтраль", command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Neutral)) },
-    Action { path: "gear_one", label: "Передача 1", command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Forward1)) },
-    Action { path: "gear_two", label: "Передача 2", command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Forward2)) },
-    Action { path: "gear_three", label: "Передача 3", command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Forward3)) },
-    Action { path: "gear_four", label: "Передача 4", command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Forward4)) },
-    Action { path: "gear_five", label: "Передача 5", command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Forward5)) },
-    Action { path: "winch_mount", label: "Точка крепления", command: None },
-    Action { path: "winch_anchor", label: "Якорь", command: None },
-    Action { path: "winch_attach", label: "Подключить трос", command: None },
-    Action { path: "winch_in", label: "Смотать", command: None },
-    Action { path: "winch_out", label: "Размотать", command: None },
-    Action { path: "winch_hold", label: "Стоп", command: None },
-    Action { path: "winch_release", label: "Отцепить", command: None },
-    Action { path: "resource_refuel", label: "Заправка", command: None },
-    Action { path: "resource_repair", label: "Ремонт", command: None },
-    Action { path: "offroad_next", label: "Следующая машина", command: None },
-    Action { path: "offroad_switch", label: "Переключить автомобиль", command: None },
-    Action { path: "offroad_hitch", label: "Сцепка прицепа", command: None },
-    Action { path: "offroad_grab", label: "Захват груза", command: None },
-    Action { path: "offroad_up", label: "Поднять груз", command: None },
-    Action { path: "offroad_down", label: "Опустить груз", command: None },
-    Action { path: "offroad_trailer_brake", label: "Тормоз прицепа", command: None },
-    Action { path: "resume_camera", label: "Вернуться к управлению", command: None },
+    Action {
+        path: "toggle_awd",
+        label: "AWD / RWD",
+        command: Some(DrivetrainCommand::ToggleAwd),
+    },
+    Action {
+        path: "toggle_diff",
+        label: "Diff Lock",
+        command: Some(DrivetrainCommand::ToggleDiffLock),
+    },
+    Action {
+        path: "toggle_park",
+        label: "Parking Brake",
+        command: Some(DrivetrainCommand::ToggleParkingBrake),
+    },
+    Action {
+        path: "gear_auto",
+        label: "Автоматическая передача",
+        command: Some(DrivetrainCommand::Automatic),
+    },
+    Action {
+        path: "gear_reverse",
+        label: "Задняя передача",
+        command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Reverse)),
+    },
+    Action {
+        path: "gear_neutral",
+        label: "Нейтраль",
+        command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Neutral)),
+    },
+    Action {
+        path: "gear_one",
+        label: "Передача 1",
+        command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Forward1)),
+    },
+    Action {
+        path: "gear_two",
+        label: "Передача 2",
+        command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Forward2)),
+    },
+    Action {
+        path: "gear_three",
+        label: "Передача 3",
+        command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Forward3)),
+    },
+    Action {
+        path: "gear_four",
+        label: "Передача 4",
+        command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Forward4)),
+    },
+    Action {
+        path: "gear_five",
+        label: "Передача 5",
+        command: Some(DrivetrainCommand::SelectGear(TransmissionGear::Forward5)),
+    },
+    Action {
+        path: "winch_mount",
+        label: "Точка крепления",
+        command: None,
+    },
+    Action {
+        path: "winch_anchor",
+        label: "Якорь",
+        command: None,
+    },
+    Action {
+        path: "winch_attach",
+        label: "Подключить трос",
+        command: None,
+    },
+    Action {
+        path: "winch_in",
+        label: "Смотать",
+        command: None,
+    },
+    Action {
+        path: "winch_out",
+        label: "Размотать",
+        command: None,
+    },
+    Action {
+        path: "winch_hold",
+        label: "Стоп",
+        command: None,
+    },
+    Action {
+        path: "winch_release",
+        label: "Отцепить",
+        command: None,
+    },
+    Action {
+        path: "resource_refuel",
+        label: "Заправка",
+        command: None,
+    },
+    Action {
+        path: "resource_repair",
+        label: "Ремонт",
+        command: None,
+    },
+    Action {
+        path: "offroad_next",
+        label: "Следующая машина",
+        command: None,
+    },
+    Action {
+        path: "offroad_switch",
+        label: "Переключить автомобиль",
+        command: None,
+    },
+    Action {
+        path: "offroad_hitch",
+        label: "Сцепка прицепа",
+        command: None,
+    },
+    Action {
+        path: "offroad_grab",
+        label: "Захват груза",
+        command: None,
+    },
+    Action {
+        path: "offroad_up",
+        label: "Поднять груз",
+        command: None,
+    },
+    Action {
+        path: "offroad_down",
+        label: "Опустить груз",
+        command: None,
+    },
+    Action {
+        path: "offroad_trailer_brake",
+        label: "Тормоз прицепа",
+        command: None,
+    },
+    Action {
+        path: "resume_camera",
+        label: "Вернуться к управлению",
+        command: None,
+    },
 ];
 
 impl Action {
     fn unavailable(self, report: &VehicleTelemetry) -> Option<&'static str> {
         match self.command {
-            Some(DrivetrainCommand::ToggleAwd) if !report.awd_available =>
-                Some("Нет переключаемого полного привода"),
-            Some(DrivetrainCommand::ToggleDiffLock) if !report.diff_lock_available =>
-                Some("Нет пары ведущих колёс на одной оси"),
-            Some(DrivetrainCommand::ToggleParkingBrake) if !report.parking_brake_available =>
-                Some("Стояночный тормоз не оборудован"),
+            Some(DrivetrainCommand::ToggleAwd) if !report.awd_available => {
+                Some("Нет переключаемого полного привода")
+            }
+            Some(DrivetrainCommand::ToggleDiffLock) if !report.diff_lock_available => {
+                Some("Нет пары ведущих колёс на одной оси")
+            }
+            Some(DrivetrainCommand::ToggleParkingBrake) if !report.parking_brake_available => {
+                Some("Стояночный тормоз не оборудован")
+            }
             Some(DrivetrainCommand::Automatic | DrivetrainCommand::SelectGear(_))
-                if !report.gear_selector_available => Some("Селектор недоступен для этой конфигурации"),
+                if !report.gear_selector_available =>
+            {
+                Some("Селектор недоступен для этой конфигурации")
+            }
             _ => None,
         }
     }
@@ -88,12 +208,15 @@ impl Action {
             Some(DrivetrainCommand::ToggleDiffLock) => "Связать ведущие колёса оси",
             Some(DrivetrainCommand::ToggleParkingBrake) => "Зафиксировать или отпустить тормоз",
             Some(DrivetrainCommand::Automatic) => "Вернуть автоматическое переключение передач",
-            Some(DrivetrainCommand::SelectGear(TransmissionGear::Reverse)) =>
-                "Задний ход включится после снижения скорости",
-            Some(DrivetrainCommand::SelectGear(TransmissionGear::Neutral)) =>
-                "Разомкнуть передачу момента двигателя",
-            Some(DrivetrainCommand::SelectGear(_)) =>
-                "Запросить ручную передачу; действует защита направления",
+            Some(DrivetrainCommand::SelectGear(TransmissionGear::Reverse)) => {
+                "Задний ход включится после снижения скорости"
+            }
+            Some(DrivetrainCommand::SelectGear(TransmissionGear::Neutral)) => {
+                "Разомкнуть передачу момента двигателя"
+            }
+            Some(DrivetrainCommand::SelectGear(_)) => {
+                "Запросить ручную передачу; действует защита направления"
+            }
             None => "Закрыть панель и вернуть управление автомобилем",
         }
     }
@@ -111,27 +234,42 @@ fn occupied_chassis(world: &World) -> Option<u64> {
     if !world.playing {
         return None;
     }
-    let mut occupied = world.instances.iter().filter(|object| {
-        object.enabled && object.tags.iter().any(|tag| tag == "vehicle.occupied")
-    });
+    let mut occupied = world
+        .instances
+        .iter()
+        .filter(|object| object.enabled && object.tags.iter().any(|tag| tag == "vehicle.occupied"));
     let chassis = occupied.next()?.id;
     occupied.next().is_none().then_some(chassis)
 }
 
 pub(super) fn owns_navigation(world: &World) -> bool {
-    if !world.player_control_enabled || occupied_chassis(world).is_none() || world.ui.borrow().is_none() {
+    if !world.player_control_enabled
+        || occupied_chassis(world).is_none()
+        || world.ui.borrow().is_none()
+    {
         return false;
     }
-    world.instances.iter().any(|object| object.canvas.as_ref().is_some_and(owns_canvas))
-        || world.groups.iter().any(|group| group.canvas.as_ref().is_some_and(owns_canvas))
-        || world.cameras.iter().any(|camera| camera.canvas.as_ref().is_some_and(owns_canvas))
+    world
+        .instances
+        .iter()
+        .any(|object| object.canvas.as_ref().is_some_and(owns_canvas))
+        || world
+            .groups
+            .iter()
+            .any(|group| group.canvas.as_ref().is_some_and(owns_canvas))
+        || world
+            .cameras
+            .iter()
+            .any(|camera| camera.canvas.as_ref().is_some_and(owns_canvas))
 }
 
 fn open(world: &mut World) {
     if !world.player_control_enabled || !owns_navigation(world) {
         return;
     }
-    let Some(chassis) = occupied_chassis(world) else { return; };
+    let Some(chassis) = occupied_chassis(world) else {
+        return;
+    };
     if !world.vehicle_telemetry.contains_key(&chassis) {
         return;
     }
@@ -154,7 +292,8 @@ fn close(world: &mut World) {
 
 pub(super) fn reconcile(world: &mut World) {
     if world.vehicle_advanced.winch.chassis().is_some()
-        && (!world.player_control_enabled || occupied_chassis(world) != world.vehicle_advanced.winch.chassis())
+        && (!world.player_control_enabled
+            || occupied_chassis(world) != world.vehicle_advanced.winch.chassis())
     {
         world.vehicle_advanced.winch = Default::default();
     }
@@ -171,8 +310,12 @@ pub(super) fn reconcile(world: &mut World) {
 
 fn activate(world: &mut World, index: usize) {
     reconcile(world);
-    let Some(chassis) = world.vehicle_advanced.chassis else { return; };
-    let Some(action) = ACTIONS.get(index).copied() else { return; };
+    let Some(chassis) = world.vehicle_advanced.chassis else {
+        return;
+    };
+    let Some(action) = ACTIONS.get(index).copied() else {
+        return;
+    };
     world.vehicle_advanced.selected = index;
     if action.path.starts_with("offroad_") {
         let mut offroad = std::mem::take(&mut world.vehicle_advanced.offroad);
@@ -194,12 +337,20 @@ fn activate(world: &mut World, index: usize) {
         world.vehicle_advanced.winch = winch;
         return;
     }
-    let Some(command) = action.command else { close(world); return; };
-    let Some(report) = world.vehicle_telemetry.get(&chassis) else { return; };
+    let Some(command) = action.command else {
+        close(world);
+        return;
+    };
+    let Some(report) = world.vehicle_telemetry.get(&chassis) else {
+        return;
+    };
     if action.unavailable(report).is_some() {
         return;
     }
-    let queue = world.vehicle_drivetrain_commands.entry(chassis).or_default();
+    let queue = world
+        .vehicle_drivetrain_commands
+        .entry(chassis)
+        .or_default();
     if queue.len() < 32 {
         queue.push(command);
     }
@@ -210,22 +361,34 @@ fn activate(world: &mut World, index: usize) {
 pub(super) fn update_input(world: &mut World, input: &crate::input::InputState) -> bool {
     reconcile(world);
     if world.vehicle_advanced.release_gate {
-        let held = ["vehicle_advanced", "vehicle_advanced_cancel", "vehicle_advanced_accept",
-            "vehicle_advanced_prev", "vehicle_advanced_next", "vehicle_exit", "pause"]
-            .iter().any(|action| input.action(action));
+        let held = [
+            "vehicle_advanced",
+            "vehicle_advanced_cancel",
+            "vehicle_advanced_accept",
+            "vehicle_advanced_prev",
+            "vehicle_advanced_next",
+            "vehicle_exit",
+            "pause",
+        ]
+        .iter()
+        .any(|action| input.action(action));
         world.vehicle_advanced.release_gate = held;
         return true;
     }
     if world.vehicle_advanced.chassis.is_some() {
-        if input.pressed("vehicle_advanced") || input.pressed("vehicle_advanced_cancel") || input.pressed("pause") {
+        if input.pressed("vehicle_advanced")
+            || input.pressed("vehicle_advanced_cancel")
+            || input.pressed("pause")
+        {
             close(world);
         } else {
             let previous = input.pressed("vehicle_advanced_prev");
             let next = input.pressed("vehicle_advanced_next");
             if previous != next {
                 let count = ACTIONS.len();
-                world.vehicle_advanced.selected =
-                    (world.vehicle_advanced.selected + if previous { count - 1 } else { 1 }) % count;
+                world.vehicle_advanced.selected = (world.vehicle_advanced.selected
+                    + if previous { count - 1 } else { 1 })
+                    % count;
             }
             if input.pressed("vehicle_advanced_accept") {
                 let selected = world.vehicle_advanced.selected;
@@ -340,18 +503,29 @@ impl VehicleHudState {
             state.awd_active = report.drive_layout == DriveLayout::Awd;
             state.diff_locked = report.differential == DifferentialMode::Locked;
             state.park_active = report.parking_brake;
-            state.selected_gear = if report.automatic { None } else { Some(report.requested_gear) };
+            state.selected_gear = if report.automatic {
+                None
+            } else {
+                Some(report.requested_gear)
+            };
             state.drive_label = match report.drive_layout {
                 DriveLayout::Awd => "AWD",
                 DriveLayout::Fwd => "FWD",
                 DriveLayout::Rwd => "RWD",
-            }.into();
+            }
+            .into();
             state.diff_label = match report.differential {
                 DifferentialMode::Open => "OPEN",
                 DifferentialMode::LimitedSlip => "LSD",
                 DifferentialMode::Locked => "LOCKED",
-            }.into();
-            state.park_label = if report.parking_brake { "PARK: ON" } else { "PARK: OFF" }.into();
+            }
+            .into();
+            state.park_label = if report.parking_brake {
+                "PARK: ON"
+            } else {
+                "PARK: OFF"
+            }
+            .into();
             state.selector_label = if report.automatic {
                 "AUTO".into()
             } else {
@@ -399,28 +573,58 @@ impl VehicleHudState {
         let repair = world.vehicle_service_unavailable(vehicle.id, Service::Repair);
         state.refuel_available = refuel.is_none();
         state.repair_available = repair.is_none();
-        state.service_label = format!("АЗС: {} | Сервис: {}",
-            refuel.unwrap_or("Доступна"), repair.unwrap_or("Доступен"));
+        state.service_label = format!(
+            "АЗС: {} | Сервис: {}",
+            refuel.unwrap_or("Доступна"),
+            repair.unwrap_or("Доступен")
+        );
         let offroad = &world.vehicle_advanced.offroad;
         state.compass_label = super::vehicle_offroad::compass(world, vehicle.id);
         state.map_selection = offroad.selection_label(world, vehicle.id);
         state.equipment_label = offroad.equipment_label(world, vehicle.id);
-        state.hitch_text = if offroad.hitch_attached(vehicle.id) { "Отцепить" } else { "Сцепить" }.into();
-        state.cargo_text = if offroad.cargo_attached(vehicle.id) { "Отпустить" } else { "Захват" }.into();
-        state.trailer_brake_text = if offroad.trailer_braked(vehicle.id) { "Тормоз: ВКЛ" } else { "Тормоз: ВЫКЛ" }.into();
+        state.hitch_text = if offroad.hitch_attached(vehicle.id) {
+            "Отцепить"
+        } else {
+            "Сцепить"
+        }
+        .into();
+        state.cargo_text = if offroad.cargo_attached(vehicle.id) {
+            "Отпустить"
+        } else {
+            "Захват"
+        }
+        .into();
+        state.trailer_brake_text = if offroad.trailer_braked(vehicle.id) {
+            "Тормоз: ВКЛ"
+        } else {
+            "Тормоз: ВЫКЛ"
+        }
+        .into();
         let winch = &world.vehicle_advanced.winch;
         state.winch_available = super::vehicle_winch::has_mount(world, vehicle.id);
         state.winch_attached = winch.chassis() == Some(vehicle.id) && winch.attached();
         state.winch_label = winch.status(world, vehicle.id);
         state.winch_detail = winch.selection(world, vehicle.id);
-        state.winch_load = if state.winch_attached { winch.load() } else { 0.0 };
+        state.winch_load = if state.winch_attached {
+            winch.load()
+        } else {
+            0.0
+        };
         if world.vehicle_advanced.chassis == Some(vehicle.id) {
             if let Some(report) = report {
                 let index = world.vehicle_advanced.selected.min(ACTIONS.len() - 1);
                 let action = ACTIONS[index];
                 state.advanced_visible = true;
-                state.map_data = super::vehicle_offroad::map_data(world, vehicle.id, offroad.selected(world, vehicle.id));
-                state.offroad_available = std::array::from_fn(|i| offroad.unavailable(world, vehicle.id, ACTIONS[20+i].path).is_none());
+                state.map_data = super::vehicle_offroad::map_data(
+                    world,
+                    vehicle.id,
+                    offroad.selected(world, vehicle.id),
+                );
+                state.offroad_available = std::array::from_fn(|i| {
+                    offroad
+                        .unavailable(world, vehicle.id, ACTIONS[20 + i].path)
+                        .is_none()
+                });
                 state.advanced_selected = Some(index);
                 state.advanced_selection = action.label.to_owned();
                 state.advanced_hint = if action.path.starts_with("offroad_") {
@@ -428,11 +632,13 @@ impl VehicleHudState {
                 } else if action.path.starts_with("winch_") {
                     winch.hint(world, vehicle.id, action.path).to_owned()
                 } else if let Some(service) = service_action(action.path) {
-                    world.vehicle_service_unavailable(vehicle.id, service)
+                    world
+                        .vehicle_service_unavailable(vehicle.id, service)
                         .unwrap_or(match service {
                             Service::Refuel => "Заполнить бак до полной ёмкости",
                             Service::Repair => "Восстановить повреждённые компоненты",
-                        }).to_owned()
+                        })
+                        .to_owned()
                 } else {
                     action.hint(report).to_owned()
                 };
@@ -442,7 +648,10 @@ impl VehicleHudState {
     }
 
     pub(super) fn remember_map(&self, world: &mut World) {
-        world.vehicle_advanced.offroad.remember_markers(&self.map_data);
+        world
+            .vehicle_advanced
+            .offroad
+            .remember_markers(&self.map_data);
     }
 
     pub(super) fn publish_map(&self, ui: &mut graphon_ui::UiRuntime, owner: u64) {
@@ -498,7 +707,11 @@ impl VehicleHudState {
         use UiVmValue::{Bool, Color, Float, Int, String as Text};
         let button_color = |index, available, active| {
             Color(if self.advanced_selected == Some(index) {
-                if available { [0.58, 0.43, 0.19, 1.0] } else { [0.34, 0.27, 0.20, 1.0] }
+                if available {
+                    [0.58, 0.43, 0.19, 1.0]
+                } else {
+                    [0.34, 0.27, 0.20, 1.0]
+                }
             } else if !available {
                 [0.09, 0.10, 0.10, 1.0]
             } else if active {
@@ -553,13 +766,34 @@ impl VehicleHudState {
             ("compass_label", Text(self.compass_label.clone())),
             ("map_selection", Text(self.map_selection.clone())),
             ("equipment_label", Text(self.equipment_label.clone())),
-            ("offroad_next_color", button_color(20, self.offroad_available[0], false)),
-            ("offroad_switch_color", button_color(21, self.offroad_available[1], false)),
-            ("offroad_hitch_color", button_color(22, self.offroad_available[2], false)),
-            ("offroad_grab_color", button_color(23, self.offroad_available[3], false)),
-            ("offroad_up_color", button_color(24, self.offroad_available[4], false)),
-            ("offroad_down_color", button_color(25, self.offroad_available[5], false)),
-            ("offroad_trailer_brake_color", button_color(26, self.offroad_available[6], false)),
+            (
+                "offroad_next_color",
+                button_color(20, self.offroad_available[0], false),
+            ),
+            (
+                "offroad_switch_color",
+                button_color(21, self.offroad_available[1], false),
+            ),
+            (
+                "offroad_hitch_color",
+                button_color(22, self.offroad_available[2], false),
+            ),
+            (
+                "offroad_grab_color",
+                button_color(23, self.offroad_available[3], false),
+            ),
+            (
+                "offroad_up_color",
+                button_color(24, self.offroad_available[4], false),
+            ),
+            (
+                "offroad_down_color",
+                button_color(25, self.offroad_available[5], false),
+            ),
+            (
+                "offroad_trailer_brake_color",
+                button_color(26, self.offroad_available[6], false),
+            ),
             ("hitch_text", Text(self.hitch_text.clone())),
             ("cargo_text", Text(self.cargo_text.clone())),
             ("trailer_brake_text", Text(self.trailer_brake_text.clone())),
@@ -568,30 +802,125 @@ impl VehicleHudState {
             ("damage_label", Text(self.damage_label.clone())),
             ("damage_fraction", Float(self.damage_fraction)),
             ("service_label", Text(self.service_label.clone())),
-            ("refuel_color", button_color(18, self.refuel_available, false)),
-            ("repair_color", button_color(19, self.repair_available, false)),
+            (
+                "refuel_color",
+                button_color(18, self.refuel_available, false),
+            ),
+            (
+                "repair_color",
+                button_color(19, self.repair_available, false),
+            ),
             ("winch_label", Text(self.winch_label.clone())),
             ("winch_detail", Text(self.winch_detail.clone())),
             ("winch_load", Float(self.winch_load)),
-            ("winch_mount_color", button_color(11, self.winch_available && !self.winch_attached, false)),
-            ("winch_anchor_color", button_color(12, self.winch_available && !self.winch_attached, false)),
-            ("winch_attach_color", button_color(13, self.winch_available && !self.winch_attached, false)),
-            ("winch_in_color", button_color(14, self.winch_available && self.winch_attached, false)),
-            ("winch_out_color", button_color(15, self.winch_available && self.winch_attached, false)),
-            ("winch_hold_color", button_color(16, self.winch_available && self.winch_attached, false)),
-            ("winch_release_color", button_color(17, self.winch_available && self.winch_attached, false)),
-            ("advanced_close_color", button_color(ACTIONS.len() - 1, true, false)),
-            ("awd_color", button_color(0, self.awd_available, self.awd_active)),
-            ("diff_color", button_color(1, self.diff_available, self.diff_locked)),
-            ("park_color", button_color(2, self.park_available, self.park_active)),
-            ("gear_auto_color", button_color(3, self.gear_available, self.has_telemetry && self.selected_gear == None)),
-            ("gear_reverse_color", button_color(4, self.gear_available, self.has_telemetry && self.selected_gear == Some(-1))),
-            ("gear_neutral_color", button_color(5, self.gear_available, self.has_telemetry && self.selected_gear == Some(0))),
-            ("gear_one_color", button_color(6, self.gear_available, self.has_telemetry && self.selected_gear == Some(1))),
-            ("gear_two_color", button_color(7, self.gear_available, self.has_telemetry && self.selected_gear == Some(2))),
-            ("gear_three_color", button_color(8, self.gear_available, self.has_telemetry && self.selected_gear == Some(3))),
-            ("gear_four_color", button_color(9, self.gear_available, self.has_telemetry && self.selected_gear == Some(4))),
-            ("gear_five_color", button_color(10, self.gear_available, self.has_telemetry && self.selected_gear == Some(5))),
+            (
+                "winch_mount_color",
+                button_color(11, self.winch_available && !self.winch_attached, false),
+            ),
+            (
+                "winch_anchor_color",
+                button_color(12, self.winch_available && !self.winch_attached, false),
+            ),
+            (
+                "winch_attach_color",
+                button_color(13, self.winch_available && !self.winch_attached, false),
+            ),
+            (
+                "winch_in_color",
+                button_color(14, self.winch_available && self.winch_attached, false),
+            ),
+            (
+                "winch_out_color",
+                button_color(15, self.winch_available && self.winch_attached, false),
+            ),
+            (
+                "winch_hold_color",
+                button_color(16, self.winch_available && self.winch_attached, false),
+            ),
+            (
+                "winch_release_color",
+                button_color(17, self.winch_available && self.winch_attached, false),
+            ),
+            (
+                "advanced_close_color",
+                button_color(ACTIONS.len() - 1, true, false),
+            ),
+            (
+                "awd_color",
+                button_color(0, self.awd_available, self.awd_active),
+            ),
+            (
+                "diff_color",
+                button_color(1, self.diff_available, self.diff_locked),
+            ),
+            (
+                "park_color",
+                button_color(2, self.park_available, self.park_active),
+            ),
+            (
+                "gear_auto_color",
+                button_color(
+                    3,
+                    self.gear_available,
+                    self.has_telemetry && self.selected_gear == None,
+                ),
+            ),
+            (
+                "gear_reverse_color",
+                button_color(
+                    4,
+                    self.gear_available,
+                    self.has_telemetry && self.selected_gear == Some(-1),
+                ),
+            ),
+            (
+                "gear_neutral_color",
+                button_color(
+                    5,
+                    self.gear_available,
+                    self.has_telemetry && self.selected_gear == Some(0),
+                ),
+            ),
+            (
+                "gear_one_color",
+                button_color(
+                    6,
+                    self.gear_available,
+                    self.has_telemetry && self.selected_gear == Some(1),
+                ),
+            ),
+            (
+                "gear_two_color",
+                button_color(
+                    7,
+                    self.gear_available,
+                    self.has_telemetry && self.selected_gear == Some(2),
+                ),
+            ),
+            (
+                "gear_three_color",
+                button_color(
+                    8,
+                    self.gear_available,
+                    self.has_telemetry && self.selected_gear == Some(3),
+                ),
+            ),
+            (
+                "gear_four_color",
+                button_color(
+                    9,
+                    self.gear_available,
+                    self.has_telemetry && self.selected_gear == Some(4),
+                ),
+            ),
+            (
+                "gear_five_color",
+                button_color(
+                    10,
+                    self.gear_available,
+                    self.has_telemetry && self.selected_gear == Some(5),
+                ),
+            ),
         ];
         for (name, value) in values {
             if let Err(error) = registry.set(owner, name, value) {
@@ -607,18 +936,29 @@ pub(super) fn handle_event(world: &mut World, event: &graphon_ui::UiEvent) -> bo
     if !matches!(event.kind, Click | Hover) || !world.playing {
         return false;
     }
-    let Some((head, path)) = event.path.split_once('/') else { return false; };
-    let Some(owner) = head.strip_prefix('#').and_then(|id| id.parse::<u64>().ok()) else { return false; };
+    let Some((head, path)) = event.path.split_once('/') else {
+        return false;
+    };
+    let Some(owner) = head.strip_prefix('#').and_then(|id| id.parse::<u64>().ok()) else {
+        return false;
+    };
     if !world.canvas_of(owner).is_some_and(owns_canvas) {
         return false;
     }
     if path == "open_advanced" {
         if event.kind == Click {
-            if world.vehicle_advanced.chassis.is_some() { close(world); } else { open(world); }
+            if world.vehicle_advanced.chassis.is_some() {
+                close(world);
+            } else {
+                open(world);
+            }
         }
         return true;
     }
-    if let Some(index) = path.strip_prefix("map_marker_").and_then(|value| value.parse::<usize>().ok()) {
+    if let Some(index) = path
+        .strip_prefix("map_marker_")
+        .and_then(|value| value.parse::<usize>().ok())
+    {
         reconcile(world);
         if event.kind == Click {
             if world.vehicle_advanced.chassis.is_some() {
@@ -726,16 +1066,24 @@ mod tests {
         let doc = canvas.canvas.as_ref().unwrap().doc.clone();
         let mut world = World::from_scene(&scene);
         world.load_ui_source(&doc).unwrap();
-        let car = world.instances.iter().find(|object| {
-            object.tags.iter().any(|tag| tag == "vehicle")
-        }).unwrap().id;
+        let car = world
+            .instances
+            .iter()
+            .find(|object| object.tags.iter().any(|tag| tag == "vehicle"))
+            .unwrap()
+            .id;
         world.playing = true;
         let mut input = crate::input::InputState::default();
         input.set_action("vehicle_advanced", true);
         assert!(!update_input(&mut world, &input));
         assert!(world.vehicle_advanced.chassis.is_none());
-        world.instances.iter_mut().find(|object| object.id == car).unwrap()
-            .tags.push("vehicle.occupied".into());
+        world
+            .instances
+            .iter_mut()
+            .find(|object| object.id == car)
+            .unwrap()
+            .tags
+            .push("vehicle.occupied".into());
         let mut telemetry = report(car, 0.0, 1);
         telemetry.awd_available = false;
         world.vehicle_telemetry.insert(car, telemetry);
@@ -744,8 +1092,12 @@ mod tests {
         assert_eq!(world.cursor_capture_request, Some(false));
         world.sync_ui_bindings();
         assert_property(&world, owner, "advanced_panel.visible", UiValue::Bool(true));
-        assert_property(&world, owner, "advanced_hint.text.value",
-            UiValue::Str("Нет переключаемого полного привода".into()));
+        assert_property(
+            &world,
+            owner,
+            "advanced_hint.text.value",
+            UiValue::Str("Нет переключаемого полного привода".into()),
+        );
         let mut accept = crate::input::InputState::default();
         accept.set_action("vehicle_advanced_accept", true);
         assert!(update_input(&mut world, &accept));
@@ -756,8 +1108,10 @@ mod tests {
         assert!(update_input(&mut world, &next));
         assert_eq!(world.vehicle_advanced.selected, 1);
         assert!(update_input(&mut world, &accept));
-        assert_eq!(graphon_behavior::BgHost::vehicle_take_drivetrain_commands(&mut world, car),
-            vec![DrivetrainCommand::ToggleDiffLock]);
+        assert_eq!(
+            graphon_behavior::BgHost::vehicle_take_drivetrain_commands(&mut world, car),
+            vec![DrivetrainCommand::ToggleDiffLock]
+        );
 
         let event = graphon_ui::UiEvent {
             kind: graphon_ui::UiEventKind::Hover,
@@ -779,7 +1133,12 @@ mod tests {
         world.play_update(&cancel, 1.0 / 60.0);
         assert!(!world.play_input_state.action("vehicle_exit"));
         world.sync_ui_bindings();
-        assert_property(&world, owner, "advanced_panel.visible", UiValue::Bool(false));
+        assert_property(
+            &world,
+            owner,
+            "advanced_panel.visible",
+            UiValue::Bool(false),
+        );
         assert!(world.remove_tag(car, "vehicle.occupied"));
         assert!(!owns_navigation(&world));
     }
@@ -841,15 +1200,37 @@ mod tests {
             graphon_behavior::BgHost::vehicle_take_drivetrain_commands(&mut world, first_id),
             vec![DrivetrainCommand::SelectGear(TransmissionGear::Reverse)],
         );
-        assert!(graphon_behavior::BgHost::vehicle_take_drivetrain_commands(&mut world, first_id).is_empty());
+        assert!(
+            graphon_behavior::BgHost::vehicle_take_drivetrain_commands(&mut world, first_id)
+                .is_empty()
+        );
         assert!(!world.vehicle_drivetrain_commands.contains_key(&second_id));
         assert_property(&world, owner, "hud.visible", UiValue::Bool(true));
         assert_property(&world, owner, "speed.text.value", UiValue::Str("36".into()));
-        assert_property(&world, owner, "winch_status.text.value",
-            UiValue::Str("Лебёдка: свободна".into()));
-        assert_property(&world, owner, "winch_load.progress_bar.value", UiValue::F32(0.0));
-        assert_property(&world, owner, "fuel_status.text.value", UiValue::Str("Ресурсы не активны".into()));
-        assert_property(&world, owner, "fuel_level.progress_bar.value", UiValue::F32(0.0));
+        assert_property(
+            &world,
+            owner,
+            "winch_status.text.value",
+            UiValue::Str("Лебёдка: свободна".into()),
+        );
+        assert_property(
+            &world,
+            owner,
+            "winch_load.progress_bar.value",
+            UiValue::F32(0.0),
+        );
+        assert_property(
+            &world,
+            owner,
+            "fuel_status.text.value",
+            UiValue::Str("Ресурсы не активны".into()),
+        );
+        assert_property(
+            &world,
+            owner,
+            "fuel_level.progress_bar.value",
+            UiValue::F32(0.0),
+        );
         assert_property(&world, owner, "gear.text.value", UiValue::Str("2".into()));
         assert_property(
             &world,

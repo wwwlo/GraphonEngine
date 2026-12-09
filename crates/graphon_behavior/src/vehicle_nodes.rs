@@ -12,8 +12,7 @@ use crate::model::{
 use crate::registry::{BgNodeAccess, BgNodeCategory, BgNodeDef};
 use crate::vehicle::{
     DifferentialMode, DriveLayout, DrivetrainCommand, DrivetrainControls, GearSelector,
-    HandbrakeAxle, VehicleController, VehicleInput,
-    VehicleStepResult, VehicleWheelDynamics,
+    HandbrakeAxle, VehicleController, VehicleInput, VehicleStepResult, VehicleWheelDynamics,
 };
 use crate::vehicle_config::VehicleConfig;
 use glam::Vec3;
@@ -1353,12 +1352,12 @@ fn controller_from_node(node: &BgNode) -> VehicleController {
         0.0,
         1.0,
     );
-    drivetrain.differential =
-        match setting(node, "differential.mode", 0.0, 0.0, 2.0).round() as i32 {
-            2 => DifferentialMode::Locked,
-            1 => DifferentialMode::LimitedSlip,
-            _ => DifferentialMode::Open,
-        };
+    drivetrain.differential = match setting(node, "differential.mode", 0.0, 0.0, 2.0).round() as i32
+    {
+        2 => DifferentialMode::Locked,
+        1 => DifferentialMode::LimitedSlip,
+        _ => DifferentialMode::Open,
+    };
     drivetrain.lsd_torque_bias_ratio = setting(
         node,
         "differential.lsd_bias",
@@ -1557,7 +1556,8 @@ impl BgNodeDef for VehicleControllerStep {
         }
         let use_actions = node.param_bool("input.use_actions", false);
         let selector_input = cx.eval_in_f32(6);
-        let manual_selector_available = use_actions && selector_input > -0.5 && selector_input < 0.5;
+        let manual_selector_available =
+            use_actions && selector_input > -0.5 && selector_input < 0.5;
         let mut commands = cx.host.vehicle_take_drivetrain_commands(target);
         let runtime = cx.rt.local_entry(cx.node, VehicleNodeRuntime::default);
         if runtime.controls_target != target {
@@ -1568,9 +1568,18 @@ impl BgNodeDef for VehicleControllerStep {
         }
         for (index, (action, command)) in [
             ("vehicle_toggle_awd", DrivetrainCommand::ToggleAwd),
-            ("vehicle_toggle_diff_lock", DrivetrainCommand::ToggleDiffLock),
-            ("vehicle_toggle_parking_brake", DrivetrainCommand::ToggleParkingBrake),
-        ].into_iter().enumerate() {
+            (
+                "vehicle_toggle_diff_lock",
+                DrivetrainCommand::ToggleDiffLock,
+            ),
+            (
+                "vehicle_toggle_parking_brake",
+                DrivetrainCommand::ToggleParkingBrake,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let held = use_actions && cx.frame.input.action_down(action);
             if controls_enabled && held && !runtime.toggle_held[index] {
                 commands.push(command);
@@ -1588,17 +1597,22 @@ impl BgNodeDef for VehicleControllerStep {
         }
         if controls_enabled && use_actions {
             for command in commands {
-                if matches!(command, DrivetrainCommand::Automatic | DrivetrainCommand::SelectGear(_))
-                    && !manual_selector_available
+                if matches!(
+                    command,
+                    DrivetrainCommand::Automatic | DrivetrainCommand::SelectGear(_)
+                ) && !manual_selector_available
                 {
                     continue;
                 }
-                runtime.driver_controls.apply(command, &authored_controller, &mut runtime.dynamics);
+                runtime
+                    .driver_controls
+                    .apply(command, &authored_controller, &mut runtime.dynamics);
             }
         }
         let mut controller = runtime.driver_controls.effective(authored_controller);
         cx.host.vehicle_resource_limits(target, &mut controller);
-        let parking_brake = runtime.driver_controls.parking_brake || cx.host.vehicle_auxiliary_handbrake(target);
+        let parking_brake =
+            runtime.driver_controls.parking_brake || cx.host.vehicle_auxiliary_handbrake(target);
         let allow_idle = !controls_enabled && node.param_bool("idle.sleep", false);
         let runtime = cx.rt.local_entry(cx.node, VehicleNodeRuntime::default);
         if !allow_idle || runtime.dynamics.entity != target {
@@ -1723,7 +1737,9 @@ impl BgNodeDef for VehicleControllerStep {
             dynamics.shift_down_held = down;
             if selector != GearSelector::Automatic || !use_actions {
                 dynamics.selector = selector;
-            } else if (up_edge ^ down_edge) && DrivetrainControls::gear_selector_available(&authored_controller) {
+            } else if (up_edge ^ down_edge)
+                && DrivetrainControls::gear_selector_available(&authored_controller)
+            {
                 if dynamics.selector != GearSelector::Manual {
                     dynamics.requested_gear = dynamics.gear;
                 }
@@ -1765,7 +1781,8 @@ impl BgNodeDef for VehicleControllerStep {
                 filtered_input,
                 filtered_handbrake,
             );
-            report.awd_available = use_actions && DrivetrainControls::awd_available(&authored_controller);
+            report.awd_available =
+                use_actions && DrivetrainControls::awd_available(&authored_controller);
             report.diff_lock_available &= use_actions;
             report.parking_brake_available &= use_actions;
             report.gear_selector_available = manual_selector_available
@@ -1777,7 +1794,8 @@ impl BgNodeDef for VehicleControllerStep {
             } else {
                 requested_gear.display_index()
             };
-            cx.host.vehicle_resource_tick(target, &step, cx.frame.dt, controls_enabled);
+            cx.host
+                .vehicle_resource_tick(target, &step, cx.frame.dt, controls_enabled);
             cx.host.vehicle_report(report);
             let visuals = std::array::from_fn(|i| BgVehicleWheelVisual {
                 entity: visual_entities[i],

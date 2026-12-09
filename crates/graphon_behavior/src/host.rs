@@ -1165,11 +1165,22 @@ pub trait BgHost {
 
     /// Apply optional gameplay resource limits to the effective controller.
     /// Hosts without resource simulation retain the original vehicle behavior.
-    fn vehicle_resource_limits(&mut self, _chassis: u64, _controller: &mut crate::vehicle::VehicleController) {}
+    fn vehicle_resource_limits(
+        &mut self,
+        _chassis: u64,
+        _controller: &mut crate::vehicle::VehicleController,
+    ) {
+    }
 
     /// Consume resources using the actual engine output of a successful fixed step.
-    fn vehicle_resource_tick(&mut self, _chassis: u64, _step: &crate::vehicle::VehicleStepResult,
-        _dt: f32, _engine_on: bool) {}
+    fn vehicle_resource_tick(
+        &mut self,
+        _chassis: u64,
+        _step: &crate::vehicle::VehicleStepResult,
+        _dt: f32,
+        _engine_on: bool,
+    ) {
+    }
 
     /// Per-wheel grip multipliers (LF, RF, LR, RR). Default preserves authored grip.
     fn vehicle_wheel_grip_scales(&self, _chassis: u64) -> [f32; crate::vehicle::WHEEL_COUNT] {
@@ -1177,7 +1188,9 @@ pub trait BgHost {
     }
 
     /// Passive towed vehicles may have a host-owned parking brake.
-    fn vehicle_auxiliary_handbrake(&self, _chassis: u64) -> bool { false }
+    fn vehicle_auxiliary_handbrake(&self, _chassis: u64) -> bool {
+        false
+    }
 
     /// Sleeping unoccupied vehicles still lose fuel through a damaged tank.
     fn vehicle_resource_idle_tick(&mut self, _chassis: u64, _dt: f32) {}

@@ -578,7 +578,11 @@ impl DrivetrainControls {
     }
 
     pub fn gear_selector_available(config: &VehicleController) -> bool {
-        config.drivetrain.driven_mask(&config.wheels).into_iter().any(|driven| driven)
+        config
+            .drivetrain
+            .driven_mask(&config.wheels)
+            .into_iter()
+            .any(|driven| driven)
             && config.drivetrain.peak_torque_nm > 0.0
             && config.drivetrain.final_drive > 0.0
     }
@@ -608,7 +612,9 @@ impl DrivetrainControls {
                 self.awd_override = Some(!self.awd_override.unwrap_or(true));
             }
             DrivetrainCommand::ToggleAwd => {}
-            DrivetrainCommand::ToggleDiffLock if Self::diff_lock_available(&self.effective(*config)) => {
+            DrivetrainCommand::ToggleDiffLock
+                if Self::diff_lock_available(&self.effective(*config)) =>
+            {
                 let locked =
                     self.effective(*config).drivetrain.differential == DifferentialMode::Locked;
                 self.lock_override = Some(!locked);
@@ -1678,10 +1684,16 @@ impl VehicleController {
             if grip.is_finite() && grip < 1.0 {
                 let scale = grip.clamp(0.0, 1.0);
                 hit.surface.vehicle_grip_longitudinal = Some(
-                    hit.surface.vehicle_grip_longitudinal.unwrap_or(hit.surface.friction) * scale,
+                    hit.surface
+                        .vehicle_grip_longitudinal
+                        .unwrap_or(hit.surface.friction)
+                        * scale,
                 );
                 hit.surface.vehicle_grip_lateral = Some(
-                    hit.surface.vehicle_grip_lateral.unwrap_or(hit.surface.friction) * scale,
+                    hit.surface
+                        .vehicle_grip_lateral
+                        .unwrap_or(hit.surface.friction)
+                        * scale,
                 );
             }
             let wheel = &mut wheels[index];
@@ -1782,10 +1794,20 @@ impl VehicleController {
         let locked = self.drivetrain.differential == DifferentialMode::Locked;
         if locked {
             for [left, right] in [[0, 1], [2, 3]] {
-                if driven[left] && driven[right] && dynamics.initialized[left] && dynamics.initialized[right] {
-                    let a = self.tire_model.inertia(corner_mass, self.wheels[left].radius);
-                    let b = self.tire_model.inertia(corner_mass, self.wheels[right].radius);
-                    let common = (a * dynamics.angular_speeds[left] + b * dynamics.angular_speeds[right]) / (a + b);
+                if driven[left]
+                    && driven[right]
+                    && dynamics.initialized[left]
+                    && dynamics.initialized[right]
+                {
+                    let a = self
+                        .tire_model
+                        .inertia(corner_mass, self.wheels[left].radius);
+                    let b = self
+                        .tire_model
+                        .inertia(corner_mass, self.wheels[right].radius);
+                    let common = (a * dynamics.angular_speeds[left]
+                        + b * dynamics.angular_speeds[right])
+                        / (a + b);
                     dynamics.angular_speeds[left] = common;
                     dynamics.angular_speeds[right] = common;
                 }
@@ -2071,19 +2093,31 @@ impl VehicleController {
                 if !driven[left] || !driven[right] {
                     continue;
                 }
-                let a = self.tire_model.inertia(corner_mass, self.wheels[left].radius);
-                let b = self.tire_model.inertia(corner_mass, self.wheels[right].radius);
-                let common = (a * dynamics.angular_speeds[left] + b * dynamics.angular_speeds[right]) / (a + b);
+                let a = self
+                    .tire_model
+                    .inertia(corner_mass, self.wheels[left].radius);
+                let b = self
+                    .tire_model
+                    .inertia(corner_mass, self.wheels[right].radius);
+                let common = (a * dynamics.angular_speeds[left]
+                    + b * dynamics.angular_speeds[right])
+                    / (a + b);
                 for index in [left, right] {
                     let correction = (common - dynamics.angular_speeds[index]) * dt;
                     dynamics.angular_speeds[index] = common;
-                    dynamics.rotation_angles[index] = (dynamics.rotation_angles[index] + correction).rem_euclid(std::f32::consts::TAU);
+                    dynamics.rotation_angles[index] = (dynamics.rotation_angles[index]
+                        + correction)
+                        .rem_euclid(std::f32::consts::TAU);
                     let wheel = &mut wheels[index];
                     wheel.angular_speed = common;
                     wheel.angular_velocity = common;
                     wheel.rotation_angle = dynamics.rotation_angles[index];
                     dynamics.slip_ratios[index] = if wheel.load_bearing {
-                        self.tire_model.slip_ratio(common, self.wheels[index].radius, wheel.longitudinal_speed)
+                        self.tire_model.slip_ratio(
+                            common,
+                            self.wheels[index].radius,
+                            wheel.longitudinal_speed,
+                        )
                     } else {
                         0.0
                     };
@@ -3463,21 +3497,29 @@ mod tests {
         let dt = 1.0 / 60.0;
         let mut open_host = MockHost::new();
         open_host.surface_heights[2] = None;
-        let open = controller.fixed_pre_step(&mut open_host, 1, input, dt).unwrap();
+        let open = controller
+            .fixed_pre_step(&mut open_host, 1, input, dt)
+            .unwrap();
         controller.drivetrain.differential = DifferentialMode::Locked;
         let mut host = MockHost::new();
         host.surface_heights[2] = None;
         let mut dynamics = VehicleWheelDynamics::default();
-        let mut result = controller.fixed_pre_step_with_dynamics(
-            &mut host, 1, input, dt, &mut dynamics,
-        ).unwrap();
-        assert_eq!(result.wheels[2].angular_velocity, result.wheels[3].angular_velocity);
+        let mut result = controller
+            .fixed_pre_step_with_dynamics(&mut host, 1, input, dt, &mut dynamics)
+            .unwrap();
+        assert_eq!(
+            result.wheels[2].angular_velocity,
+            result.wheels[3].angular_velocity
+        );
         assert!(result.wheels[3].drive_torque > open.wheels[3].drive_torque);
         for _ in 0..30 {
-            result = controller.fixed_pre_step_with_dynamics(
-                &mut host, 1, input, dt, &mut dynamics,
-            ).unwrap();
-            assert_eq!(result.wheels[2].angular_velocity, result.wheels[3].angular_velocity);
+            result = controller
+                .fixed_pre_step_with_dynamics(&mut host, 1, input, dt, &mut dynamics)
+                .unwrap();
+            assert_eq!(
+                result.wheels[2].angular_velocity,
+                result.wheels[3].angular_velocity
+            );
         }
         assert!(!result.wheels[2].load_bearing);
         assert_eq!(result.wheels[2].applied_force, Vec3::ZERO);
@@ -3514,19 +3556,39 @@ mod tests {
         let mut controls = DrivetrainControls::default();
         let mut dynamics = VehicleWheelDynamics::default();
         controls.apply(DrivetrainCommand::ToggleAwd, &config, &mut dynamics);
-        assert_eq!(controls.effective(config).drivetrain.drive_layout, DriveLayout::Rwd);
+        assert_eq!(
+            controls.effective(config).drivetrain.drive_layout,
+            DriveLayout::Rwd
+        );
         controls.apply(DrivetrainCommand::ToggleAwd, &config, &mut dynamics);
-        assert_eq!(controls.effective(config).drivetrain.drive_layout, DriveLayout::Awd);
+        assert_eq!(
+            controls.effective(config).drivetrain.drive_layout,
+            DriveLayout::Awd
+        );
         controls.apply(DrivetrainCommand::ToggleDiffLock, &config, &mut dynamics);
-        controls.apply(DrivetrainCommand::ToggleParkingBrake, &config, &mut dynamics);
-        controls.apply(DrivetrainCommand::SelectGear(TransmissionGear::Neutral), &config, &mut dynamics);
+        controls.apply(
+            DrivetrainCommand::ToggleParkingBrake,
+            &config,
+            &mut dynamics,
+        );
+        controls.apply(
+            DrivetrainCommand::SelectGear(TransmissionGear::Neutral),
+            &config,
+            &mut dynamics,
+        );
         assert!(controls.parking_brake);
         assert_eq!(dynamics.requested_gear, TransmissionGear::Neutral);
         assert_eq!(dynamics.selector, GearSelector::Manual);
         assert_eq!(config.drivetrain.differential, DifferentialMode::Open);
-        assert_eq!(controls.effective(config).drivetrain.differential, DifferentialMode::Locked);
+        assert_eq!(
+            controls.effective(config).drivetrain.differential,
+            DifferentialMode::Locked
+        );
         controls.apply(DrivetrainCommand::ToggleDiffLock, &config, &mut dynamics);
-        assert_eq!(controls.effective(config).drivetrain.differential, DifferentialMode::Open);
+        assert_eq!(
+            controls.effective(config).drivetrain.differential,
+            DifferentialMode::Open
+        );
         assert!(!DrivetrainControls::default().parking_brake);
     }
 

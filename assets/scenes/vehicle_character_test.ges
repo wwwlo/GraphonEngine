@@ -1255,7 +1255,7 @@ nodes:
     friction: 0.55
     size: [0.90, 0.50, 1.50]
   behavior_graph:
-  - uid: 8100465171032473
+  - uid: 8100465171032472
     path: behaviors/vehicle_controller.geb
   - uid: 4941533195085410030
     path: behaviors/vehicle_possession.geb
@@ -1411,7 +1411,7 @@ nodes:
     friction: 0.55
     size: [0.95, 0.75, 1.80]
   behavior_graph:
-  - uid: 8100465171032474
+  - uid: 8100465171032472
     path: behaviors/vehicle_controller.geb
   - uid: 4941533195085410031
     path: behaviors/vehicle_possession.geb
@@ -1641,7 +1641,7 @@ nodes:
     friction: 0.55
     size: [0.775, 0.55, 1.35]
   behavior_graph:
-  - uid: 8100465171032475
+  - uid: 8100465171032472
     path: behaviors/vehicle_controller.geb
   - uid: 4941533195085410032
     path: behaviors/vehicle_possession.geb
