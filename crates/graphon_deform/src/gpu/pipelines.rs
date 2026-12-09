@@ -289,6 +289,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
             spec(8, "damage_edge_data", ReadWrite, 16),
             spec(9, "damage_edge_aux", ReadWrite, 8),
             spec(10, "damage_events", ReadWrite, 16),
+            spec(11, "edges", ReadWrite, 8),
         ]],
         Stage::TearHinges => vec![vec![
             spec(0, "tear_params", Uniform, 64),
