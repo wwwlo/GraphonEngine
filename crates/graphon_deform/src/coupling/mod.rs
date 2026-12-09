@@ -1,1 +1,90 @@
-//! Reserved for the coupling implementation in later stages.
+//! One-way fixed-step rigid/deformable bridge. Jolt owns rigid state.
+use std::collections::BTreeMap;
+use glam::{Quat,Vec3};
+use graphon_physics::{ColliderSnapshot,ColliderSnapshotShape,PhysicsWorld};
+use crate::collision::{CollisionScene,CollisionFilter,ContactMaterial,PackedCollisionScene,CollisionShape};
+
+#[derive(Clone,Copy,Debug)]
+pub struct QueryBounds {pub min:Vec3,pub max:Vec3,pub margin:f32}
+impl QueryBounds {
+    pub fn validate(self)->Result<(),String>{
+        if !self.min.is_finite()||!self.max.is_finite()||self.min.cmpgt(self.max).any()||!self.margin.is_finite()||self.margin<0.0 {return Err("invalid deformable query bounds".into());} Ok(())
+    }
+}
+#[derive(Clone,Copy,Debug)]
+pub struct CharacterProxy {
+    pub entity_id:u64,pub position:Vec3,pub rotation:Quat,pub radius:f32,pub half_height:f32,
+    pub linear_velocity:Vec3,pub angular_velocity:Vec3,pub friction:f32,pub collision_layer:u8,pub layer_mask:u16,
+}
+impl CharacterProxy {
+    pub fn snapshot(self)->ColliderSnapshot {
+        ColliderSnapshot{entity_id:self.entity_id,position:self.position,rotation:self.rotation,linear_velocity:self.linear_velocity,angular_velocity:self.angular_velocity,friction:self.friction,collision_layer:self.collision_layer,layer_mask:self.layer_mask,sensor:false,shape:ColliderSnapshotShape::Capsule{radius:self.radius,half_height:self.half_height}}
+    }
+}
+#[derive(Default)]
+pub struct RigidHistory {
+    previous:BTreeMap<u64,ColliderSnapshot>,
+    current:BTreeMap<u64,ColliderSnapshot>,
+    previous_time:Option<f64>,
+    current_time:Option<f64>,
+}
+impl RigidHistory {
+    /// Capture after CPU fixed update, including virtual characters/wheels that
+    /// are not rigid bodies. Existing physical bodies take precedence.
+    pub fn capture(&mut self,time:f64,world:&PhysicsWorld,extras:impl IntoIterator<Item=ColliderSnapshot>)->Result<(),String>{
+        let mut snapshots:BTreeMap<_,_>=world.collider_snapshots().into_iter().map(|s|(s.entity_id,s)).collect();
+        for s in extras {snapshots.entry(s.entity_id).or_insert(s);}
+        self.capture_snapshots(time,snapshots.into_values())
+    }
+    pub fn capture_snapshots(&mut self,time:f64,snapshots:impl IntoIterator<Item=ColliderSnapshot>)->Result<(),String>{
+        if !time.is_finite() || self.current_time.is_some_and(|t|time<=t){return Err("rigid capture time must strictly increase".into());}
+        let mut next=BTreeMap::new();
+        for s in snapshots{
+            if !s.position.is_finite()||!s.rotation.is_finite()||s.rotation.length_squared()<1e-12||!s.linear_velocity.is_finite()||!s.angular_velocity.is_finite(){return Err("invalid rigid snapshot".into());}
+            if next.insert(s.entity_id,s).is_some(){return Err("duplicate rigid entity".into());}
+        }
+        self.previous=std::mem::replace(&mut self.current,next);
+        self.previous_time=self.current_time;self.current_time=Some(time);Ok(())
+    }
+    pub fn reset(&mut self){*self=Self::default();}
+    pub fn sample(&self,time:f64)->Result<Vec<ColliderSnapshot>,String>{
+        let end=self.current_time.ok_or("no rigid snapshot")?;
+        if !time.is_finite(){return Err("invalid rigid sample time".into());}
+        let alpha=self.previous_time.map_or(1.0,|start|((time-start)/(end-start)).clamp(0.0,1.0)) as f32;
+        Ok(self.current.values().map(|s|{
+            let mut out=s.clone();
+            if let Some(p)=self.previous.get(&s.entity_id){
+                out.position=p.position.lerp(s.position,alpha);
+                out.rotation=p.rotation.normalize().slerp(s.rotation.normalize(),alpha).normalize();
+                out.linear_velocity=p.linear_velocity.lerp(s.linear_velocity,alpha);
+                out.angular_velocity=p.angular_velocity.lerp(s.angular_velocity,alpha);
+            }
+            out
+        }).collect())
+    }
+    /// Reset history for a teleported/recreated entity so it never sweeps its old pose.
+    pub fn invalidate_previous(&mut self,entity:u64){self.previous.remove(&entity);}
+    pub fn latest_time(&self)->Option<f64>{self.current_time}
+    /// Select all proxies overlapping conservative cloth bounds, nearest first.
+    /// No silent top-N clipping: capacity exhaustion is returned by the uploader.
+    pub fn pack_at(&self,time:f64,filter:CollisionFilter,material:ContactMaterial,bounds:QueryBounds)->Result<PackedCollisionScene,String>{
+        bounds.validate()?;material.validate()?;
+        let mut scene=CollisionScene::new(filter.clone())?;
+        for s in self.sample(time)?{
+            if filter.accepts_snapshot(&s){scene.append_snapshot(&s,&s.shape,s.position,s.rotation.normalize(),material)?;}
+        }
+        let mut selected=Vec::new();
+        for proxy in scene.colliders(){
+            let nearest=proxy.position.clamp(bounds.min,bounds.max);
+            let d=proxy.position.distance(nearest);
+            let reach=proxy.bound_radius()+bounds.margin+proxy.material.thickness;
+            if matches!(&proxy.shape,CollisionShape::Plane{..})||d<=reach{
+                selected.push((d-proxy.bound_radius(),proxy));
+            }
+        }
+        selected.sort_by(|a,b|a.0.total_cmp(&b.0).then_with(||a.1.entity_id.cmp(&b.1.entity_id)));
+        let mut out=CollisionScene::new(filter)?;
+        for (_,proxy) in selected {out.push(proxy.clone())?;}
+        out.pack()
+    }
+}
