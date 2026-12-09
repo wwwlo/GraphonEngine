@@ -163,6 +163,17 @@ impl SgEnvRegistry {
         self.layers.iter().map(|l| l.rel.clone()).collect()
     }
 
+    /// Remove decoded environments that no retained graph references.
+    /// Callers must invalidate baked shader identities after compaction.
+    /// Failed capacity lookups are retried once slots become available.
+    pub(crate) fn retire_unused(&mut self,paths:&std::collections::BTreeSet<String>)->usize{
+        let before=self.layers.len();
+        self.layers.retain(|layer|paths.contains(&layer.rel));
+        let removed=before-self.layers.len();
+        if removed>0{self.failed.clear();self.overflow_warned=false;}
+        removed
+    }
+
     /// Слияние чужого реестра (мультисцена, аддитивная загрузка): слои,
     /// отсутствующие по rel, переносятся в конец; ёмкость та же —
     // переполнение предупреждается один раз (как у ensure).
@@ -374,5 +385,20 @@ mod tests {
         // Ключ детерминирован.
         assert_eq!(a.key, load_env(&path).unwrap().key);
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod alife_env_residency_tests{
+    use super::*;
+    #[test]
+    fn release_decoded_environment_and_reuse_capacity(){
+        let mut registry=SgEnvRegistry::default();
+        for (i,name) in ["a.hdr","b.hdr","c.hdr"].into_iter().enumerate(){
+            registry.layers.push(SgEnvLayer{rel:name.into(),key:i as u64+1,width:1,height:1,rgba_f16:std::sync::Arc::new(vec![0;8])});
+        }
+        registry.failed.insert("d.hdr".into());registry.overflow_warned=true;
+        assert_eq!(registry.retire_unused(&std::collections::BTreeSet::from(["b.hdr".to_owned()])),2);
+        assert_eq!(registry.id_of("b.hdr"),Some(0));assert_eq!(registry.id_of("a.hdr"),None);assert!(registry.failed.is_empty());assert!(!registry.overflow_warned);
     }
 }

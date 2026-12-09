@@ -11,6 +11,7 @@ name: A-Life core
       - 'crates/graphon_render/src/textures.rs'
       - 'crates/graphon_render/src/resources/ensure.rs'
       - 'crates/graphon_physics/src/jolt_world.rs'
+      - 'crates/graphon_app/src/sky_env.rs'
       - 'crates/graphon_app/src/project.rs'
       - 'crates/graphon_app/src/world/**'
       - 'crates/graphon_app/src/world.rs'
@@ -49,3 +50,6 @@ jobs:
 
       - name: A-Life render asset residency tests
         run: cargo test --locked -p graphon_render --lib alife_residency_tests
+
+      - name: A-Life environment residency tests
+        run: cargo test --locked -p graphon_app --lib alife_env_residency_tests

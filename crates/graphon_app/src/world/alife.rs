@@ -919,11 +919,13 @@ impl AlifeSession {
         for animator in world.animators.iter().chain(world.animator_undo_cache.values()){meshes.insert(animator.mesh.0);}
         for decal in &world.decals{color.insert(decal.snapshot.albedo_layer);data.extend([decal.snapshot.normal_layer,decal.snapshot.mr_layer]);}
         for o in &world.instances{if let Some(scatter)=&o.scatter{for ty in &scatter.types{if let Some(path)=&ty.noise_texture{if let Some(id)=world.textures.id_of(path){color.insert(id);}if let Some(id)=world.textures_data.id_of(path){data.insert(id);}}}}}
-        let reclaimed_mesh=Arc::make_mut(&mut world.meshes).retire_unused(&meshes,&keep.meshes);
+        let empty_mesh_keep=BTreeSet::new();
+        let mesh_keep=if self.stream_primary{&empty_mesh_keep}else{&keep.meshes};
+        let reclaimed_mesh=Arc::make_mut(&mut world.meshes).retire_unused(&meshes,mesh_keep);
         let mut reclaimed_tex=0;
         // A handwritten shader can use numeric layers directly. Typed graph
         // sources and material assets instead contribute explicit dependencies.
-        let opaque=!world.shader_codes.is_empty()||world.free_light.is_some()||!world.free_compute.is_empty();
+        let opaque=!world.shader_codes.is_empty()||world.free_light.is_some()||!world.free_compute.is_empty()||world.shader_graphs.values().chain(world.shader_functions.values().map(|f|&f.graph)).any(|g|g.nodes.iter().any(|n|matches!(&n.kind,graphon_render::SgNodeKind::CustomExpr{..}|graphon_render::SgNodeKind::BakedTexture{..}|graphon_render::SgNodeKind::TriplanarBaked{..}|graphon_render::SgNodeKind::BakedCubemap{..})));
         if !opaque{
             let (mut color_names,mut data_names)=(keep.color.clone(),keep.data.clone());
             let mut names=BTreeSet::<String>::new();
@@ -951,7 +953,10 @@ impl AlifeSession {
             drop(visit_param);
             for graph in world.shader_graphs.values().chain(world.shader_functions.values().map(|f|&f.graph)){
                 for node in &graph.nodes{
-                    if let graphon_render::SgNodeKind::ConstantTexture{path,..}=&node.kind{names.insert(path.clone());}
+                    match &node.kind{
+                        graphon_render::SgNodeKind::ConstantTexture{path,..}|graphon_render::SgNodeKind::TriplanarTexture{path,..}=>{names.insert(path.clone());},
+                        _=>{}
+                    }
                 }
             }
             // Pin both roles for exposed graph textures: the same path can
@@ -970,11 +975,15 @@ impl AlifeSession {
             reclaimed_tex+=Arc::make_mut(&mut world.textures).retire_unused(&color,&color_names);
             reclaimed_tex+=Arc::make_mut(&mut world.textures_data).retire_unused(&data,&data_names);
         }
-        if reclaimed_mesh+reclaimed_tex>0{
+        let reclaimed_env=if opaque{0}else{
+            let paths:BTreeSet<_>=world.shader_graphs.values().chain(world.shader_functions.values().map(|f|&f.graph)).flat_map(|g|g.nodes.iter()).filter_map(|n|match &n.kind{graphon_render::SgNodeKind::SampleCubemap{path}=>Some(path.clone()),_=>None}).collect();
+            world.sg_envs.borrow_mut().retire_unused(&paths)
+        };
+        if reclaimed_mesh+reclaimed_tex+reclaimed_env>0{
             world.particle_frame=Default::default();
             world.material_asset_cache.borrow_mut().clear();world.sg_param_cache.borrow_mut().clear();
             world.invalidate_sg_identity_cache();world.touch();
-            log::debug!("A-Life reclaimed {reclaimed_mesh} mesh and {reclaimed_tex} texture slots");
+            log::debug!("A-Life reclaimed {reclaimed_mesh} mesh, {reclaimed_tex} texture and {reclaimed_env} environment slots");
         }
     }
 
