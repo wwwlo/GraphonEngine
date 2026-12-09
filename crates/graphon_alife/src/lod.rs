@@ -20,9 +20,13 @@ impl LodConfig{pub fn valid(self)->bool{[self.full,self.reduced,self.strategic,s
 pub struct LodInput {pub agent:AgentId,pub distance:f32,pub resident:bool,pub critical:bool,pub visible:bool,pub audible:bool,pub override_lod:Option<AiLod>}
 #[derive(Clone,Copy,Debug)]
 pub struct LodDecision {pub agent:AgentId,pub previous:AiLod,pub desired:AiLod,pub reason:LodReason}
+#[derive(Clone,Copy,Debug,Serialize,Deserialize)]
+pub struct LodState {pub agent:AgentId,pub lod:AiLod,pub changed:SimulationTick}
 #[derive(Default)]
 pub struct LodController {states:BTreeMap<AgentId,(AiLod,SimulationTick)>}
 impl LodController {
+    pub fn checkpoint(&self)->Vec<LodState>{self.states.iter().map(|(agent,(lod,changed))|LodState{agent:*agent,lod:*lod,changed:*changed}).collect()}
+    pub fn restore(states:Vec<LodState>)->Option<Self>{let mut c=Self::default();for s in states{if c.states.insert(s.agent,(s.lod,s.changed)).is_some(){return None}}Some(c)}
     pub fn tracked(&self)->impl Iterator<Item=AgentId>+'_ {self.states.iter().filter(|(_,s)|s.0!=AiLod::Event).map(|(id,_)|*id)}
     pub fn current(&self,id:AgentId)->AiLod{self.states.get(&id).map_or(AiLod::Event,|s|s.0)}
     /// Commit only after the presentation adapter confirms the transition.

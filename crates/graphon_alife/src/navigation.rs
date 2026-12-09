@@ -189,12 +189,24 @@ pub struct OfflineTravel {
     pub danger_weight:u32,
     pub load_permille:u16,
     pub status:TravelStatus,
+    #[serde(default = "healthy_permille")]
+    pub last_health_permille:u16,
 }
 
+fn healthy_permille()->u16{1000}
 impl OfflineTravel {
     pub fn new(agent:AgentId,route:Route,tick:SimulationTick,class:u8,danger_weight:u32)->Self{
         let status=if route.portals.is_empty(){TravelStatus::Arrived}else{TravelStatus::Moving};
-        Self{agent,route,cursor:0,progress_units:0,local_progress_units:0,last_tick:tick,class,danger_weight,load_permille:0,status}
+        Self{agent,route,cursor:0,progress_units:0,local_progress_units:0,last_tick:tick,class,danger_weight,load_permille:0,status,last_health_permille:1000}
+    }
+    pub fn next_delay(&self,graph:&NavigationGraph,health_permille:u16,cadence:u64)->Option<u64>{
+        if matches!(self.status,TravelStatus::Arrived|TravelStatus::Unreachable){return None}
+        if self.status==TravelStatus::Waiting{return Some(1)}
+        let portal=graph.portal(*self.route.portals.get(self.cursor)?)?;
+        let local=self.local_path().map_or(0,|p|p.travel_ticks*1000-self.local_progress_units.min(p.travel_ticks*1000));
+        let remaining=if local>0{local}else{portal.travel_ticks*1000-self.progress_units.min(portal.travel_ticks*1000)};
+        let speed=(u64::from(health_permille.max(100))*1000/(1000+u64::from(self.load_permille))).max(1);
+        Some(remaining.div_ceil(speed).max(1).min(cadence.max(1)))
     }
     pub fn local_path(&self)->Option<&LocalPath>{self.route.local_paths.get(self.cursor).and_then(Option::as_ref)}
     pub fn advance(&mut self,graph:&mut NavigationGraph,region:&mut RegionId,position:&mut [f32;3],tick:SimulationTick,health_permille:u16,can_enter:impl Fn(RegionId)->bool)->Result<(),NavigationError>{
