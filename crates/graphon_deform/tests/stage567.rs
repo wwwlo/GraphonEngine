@@ -47,7 +47,7 @@ fn device()->(wgpu::Device,wgpu::Queue){
 #[ignore="GPU"]
 fn all_compute_pipelines(){
  let (d,_)=device();let mut failures=vec![];
- for tier in [ShaderTier::Fp32,ShaderTier::Fp16,ShaderTier::Fp16Subgroup]{if tier.supported(&d){match pollster::block_on(ComputePipelines::create(&d,tier)){Ok(p)=>{assert_eq!(p.stages.len(),36);println!("{tier:?}: 36 pipelines");},Err(e)=>failures.push(format!("{tier:?}: {e}"))}}}
+ for tier in [ShaderTier::Fp32,ShaderTier::Fp16,ShaderTier::Fp16Subgroup]{if tier.supported(&d){match pollster::block_on(ComputePipelines::create(&d,tier)){Ok(p)=>{assert_eq!(p.stages.len(),37);println!("{tier:?}: 37 pipelines");},Err(e)=>failures.push(format!("{tier:?}: {e}"))}}}
  assert!(failures.is_empty(),"{}",failures.join("\n"));
 }
 #[test]
