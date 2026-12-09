@@ -204,10 +204,8 @@ fn cloth_damage_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    if (tp.mode == 0u) {
-        disable_face(meta.z);
-        disable_face(meta.w);
-    }
+    // ElementDeactivation face removal is handled by cloth_plastic_and_tear,
+    // where exactly one invocation owns each face. Avoid cross-edge write races.
 
     emit_event(
         EVENT_EDGE_BROKEN,
