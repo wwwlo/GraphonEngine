@@ -23,7 +23,9 @@ pub fn plan(mesh:&PreparedMesh,cfg:BufferConfig)->Result<Vec<BufferSpec>,&'stati
     let s=mesh.super_graph.inv_size.len() as u64;
     let ribbon_nodes=mesh.rod_ribbon_nodes.len() as u64;
     let ribbon_vertices=ribbon_nodes.checked_mul(2).ok_or("size overflow")?;
-    if n==0||c==0||s==0||[n,c,s,ribbon_nodes].iter().any(|&v|v>u32::MAX as u64){return Err("invalid mesh counts");}
+    if n==0||c==0||s==0
+        || [n,c,s,ribbon_nodes,ribbon_vertices].iter().any(|&v|v>u32::MAX as u64)
+    {return Err("invalid mesh counts");}
     let mut out=Vec::new();
     let mut add=|name,bytes,usage|out.push(BufferSpec{name,bytes,usage});
     for name in ["pos_curr","pos_prev"]{add(name,n*16,VERTEX);}
@@ -80,6 +82,23 @@ impl SimulationBuffers {
         if [mesh.positions.len() as u64,mesh.faces.len() as u64,mesh.edges.len() as u64,mesh.hinges.len() as u64,mesh.tets.len() as u64,mesh.rod_segs.len() as u64,mesh.rod_bends.len() as u64,mesh.rod_ribbon_nodes.len() as u64,u64::from(cfg.max_vt_pairs),u64::from(cfg.max_ee_pairs),u64::from(cfg.hash_size)].iter().any(|n|n.div_ceil(64)>max_dispatch)
             || mesh.coarse.inv_size.len() as u64>max_dispatch || mesh.super_graph.inv_size.len() as u64>max_dispatch {return Err("dispatch limit");}
         if mesh.pinned.len()!=mesh.positions.len() || mesh.rest_pos.len()!=mesh.positions.len(){return Err("invalid mesh vertex arrays");}
+        if mesh.rod_seg_meta.len()!=mesh.rod_segs.len()
+            || mesh.rod_rest_director.len()!=mesh.rod_segs.len()
+            || mesh.rod_director.len()!=mesh.rod_segs.len()
+            || mesh.rod_root_director.len()!=mesh.rod_segs.len()
+            || mesh.rod_bend_meta.len()!=mesh.rod_bends.len()
+            || mesh.rod_bend_rest.len()!=mesh.rod_bends.len()
+            || mesh.rod_twist_links.len()!=mesh.rod_bends.len()
+            || mesh.rod_twist_meta.len()!=mesh.rod_bends.len()
+            || mesh.rod_ribbon_nodes.len()!=mesh.rod_ribbon_u.len()
+        {return Err("invalid rod mesh arrays");}
+        for node in &mesh.rod_ribbon_nodes {
+            if node[0] as usize>=mesh.positions.len()
+                || node[1] as usize>=mesh.positions.len()
+                || node[2] as usize>=mesh.positions.len()
+                || node[3] as usize>=mesh.rod_segs.len()
+            {return Err("invalid rod ribbon topology");}
+        }
         let specs=plan(mesh,cfg)?;
         let mut buffers=BTreeMap::new();
         for spec in specs {
