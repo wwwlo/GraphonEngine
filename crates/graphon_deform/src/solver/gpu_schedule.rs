@@ -23,6 +23,9 @@ pub struct PublishedGeometry<'a> {
     pub current: &'a wgpu::Buffer,
     pub previous: &'a wgpu::Buffer,
     pub vertices: u32,
+    /// Material directors for rod segments. None for cloth/tet-only meshes.
+    pub rod_directors: Option<&'a wgpu::Buffer>,
+    pub rod_segments: u32,
 }
 
 /// Extensions may record dispatches at the same synchronization points as tinyNeDO.
@@ -70,8 +73,8 @@ impl<'a> GpuSolverScheduler<'a> {
             let mut result = Vec::new();
             for stage in [Prepare, HashClear, HashInsert, HashQuery, HashClearEE, HashInsertEE,
                 HashQueryEE, BuildIndirect, DatInit, DatVtTrunc, DatEeTrunc, DatApplyPred,
-                VertexGrad, ElasticGrad, TetElastic, VtContactGrad, EeContactGrad, DatApply,
-                FinishStep]
+                VertexGrad, ElasticGrad, TetElastic, RodElastic, RodTwistGrad, RodOrient,
+                VtContactGrad, EeContactGrad, DatApply, FinishStep]
             {
                 result.push(Self::bind(device, pipelines, buffers, stage, stage == DatApplyPred)?);
                 if matches!(stage, DatVtTrunc | DatEeTrunc) {
@@ -155,7 +158,21 @@ impl<'a> GpuSolverScheduler<'a> {
             current: self.buffers.get("pos_curr"),
             previous: self.buffers.get("pos_prev"),
             vertices: self.buffers.counts().0,
+            rod_directors: self.buffers.rod_directors(),
+            rod_segments: self.buffers.rod_counts().0,
         }
+    }
+
+    /// Uploads animated root positions and material directors before advancing.
+    /// The arrays are complete GPU-sized target arrays produced by PreparedRod::root_targets.
+    pub fn update_rod_roots(
+        &self,
+        position_targets: &[[f32; 4]],
+        director_targets: &[[f32; 4]],
+    ) -> Result<(), &'static str> {
+        self.buffers.update_pin_targets(self.queue, position_targets)?;
+        self.buffers
+            .update_rod_root_directors(self.queue, director_targets)
     }
 
     /// Samples input once per fixed tick. Each tick is submitted before uploading the next
