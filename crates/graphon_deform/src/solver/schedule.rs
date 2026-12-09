@@ -193,8 +193,20 @@ impl StepPlan {
         use HookPoint::*;
         use SolverCommand::*;
         use Stage::*;
-        let vertices = self.counts.vertices.div_ceil(64);
         for substep in 0..self.config.substeps {
+            self.visit_substep(substep, &mut emit);
+        }
+    }
+
+    /// Visit only one GPU substep. Splitting submissions at this boundary
+    /// permits uploads of interpolated rigid-body poses without a queue race.
+    pub fn visit_substep(&self, substep: u32, mut emit: impl FnMut(SolverCommand)) {
+        use HookPoint::*;
+        use SolverCommand::*;
+        use Stage::*;
+        assert!(substep < self.config.substeps, "substep index out of bounds");
+        let vertices = self.counts.vertices.div_ceil(64);
+        {
             let context = SubstepContext { substep, iteration: None };
             emit(Direct(Prepare, vertices));
             self.broadphase(&mut emit);

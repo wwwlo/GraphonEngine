@@ -123,6 +123,23 @@ pub(super) struct BgEntityMeta {
 }
 
 impl World {
+    /// Real Jolt collider snapshots from the active Play runtime. Each record
+    /// contains two fixed-step poses; the deformable GPU consumer performs
+    /// quaternion slerp/translation interpolation per solver substep.
+    pub fn play_deformable_colliders(&self) -> &[graphon_physics::DeformableColliderProxy] {
+        &self.play_deformable_colliders
+    }
+
+    /// Bridge the live Play Jolt state into the render-side GPU deformable
+    /// instance before advancing its GPU fixed clock. The GPU hook performs
+    /// the *per-substep* interpolation, so this does not change rigid physics.
+    pub fn supply_play_deformable_collisions(
+        &self, gpu: &mut graphon_deform::GpuPrimitiveCollisions,
+    ) -> Result<(), &'static str> {
+        if !self.playing { return gpu.set_play_colliders(&[]); }
+        gpu.set_play_colliders(&self.play_deformable_colliders)
+    }
+
     /// Шаг симуляции: орбита камеры, орбита тёплого света, аниматоры,
     /// поведения, физика. Прыгун демо-сцены — не здесь: его траекторию
     /// исполняет behaviors/hopper.geb (OnUpdate → Позиция ← / Поворот).
@@ -770,6 +787,7 @@ impl World {
             self.step_vehicle_winch(FIXED);
             if let Some(phys) = self.play_physics.as_mut() {
                 phys.step(FIXED);
+                phys.write_deformable_colliders(&mut self.play_deformable_colliders);
                 let events = phys.take_collision_events();
                 for event in &events {
                     if event.kind == graphon_physics::ContactEventKind::Started {
@@ -2175,6 +2193,7 @@ impl World {
         );
         // Мир ставится ВСЕГДА (В2-15): сцена из одних ragdoll-кукол без
         // тел сущностей (bodies == 0) тоже должна жить в Play.
+        phys.write_deformable_colliders(&mut self.play_deformable_colliders);
         self.play_physics = Some(phys);
         self.physics_accum = 0.0;
         self.play_fixed_input_state.release_all();
@@ -2387,6 +2406,7 @@ impl World {
         // Физический мир и поведения снесены: восстановление трансформов
         // делает World::restore из снимка редактора.
         self.play_physics = None;
+        self.play_deformable_colliders.clear();
         self.reset_play_controls();
         self.interaction_focus = None;
         self.physics_accum = 0.0;

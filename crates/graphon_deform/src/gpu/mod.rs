@@ -1,8 +1,10 @@
 pub mod allocator;
 pub mod buffers;
 pub mod capabilities;
+pub mod cage;
 pub mod compute;
 pub mod pipelines;
+pub mod primitive_collision;
 pub mod weights;
 
 use capabilities::DeformableGpuCapabilities;

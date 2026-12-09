@@ -569,6 +569,7 @@ impl World {
             reflection_probe_nodes,
             reflection_probe_baked: std::collections::HashMap::new(),
             play_physics: None,
+            play_deformable_colliders: Vec::new(),
             ragdolls: Default::default(),
             ragdoll_poses: Default::default(),
             physics_accum: 0.0,

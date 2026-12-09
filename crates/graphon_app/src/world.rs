@@ -1564,6 +1564,9 @@ pub struct World {
     /// update фиксированными шагами, тело → трансформ объекта. None вне
     /// Play (физика — только в игре, редактор статичен).
     play_physics: Option<graphon_physics::ReplayWorld>,
+    /// Immutable last Jolt fixed-step collider snapshot for the deformable GPU bridge.
+    /// Populated only in Play, with both poses for substep interpolation.
+    play_deformable_colliders: Vec<graphon_physics::DeformableColliderProxy>,
     /// Ragdoll (В2-15): куклы скин-нод с флагом ragdoll, построенные в
     /// start_play (ключ — индекс в instances). Очищаются на стопе.
     ragdolls: std::collections::HashMap<usize, ragdoll::Ragdoll>,

@@ -37,6 +37,12 @@ pub trait SolverHooks {
         _buffers: &SimulationBuffers,
     ) {}
 
+    /// Called outside compute passes, immediately before *each* GPU substep.
+    /// A queue write here is ordered before the following substep submission;
+    /// updating a live bind group mid-pass would be a data race.
+    fn before_substep(&mut self, _tick: FixedTick, _substep: u32,
+        _total_substeps: u32, _queue: &wgpu::Queue) -> Result<(), String> { Ok(()) }
+
     fn publish(&mut self, _geometry: PublishedGeometry<'_>, _report: FrameReport) {}
 }
 
@@ -129,13 +135,14 @@ impl<'a> GpuSolverScheduler<'a> {
         encoder: &mut wgpu::CommandEncoder,
         plan: &StepPlan,
         tick: FixedTick,
+        substep: u32,
         hooks: &mut impl SolverHooks,
     ) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("deformable fixed step"),
             ..Default::default()
         });
-        plan.visit(|command| match command {
+        plan.visit_substep(substep, |command| match command {
             SolverCommand::Direct(stage, groups) => {
                 self.bind_stage(&mut pass, stage, stage == Stage::DatApplyPred);
                 pass.dispatch_workgroups(groups, 1, 1);
@@ -199,8 +206,15 @@ impl<'a> GpuSolverScheduler<'a> {
                 self.buffers.snapshot_previous(&mut encoder);
                 snapshot = false;
             }
-            self.encode_step(&mut encoder, &plan, tick, hooks);
-            self.queue.submit([encoder.finish()]);
+            // Queue writes for collider interpolation are ordered by the
+            // following submit. One submit per substep prevents the *next*
+            // upload from overwriting the *previous* substep's buffer.
+            for substep in 0..config.substeps {
+                hooks.before_substep(tick, substep, config.substeps, self.queue)?;
+                self.encode_step(&mut encoder, &plan, tick, substep, hooks);
+                self.queue.submit([encoder.finish()]);
+                encoder = self.device.create_command_encoder(&Default::default());
+            }
             Ok(())
         })?;
         if snapshot {

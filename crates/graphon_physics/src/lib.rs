@@ -301,5 +301,5 @@ mod replay_tests;
 pub use jolt_world::ContactEventKind;
 /// Мир физики: `PhysicsWorld` — адаптер ядра graphon_jolt с API,
 /// идентичным прежней rapier-обёртке (app-слой не менялся).
-pub use jolt_world::{CollisionEvent, PhysicsWorldJolt as PhysicsWorld};
+pub use jolt_world::{CollisionEvent, DeformableColliderProxy, PhysicsWorldJolt as PhysicsWorld};
 pub use replay::ReplayWorld;

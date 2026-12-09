@@ -98,6 +98,70 @@ impl PhysicsWorldSnapshot {
     }
 }
 
+/// Live Play collider snapshot, including the previous and current fixed-step
+/// poses. The GPU deformable solver interpolates the actual Jolt collider on
+/// each substep, without changing the rigid body's authoritative state.
+#[derive(Clone, Copy, Debug)]
+pub struct DeformableColliderProxy {
+    pub body_id: u64,
+    /// 0 sphere, 1 box, 2 capsule, 3 cylinder, 4 cone, 5 conservative hull/mesh AABB.
+    pub shape: u32,
+    /// radius for sphere; (radius, half-height) for axial shapes;
+    /// half extents for boxes.
+    pub dimensions: Vec3,
+    pub previous_position: Vec3,
+    pub current_position: Vec3,
+    pub previous_rotation: Quat,
+    pub current_rotation: Quat,
+    pub linear_velocity: Vec3,
+    pub angular_velocity: Vec3,
+    pub friction: f32,
+}
+
+fn emit_deformable_shape(
+    out: &mut Vec<DeformableColliderProxy>,
+    id: u64,
+    shape: &Shape,
+    from: (Vec3, Quat),
+    to: (Vec3, Quat),
+    velocities: (Vec3, Vec3),
+    friction: f32,
+) {
+    if let Shape::Compound { children } = shape {
+        for child in children {
+            emit_deformable_shape(out,id,&child.shape,
+                (from.0+from.1*child.translation,from.1*child.rotation),
+                (to.0+to.1*child.translation,to.1*child.rotation),
+                (velocities.0+velocities.1.cross(to.1*child.translation),velocities.1),friction);
+        }
+        return;
+    }
+    let (kind,dimensions,offset) = match shape {
+        Shape::Sphere {radius} => (0,Vec3::new(*radius,0.,0.),Vec3::ZERO),
+        Shape::Box {half} => (1,*half,Vec3::ZERO),
+        Shape::Capsule {radius,half_height} => (2,Vec3::new(*radius,*half_height,0.),Vec3::ZERO),
+        Shape::Cylinder {radius,half_height} => (3,Vec3::new(*radius,*half_height,0.),Vec3::ZERO),
+        Shape::Cone {radius,half_height} => (4,Vec3::new(*radius,*half_height,0.),Vec3::ZERO),
+        Shape::Hull {..}|Shape::Mesh {..} => {
+            let bounds=shape.local_bounds();
+            if !bounds.min.is_finite() || !bounds.max.is_finite() { return; }
+            (5,bounds.half_extents(),bounds.center())
+        }
+        Shape::Compound {..} => unreachable!(),
+    };
+    if !dimensions.is_finite() || dimensions.min_element() < 0. {return;}
+    out.push(DeformableColliderProxy {
+        body_id:id, shape:kind, dimensions,
+        previous_position:from.0+from.1*offset,
+        current_position:to.0+to.1*offset,
+        previous_rotation:from.1,
+        current_rotation:to.1,
+        linear_velocity:velocities.0+velocities.1.cross(to.1*offset),
+        angular_velocity:velocities.1,
+        friction,
+    });
+}
+
 /// Мир физики поверх graphon_jolt (дроп-ин замена rapier-обёртки).
 pub struct PhysicsWorldJolt {
     sys: PhysicsSystem,
@@ -1189,6 +1253,27 @@ impl PhysicsWorldJolt {
 
     pub fn body_ids(&self) -> &[u64] {
         &self.order
+    }
+
+    /// Export the *actual* Jolt bodies used by Play, including shape sizes,
+    /// compound child transforms, rigid motion and both fixed-step poses.
+    /// Sensors are excluded; hull/mesh shapes are conservative local OBB
+    /// proxies (exact triangle contacts belong to the mesh/SDF stage).
+    /// Caller may reuse the vector across frames to avoid allocations.
+    pub fn write_deformable_colliders(&self, out: &mut Vec<DeformableColliderProxy>) {
+        out.clear();
+        for &id in &self.order {
+            let Some(body_id)=self.ids.get(&id) else { continue };
+            let Some(body)=self.sys.body(*body_id) else { continue };
+            if body.is_sensor {continue;}
+            let previous_rotation=body.frame_rotation_delta.inverse()*body.rotation;
+            let previous_position=body.position-body.frame_delta;
+            emit_deformable_shape(out,id,&body.shape,
+                (previous_position,previous_rotation),
+                (body.position,body.rotation),
+                (body.linear_velocity,body.angular_velocity),
+                body.friction);
+        }
     }
 
     pub fn body_kind(&self, id: u64) -> Option<BodyKind> {
