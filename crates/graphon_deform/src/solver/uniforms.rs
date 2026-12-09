@@ -107,6 +107,27 @@ pub struct RibbonParams {
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct TearParams {
+    pub num_faces: u32,
+    pub num_hinges: u32,
+    pub num_edges: u32,
+    pub mode: u32,
+    pub enable_tear: u32,
+    pub enable_plastic: u32,
+    pub max_events: u32,
+    pub _p0: u32,
+    pub yield_thresh: f32,
+    pub yield_rate: f32,
+    pub tear_thresh: f32,
+    pub min_dm_scale: f32,
+    pub weakening_start: f32,
+    pub weakening_rate: f32,
+    pub min_strength: f32,
+    pub dt: f32,
+}
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct NedoUniforms {
     pub num_verts: u32,
     pub num_reduce_parts: u32,
