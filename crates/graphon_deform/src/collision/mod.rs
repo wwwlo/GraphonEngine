@@ -80,7 +80,7 @@ impl CollisionFilter {
         Ok(())
     }
 
-    fn accepts_snapshot(&self, collider: &ColliderSnapshot) -> bool {
+    pub(crate) fn accepts_snapshot(&self, collider: &ColliderSnapshot) -> bool {
         if collider.sensor {
             return false;
         }
@@ -303,7 +303,7 @@ impl ColliderProxy {
         })
     }
 
-    fn bound_radius(&self) -> f32 {
+    pub(crate) fn bound_radius(&self) -> f32 {
         match &self.shape {
             CollisionShape::Sphere { radius } => *radius,
             CollisionShape::Capsule {
@@ -370,7 +370,7 @@ impl CollisionScene {
         Ok(scene)
     }
 
-    fn append_snapshot(
+    pub(crate) fn append_snapshot(
         &mut self,
         snapshot: &ColliderSnapshot,
         shape: &ColliderSnapshotShape,
