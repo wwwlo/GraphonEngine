@@ -367,12 +367,13 @@ at a safe synchronization point outside the compute pass:
    active faces. `ClusterGraph::rebuild_local` preserves untouched cluster
    membership and reclusters crack-adjacent fine clusters. The same projection
    and local rebuild is applied to the super-cluster level.
-6. Rebuild `PreparedDamage`, retire the old `SimulationBuffers`, and create the
-   replacement with `SimulationBuffers::create_with_damage`, passing the
-   returned velocities and `DynamicTopologyCapacity`. The existing `BufferPool`
-   retires GPU buffers only after submitted work completes and reuses compatible
-   allocations. Capacity has configurable headroom and grows geometrically only
-   when a crack exceeds the reservation.
+6. Rebuild `PreparedDamage` and the identity fracture render binding, then
+   replace the solver allocation with
+   `SimulationBuffers::create_with_damage_and_render_mesh`, passing the returned
+   velocities and `DynamicTopologyCapacity`. The new allocation therefore owns
+   the same changed vertex/index topology for both physics and Stage 22
+   reconstruction. Capacity has configurable headroom and grows geometrically
+   only when a crack exceeds the reservation.
 
 This is intentionally distinct from merely setting an element's stiffness to
 zero. Dynamic splitting changes vertex identity, adjacency, collision edges,
@@ -402,20 +403,44 @@ unread events. Applications that consume damage must call
 next ticking call. Simulation itself remains zero-readback when damage events
 do not need to be consumed.
 
+### Editor Play and Stage 22 rendering
+
+`SceneDeformableComponents::tearing` attaches Stage 14 to a Cloth component and
+is editable in the Inspector. `ClothGpuRuntime` owns the safe topology
+synchronization point: after a ticking GPU frame it reads the bounded damage
+packet, applies `DynamicClothTopology`, rebuilds damage/render buffers only
+when the active topology changes, expands animation pin targets through material
+lineage, increments `topology_generation` and invalidates temporal history.
+
+Topology-changing presentation uses `GpuDeformableTopology`. It publishes the
+current triangle list, current-vertex to source-vertex lineage and contiguous
+material-section ranges. Stage 22 uses lineage to duplicate immutable packed
+attributes such as UV/color while positions, normals and tangents remain
+GPU-owned. Replacement index/edge buffers are consumed by G-Buffer, Forward,
+Depth Prepass, shadows, planar shadows, material passes and motion vectors.
+Software/native RT topology keys include `topology_generation`, so a split
+rebuilds the BLAS topology instead of refitting stale triangles.
+
+The current fracture contract intentionally requires a one-to-one
+simulation/render vertex topology and no baked LODs. This keeps material-face
+identity exact across cracks. High-resolution Simulation Cage meshes need a
+separate fracture-aware cage remap before they can use Dynamic Vertex Split.
+
 ### Relevant checks
 
 ```
-cargo test -p graphon_deform --test damage
-cargo test -p graphon_deform --test scheduler
-cargo test -p graphon_deform --test stage567
-cargo test -p graphon_deform --test abi
-cargo test -p graphon_deform --test scheduler_gpu gpu_tearing_splits_render_topology_and_solver_continues -- --ignored --nocapture
+cargo test --locked -p graphon_deform --test damage
+cargo test --locked -p graphon_app --test deformable_stage14
+cargo test --locked -p graphon_deform --test scheduler_gpu gpu_tearing_splits_render_topology_and_solver_continues -- --ignored --nocapture
+cargo test --locked -p graphon_app --test deformable_stage14 -- --ignored --nocapture
+cargo check --locked -p graphon_app -p graphon_deform -p graphon_render
 ```
 
-The GPU smoke intentionally exercises the full topology lifecycle: fracture,
-damage readback, material vertex split, render-index update, multigrid rebuild,
-pooled-buffer retirement/reallocation and continued fixed-step simulation on
-the torn mesh.
+The deformable GPU smoke proves the solver lifecycle: fracture, damage readback,
+material vertex split, render-index update, multigrid rebuild and continued
+fixed-step simulation. The Stage 14 app hardware gate then takes a deterministic
+real `DynamicClothTopology` split with duplicated vertices and replacement
+indices through the complete Stage 22 renderer under a WGPU validation scope.
 
 ## Stage 15 — Simulation Cage and Render Mesh
 

@@ -350,6 +350,29 @@ fn section_bounds(
     bounds
 }
 
+fn section_bounds_ranges(
+    cpu: &CpuMesh,
+    ranges: &[(u32, u32)],
+) -> HashMap<(u32, u32), (Vec3, Vec3)> {
+    let mut bounds = HashMap::new();
+    for &(first, count) in ranges {
+        let Some(indices) = cpu.indices.get(first as usize..first as usize + count as usize) else {
+            continue;
+        };
+        if indices.is_empty() { continue; }
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        for &idx in indices {
+            let v = &cpu.vertices[idx as usize];
+            let p = Vec3::new(v[0], v[1], v[2]);
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        bounds.insert((first, count), (lo, hi));
+    }
+    bounds
+}
+
 fn xyz(slot: Slot) -> Vec3 {
     Vec3::new(slot[0], slot[1], slot[2])
 }
@@ -677,6 +700,23 @@ fn mesh_bounds(cpu: &CpuMesh) -> (Vec3, Vec3) {
     )
 }
 
+fn deformable_topology_cpu(
+    asset: &crate::mesh::MeshAsset,
+    topology: &crate::deformable_gpu::GpuDeformableTopology,
+) -> Option<CpuMesh> {
+    if topology.vertex_lineage.is_empty()
+        || topology.vertex_lineage.iter().any(|&source| source as usize >= asset.cpu.vertices.len())
+        || topology.indices.iter().any(|&index| index as usize >= topology.vertex_lineage.len())
+    {
+        return None;
+    }
+    let vertices = topology.vertex_lineage.iter()
+        .map(|&source| asset.cpu.vertices[source as usize])
+        .collect();
+    Some(CpuMesh { vertices, indices: topology.indices.to_vec() })
+}
+
+
 /// Persistent geometry arena and transform-only TLAS cache.
 /// BLAS allocations survive unrelated mesh/instance changes; only affected ranges are dirty.
 #[derive(Default)]
@@ -696,8 +736,10 @@ pub(crate) struct RaySceneCache {
     pub(crate) wide_width: u32,
     tess_pipeline: Option<gpu_tess::GpuTessTransfer>,
     tess_specs: HashMap<MeshId, gpu_tess::TessRaySpec>,
-    // Isolated MeshIds with immutable topology and final per-frame GPU vertices.
+    // Isolated MeshIds with final per-frame GPU vertices.
     deformable_meshes: std::collections::HashSet<MeshId>,
+    deformable_topologies: HashMap<MeshId, crate::deformable_gpu::GpuDeformableTopology>,
+    deformable_generations: HashMap<MeshId, u64>,
     material_programs:
         HashMap<(material_graph::Variant, u64, u64, u64), Option<material_graph::MaterialGraph>>,
     material_unsupported_outputs: u32,
@@ -873,14 +915,25 @@ impl RaySceneCache {
 
     pub(crate) fn configure_deformable_meshes(&mut self, resources: &crate::resources::FrameResources) {
         self.deformable_meshes.clear();
-        self.deformable_meshes.extend(resources.deformable_gpu.active_meshes());
+        self.deformable_topologies.clear();
+        self.deformable_generations.clear();
+        for mesh in resources.deformable_gpu.active_meshes() {
+            self.deformable_meshes.insert(mesh);
+            if let Some(topology) = resources.deformable_gpu.topology(mesh) {
+                self.deformable_topologies.insert(mesh, topology.clone());
+            }
+            if let Some(generation) = resources.deformable_gpu.topology_generation(mesh) {
+                self.deformable_generations.insert(mesh, generation);
+            }
+        }
     }
 
-    fn final_stream_generation(mesh_generation: u64) -> u64 {
+    fn final_stream_generation(mesh_generation: u64, topology_generation: u64) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         "final GPU deformable topology".hash(&mut h);
         mesh_generation.hash(&mut h);
+        topology_generation.hash(&mut h);
         h.finish()
     }
 
@@ -942,7 +995,14 @@ impl RaySceneCache {
                 .get(&mesh)
                 .copied()
                 .filter(|_| lod == 0 && pose.is_none());
-            let cpu = if let Some(tess) = tess {
+            let dynamic_topology = self.deformable_topologies.get(&mesh);
+            let cpu = if let Some(topology) = dynamic_topology {
+                let Some(dynamic) = deformable_topology_cpu(asset, topology) else {
+                    return false;
+                };
+                posed = dynamic;
+                &posed
+            } else if let Some(tess) = tess {
                 // Only allocate topology on CPU. The real vertices are copied
                 // from the raster tessellation output before any RT consumer.
                 let Some((placeholder, bounds)) = tess.placeholder(&asset.cpu, limit) else {
@@ -970,6 +1030,11 @@ impl RaySceneCache {
                 &posed
             } else {
                 asset.lod_cpu(lod).expect("validated LOD")
+            };
+            let section_bounds_now = if let Some(topology) = dynamic_topology {
+                section_bounds_ranges(cpu, topology.surface_ranges.as_ref())
+            } else {
+                section_bounds(asset, lod, cpu)
             };
             if gpu_bounds.is_some() && pose.is_some() {
                 let inst = poses[&key];
@@ -1029,7 +1094,7 @@ impl RaySceneCache {
                             old.section_bounds = if gpu_bounds.is_some() {
                                 HashMap::new()
                             } else {
-                                section_bounds(asset, lod, cpu)
+                                section_bounds_now.clone()
                             };
                             old.generation = generation;
                             old.refits += 1;
@@ -1048,7 +1113,7 @@ impl RaySceneCache {
                                 old.section_bounds = if gpu_bounds.is_some() {
                                     HashMap::new()
                                 } else {
-                                    section_bounds(asset, lod, cpu)
+                                    section_bounds_now.clone()
                                 };
                                 old.generation = generation;
                                 old.refits += 1;
@@ -1075,7 +1140,9 @@ impl RaySceneCache {
                 pack_blas(
                     &mut packed,
                     cpu,
-                    if lod == 0 && pose.is_none() && tess.is_none() {
+                    if lod == 0 && pose.is_none() && tess.is_none()
+                        && dynamic_topology.is_none()
+                    {
                         asset.bvh.as_ref()
                     } else {
                         None
@@ -1137,7 +1204,7 @@ impl RaySceneCache {
                     section_bounds: if self.gpu_build || gpu_bounds.is_some() {
                         HashMap::new()
                     } else {
-                        section_bounds(asset, lod, cpu)
+                        section_bounds_now.clone()
                     },
                     baseline_cost,
                     refits: 0,
@@ -1280,7 +1347,10 @@ impl RaySceneCache {
                 }
                 let key = self.instance_blas_key(asset, inst, index);
                 let generation = if self.deformable_meshes.contains(&inst.mesh) {
-                    Self::final_stream_generation(asset.generation)
+                    Self::final_stream_generation(
+                        asset.generation,
+                        self.deformable_generations.get(&inst.mesh).copied().unwrap_or(0),
+                    )
                 } else if key.2.is_some() {
                     poses.insert(key, inst);
                     let generation = pose_generation(asset, inst, snapshot);
@@ -1354,7 +1424,13 @@ impl RaySceneCache {
                 continue;
             };
             let (root, lo, hi) = (blas.root, blas.min, blas.max);
-            let Some(cpu) = asset.lod_cpu(lod) else {
+            let dynamic_topology = self.deformable_topologies.get(&inst.mesh);
+            let dynamic_cpu = dynamic_topology
+                .and_then(|topology| deformable_topology_cpu(asset, topology));
+            if dynamic_topology.is_some() && dynamic_cpu.is_none() {
+                continue;
+            }
+            let Some(cpu) = dynamic_cpu.as_ref().or_else(|| asset.lod_cpu(lod)) else {
                 continue;
             };
             let determinant = inst.model.determinant();
@@ -1365,7 +1441,13 @@ impl RaySceneCache {
             if !inverse.is_finite() {
                 continue;
             }
-            let range = if inst.sectioned {
+            let range = if let Some(topology) = dynamic_topology {
+                if inst.sectioned {
+                    topology.surface_ranges.get(inst.section as usize).copied()
+                } else {
+                    Some((0, cpu.indices.len() as u32))
+                }
+            } else if inst.sectioned {
                 asset.lod_surface_range(lod, inst.section as usize)
             } else {
                 Some((0, cpu.indices.len() as u32))

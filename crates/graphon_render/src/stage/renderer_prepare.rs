@@ -774,7 +774,9 @@ impl Renderer {
                     let Some(gpu) = self.resources.mesh_opt(crate::mesh::MeshId(m as u32)) else {
                         continue;
                     };
-                    let index_count = (gpu.index_buffer.size() / 4) as u32;
+                    let index_count = self.resources.deformable_gpu
+                        .draw_range(crate::mesh::MeshId(m as u32), None)
+                        .map_or_else(|| (gpu.index_buffer.size() / 4) as u32, |range| range.1);
                     args[m as usize * 32..m as usize * 32 + 4]
                         .copy_from_slice(&index_count.to_le_bytes());
                 }

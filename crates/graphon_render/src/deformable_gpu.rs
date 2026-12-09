@@ -2,9 +2,10 @@
 //!
 //! The solver publishes FINAL local-space vec4 positions/previous positions,
 //! normals and tangents. A compute dispatch writes only a per-instance 64-byte
-//! raster vertex stream (no GPU->CPU readback); index/topology buffers remain
-//! shared with the source mesh. All raster passes use FrameResources::mesh()
-//! and therefore see the same effective vertices.
+//! raster vertex stream (no GPU->CPU vertex readback). Stable topology shares
+//! source indices; Stage 14 may publish replacement indices plus source-vertex
+//! lineage for crack splits. All raster passes use FrameResources::mesh() and
+//! therefore see the same effective vertices/topology.
 //!
 //! A single MeshId must not be shared by two independently deforming objects:
 //! callers must fork the MeshId while keeping its identical source geometry.
@@ -23,6 +24,38 @@ pub const COMPUTE_SHADER: &str = include_str!("../shaders/deformable_vertex_bake
 /// All positions are final local-space, after any skin/morph/displacement;
 /// base mesh position and deformation must not be added a second time.
 #[derive(Clone, Debug)]
+pub struct GpuDeformableTopology {
+    pub indices: Arc<[u32]>,
+    pub vertex_lineage: Arc<[u32]>,
+    pub surface_ranges: Arc<[(u32, u32)]>,
+}
+impl GpuDeformableTopology {
+    fn validate(&self, asset: &crate::mesh::MeshAsset, vertices: u32) -> Result<(), String> {
+        if self.indices.is_empty() || self.indices.len() % 3 != 0
+            || self.vertex_lineage.len() != vertices as usize
+            || self.indices.len() > u32::MAX as usize
+        { return Err("invalid dynamic deformable topology counts".into()); }
+        if self.indices.iter().any(|&index| index >= vertices)
+            || self.vertex_lineage.iter().any(|&source| source as usize >= asset.cpu.vertices.len())
+        { return Err("dynamic deformable topology index out of range".into()); }
+        if self.surface_ranges.len() != asset.surface_count() {
+            return Err("dynamic deformable surface range count mismatch".into());
+        }
+        let mut cursor = 0u32;
+        for &(first, count) in self.surface_ranges.iter() {
+            if first != cursor || first % 3 != 0 || count % 3 != 0
+                || first.checked_add(count).is_none_or(|end| end as usize > self.indices.len())
+            { return Err("invalid dynamic deformable surface ranges".into()); }
+            cursor += count;
+        }
+        if cursor as usize != self.indices.len() {
+            return Err("dynamic deformable surface ranges do not cover index buffer".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct GpuDeformableStream {
     pub object_id: u64,
     pub mesh: MeshId,
@@ -31,6 +64,7 @@ pub struct GpuDeformableStream {
     pub normals: Buffer,
     pub tangents: Buffer,
     pub vertices: u32,
+    pub topology: Option<GpuDeformableTopology>,
     /// Increment when topology, vertex mapping or GPU allocation changes.
     pub topology_generation: u64,
     /// A frame in which history must be invalidated (teleport/retarget).
@@ -41,8 +75,13 @@ impl GpuDeformableStream {
         if self.object_id == 0 { return Err("deformation needs a nonzero stable object ID".into()); }
         let asset = library.try_asset(self.mesh)
             .ok_or("deformable stream references an absent mesh")?;
-        if self.vertices == 0 || asset.cpu.vertices.len() != self.vertices as usize {
-            return Err("deformable vertex count differs from source MeshId".into());
+        if self.vertices == 0 { return Err("deformable stream has no vertices".into()); }
+        match &self.topology {
+            Some(topology) => topology.validate(asset, self.vertices)?,
+            None if asset.cpu.vertices.len() != self.vertices as usize => {
+                return Err("deformable vertex count differs from source MeshId".into());
+            }
+            None => {}
         }
         // This edition cannot safely mix base baked LOD streams with a
         // per-instance solver stream. Distinct LODs need their own mapping.
@@ -74,6 +113,8 @@ struct RasterGeometry {
     motion_uniform: Buffer,
     motion_group: BindGroup,
     vertices: u32,
+    lineage: Buffer,
+    surface_ranges: Option<Arc<[(u32, u32)]>>,
     base_generation: u64,
     topology_generation: u64,
 }
@@ -101,7 +142,7 @@ impl DeformableGpuBridge {
             },
             count: None,
         };
-        let mut entries = Vec::with_capacity(8);
+        let mut entries = Vec::with_capacity(9);
         for i in 0..7 {
             let mut item = storage(i < 5 && i != 2);
             item.binding = i;
@@ -116,6 +157,9 @@ impl DeformableGpuBridge {
             },
             count: None,
         });
+        let mut lineage_entry = storage(true);
+        lineage_entry.binding = 8;
+        entries.push(lineage_entry);
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("deformable GPU raster input"), entries: &entries,
         });
@@ -223,8 +267,8 @@ impl DeformableGpuBridge {
     }
 
     /// Physical output does not overwrite static source mesh storage.
-    /// Raster draws use the separate vertex stream with shared index/edge
-    /// buffers, so Global Mesh Atlas interning stays valid.
+    /// Stable topology shares source index/edge buffers; topology-changing
+    /// streams own isolated replacements for this forked MeshId.
     pub fn mesh(&self, mesh: MeshId) -> Option<&GpuMesh> {
         self.raster.get(&mesh).map(|g| g.effective.as_ref())
     }
@@ -240,7 +284,24 @@ impl DeformableGpuBridge {
     pub fn is_active(&self) -> bool { !self.raster.is_empty() }
 
     pub(crate) fn active_meshes(&self) -> impl Iterator<Item = MeshId> + '_ {
-        self.raster.keys().copied()
+        self.published.values().map(|stream| stream.mesh)
+    }
+
+    pub fn topology(&self, mesh: MeshId) -> Option<&GpuDeformableTopology> {
+        self.published.values().find(|stream| stream.mesh == mesh)?.topology.as_ref()
+    }
+
+    pub fn topology_generation(&self, mesh: MeshId) -> Option<u64> {
+        self.published.values().find(|stream| stream.mesh == mesh)
+            .map(|stream| stream.topology_generation)
+    }
+
+    pub fn draw_range(&self, mesh: MeshId, section: Option<usize>) -> Option<(u32, u32)> {
+        let topology = self.topology(mesh)?;
+        match section {
+            None => Some((0, topology.indices.len() as u32)),
+            Some(section) => topology.surface_ranges.get(section).copied(),
+        }
     }
 
     pub(crate) fn needs_history_reset(&self, library: &MeshLibrary) -> bool {
@@ -325,6 +386,19 @@ impl DeformableGpuBridge {
                     contents: &[0u8; 16],
                     usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 });
+                let lineage_words: Vec<u32> = stream.topology.as_ref()
+                    .map(|topology| topology.vertex_lineage.iter().copied().collect())
+                    .unwrap_or_else(|| (0..stream.vertices).collect());
+                let lineage = device.create_buffer_init(&util::BufferInitDescriptor {
+                    label: Some("deformable source vertex lineage"),
+                    contents: unsafe {
+                        std::slice::from_raw_parts(
+                            lineage_words.as_ptr().cast::<u8>(),
+                            std::mem::size_of_val(lineage_words.as_slice()),
+                        )
+                    },
+                    usage: BufferUsages::STORAGE,
+                });
                 let motion_uniform = device.create_buffer(&BufferDescriptor {
                     label: Some("deformable motion matrices"), size: 256,
                     usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
@@ -337,18 +411,46 @@ impl DeformableGpuBridge {
                         binding: 0, resource: motion_uniform.as_entire_binding(),
                     }],
                 });
+                let (index_buffer, index_count, edge_buffer, lod_ranges, surface_ranges) =
+                    if let Some(topology) = &stream.topology {
+                        let indices = topology.indices.as_ref();
+                        let mut seen = HashSet::with_capacity(indices.len());
+                        let mut edges = Vec::with_capacity(indices.len());
+                        for tri in indices.chunks_exact(3) {
+                            for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                                let key = if a < b { (a, b) } else { (b, a) };
+                                if seen.insert(key) { edges.extend_from_slice(&[key.0, key.1]); }
+                            }
+                        }
+                        edges.resize(indices.len().max(2), 0);
+                        let bytes = |data: &[u32]| unsafe {
+                            std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), std::mem::size_of_val(data))
+                        };
+                        (
+                            device.create_buffer_init(&util::BufferInitDescriptor {
+                                label: Some("deformable dynamic indices"),
+                                contents: bytes(indices),
+                                usage: BufferUsages::INDEX | BufferUsages::STORAGE,
+                            }),
+                            indices.len() as u32,
+                            device.create_buffer_init(&util::BufferInitDescriptor {
+                                label: Some("deformable dynamic edges"),
+                                contents: bytes(&edges),
+                                usage: BufferUsages::INDEX,
+                            }),
+                            Vec::new(),
+                            Some(Arc::clone(&topology.surface_ranges)),
+                        )
+                    } else {
+                        (source.index_buffer.clone(), source.index_count, source.edge_buffer.clone(), source.lod_ranges.clone(), None)
+                    };
                 self.raster.insert(stream.mesh, RasterGeometry {
                     effective: Arc::new(GpuMesh {
-                        vertex_buffer, index_buffer: source.index_buffer.clone(),
-                        index_count: source.index_count,
-                        edge_buffer: source.edge_buffer.clone(),
-                        // Final positions already include skinning; don't apply
-                        // the joint palette again in the raster vertex shader.
-                        skin_buffer: None,
-                        lod_ranges: source.lod_ranges.clone(),
+                        vertex_buffer, index_buffer, index_count, edge_buffer,
+                        skin_buffer: None, lod_ranges,
                     }),
                     previous, history, last_model: Mat4::IDENTITY, cfg, motion_uniform, motion_group,
-                    vertices: stream.vertices,
+                    vertices: stream.vertices, lineage, surface_ranges,
                     base_generation: asset.generation,
                     topology_generation: stream.topology_generation,
                 });
@@ -384,7 +486,7 @@ impl DeformableGpuBridge {
                 &stream.current, &out.history,
                 &stream.normals, &stream.tangents,
                 &out.effective.vertex_buffer,
-                &out.previous, &out.cfg,
+                &out.previous, &out.cfg, &out.lineage,
             ];
             let bind_group = device.create_bind_group(&BindGroupDescriptor {
                 label: Some("deformable raster GPU bake"),
@@ -449,7 +551,9 @@ pub fn draw_motion(ctx: &mut FrameContext, guide: Option<usize>) {
                 && instance.material.base_pass && !instance.transparent
         }) {
             let range = if inst.sectioned {
-                asset.lod_surface_range(0, inst.section as usize)
+                geometry.surface_ranges.as_ref()
+                    .and_then(|ranges| ranges.get(inst.section as usize).copied())
+                    .or_else(|| asset.lod_surface_range(0, inst.section as usize))
             } else { Some((0, geometry.effective.lod0_index_count())) };
             if let Some((first, count)) = range {
                 pass.draw_indexed(first..first + count, 0, 0..1);

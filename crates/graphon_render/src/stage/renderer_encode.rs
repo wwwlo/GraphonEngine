@@ -721,7 +721,13 @@ impl Renderer {
                         (st.tris * 3 * st.effective_n2).min(u32::MAX as u64) as u32,
                     ),
                     (Some(CullSlotGeometry::Baked(level)), _) => {
-                        asset.lod_absolute_range(level).unwrap_or((0, 0))
+                        if level == 0 {
+                            self.resources.deformable_gpu
+                                .draw_range(MeshId(m as u32), None)
+                                .unwrap_or_else(|| asset.lod_absolute_range(level).unwrap_or((0, 0)))
+                        } else {
+                            asset.lod_absolute_range(level).unwrap_or((0, 0))
+                        }
                     }
                     _ => (0, 0),
                 };
@@ -1398,6 +1404,15 @@ impl Renderer {
             for (vi, mesh, section, key, lod, indices) in list.iter() {
                 let asset = snapshot.meshes.asset(crate::mesh::MeshId(*mesh));
                 let base_range = |level: usize| {
+                    if level == 0 {
+                        let dynamic_section = (*section != resources::WHOLE_MESH_SECTION)
+                            .then_some(*section as usize);
+                        if let Some(range) = self.resources.deformable_gpu
+                            .draw_range(crate::mesh::MeshId(*mesh), dynamic_section)
+                        {
+                            return range;
+                        }
+                    }
                     if *section == resources::WHOLE_MESH_SECTION {
                         asset.lod_absolute_range(level)
                     } else {
@@ -1594,6 +1609,15 @@ impl Renderer {
         'shadow: for (vi, mesh, section, key, lod, indices) in shadow_buckets.iter() {
             let asset = snapshot.meshes.asset(crate::mesh::MeshId(*mesh));
             let base_range = |level: usize| {
+                if level == 0 {
+                    let dynamic_section = (*section != resources::WHOLE_MESH_SECTION)
+                        .then_some(*section as usize);
+                    if let Some(range) = self.resources.deformable_gpu
+                        .draw_range(crate::mesh::MeshId(*mesh), dynamic_section)
+                    {
+                        return range;
+                    }
+                }
                 if *section == resources::WHOLE_MESH_SECTION {
                     asset.lod_absolute_range(level)
                 } else {
@@ -1717,6 +1741,15 @@ impl Renderer {
 
             let asset = snapshot.meshes.asset(crate::mesh::MeshId(mesh));
             let base_range = |level: usize| {
+                if level == 0 {
+                    let dynamic_section = (section != resources::WHOLE_MESH_SECTION)
+                        .then_some(section as usize);
+                    if let Some(range) = self.resources.deformable_gpu
+                        .draw_range(crate::mesh::MeshId(mesh), dynamic_section)
+                    {
+                        return range;
+                    }
+                }
                 if section == resources::WHOLE_MESH_SECTION {
                     asset.lod_absolute_range(level)
                 } else {
@@ -2141,6 +2174,13 @@ impl Renderer {
                 // остальные каскадные уровни — baked k−1. Point-light
                 // faces use base buffers, but grass may use cheap LOD2.
                 let range = |surface: Option<usize>| -> (u32, u32) {
+                    if lod == 0 {
+                        if let Some(range) = self.resources.deformable_gpu
+                            .draw_range(MeshId(m as u32), surface)
+                        {
+                            return range;
+                        }
+                    }
                     match (tess, is_cascade, lod) {
                         (Some(st), true, 0) => {
                             let n2 = st.effective_n2;

@@ -21,13 +21,14 @@ struct Config {
 @group(0) @binding(5) var<storage, read_write> draw_vertices: array<PackedVertex>;
 @group(0) @binding(6) var<storage, read_write> previous_vertices: array<vec4<f32>>;
 @group(0) @binding(7) var<uniform> cfg: Config;
+@group(0) @binding(8) var<storage, read> source_vertex: array<u32>;
 
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) id: vec3<u32>,
            @builtin(num_workgroups) grid: vec3<u32>) {
     let v = id.x + id.y * grid.x * 64u;
     if (v >= cfg.vertex_count) { return; }
-    var out = rest_vertices[v];
+    var out = rest_vertices[source_vertex[v]];
     // Incoming positions are FINAL local-space positions (solver owns
     // skin/morph/displacement/tessellation composition); never add deltas twice.
     let p = final_current[v];

@@ -4,8 +4,9 @@ use crate::deformable_assets::{
     DeformableAttachment, SceneDeformableComponents, WindVolume,
 };
 use graphon_deform::{
-    cloth::{ClothComponent, ClothPreset}, material::DeformableMaterial,
-    rods::{HairSimulationComponent, RodComponent}, soft_body::SoftBodyComponent,
+    cloth::{ClothComponent, ClothPreset}, damage::{TearingComponent, TearingMode},
+    material::DeformableMaterial, rods::{HairSimulationComponent, RodComponent},
+    soft_body::SoftBodyComponent,
 };
 
 /// Shared Inspector section for mesh and group nodes. The authoring data
@@ -40,6 +41,7 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, sessio
             });
         if next != current {
             value.cloth = None;
+            value.tearing = None;
             value.soft_body = None;
             value.rod = None;
             value.hair = None;
@@ -93,6 +95,43 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, sessio
             dirty |= ui.add(egui::DragValue::new(&mut cloth.cluster_size).range(1..=256)
                 .prefix("Cluster ")).changed();
             dirty |= ui.checkbox(&mut cloth.weld_exact_vertices, "Exact seam weld").changed();
+        }
+        if value.cloth.is_some() {
+            let mut enabled = value.tearing.is_some();
+            if ui.checkbox(&mut enabled, "Tearing / Plasticity").changed() {
+                value.tearing = enabled.then(TearingComponent::default);
+                dirty = true;
+            }
+            if let Some(tearing) = value.tearing.as_mut() {
+                egui::ComboBox::from_id_salt(("tearing_mode", entity))
+                    .selected_text(match tearing.mode {
+                        TearingMode::ElementDeactivation => "Element Deactivation",
+                        TearingMode::DynamicVertexSplit => "Dynamic Vertex Split",
+                    })
+                    .show_ui(ui, |ui| {
+                        dirty |= ui.selectable_value(
+                            &mut tearing.mode,
+                            TearingMode::ElementDeactivation,
+                            "Element Deactivation",
+                        ).changed();
+                        dirty |= ui.selectable_value(
+                            &mut tearing.mode,
+                            TearingMode::DynamicVertexSplit,
+                            "Dynamic Vertex Split",
+                        ).changed();
+                    });
+                dirty |= ui.checkbox(&mut tearing.enable_tearing, "Разрывы").changed();
+                dirty |= ui.checkbox(&mut tearing.enable_plasticity, "Пластичность").changed();
+                dirty |= scalar(ui, "Yield", &mut tearing.yield_threshold, 0.01);
+                dirty |= scalar(ui, "Yield rate", &mut tearing.yield_rate, 0.1);
+                dirty |= scalar(ui, "Tear", &mut tearing.tear_threshold, 0.01);
+                dirty |= scalar(ui, "Weakening start", &mut tearing.weakening_start, 0.01);
+                dirty |= scalar(ui, "Weakening rate", &mut tearing.weakening_rate, 0.1);
+                dirty |= scalar(ui, "Min strength", &mut tearing.min_strength, 0.01);
+                dirty |= ui.add(egui::DragValue::new(&mut tearing.event_capacity)
+                    .range(1..=1_048_576).prefix("Events ")).changed();
+                dirty |= scalar(ui, "Reserve ratio", &mut tearing.reserve_ratio, 0.05);
+            }
         }
         if let Some(soft) = value.soft_body.as_mut() {
             dirty |= ui.add(egui::DragValue::new(&mut soft.material.density)

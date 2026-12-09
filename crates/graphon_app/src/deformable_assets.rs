@@ -8,6 +8,7 @@ use graphon_deform::{
     world::{DeformableHandle, DeformableWorld},
     asset_formats::{AssetLink, BakedSdfFile, DeformableAssetFile, DeformableMaterialFile},
     cloth::ClothComponent,
+    damage::TearingComponent,
     material::DeformableMaterial,
     rods::{HairSimulationComponent, RodComponent},
     soft_body::SoftBodyComponent,
@@ -128,6 +129,8 @@ pub struct SceneDeformableComponents {
     #[serde(skip_serializing_if="Option::is_none")]
     pub cloth: Option<ClothComponent>,
     #[serde(skip_serializing_if="Option::is_none")]
+    pub tearing: Option<TearingComponent>,
+    #[serde(skip_serializing_if="Option::is_none")]
     pub soft_body: Option<SoftBodyComponent>,
     #[serde(skip_serializing_if="Option::is_none")]
     pub rod: Option<RodComponent>,
@@ -156,6 +159,12 @@ impl SceneDeformableComponents {
             material.validate().map_err(str::to_string)?;
         }
         if let Some(v) = self.cloth { v.validate().map_err(str::to_string)?; }
+        if let Some(v) = self.tearing {
+            v.validate().map_err(str::to_string)?;
+            if self.cloth.is_none() {
+                return Err("tearing/plasticity requires ClothComponent".into());
+            }
+        }
         if let Some(v) = &self.soft_body { v.validate().map_err(str::to_string)?; }
         if let Some(v) = self.rod { v.validate().map_err(str::to_string)?; }
         if let Some(v) = self.hair { v.validate().map_err(str::to_string)?; }
