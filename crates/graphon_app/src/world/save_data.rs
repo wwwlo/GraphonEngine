@@ -676,14 +676,23 @@ impl World {
                 save.version
             ));
         }
-        if let Some(alife)=&save.runtime.alife { graphon_alife::LivingWorld::restore(alife.logical.clone()).map_err(|e|format!("A-Life save: {e:?}"))?; }
         let scene = SceneData::from_ges_str(&save.ges, &self.assets)
             .map_err(|e| format!("контент сейва: {e}"))?;
         let was_playing = self.playing;
+        // Preflight logical and physical entity ownership on a staged World.
+        // A bad A-Life binding cannot destroy the running session.
+        let staged = if let Some(alife) = &save.runtime.alife {
+            let mut world = Self::from_scene_in(&scene, &self.assets);
+            world.project = self.project.clone();
+            let session = world.prepare_alife_restore(alife.clone())?;
+            Some((world, session))
+        } else { None };
         let paused = self.paused;
         let scene_path = std::mem::take(&mut self.scene_path);
         let scene_name = std::mem::take(&mut self.scene_name);
-        self.replace_with_scene(&scene);
+        let prepared_alife = if let Some((world, session)) = staged {
+            self.replace_with_prepared_scene(world); Some(session)
+        } else { self.replace_with_scene(&scene); None };
         self.scene_path = scene_path;
         self.scene_name = scene_name;
         self.paused = paused;
@@ -691,7 +700,7 @@ impl World {
             // Рантайм снесён заменой контента — пересбор из новых пулов
             // (физика/графы/UI), как при входе в Play. Редакторский снимок
             // Stop держит редактор — он не трогается.
-            self.start_play();
+            self.start_play_with_alife(false);
             self.apply_save_bg(save);
             // Куклы до тел: активация pose-match'ит по свежей позе аниматора,
             // секция физики сразу после кладёт тела в сохранённые позы.
@@ -699,8 +708,7 @@ impl World {
             self.apply_save_physics(save);
             self.apply_save_particles(save);
             self.apply_save_anim(save);
-            self.alife_session = None;
-            if let Some(alife) = &save.runtime.alife { self.alife_restore(alife.clone())?; }
+            if let Some(session) = prepared_alife { self.install_alife_restore(session); }
         }
         // Мутации UI-документа: и в Play (правки ui-set-*), и в редакторе
         // (док пересобран из тех же ui_src — замена эквивалентна).

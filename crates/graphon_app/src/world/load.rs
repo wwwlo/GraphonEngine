@@ -62,7 +62,12 @@ impl World {
     /// дефолты — без переноса база стиралась пустой, и списки неба/браузера
     /// требовали ручного ↻-рескана после каждого старта и Ctrl+O.
     pub fn replace_with_scene(&mut self, scene: &SceneData) {
-        let assets = self.assets.clone();
+        let prepared = Self::from_scene_in(scene, &self.assets);
+        self.replace_with_prepared_scene(prepared);
+    }
+
+    /// Use a world validated off to the side before committing a save restore.
+    pub(super) fn replace_with_prepared_scene(&mut self, prepared: Self) {
         let render = self.render_prefs();
         let asset_db = std::mem::take(&mut self.asset_db);
         // Проект — не контент сцены: переживает замену (как ассет-база).
@@ -72,7 +77,7 @@ impl World {
         // Незабранная live-record — вне контента сцены: смена сцены не
         // должна терять готовый take (панель заберёт его по своему адресу).
         let sequence_record_pending = std::mem::take(&mut self.sequence_record_pending);
-        *self = Self::from_scene_in(scene, &assets);
+        *self = prepared;
         self.sequence_record_pending = sequence_record_pending;
         self.apply_render_prefs(&render);
         self.asset_db = asset_db;

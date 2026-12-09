@@ -2078,7 +2078,9 @@ impl World {
     /// Поза Play: из активной камеры-сущности, без неё — из текущей позы
     /// редактора (Play можно жать сразу, не спавня камеру). Снимок мира
     /// для отката берёт редактор ([`World::snapshot`]) ДО вызова.
-    pub fn start_play(&mut self) {
+    pub fn start_play(&mut self) { self.start_play_with_alife(true); }
+
+    pub(super) fn start_play_with_alife(&mut self, initialize_alife: bool) {
         if self.playing {
             return;
         }
@@ -2346,7 +2348,7 @@ impl World {
         // Секвенция сцены: плеер на t=0 + кадр/кат/события t=0. После
         // инициализации play_cam — трек активной камеры перекрывает её.
         self.start_sequence_play();
-        self.alife_start();
+        if initialize_alife { self.alife_start(); }
         log::info!(
             "play: камера в {:?}, yaw {:.2}, pitch {:.2}{}",
             [
@@ -4611,6 +4613,10 @@ impl World {
         self.nav_ready
             .retain(|(requester, _, _), _| *requester != id);
         self.nav_queue.retain(|(requester, _, _)| *requester != id);
+        let executor = &self.nav_executor;
+        self.nav_inflight.retain(|(requester, _, _), key| {
+            if *requester == id { executor.cancel(key); false } else { true }
+        });
         self.bg_spatial_stamp = f32::NEG_INFINITY;
         for claims in self.bg_slots.values_mut() {
             claims.retain(|c| c.claimant != id);

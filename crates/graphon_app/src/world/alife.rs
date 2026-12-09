@@ -512,7 +512,7 @@ impl World {
         if ok{self.bg_set_var_f32(entity,var,value);}Some(ok)
     }
     pub(super) fn alife_capture(&self)->Option<AlifeSave>{self.alife_session.as_ref().map(AlifeSession::save)}
-    pub(super) fn alife_restore(&mut self,save:AlifeSave)->Result<(),String>{
+    pub(super) fn prepare_alife_restore(&self,save:AlifeSave)->Result<AlifeSession,String>{
         let living=LivingWorld::restore(save.logical).map_err(|e|format!("{e:?}"))?;
         let mut s=AlifeSession::new(living,save.primary);
         s.presentation=save.presentation;s.streaming=save.streaming;s.animation_cache=save.animation_cache;s.lod_config=save.lod;
@@ -529,13 +529,23 @@ impl World {
             if entities.iter().any(|e|!self.alife_entity_exists(*e)){return Err("missing saved agent entity".into())}
             s.living.adopt_binding(id,EntityBinding{root,entities}).map_err(|e|format!("{e:?}"))?;
         }
+        let mut corpse_ids=BTreeSet::new();let mut corpse_entities=BTreeSet::new();
         for (id,region,entities) in save.corpses{
             if !s.living.runtime().registry().get(id).is_some_and(|r|r.life==LifeState::Dead)||entities.iter().any(|e|s.living.residency.owner(*e)!=Some(region)){return Err("invalid saved corpse ownership".into())}
-            let set:BTreeSet<_>=entities.iter().copied().collect();self.play_bg.retain(|p|!set.contains(&p.entity));self.bg_sounds.retain(|p|!set.contains(&p.owner));
+            if !corpse_ids.insert(id)||entities.is_empty()||entities.iter().any(|e|!corpse_entities.insert(*e)){return Err("duplicate saved corpse ownership".into())}
             s.living.bridge.restore_corpse(id,region,entities);
         }
         if s.living.runtime().registry().records().any(|r|r.life==LifeState::Active&&s.living.bridge.binding(r.id).is_none()){return Err("missing active agent binding".into())}
-        self.alife_session=Some(s);Ok(())
+        if s.living.runtime().registry().records().any(|r|matches!(r.life,LifeState::Activating|LifeState::Deactivating)){return Err("save contains unfinished agent transition".into())}
+        if s.presentation.iter().any(|(id,p)|!p.valid()||s.living.runtime().registry().get(*id).is_none()){return Err("invalid saved presentation policy".into())}
+        if s.streaming.iter().any(|p|!p.valid()||s.living.navigation.region(p.region).is_none()){return Err("invalid saved streaming policy".into())}
+        Ok(s)
+    }
+    pub(super) fn install_alife_restore(&mut self,s:AlifeSession){
+        let corpses:BTreeSet<_>=s.living.bridge.corpses().flat_map(|(_,_,ids)|ids.iter().copied()).collect();
+        self.play_bg.retain(|p|!corpses.contains(&p.entity));
+        self.bg_sounds.retain(|p|!corpses.contains(&p.owner));
+        self.alife_session=Some(s);
     }
 }
 
