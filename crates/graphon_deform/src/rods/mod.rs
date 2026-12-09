@@ -8,7 +8,7 @@ use crate::{
     preprocess::{ClusterGraph, Csr, PreparedMesh},
     solver::{
         step_params::StepOptions,
-        uniforms::{Capsule, CapsuleSet, MAX_CAPSULES},
+        uniforms::{Capsule, CapsuleSet, LEGACY_CAPSULE_SET_CAPACITY},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -379,11 +379,11 @@ impl HairSimulationComponent {
     /// collision ABI and inflates them by the hair separation margin.
     pub fn character_capsules(self, capsules: &[Capsule]) -> Result<CapsuleSet, String> {
         self.validate().map_err(|error| error.to_owned())?;
-        if capsules.len() > MAX_CAPSULES {
+        if capsules.len() > LEGACY_CAPSULE_SET_CAPACITY {
             return Err(format!(
                 "character capsule count {} exceeds {}",
                 capsules.len(),
-                MAX_CAPSULES
+                LEGACY_CAPSULE_SET_CAPACITY
             ));
         }
         let mut inflated = capsules.to_vec();
