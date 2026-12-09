@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use super::allocator::{BufferPool,PooledBuffer};
 use crate::{
+    collision::{CollisionParams, GpuCollider, GpuTriangle, PackedCollisionScene},
     damage::{DynamicTopologyCapacity, PreparedDamage, TearingComponent},
     preprocess::PreparedMesh,
     render_mesh::PreparedRenderMesh,
@@ -16,9 +17,26 @@ const INDIRECT:wgpu::BufferUsages=STORAGE.union(wgpu::BufferUsages::INDIRECT);
 const INDEX:wgpu::BufferUsages=STORAGE.union(wgpu::BufferUsages::INDEX);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BufferConfig {pub max_vt_pairs:u32,pub max_ee_pairs:u32,pub hash_size:u32}
+pub struct BufferConfig {
+    pub max_vt_pairs:u32,
+    pub max_ee_pairs:u32,
+    pub hash_size:u32,
+    /// Allocation capacity, not an engine semantic limit. Increase per solver
+    /// for dense scenes; every primitive type shares this stream.
+    pub max_colliders:u32,
+    /// Triangle storage used by Hull/Mesh SDF queries.
+    pub max_collision_triangles:u32,
+}
 impl Default for BufferConfig {
-    fn default()->Self {Self{max_vt_pairs:65536,max_ee_pairs:65536,hash_size:16384}}
+    fn default()->Self {
+        Self{
+            max_vt_pairs:65536,
+            max_ee_pairs:65536,
+            hash_size:16384,
+            max_colliders:1024,
+            max_collision_triangles:65536,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug)]
 pub struct BufferSpec {pub name:&'static str,pub bytes:u64,pub usage:wgpu::BufferUsages}
@@ -46,6 +64,21 @@ pub fn plan(mesh:&PreparedMesh,cfg:BufferConfig)->Result<Vec<BufferSpec>,&'stati
     add("vt_pairs",u64::from(cfg.max_vt_pairs)*8,STORAGE);
     add("ee_pairs",u64::from(cfg.max_ee_pairs)*8,STORAGE);
     add("pair_counts",16,STORAGE);add("indirect",32,INDIRECT);
+    add("collision_params",std::mem::size_of::<CollisionParams>() as u64,UNIFORM);
+    add(
+        "scene_colliders",
+        u64::from(cfg.max_colliders.max(1))
+            .checked_mul(std::mem::size_of::<GpuCollider>() as u64)
+            .ok_or("size overflow")?,
+        STORAGE,
+    );
+    add(
+        "collision_tris",
+        u64::from(cfg.max_collision_triangles.max(1))
+            .checked_mul(std::mem::size_of::<GpuTriangle>() as u64)
+            .ok_or("size overflow")?,
+        STORAGE,
+    );
     for (name,bytes) in [("sim",256),("dat",128),("tp",16),("rod_params",32),("ribbon_params",32),("u_nedo",16),("sp",16),("ip",16),("cap_set",1552)] {add(name,bytes,UNIFORM);}
     for (name,count,stride) in [
         ("rest_pos",mesh.rest_pos.len(),16),("faces",mesh.faces.len(),16),
@@ -444,6 +477,54 @@ impl SimulationBuffers {
         }
         Ok(())
     }
+    /// Uploads the complete scene collider snapshot. Old records need not be
+    /// cleared because CollisionParams::count is authoritative.
+    pub fn update_collision_scene(
+        &self,
+        queue:&wgpu::Queue,
+        scene:&PackedCollisionScene,
+    )->Result<(),String>{
+        if scene.params.count as usize != scene.colliders.len() {
+            return Err("collision header count does not match collider array".into());
+        }
+        if scene.colliders.len() > self.config.max_colliders as usize {
+            return Err(format!(
+                "scene needs {} colliders but solver capacity is {}; increase BufferConfig::max_colliders",
+                scene.colliders.len(), self.config.max_colliders
+            ));
+        }
+        if scene.triangles.len() > self.config.max_collision_triangles as usize {
+            return Err(format!(
+                "scene needs {} collision triangles but solver capacity is {}; increase BufferConfig::max_collision_triangles",
+                scene.triangles.len(), self.config.max_collision_triangles
+            ));
+        }
+        queue.write_buffer(
+            self.get("collision_params"),
+            0,
+            bytemuck::bytes_of(&scene.params),
+        );
+        if !scene.colliders.is_empty() {
+            queue.write_buffer(
+                self.get("scene_colliders"),
+                0,
+                bytemuck::cast_slice(&scene.colliders),
+            );
+        }
+        if !scene.triangles.is_empty() {
+            queue.write_buffer(
+                self.get("collision_tris"),
+                0,
+                bytemuck::cast_slice(&scene.triangles),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn collision_capacity(&self)->(u32,u32){
+        (self.config.max_colliders,self.config.max_collision_triangles)
+    }
+
     pub fn update_pin_targets(&self,queue:&wgpu::Queue,targets:&[[f32;4]])->Result<(),&'static str>{
         if targets.len()!=self.counts.0 as usize{return Err("pin target count mismatch");}
         queue.write_buffer(self.get("pin_targets"),0,bytemuck::cast_slice(targets));Ok(())
