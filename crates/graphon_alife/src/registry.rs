@@ -1,6 +1,6 @@
 use crate::{
     AgentId, AgentRecord, AssetUid, ClaimKey, FactionId, LifeState, RegionId, SquadId, TaskId,
-    TransitionToken, InventoryItem, ItemInstanceId, AgentIntent,
+    TransitionToken, InventoryItem, ItemInstanceId, AgentIntent, LootRecord,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,6 +32,7 @@ pub struct RegistryCheckpoint {
     pub version: u32,
     pub next_id: u64,
     pub agents: Vec<AgentRecord>,
+    #[serde(default)] pub loot:Vec<LootRecord>,
 }
 
 type Index<K> = BTreeMap<K, BTreeSet<AgentId>>;
@@ -62,6 +63,8 @@ pub struct AgentRegistry {
     claims: BTreeMap<ClaimKey, AgentId>,
     dirty: BTreeSet<AgentId>,
     items:BTreeMap<ItemInstanceId,AgentId>,
+    loot:BTreeMap<AgentId,LootRecord>,
+    loot_items:BTreeMap<ItemInstanceId,AgentId>,
 }
 
 impl Default for AgentRegistry {
@@ -76,6 +79,8 @@ impl Default for AgentRegistry {
             claims: BTreeMap::new(),
             dirty: BTreeSet::new(),
             items:BTreeMap::new(),
+            loot:BTreeMap::new(),
+            loot_items:BTreeMap::new(),
         }
     }
 }
@@ -113,6 +118,32 @@ impl AgentRegistry {
 
     pub fn item_owner(&self,id:ItemInstanceId)->Option<AgentId>{self.items.get(&id).copied()}
 
+    pub fn loot(&self,source:AgentId)->Option<&LootRecord>{self.loot.get(&source)}
+    pub fn loot_records(&self)->impl Iterator<Item=&LootRecord>{self.loot.values()}
+    pub fn loot_owner(&self,item:ItemInstanceId)->Option<AgentId>{self.loot_items.get(&item).copied()}
+    fn insert_loot(&mut self,loot:LootRecord)->Result<(),RegistryError>{
+        if self.loot.contains_key(&loot.source)||!self.get(loot.source).is_some_and(|r|!r.life.is_alive())
+            ||loot.position.iter().any(|v|!v.is_finite()){return Err(RegistryError::InvalidCheckpoint)}
+        let mut ids=BTreeSet::new();
+        if loot.items.iter().any(|i|i.quantity==0||!ids.insert(i.id)||self.items.contains_key(&i.id)||self.loot_items.contains_key(&i.id)){return Err(RegistryError::InvalidReference)}
+        for i in &loot.items{self.loot_items.insert(i.id,loot.source);}
+        self.loot.insert(loot.source,loot);Ok(())
+    }
+    /// Owner-thread transfer: both revisions, item uniqueness and proximity
+    /// are checked before either inventory becomes externally observable.
+    pub fn take_loot_item(&mut self,source:AgentId,loot_revision:u64,item:ItemInstanceId,recipient:AgentId,recipient_revision:u64)->Result<(),RegistryError>{
+        self.require_revision(recipient,recipient_revision)?;
+        let agent=self.get(recipient).ok_or(RegistryError::MissingAgent)?;
+        let loot=self.loot.get(&source).ok_or(RegistryError::InvalidReference)?;
+        if loot.revision!=loot_revision{return Err(RegistryError::StaleRevision)}
+        if agent.region!=loot.region||agent.position.iter().zip(loot.position).map(|(a,b)|(f64::from(*a)-f64::from(b)).powi(2)).sum::<f64>()>4.{return Err(RegistryError::InvalidReference)}
+        let next=loot.revision.checked_add(1).ok_or(RegistryError::Exhausted)?;
+        let value=loot.items.iter().find(|i|i.id==item).cloned().ok_or(RegistryError::InvalidReference)?;
+        let mut inventory=agent.inventory.clone();inventory.push(value);
+        if self.loot_items.remove(&item)!=Some(source){return Err(RegistryError::InvalidReference)}
+        if let Err(e)=self.set_inventory(recipient,recipient_revision,inventory){self.loot_items.insert(item,source);return Err(e)}
+        let loot=self.loot.get_mut(&source).unwrap();loot.items.retain(|i|i.id!=item);loot.revision=next;Ok(())
+    }
     pub fn claim_owner(&self, key: ClaimKey) -> Option<AgentId> {
         self.claims.get(&key).copied()
     }
@@ -152,6 +183,7 @@ impl AgentRegistry {
             version: 1,
             next_id: self.next_id,
             agents: self.records().cloned().collect(),
+            loot:self.loot_records().cloned().collect(),
         }
     }
 
@@ -178,6 +210,17 @@ impl AgentRegistry {
             registry.index(&record);
             registry.dirty.insert(id);
         }
+        // Older checkpoints stored the dead inventory on the tombstone.
+        // Migrate it once to independent loot; no physical corpse is needed.
+        let legacy:Vec<_>=registry.records().filter(|r|r.life==LifeState::Dead&&!r.inventory.is_empty()).map(|r|r.id).collect();
+        for id in legacy{
+            let record=registry.agents.get_mut(&id).unwrap();
+            let items=std::mem::take(&mut record.inventory);
+            let loot=LootRecord{source:id,region:record.region,position:record.position,items,revision:0};
+            for item in &loot.items{registry.items.remove(&item.id);}
+            registry.insert_loot(loot)?;
+        }
+        for loot in state.loot{registry.insert_loot(loot)?;}
         Ok(registry)
     }
 
@@ -203,7 +246,7 @@ impl AgentRegistry {
     }
 
     fn validate_links(&self, record: &AgentRecord) -> Result<(), RegistryError> {
-        if record.inventory.iter().any(|item|self.item_owner(item.id).is_some_and(|id|id!=record.id)){return Err(RegistryError::InvalidReference)}
+        if record.inventory.iter().any(|item|self.loot_items.contains_key(&item.id)||self.item_owner(item.id).is_some_and(|id|id!=record.id)){return Err(RegistryError::InvalidReference)}
         if let Some(target) = record.target {
             if target == record.id || !self.get(target).is_some_and(|r| r.life.is_alive()) {
                 return Err(RegistryError::InvalidReference);
@@ -405,6 +448,11 @@ impl AgentRegistry {
         terminal.claim = None;
         terminal.intent = None;
         terminal.revision += 1;
+        if state==LifeState::Dead&&!terminal.inventory.is_empty(){
+            let loot=LootRecord{source:id,region:terminal.region,position:terminal.position,items:std::mem::take(&mut terminal.inventory),revision:0};
+            for item in &loot.items{self.loot_items.insert(item.id,id);}
+            self.loot.insert(id,loot);
+        }
         self.index(&terminal);
         self.agents.insert(id, terminal);
         self.dirty.insert(id);

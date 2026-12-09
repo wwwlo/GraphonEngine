@@ -174,10 +174,17 @@ fn inventory_is_not_duplicated_or_lost_on_death(){
     registry.set_inventory(a,0,vec![item.clone()]).unwrap();
     assert_eq!(registry.set_inventory(b,0,vec![item.clone()]),Err(RegistryError::InvalidReference));
     registry.kill(a,1).unwrap();
-    assert_eq!(registry.item_owner(item.id),Some(a));
+    assert_eq!(registry.item_owner(item.id),None);
+    assert_eq!(registry.loot_owner(item.id),Some(a));
     let restored=AgentRegistry::restore(registry.checkpoint()).unwrap();
-    assert_eq!(restored.get(a).unwrap().inventory,vec![item.clone()]);
-    assert_eq!(restored.item_owner(item.id),Some(a));
+    assert!(restored.get(a).unwrap().inventory.is_empty());
+    assert_eq!(restored.loot(a).unwrap().items,vec![item.clone()]);
+    assert_eq!(restored.loot_owner(item.id),Some(a));
+    let mut restored=restored;
+    restored.take_loot_item(a,0,item.id,b,0).unwrap();
+    assert_eq!(restored.item_owner(item.id),Some(b));
+    assert!(restored.loot(a).unwrap().items.is_empty());
+    assert_eq!(restored.take_loot_item(a,0,item.id,b,1),Err(RegistryError::StaleRevision));
 }
 
 #[test]

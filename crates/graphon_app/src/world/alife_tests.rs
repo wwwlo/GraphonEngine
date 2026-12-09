@@ -11,7 +11,7 @@ fn world_region_backend_attach_detach_real_entities(){
     scene.objects[0].id=id;scene.objects[0].parent=None;scene.objects[0].ragdoll=false;
     scene.objects[0].physics=None;
     scene.groups.clear();scene.lights.clear();scene.cameras.clear();scene.decals.clear();scene.audio.clear();scene.particles.clear();scene.post_volumes.clear();scene.instances.clear();
-    scene.navmesh_rel=None;
+    scene.navmesh_rel=None;scene.ui_doc=None;scene.fog_volumes.clear();scene.reflection_probes.clear();scene.probe_volumes.clear();scene.physics.joints.clear();scene.objects[0].canvas=None;
     let region=RegionId::new(42).unwrap();
     let mut residency=ResidencyRegistry::default();residency.register(region,AssetUid::new(1).unwrap()).unwrap();
     let t=residency.begin(region,ResidencyState::Loading).unwrap();

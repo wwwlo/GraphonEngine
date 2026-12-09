@@ -559,6 +559,18 @@ impl World {
         s.retry_lod.remove(&agent);Ok(())
     }
     pub fn alife_lod_diagnostics(&self)->Option<&[(LodDecision,Result<(),BridgeError>)]>{self.alife_session.as_ref().map(|s|s.living.lod_diagnostics())}
+    pub fn alife_loot(&self,source:AgentId)->Option<&LootRecord>{self.alife_session.as_ref()?.living.runtime().registry().loot(source)}
+    pub fn alife_loot_for_corpse(&self,entity:u64)->Option<&LootRecord>{
+        let s=self.alife_session.as_ref()?;
+        let source=s.living.bridge.corpses().find(|(_,_,ids)|ids.contains(&entity))?.0;
+        s.living.runtime().registry().loot(source)
+    }
+    pub fn alife_take_loot(&mut self,source:AgentId,loot_revision:u64,item:ItemInstanceId,recipient_entity:u64)->Result<(),String>{
+        let s=self.alife_session.as_mut().ok_or("no A-Life session")?;
+        let recipient=s.living.bridge.agent_for(recipient_entity).ok_or("recipient is not an A-Life agent")?;
+        let revision=s.living.runtime().registry().get(recipient).ok_or("unknown recipient")?.revision;
+        s.living.take_loot_item(source,loot_revision,item,recipient,revision).map_err(|e|e.to_string())
+    }
     pub fn alife_inventory(&self,entity:u64)->Option<&[InventoryItem]>{let s=self.alife_session.as_ref()?;let id=s.living.bridge.agent_for(entity)?;Some(&s.living.runtime().registry().get(id)?.inventory)}
     pub fn alife_intent(&self,entity:u64)->Option<AgentIntent>{let s=self.alife_session.as_ref()?;let id=s.living.bridge.agent_for(entity)?;s.living.runtime().registry().get(id)?.intent}
     pub(super) fn alife_health(&self,entity:u64,var:&str)->Option<f32>{

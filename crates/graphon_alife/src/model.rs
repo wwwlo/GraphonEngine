@@ -29,6 +29,15 @@ pub struct ClaimKey {
 /// without copying item ownership into transient entity representations.
 #[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub struct InventoryItem {pub id:ItemInstanceId,pub asset:AssetUid,pub quantity:u32}
+/// Independent persistent loot stash, keyed by its unique deceased source.
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+pub struct LootRecord {
+    pub source:AgentId,
+    pub region:RegionId,
+    pub position:[f32;3],
+    pub items:Vec<InventoryItem>,
+    pub revision:u64,
+}
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub struct AgentIntent {pub action:AssetUid,pub cursor:u32}
 
