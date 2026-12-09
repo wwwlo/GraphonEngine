@@ -197,6 +197,7 @@ fn rod_twist_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
 @group(2) @binding(5) var<storage, read> rod_root_director: array<vec4<f32>>;
 @group(2) @binding(6) var<storage, read_write> rod_director: array<vec4<f32>>;
 @group(2) @binding(7) var<storage, read_write> rod_torque_orient: array<atomic<u32>>;
+@group(2) @binding(8) var<storage, read> pos_curr_orient: array<vec4<f32>>;
 
 fn rotate_axis(v: vec3<f32>, axis: vec3<f32>, angle: f32) -> vec3<f32> {
     let c = cos(angle);
@@ -226,9 +227,22 @@ fn rod_orientation_integrate(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    var director = safe_perpendicular(rod_director[segment_index].xyz, tangent);
-    if (length(director) <= 1.0e-6) {
-        director = safe_perpendicular(rod_rest_director[segment_index].xyz, tangent);
+    // Rotation-minimizing transport: carry the material frame from the
+    // previous accepted centerline tangent to the new candidate tangent before
+    // applying torsional angular velocity. Pure bending therefore does not
+    // manufacture twist.
+    let old_edge =
+        pos_curr_orient[seg.y].xyz - pos_curr_orient[seg.x].xyz;
+    let old_length = length(old_edge);
+    var director: vec3<f32>;
+    if (old_length > 1.0e-7) {
+        let old_tangent = old_edge / old_length;
+        let old_director =
+            safe_perpendicular(rod_director[segment_index].xyz, old_tangent);
+        director = transport_director(old_director, old_tangent, tangent);
+    } else {
+        director =
+            safe_perpendicular(rod_rest_director[segment_index].xyz, tangent);
     }
     let torque_gradient = bitcast<f32>(atomicLoad(&rod_torque_orient[segment_index]));
     let damping = exp(-rdp_orient.angular_damping * rdp_orient.dt);
