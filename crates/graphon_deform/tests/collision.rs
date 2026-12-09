@@ -178,6 +178,8 @@ fn collision_layers_and_motion_are_preserved() {
 
     params.collision_layer = 4;
     physics.add_body(12, &params, Mat4::IDENTITY);
+    masks[4] = 0;
+    physics.set_layer_masks(masks);
     let blocked = CollisionScene::from_physics(
         &physics,
         CollisionFilter {
