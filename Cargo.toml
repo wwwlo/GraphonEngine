@@ -38,5 +38,10 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
+# Test linker stability (MSVC): avoid stale LLVM cross-CGU symbols from
+# incremental compilation when workspace features are unified.
+[profile.test]
+incremental = false
+
 [profile.release]
 lto = "thin"
