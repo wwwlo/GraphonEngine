@@ -482,10 +482,11 @@ impl UiViewModelInstance {
 
     /// None means the requested history has fallen outside the bounded journal.
     pub fn changes_since(&self, version: u64) -> Option<Vec<UiVmChange>> {
-        if self
-            .journal
-            .front()
-            .is_some_and(|change| version < change.version.saturating_sub(1))
+        if version > self.version
+            || self
+                .journal
+                .front()
+                .is_some_and(|change| version < change.version.saturating_sub(1))
         {
             return None;
         }
@@ -507,15 +508,39 @@ impl UiViewModelInstance {
 pub struct UiViewModelRegistry {
     instances: HashMap<u64, UiViewModelInstance>,
     collection_queue: UiCollectionQueue,
+    /// Monotonic per-owner epoch. Kept after clear() so a reused entity id
+    /// cannot revive subscriptions created for the previous ViewModel.
+    generations: HashMap<u64, u64>,
 }
 
 impl UiViewModelRegistry {
+    fn bump_generation(&mut self, owner: u64) -> u64 {
+        let generation = self
+            .generations
+            .get(&owner)
+            .copied()
+            .unwrap_or(0)
+            .wrapping_add(1)
+            .max(1);
+        self.generations.insert(owner, generation);
+        generation
+    }
+
+    pub(crate) fn generation(&self, owner: u64) -> Option<u64> {
+        if self.instances.contains_key(&owner) {
+            self.generations.get(&owner).copied()
+        } else {
+            None
+        }
+    }
+
     pub fn register(&mut self, owner: u64, schema: UiViewModelSchema) -> Result<(), String> {
         let instance = UiViewModelInstance::new(schema)?;
         if self.instances.contains_key(&owner) {
             return Err(format!("ViewModel for entity {owner} already registered"));
         }
         self.instances.insert(owner, instance);
+        self.bump_generation(owner);
         Ok(())
     }
 
@@ -536,9 +561,14 @@ impl UiViewModelRegistry {
 
     /// Compatibility bridge for legacy CanvasBinding sources without a .guivm schema.
     pub fn ingest(&mut self, owner: u64, name: &str, value: UiVmValue) -> Result<bool, String> {
+        if !self.instances.contains_key(&owner) {
+            self.instances
+                .insert(owner, UiViewModelInstance::dynamic(owner));
+            self.bump_generation(owner);
+        }
         self.instances
-            .entry(owner)
-            .or_insert_with(|| UiViewModelInstance::dynamic(owner))
+            .get_mut(&owner)
+            .expect("ViewModel inserted above")
             .ensure_and_set(name, value)
     }
 
@@ -566,6 +596,7 @@ impl UiViewModelRegistry {
 
     pub fn clear(&mut self, owner: u64) {
         self.instances.remove(&owner);
+        self.collection_queue.clear_owner(owner);
     }
 }
 
@@ -578,6 +609,7 @@ pub struct UiDataContext {
 pub struct UiVmSubscription {
     pub owner: u64,
     pub property: UiVmPropertyId,
+    generation: u64,
     version: u64,
 }
 
@@ -588,12 +620,16 @@ impl UiVmSubscription {
         Some(Self {
             owner,
             property,
+            generation: models.generation(owner)?,
             version: instance.version(),
         })
     }
 
     /// No retained callbacks or references: dropping the handle unsubscribes.
     pub fn poll(&mut self, models: &UiViewModelRegistry) -> Option<UiVmValue> {
+        if models.generation(self.owner)? != self.generation {
+            return None;
+        }
         let instance = models.instance(self.owner)?;
         let slot = instance.slots.get(self.property.0)?;
         if slot.version <= self.version {
@@ -767,6 +803,91 @@ mod tests {
         assert_eq!(subscription.poll(&registry), None);
         registry.clear(42);
         assert_eq!(subscription.poll(&registry), None);
+
+        // Reusing the same entity id must create a different subscription
+        // epoch. Even after the new model advances past the old version,
+        // the stale handle must never observe the replacement instance.
+        registry.ingest(42, "hp", UiVmValue::Float(10.0)).unwrap();
+        registry.ingest(42, "hp", UiVmValue::Float(9.0)).unwrap();
+        assert_eq!(subscription.poll(&registry), None);
+        let mut replacement = UiVmSubscription::new(42, "hp", &registry).unwrap();
+        registry.ingest(42, "hp", UiVmValue::Float(8.0)).unwrap();
+        assert_eq!(replacement.poll(&registry), Some(UiVmValue::Float(8.0)));
+    }
+
+    #[test]
+    fn destroying_owner_discards_deferred_collection_batches() {
+        use crate::{UiCollectionCommand, UiCollectionItem, UiCollectionMessage, UiItemId};
+
+        let schema = || {
+            UiViewModelSchema::from_yaml(
+                "name: Inventory\nproperties:\n  items: {type: list, default: []}\n",
+            )
+            .unwrap()
+        };
+        let mut registry = UiViewModelRegistry::default();
+        registry.register(77, schema()).unwrap();
+        registry.queue_collection(UiCollectionMessage {
+            owner: 77,
+            property: "items".into(),
+            commands: vec![UiCollectionCommand::Insert {
+                index: 0,
+                item: UiCollectionItem {
+                    id: UiItemId(1),
+                    value: UiVmValue::String("stale".into()),
+                },
+            }],
+        });
+
+        registry.clear(77);
+        registry.register(77, schema()).unwrap();
+        assert!(registry.flush_collection_commands().is_empty());
+        assert_eq!(
+            registry
+                .instance(77)
+                .unwrap()
+                .collection("items")
+                .unwrap()
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn bounded_view_model_journal_requires_resync_after_eviction() {
+        let schema = UiViewModelSchema::from_yaml(
+            "name: Actor\nproperties:\n  hp: {type: int, default: 0}\n",
+        )
+        .unwrap();
+        let mut model = UiViewModelInstance::new(schema).unwrap();
+        for value in 1..=JOURNAL_LIMIT + 2 {
+            model.set("hp", UiVmValue::Int(value as i64)).unwrap();
+        }
+        assert!(model.changes_since(0).is_none());
+        assert!(model.changes_since(model.version() + 1).is_none());
+        assert_eq!(model.changes_since(model.version() - 2).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn schema_validation_rejects_bad_versions_types_and_non_finite_defaults() {
+        assert!(
+            UiViewModelSchema::from_yaml("version: 2\nname: Unsupported\nproperties: {}\n")
+                .is_err()
+        );
+        assert!(UiViewModelSchema::from_yaml(
+            "name: Invalid\nproperties:\n  hp: {type: int, default: nope}\n"
+        )
+        .is_err());
+
+        let mut schema = UiViewModelSchema::empty("InvalidFloat");
+        schema.properties.insert(
+            "speed".into(),
+            UiVmProperty {
+                ty: UiVmType::Float,
+                default: Some(UiVmValue::Float(f32::NAN)),
+            },
+        );
+        assert!(schema.validate().is_err());
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::item_template::{UiCollectionLayout, UiItemDataContext, UiItemPresente
 use crate::layout::{layout, LayoutResult, UiRect};
 use crate::model::*;
 use crate::text::CosmicFonts;
-use crate::view_model::{UiViewModelRegistry, UiVmValue};
+use crate::view_model::UiViewModelRegistry;
 use crate::{UiCollectionChange, UiItemId};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -701,7 +701,13 @@ impl UiRuntime {
         let mut errors = Vec::new();
         for index in 0..self.bindings.len() {
             let b = &self.bindings[index];
-            if b.spec.mode == crate::UiBindingMode::OneTime && b.last_version.is_some() {
+            let Some(generation) = self.view_models.generation(b.spec.owner) else {
+                continue;
+            };
+            if b.spec.mode == crate::UiBindingMode::OneTime
+                && b.last_generation == Some(generation)
+                && b.last_version.is_some()
+            {
                 continue;
             }
             // An active TextInput owns its edit buffer until commit/blur.
@@ -722,7 +728,7 @@ impl UiRuntime {
                 continue;
             };
             let version = vm.property_version(&b.spec.source).unwrap_or(0);
-            if b.last_version == Some(version) {
+            if b.last_generation == Some(generation) && b.last_version == Some(version) {
                 continue;
             }
             let source = source.clone();
@@ -743,6 +749,7 @@ impl UiRuntime {
             if let Err(err) = result {
                 errors.push(format!("{path}: {err}"));
             } else {
+                self.bindings[index].last_generation = Some(generation);
                 self.bindings[index].last_version = Some(version);
             }
         }
@@ -769,6 +776,7 @@ impl UiRuntime {
     pub fn restore_binding_event(&mut self, path: &str) -> Vec<String> {
         for binding in &mut self.bindings {
             if binding.element == path && binding.spec.mode == crate::UiBindingMode::TwoWay {
+                binding.last_generation = None;
                 binding.last_version = None;
             }
         }

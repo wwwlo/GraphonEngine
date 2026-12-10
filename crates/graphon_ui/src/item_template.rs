@@ -3,7 +3,7 @@
 use crate::{collection_extent, visible_grid_indices, visible_items, UiVisibleRange};
 use crate::{
     CollectionView, GridView, ListView, UiCollectionChange, UiElement, UiItemId,
-    UiObservableCollection, UiRuntime, UiValue, UiVmValue,
+    UiObservableCollection, UiRuntime, UiVmValue,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -913,7 +913,9 @@ pub fn resolve_item_field<'a>(item: &'a UiVmValue, source: &str) -> Option<&'a U
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Component, CosmicFonts, UiCollectionCommand, UiCollectionItem, UiDocument};
+    use crate::{
+        Component, CosmicFonts, UiCollectionCommand, UiCollectionItem, UiDocument, UiValue,
+    };
     use std::collections::BTreeMap;
 
     fn library() -> Arc<UiItemTemplateLibrary> {
@@ -1474,6 +1476,46 @@ mod tests {
             })
             .unwrap();
         assert!(limit.0 <= limit.1 - 100.0 + 0.001);
+    }
+
+    #[test]
+    fn presenter_full_resyncs_after_collection_journal_eviction() {
+        let mut runtime = native_runtime(
+            "version: 1\nelements:\n  - name: inventory\n    transform: {offsets: [0, 0, 240, 100]}\n    components:\n      - list_view: {items_source: items, item_template: inventory_slot, row_height: 30, spacing: 2}\n",
+            3,
+        );
+
+        // UiObservableCollection retains 4096 deltas. Deliberately skip
+        // presenter synchronization long enough to evict its last revision.
+        for value in 1..=4_100 {
+            runtime
+                .view_models_mut()
+                .instance_mut(0)
+                .unwrap()
+                .mutate_collection(
+                    "items",
+                    UiCollectionCommand::UpdateField {
+                        id: UiItemId(1),
+                        field: "count".into(),
+                        value: UiVmValue::Int(value),
+                    },
+                )
+                .unwrap();
+        }
+
+        let (errors, _) = runtime.sync_item_templates();
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            runtime.get_property("inventory/@1/nested0/badge.text.value"),
+            Ok(UiValue::Str("4100".into()))
+        );
+        assert_eq!(
+            runtime
+                .virtualization_stats("inventory")
+                .unwrap()
+                .total_items,
+            3
+        );
     }
 
     #[test]

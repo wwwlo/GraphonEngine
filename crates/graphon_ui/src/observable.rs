@@ -422,6 +422,13 @@ impl UiCollectionQueue {
     pub fn len(&self) -> usize {
         self.pending.len()
     }
+
+    /// Drop deferred mutations owned by a canvas/ViewModel that is being
+    /// destroyed. Without this, an entity id reused before the next flush
+    /// could receive commands that belonged to the previous instance.
+    pub fn clear_owner(&mut self, owner: u64) {
+        self.pending.retain(|message| message.owner != owner);
+    }
 }
 
 #[cfg(test)]
@@ -550,5 +557,68 @@ mod tests {
         let messages: Vec<_> = q.drain().collect();
         assert_eq!(messages[0].owner, 42);
         assert_eq!(q.len(), 0);
+    }
+
+    #[test]
+    fn queue_can_purge_destroyed_owner_without_touching_other_batches() {
+        let mut q = UiCollectionQueue::default();
+        for owner in [7, 9, 7] {
+            q.push(UiCollectionMessage {
+                owner,
+                property: "items".into(),
+                commands: Vec::new(),
+            });
+        }
+        q.clear_owner(7);
+        let messages: Vec<_> = q.drain().collect();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].owner, 9);
+    }
+
+    #[test]
+    fn bounded_delta_journal_requires_resync_after_eviction() {
+        let mut c = UiObservableCollection::new(vec![item(1, 0)]).unwrap();
+        for count in 1..=MAX_DELTAS + 2 {
+            c.apply(UiCollectionCommand::UpdateField {
+                id: UiItemId(1),
+                field: "count".into(),
+                value: UiVmValue::Int(count as i64),
+            })
+            .unwrap();
+        }
+        assert!(c.changes_since(0).is_none(), "stale subscribers must reset");
+        assert!(c.changes_since(c.revision() + 1).is_none());
+        let recent = c.changes_since(c.revision() - 2).unwrap();
+        assert_eq!(recent.len(), 2);
+        assert!(recent.iter().all(|change| matches!(
+            &change.change,
+            UiCollectionChange::Update {
+                id: UiItemId(1),
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn invalid_collection_field_updates_leave_data_and_revision_untouched() {
+        let mut c = UiObservableCollection::new(vec![item(9, 2)]).unwrap();
+        let before = c.items().to_vec();
+        let revision = c.revision();
+        for (field, value) in [
+            ("count", UiVmValue::String("wrong type".into())),
+            ("missing", UiVmValue::Int(1)),
+            ("name.nested", UiVmValue::Int(1)),
+            ("", UiVmValue::Int(1)),
+        ] {
+            assert!(c
+                .apply(UiCollectionCommand::UpdateField {
+                    id: UiItemId(9),
+                    field: field.into(),
+                    value,
+                })
+                .is_err());
+            assert_eq!(c.revision(), revision);
+            assert_eq!(c.items(), before);
+        }
     }
 }

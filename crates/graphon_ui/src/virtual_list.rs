@@ -30,19 +30,37 @@ pub fn collection_extent(
     spacing: f32,
     padding: [f32; 4],
 ) -> [f32; 2] {
-    if count == 0 {
-        return [padding[0] + padding[2], padding[1] + padding[3]];
+    if !cell.iter().all(|value| value.is_finite())
+        || !padding.iter().all(|value| value.is_finite())
+        || !spacing.is_finite()
+    {
+        return [0.0; 2];
     }
-    let columns = columns.max(1);
-    let used_columns = count.min(columns);
-    let rows = count.div_ceil(columns);
-    [
-        padding[0]
-            + padding[2]
-            + used_columns as f32 * cell[0]
-            + used_columns.saturating_sub(1) as f32 * spacing,
-        padding[1] + padding[3] + rows as f32 * cell[1] + rows.saturating_sub(1) as f32 * spacing,
-    ]
+    let extent = if count == 0 {
+        [padding[0] + padding[2], padding[1] + padding[3]]
+    } else {
+        let columns = columns.max(1);
+        let used_columns = count.min(columns);
+        let rows = count.div_ceil(columns);
+        [
+            padding[0]
+                + padding[2]
+                + used_columns as f32 * cell[0]
+                + used_columns.saturating_sub(1) as f32 * spacing,
+            padding[1]
+                + padding[3]
+                + rows as f32 * cell[1]
+                + rows.saturating_sub(1) as f32 * spacing,
+        ]
+    };
+    if extent
+        .iter()
+        .all(|value| value.is_finite() && *value >= 0.0)
+    {
+        extent
+    } else {
+        [0.0; 2]
+    }
 }
 
 /// Visible rows with configurable overscan; both ends are clamped to count.
@@ -57,7 +75,15 @@ pub fn visible_items(
     viewport_height: f32,
     overscan_rows: usize,
 ) -> UiVisibleRange {
-    if count == 0 || !viewport_height.is_finite() || viewport_height <= 0.0 {
+    if count == 0
+        || !row_height.is_finite()
+        || row_height <= 0.0
+        || !spacing.is_finite()
+        || !top_padding.is_finite()
+        || !scroll_y.is_finite()
+        || !viewport_height.is_finite()
+        || viewport_height <= 0.0
+    {
         return UiVisibleRange::default();
     }
     let columns = columns.max(1);
@@ -99,7 +125,13 @@ pub fn visible_grid_indices(
         || viewport[0] <= 0.0
         || !viewport[1].is_finite()
         || viewport[1] <= 0.0
+        || !cell.iter().all(|v| v.is_finite())
+        || cell.iter().any(|v| *v <= 0.0)
+        || !padding.iter().all(|v| v.is_finite())
+        || !scroll.iter().all(|v| v.is_finite())
+        || !spacing.is_finite()
         || cell[0] + spacing <= 0.0
+        || cell[1] + spacing <= 0.0
     {
         return Vec::new();
     }
@@ -209,5 +241,80 @@ mod tests {
             collection_extent(7, 3, [40.0, 20.0], 4.0, [2.0; 4]),
             [132.0, 72.0]
         );
+    }
+    #[test]
+    fn rejects_non_finite_viewport_parameters_without_materializing_items() {
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                collection_extent(10_000, 100, [24.0, invalid], 0.0, [0.0; 4]),
+                [0.0; 2]
+            );
+            assert_eq!(
+                collection_extent(10_000, 100, [24.0; 2], invalid, [0.0; 4]),
+                [0.0; 2]
+            );
+            assert!(visible_items(10_000, 1, 24.0, 0.0, 0.0, invalid, 240.0, 2).is_empty());
+            assert!(visible_items(10_000, 1, 24.0, 0.0, invalid, 0.0, 240.0, 2).is_empty());
+            assert!(visible_items(10_000, 1, invalid, 0.0, 0.0, 0.0, 240.0, 2).is_empty());
+            assert!(visible_grid_indices(
+                10_000,
+                100,
+                [24.0, 24.0],
+                0.0,
+                [0.0; 4],
+                [invalid, 0.0],
+                [240.0, 240.0],
+                2,
+            )
+            .is_empty());
+            assert!(visible_grid_indices(
+                10_000,
+                100,
+                [24.0, 24.0],
+                invalid,
+                [0.0; 4],
+                [0.0; 2],
+                [240.0; 2],
+                2,
+            )
+            .is_empty());
+        }
+        assert!(visible_items(100, 1, 0.0, 10.0, 0.0, 0.0, 100.0, 1).is_empty());
+        assert!(visible_items(100, 1, -10.0, 20.0, 0.0, 0.0, 100.0, 1).is_empty());
+        assert!(
+            visible_grid_indices(100, 10, [0.0, 20.0], 4.0, [0.0; 4], [0.0; 2], [100.0; 2], 1,)
+                .is_empty()
+        );
+        assert_eq!(
+            collection_extent(usize::MAX, 1, [f32::MAX; 2], 0.0, [0.0; 4]),
+            [0.0; 2],
+            "overflowing extents must not poison ScrollView geometry"
+        );
+    }
+
+    #[test]
+    fn virtualized_windows_remain_bounded_at_collection_edges() {
+        let start = visible_items(100_000, 1, 20.0, 0.0, 0.0, 0.0, 100.0, 2);
+        assert_eq!(start, UiVisibleRange { start: 0, end: 7 });
+        let end = visible_items(100_000, 1, 20.0, 0.0, 0.0, 1_999_900.0, 100.0, 2);
+        assert_eq!(end.end, 100_000);
+        assert!(end.len() <= 9);
+        let grid = visible_grid_indices(
+            100_000,
+            1_000,
+            [20.0; 2],
+            0.0,
+            [0.0; 4],
+            [19_900.0, 1_900.0],
+            [80.0; 2],
+            1,
+        );
+        assert!(!grid.is_empty());
+        assert!(
+            grid.len() <= 42,
+            "2D virtualization exceeded budget: {}",
+            grid.len()
+        );
+        assert!(grid.iter().all(|&index| index < 100_000));
     }
 }
