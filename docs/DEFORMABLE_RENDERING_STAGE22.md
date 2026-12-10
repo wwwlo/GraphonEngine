@@ -172,6 +172,41 @@ programs retain their explicit final-local-space contract and are not
 automatically rewritten. GPU scene/BLAS performance and the resource-bound
 cases still need wider acceptance coverage.
 
+## Resource-bound post-solver WGSL (2026-12-10)
+
+Independent user `@group/@binding` declarations can now be supplied to
+the final-local-space GPU compute modifier. Naga validates the user module,
+namespaces its declarations, relocates independent bindings deterministically
+into compute group 1, emits canonical WGSL and validates the linked compute
+module. Host-owned resources remain at group 0.
+
+The owner registers each original binding on `Renderer` using
+`set_gpu_deformable_vertex_resources(mesh, Vec<PostModifierBinding>)`
+(or directly on `DeformableGpuBridge::set_vertex_resources`). Each entry supplies
+its original group/binding, `wgpu::BindingType`, and an owned GPU
+`Buffer`, `TextureView` or `Sampler`. Missing, duplicate, extra,
+or incompatible resource classes and layouts produce diagnostics BEFORE
+GPU vertex bake. Layout-specific compute pipelines are cached separately
+from resource objects. Texture reuploads can change the bind group without
+recompiling an unchanged shader variant.
+
+The GPU post-modifier still executes once on the final vertex buffer before
+raster, shadow, motion and RT access. A real-adapter regression test exercises
+a user WGSL modifier sampling a bound texture+sampler and uniform, with
+current/previous GPU vertex readback.
+
+**Important remaining constraints:** Shader Graph raster variant generation
+and arbitrary authored SG16 shaders do not yet bind independent resources
+automatically. Modules requiring independent resources must be provided on
+a compatible final-local deformable path with explicit GPU registrations;
+other raster/RT shader hosts still enforce their own layout restrictions.
+Storage texture/texture array support is limited by the declared wgpu
+layout and device features; implicit derivative operations are invalid in
+compute. Composition remains an IR-based symbol/binding transform followed
+by Naga WGSL emission, host insertion and revalidation, **not** a complete
+handle-to-handle Naga IR linker. Full Shader Graph/RT end-to-end acceptance
+is still required before claiming unrestricted WGSL.
+
 ## Remaining validation / limitations
 
 - Dynamic Vertex Split supports high-resolution Simulation Cage meshes by

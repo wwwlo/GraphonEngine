@@ -371,6 +371,20 @@ impl Renderer {
         self.resources.deformable_gpu.publish(stream)
     }
 
+    /// Bind textures, samplers and buffers used by a raw WGSL vertex module
+    /// on the deformable's final GPU stream. Original user group/binding
+    /// numbers are automatically mapped to the post-solver compute layout.
+    pub fn set_gpu_deformable_vertex_resources(
+        &mut self, mesh: crate::mesh::MeshId,
+        bindings: Vec<crate::PostModifierBinding>,
+    ) {
+        self.resources.deformable_gpu.set_vertex_resources(mesh, bindings);
+    }
+
+    pub fn clear_gpu_deformable_vertex_resources(&mut self, mesh: crate::mesh::MeshId) {
+        self.resources.deformable_gpu.clear_vertex_resources(mesh);
+    }
+
     pub fn remove_gpu_deformable(&mut self, object_id: u64) {
         self.resources.deformable_gpu.remove(object_id);
     }

@@ -166,8 +166,18 @@ impl VertexSourceMap {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VertexAdditionalResource {
+    /// Original user declaration before binding relocation.
+    pub original_group: u32,
+    pub original_binding: u32,
+    /// Binding in the dedicated post-solver compute resource group (group 1).
+    pub compute_binding: u32,
+}
+
 #[derive(Clone, Debug)]
 pub struct VertexComposition {
+    pub extra_resources: Vec<VertexAdditionalResource>,
     pub source: String,
     pub declarations: String,
     pub evaluation: String,
@@ -741,6 +751,11 @@ fn compose_uncached(
         }
     }
 
+    // Independent resources are legal in the post-solver compute host: its
+    // output is baked once and consumed by every raster/shadow/RT pass.
+    // Other hosts cannot provide these resources and continue to reject them.
+    let independent_compute = host.contains("//%GRAPHON_MODIFIER_COMPUTE_V1");
+    let mut extra_slots = BTreeMap::<(u32, u32), u32>::new();
     let mut aliases = BTreeMap::new();
     for (_, global) in user_module.global_variables.iter() {
         let Some(binding) = &global.binding else {
@@ -765,10 +780,16 @@ fn compose_uncached(
             .find(|(host_name, signature)| {
                 host_name == original_name && signature == &user_signature
             });
-        let compatible_at_slot = host_bindings
+        let compatible_at_slot = (!independent_compute).then(|| host_bindings
             .get(&(binding.group, binding.binding))
-            .filter(|(_, signature)| signature == &user_signature);
+            .filter(|(_, signature)| signature == &user_signature)).flatten();
         let Some((host_name, _)) = compatible_by_name.or(compatible_at_slot) else {
+            if independent_compute {
+                let slot = (binding.group, binding.binding);
+                // BTreeMap preserves deterministic relocation across reloads.
+                extra_slots.entry(slot).or_insert(0);
+                continue;
+            }
             if let Some((host_name, host_signature)) =
                 host_bindings.get(&(binding.group, binding.binding))
             {
@@ -784,12 +805,28 @@ fn compose_uncached(
         };
         aliases.insert(name.clone(), host_name.clone());
     }
+    let extra_resources: Vec<_> = extra_slots.keys().enumerate().map(|(index, &(group, binding))| {
+        VertexAdditionalResource {
+            original_group: group,
+            original_binding: binding,
+            compute_binding: index as u32,
+        }
+    }).collect();
+    for extra in &extra_resources {
+        extra_slots.insert((extra.original_group, extra.original_binding), extra.compute_binding);
+    }
     source_map.resource_aliases = aliases.clone();
     // Rebind references in Naga IR, not in emitted WGSL text. Textual token
     // replacement also renames unrelated structure members, local variables
     // and comments which happen to spell the same as a resource.
     let mut rebound_resources = BTreeSet::new();
     for (_, global) in user_module.global_variables.iter_mut() {
+        if let Some(binding) = global.binding.as_mut() {
+            if let Some(&slot) = extra_slots.get(&(binding.group, binding.binding)) {
+                binding.group = 1;
+                binding.binding = slot;
+            }
+        }
         if let Some(host_name) = global.name.as_ref().and_then(|name| aliases.get(name)).cloned() {
             if !rebound_resources.insert(host_name.clone()) {
                 return Err(CompositionError(format!(
@@ -993,6 +1030,7 @@ fn compose_uncached(
         layout_signature
     );
     Ok(VertexComposition {
+        extra_resources,
         source,
         declarations,
         evaluation: eval,
