@@ -124,6 +124,7 @@ pub struct ClothPlayFrame {
     pub component: ClothComponent,
     pub simulation_cage: SimulationCageComponent,
     pub tearing: Option<TearingComponent>,
+    pub painted_pins: Vec<u32>,
     /// World transform at the latest main-thread simulation point. The GPU
     /// cloth itself runs in world space; this transform is used for rebuilds
     /// and local WindVolume directions.
@@ -167,6 +168,7 @@ fn collect_cloth_frames_with_colliders(
             component,
             simulation_cage: active.components.simulation_cage,
             tearing: active.components.tearing,
+            painted_pins: active.components.pin_vertices.clone(),
             model: object.instance.transform,
             wind,
             animation: state.animation_frames.get(&object_id).cloned(),
@@ -346,6 +348,20 @@ fn packed_play_colliders(snapshots: &[ColliderSnapshot], owner: u64) -> Result<P
     CollisionScene::from_snapshots(snapshots, filter, ContactMaterial::default())?.pack()
 }
 
+/// Jolt Previous/Current poses are taken from the last authoritative fixed
+/// step, not extrapolated from velocities. The returned scene is uploaded
+/// immediately before its matching GPU substep and submitted separately.
+fn packed_play_colliders_at_alpha(
+    snapshots:&[ColliderSnapshot],owner:u64,alpha:f32,
+) -> Result<PackedCollisionScene,String> {
+    let filter=CollisionFilter {
+        owner_entity:Some(owner),..CollisionFilter::default()
+    };
+    CollisionScene::from_snapshots_at_alpha(
+        snapshots,filter,ContactMaterial::default(),alpha,
+    )?.pack()
+}
+
 /// Reserve enough collision storage for the actual Play scene at construction,
 /// rather than silently truncating a changing collider stream.
 fn play_buffer_config(
@@ -406,6 +422,7 @@ struct ClothGpuInstance {
     component: ClothComponent,
     simulation_cage: SimulationCageComponent,
     tearing: Option<TearingComponent>,
+    painted_pins: Vec<u32>,
     reset_epoch: u64,
     prepared: PreparedMesh,
     topology: Option<DynamicClothTopology>,
@@ -550,6 +567,7 @@ impl ClothGpuRuntime {
                     || instance.component != frame.component
                     || instance.simulation_cage != frame.simulation_cage
                     || instance.tearing != frame.tearing
+                    || instance.painted_pins != frame.painted_pins
                     || instance.reset_epoch != frame.reset_epoch
             });
 
@@ -583,13 +601,18 @@ impl ClothGpuRuntime {
                     &instance.buffers,
                     Arc::clone(&context.weights),
                 ))?;
-                scheduler.update_collision_scene(&collider_scene)?;
                 let mut options = StepOptions::default();
                 instance.component.configure_step(&mut options, frame.wind);
                 options.rest_excl_r2 = instance.prepared.rest_excl_r2;
                 let mut peer_hooks = make_peer_hooks(
                     peers, device, queue, frame.object_id, &instance.buffers, options
                 )?;
+                let substep_count=instance.config.substeps;
+                let sync=|_tick:graphon_deform::solver::schedule::FixedTick,substep:u32,_time:f64| {
+                    packed_play_colliders_at_alpha(
+                        &frame.rigid_colliders,frame.object_id,
+                        (substep+1) as f32/substep_count as f32)
+                };
 
                 let report = if let Some(animation) = animation {
                     if animation.current.targets.len() != instance.prepared.positions.len() {
@@ -598,7 +621,7 @@ impl ClothGpuRuntime {
                             frame.object_id
                         ));
                     }
-                    scheduler.advance_animated_frame(
+                    scheduler.advance_animated_frame_with_rigid(
                         &mut instance.clock,
                         &instance.config,
                         elapsed,
@@ -609,15 +632,17 @@ impl ClothGpuRuntime {
                         &[],
                         |_| options,
                         &mut peer_hooks,
+                        sync,
                     )?
                 } else {
-                    scheduler.advance_frame(
+                    scheduler.advance_frame_with_rigid(
                         &mut instance.clock,
                         &instance.config,
                         elapsed,
                         4,
-                        |_| (options, CapsuleSet::default()),
+                        |_| Ok((options, CapsuleSet::default())),
                         &mut peer_hooks,
+                        sync,
                     )?
                 };
                 let contact_overflow = pending_contact_growth(&scheduler, report)?;
@@ -634,12 +659,12 @@ impl ClothGpuRuntime {
                 let topology = instance.topology.as_mut()
                     .expect("damage readback requires topology");
                 let update = topology.apply_readback(&readback)?;
-                let lineage_changed = instance.render_topology.as_ref().is_none_or(|render| {
-                    render.vertex_lineage.as_ref() != update.vertex_lineage.as_slice()
-                });
+                // GPU visual lineage indexes the original high-resolution
+                // render mesh, not the low-poly solver lineage; comparing them
+                // forces an expensive topology rebuild on every fixed tick.
                 let render_changed = update.changed
                     || instance.damage_render_indices != update.render_indices
-                    || lineage_changed;
+                    || update.new_vertices > 0;
                 instance.prepared = topology.mesh().clone();
 
                 if render_changed {
@@ -742,9 +767,20 @@ fn build_instance(
     let visual = world_render_mesh(source, frame.model)?;
     let simulation_uvs = (visual.positions.len() == simulation.rest_positions.len())
         .then_some(visual.uvs.as_slice());
-    let pins = frame.animation.as_ref().map_or_else(Vec::new, |animation| {
-        animation.current.targets.iter().map(|target| target[3] == 1.0).collect()
-    });
+    let mut pins=vec![false;simulation.rest_positions.len()];
+    for &vertex in &frame.painted_pins {
+        let pin=pins.get_mut(vertex as usize)
+            .ok_or("painted pin vertex exceeds cloth simulation mesh")?;
+        *pin=true;
+    }
+    if let Some(animation)=frame.animation.as_ref() {
+        if animation.current.targets.len()!=pins.len() {
+            return Err("animated pin count differs from cloth simulation mesh".into());
+        }
+        for (pin,target) in pins.iter_mut().zip(&animation.current.targets) {
+            *pin|=target[3]==1.0;
+        }
+    }
     if !pins.is_empty() && pins.len() != simulation.rest_positions.len() {
         return Err("cloth hard-pin mapping differs from simulation vertex count".into());
     }
@@ -816,6 +852,7 @@ fn build_instance(
         component: frame.component,
         simulation_cage: frame.simulation_cage,
         tearing: frame.tearing,
+        painted_pins: frame.painted_pins.clone(),
         reset_epoch: frame.reset_epoch,
         prepared,
         topology,
@@ -986,12 +1023,17 @@ impl SoftBodyGpuRuntime {
                 Arc::clone(&context.weights),
             ))?;
 
-            scheduler.update_collision_scene(&collider_scene)?;
             let mut options = StepOptions::default();
             options.rest_excl_r2 = instance.prepared.rest_excl_r2;
             let mut peer_hooks = make_peer_hooks(
                 peers, device, queue, frame.object_id, &instance.buffers, options
             )?;
+            let substep_count=instance.config.substeps;
+            let sync=|_tick:graphon_deform::solver::schedule::FixedTick,substep:u32,_time:f64| {
+                packed_play_colliders_at_alpha(
+                    &frame.rigid_colliders,frame.object_id,
+                    (substep+1) as f32/substep_count as f32)
+            };
 
             let report = if let Some(animation) = frame.animation.as_ref() {
                 if animation.current.targets.len() != instance.prepared.positions.len() {
@@ -1000,7 +1042,7 @@ impl SoftBodyGpuRuntime {
                         frame.object_id
                     ));
                 }
-                scheduler.advance_animated_frame(
+                scheduler.advance_animated_frame_with_rigid(
                     &mut instance.clock,
                     &instance.config,
                     elapsed,
@@ -1011,15 +1053,17 @@ impl SoftBodyGpuRuntime {
                     &[],
                     |_| options,
                     &mut peer_hooks,
+                    sync,
                 )?
             } else {
-                scheduler.advance_frame(
+                scheduler.advance_frame_with_rigid(
                     &mut instance.clock,
                     &instance.config,
                     elapsed,
                     4,
-                    |_| (options, CapsuleSet::default()),
+                    |_| Ok((options, CapsuleSet::default())),
                     &mut peer_hooks,
+                    sync,
                 )?
             };
             let contact_overflow = pending_contact_growth(&scheduler, report)?;
@@ -1391,27 +1435,34 @@ impl RodGpuRuntime {
             let scheduler = pollster::block_on(GpuSolverScheduler::new(
                 device, queue, &context.pipelines, &instance.buffers, Arc::clone(&context.weights)
             ))?;
-            scheduler.update_collision_scene(&collider_scene)?;
             let mut options = StepOptions::default();
             instance.component.configure_step(&mut options, frame.wind);
             options.rest_excl_r2 = instance.prepared.mesh.rest_excl_r2;
             let mut peer_hooks = make_peer_hooks(
                 peers, device, queue, frame.object_id, &instance.buffers, options
             )?;
+            let substep_count=instance.config.substeps;
+            let sync=|_tick:graphon_deform::solver::schedule::FixedTick,substep:u32,_time:f64| {
+                packed_play_colliders_at_alpha(
+                    &frame.rigid_colliders,frame.object_id,
+                    (substep+1) as f32/substep_count as f32)
+            };
 
             let report = if let Some(animation) = frame.animation.as_ref() {
                 let animation = instance.component.prepare_animation(
                     animation, &instance.source_to_prepared, &instance.source_segment_to_prepared
                 )?;
-                scheduler.advance_animated_frame(
+                scheduler.advance_animated_frame_with_rigid(
                     &mut instance.clock, &instance.config, elapsed, 4, &animation,
                     &mut instance.animation_cursor, Some(&instance.prepared.mesh),
                     &instance.prepared.mesh.rod_rest_director, |_| options, &mut peer_hooks,
+                    sync,
                 )?
             } else {
-                scheduler.advance_frame(
+                scheduler.advance_frame_with_rigid(
                     &mut instance.clock, &instance.config, elapsed, 4,
-                    |_| (options, CapsuleSet::default()), &mut peer_hooks,
+                    |_| Ok((options, CapsuleSet::default())), &mut peer_hooks,
+                    sync,
                 )?
             };
             let contact_overflow = pending_contact_growth(&scheduler, report)?;

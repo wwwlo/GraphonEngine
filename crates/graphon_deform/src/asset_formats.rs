@@ -114,6 +114,8 @@ impl BakedSdfFile {
         // little-endian binary: GSDF, version, N, signed_u32, min/max, RGBA16F.
         let mut file = if bytes.starts_with(b"{") {
             serde_json::from_slice::<Self>(&bytes).map_err(|e| e.to_string())?
+        } else if bytes.starts_with(b"GSDB") {
+            crate::gsdf_sparse::decode(&bytes)?
         } else {
             if bytes.len() < 40 || &bytes[..4] != b"GSDF" {
                 return Err("invalid GSDF file header".into());
@@ -142,6 +144,18 @@ impl BakedSdfFile {
         file.version = ASSET_VERSION;
         Ok(file)
     }
+    /// Save a narrow-band sparse-brick GSDB payload inside a .gsdf asset.
+    /// Existing dense consumers transparently expand it on load.
+    /// Surface-band texels stay exact; distances beyond the band are clipped.
+    pub fn save_sparse(&self,path:&Path,band:f32)->Result<(),String> {
+        check_ext(path,"gsdf")?;
+        let payload=crate::gsdf_sparse::encode(self,band)?;
+        if let Some(parent)=path.parent() {
+            fs::create_dir_all(parent).map_err(|e|e.to_string())?;
+        }
+        fs::write(path,payload).map_err(|e|e.to_string())
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), String> {
         check_ext(path, "gsdf")?;
         self.validate()?;

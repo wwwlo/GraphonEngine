@@ -104,6 +104,36 @@ fn voxel_sdf_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
     atomicAddF32_v(base + 2u, g.z);
 }
 
+// Conservative advancement on the actual world-space segment from previous
+// position to the candidate. Rigid-body linear/angular surface motion is
+// included in the relative sweep. The distance outside the texture AABB is
+// a conservative lower bound (the collision mesh lies inside those bounds).
+fn sweep_distance(p: vec3<f32>) -> f32 {
+    let local = local_position(p);
+    let uvw = (local - vsdf.bmin.xyz) * vsdf.inv_size.xyz;
+    let exterior = max(max(-uvw, uvw-vec3<f32>(1.0)), vec3<f32>(0.0));
+    if any(exterior > vec3<f32>(0.0)) {
+        let size = vec3<f32>(1.0)/vsdf.inv_size.xyz;
+        return length(exterior*size)*vsdf.contact.w;
+    }
+    return textureSampleLevel(sdf_tex,sdf_samp,uvw,0.0).w*vsdf.contact.w;
+}
+
+fn sweep_normal(p:vec3<f32>) -> vec3<f32> {
+    let uvw=clamp((local_position(p)-vsdf.bmin.xyz)*vsdf.inv_size.xyz,
+        vec3<f32>(0.001),vec3<f32>(0.999));
+    let n=textureSampleLevel(sdf_tex,sdf_samp,uvw,0.0).xyz;
+    if dot(n,n)>1e-10 {return normalize(rotate(vsdf.rotation,n));}
+    let h=0.25*vsdf.contact.w*min(
+        1.0/vsdf.inv_size.x,min(1.0/vsdf.inv_size.y,1.0/vsdf.inv_size.z));
+    let e=max(h,1e-4);
+    let g=vec3<f32>(
+        sweep_distance(p+vec3<f32>(e,0.0,0.0))-sweep_distance(p-vec3<f32>(e,0.0,0.0)),
+        sweep_distance(p+vec3<f32>(0.0,e,0.0))-sweep_distance(p-vec3<f32>(0.0,e,0.0)),
+        sweep_distance(p+vec3<f32>(0.0,0.0,e))-sweep_distance(p-vec3<f32>(0.0,0.0,e)));
+    return normalize(select(vec3<f32>(0.0,1.0,0.0),g,dot(g,g)>1e-16));
+}
+
 @compute @workgroup_size(64)
 fn voxel_sdf_project(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;

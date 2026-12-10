@@ -1,7 +1,7 @@
 //! Animation-to-deformable contract. All target positions are in simulation
 //! space (world space for the scene runtime). No solver readback is needed.
 use std::collections::{BTreeMap, BTreeSet};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use crate::{preprocess::PreparedMesh, solver::{uniforms::{Capsule, CapsuleSet, LEGACY_CAPSULE_SET_CAPACITY}, step_params::StepOptions}};
 
@@ -53,6 +53,53 @@ pub struct AnimationBinding {
 fn finite(v: [f32; 3]) -> bool { v.iter().all(|v| v.is_finite()) }
 
 impl AnimationBinding {
+    /// Automatically bind each unassigned rod-chain root to the nearest
+    /// skeleton bone in bind pose. Root offsets and directors are transformed
+    /// to the bone's local space rather than hardcoded to zero / unit X.
+    /// Existing authored pins and roots remain authoritative.
+    pub fn auto_map_hair_roots(
+        &mut self,
+        segments: &[[u32;2]],
+        rest_positions: &[[f32;3]],
+        bind_bones: &BTreeMap<String,Mat4>,
+    ) -> Result<usize,String> {
+        if bind_bones.is_empty() || segments.is_empty() {return Err("hair auto map requires rods and bind bones".into());}
+        if rest_positions.iter().any(|&p|!finite(p))
+            || bind_bones.iter().any(|(name,m)|name.trim().is_empty() || !m.is_finite()
+                || m.determinant().abs()<1e-10)
+            || segments.iter().flatten().any(|&v|v as usize>=rest_positions.len())
+        {return Err("invalid hair mesh or bind pose".into());}
+        let ends: BTreeSet<u32>=segments.iter().map(|edge|edge[1]).collect();
+        let mut occupied:BTreeSet<u32>=self.pins.iter().map(|p|p.vertex)
+            .chain(self.hair_roots.iter().map(|r|r.vertex)).collect();
+        let mut mapped=0usize;
+        for (segment,&[root,next]) in segments.iter().enumerate() {
+            if ends.contains(&root) || !occupied.insert(root) {continue;}
+            let origin=Vec3::from_array(rest_positions[root as usize]);
+            let axis=(Vec3::from_array(rest_positions[next as usize])-origin).normalize_or_zero();
+            if axis==Vec3::ZERO {return Err("degenerate hair root segment".into());}
+            let (bone,matrix)=bind_bones.iter()
+                .min_by(|a,b| {
+                    let da=(a.1.w_axis.truncate()-origin).length_squared();
+                    let db=(b.1.w_axis.truncate()-origin).length_squared();
+                    da.total_cmp(&db).then(a.0.cmp(b.0))
+                }).ok_or("missing bind bones")?;
+            let inverse=matrix.inverse();
+            let offset=inverse.transform_point3(origin);
+            let director=inverse.transform_vector3(axis).normalize_or_zero();
+            if !offset.is_finite() || director==Vec3::ZERO || !director.is_finite() {
+                return Err("invalid hair root inverse bind transform".into());
+            }
+            self.hair_roots.push(HairRoot {
+                vertex:root,segment:segment as u32,bone:bone.clone(),
+                offset:offset.to_array(),director:director.to_array(),
+            });
+            mapped+=1;
+        }
+        self.validate()?;
+        Ok(mapped)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.target_entity == 0 { return Err("animation binding requires a target entity".into()); }
         let mut vertices = BTreeSet::new();
@@ -334,6 +381,24 @@ pub struct AnimationFrame {
     pub seconds: f32,
     pub reset_epoch: u64,
 }
+/// Pack an angular velocity into spare Capsule ABI fields without changing
+/// the 48-byte Tiny-NeDO legacy uniform layout. p1_pad.w stores speed and
+/// vel.w holds two f16 octahedral axis coordinates as raw f32 bits.
+fn encode_capsule_angular(omega:Vec3)->(f32,f32) {
+    let speed=omega.length();
+    if !speed.is_finite() || speed<=1e-8 {return (0.,0.);}
+    let mut axis=omega/speed;
+    axis/=axis.abs().x+axis.abs().y+axis.abs().z;
+    if axis.z<0. {
+        let x=(1.-axis.y.abs())*axis.x.signum();
+        let y=(1.-axis.x.abs())*axis.y.signum();
+        axis.x=x;axis.y=y;
+    }
+    let packed=u32::from(half::f16::from_f32(axis.x).to_bits())
+        | (u32::from(half::f16::from_f32(axis.y).to_bits())<<16);
+    (speed,f32::from_bits(packed))
+}
+
 impl AnimationFrame {
     pub fn next(previous: Option<&Self>, mut current: AnimationSample, seconds: f32, reset_epoch: u64) -> Self {
         let compatible = previous.filter(|p| p.reset_epoch == reset_epoch

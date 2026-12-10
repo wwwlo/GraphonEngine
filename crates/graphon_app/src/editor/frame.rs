@@ -603,6 +603,8 @@ impl EditorUi {
             colliders_overlay_ui(ctx, world, session);
             deformable_overlay_ui(ctx, world, session);
             deformable_authoring_overlay_ui(ctx, world, session);
+            crate::editor::deformable_pin_paint::viewport_ui(ctx, world, session);
+            crate::editor::deformable_size_gizmo::overlay(ctx, world, session);
             // Навмеш — в Edit; живые пути/цели/диагностика ИИ — также в Play.
             crate::editor::navmesh_overlay::navmesh_overlay_ui(ctx, world, session);
             crate::editor::spline_overlay::spline_overlay_ui(ctx, world, session);
@@ -623,7 +625,8 @@ impl EditorUi {
                 crate::profiler_panel::overlay_ui(ctx, session);
             }
             // Кольца гизмо переноса (40) — тот же слой, до панелей.
-            if let Some(node) = gizmo_node.filter(|_| !camera_grabbed) {
+            if let Some(node) = gizmo_node.filter(|_| !camera_grabbed
+                && !crate::editor::deformable_pin_paint::active(ctx,world,session)) {
                 gizmo_overlay_ui(ctx, world, node, session);
             }
             // Проволочный коллайдер + ручки размера (визуальное
@@ -889,7 +892,8 @@ impl EditorUi {
             // вызов строго ПОСЛЕ док-блока — Area до панелей молча ломает
             // следующую панель (egui 0.36). Кольца рисуются до ленты —
             // см. начало run_ui (gizmo_overlay_ui).
-            if let Some(node) = gizmo_node.filter(|_| !camera_grabbed) {
+            if let Some(node) = gizmo_node.filter(|_| !camera_grabbed
+                && !crate::editor::deformable_pin_paint::active(ctx,world,session)) {
                 gizmo_interact_ui(ctx, world, node, session);
             }
             // Интерактив ручек коллайдера — той же ловушкой, после гизмо
@@ -900,6 +904,7 @@ impl EditorUi {
             }
             if !camera_grabbed {
                 deformable_authoring_interact_ui(ctx, world, session);
+                crate::editor::deformable_size_gizmo::interact(ctx, world, session);
             }
             if !camera_grabbed {
                 crate::editor::spline_overlay::spline_interact_ui(ctx, world, session);

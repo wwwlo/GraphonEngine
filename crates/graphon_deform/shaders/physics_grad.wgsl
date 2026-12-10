@@ -537,6 +537,19 @@ fn prepare_step(@builtin(global_invocation_id) gid: vec3<u32>) {
     pred_disp[i] = vec4<f32>(pred - p.xyz, 0.0);
 }
 
+// Decode the angular axis stored in the spare two-half-float capsule ABI slot.
+// p1_pad.w stores omega magnitude. Legacy capsules have both slots zero.
+fn capsule_angular_velocity(cap:Capsule)->vec3<f32> {
+    if cap.p1_pad.w<=0.0 {return vec3<f32>(0.0);}
+    let uv=unpack2x16float(bitcast<u32>(cap.vel.w));
+    let z=1.0-abs(uv.x)-abs(uv.y);
+    let folded=(vec2<f32>(1.0)-abs(uv.yx))*sign(uv);
+    let xy=select(uv,folded,z<0.0);
+    let direction=vec3<f32>(xy,z);
+    if dot(direction,direction)<1e-10 {return vec3<f32>(0.0);}
+    return normalize(direction)*cap.p1_pad.w;
+}
+
 // ============================================================================
 // 2. vertex_grad_sdf — Inertia + gravity + Floor/Sphere/Box/Capsules + Pinch
 // ============================================================================

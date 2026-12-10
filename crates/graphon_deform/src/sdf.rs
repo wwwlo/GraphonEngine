@@ -14,6 +14,7 @@ mod bvh;
 mod sparse;
 
 pub const MESH_TO_SDF: &str = include_str!("../shaders/mesh_to_sdf.wgsl");
+pub const MESH_TO_SDF_BVH: &str = include_str!("../shaders/mesh_to_sdf_bvh.wgsl");
 pub const VOXEL_SDF: &str = include_str!("../shaders/voxel_sdf.wgsl");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

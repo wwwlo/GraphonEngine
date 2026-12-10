@@ -113,6 +113,7 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, sessio
                         .prefix("Subdivision smooth cosine "),
                 ).changed();
                 ui.small("Subdivision smooth cosine используется инструментом subdivide_once; Play binding использует imported visual mesh.");
+                crate::editor::deformable_pin_paint::controls(ui,entity);
             });
         }
         if value.cloth.is_some() {

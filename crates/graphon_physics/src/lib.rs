@@ -118,6 +118,9 @@ pub struct ColliderSnapshot {
     pub entity_id: u64,
     pub position: Vec3,
     pub rotation: Quat,
+    /// Authoritative pose at the beginning of the latest Jolt fixed step.
+    pub previous_position: Vec3,
+    pub previous_rotation: Quat,
     pub linear_velocity: Vec3,
     pub angular_velocity: Vec3,
     pub friction: f32,

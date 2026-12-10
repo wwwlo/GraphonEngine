@@ -40,6 +40,8 @@ pub mod behavior_debug_overlay;
 mod brush;
 mod collider_gizmo;
 mod deformable_gizmo;
+mod deformable_pin_paint;
+mod deformable_size_gizmo;
 mod dithering_window;
 pub(crate) mod fonts;
 mod frame;

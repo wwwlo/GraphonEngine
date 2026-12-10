@@ -10,6 +10,7 @@ pub mod coupling;
 pub mod debug;
 pub mod damage;
 pub mod gpu;
+pub mod gsdf_sparse;
 pub mod material;
 pub mod mesh;
 pub mod preprocess;

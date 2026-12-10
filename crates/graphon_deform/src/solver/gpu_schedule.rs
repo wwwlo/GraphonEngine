@@ -523,6 +523,41 @@ impl<'a> GpuSolverScheduler<'a> {
         Ok(report)
     }
 
+    /// Animated fixed-step deformables with exact per-substep rigid collision
+    /// poses. Retains the standard animation reset/retargeting semantics while
+    /// delegating collision uploads to the explicitly synchronized scheduler.
+    pub fn advance_animated_frame_with_rigid<H:SolverHooks>(
+        &self,clock:&mut FrameClock,config:&DeformableSolverConfig,elapsed:f64,
+        broadphase_every:u32,animation:&crate::animation::AnimationFrame,
+        cursor:&mut crate::animation::AnimationCursor,
+        reset_pose:Option<&crate::preprocess::PreparedMesh>,
+        rest_directors:&[[f32;4]],mut options:impl FnMut(FixedTick)->StepOptions,
+        hooks:&mut H,
+        sync:impl FnMut(FixedTick,u32,f64)->Result<PackedCollisionScene,String>,
+    )->Result<FrameReport,String>{
+        if !elapsed.is_finite()||elapsed<0. {
+            return Err("invalid animation frame elapsed time".into());
+        }
+        if cursor.epoch.is_some_and(|epoch|epoch!=animation.reset_epoch) {
+            let pose=reset_pose.ok_or("animation epoch changed: reset pose required")?;
+            self.reset_animation_pose(pose)?;
+        } else if cursor.epoch.is_none() {
+            if let Some(pose)=reset_pose {self.reset_animation_pose(pose)?;}
+        }
+        self.buffers.upload_animation_sample(self.queue,&animation.current,rest_directors)?;
+        cursor.epoch=Some(animation.reset_epoch);
+        let end=clock.elapsed_time()+elapsed;
+        let report=self.advance_frame_with_rigid(
+            clock,config,elapsed,broadphase_every,
+            |tick|{
+                let alpha=animation.alpha_at(tick.start_time()+tick.dt,end);
+                self.animation_tick(animation,alpha,options(tick),rest_directors)
+            },hooks,sync,
+        )?;
+        self.buffers.upload_animation_sample(self.queue,&animation.current,rest_directors)?;
+        Ok(report)
+    }
+
     /// Prepare a fixed-tick pose (interpolation alpha supplied by the owning clock).
     /// Use the returned inputs for the corresponding advance_frame tick.
     pub fn animation_tick(&self, frame:&crate::animation::AnimationFrame, alpha:f32,
@@ -726,7 +761,7 @@ impl<'a> GpuSolverScheduler<'a> {
         config: &DeformableSolverConfig,
         elapsed: f64,
         broadphase_every: u32,
-        mut inputs: impl FnMut(FixedTick) -> (StepOptions, CapsuleSet),
+        mut inputs: impl FnMut(FixedTick) -> Result<(StepOptions, CapsuleSet), String>,
         hooks: &mut impl SolverHooks,
         mut sync: impl FnMut(FixedTick, u32, f64) -> Result<PackedCollisionScene, String>,
     ) -> Result<FrameReport, String> {
@@ -742,7 +777,7 @@ impl<'a> GpuSolverScheduler<'a> {
         let mut snapshot = true;
         let mut damage_events_cleared = false;
         let report = clock.advance(config, elapsed, |tick| {
-            let (mut options, capsules) = inputs(tick);
+            let (mut options, capsules) = inputs(tick)?;
             if capsules.count > LEGACY_CAPSULE_SET_CAPACITY as u32 {
                 return Err("legacy CapsuleSet exceeds its 32-entry compatibility ABI".into());
             }
