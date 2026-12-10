@@ -536,6 +536,19 @@ fn prepare_step(@builtin(global_invocation_id) gid: vec3<u32>) {
     pred_disp[i] = vec4<f32>(pred - p.xyz, 0.0);
 }
 
+// Decode the angular axis stored in the spare two-half-float capsule ABI slot.
+// p1_pad.w stores omega magnitude. Legacy capsules have both slots zero.
+fn capsule_angular_velocity(cap:Capsule)->vec3<f32> {
+    if cap.p1_pad.w<=0.0 {return vec3<f32>(0.0);}
+    let uv=unpack2x16float(bitcast<u32>(cap.vel.w));
+    let z=1.0-abs(uv.x)-abs(uv.y);
+    let folded=(vec2<f32>(1.0)-abs(uv.yx))*sign(uv);
+    let xy=select(uv,folded,z<0.0);
+    let direction=vec3<f32>(xy,z);
+    if dot(direction,direction)<1e-10 {return vec3<f32>(0.0);}
+    return normalize(direction)*cap.p1_pad.w;
+}
+
 // ============================================================================
 // 2. vertex_grad_sdf — Inertia + gravity + Floor/Sphere/Box/Capsules + Pinch
 // ============================================================================
@@ -553,6 +566,19 @@ fn vertex_grad_sdf(@builtin(global_invocation_id) gid: vec3<u32>) {
     let inv_dt2 = 1.0 / (sim.dt * sim.dt);
     var g = (mass * inv_dt2) * (x - y);
     g.y += sim.gravity * mass;
+
+    // Stage 23: compliant attachment springs to animation/behavior targets.
+    // w in (0,1) is stiffness normalized against the inertial Hessian;
+    // hard pins (w==1) are handled by prepare_step, never as springs.
+    if sim.ee_params.w != 0u && pinned_f < 0.5 {
+        let attachment = pin_targets[i];
+        if attachment.w > 0.0 && attachment.w < 1.0 {
+            let strength = max(0.0, attachment.w)
+                / max(1.0 - attachment.w, 1.0e-3);
+            let stiffness = min(mass * inv_dt2 * strength, 1.0e8);
+            g += stiffness * (x - attachment.xyz);
+        }
+    }
 
     let eps = max(sim.friction_eps * sim.dt, 1.0e-6);
 
@@ -597,7 +623,10 @@ fn vertex_grad_sdf(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (cap.p0_r.w > 0.0) {
             let cs = eval_capsule_sdf(x, cap.p0_r.xyz, cap.p1_pad.xyz, cap.p0_r.w);
             if (cs.w < sim.contact_r) {
-                let rel_u = (x - x_prev) - sim.dt * cap.vel.xyz;
+                let midpoint=0.5*(cap.p0_r.xyz+cap.p1_pad.xyz);
+                let surface_velocity=cap.vel.xyz
+                    + cross(capsule_angular_velocity(cap),x-midpoint);
+                let rel_u = (x - x_prev) - sim.dt * surface_velocity;
                 g += eval_contact_and_friction(
                     cs.w, cs.xyz, rel_u,
                     sim.contact_r, sim.sphere_vel.w, sim.friction, eps

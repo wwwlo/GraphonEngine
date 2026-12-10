@@ -123,6 +123,7 @@ pub struct DeformableGpuBridge {
     layout: BindGroupLayout,
     pipeline: ComputePipeline,
     motion_pipeline: RenderPipeline,
+    transparent_motion_pipeline: RenderPipeline,
     motion_layout: BindGroupLayout,
     published: HashMap<u64, GpuDeformableStream>,
     raster: HashMap<MeshId, RasterGeometry>,
@@ -227,7 +228,42 @@ impl DeformableGpuBridge {
             multisample: MultisampleState::default(),
             multiview_mask: None, cache: None,
         });
-        Self { layout, pipeline, motion_pipeline, motion_layout,
+        let transparent_motion_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("deformable transparent motion overlay"),
+            layout: Some(&motion_pl),
+            vertex: VertexState {
+                module: &motion_wgsl, entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[crate::mesh::vertex_layout(), VertexBufferLayout {
+                    array_stride: POSITION_STRIDE,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &[VertexAttribute {
+                        shader_location: 7, offset: 0,
+                        format: VertexFormat::Float32x4,
+                    }],
+                }],
+            },
+            fragment: Some(FragmentState {
+                module: &motion_wgsl, entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format: crate::passes::gbuffer::VELOCITY_FORMAT,
+                    blend: None, write_mask: ColorWrites::ALL,
+                })],
+            }),
+            primitive: PrimitiveState {cull_mode: None, ..Default::default()},
+            depth_stencil: Some(DepthStencilState {
+                format: crate::passes::gbuffer::DEPTH_FORMAT,
+                depth_write_enabled: false,
+                // Transparent surfaces do not write opaque depth. Respect
+                // occluding opaque geometry while accepting closer glass.
+                depth_compare: CompareFunction::LessEqual,
+                stencil: Default::default(), bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None, cache: None,
+        });
+        Self { layout, pipeline, motion_pipeline, transparent_motion_pipeline, motion_layout,
             published: HashMap::new(), raster: HashMap::new(),
             owners: HashMap::new() }
     }
@@ -518,6 +554,17 @@ impl DeformableGpuBridge {
 /// regular GBuffer velocity channel. Depth equality ensures that hidden
 /// vertices cannot replace visible geometry's velocity.
 pub fn draw_motion(ctx: &mut FrameContext, guide: Option<usize>) {
+    draw_motion_pass(ctx,guide,false);
+}
+
+/// Motion of deformable transparent geometry relative to the opaque depth.
+/// Run after opaque motion, before the TAA velocity consumer. Transparent
+/// surfaces are depth-tested against opaque scene depth, without writing it.
+pub fn draw_transparent_motion(ctx:&mut FrameContext) {
+    draw_motion_pass(ctx,None,true);
+}
+
+fn draw_motion_pass(ctx:&mut FrameContext,guide:Option<usize>,transparent:bool) {
     if !ctx.resources.deformable_gpu.is_active() { return; }
     let timestamp = ctx.gpu_stamp("deformable per-vertex motion");
     let dither = guide.and_then(|layer| {
@@ -538,7 +585,11 @@ pub fn draw_motion(ctx: &mut FrameContext, guide: Option<usize>) {
         timestamp_writes: timestamp,
         occlusion_query_set: None, multiview_mask: None,
     });
-    pass.set_pipeline(&ctx.resources.deformable_gpu.motion_pipeline);
+    pass.set_pipeline(if transparent {
+        &ctx.resources.deformable_gpu.transparent_motion_pipeline
+    } else {
+        &ctx.resources.deformable_gpu.motion_pipeline
+    });
     for (&mesh_id, geometry) in &ctx.resources.deformable_gpu.raster {
         let Some(&owner) = ctx.resources.deformable_gpu.owners.get(&mesh_id) else { continue; };
         let asset = ctx.snapshot.meshes.asset(mesh_id);
@@ -548,7 +599,7 @@ pub fn draw_motion(ctx: &mut FrameContext, guide: Option<usize>) {
         pass.set_index_buffer(geometry.effective.index_buffer.slice(..), IndexFormat::Uint32);
         for inst in ctx.snapshot.instances.iter().filter(|instance| {
             instance.mesh == mesh_id && instance.object_id == owner
-                && instance.material.base_pass && !instance.transparent
+                && instance.material.base_pass && instance.transparent == transparent
         }) {
             let range = if inst.sectioned {
                 geometry.surface_ranges.as_ref()

@@ -52,7 +52,7 @@ pub struct CharacterProxy {
 }
 impl CharacterProxy {
     pub fn snapshot(self)->ColliderSnapshot {
-        ColliderSnapshot{entity_id:self.entity_id,position:self.position,rotation:self.rotation,linear_velocity:self.linear_velocity,angular_velocity:self.angular_velocity,friction:self.friction,collision_layer:self.collision_layer,layer_mask:self.layer_mask,sensor:false,shape:ColliderSnapshotShape::Capsule{radius:self.radius,half_height:self.half_height}}
+        ColliderSnapshot{entity_id:self.entity_id,position:self.position,rotation:self.rotation,previous_position:self.position,previous_rotation:self.rotation,linear_velocity:self.linear_velocity,angular_velocity:self.angular_velocity,friction:self.friction,collision_layer:self.collision_layer,layer_mask:self.layer_mask,sensor:false,shape:ColliderSnapshotShape::Capsule{radius:self.radius,half_height:self.half_height}}
     }
 }
 #[derive(Default)]

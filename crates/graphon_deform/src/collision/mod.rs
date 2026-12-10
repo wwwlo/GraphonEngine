@@ -380,6 +380,32 @@ impl CollisionScene {
         Ok(scene)
     }
 
+    /// Evaluate a Jolt fixed-step collider snapshot at an exact GPU substep
+    /// fraction. No collider mesh cloning or mutations of the CPU world.
+    pub fn from_snapshots_at_alpha(
+        snapshots:&[ColliderSnapshot],filter:CollisionFilter,
+        defaults:ContactMaterial,alpha:f32,
+    ) -> Result<Self,String> {
+        if !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
+            return Err("invalid rigid substep interpolation fraction".into());
+        }
+        filter.validate()?;
+        defaults.validate()?;
+        let mut scene=Self::new(filter)?;
+        for snapshot in snapshots {
+            if !scene.filter.accepts_snapshot(snapshot) {continue;}
+            let position=snapshot.previous_position.lerp(snapshot.position,alpha);
+            let rotation=snapshot.previous_rotation.normalize()
+                .slerp(snapshot.rotation.normalize(),alpha).normalize();
+            if !position.is_finite() || !rotation.is_finite() {
+                return Err("nonfinite interpolated Jolt pose".into());
+            }
+            scene.append_snapshot_origin(snapshot,&snapshot.shape,
+                position,rotation,position,defaults)?;
+        }
+        Ok(scene)
+    }
+
     pub(crate) fn append_snapshot(
         &mut self,
         snapshot: &ColliderSnapshot,
@@ -388,13 +414,25 @@ impl CollisionScene {
         rotation: Quat,
         defaults: ContactMaterial,
     ) -> Result<(), String> {
+        self.append_snapshot_origin(snapshot,shape,position,rotation,snapshot.position,defaults)
+    }
+    fn append_snapshot_origin(
+        &mut self,
+        snapshot:&ColliderSnapshot,
+        shape:&ColliderSnapshotShape,
+        position:Vec3,
+        rotation:Quat,
+        body_origin:Vec3,
+        defaults:ContactMaterial,
+    ) -> Result<(),String> {
         if let ColliderSnapshotShape::Compound { children } = shape {
             for child in children {
-                self.append_snapshot(
+                self.append_snapshot_origin(
                     snapshot,
                     &child.shape,
                     position + rotation * child.translation,
                     rotation * child.rotation,
+                    body_origin,
                     defaults,
                 )?;
             }
@@ -410,7 +448,7 @@ impl CollisionScene {
             entity_id: snapshot.entity_id,
             position,
             rotation,
-            motion_origin: snapshot.position,
+            motion_origin: body_origin,
             linear_velocity: snapshot.linear_velocity,
             angular_velocity: snapshot.angular_velocity,
             layer_mask: snapshot.layer_mask,

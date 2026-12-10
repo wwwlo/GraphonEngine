@@ -113,6 +113,7 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, sessio
                         .prefix("Subdivision smooth cosine "),
                 ).changed();
                 ui.small("Subdivision smooth cosine используется инструментом subdivide_once; Play binding использует imported visual mesh.");
+                crate::editor::deformable_pin_paint::controls(ui,entity);
             });
         }
         if value.cloth.is_some() {
@@ -385,6 +386,28 @@ fn animation_authoring_ui(ui:&mut egui::Ui,world:&World,entity:u64,value:&mut Sc
                 .map(|(i,s)|(s[0],i as u32)).ok_or_else(||"No unused rod roots".into())
         })();
         match result{Ok((vertex,segment))=>{value.animation.as_mut().unwrap().hair_roots.push(HairRoot{vertex,segment,bone:first.clone(),offset:[0.;3],director:[1.,0.,0.]});*dirty=true;},Err(e)=>{ui.colored_label(egui::Color32::RED,e);}}
+    }
+    if ui.add_enabled(value.hair.is_some() || value.rod.is_some(),
+        egui::Button::new("Auto-map Hair Roots")).clicked() {
+        let result=(||->Result<usize,String>{
+            let asset=crate::deformable_assets::load_source_asset(
+                value.asset.as_ref().ok_or("Missing .gdf")?,&world.assets)?;
+            let graphon_deform::topology::DeformableTopology::Segments(segments)=
+                &asset.mesh.topology else {return Err("Rod topology required".into());};
+            let skin=world.instances.iter().find(|o|o.id==target)
+                .and_then(|o|world.meshes.skin_of(o.instance.mesh))
+                .ok_or("Animator skeleton missing")?;
+            let skeleton=&skin.skeleton;
+            let bind=skeleton.model_pose(&skeleton.rest_local);
+            let bones:std::collections::BTreeMap<String,glam::Mat4>=skeleton.names.iter()
+                .cloned().zip(bind).collect();
+            value.animation.as_mut().unwrap().auto_map_hair_roots(
+                segments,&asset.mesh.rest_positions,&bones)
+        })();
+        match result {
+            Ok(mapped)=>{if mapped>0 {*dirty=true;} ui.label(format!("{mapped} hair roots mapped"));}
+            Err(error)=>{ui.colored_label(egui::Color32::RED,error);}
+        }
     }
     let b=value.animation.as_mut().unwrap();
     let mut remove=None;

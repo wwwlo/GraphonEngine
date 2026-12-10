@@ -133,6 +133,9 @@ pub struct SceneDeformableComponents {
     pub simulation_cage: SimulationCageComponent,
     #[serde(skip_serializing_if="Option::is_none")]
     pub tearing: Option<TearingComponent>,
+    /// Static physics pins painted on simulation vertices in the viewport.
+    #[serde(default, skip_serializing_if="Vec::is_empty")]
+    pub pin_vertices: Vec<u32>,
     #[serde(skip_serializing_if="Option::is_none")]
     pub soft_body: Option<SoftBodyComponent>,
     #[serde(skip_serializing_if="Option::is_none")]
@@ -176,6 +179,12 @@ impl SceneDeformableComponents {
         if let Some(v) = self.rod { v.validate().map_err(str::to_string)?; }
         if let Some(v) = self.hair { v.validate().map_err(str::to_string)?; }
         let mut vertices = std::collections::BTreeSet::new();
+        if !self.pin_vertices.is_empty() && self.cloth.is_none() {
+            return Err("painted pins require ClothComponent".into());
+        }
+        for &vertex in &self.pin_vertices {
+            if !vertices.insert(vertex) {return Err("duplicate painted physics pin".into());}
+        }
         for attachment in &self.attachments {
             if attachment.target_entity == 0 || !vertices.insert(attachment.vertex)
                 || attachment.local_offset.iter().any(|v| !v.is_finite())
@@ -327,6 +336,9 @@ impl DeformablePlayState {
                     if binding.pins.iter().map(|p|p.vertex).chain(binding.hair_roots.iter().map(|r|r.vertex)).any(|v|v as usize >= n) {
                         return Err(format!("entity {entity}: bone attachment vertex out of range"));
                     }
+                }
+                if components.pin_vertices.iter().any(|&v|v as usize>=asset.mesh().rest_positions.len()) {
+                    return Err(format!("entity {entity}: painted pin vertex out of range"));
                 }
                 for attachment in &components.attachments {
                     if attachment.vertex as usize >= asset.mesh().rest_positions.len() {

@@ -5,8 +5,12 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Quat, Vec3};
 use sha2::{Digest, Sha256};
 use crate::{collision::ContactMaterial, gpu::simulation_buffers::SimulationBuffers};
+#[path = "sdf_bvh.rs"]
+mod bvh;
+pub use bvh::SdfAcceleration;
 
 pub const MESH_TO_SDF: &str = include_str!("../shaders/mesh_to_sdf.wgsl");
+pub const MESH_TO_SDF_BVH: &str = include_str!("../shaders/mesh_to_sdf_bvh.wgsl");
 pub const VOXEL_SDF: &str = include_str!("../shaders/voxel_sdf.wgsl");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -26,6 +30,7 @@ pub struct SdfMesh {
     pub signed: bool,
     pub resolution: SdfResolution,
     pub key: [u8;32],
+    pub acceleration: SdfAcceleration,
 }
 impl SdfMesh {
     pub fn prepare(vertices: &[[f32;3]], faces: &[[u32;3]], resolution: SdfResolution, padding: f32, policy: OpenMeshPolicy) -> Result<Self,String> {
@@ -69,7 +74,9 @@ impl SdfMesh {
         h.update([u8::from(signed)]);
         for p in [bounds.min,bounds.max] { for f in p.to_array(){h.update(f.to_le_bytes());} }
         for p in &triangles {for f in p {h.update(f.to_le_bytes());}}
-        Ok(Self{triangles,bounds,signed,resolution,key:h.finalize().into()})
+        let key=h.finalize().into();
+        let acceleration=SdfAcceleration::build(&triangles)?;
+        Ok(Self{triangles,bounds,signed,resolution,key,acceleration})
     }
 }
 #[repr(C)]
@@ -89,13 +96,15 @@ fn pipeline(device:&wgpu::Device,source:&str,entry:&str)->wgpu::ComputePipeline{
     let module=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some(entry),source:wgpu::ShaderSource::Wgsl(source.into())});
     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor{label:Some(entry),layout:None,module:&module,entry_point:Some(entry),compilation_options:Default::default(),cache:None})
 }
-pub struct SdfBaker { pipeline:wgpu::ComputePipeline }
+pub struct SdfBaker { pipeline:wgpu::ComputePipeline, accelerated:wgpu::ComputePipeline }
 impl SdfBaker {
     pub async fn new(device:&wgpu::Device)->Result<Self,String>{
         let scope=device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let pipeline=pipeline(device,MESH_TO_SDF,"bake_mesh_sdf");
+        let main_pipeline=pipeline(device,MESH_TO_SDF,"bake_mesh_sdf");
+        let accelerated_source=format!("{MESH_TO_SDF}\n{MESH_TO_SDF_BVH}");
+        let accelerated=pipeline(device,&accelerated_source,"bake_mesh_sdf_bvh");
         if let Some(e)=scope.pop().await{return Err(e.to_string());}
-        Ok(Self{pipeline})
+        Ok(Self{pipeline:main_pipeline,accelerated})
     }
     pub fn bake(&self,device:&wgpu::Device,queue:&wgpu::Queue,mesh:&SdfMesh)->Result<GpuSdf,String>{
         use wgpu::util::DeviceExt;
@@ -107,13 +116,48 @@ impl SdfBaker {
         let params=BakeParams{min:mesh.bounds.min.extend(0.0).to_array(),voxel:((mesh.bounds.max-mesh.bounds.min)/n as f32).extend(0.0).to_array(),resolution:n,triangles:(mesh.triangles.len()/3) as u32,signed:u32::from(mesh.signed),pad:0};
         let uniform=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("SDF bake params"),contents:bytemuck::bytes_of(&params),usage:wgpu::BufferUsages::UNIFORM});
         let tris=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("SDF bake triangles"),contents:bytemuck::cast_slice(&mesh.triangles),usage:wgpu::BufferUsages::STORAGE});
-        let layout=self.pipeline.get_bind_group_layout(0);
-        let group=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("SDF bake"),layout:&layout,entries:&[
+        let node_bytes=mesh.acceleration.nodes.len() as u64*std::mem::size_of::<bvh::SdfBvhNode>() as u64;
+        let index_bytes=mesh.acceleration.indices.len() as u64*4;
+        let max_storage=u64::from(device.limits().max_storage_buffer_binding_size);
+        let accelerated=mesh.triangles.len()/3>=32
+            && node_bytes<=max_storage && index_bytes<=max_storage
+            && node_bytes<=device.limits().max_buffer_size
+            && index_bytes<=device.limits().max_buffer_size
+            && device.limits().max_storage_buffers_per_shader_stage>=3;
+        let nodes=accelerated.then(||device.create_buffer_init(&wgpu::util::BufferInitDescriptor{
+            label:Some("SDF BVH nodes"),
+            contents:bytemuck::cast_slice(&mesh.acceleration.nodes),
+            usage:wgpu::BufferUsages::STORAGE,
+        }));
+        let indices=accelerated.then(||device.create_buffer_init(&wgpu::util::BufferInitDescriptor{
+            label:Some("SDF BVH triangle order"),
+            contents:bytemuck::cast_slice(&mesh.acceleration.indices),
+            usage:wgpu::BufferUsages::STORAGE,
+        }));
+        let chosen=if accelerated {&self.accelerated} else {&self.pipeline};
+        let layout=chosen.get_bind_group_layout(0);
+        let mut entries=vec![
             wgpu::BindGroupEntry{binding:0,resource:uniform.as_entire_binding()},
             wgpu::BindGroupEntry{binding:1,resource:tris.as_entire_binding()},
-            wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::TextureView(&view)}]});
+            wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::TextureView(&view)},
+        ];
+        if let Some(nodes)=&nodes {
+            entries.push(wgpu::BindGroupEntry{binding:3,resource:nodes.as_entire_binding()});
+        }
+        if let Some(indices)=&indices {
+            entries.push(wgpu::BindGroupEntry{binding:4,resource:indices.as_entire_binding()});
+        }
+        let group=device.create_bind_group(&wgpu::BindGroupDescriptor{
+            label:Some("SDF bake"),layout:&layout,entries:&entries,
+        });
         let mut encoder=device.create_command_encoder(&Default::default());
-        {let mut pass=encoder.begin_compute_pass(&Default::default());pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,&group,&[]);let groups=n.div_ceil(4);pass.dispatch_workgroups(groups,groups,groups);}
+        {
+            let mut pass=encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(chosen);
+            pass.set_bind_group(0,&group,&[]);
+            let groups=n.div_ceil(4);
+            pass.dispatch_workgroups(groups,groups,groups);
+        }
         queue.submit([encoder.finish()]);
         Ok(GpuSdf{texture:tex,bounds:mesh.bounds,resolution:mesh.resolution,signed:mesh.signed,key:mesh.key})
     }
@@ -147,7 +191,8 @@ impl SdfContactPipelines {
         let view=field.texture.create_view(&Default::default());
         let make=|pipe:&wgpu::ComputePipeline,gradient:bool|{
             let mut entries=vec![wgpu::BindGroupEntry{binding:0,resource:uniform.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&view)},wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&self.sampler)},wgpu::BindGroupEntry{binding:4,resource:buffers.get("candidate").as_entire_binding()}];
-            if gradient {entries.push(wgpu::BindGroupEntry{binding:3,resource:buffers.get("pos_curr").as_entire_binding()});entries.push(wgpu::BindGroupEntry{binding:6,resource:buffers.get("grad_u32").as_entire_binding()});} else {entries.push(wgpu::BindGroupEntry{binding:5,resource:buffers.get("vel_curr").as_entire_binding()});}
+            entries.push(wgpu::BindGroupEntry{binding:3,resource:buffers.get("pos_curr").as_entire_binding()});
+            if gradient {entries.push(wgpu::BindGroupEntry{binding:6,resource:buffers.get("grad_u32").as_entire_binding()});} else {entries.push(wgpu::BindGroupEntry{binding:5,resource:buffers.get("vel_curr").as_entire_binding()});}
             device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("SDF contact"),layout:&pipe.get_bind_group_layout(0),entries:&entries})
         };
         let gradient=make(&self.gradient,true);let project=make(&self.project,false);

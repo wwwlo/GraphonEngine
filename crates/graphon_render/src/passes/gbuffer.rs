@@ -452,6 +452,10 @@ fn set_mesh_buffers<'a>(
 pub fn run(ctx: &mut FrameContext) {
     draw_gbuffer(ctx, None);
     crate::deformable_gpu::draw_motion(ctx, None);
+    // Transparent deformable objects lack opaque GBuffer depth writes.
+    // The dedicated LessEqual pipeline produces per-vertex velocities for
+    // visible transparent geometry, without changing opaque depth.
+    crate::deformable_gpu::draw_transparent_motion(ctx);
     if ctx
         .resources
         .rt
