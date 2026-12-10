@@ -5062,8 +5062,13 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
             .or_else(|| self.meshes.get(&id).map(std::sync::Arc::as_ref))
     }
 
-    /// Состояние тесселяции меша; None — меш не теселируется в этом кадре.
+    /// Deformable solver positions and fracture topology are final. Never
+    /// let a stale material-tessellation buffer override their GPU mesh in
+    /// Forward, glass-depth, shadow, G-Buffer or auxiliary raster passes.
     pub fn tess_state(&self, id: MeshId) -> Option<&super::frame_types::TessGpuState> {
+        if self.deformable_gpu.is_registered(id) {
+            return None;
+        }
         self.tess_states.get(&id)
     }
 
@@ -5079,6 +5084,10 @@ fn fs_early_depth(in: VsOutGBuffer, @builtin(front_facing) ff: bool) {
     pub fn tess_jobs(&self) -> Vec<(MeshId, u64, u64)> {
         self.tess_states
             .iter()
+            // The solver has already produced the final mesh. Dispatching
+            // material tessellation here wastes GPU time and risks using
+            // mismatched vertex/index counts after a cloth tear.
+            .filter(|(id, _)| !self.deformable_gpu.is_registered(**id))
             .filter(|(_, st)| {
                 st.pending
                     || st.settings.mode == crate::tess::TessMode::Dynamic

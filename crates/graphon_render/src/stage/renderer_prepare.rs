@@ -1466,14 +1466,16 @@ impl Renderer {
                 self.frame_bounds[i] = bounds;
                 let at = i * stride + BOUNDS_OFFSET;
                 instance_data[at..at + 4].copy_from_slice(&bounds);
-                if self.resources.deformable_gpu.mesh(instance.mesh).is_some() {
-                    // Object.params.y (skin base), params5.y (tessellation),
-                    // params5.z (final local-space marker, forces LOD0).
-                    let record = &mut instance_data[i * stride..(i + 1) * stride];
-                    record[65] = 0.0;
-                    record[77] = 0.0;
-                    record[78] = -2.0;
-                }
+                // The solver stream is already FINAL as soon as it is
+                // published, even before its raster buffers are allocated.
+                // Suppress skin/morph/tessellation and force LOD0 on the first
+                // Play frame too; otherwise geometry can be transformed twice.
+                // Object.params.y = skin base, params5.y = tessellation,
+                // params5.z = final local-space marker.
+                let record = &mut instance_data[i * stride..(i + 1) * stride];
+                record[65] = 0.0;
+                record[77] = 0.0;
+                record[78] = -2.0;
                 continue;
             }
             let asset = snapshot.meshes.asset(instance.mesh);
@@ -1504,7 +1506,7 @@ impl Renderer {
             .enumerate()
         {
             let code = record[stride - 1].to_bits() & 31;
-            let base = if self.resources.deformable_gpu.mesh(snapshot.instances[i].mesh).is_some() {
+            let base = if self.resources.deformable_gpu.is_registered(snapshot.instances[i].mesh) {
                 0
             } else { *base };
             record[stride - 1] = f32::from_bits(code | (base << 5));

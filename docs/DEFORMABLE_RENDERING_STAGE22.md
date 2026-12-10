@@ -29,7 +29,16 @@ available.
 
 The final-stream marker suppresses built-in skin/morph application, raster
 tessellation and generated surface/glass vertex displacement in supported
-templates. Raw WGSL is accepted on deformables only when the author
+templates. It is now set as soon as the solver publishes a stream, even on
+the first Play frame before dynamic raster allocation, so neither the
+morph palette nor skin/tessellation can run a second time during that frame.
+The shared raster resource accessor additionally hides any stale
+material tessellation state for a registered deformable mesh; Forward,
+glass-depth, G-Buffer and shadow passes therefore cannot accidentally choose
+old tessellated vertex/index buffers instead of the solver's fractured mesh.
+The tessellation job list also excludes active deformable meshes so the GPU
+does not rebuild unused material-tessellation geometry. Raw WGSL is accepted
+on deformables only when the author
 explicitly opts into the final-local-space contract:
 
 ```wgsl
@@ -88,8 +97,13 @@ when glass rendering is disabled. No full-mesh CPU readback is introduced.
   exact coverage-mask parity for custom/hashed glass shaders are not
   implemented. With glass-depth disabled the layer winner is deterministic
   but not necessarily the nearest layer.
+- Targeted validation (2026-12-10): `deformable_shaders_validate`,
+  `transparent_motion_tracks_glass_depth_enablement` and the real-adapter
+  `transparent_motion_pipeline_compiles_on_gpu` each passed. The adapter smoke
+  verifies pipeline creation/validation, not per-pixel glass coverage,
+  multi-layer motion quality or an end-to-end rendered cloth scene.
 - The GPU bounds and native/software RT paths still require physical-hardware
-  acceptance; no benchmark claim is implied by compilation alone.
+  scene acceptance; no benchmark claim is implied by compilation alone.
 - The implementation remains GPU-resident for vertex deformation. The bounded
   Stage 14 fracture event/state readback occurs only at the explicit safe
   topology mutation boundary; it is not a per-vertex render readback.
