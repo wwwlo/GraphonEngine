@@ -130,13 +130,23 @@ pub fn compose_vertex_wgsl(
     layout_signature: u64,
 ) -> Result<VertexComposition, CompositionError> {
     const MARKER: &str = "// %GRAPHON_VERTEX_MODULES%";
+    const EVAL_MARKER: &str = "// %GRAPHON_VERTEX_EVALUATE%";
     if host.matches(MARKER).count() != 1 {
         return Err(CompositionError("host must contain one vertex module insertion marker".into()));
     }
-    let (host_mod, _) = parse(&host.replace(MARKER, VERTEX_CONTRACT_WGSL), "host")?;
+    let evaluation_requested = host.contains(EVAL_MARKER);
+    if evaluation_requested && host.matches(EVAL_MARKER).count() != 1 {
+        return Err(CompositionError("host must contain at most one vertex evaluation insertion marker".into()));
+    }
+    let host_to_validate = host.replace(MARKER, VERTEX_CONTRACT_WGSL)
+        .replace(EVAL_MARKER, "let graphon_vertex_result = graphon_vertex_identity(graphon_vertex_context);");
+    let (host_mod, _) = parse(&host_to_validate, "host")?;
     let (user_mod, user_info) = parse(
         &format!("{VERTEX_CONTRACT_WGSL}\n{user}"), "vertex user module"
     )?;
+    if evaluation_requested && !user_mod.functions.iter().any(|(_, f)| f.name.as_deref() == Some("graphon_vertex_modify")) {
+        return Err(CompositionError("vertex user module must export fn graphon_vertex_modify(GraphonVertexContext) -> GraphonVertexResult".into()));
+    }
     let host_names = declarations(&host_mod);
     let user_names = declarations(&user_mod);
     let contract_mod = parse(VERTEX_CONTRACT_WGSL, "contract")?.0;
@@ -166,6 +176,10 @@ pub fn compose_vertex_wgsl(
     source.push_str(user);
     source.push('\n');
     source.push_str(&host[start + MARKER.len()..]);
+    if evaluation_requested {
+        source = source.replace(EVAL_MARKER,
+            "let graphon_vertex_result = graphon_vertex_modify(graphon_vertex_context);");
+    }
     parse(&source, "linked vertex module")?;
     let mut hasher = DefaultHasher::new();
     host.hash(&mut hasher);
@@ -190,6 +204,13 @@ mod tests {
         assert!(result.source.contains("fn cloth_offset"));
         assert!(result.user_declarations.contains(&"cloth_offset".to_string()));
         assert_ne!(result.variant_key, compose_vertex_wgsl(HOST, custom, VertexPass::Shadow, 1).unwrap().variant_key);
+    }
+    #[test]
+    fn evaluates_user_vertex_with_shared_context() {
+        let host = "// %GRAPHON_VERTEX_MODULES%\n@vertex fn vs_main(@builtin(vertex_index) vertex_id: u32) -> @builtin(position) vec4<f32> { let graphon_vertex_context = GraphonVertexContext(vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec4<f32>(1.0, 0.0, 0.0, 1.0), vec2<f32>(0.0), vertex_id, 0u, 0u, 1u, vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec4<f32>(1.0, 0.0, 0.0, 1.0)); // %GRAPHON_VERTEX_EVALUATE%\nreturn vec4<f32>(graphon_vertex_result.position, 1.0); }";
+        let user = "fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult { var out = graphon_vertex_identity(v); out.position += vec3<f32>(0.0, 1.0, 0.0); return out; }";
+        let result = compose_vertex_wgsl(host, user, VertexPass::GBuffer, 1).unwrap();
+        assert!(result.source.contains("graphon_vertex_modify(graphon_vertex_context)"));
     }
     #[test]
     fn rejects_invalid_vertex_code() {
