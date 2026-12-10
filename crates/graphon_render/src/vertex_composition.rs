@@ -32,6 +32,19 @@ struct GraphonVertexResult {
     previous_position: vec3<f32>,
     history_valid: u32,
 };
+// Supplied by the pass, not embedded in the final-local-space vertex stream.
+struct GraphonVertexFrame {
+    model: mat4x4<f32>,
+    previous_model: mat4x4<f32>,
+    view_projection: mat4x4<f32>,
+    previous_view_projection: mat4x4<f32>,
+};
+fn graphon_current_clip(v: GraphonVertexResult, frame: GraphonVertexFrame) -> vec4<f32> {
+    return frame.view_projection * frame.model * vec4<f32>(v.position, 1.0);
+}
+fn graphon_previous_clip(v: GraphonVertexResult, frame: GraphonVertexFrame) -> vec4<f32> {
+    return frame.previous_view_projection * frame.previous_model * vec4<f32>(v.previous_position, 1.0);
+}
 fn graphon_vertex_identity(v: GraphonVertexContext) -> GraphonVertexResult {
     return GraphonVertexResult(
         v.position, v.normal, v.tangent, v.previous_position, v.history_valid
