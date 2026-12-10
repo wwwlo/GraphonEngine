@@ -30,6 +30,20 @@ fn cs_rt_vertex(@builtin(global_invocation_id) id: vec3u,
     var vs_tan = t.xyz;
     //%SG_VS_BEGIN%
     //%SG_VS_END%
+    // The RT arena receives the same Shader Graph -> raw WGSL ordering as
+    // G-Buffer/Forward/Shadow. Previous-frame data is unavailable for this
+    // static mesh writer, so history must remain explicitly invalid.
+    var vs_prev_pos = vs_pos;
+    var vs_prev_nrm = vs_nrm;
+    var vs_prev_tan = vs_tan;
+    let graphon_tangent_sign = t.w;
+    var graphon_history_valid = 0u;
+    let graphon_topology_generation = 0u;
+    let graphon_previous_topology_generation = 0u;
+    let graphon_tear_side = 0u;
+    let graphon_previous_tear_side = 0u;
+    let vi = v;
+    // %GRAPHON_VERTEX_EVALUATE%
     // Never publish NaN/Inf bounds to either acceleration structure.
     if all(abs(vs_pos) <= vec3f(3.0e37)) {
         rt_vertex_arena[slot] = vec4f(vs_pos, p.w);

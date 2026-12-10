@@ -839,7 +839,18 @@ pub(crate) fn vertex_compute_source(
     fns: &dyn SgFnSource,
     custom: &SgCustomParams,
 ) -> Result<String, SgError> {
-    let mut source = fragment_source_with(base, graph, statics, fns, custom)?;
+    // Construct the raster declarations without prematurely evaluating its
+    // raw vertex module. We must compose the raw function at the actual RT
+    // compute entry too, so both raster and RT call the same vertex contract.
+    let raw_vertex = graph.vertex_module_source();
+    let mut graph_without_raw = None;
+    if raw_vertex.is_some() {
+        let mut copy = graph.clone();
+        copy.set_vertex_module_source(None);
+        graph_without_raw = Some(copy);
+    }
+    let host_graph = graph_without_raw.as_ref().unwrap_or(graph);
+    let mut source = fragment_source_with(base, host_graph, statics, fns, custom)?;
     let plan = plan_functions(graph, fns)?;
     let env = CgEnv {
         statics,
@@ -852,6 +863,33 @@ pub(crate) fn vertex_compute_source(
     let block = vertex_block(graph, false, &env)?;
     source.push('\n');
     source.push_str(&replace_all_spans(compute, SG_VS_BEGIN, SG_VS_END, &block));
+    if let Some(raw_vertex) = raw_vertex {
+        // A single canonical vertex evaluation is now shared by the graph
+        // raster stages and the RT geometry arena writer. Previous-frame data
+        // is not available in the RT arena; the compute host advertises an
+        // invalid history rather than fabricating previous deformation.
+        // Keep host imports ahead of user declarations so aliases can resolve
+        // imported frame/material globals in the emitted Naga module.
+        let at = source
+            .rfind("\n#import")
+            .map(|start| source[start..].find('\n').map_or(source.len(), |end| start + end + 1))
+            .unwrap_or(0);
+        source.insert_str(at, &format!("{}\n", crate::vertex_composition::MODULE_MARKER));
+        let layout_signature = custom.layout_hash()
+            ^ crate::hash::fnv1a(base.as_bytes())
+            ^ crate::hash::fnv1a(compute.as_bytes());
+        let composed = crate::vertex_composition::compose_vertex_wgsl_cached(
+            &source,
+            raw_vertex,
+            crate::vertex_composition::VertexPass::RayGeometry,
+            layout_signature,
+        )
+        .map_err(|error| SgError::NodeKindForbidden {
+            node: 0,
+            reason: format!("RT raw vertex WGSL: {error}"),
+        })?;
+        source = composed.source.clone();
+    }
     Ok(source)
 }
 

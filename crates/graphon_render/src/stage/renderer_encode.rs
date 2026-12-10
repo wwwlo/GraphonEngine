@@ -1039,7 +1039,7 @@ impl Renderer {
                         entry.uid == pass.shader
                             && entry.identity_hash == pass.identity_hash
                             && entry.code.is_none()
-                            && !entry.graph.has_vertex_output()
+                            && !entry.graph.has_vertex_deformation()
                     });
                     safe_geometry &= safe;
                 }
@@ -1064,7 +1064,7 @@ impl Renderer {
             .iter()
             .filter(|g| {
                 g.code.is_none()
-                    && !g.graph.has_vertex_output()
+                    && !g.graph.has_vertex_deformation()
                     && (matches!(
                         g.graph.kind,
                         crate::shader_graph::SgKind::Surface | crate::shader_graph::SgKind::Glass

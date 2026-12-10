@@ -3026,6 +3026,13 @@ impl ShaderGraph {
             .any(|n| matches!(n.kind, SgNodeKind::VertexOutput))
     }
 
+    /// Any authored vertex deformation, including raw Naga-composed WGSL
+    /// without a Shader Graph VertexOutput node. Culling and RT geometry
+    /// eligibility must agree on this classification.
+    pub fn has_vertex_deformation(&self) -> bool {
+        self.has_vertex_output() || self.vertex_module_source().is_some()
+    }
+
     /// Пустой surface-граф: один выход без подключений — все входы по
     /// умолчанию, генерирует дефолтную поверхность.
     pub fn new_surface(name: &str) -> Self {

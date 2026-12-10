@@ -2030,7 +2030,7 @@ impl RaySceneCache {
         let generated_vertex_graphs: std::collections::HashSet<_> = snapshot
             .surface_graphs
             .iter()
-            .filter(|entry| entry.code.is_none() && entry.graph.has_vertex_output())
+            .filter(|entry| entry.code.is_none() && entry.graph.has_vertex_deformation())
             .map(|entry| {
                 (
                     entry.uid,
@@ -2422,7 +2422,7 @@ pub(crate) fn occlusion_gpu_bounds_needed(snapshot: &RenderSnapshot) -> bool {
                 .is_some_and(|asset| asset.skin.is_some() || asset.morphs.is_some());
             let supported_vertex_graph = graph.is_some_and(|entry| {
                 entry.code.is_none()
-                    && entry.graph.has_vertex_output()
+                    && entry.graph.has_vertex_deformation()
                     && matches!(
                         entry.graph.kind,
                         crate::shader_graph::SgKind::Surface | crate::shader_graph::SgKind::Glass

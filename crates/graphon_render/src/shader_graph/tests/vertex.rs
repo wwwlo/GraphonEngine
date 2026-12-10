@@ -44,6 +44,33 @@ fn raw_vertex_module_is_composed_in_raster_and_shadow_passes() {
 }
 
 #[test]
+fn raw_vertex_module_compiles_in_rt_geometry_arena() {
+    let mut graph = ShaderGraph::new_surface("RT raw vertex integration");
+    graph.set_vertex_module_source(Some(
+        "fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {\n\
+         var result = graphon_vertex_identity(v);\n\
+         result.position += vec3f(0.0, 0.125, 0.0);\n\
+         return result;\n}"
+    ));
+    let statics = graph.resolve_statics(&BTreeMap::new());
+    let rt = vertex_compute_source(
+        MESH_WGSL,
+        include_str!("../../../../../shaders/triangle_vertex_displacement.wgsl"),
+        &graph,
+        &statics,
+        &NoFnSource,
+        &SgCustomParams::default(),
+    ).expect("RT vertex composer");
+    validate_wgsl(&rt).expect("RT compute + raster stages valid");
+    assert!(rt.contains("fn cs_rt_vertex"));
+    assert_eq!(rt.matches("let graphon_vertex_result =").count(), 1);
+    assert!(!rt.contains(crate::vertex_composition::EVAL_MARKER));
+    let evaluate = rt.find("let graphon_vertex_result =").unwrap();
+    let publish = rt.find("rt_vertex_arena[slot] = vec4f(vs_pos, p.w)").unwrap();
+    assert!(evaluate < publish, "RT must publish the post-raw vertex");
+}
+
+#[test]
 fn raw_vertex_module_compiles_in_glass_and_material_pass_hosts() {
     let wgsl = "fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {\n\
         var result = graphon_vertex_identity(v);\n\

@@ -141,6 +141,7 @@ pub struct VertexSourceMapEntry {
     pub symbol: String,
     pub original_line: u32,
     pub generated_line: u32,
+    pub generated_end_line: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -154,7 +155,7 @@ impl VertexSourceMap {
     pub fn original_line(&self, generated_line: u32) -> Option<(&str, u32)> {
         self.entries
             .iter()
-            .filter(|entry| entry.generated_line <= generated_line)
+            .filter(|entry| entry.generated_line <= generated_line && generated_line <= entry.generated_end_line)
             .max_by_key(|entry| entry.generated_line)
             .map(|entry| {
                 (
@@ -465,15 +466,15 @@ fn namespace_module(
 fn type_is(module: &naga::Module, ty: naga::Handle<naga::Type>, label: &str) -> bool {
     use naga::{ScalarKind, TypeInner, VectorSize};
     match (label, &module.types[ty].inner) {
-        ("u32", TypeInner::Scalar(s)) => s.kind == ScalarKind::Uint,
+        ("u32", TypeInner::Scalar(s)) => s.kind == ScalarKind::Uint && s.width == 4,
         ("vec2f", TypeInner::Vector { size: VectorSize::Bi, scalar }) => {
-            scalar.kind == ScalarKind::Float
+            scalar.kind == ScalarKind::Float && scalar.width == 4
         }
         ("vec3f", TypeInner::Vector { size: VectorSize::Tri, scalar }) => {
-            scalar.kind == ScalarKind::Float
+            scalar.kind == ScalarKind::Float && scalar.width == 4
         }
         ("vec4f", TypeInner::Vector { size: VectorSize::Quad, scalar }) => {
-            scalar.kind == ScalarKind::Float
+            scalar.kind == ScalarKind::Float && scalar.width == 4
         }
         _ => false,
     }
@@ -497,21 +498,34 @@ fn convert_entry_adapter(
     }
     let entry = module.entry_points.remove(index);
     let expected = ["vec3f", "vec3f", "vec4f", "vec2f", "vec3f", "u32", "u32"];
+    let expected_binding = |index: usize, binding: Option<&naga::Binding>| match (index, binding) {
+        (0..=4, Some(naga::Binding::Location { location, .. })) => *location == index as u32,
+        (5, Some(naga::Binding::BuiltIn(naga::BuiltIn::VertexIndex))) => true,
+        (6, Some(naga::Binding::BuiltIn(naga::BuiltIn::InstanceIndex))) => true,
+        _ => false,
+    };
     if entry.function.arguments.len() != expected.len()
         || entry
             .function
             .arguments
             .iter()
             .zip(expected)
-            .any(|(argument, expected)| !type_is(module, argument.ty, expected))
+            .enumerate()
+            .any(|(index, (argument, expected))| {
+                !type_is(module, argument.ty, expected)
+                    || !expected_binding(index, argument.binding.as_ref())
+            })
         || entry
             .function
             .result
             .as_ref()
-            .is_none_or(|result| !type_is(module, result.ty, "vec4f"))
+            .is_none_or(|result| {
+                !type_is(module, result.ty, "vec4f")
+                    || !matches!(result.binding, Some(naga::Binding::BuiltIn(naga::BuiltIn::Position { .. })))
+            })
     {
         return Err(CompositionError(
-            "graphon_vertex_entry signature must be (vec3f position, vec3f normal, vec4f tangent, vec2f uv, vec3f previous_position, u32 vertex_id, u32 instance_id) -> vec4f".into(),
+            "vertex entry point requires @location(0..4) position/normal/tangent/uv/previous_position, @builtin(vertex_index), @builtin(instance_index), and -> @builtin(position) vec4f, all with f32/u32 types".into(),
         ));
     }
 
@@ -540,42 +554,20 @@ fn blank_preserve_lines(text: &mut String, ranges: &mut Vec<std::ops::Range<usiz
     }
 }
 
-fn replace_identifiers(mut source: String, replacements: &BTreeMap<String, String>) -> String {
-    if replacements.is_empty() {
-        return source;
-    }
-    let bytes = source.as_bytes();
-    let mut out = String::with_capacity(source.len());
-    let mut start = 0usize;
-    let is_ident_start = |byte: u8| byte == b'_' || byte.is_ascii_alphabetic();
-    let is_ident = |byte: u8| is_ident_start(byte) || byte.is_ascii_digit();
-    let mut index = 0usize;
-    while index < bytes.len() {
-        if !is_ident_start(bytes[index]) {
-            index += 1;
-            continue;
-        }
-        if start < index {
-            out.push_str(&source[start..index]);
-        }
-        let mut end = index + 1;
-        while end < bytes.len() && is_ident(bytes[end]) {
-            end += 1;
-        }
-        let token = &source[index..end];
-        out.push_str(replacements.get(token).map(String::as_str).unwrap_or(token));
-        index = end;
-        start = end;
-    }
-    out.push_str(&source[start..]);
-    source.clear();
-    out
-}
-
-fn evaluation_block(mode: VertexModuleMode, hook: &str) -> String {
+fn evaluation_block(mode: VertexModuleMode, hook: &str, previous_is_final: bool) -> String {
     match mode {
-        VertexModuleMode::Modifier => format!(
-            r#"let graphon_vertex_context = GraphonVertexContext(
+        VertexModuleMode::Modifier => {
+            // The post-solver history buffer contains the vertex actually
+            // rendered in the previous frame, AFTER this WGSL modifier.
+            // Applying a user-supplied previous displacement again would
+            // double-deform the historical vertex and create false velocity.
+            let previous_output = if previous_is_final {
+                "graphon_vertex_context.previous.position"
+            } else {
+                "graphon_vertex_result.previous_position"
+            };
+            format!(
+                r#"let graphon_vertex_context = GraphonVertexContext(
     vs_pos,
     vs_nrm,
     vec4<f32>(vs_tan, graphon_tangent_sign),
@@ -604,22 +596,17 @@ let graphon_vertex_result = {hook}(graphon_vertex_context);
 vs_pos = graphon_vertex_result.position;
 vs_nrm = graphon_vertex_result.normal;
 vs_tan = graphon_vertex_result.tangent.xyz;
-vs_prev_pos = graphon_vertex_result.previous_position;
+vs_prev_pos = {previous_output};
 graphon_history_valid = select(0u, 1u,
     graphon_history_valid != 0u && graphon_vertex_result.history_valid != 0u);
 "#
-        ),
-        VertexModuleMode::EntryAdapter => format!(
-            r#"let graphon_entry_now = {hook}(
-    vs_pos,
-    vs_nrm,
-    vec4<f32>(vs_tan, graphon_tangent_sign),
-    in.uv,
-    vs_prev_pos,
-    vi,
-    oi,
-);
-let graphon_entry_previous = {hook}(
+            )
+        }
+        VertexModuleMode::EntryAdapter => {
+            let previous_eval = if previous_is_final {
+                String::new()
+            } else {
+                format!(r#"let graphon_entry_previous = {hook}(
     vs_prev_pos,
     vs_prev_nrm,
     vec4<f32>(vs_prev_tan, graphon_tangent_sign),
@@ -628,10 +615,23 @@ let graphon_entry_previous = {hook}(
     vi,
     oi,
 );
-vs_pos = graphon_entry_now.xyz;
 vs_prev_pos = graphon_entry_previous.xyz;
-"#
-        ),
+"#)
+            };
+            format!(
+                r#"let graphon_entry_now = {hook}(
+    vs_pos,
+    vs_nrm,
+    vec4<f32>(vs_tan, graphon_tangent_sign),
+    in.uv,
+    vs_prev_pos,
+    vi,
+    oi,
+);
+vs_pos = graphon_entry_now.xyz;
+{previous_eval}"#
+            )
+        }
     }
 }
 
@@ -658,7 +658,21 @@ fn compose_uncached(
     )?;
     let contract = contract_names();
     let (user_resolved, mut user_module, _, contract_lines) = parse_user(user)?;
-    let original = original_lines(&user_module, &user_resolved, contract_lines, &contract);
+    let mut original = original_lines(&user_module, &user_resolved, contract_lines, &contract);
+    // Naga stores entry-point functions separately from Module::functions.
+    // Preserve the original entry declaration before converting it to a
+    // regular callable function for the vertex adapter.
+    let original_entry = user_module.entry_points.iter()
+        .find(|entry| entry.stage == naga::ShaderStage::Vertex)
+        .and_then(|entry| {
+            let declaration = format!("fn {}", entry.name);
+            user_resolved.lines().enumerate()
+                .find(|(_, line)| line.contains(&declaration))
+                .map(|(index, _)| (
+                    entry.name.clone(),
+                    (index as u32 + 1).saturating_sub(contract_lines).max(1),
+                ))
+        });
 
     let modifier = user_module
         .functions
@@ -771,6 +785,20 @@ fn compose_uncached(
         aliases.insert(name.clone(), host_name.clone());
     }
     source_map.resource_aliases = aliases.clone();
+    // Rebind references in Naga IR, not in emitted WGSL text. Textual token
+    // replacement also renames unrelated structure members, local variables
+    // and comments which happen to spell the same as a resource.
+    let mut rebound_resources = BTreeSet::new();
+    for (_, global) in user_module.global_variables.iter_mut() {
+        if let Some(host_name) = global.name.as_ref().and_then(|name| aliases.get(name)).cloned() {
+            if !rebound_resources.insert(host_name.clone()) {
+                return Err(CompositionError(format!(
+                    "multiple vertex resources alias the same host binding {host_name}"
+                )));
+            }
+            global.name = Some(host_name);
+        }
+    }
 
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
@@ -793,7 +821,7 @@ fn compose_uncached(
             if global
                 .name
                 .as_ref()
-                .is_some_and(|name| aliases.contains_key(name))
+                .is_some_and(|name| rebound_resources.contains(name))
             {
                 if let Some(mut range) = parsed.global_variables.get_span(handle).to_range() {
                     // Naga spans can begin at 'var', after @group/@binding.
@@ -826,10 +854,13 @@ fn compose_uncached(
             }
         }
         blank_preserve_lines(&mut declarations, &mut ranges);
-        declarations = replace_identifiers(declarations, &aliases);
     }
 
-    let eval = evaluation_block(mode, &hook);
+    // The compute post-solver host supplies a true previous FINAL vertex from
+    // persistent GPU history. Raster vertex hosts instead supply pre-user
+    // vertices and may evaluate the previous stage independently.
+    let previous_is_final = host.contains("//%GRAPHON_MODIFIER_COMPUTE_V1");
+    let eval = evaluation_block(mode, &hook, previous_is_final);
     let module_at = host.find(MODULE_MARKER).expect("marker count verified");
     let generated_base_line = host[..module_at].matches('\n').count() as u32 + 1;
 
@@ -840,11 +871,49 @@ fn compose_uncached(
     )
     .map_err(|error| CompositionError(format!("vertex source-map emission: {error}")))?;
     if let Ok(emitted_module) = naga::front::wgsl::parse_str(&emitted_for_map) {
-        let inverse: BTreeMap<_, _> = source_map
+        let mut inverse: BTreeMap<_, _> = source_map
             .renamed
             .iter()
             .map(|(old, new)| (new.clone(), old.clone()))
             .collect();
+        if let (VertexModuleMode::EntryAdapter, Some((name, line))) = (mode, original_entry) {
+            inverse.insert(hook.clone(), name.clone());
+            original.insert(name, line);
+        }
+        // Structure and constant diagnostics also need the original source
+        // location, not only helper functions and resource declarations.
+        for (handle, ty) in emitted_module.types.iter() {
+            if let Some((old, original_line)) = ty.name.as_ref()
+                .and_then(|name| inverse.get(name))
+                .and_then(|old| original.get(old).map(|line| (old, line)))
+            {
+                let span = emitted_module.types.get_span(handle);
+                source_map.entries.push(VertexSourceMapEntry {
+                    symbol: old.clone(),
+                    original_line: *original_line,
+                    generated_line: generated_base_line + span.location(&emitted_for_map).line_number - 1,
+                    generated_end_line: generated_base_line + span.to_range()
+                        .map(|range| emitted_for_map[..range.end].bytes().filter(|&b| b == b'\n').count() as u32)
+                        .unwrap_or(0),
+                });
+            }
+        }
+        for (handle, constant) in emitted_module.constants.iter() {
+            if let Some((old, original_line)) = constant.name.as_ref()
+                .and_then(|name| inverse.get(name))
+                .and_then(|old| original.get(old).map(|line| (old, line)))
+            {
+                let span = emitted_module.constants.get_span(handle);
+                source_map.entries.push(VertexSourceMapEntry {
+                    symbol: old.clone(),
+                    original_line: *original_line,
+                    generated_line: generated_base_line + span.location(&emitted_for_map).line_number - 1,
+                    generated_end_line: generated_base_line + span.to_range()
+                        .map(|range| emitted_for_map[..range.end].bytes().filter(|&b| b == b'\n').count() as u32)
+                        .unwrap_or(0),
+                });
+            }
+        }
         for (handle, function) in emitted_module.functions.iter() {
             if let Some(name) = &function.name {
                 if let Some(old) = inverse.get(name) {
@@ -855,6 +924,10 @@ fn compose_uncached(
                             generated_line: generated_base_line
                                 + emitted_module.functions.get_span(handle).location(&emitted_for_map).line_number
                                 - 1,
+                            generated_end_line: generated_base_line
+                                + emitted_module.functions.get_span(handle).to_range()
+                                    .map(|range| emitted_for_map[..range.end].bytes().filter(|&b| b == b'\n').count() as u32)
+                                    .unwrap_or(0),
                         });
                     }
                 }
@@ -870,6 +943,10 @@ fn compose_uncached(
                             generated_line: generated_base_line
                                 + emitted_module.global_variables.get_span(handle).location(&emitted_for_map).line_number
                                 - 1,
+                            generated_end_line: generated_base_line
+                                + emitted_module.global_variables.get_span(handle).to_range()
+                                    .map(|range| emitted_for_map[..range.end].bytes().filter(|&b| b == b'\n').count() as u32)
+                                    .unwrap_or(0),
                         });
                     }
                 }
@@ -1008,6 +1085,42 @@ struct GraphonTestObject {
 "#;
 
     #[test]
+    fn post_solver_uses_actual_previous_final_vertex() {
+        let post_host = include_str!("../shaders/deformable_vertex_modifier.wgsl");
+        let entry = r#"
+@vertex fn moving(
+    @location(0) position: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) tangent: vec4f,
+    @location(3) uv: vec2f,
+    @location(4) previous: vec3f,
+    @builtin(vertex_index) vertex_id: u32,
+    @builtin(instance_index) instance_id: u32,
+) -> @builtin(position) vec4f {
+    return vec4f(position + vec3f(0.0, uv.y, 0.0), 1.0);
+}
+"#;
+        let result = compose_vertex_wgsl(post_host, entry, VertexPass::RayGeometry, 17)
+            .expect("post-solver vertex entry");
+        assert!(result.evaluation.contains("graphon_entry_now"));
+        assert!(!result.evaluation.contains("graphon_entry_previous"),
+            "previous FINAL geometry must not be modified a second time");
+
+        let modifier = r#"
+fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {
+    var out = graphon_vertex_identity(v);
+    out.position.x += 1.0;
+    out.previous_position.x += 100.0;
+    return out;
+}
+"#;
+        let result = compose_vertex_wgsl(post_host, modifier, VertexPass::RayGeometry, 17)
+            .expect("post-solver modifier");
+        assert!(result.evaluation.contains("vs_prev_pos = graphon_vertex_context.previous.position;"));
+        assert!(!result.evaluation.contains("vs_prev_pos = graphon_vertex_result.previous_position;"));
+    }
+
+    #[test]
     fn modifier_is_namespaced_and_cached() {
         let user = r#"
 fn helper(position: vec3f) -> vec3f { return position + vec3f(0.0, 1.0, 0.0); }
@@ -1022,6 +1135,11 @@ fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {
         assert!(!result.source.contains(EVAL_MARKER));
         assert_eq!(result.mode, VertexModuleMode::Modifier);
         assert!(result.source_map.renamed.contains_key("helper"));
+        let last_user_line = result.source_map.entries.iter()
+            .map(|entry| entry.generated_end_line)
+            .max().expect("mapped user functions");
+        assert!(result.source_map.original_line(last_user_line + 1).is_none(),
+            "host WGSL must not be reported as user code");
         let a = compose_vertex_wgsl_cached(HOST, user, VertexPass::GBuffer, 17).unwrap();
         let b = compose_vertex_wgsl_cached(HOST, user, VertexPass::GBuffer, 17).unwrap();
         assert!(Arc::ptr_eq(&a, &b));
@@ -1041,6 +1159,59 @@ fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {
         let result = compose_vertex_wgsl(HOST, user, VertexPass::Forward, 2).unwrap();
         assert!(result.source_map.resource_aliases.values().any(|name| name == "frame"));
         assert!(!result.source.contains("var<uniform> graphon_u_"));
+    }
+
+    #[test]
+    fn aliased_resource_does_not_rename_unrelated_struct_members() {
+        let user = r#"
+struct UserFrame { value: vec4f, view_proj: mat4x4f, prev_view_proj: mat4x4f, params: vec4f, shadows: vec4f }
+struct UserLocal { user_frame: vec4f }
+@group(0) @binding(0) var<uniform> user_frame: UserFrame;
+fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {
+    let local = UserLocal(vec4f(2.0));
+    var result = graphon_vertex_identity(v);
+    result.position.x += user_frame.value.x + local.user_frame.x;
+    return result;
+}
+"#;
+        let result = compose_vertex_wgsl(HOST, user, VertexPass::Forward, 2).unwrap();
+        assert!(result.source.contains(".user_frame.x"), "{}", result.source);
+        assert!(result.source.contains("frame.value.x"), "{}", result.source);
+    }
+
+    #[test]
+    fn vertex_entry_location_mismatch_is_diagnostic_not_reordered() {
+        let user = r#"
+@vertex fn wrong(
+    @location(1) position: vec3f,
+    @location(0) normal: vec3f,
+    @location(2) tangent: vec4f,
+    @location(3) uv: vec2f,
+    @location(4) previous: vec3f,
+    @builtin(vertex_index) vertex_id: u32,
+    @builtin(instance_index) instance_id: u32,
+) -> @builtin(position) vec4f {
+    return vec4f(position, 1.0);
+}
+"#;
+        let error = compose_vertex_wgsl(HOST, user, VertexPass::GBuffer, 3).unwrap_err();
+        assert!(error.0.contains("@location(0..4)"), "{}", error.0);
+    }
+
+    #[test]
+    fn cache_invalidation_keys_include_source_layout_and_pass() {
+        let user = "fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult { return graphon_vertex_identity(v); }";
+        let a = compose_vertex_wgsl_cached(HOST, user, VertexPass::GBuffer, 17).unwrap();
+        let same = compose_vertex_wgsl_cached(HOST, user, VertexPass::GBuffer, 17).unwrap();
+        let changed_source = format!("{}\n// revision", user);
+        let source = compose_vertex_wgsl_cached(HOST, &changed_source, VertexPass::GBuffer, 17).unwrap();
+        let layout = compose_vertex_wgsl_cached(HOST, user, VertexPass::GBuffer, 18).unwrap();
+        let pass = compose_vertex_wgsl_cached(HOST, user, VertexPass::Shadow, 17).unwrap();
+        assert!(Arc::ptr_eq(&a, &same));
+        for other in [&source, &layout, &pass] {
+            assert_ne!(a.variant_key, other.variant_key);
+            assert!(!Arc::ptr_eq(&a, other));
+        }
     }
 
     #[test]
@@ -1125,6 +1296,8 @@ fn graphon_vertex_entry(
         assert_eq!(result.mode, VertexModuleMode::EntryAdapter);
         assert!(result.source.contains("graphon_entry_now"));
         assert!(!result.source.contains("@vertex fn graphon_vertex_entry"));
+        assert!(result.source_map.entries.iter().any(|entry| entry.symbol == "graphon_vertex_entry"),
+            "adapted vertex entry must retain original source location");
     }
 
     #[test]

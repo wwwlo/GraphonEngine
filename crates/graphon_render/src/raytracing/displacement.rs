@@ -33,6 +33,11 @@ pub(super) struct VertexDisplacement {
     reconstruction: Option<Result<FrameRebuild, String>>,
 }
 
+fn requires_rt_vertex_evaluation(graph: &ShaderGraph, code: Option<&str>) -> bool {
+    graph.has_vertex_deformation()
+        || code.is_some_and(|source| source.contains("@vertex"))
+}
+
 fn source(graph: &SgFrameGraph, snapshot: &RenderSnapshot) -> Result<String, String> {
     if graph.code.is_some() {
         return Err("raw vertex WGSL has no shared deformation contract".into());
@@ -442,10 +447,7 @@ impl VertexDisplacement {
             .iter()
             .enumerate()
             .filter(|(_, g)| {
-                g.graph.has_vertex_output()
-                    || g.code
-                        .as_deref()
-                        .is_some_and(|code| code.contains("@vertex"))
+                requires_rt_vertex_evaluation(&g.graph, g.code.as_deref())
             })
             .map(|(i, g)| (material_graph::graph_variant(g), i))
             .collect();
@@ -846,6 +848,18 @@ mod tests {
         assert!(source.contains("0x47525434u"));
         assert!(source.contains("0x47564431u"));
         assert!(source.contains("v.z != lod"));
+    }
+
+    #[test]
+    fn rt_vertex_dispatch_includes_raw_wgsl_without_graph_vertex_output() {
+        let mut graph = ShaderGraph::new_surface("raw RT displacement");
+        graph.set_vertex_module_source(Some(
+            "fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult { return graphon_vertex_identity(v); }",
+        ));
+        assert!(requires_rt_vertex_evaluation(&graph, None));
+        graph.set_vertex_module_source(None);
+        assert!(!requires_rt_vertex_evaluation(&graph, None));
+        assert!(requires_rt_vertex_evaluation(&graph, Some("@vertex fn user() {}")));
     }
 
     #[test]

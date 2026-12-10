@@ -1381,7 +1381,7 @@ impl Renderer {
             .surface_graphs
             .iter()
             .filter(|_| cluster_camera_cull)
-            .filter(|graph| graph.code.is_none() && !graph.graph.has_vertex_output())
+            .filter(|graph| graph.code.is_none() && !graph.graph.has_vertex_deformation())
             .map(|graph| {
                 (
                     graph.uid,
