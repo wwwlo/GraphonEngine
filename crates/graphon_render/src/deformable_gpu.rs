@@ -137,6 +137,11 @@ struct RasterGeometry {
     cfg: Buffer,
     motion_uniform: Buffer,
     motion_group: BindGroup,
+    // Persistent post-solver history for arbitrary supported raw WGSL.
+    modifier_uniform: Buffer,
+    normal_history: Buffer,
+    tangent_history: Buffer,
+    modifier_key: Option<u64>,
     vertices: u32,
     lineage: Buffer,
     surface_ranges: Option<Arc<[(u32, u32)]>>,
@@ -160,6 +165,8 @@ pub struct DeformableGpuBridge {
     /// Shader Graph prepares instance uniforms after encode(), so examining
     /// raster.topology_generation there would lose the frame's reset event.
     last_frame_resets: HashMap<MeshId, bool>,
+    modifiers: crate::deformable_modifier::PostModifierRuntime,
+    modifier_frame: u64,
 }
 
 /// History reset is a per-frame event. Comparing the raster generation
@@ -176,6 +183,58 @@ fn composition_history_state(
         (generation as u32) & 0x7fff_ffff,
         explicit_reset || frame_reset.unwrap_or(unbaked),
     )
+}
+
+/// One MeshId has one canonical GPU vertex stream; disjoint surfaces with
+/// incompatible per-material vertex displacement cannot safely share it.
+struct SelectedVertexModifier<'a> {
+    source: &'a str,
+    instance_index: u32,
+    material_params: [f32; 4],
+}
+
+fn stream_vertex_modifier<'a>(
+    snapshot: &'a RenderSnapshot,
+    stream: &GpuDeformableStream,
+) -> Result<Option<SelectedVertexModifier<'a>>, String> {
+    let mut selected: Option<SelectedVertexModifier<'a>> = None;
+    let mut saw_unmodified = false;
+    for (index, inst) in snapshot.instances.iter().enumerate()
+        .filter(|(_, instance)| instance.mesh == stream.mesh && instance.object_id == stream.object_id)
+    {
+        let module = snapshot.surface_graphs.iter()
+            .find(|graph| graph.uid == inst.material.shader)
+            .and_then(|graph| graph.graph.vertex_module_source());
+        match module {
+            None => saw_unmodified = true,
+            Some(source) => {
+                let params = [
+                    inst.material.roughness, inst.material.metalness,
+                    inst.material.emissive_intensity,
+                    f32::from(inst.material.checker as u8),
+                ];
+                if let Some(previous) = &selected {
+                    if previous.source != source || previous.material_params != params {
+                        return Err(format!(
+                            "deformable mesh {} has incompatible vertex modifiers or material parameters across sections",
+                            stream.mesh.0,
+                        ));
+                    }
+                } else {
+                    selected = Some(SelectedVertexModifier {
+                        source, instance_index: index as u32, material_params: params,
+                    });
+                }
+            }
+        }
+    }
+    if saw_unmodified && selected.is_some() {
+        return Err(format!(
+            "deformable mesh {} has mixed modified and unmodified sections; split the MeshId or use one vertex module",
+            stream.mesh.0,
+        ));
+    }
+    Ok(selected)
 }
 
 impl DeformableGpuBridge {
@@ -350,7 +409,9 @@ impl DeformableGpuBridge {
         Self { layout, pipeline, motion_pipeline, transparent_motion_pipeline,
             transparent_depth_motion_pipeline, motion_layout,
             published: HashMap::new(), raster: HashMap::new(),
-            owners: HashMap::new(), last_frame_resets: HashMap::new() }
+            owners: HashMap::new(), last_frame_resets: HashMap::new(),
+            modifiers: crate::deformable_modifier::PostModifierRuntime::new(device),
+            modifier_frame: 0 }
     }
 
     /// Register a live GPU solver result. The source buffers are NOT copied.
@@ -388,6 +449,7 @@ impl DeformableGpuBridge {
         self.raster.clear();
         self.owners.clear();
         self.last_frame_resets.clear();
+        self.modifier_frame = 0;
     }
 
     /// Physical output does not overwrite static source mesh storage.
@@ -469,6 +531,7 @@ impl DeformableGpuBridge {
     ) -> Result<usize, String> {
         let mut processed = 0usize;
         let mut live = HashSet::new();
+        self.modifier_frame = self.modifier_frame.wrapping_add(1);
         // Prevalidate the ENTIRE frame to avoid half-updated raster output.
         for stream in self.published.values() {
             stream.validate(&snapshot.meshes)?;
@@ -497,6 +560,12 @@ impl DeformableGpuBridge {
                     }
                 }
             }
+            if let Some(selected) = stream_vertex_modifier(snapshot, stream)? {
+                // Validate *all* user code before any GPU command in this
+                // frame can modify the effective mesh. Bound resources need
+                // an explicit cross-pass binding plan, never a partial draw.
+                self.modifiers.prevalidate(selected.source)?;
+            }
             if !static_meshes.contains_key(&stream.mesh) {
                 return Err(format!("mesh {} not uploaded before deformable bake", stream.mesh.0));
             }
@@ -505,6 +574,13 @@ impl DeformableGpuBridge {
             live.insert(stream.mesh);
             let source = &static_meshes[&stream.mesh];
             let asset = snapshot.meshes.asset(stream.mesh);
+            let modifier = stream_vertex_modifier(snapshot, stream)?;
+            let modifier_key = modifier.as_ref().map(|entry|
+                crate::hash::fnv1a(entry.source.as_bytes())
+            );
+            let modifier_changed = self.raster.get(&stream.mesh).is_some_and(|old|
+                old.modifier_key != modifier_key
+            );
             let rebuild = self.raster.get(&stream.mesh).is_none_or(|old|
                 old.vertices != stream.vertices
                 || old.base_generation != asset.generation
@@ -557,6 +633,18 @@ impl DeformableGpuBridge {
                     usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
+                let modifier_uniform = device.create_buffer(&BufferDescriptor {
+                    label: Some("deformable post-modifier frame context"), size: 48,
+                    usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let history_attribute = |label| device.create_buffer(&BufferDescriptor {
+                    label: Some(label), size: POSITION_STRIDE * stream.vertices as u64,
+                    usage: BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                });
+                let normal_history = history_attribute("deformable history normals");
+                let tangent_history = history_attribute("deformable history tangents");
                 let motion_group = device.create_bind_group(&BindGroupDescriptor {
                     label: Some("deformable motion matrices group"),
                     layout: &self.motion_layout,
@@ -603,6 +691,7 @@ impl DeformableGpuBridge {
                         skin_buffer: None, lod_ranges,
                     }),
                     previous, history, last_model: Mat4::IDENTITY, cfg, motion_uniform, motion_group,
+                    modifier_uniform, normal_history, tangent_history, modifier_key,
                     vertices: stream.vertices, lineage, surface_ranges,
                     base_generation: asset.generation,
                     topology_generation: stream.topology_generation,
@@ -615,7 +704,7 @@ impl DeformableGpuBridge {
                 .find(|instance| instance.object_id == stream.object_id
                     && instance.mesh == stream.mesh)
                 .expect("validated owner in this frame");
-            let reset = reset_temporal || stream.reset_history || rebuild;
+            let reset = reset_temporal || stream.reset_history || rebuild || modifier_changed;
             self.last_frame_resets.insert(stream.mesh, reset);
             // Match the G-buffer's actual jittered projection for depth equality.
             let now_vp = current_view_proj;
@@ -659,6 +748,57 @@ impl DeformableGpuBridge {
                 let x = groups.min(device.limits().max_compute_workgroups_per_dimension);
                 pass.dispatch_workgroups(x, groups.div_ceil(x), 1);
             }
+            if let Some(modifier) = modifier {
+                // All following consumers (raster, shadows, exact per-vertex
+                // motion overlay, RT triangle transfer) read the same modified
+                // canonical output. Never evaluate this modifier again in
+                // individual raster passes.
+                let modifier_layout = self.modifiers.layout.clone();
+                let (_compiled_key, pipeline) =
+                    self.modifiers.pipeline(device, modifier.source)?;
+                let words = [
+                    stream.vertices,
+                    u32::from(reset),
+                    (stream.topology_generation as u32) & 0x7fff_ffff,
+                    modifier.instance_index,
+                    snapshot.time_s.to_bits(),
+                    (self.modifier_frame as f32).to_bits(),
+                    0u32, 0u32,
+                    modifier.material_params[0].to_bits(),
+                    modifier.material_params[1].to_bits(),
+                    modifier.material_params[2].to_bits(),
+                    modifier.material_params[3].to_bits(),
+                ];
+                queue.write_buffer(&out.modifier_uniform, 0, unsafe {
+                    std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), 48)
+                });
+                let inputs = [
+                    &out.effective.vertex_buffer,
+                    &out.history,
+                    &out.previous,
+                    &out.motion_uniform,
+                    &out.modifier_uniform,
+                    &out.normal_history,
+                    &out.tangent_history,
+                ];
+                let modifier_group = device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("deformable post-modifier GPU stream"),
+                    layout: &modifier_layout,
+                    entries: &inputs.iter().enumerate().map(|(i, buffer)| BindGroupEntry {
+                        binding: i as u32, resource: buffer.as_entire_binding(),
+                    }).collect::<Vec<_>>(),
+                });
+                let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("post-solver vertex composition before raster/RT"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &modifier_group, &[]);
+                let groups = stream.vertices.div_ceil(64);
+                let x = groups.min(device.limits().max_compute_workgroups_per_dimension);
+                pass.dispatch_workgroups(x, groups.div_ceil(x), 1);
+            }
+            out.modifier_key = modifier_key;
             self.owners.insert(stream.mesh, stream.object_id);
             processed += 1;
         }

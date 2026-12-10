@@ -1071,8 +1071,12 @@ vs_nrm = sg_shared.normal;
         vblock = format!("{prelude}{vblock}");
     }
     if graph.vertex_module_source().is_some() {
+        // Deformable FINAL vertices were already modified on GPU before
+        // raster/RT transfer. Re-evaluating the raw modifier here would
+        // deform them a second time and break motion/BLAS parity.
+        vblock.push_str("if object.params5.z != -2.0 {\n");
         vblock.push_str(crate::vertex_composition::EVAL_MARKER);
-        vblock.push('\n');
+        vblock.push_str("\n}\n");
     }
     out = replace_all_spans(&out, SG_VS_BEGIN, SG_VS_END, &vblock);
     // Кастомные интерполяторы (SG27g): поля структуры + записи в ОБЕИХ

@@ -153,3 +153,29 @@ impl ComputePipelines {
         self.stages.iter().find(|p| p.stage==stage).expect("complete pipeline table")
     }
 }
+
+#[cfg(test)]
+mod gpu_layout_tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires GPU"]
+    fn all_solver_entry_points_match_bind_group_layouts() {
+        let instance = wgpu::Instance::new(
+            wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
+        );
+        let adapter = pollster::block_on(
+            instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
+        ).expect("GPU adapter");
+        let (device, _) = pollster::block_on(
+            adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("tinyNeDO full compute pipeline layout validation"),
+                required_features: wgpu::Features::empty(),
+                required_limits: adapter.limits(),
+                ..Default::default()
+            }),
+        ).expect("GPU device");
+        let all = pollster::block_on(ComputePipelines::create(&device, ShaderTier::Fp32))
+            .expect("all solver stage pipelines must validate against WGSL");
+        assert_eq!(all.stages.len(), Stage::ALL.len());
+    }
+}

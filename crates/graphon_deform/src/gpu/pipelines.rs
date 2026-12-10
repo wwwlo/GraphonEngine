@@ -139,7 +139,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
             ],
             vec![],
             vec![
-                spec(0, "cap_set", Uniform, 1552),
+                spec(0, "cap_set", Uniform, 2064),
                 spec(1, "pin_targets", ReadOnly, 16),
                 spec(2, "collision_params", Uniform, 16),
                 spec(3, "scene_colliders", ReadOnly, 144),
@@ -220,7 +220,8 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
             ],
             vec![],
             vec![
-                spec(0, "cap_set", Uniform, 1552),
+                spec(0, "cap_set", Uniform, 2064),
+                spec(1, "pin_targets", ReadOnly, 16),
                 spec(2, "collision_params", Uniform, 16),
                 spec(3, "scene_colliders", ReadOnly, 144),
                 spec(4, "collision_tris", ReadOnly, 48),
@@ -530,7 +531,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
             vec![
                 spec(0, "dat", Uniform, 128),
                 spec(3, "pair_counts", ReadOnly, 16),
-                spec(6, "cap_set", Uniform, 1552),
+                spec(6, "cap_set", Uniform, 2064),
             ],
             vec![
                 spec(0, "pos_curr", ReadWrite, 16),
@@ -544,7 +545,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
             vec![
                 spec(0, "dat", Uniform, 128),
                 spec(3, "pair_counts", ReadOnly, 16),
-                spec(6, "cap_set", Uniform, 1552),
+                spec(6, "cap_set", Uniform, 2064),
             ],
             vec![
                 spec(0, "pos_curr", ReadWrite, 16),
@@ -690,4 +691,24 @@ pub fn create_stage_layouts(
             })
         })
         .collect())
+}
+
+#[cfg(test)]
+mod capsule_abi_tests {
+    use super::*;
+    #[test]
+    fn capsule_bindings_cover_the_complete_32_element_abi() {
+        let expected = std::mem::size_of::<crate::solver::uniforms::CapsuleSet>() as u64;
+        assert_eq!(expected, 16 + 32 * 64);
+        let mut checked = 0;
+        for &stage in Stage::ALL {
+            for binding in stage_groups(stage, false).iter().flatten() {
+                if binding.name == "cap_set" {
+                    assert_eq!(binding.min_size, expected, "mismatched CapsuleSet at {stage:?}");
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 4, "every legacy CapsuleSet pipeline must be validated");
+    }
 }

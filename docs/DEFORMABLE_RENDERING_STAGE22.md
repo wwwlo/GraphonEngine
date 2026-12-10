@@ -142,15 +142,35 @@ GBuffer variant. Naga validation and source-identity checks cover the
 generated raster variants. The pure composer accepts distinct variant keys
 for GBuffer, Forward, Depth, Shadow, Motion and RayGeometry.
 
-**Not yet production-complete:** although the deformable motion overlay reads
-exact GPU previous-frame vertices, Shader Graph's general vertex contract
-cannot yet read that GPU history buffer directly on deformable instances.
-Motion/transparent-motion overlays and BLAS consume solver FINAL-local
-geometry, not arbitrary post-solver raw WGSL modifiers. Exact historical
-time-varying user modifiers, GPU-composed RT geometry, and GPU acceptance
-across all passes require a shared post-modifier GPU vertex evaluation
-buffer or equivalent supported compute execution; marking only the module
-composition tests green is insufficient to close that work.
+**GPU post-solver vertex composition is now integrated for supported raw
+WGSL modules:** after the regular deformable vertex bake, a cached compute
+pipeline executes the vertex module ONCE over the canonical packed GPU
+vertices. Current position, normal, tangent and last-rendered history are
+written in place, before raster draws, shadows, motion overlays and RT
+triangle transfer. The motion overlay reads the same post-modifier current
+and previous geometry, rather than evaluating a potentially time-varying
+program a second time with the wrong frame parameters. First frames, tears,
+teleports, source-program changes and explicit history invalidation produce
+zero deformation motion. Per-vertex previous normal/tangent history is
+also preserved across valid frames.
+
+Generated Shader Graph raster vertex hosts skip their raw modifier when the
+object is marked as a FINAL-local deformable, eliminating double application.
+The integration composes user WGSL through Naga with the same vertex context
+and preserves shader-module variant caching. GPU readback validation tests
+current, previous and persistent positions across two frames; a fractured
+Stage 14 Play scene also has a shader-enabled acceptance path.
+
+**Limits:** this compute path supports independent raw WGSL helper functions
+and vertex-entry adapters with no separately bound resources. Modules
+requiring textures, samplers or arbitrary @group/@binding resources are
+rejected explicitly until an equivalent cross-pass binding plan exists.
+A single MeshId must have one compatible vertex module and matching material
+parameters across its surfaces; otherwise the bridge rejects the stream rather
+than giving raster and RT different geometry. Full authored SG16 shader
+programs retain their explicit final-local-space contract and are not
+automatically rewritten. GPU scene/BLAS performance and the resource-bound
+cases still need wider acceptance coverage.
 
 ## Remaining validation / limitations
 
@@ -160,11 +180,11 @@ composition tests green is insufficient to close that work.
   must still be un-LODed. Folded/overlapping rest-space surfaces and crack
   tips spanning multiple unrelated simulation faces need additional surface
   arrangement validation.
-- Raw vertex code now has an explicit final-local-space opt-in, but the
-  renderer does not automatically recompose arbitrary custom vertex
-  displacements after the solver. The author remains responsible for honoring
-  the contract; custom geometry material passes have not been independently
-  tested with this stream.
+- Generated Shader Graph raw vertex modules without independent GPU resources
+  now execute after the solver in one shared compute pass. Full authored SG16
+  shaders still use explicit final-local-space opt-in, and resource-bound
+  modifiers need further GPU binding integration. Custom geometry
+  MaterialPass resources require separate scene acceptance.
 - Transparent motion is emitted before TAA with opaque-depth rejection and
   frontmost glass-depth matching when glass-depth is enabled. Multiple
   overlapping glass layers still share one velocity buffer: true

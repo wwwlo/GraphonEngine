@@ -12,6 +12,7 @@ pub mod compute_preview;
 pub mod csm;
 pub mod debug_view;
 pub mod deformable_gpu;
+mod deformable_modifier;
 pub mod vertex_composition;
 pub mod draw_list;
 pub mod gem;

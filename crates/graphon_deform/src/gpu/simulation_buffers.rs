@@ -106,7 +106,7 @@ pub fn plan(mesh:&PreparedMesh,cfg:BufferConfig)->Result<Vec<BufferSpec>,&'stati
             .ok_or("size overflow")?,
         STORAGE,
     );
-    for (name,bytes) in [("sim",256),("dat",128),("tp",16),("rod_params",32),("ribbon_params",32),("u_nedo",16),("sp",16),("ip",16),("cap_set",1552)] {add(name,bytes,UNIFORM);}
+    for (name,bytes) in [("sim",256),("dat",128),("tp",16),("rod_params",32),("ribbon_params",32),("u_nedo",16),("sp",16),("ip",16),("cap_set",2064)] {add(name,bytes,UNIFORM);}
     for (name,count,stride) in [
         ("rest_pos",mesh.rest_pos.len(),16),("faces",mesh.faces.len(),16),
         ("face_dm_area",mesh.face_dm_inv.len(),16),("face_area",mesh.face_area.len(),4),

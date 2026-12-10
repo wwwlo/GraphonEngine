@@ -282,4 +282,45 @@ fn stage14_dynamic_split_renders_through_stage22() {
         pollster::block_on(validation.pop()).is_none(),
         "Stage 14 Dynamic Vertex Split -> Stage 22 renderer validation error"
     );
+
+    // Stage 3–4 acceptance: the same fractured geometry must pass through
+    // the post-solver raw WGSL GPU modifier before all raster/RT consumers.
+    // Re-rendering with a new modifier must also reset the previous frame.
+    let mut shader = graphon_render::shader_graph::ShaderGraph::new_surface(
+        "fractured cloth post-solver WGSL",
+    );
+    shader.set_vertex_module_source(Some(
+        "fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult { \
+         var out = graphon_vertex_identity(v); \
+         out.position.y += 0.25; return out; }",
+    ));
+    const UID: u64 = 0x4745_434c_4f54_4856;
+    for instance in &mut snapshot.instances {
+        if instance.mesh == frame.mesh {
+            instance.material.shader = UID;
+        }
+    }
+    snapshot.surface_graphs.push(graphon_render::snapshot::SgFrameGraph {
+        uid: UID,
+        graph: shader,
+        params_key: 0,
+        params_page: [0.0; graphon_render::shader_graph::SG_PARAMS_PAGE_FLOATS],
+        statics: Default::default(),
+        identity_hash: 0x4745_434c_4f54_4856,
+        code: None,
+    });
+    let modifier_validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    queue.submit([renderer.render(
+        &device,
+        &queue,
+        &snapshot,
+        &view,
+        SIZE,
+        false,
+    )]);
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    assert!(
+        pollster::block_on(modifier_validation.pop()).is_none(),
+        "fractured cloth post-modifier must validate across raster, shadow, motion and RT"
+    );
 }

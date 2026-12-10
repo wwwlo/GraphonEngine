@@ -35,6 +35,11 @@ fn raw_vertex_module_is_composed_in_raster_and_shadow_passes() {
             "{name}: every vertex entry must execute the shared modifier"
         );
         assert!(!source.contains(crate::vertex_composition::EVAL_MARKER));
+        assert_eq!(
+            source.matches("if object.params5.z != -2.0 {\nlet graphon_vertex_context").count(),
+            count,
+            "{name}: a FINAL-local deformable must not execute a second raster modifier"
+        );
     }
 }
 
