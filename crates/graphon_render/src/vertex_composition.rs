@@ -84,8 +84,10 @@ impl std::fmt::Display for CompositionError {
 impl std::error::Error for CompositionError {}
 
 fn parse(source: &str, description: &str) -> Result<(naga::Module, naga::valid::ModuleInfo), CompositionError> {
-    let module = naga::front::wgsl::parse_str(source).map_err(|e| {
-        CompositionError(format!("{description}: {}", e.emit_to_string(source)))
+    let resolved = crate::resources::try_resolve_imports(source)
+        .map_err(|e| CompositionError(format!("{description}: {e}")))?;
+    let module = naga::front::wgsl::parse_str(&resolved).map_err(|e| {
+        CompositionError(format!("{description}: {}", e.emit_to_string(&resolved)))
     })?;
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
