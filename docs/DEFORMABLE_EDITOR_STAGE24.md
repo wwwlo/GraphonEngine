@@ -50,9 +50,16 @@ Stage 24 interactive authoring additions:
   vertex fans at split simulation boundaries; the GPU raster index stream,
   normals/tangents adjacency, and BLAS topology generation are updated.
 
-Remaining integration limits: visual polygons crossing a tear *inside* their
-original cage face still require actual polygon-edge clipping to insert an
-interior fracture boundary; the current method splits existing face fans.
-Collision/authoring previews and successful CPU tests are not proof of GPU
-Play-scene acceptance. Per-instance Simulation Cage parameters are authored in
-Inspector and consumed by the Cloth Play owner.
+High-resolution fracture clipping inserts rest-space polygon intersections
+where fine render triangles cross separated simulation-face edges. The split
+triangles inherit their source material and receive interpolated UV and vertex
+colors through the raster attribute stream. Their fragment-local bindings and
+indices stop normal/tangent smoothing across the fracture; the RT CPU topology
+mirror also interpolates source attributes before BLAS regeneration.
+
+Limitations: clipping uses local rest-space edge separators and is designed
+for manifold cloth without folded/overlapping source-face projections.
+Exceptional crack tips and large polygons spanning multiple unrelated
+simulation faces may require a full polygon arrangement to avoid overcutting.
+Real GPU Play-scene acceptance must be run separately from CPU tests.
+Per-instance Simulation Cage settings remain authored in Inspector.

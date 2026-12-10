@@ -159,6 +159,7 @@ pub(super) fn build(
     Ok((result,GpuDeformableTopology {
         indices:gpu_indices,
         vertex_lineage:Arc::from(lineage.into_boxed_slice()),
+        vertex_sources: None,
         surface_ranges:Arc::from(ranges.into_boxed_slice()),
     }))
 }

@@ -23,10 +23,26 @@ pub const COMPUTE_SHADER: &str = include_str!("../shaders/deformable_vertex_bake
 /// Solver-owned GPU streams. They are never mapped by the render thread.
 /// All positions are final local-space, after any skin/morph/displacement;
 /// base mesh position and deformation must not be added a second time.
+/// Original source vertices and barycentric weights for raster attributes
+/// created by geometric fracture clipping. Solver positions remain GPU-owned.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeformableAttributeSource {
+    pub vertices: [u32; 4],
+    pub weights: [f32; 4],
+}
+
+impl DeformableAttributeSource {
+    pub fn identity(vertex: u32) -> Self {
+        Self { vertices: [vertex, vertex, vertex, vertex], weights: [1.0, 0.0, 0.0, 0.0] }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct GpuDeformableTopology {
     pub indices: Arc<[u32]>,
     pub vertex_lineage: Arc<[u32]>,
+    pub vertex_sources: Option<Arc<[DeformableAttributeSource]>>,
     pub surface_ranges: Arc<[(u32, u32)]>,
 }
 impl GpuDeformableTopology {
@@ -38,6 +54,15 @@ impl GpuDeformableTopology {
         if self.indices.iter().any(|&index| index >= vertices)
             || self.vertex_lineage.iter().any(|&source| source as usize >= asset.cpu.vertices.len())
         { return Err("dynamic deformable topology index out of range".into()); }
+        if let Some(sources) = &self.vertex_sources {
+            if sources.len() != vertices as usize || sources.iter().any(|source| {
+                source.vertices.iter().any(|&v| v as usize >= asset.cpu.vertices.len())
+                    || source.weights.iter().any(|weight| !weight.is_finite() || *weight < -1e-5)
+                    || (source.weights.iter().sum::<f32>() - 1.0).abs() > 1e-4
+            }) {
+                return Err("invalid clipped deformable attribute sources".into());
+            }
+        }
         if self.surface_ranges.len() != asset.surface_count() {
             return Err("dynamic deformable surface range count mismatch".into());
         }
@@ -432,15 +457,21 @@ impl DeformableGpuBridge {
                     contents: &[0u8; 16],
                     usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 });
-                let lineage_words: Vec<u32> = stream.topology.as_ref()
-                    .map(|topology| topology.vertex_lineage.iter().copied().collect())
-                    .unwrap_or_else(|| (0..stream.vertices).collect());
+                let attribute_sources: Vec<DeformableAttributeSource> =
+                    match stream.topology.as_ref() {
+                        Some(topology) => topology.vertex_sources.as_ref()
+                            .map(|sources| sources.to_vec())
+                            .unwrap_or_else(|| topology.vertex_lineage.iter().copied()
+                                .map(DeformableAttributeSource::identity).collect()),
+                        None => (0..stream.vertices)
+                            .map(DeformableAttributeSource::identity).collect(),
+                    };
                 let lineage = device.create_buffer_init(&util::BufferInitDescriptor {
-                    label: Some("deformable source vertex lineage"),
+                    label: Some("deformable interpolated source attributes"),
                     contents: unsafe {
                         std::slice::from_raw_parts(
-                            lineage_words.as_ptr().cast::<u8>(),
-                            std::mem::size_of_val(lineage_words.as_slice()),
+                            attribute_sources.as_ptr().cast::<u8>(),
+                            std::mem::size_of_val(attribute_sources.as_slice()),
                         )
                     },
                     usage: BufferUsages::STORAGE,

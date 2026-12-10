@@ -710,9 +710,25 @@ fn deformable_topology_cpu(
     {
         return None;
     }
-    let vertices = topology.vertex_lineage.iter()
-        .map(|&source| asset.cpu.vertices[source as usize])
-        .collect();
+    let vertices = if let Some(sources) = &topology.vertex_sources {
+        if sources.len() != topology.vertex_lineage.len() { return None; }
+        let mut vertices = Vec::with_capacity(sources.len());
+        for source in sources.iter() {
+            if source.vertices.iter().any(|&v| v as usize >= asset.cpu.vertices.len()) {
+                return None;
+            }
+            let mut vertex = [0.0f32; 16];
+            for (index, weight) in source.vertices.iter().zip(source.weights.iter()) {
+                for (attribute, value) in vertex.iter_mut().enumerate() {
+                    *value += asset.cpu.vertices[*index as usize][attribute] * weight;
+                }
+            }
+            vertices.push(vertex);
+        }
+        vertices
+    } else {
+        topology.vertex_lineage.iter().map(|&source| asset.cpu.vertices[source as usize]).collect()
+    };
     Some(CpuMesh { vertices, indices: topology.indices.to_vec() })
 }
 

@@ -262,6 +262,7 @@ fn stage14_dynamic_split_renders_through_stage22() {
         topology: Some(GpuDeformableTopology {
             indices: Arc::from(indices.into_boxed_slice()),
             vertex_lineage: Arc::from(lineage.into_boxed_slice()),
+            vertex_sources: None,
             surface_ranges: Arc::from(vec![(0, 12)].into_boxed_slice()),
         }),
         topology_generation: generation.max(2),

@@ -36,7 +36,7 @@ use graphon_deform::{
 };
 use graphon_physics::ColliderSnapshot;
 use graphon_render::{
-    deformable_gpu::{GpuDeformableStream, GpuDeformableTopology},
+    deformable_gpu::{DeformableAttributeSource, GpuDeformableStream, GpuDeformableTopology},
     mesh::{MeshAsset, MeshId},
     RenderSnapshot, Renderer,
 };
@@ -483,6 +483,12 @@ fn build_tearing_render_mesh(
     let gpu = GpuDeformableTopology {
         indices: Arc::from(update.mesh.indices.clone().into_boxed_slice()),
         vertex_lineage: Arc::from(update.vertex_lineage.into_boxed_slice()),
+        vertex_sources: Some(Arc::from(update.vertex_sources.into_iter().map(|source| {
+            DeformableAttributeSource {
+                vertices: source.vertices,
+                weights: source.weights,
+            }
+        }).collect::<Vec<_>>().into_boxed_slice())),
         surface_ranges: Arc::from(update.surface_ranges.into_boxed_slice()),
     };
     Ok((update.mesh, gpu))

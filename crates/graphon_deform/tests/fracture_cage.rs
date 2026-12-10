@@ -128,3 +128,61 @@ fn altered_simulation_face_identity_is_rejected_before_render_upload() {
     let error = binder.rebuild(&cage, &[0, 1, 2, 3]).unwrap_err();
     assert!(error.contains("lineage"));
 }
+
+#[test]
+fn clipping_inserts_new_vertices_inside_fine_triangles_at_a_coarse_fracture() {
+    let (mut cage, _) = scene();
+    let visual = RenderMeshAsset {
+        positions: vec![
+            [0.2, 0.1, 0.2],
+            [0.8, 0.1, 0.8],
+            [0.8, 0.1, 0.2],
+        ],
+        triangles: vec![[0, 1, 2]],
+        uvs: vec![[0.0, 0.0], [1.0, 1.0], [1.0, 0.0]],
+    };
+    let binder = FractureAwareCage::new(
+        &cage, visual, vec![0], 1, SimulationCageComponent::default(),
+    ).unwrap();
+    let before = binder.rebuild(&cage, &[0, 1, 2, 3]).unwrap();
+    assert_eq!(before.mesh.face_count(), 1);
+    assert_eq!(before.mesh.vertex_count(), 3);
+
+    for original in [1usize, 2] {
+        cage.positions.push(cage.positions[original]);
+        cage.rest_pos.push(cage.rest_pos[original]);
+        cage.pinned.push(cage.pinned[original]);
+    }
+    cage.faces[1][0] = 4;
+    cage.faces[1][1] = 5;
+
+    let after = binder.rebuild(&cage, &[0, 1, 2, 3, 1, 2]).unwrap();
+    assert!(after.mesh.face_count() > 1, "crossing fine triangle must be clipped");
+    assert_eq!(after.mesh.vertex_count() as usize, after.vertex_sources.len());
+    assert_eq!(after.surface_ranges, vec![(0, after.mesh.indices.len() as u32)]);
+
+    let new_vertices: Vec<_> = after.vertex_sources.iter().enumerate()
+        .filter(|(_, s)| s.weights.iter().filter(|&&w| w > 0.01).count() >= 2)
+        .collect();
+    assert!(!new_vertices.is_empty(), "actual edge intersections must be inserted");
+    for (i, source) in new_vertices {
+        let expected = [
+            source.weights[1] + source.weights[2],
+            source.weights[1],
+        ];
+        for (u, expected) in after.mesh.uvs[i].iter().zip(expected) {
+            assert!((*u - expected).abs() < 1e-4);
+        }
+        assert!((source.weights.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+    }
+    // The two new triangles must bind to distinct duplicated simulation
+    // endpoints, preventing a visual bridge or shared normal across the cut.
+    let first_face_vertices: std::collections::BTreeSet<_> = after.mesh.bindings.iter()
+        .filter(|binding| binding.indices[0] < 4)
+        .map(|binding| binding.indices[0]).collect();
+    let second_face_vertices: std::collections::BTreeSet<_> = after.mesh.bindings.iter()
+        .filter(|binding| binding.indices[0] >= 4)
+        .map(|binding| binding.indices[0]).collect();
+    assert!(!first_face_vertices.is_empty());
+    assert!(!second_face_vertices.is_empty());
+}

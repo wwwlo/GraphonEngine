@@ -66,10 +66,12 @@ No full-mesh CPU readback is introduced.
 
 ## Remaining validation / limitations
 
-- Dynamic Vertex Split currently requires one-to-one simulation/render vertices
-  and an un-LODed source mesh. A high-resolution Simulation Cage needs a
-  fracture-aware render binding/topology remap rather than the ordinary
-  barycentric cage reconstruction.
+- Dynamic Vertex Split supports high-resolution Simulation Cage meshes by
+  clipping fine triangles at separated simulation edges and rebuilding their
+  per-fragment bindings, indices and vertex attributes. The source render mesh
+  must still be un-LODed. Folded/overlapping rest-space surfaces and crack
+  tips spanning multiple unrelated simulation faces need additional surface
+  arrangement validation.
 - Raw vertex code now has an explicit final-local-space opt-in, but the
   renderer does not automatically recompose arbitrary custom vertex
   displacements after the solver. The author remains responsible for honoring

@@ -421,10 +421,12 @@ Depth Prepass, shadows, planar shadows, material passes and motion vectors.
 Software/native RT topology keys include `topology_generation`, so a split
 rebuilds the BLAS topology instead of refitting stale triangles.
 
-The current fracture contract intentionally requires a one-to-one
-simulation/render vertex topology and no baked LODs. This keeps material-face
-identity exact across cracks. High-resolution Simulation Cage meshes need a
-separate fracture-aware cage remap before they can use Dynamic Vertex Split.
+The fracture contract supports high-resolution render meshes through a
+fracture-aware Simulation Cage: visual triangles intersecting a separated
+simulation edge are clipped and rebound to each physical side, with new
+attribute interpolation weights. The source mesh must remain un-LODed.
+Complex overlapping/folded rest meshes and long visual polygons at crack tips
+still require dedicated surface-arrangement validation.
 
 ### Relevant checks
 

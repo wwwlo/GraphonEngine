@@ -21,14 +21,32 @@ struct Config {
 @group(0) @binding(5) var<storage, read_write> draw_vertices: array<PackedVertex>;
 @group(0) @binding(6) var<storage, read_write> previous_vertices: array<vec4<f32>>;
 @group(0) @binding(7) var<uniform> cfg: Config;
-@group(0) @binding(8) var<storage, read> source_vertex: array<u32>;
+struct AttributeSource {
+    vertices: vec4<u32>,
+    weights: vec4<f32>,
+};
+@group(0) @binding(8) var<storage, read> source_vertex: array<AttributeSource>;
 
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) id: vec3<u32>,
            @builtin(num_workgroups) grid: vec3<u32>) {
     let v = id.x + id.y * grid.x * 64u;
     if (v >= cfg.vertex_count) { return; }
-    var out = rest_vertices[source_vertex[v]];
+    let source = source_vertex[v];
+    var out = rest_vertices[source.vertices.x];
+    // Ordinary vertices keep the single source fetch; only new cut-edge
+    // intersections need the extra samples for UV and vertex-paint blending.
+    var uv = out.normal_yz_uv.zw;
+    let weights = source.weights;
+    if (weights.y != 0.0 || weights.z != 0.0 || weights.w != 0.0) {
+        let a = rest_vertices[source.vertices.y];
+        let b = rest_vertices[source.vertices.z];
+        let c = rest_vertices[source.vertices.w];
+        uv = uv * weights.x + a.normal_yz_uv.zw * weights.y
+            + b.normal_yz_uv.zw * weights.z + c.normal_yz_uv.zw * weights.w;
+        out.color = out.color * weights.x + a.color * weights.y
+            + b.color * weights.z + c.color * weights.w;
+    }
     // Incoming positions are FINAL local-space positions (solver owns
     // skin/morph/displacement/tessellation composition); never add deltas twice.
     let p = final_current[v];
@@ -37,7 +55,7 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>,
     out.position_normal_x = vec4<f32>(p.xyz, final_normals[v].x);
     out.normal_yz_uv = vec4<f32>(
         final_normals[v].y, final_normals[v].z,
-        out.normal_yz_uv.z, out.normal_yz_uv.w
+        uv.x, uv.y
     );
     out.tangent = final_tangents[v];
     draw_vertices[v] = out;
