@@ -179,16 +179,14 @@ pub fn compose_vertex_wgsl(
     // prelude is stripped by a namespaced declaration source below rather than
     // attempting to splice raw user tokens into the host function body.
     // Re-validate combined source to catch cross-module names/bindings.
-    let _canonical = naga::back::wgsl::write_string(
+    let canonical_user = naga::back::wgsl::write_string(
         &user_mod, &user_info, naga::back::wgsl::WriterFlags::empty()
     ).map_err(|e| CompositionError(format!("WGSL emission: {e}")))?;
     let start = host.find(MARKER).expect("marker count verified");
-    let mut source = String::with_capacity(host.len() + user.len() + VERTEX_CONTRACT_WGSL.len() + 2);
+    let mut source = String::with_capacity(host.len() + canonical_user.len() + 2);
     source.push_str(&host[..start]);
-    source.push_str(VERTEX_CONTRACT_WGSL);
-    source.push('\n');
     let user_offset = source.len();
-    source.push_str(user);
+    source.push_str(&canonical_user);
     source.push('\n');
     source.push_str(&host[start + MARKER.len()..]);
     if evaluation_requested {
