@@ -1712,6 +1712,8 @@ mod tests {
         Pending::Frame {
             snapshot,
             cloth: Vec::new(),
+            soft_body: Vec::new(),
+            rods: Vec::new(),
             update_ms: snapshot as f32,
             extract_ms: snapshot as f32 + 0.5,
             photo: photo.map(std::path::PathBuf::from),

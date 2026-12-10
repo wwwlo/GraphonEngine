@@ -432,6 +432,7 @@ fn vehicle_hud_button_labels_are_vertically_centered() {
             "{name}: top={top}, bottom={bottom}"
         );
     }
+}
 
 #[test]
 fn view_model_binding_rebinds_after_owner_recreation_at_same_revision() {

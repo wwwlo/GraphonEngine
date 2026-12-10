@@ -2740,6 +2740,7 @@ mod tests {
             fog_volume: None,
             reflection_probe: None,
             physics: None,
+            deformable: None,
             ragdoll: false,
             script_params: std::collections::BTreeMap::new(),
             behavior_graph: Vec::new(),
