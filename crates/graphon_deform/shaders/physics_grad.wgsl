@@ -571,10 +571,10 @@ fn vertex_grad_sdf(@builtin(global_invocation_id) gid: vec3<u32>) {
     // The soft attachment is an actual quadratic spring in the solver,
     // not the unrelated render skin/cloth blend in (0, 1).
     if (sim.ee_params.w > 0u && pinned_f < 0.5) {
-        let target = pin_targets[i];
-        if (target.w > 1.0) {
-            let stiffness = clamp(target.w - 1.0, 0.0, 1.0);
-            g += (mass * inv_dt2 * stiffness) * (x - target.xyz);
+        let pin_target = pin_targets[i];
+        if (pin_target.w > 1.0) {
+            let stiffness = clamp(pin_target.w - 1.0, 0.0, 1.0);
+            g += (mass * inv_dt2 * stiffness) * (x - pin_target.xyz);
         }
     }
 

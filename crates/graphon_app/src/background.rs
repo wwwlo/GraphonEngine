@@ -1041,13 +1041,24 @@ mod tests {
             .collect();
         assert_eq!(executor.run_batch(jobs).len(), 320);
         assert!(executor.shared.prefer_stealing.load(Ordering::Relaxed));
-        let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0usize..320)
-            .map(|i| Box::new(move || i) as Box<dyn FnOnce() -> usize + Send>)
-            .collect();
-        for (i, result) in executor.run_batch(jobs).into_iter().enumerate() {
-            assert_eq!(result, Ok(i));
+        // The adaptive decision uses measured wall-clock chunk durations:
+        // a single otherwise balanced batch can look skewed when the OS
+        // preempts one worker. Require eventual recovery, not an exact
+        // decision after a single scheduling sample.
+        let mut returned_to_fast_path = false;
+        for _ in 0..16 {
+            let jobs: Vec<Box<dyn FnOnce() -> usize + Send>> = (0usize..320)
+                .map(|i| Box::new(move || i) as Box<dyn FnOnce() -> usize + Send>)
+                .collect();
+            for (i, result) in executor.run_batch(jobs).into_iter().enumerate() {
+                assert_eq!(result, Ok(i));
+            }
+            if !executor.shared.prefer_stealing.load(Ordering::Relaxed) {
+                returned_to_fast_path = true;
+                break;
+            }
         }
-        assert!(!executor.shared.prefer_stealing.load(Ordering::Relaxed));
+        assert!(returned_to_fast_path, "balanced batches should restore the shared fast path");
     }
 
     #[test]

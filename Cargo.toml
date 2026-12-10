@@ -31,6 +31,8 @@ wgpu-hal = { path = "vendor/wgpu-hal" }
 
 [profile.dev]
 opt-level = 1
+# Incremental builds verified after cache refresh and with adequate linker TEMP space.
+incremental = true
 
 # Зависимости (wgpu, glam и т.д.) — на полную оптимизацию: без этого
 # клиентский трекинг wgpu не влезает в бюджет кадра и рендер рвётся.

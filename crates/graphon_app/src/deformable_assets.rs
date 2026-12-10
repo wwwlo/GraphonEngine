@@ -231,8 +231,28 @@ fn relative_path(reference: &GesRef, registry: &AssetRegistry, extension: &str)
     Ok(rel.to_string())
 }
 fn physical_path(relative: &str) -> PathBuf {
-    crate::asset_mounts::resolve_asset(&format!("assets/{relative}"))
-        .unwrap_or_else(|| Path::new("assets").join(relative))
+    if let Some(path) = crate::asset_mounts::resolve_asset(&format!("assets/{relative}")) {
+        return path;
+    }
+    let local = Path::new("assets").join(relative);
+    if local.is_file() {
+        return local;
+    }
+    // Cargo unit tests run with CWD = crates/graphon_app, not the workspace
+    // root. Resolve checked-in fixtures from the crate's manifest directory,
+    // but do not embed a source-checkout fallback in production binaries.
+    #[cfg(test)]
+    {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("workspace root");
+        let fixture = repo.join("assets").join(relative);
+        if fixture.is_file() {
+            return fixture;
+        }
+    }
+    local
 }
 /// Validates the fully resolved path before opening it, including mounted
 /// assets. A UID has precedence over a stale path, per the existing registry.

@@ -237,14 +237,26 @@ pub fn load_gltf_skin_s(
 /// а не в CWD процесса.
 pub fn resolve_asset_path(path: &str) -> std::path::PathBuf {
     // Loose-моды: победитель мода важнее базового файла, поэтому таблица
-    // монтирования проверяется ДО обычного `is_file()` (в плеере база
-    // лежит в CWD и иначе перекрыла бы мод).
+    // монтирования проверяется до обычного is_file().
     if let Some(p) = crate::asset_mounts::resolve_asset(path) {
         return p;
     }
-    resolve_asset_path_in(Path::new(crate::content_browser::ROOT), path)
+    let resolved = resolve_asset_path_in(Path::new(crate::content_browser::ROOT), path);
+    // Cargo unit tests use the crate directory as CWD. Only test binaries
+    // fall back to the checked-in assets directory in the workspace.
+    #[cfg(test)]
+    if !resolved.is_file() && path.starts_with("assets/") {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("workspace root");
+        let fixture = repo.join(path);
+        if fixture.is_file() {
+            return fixture;
+        }
+    }
+    resolved
 }
-
 /// Чистая версия для тестов: корень ассетов — параметр.
 pub(crate) fn resolve_asset_path_in(root: &Path, path: &str) -> std::path::PathBuf {
     let p = Path::new(path);

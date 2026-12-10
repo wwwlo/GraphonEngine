@@ -15,7 +15,12 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, sessio
     let before = world.deformable_scene.get(&entity).cloned().unwrap_or_default();
     let mut value = before.clone();
     let mut dirty = false;
-    section_ui(ui, "node_deformable", "Деформируемая физика", |ui| {
+    // Keep an unconfigured component available for authoring without pushing
+    // existing Inspector controls below the fold on every ordinary node.
+    egui::CollapsingHeader::new(egui::RichText::new("Деформируемая физика").strong())
+        .id_salt("node_deformable")
+        .default_open(!value.is_empty())
+        .show(ui, |ui| {
         if let Some(asset) = value.asset.as_ref() {
             ui.label(format!("Источник: {}", asset.path));
         } else {

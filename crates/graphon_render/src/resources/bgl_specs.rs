@@ -2646,7 +2646,7 @@ mod tests {
         ("bgl_depth_pyramid_seed", 2),
         ("bgl_depth_pyramid_down", 2),
         ("bgl_blit", 4),
-        ("bgl_ui", 2),
+        ("bgl_ui", 3), // atlas, scene color (GlassPanel), sampler
         ("bgl_sg_post", 7),
         ("bgl_gtao_main", 5),
         ("bgl_sao", 1),

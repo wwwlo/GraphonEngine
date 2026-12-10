@@ -234,18 +234,20 @@ mod tests {
 
         // REP-стрип поворота кончика на 90° вокруг Z — палитра обязана
         // уйти от единичной бинд-матрицы этого джойнта.
-        let cwd_asset =
-            std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join("anims/__nla_test_it.genla");
+        // Use an absolute, isolated fixture so concurrent CWD-changing tests
+        // cannot redirect NLA loading or sidecar creation.
+        let tmp = TempDir::new("playback_extract");
+        let cwd_asset = tmp.0.join("clip.genla");
         std::fs::create_dir_all(cwd_asset.parent().unwrap()).unwrap();
         std::fs::write(
             &cwd_asset,
             "skeleton: мини\nfps: 24\nlength_frames: 48\nlanes:\n  - name: поворот\n    bone: кончик\n    strips:\n      - name: захват\n        channel: rot\n        mode: rep\n        kind: keys\n        start: 0\n        end: 48\n        axis: [0.0, 0.0, 1.0]\n        keys:\n          - [0.0, 90.0]\n",
         )
         .unwrap();
-        let rel = "anims/__nla_test_it.genla";
+        let rel = cwd_asset.to_string_lossy();
 
         let base = world.extract(1.0, 50.0, 0.1, 80.0);
-        world.play_nla(0, rel).expect("назначение NLA");
+        world.play_nla(0, rel.as_ref()).expect("назначение NLA");
         assert!(world.animators[0].nla.is_some());
         world.update(1.0 / 60.0);
         assert!(
@@ -268,8 +270,7 @@ mod tests {
             cleared.skin_palette[joint1].to_cols_array(),
             "stop_nla вернул бинд-позу"
         );
-        let _ = std::fs::remove_file(&cwd_asset);
-        let _ = std::fs::remove_file(crate::asset_ids::meta_path_of(&cwd_asset));
+        // TempDir removes both the .genla and its sidecar.
     }
 
     /// Назначение пикером инспектора (play_nla) переживает Ctrl+S:

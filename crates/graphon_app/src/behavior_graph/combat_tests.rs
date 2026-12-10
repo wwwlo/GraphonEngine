@@ -27,6 +27,7 @@ fn registry_core_plus_domain_count() {
         super::interaction_nodes::interaction_defs(),
         super::camera_nodes::camera_defs(),
         super::actor_nodes::actor_defs(),
+        super::deformable_nodes::deformable_defs(),
     ]
     .iter()
     .map(Vec::len)

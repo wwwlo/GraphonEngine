@@ -61,7 +61,14 @@ fn ai_64_agents_budget_and_movement_smoke() {
     world.instances[0].tags = vec!["enemy".into()];
     world.instances[0].instance.transform = glam::Mat4::IDENTITY;
     world.instances[0].local = glam::Mat4::IDENTITY;
-    world.instances[0].behavior_graph.clear();
+    // The demo contains other scripted objects. Isolate this benchmark from
+    // unrelated demo behavior to measure precisely 64 spawned agents.
+    for instance in &mut world.instances {
+        instance.behavior_graph.clear();
+    }
+    for group in &mut world.groups {
+        group.behavior_graph.clear();
+    }
     let agent = target;
     let mut starts = Vec::new();
     for i in 0..64u64 {
