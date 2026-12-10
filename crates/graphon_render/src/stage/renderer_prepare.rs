@@ -1470,11 +1470,20 @@ impl Renderer {
                 // published, even before its raster buffers are allocated.
                 // Suppress skin/morph/tessellation and force LOD0 on the first
                 // Play frame too; otherwise geometry can be transformed twice.
-                // Object.params.y = skin base, params5.y = tessellation,
-                // params5.z = final local-space marker.
+                // Object.params.y = skin base. For deformables params5.y is
+                // repurposed because tessellation is disabled: low 31 bits =
+                // topology generation, high bit = previous-context reset.
+                // params5.z remains the final local-space marker.
                 let record = &mut instance_data[i * stride..(i + 1) * stride];
                 record[65] = 0.0;
-                record[77] = 0.0;
+                let (generation, reset_vertex_history) = self
+                    .resources
+                    .deformable_gpu
+                    .vertex_composition_state(instance.mesh)
+                    .unwrap_or((0, true));
+                let composition_word =
+                    generation | (u32::from(reset_vertex_history) << 31);
+                record[77] = f32::from_bits(composition_word);
                 record[78] = -2.0;
                 continue;
             }

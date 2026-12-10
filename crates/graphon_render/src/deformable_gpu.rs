@@ -420,6 +420,21 @@ impl DeformableGpuBridge {
         self.published.values().any(|entry| entry.mesh == mesh)
     }
 
+    /// Per-object vertex-composition state published by the deformable owner.
+    /// The low 31 bits are enough for render-history invalidation; bit 31 is
+    /// reserved for the explicit reset flag when packed into Object.params5.y.
+    pub fn vertex_composition_state(&self, mesh: MeshId) -> Option<(u32, bool)> {
+        self.published.values().find(|entry| entry.mesh == mesh).map(|entry| {
+            let topology_changed = self.raster.get(&mesh).is_none_or(|previous| {
+                previous.topology_generation != entry.topology_generation
+            });
+            (
+                (entry.topology_generation as u32) & 0x7fff_ffff,
+                entry.reset_history || topology_changed,
+            )
+        })
+    }
+
     /// Encodes the update in the caller's command encoder, BEFORE every
     /// depth/shadow/gbuffer/forward/RT stage. No queue.submit and no CPU map.
     /// Each source may be published again to replace resized GPU buffers.

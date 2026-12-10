@@ -1,5 +1,94 @@
 use super::*;
 
+#[test]
+fn raw_vertex_module_is_composed_in_raster_and_shadow_passes() {
+    let mut graph = ShaderGraph::new_surface("raw vertex pipeline integration");
+    graph.set_vertex_module_source(Some(
+        "fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {\n\
+         var result = graphon_vertex_identity(v);\n\
+         result.position += vec3f(0.0, 0.125, 0.0);\n\
+         return result;\n}"
+    ));
+    let statics = graph.resolve_statics(&BTreeMap::new());
+    let custom = SgCustomParams::default();
+    let gbuffer = fragment_source_with(MESH_WGSL, &graph, &statics, &NoFnSource, &custom)
+        .expect("deferred vertex module");
+    validate_wgsl(&gbuffer).expect("deferred WGSL valid");
+    let shadow = shadow_fragment_source(SG_SHADOW_WGSL, &graph, &statics, &NoFnSource, &custom)
+        .expect("shadow vertex module");
+    validate_wgsl(&shadow).expect("shadow WGSL valid");
+    let forward = forward_fragment_source_with(&graph, &statics, &NoFnSource, &custom)
+        .expect("forward vertex module");
+    validate_wgsl(&forward).expect("forward WGSL valid");
+    let fill = fragment_source_with_group(
+        MESH_FORWARD_FILL_WGSL, &graph, &statics, &NoFnSource, &custom, 2
+    ).expect("forward-fill vertex module");
+    validate_wgsl(&fill).expect("forward-fill WGSL valid");
+    for (name, source, count) in [
+        ("GBuffer", &gbuffer, 2),
+        ("Shadow", &shadow, 4),
+        ("Forward", &forward, 2),
+        ("ForwardFill", &fill, 2),
+    ] {
+        assert_eq!(
+            source.matches("let graphon_vertex_result =").count(), count,
+            "{name}: every vertex entry must execute the shared modifier"
+        );
+        assert!(!source.contains(crate::vertex_composition::EVAL_MARKER));
+    }
+}
+
+#[test]
+fn raw_vertex_module_compiles_in_glass_and_material_pass_hosts() {
+    let wgsl = "fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {\n\
+        var result = graphon_vertex_identity(v);\n\
+        result.position.y += 0.125;\n\
+        return result;\n}";
+    let mut glass = ShaderGraph::new_surface("glass modifier");
+    glass.kind = SgKind::Glass;
+    glass.nodes[0].kind = SgNodeKind::GlassOutput;
+    glass.set_vertex_module_source(Some(wgsl));
+    let glass_src = fragment_source_with(
+        GLASS_WGSL,
+        &glass,
+        &glass.resolve_statics(&BTreeMap::new()),
+        &NoFnSource,
+        &SgCustomParams::default(),
+    ).expect("glass vertex module");
+    validate_wgsl(&glass_src).expect("glass shader");
+    assert_eq!(glass_src.matches("let graphon_vertex_result =").count(), 1);
+
+    let mut material = ShaderGraph::new_material_pass("geometry", 1, false);
+    material.set_vertex_module_source(Some(wgsl));
+    let layout = crate::material_pass::MaterialPassLayout {
+        phase: crate::material_pass::PassPhase::PostLighting,
+        execution: crate::material_pass::PassExecution::Geometry,
+        colors: vec![crate::material_pass::PassColorLayout {
+            target: crate::material_pass::PassTarget::Frame(
+                crate::material_pass::FrameTarget::GiApplied,
+            ),
+            format: wgpu::TextureFormat::Rgba16Float,
+            blend: wgpu::BlendState::REPLACE,
+            write: wgpu::ColorWrites::ALL,
+            load: wgpu::LoadOp::Load,
+            store: wgpu::StoreOp::Store,
+        }],
+        depth: None,
+        reads: Vec::new(),
+        cull: crate::shader_graph::SgCull::Off,
+    };
+    let material_src = material_pass_fragment_source(
+        include_str!("../../../../../shaders/material_pass.wgsl"),
+        &material,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        &layout,
+    ).expect("material pass vertex module");
+    validate_wgsl(&material_src).expect("material pass shader");
+    assert_eq!(material_src.matches("let graphon_vertex_result =").count(), 3);
+}
+
 /// Текстурная нода с мип-режимом LOD легальна в vertex-стадии (как в
 /// Unity: LOD — единственный режим в Vertex-контексте): textureSampleLevel
 /// без производных валиден в vs. Стандартный режим — по-прежнему отказ

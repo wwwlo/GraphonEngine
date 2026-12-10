@@ -3700,6 +3700,33 @@ impl ShaderGraph {
         crate::shader_graph::expand_repeat_cores(&g)
     }
 
+    /// Optional raw WGSL vertex module attached to a generated graph.
+    ///
+    /// The serialized storage reuses the already versioned free-graph struct
+    /// string sidecar, so the public ShaderGraph shape and old .gsg files stay
+    /// source-compatible. The prefix makes the entry unambiguous and keeps
+    /// normal user structs untouched.
+    pub fn vertex_module_source(&self) -> Option<&str> {
+        self.structs.iter().find_map(|source| {
+            source.strip_prefix(crate::vertex_composition::VERTEX_MODULE_PREFIX)
+        })
+    }
+
+    /// Set or clear the raw WGSL vertex module. Its text is structural and is
+    /// therefore already covered by structure_key and variant invalidation.
+    pub fn set_vertex_module_source(&mut self, source: Option<&str>) {
+        self.structs.retain(|entry| {
+            !entry.starts_with(crate::vertex_composition::VERTEX_MODULE_PREFIX)
+        });
+        if let Some(source) = source.filter(|source| !source.trim().is_empty()) {
+            self.structs.push(format!(
+                "{}{}",
+                crate::vertex_composition::VERTEX_MODULE_PREFIX,
+                source
+            ));
+        }
+    }
+
     /// Каркас под рукописный код (SG16): класс важен, узлов нет — вариант
     /// компилируется из текста файла целиком, кодоген не вызывается.
     /// Снапшот-записи raw носят его вместо запечённого графа.

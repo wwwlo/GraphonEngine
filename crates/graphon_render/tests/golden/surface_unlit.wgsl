@@ -116,6 +116,22 @@ fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi
     let morph_motion = morph_position(object,vi,in.pos,true)-vs_pos;
     var vs_nrm = morph_normal(object,vi,in.normal);
     var vs_tan = morph_tangent(object,vi,in.tangent.xyz);
+    var vs_prev_pos = vs_pos + morph_motion;
+    var vs_prev_nrm = vs_nrm;
+    var vs_prev_tan = vs_tan;
+    let graphon_tangent_sign = in.tangent.w;
+    let graphon_composition_word = bitcast<u32>(object.params5.y);
+    let graphon_is_deformable = object.params5.z < -1.5;
+    var graphon_history_valid = select(
+        1u,
+        0u,
+        graphon_is_deformable && (graphon_composition_word & 0x80000000u) != 0u,
+    );
+    let graphon_topology_generation =
+        select(0u, graphon_composition_word & 0x7fffffffu, graphon_is_deformable);
+    let graphon_previous_topology_generation = graphon_topology_generation;
+    let graphon_tear_side = select(0u, vi, graphon_is_deformable);
+    let graphon_previous_tear_side = graphon_tear_side;
     
     let world = object.model * vec4f(vs_pos, 1.0);
     var out: VsOutGBuffer;
@@ -129,7 +145,7 @@ fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32, @builtin(vertex_index) vi
         in.tangent.w,
     );
     out.clip_now = out.pos;
-    out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(vs_pos+morph_motion, 1.0);
+    out.clip_prev = select(out.clip_now, frame.prev_view_proj * object.prev_model * vec4f(vs_prev_pos, 1.0), graphon_history_valid != 0u);
     out.obj = oi;
     out.uv = in.uv;
     out.color = in.color;
@@ -153,6 +169,22 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(vert
     var vs_tan = (skin * vec4f(morph_tangent(object,vi,in.tangent.xyz), 0.0)).xyz;
     let prev_pos = (prev_skin_matrix(base, in.joints, in.weights) * vec4f(morph_position(object,vi,in.pos,true), 1.0)).xyz;
     let undeformed_pos = vs_pos;
+    var vs_prev_pos = prev_pos;
+    var vs_prev_nrm = vs_nrm;
+    var vs_prev_tan = vs_tan;
+    let graphon_tangent_sign = in.tangent.w;
+    let graphon_composition_word = bitcast<u32>(object.params5.y);
+    let graphon_is_deformable = object.params5.z < -1.5;
+    var graphon_history_valid = select(
+        1u,
+        0u,
+        graphon_is_deformable && (graphon_composition_word & 0x80000000u) != 0u,
+    );
+    let graphon_topology_generation =
+        select(0u, graphon_composition_word & 0x7fffffffu, graphon_is_deformable);
+    let graphon_previous_topology_generation = graphon_topology_generation;
+    let graphon_tear_side = select(0u, vi, graphon_is_deformable);
+    let graphon_previous_tear_side = graphon_tear_side;
     
     let world = object.model * vec4f(vs_pos, 1.0);
     var out: VsOutGBuffer;
@@ -166,7 +198,7 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32, @builtin(vert
     out.clip_now = out.pos;
     // Match the static-mesh approximation: carry the current graph offset
     // into the previous pose. Exact animated graph history is separate.
-    out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(prev_pos + (vs_pos - undeformed_pos), 1.0);
+    out.clip_prev = select(out.clip_now, frame.prev_view_proj * object.prev_model * vec4f(vs_prev_pos, 1.0), graphon_history_valid != 0u);
     out.obj = oi;
     out.uv = in.uv;
     out.color = in.color;

@@ -962,12 +962,32 @@ fn generate_fragment(
     out = elide_fixed_probe_prelude(out, &block);
     // (vs_mesh и vs_mesh_skinned). Нет ноды VertexOutput — маркеры пусты.
     let mut vblock = vertex_block(graph, inline_consts, &env)?;
-    // params5.z == -2 marks a final-local GPU solver stream. Its positions,
-    // normals and tangents already contain the upstream vertex deformation.
-    if !inline_consts && !vblock.is_empty()
-        && [MESH_WGSL, MESH_FORWARD_WGSL, MESH_FORWARD_FILL_WGSL, SG_SHADOW_WGSL, GLASS_WGSL].contains(&base)
+    // The solver publishes FINAL local-space vertices, which already include
+    // upstream skin/morph/material deformation. Reapplying the Shader Graph
+    // would double-deform cloth. Non-solver meshes still evaluate the graph
+    // here; the same block is shared by color, depth and shadow variants.
+    if !inline_consts
+        && !vblock.is_empty()
+        && [
+            MESH_WGSL,
+            MESH_FORWARD_WGSL,
+            MESH_FORWARD_FILL_WGSL,
+            SG_SHADOW_WGSL,
+            GLASS_WGSL,
+            MATERIAL_PASS_WGSL,
+        ]
+        .contains(&base)
     {
-        vblock = format!("if object.params5.z != -2.0 {{\n{vblock}\n}}\n");
+        let previous_delta = if [MESH_WGSL, MESH_FORWARD_WGSL, MESH_FORWARD_FILL_WGSL]
+            .contains(&base)
+        {
+            "vs_prev_pos += vs_pos - graphon_pre_graph_position;\n"
+        } else {
+            ""
+        };
+        vblock = format!(
+            "if object.params5.z != -2.0 {{\nlet graphon_pre_graph_position = vs_pos;\n{vblock}\n{previous_delta}}}\n"
+        );
     }
     // The map is published only for the live, compatible triangle scene.
     // Other instances keep the exact generated raster deformation.
@@ -1008,11 +1028,51 @@ fn generate_fragment(
         let tangent = if base == GLASS_WGSL {
             ""
         } else {
-            "vs_tan = sg_shared.tangent;\n"
+            "vs_tan = sg_shared.tangent;
+"
         };
         vblock = format!(
-            "let sg_shared = sg_shared_vertex(oi, vi, u32(object.params4.y));\nif sg_shared.valid {{\nvs_pos = sg_shared.position;\nvs_nrm = sg_shared.normal;\n{tangent}}} else {{\n{vblock}\n}}\n"
+            "let sg_shared = sg_shared_vertex(oi, vi, u32(object.params4.y));
+if sg_shared.valid {{
+vs_pos = sg_shared.position;
+vs_prev_pos = sg_shared.previous;
+vs_nrm = sg_shared.normal;
+{tangent}}} else {{
+{vblock}
+}}
+"
         );
+    }
+    // Shadow, Glass and MaterialPass hosts also use the shared evaluation
+    // contract. Their legacy templates do not carry motion-history locals,
+    // so supply the same conservative per-vertex context at the marker.
+    if [SG_SHADOW_WGSL, GLASS_WGSL, MATERIAL_PASS_WGSL].contains(&base)
+        && graph.vertex_module_source().is_some()
+    {
+        let glass = base == GLASS_WGSL;
+        let tangent = if glass { "var vs_tan = vec3f(1.0, 0.0, 0.0);\n" } else { "" };
+        let sign = if glass { "1.0" } else { "in.tangent.w" };
+        let prelude = format!(
+            "{tangent}var vs_prev_pos = vs_pos;\n\
+             var vs_prev_nrm = vs_nrm;\n\
+             var vs_prev_tan = vs_tan;\n\
+             let graphon_tangent_sign = {sign};\n\
+             let graphon_composition_word = bitcast<u32>(object.params5.y);\n\
+             let graphon_is_deformable = object.params5.z < -1.5;\n\
+             var graphon_history_valid = select(1u, 0u,\n\
+                 graphon_is_deformable &&\n\
+                 (graphon_composition_word & 0x80000000u) != 0u);\n\
+             let graphon_topology_generation = select(0u,\n\
+                 graphon_composition_word & 0x7fffffffu, graphon_is_deformable);\n\
+             let graphon_previous_topology_generation = graphon_topology_generation;\n\
+             let graphon_tear_side = select(0u, vi, graphon_is_deformable);\n\
+             let graphon_previous_tear_side = graphon_tear_side;\n"
+        );
+        vblock = format!("{prelude}{vblock}");
+    }
+    if graph.vertex_module_source().is_some() {
+        vblock.push_str(crate::vertex_composition::EVAL_MARKER);
+        vblock.push('\n');
     }
     out = replace_all_spans(&out, SG_VS_BEGIN, SG_VS_END, &vblock);
     // Кастомные интерполяторы (SG27g): поля структуры + записи в ОБЕИХ
@@ -1337,6 +1397,46 @@ fn generate_fragment(
         insert.push_str(&preset_decls);
         insert.push_str(&fn_defs);
         out.insert_str(at, &insert);
+    }
+
+    // Raw vertex modules are composed only after the normal Shader Graph host
+    // is complete. This gives Naga the real pass resources and guarantees that
+    // the same user evaluation is linked into GBuffer, Forward, depth-derived
+    // variants and shadow hosts without per-template author edits.
+    if let Some(vertex_source) = graph.vertex_module_source() {
+        let at = out
+            .rfind("
+#import")
+            .map(|i| out[i..].find('\n').map_or(out.len(), |j| i + j + 1))
+            .unwrap_or(0);
+        out.insert_str(
+            at,
+            &format!("{}
+", crate::vertex_composition::MODULE_MARKER),
+        );
+        let pass = if base == SG_SHADOW_WGSL {
+            crate::vertex_composition::VertexPass::Shadow
+        } else if [MESH_FORWARD_WGSL, MESH_FORWARD_FILL_WGSL, GLASS_WGSL]
+            .contains(&base)
+        {
+            crate::vertex_composition::VertexPass::Forward
+        } else {
+            crate::vertex_composition::VertexPass::GBuffer
+        };
+        let layout_signature = custom.layout_hash()
+            ^ ((group as u64) << 56)
+            ^ crate::hash::fnv1a(base.as_bytes());
+        let composed = crate::vertex_composition::compose_vertex_wgsl_cached(
+            &out,
+            vertex_source,
+            pass,
+            layout_signature,
+        )
+        .map_err(|error| SgError::NodeKindForbidden {
+            node: 0,
+            reason: format!("raw vertex WGSL: {error}"),
+        })?;
+        out = composed.source.clone();
     }
     Ok(out)
 }

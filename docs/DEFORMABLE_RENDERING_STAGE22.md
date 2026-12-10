@@ -77,6 +77,43 @@ when glass rendering is disabled. No full-mesh CPU readback is introduced.
   stream denser than its physics cage; Stage 22 still consumes only the final
   reconstructed GPU positions/normals/tangents.
 
+## Stage 1–2: WGSL module composer and vertex evaluation
+
+Shader Graph surface/glass/material passes can attach a WGSL vertex module using
+`ShaderGraph::set_vertex_module_source(Some(source))`. The module is part of the
+serialized graph structure and its variant identity. It exports either
+`fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult`
+or a single compatible `@vertex` entry (entry name can be arbitrary) using
+the documented position/normal/tangent/UV/previous-position/index ABI.
+
+The composer parses and validates with Naga, namespaces user-defined symbols
+in the Naga module, resolves compatible resources against the existing host
+layout (including group/binding relocation for the same named resource),
+emits canonical WGSL, links it to each generated shader host, and validates
+the linked result again. Incompatible resources and unsupported extra bind
+slots return explicit errors; they are not silently bound to another resource.
+The composer caches successful variants by host, module, pass and layout
+fingerprint. Source-map metadata carries user declaration names and line
+locations; pre-link parse errors report the user file's line number directly.
+
+The shared vertex contract contains current and previous local geometry,
+normals/tangents, UV, vertex/instance IDs, topology and tear-side metadata,
+current/previous model and view-projection transforms, frame time/index, and
+material parameters. The current/previous clip projections are derived from
+one evaluation result. Generated Surface GBuffer, Forward (lit/fill), shadow,
+glass, and material-pass vertex hosts use the same insertion contract.
+Raw vertex modification runs after the upstream GPU solver's FINAL-local
+geometry; the Shader Graph's upstream deformation is not applied twice.
+When topology history is invalid, motion projection falls back to the
+current clip position rather than using stale history.
+
+Limits: new resource layouts require explicit runtime BGL support; the
+automatic remap covers compatible resources already provided by the host.
+Full authored raw surface shaders (`.wgsl` files supplying their own
+`vs_mesh` entry and fragment stage) remain a separate SG16 pipeline, not
+an automatically rewritten Shader Graph module. GPU scene/BLAS and exact
+previous-frame solver history are tracked by later stages.
+
 ## Remaining validation / limitations
 
 - Dynamic Vertex Split supports high-resolution Simulation Cage meshes by
