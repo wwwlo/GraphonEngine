@@ -156,6 +156,26 @@ pub struct DeformableGpuBridge {
     raster: HashMap<MeshId, RasterGeometry>,
     /// Current object ID of each isolated MeshId; used by motion rendering.
     owners: HashMap<MeshId, u64>,
+    /// Per-render-frame reset verdict, captured before raster state is rebuilt.
+    /// Shader Graph prepares instance uniforms after encode(), so examining
+    /// raster.topology_generation there would lose the frame's reset event.
+    last_frame_resets: HashMap<MeshId, bool>,
+}
+
+/// History reset is a per-frame event. Comparing the raster generation
+/// only after encode() incorrectly reports "valid" on the very frame where
+/// the GPU buffers were rebuilt and the previous vertex data was discarded.
+fn composition_history_state(
+    generation: u64,
+    explicit_reset: bool,
+    baked_generation: Option<u64>,
+    frame_reset: Option<bool>,
+) -> (u32, bool) {
+    let unbaked = baked_generation != Some(generation);
+    (
+        (generation as u32) & 0x7fff_ffff,
+        explicit_reset || frame_reset.unwrap_or(unbaked),
+    )
 }
 
 impl DeformableGpuBridge {
@@ -330,7 +350,7 @@ impl DeformableGpuBridge {
         Self { layout, pipeline, motion_pipeline, transparent_motion_pipeline,
             transparent_depth_motion_pipeline, motion_layout,
             published: HashMap::new(), raster: HashMap::new(),
-            owners: HashMap::new() }
+            owners: HashMap::new(), last_frame_resets: HashMap::new() }
     }
 
     /// Register a live GPU solver result. The source buffers are NOT copied.
@@ -349,6 +369,7 @@ impl DeformableGpuBridge {
             if old.mesh != mesh {
                 self.raster.remove(&old.mesh);
                 self.owners.remove(&old.mesh);
+                self.last_frame_resets.remove(&old.mesh);
             }
         }
         Ok(())
@@ -358,6 +379,7 @@ impl DeformableGpuBridge {
         if let Some(old) = self.published.remove(&object_id) {
             self.raster.remove(&old.mesh);
             self.owners.remove(&old.mesh);
+            self.last_frame_resets.remove(&old.mesh);
         }
     }
 
@@ -365,6 +387,7 @@ impl DeformableGpuBridge {
         self.published.clear();
         self.raster.clear();
         self.owners.clear();
+        self.last_frame_resets.clear();
     }
 
     /// Physical output does not overwrite static source mesh storage.
@@ -421,16 +444,15 @@ impl DeformableGpuBridge {
     }
 
     /// Per-object vertex-composition state published by the deformable owner.
-    /// The low 31 bits are enough for render-history invalidation; bit 31 is
-    /// reserved for the explicit reset flag when packed into Object.params5.y.
+    /// The low 31 bits carry topology generation; bit 31 carries the reset
+    /// verdict from the frame's GPU bake, not the post-bake raster cache.
     pub fn vertex_composition_state(&self, mesh: MeshId) -> Option<(u32, bool)> {
         self.published.values().find(|entry| entry.mesh == mesh).map(|entry| {
-            let topology_changed = self.raster.get(&mesh).is_none_or(|previous| {
-                previous.topology_generation != entry.topology_generation
-            });
-            (
-                (entry.topology_generation as u32) & 0x7fff_ffff,
-                entry.reset_history || topology_changed,
+            composition_history_state(
+                entry.topology_generation,
+                entry.reset_history,
+                self.raster.get(&mesh).map(|previous| previous.topology_generation),
+                self.last_frame_resets.get(&mesh).copied(),
             )
         })
     }
@@ -594,6 +616,7 @@ impl DeformableGpuBridge {
                     && instance.mesh == stream.mesh)
                 .expect("validated owner in this frame");
             let reset = reset_temporal || stream.reset_history || rebuild;
+            self.last_frame_resets.insert(stream.mesh, reset);
             // Match the G-buffer's actual jittered projection for depth equality.
             let now_vp = current_view_proj;
             let previous_vp = if reset { now_vp } else { previous_view_proj.unwrap_or(now_vp) };
@@ -641,6 +664,7 @@ impl DeformableGpuBridge {
         }
         self.raster.retain(|id, _| live.contains(id));
         self.owners.retain(|id, _| live.contains(id));
+        self.last_frame_resets.retain(|id, _| live.contains(id));
         Ok(processed)
     }
 }
@@ -794,6 +818,22 @@ mod tests {
         assert!(!use_merged_glass_motion_depth(true, false));
         assert!(use_merged_glass_motion_depth(true, true));
     }
+    #[test]
+    fn topology_rebuild_reset_survives_gpu_bake_for_shader_graph() {
+        // After encode(), raster.topology_generation is already current.
+        // The frame-local reset must remain asserted while instance uniforms
+        // for GBuffer, depth, shadow and Forward are being generated.
+        assert_eq!(composition_history_state(8, false, Some(8), Some(true)), (8, true));
+        assert_eq!(composition_history_state(8, false, Some(8), Some(false)), (8, false));
+        assert_eq!(composition_history_state(9, false, Some(8), None), (9, true));
+        assert_eq!(composition_history_state(9, false, None, None), (9, true));
+        assert_eq!(composition_history_state(9, true, Some(9), Some(false)), (9, true));
+        assert_eq!(
+            composition_history_state(0xffff_ffff, false, Some(0xffff_ffff), Some(false)),
+            (0x7fff_ffff, false),
+        );
+    }
+
     #[test]
     fn final_stream_composition_contract() {
         assert!(validate_deformation_domain(DeformationDomain::FinalLocal).is_ok());

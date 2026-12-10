@@ -66,8 +66,12 @@ fn graphon_current_clip(v: GraphonVertexResult, c: GraphonVertexContext) -> vec4
 }
 
 fn graphon_previous_clip(v: GraphonVertexResult, c: GraphonVertexContext) -> vec4<f32> {
-    return c.previous_view_projection * c.previous_model
+    let previous = c.previous_view_projection * c.previous_model
         * vec4<f32>(v.previous_position, 1.0);
+    // Topology discontinuities, teleports and history resets must never
+    // project stale previous geometry, even if a modifier returns valid=1.
+    return select(graphon_current_clip(v, c), previous,
+        c.previous.valid != 0u && v.history_valid != 0u);
 }
 "#;
 
@@ -582,8 +586,8 @@ fn evaluation_block(mode: VertexModuleMode, hook: &str) -> String {
     graphon_tear_side,
     GraphonPreviousVertexContext(
         vs_prev_pos,
-        vs_nrm,
-        vec4<f32>(vs_tan, graphon_tangent_sign),
+        vs_prev_nrm,
+        vec4<f32>(vs_prev_tan, graphon_tangent_sign),
         graphon_previous_topology_generation,
         graphon_previous_tear_side,
         graphon_history_valid,
@@ -601,7 +605,8 @@ vs_pos = graphon_vertex_result.position;
 vs_nrm = graphon_vertex_result.normal;
 vs_tan = graphon_vertex_result.tangent.xyz;
 vs_prev_pos = graphon_vertex_result.previous_position;
-graphon_history_valid = graphon_vertex_result.history_valid;
+graphon_history_valid = select(0u, 1u,
+    graphon_history_valid != 0u && graphon_vertex_result.history_valid != 0u);
 "#
         ),
         VertexModuleMode::EntryAdapter => format!(
@@ -1127,6 +1132,72 @@ fn graphon_vertex_entry(
         let user = "fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {\n    return missing;\n}";
         let error = compose_vertex_wgsl(HOST, user, VertexPass::GBuffer, 0).unwrap_err();
         assert!(error.0.contains("line 2"), "{}", error.0);
+    }
+
+    #[test]
+    fn modifier_cannot_revalidate_invalid_engine_history() {
+        let user = r#"
+fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {
+    var result = graphon_vertex_identity(v);
+    result.history_valid = 1u;
+    return result;
+}
+"#;
+        let result = compose_vertex_wgsl(HOST, user, VertexPass::GBuffer, 17)
+            .expect("vertex modifier with history override");
+        assert!(
+            result.evaluation.contains(
+                "graphon_history_valid != 0u && graphon_vertex_result.history_valid != 0u"
+            ),
+            "engine history must be ANDed with the user response, never replaced"
+        );
+        assert!(
+            VERTEX_CONTRACT_WGSL.contains(
+                "c.previous.valid != 0u && v.history_valid != 0u"
+            ),
+            "the clip helper must select current clip on invalid history"
+        );
+    }
+
+    #[test]
+    fn same_vertex_evaluation_contract_for_all_pass_variants() {
+        let user = r#"
+fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {
+    var result = graphon_vertex_identity(v);
+    result.position.y += 0.125;
+    return result;
+}
+"#;
+        let passes = [
+            VertexPass::GBuffer,
+            VertexPass::Forward,
+            VertexPass::Depth,
+            VertexPass::Shadow,
+            VertexPass::Motion,
+            VertexPass::RayGeometry,
+        ];
+        let evaluations: Vec<_> = passes
+            .iter()
+            .map(|&pass| compose_vertex_wgsl(HOST, user, pass, 23).unwrap())
+            .collect();
+        // Pass-specific namespacing is intentional; compare actual
+        // evaluation semantics after normalizing the generated symbol.
+        let normalize = |variant: &VertexComposition| {
+            variant.evaluation.replace(
+                variant.source_map.renamed
+                    .get("graphon_vertex_modify")
+                    .expect("namespaced modifier"),
+                "USER_VERTEX_MODIFIER",
+            )
+        };
+        for variant in &evaluations[1..] {
+            assert_eq!(normalize(&evaluations[0]), normalize(variant));
+        }
+        let unique_keys: std::collections::BTreeSet<_> = evaluations
+            .iter()
+            .map(|variant| variant.variant_key)
+            .collect();
+        assert_eq!(unique_keys.len(), passes.len());
     }
 
     #[test]

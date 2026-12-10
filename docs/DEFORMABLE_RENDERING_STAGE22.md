@@ -114,6 +114,44 @@ Full authored raw surface shaders (`.wgsl` files supplying their own
 an automatically rewritten Shader Graph module. GPU scene/BLAS and exact
 previous-frame solver history are tracked by later stages.
 
+## Stage 3 — Render-frame history and tearing (incremental)
+
+The deformable bake uses GPU-only `render_history` to preserve the **last
+actually rendered** local-space position for each vertex (rather than the
+previous physics substep). After a topology rebuild, teleport, first frame or
+global temporal reset, the previous-position output is initialized to the
+current position. Dynamic indices and source-vertex lineage are refreshed on
+`topology_generation` changes.
+
+The reset decision is now latched **during encode**, before updating the
+raster cache. This is important because the object uniforms consumed by
+Shader Graph are prepared afterward: comparing against the updated raster
+generation would incorrectly restore temporal history in the fracture frame.
+The reset bit follows the same decision as the GPU vertex bake. Raw WGSL
+modifiers can discard history but **cannot re-enable** it after the engine
+marks topology/teleport history invalid; `graphon_previous_clip` also returns
+the current clip position on invalid history.
+
+## Stage 4 — Shader variant consistency (incremental)
+
+The same parsed raw WGSL modifier can be composed for GBuffer, Forward,
+Shadow, Glass and geometric MaterialPass hosts. The standard Z-prepass uses
+the same static mesh vertex shader as GBuffer; custom Shader Graph geometry
+is excluded from the opaque indirect prepass and writes depth in its own
+GBuffer variant. Naga validation and source-identity checks cover the
+generated raster variants. The pure composer accepts distinct variant keys
+for GBuffer, Forward, Depth, Shadow, Motion and RayGeometry.
+
+**Not yet production-complete:** although the deformable motion overlay reads
+exact GPU previous-frame vertices, Shader Graph's general vertex contract
+cannot yet read that GPU history buffer directly on deformable instances.
+Motion/transparent-motion overlays and BLAS consume solver FINAL-local
+geometry, not arbitrary post-solver raw WGSL modifiers. Exact historical
+time-varying user modifiers, GPU-composed RT geometry, and GPU acceptance
+across all passes require a shared post-modifier GPU vertex evaluation
+buffer or equivalent supported compute execution; marking only the module
+composition tests green is insufficient to close that work.
+
 ## Remaining validation / limitations
 
 - Dynamic Vertex Split supports high-resolution Simulation Cage meshes by
