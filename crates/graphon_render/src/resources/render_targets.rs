@@ -113,6 +113,8 @@ pub struct RenderTargets {
     /// Velocity (RG16F): NDC-дельта кадра, вход TAA.
     pub velocity: TextureView,
     pub velocity_tex: Texture,
+    /// RGBA16F alpha-composited velocity/coverage, resolved into velocity before TAA.
+    pub transparent_motion: crate::deformable_gpu::TransparentMotionTarget,
     /// Material Mask (R32U): бит 0 — биты юзерских пост-эффектов (Unigine),
     /// биты 1..31 — хэш id объекта (mesh.wgsl).
     pub mask: TextureView,
@@ -1179,6 +1181,7 @@ impl RenderTargets {
             sg_chain,
             velocity,
             velocity_tex,
+            transparent_motion: crate::deformable_gpu::TransparentMotionTarget::new(device, internal),
             mask,
             mask_tex,
             reflect,

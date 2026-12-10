@@ -54,16 +54,18 @@ arbitrary raw vertex programs. The raw fragment stage remains unrestricted by
 the deformable bridge. Missing/false declarations are rejected with an
 actionable diagnostic.
 
-Glass and other transparent deformables receive a second motion-vector
-overlay after the forward-transparent color pass and before TAA. It uses
-current/previous final positions and camera/model history, as in the opaque
-overlay. When glass-depth is enabled, the overlay tests Equal against the
-nearest depth in the merged opaque+glass depth target: rear glass layers cannot
-overwrite the visible frontmost layer's velocity. When glass-depth is disabled,
-it falls back to LessEqual against the read-only opaque depth with stable
-mesh ordering rather than nondeterministic HashMap iteration. The opaque
-overlay continues to use Equal against opaque depth. The overlay is skipped
-when glass rendering is disabled. No full-mesh CPU readback is introduced.
+Glass and other transparent deformables now use a separate RGBA16Float
+velocity/coverage accumulation attachment after the forward-transparent color
+pass and before TAA. Layers are ordered back-to-front by camera-space object
+depth and blended by alpha-over, using the interpolated vertex-color alpha
+times a per-mesh coverage multiplier. The accumulation stores premultiplied
+velocity in RG and union coverage in A. A fullscreen resolve converts the
+accumulated velocity to the RG16Float TAA velocity target, blending against
+the preexisting opaque velocity by the remaining transparent coverage.
+The transparent pass tests against *opaque* depth using LessEqual, even when
+glass-depth is enabled: depth_merged contains only the nearest glass surface
+and must not reject rear layers. Opaque deformation motion still uses Equal.
+No full-mesh CPU readback is introduced.
 
 ## Stage ownership
 
@@ -220,18 +222,31 @@ is still required before claiming unrestricted WGSL.
   shaders still use explicit final-local-space opt-in, and resource-bound
   modifiers need further GPU binding integration. Custom geometry
   MaterialPass resources require separate scene acceptance.
-- Transparent motion is emitted before TAA with opaque-depth rejection and
-  frontmost glass-depth matching when glass-depth is enabled. Multiple
-  overlapping glass layers still share one velocity buffer: true
-  alpha-weighted per-layer motion accumulation (including refraction) and
-  exact coverage-mask parity for custom/hashed glass shaders are not
-  implemented. With glass-depth disabled the layer winner is deterministic
-  but not necessarily the nearest layer.
+- Transparent deformable motion now accumulates multiple overlapping layers
+  before TAA into a separate RGBA16Float attachment and resolves the weighted
+  velocity into the opaque RG16Float velocity target. This is alpha-over
+  composition for supplied per-vertex coverage, not last-writer-wins.
+  Coverage defaults to 0.5 for transparent deformable meshes and can be set
+  explicitly using `Renderer::set_gpu_deformable_motion_alpha(mesh, alpha)`.
+  Final coverage is multiplied by interpolated vertex-color alpha.
+  This does not yet reproduce fragment-specific transparency from custom
+  Shader Graph material textures, hashed clipping, or refractive coverage.
+  Geometry is sorted per object/section rather than per triangle, so
+  self-overlapping/folded transparent cloth needs finer-depth ordering for
+  perfect alpha compositing. These are explicit remaining acceptance limits.
 - Targeted validation (2026-12-10): `deformable_shaders_validate`,
   `transparent_motion_tracks_glass_depth_enablement` and the real-adapter
   `transparent_motion_pipeline_compiles_on_gpu` each passed. The adapter smoke
   verifies pipeline creation/validation, not per-pixel glass coverage,
   multi-layer motion quality or an end-to-end rendered cloth scene.
+- Weighted transparent velocity GPU acceptance (2026-12-10): real-adapter
+  `transparent_weighted_motion_two_layers_gpu` passed. Two overlapping
+  alpha=0.5 layers moving in opposite directions and an opaque velocity
+  background produced the expected RG16F result (0.5625, 0.25).
+  `transparent_motion_pipeline_compiles_on_gpu` and
+  `deformable_shaders_validate` also passed. These checks cover resource
+  creation, pipeline validation and the alpha-over resolve, not a fully
+  rendered fracturing/high-poly cloth scene.
 - The GPU bounds and native/software RT paths still require physical-hardware
   scene acceptance; no benchmark claim is implied by compilation alone.
 - The implementation remains GPU-resident for vertex deformation. The bounded

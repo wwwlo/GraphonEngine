@@ -16,6 +16,96 @@ use crate::{mesh::{GpuMesh, MeshId, MeshLibrary}, snapshot::RenderSnapshot, stag
 use glam::Mat4;
 pub const MOTION_SHADER: &str = include_str!("../shaders/deformable_motion.wgsl");
 
+pub const TRANSPARENT_MOTION_RESOLVE: &str =
+    include_str!("../shaders/deformable_motion_resolve.wgsl");
+
+/// Separate RGBA16F accumulated velocity/coverage. The color channels hold
+/// premultiplied velocity and A holds union coverage: a + (1-a)*behind.
+pub struct TransparentMotionTarget {
+    pub view: TextureView,
+    pub group: BindGroup,
+    pub resolve_pipeline: RenderPipeline,
+    // Keep texture alive even if its binding is reallocated during resize.
+    _texture: Texture,
+}
+
+impl TransparentMotionTarget {
+    pub fn new(device: &Device, size: (u32, u32)) -> Self {
+        let texture = device.create_texture(&TextureDescriptor {
+            label: Some("deformable transparent weighted velocity"),
+            size: Extent3d {
+                width: size.0.max(1), height: size.1.max(1), depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&TextureViewDescriptor::default());
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("transparent velocity resolve texture"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: false },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("transparent velocity accumulation input"),
+            layout: &layout,
+            entries: &[BindGroupEntry {
+                binding: 0, resource: BindingResource::TextureView(&view),
+            }],
+        });
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("transparent velocity weighted resolve WGSL"),
+            source: ShaderSource::Wgsl(TRANSPARENT_MOTION_RESOLVE.into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("transparent velocity resolve layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let resolve_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("alpha-weighted transparent velocity resolve"),
+            layout: Some(&pipeline_layout),
+            vertex: VertexState {
+                module: &shader, entry_point: Some("vs_main"),
+                compilation_options: Default::default(), buffers: &[],
+            },
+            fragment: Some(FragmentState {
+                module: &shader, entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format: crate::passes::gbuffer::VELOCITY_FORMAT,
+                    blend: Some(BlendState {
+                        color: BlendComponent {
+                            src_factor: BlendFactor::SrcAlpha,
+                            dst_factor: BlendFactor::OneMinusSrcAlpha,
+                            operation: BlendOperation::Add,
+                        },
+                        alpha: BlendComponent::REPLACE,
+                    }),
+                    write_mask: ColorWrites::ALL,
+                })],
+            }),
+            primitive: PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self { view, group, resolve_pipeline, _texture: texture }
+    }
+}
+
 pub const VERTEX_STRIDE: u64 = 64;
 pub const POSITION_STRIDE: u64 = 16;
 pub const COMPUTE_SHADER: &str = include_str!("../shaders/deformable_vertex_bake.wgsl");
@@ -154,8 +244,6 @@ pub struct DeformableGpuBridge {
     pipeline: ComputePipeline,
     motion_pipeline: RenderPipeline,
     transparent_motion_pipeline: RenderPipeline,
-    /// Glass-depth parity: only the nearest visible transparent surface owns velocity.
-    transparent_depth_motion_pipeline: RenderPipeline,
     motion_layout: BindGroupLayout,
     published: HashMap<u64, GpuDeformableStream>,
     raster: HashMap<MeshId, RasterGeometry>,
@@ -167,6 +255,8 @@ pub struct DeformableGpuBridge {
     last_frame_resets: HashMap<MeshId, bool>,
     modifiers: crate::deformable_modifier::PostModifierRuntime,
     modifier_resources: HashMap<MeshId, Vec<crate::deformable_modifier::PostModifierBinding>>,
+    /// Optional per-mesh transparency coverage multiplier (0..1).
+    motion_alpha: HashMap<MeshId, f32>,
     modifier_frame: u64,
 }
 
@@ -354,11 +444,11 @@ impl DeformableGpuBridge {
                 })],
             },
             fragment: Some(FragmentState {
-                module: &motion_wgsl, entry_point: Some("fs_main"),
+                module: &motion_wgsl, entry_point: Some("fs_transparent"),
                 compilation_options: Default::default(),
                 targets: &[Some(ColorTargetState {
-                    format: crate::passes::gbuffer::VELOCITY_FORMAT,
-                    blend: None, write_mask: ColorWrites::ALL,
+                    format: TextureFormat::Rgba16Float,
+                    blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL,
                 })],
             }),
             primitive: PrimitiveState { cull_mode: None, ..Default::default() },
@@ -371,48 +461,12 @@ impl DeformableGpuBridge {
             multisample: MultisampleState::default(),
             multiview_mask: None, cache: None,
         });
-        // Glass-depth is populated by the same transparent geometry used
-        // by the Forward pass. Equal selects the foremost glass layer;
-        // hidden layers must not overwrite its motion vectors.
-        let transparent_depth_motion_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("deformable glass-depth-matched motion overlay"),
-            layout: Some(&motion_pl),
-            vertex: VertexState {
-                module: &motion_wgsl, entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(crate::mesh::vertex_layout()), Some(VertexBufferLayout {
-                    array_stride: POSITION_STRIDE,
-                    step_mode: VertexStepMode::Vertex,
-                    attributes: &[VertexAttribute {
-                        shader_location: 7, offset: 0,
-                        format: VertexFormat::Float32x4,
-                    }],
-                })],
-            },
-            fragment: Some(FragmentState {
-                module: &motion_wgsl, entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(ColorTargetState {
-                    format: crate::passes::gbuffer::VELOCITY_FORMAT,
-                    blend: None, write_mask: ColorWrites::ALL,
-                })],
-            }),
-            primitive: PrimitiveState { cull_mode: None, ..Default::default() },
-            depth_stencil: Some(DepthStencilState {
-                format: crate::passes::gbuffer::DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(CompareFunction::Equal),
-                stencil: Default::default(), bias: Default::default(),
-            }),
-            multisample: MultisampleState::default(),
-            multiview_mask: None, cache: None,
-        });
         Self { layout, pipeline, motion_pipeline, transparent_motion_pipeline,
-            transparent_depth_motion_pipeline, motion_layout,
+            motion_layout,
             published: HashMap::new(), raster: HashMap::new(),
             owners: HashMap::new(), last_frame_resets: HashMap::new(),
             modifiers: crate::deformable_modifier::PostModifierRuntime::new(device),
-            modifier_resources: HashMap::new(),
+            modifier_resources: HashMap::new(), motion_alpha: HashMap::new(),
             modifier_frame: 0 }
     }
 
@@ -433,6 +487,7 @@ impl DeformableGpuBridge {
                 self.raster.remove(&old.mesh);
                 self.owners.remove(&old.mesh);
                 self.last_frame_resets.remove(&old.mesh);
+                self.motion_alpha.remove(&old.mesh);
             }
         }
         Ok(())
@@ -443,6 +498,7 @@ impl DeformableGpuBridge {
             self.raster.remove(&old.mesh);
             self.owners.remove(&old.mesh);
             self.last_frame_resets.remove(&old.mesh);
+            self.motion_alpha.remove(&old.mesh);
         }
     }
 
@@ -451,6 +507,7 @@ impl DeformableGpuBridge {
         self.raster.clear();
         self.owners.clear();
         self.last_frame_resets.clear();
+        self.motion_alpha.clear();
         self.modifier_frame = 0;
     }
 
@@ -514,6 +571,12 @@ impl DeformableGpuBridge {
 
     pub fn clear_vertex_resources(&mut self, mesh: MeshId) {
         self.modifier_resources.remove(&mesh);
+    }
+
+    /// Coverage factor of deformable transparent geometry. Multiplied by
+    /// interpolated vertex-color alpha before alpha-over accumulation.
+    pub fn set_transparent_motion_alpha(&mut self, mesh: MeshId, alpha: f32) {
+        self.motion_alpha.insert(mesh, if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 0.0 });
     }
 
     pub fn has_published(&self) -> bool { !self.published.is_empty() }
@@ -649,7 +712,7 @@ impl DeformableGpuBridge {
                     usage: BufferUsages::STORAGE,
                 });
                 let motion_uniform = device.create_buffer(&BufferDescriptor {
-                    label: Some("deformable motion matrices"), size: 256,
+                    label: Some("deformable motion matrices"), size: 272,
                     usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
@@ -740,6 +803,11 @@ impl DeformableGpuBridge {
                 std::slice::from_raw_parts(
                     matrices.as_ptr().cast::<u8>(), matrices.len() * 4,
                 )
+            });
+            let alpha = self.motion_alpha.get(&stream.mesh).copied().unwrap_or(0.5);
+            let coverage = [alpha, 0.0f32, 0.0, 0.0];
+            queue.write_buffer(&out.motion_uniform, 256, unsafe {
+                std::slice::from_raw_parts(coverage.as_ptr().cast::<u8>(), 16)
             });
             queue.write_buffer(&out.cfg, 0, unsafe {
                 std::slice::from_raw_parts(uniforms.as_ptr().cast::<u8>(), 16)
@@ -858,41 +926,102 @@ impl DeformableGpuBridge {
 /// regular GBuffer velocity channel. Depth equality ensures that hidden
 /// vertices cannot replace visible geometry's velocity.
 pub fn draw_motion(ctx: &mut FrameContext, guide: Option<usize>) {
-    draw_motion_impl(ctx, guide, false);
+    draw_motion_impl(ctx, guide);
 }
 
-/// Write deformable glass motion to the TAA velocity buffer after Forward.
-/// With glass-depth enabled, compare Equal against merged depth so only the
-/// frontmost glass layer contributes. With it disabled, use LessEqual against
-/// opaque depth; motion order is then stable but has no per-layer alpha mask.
+/// Back-to-front compositing of transparent velocity, not last-writer-wins.
+/// The accumulation target stores premultiplied velocity and union alpha:
+/// C = v_front * a_front + C_behind * (1-a_front)
+/// A = a_front + A_behind * (1-a_front).
+/// A final fullscreen pass composites C over the opaque velocity.
 pub fn draw_transparent_motion(ctx: &mut FrameContext) {
-    if !ctx.snapshot.glass_enabled { return; }
-    draw_motion_impl(ctx, None, true);
+    if !ctx.snapshot.glass_enabled || !ctx.resources.deformable_gpu.is_active() {
+        return;
+    }
+    // Sort all *sections* across all deformable meshes. The draw order has
+    // to be back-to-front for alpha-over blending, regardless of HashMap order.
+    let mut draws = Vec::new();
+    for (&mesh_id, geometry) in &ctx.resources.deformable_gpu.raster {
+        let Some(&owner) = ctx.resources.deformable_gpu.owners.get(&mesh_id) else { continue };
+        let asset = ctx.snapshot.meshes.asset(mesh_id);
+        for inst in ctx.snapshot.instances.iter().filter(|inst|
+            inst.mesh == mesh_id && inst.object_id == owner &&
+            inst.material.base_pass && inst.transparent
+        ) {
+            let range = if inst.sectioned {
+                geometry.surface_ranges.as_ref()
+                    .and_then(|ranges| ranges.get(inst.section as usize).copied())
+                    .or_else(|| asset.lod_surface_range(0, inst.section as usize))
+            } else {
+                Some((0, geometry.effective.lod0_index_count()))
+            };
+            let Some((first, count)) = range else { continue };
+            if count == 0 { continue }
+            let center = inst.model.transform_point3(glam::Vec3::ZERO);
+            let depth = ctx.snapshot.camera.view.transform_point3(center).z;
+            draws.push((depth, mesh_id.0, inst.section, geometry, first, count));
+        }
+    }
+    if draws.is_empty() { return; }
+    // Right-handed view: more-negative z is further from camera.
+    draws.sort_unstable_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    let target = &ctx.resources.rt.transparent_motion;
+    {
+        let mut pass = ctx.encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("transparent alpha-weighted velocity accumulation"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: &target.view, resolve_target: None, depth_slice: None,
+                ops: Operations {
+                    load: LoadOp::Clear(Color::TRANSPARENT), store: StoreOp::Store,
+                },
+            })],
+            // Compare against *opaque* depth. Merged glass depth is nearest
+            // only and would incorrectly reject every rear transparent layer.
+            depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                view: &ctx.resources.rt.depth,
+                depth_ops: None, stencil_ops: None,
+            }),
+            timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
+        });
+        pass.set_pipeline(&ctx.resources.deformable_gpu.transparent_motion_pipeline);
+        for (_, _, _, geo, first, count) in draws {
+            pass.set_bind_group(0, &geo.motion_group, &[]);
+            pass.set_vertex_buffer(0, geo.effective.vertex_buffer.slice(..));
+            pass.set_vertex_buffer(1, geo.previous.slice(..));
+            pass.set_index_buffer(geo.effective.index_buffer.slice(..), IndexFormat::Uint32);
+            pass.draw_indexed(first..first + count, 0, 0..1);
+        }
+    }
+    {
+        let mut pass = ctx.encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("transparent alpha-weighted velocity resolve"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: &ctx.resources.rt.velocity, resolve_target: None, depth_slice: None,
+                ops: Operations { load: LoadOp::Load, store: StoreOp::Store },
+            })],
+            depth_stencil_attachment: None, timestamp_writes: None,
+            occlusion_query_set: None, multiview_mask: None,
+        });
+        pass.set_pipeline(&target.resolve_pipeline);
+        pass.set_bind_group(0, &target.group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    ctx.note_pass("transparent velocity alpha-weighted resolve");
 }
 
-/// Glass-depth merges opaque depth and the nearest visible glass geometry.
-/// Select it only when its stage ran; disabled glass-depth requires the
-/// backwards-compatible opaque depth test.
-fn use_merged_glass_motion_depth(transparent: bool, glass_depth_enabled: bool) -> bool {
-    transparent && glass_depth_enabled
-}
-
-fn draw_motion_impl(ctx: &mut FrameContext, guide: Option<usize>, transparent: bool) {
+fn draw_motion_impl(ctx: &mut FrameContext, guide: Option<usize>) {
     if !ctx.resources.deformable_gpu.is_active() { return; }
-    let merged_glass_depth = use_merged_glass_motion_depth(
-        transparent, ctx.snapshot.glass_depth_enabled,
-    );
     let timestamp = ctx.gpu_stamp("deformable per-vertex motion");
     let dither = guide.and_then(|layer| {
         ctx.resources.rt.dither_camera.as_ref()
             .map(|camera| camera.replay(ctx.frame_index, layer))
     });
     let target = dither.as_ref().map_or(&ctx.resources.rt.velocity, |frame| frame.colors[4]);
-    let depth = if merged_glass_depth {
-        &ctx.resources.rt.depth_merged
-    } else {
-        dither.as_ref().map_or(&ctx.resources.rt.depth, |frame| frame.depth)
-    };
+    let depth = dither.as_ref().map_or(&ctx.resources.rt.depth, |frame| frame.depth);
     let mut pass = ctx.encoder.begin_render_pass(&RenderPassDescriptor {
         label: Some("deformable motion vectors"),
         color_attachments: &[Some(RenderPassColorAttachment {
@@ -905,15 +1034,8 @@ fn draw_motion_impl(ctx: &mut FrameContext, guide: Option<usize>, transparent: b
         timestamp_writes: timestamp,
         occlusion_query_set: None, multiview_mask: None,
     });
-    pass.set_pipeline(if merged_glass_depth {
-        &ctx.resources.deformable_gpu.transparent_depth_motion_pipeline
-    } else if transparent {
-        &ctx.resources.deformable_gpu.transparent_motion_pipeline
-    } else {
-        &ctx.resources.deformable_gpu.motion_pipeline
-    });
-    // HashMap iteration order changes between runs; absent merged depth this
-    // caused transparent layers to overwrite velocity nondeterministically.
+    pass.set_pipeline(&ctx.resources.deformable_gpu.motion_pipeline);
+    // Deterministic opaque overlay order.
     let mut geometries: Vec<_> = ctx.resources.deformable_gpu.raster.iter().collect();
     geometries.sort_unstable_by_key(|(id, _)| id.0);
     for (&mesh_id, geometry) in geometries {
@@ -925,7 +1047,7 @@ fn draw_motion_impl(ctx: &mut FrameContext, guide: Option<usize>, transparent: b
         pass.set_index_buffer(geometry.effective.index_buffer.slice(..), IndexFormat::Uint32);
         for inst in ctx.snapshot.instances.iter().filter(|instance| {
             instance.mesh == mesh_id && instance.object_id == owner
-                && instance.material.base_pass && instance.transparent == transparent
+                && instance.material.base_pass && !instance.transparent
         }) {
             let range = if inst.sectioned {
                 geometry.surface_ranges.as_ref()
@@ -989,19 +1111,17 @@ mod tests {
     use super::*;
     #[test]
     fn deformable_shaders_validate() {
-        for (name, source) in [("vertex bake", COMPUTE_SHADER), ("motion", MOTION_SHADER)] {
+        for (name, source) in [
+            ("vertex bake", COMPUTE_SHADER),
+            ("motion", MOTION_SHADER),
+            ("transparent motion resolve", TRANSPARENT_MOTION_RESOLVE),
+        ] {
             let module = naga::front::wgsl::parse_str(source)
                 .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(source)));
             naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all(),
             ).validate(&module).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
-    }
-    #[test]
-    fn transparent_motion_tracks_glass_depth_enablement() {
-        assert!(!use_merged_glass_motion_depth(false, true));
-        assert!(!use_merged_glass_motion_depth(true, false));
-        assert!(use_merged_glass_motion_depth(true, true));
     }
     #[test]
     fn topology_rebuild_reset_survives_gpu_bake_for_shader_graph() {
@@ -1059,7 +1179,153 @@ mod tests {
         ).expect("GPU device");
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let _bridge = DeformableGpuBridge::new(&device);
-        assert!(block_on_test(scope.pop()).is_none(), "motion pipeline validation");
+        let _weighted = TransparentMotionTarget::new(&device, (32, 32));
+        assert!(block_on_test(scope.pop()).is_none(), "motion and weighted resolve pipelines validation");
+    }
+
+    #[test]
+    #[ignore = "requires GPU"]
+    fn transparent_weighted_motion_two_layers_gpu() {
+        let instance = Instance::new(
+            InstanceDescriptor::new_without_display_handle_from_env()
+        );
+        let adapter = block_on_test(
+            instance.request_adapter(&RequestAdapterOptions::default())
+        ).expect("GPU adapter");
+        let (device, queue) = block_on_test(
+            adapter.request_device(&DeviceDescriptor {
+                required_features: Features::empty(),
+                required_limits: adapter.limits(),
+                ..Default::default()
+            })
+        ).expect("GPU device");
+        let weighted = TransparentMotionTarget::new(&device, (1, 1));
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("two layers opposite velocity test"),
+            source: ShaderSource::Wgsl(r#"
+struct Out {
+    @builtin(position) clip: vec4f,
+    @location(0) @interpolate(flat) layer: u32,
+}
+@vertex fn vs_main(@builtin(vertex_index) vi: u32,
+                   @builtin(instance_index) instance: u32) -> Out {
+    let uv = vec2f(f32((vi << 1u) & 2u), f32(vi & 2u));
+    return Out(vec4f(uv * 2.0 - 1.0, 0.0, 1.0), instance);
+}
+@fragment fn fs_main(input: Out) -> @location(0) vec4f {
+    // Back layer moves up; front layer moves right; alpha=0.5 each.
+    return select(vec4f(0.0, 1.0, 0.0, 0.5),
+                  vec4f(1.0, 0.0, 0.0, 0.5), input.layer == 1u);
+}
+"#.into()),
+        });
+        let layer_pipe = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("two-layer motion accumulation"),
+            layout: None,
+            vertex: VertexState {
+                module: &shader, entry_point: Some("vs_main"),
+                compilation_options: Default::default(), buffers: &[],
+            },
+            fragment: Some(FragmentState {
+                module: &shader, entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format: TextureFormat::Rgba16Float,
+                    blend: Some(BlendState::ALPHA_BLENDING),
+                    write_mask: ColorWrites::ALL,
+                })],
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None, multisample: MultisampleState::default(),
+            multiview_mask: None, cache: None,
+        });
+        let velocity = device.create_texture(&TextureDescriptor {
+            label: Some("resolved velocity test"),
+            size: Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2,
+            format: crate::passes::gbuffer::VELOCITY_FORMAT,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = velocity.create_view(&TextureViewDescriptor::default());
+        let readback = device.create_buffer(&BufferDescriptor {
+            label: Some("two-layer RG16F readback"),
+            size: 256, usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
+            label: Some("two-layer velocity test encoder"),
+        });
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("two-layer weighted accumulation"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &weighted.view, resolve_target: None, depth_slice: None,
+                    ops: Operations { load: LoadOp::Clear(Color::TRANSPARENT), store: StoreOp::Store },
+                })],
+                depth_stencil_attachment: None, timestamp_writes: None,
+                occlusion_query_set: None, multiview_mask: None,
+            });
+            pass.set_pipeline(&layer_pipe);
+            pass.draw(0..3, 0..2);
+        }
+        // Opaque motion contributes only in the remaining uncovered fraction.
+        {
+            let _pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("opaque velocity base"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &view, resolve_target: None, depth_slice: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color { r: 0.25, g: 0.0, b: 0.0, a: 1.0 }),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None, timestamp_writes: None,
+                occlusion_query_set: None, multiview_mask: None,
+            });
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("two-layer resolved velocity"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &view, resolve_target: None, depth_slice: None,
+                    ops: Operations { load: LoadOp::Load, store: StoreOp::Store },
+                })],
+                depth_stencil_attachment: None, timestamp_writes: None,
+                occlusion_query_set: None, multiview_mask: None,
+            });
+            pass.set_pipeline(&weighted.resolve_pipeline);
+            pass.set_bind_group(0, &weighted.group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        encoder.copy_texture_to_buffer(
+            TexelCopyTextureInfo {
+                texture: &velocity, mip_level: 0, origin: Origin3d::ZERO,
+                aspect: TextureAspect::All,
+            },
+            TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: TexelCopyBufferLayout {
+                    offset: 0, bytes_per_row: Some(256), rows_per_image: Some(1),
+                },
+            },
+            Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        );
+        queue.submit([encoder.finish()]);
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(MapMode::Read, move |result| { tx.send(result).unwrap(); });
+        device.poll(PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        let data = slice.get_mapped_range().unwrap();
+        let vx = u16::from_le_bytes(data[0..2].try_into().unwrap());
+        let vy = u16::from_le_bytes(data[2..4].try_into().unwrap());
+        // (front * .5 + back * .5 * .5) + opaque * (1-.75):
+        // (0.5 + 0.25*0.25, 0.25) = (0.5625, 0.25).
+        assert_eq!((vx, vy), (0x3880, 0x3400),
+            "RG16F motion must contain both layers and underlying opaque motion");
+        drop(data);
+        readback.unmap();
     }
 
     #[test]

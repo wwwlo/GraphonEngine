@@ -385,6 +385,12 @@ impl Renderer {
         self.resources.deformable_gpu.clear_vertex_resources(mesh);
     }
 
+    /// Set the transparent motion coverage multiplier for a final-local
+    /// deformable mesh. Combined with interpolated vertex-color alpha.
+    pub fn set_gpu_deformable_motion_alpha(&mut self, mesh: crate::mesh::MeshId, alpha: f32) {
+        self.resources.deformable_gpu.set_transparent_motion_alpha(mesh, alpha);
+    }
+
     pub fn remove_gpu_deformable(&mut self, object_id: u64) {
         self.resources.deformable_gpu.remove(object_id);
     }
