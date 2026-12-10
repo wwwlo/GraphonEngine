@@ -495,6 +495,20 @@ fn build_tearing_render_mesh(
 }
 
 impl ClothGpuRuntime {
+    /// Debug/acceptance observation of the *live* Play solver topology.
+    /// No GPU position readback: counts come from the topology which was
+    /// actually published to the render bridge after the damage readback.
+    /// Generation alone may also change on a rebuild, so callers should
+    /// assert increases in both generation and vertex/lineage counts.
+    pub fn live_topology(&self, object_id: u64) -> Option<(u64, usize, usize)> {
+        let instance = self.instances.get(&object_id)?;
+        Some((
+            instance.topology_generation,
+            instance.prepared.positions.len(),
+            instance.render_topology.as_ref()?.vertex_lineage.len(),
+        ))
+    }
+
     pub fn peer_meshes(&self) -> Vec<PeerMesh> {
         self.instances.iter().filter(|(_, instance)| {
             !instance.prepared.faces.is_empty() || !instance.prepared.edges.is_empty()

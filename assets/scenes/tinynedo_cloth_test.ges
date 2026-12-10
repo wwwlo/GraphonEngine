@@ -1,7 +1,13 @@
 # tinyNeDO / GraphonEngine GPU Cloth acceptance scene.
 # Launch: GRAPHON_SCENE=assets/scenes/tinynedo_cloth_test.ges
-# Press Play to start simulation. Two independent cloth instances use the
-# 9x9 preset simulation/visual meshes. Anchors are ordinary scene groups.
+# Press Play to start simulation. A/B are baseline cloth instances.
+# C is a deliberately tensioned DynamicVertexSplit fracture acceptance case.
+# All three use isolated 9x9 solver/render meshes. Pins are scene groups.
+# Acceptance: C must change its topology generation while playing, then
+# exercise final render, Dynamic Bounds, shadow and BLAS updates.
+# Automated physical-GPU acceptance (when Windows MSVC linker is operational):
+# cargo test -p graphon_app --test tinynedo_cloth_scene -- --ignored --nocapture
+# This scene only defines the stress case; the GPU test fails without a real tear.
 scene:
   version: 1
   name: "tinyNeDO Cloth Test"
@@ -19,6 +25,17 @@ settings:
     sky_gain: 0.55
     ground: [0.10, 0.09, 0.08]
     ground_gain: 0.4
+  # Exercise current-frame dynamic bounds in both Hi-Z culling phases.
+  occlusion:
+    enabled: true
+    frames: 2
+    margin: 0.005
+    mip_bias: 0.0
+    early_prepass: true
+    two_phase: true
+    max_hiz_cells: 64
+    min_instances: 0
+    diagnostics: true
 nodes:
   - id: 1
     name: "Test floor (static collider)"
@@ -113,3 +130,66 @@ nodes:
       source: { path: "procedural:sphere" }
       material: { albedo: [0.77, 0.77, 0.80], roughness: 0.34, metalness: 0.55 }
     physics: { body: static, collider: sphere }
+
+  # Center/front: intentional tensile fracture, independent of baseline A/B.
+  # The two corner targets are 4.0 m apart vs ~2.4 m rest spacing.
+  # The resulting edge stretch is intended to exceed tear_threshold=1.08.
+  # Fracture MUST be observed via topology_generation, not inferred from
+  # these authoring settings alone.
+  - id: 30
+    name: "Cloth C - DynamicVertexSplit tension fracture"
+    kind: mesh
+    transform:
+      pos: [0.0, 2.35, 1.3]
+      rot_x: 1.5707963
+      scale: [2.4, 2.4, 2.4]
+    mesh:
+      source: { uid: 0, path: "deformables/presets/cloth.gltf#cloth" }
+      material: { albedo: [0.87, 0.73, 0.19], roughness: 0.78, metalness: 0.0 }
+    deformable:
+      asset: { uid: 0, path: "deformables/presets/cloth.gdf" }
+      material_asset: { uid: 0, path: "deformables/materials/fabric.gdfm" }
+      cloth:
+        substeps: 4
+        iterations: 5
+        self_collision: true
+        wind_drag: 0.65
+        wind_lift: 0.2
+      tearing:
+        mode: DynamicVertexSplit
+        enable_tearing: true
+        enable_plasticity: false
+        yield_threshold: 1.02
+        yield_rate: 0.0
+        tear_threshold: 1.08
+        min_dm_scale: 1.5
+        weakening_start: 1.015
+        weakening_rate: 8.0
+        min_strength: 1.04
+        event_capacity: 16384
+        cluster_size: 16
+        bending_stiffness: 0.001
+        reserve_ratio: 0.75
+        local_rebuild_rings: 2
+      attachments:
+        - { vertex: 0, target_entity: 301, local_offset: [0.0, 0.0, 0.0], stiffness: 1.0 }
+        - { vertex: 8, target_entity: 302, local_offset: [0.0, 0.0, 0.0], stiffness: 1.0 }
+      wind_volumes:
+        - { half_extents: [6.0, 6.0, 6.0], velocity: [0.0, 0.0, 4.0], turbulence: 0.0 }
+
+  - id: 301
+    name: "Cloth C - left tensile pin"
+    kind: group
+    transform: { pos: [-2.0, 3.55, 1.3] }
+  - id: 302
+    name: "Cloth C - right tensile pin"
+    kind: group
+    transform: { pos: [2.0, 3.55, 1.3] }
+
+  - id: 303
+    name: "Cloth C - test frame rail"
+    kind: mesh
+    transform: { pos: [0.0, 3.63, 1.3], scale: [4.1, 0.08, 0.09] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.82, 0.64, 0.34], roughness: 0.5, metalness: 0.35 }
