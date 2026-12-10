@@ -112,17 +112,19 @@ fn sweep_distance(p: vec3<f32>) -> f32 {
     let local = local_position(p);
     let uvw = (local - vsdf.bmin.xyz) * vsdf.inv_size.xyz;
     let exterior = max(max(-uvw, uvw-vec3<f32>(1.0)), vec3<f32>(0.0));
-    if any(exterior > vec3<f32>(0.0)) {
-        let size = vec3<f32>(1.0)/vsdf.inv_size.xyz;
-        return length(exterior*size)*vsdf.contact.w;
+    if (any(exterior > vec3<f32>(0.0))) {
+        let size = vec3<f32>(1.0) / vsdf.inv_size.xyz;
+        return length(exterior * size) * vsdf.contact.w;
     }
-    return textureSampleLevel(sdf_tex,sdf_samp,uvw,0.0).w*vsdf.contact.w;
+    // Sparse fields must resolve virtual bricks before sampling. The dense
+    // texture coordinates are unrelated to the packed physical brick atlas.
+    return sample_sdf(uvw).w * vsdf.contact.w;
 }
 
 fn sweep_normal(p:vec3<f32>) -> vec3<f32> {
     let uvw=clamp((local_position(p)-vsdf.bmin.xyz)*vsdf.inv_size.xyz,
         vec3<f32>(0.001),vec3<f32>(0.999));
-    let n=textureSampleLevel(sdf_tex,sdf_samp,uvw,0.0).xyz;
+    let n=sample_sdf(uvw).xyz;
     if dot(n,n)>1e-10 {return normalize(rotate(vsdf.rotation,n));}
     let h=0.25*vsdf.contact.w*min(
         1.0/vsdf.inv_size.x,min(1.0/vsdf.inv_size.y,1.0/vsdf.inv_size.z));
@@ -141,6 +143,62 @@ fn voxel_sdf_project(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (vsdf.bmin.w < 0.5 || i >= nverts || vel_curr[i].w > 0.5) { return; }
 
     let p = candidate[i].xyz;
+    let previous = pos_curr[i].xyz;
+    let dt = vsdf.inv_size.w;
+    // Sweep in the collider's translating/rotating frame. Angular motion is
+    // linearized at the previous contact point over this single substep.
+    let surface_velocity = vsdf.linear_vel.xyz
+        + cross(vsdf.angular_vel.xyz, previous - vsdf.world_origin.xyz);
+    let relative_end = p - dt * surface_velocity;
+    let local_start = local_position(previous);
+    let local_end = local_position(relative_end);
+    let margin = vsdf.contact.x / vsdf.contact.w;
+    let local_max = vsdf.bmin.xyz + vec3<f32>(1.0) / vsdf.inv_size.xyz;
+    if (any(max(local_start, local_end) < vsdf.bmin.xyz - vec3<f32>(margin))
+        || any(min(local_start, local_end) > local_max + vec3<f32>(margin))) {
+        return;
+    }
+
+    let delta = relative_end - previous;
+    let travel = length(delta);
+    // Initial interpenetration is handled by the endpoint projector below.
+    // Sphere tracing only starts from a separated point; otherwise an
+    // already resting cloth vertex would become stuck at its old position.
+    if (travel > 1.0e-5 && sweep_distance(previous) > vsdf.contact.x + 1.0e-4) {
+        var marched = 0.0;
+        let sparse = vsdf.counts.y > 0u;
+        let max_steps = select(48u, 192u, sparse);
+        let brick_world = vec3<f32>(8.0 / f32(max(vsdf.counts.z, 8u)))
+            / vsdf.inv_size.xyz * vsdf.contact.w;
+        let missing_brick_step = max(0.25 * min(brick_world.x, min(brick_world.y, brick_world.z)), 1.0e-4);
+        for (var step = 0u; step < max_steps; step++) {
+            let probe = previous + delta * (marched / travel);
+            let sdf_distance = sweep_distance(probe);
+            let probe_uvw = (local_position(probe) - vsdf.bmin.xyz) * vsdf.inv_size.xyz;
+            // An unallocated sparse brick returns +65504, not a geometric
+            // distance. Never use that sentinel as a sphere-tracing step:
+            // doing so skips a whole colliding brick along a fast sweep.
+            if (sparse && all(probe_uvw >= vec3<f32>(0.0))
+                && all(probe_uvw <= vec3<f32>(1.0))
+                && sdf_distance >= 65500.0 * vsdf.contact.w) {
+                marched += missing_brick_step;
+                if (marched >= travel) { break; }
+                continue;
+            }
+            let clearance = sdf_distance - vsdf.contact.x;
+            if (clearance <= 1.0e-4) {
+                let normal = sweep_normal(probe);
+                candidate[i] = vec4<f32>(
+                    probe - min(clearance, 0.0) * normal + dt * surface_velocity,
+                    candidate[i].w
+                );
+                return;
+            }
+            marched += max(0.75 * clearance, 1.0e-4);
+            if (marched >= travel) { break; }
+        }
+    }
+
     let uvw = (local_position(p) - vsdf.bmin.xyz) * vsdf.inv_size.xyz;
     if (any(uvw < vec3<f32>(0.0)) || any(uvw > vec3<f32>(1.0))) { return; }
 
@@ -148,7 +206,11 @@ fn voxel_sdf_project(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (s4.w * vsdf.contact.w < vsdf.contact.x) {
         let n_len = length(s4.xyz);
         if (n_len > 1.0e-5) {
-            candidate[i] = vec4<f32>(p + (vsdf.contact.x - s4.w * vsdf.contact.w) * rotate(vsdf.rotation, s4.xyz / n_len), candidate[i].w);
+            candidate[i] = vec4<f32>(
+                p + (vsdf.contact.x - s4.w * vsdf.contact.w)
+                    * rotate(vsdf.rotation, s4.xyz / n_len),
+                candidate[i].w
+            );
         }
     }
 }

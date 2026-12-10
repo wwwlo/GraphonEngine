@@ -660,8 +660,15 @@ space; rigid transforms and positive uniform scaling are supported. Moving
 surface velocity includes angular velocity. Nonuniform scale requires rebaking
 transformed vertices. Ensure padding covers the contact margin and motion;
 queries outside the texture bounds are skipped. Do not simultaneously register
-the same geometry as a Stage 16 triangle collider. Automatic scene/editor registration and continuous collision detection are
-not implemented. Sparse GSDF serialization is not introduced: GSDF0001 remains
+the same geometry as a Stage 16 triangle collider. Automatic scene/editor SDF registration is not implemented. The GPU SDF
+projection pass now traces a bounded conservative segment from the previous
+cloth vertex position toward its candidate, sampling either the dense field
+or the virtual-brick sparse atlas. Empty sparse bricks are crossed in bounded
+sub-brick increments rather than treating their +65504 sentinel as a distance.
+The sweep accounts for first-order collider surface velocity and falls back
+to endpoint penetration correction. This is not a full continuous deformable
+collision solver: initially penetrating vertices, rapidly rotating colliders,
+and sweeps exceeding the iteration budget still require dedicated acceptance. Sparse GSDF serialization is not introduced: GSDF0001 remains
 an intentionally dense interchange format. Sparse atlas construction uses CPU
 mesh metadata and does not perform GPU-driven brick allocation. Hardware
 performance comparisons and very large mesh stress tests remain to be done.
