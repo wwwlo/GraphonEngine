@@ -45,12 +45,16 @@ arbitrary raw vertex programs. The raw fragment stage remains unrestricted by
 the deformable bridge. Missing/false declarations are rejected with an
 actionable diagnostic.
 
-Glass and other transparent deformables now receive a second motion-vector
+Glass and other transparent deformables receive a second motion-vector
 overlay after the forward-transparent color pass and before TAA. It uses
 current/previous final positions and camera/model history, as in the opaque
-overlay, but tests LessEqual against the read-only opaque depth since glass
-does not populate that depth buffer. The opaque overlay still uses Equal.
-No full-mesh CPU readback is introduced.
+overlay. When glass-depth is enabled, the overlay tests Equal against the
+nearest depth in the merged opaque+glass depth target: rear glass layers cannot
+overwrite the visible frontmost layer's velocity. When glass-depth is disabled,
+it falls back to LessEqual against the read-only opaque depth with stable
+mesh ordering rather than nondeterministic HashMap iteration. The opaque
+overlay continues to use Equal against opaque depth. The overlay is skipped
+when glass rendering is disabled. No full-mesh CPU readback is introduced.
 
 ## Stage ownership
 
@@ -77,10 +81,13 @@ No full-mesh CPU readback is introduced.
   displacements after the solver. The author remains responsible for honoring
   the contract; custom geometry material passes have not been independently
   tested with this stream.
-- Transparent motion is emitted before TAA with correct opaque-depth
-  rejection. Multiple overlapping glass layers share one velocity buffer;
-  alpha-weighted per-layer motion accumulation and coverage-mask matching
-  to custom glass/hashed material shaders are not implemented.
+- Transparent motion is emitted before TAA with opaque-depth rejection and
+  frontmost glass-depth matching when glass-depth is enabled. Multiple
+  overlapping glass layers still share one velocity buffer: true
+  alpha-weighted per-layer motion accumulation (including refraction) and
+  exact coverage-mask parity for custom/hashed glass shaders are not
+  implemented. With glass-depth disabled the layer winner is deterministic
+  but not necessarily the nearest layer.
 - The GPU bounds and native/software RT paths still require physical-hardware
   acceptance; no benchmark claim is implied by compilation alone.
 - The implementation remains GPU-resident for vertex deformation. The bounded

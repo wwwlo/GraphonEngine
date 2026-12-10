@@ -149,6 +149,8 @@ pub struct DeformableGpuBridge {
     pipeline: ComputePipeline,
     motion_pipeline: RenderPipeline,
     transparent_motion_pipeline: RenderPipeline,
+    /// Glass-depth parity: only the nearest visible transparent surface owns velocity.
+    transparent_depth_motion_pipeline: RenderPipeline,
     motion_layout: BindGroupLayout,
     published: HashMap<u64, GpuDeformableStream>,
     raster: HashMap<MeshId, RasterGeometry>,
@@ -289,7 +291,44 @@ impl DeformableGpuBridge {
             multisample: MultisampleState::default(),
             multiview_mask: None, cache: None,
         });
-        Self { layout, pipeline, motion_pipeline, transparent_motion_pipeline, motion_layout,
+        // Glass-depth is populated by the same transparent geometry used
+        // by the Forward pass. Equal selects the foremost glass layer;
+        // hidden layers must not overwrite its motion vectors.
+        let transparent_depth_motion_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("deformable glass-depth-matched motion overlay"),
+            layout: Some(&motion_pl),
+            vertex: VertexState {
+                module: &motion_wgsl, entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(crate::mesh::vertex_layout()), Some(VertexBufferLayout {
+                    array_stride: POSITION_STRIDE,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &[VertexAttribute {
+                        shader_location: 7, offset: 0,
+                        format: VertexFormat::Float32x4,
+                    }],
+                })],
+            },
+            fragment: Some(FragmentState {
+                module: &motion_wgsl, entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format: crate::passes::gbuffer::VELOCITY_FORMAT,
+                    blend: None, write_mask: ColorWrites::ALL,
+                })],
+            }),
+            primitive: PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(DepthStencilState {
+                format: crate::passes::gbuffer::DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::Equal),
+                stencil: Default::default(), bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None, cache: None,
+        });
+        Self { layout, pipeline, motion_pipeline, transparent_motion_pipeline,
+            transparent_depth_motion_pipeline, motion_layout,
             published: HashMap::new(), raster: HashMap::new(),
             owners: HashMap::new() }
     }
@@ -598,22 +637,38 @@ pub fn draw_motion(ctx: &mut FrameContext, guide: Option<usize>) {
     draw_motion_impl(ctx, guide, false);
 }
 
-/// Write deformable glass motion to the TAA velocity buffer after the forward
-/// glass color pass. Glass does not populate depth, so the transparent variant
-/// uses a read-only LessEqual test against opaque scene geometry.
+/// Write deformable glass motion to the TAA velocity buffer after Forward.
+/// With glass-depth enabled, compare Equal against merged depth so only the
+/// frontmost glass layer contributes. With it disabled, use LessEqual against
+/// opaque depth; motion order is then stable but has no per-layer alpha mask.
 pub fn draw_transparent_motion(ctx: &mut FrameContext) {
+    if !ctx.snapshot.glass_enabled { return; }
     draw_motion_impl(ctx, None, true);
+}
+
+/// Glass-depth merges opaque depth and the nearest visible glass geometry.
+/// Select it only when its stage ran; disabled glass-depth requires the
+/// backwards-compatible opaque depth test.
+fn use_merged_glass_motion_depth(transparent: bool, glass_depth_enabled: bool) -> bool {
+    transparent && glass_depth_enabled
 }
 
 fn draw_motion_impl(ctx: &mut FrameContext, guide: Option<usize>, transparent: bool) {
     if !ctx.resources.deformable_gpu.is_active() { return; }
+    let merged_glass_depth = use_merged_glass_motion_depth(
+        transparent, ctx.snapshot.glass_depth_enabled,
+    );
     let timestamp = ctx.gpu_stamp("deformable per-vertex motion");
     let dither = guide.and_then(|layer| {
         ctx.resources.rt.dither_camera.as_ref()
             .map(|camera| camera.replay(ctx.frame_index, layer))
     });
     let target = dither.as_ref().map_or(&ctx.resources.rt.velocity, |frame| frame.colors[4]);
-    let depth = dither.as_ref().map_or(&ctx.resources.rt.depth, |frame| frame.depth);
+    let depth = if merged_glass_depth {
+        &ctx.resources.rt.depth_merged
+    } else {
+        dither.as_ref().map_or(&ctx.resources.rt.depth, |frame| frame.depth)
+    };
     let mut pass = ctx.encoder.begin_render_pass(&RenderPassDescriptor {
         label: Some("deformable motion vectors"),
         color_attachments: &[Some(RenderPassColorAttachment {
@@ -626,12 +681,18 @@ fn draw_motion_impl(ctx: &mut FrameContext, guide: Option<usize>, transparent: b
         timestamp_writes: timestamp,
         occlusion_query_set: None, multiview_mask: None,
     });
-    pass.set_pipeline(if transparent {
+    pass.set_pipeline(if merged_glass_depth {
+        &ctx.resources.deformable_gpu.transparent_depth_motion_pipeline
+    } else if transparent {
         &ctx.resources.deformable_gpu.transparent_motion_pipeline
     } else {
         &ctx.resources.deformable_gpu.motion_pipeline
     });
-    for (&mesh_id, geometry) in &ctx.resources.deformable_gpu.raster {
+    // HashMap iteration order changes between runs; absent merged depth this
+    // caused transparent layers to overwrite velocity nondeterministically.
+    let mut geometries: Vec<_> = ctx.resources.deformable_gpu.raster.iter().collect();
+    geometries.sort_unstable_by_key(|(id, _)| id.0);
+    for (&mesh_id, geometry) in geometries {
         let Some(&owner) = ctx.resources.deformable_gpu.owners.get(&mesh_id) else { continue; };
         let asset = ctx.snapshot.meshes.asset(mesh_id);
         pass.set_bind_group(0, &geometry.motion_group, &[]);
@@ -711,6 +772,12 @@ mod tests {
                 naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all(),
             ).validate(&module).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
+    }
+    #[test]
+    fn transparent_motion_tracks_glass_depth_enablement() {
+        assert!(!use_merged_glass_motion_depth(false, true));
+        assert!(!use_merged_glass_motion_depth(true, false));
+        assert!(use_merged_glass_motion_depth(true, true));
     }
     #[test]
     fn final_stream_composition_contract() {
