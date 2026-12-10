@@ -1473,6 +1473,9 @@ fn build_topology() -> Topology {
         EdgeKind::SameFrame,
     );
     w(&mut topo, "forward_transparent", "fogged");
+    // Stage 22: transparent deformables render velocity after the glass
+    // color pass, before TAA consumes the motion-vector target.
+    w(&mut topo, "forward_transparent", "velocity");
 
     // --- Оверлеи редактора ------------------------------------------------------
     r(&mut topo, "surface_flash", "depth", EdgeKind::SameFrame);

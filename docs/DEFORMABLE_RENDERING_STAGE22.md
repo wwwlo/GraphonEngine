@@ -29,8 +29,28 @@ available.
 
 The final-stream marker suppresses built-in skin/morph application, raster
 tessellation and generated surface/glass vertex displacement in supported
-templates. Raw shader programs are rejected rather than silently
-double-deforming.
+templates. Raw WGSL is accepted on deformables only when the author
+explicitly opts into the final-local-space contract:
+
+```wgsl
+// Include this in an authored raw surface WGSL program.
+fn graphon_deform_final_local() -> bool { return true; }
+```
+
+The renderer parses/validates the shader via Naga and requires a literal true
+return. Its `vs_mesh` entry must treat location(0) as already-deformed local
+space position, without applying skin, morph, displacement or tessellation a
+second time. This is an explicit authoring contract, not automatic rewriting of
+arbitrary raw vertex programs. The raw fragment stage remains unrestricted by
+the deformable bridge. Missing/false declarations are rejected with an
+actionable diagnostic.
+
+Glass and other transparent deformables now receive a second motion-vector
+overlay after the forward-transparent color pass and before TAA. It uses
+current/previous final positions and camera/model history, as in the opaque
+overlay, but tests LessEqual against the read-only opaque depth since glass
+does not populate that depth buffer. The opaque overlay still uses Equal.
+No full-mesh CPU readback is introduced.
 
 ## Stage ownership
 
@@ -50,9 +70,15 @@ double-deforming.
   and an un-LODed source mesh. A high-resolution Simulation Cage needs a
   fracture-aware render binding/topology remap rather than the ordinary
   barycentric cage reconstruction.
-- Arbitrary raw vertex code and custom geometry material passes still need a
-  dedicated composition contract. Transparent deformable motion remains outside
-  the opaque motion overlay.
+- Raw vertex code now has an explicit final-local-space opt-in, but the
+  renderer does not automatically recompose arbitrary custom vertex
+  displacements after the solver. The author remains responsible for honoring
+  the contract; custom geometry material passes have not been independently
+  tested with this stream.
+- Transparent motion is emitted before TAA with correct opaque-depth
+  rejection. Multiple overlapping glass layers share one velocity buffer;
+  alpha-weighted per-layer motion accumulation and coverage-mask matching
+  to custom glass/hashed material shaders are not implemented.
 - The GPU bounds and native/software RT paths still require physical-hardware
   acceptance; no benchmark claim is implied by compilation alone.
 - The implementation remains GPU-resident for vertex deformation. The bounded

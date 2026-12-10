@@ -602,6 +602,7 @@ impl EditorUi {
             // collider_overlay_ui ниже.
             colliders_overlay_ui(ctx, world, session);
             deformable_overlay_ui(ctx, world, session);
+            deformable_authoring_overlay_ui(ctx, world, session);
             // Навмеш — в Edit; живые пути/цели/диагностика ИИ — также в Play.
             crate::editor::navmesh_overlay::navmesh_overlay_ui(ctx, world, session);
             crate::editor::spline_overlay::spline_overlay_ui(ctx, world, session);
@@ -896,6 +897,9 @@ impl EditorUi {
             // ховера ручка коллайдера побеждает (специфичнее оси переноса).
             if matches!(gizmo_node, Some(GizmoNode::Object(_)) if !camera_grabbed) {
                 collider_interact_ui(ctx, world, session);
+            }
+            if !camera_grabbed {
+                deformable_authoring_interact_ui(ctx, world, session);
             }
             if !camera_grabbed {
                 crate::editor::spline_overlay::spline_interact_ui(ctx, world, session);

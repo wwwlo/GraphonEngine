@@ -18,6 +18,8 @@ impl MemoryStats {
 pub struct PooledBuffer {
     buffer: wgpu::Buffer,
     logical_size: u64,
+    /// Late-grown scene/contact buffers bypass the original pool budget.
+    pool_tracked: bool,
 }
 impl PooledBuffer {
     pub fn buffer(&self) -> &wgpu::Buffer { &self.buffer }
@@ -43,6 +45,7 @@ impl PooledBuffer {
                 mapped_at_creation: false,
             }),
             logical_size,
+            pool_tracked: false,
         })
     }
 }
@@ -108,13 +111,18 @@ impl<'a> BufferPool<'a> {
         self.stats.live_bytes+=size;
         self.stats.allocations+=1;
         self.stats.peak_bytes=self.stats.peak_bytes.max(self.stats.reserved_bytes());
-        Ok(PooledBuffer{buffer,logical_size:logical})
+        Ok(PooledBuffer{buffer,logical_size:logical,pool_tracked:true})
     }
     /// Call after all commands referencing these buffers have been submitted, never before.
     /// Completion callbacks are driven by normal device polling / queue submission.
     pub fn retire(&mut self,buffers:impl IntoIterator<Item=PooledBuffer>){
         let done=Arc::new(AtomicBool::new(false));
         for buffer in buffers {
+            if !buffer.pool_tracked {
+                // Created by allocate_scene_stream after the original pool
+                // allocation. Dropping its handle is safe after submission.
+                continue;
+            }
             self.stats.live_bytes-=buffer.capacity();
             self.stats.pending_bytes+=buffer.capacity();
             self.pending.push(Pending{buffer,done:Arc::clone(&done)});

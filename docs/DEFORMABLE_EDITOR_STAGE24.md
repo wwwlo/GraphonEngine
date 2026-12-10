@@ -28,8 +28,31 @@ Body and Rod/Hair GPU owners. The Cloth owner consumes Wind Volume and
 attachment updates; all three accept animation reset epochs and the
 corresponding bound targets. Their renderer streams are GPU-resident.
 
-Remaining: interactive size/vertex gizmos, pin painting, and fracture-aware
-high-resolution cage topology remapping for Dynamic Vertex Split. Per-instance
-Simulation Cage mapping parameters are now authored in the Inspector and
-consumed by the Cloth Play owner. Preview assets by themselves are still not a
-GPU validation claim.
+Stage 24 interactive authoring additions:
+
+- The selected deformable owner shows `Wind Volume` half-extent handles in the
+  viewport. **Alt+Shift+left drag** changes individual local dimensions; the
+  complete gesture is committed as a single `DeformableEdit` Undo/Redo step.
+- The Inspector offers **Pick vertex** for each attachment. **Alt+left click**
+  selects an available source-mesh vertex from a cached .gdf rest mesh,
+  rejecting vertices already owned by another attachment, bone pin or hair root.
+- **Viewport pin painting / vertex gizmos** supports `Paint` and `Erase`,
+  `Brush px`, `Skin blend`, and a named bone picker. **Alt+left drag** paints
+  weighted bone pins onto nearby projected source vertices or erases them.
+  The editor transforms local rest vertices into named bone bind-space offsets
+  and groups the stroke into one Undo/Redo operation. A per-entity rest mesh
+  cache avoids repeated asset loading every UI frame.
+- Animator Inspector includes **Auto-bind Hair Roots (Skin)** based on the
+  source skeleton's skin weights and inverse bind matrices. Existing root/pin
+  assignments are retained.
+- `FractureAwareCage` in Stage 15/22 now rebinds high-resolution visual faces
+  by persistent original simulation-face ownership and duplicates render
+  vertex fans at split simulation boundaries; the GPU raster index stream,
+  normals/tangents adjacency, and BLAS topology generation are updated.
+
+Remaining integration limits: visual polygons crossing a tear *inside* their
+original cage face still require actual polygon-edge clipping to insert an
+interior fracture boundary; the current method splits existing face fans.
+Collision/authoring previews and successful CPU tests are not proof of GPU
+Play-scene acceptance. Per-instance Simulation Cage parameters are authored in
+Inspector and consumed by the Cloth Play owner.

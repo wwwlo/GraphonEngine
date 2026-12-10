@@ -53,8 +53,29 @@ fractional skin/cloth blend to its visual GPU cage; this is a rendering
 composition rather than a physical spring. Hair roots and directors are
 remapped to the rod solver's directed topology before publication.
 
-Remaining: animated soft attachment springs, angular capsule motion and
-automatic hair-root mapping from a source skeleton/skin are not implemented.
-Fractional skin/cloth blend uses the GPU cage (not independent weights on each
-high-resolution visual vertex). No physical-GPU or Play scene acceptance
-claim is made without executing the relevant hardware checks.
+Stage 23 integration additions:
+
+- Scene-authored `DeformableAttachment.stiffness` is now a **physical spring**
+  in `vertex_grad_sdf` when strictly between 0 and 1. Its interpolated
+  world-space target is uploaded with the solver's pin targets; stiffness 1
+  remains a hard pin. This is separate from `BonePin.blend`, which remains
+  exclusively a visual skin/cloth blend. The packed target uses `w = 1 + K`
+  for soft springs; authored scene formats and shader ABI remain versioned as
+  before. An attachment at zero stiffness is inactive.
+- Animated bone capsules track both linear velocity and the angular velocity
+  of their long axis between Animator samples. The GPU collision gradient
+  evaluates local surface velocity at the contact point. Teleports, skeleton
+  changes and animation reset epochs clear both velocities. Rotation about a
+  perfectly circular capsule's own axis has no effect on its shape or contact
+  normal and is not separately reconstructed from the endpoints.
+- `auto_hair_roots_from_skin` finds root segments in a rod topology, resolves
+  their nearest character skin vertices, chooses dominant weighted bones,
+  derives bind-local offsets and directors through inverse bind matrices, and
+  rejects missing/invalid mapping data. Inspector exposes **Auto-bind Hair Roots
+  (Skin)** and retains any previously authored pins and roots.
+
+Fractional skin/cloth blend uses the GPU cage, rather than independent skin
+weights on each high-resolution visual vertex. The legacy `CapsuleSet` shader
+ABI remains capped at 32 entries; larger rigs use scene collider storage.
+CPU unit tests cover spring target semantics, capsule rotation/reset and root
+mapping. GPU/Play end-to-end acceptance still requires physical-device testing.

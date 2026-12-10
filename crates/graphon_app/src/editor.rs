@@ -39,6 +39,7 @@ pub mod ai_debug_overlay;
 pub mod behavior_debug_overlay;
 mod brush;
 mod collider_gizmo;
+mod deformable_gizmo;
 mod dithering_window;
 pub(crate) mod fonts;
 mod frame;
@@ -64,6 +65,7 @@ pub(crate) mod windows;
 
 pub use brush::{BrushMode, BrushSettings, Tool};
 pub(crate) use collider_gizmo::*;
+pub(crate) use deformable_gizmo::*;
 pub(crate) use frame::pointer_over_egui_area_for_dnd;
 pub use frame::{EditorUi, UiFrame};
 pub use gizmo::GizmoMode;

@@ -45,6 +45,8 @@ pub struct Capsule {
     pub p0_r: [f32; 4],
     pub p1_pad: [f32; 4],
     pub vel: [f32; 4],
+    /// World-space angular velocity, radians per second.
+    pub angular: [f32; 4],
 }
 
 #[repr(C, align(16))]

@@ -438,6 +438,8 @@ impl SimulationBuffers {
         write("sp",bytemuck::bytes_of(&SuperParams{num_clusters:mesh.coarse.inv_size.len() as u32,num_supers:mesh.super_graph.inv_size.len() as u32,is_f16:u32::from(fp16),..Default::default()}));
         write("ip",bytemuck::bytes_of(&IndParams{max_vt:cfg.max_vt_pairs,max_ee:cfg.max_ee_pairs,..Default::default()}));
         write("indirect",bytemuck::cast_slice(&[0u32,1,1,0,0,1,1,0]));
+        // Pooled buffers may retain sticky overflow flags from an older instance.
+        write("pair_counts", bytemuck::cast_slice(&[0u32; 4]));
         if let Some(damage)=damage {
             upload!(
                 "damage_edge_meta"=>&damage.edge_meta,
@@ -518,6 +520,64 @@ impl SimulationBuffers {
         }
         Ok(())
     }
+    /// Expand overflowed VT/EE streams between GPU frames without resetting
+    /// position, velocity, multigrid or neural state. The shader's direct
+    /// enumeration fallback has already processed every pair in the overflowing
+    /// step, so no simulation replay or speculative readback is necessary.
+    ///
+    /// Call after dropping the solver and all bind groups referencing these
+    /// streams; construct a new scheduler before the next advance_frame.
+    pub fn grow_contact_capacity(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        flags: u32,
+    ) -> Result<bool, String> {
+        if flags & 3 == 0 {
+            return Ok(false);
+        }
+        let limits = device.limits();
+        let max_pairs = (limits.max_buffer_size
+            .min(u64::from(limits.max_storage_buffer_binding_size)) / 8)
+            .min(u64::from(limits.max_compute_workgroups_per_dimension) * 64)
+            .min(u64::from(u32::MAX)) as u32;
+
+        let mut pending = Vec::new();
+        for (bit, name, current) in [
+            (1u32, "vt_pairs", self.config.max_vt_pairs),
+            (2u32, "ee_pairs", self.config.max_ee_pairs),
+        ] {
+            if flags & bit == 0 { continue; }
+            let target = current.saturating_mul(2).max(1024).min(max_pairs);
+            if target <= current {
+                return Err(format!("{name} cannot grow beyond GPU capacity {current}; lossless fallback remains active"));
+            }
+            let original = self.buffers.get(name).ok_or("missing contact stream")?;
+            let buffer = PooledBuffer::allocate_scene_stream(
+                device, name, u64::from(target) * 8, original.buffer().usage()
+            ).map_err(str::to_string)?;
+            pending.push((name, target, buffer));
+        }
+
+        for (name, target, buffer) in pending {
+            self.buffers.insert(name, buffer);
+            if name == "vt_pairs" {
+                self.config.max_vt_pairs = target;
+            } else {
+                self.config.max_ee_pairs = target;
+            }
+        }
+        queue.write_buffer(self.get("ip"), 0, bytemuck::bytes_of(&IndParams {
+            max_vt: self.config.max_vt_pairs,
+            max_ee: self.config.max_ee_pairs,
+            ..Default::default()
+        }));
+        // Clear the sticky report only after the new buffers and indirect
+        // capacities have been published on the same queue.
+        queue.write_buffer(self.get("pair_counts"), 8, bytemuck::cast_slice(&[0u32, 0u32]));
+        Ok(true)
+    }
+
     /// Amortized growth of the two scene-only buffers. Simulation positions,
     /// velocities, neural state and topology are never rebuilt or reset.
     /// Call before creating solver bind groups; the next upload is complete.
@@ -609,7 +669,7 @@ impl SimulationBuffers {
         rest_directors:&[[f32;4]]) -> Result<(),String> {
         if sample.targets.len() != self.counts.0 as usize || rest_directors.len() != self.rod_counts.0 as usize
             || sample.directors.keys().any(|&i| i as usize >= rest_directors.len())
-            || sample.targets.iter().any(|v| v.iter().any(|x| !x.is_finite()) || !(0.0..=1.0).contains(&v[3]))
+            || sample.targets.iter().any(|v| v.iter().any(|x| !x.is_finite()) || !(0.0..=2.0).contains(&v[3]))
             || sample.directors.values().any(|v| v.iter().any(|x| !x.is_finite()))
             || sample.capsules.len() > LEGACY_CAPSULE_SET_CAPACITY {
             return Err("animation GPU target mapping mismatch".into());

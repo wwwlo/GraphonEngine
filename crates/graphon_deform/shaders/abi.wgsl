@@ -38,6 +38,7 @@ struct Capsule {
     p0_r: vec4<f32>,
     p1_pad: vec4<f32>,
     vel: vec4<f32>,
+    angular: vec4<f32>,
 }
 struct CapsuleSet {
     count: u32,
@@ -53,7 +54,7 @@ struct CollisionParams {
     owner_hi: u32,
 }
 struct SceneCollider {
-    meta: vec4<u32>,
+    metadata: vec4<u32>,
     entity: vec4<u32>,
     center_radius: vec4<f32>,
     rotation: vec4<f32>,

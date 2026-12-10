@@ -41,14 +41,15 @@ fn offsets() {
     assert_eq!(offset_of!(Capsule, p0_r), 0);
     assert_eq!(offset_of!(Capsule, p1_pad), 16);
     assert_eq!(offset_of!(Capsule, vel), 32);
-    assert_eq!(size_of::<Capsule>(), 48);
+    assert_eq!(offset_of!(Capsule, angular), 48);
+    assert_eq!(size_of::<Capsule>(), 64);
     assert_eq!(align_of::<Capsule>(), 16);
     assert_eq!(offset_of!(CapsuleSet, count), 0);
     assert_eq!(offset_of!(CapsuleSet, _p0), 4);
     assert_eq!(offset_of!(CapsuleSet, _p1), 8);
     assert_eq!(offset_of!(CapsuleSet, _p2), 12);
     assert_eq!(offset_of!(CapsuleSet, caps), 16);
-    assert_eq!(size_of::<CapsuleSet>(), 1552);
+    assert_eq!(size_of::<CapsuleSet>(), 2064);
     assert_eq!(align_of::<CapsuleSet>(), 16);
     assert_eq!(offset_of!(CollisionParams, count), 0);
     assert_eq!(offset_of!(CollisionParams, deform_layer), 4);
@@ -212,8 +213,8 @@ fn wgsl_struct_layouts() {
         let expected = match ty.name.as_deref() {
             Some("SimParams") => 256,
             Some("DatParams") => 128,
-            Some("Capsule") => 48,
-            Some("CapsuleSet") => 1552,
+            Some("Capsule") => 64,
+            Some("CapsuleSet") => 2064,
             Some("NedoUniforms" | "TetParams" | "SuperParams" | "IndParams" | "UpsampleParams" | "NormParams") => 16,
             Some("RodParams" | "RibbonParams") => 32,
             Some("TearParams") => 64,

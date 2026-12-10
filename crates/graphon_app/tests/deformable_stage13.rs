@@ -16,6 +16,8 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
 fn play_rod_world(
     preset: DeformablePreset,
 ) -> (World, u64, graphon_render::mesh::MeshId) {
+    std::env::set_current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .expect("repository asset root");
     let registry = AssetRegistry::scan(Path::new(ASSETS_ROOT));
     let mut scene = SceneData::demo();
     let object = scene.objects.first_mut().expect("demo object");

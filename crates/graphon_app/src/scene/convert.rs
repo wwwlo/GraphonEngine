@@ -2833,6 +2833,7 @@ impl SceneData {
         let parent_to =
             matches!(parent_kind, Some(GesKind::Mesh) | Some(GesKind::Group)).then_some(parent_id);
         let mut added = Self {
+            deformables: Default::default(),
             child_order: Default::default(),
             name: String::new(),
             camera: SceneCamera {

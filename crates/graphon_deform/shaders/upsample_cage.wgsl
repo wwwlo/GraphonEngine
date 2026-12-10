@@ -32,11 +32,11 @@ struct CageBinding {
 
 fn visual_cage_position(i: u32) -> vec3<f32> {
     let p = coarse_pos[i].xyz;
-    let target = anim_targets[i];
+    let desired_target = anim_targets[i];
     // Hard pins are already enforced by the solver. Do not apply a second
     // deformation to a physically pinned vertex.
-    if (target.w > 0.0 && target.w < 1.0) {
-        return mix(p, target.xyz, target.w);
+    if (desired_target.w > 0.0 && desired_target.w < 1.0) {
+        return mix(p, desired_target.xyz, desired_target.w);
     }
     return p;
 }

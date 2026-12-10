@@ -52,14 +52,14 @@ fn rod_stretch_bend_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Upstream axial stretch + anisotropic cylindrical cross-wind drag.
     if (idx < rdp.num_segs) {
         let seg = rod_segs[idx];
-        let meta = rod_seg_meta[idx];
+        let metadata = rod_seg_meta[idx];
         let x0 = candidate[seg.x].xyz;
         let x1 = candidate[seg.y].xyz;
         let edge = x1 - x0;
         let len = length(edge);
         if (len > 1.0e-7) {
             let dir = edge / len;
-            let stretch = meta.y * (len - meta.x) * dir;
+            let stretch = metadata.y * (len - metadata.x) * dir;
             var aero = vec3<f32>(0.0);
             if (rdp.wind_drag.w > 0.0) {
                 let midpoint_velocity =
@@ -71,7 +71,7 @@ fn rod_stretch_bend_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
                 let perpendicular =
                     relative_velocity - dot(relative_velocity, dir) * dir;
-                let wind_force = (rdp.wind_drag.w * meta.x)
+                let wind_force = (rdp.wind_drag.w * metadata.x)
                     * (perpendicular * length(perpendicular)
                         + 0.25 * relative_velocity);
                 aero = -0.5 * wind_force;
@@ -85,17 +85,17 @@ fn rod_stretch_bend_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
     // E = 1/2 kb || ((x2-x1)/l1 - (x1-x0)/l0) - kappa_rest ||^2.
     if (idx < rdp.num_bends) {
         let bend = rod_bends[idx];
-        let meta = rod_bend_meta[idx];
+        let metadata = rod_bend_meta[idx];
         let x0 = candidate[bend.x].xyz;
         let x1 = candidate[bend.y].xyz;
         let x2 = candidate[bend.z].xyz;
-        let inv0 = 1.0 / max(meta.y, 1.0e-5);
-        let inv1 = 1.0 / max(meta.z, 1.0e-5);
+        let inv0 = 1.0 / max(metadata.y, 1.0e-5);
+        let inv1 = 1.0 / max(metadata.z, 1.0e-5);
         let t0 = (x1 - x0) * inv0;
         let t1 = (x2 - x1) * inv1;
         let curvature_error = (t1 - t0) - rod_bend_rest[idx].xyz;
-        let g0 = (meta.x * inv0) * curvature_error;
-        let g2 = (meta.x * inv1) * curvature_error;
+        let g0 = (metadata.x * inv0) * curvature_error;
+        let g2 = (metadata.x * inv1) * curvature_error;
         add_grad_rd(bend.x, g0);
         add_grad_rd(bend.y, -g0 - g2);
         add_grad_rd(bend.z, g2);
@@ -182,9 +182,9 @@ fn rod_twist_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
     let d1 = safe_perpendicular(rod_director_twist[link.y].xyz, t1);
     let transported = transport_director(d0, t0, t1);
     let angle = atan2(dot(cross(transported, d1), t1), dot(transported, d1));
-    let meta = rod_twist_meta[bend_index];
-    let error = wrap_pi(angle - meta.x);
-    let torque_gradient = meta.y * error;
+    let metadata = rod_twist_meta[bend_index];
+    let error = wrap_pi(angle - metadata.x);
+    let torque_gradient = metadata.y * error;
     atomicAddTorque(link.x, -torque_gradient);
     atomicAddTorque(link.y, torque_gradient);
 }
@@ -218,11 +218,11 @@ fn rod_orientation_integrate(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let tangent = edge / length_edge;
-    let meta = rod_seg_meta_orient[segment_index];
+    let metadata = rod_seg_meta_orient[segment_index];
 
-    if (meta.w > 0.5) {
-        let target = safe_perpendicular(rod_root_director[segment_index].xyz, tangent);
-        rod_director[segment_index] = vec4<f32>(target, 0.0);
+    if (metadata.w > 0.5) {
+        let desired_target = safe_perpendicular(rod_root_director[segment_index].xyz, tangent);
+        rod_director[segment_index] = vec4<f32>(desired_target, 0.0);
         atomicStore(&rod_torque_orient[segment_index], 0u);
         return;
     }
@@ -250,10 +250,10 @@ fn rod_orientation_integrate(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Diagonal implicit Euler for the torsional spring. This is especially
     // important for hair, where circular-section rotational inertia is tiny.
     let implicit_denominator = 1.0
-        + rdp_orient.dt * rdp_orient.dt * twist_diagonal * meta.z;
+        + rdp_orient.dt * rdp_orient.dt * twist_diagonal * metadata.z;
     var angular_velocity = (
         rod_director[segment_index].w
-        - rdp_orient.dt * torque_gradient * meta.z
+        - rdp_orient.dt * torque_gradient * metadata.z
     ) / max(implicit_denominator, 1.0);
     angular_velocity *= damping;
     // Never rotate a material frame by more than pi/2 in one substep.

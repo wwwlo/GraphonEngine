@@ -21,6 +21,8 @@ fn group(id: u64) -> SceneGroup {
     }
 }
 fn cloth() -> SceneDeformableComponents {
+    std::env::set_current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .expect("repository asset root");
     SceneDeformableComponents {
         asset: Some(GesRef { uid: 0, path: "deformables/cloth_stage21.gdf".into() }),
         cloth: Some(ClothComponent::default()),
@@ -84,14 +86,18 @@ fn play_reuses_shared_asset_but_separates_instance_and_material_overrides() {
     assert!(Arc::ptr_eq(one, two), "identical asset/material should be cached");
     assert_ne!(first.handles[&1], first.handles[&2]);
     assert_eq!(first.instances.len(), 2);
-    let authored_cloth = shared.cloth.unwrap();
+    // With no explicit override, the .gdf-linked .gdfm defines the physical
+    // material. ClothComponent defaults apply only when no material is linked.
+    let linked = graphon_deform::asset_formats::DeformableMaterialFile::load(
+        std::path::Path::new("assets/deformables/materials/fabric.gdfm"),
+    ).unwrap().material;
     let effective = one.material();
-    assert_eq!(effective.density, authored_cloth.density);
-    assert_eq!(effective.stretch_stiffness, authored_cloth.stretch_stiffness);
-    assert_eq!(effective.bending_stiffness, authored_cloth.bending_stiffness);
-    assert_eq!(effective.thickness, authored_cloth.thickness);
-    assert_eq!(effective.damping, authored_cloth.damping);
-    assert_eq!(effective.friction, authored_cloth.friction);
+    assert_eq!(effective.density, linked.density);
+    assert_eq!(effective.stretch_stiffness, linked.stretch_stiffness);
+    assert_eq!(effective.bending_stiffness, linked.bending_stiffness);
+    assert_eq!(effective.thickness, linked.thickness);
+    assert_eq!(effective.damping, linked.damping);
+    assert_eq!(effective.friction, linked.friction);
 
     let mut other = shared.clone();
     other.physical_material = Some(DeformableMaterial {

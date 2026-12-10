@@ -81,7 +81,7 @@ fn physics_capsules_are_not_truncated_to_32() {
     let mut physics = PhysicsWorld::new(Vec3::ZERO);
     let params = BodyParams {
         collider: ColliderKind::Capsule,
-        size: [0.5, 2.0, 0.5],
+        size: Some([0.5, 2.0, 0.5]),
         ..BodyParams::default()
     };
     for index in 0..40_u64 {

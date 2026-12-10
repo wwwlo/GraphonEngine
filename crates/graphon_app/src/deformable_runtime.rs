@@ -20,13 +20,13 @@ use graphon_deform::{
         weights::GpuWeights,
     },
     preprocess::PreparedMesh,
-    render_mesh::{CageBinding, PreparedRenderMesh, RenderMeshAsset, SimulationCageComponent},
+    render_mesh::{fracture::FractureAwareCage, PreparedRenderMesh, RenderMeshAsset, SimulationCageComponent},
     rods::{HairSimulationComponent, PreparedRod, RodChain, RodComponent},
     soft_body::{SoftBodyComponent, TetrahedralMeshAsset},
     topology::DeformableTopology,
     solver::{
         gpu_schedule::GpuSolverScheduler,
-        schedule::{FrameClock, DEFAULT_MAX_STEPS_PER_FRAME},
+        schedule::{FrameClock, FrameReport, DEFAULT_MAX_STEPS_PER_FRAME},
         step_params::StepOptions,
         uniforms::CapsuleSet,
         weights::WeightPrecision,
@@ -43,6 +43,43 @@ use graphon_render::{
 
 use crate::deformable_interobject::{make_peer_hooks, InterObjectGpuContacts, PeerMesh};
 use crate::world::World;
+
+// GPU fallback enumerates every eligible VT/EE pair during an overflowing
+// substep. Probe the sticky bits periodically and grow only for future frames;
+// do not stall the render queue on every frame.
+fn pending_contact_growth(
+    scheduler: &GpuSolverScheduler<'_>,
+    report: FrameReport,
+) -> Result<u32, String> {
+    const PROBE_TICKS: u64 = 16;
+    if report.steps == 0
+        || report.total_ticks / PROBE_TICKS
+            == report.total_ticks.saturating_sub(u64::from(report.steps)) / PROBE_TICKS
+    {
+        return Ok(0);
+    }
+    Ok(scheduler.collect_contact_diagnostics()?.sticky_overflow & 3)
+}
+
+fn apply_contact_growth(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    buffers: &mut SimulationBuffers,
+    object_id: u64,
+    overflow: u32,
+) {
+    if overflow == 0 { return; }
+    match buffers.grow_contact_capacity(device, queue, overflow) {
+        Ok(true) => log::info!(
+            "deformable {object_id} contact capacity grew: VT={}, EE={}",
+            buffers.config.max_vt_pairs, buffers.config.max_ee_pairs
+        ),
+        Ok(false) => {}
+        // The lossless GPU fallback remains valid if a device limit prevents
+        // allocating larger streams. Do not interrupt the physics frame.
+        Err(error) => log::warn!("deformable {object_id} contact growth: {error}"),
+    }
+}
 
 /// CPU-side inputs for one cloth object. All referenced simulation/animation
 /// data is immutable after the frame is sent to the render thread.
@@ -339,6 +376,7 @@ struct ClothGpuInstance {
     reset_epoch: u64,
     prepared: PreparedMesh,
     topology: Option<DynamicClothTopology>,
+    fracture_cage: Option<FractureAwareCage>,
     damage_render_indices: Vec<u32>,
     render_topology: Option<GpuDeformableTopology>,
     buffers: SimulationBuffers,
@@ -377,126 +415,26 @@ fn expand_cloth_animation(
     })
 }
 
-fn validate_tearing_render_contract(
-    source: &MeshAsset,
-    prepared: &PreparedMesh,
-) -> Result<(), String> {
+fn validate_tearing_render_contract(source: &MeshAsset) -> Result<(), String> {
     if !source.lods.is_empty() {
         return Err("topology-changing cloth requires an un-LODed render mesh".into());
-    }
-    if source.cpu.vertices.len() != prepared.positions.len()
-        || source.cpu.indices.len() != prepared.faces.len() * 3
-        || prepared.render_to_physics.len() != prepared.positions.len()
-        || prepared.render_to_physics.iter().enumerate()
-            .any(|(index, &mapped)| mapped as usize != index)
-    {
-        return Err("topology-changing cloth requires one-to-one simulation/render vertices".into());
-    }
-    let key = |tri: [u32; 3]| {
-        let mut tri = tri;
-        tri.sort_unstable();
-        tri
-    };
-    let mut source_faces = BTreeMap::<[u32; 3], usize>::new();
-    for (face_index, tri) in source.cpu.indices.chunks_exact(3).enumerate() {
-        let tri = key([tri[0], tri[1], tri[2]]);
-        if source_faces.insert(tri, face_index).is_some()
-            || source.surface_of_triangle(face_index as u32).is_none()
-        {
-            return Err("topology-changing cloth requires unique render triangles inside material surfaces".into());
-        }
-    }
-    if prepared.faces.iter().any(|face| {
-        !source_faces.contains_key(&key([face[0], face[1], face[2]]))
-    }) {
-        return Err("cloth simulation faces do not match one-to-one render topology".into());
     }
     Ok(())
 }
 
 fn build_tearing_render_mesh(
-    source: &MeshAsset,
+    cage: &FractureAwareCage,
     topology: &DynamicClothTopology,
 ) -> Result<(PreparedRenderMesh, GpuDeformableTopology), String> {
-    let mesh = topology.mesh();
-    let lineage = topology.vertex_lineage();
-    if lineage.len() != mesh.positions.len()
-        || lineage.iter().any(|&source_vertex| source_vertex as usize >= source.cpu.vertices.len())
-    {
-        return Err("dynamic cloth vertex lineage is invalid".into());
-    }
-
-    let key = |tri: [u32; 3]| {
-        let mut tri = tri;
-        tri.sort_unstable();
-        tri
-    };
-    let mut source_surface = BTreeMap::<[u32; 3], usize>::new();
-    for (source_face, tri) in source.cpu.indices.chunks_exact(3).enumerate() {
-        let surface = source.surface_of_triangle(source_face as u32)
-            .ok_or("source cloth triangle has no material surface")?;
-        if source_surface.insert(key([tri[0], tri[1], tri[2]]), surface).is_some() {
-            return Err("source cloth contains duplicate triangles".into());
-        }
-    }
-
-    let mut surface_faces = vec![Vec::<[u32; 3]>::new(); source.surface_count()];
-    for (face_index, face) in mesh.faces.iter().copied().enumerate() {
-        if face[3] != 0 || mesh.face_area.get(face_index).is_none_or(|&area| area <= 0.0) {
-            continue;
-        }
-        let material_face = key([
-            lineage[face[0] as usize],
-            lineage[face[1] as usize],
-            lineage[face[2] as usize],
-        ]);
-        let surface = *source_surface.get(&material_face)
-            .ok_or("dynamic cloth face does not map to source material topology")?;
-        surface_faces[surface].push([face[0], face[1], face[2]]);
-    }
-
-    let mut triangles = Vec::new();
-    let mut indices = Vec::new();
-    let mut surface_ranges = Vec::with_capacity(surface_faces.len());
-    for faces in surface_faces {
-        let first = indices.len() as u32;
-        for face in faces {
-            triangles.push(face);
-            indices.extend_from_slice(&face);
-        }
-        surface_ranges.push((first, indices.len() as u32 - first));
-    }
-    if triangles.is_empty() {
-        return Err("dynamic cloth has no active render triangles".into());
-    }
-
-    let positions = mesh.positions.iter()
-        .map(|p| [p[0], p[1], p[2]])
-        .collect::<Vec<_>>();
-    let uvs = lineage.iter()
-        .map(|&source_vertex| {
-            let vertex = source.cpu.vertices[source_vertex as usize];
-            [vertex[6], vertex[7]]
-        })
-        .collect::<Vec<_>>();
-    let bindings = (0..mesh.positions.len())
-        .map(|vertex| CageBinding {
-            indices: [vertex as u32; 4],
-            weights: [1.0, 0.0, 0.0, 0.0],
-            offset: [0.0; 4],
-        })
-        .collect();
-    let prepared = PreparedRenderMesh::from_bindings(
-        RenderMeshAsset { positions, triangles, uvs },
-        bindings,
-        mesh.positions.len(),
-    )?;
+    // Stable rest-space assignments: rebind only indices for the split
+    // physical face corners; authored high-poly vertex count is arbitrary.
+    let update = cage.rebuild(topology.mesh(), topology.vertex_lineage())?;
     let gpu = GpuDeformableTopology {
-        indices: Arc::from(indices.into_boxed_slice()),
-        vertex_lineage: Arc::from(lineage.to_vec().into_boxed_slice()),
-        surface_ranges: Arc::from(surface_ranges.into_boxed_slice()),
+        indices: Arc::from(update.mesh.indices.clone().into_boxed_slice()),
+        vertex_lineage: Arc::from(update.vertex_lineage.into_boxed_slice()),
+        surface_ranges: Arc::from(update.surface_ranges.into_boxed_slice()),
     };
-    Ok((prepared, gpu))
+    Ok((update.mesh, gpu))
 }
 
 impl ClothGpuRuntime {
@@ -601,7 +539,7 @@ impl ClothGpuRuntime {
             };
             let animation = expanded_animation.as_ref().or(frame.animation.as_ref());
 
-            let damage_readback = {
+            let (damage_readback, contact_overflow) = {
                 let collider_scene = packed_play_colliders(&frame.rigid_colliders, frame.object_id)?;
                 instance.buffers.ensure_collision_capacity(device, &collider_scene)?;
                 let scheduler = pollster::block_on(GpuSolverScheduler::new(
@@ -648,11 +586,13 @@ impl ClothGpuRuntime {
                         &mut peer_hooks,
                     )?
                 };
-                if instance.topology.is_some() && report.steps > 0 {
+                let contact_overflow = pending_contact_growth(&scheduler, report)?;
+                let damage = if instance.topology.is_some() && report.steps > 0 {
                     Some(scheduler.collect_damage_readback()?)
                 } else {
                     None
-                }
+                };
+                (damage, contact_overflow)
             };
 
             let mut topology_changed = false;
@@ -669,7 +609,10 @@ impl ClothGpuRuntime {
                 instance.prepared = topology.mesh().clone();
 
                 if render_changed {
-                    let (render, gpu_topology) = build_tearing_render_mesh(source, topology)?;
+                    let (render, gpu_topology) = build_tearing_render_mesh(
+                        instance.fracture_cage.as_ref().expect("tearing cage initialized"),
+                        topology,
+                    )?;
                     let damage = topology.prepare_damage()?;
                     let capacity = topology.capacity();
                     let mesh = topology.mesh().clone();
@@ -705,6 +648,9 @@ impl ClothGpuRuntime {
                 }
             }
 
+            if !topology_changed {
+                apply_contact_growth(device, queue, &mut instance.buffers, frame.object_id, contact_overflow);
+            }
             let render_scheduler = pollster::block_on(GpuSolverScheduler::new(
                 device,
                 queue,
@@ -778,11 +724,19 @@ fn build_instance(
     let clock = FrameClock::new(&config, DEFAULT_MAX_STEPS_PER_FRAME).map_err(str::to_owned)?;
     let mut pool = BufferPool::new(device, queue, 1024 * 1024 * 1024);
 
-    let (prepared, topology, damage_render_indices, render_topology, buffers) =
+    let (prepared, topology, fracture_cage, damage_render_indices, render_topology, buffers) =
         if let Some(tearing) = frame.tearing {
-            validate_tearing_render_contract(source, &prepared)?;
+            validate_tearing_render_contract(source)?;
+            let surfaces = (0..visual.triangles.len())
+                .map(|face| source.surface_of_triangle(face as u32)
+                    .ok_or("source cloth triangle has no material surface"))
+                .collect::<Result<Vec<_>, _>>()?;
+            let fracture_cage = FractureAwareCage::new(
+                &prepared, visual.clone(), surfaces, source.surface_count(),
+                frame.simulation_cage,
+            )?;
             let topology = DynamicClothTopology::new(prepared, tearing)?;
-            let (render, gpu_topology) = build_tearing_render_mesh(source, &topology)?;
+            let (render, gpu_topology) = build_tearing_render_mesh(&fracture_cage, &topology)?;
             let damage = topology.prepare_damage()?;
             let buffer_config = play_buffer_config(topology.mesh(), &frame.rigid_colliders, frame.object_id)?;
             let buffers = SimulationBuffers::create_with_damage_and_render_mesh(
@@ -800,6 +754,7 @@ fn build_instance(
             (
                 prepared,
                 Some(topology),
+                Some(fracture_cage),
                 damage_render_indices,
                 Some(gpu_topology),
                 buffers,
@@ -814,7 +769,7 @@ fn build_instance(
                 context.fp16,
                 &render,
             ).map_err(str::to_owned)?;
-            (prepared, None, Vec::new(), None, buffers)
+            (prepared, None, None, Vec::new(), None, buffers)
         };
 
     Ok(ClothGpuInstance {
@@ -826,6 +781,7 @@ fn build_instance(
         reset_epoch: frame.reset_epoch,
         prepared,
         topology,
+        fracture_cage,
         damage_render_indices,
         render_topology,
         buffers,
@@ -997,7 +953,7 @@ impl SoftBodyGpuRuntime {
                 peers, device, queue, frame.object_id, &instance.buffers, options
             )?;
 
-            if let Some(animation) = frame.animation.as_ref() {
+            let report = if let Some(animation) = frame.animation.as_ref() {
                 if animation.current.targets.len() != instance.prepared.positions.len() {
                     return Err(format!(
                         "soft body {} animation target count differs from simulation vertices",
@@ -1015,7 +971,7 @@ impl SoftBodyGpuRuntime {
                     &[],
                     |_| options,
                     &mut peer_hooks,
-                )?;
+                )?
             } else {
                 scheduler.advance_frame(
                     &mut instance.clock,
@@ -1024,9 +980,9 @@ impl SoftBodyGpuRuntime {
                     4,
                     |_| (options, CapsuleSet::default()),
                     &mut peer_hooks,
-                )?;
-            }
-
+                )?
+            };
+            let contact_overflow = pending_contact_growth(&scheduler, report)?;
             let render = scheduler.reconstruct_render_mesh()?;
             if render.vertices as usize != source.cpu.vertices.len() {
                 return Err(format!(
@@ -1058,6 +1014,9 @@ impl SoftBodyGpuRuntime {
                 topology_generation: instance.topology_generation,
                 reset_history: rebuild,
             })?;
+            drop(peer_hooks);
+            drop(scheduler);
+            apply_contact_growth(device, queue, &mut instance.buffers, frame.object_id, contact_overflow);
         }
 
         Ok(())
@@ -1394,7 +1353,7 @@ impl RodGpuRuntime {
                 peers, device, queue, frame.object_id, &instance.buffers, options
             )?;
 
-            if let Some(animation) = frame.animation.as_ref() {
+            let report = if let Some(animation) = frame.animation.as_ref() {
                 let animation = instance.component.prepare_animation(
                     animation, &instance.source_to_prepared, &instance.source_segment_to_prepared
                 )?;
@@ -1402,13 +1361,14 @@ impl RodGpuRuntime {
                     &mut instance.clock, &instance.config, elapsed, 4, &animation,
                     &mut instance.animation_cursor, Some(&instance.prepared.mesh),
                     &instance.prepared.mesh.rod_rest_director, |_| options, &mut peer_hooks,
-                )?;
+                )?
             } else {
                 scheduler.advance_frame(
                     &mut instance.clock, &instance.config, elapsed, 4,
                     |_| (options, CapsuleSet::default()), &mut peer_hooks,
-                )?;
-            }
+                )?
+            };
+            let contact_overflow = pending_contact_growth(&scheduler, report)?;
 
             let ribbons = scheduler.build_rod_ribbons(
                 snapshot.camera.position.to_array(), instance.component.ribbon_half_width()
@@ -1437,6 +1397,9 @@ impl RodGpuRuntime {
                 topology_generation: instance.topology_generation,
                 reset_history: rebuild,
             })?;
+            drop(peer_hooks);
+            drop(scheduler);
+            apply_contact_growth(device, queue, &mut instance.buffers, frame.object_id, contact_overflow);
         }
         Ok(())
     }

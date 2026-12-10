@@ -268,7 +268,7 @@ pub fn generate_tetrahedral_asset(
         return Err("surface contains non-finite vertices".into());
     }
     if surface.triangles.len() < 4 {
-        return Err("closed surface requires at least four triangles".into());
+        return Err("surface is not closed manifold: requires at least four triangles".into());
     }
 
     let mut triangles = surface.triangles.clone();

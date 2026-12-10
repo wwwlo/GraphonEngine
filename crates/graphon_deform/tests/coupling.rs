@@ -88,7 +88,7 @@ fn jolt_rigid_export_preserves_authoritative_mass_and_kinematics() {
     assert_eq!(bodies.len(), 2);
     assert_eq!((targets[0].entity, targets[0].generation), (9, 4));
     assert_eq!(bodies[0].pos_invm[3], 0.0, "kinematic rigid gets force");
-    assert!((bodies[1].pos_invm[3] - 0.05).abs() < 1e-6);
+    assert!((bodies[1].pos_invm[3] - world.body_mass(7).unwrap().recip()).abs() < 1e-6);
     assert!((bodies[1].vel_rad[0] - 2.0).abs() < 1e-6);
     assert!(capture_jolt_bodies(&world, &[7, 7], &generations).is_err());
     assert!(capture_jolt_bodies(&world, &[7, 10], &generations).is_err());

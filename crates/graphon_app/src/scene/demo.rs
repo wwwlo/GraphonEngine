@@ -233,6 +233,7 @@ impl SceneData {
         let hopper_id = 9;
 
         let mut scene = Self {
+            deformables: Default::default(),
             // ui_doc не задаём: ui/demo.gui удалён (4c5ede0), ссылка
             // WARN'ила при каждой загрузке демо/мир из неё.
             ui_doc: None,

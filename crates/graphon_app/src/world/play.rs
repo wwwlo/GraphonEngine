@@ -1359,7 +1359,7 @@ impl World {
                 } else { AnimationSample::empty(vertices) };
                 for a in &active.components.attachments {
                     let transform = transforms.get(&a.target_entity).ok_or("attachment target missing")?;
-                    sample.set_pin(a.vertex,transform.transform_point3(Vec3::from_array(a.local_offset)),a.stiffness)?;
+                    sample.set_soft_attachment(a.vertex,transform.transform_point3(Vec3::from_array(a.local_offset)),a.stiffness)?;
                 }
                 Ok(sample)
             })();

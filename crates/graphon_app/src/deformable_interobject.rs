@@ -101,7 +101,7 @@ fn bind(
 
 impl InterObjectGpuContacts {
     pub fn new(device: &wgpu::Device) -> Result<Self, String> {
-        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("deform inter-object shared spatial hash"),
             source: wgpu::ShaderSource::Wgsl(include_str!("deformable_interobject.wgsl").into()),
@@ -122,7 +122,7 @@ impl InterObjectGpuContacts {
         let edge_clear = make("clear_edge_hash");
         let edge_insert = make("insert_edges");
         let edge_query = make("query_local_edges");
-        if let Some(error) = pollster::block_on(device.pop_error_scope()) {
+        if let Some(error) = pollster::block_on(error_scope.pop()) {
             return Err(format!("inter-object GPU shader validation: {error}"));
         }
         Ok(Self {

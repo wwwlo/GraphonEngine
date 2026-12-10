@@ -1,0 +1,115 @@
+# tinyNeDO / GraphonEngine GPU Cloth acceptance scene.
+# Launch: GRAPHON_SCENE=assets/scenes/tinynedo_cloth_test.ges
+# Press Play to start simulation. Two independent cloth instances use the
+# 9x9 preset simulation/visual meshes. Anchors are ordinary scene groups.
+scene:
+  version: 1
+  name: "tinyNeDO Cloth Test"
+settings:
+  camera:
+    orbit_radius: 10.5
+    height: 5.2
+    target: [0.0, 1.65, 0.0]
+  sun:
+    dir: [0.50004375, 0.4870426, 0.71606266]
+    color: [1.0, 0.94, 0.86]
+    intensity: 8.0
+  ambient:
+    sky: [0.28, 0.38, 0.52]
+    sky_gain: 0.55
+    ground: [0.10, 0.09, 0.08]
+    ground_gain: 0.4
+nodes:
+  - id: 1
+    name: "Test floor (static collider)"
+    kind: mesh
+    transform: { pos: [0.0, -0.12, 0.0], scale: [12.0, 0.24, 6.5] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.20, 0.23, 0.27], roughness: 0.9, metalness: 0.0 }
+    physics: { body: static, collider: box }
+
+  # Left: a vertical cloth sheet fixed by its two upper corners (grid indices 0, 8).
+  # Source cloth.gdf lies in XZ; a 90-degree rotation about X makes Z- the top edge.
+  - id: 10
+    name: "Cloth A - wind and pinned corners"
+    kind: mesh
+    transform:
+      pos: [-2.7, 2.30, 0.0]
+      rot_x: 1.5707963
+      scale: [2.4, 2.4, 2.4]
+    mesh:
+      source: { uid: 0, path: "deformables/presets/cloth.gltf#cloth" }
+      material: { albedo: [0.16, 0.48, 0.78], roughness: 0.82, metalness: 0.0 }
+    deformable:
+      asset: { uid: 0, path: "deformables/presets/cloth.gdf" }
+      material_asset: { uid: 0, path: "deformables/materials/fabric.gdfm" }
+      cloth:
+        substeps: 4
+        iterations: 5
+        self_collision: true
+        wind_drag: 0.7
+        wind_lift: 0.35
+      attachments:
+        - { vertex: 0, target_entity: 101, local_offset: [0.0, 0.0, 0.0], stiffness: 1.0 }
+        - { vertex: 8, target_entity: 102, local_offset: [0.0, 0.0, 0.0], stiffness: 1.0 }
+      wind_volumes:
+        - { half_extents: [8.0, 8.0, 8.0], velocity: [2.0, 0.0, 0.65], turbulence: 0.2 }
+
+  - id: 101
+    name: "Cloth A - left pin"
+    kind: group
+    transform: { pos: [-3.9, 3.5, 0.0] }
+  - id: 102
+    name: "Cloth A - right pin"
+    kind: group
+    transform: { pos: [-1.5, 3.5, 0.0] }
+
+  - id: 103
+    name: "Cloth A - frame rail (visual)"
+    kind: mesh
+    transform: { pos: [-2.7, 3.59, 0.0], scale: [2.57, 0.09, 0.10] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.82, 0.64, 0.34], roughness: 0.44, metalness: 0.4 }
+  - id: 104
+    name: "Cloth A - left frame post"
+    kind: mesh
+    transform: { pos: [-3.9, 1.77, 0.0], scale: [0.10, 3.54, 0.10] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.36, 0.40, 0.47], roughness: 0.65, metalness: 0.5 }
+  - id: 105
+    name: "Cloth A - right frame post"
+    kind: mesh
+    transform: { pos: [-1.5, 1.77, 0.0], scale: [0.10, 3.54, 0.10] }
+    mesh:
+      source: { path: "procedural:cube" }
+      material: { albedo: [0.36, 0.40, 0.47], roughness: 0.65, metalness: 0.5 }
+
+  # Right: a horizontal square of cloth falling onto a static Jolt sphere.
+  - id: 20
+    name: "Cloth B - free fall and sphere collision"
+    kind: mesh
+    transform: { pos: [2.7, 2.65, 0.0], scale: [2.4, 2.4, 2.4] }
+    mesh:
+      source: { uid: 0, path: "deformables/presets/cloth.gltf#cloth" }
+      material: { albedo: [0.78, 0.32, 0.21], roughness: 0.9, metalness: 0.0 }
+    deformable:
+      asset: { uid: 0, path: "deformables/presets/cloth.gdf" }
+      material_asset: { uid: 0, path: "deformables/materials/fabric.gdfm" }
+      cloth:
+        substeps: 4
+        iterations: 5
+        self_collision: true
+        wind_drag: 0.0
+        wind_lift: 0.0
+
+  - id: 201
+    name: "Cloth B - static collision sphere"
+    kind: mesh
+    transform: { pos: [2.7, 1.18, 0.0], scale: [1.08, 1.08, 1.08] }
+    mesh:
+      source: { path: "procedural:sphere" }
+      material: { albedo: [0.77, 0.77, 0.80], roughness: 0.34, metalness: 0.55 }
+    physics: { body: static, collider: sphere }

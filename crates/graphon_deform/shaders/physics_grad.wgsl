@@ -51,6 +51,7 @@ struct Capsule {
     p0_r: vec4<f32>,           // xyz = endpoint A, w = radius
     p1_pad: vec4<f32>,         // xyz = endpoint B, w = 0
     vel: vec4<f32>,            // xyz = linear velocity, w = 0
+    angular: vec4<f32>,
 };
 
 struct CapsuleSet {
@@ -69,7 +70,7 @@ struct CollisionParams {
 };
 
 struct SceneCollider {
-    meta: vec4<u32>,
+    metadata: vec4<u32>,
     entity: vec4<u32>,
     center_radius: vec4<f32>,
     rotation: vec4<f32>,
@@ -343,7 +344,7 @@ fn closest_point_scene_triangle(
 fn scene_collider_enabled(c: SceneCollider) -> bool {
     let layer = collision_params.deform_layer & 0xffu;
     if (layer >= 16u) { return false; }
-    if ((c.meta.y & (1u << layer)) == 0u) { return false; }
+    if ((c.metadata.y & (1u << layer)) == 0u) { return false; }
     if ((collision_params.deform_layer & 0x80000000u) != 0u
         && c.entity.x == collision_params.owner_lo
         && c.entity.y == collision_params.owner_hi) {
@@ -356,8 +357,8 @@ fn eval_hull_scene_sdf(c: SceneCollider, p: vec3<f32>) -> vec4<f32> {
     var best_d = -1.0e30;
     var best_n = vec3<f32>(0.0, 1.0, 0.0);
     let tri_len = arrayLength(&collision_tris);
-    let end = min(c.meta.z + c.meta.w, tri_len);
-    for (var index = c.meta.z; index < end; index++) {
+    let end = min(c.metadata.z + c.metadata.w, tri_len);
+    for (var index = c.metadata.z; index < end; index++) {
         let tri = collision_tris[index];
         let raw_n = cross(tri.b.xyz - tri.a.xyz, tri.c.xyz - tri.a.xyz);
         let n_len = length(raw_n);
@@ -380,8 +381,8 @@ fn eval_mesh_scene_sdf(c: SceneCollider, p: vec3<f32>) -> vec4<f32> {
     var best_delta = vec3<f32>(0.0);
     var best_face_n = vec3<f32>(0.0, 1.0, 0.0);
     let tri_len = arrayLength(&collision_tris);
-    let end = min(c.meta.z + c.meta.w, tri_len);
-    for (var index = c.meta.z; index < end; index++) {
+    let end = min(c.metadata.z + c.metadata.w, tri_len);
+    for (var index = c.metadata.z; index < end; index++) {
         let tri = collision_tris[index];
         let raw_n = cross(tri.b.xyz - tri.a.xyz, tri.c.xyz - tri.a.xyz);
         let n_len = length(raw_n);
@@ -419,7 +420,7 @@ fn eval_scene_sdf(c: SceneCollider, p_world: vec3<f32>) -> vec4<f32> {
 
     let local = quat_inv_rotate(c.rotation, p_world - c.center_radius.xyz);
     var result = vec4<f32>(0.0, 1.0, 0.0, 1.0e30);
-    switch c.meta.x {
+    switch c.metadata.x {
         case 1u: {
             let d = max(length(local), 1.0e-7);
             result = vec4<f32>(local / d, d - c.center_radius.w);
@@ -554,6 +555,16 @@ fn vertex_grad_sdf(@builtin(global_invocation_id) gid: vec3<u32>) {
     var g = (mass * inv_dt2) * (x - y);
     g.y += sim.gravity * mass;
 
+    // The soft attachment is an actual quadratic spring in the solver,
+    // not the unrelated render skin/cloth blend in (0, 1).
+    if (sim.ee_params.w > 0u && pinned_f < 0.5) {
+        let target = pin_targets[i];
+        if (target.w > 1.0) {
+            let stiffness = clamp(target.w - 1.0, 0.0, 1.0);
+            g += (mass * inv_dt2 * stiffness) * (x - target.xyz);
+        }
+    }
+
     let eps = max(sim.friction_eps * sim.dt, 1.0e-6);
 
     // Floor SDF (y = floor_y)
@@ -597,7 +608,9 @@ fn vertex_grad_sdf(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (cap.p0_r.w > 0.0) {
             let cs = eval_capsule_sdf(x, cap.p0_r.xyz, cap.p1_pad.xyz, cap.p0_r.w);
             if (cs.w < sim.contact_r) {
-                let rel_u = (x - x_prev) - sim.dt * cap.vel.xyz;
+                let center = 0.5 * (cap.p0_r.xyz + cap.p1_pad.xyz);
+                let surface_velocity = cap.vel.xyz + cross(cap.angular.xyz, x - center);
+                let rel_u = (x - x_prev) - sim.dt * surface_velocity;
                 g += eval_contact_and_friction(
                     cs.w, cs.xyz, rel_u,
                     sim.contact_r, sim.sphere_vel.w, sim.friction, eps
@@ -810,6 +823,8 @@ fn reserve_contact_slot(kind: u32, capacity: u32) -> u32 {
         if (result.exchanged) { return count; }
         count = result.old_value;
     }
+    // Naga requires an explicit terminal return even for a retry-only loop.
+    return 0xffffffffu;
 }
 fn cell_hash(c: vec3<i32>, mask: u32) -> u32 {
     let h = (bitcast<u32>(c.x) * 73856093u) ^ (bitcast<u32>(c.y) * 19349663u) ^ (bitcast<u32>(c.z) * 83492791u);

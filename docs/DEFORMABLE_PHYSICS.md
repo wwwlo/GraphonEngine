@@ -577,7 +577,43 @@ cargo test -p graphon_deform --test stage567
 ```
 
 
-## Stage 18 — Dense GPU mesh SDF
+## Stage 17 — Lossless contact overflow and adaptive pair buffers
+
+The GPU spatial hash stores bounded vertex-triangle (VT) and edge-edge (EE)
+pair streams. The existing GPU overflow fallback processes all eligible
+contacts through direct enumeration in `physics_grad.wgsl` and
+`planar_dat.wgsl` whenever either bounded stream fills. The overflowing
+physical substep is completed; pairs are not silently discarded and the
+solver does not rewind its neural or rigid state. In an overflow frame, the
+affected narrowphase is more expensive, O(vertices × faces) or O(edges²).
+
+`SimulationBuffers::grow_contact_capacity` now expands just the affected
+pair buffer(s), updates `IndParams` and clears sticky diagnostics. It preserves
+GPU positions, velocities, deformation, mesh topology and neural state.
+The previous GPU bind groups must be dropped before changing the buffers;
+the next `GpuSolverScheduler` reconstructs them using the new capacities.
+The growth factor is at least 2× with a small 1024-pair floor, bounded by
+the device's storage-buffer and dispatch limits.
+
+Normal Editor Play owners for Cloth, Soft Body, Rod and Hair probe sticky
+overflow flags once every 16 simulated fixed ticks and apply the growth
+between frames. This avoids blocking CPU/GPU synchronization on every frame.
+Until the next probe, direct enumeration remains the correctness fallback.
+When an adapter cannot allocate larger streams, the physics continues through
+that fallback with a warning. A new simulation allocation clears all four
+pair-count diagnostic words, including sticky flags retained by reused buffers.
+
+Hardware acceptance test:
+```text
+cargo test --locked --offline -p graphon_deform --test contact_overflow_gpu -- --ignored --nocapture
+```
+The test deliberately uses a single pair slot for both VT and EE, verifies
+both overflow flags, compares positions against a 4096-slot reference, then
+grows the contact streams and verifies GPU positions are preserved and the
+next step no longer overflows. Unlike the pre-existing shader-only checks,
+it exercises the physical GPU dispatch and the post-overflow buffer lifecycle.
+
+## Stage 18 — BVH-accelerated sparse GPU mesh SDF
 
 The pinned upstream mesh_to_sdf.wgsl and voxel_sdf.wgsl are adapted in graphon_deform.
 Prepare indexed local-space geometry with SdfMesh::prepare, choosing resolution
@@ -587,17 +623,33 @@ UnsignedShell for nonclosed geometry. Degenerate triangles and invalid indices
 are rejected. Closure is not a self-intersection proof.
 
 Create SdfBaker on the existing device, then use SdfCache::get_or_bake.
-The dense baker performs closest-triangle and generalized winding queries on
-GPU once per cache key (geometry, resolution, bounds, signed mode). It is
-O(voxels * triangles); high resolution/complex meshes can be expensive.
-RGBA16Float stores local normal XYZ and signed distance W. Texture memory is
-0.25/2/16/128 MiB respectively, excluding temporary upload/readback memory.
+The baker builds a balanced 4-triangle-leaf BVH once per mesh and traverses it
+on GPU for nearest-surface queries and ray-parity inside/outside classification.
+Its traversal prunes distant triangle ranges instead of scanning every triangle
+for every voxel; worst-case geometry can still degrade toward linear traversal.
+RGBA16Float stores local normal XYZ and signed distance W. The dense fallback
+uses 0.25/2/16/128 MiB at R32/R64/R128/R256.
 
-GpuSdf::read_asset explicitly reads back a baked texture for SdfAsset::save.
+For volumes with sufficiently low occupancy, the default baker packs conservative
+8^3 virtual bricks into a compact 3D atlas with 1-voxel halos (physical brick
+pitch 10), and uploads a u32 virtual-to-physical page table. Triangle AABBs
+expanded by four virtual voxels activate surface bricks. Signed meshes retain
+all deep-interior bricks using BVH-accelerated CPU ray classification. GPU
+sampling uses the page table and hardware trilinear filtering inside each brick;
+missing exterior bricks return a far positive distance. The atlas is selected
+only when its texture plus page-table memory is smaller than the dense fallback,
+and GPU 3D texture limits are respected. This is portable shader-managed sparse
+storage, not platform-dependent hardware sparse texture residency.
+
+GpuSdf::read_asset explicitly reads back the baked texture and reconstructs
+the dense field from active atlas bricks for SdfAsset::save. Missing exterior
+bricks are materialized as finite positive-far texels during this explicit
+editor/export operation.
 GSDF0001 stores resolution, bounds, signed flag, geometry key and a SHA-256
 payload checksum followed by tightly packed little-endian binary16 texels.
 SdfAsset::load and upload avoid rebaking. The cache is in-memory and explicitly
-cleared by the owner; no eviction policy is implemented.
+cleared by the owner; reported bytes reflect resident atlas and page-table
+allocations. No eviction policy is implemented.
 
 Create SdfContactPipelines once, bind each field to SimulationBuffers, update
 BoundSdfContact with SdfTransform, ContactMaterial and substep dt before
@@ -608,9 +660,11 @@ space; rigid transforms and positive uniform scaling are supported. Moving
 surface velocity includes angular velocity. Nonuniform scale requires rebaking
 transformed vertices. Ensure padding covers the contact margin and motion;
 queries outside the texture bounds are skipped. Do not simultaneously register
-the same geometry as a Stage 16 triangle collider. Automatic scene/editor
-registration, continuous collision detection, sparse SDF, brick atlas,
-narrow-band storage and accelerated baking are not implemented.
+the same geometry as a Stage 16 triangle collider. Automatic scene/editor registration and continuous collision detection are
+not implemented. Sparse GSDF serialization is not introduced: GSDF0001 remains
+an intentionally dense interchange format. Sparse atlas construction uses CPU
+mesh metadata and does not perform GPU-driven brick allocation. Hardware
+performance comparisons and very large mesh stress tests remain to be done.
 Projection hooks are not a full SDF-aware Planar-DAT separator implementation.
 Tests in tests/sdf.rs cover size, closure policy, cache key, serialized asset
 integrity and WGSL validation; GPU numerical and performance validation remain

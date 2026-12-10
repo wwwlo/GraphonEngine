@@ -28,6 +28,28 @@ struct VoxelSdfParams {
 @group(0) @binding(5) var<storage, read> vel_curr: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read_write> grad_u32: array<atomic<u32>>;
 
+@group(0) @binding(7) var<storage, read> sparse_pages: array<u32>;
+fn sample_sdf(uvw:vec3<f32>)->vec4<f32> {
+    if(vsdf.counts.y==0u){return textureSampleLevel(sdf_tex,sdf_samp,uvw,0.0);}
+    let n=vsdf.counts.z;
+    let bricks=n/8u;
+    let voxel=clamp(uvw*f32(n)-vec3<f32>(0.5),vec3<f32>(0.0),vec3<f32>(f32(n)-1.0));
+    let cell=vec3<u32>(voxel)/8u;
+    let virtual_page=cell.x+bricks*(cell.y+bricks*cell.z);
+    let page=sparse_pages[virtual_page];
+    if(page==0xffffffffu){return vec4<f32>(0.0,0.0,0.0,65504.0);}
+    let atlas_bricks=vsdf.counts.y;
+    let physical=vec3<u32>(
+        page%atlas_bricks,
+        (page/atlas_bricks)%atlas_bricks,
+        page/(atlas_bricks*atlas_bricks)
+    );
+    let local=voxel-vec3<f32>(cell*8u);
+    let texel=vec3<f32>(physical*10u)+vec3<f32>(1.5)+local;
+    return textureSampleLevel(sdf_tex,sdf_samp,texel/f32(atlas_bricks*10u),0.0);
+}
+
+
 fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
 }
@@ -55,7 +77,7 @@ fn voxel_sdf_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
     let uvw = (local_position(x) - vsdf.bmin.xyz) * vsdf.inv_size.xyz;
     if (any(uvw < vec3<f32>(0.0)) || any(uvw > vec3<f32>(1.0))) { return; }
 
-    let s4 = textureSampleLevel(sdf_tex, sdf_samp, uvw, 0.0);
+    let s4 = sample_sdf(uvw);
     let dist = s4.w * vsdf.contact.w;
     let pen = max(vsdf.contact.x - dist, 0.0);
     if (pen <= 0.0) { return; }
@@ -92,7 +114,7 @@ fn voxel_sdf_project(@builtin(global_invocation_id) gid: vec3<u32>) {
     let uvw = (local_position(p) - vsdf.bmin.xyz) * vsdf.inv_size.xyz;
     if (any(uvw < vec3<f32>(0.0)) || any(uvw > vec3<f32>(1.0))) { return; }
 
-    let s4 = textureSampleLevel(sdf_tex, sdf_samp, uvw, 0.0);
+    let s4 = sample_sdf(uvw);
     if (s4.w * vsdf.contact.w < vsdf.contact.x) {
         let n_len = length(s4.xyz);
         if (n_len > 1.0e-5) {

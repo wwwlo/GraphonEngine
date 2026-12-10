@@ -7180,6 +7180,10 @@ fn component_editor(
             }
         }
         graphon_ui::Component::ScrollView(sv) => {
+            changed |= ui
+                .checkbox(&mut sv.fit_parent_height, "Ограничить высоту")
+                .on_hover_text("Уместить панель по высоте родителя и прокручивать содержимое")
+                .changed();
             ui.horizontal(|ui| {
                 ui.label("Скролл");
                 changed |= ui
@@ -8364,6 +8368,15 @@ mod tests {
     /// «Цвет» из той же секции.
     #[test]
     fn ui_panel_panel_corner_radius_visible_both_variants() {
+        assert_component_fields_visible(KindTemplate::Panel, &["Скругление", "Цвет"]);
+    }
+
+    #[test]
+    fn ui_panel_scroll_height_visible_both_variants() {
+        assert_component_fields_visible(KindTemplate::Scroll, &["Ограничить высоту", "Шаг колеса"]);
+    }
+
+    fn assert_component_fields_visible(kind: KindTemplate, labels: &[&str]) {
         for docked in [true, false] {
             let mut session = crate::editor::test_session();
             let mut world = World::new();
@@ -8371,20 +8384,26 @@ mod tests {
             session.ui_editor_docked = docked;
             session.ui_editing = Some(String::new());
             session.ui_panel.ensure_blank();
-            add_element(
-                &mut session.ui_panel,
-                Some("canvas"),
-                KindTemplate::Panel,
-                None,
-            );
+            add_element(&mut session.ui_panel, Some("canvas"), kind, None);
 
+            if kind == KindTemplate::Scroll {
+                session.float_rects.insert(
+                    format!("{} — новый", crate::editor::WIN_UI),
+                    [8.0, 8.0, 1100.0, 1300.0],
+                );
+            }
+            let height = if kind == KindTemplate::Scroll {
+                1400.0
+            } else {
+                900.0
+            };
             let ctx = egui::Context::default();
             ctx.all_styles_mut(|s| s.animation_time = 0.0);
             let run = |session: &mut EditorSession, world: &mut World| -> Vec<String> {
                 let mut raw = egui::RawInput::default();
                 raw.screen_rect = Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(1600.0, 900.0),
+                    egui::vec2(1600.0, height),
                 ));
                 let mut full = ctx.run_ui(raw, |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
@@ -8408,10 +8427,13 @@ mod tests {
             if !docked {
                 texts = run(&mut session, &mut world);
             }
-            for needle in ["Скругление", "Цвет"] {
+            if !docked && kind == KindTemplate::Scroll {
+                assert!(texts.iter().any(|text| text.contains("Ручка полосы")));
+            }
+            for &needle in labels {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),
-                    "поле «{needle}» пропало из инспектора Panel (docked={docked}): {texts:?}"
+                    "поле «{needle}» пропало из инспектора (docked={docked}): {texts:?}"
                 );
             }
         }

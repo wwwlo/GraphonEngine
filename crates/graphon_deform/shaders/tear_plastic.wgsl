@@ -159,15 +159,15 @@ fn cloth_damage_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ei = gid.x;
     if (tp.enable_tear == 0u || ei >= tp.num_edges) { return; }
 
-    let meta = edge_meta[ei];
-    if (meta.w == INVALID_INDEX) { return; }
+    let metadata = edge_meta[ei];
+    if (metadata.w == INVALID_INDEX) { return; }
     var aux = edge_aux[ei];
     if (aux.y != 0u) { return; }
 
     var data = edge_data[ei];
     let rest_length = max(data.x, 1.0e-7);
     let current_length =
-        length(pos_curr[meta.y].xyz - pos_curr[meta.x].xyz);
+        length(pos_curr[metadata.y].xyz - pos_curr[metadata.x].xyz);
     let stretch = current_length / rest_length;
 
     if (stretch > tp.weakening_start) {
@@ -209,8 +209,8 @@ fn cloth_damage_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
             emit_event(
                 EVENT_HINGE_DISABLED,
                 aux.x,
-                meta.x,
-                meta.y,
+                metadata.x,
+                metadata.y,
                 vec4<u32>(ei, 0u, 0u, 0u)
             );
         }
@@ -222,8 +222,8 @@ fn cloth_damage_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
     emit_event(
         EVENT_EDGE_BROKEN,
         ei,
-        meta.x,
-        meta.y,
+        metadata.x,
+        metadata.y,
         vec4<u32>(
             bitcast<u32>(data.y),
             bitcast<u32>(stretch),

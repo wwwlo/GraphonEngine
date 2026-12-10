@@ -390,10 +390,10 @@ impl HairSimulationComponent {
         }
         let mut inflated = capsules.to_vec();
         for capsule in &mut inflated {
-            if capsule.p0_r.w < 0.0 || !capsule.p0_r.w.is_finite() {
+            if capsule.p0_r[3] < 0.0 || !capsule.p0_r[3].is_finite() {
                 return Err("character capsule radius is invalid".into());
             }
-            capsule.p0_r.w += self.body_collision_margin;
+            capsule.p0_r[3] += self.body_collision_margin;
         }
         Ok(CapsuleSet::from_capsules(&inflated))
     }

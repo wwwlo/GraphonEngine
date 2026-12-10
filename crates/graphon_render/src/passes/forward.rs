@@ -231,4 +231,9 @@ pub fn run(ctx: &mut FrameContext) {
         // Диапазон (секция, уровень) посчитан в GraphDraw (49e).
         ctx.resources.draw_camera_graph(&mut pass, gd, false);
     }
+    // Glass is rendered before TAA but does not write depth/velocity.
+    // Overlay final per-vertex deformation velocity only where the glass is
+    // in front of opaque depth. The depth buffer stays read-only.
+    drop(pass);
+    crate::deformable_gpu::draw_transparent_motion(ctx);
 }

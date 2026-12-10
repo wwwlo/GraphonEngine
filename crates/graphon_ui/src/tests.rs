@@ -2319,7 +2319,7 @@ version: 1
 elements:
   - name: a
     components:
-      - scroll_view: { scroll_y: 12.5, wheel_step: 20.0, bar_width: 4.0 }
+      - scroll_view: { scroll_y: 12.5, wheel_step: 20.0, bar_width: 4.0, fit_parent_height: true }
   - name: b
     components:
       - radio_button: { text: "Да", group: "g", checked: true, box_size: 14.0 }

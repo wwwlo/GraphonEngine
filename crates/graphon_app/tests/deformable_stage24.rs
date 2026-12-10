@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 
 #[test]
 fn preset_assets_load_and_have_correct_topology(){
+    std::env::set_current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .expect("repository asset root");
     let registry=AssetRegistry::empty();
     for (i,preset) in DeformablePreset::ALL.into_iter().enumerate(){
         let Some(components)=preset.components() else{assert_eq!(preset,DeformablePreset::Attachment);continue;};

@@ -205,6 +205,9 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, sessio
                 dirty |= entity_picker(ui,world,("attachment_target",entity,i),&mut attachment.target_entity,false);
                 dirty |= ui.add(egui::DragValue::new(&mut attachment.stiffness)
                     .speed(0.01).range(0.0..=1.0).prefix("K ")).changed();
+                if ui.small_button("Pick vertex").clicked() {
+                    start_attachment_picker(ui.ctx(), entity, i);
+                }
                 if ui.small_button("−").clicked() { remove = Some(i); }
             });
             ui.horizontal(|ui| {
@@ -218,6 +221,7 @@ pub(crate) fn deformable_section_ui(ui: &mut egui::Ui, world: &mut World, sessio
 
         ui.separator();
         animation_authoring_ui(ui,world,entity,&mut value,&mut dirty);
+        deformable_paint_controls(ui,world,entity,&value);
         ui.separator();
         ui.label("SDF-коллайдеры");
         let mut remove_sdf=None;
@@ -309,7 +313,7 @@ fn free_vertex(value:&SceneDeformableComponents,world:&World)->Result<u32,String
     crate::deformable_assets::next_attachment_vertex(value,source.mesh.rest_positions.len()).ok_or_else(||"No free attachment vertices".into())
 }
 
-fn entity_picker(ui:&mut egui::Ui,world:&World,id:impl std::hash::Hash,target:&mut u64,skinned:bool)->bool{
+fn entity_picker(ui:&mut egui::Ui,world:&World,id:impl std::hash::Hash + std::fmt::Debug,target:&mut u64,skinned:bool)->bool{
     let old=*target;
     let label=world.instances.iter().find(|o|o.id==*target).map(|o|o.name.as_str())
         .or_else(||world.groups.iter().find(|g|g.id==*target).map(|g|g.name.as_str())).unwrap_or("Missing entity");
@@ -333,7 +337,7 @@ fn vector(ui:&mut egui::Ui,label:&str,value:&mut [f32;3])->bool{
     dirty
 }
 
-fn bone_picker(ui:&mut egui::Ui,id:impl std::hash::Hash,bone:&mut String,names:&[String])->bool{
+fn bone_picker(ui:&mut egui::Ui,id:impl std::hash::Hash + std::fmt::Debug,bone:&mut String,names:&[String])->bool{
     let before=bone.clone();
     egui::ComboBox::from_id_salt(id).selected_text(bone.as_str()).show_ui(ui,|ui|{
         for name in names{ui.selectable_value(bone,name.clone(),name.as_str());}
@@ -385,6 +389,59 @@ fn animation_authoring_ui(ui:&mut egui::Ui,world:&World,entity:u64,value:&mut Sc
                 .map(|(i,s)|(s[0],i as u32)).ok_or_else(||"No unused rod roots".into())
         })();
         match result{Ok((vertex,segment))=>{value.animation.as_mut().unwrap().hair_roots.push(HairRoot{vertex,segment,bone:first.clone(),offset:[0.;3],director:[1.,0.,0.]});*dirty=true;},Err(e)=>{ui.colored_label(egui::Color32::RED,e);}}
+    }
+    let root_radius_id = egui::Id::new(("hair_root_bind_radius", entity));
+    let mut root_radius = ui.ctx().data(|d| d.get_temp::<f32>(root_radius_id))
+        .unwrap_or(0.5);
+    if value.hair.is_some() || value.rod.is_some() {
+        ui.add(egui::Slider::new(&mut root_radius, 0.01..=5.0)
+            .text("Auto-root bind radius"));
+        ui.ctx().data_mut(|d| d.insert_temp(root_radius_id, root_radius));
+    }
+    if ui.add_enabled(value.hair.is_some() || value.rod.is_some(),
+        egui::Button::new("Auto-bind Hair Roots (Skin)")).clicked() {
+        let map_roots = (|| -> Result<Vec<HairRoot>, String> {
+            let source = crate::deformable_assets::load_source_asset(
+                value.asset.as_ref().ok_or("Missing .gdf")?, &world.assets)?;
+            let graphon_deform::topology::DeformableTopology::Segments(segments)
+                = &source.mesh.topology else { return Err("Rod topology required".into()); };
+            let owner_world = world.instances.iter().find(|o| o.id == entity)
+                .map(|o| o.instance.transform)
+                .or_else(|| world.groups.iter().find(|g| g.id == entity).map(|g| g.transform))
+                .ok_or("Deformable owner not found")?;
+            let actor = world.instances.iter().find(|o| o.id == target)
+                .ok_or("Target actor missing")?;
+            let skin = world.meshes.skin_of(actor.instance.mesh)
+                .ok_or("Target actor has no skin")?;
+            let actor_mesh = world.meshes.asset(actor.instance.mesh);
+            let rod_to_actor = actor.instance.transform.inverse() * owner_world;
+            if !rod_to_actor.is_finite() { return Err("Invalid actor/rod transform".into()); }
+            let rod_positions = source.mesh.rest_positions.iter()
+                .map(|&p| rod_to_actor.transform_point3(glam::Vec3::from_array(p)).to_array())
+                .collect::<Vec<_>>();
+            let skin_positions = actor_mesh.cpu.vertices.iter()
+                .map(|v| [v[0], v[1], v[2]]).collect::<Vec<_>>();
+            graphon_deform::animation::auto_hair_roots_from_skin(
+                segments, &rod_positions, &skin_positions, &skin.joints, &skin.weights,
+                &skin.skeleton.names, &skin.skeleton.inverse_binds, root_radius,
+            )
+        })();
+        match map_roots {
+            Ok(roots) => {
+                let b = value.animation.as_mut().unwrap();
+                // Preserve artist-authored pins and roots when generating the
+                // missing chains; never write duplicate source vertices.
+                let used: std::collections::BTreeSet<u32> = value.attachments.iter()
+                    .map(|a| a.vertex)
+                    .chain(b.pins.iter().map(|p| p.vertex))
+                    .chain(b.hair_roots.iter().map(|r| r.vertex)).collect();
+                for root in roots.into_iter().filter(|r| !used.contains(&r.vertex)) {
+                    b.hair_roots.push(root);
+                    *dirty = true;
+                }
+            }
+            Err(error) => { ui.colored_label(egui::Color32::RED, error); }
+        }
     }
     let b=value.animation.as_mut().unwrap();
     let mut remove=None;

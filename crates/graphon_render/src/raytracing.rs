@@ -1065,7 +1065,10 @@ impl RaySceneCache {
             }
             // Refit an existing allocation when topology is unchanged. Quality
             // degradation and periodic renewal trigger the normal builder.
-            if let Some(old) = self.blases.get_mut(&key) {
+            // Refitting only moves vertices. A fractured mesh may have new
+            // connectivity even if its vertex/index counts happen to match;
+            // a topology generation change must rebuild the BLAS nodes.
+            if let Some(old) = self.blases.get_mut(&key).filter(|_| dynamic_topology.is_none()) {
                 if self.gpu_build || old.refits < 64 {
                     if self.gpu_build
                         && refit_vertices(&mut self.geometry[old.start..old.end()], old, cpu)

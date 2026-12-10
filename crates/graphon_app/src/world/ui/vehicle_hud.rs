@@ -1142,9 +1142,14 @@ mod tests {
             .as_mut()
             .unwrap()
             .set_viewport([960.0, 540.0]);
-        while ACTIONS[world.vehicle_advanced.selected].path != "offroad_trailer_brake" {
+        let brake_index = ACTIONS
+            .iter()
+            .position(|a| a.path == "offroad_trailer_brake")
+            .unwrap();
+        for _ in world.vehicle_advanced.selected..brake_index {
             assert!(update_input(&mut world, &next));
         }
+        assert_eq!(world.vehicle_advanced.selected, brake_index);
         world.sync_ui_bindings();
         {
             let mut ui = world.ui.borrow_mut();

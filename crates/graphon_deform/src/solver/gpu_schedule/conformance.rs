@@ -338,6 +338,7 @@ impl Pack {
                     p0_r: a,
                     p1_pad: b,
                     vel: row[8..12].try_into().unwrap(),
+                    angular: [0.0; 4],
                 }
             })
             .collect();

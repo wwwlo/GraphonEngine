@@ -139,6 +139,7 @@ fn hair_component_inflates_animated_body_capsules() {
         p0_r: [0.0, 0.0, 0.0, 0.10],
         p1_pad: [0.0, 1.0, 0.0, 0.0],
         vel: [1.0, 0.0, 0.0, 0.0],
+        angular: [0.0; 4],
     };
     let set = hair.character_capsules(&[capsule]).unwrap();
     assert_eq!(set.count, 1);

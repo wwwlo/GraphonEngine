@@ -4,6 +4,8 @@
 //! presentation-side attachment reconstructed after physics, so visual vertex
 //! count never enters the neural/multigrid dispatch dimensions.
 
+pub mod fracture;
+
 use crate::preprocess::PreparedMesh;
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};

@@ -123,6 +123,7 @@ pub struct DeformableGpuBridge {
     layout: BindGroupLayout,
     pipeline: ComputePipeline,
     motion_pipeline: RenderPipeline,
+    transparent_motion_pipeline: RenderPipeline,
     motion_layout: BindGroupLayout,
     published: HashMap<u64, GpuDeformableStream>,
     raster: HashMap<MeshId, RasterGeometry>,
@@ -198,14 +199,14 @@ impl DeformableGpuBridge {
             vertex: VertexState {
                 module: &motion_wgsl, entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[crate::mesh::vertex_layout(), VertexBufferLayout {
+                buffers: &[Some(crate::mesh::vertex_layout()), Some(VertexBufferLayout {
                     array_stride: POSITION_STRIDE,
                     step_mode: VertexStepMode::Vertex,
                     attributes: &[VertexAttribute {
                         shader_location: 7, offset: 0,
                         format: VertexFormat::Float32x4,
                     }],
-                }],
+                })],
             },
             fragment: Some(FragmentState {
                 module: &motion_wgsl, entry_point: Some("fs_main"),
@@ -220,14 +221,50 @@ impl DeformableGpuBridge {
             },
             depth_stencil: Some(DepthStencilState {
                 format: crate::passes::gbuffer::DEPTH_FORMAT,
-                depth_write_enabled: false,
-                depth_compare: CompareFunction::Equal,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::Equal),
                 stencil: Default::default(), bias: Default::default(),
             }),
             multisample: MultisampleState::default(),
             multiview_mask: None, cache: None,
         });
-        Self { layout, pipeline, motion_pipeline, motion_layout,
+        // Glass does not write the opaque depth buffer. Its deformation
+        // velocity therefore tests against the nearest opaque depth rather
+        // than requiring exact equality with it.
+        let transparent_motion_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("deformable transparent motion overlay"),
+            layout: Some(&motion_pl),
+            vertex: VertexState {
+                module: &motion_wgsl, entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(crate::mesh::vertex_layout()), Some(VertexBufferLayout {
+                    array_stride: POSITION_STRIDE,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &[VertexAttribute {
+                        shader_location: 7, offset: 0,
+                        format: VertexFormat::Float32x4,
+                    }],
+                })],
+            },
+            fragment: Some(FragmentState {
+                module: &motion_wgsl, entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format: crate::passes::gbuffer::VELOCITY_FORMAT,
+                    blend: None, write_mask: ColorWrites::ALL,
+                })],
+            }),
+            primitive: PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(DepthStencilState {
+                format: crate::passes::gbuffer::DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::LessEqual),
+                stencil: Default::default(), bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None, cache: None,
+        });
+        Self { layout, pipeline, motion_pipeline, transparent_motion_pipeline, motion_layout,
             published: HashMap::new(), raster: HashMap::new(),
             owners: HashMap::new() }
     }
@@ -344,11 +381,20 @@ impl DeformableGpuBridge {
                     stream.mesh.0, stream.object_id
                 ));
             }
-            // A raw vertex program has no final-local-space bypass contract.
-            if snapshot.instances.iter().filter(|x| x.mesh == stream.mesh).any(|x| {
-                snapshot.surface_graphs.iter().any(|g| g.uid == x.material.shader && g.code.is_some())
-            }) {
-                return Err(format!("mesh {}: raw vertex/surface program cannot consume a final deformation stream", stream.mesh.0));
+            // Arbitrary authored vertex WGSL must explicitly adopt the
+            // final-local-space contract. Raw fragment shading remains free
+            // to customize surface output; the vertex entry must consume
+            // the already-deformed canonical positions without a second
+            // skin/morph/displacement pass.
+            for instance in snapshot.instances.iter().filter(|x| x.mesh == stream.mesh) {
+                for graph in snapshot.surface_graphs.iter()
+                    .filter(|graph| graph.uid == instance.material.shader)
+                {
+                    if let Some(code) = graph.code.as_deref() {
+                        validate_raw_final_local_contract(code).map_err(|error|
+                            format!("mesh {}: {error}", stream.mesh.0))?;
+                    }
+                }
             }
             if !static_meshes.contains_key(&stream.mesh) {
                 return Err(format!("mesh {} not uploaded before deformable bake", stream.mesh.0));
@@ -518,6 +564,17 @@ impl DeformableGpuBridge {
 /// regular GBuffer velocity channel. Depth equality ensures that hidden
 /// vertices cannot replace visible geometry's velocity.
 pub fn draw_motion(ctx: &mut FrameContext, guide: Option<usize>) {
+    draw_motion_impl(ctx, guide, false);
+}
+
+/// Write deformable glass motion to the TAA velocity buffer after the forward
+/// glass color pass. Glass does not populate depth, so the transparent variant
+/// uses a read-only LessEqual test against opaque scene geometry.
+pub fn draw_transparent_motion(ctx: &mut FrameContext) {
+    draw_motion_impl(ctx, None, true);
+}
+
+fn draw_motion_impl(ctx: &mut FrameContext, guide: Option<usize>, transparent: bool) {
     if !ctx.resources.deformable_gpu.is_active() { return; }
     let timestamp = ctx.gpu_stamp("deformable per-vertex motion");
     let dither = guide.and_then(|layer| {
@@ -538,7 +595,11 @@ pub fn draw_motion(ctx: &mut FrameContext, guide: Option<usize>) {
         timestamp_writes: timestamp,
         occlusion_query_set: None, multiview_mask: None,
     });
-    pass.set_pipeline(&ctx.resources.deformable_gpu.motion_pipeline);
+    pass.set_pipeline(if transparent {
+        &ctx.resources.deformable_gpu.transparent_motion_pipeline
+    } else {
+        &ctx.resources.deformable_gpu.motion_pipeline
+    });
     for (&mesh_id, geometry) in &ctx.resources.deformable_gpu.raster {
         let Some(&owner) = ctx.resources.deformable_gpu.owners.get(&mesh_id) else { continue; };
         let asset = ctx.snapshot.meshes.asset(mesh_id);
@@ -548,7 +609,7 @@ pub fn draw_motion(ctx: &mut FrameContext, guide: Option<usize>) {
         pass.set_index_buffer(geometry.effective.index_buffer.slice(..), IndexFormat::Uint32);
         for inst in ctx.snapshot.instances.iter().filter(|instance| {
             instance.mesh == mesh_id && instance.object_id == owner
-                && instance.material.base_pass && !instance.transparent
+                && instance.material.base_pass && instance.transparent == transparent
         }) {
             let range = if inst.sectioned {
                 geometry.surface_ranges.as_ref()
@@ -560,6 +621,35 @@ pub fn draw_motion(ctx: &mut FrameContext, guide: Option<usize>) {
             }
         }
     }
+}
+
+/// Raw WGSL is accepted only with an explicit, parsed final-local-space
+/// declaration. Its vertex entry must consume location(0) as the already
+/// deformed local position and must not run skin/morph/displacement again.
+/// This is an authoring contract, not an attempt to automatically compose
+/// arbitrary vertex deformation after the simulation has already finished.
+pub fn validate_raw_final_local_contract(code: &str) -> Result<(), String> {
+    let module = crate::shader_code::parse_and_validate(code)?;
+    let marker = module.functions.iter().find(|(_, function)| {
+        function.name.as_deref() == Some("graphon_deform_final_local")
+    }).map(|(_, function)| function);
+    let Some(marker) = marker else {
+        return Err(
+            "raw WGSL vertex program requires fn graphon_deform_final_local() -> bool { return true; } to opt into consuming the final deformable position".into()
+        );
+    };
+    if !marker.arguments.is_empty() || marker.result.is_none() {
+        return Err("invalid graphon_deform_final_local declaration".into());
+    }
+    let is_true = marker.body.iter().any(|statement| matches!(
+        statement,
+        naga::Statement::Return { value: Some(handle) }
+            if matches!(marker.expressions[*handle], naga::Expression::Literal(naga::Literal::Bool(true)))
+    ));
+    if !is_true {
+        return Err("graphon_deform_final_local must explicitly return true".into());
+    }
+    Ok(())
 }
 
 /// A solver-produced stream is FINAL: raster skin/morph/displacement/tessellation
@@ -596,6 +686,58 @@ mod tests {
         assert!(validate_deformation_domain(DeformationDomain::FinalLocal).is_ok());
         assert!(validate_deformation_domain(DeformationDomain::PreSkin).is_err());
     }
+    fn block_on_test<F: std::future::Future>(future: F) -> F::Output {
+        struct ThreadWake(std::thread::Thread);
+        impl std::task::Wake for ThreadWake {
+            fn wake(self: std::sync::Arc<Self>) { self.0.unpark(); }
+            fn wake_by_ref(self: &std::sync::Arc<Self>) { self.0.unpark(); }
+        }
+        let waker = std::task::Waker::from(std::sync::Arc::new(ThreadWake(std::thread::current())));
+        let mut cx = std::task::Context::from_waker(&waker);
+        let mut future = std::pin::pin!(future);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                std::task::Poll::Ready(result) => return result,
+                std::task::Poll::Pending => std::thread::park(),
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires GPU"]
+    fn transparent_motion_pipeline_compiles_on_gpu() {
+        let instance = wgpu::Instance::new(
+            wgpu::InstanceDescriptor::new_without_display_handle_from_env()
+        );
+        let adapter = block_on_test(
+            instance.request_adapter(&wgpu::RequestAdapterOptions::default())
+        ).expect("GPU adapter");
+        let (device, _) = block_on_test(
+            adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: wgpu::Features::empty(),
+                required_limits: adapter.limits(),
+                ..Default::default()
+            })
+        ).expect("GPU device");
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let _bridge = DeformableGpuBridge::new(&device);
+        assert!(block_on_test(scope.pop()).is_none(), "motion pipeline validation");
+    }
+
+    #[test]
+    fn raw_final_local_contract_requires_explicit_true() {
+        let source = crate::shader_code::STARTER_SURFACE;
+        assert!(validate_raw_final_local_contract(source).is_err());
+        let approved = format!(
+            "{source}\nfn graphon_deform_final_local() -> bool {{ return true; }}\n"
+        );
+        assert!(validate_raw_final_local_contract(&approved).is_ok());
+        let denied = format!(
+            "{source}\nfn graphon_deform_final_local() -> bool {{ return false; }}\n"
+        );
+        assert!(validate_raw_final_local_contract(&denied).is_err());
+    }
+
     #[test]
     fn canonical_gpu_vertex_stride_matches_raster_layout() {
         assert_eq!(VERTEX_STRIDE, crate::mesh::vertex_layout().array_stride);

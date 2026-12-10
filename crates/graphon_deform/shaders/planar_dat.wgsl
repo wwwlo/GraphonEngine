@@ -63,6 +63,7 @@ struct Capsule {
     p0_r: vec4<f32>,
     p1_pad: vec4<f32>,
     vel: vec4<f32>,
+    angular: vec4<f32>,
 };
 
 struct CapsuleSet {

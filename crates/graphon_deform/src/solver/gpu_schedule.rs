@@ -328,7 +328,7 @@ impl<'a> GpuSolverScheduler<'a> {
         slice.map_async(wgpu::MapMode::Read, move |result| { let _ = sender.send(result); });
         self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
         receiver.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-        let mapped = slice.get_mapped_range();
+        let mapped = slice.get_mapped_range().map_err(|error| error.to_string())?;
         let words = bytemuck::cast_slice::<u8, u32>(&mapped);
         let result = ContactDiagnostics { vt_pairs: words[0], ee_pairs: words[1],
             current_overflow: words[2], sticky_overflow: words[3] };
@@ -417,7 +417,7 @@ impl<'a> GpuSolverScheduler<'a> {
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
 
-        let mapped = slice.get_mapped_range();
+        let mapped = slice.get_mapped_range().map_err(|error| error.to_string())?;
         let words = bytemuck::cast_slice::<u8, u32>(
             &mapped[event_off..event_off + event_bytes],
         );

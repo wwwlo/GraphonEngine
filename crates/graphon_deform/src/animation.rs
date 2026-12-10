@@ -110,10 +110,92 @@ impl AnimationBinding {
             if !a.is_finite() || !b.is_finite() || !radius.is_finite() || radius <= 0.0 {
                 return Err("invalid transformed bone capsule".into());
             }
-            sample.capsules.push(Capsule { p0_r: a.extend(radius).to_array(), p1_pad: b.extend(0.0).to_array(), vel: [0.0; 4] });
+            sample.capsules.push(Capsule { p0_r: a.extend(radius).to_array(), p1_pad: b.extend(0.0).to_array(), vel: [0.0; 4], angular: [0.0; 4] });
         }
         Ok(sample)
     }
+}
+
+/// Bind hair/rod roots to the closest actual skinned vertices in the
+/// character bind pose. Both input position streams are in *character-local*
+/// space. An explicit caller transform is required when the hair and actor
+/// belong to different scene nodes. No hardcoded skeleton/vertex IDs.
+pub fn auto_hair_roots_from_skin(
+    segments: &[[u32; 2]],
+    rod_vertices: &[[f32; 3]],
+    skin_vertices: &[[f32; 3]],
+    joints: &[[u32; 4]],
+    weights: &[[f32; 4]],
+    bone_names: &[String],
+    inverse_binds: &[Mat4],
+    max_distance: f32,
+) -> Result<Vec<HairRoot>, String> {
+    if segments.is_empty() || rod_vertices.is_empty() || skin_vertices.is_empty()
+        || skin_vertices.len() != joints.len() || joints.len() != weights.len()
+        || !max_distance.is_finite() || max_distance <= 0.0
+    {
+        return Err("invalid hair/skin root mapping inputs".into());
+    }
+    if rod_vertices.iter().chain(skin_vertices).any(|p| !finite(*p)) {
+        return Err("hair/skin positions must be finite".into());
+    }
+    let incoming: BTreeSet<u32> = segments.iter().map(|edge| edge[1]).collect();
+    let mut result = Vec::new();
+    let mut seen_roots = BTreeSet::new();
+    for (segment, &[root, tip]) in segments.iter().enumerate() {
+        let Some(&head) = rod_vertices.get(root as usize) else {
+            return Err("hair segment root out of range".into());
+        };
+        let Some(&end) = rod_vertices.get(tip as usize) else {
+            return Err("hair segment tip out of range".into());
+        };
+        if incoming.contains(&root) || !seen_roots.insert(root) {
+            continue;
+        }
+        let delta = Vec3::from_array(end) - Vec3::from_array(head);
+        if delta.length_squared() <= 1.0e-12 {
+            return Err("hair root has a zero-length segment".into());
+        }
+        let (nearest, dist2) = skin_vertices.iter().enumerate()
+            .map(|(i, &p)| (i, (Vec3::from_array(p) - Vec3::from_array(head)).length_squared()))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .ok_or("missing skinned vertices")?;
+        if dist2 > max_distance * max_distance {
+            return Err(format!("hair root {root} is outside skin binding distance"));
+        }
+        let mut dominant = None;
+        for (&joint, &weight) in joints[nearest].iter().zip(&weights[nearest]) {
+            if !weight.is_finite() || weight < 0.0 {
+                return Err("invalid skin weights for hair binding".into());
+            }
+            if weight == 0.0 { continue; }
+            let idx = joint as usize;
+            if idx >= bone_names.len() || idx >= inverse_binds.len()
+                || bone_names[idx].trim().is_empty() || !inverse_binds[idx].is_finite()
+            {
+                return Err("invalid skin joint for hair binding".into());
+            }
+            if dominant.is_none_or(|(_, w)| weight > w) {
+                dominant = Some((idx, weight));
+            }
+        }
+        let (bone, _) = dominant.ok_or("hair root has no weighted skin bone")?;
+        let inverse = inverse_binds[bone];
+        let offset = inverse.transform_point3(Vec3::from_array(head));
+        let director = inverse.transform_vector3(delta).normalize_or_zero();
+        if !offset.is_finite() || !director.is_finite() || director == Vec3::ZERO {
+            return Err("hair root bind transform is singular".into());
+        }
+        result.push(HairRoot {
+            vertex: root,
+            segment: segment as u32,
+            bone: bone_names[bone].clone(),
+            offset: offset.to_array(),
+            director: director.to_array(),
+        });
+    }
+    if result.is_empty() { return Err("hair mesh has no root segments".into()); }
+    Ok(result)
 }
 
 /// Convert the four imported skin weights into named bind-local influences.
@@ -160,6 +242,39 @@ impl AnimationSample {
         Ok(())
     }
 
+    /// Physically constrain a non-pinned vertex with a soft spring. Packed
+    /// target.w in (1, 2) is a spring stiffness in (0, 1), whereas
+    /// target.w in (0, 1) is *only* a render skin/cloth blend.
+    /// Full stiffness is expressed as an ordinary hard pin (target.w = 1).
+    pub fn set_soft_attachment(
+        &mut self,
+        vertex: u32,
+        position: Vec3,
+        stiffness: f32,
+    ) -> Result<(), String> {
+        if !position.is_finite() || !stiffness.is_finite()
+            || !(0.0..=1.0).contains(&stiffness)
+        {
+            return Err("invalid soft attachment".into());
+        }
+        if self.targets.get(vertex as usize).is_none() {
+            return Err("soft attachment vertex out of range".into());
+        }
+        if stiffness == 0.0 {
+            return Ok(());
+        }
+        if stiffness == 1.0 {
+            return self.set_pin(vertex, position, 1.0);
+        }
+        let slot = self.targets.get_mut(vertex as usize)
+            .ok_or("soft attachment vertex out of range")?;
+        if slot[3] != 0.0 {
+            return Err("duplicate soft attachment target".into());
+        }
+        *slot = position.extend(1.0 + stiffness).to_array();
+        Ok(())
+    }
+
     /// Apply before allocating SimulationBuffers; retain original static pins.
     /// The solver's pin flag is separate from target activation.
     pub fn mark_hard_pins(&self, mesh: &mut PreparedMesh) -> Result<(), String> {
@@ -182,12 +297,17 @@ impl AnimationSample {
     }
 
     pub fn pin_buffer(&self) -> Vec<[f32; 4]> {
-        self.targets.iter().map(|&v| if v[3] == 1.0 { v } else { [0.0; 4] }).collect()
+        self.targets.iter().map(|&v| {
+            if v[3] == 1.0 || v[3] > 1.0 { v } else { [0.0; 4] }
+        }).collect()
     }
     /// Reference skin/cloth composition for a renderer or cage publisher.
     pub fn blend_position(&self, vertex: usize, simulated: Vec3) -> Option<Vec3> {
         let v = *self.targets.get(vertex)?;
-        Some(simulated.lerp(Vec3::new(v[0], v[1], v[2]), v[3]))
+        // A soft spring is solved physically, never applied a second time
+        // as a visual skin blend.
+        let blend = if v[3] > 1.0 { 0.0 } else { v[3] };
+        Some(simulated.lerp(Vec3::new(v[0], v[1], v[2]), blend))
     }
     pub fn step_inputs(&self, mut options: StepOptions) -> (StepOptions, CapsuleSet) {
         let mut caps = CapsuleSet::default();
@@ -226,10 +346,27 @@ impl AnimationFrame {
                 let xyz = |v: [f32; 4]| Vec3::new(v[0],v[1],v[2]);
                 let velocity = (xyz(cap.p0_r) + xyz(cap.p1_pad) - xyz(prev.p0_r) - xyz(prev.p1_pad)) * (0.5 / seconds);
                 cap.vel = if velocity.is_finite() { velocity.extend(0.0).to_array() } else { [0.0; 4] };
+                let before = xyz(prev.p1_pad) - xyz(prev.p0_r);
+                let after = xyz(cap.p1_pad) - xyz(cap.p0_r);
+                let axis0 = before.normalize_or_zero();
+                let axis1 = after.normalize_or_zero();
+                let cr = axis0.cross(axis1);
+                let sine = cr.length();
+                let angle = sine.atan2(axis0.dot(axis1).clamp(-1.0, 1.0));
+                let omega = if sine > 1.0e-6 {
+                    (cr / sine) * (angle / seconds)
+                } else {
+                    Vec3::ZERO
+                };
+                cap.angular = if omega.is_finite() {
+                    omega.extend(0.0).to_array()
+                } else {
+                    [0.0; 4]
+                };
             }
             Self { previous: old.current.clone(), current, seconds, reset_epoch }
         } else {
-            for cap in &mut current.capsules { cap.vel = [0.0; 4]; }
+            for cap in &mut current.capsules { cap.vel = [0.0; 4]; cap.angular = [0.0; 4]; }
             Self { previous: current.clone(), current, seconds: 0.0, reset_epoch }
         }
     }
@@ -279,6 +416,52 @@ mod tests {
         assert_eq!(c.current.capsules[0].vel,[0.;4]);
         assert!(binding.sample(&BTreeMap::new(),2).is_err());
     }
+    #[test]
+    fn soft_attachment_is_physical_and_not_applied_in_visual_pass() {
+        let mut sample = AnimationSample::empty(2);
+        sample.set_soft_attachment(0, Vec3::new(3.0, 0.0, 0.0), 0.25).unwrap();
+        sample.set_soft_attachment(1, Vec3::new(2.0, 0.0, 0.0), 1.0).unwrap();
+        assert_eq!(sample.pin_buffer()[0][3], 1.25);
+        assert_eq!(sample.pin_buffer()[1][3], 1.0);
+        assert_eq!(sample.blend_position(0, Vec3::X), Some(Vec3::X));
+        assert_eq!(sample.blend_position(1, Vec3::ZERO), Some(Vec3::X * 2.0));
+        assert!(sample.set_soft_attachment(0, Vec3::ZERO, 0.5).is_err());
+    }
+    #[test]
+    fn turning_capsule_has_angular_velocity_and_teleport_resets_it() {
+        let mut a = AnimationSample::empty(1);
+        a.capsules.push(Capsule {
+            p0_r: [0.0, 0.0, 0.0, 0.2],
+            p1_pad: [0.0, 1.0, 0.0, 0.0],
+            ..Default::default()
+        });
+        let prior = AnimationFrame::next(None, a.clone(), 0.0, 3);
+        a.capsules[0].p1_pad = [1.0, 0.0, 0.0, 0.0];
+        let moving = AnimationFrame::next(Some(&prior), a.clone(), 1.0, 3);
+        assert!((moving.current.capsules[0].angular[2] + std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+        assert_eq!(moving.current.capsules[0].vel[0], 0.5);
+        let reset = AnimationFrame::next(Some(&moving), a, 1.0, 4);
+        assert_eq!(reset.current.capsules[0].angular, [0.0; 4]);
+    }
+    #[test]
+    fn hair_roots_auto_bind_to_dominant_skin_bone_without_hardcoded_ids() {
+        let roots = auto_hair_roots_from_skin(
+            &[[0, 1], [1, 2], [3, 4]],
+            &[[0., 0., 0.], [0., 1., 0.], [0., 2., 0.],
+              [2., 0., 0.], [2., 1., 0.]],
+            &[[0., 0., 0.], [2., 0., 0.]],
+            &[[0, 1, 0, 0], [1, 0, 0, 0]],
+            &[[0.8, 0.2, 0., 0.], [0.75, 0.25, 0., 0.]],
+            &["spine".into(), "head".into()],
+            &[Mat4::IDENTITY; 2], 0.1,
+        ).unwrap();
+        assert_eq!(roots.len(), 2);
+        assert_eq!((roots[0].vertex, roots[0].segment, roots[0].bone.as_str()), (0, 0, "spine"));
+        assert_eq!((roots[1].vertex, roots[1].segment, roots[1].bone.as_str()), (3, 2, "head"));
+        assert_eq!(roots[1].offset, [2., 0., 0.]);
+        assert_eq!(roots[1].director, [0., 1., 0.]);
+    }
+
     #[test]
     fn imported_weights_and_partial_blend() {
         let pin=skin_weight_pin(0,[1.,0.,0.],[0,1,0,0],[0.25,0.75,0.,0.],

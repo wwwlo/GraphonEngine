@@ -94,7 +94,7 @@ fn hybrid_heavy_box_deforms_cloth_and_receives_measurable_reaction() {
     physics.add_body(7, &BodyParams {
         kind: BodyKind::Dynamic, collider: ColliderKind::Box, mass: 10.0,
         ..BodyParams::default()
-    }, Mat4::from_translation(Vec3::new(0.25, 2.35, 0.0)));
+    }, Mat4::from_translation(Vec3::new(0.25, 2.35, 0.25)));
     let generations = BTreeMap::from([(7, 1)]);
     let mut coupled = pollster::block_on(HybridCoupling::new(
         &device, &buffers, params(&config, 0.0, 350.0), &physics,
