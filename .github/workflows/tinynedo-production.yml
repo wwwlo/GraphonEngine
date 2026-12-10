@@ -1,0 +1,118 @@
+name: tinyNeDO production acceptance
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'crates/graphon_deform/**'
+      - 'crates/graphon_app/src/deformable_*.rs'
+      - 'crates/graphon_app/tests/deformable_*.rs'
+      - 'crates/graphon_render/**'
+      - '.github/workflows/tinynedo-production.yml'
+  workflow_dispatch:
+    inputs:
+      hardware_gpu:
+        description: Run hardware validation on the provisioned Windows GPU runner
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  cpu-integration:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: tinynedo-production
+      - name: Validate formatting
+        shell: pwsh
+        run: cargo fmt --all -- --check
+      - name: Compile deformable system and editor integration
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifacts/tinynedo-validation | Out-Null
+          cargo check --locked -p graphon_deform -p graphon_app -p graphon_render 2>&1 |
+            Tee-Object artifacts/tinynedo-validation/check.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: CPU solver, asset, collision, SDF and coupling regressions
+        shell: pwsh
+        run: |
+          $targets = @(
+            'asset_formats', 'collision', 'coupling', 'damage',
+            'render_mesh', 'rods', 'sdf', 'soft_body'
+          )
+          foreach ($target in $targets) {
+            "Running graphon_deform/$target" |
+              Tee-Object -Append artifacts/tinynedo-validation/tests.log
+            cargo test --locked -p graphon_deform --test $target 2>&1 |
+              Tee-Object -Append artifacts/tinynedo-validation/tests.log
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $appTargets = @(
+            'deformable_stage12', 'deformable_stage13',
+            'deformable_stage14', 'deformable_stage15',
+            'deformable_stage21', 'deformable_stage24'
+          )
+          foreach ($target in $appTargets) {
+            "Running graphon_app/$target" |
+              Tee-Object -Append artifacts/tinynedo-validation/tests.log
+            cargo test --locked -p graphon_app --test $target 2>&1 |
+              Tee-Object -Append artifacts/tinynedo-validation/tests.log
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Compile hardware test targets (does not claim GPU acceptance)
+        shell: pwsh
+        run: |
+          $targets = @('cloth_stage11_gpu', 'coupling_gpu', 'scheduler_gpu')
+          foreach ($target in $targets) {
+            cargo test --locked -p graphon_deform --test $target --no-run 2>&1 |
+              Tee-Object -Append artifacts/tinynedo-validation/gpu-compile.log
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Archive acceptance logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tinynedo-cpu-acceptance
+          path: artifacts/tinynedo-validation/
+          retention-days: 14
+
+  hardware-acceptance:
+    if: github.event_name == 'workflow_dispatch' && inputs.hardware_gpu
+    runs-on: [self-hosted, Windows, tinynedo-gpu]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Physical GPU trajectories and scene acceptance
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifacts/tinynedo-validation | Out-Null
+          $cases = @(
+            @('graphon_deform', 'cloth_stage11_gpu'),
+            @('graphon_deform', 'coupling_gpu'),
+            @('graphon_deform', 'scheduler_gpu'),
+            @('graphon_app', 'deformable_stage12'),
+            @('graphon_app', 'deformable_stage13'),
+            @('graphon_app', 'deformable_stage14'),
+            @('graphon_app', 'deformable_stage15')
+          )
+          foreach ($case in $cases) {
+            cargo test --locked -p $case[0] --test $case[1] -- --ignored --nocapture 2>&1 |
+              Tee-Object -Append artifacts/tinynedo-validation/hardware.log
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Archive GPU validation logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tinynedo-hardware-acceptance
+          path: artifacts/tinynedo-validation/
+          retention-days: 14

@@ -129,7 +129,7 @@ pub fn plan(mesh:&PreparedMesh,cfg:BufferConfig)->Result<Vec<BufferSpec>,&'stati
         ("super_id",mesh.super_graph.id.len(),4),("super_inv_size",mesh.super_graph.inv_size.len(),4),
         ("super_row_ptr",mesh.super_graph.adjacency.row_ptr.len(),4),("super_neighbors",mesh.super_graph.adjacency.neighbors.len(),4)
     ] {add(name,(count as u64).checked_mul(stride).ok_or("size overflow")?.max(stride),STORAGE);}
-    add("ribbon_pos",ribbon_vertices.checked_mul(16).ok_or("size overflow")?.max(16),VERTEX);
+    add("ribbon_pos",ribbon_vertices.checked_mul(16).ok_or("size overflow")?.max(16),VERTEX.union(wgpu::BufferUsages::COPY_SRC));
     add("ribbon_norm",ribbon_vertices.checked_mul(16).ok_or("size overflow")?.max(16),VERTEX);
     add("ribbon_tangent",ribbon_vertices.checked_mul(16).ok_or("size overflow")?.max(16),VERTEX);
     Ok(out)
@@ -150,7 +150,7 @@ fn append_render_plan(
     add("norm_params",16,UNIFORM);
     add("cage_bindings",vertices.checked_mul(48).ok_or("size overflow")?,STORAGE);
     add("render_anim_targets",u64::from(render.simulation_vertices).checked_mul(16).ok_or("size overflow")?,STORAGE);
-    add("render_pos",vertices.checked_mul(16).ok_or("size overflow")?,VERTEX);
+    add("render_pos",vertices.checked_mul(16).ok_or("size overflow")?,VERTEX.union(wgpu::BufferUsages::COPY_SRC));
     add("render_normal",vertices.checked_mul(16).ok_or("size overflow")?,VERTEX);
     add("render_tangent",vertices.checked_mul(16).ok_or("size overflow")?,VERTEX);
     add("render_uv",vertices.checked_mul(8).ok_or("size overflow")?,VERTEX);

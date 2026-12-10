@@ -81,6 +81,39 @@ fn apply_contact_growth(
     }
 }
 
+/// Snapshot the last published GPU render positions before this frame's
+/// reconstruction overwrites them. No vertex data leaves the GPU queue.
+fn snapshot_previous_render_positions(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    source: &wgpu::Buffer,
+    previous: &mut Option<wgpu::Buffer>,
+    reset_history: bool,
+) -> wgpu::Buffer {
+    if reset_history {
+        *previous = None;
+        return source.clone();
+    }
+    let bytes = source.size();
+    if previous.as_ref().is_none_or(|buffer| buffer.size() != bytes) {
+        *previous = Some(device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("deformable previous render positions"),
+            size: bytes,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::VERTEX
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }));
+    }
+    let previous_buffer = previous.as_ref().expect("previous buffer allocated");
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("snapshot deformable render positions"),
+    });
+    encoder.copy_buffer_to_buffer(source, 0, previous_buffer, 0, bytes);
+    queue.submit([encoder.finish()]);
+    previous_buffer.clone()
+}
+
 /// CPU-side inputs for one cloth object. All referenced simulation/animation
 /// data is immutable after the frame is sent to the render thread.
 #[derive(Clone)]
@@ -380,6 +413,7 @@ struct ClothGpuInstance {
     damage_render_indices: Vec<u32>,
     render_topology: Option<GpuDeformableTopology>,
     buffers: SimulationBuffers,
+    previous_render: Option<wgpu::Buffer>,
     clock: FrameClock,
     config: graphon_deform::DeformableSolverConfig,
     animation_cursor: AnimationCursor,
@@ -658,6 +692,10 @@ impl ClothGpuRuntime {
                 &instance.buffers,
                 Arc::clone(&context.weights),
             ))?;
+            let previous_positions = snapshot_previous_render_positions(
+                device, queue, instance.buffers.get("render_pos"),
+                &mut instance.previous_render, rebuild || topology_changed,
+            );
             let render = render_scheduler.reconstruct_render_mesh()?;
             let expected_vertices = instance.render_topology.as_ref()
                 .map_or(source.cpu.vertices.len(), |topology| topology.vertex_lineage.len());
@@ -679,7 +717,7 @@ impl ClothGpuRuntime {
                 object_id: frame.object_id,
                 mesh: frame.mesh,
                 current: render.positions.clone(),
-                previous: render.positions.clone(),
+                previous: previous_positions,
                 normals: render.normals.clone(),
                 tangents: render.tangents.clone(),
                 vertices: render.vertices,
@@ -785,6 +823,7 @@ fn build_instance(
         damage_render_indices,
         render_topology,
         buffers,
+        previous_render: None,
         clock,
         config,
         animation_cursor: AnimationCursor::default(),
@@ -827,6 +866,7 @@ struct SoftBodyGpuInstance {
     reset_epoch: u64,
     prepared: PreparedMesh,
     buffers: SimulationBuffers,
+    previous_render: Option<wgpu::Buffer>,
     clock: FrameClock,
     config: DeformableSolverConfig,
     animation_cursor: AnimationCursor,
@@ -983,6 +1023,10 @@ impl SoftBodyGpuRuntime {
                 )?
             };
             let contact_overflow = pending_contact_growth(&scheduler, report)?;
+            let previous_positions = snapshot_previous_render_positions(
+                device, queue, instance.buffers.get("render_pos"),
+                &mut instance.previous_render, rebuild,
+            );
             let render = scheduler.reconstruct_render_mesh()?;
             if render.vertices as usize != source.cpu.vertices.len() {
                 return Err(format!(
@@ -1006,7 +1050,7 @@ impl SoftBodyGpuRuntime {
                 object_id: frame.object_id,
                 mesh: frame.mesh,
                 current: render.positions.clone(),
-                previous: render.positions.clone(),
+                previous: previous_positions,
                 normals: render.normals.clone(),
                 tangents: render.tangents.clone(),
                 vertices: render.vertices,
@@ -1088,6 +1132,7 @@ fn build_soft_body_instance(
         reset_epoch: frame.reset_epoch,
         prepared: prepared_soft.mesh,
         buffers,
+        previous_render: None,
         clock,
         config,
         animation_cursor: AnimationCursor::default(),
@@ -1247,6 +1292,7 @@ struct RodGpuInstance {
     source_to_prepared: Vec<u32>,
     source_segment_to_prepared: Vec<u32>,
     buffers: SimulationBuffers,
+    previous_render: Option<wgpu::Buffer>,
     clock: FrameClock,
     config: DeformableSolverConfig,
     animation_cursor: AnimationCursor,
@@ -1370,6 +1416,10 @@ impl RodGpuRuntime {
             };
             let contact_overflow = pending_contact_growth(&scheduler, report)?;
 
+            let previous_positions = snapshot_previous_render_positions(
+                device, queue, instance.buffers.get("ribbon_pos"),
+                &mut instance.previous_render, rebuild,
+            );
             let ribbons = scheduler.build_rod_ribbons(
                 snapshot.camera.position.to_array(), instance.component.ribbon_half_width()
             )?;
@@ -1389,7 +1439,7 @@ impl RodGpuRuntime {
                 object_id: frame.object_id,
                 mesh: frame.mesh,
                 current: ribbons.positions.clone(),
-                previous: ribbons.positions.clone(),
+                previous: previous_positions,
                 normals: ribbons.normals.clone(),
                 tangents: ribbons.tangents.clone(),
                 vertices: ribbons.vertices,
@@ -1452,6 +1502,7 @@ fn build_rod_instance(
         source_to_prepared: topology.source_to_prepared,
         source_segment_to_prepared: topology.source_segment_to_prepared,
         buffers,
+        previous_render: None,
         clock,
         config,
         animation_cursor: AnimationCursor::default(),
