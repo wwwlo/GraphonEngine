@@ -456,6 +456,47 @@ impl Drop for SolverSubmissionBatch<'_> {
     }
 }
 
+/// Optional nested GPU timestamps for external solver hooks. Each name is
+/// sampled once in the same substep as the core kernel/phase timings.
+pub struct HookKernelProfiler<'a> {
+    queries: &'a wgpu::QuerySet,
+    cursor: &'a AtomicU32,
+    capacity: u32,
+    seen: &'a Cell<u32>,
+    labels: &'a RefCell<Vec<(u32, &'static str)>>,
+}
+impl HookKernelProfiler<'_> {
+    pub fn begin(
+        &self,
+        pass: &mut wgpu::ComputePass<'_>,
+        index: u32,
+        name: &'static str,
+    ) -> Option<u32> {
+        if index >= 32 {
+            return None;
+        }
+        let bit = 1u32 << index;
+        if self.seen.get() & bit != 0 {
+            return None;
+        }
+        self.seen.set(self.seen.get() | bit);
+        let pair = self
+            .cursor
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |i| {
+                (i + 2 <= self.capacity).then_some(i + 2)
+            })
+            .ok()?;
+        pass.write_timestamp(self.queries, pair);
+        self.labels.borrow_mut().push((pair / 2, name));
+        Some(pair)
+    }
+    pub fn end(&self, pass: &mut wgpu::ComputePass<'_>, pair: Option<u32>) {
+        if let Some(pair) = pair {
+            pass.write_timestamp(self.queries, pair + 1);
+        }
+    }
+}
+
 /// Extensions may record dispatches at the same synchronization points as tinyNeDO.
 /// Topology-changing operations must rebuild buffers/bindings outside the compute pass.
 pub trait SolverHooks {
@@ -467,6 +508,18 @@ pub trait SolverHooks {
         _pass: &mut wgpu::ComputePass<'_>,
         _buffers: &SimulationBuffers,
     ) {
+    }
+
+    fn encode_profiled(
+        &mut self,
+        point: HookPoint,
+        tick: FixedTick,
+        context: SubstepContext,
+        pass: &mut wgpu::ComputePass<'_>,
+        buffers: &SimulationBuffers,
+        _profile: Option<&HookKernelProfiler<'_>>,
+    ) {
+        self.encode(point, tick, context, pass, buffers);
     }
 
     /// Upload interpolated rigid transforms before a separately submitted GPU substep.
@@ -548,6 +601,8 @@ pub struct GpuSolverScheduler<'a> {
     workload: Cell<SolverWorkload>,
     kernel_seen: Cell<u32>,
     kernel_labels: RefCell<Vec<(u32, &'static str)>>,
+    hook_kernel_seen: Cell<u32>,
+    hook_kernel_labels: RefCell<Vec<(u32, &'static str)>>,
 }
 
 impl<'a> GpuSolverScheduler<'a> {
@@ -648,6 +703,8 @@ impl<'a> GpuSolverScheduler<'a> {
             workload: Cell::new(SolverWorkload::default()),
             kernel_seen: Cell::new(0),
             kernel_labels: RefCell::new(Vec::new()),
+            hook_kernel_seen: Cell::new(0),
+            hook_kernel_labels: RefCell::new(Vec::new()),
         })
     }
 
@@ -689,6 +746,8 @@ impl<'a> GpuSolverScheduler<'a> {
             workload: Cell::new(SolverWorkload::default()),
             kernel_seen: Cell::new(0),
             kernel_labels: RefCell::new(Vec::new()),
+            hook_kernel_seen: Cell::new(0),
+            hook_kernel_labels: RefCell::new(Vec::new()),
         }
     }
 
@@ -722,6 +781,13 @@ impl<'a> GpuSolverScheduler<'a> {
         (
             self.kernel_seen.get().count_ones(),
             self.kernel_labels.take(),
+        )
+    }
+
+    pub fn take_hook_kernel_profile(&self) -> (u32, Vec<(u32, &'static str)>) {
+        (
+            self.hook_kernel_seen.get().count_ones(),
+            self.hook_kernel_labels.take(),
         )
     }
 
@@ -960,7 +1026,26 @@ impl<'a> GpuSolverScheduler<'a> {
                 }
                 SolverCommand::Hook(point, context) => {
                     workload.hook_calls += 1;
-                    hooks.encode(point, tick, context, &mut pass, self.buffers)
+                    let profile = if detail {
+                        self.profile_queries
+                            .map(|(queries, cursor, capacity)| HookKernelProfiler {
+                                queries,
+                                cursor,
+                                capacity,
+                                seen: &self.hook_kernel_seen,
+                                labels: &self.hook_kernel_labels,
+                            })
+                    } else {
+                        None
+                    };
+                    hooks.encode_profiled(
+                        point,
+                        tick,
+                        context,
+                        &mut pass,
+                        self.buffers,
+                        profile.as_ref(),
+                    )
                 }
             }
         });

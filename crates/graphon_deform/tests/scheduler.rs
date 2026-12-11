@@ -460,3 +460,41 @@ fn damage_stages_run_after_finish_step() {
         assert!(last_finish < tear && tear < edges && edges < hinges);
     }
 }
+
+#[test]
+fn spread_owner_ticks_preserves_realtime_at_high_render_rates() {
+    use graphon_deform::solver::schedule::realtime_owner_slots;
+    let config = DeformableSolverConfig::default();
+    let dt = f64::from(config.fixed_dt);
+    for fps in [60, 120, 144, 180, 240, 360] {
+        let elapsed = 1.0 / f64::from(fps);
+        let mut clocks: Vec<_> = (0..3)
+            .map(|_| FrameClock::new(&config, 8).unwrap())
+            .collect();
+        let mut peak_ticks = 0;
+        for _ in 0..fps * 4 {
+            let mut ids = [0, 1, 2];
+            ids.sort_by_key(|&i| std::cmp::Reverse(clocks[i].overdue_ticks()));
+            let mut slots = realtime_owner_slots(elapsed, dt, 3);
+            let mut ticks = 0;
+            for i in ids {
+                let c = &mut clocks[i];
+                assert_eq!(c.queue_realtime_elapsed(elapsed, 2).unwrap(), 0.0);
+                if c.ready_steps() != 0 && (slots > 0 || c.overdue_ticks() >= 2) {
+                    slots = slots.saturating_sub(1);
+                    ticks += c.advance(&config, 0.0, |_| Ok(())).unwrap().steps;
+                }
+                assert!(c.report().pending_seconds < 2.0 * dt + 1e-9);
+            }
+            peak_ticks = peak_ticks.max(ticks);
+        }
+        let expected = (4.0 / dt).floor() as u64;
+        for c in &clocks {
+            assert!(c.report().total_ticks + 1 >= expected);
+        }
+        if fps == 180 {
+            // Exactly one owner tick per high-refresh frame after startup.
+            assert_eq!(peak_ticks, 1);
+        }
+    }
+}

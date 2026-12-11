@@ -139,6 +139,8 @@ pub struct ComputePipelines {
     pub(crate) cooperative_hops: bool,
     pub(crate) cooperative_update: bool,
     pub(crate) fused_neural: bool,
+    pub(crate) fused_super: bool,
+    pub(crate) cooperative_encode: bool,
 }
 impl ComputePipelines {
     /// Compiles all entry points once per solver context. Validation errors are returned.
@@ -183,6 +185,8 @@ impl ComputePipelines {
         }
         let fused_neural = neural_source.contains("override FUSE_RESTRICT")
             && neural_source.contains("override FUSE_PROLONG");
+        let fused_super = neural_source.contains("override FUSE_SUPER_CLEAR")
+            && neural_source.contains("override FUSE_SUPER_RESTRICT");
         let mut stages = Vec::new();
         for &stage in Stage::ALL {
             let (kind, name) = entry(stage);
@@ -202,6 +206,8 @@ impl ComputePipelines {
             });
             let constants: &[(&str, f64)] = if fused_neural {
                 match stage {
+                    Stage::NedoReduce if fused_super => &[("FUSE_SUPER_CLEAR", 1.0)],
+                    Stage::NedoCoarse1 if fused_super => &[("FUSE_SUPER_RESTRICT", 1.0)],
                     Stage::NedoEncode => &[("FUSE_RESTRICT", 1.0)],
                     Stage::NedoUpdate => &[("FUSE_PROLONG", 1.0)],
                     _ => &[],
@@ -235,6 +241,8 @@ impl ComputePipelines {
             cooperative_hops,
             cooperative_update: neural_source.contains("wg_update_features"),
             fused_neural,
+            fused_super,
+            cooperative_encode: neural_source.contains("wg_encode_features"),
         })
     }
     pub fn get(&self, stage: Stage) -> &StagePipeline {

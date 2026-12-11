@@ -1,10 +1,10 @@
 // Scene-wide GPU vertex/triangle broadphase for deformable instances.
 // Source particle positions never leave the GPU. Faces carry stable owner IDs.
-// Each fixed substep rebuilds current peer geometry and the spatial hash.
+// Exact stackless AABB hierarchy, refitted once per owner solver call.
 struct BuildInfo { offset: u32, count: u32, owner_lo: u32, owner_hi: u32 };
 struct QueryInfo {
     triangle_count: u32,
-    hash_mask: u32,
+    leaf_count: u32,
     vertex_count: u32,
     owner_lo: u32,
     owner_hi: u32,
@@ -22,8 +22,7 @@ struct SceneTriangle {
 @group(0) @binding(1) var<storage, read> source_pos: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read> source_faces: array<vec4<u32>>;
 @group(0) @binding(3) var<storage, read_write> scene_faces: array<SceneTriangle>;
-@group(0) @binding(4) var<storage, read_write> hash_head: array<atomic<u32>>;
-@group(0) @binding(5) var<storage, read_write> hash_next: array<u32>;
+@group(0) @binding(4) var<storage, read_write> face_bounds: array<Bounds>;
 @group(0) @binding(6) var<uniform> query: QueryInfo;
 @group(0) @binding(7) var<storage, read_write> candidate: array<vec4<f32>>;
 @group(0) @binding(8) var<storage, read_write> grad_u32: array<atomic<u32>>;
@@ -34,7 +33,7 @@ struct SceneEdge {
 };
 struct EdgeQueryInfo {
     edge_count: u32,
-    hash_mask: u32,
+    leaf_count: u32,
     local_count: u32,
     owner_lo: u32,
     owner_hi: u32,
@@ -44,18 +43,24 @@ struct EdgeQueryInfo {
 };
 @group(0) @binding(9) var<storage, read> source_edges: array<vec2<u32>>;
 @group(0) @binding(10) var<storage, read_write> scene_edges: array<SceneEdge>;
-@group(0) @binding(11) var<storage, read_write> edge_hash_head: array<atomic<u32>>;
-@group(0) @binding(12) var<storage, read_write> edge_hash_next: array<u32>;
+@group(0) @binding(11) var<storage, read_write> edge_bounds: array<Bounds>;
 @group(0) @binding(13) var<storage, read> local_edges: array<vec2<u32>>;
 @group(0) @binding(14) var<uniform> edge_query: EdgeQueryInfo;
 
-fn cell_hash(cell: vec3<i32>) -> u32 {
-    let h = (bitcast<u32>(cell.x) * 73856093u)
-          ^ (bitcast<u32>(cell.y) * 19349663u)
-          ^ (bitcast<u32>(cell.z) * 83492791u);
-    return h & query.hash_mask;
+const LEAF_SIZE: u32 = 8u;
+struct Bounds { lo: vec3<f32>, owner_lo: u32, hi: vec3<f32>, owner_hi: u32 };
+fn overlap(lo0: vec3<f32>, hi0: vec3<f32>, lo1: vec3<f32>, hi1: vec3<f32>, radius: f32) -> bool {
+    if (any(lo1 > hi1)) { return false; }
+    let gap = max(max(lo0 - hi1, lo1 - hi0), vec3<f32>(0.0));
+    return dot(gap, gap) <= radius * radius;
 }
-fn cell_size() -> f32 { return max(query.query_radius * 2.5, 0.06); }
+// Stackless DFS: ascend from right children, then visit the right sibling.
+fn next_node(n: u32) -> u32 {
+    var node = n;
+    while (node > 1u && (node & 1u) != 0u) { node >>= 1u; }
+    if (node == 1u) { return 0u; }
+    return node + 1u;
+}
 
 @compute @workgroup_size(64)
 fn expand_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -79,21 +84,31 @@ fn expand_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
     );
 }
 
+// Each node independently reduces the primitives covered by its implicit
+// subtree. No cross-workgroup barrier, hash collision or overflow list.
 @compute @workgroup_size(64)
-fn clear_hash(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.x <= query.hash_mask) { atomicStore(&hash_head[gid.x], 0xffffffffu); }
-}
-
-@compute @workgroup_size(64)
-fn insert_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let id = gid.x;
-    if (id >= query.triangle_count) { return; }
-    let f = scene_faces[id];
-    if (f.owner.z == 0u) { hash_next[id] = 0xffffffffu; return; }
-    let center = (f.a.xyz + f.b.xyz + f.c.xyz) / 3.0;
-    let cell = vec3<i32>(floor(center / cell_size()));
-    let old = atomicExchange(&hash_head[cell_hash(cell)], id);
-    hash_next[id] = old;
+fn refit_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let node = gid.x + 1u;
+    let leaves = query.leaf_count;
+    if (node >= 2u * leaves) { return; }
+    let depth = firstLeadingBit(node);
+    let span = leaves >> depth;
+    let first = (node - (1u << depth)) * span * LEAF_SIZE;
+    let end = min(first + span * LEAF_SIZE, query.triangle_count);
+    var lo = vec3<f32>(3.402823e38);
+    var hi = vec3<f32>(-3.402823e38);
+    var owner = vec2<u32>(0u);
+    var seen = false;
+    for (var i = first; i < end; i++) {
+        let f = scene_faces[i];
+        if (f.owner.z != 0u) {
+            if (!seen) { owner = f.owner.xy; seen = true; }
+            else if (any(owner != f.owner.xy)) { owner = vec2<u32>(0u); }
+            lo = min(lo, min(f.a.xyz, min(f.b.xyz, f.c.xyz)));
+            hi = max(hi, max(f.a.xyz, max(f.b.xyz, f.c.xyz)));
+        }
+    }
+    face_bounds[node] = Bounds(lo, owner.x, hi, owner.y);
 }
 
 fn closest_point(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
@@ -115,11 +130,6 @@ fn closest_point(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, p: vec3<f32>) -> vec3
     let denom = 1.0 / max(va + vb + vc, 1.0e-12);
     return a + (vb * denom) * ab + (vc * denom) * ac;
 }
-fn extent(f: SceneTriangle, center: vec3<f32>) -> f32 {
-    let d = max(abs(f.a.xyz - center), max(abs(f.b.xyz - center), abs(f.c.xyz - center)));
-    return max(d.x, max(d.y, d.z));
-}
-
 fn add_grad(idx: u32, delta: vec3<f32>) {
     let base = idx * 4u;
     let value = array<f32, 3>(delta.x, delta.y, delta.z);
@@ -135,70 +145,44 @@ fn add_grad(idx: u32, delta: vec3<f32>) {
     }
 }
 
-fn collide_vertex_face(id: u32, face_id: u32, p: vec3<f32>) {
-    let f = scene_faces[face_id];
+fn vertex_force(f: SceneTriangle, p: vec3<f32>) -> vec3<f32> {
     if (f.owner.z == 0u ||
-        (f.owner.x == query.owner_lo && f.owner.y == query.owner_hi)) { return; }
+        (f.owner.x == query.owner_lo && f.owner.y == query.owner_hi)) { return vec3<f32>(0.0); }
     let lo = min(f.a.xyz, min(f.b.xyz, f.c.xyz));
     let hi = max(f.a.xyz, max(f.b.xyz, f.c.xyz));
-    let gap = max(max(lo - p, p - hi), vec3<f32>(0.0));
-    if (dot(gap, gap) > query.query_radius * query.query_radius) { return; }
+    if (!overlap(p, p, lo, hi, query.contact_radius)) { return vec3<f32>(0.0); }
     let close = closest_point(f.a.xyz, f.b.xyz, f.c.xyz, p);
     let delta = p - close;
     let d2 = dot(delta, delta);
-    if (d2 <= 1.0e-14 || d2 >= query.contact_radius * query.contact_radius) { return; }
+    if (d2 <= 1.0e-14 || d2 >= query.contact_radius * query.contact_radius) { return vec3<f32>(0.0); }
     let dist = sqrt(d2);
     let pen = query.contact_radius - dist;
-    add_grad(id, -3.0 * query.contact_stiffness * pen * pen * delta / dist);
+    return -3.0 * query.contact_stiffness * pen * pen * delta / dist;
+}
+
+fn query_vertex(id: u32) {
+    if (id >= query.vertex_count || candidate[id].w > 0.5) { return; }
+    let p = candidate[id].xyz;
+    var total = vec3<f32>(0.0);
+    var node = 1u;
+    let leaves = query.leaf_count;
+    while (node != 0u) {
+        let b = face_bounds[node];
+        if (!((b.owner_lo | b.owner_hi) != 0u && b.owner_lo == query.owner_lo && b.owner_hi == query.owner_hi) && overlap(p, p, b.lo, b.hi, query.contact_radius)) {
+            if (node < leaves) { node *= 2u; continue; }
+            let start = (node - leaves) * LEAF_SIZE;
+            let end = min(start + LEAF_SIZE, query.triangle_count);
+            for (var i = start; i < end; i++) { total += vertex_force(scene_faces[i], p); }
+        }
+        node = next_node(node);
+    }
+    add_grad(id, total);
 }
 
 @compute @workgroup_size(64)
-fn query_vertices(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let id = gid.x;
-    if (id >= query.vertex_count || candidate[id].w > 0.5) { return; }
-    let p = candidate[id].xyz;
-    let base = vec3<i32>(floor(p / cell_size()));
-    for (var z = -1; z <= 1; z++) {
-        for (var y = -1; y <= 1; y++) {
-            for (var x = -1; x <= 1; x++) {
-                let cell = base + vec3<i32>(x, y, z);
-                var index = atomicLoad(&hash_head[cell_hash(cell)]);
-                var hops = 0u;
-                while (index != 0xffffffffu && hops < query.triangle_count) {
-                    hops++;
-                    let f = scene_faces[index];
-                    if (f.owner.z != 0u) {
-                        let center = (f.a.xyz + f.b.xyz + f.c.xyz) / 3.0;
-                        if (all(vec3<i32>(floor(center / cell_size())) == cell)) {
-                            collide_vertex_face(id, index, p);
-                        }
-                    }
-                    index = hash_next[index];
-                }
-            }
-        }
-    }
-    // A centroid can lie outside the 27 cells while its face reaches inside.
-    // The fallback is exact and only visits large triangles.
-    for (var index = 0u; index < query.triangle_count; index++) {
-        let f = scene_faces[index];
-        if (f.owner.z == 0u) { continue; }
-        let center = (f.a.xyz + f.b.xyz + f.c.xyz) / 3.0;
-        if (extent(f, center) + query.query_radius <= cell_size()) { continue; }
-        let cell = vec3<i32>(floor(center / cell_size()));
-        if (any(abs(cell - base) > vec3<i32>(1))) {
-            collide_vertex_face(id, index, p);
-        }
-    }
-}
+fn query_vertices(@builtin(global_invocation_id) gid: vec3<u32>) { query_vertex(gid.x); }
 
-fn edge_cell_size() -> f32 { return max(edge_query.query_radius * 2.5, 0.06); }
-fn edge_cell_hash(cell: vec3<i32>) -> u32 {
-    let h = (bitcast<u32>(cell.x) * 73856093u)
-          ^ (bitcast<u32>(cell.y) * 19349663u)
-          ^ (bitcast<u32>(cell.z) * 83492791u);
-    return h & edge_query.hash_mask;
-}
+
 @compute @workgroup_size(64)
 fn expand_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
     let id = gid.x;
@@ -219,26 +203,33 @@ fn expand_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
         vec4<u32>(build.owner_lo, build.owner_hi, 1u, 0u)
     );
 }
+// Each node independently reduces the primitives covered by its implicit
+// subtree. No cross-workgroup barrier, hash collision or overflow list.
 @compute @workgroup_size(64)
-fn clear_edge_hash(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.x <= edge_query.hash_mask) {
-        atomicStore(&edge_hash_head[gid.x], 0xffffffffu);
+fn refit_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let node = gid.x + 1u;
+    let leaves = edge_query.leaf_count;
+    if (node >= 2u * leaves) { return; }
+    let depth = firstLeadingBit(node);
+    let span = leaves >> depth;
+    let first = (node - (1u << depth)) * span * LEAF_SIZE;
+    let end = min(first + span * LEAF_SIZE, edge_query.edge_count);
+    var lo = vec3<f32>(3.402823e38);
+    var hi = vec3<f32>(-3.402823e38);
+    var owner = vec2<u32>(0u);
+    var seen = false;
+    for (var i = first; i < end; i++) {
+        let f = scene_edges[i];
+        if (f.owner.z != 0u) {
+            if (!seen) { owner = f.owner.xy; seen = true; }
+            else if (any(owner != f.owner.xy)) { owner = vec2<u32>(0u); }
+            lo = min(lo, min(f.a.xyz, f.b.xyz));
+            hi = max(hi, max(f.a.xyz, f.b.xyz));
+        }
     }
+    edge_bounds[node] = Bounds(lo, owner.x, hi, owner.y);
 }
-@compute @workgroup_size(64)
-fn insert_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let id = gid.x;
-    if (id >= edge_query.edge_count) { return; }
-    let edge = scene_edges[id];
-    if (edge.owner.z == 0u) {
-        edge_hash_next[id] = 0xffffffffu;
-        return;
-    }
-    let center = 0.5 * (edge.a.xyz + edge.b.xyz);
-    let cell = vec3<i32>(floor(center / edge_cell_size()));
-    let old = atomicExchange(&edge_hash_head[edge_cell_hash(cell)], id);
-    edge_hash_next[id] = old;
-}
+
 fn seg_closest(p1: vec3<f32>, q1: vec3<f32>, p2: vec3<f32>, q2: vec3<f32>) -> vec2<f32> {
     let d1 = q1 - p1; let d2 = q2 - p2; let r = p1 - p2;
     let a = dot(d1, d1); let e = dot(d2, d2); let f = dot(d2, r);
@@ -259,84 +250,55 @@ fn seg_closest(p1: vec3<f32>, q1: vec3<f32>, p2: vec3<f32>, q2: vec3<f32>) -> ve
     }
     return vec2<f32>(s, t);
 }
-fn edge_extent(edge: SceneEdge) -> f32 {
-    let d = 0.5 * abs(edge.a.xyz - edge.b.xyz);
-    return max(d.x, max(d.y, d.z));
-}
-fn evaluate_edge(id: u32, other_id: u32, e: vec2<u32>,
-                 p: vec3<f32>, q: vec3<f32>) {
-    let other = scene_edges[other_id];
-    if (other.owner.z == 0u ||
-        (other.owner.x == edge_query.owner_lo && other.owner.y == edge_query.owner_hi)) {
-        return;
+fn query_edge(id: u32) {
+    if (id >= edge_query.local_count) { return; }
+    let e = local_edges[id];
+    if (any(e >= vec2<u32>(arrayLength(&candidate)))) { return; }
+    let movable0 = candidate[e.x].w <= 0.5;
+    let movable1 = candidate[e.y].w <= 0.5;
+    if (!movable0 && !movable1) { return; }
+    let p = candidate[e.x].xyz;
+    let q = candidate[e.y].xyz;
+    let lo = min(p,q);
+    let hi = max(p,q);
+    let leaves = edge_query.leaf_count;
+    var node = 1u;
+    var g0 = vec3<f32>(0.0);
+    var g1 = vec3<f32>(0.0);
+    while (node != 0u) {
+        let b = edge_bounds[node];
+        if (!((b.owner_lo | b.owner_hi) != 0u && b.owner_lo == edge_query.owner_lo && b.owner_hi == edge_query.owner_hi) && overlap(lo, hi, b.lo, b.hi, edge_query.contact_radius)) {
+            if (node < leaves) { node *= 2u; continue; }
+            let start = (node - leaves) * LEAF_SIZE;
+            let end = min(start + LEAF_SIZE, edge_query.edge_count);
+            for (var i = start; i < end; i++) {
+                let other = scene_edges[i];
+                if (other.owner.z == 0u ||
+                    (other.owner.x == edge_query.owner_lo && other.owner.y == edge_query.owner_hi)) { continue; }
+                if (!overlap(lo, hi, min(other.a.xyz, other.b.xyz), max(other.a.xyz, other.b.xyz), edge_query.contact_radius)) { continue; }
+                let st = seg_closest(p, q, other.a.xyz, other.b.xyz);
+                let delta = mix(p, q, st.x) - mix(other.a.xyz, other.b.xyz, st.y);
+                let d2 = dot(delta, delta);
+                if (d2 <= 1.0e-14 || d2 >= edge_query.contact_radius * edge_query.contact_radius) { continue; }
+                let dist = sqrt(d2);
+                let pen = edge_query.contact_radius - dist;
+                let force = -1.5 * edge_query.contact_stiffness * pen * pen * (delta / dist);
+                g0 += (1.0 - st.x) * force;
+                g1 += st.x * force;
+            }
+        }
+        node = next_node(node);
     }
-    let lo0 = min(p, q); let hi0 = max(p, q);
-    let lo1 = min(other.a.xyz, other.b.xyz);
-    let hi1 = max(other.a.xyz, other.b.xyz);
-    let gap = max(max(lo0 - hi1, lo1 - hi0), vec3<f32>(0.0));
-    if (dot(gap, gap) > edge_query.query_radius * edge_query.query_radius) { return; }
-    let st = seg_closest(p, q, other.a.xyz, other.b.xyz);
-    let c0 = mix(p, q, st.x);
-    let c1 = mix(other.a.xyz, other.b.xyz, st.y);
-    let delta = c0 - c1;
-    let d2 = dot(delta, delta);
-    if (d2 <= 1.0e-14 || d2 >= edge_query.contact_radius * edge_query.contact_radius) {
-        return;
-    }
-    let dist = sqrt(d2);
-    let pen = edge_query.contact_radius - dist;
-    let force = -1.5 * edge_query.contact_stiffness * pen * pen * (delta / dist);
-    if (candidate[e.x].w <= 0.5) { add_grad(e.x, (1.0 - st.x) * force); }
-    if (candidate[e.y].w <= 0.5) { add_grad(e.y, st.x * force); }
+    if (movable0) { add_grad(e.x, g0); }
+    if (movable1) { add_grad(e.y, g1); }
 }
 
 @compute @workgroup_size(64)
-fn query_local_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let id = gid.x;
-    if (id >= edge_query.local_count) { return; }
-    let e = local_edges[id];
-    if (e.x == 0xffffffffu || e.y == 0xffffffffu ||
-        e.x >= arrayLength(&candidate) || e.y >= arrayLength(&candidate)) {
-        return;
-    }
-    if (candidate[e.x].w > 0.5 && candidate[e.y].w > 0.5) { return; }
-    let p = candidate[e.x].xyz;
-    let q = candidate[e.y].xyz;
-    let mid = 0.5 * (p + q);
-    let cell = vec3<i32>(floor(mid / edge_cell_size()));
-    for (var z = -1; z <= 1; z++) {
-        for (var y = -1; y <= 1; y++) {
-            for (var x = -1; x <= 1; x++) {
-                let target_cell = cell + vec3<i32>(x, y, z);
-                var other_id = atomicLoad(&edge_hash_head[edge_cell_hash(target_cell)]);
-                var hops = 0u;
-                while (other_id != 0xffffffffu && hops < edge_query.edge_count) {
-                    hops++;
-                    let other = scene_edges[other_id];
-                    if (other.owner.z != 0u) {
-                        let center = 0.5 * (other.a.xyz + other.b.xyz);
-                        if (all(vec3<i32>(floor(center / edge_cell_size())) == target_cell)) {
-                            evaluate_edge(id, other_id, e, p, q);
-                        }
-                    }
-                    other_id = edge_hash_next[other_id];
-                }
-            }
-        }
-    }
-    let extent_local = 0.5 * max(
-        abs(p.x - q.x), max(abs(p.y - q.y), abs(p.z - q.z))
-    );
-    for (var other_id = 0u; other_id < edge_query.edge_count; other_id++) {
-        let other = scene_edges[other_id];
-        if (other.owner.z == 0u) { continue; }
-        if (extent_local + edge_extent(other) + edge_query.query_radius <= edge_cell_size()) {
-            continue;
-        }
-        let center = 0.5 * (other.a.xyz + other.b.xyz);
-        let other_cell = vec3<i32>(floor(center / edge_cell_size()));
-        if (any(abs(other_cell - cell) > vec3<i32>(1))) {
-            evaluate_edge(id, other_id, e, p, q);
-        }
-    }
+fn query_local_edges(@builtin(global_invocation_id) gid: vec3<u32>) { query_edge(gid.x); }
+
+// Both domains have independent traversal; only gradient accumulation is
+// shared, through atomic additions. No intermediate global barrier needed.
+@compute @workgroup_size(64)
+fn query_peer_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.y == 0u) { query_vertex(gid.x); } else { query_edge(gid.x); }
 }

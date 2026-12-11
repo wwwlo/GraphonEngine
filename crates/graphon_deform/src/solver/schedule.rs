@@ -32,6 +32,21 @@ pub struct FrameReport {
     pub pending_seconds: f64,
 }
 
+/// Spread independently clocked owner ticks over fast render frames. This
+/// is a soft budget: owners two or more whole ticks behind bypass it. Never
+/// execute before a fixed tick is due and never discard elapsed time here.
+pub fn realtime_owner_slots(elapsed: f64, fixed_dt: f64, objects: usize) -> usize {
+    if objects == 0 {
+        return 0;
+    }
+    if !elapsed.is_finite() || !fixed_dt.is_finite() || fixed_dt <= 0.0 {
+        return objects;
+    }
+    ((elapsed.max(0.0) / fixed_dt * objects as f64) - 1e-5)
+        .ceil()
+        .clamp(1.0, objects as f64) as usize
+}
+
 /// A bounded catch-up clock. Excess elapsed time is retained, never silently dropped.
 /// Reset explicitly (construct a new clock) when changing fixed_dt or restarting a scene.
 pub struct FrameClock {

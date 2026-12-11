@@ -407,6 +407,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
                 spec(0, "reduce_stats", ReadWrite, 16),
                 spec(4, "pool_acc", ReadWrite, 128),
                 spec(5, "coarse_acc", ReadWrite, 4),
+                spec(8, "super_acc", ReadWrite, 4),
             ],
         ],
         Stage::NedoEncode => vec![
@@ -446,11 +447,13 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
                 spec(5, "cluster_inv_size", ReadOnly, 4),
                 spec(6, "coarse_row_ptr", ReadOnly, 4),
                 spec(7, "coarse_neighbors", ReadOnly, 4),
+                spec(8, "super_id", ReadOnly, 4),
             ],
             vec![],
             vec![
                 spec(5, "coarse_acc", ReadWrite, 4),
                 spec(6, "coarse_h", ReadWrite, 4),
+                spec(8, "super_acc", ReadWrite, 4),
             ],
         ],
         Stage::NedoCoarse2 => vec![

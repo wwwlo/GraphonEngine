@@ -36,7 +36,7 @@ use graphon_deform::{
             AsyncSolverReadback, ContactDiagnostics, GpuSolverBindingCache, GpuSolverScheduler,
             SolverSubmissionBatch,
         },
-        schedule::{FrameClock, FrameReport, DEFAULT_MAX_STEPS_PER_FRAME},
+        schedule::{realtime_owner_slots, FrameClock, FrameReport, DEFAULT_MAX_STEPS_PER_FRAME},
         step_params::StepOptions,
         uniforms::CapsuleSet,
         weights::WeightPrecision,
@@ -718,6 +718,13 @@ impl ClothGpuRuntime {
                     }
                 }
                 1 => 2,
+                2 if self
+                    .instances
+                    .values()
+                    .any(|instance| instance.clock.overdue_ticks() >= 2) =>
+                {
+                    2
+                }
                 _ => 1,
             };
             self.step_budget = desired.min(self.step_budget.max(1) + 1);
@@ -779,6 +786,20 @@ impl ClothGpuRuntime {
                             else {
                                 continue;
                             };
+                            if kind == "peer_kernel" {
+                                if let Some(index) =
+                                    graphon_render::render_graph::CLOTH_GPU_PEER_KERNELS
+                                        .iter()
+                                        .position(|name| *name == phase)
+                                {
+                                    self.profile.gpu_detail_object = object.parse().unwrap_or(0);
+                                    self.profile.gpu_peer_expected = expected.parse().unwrap_or(0);
+                                    self.profile.gpu_peer_pairs += 1;
+                                    let slot = &mut self.profile.gpu_peer_ms[index];
+                                    *slot = Some(slot.unwrap_or(0.0) + ms);
+                                }
+                                continue;
+                            }
                             if kind == "kernel" {
                                 if let Some(index) = graphon_render::render_graph::CLOTH_GPU_KERNELS
                                     .iter()
@@ -924,6 +945,7 @@ impl ClothGpuRuntime {
         });
         let queue_depth = self.in_flight.len();
         let mut remaining_extra = self.step_budget.saturating_sub(1);
+        let mut owner_slots = realtime_owner_slots(elapsed, f64::from(1.0f32 / 60.0), frames.len());
         self.profile.fixed_step_budget = 0;
         for frame in ordered {
             let object_start = Instant::now();
@@ -1151,17 +1173,67 @@ impl ClothGpuRuntime {
             if paused && instance.clock.ready_steps() != 0 {
                 self.profile.simulation_deferred_objects += 1;
             }
-            let can_advance = !paused && instance.clock.ready_steps() != 0;
+            let due = instance.clock.ready_steps() != 0;
+            let deadline = instance.clock.overdue_ticks() >= 2;
+            let spread_deferred = !paused && due && owner_slots == 0 && !deadline;
+            if spread_deferred {
+                self.profile.spread_deferred_objects += 1;
+            }
+            let can_advance = !paused && due && !spread_deferred;
+            if can_advance {
+                owner_slots = owner_slots.saturating_sub(1);
+            }
             let elapsed = 0.0;
-            let expanded_animation = match (&instance.topology, frame.animation.as_ref()) {
-                (Some(topology), Some(animation)) => {
-                    Some(expand_cloth_animation(animation, topology)?)
+            let needs_probe = frame.tearing.is_some_and(|tearing| tearing.enable_tearing)
+                && !paused_for_damage
+                && instance.clock.report().total_ticks > instance.damage_probe_tick
+                && !instance.damage_probe.is_pending();
+            let render_buffers = if !can_advance
+                && !needs_damage_snapshot
+                && !needs_probe
+                && !rebuild
+                && !topology_changed
+            {
+                // No GPU commands, solver binding construction, or animation
+                // expansion for this render-only object. Account the clock and
+                // publish zero motion from the already reconstructed streams.
+                let debt_ms = (instance.clock.report().pending_seconds * 1000.0) as f32;
+                self.profile.total_backlog_ms += debt_ms;
+                if debt_ms > self.profile.backlog_ms {
+                    self.profile.backlog_ms = debt_ms;
+                    self.profile.backlog_object = frame.object_id;
                 }
-                _ => None,
-            };
-            let animation = expanded_animation.as_ref().or(frame.animation.as_ref());
+                if instance.damage_probe.is_pending() {
+                    self.profile.damage_probe_pending_objects += 1;
+                }
+                if instance.contact_slot.is_pending() {
+                    self.profile.contact_pending_objects += 1;
+                }
+                self.profile.quiet_objects += 1;
+                self.profile.setup_ms += profile_ms(setup_start);
+                let start = Instant::now();
+                let (positions, normals, tangents, _, _) = instance
+                    .buffers
+                    .render_mesh_buffers()
+                    .ok_or("missing cloth render buffers")?;
+                let result = (
+                    positions.clone(),
+                    normals.clone(),
+                    tangents.clone(),
+                    instance.buffers.render_mesh_counts().0,
+                    positions.clone(),
+                );
+                self.profile.reconstruction_ms += profile_ms(start);
+                result
+            } else {
+                let expanded_animation = match (&instance.topology, frame.animation.as_ref()) {
+                    (Some(topology), Some(animation)) => {
+                        Some(expand_cloth_animation(animation, topology)?)
+                    }
+                    _ => None,
+                };
+                let animation = expanded_animation.as_ref().or(frame.animation.as_ref());
 
-            let render_buffers = {
                 if can_advance {
                     let collider_scene =
                         packed_play_colliders(&frame.rigid_colliders, frame.object_id)?;
@@ -1310,6 +1382,10 @@ impl ClothGpuRuntime {
                 let (batched_peer, legacy_peer) = peer_hooks.expansion_workload();
                 self.profile.peer_batch_dispatches += batched_peer;
                 self.profile.peer_legacy_dispatches += legacy_peer;
+                let (refits, reused, queries) = peer_hooks.contact_workload();
+                self.profile.peer_refits += refits;
+                self.profile.peer_reused_substeps += reused;
+                self.profile.peer_query_dispatches += queries;
                 let work = scheduler.workload();
                 self.profile.direct_dispatches += work.direct_dispatches;
                 self.profile.indirect_dispatches += work.indirect_dispatches;
@@ -1354,6 +1430,15 @@ impl ClothGpuRuntime {
                     if let Some(key) = keys.get_mut(pair as usize) {
                         key.label =
                             format!("kernel|{}|{}|{}", frame.object_id, kernel_expected, kernel);
+                    }
+                }
+                let (peer_expected, peer_labels) = scheduler.take_hook_kernel_profile();
+                for (pair, kernel) in peer_labels {
+                    if let Some(key) = keys.get_mut(pair as usize) {
+                        key.label = format!(
+                            "peer_kernel|{}|{}|{}",
+                            frame.object_id, peer_expected, kernel
+                        );
                     }
                 }
                 if report.steps > 0

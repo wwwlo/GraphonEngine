@@ -6,6 +6,8 @@
 
 override FUSE_RESTRICT: bool = false;
 override FUSE_PROLONG: bool = false;
+override FUSE_SUPER_CLEAR: bool = false;
+override FUSE_SUPER_RESTRICT: bool = false;
 const W: u32 = 32u;
 const HIDDEN: u32 = 64u;
 const WG_SIZE: u32 = 64u;
@@ -56,7 +58,8 @@ struct NedoUniforms {
 @group(0) @binding(4) var<storage, read> cluster_id: array<u32>;        // [N]
 @group(0) @binding(5) var<storage, read> cluster_inv_size: array<f32>;  // [C]
 @group(0) @binding(6) var<storage, read> coarse_row_ptr: array<u32>;    // [C + 1]
-@group(0) @binding(7) var<storage, read> coarse_neighbors: array<u32>;  // [c_nnz]
+@group(0) @binding(7) var<storage, read> coarse_neighbors: array<u32>;
+@group(0) @binding(8) var<storage, read> super_id: array<u32>;  // [c_nnz]
 
 // Group 1: Simulation gradient & optimizer history
 @group(1) @binding(0) var<storage, read> grad_in: array<vec4<f32>>;
@@ -74,7 +77,8 @@ struct NedoUniforms {
 @group(2) @binding(4) var<storage, read_write> pool_acc: array<atomic<i32>, 32>;
 @group(2) @binding(5) var<storage, read_write> coarse_acc: array<atomic<i32>>; // [C * 32]
 @group(2) @binding(6) var<storage, read_write> coarse_h: array<f32>;           // [C * 32]
-@group(2) @binding(7) var<storage, read_write> coarse_out: array<f32>;         // [C * 32]
+@group(2) @binding(7) var<storage, read_write> coarse_out: array<f32>;
+@group(2) @binding(8) var<storage, read_write> super_acc: array<atomic<i32>>;         // [C * 32]
 
 fn safe_tanh(x: f32) -> f32 { return tanh(clamp(x, -15.0, 15.0)); }
 fn soft_clip(x: f32) -> f32 { return 10.0 * safe_tanh(x * 0.1); }
@@ -128,6 +132,9 @@ fn nedo_reduce(
     for (var ci: u32 = i; ci < c_total; ci += stride) {
         atomicStore(&coarse_acc[ci], 0);
     }
+    if (FUSE_SUPER_CLEAR) {
+        for (var si = i; si < arrayLength(&super_acc); si += stride) { atomicStore(&super_acc[si], 0); }
+    }
 
     var g = vec3<f32>(0.0);
     var is_free = 0.0;
@@ -172,14 +179,15 @@ fn nedo_reduce(
 // STAGE 2: nedo_encode (8 storage buffers, 6 KB SRAM cache)
 var<workgroup> wg_stage1_w: array<vec4<f32>, 384>;
 var<workgroup> wg_rms: f32;
+var<workgroup> wg_encode_features: array<vec4<f32>, 64>;
 
 @compute @workgroup_size(64)
 fn nedo_encode(
-    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
 ) {
     let tid = lid.x;
-    let i = gid.x;
 
     for (var idx: u32 = tid; idx < 384u; idx += WG_SIZE) {
         wg_stage1_w[idx] = weights[idx];
@@ -205,63 +213,68 @@ fn nedo_encode(
     }
     workgroupBarrier();
 
-    if (i >= u_nedo.num_verts) { return; }
 
+    let tile = tid / 8u;
+    let lane = tid % 8u;
+    let o = lane * 4u;
     let inv_rms = 1.0 / wg_rms;
-    let rg = raw_grad[i];
-    let is_free = rg.w < 0.5;
-    let lg = select(vec3<f32>(0.0), last_grad[i].xyz, is_free);
-    let lu = select(vec3<f32>(0.0), last_update[i].xyz, is_free);
     let inv_scale = 1.0 / max(exp(log_scale[0].xyz), vec3<f32>(TINY_F32));
 
-    var f: array<f32, 12>;
-    f[0] = soft_clip(rg.x * inv_rms); f[1] = soft_clip(rg.y * inv_rms); f[2] = soft_clip(rg.z * inv_rms);
-    f[3] = soft_clip(lg.x * inv_rms); f[4] = soft_clip(lg.y * inv_rms); f[5] = soft_clip(lg.z * inv_rms);
-    f[6] = soft_clip(lu.x * inv_scale.x); f[7] = soft_clip(lu.y * inv_scale.y); f[8] = soft_clip(lu.z * inv_scale.z);
-    f[9] = 0.0; f[10] = 0.0; f[11] = 0.0;
-
-    // Four consecutive output channels per packed weight fetch.
-    var h1: array<vec4<f32>, 8>;
-    for (var o: u32 = 0u; o < W; o += 4u) {
-        var acc = encode_weight4(OFF_B1 + o);
-        for (var k: u32 = 0u; k < 9u; k++) {
-            acc += f[k] * encode_weight4(OFF_W1 + k * W + o);
+    for (var first = wid.x * 8u; first < u_nedo.num_verts; first += groups.x * 8u) {
+        let i = first + tile;
+        let active_vertex = i < u_nedo.num_verts;
+        var hidden = vec4<f32>(0.0);
+        if (active_vertex) {
+            let rg = raw_grad[i];
+            let is_free = rg.w < 0.5;
+            let lg = select(vec3<f32>(0.0), last_grad[i].xyz, is_free);
+            let lu = select(vec3<f32>(0.0), last_update[i].xyz, is_free);
+            var f: array<f32, 9>;
+            f[0] = soft_clip(rg.x * inv_rms); f[1] = soft_clip(rg.y * inv_rms); f[2] = soft_clip(rg.z * inv_rms);
+            f[3] = soft_clip(lg.x * inv_rms); f[4] = soft_clip(lg.y * inv_rms); f[5] = soft_clip(lg.z * inv_rms);
+            f[6] = soft_clip(lu.x * inv_scale.x); f[7] = soft_clip(lu.y * inv_scale.y); f[8] = soft_clip(lu.z * inv_scale.z);
+            var acc = encode_weight4(OFF_B1 + o);
+            for (var k = 0u; k < 9u; k++) { acc += f[k] * encode_weight4(OFF_W1 + k * W + o); }
+            hidden = nedo_silu4(acc);
         }
-        h1[o / 4u] = nedo_silu4(acc);
-    }
+        wg_encode_features[tid] = hidden;
+        workgroupBarrier();
 
-    var h0: array<vec4<f32>, 8>;
-    var mean = 0.0;
-    for (var o: u32 = 0u; o < W; o += 4u) {
-        var acc = encode_weight4(OFF_B2 + o);
-        for (var k: u32 = 0u; k < 8u; k++) {
-            let x = h1[k];
-            let row = OFF_W2 + k * 32u * 4u + o;
-            acc += x.x * encode_weight4(row);
-            acc += x.y * encode_weight4(row + 32u);
-            acc += x.z * encode_weight4(row + 64u);
-            acc += x.w * encode_weight4(row + 96u);
+        var val = vec4<f32>(0.0);
+        if (active_vertex) {
+            val = encode_weight4(OFF_B2 + o);
+            for (var k = 0u; k < 8u; k++) {
+                let x = wg_encode_features[tile * 8u + k];
+                let row = OFF_W2 + k * 128u + o;
+                val += x.x * encode_weight4(row);
+                val += x.y * encode_weight4(row + 32u);
+                val += x.z * encode_weight4(row + 64u);
+                val += x.w * encode_weight4(row + 96u);
+            }
         }
-        h0[o / 4u] = acc;
-        mean = nedo_sum4_ordered(mean, acc);
-    }
-    mean *= (1.0 / 32.0);
-    var var_sum = 0.0;
-    for (var o: u32 = 0u; o < 8u; o++) {
-        let d = h0[o] - vec4<f32>(mean);
-        var_sum = nedo_sum4_ordered(var_sum, d * d);
-    }
-    let inv_std = inverseSqrt(var_sum * (1.0 / 32.0) + NORM_EPS);
+        workgroupBarrier();
+        wg_encode_features[tid] = val;
+        workgroupBarrier();
 
-    let base = i * W;
-    for (var o: u32 = 0u; o < W; o += 4u) {
-        let val = h0[o / 4u];
-        let normalized = (val - vec4<f32>(mean)) * inv_std * encode_weight4(OFF_GAMMA1 + o) + encode_weight4(OFF_BETA1 + o);
-        for (var c: u32 = 0u; c < 4u; c++) {
-            h0_buf[base + o + c] = val[c];
-            v_buf[base + o + c] = normalized[c];
-            if (FUSE_RESTRICT) { atomicAdd(&coarse_acc[cluster_id[i] * W + o + c], i32(round(normalized[c] * POOL_SCALE))); }
+        if (active_vertex) {
+            var mean = 0.0;
+            for (var k = 0u; k < 8u; k++) { mean = nedo_sum4_ordered(mean, wg_encode_features[tile * 8u + k]); }
+            mean *= (1.0 / 32.0);
+            var var_sum = 0.0;
+            for (var k = 0u; k < 8u; k++) {
+                let d = wg_encode_features[tile * 8u + k] - vec4<f32>(mean);
+                var_sum = nedo_sum4_ordered(var_sum, d*d);
+            }
+            let inv_std = inverseSqrt(var_sum * (1.0 / 32.0) + NORM_EPS);
+            let normalized = (val - vec4<f32>(mean)) * inv_std * encode_weight4(OFF_GAMMA1 + o) + encode_weight4(OFF_BETA1 + o);
+            let base = i * W + o;
+            for (var c = 0u; c < 4u; c++) {
+                h0_buf[base + c] = val[c];
+                v_buf[base + c] = normalized[c];
+                if (FUSE_RESTRICT) { atomicAdd(&coarse_acc[cluster_id[i] * W + o + c], i32(round(normalized[c] * POOL_SCALE))); }
+            }
         }
+        workgroupBarrier();
     }
 }
 
@@ -328,6 +341,10 @@ fn nedo_coarse1(
             coarse_h[b + 1u] = acc.y;
             coarse_h[b + 2u] = acc.z;
             coarse_h[b + 3u] = acc.w;
+            if (FUSE_SUPER_RESTRICT) {
+                let sb = super_id[c] * W + o;
+                for (var ch = 0u; ch < 4u; ch++) { atomicAdd(&super_acc[sb + ch], i32(round(acc[ch] * POOL_SCALE))); }
+            }
         }
         // Only needed when a dispatch is capped by the device dimension limit.
         workgroupBarrier();

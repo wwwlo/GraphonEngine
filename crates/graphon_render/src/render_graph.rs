@@ -1758,6 +1758,15 @@ pub const CLOTH_GPU_KERNELS: [&str; 20] = [
     "BuildIndirect",
 ];
 
+pub const CLOTH_GPU_PEER_KERNELS: [&str; 6] = [
+    "PeerExpand",
+    "PeerRefitVT",
+    "PeerRefitEE",
+    "PeerQueryCombined",
+    "PeerQueryVT",
+    "PeerQueryEE",
+];
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ClothProfile {
     pub fixed_step_budget: u32,
@@ -1825,6 +1834,14 @@ pub struct ClothProfile {
     pub batch_maps: u64,
     pub peer_batch_dispatches: u64,
     pub peer_legacy_dispatches: u64,
+    pub peer_refits: u64,
+    pub peer_reused_substeps: u64,
+    pub peer_query_dispatches: u64,
+    pub spread_deferred_objects: u32,
+    pub quiet_objects: u32,
+    pub gpu_peer_pairs: u32,
+    pub gpu_peer_expected: u32,
+    pub gpu_peer_ms: [Option<f32>; 6],
     pub collider_ms: f32,
     pub encode_ms: f32,
     pub submit_ms: f32,

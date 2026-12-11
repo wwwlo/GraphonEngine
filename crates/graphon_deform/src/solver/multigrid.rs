@@ -172,7 +172,22 @@ impl<'a> MultigridCycle<'a> {
                 !pipelines.fused_neural
                     || !matches!(stage, Stage::NedoRestrict | Stage::NedoProlong)
             })
-            .map(|(s, n)| bind(s, n))
+            .filter(|(stage, _)| {
+                !pipelines.fused_super || !matches!(stage, Stage::SuperClear | Stage::SuperRestrict)
+            })
+            .map(|(s, n)| {
+                bind(
+                    s,
+                    if s == Stage::NedoEncode && pipelines.cooperative_encode {
+                        counts
+                            .vertices
+                            .div_ceil(8)
+                            .min(device.limits().max_compute_workgroups_per_dimension)
+                    } else {
+                        n
+                    },
+                )
+            })
             .collect();
         let commit = bind(Stage::DatCommitScale, 1);
         if let Some(e) = scope.pop().await {

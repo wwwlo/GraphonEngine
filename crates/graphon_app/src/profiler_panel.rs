@@ -554,6 +554,13 @@ fn cloth_profile_ui(ui: &mut egui::Ui, panel: &PanelState) {
             ui.label(format!("Solver workload: {} direct + {} indirect dispatches | {} direct workgroups | {} iterations | {} submissions | {} hook calls",
                 p.direct_dispatches, p.indirect_dispatches, p.direct_workgroups, p.iterations, p.solver_submissions, p.hook_calls));
             ui.label(format!("Peer geometry expansion: {} batched / {} legacy dispatches", p.peer_batch_dispatches, p.peer_legacy_dispatches));
+            ui.label(format!("Peer BVH refits/reused substeps/query dispatches: {}/{}/{}", p.peer_refits, p.peer_reused_substeps, p.peer_query_dispatches));
+            if p.gpu_peer_pairs > 0 {
+                for (name, ms) in graphon_render::render_graph::CLOTH_GPU_PEER_KERNELS.iter().zip(p.gpu_peer_ms) {
+                    if let Some(ms) = ms { ui.label(format!("{name}: {:.3} us", ms * 1000.0)); }
+                }
+            }
+            ui.label(format!("Spread-deferred objects: {} | render-only fast path: {}", p.spread_deferred_objects, p.quiet_objects));
             ui.weak("Solver dispatches exclude hook-internal/reconstruction/readback commands; submissions include shared frame batches. Fused NedoEncode includes Restrict and NedoUpdate includes Prolong.");
             ui.label(format!("Batch final flush: {:.3} ms | inclusive encode/submit/map: {:.3}/{:.3}/{:.3} ms, {} maps",
                 p.batch_finalize_ms, p.batch_encode_ms, p.batch_submit_ms, p.batch_map_ms, p.batch_maps));
@@ -1145,7 +1152,7 @@ const RT_DETAIL_COLUMNS: [&str; 13] = [
     "rt_tlas_build_gpu_ms",
 ];
 
-const CLOTH_DETAIL_COLUMNS: [&str; 157] = [
+const CLOTH_DETAIL_COLUMNS: [&str; 170] = [
     "cloth_broadphase_ms",
     "cloth_total_ms",
     "cloth_setup_ms",
@@ -1303,6 +1310,19 @@ const CLOTH_DETAIL_COLUMNS: [&str; 157] = [
     "swapchain_present_mode",
     "cloth_peer_batch_dispatches",
     "cloth_peer_legacy_dispatches",
+    "cloth_peer_refits",
+    "cloth_peer_reused_substeps",
+    "cloth_peer_query_dispatches",
+    "cloth_gpu_peer_pairs",
+    "cloth_gpu_peer_expected",
+    "cloth_peer_PeerExpand_gpu_ms",
+    "cloth_peer_PeerRefitVT_gpu_ms",
+    "cloth_peer_PeerRefitEE_gpu_ms",
+    "cloth_peer_PeerQueryCombined_gpu_ms",
+    "cloth_peer_PeerQueryVT_gpu_ms",
+    "cloth_peer_PeerQueryEE_gpu_ms",
+    "cloth_spread_deferred_objects",
+    "cloth_quiet_objects",
 ];
 
 pub fn csv_of(history: &ProfilerHistory) -> String {
@@ -1545,6 +1565,21 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
         out.push_str(&format!(
             ";{};{}",
             p.peer_batch_dispatches, p.peer_legacy_dispatches
+        ));
+        out.push_str(&format!(
+            ";{};{};{}",
+            p.peer_refits, p.peer_reused_substeps, p.peer_query_dispatches
+        ));
+        out.push_str(&format!(";{};{}", p.gpu_peer_pairs, p.gpu_peer_expected));
+        for ms in p.gpu_peer_ms {
+            out.push(';');
+            if let Some(ms) = ms {
+                out.push_str(&format!("{ms:.6}"));
+            }
+        }
+        out.push_str(&format!(
+            ";{};{}",
+            p.spread_deferred_objects, p.quiet_objects
         ));
         out.push('\n');
     }

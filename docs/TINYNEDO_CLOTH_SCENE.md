@@ -118,3 +118,56 @@ frame IDs; do not infer exact compositor/GPU wait durations from callbacks.
 Tests: tiny_nedo_gpu_conformance; tiny_nedo_gpu_kernel_benchmark with
 GRAPHON_NEDO_BASELINE_REF=76fa27f6; forced_vt_ee_overflow_matches_unbounded_reference;
 peer_batch_matches_legacy_gpu; profiler CSV tests.
+## 180 FPS optimization: exact inter-object hierarchy and deadline spreading
+
+The centroid spatial hash and its per-query large-primitive full scans have
+been replaced with a GPU-resident implicit binary AABB hierarchy, eight
+primitives per leaf. Bounds are independently refitted from the current
+expanded peer geometry, and stackless DFS rejects nonoverlapping subtrees.
+Uniformly owned nodes can reject the local owner before leaf traversal.
+Unlike the old centroid hash, build/query do not depend on a matching cell
+size or a maximum primitive extent. Mixed owner nodes and deleted primitives
+remain conservatively handled. This is a fixed topology hierarchy, not a
+SAH/Morton-sorted BVH; the direct refit costs O(N log N) in the worst case.
+
+The persistent source bindings are reused while object IDs, buffer identities
+and primitive counts remain unchanged. Other owners' positions are immutable
+during the current sequential owner solve, so their expanded geometry and
+BVH are reused across every substep of that call, including catch-up ticks.
+A new owner solve refits again. Local candidates are always current; no
+stale local pair list, distance cutoff approximation or motion extrapolation
+is introduced. Peer geometry sources are collected at render-frame start,
+so topology replacements become visible to other owners at the next
+source collection, as in the previous runtime. Cross-owner parallel
+neural dispatch is not introduced.
+
+VT and EE queries share a single 2D dispatch with per-domain traversal and
+local gradient accumulation before atomics. Separate-domain fallbacks remain.
+The previous clear/insert hash stages no longer exist. GPU detail profiling
+records PeerExpand, PeerRefitVT, PeerRefitEE, PeerQueryCombined (or separate
+PeerQueryVT/PeerQueryEE on single-domain paths). CSV counters record refits,
+reused substeps, query dispatches, timestamp pairs and expected pairs.
+
+The V-cycle now uses nine dispatches: NedoReduce clears super_acc,
+NedoCoarse1 emits super restriction directly, and NedoEncode cooperatively
+evaluates eight vertices per 64-thread workgroup. Packed FP16 weights and
+FP32 ordered normalization/accumulation are preserved. Historical shader
+sources retain their own dispatch geometry and fusion flags for A/B.
+
+At high render rates a soft per-frame owner-slot allowance spreads due
+fixed ticks, with debt priority and a deadline bypass at two overdue ticks.
+The step remains 1/60 s; owners are never advanced early, and delayed ticks
+remain queued. This changes presentation-frame grouping, not the solver's
+configured iterations/substeps. The no-work path skips scheduler/binding
+construction for already reconstructed streams while still collecting damage
+and contact readback state.
+
+Acceptance: 180 FPS means 5.556 ms average wall frame time with >=99% of
+required physical ticks, no lost simulation time, and active inter-object
+contacts. An offscreen benchmark is not a swapchain/interactive FPS test.
+The fixed-cadence 180 Hz clock test checks scheduling only. The physical-GPU
+peer_bvh_gpu test compares contact gradients with exhaustive all-pair
+enumeration (including large primitives, deleted primitives, non-power-of-two
+counts, full owner IDs and mismatched old hash cell sizes), then compares
+GPU timestamps against immutable 1b34300e. Tests do not establish worst-case
+acceleration for fully overlapping geometry.

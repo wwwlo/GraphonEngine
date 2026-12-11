@@ -1059,7 +1059,7 @@ fn run(
             probe_bake,
         } = frame_job;
         // Unified scene-wide broadphase. GPU positions remain owned by each
-        // fixed-step instance; the hash is rebuilt at each solver substep.
+        // fixed-step instance; the peer BVH is refitted once per owner solve.
         let broadphase_start = Instant::now();
         let active_ids: std::collections::BTreeSet<u64> = cloth
             .iter()

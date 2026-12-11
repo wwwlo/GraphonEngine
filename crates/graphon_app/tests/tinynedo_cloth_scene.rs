@@ -296,7 +296,8 @@ fn cloth_frame_benchmark(uncapped: bool) {
     );
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("cloth steady-state 60fps GPU benchmark"),
-        required_features: adapter.features() & wgpu::Features::SHADER_F16,
+        required_features: adapter.features()
+            & (wgpu::Features::SHADER_F16 | wgpu::Features::SUBGROUP),
         required_limits: graphon_gfx::desktop_limits(&adapter),
         ..Default::default()
     }))
@@ -319,6 +320,8 @@ fn cloth_frame_benchmark(uncapped: bool) {
     });
     let target_view = target.create_view(&Default::default());
     let mut runtime = ClothGpuRuntime::default();
+    let mut peers =
+        graphon_app::deformable_interobject::InterObjectGpuContacts::new(&device).unwrap();
     let mut total_ms = Vec::with_capacity(measured);
     let mut cloth_ms = Vec::with_capacity(measured);
     let mut render_ms = Vec::with_capacity(measured);
@@ -330,6 +333,9 @@ fn cloth_frame_benchmark(uncapped: bool) {
     let mut damage_readback_ms = 0.0f64;
     let mut contact_readback_ms = 0.0f64;
     let mut submissions = 0u64;
+    let mut peer_refits = 0u64;
+    let mut peer_reuse = 0u64;
+    let mut peer_queries = 0u64;
     let mut gpu_backpressure = 0u64;
     let mut dropped_ms = 0.0f64;
     let mut max_backlog_ms = 0.0f32;
@@ -350,8 +356,18 @@ fn cloth_frame_benchmark(uncapped: bool) {
         let begin = Instant::now();
         let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, 50.0, 0.1, 100.0);
         let before_cloth = Instant::now();
+        peers
+            .prepare(&device, &queue, &runtime.peer_meshes())
+            .unwrap();
         runtime
-            .update_and_publish(&device, &queue, &mut renderer, &mut snapshot, &frames)
+            .update_and_publish_with_peers(
+                &device,
+                &queue,
+                &mut renderer,
+                &mut snapshot,
+                &frames,
+                Some(&peers),
+            )
             .expect("live cloth GPU update");
         let before_render = Instant::now();
         let submission = queue.submit([renderer.render(
@@ -384,6 +400,9 @@ fn cloth_frame_benchmark(uncapped: bool) {
             let profile = runtime.profile();
             simulated_ticks += u64::from(profile.fixed_steps);
             submissions += profile.solver_submissions;
+            peer_refits += profile.peer_refits;
+            peer_reuse += profile.peer_reused_substeps;
+            peer_queries += profile.peer_query_dispatches;
             gpu_backpressure += u64::from(profile.gpu_backpressure_frames);
             dropped_ms += f64::from(profile.dropped_simulation_ms);
             max_backlog_ms = max_backlog_ms.max(profile.backlog_ms);
@@ -434,6 +453,7 @@ fn cloth_frame_benchmark(uncapped: bool) {
         wait_avg,
         wait_p95,
     );
+    println!("mean_fps={:.2} peer_refits={peer_refits} peer_reuse={peer_reuse} peer_queries={peer_queries}", 1000.0 / avg);
     let expected_ticks = if uncapped {
         f64::from(world.time_s - window_start) * 60.0 * frames.len() as f64
     } else {
@@ -578,7 +598,7 @@ fn tinynedo_cloth_profiler_gpu() {
             for (index, &count) in p.kernel_dispatches[..13].iter().enumerate() {
                 assert_eq!(
                     count,
-                    if matches!(index, 2 | 10) {
+                    if matches!(index, 2 | 4 | 5 | 10) {
                         0
                     } else {
                         p.iterations
@@ -601,7 +621,7 @@ fn tinynedo_cloth_profiler_gpu() {
             kernels_seen |= p.gpu_kernel_ms[..13]
                 .iter()
                 .enumerate()
-                .all(|(index, ms)| matches!(index, 2 | 10) || ms.is_some())
+                .all(|(index, ms)| matches!(index, 2 | 4 | 5 | 10) || ms.is_some())
                 && p.gpu_kernel_ms[13].is_some()
                 && p.gpu_kernel_ms[19].is_some();
         }
@@ -725,7 +745,7 @@ fn tinynedo_quiet_damage_stream_uncapped_clocks_gpu() {
         1.0,
     );
     let mut peers = InterObjectGpuContacts::new(&device).unwrap();
-    for fps in [120u32, 240] {
+    for fps in [120u32, 180, 240] {
         let mut runtime = ClothGpuRuntime::default();
         let mut probes = 0;
         let mut probe_pending = 0;
@@ -734,6 +754,9 @@ fn tinynedo_quiet_damage_stream_uncapped_clocks_gpu() {
         let mut dropped_ms = 0.0f32;
         let mut peak_backlog_ms = 0.0f32;
         let mut submissions = 0;
+        let mut peer_refits = 0;
+        let mut peer_reuse = 0;
+        let mut peer_queries = 0;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         for frame in 0..=fps * 2 {
             world.time_s = frame as f32 / fps as f32;
@@ -760,6 +783,9 @@ fn tinynedo_quiet_damage_stream_uncapped_clocks_gpu() {
             dropped_ms += profile.dropped_simulation_ms;
             peak_backlog_ms = peak_backlog_ms.max(profile.backlog_ms);
             submissions += profile.solver_submissions;
+            peer_refits += profile.peer_refits;
+            peer_reuse += profile.peer_reused_substeps;
+            peer_queries += profile.peer_query_dispatches;
             // Keep multiple render updates between explicit test waits; production
             // never waits on header maps. This tests scheduling, not measured FPS.
             if frame % 3 == 2 {
@@ -783,6 +809,8 @@ fn tinynedo_quiet_damage_stream_uncapped_clocks_gpu() {
             );
         }
         assert!(probes > 0 && probe_pending > 0);
+        assert!(peer_refits > 0 && peer_reuse > peer_refits && peer_queries > peer_refits);
+        println!("peer refits={peer_refits} reused={peer_reuse} queries={peer_queries}");
         assert_eq!(snapshots, 0, "quiet cloth must never read a full snapshot");
         assert_eq!(
             damage_pending, 0,
