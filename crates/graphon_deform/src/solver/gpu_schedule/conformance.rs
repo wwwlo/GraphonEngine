@@ -4,11 +4,11 @@
 //! Modified: Rust TNPK IO, actual GraphonEngine GPU bindings and fixed-step scheduler.
 use super::*;
 use crate::{
-    DeformableGpuState,
     gpu::{compute::ShaderTier, simulation_buffers::BufferConfig},
     preprocess::{ClusterGraph, Csr, PreparedMesh},
     solver::uniforms::Capsule,
     solver::weights::WeightPrecision,
+    DeformableGpuState,
 };
 use std::{
     collections::BTreeMap,
@@ -741,17 +741,17 @@ fn tiny_nedo_gpu_conformance() {
     println!("conformance report: {}", report.display());
 }
 
-// Measure the two production entry points without CPU submission/readback in the interval.
-// A/B can use a previous executable's embedded WGSL, without changing the working tree.
-fn neural_kernel_samples(solver: &GpuSolverScheduler<'_>, samples: u32) -> Vec<[f64; 3]> {
+// Measure the seven production entry points without CPU submission/readback in the interval.
+// A/B can use an immutable Git revision, without changing the working tree.
+fn neural_kernel_samples(solver: &GpuSolverScheduler<'_>, samples: u32) -> Vec<[f64; 8]> {
     let device = solver.device;
     let queue = solver.queue;
     let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
-        label: Some("NedoEncode/NedoUpdate timestamps"),
+        label: Some("Neural kernel timestamps"),
         ty: wgpu::QueryType::Timestamp,
-        count: samples * 6,
+        count: samples * 16,
     });
-    let bytes = u64::from(samples) * 48;
+    let bytes = u64::from(samples) * 128;
     let resolve = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("neural kernel timestamp resolve"),
         size: bytes,
@@ -771,21 +771,26 @@ fn neural_kernel_samples(solver: &GpuSolverScheduler<'_>, samples: u32) -> Vec<[
             solver.cycle.encode(&mut pass);
         }
         for sample in 0..samples {
-            pass.write_timestamp(&queries, sample * 6 + 4);
+            pass.write_timestamp(&queries, sample * 16 + 14);
             solver
                 .cycle
                 .encode_observed(&mut pass, |pass, stage, _, begin| {
                     let base = match stage {
                         Stage::NedoEncode => 0,
                         Stage::NedoUpdate => 2,
+                        Stage::NedoFinish => 4,
+                        Stage::NedoCoarse1 => 6,
+                        Stage::NedoCoarse2 => 8,
+                        Stage::SuperHop1 => 10,
+                        Stage::SuperHop2 => 12,
                         _ => return,
                     };
-                    pass.write_timestamp(&queries, sample * 6 + base + u32::from(!begin));
+                    pass.write_timestamp(&queries, sample * 16 + base + u32::from(!begin));
                 });
-            pass.write_timestamp(&queries, sample * 6 + 5);
+            pass.write_timestamp(&queries, sample * 16 + 15);
         }
     }
-    encoder.resolve_query_set(&queries, 0..samples * 6, &resolve, 0);
+    encoder.resolve_query_set(&queries, 0..samples * 16, &resolve, 0);
     encoder.copy_buffer_to_buffer(&resolve, 0, &readback, 0, bytes);
     queue.submit([encoder.finish()]);
     let slice = readback.slice(..);
@@ -798,13 +803,18 @@ fn neural_kernel_samples(solver: &GpuSolverScheduler<'_>, samples: u32) -> Vec<[
     let mapped = slice.get_mapped_range().unwrap();
     let period_us = f64::from(queue.get_timestamp_period()) / 1000.0;
     let values = mapped
-        .chunks_exact(48)
+        .chunks_exact(128)
         .map(|row| {
             let ts = |i: usize| u64::from_le_bytes(row[i * 8..i * 8 + 8].try_into().unwrap());
             [
                 ts(1).checked_sub(ts(0)).unwrap() as f64 * period_us,
                 ts(3).checked_sub(ts(2)).unwrap() as f64 * period_us,
                 ts(5).checked_sub(ts(4)).unwrap() as f64 * period_us,
+                ts(7).checked_sub(ts(6)).unwrap() as f64 * period_us,
+                ts(9).checked_sub(ts(8)).unwrap() as f64 * period_us,
+                ts(11).checked_sub(ts(10)).unwrap() as f64 * period_us,
+                ts(13).checked_sub(ts(12)).unwrap() as f64 * period_us,
+                ts(15).checked_sub(ts(14)).unwrap() as f64 * period_us,
             ]
         })
         .collect();
@@ -813,51 +823,24 @@ fn neural_kernel_samples(solver: &GpuSolverScheduler<'_>, samples: u32) -> Vec<[
     values
 }
 
-// Optional baseline: use the exact shader strings embedded by include_str! in an
-// earlier GraphonEngine executable. The environment variable is test-only.
-fn embedded_neural_baseline(exe: &[u8], tier: ShaderTier) -> &str {
-    let title: &[u8] = match tier {
-        ShaderTier::Fp32 => b"// Tiny-NeDO v2 (2-Level V-Cycle, width=32, mlp_mult=2, depth=1)",
-        ShaderTier::Fp16 => b"// Tiny-NeDO v2 (2-Level V-Cycle)",
-        ShaderTier::Fp16Subgroup => b"// Tiny-NeDO v2 (2-Level V-Cycle)",
-    };
-    let header =
-        b"// ============================================================================\n";
-    let tail =
-        b"update_out[i] = vec4<f32>(wg_next_scale * d.xyz * free_mask, free_mask);\n    }\n}\n";
-    let candidates: Vec<_> = exe
-        .windows(title.len())
-        .enumerate()
-        .filter_map(|(pos, bytes)| {
-            if bytes != title || pos < header.len() || &exe[pos - header.len()..pos] != header {
-                return None;
-            }
-            let start = pos - header.len();
-            let limit = (start + 64 * 1024).min(exe.len());
-            let src = &exe[start..limit];
-            let end = src.windows(tail.len()).position(|w| w == tail)? + tail.len();
-            let shader = std::str::from_utf8(&src[..end]).ok()?;
-            let matches_tier = match tier {
-                ShaderTier::Fp32 => shader.contains("FP32 WGSL"),
-                ShaderTier::Fp16 => shader.contains("On-Chip Workgroup SRAM Cache"),
-                ShaderTier::Fp16Subgroup => shader.contains("`subgroups` + Workgroup SRAM"),
-            };
-            (matches_tier
-                && shader.contains("var h1: array<f32, 32>;")
-                && shader.contains("Four output channels reuse each input load"))
-            .then_some(shader)
-        })
-        .collect();
-    assert_eq!(
-        candidates.len(),
-        1,
-        "expected exactly one prior vector-update shader for {tier:?}"
+// Read an immutable baseline from Git without changing the working tree.
+fn neural_baseline_source(reference: &str, file: &str) -> String {
+    let path = format!("{reference}:crates/graphon_deform/shaders/{file}");
+    let out = Command::new("git")
+        .args(["show", &path])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "baseline {path}: {}",
+        String::from_utf8_lossy(&out.stderr)
     );
-    candidates[0]
+    String::from_utf8(out.stdout).unwrap()
 }
 
 #[test]
-#[ignore = "physical GPU timestamp benchmark; optional prior executable for A/B"]
+#[ignore = "physical GPU timestamp benchmark; optional Git ref for A/B"]
 fn tiny_nedo_gpu_kernel_benchmark() {
     let base = reference_dir();
     node(&base.join("pack_scenes.mjs"), &[]);
@@ -884,7 +867,7 @@ fn tiny_nedo_gpu_kernel_benchmark() {
     }))
     .unwrap();
     println!("neural benchmark GPU: {info:?}");
-    let baseline = std::env::var_os("GRAPHON_NEDO_BASELINE_EXE").map(|p| fs::read(p).unwrap());
+    let baseline = std::env::var("GRAPHON_NEDO_BASELINE_REF").ok();
     let mut gpu = DeformableGpuState::new(&device, &queue);
     for tier in [ShaderTier::Fp32, ShaderTier::Fp16, ShaderTier::Fp16Subgroup] {
         if !tier.supported(&device) {
@@ -897,11 +880,24 @@ fn tiny_nedo_gpu_kernel_benchmark() {
         };
         let weights = gpu.shared_weights_for(&root(), precision).unwrap();
         let pipelines = pollster::block_on(ComputePipelines::create(&device, tier)).unwrap();
-        let old_pipelines = baseline.as_ref().map(|exe| {
-            let source = embedded_neural_baseline(exe, tier);
-            println!("baseline {tier:?}: {} WGSL bytes", source.len());
-            pollster::block_on(ComputePipelines::create_with_neural_source(
-                &device, tier, source,
+        let old_pipelines = baseline.as_ref().map(|reference| {
+            let filename = match tier {
+                ShaderTier::Fp32 => "tiny_nedo_v2.wgsl",
+                ShaderTier::Fp16 => "tiny_nedo_v2_f16.wgsl",
+                ShaderTier::Fp16Subgroup => "tiny_nedo_v2_f16_subgroups.wgsl",
+            };
+            let source = neural_baseline_source(reference, filename);
+            let super_source = neural_baseline_source(reference, "tiny_nedo_v3_super.wgsl");
+            // The baseline has one invocation per cluster; use its own dispatch geometry.
+            let cooperative = source.contains("wg_coarse1_msg");
+            println!("baseline {reference} {tier:?}: cooperative={cooperative}");
+            pollster::block_on(ComputePipelines::create_with_sources(
+                &device,
+                tier,
+                &source,
+                &super_source,
+                cooperative,
+                None,
             ))
             .unwrap()
         });
@@ -959,7 +955,7 @@ fn tiny_nedo_gpu_kernel_benchmark() {
                     }
                 }
             }
-            let summarize = |samples: &[[f64; 3]], index: usize| {
+            let summarize = |samples: &[[f64; 8]], index: usize| {
                 let mut v: Vec<_> = samples.iter().map(|s| s[index]).collect();
                 v.sort_by(f64::total_cmp);
                 (
@@ -968,9 +964,18 @@ fn tiny_nedo_gpu_kernel_benchmark() {
                     v[(v.len() * 95 / 100).min(v.len() - 1)],
                 )
             };
-            for (i, kernel) in ["NedoEncode", "NedoUpdate", "V-Cycle"]
-                .into_iter()
-                .enumerate()
+            for (i, kernel) in [
+                "NedoEncode",
+                "NedoUpdate",
+                "NedoFinish",
+                "NedoCoarse1",
+                "NedoCoarse2",
+                "SuperHop1",
+                "SuperHop2",
+                "V-Cycle",
+            ]
+            .into_iter()
+            .enumerate()
             {
                 let (avg, p50, p95) = summarize(&after, i);
                 println!(
@@ -987,6 +992,229 @@ fn tiny_nedo_gpu_kernel_benchmark() {
             }
             drop(old);
             drop(solver);
+            buffers.retire(&mut gpu.pool);
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            gpu.pool.collect();
+        }
+    }
+}
+
+fn broadphase_samples(
+    solver: &GpuSolverScheduler<'_>,
+    samples: u32,
+) -> (Vec<[u32; 2]>, Vec<[u32; 2]>, [f64; 2]) {
+    let device = solver.device;
+    let queue = solver.queue;
+    let counts = solver.buffers.topology_counts();
+    let hash_groups = solver.buffers.config.hash_size.div_ceil(64);
+    let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
+        label: Some("Broadphase A/B timestamps"),
+        ty: wgpu::QueryType::Timestamp,
+        count: samples * 4,
+    });
+    let bytes = u64::from(samples) * 32;
+    let resolve = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("broadphase timestamp resolve"),
+        size: bytes,
+        usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("broadphase timestamp readback"),
+        size: bytes,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        let stages = [
+            (Stage::HashClear, hash_groups),
+            (Stage::HashInsert, counts.faces.div_ceil(64)),
+            (Stage::HashQuery, counts.vertices.div_ceil(64)),
+            (Stage::HashClearEE, hash_groups),
+            (Stage::HashInsertEE, counts.edges.div_ceil(64)),
+            (Stage::HashQueryEE, counts.edges.div_ceil(64)),
+        ];
+        for sample in 0..samples + 8 {
+            for (stage, groups) in stages {
+                if groups == 0 {
+                    continue;
+                }
+                let timestamp = match stage {
+                    Stage::HashQuery => Some(0),
+                    Stage::HashQueryEE => Some(2),
+                    _ => None,
+                }
+                .filter(|_| sample >= 8)
+                .map(|offset| (sample - 8) * 4 + offset);
+                solver.bind_stage(&mut pass, stage, false);
+                if let Some(q) = timestamp {
+                    pass.write_timestamp(&query_set, q);
+                }
+                pass.dispatch_workgroups(groups, 1, 1);
+                if let Some(q) = timestamp {
+                    pass.write_timestamp(&query_set, q + 1);
+                }
+            }
+        }
+    }
+    encoder.resolve_query_set(&query_set, 0..samples * 4, &resolve, 0);
+    encoder.copy_buffer_to_buffer(&resolve, 0, &readback, 0, bytes);
+    queue.submit([encoder.finish()]);
+    let slice = readback.slice(..);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        sender.send(result).unwrap()
+    });
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    receiver.recv().unwrap().unwrap();
+    let mapped = slice.get_mapped_range().unwrap();
+    let period = f64::from(queue.get_timestamp_period()) / 1000.0;
+    let mut times = [0.0; 2];
+    for row in mapped.chunks_exact(32) {
+        let ts = |i: usize| u64::from_le_bytes(row[i * 8..i * 8 + 8].try_into().unwrap());
+        for i in 0..2 {
+            times[i] += ts(i * 2 + 1).checked_sub(ts(i * 2)).unwrap() as f64 * period;
+        }
+    }
+    times.iter_mut().for_each(|t| *t /= f64::from(samples));
+    drop(mapped);
+    readback.unmap();
+    let counts = read(solver, "pair_counts", 4);
+    assert_eq!(counts[2].to_bits(), 0, "test must not overflow");
+    let pairs = |name, count: f32| {
+        let n = count.to_bits() as usize;
+        if n == 0 {
+            return Vec::new();
+        }
+        let mut pairs: Vec<[u32; 2]> = read(solver, name, n * 2)
+            .chunks_exact(2)
+            .map(|pair| [pair[0].to_bits(), pair[1].to_bits()])
+            .collect();
+        pairs.sort_unstable();
+        assert!(!pairs.windows(2).any(|p| p[0] == p[1]), "duplicate {name}");
+        pairs
+    };
+    (
+        pairs("vt_pairs", counts[0]),
+        pairs("ee_pairs", counts[1]),
+        times,
+    )
+}
+
+#[test]
+#[ignore = "physical GPU, immutable Git baseline for broadphase A/B"]
+fn tiny_nedo_broadphase_gpu_benchmark() {
+    let base = reference_dir();
+    node(&base.join("pack_scenes.mjs"), &[]);
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .unwrap();
+    let info = adapter.get_info();
+    assert!(matches!(
+        info.device_type,
+        wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+    ));
+    let timing = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: timing,
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .unwrap();
+    let reference =
+        std::env::var("GRAPHON_HASH_BASELINE_REF").unwrap_or_else(|_| "aacb8fe6".into());
+    let source = neural_baseline_source(&reference, "physics_grad.wgsl");
+    let tier = ShaderTier::Fp32;
+    let mut gpu = DeformableGpuState::new(&device, &queue);
+    let weights = gpu
+        .shared_weights_for(&root(), WeightPrecision::Fp32)
+        .unwrap();
+    let current = pollster::block_on(ComputePipelines::create(&device, tier)).unwrap();
+    let previous = pollster::block_on(ComputePipelines::create_with_sources(
+        &device,
+        tier,
+        tier.neural_source(),
+        crate::gpu::compute::SUPER,
+        true,
+        Some(&source),
+    ))
+    .unwrap();
+    println!("broadphase baseline {reference}: {info:?}");
+    for scene in ["cloth_hang", "cloth_two_layer", "jelly_tet"] {
+        let pack = Pack::load(&base.join("out/packs").join(format!("{scene}.tnpk")));
+        let mesh = pack.mesh();
+        for hash_size in [16384, 32] {
+            let config = BufferConfig {
+                hash_size,
+                max_vt_pairs: 2000000,
+                max_ee_pairs: 2000000,
+                ..Default::default()
+            };
+            let buffers = SimulationBuffers::create(&mut gpu.pool, &mesh, config, false).unwrap();
+            let old = pollster::block_on(GpuSolverScheduler::new(
+                &device,
+                &queue,
+                &previous,
+                &buffers,
+                weights.clone(),
+            ))
+            .unwrap();
+            let new = pollster::block_on(GpuSolverScheduler::new(
+                &device,
+                &queue,
+                &current,
+                &buffers,
+                weights.clone(),
+            ))
+            .unwrap();
+            let counts = buffers.topology_counts();
+            write(&new, "candidate", pack.f("k.pos_perturbed"));
+            for radius in [0.005, 0.02, 0.08, 0.16] {
+                let mut options = pack.options();
+                options.query_radius = radius;
+                options.enable_vt = true;
+                options.enable_ee = true;
+                let (mut sim, dat) = options
+                    .pack(StepMeshCounts {
+                        verts: counts.vertices,
+                        faces: counts.faces,
+                        hinges: counts.hinges,
+                        edges: counts.edges,
+                    })
+                    .unwrap();
+                sim.hash_table_mask = hash_size - 1;
+                sim.max_vt_pairs = config.max_vt_pairs;
+                sim.ee_params[0] = config.max_ee_pairs;
+                buffers
+                    .update_uniforms(&queue, &sim, &dat, &CapsuleSet::default())
+                    .unwrap();
+                let mut before = [0.0; 2];
+                let mut after = [0.0; 2];
+                let mut pair_count = [0; 2];
+                for round in 0..4 {
+                    let (a, b) = if round % 2 == 0 {
+                        (broadphase_samples(&old, 32), broadphase_samples(&new, 32))
+                    } else {
+                        let b = broadphase_samples(&new, 32);
+                        (broadphase_samples(&old, 32), b)
+                    };
+                    assert_eq!(a.0, b.0, "{scene} radius {radius} VT");
+                    assert_eq!(a.1, b.1, "{scene} radius {radius} EE");
+                    pair_count = [a.0.len(), a.1.len()];
+                    for i in 0..2 {
+                        before[i] += a.2[i] / 4.0;
+                        after[i] += b.2[i] / 4.0;
+                    }
+                }
+                println!("{scene} hash={hash_size} radius={radius} VT={} EE={} | HashQuery {:.3} -> {:.3}us ({:.3}x) | HashQueryEE {:.3} -> {:.3}us ({:.3}x)",
+                    pair_count[0], pair_count[1], before[0], after[0], before[0]/after[0], before[1], after[1], before[1]/after[1]);
+            }
+            drop(old);
+            drop(new);
             buffers.retire(&mut gpu.pool);
             device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             gpu.pool.collect();

@@ -18,7 +18,16 @@ pub struct GridCounts {
 }
 impl GridCounts {
     pub fn schedule(self, limit: u32) -> Result<[(Stage, u32); 13], &'static str> {
-        if self.vertices == 0
+        self.schedule_for(limit, true, true)
+    }
+    fn schedule_for(
+        self,
+        limit: u32,
+        cooperative_hops: bool,
+        cooperative_update: bool,
+    ) -> Result<[(Stage, u32); 13], &'static str> {
+        if limit == 0
+            || self.vertices == 0
             || self.clusters == 0
             || self.supers == 0
             || self.supers > self.clusters
@@ -29,6 +38,16 @@ impl GridCounts {
         let v = self.vertices.div_ceil(64);
         let c = self.clusters.div_ceil(64);
         let s = self.supers.div_ceil(64);
+        let ch = if cooperative_hops {
+            self.clusters.div_ceil(8).min(limit)
+        } else {
+            c
+        };
+        let sh = if cooperative_hops {
+            self.supers.div_ceil(8).min(limit)
+        } else {
+            s
+        };
         let clear = u32::try_from((u64::from(self.supers) * 32).div_ceil(64))
             .map_err(|_| "super dispatch overflow")?;
         use Stage::*;
@@ -36,15 +55,22 @@ impl GridCounts {
             (NedoReduce, v),
             (NedoEncode, v),
             (NedoRestrict, v),
-            (NedoCoarse1, c),
+            (NedoCoarse1, ch),
             (SuperClear, clear),
             (SuperRestrict, c),
-            (SuperHop1, s),
-            (SuperHop2, s),
+            (SuperHop1, sh),
+            (SuperHop2, sh),
             (SuperProlong, c),
-            (NedoCoarse2, c),
+            (NedoCoarse2, ch),
             (NedoProlong, v),
-            (NedoUpdate, v),
+            (
+                NedoUpdate,
+                if cooperative_update {
+                    self.vertices.div_ceil(8).min(limit)
+                } else {
+                    v
+                },
+            ),
             (NedoFinish, v),
         ];
         if stages.iter().any(|&(_, n)| n > limit) {
@@ -101,7 +127,11 @@ impl<'a> MultigridCycle<'a> {
         {
             return Err("buffer hierarchy or precision mismatch".into());
         }
-        let schedule = counts.schedule(device.limits().max_compute_workgroups_per_dimension)?;
+        let schedule = counts.schedule_for(
+            device.limits().max_compute_workgroups_per_dimension,
+            pipelines.cooperative_hops,
+            pipelines.cooperative_update,
+        )?;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let bind = |stage, n| -> Result<BoundStage, String> {
             let pipeline = pipelines.get(stage);
@@ -206,5 +236,71 @@ impl<'a> MultigridCycle<'a> {
     }
     pub fn weights(&self) -> &GpuWeights {
         &self.weights
+    }
+}
+
+#[cfg(test)]
+mod cooperative_schedule_tests {
+    use super::*;
+
+    #[test]
+    fn cooperative_hops_cover_partial_tiles() {
+        for clusters in [1u32, 7, 8, 9, 63, 64, 65] {
+            let counts = GridCounts {
+                vertices: clusters * 4,
+                clusters,
+                supers: clusters.div_ceil(4),
+            };
+            let schedule = counts.schedule(65535).unwrap();
+            let groups = |stage| schedule.iter().find(|(s, _)| *s == stage).unwrap().1;
+            assert_eq!(groups(Stage::NedoCoarse1), clusters.div_ceil(8));
+            assert_eq!(groups(Stage::NedoCoarse2), clusters.div_ceil(8));
+            assert_eq!(groups(Stage::SuperHop1), counts.supers.div_ceil(8));
+            assert_eq!(groups(Stage::SuperHop2), counts.supers.div_ceil(8));
+            assert_eq!(groups(Stage::SuperRestrict), clusters.div_ceil(64));
+            assert_eq!(groups(Stage::NedoUpdate), counts.vertices.div_ceil(8));
+        }
+    }
+
+    #[test]
+    fn cooperative_hops_stride_when_dispatch_is_capped() {
+        let counts = GridCounts {
+            vertices: 512,
+            clusters: 127,
+            supers: 11,
+        };
+        let limit = 8;
+        let schedule = counts.schedule(limit).unwrap();
+        let groups = schedule
+            .iter()
+            .find(|(s, _)| *s == Stage::NedoCoarse1)
+            .unwrap()
+            .1;
+        assert_eq!(groups, limit);
+        // Mirror the shader's workgroup-stride loop and prove exact coverage.
+        let mut visits = vec![0u32; counts.clusters as usize];
+        for group in 0..groups {
+            let mut first = group * 8;
+            while first < counts.clusters {
+                for tile in 0..8 {
+                    if first + tile < counts.clusters {
+                        visits[(first + tile) as usize] += 1;
+                    }
+                }
+                first += groups * 8;
+            }
+        }
+        assert!(visits.iter().all(|n| *n == 1));
+        assert!(counts.schedule(0).is_err());
+        assert!(counts.schedule(7).is_err());
+        let baseline = counts.schedule_for(limit, false, false).unwrap();
+        assert_eq!(
+            baseline
+                .iter()
+                .find(|(s, _)| *s == Stage::NedoCoarse1)
+                .unwrap()
+                .1,
+            2
+        );
     }
 }

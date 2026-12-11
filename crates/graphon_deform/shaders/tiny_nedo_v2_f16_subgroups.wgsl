@@ -104,6 +104,8 @@ fn nedo_weight_scalar(i: u32) -> f16 { return weights[i / 4u][i % 4u]; }
 fn encode_weight4(i: u32) -> vec4<f32> { return vec4<f32>(wg_stage1_w[i / 4u]); }
 fn update_weight4(i: u32) -> vec4<f32> { return vec4<f32>(wg_s3_w[i / 4u]); }
 
+fn nedo_global_weight4(i: u32) -> vec4<f32> { return vec4<f32>(weights[i / 4u]); }
+
 // STAGE 1: nedo_reduce — Hardware subgroupMax / subgroupAdd (2 barriers total!)
 // Supports any subgroup_size >= 4 (up to 16 subgroups per 64-thread workgroup)
 var<workgroup> wg_sg_peak: array<f32, 16>;
@@ -289,81 +291,117 @@ fn nedo_restrict(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
-// STAGE 2c: nedo_coarse1 (2 KB f16 SRAM cache)
-var<workgroup> wg_wc1: array<f16, 1056>;
+// STAGE 2c: cooperative coarse hop 1
+var<workgroup> wg_coarse1_msg: array<vec4<f32>, 64>;
 
+// Eight lanes per cluster; each lane gathers and produces four channels.
+// All lanes participate in barriers, including partial workgroups.
 @compute @workgroup_size(64)
 fn nedo_coarse1(
-    @builtin(global_invocation_id) gid: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
 ) {
     let tid = lid.x;
-    for (var idx: u32 = tid; idx < 1056u; idx += WG_SIZE) {
-        wg_wc1[idx] = nedo_weight_scalar(OFF_WC1_W + idx);
-    }
-    workgroupBarrier();
-
-    let c = gid.x;
-    if (c >= u_nedo.num_clusters) { return; }
-    let start = coarse_row_ptr[c];
-    let end = coarse_row_ptr[c + 1u];
-    let inv_deg = 1.0 / f32(max(end - start, 1u));
-
-    var cm: array<f32, 32>;
-    for (var o: u32 = 0u; o < W; o++) { cm[o] = 0.0; }
-    for (var e: u32 = start; e < end; e++) {
-        let nb = coarse_neighbors[e];
-        let nb_scale = cluster_inv_size[nb] / POOL_SCALE;
-        let nb_base = nb * W;
-        for (var o: u32 = 0u; o < W; o++) {
-            cm[o] += f32(atomicLoad(&coarse_acc[nb_base + o])) * nb_scale;
+    let tile = tid / 8u;
+    let lane = tid % 8u;
+    let o = lane * 4u;
+    for (var first = wid.x * 8u; first < u_nedo.num_clusters; first += groups.x * 8u) {
+        let c = first + tile;
+        let active_cluster = c < u_nedo.num_clusters;
+        var msg = vec4<f32>(0.0);
+        if (active_cluster) {
+            let start = coarse_row_ptr[c];
+            let end = coarse_row_ptr[c + 1u];
+            let inv_deg = 1.0 / f32(max(end - start, 1u));
+            for (var e = start; e < end; e++) {
+                let nb = coarse_neighbors[e];
+                let b = nb * W + o;
+                msg += vec4<f32>(f32(atomicLoad(&coarse_acc[b])), f32(atomicLoad(&coarse_acc[b + 1u])), f32(atomicLoad(&coarse_acc[b + 2u])), f32(atomicLoad(&coarse_acc[b + 3u]))) * (cluster_inv_size[nb] / POOL_SCALE);
+            }
+            msg *= inv_deg;
         }
-    }
-    for (var o: u32 = 0u; o < W; o++) { cm[o] *= inv_deg; }
+        wg_coarse1_msg[tid] = msg;
+        workgroupBarrier();
 
-    let out_base = c * W;
-    for (var o: u32 = 0u; o < W; o++) {
-        var acc = f32(wg_wc1[1024u + o]);
-        for (var k: u32 = 0u; k < W; k++) { acc += cm[k] * f32(wg_wc1[k * W + o]); }
-        coarse_h[out_base + o] = silu(acc);
+        if (active_cluster) {
+            var acc = nedo_global_weight4(OFF_WC1_B + o);
+            for (var k = 0u; k < 8u; k++) {
+                let x = wg_coarse1_msg[tile * 8u + k];
+                let r = OFF_WC1_W + k * 128u + o;
+                acc += x.x * nedo_global_weight4(r);
+                acc += x.y * nedo_global_weight4(r + 32u);
+                acc += x.z * nedo_global_weight4(r + 64u);
+                acc += x.w * nedo_global_weight4(r + 96u);
+            }
+            acc = nedo_silu4(acc);
+            let b = c * W + o;
+            coarse_h[b] = acc.x;
+            coarse_h[b + 1u] = acc.y;
+            coarse_h[b + 2u] = acc.z;
+            coarse_h[b + 3u] = acc.w;
+        }
+        // Only needed when a dispatch is capped by the device dimension limit.
+        workgroupBarrier();
     }
 }
 
-// STAGE 2d: nedo_coarse2 (2 KB f16 SRAM cache)
-var<workgroup> wg_wc2: array<f16, 1056>;
 
+// STAGE 2d: cooperative coarse hop 2
+var<workgroup> wg_coarse2_msg: array<vec4<f32>, 64>;
+
+// Eight lanes per cluster; each lane gathers and produces four channels.
+// All lanes participate in barriers, including partial workgroups.
 @compute @workgroup_size(64)
 fn nedo_coarse2(
-    @builtin(global_invocation_id) gid: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
 ) {
     let tid = lid.x;
-    for (var idx: u32 = tid; idx < 1056u; idx += WG_SIZE) {
-        wg_wc2[idx] = nedo_weight_scalar(OFF_WC2_W + idx);
-    }
-    workgroupBarrier();
+    let tile = tid / 8u;
+    let lane = tid % 8u;
+    let o = lane * 4u;
+    for (var first = wid.x * 8u; first < u_nedo.num_clusters; first += groups.x * 8u) {
+        let c = first + tile;
+        let active_cluster = c < u_nedo.num_clusters;
+        var msg = vec4<f32>(0.0);
+        if (active_cluster) {
+            let start = coarse_row_ptr[c];
+            let end = coarse_row_ptr[c + 1u];
+            let inv_deg = 1.0 / f32(max(end - start, 1u));
+            for (var e = start; e < end; e++) {
+                let nb = coarse_neighbors[e];
+                let b = nb * W + o;
+                msg += vec4<f32>(coarse_h[b], coarse_h[b + 1u], coarse_h[b + 2u], coarse_h[b + 3u]);
+            }
+            msg *= inv_deg;
+        }
+        wg_coarse2_msg[tid] = msg;
+        workgroupBarrier();
 
-    let c = gid.x;
-    if (c >= u_nedo.num_clusters) { return; }
-    let start = coarse_row_ptr[c];
-    let end = coarse_row_ptr[c + 1u];
-    let inv_deg = 1.0 / f32(max(end - start, 1u));
+        if (active_cluster) {
+            var acc = nedo_global_weight4(OFF_WC2_B + o);
+            for (var k = 0u; k < 8u; k++) {
+                let x = wg_coarse2_msg[tile * 8u + k];
+                let r = OFF_WC2_W + k * 128u + o;
+                acc += x.x * nedo_global_weight4(r);
+                acc += x.y * nedo_global_weight4(r + 32u);
+                acc += x.z * nedo_global_weight4(r + 64u);
+                acc += x.w * nedo_global_weight4(r + 96u);
+            }
 
-    var cm: array<f32, 32>;
-    for (var o: u32 = 0u; o < W; o++) { cm[o] = 0.0; }
-    for (var e: u32 = start; e < end; e++) {
-        let nb_base = coarse_neighbors[e] * W;
-        for (var o: u32 = 0u; o < W; o++) { cm[o] += coarse_h[nb_base + o]; }
-    }
-    for (var o: u32 = 0u; o < W; o++) { cm[o] *= inv_deg; }
-
-    let out_base = c * W;
-    for (var o: u32 = 0u; o < W; o++) {
-        var acc = f32(wg_wc2[1024u + o]);
-        for (var k: u32 = 0u; k < W; k++) { acc += cm[k] * f32(wg_wc2[k * W + o]); }
-        coarse_out[out_base + o] = acc;
+            let b = c * W + o;
+            coarse_out[b] = acc.x;
+            coarse_out[b + 1u] = acc.y;
+            coarse_out[b + 2u] = acc.z;
+            coarse_out[b + 3u] = acc.w;
+        }
+        // Only needed when a dispatch is capped by the device dimension limit.
+        workgroupBarrier();
     }
 }
+
 
 // STAGE 2e: nedo_prolong
 @compute @workgroup_size(64)
@@ -380,141 +418,163 @@ fn nedo_prolong(@builtin(global_invocation_id) gid: vec3<u32>) {
 // STAGE 3: nedo_update — 12.8 KB f16 SRAM + subgroupAdd global pool (0 pool barriers!)
 var<workgroup> wg_s3_w: array<vec4<f16>, 1609>;
 
+
+var<workgroup> wg_update_features: array<vec4<f32>, 64>;
+var<workgroup> wg_update_mid: array<vec4<f32>, 128>;
+
+// Preserve the channel order of the scalar normalization. All lanes in a
+// vertex tile read the same values; caller synchronizes before overwriting.
+fn update_normalize(tile: u32, value: vec4<f32>) -> vec4<f32> {
+    var mean = 0.0;
+    for (var k = 0u; k < 8u; k++) {
+        mean = nedo_sum4_ordered(mean, wg_update_features[tile * 8u + k]);
+    }
+    mean *= (1.0 / 32.0);
+    var variance = 0.0;
+    for (var k = 0u; k < 8u; k++) {
+        let d = wg_update_features[tile * 8u + k] - vec4<f32>(mean);
+        variance = nedo_sum4_ordered(variance, d * d);
+    }
+    return (value - vec4<f32>(mean)) * inverseSqrt(variance * (1.0 / 32.0) + NORM_EPS);
+}
+
 @compute @workgroup_size(64)
 fn nedo_update(
-    @builtin(global_invocation_id) gid: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
-    @builtin(subgroup_invocation_id) sg_lane: u32,
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
 ) {
-    let i = gid.x;
     let tid = lid.x;
-
-    for (var idx: u32 = tid; idx < S3_COUNT / 4u; idx += WG_SIZE) {
+    let tile = tid / 8u;
+    let lane = tid % 8u;
+    let o = lane * 4u;
+    for (var idx = tid; idx < S3_COUNT / 4u; idx += WG_SIZE) {
         wg_s3_w[idx] = weights[S3_BASE / 4u + idx];
     }
     workgroupBarrier();
+    // Eight lanes per vertex, four channels per lane. All lanes execute
+    // identical barriers even for a partial tile or a capped dispatch.
+    for (var first = wid.x * 8u; first < u_nedo.num_verts; first += groups.x * 8u) {
+        let i = first + tile;
+        let active_vertex = i < u_nedo.num_verts;
+        var msg = vec4<f32>(0.0);
+        if (active_vertex) {
+            let start = csr_row_ptr[i];
+            let end = csr_row_ptr[i + 1u];
+            for (var e = start; e < end; e++) {
+                let b = csr_neighbors[e] * W + o;
+                msg += vec4<f32>(v_buf[b], v_buf[b + 1u], v_buf[b + 2u], v_buf[b + 3u]);
+            }
+            msg *= 1.0 / f32(max(end - start, 1u));
+        }
+        wg_update_features[tid] = msg;
+        workgroupBarrier();
 
-    let is_active = i < u_nedo.num_verts;
-    // Keep channel tiles packed; recycle neighbor scratch after projection.
-    var h_ln: array<vec4<f32>, 8>;
-    for (var c: u32 = 0u; c < 8u; c++) { h_ln[c] = vec4<f32>(0.0); }
-
-    if (is_active) {
-        let start = csr_row_ptr[i];
-        let end = csr_row_ptr[i + 1u];
-        let inv_deg = 1.0 / f32(max(end - start, 1u));
-        var m: array<vec4<f32>, 8>;
-        for (var c: u32 = 0u; c < 8u; c++) { m[c] = vec4<f32>(0.0); }
-        for (var e: u32 = start; e < end; e++) {
-            let nb_base = csr_neighbors[e] * W;
-            for (var c: u32 = 0u; c < 8u; c++) {
-                let b = nb_base + c * 4u;
-                m[c] += vec4<f32>(v_buf[b], v_buf[b + 1u], v_buf[b + 2u], v_buf[b + 3u]);
+        var r = vec4<f32>(0.0);
+        if (active_vertex) {
+            let b = i * W + o;
+            r = vec4<f32>(h0_buf[b], h0_buf[b + 1u], h0_buf[b + 2u], h0_buf[b + 3u]) + update_weight4(OFF_PROJ_B + o);
+            for (var k = 0u; k < 8u; k++) {
+                let x = wg_update_features[tile * 8u + k];
+                let row = OFF_PROJ_W + k * 128u + o;
+                r += x.x * update_weight4(row);
+                r += x.y * update_weight4(row + 32u);
+                r += x.z * update_weight4(row + 64u);
+                r += x.w * update_weight4(row + 96u);
             }
         }
-        for (var c: u32 = 0u; c < 8u; c++) { m[c] *= inv_deg; }
+        workgroupBarrier();
+        wg_update_features[tid] = r;
+        workgroupBarrier();
+        let m = update_normalize(tile, r);
+        workgroupBarrier();
+        wg_update_features[tid] = m;
+        workgroupBarrier();
 
-        let base = i * W;
-        var r: array<vec4<f32>, 8>;
-        var r_mean = 0.0;
-        for (var o: u32 = 0u; o < W; o += 4u) {
-            let b = base + o;
-            var acc = vec4<f32>(h0_buf[b], h0_buf[b + 1u], h0_buf[b + 2u], h0_buf[b + 3u]) + update_weight4(OFF_PROJ_B + o);
-            for (var k: u32 = 0u; k < 8u; k++) {
-                let x = m[k];
-                let row = OFF_PROJ_W + k * 32u * 4u + o;
-                acc += x.x * update_weight4(row);
-                acc += x.y * update_weight4(row + 32u);
-                acc += x.z * update_weight4(row + 64u);
-                acc += x.w * update_weight4(row + 96u);
-            }
-            r[o / 4u] = acc;
-            r_mean = nedo_sum4_ordered(r_mean, acc);
-        }
-        r_mean *= (1.0 / 32.0);
-        var r_var = 0.0;
-        for (var o: u32 = 0u; o < 8u; o++) {
-            let d = r[o] - vec4<f32>(r_mean);
-            r_var = nedo_sum4_ordered(r_var, d * d);
-        }
-        let r_inv_std = inverseSqrt(r_var * (1.0 / 32.0) + NORM_EPS);
-        for (var o: u32 = 0u; o < 8u; o++) { m[o] = (r[o] - vec4<f32>(r_mean)) * r_inv_std; }
-
-        // Reuse residual tiles in-place after MLP expansion; no h_out array.
-        {
-            var mid: array<vec4<f32>, 16>;
-            for (var o: u32 = 0u; o < HIDDEN; o += 4u) {
-                var acc = update_weight4(OFF_B3 + o);
-                for (var k: u32 = 0u; k < 8u; k++) {
-                    let x = m[k];
-                    let row = OFF_W3 + k * 64u * 4u + o;
+        // Two groups of four expansion channels per lane (32 -> 64).
+        for (var part = 0u; part < 2u; part++) {
+            let h = o + part * 32u;
+            var acc = vec4<f32>(0.0);
+            if (active_vertex) {
+                acc = update_weight4(OFF_B3 + h);
+                for (var k = 0u; k < 8u; k++) {
+                    let x = wg_update_features[tile * 8u + k];
+                    let row = OFF_W3 + k * 256u + h;
                     acc += x.x * update_weight4(row);
                     acc += x.y * update_weight4(row + 64u);
                     acc += x.z * update_weight4(row + 128u);
                     acc += x.w * update_weight4(row + 192u);
                 }
-                mid[o / 4u] = vec4<f32>(gelu(acc.x), gelu(acc.y), gelu(acc.z), gelu(acc.w));
+                acc = vec4<f32>(gelu(acc.x), gelu(acc.y), gelu(acc.z), gelu(acc.w));
             }
+            wg_update_mid[tile * 16u + part * 8u + lane] = acc;
+        }
+        workgroupBarrier();
 
-            for (var o: u32 = 0u; o < W; o += 4u) {
-                var acc = r[o / 4u] + update_weight4(OFF_B4 + o);
-                for (var k: u32 = 0u; k < 16u; k++) {
-                    let x = mid[k];
-                    let row = OFF_W4 + k * 32u * 4u + o;
-                    acc += x.x * update_weight4(row);
-                    acc += x.y * update_weight4(row + 32u);
-                    acc += x.z * update_weight4(row + 64u);
-                    acc += x.w * update_weight4(row + 96u);
-                }
-                r[o / 4u] = acc;
+        if (active_vertex) {
+            r += update_weight4(OFF_B4 + o);
+            for (var k = 0u; k < 16u; k++) {
+                let x = wg_update_mid[tile * 16u + k];
+                let row = OFF_W4 + k * 128u + o;
+                r += x.x * update_weight4(row);
+                r += x.y * update_weight4(row + 32u);
+                r += x.z * update_weight4(row + 64u);
+                r += x.w * update_weight4(row + 96u);
             }
         }
-        var h_mean = 0.0;
-        for (var o: u32 = 0u; o < 8u; o++) { h_mean = nedo_sum4_ordered(h_mean, r[o]); }
-        h_mean *= (1.0 / 32.0);
-        var h_var = 0.0;
-        for (var o: u32 = 0u; o < 8u; o++) {
-            let d = r[o] - vec4<f32>(h_mean);
-            h_var = nedo_sum4_ordered(h_var, d * d);
-        }
-        let h_inv_std = inverseSqrt(h_var * (1.0 / 32.0) + NORM_EPS);
-        for (var o: u32 = 0u; o < 8u; o++) { h_ln[o] = (r[o] - vec4<f32>(h_mean)) * h_inv_std; }
+        wg_update_features[tid] = r;
+        workgroupBarrier();
+        let h_ln = update_normalize(tile, r);
+        workgroupBarrier();
+        wg_update_features[tid] = h_ln;
+        workgroupBarrier();
 
-        // Stream activated D1 tiles straight into D2, avoiding 32 private floats.
-        var d3 = update_weight4(OFF_D2_B).xyz;
-        for (var o: u32 = 0u; o < W; o += 4u) {
+        var dh = vec4<f32>(0.0);
+        if (active_vertex) {
             var acc = update_weight4(OFF_D1_B + o);
-            for (var k: u32 = 0u; k < 8u; k++) {
-                let x = h_ln[k];
-                let row = OFF_D1_W + k * 32u * 4u + o;
+            for (var k = 0u; k < 8u; k++) {
+                let x = wg_update_features[tile * 8u + k];
+                let row = OFF_D1_W + k * 128u + o;
                 acc += x.x * update_weight4(row);
                 acc += x.y * update_weight4(row + 32u);
                 acc += x.z * update_weight4(row + 64u);
                 acc += x.w * update_weight4(row + 96u);
             }
-            let dh = nedo_silu4(acc);
-            let row = OFF_D2_W + o * 4u;
-            d3 += dh.x * update_weight4(row).xyz;
-            d3 += dh.y * update_weight4(row + 4u).xyz;
-            d3 += dh.z * update_weight4(row + 8u).xyz;
-            d3 += dh.w * update_weight4(row + 12u).xyz;
+            dh = nedo_silu4(acc);
         }
-        dir_buf[i] = vec4<f32>(safe_tanh(d3.x), safe_tanh(d3.y), safe_tanh(d3.z), 1.0);
-    }
+        wg_update_mid[tid] = dh;
+        workgroupBarrier();
 
-
-
-    // Subgroup-level reduction directly into global pool_acc — ZERO extra barriers or pool SRAM!
-    for (var c: u32 = 0u; c < W; c++) {
-        let sg_sum = subgroupAdd(h_ln[c / 4u][c % 4u]);
-        if (sg_lane == 0u) {
-            atomicAdd(&pool_acc[c], i32(round(sg_sum * POOL_SCALE)));
+        // Retain the original FP32 D2 accumulation order.
+        if (active_vertex && lane == 0u) {
+            var d3 = update_weight4(OFF_D2_B).xyz;
+            for (var k = 0u; k < 8u; k++) {
+                let x = wg_update_mid[tile * 8u + k];
+                let row = OFF_D2_W + k * 16u;
+                d3 += x.x * update_weight4(row).xyz;
+                d3 += x.y * update_weight4(row + 4u).xyz;
+                d3 += x.z * update_weight4(row + 8u).xyz;
+                d3 += x.w * update_weight4(row + 12u).xyz;
+            }
+            dir_buf[i] = vec4<f32>(safe_tanh(d3.x), safe_tanh(d3.y), safe_tanh(d3.z), 1.0);
         }
+        // Inactive vertices normalize zero to zero. Pool eight vertices
+        // locally before the fixed-point atomic add for each channel.
+        if (tid < W) {
+            var sum = 0.0;
+            for (var v = 0u; v < 8u; v++) {
+                sum += wg_update_features[v * 8u + tid / 4u][tid % 4u];
+            }
+            atomicAdd(&pool_acc[tid], i32(round(sum * POOL_SCALE)));
+        }
+        workgroupBarrier();
     }
 }
 
-// STAGE 4: nedo_finish
+// STAGE 4: nedo_finish (6 storage buffers; cooperative scale decoder)
 var<workgroup> wg_next_scale: vec3<f32>;
+var<workgroup> wg_finish_pool: array<vec4<f32>, 8>;
+var<workgroup> wg_finish_hidden: array<vec4<f32>, 8>;
 
 @compute @workgroup_size(64)
 fn nedo_finish(
@@ -525,29 +585,40 @@ fn nedo_finish(
     let tid = lid.x;
     let i = gid.x;
 
-    if (tid == 0u) {
+    if (tid < 8u) {
+        let c = tid * 4u;
         let inv_n = 1.0 / (POOL_SCALE * f32(max(u_nedo.num_verts, 1u)));
-        var pooled: array<f32, 32>;
-        for (var c: u32 = 0u; c < W; c++) {
-            pooled[c] = f32(atomicLoad(&pool_acc[c])) * inv_n;
+        wg_finish_pool[tid] = vec4<f32>(
+            f32(atomicLoad(&pool_acc[c])), f32(atomicLoad(&pool_acc[c + 1u])),
+            f32(atomicLoad(&pool_acc[c + 2u])), f32(atomicLoad(&pool_acc[c + 3u]))
+        ) * inv_n;
+    }
+    workgroupBarrier();
+
+    if (tid < 8u) {
+        let o = tid * 4u;
+        var acc = nedo_global_weight4(OFF_S1_B + o);
+        for (var k = 0u; k < 8u; k++) {
+            let x = wg_finish_pool[k];
+            let r = OFF_S1_W + k * 128u + o;
+            acc += x.x * nedo_global_weight4(r);
+            acc += x.y * nedo_global_weight4(r + 32u);
+            acc += x.z * nedo_global_weight4(r + 64u);
+            acc += x.w * nedo_global_weight4(r + 96u);
         }
-        var sh: array<f32, 32>;
-        for (var o: u32 = 0u; o < W; o++) {
-            var acc = f32(nedo_weight_scalar(OFF_S1_B + o));
-            for (var k: u32 = 0u; k < W; k++) { acc += pooled[k] * f32(nedo_weight_scalar(OFF_S1_W + k * W + o)); }
-            sh[o] = silu(acc);
-        }
-        var z = vec3<f32>(
-            f32(nedo_weight_scalar(OFF_S2_B)),
-            f32(nedo_weight_scalar(OFF_S2_B + 1u)),
-            f32(nedo_weight_scalar(OFF_S2_B + 2u))
-        );
-        for (var k: u32 = 0u; k < W; k++) {
-            let v = sh[k];
-            let row = OFF_S2_W + k * 4u;
-            z.x += v * f32(nedo_weight_scalar(row));
-            z.y += v * f32(nedo_weight_scalar(row + 1u));
-            z.z += v * f32(nedo_weight_scalar(row + 2u));
+        wg_finish_hidden[tid] = nedo_silu4(acc);
+    }
+    workgroupBarrier();
+
+    if (tid == 0u) {
+        var z = nedo_global_weight4(OFF_S2_B).xyz;
+        for (var k = 0u; k < 8u; k++) {
+            let x = wg_finish_hidden[k];
+            let r = OFF_S2_W + k * 16u;
+            z += x.x * nedo_global_weight4(r).xyz;
+            z += x.y * nedo_global_weight4(r + 4u).xyz;
+            z += x.z * nedo_global_weight4(r + 8u).xyz;
+            z += x.w * nedo_global_weight4(r + 12u).xyz;
         }
         let ctrl = vec3<f32>(
             2.0 * safe_tanh(z.x * 0.5) - 1.0,

@@ -596,7 +596,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
         Stage::SuperHop1 => vec![
             vec![
                 spec(0, "sp", Uniform, 16),
-                spec(1, "weights_u32", ReadOnly, 4),
+                spec(1, "weights_u32", ReadOnly, 8),
                 spec(3, "super_inv_size", ReadOnly, 4),
                 spec(4, "super_row_ptr", ReadOnly, 4),
                 spec(5, "super_neighbors", ReadOnly, 4),
@@ -609,7 +609,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
         Stage::SuperHop2 => vec![
             vec![
                 spec(0, "sp", Uniform, 16),
-                spec(1, "weights_u32", ReadOnly, 4),
+                spec(1, "weights_u32", ReadOnly, 8),
                 spec(4, "super_row_ptr", ReadOnly, 4),
                 spec(5, "super_neighbors", ReadOnly, 4),
             ],

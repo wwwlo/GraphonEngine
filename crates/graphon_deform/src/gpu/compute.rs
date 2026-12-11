@@ -1,5 +1,5 @@
 //! Pipeline construction for the pinned tinyNeDO shaders, on the engine device.
-use super::pipelines::{Stage, create_stage_layouts};
+use super::pipelines::{create_stage_layouts, Stage};
 
 pub const PHYSICS: &str = include_str!("../../shaders/physics_grad.wgsl");
 pub const TET: &str = include_str!("../../shaders/tet_grad.wgsl");
@@ -136,30 +136,35 @@ pub struct StagePipeline {
 pub struct ComputePipelines {
     pub tier: ShaderTier,
     pub stages: Vec<StagePipeline>,
+    pub(crate) cooperative_hops: bool,
+    pub(crate) cooperative_update: bool,
 }
 impl ComputePipelines {
     /// Compiles all entry points once per solver context. Validation errors are returned.
     pub async fn create(device: &wgpu::Device, tier: ShaderTier) -> Result<Self, String> {
-        Self::create_with_neural_source(device, tier, tier.neural_source()).await
+        Self::create_with_sources(device, tier, tier.neural_source(), SUPER, true, None).await
     }
 
-    pub(crate) async fn create_with_neural_source(
+    pub(crate) async fn create_with_sources(
         device: &wgpu::Device,
         tier: ShaderTier,
         neural_source: &str,
+        super_source: &str,
+        cooperative_hops: bool,
+        physics_source: Option<&str>,
     ) -> Result<Self, String> {
         if !tier.supported(device) {
             return Err("unsupported neural shader tier".into());
         }
         let modules = [
-            (Module::Physics, PHYSICS),
+            (Module::Physics, physics_source.unwrap_or(PHYSICS)),
             (Module::Tet, TET),
             (Module::Rod, ROD),
             (Module::Tear, TEAR),
             (Module::Upsample, UPSAMPLE),
             (Module::Normals, NORMALS),
             (Module::Neural, neural_source),
-            (Module::Super, SUPER),
+            (Module::Super, super_source),
             (Module::Dat, DAT),
             (Module::Indirect, INDIRECT),
         ];
@@ -209,7 +214,12 @@ impl ComputePipelines {
                 groups,
             });
         }
-        Ok(Self { tier, stages })
+        Ok(Self {
+            tier,
+            stages,
+            cooperative_hops,
+            cooperative_update: neural_source.contains("wg_update_features"),
+        })
     }
     pub fn get(&self, stage: Stage) -> &StagePipeline {
         self.stages

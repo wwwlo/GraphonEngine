@@ -161,7 +161,7 @@ pub fn plan(mesh: &PreparedMesh, cfg: BufferConfig) -> Result<Vec<BufferSpec>, &
     add(
         "collision_params",
         std::mem::size_of::<CollisionParams>() as u64,
-        UNIFORM,
+        UNIFORM.union(wgpu::BufferUsages::COPY_SRC),
     );
     add(
         "scene_colliders",
@@ -517,8 +517,74 @@ fn plan_dynamic(
     Ok(out)
 }
 
+/// Actual queue writes issued by one collider snapshot update.
+/// Record granularity preserves the exact GPU ABI, including float bit patterns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CollisionUploadStats {
+    pub writes: u64,
+    pub bytes: u64,
+    pub skipped_bytes: u64,
+}
+
+#[derive(Default)]
+struct CollisionUploadCache {
+    params: Option<CollisionParams>,
+    colliders: Vec<GpuCollider>,
+    triangles: Vec<GpuTriangle>,
+    last: CollisionUploadStats,
+}
+
+/// A CPU shadow of the active GPU prefix. Never compare floats with epsilon:
+/// even a signed-zero change is a change in the uploaded representation.
+/// Inactive tail records need not be cleared; a later expansion uploads them.
+fn upload_dirty_records<T: bytemuck::Pod>(
+    shadow: &mut Vec<T>,
+    incoming: &[T],
+    stats: &mut CollisionUploadStats,
+    mut write: impl FnMut(u64, &[u8]),
+) {
+    let stride = std::mem::size_of::<T>();
+    let common = shadow.len().min(incoming.len());
+    let old = bytemuck::cast_slice::<T, u8>(&shadow[..common]);
+    let new = bytemuck::cast_slice::<T, u8>(incoming);
+    // Fast path: static geometry and stationary rigid bodies.
+    if common == incoming.len() && old == new {
+        stats.skipped_bytes += new.len() as u64;
+        shadow.truncate(incoming.len());
+        return;
+    }
+    let changed = |index: usize| {
+        index >= common
+            || old[index * stride..(index + 1) * stride]
+                != new[index * stride..(index + 1) * stride]
+    };
+    let mut i = 0;
+    while i < incoming.len() {
+        let start = i;
+        if !changed(i) {
+            i += 1;
+            stats.skipped_bytes += stride as u64;
+            continue;
+        }
+        i += 1;
+        while i < incoming.len() && changed(i) {
+            i += 1;
+        }
+        let offset = start * stride;
+        let bytes = &new[offset..i * stride];
+        write(offset as u64, bytes);
+        stats.writes += 1;
+        stats.bytes += bytes.len() as u64;
+    }
+    shadow.resize(incoming.len(), T::zeroed());
+    // Refresh the CPU mirror, retaining the allocation.
+    // The full memcpy is avoided on the common unchanged path above.
+    shadow.copy_from_slice(incoming);
+}
+
 pub struct SimulationBuffers {
     buffers: BTreeMap<&'static str, PooledBuffer>,
+    collision_upload: std::sync::Mutex<CollisionUploadCache>,
     pub config: BufferConfig,
     counts: (u32, u32, u32),
     topology: TopologyCounts,
@@ -736,6 +802,7 @@ impl SimulationBuffers {
         let rod_ribbon_nodes = mesh.rod_ribbon_nodes.len() as u32;
         let result = Self {
             buffers,
+            collision_upload: Default::default(),
             config: cfg,
             topology,
             counts: (
@@ -1040,7 +1107,9 @@ impl SimulationBuffers {
             }
             let target = current.saturating_mul(2).max(1024).min(max_pairs);
             if target <= current {
-                return Err(format!("{name} cannot grow beyond GPU capacity {current}; lossless fallback remains active"));
+                return Err(format!(
+                    "{name} cannot grow beyond GPU capacity {current}; lossless fallback remains active"
+                ));
             }
             let original = self.buffers.get(name).ok_or("missing contact stream")?;
             let buffer = PooledBuffer::allocate_scene_stream(
@@ -1084,7 +1153,7 @@ impl SimulationBuffers {
 
     /// Amortized growth of the two scene-only buffers. Simulation positions,
     /// velocities, neural state and topology are never rebuilt or reset.
-    /// Call before creating solver bind groups; the next upload is complete.
+    /// Call before creating solver bind groups; only replaced streams are invalidated.
     pub fn ensure_collision_capacity(
         &mut self,
         device: &wgpu::Device,
@@ -1127,14 +1196,24 @@ impl SimulationBuffers {
                 PooledBuffer::allocate_scene_stream(device, name, bytes, old.buffer().usage())
                     .map_err(str::to_owned)?;
             self.buffers.insert(name, replacement);
+            let cache = self
+                .collision_upload
+                .get_mut()
+                .map_err(|_| "collision upload cache poisoned")?;
+            if name == "scene_colliders" {
+                cache.colliders.clear();
+            } else {
+                cache.triangles.clear();
+            }
             *capacity = new_capacity;
             grew = true;
         }
         Ok(grew)
     }
 
-    /// Uploads the complete scene collider snapshot. Old records need not be
-    /// cleared because CollisionParams::count is authoritative.
+    /// Upload only changed collision records. The GPU buffers persist across
+    /// ticks; the shadow belongs to these exact allocations, not the scheduler
+    /// or transient scene. Queue ordering is unchanged (writes precede dispatch).
     pub fn update_collision_scene(
         &self,
         queue: &wgpu::Queue,
@@ -1146,35 +1225,70 @@ impl SimulationBuffers {
         if scene.colliders.len() > self.config.max_colliders as usize {
             return Err(format!(
                 "scene needs {} colliders but solver capacity is {}; increase BufferConfig::max_colliders",
-                scene.colliders.len(), self.config.max_colliders
+                scene.colliders.len(),
+                self.config.max_colliders
             ));
         }
         if scene.triangles.len() > self.config.max_collision_triangles as usize {
             return Err(format!(
                 "scene needs {} collision triangles but solver capacity is {}; increase BufferConfig::max_collision_triangles",
-                scene.triangles.len(), self.config.max_collision_triangles
+                scene.triangles.len(),
+                self.config.max_collision_triangles
             ));
         }
-        queue.write_buffer(
-            self.get("collision_params"),
-            0,
-            bytemuck::bytes_of(&scene.params),
+        let mut cache = self
+            .collision_upload
+            .lock()
+            .map_err(|_| "collision upload cache poisoned")?;
+        let mut stats = CollisionUploadStats::default();
+        let header = bytemuck::bytes_of(&scene.params);
+        if cache.params != Some(scene.params) {
+            queue.write_buffer(self.get("collision_params"), 0, header);
+            stats.writes += 1;
+            stats.bytes += header.len() as u64;
+            cache.params = Some(scene.params);
+        } else {
+            stats.skipped_bytes += header.len() as u64;
+        }
+        upload_dirty_records(
+            &mut cache.colliders,
+            &scene.colliders,
+            &mut stats,
+            |offset, bytes| {
+                queue.write_buffer(self.get("scene_colliders"), offset, bytes);
+            },
         );
-        if !scene.colliders.is_empty() {
-            queue.write_buffer(
-                self.get("scene_colliders"),
-                0,
-                bytemuck::cast_slice(&scene.colliders),
-            );
-        }
-        if !scene.triangles.is_empty() {
-            queue.write_buffer(
-                self.get("collision_tris"),
-                0,
-                bytemuck::cast_slice(&scene.triangles),
-            );
-        }
+        upload_dirty_records(
+            &mut cache.triangles,
+            &scene.triangles,
+            &mut stats,
+            |offset, bytes| {
+                queue.write_buffer(self.get("collision_tris"), offset, bytes);
+            },
+        );
+        cache.last = stats;
         Ok(())
+    }
+
+    /// Counters for the last successful snapshot update, not allocation/reset writes.
+    pub fn collision_upload_stats(&self) -> CollisionUploadStats {
+        self.collision_upload
+            .lock()
+            .expect("collision upload cache")
+            .last
+    }
+
+    /// Required if an external caller writes collision buffers directly.
+    /// Normal solver paths exclusively use update_collision_scene.
+    pub fn invalidate_collision_upload_cache(&self) {
+        let mut cache = self
+            .collision_upload
+            .lock()
+            .expect("collision upload cache");
+        cache.params = None;
+        cache.colliders.clear();
+        cache.triangles.clear();
+        cache.last = CollisionUploadStats::default();
     }
 
     pub fn collision_capacity(&self) -> (u32, u32) {

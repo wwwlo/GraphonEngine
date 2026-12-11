@@ -823,21 +823,62 @@ fn cloth_elastic_grad(@builtin(global_invocation_id) gid: vec3<u32>) {
 // ============================================================================
 // 4. Zero-Readback Spatial Hash Broadphase (VT + EE, Reuses hash_head!)
 // ============================================================================
-// Reserve a bounded slot without allowing a u32 counter to wrap.
-fn reserve_contact_slot(kind: u32, capacity: u32) -> u32 {
+// Reserve a contiguous bounded range in one CAS instead of one CAS per pair.
+fn reserve_contact_range(kind: u32, capacity: u32, requested: u32) -> vec2<u32> {
     var count = atomicLoad(&pair_counts[kind]);
     loop {
         if (count >= capacity) {
             atomicOr(&pair_counts[2], 1u << kind);
             atomicOr(&pair_counts[3], 1u << kind);
-            return 0xffffffffu;
+            return vec2<u32>(0u);
         }
-        let result = atomicCompareExchangeWeak(&pair_counts[kind], count, count + 1u);
-        if (result.exchanged) { return count; }
+        let granted = min(requested, capacity - count);
+        let result = atomicCompareExchangeWeak(&pair_counts[kind], count, count + granted);
+        if (result.exchanged) {
+            if (granted < requested) {
+                atomicOr(&pair_counts[2], 1u << kind);
+                atomicOr(&pair_counts[3], 1u << kind);
+            }
+            return vec2<u32>(count, granted);
+        }
         count = result.old_value;
     }
-    // Naga requires an explicit terminal return even for a retry-only loop.
-    return 0xffffffffu;
+    return vec2<u32>(0u);
+}
+
+struct ContactBatch {
+    ids: array<u32, 8>,
+    count: u32,
+}
+
+fn flush_vt_batch(owner: u32, capacity: u32, batch: ptr<function, ContactBatch>) {
+    if ((*batch).count == 0u) { return; }
+    let range = reserve_contact_range(0u, capacity, (*batch).count);
+    for (var k = 0u; k < range.y; k++) {
+        vt_pairs[range.x + k] = vec2<u32>(owner, (*batch).ids[k]);
+    }
+    (*batch).count = 0u;
+}
+
+fn append_vt(owner: u32, other: u32, capacity: u32, batch: ptr<function, ContactBatch>) {
+    (*batch).ids[(*batch).count] = other;
+    (*batch).count++;
+    if ((*batch).count == 8u) { flush_vt_batch(owner, capacity, batch); }
+}
+
+fn flush_ee_batch(owner: u32, capacity: u32, batch: ptr<function, ContactBatch>) {
+    if ((*batch).count == 0u) { return; }
+    let range = reserve_contact_range(1u, capacity, (*batch).count);
+    for (var k = 0u; k < range.y; k++) {
+        ee_pairs[range.x + k] = vec2<u32>(owner, (*batch).ids[k]);
+    }
+    (*batch).count = 0u;
+}
+
+fn append_ee(owner: u32, other: u32, capacity: u32, batch: ptr<function, ContactBatch>) {
+    (*batch).ids[(*batch).count] = other;
+    (*batch).count++;
+    if ((*batch).count == 8u) { flush_ee_batch(owner, capacity, batch); }
 }
 fn cell_hash(c: vec3<i32>, mask: u32) -> u32 {
     let h = (bitcast<u32>(c.x) * 73856093u) ^ (bitcast<u32>(c.y) * 19349663u) ^ (bitcast<u32>(c.z) * 83492791u);
@@ -895,34 +936,37 @@ fn hash_insert_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
     atomicMax(&hash_head[sim.hash_table_mask + 1u], bitcast<u32>(face_extent(f, center)));
 }
 
-fn test_vt_pair(v_id: u32, f_id: u32, p: vec3<f32>, rv: vec4<f32>, r2: f32) {
-    let f = faces[f_id];
-    if (f.w != 0u) { return; }
-    if (v_id != f.x && v_id != f.y && v_id != f.z) {
-                        let ra = rest_pos[f.x];
-                        var same_nb = false;
-                        if (abs(rv.w - ra.w) < 0.5) {
-                            let rc = (ra.xyz + rest_pos[f.y].xyz + rest_pos[f.z].xyz) * (1.0 / 3.0);
-                            let rd = rv.xyz - rc;
-                            same_nb = dot(rd, rd) < sim.rest_excl_r2;
-                        }
-                        if (!same_nb) {
-                            let a = candidate[f.x].xyz;
-                            let b = candidate[f.y].xyz;
-                            let c = candidate[f.z].xyz;
-                            let lo = min(a, min(b, c));
-                            let hi = max(a, max(b, c));
-                            let gap = max(max(lo - p, p - hi), vec3<f32>(0.0));
-                            if (dot(gap, gap) <= r2) {
-                                let slot = reserve_contact_slot(0u, min(sim.max_vt_pairs, arrayLength(&vt_pairs)));
-                                if (slot < sim.max_vt_pairs) {
-                                    vt_pairs[slot] = vec2<u32>(v_id, f_id);
-                                }
-                            }
-                        }
-                    }
+fn test_vt_geometry(v_id: u32, f_id: u32, f: vec4<u32>, p: vec3<f32>, rv: vec4<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, r2: f32, capacity: u32, batch: ptr<function, ContactBatch>) {
+    // Reject distant AABBs before reading any rest-space attributes.
+    let lo = min(a, min(b, c));
+    let hi = max(a, max(b, c));
+    let gap = max(max(lo - p, p - hi), vec3<f32>(0.0));
+    if (!(dot(gap, gap) <= r2)) { return; }
+    let ra = rest_pos[f.x];
+    if (abs(rv.w - ra.w) < 0.5) {
+        let rc = (ra.xyz + rest_pos[f.y].xyz + rest_pos[f.z].xyz) * (1.0 / 3.0);
+        let rd = rv.xyz - rc;
+        if (dot(rd, rd) < sim.rest_excl_r2) { return; }
+    }
+    append_vt(v_id, f_id, capacity, batch);
+
 }
 
+fn vt_eligible(v_id: u32, f: vec4<u32>) -> bool {
+    return f.w == 0u && v_id != f.x && v_id != f.y && v_id != f.z;
+}
+
+fn test_vt_pair(v_id: u32, f_id: u32, p: vec3<f32>, rv: vec4<f32>, r2: f32, capacity: u32, batch: ptr<function, ContactBatch>) {
+    let f = faces[f_id];
+    if (!vt_eligible(v_id, f)) { return; }
+    test_vt_geometry(v_id, f_id, f, p, rv, candidate[f.x].xyz, candidate[f.y].xyz, candidate[f.z].xyz, r2, capacity, batch);
+}
+
+// Tight conservative per-axis cell range. Padding covers rounding of the
+// scaled centroid and reach; large coordinates fall back to the exact scan.
+fn query_cell_padding(center: vec3<f32>, reach: f32, cell_size: f32) -> vec3<f32> {
+    return max(vec3<f32>(1.0), abs(center / cell_size) + vec3<f32>(reach / cell_size)) * 0.000002;
+}
 @compute @workgroup_size(64)
 fn hash_query_vt(@builtin(global_invocation_id) gid: vec3<u32>) {
     let v_id = gid.x;
@@ -930,45 +974,56 @@ fn hash_query_vt(@builtin(global_invocation_id) gid: vec3<u32>) {
     let p = candidate[v_id].xyz;
     let rv = rest_pos[v_id];
     let cell_size = max(sim.query_radius * 2.5, 0.06);
-    let base_c = vec3<i32>(floor(p / cell_size));
     let r2 = sim.query_radius * sim.query_radius;
-
-    // Conservative centroid reach: any face whose AABB intersects the
-    // vertex radius has its centroid within max face extent + radius.
+    let capacity = min(sim.max_vt_pairs, arrayLength(&vt_pairs));
+    var batch: ContactBatch;
     let reach = bitcast<f32>(atomicLoad(&hash_head[sim.hash_table_mask + 1u])) + sim.query_radius;
-    // A very large primitive can make a hash traversal more expensive than
-    // a single exact scan. Both paths test every possible contact once.
-    let cells = max(1, i32(ceil(min(reach / cell_size, 4.0))));
-    let width = u32(2 * cells + 1);
-    if (reach > 3.0 * cell_size || width * width * width >= sim.num_faces) {
+    let padding = query_cell_padding(p, reach, cell_size);
+    let scaled = p / cell_size;
+    // Limit integer conversions and cell-volume arithmetic before traversal.
+    if (reach > 3.0 * cell_size || any(abs(scaled) > vec3<f32>(1000000.0))) {
         for (var f_id = 0u; f_id < sim.num_faces; f_id++) {
-            test_vt_pair(v_id, f_id, p, rv, r2);
+            test_vt_pair(v_id, f_id, p, rv, r2, capacity, &batch);
         }
+        flush_vt_batch(v_id, capacity, &batch);
         return;
     }
-    for (var dz: i32 = -cells; dz <= cells; dz++) {
-        for (var dy: i32 = -cells; dy <= cells; dy++) {
-            for (var dx: i32 = -cells; dx <= cells; dx++) {
-                let query_cell = base_c + vec3<i32>(dx, dy, dz);
+    let cell_lo = vec3<i32>(floor(scaled - vec3<f32>(reach / cell_size) - padding));
+    let cell_hi = vec3<i32>(floor(scaled + vec3<f32>(reach / cell_size) + padding));
+    let width = vec3<u32>(cell_hi - cell_lo + vec3<i32>(1));
+    if (width.x * width.y * width.z >= sim.num_faces) {
+        for (var f_id = 0u; f_id < sim.num_faces; f_id++) {
+            test_vt_pair(v_id, f_id, p, rv, r2, capacity, &batch);
+        }
+        flush_vt_batch(v_id, capacity, &batch);
+        return;
+    }
+    for (var z = cell_lo.z; z <= cell_hi.z; z++) {
+        for (var y = cell_lo.y; y <= cell_hi.y; y++) {
+            for (var x = cell_lo.x; x <= cell_hi.x; x++) {
+                let query_cell = vec3<i32>(x, y, z);
                 let bucket = cell_hash(query_cell, sim.hash_table_mask);
                 var f_id = atomicLoad(&hash_head[bucket]);
-                var hops: u32 = 0u;
+                var hops = 0u;
                 while (f_id != 0xffffffffu && hops < sim.num_faces) {
                     hops++;
                     let f = faces[f_id];
-                    let center = (candidate[f.x].xyz + candidate[f.y].xyz + candidate[f.z].xyz) * (1.0 / 3.0);
-                    if (any(vec3<i32>(floor(center / cell_size)) != query_cell)) {
-                        f_id = prim_next[f_id];
-                        continue;
+                    if (vt_eligible(v_id, f)) {
+                        let a = candidate[f.x].xyz;
+                        let b = candidate[f.y].xyz;
+                        let c = candidate[f.z].xyz;
+                        let center = (a + b + c) * (1.0 / 3.0);
+                        if (all(vec3<i32>(floor(center / cell_size)) == query_cell)) {
+                            test_vt_geometry(v_id, f_id, f, p, rv, a, b, c, r2, capacity, &batch);
+                        }
                     }
-                    test_vt_pair(v_id, f_id, p, rv, r2);
                     f_id = prim_next[f_id];
                 }
             }
         }
     }
+    flush_vt_batch(v_id, capacity, &batch);
 }
-
 @compute @workgroup_size(64)
 fn hash_insert_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
     let e_id = gid.x;
@@ -984,31 +1039,30 @@ fn hash_insert_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
     atomicMax(&hash_head[sim.hash_table_mask + 1u], bitcast<u32>(edge_extent(e)));
 }
 
-fn test_ee_pair(e0: u32, e1: u32, ea: vec2<u32>, lo0: vec3<f32>, hi0: vec3<f32>, ra0: vec4<f32>, rmid0: vec3<f32>, r2: f32, max_ee: u32) {
+fn ee_eligible(ea: vec2<u32>, eb: vec2<u32>) -> bool {
+    return eb.x != 0xffffffffu && eb.y != 0xffffffffu &&
+           ea.x != eb.x && ea.x != eb.y && ea.y != eb.x && ea.y != eb.y;
+}
+
+fn test_ee_geometry(e0: u32, e1: u32, eb: vec2<u32>, lo0: vec3<f32>, hi0: vec3<f32>, ra0: vec4<f32>, rmid0: vec3<f32>, p1: vec3<f32>, q1: vec3<f32>, r2: f32, capacity: u32, batch: ptr<function, ContactBatch>) {
+    let lo1 = min(p1, q1);
+    let hi1 = max(p1, q1);
+    let gap = max(max(lo0 - hi1, lo1 - hi0), vec3<f32>(0.0));
+    if (!(dot(gap, gap) <= r2)) { return; }
+    let rb0 = rest_pos[eb.x];
+    if (abs(ra0.w - rb0.w) < 0.5) {
+        let rmid1 = 0.5 * (rb0.xyz + rest_pos[eb.y].xyz);
+        let rd = rmid0 - rmid1;
+        if (dot(rd, rd) < sim.rest_excl_r2) { return; }
+    }
+    append_ee(e0, e1, capacity, batch);
+
+}
+
+fn test_ee_pair(e0: u32, e1: u32, ea: vec2<u32>, lo0: vec3<f32>, hi0: vec3<f32>, ra0: vec4<f32>, rmid0: vec3<f32>, r2: f32, capacity: u32, batch: ptr<function, ContactBatch>) {
     let eb = edges[e1];
-    if (eb.x == 0xffffffffu || eb.y == 0xffffffffu) { return; }
-    if (ea.x != eb.x && ea.x != eb.y && ea.y != eb.x && ea.y != eb.y) {
-                            let rb0 = rest_pos[eb.x];
-                            var same_nb = false;
-                            if (abs(ra0.w - rb0.w) < 0.5) {
-                                let rmid1 = 0.5 * (rb0.xyz + rest_pos[eb.y].xyz);
-                                let rd = rmid0 - rmid1;
-                                same_nb = dot(rd, rd) < sim.rest_excl_r2;
-                            }
-                            if (!same_nb) {
-                                let p1 = candidate[eb.x].xyz;
-                                let q1 = candidate[eb.y].xyz;
-                                let lo1 = min(p1, q1);
-                                let hi1 = max(p1, q1);
-                                let gap = max(max(lo0 - hi1, lo1 - hi0), vec3<f32>(0.0));
-                                if (dot(gap, gap) <= r2) {
-                                    let slot = reserve_contact_slot(1u, min(max_ee, arrayLength(&ee_pairs)));
-                                    if (slot < max_ee) {
-                                        ee_pairs[slot] = vec2<u32>(e0, e1);
-                                    }
-                                }
-                            }
-                        }
+    if (!ee_eligible(ea, eb)) { return; }
+    test_ee_geometry(e0, e1, eb, lo0, hi0, ra0, rmid0, candidate[eb.x].xyz, candidate[eb.y].xyz, r2, capacity, batch);
 }
 
 @compute @workgroup_size(64)
@@ -1025,45 +1079,60 @@ fn hash_query_ee(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ra0 = rest_pos[ea.x];
     let rmid0 = 0.5 * (ra0.xyz + rest_pos[ea.y].xyz);
     let cell_size = max(sim.query_radius * 2.5, 0.06);
-    let base_c = vec3<i32>(floor(mid0 / cell_size));
     let r2 = sim.query_radius * sim.query_radius;
-    let max_ee = sim.ee_params.x;
+    let capacity = min(sim.ee_params.x, arrayLength(&ee_pairs));
+    var batch: ContactBatch;
 
-    // Midpoint separation is bounded by the two half-extents and radius.
-    let reach = edge_extent(ea) + bitcast<f32>(atomicLoad(&hash_head[sim.hash_table_mask + 1u])) + sim.query_radius;
-    let cells = max(1, i32(ceil(min(reach / cell_size, 4.0))));
-    let width = u32(2 * cells + 1);
-    if (reach > 3.0 * cell_size || width * width * width >= sim.num_edges - e0) {
+    // Per-axis half-extents instead of a cube around the longest edge axis.
+    let half_extent = 0.5 * abs(p0 - q0);
+    let reach = half_extent + vec3<f32>(bitcast<f32>(atomicLoad(&hash_head[sim.hash_table_mask + 1u])) + sim.query_radius);
+    let max_reach = max(reach.x, max(reach.y, reach.z));
+    let scaled = mid0 / cell_size;
+    let padding = query_cell_padding(mid0, max_reach, cell_size);
+    if (max_reach > 3.0 * cell_size || any(abs(scaled) > vec3<f32>(1000000.0))) {
         for (var e1 = e0 + 1u; e1 < sim.num_edges; e1++) {
-            test_ee_pair(e0, e1, ea, lo0, hi0, ra0, rmid0, r2, max_ee);
+            test_ee_pair(e0, e1, ea, lo0, hi0, ra0, rmid0, r2, capacity, &batch);
         }
+        flush_ee_batch(e0, capacity, &batch);
         return;
     }
-    for (var dz: i32 = -cells; dz <= cells; dz++) {
-        for (var dy: i32 = -cells; dy <= cells; dy++) {
-            for (var dx: i32 = -cells; dx <= cells; dx++) {
-                let query_cell = base_c + vec3<i32>(dx, dy, dz);
+    let cell_lo = vec3<i32>(floor(scaled - reach / cell_size - padding));
+    let cell_hi = vec3<i32>(floor(scaled + reach / cell_size + padding));
+    let width = vec3<u32>(cell_hi - cell_lo + vec3<i32>(1));
+    if (width.x * width.y * width.z >= sim.num_edges - e0) {
+        for (var e1 = e0 + 1u; e1 < sim.num_edges; e1++) {
+            test_ee_pair(e0, e1, ea, lo0, hi0, ra0, rmid0, r2, capacity, &batch);
+        }
+        flush_ee_batch(e0, capacity, &batch);
+        return;
+    }
+    for (var z = cell_lo.z; z <= cell_hi.z; z++) {
+        for (var y = cell_lo.y; y <= cell_hi.y; y++) {
+            for (var x = cell_lo.x; x <= cell_hi.x; x++) {
+                let query_cell = vec3<i32>(x, y, z);
                 let bucket = cell_hash(query_cell, sim.hash_table_mask);
                 var e1 = atomicLoad(&hash_head[bucket]);
-                var hops: u32 = 0u;
+                var hops = 0u;
                 while (e1 != 0xffffffffu && hops < sim.num_edges) {
                     hops++;
                     if (e0 < e1) {
                         let eb = edges[e1];
-                        let center = 0.5 * (candidate[eb.x].xyz + candidate[eb.y].xyz);
-                        if (any(vec3<i32>(floor(center / cell_size)) != query_cell)) {
-                            e1 = prim_next[e1];
-                            continue;
+                        if (ee_eligible(ea, eb)) {
+                            let p1 = candidate[eb.x].xyz;
+                            let q1 = candidate[eb.y].xyz;
+                            let center = 0.5 * (p1 + q1);
+                            if (all(vec3<i32>(floor(center / cell_size)) == query_cell)) {
+                                test_ee_geometry(e0, e1, eb, lo0, hi0, ra0, rmid0, p1, q1, r2, capacity, &batch);
+                            }
                         }
-                        test_ee_pair(e0, e1, ea, lo0, hi0, ra0, rmid0, r2, max_ee);
                     }
                     e1 = prim_next[e1];
                 }
             }
         }
     }
+    flush_ee_batch(e0, capacity, &batch);
 }
-
  // Overflow fallback predicates mirror the bounded spatial-hash query.
  // They deliberately enumerate the whole mesh only when the GPU pair stream
  // overflows, avoiding any lost pair in the current physics step.
