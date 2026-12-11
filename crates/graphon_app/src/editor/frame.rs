@@ -611,6 +611,7 @@ impl EditorUi {
             crate::editor::spline_overlay::spline_overlay_ui(ctx, world, session);
             crate::editor::ai_debug_overlay::ai_debug_overlay_ui(ctx, world, session);
             crate::editor::behavior_debug_overlay::behavior_debug_overlay_ui(ctx, world);
+            crate::editor::alife_nameplates::show(ctx, world);
             crate::editor::vehicle_debug_overlay::vehicle_debug_overlay_ui(
                 ctx,
                 world,

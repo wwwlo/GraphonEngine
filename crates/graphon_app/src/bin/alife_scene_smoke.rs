@@ -71,6 +71,32 @@ fn state(world: &World, n: u64) -> ResidencyState {
         .unwrap()
         .state
 }
+fn check_nameplates(world: &World) {
+    let snapshot = world.alife_debug_snapshot(None, 100).unwrap();
+    let plates = world.alife_nameplates(world.play_cam.pos, 1000., 256);
+    let ids: std::collections::BTreeSet<_> = plates.iter().map(|p| p.agent).collect();
+    assert_eq!(ids.len(), plates.len(), "duplicate NPC label");
+    assert_eq!(
+        plates.len(),
+        snapshot.active_agents,
+        "missing or stale NPC label"
+    );
+    for p in &plates {
+        let agent = snapshot.agents.iter().find(|a| a.id == p.agent).unwrap();
+        assert!(agent.lod.online());
+        assert_eq!(world.alife_agent_for_entity(p.root), Some(p.agent));
+        assert_eq!(p.health, agent.health);
+        assert!(p.anchor.is_finite() && p.anchor.y > agent.position[1]);
+    }
+    assert!(world.alife_nameplates(world.play_cam.pos, 1000., 1).len() <= 1);
+    assert!(world.alife_nameplates(Vec3::splat(1e6), 80., 64).is_empty());
+    println!(
+        "ALIFE_NAMEPLATES live={} unique={}",
+        plates.len(),
+        ids.len()
+    );
+}
+
 fn visit(world: &mut World, x: f32, expected: u64) {
     // Load from an off-screen staging point, then turn toward the NPCs.
     world.play_cam.pos = Vec3::new(x, 7., 25.);
@@ -106,6 +132,7 @@ fn visit(world: &mut World, x: f32, expected: u64) {
         world.update(0.1);
     }
     world.alife_validate_residency().expect("valid ownership");
+    check_nameplates(world);
     let s = world
         .alife_debug_snapshot(Some(region(expected)), 100)
         .unwrap();
@@ -138,6 +165,7 @@ fn main() {
         "ALIFE_START agents={} active={}",
         initial.total_agents, initial.active_agents
     );
+    check_nameplates(&world);
     visit(&mut world, 0., 1);
     visit(&mut world, 48., 2);
     visit(&mut world, 96., 3);
@@ -162,6 +190,7 @@ fn main() {
         after.tick.get(),
         after.total_agents
     );
+    check_nameplates(&world);
     visit(&mut world, 0., 1);
     world.play_cam.pos = Vec3::new(-20., 7., 8.);
     world.play_cam.yaw = std::f32::consts::PI;
@@ -184,5 +213,10 @@ fn main() {
         ResidencyState::Unloaded,
         "market failed to unload"
     );
+    check_nameplates(&world);
+    assert!(world
+        .alife_nameplates(world.play_cam.pos, 1000., 256)
+        .iter()
+        .all(|p| p.region == region(1)));
     println!("ALIFE_SCENE_SMOKE PASS");
 }

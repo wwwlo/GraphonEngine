@@ -38,6 +38,7 @@ use crate::world::{
 pub mod ai_debug_overlay;
 pub mod behavior_debug_overlay;
 mod alife_panel;
+mod alife_nameplates;
 mod brush;
 mod collider_gizmo;
 mod deformable_gizmo;

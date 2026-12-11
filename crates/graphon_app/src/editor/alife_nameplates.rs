@@ -1,0 +1,189 @@
+//! Screen-space debug nameplates over live A-Life NPCs in the editor Play view.
+use crate::world::{alife::AlifeNameplate, World};
+use egui::{Color32, FontId, Pos2, Rect, Stroke, Vec2};
+use glam::{Mat4, Vec3};
+
+const MAX_DISTANCE: f32 = 80.0;
+const MAX_LABELS: usize = 64;
+fn toggle_id() -> egui::Id {
+    egui::Id::new("alife_npc_nameplates")
+}
+pub(super) fn enabled(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.get_temp::<bool>(toggle_id()))
+        .unwrap_or(true)
+}
+pub(super) fn set_enabled(ctx: &egui::Context, value: bool) {
+    ctx.data_mut(|d| d.insert_temp(toggle_id(), value));
+}
+fn project(vp: Mat4, screen: Rect, point: Vec3) -> Option<Pos2> {
+    let clip = vp * point.extend(1.0);
+    if !clip.is_finite() || clip.w <= 1e-4 {
+        return None;
+    }
+    let p = clip.truncate() / clip.w;
+    if p.x.abs() > 1.0 || p.y.abs() > 1.0 || !(0.0..=1.0).contains(&p.z) {
+        return None;
+    }
+    Some(
+        screen.min
+            + Vec2::new(
+                (p.x + 1.0) * 0.5 * screen.width(),
+                (1.0 - p.y) * 0.5 * screen.height(),
+            ),
+    )
+}
+fn optional_id(value: Option<u64>) -> String {
+    value.map_or_else(|| "-".into(), |n| n.to_string())
+}
+fn label(n: &AlifeNameplate) -> String {
+    let travel = n.travel.map_or_else(
+        || "-".into(),
+        |(r, state)| format!("R{} {:?}", r.get(), state),
+    );
+    let fatigue = n
+        .fatigue
+        .map_or_else(|| "-".into(), |v| format!("{:.0}%", v * 100.0));
+    format!(
+        "NPC #{} | F{} | R{} | {:?}\nHP {:.0}/{:.0} | fatigue {} | threat {:.2}\nGoal {} | action {}\nTask {} | target {}\nTravel {}",
+        n.agent.get(), optional_id(n.faction.map(|id|id.get())), n.region.get(), n.lod,
+        n.health, n.max_health, fatigue, n.threat,
+        optional_id(n.goal.map(|id|id.get())), optional_id(n.action.map(|id|id.get())),
+        optional_id(n.task.map(|id|id.get())), optional_id(n.target.map(|id|id.get())), travel,
+    )
+}
+fn hp_fraction(n: &AlifeNameplate) -> f32 {
+    if n.health.is_finite() && n.max_health.is_finite() && n.max_health > 0.0 {
+        (n.health / n.max_health).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+fn paint(painter: &egui::Painter, screen: Rect, vp: Mat4, plates: &[AlifeNameplate]) {
+    let mut occupied: Vec<Rect> = Vec::new();
+    for n in plates {
+        let Some(anchor) = project(vp, screen, n.anchor) else {
+            continue;
+        };
+        let galley = painter.layout_no_wrap(label(n), FontId::monospace(11.0), Color32::WHITE);
+        let size = galley.size() + Vec2::new(12.0, 16.0);
+        let mut rect = Rect::from_min_size(anchor - Vec2::new(size.x * 0.5, size.y + 8.0), size);
+        // Prefer near labels; shift up to two rows to avoid hiding adjacent NPCs.
+        for _ in 0..2 {
+            if occupied.iter().all(|other| !other.intersects(rect)) {
+                break;
+            }
+            rect = rect.translate(Vec2::new(0.0, -size.y - 4.0));
+        }
+        if !screen.contains_rect(rect) || occupied.iter().any(|other| other.intersects(rect)) {
+            continue;
+        }
+        occupied.push(rect);
+        let hp = hp_fraction(n);
+        let tint = if hp < 0.3 {
+            Color32::from_rgb(240, 85, 75)
+        } else if n.threat > 0.3 || hp < 0.65 {
+            Color32::from_rgb(245, 180, 75)
+        } else {
+            Color32::from_rgb(100, 210, 145)
+        };
+        painter.line_segment([rect.center_bottom(), anchor], Stroke::new(1.0, tint));
+        painter.circle_filled(anchor, 2.0, tint);
+        painter.rect_filled(rect, 4.0, Color32::from_rgba_unmultiplied(13, 18, 24, 225));
+        painter.rect_stroke(rect, 4.0, Stroke::new(1.0, tint), egui::StrokeKind::Inside);
+        painter.galley(rect.min + Vec2::new(6.0, 4.0), galley, Color32::WHITE);
+        let bar = Rect::from_min_size(
+            Pos2::new(rect.left() + 6.0, rect.bottom() - 7.0),
+            Vec2::new(rect.width() - 12.0, 3.0),
+        );
+        painter.rect_filled(bar, 1.0, Color32::from_gray(55));
+        painter.rect_filled(
+            Rect::from_min_size(bar.min, Vec2::new(bar.width() * hp, bar.height())),
+            1.0,
+            tint,
+        );
+    }
+}
+pub(super) fn show(ctx: &egui::Context, world: &World) {
+    if !world.playing || !world.project.alife.is_enabled() || !enabled(ctx) {
+        return;
+    }
+    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else {
+        return;
+    };
+    if screen.width() <= 0.0 || screen.height() <= 0.0 {
+        return;
+    }
+    let (fov, near, far) = world.view_params();
+    let (eye, view, proj) = world.camera(screen.width() / screen.height(), fov, near, far);
+    let plates = world.alife_nameplates(eye, MAX_DISTANCE, MAX_LABELS);
+    if plates.is_empty() {
+        return;
+    }
+    let painter = ctx
+        .layer_painter(egui::LayerId::background())
+        .with_clip_rect(screen);
+    paint(&painter, screen, proj * view, &plates);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use graphon_alife::{AgentId, AiLod, RegionId};
+    #[test]
+    fn alife_nameplate_projection_clips_invalid_points() {
+        let screen = Rect::from_min_size(Pos2::new(20., 30.), Vec2::new(800., 600.));
+        assert_eq!(
+            project(Mat4::IDENTITY, screen, Vec3::new(0., 0., 0.5)),
+            Some(screen.center())
+        );
+        assert!(project(Mat4::IDENTITY, screen, Vec3::new(1.1, 0., 0.5)).is_none());
+        assert!(project(Mat4::IDENTITY, screen, Vec3::new(0., 0., 1.1)).is_none());
+        assert!(project(Mat4::IDENTITY, screen, Vec3::splat(f32::NAN)).is_none());
+    }
+    #[test]
+    fn alife_nameplate_draws_text_and_health_bar() {
+        let n = AlifeNameplate {
+            agent: AgentId::new(101).unwrap(),
+            root: 1,
+            anchor: Vec3::new(0., 0., 0.5),
+            region: RegionId::new(1).unwrap(),
+            faction: None,
+            lod: AiLod::Full,
+            health: 50.,
+            max_health: 100.,
+            goal: None,
+            action: None,
+            task: None,
+            target: None,
+            travel: None,
+            fatigue: Some(0.25),
+            threat: 0.0,
+        };
+        assert_eq!(hp_fraction(&n), 0.5);
+        assert!(label(&n).contains("NPC #101"));
+        assert!(label(&n).contains("HP 50/100"));
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.));
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ctx| {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            paint(&painter, screen, Mat4::IDENTITY, std::slice::from_ref(&n));
+        });
+        output.textures_delta.clear();
+        assert!(output
+            .shapes
+            .iter()
+            .any(|s| matches!(s.shape, egui::Shape::Text(_))));
+        assert!(
+            output
+                .shapes
+                .iter()
+                .filter(|s| matches!(s.shape, egui::Shape::Rect(_)))
+                .count()
+                >= 3
+        );
+    }
+}

@@ -1835,6 +1835,90 @@ impl AlifeSession {
     }
 }
 
+/// Lightweight debug data for live NPC labels. No full registry/debugger snapshot.
+#[derive(Clone, Debug)]
+pub struct AlifeNameplate {
+    pub agent: AgentId,
+    pub root: u64,
+    pub anchor: Vec3,
+    pub region: RegionId,
+    pub faction: Option<FactionId>,
+    pub lod: AiLod,
+    pub health: f32,
+    pub max_health: f32,
+    pub goal: Option<AssetUid>,
+    pub action: Option<AssetUid>,
+    pub task: Option<TaskId>,
+    pub target: Option<AgentId>,
+    pub travel: Option<(RegionId, TravelStatus)>,
+    pub fatigue: Option<f32>,
+    pub threat: f32,
+}
+
+impl World {
+    /// Returns at most max_labels nearby active bindings, anchored to their
+    /// current rendered meshes (not the potentially stale logical position).
+    /// Offline agents and corpses have no live binding and never get labels.
+    pub fn alife_nameplates(&self, eye: Vec3, max_distance: f32, max_labels: usize) -> Vec<AlifeNameplate> {
+        let Some(s) = self.alife_session.as_ref().filter(|_| self.playing) else {
+            return Vec::new();
+        };
+        if !eye.is_finite() || !max_distance.is_finite() || max_distance <= 0.0 || max_labels == 0 {
+            return Vec::new();
+        }
+        let living = &s.living;
+        let registry = living.runtime().registry();
+        let limit = max_distance * max_distance;
+        let mut candidates: Vec<_> = living.bridge.agents().filter_map(|id| {
+            let r = registry.get(id)?;
+            let binding = living.bridge.binding(id)?;
+            let distance = Vec3::from_array(r.position).distance_squared(eye);
+            (r.life == LifeState::Active && distance.is_finite() && distance <= limit)
+                .then_some((distance, r, binding))
+        }).collect();
+        candidates.sort_unstable_by(|a,b| a.0.total_cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)));
+        candidates.truncate(max_labels.min(256));
+        // Scan rendered objects once; include child meshes and emit one label
+        // per binding, even for complex multi-mesh prefabs.
+        let mut owners = BTreeMap::new();
+        for (_, r, binding) in &candidates {
+            for entity in &binding.entities {
+                owners.insert(*entity, r.id);
+            }
+        }
+        let mut bounds: BTreeMap<AgentId, (Vec3, Vec3)> = BTreeMap::new();
+        if owners.is_empty() { return Vec::new(); }
+        for (index, object) in self.instances.iter().enumerate() {
+            if !object.enabled || object.nav_source { continue; }
+            let Some(&id) = owners.get(&object.id) else { continue; };
+            let Some((center, radius)) = self.instance_bounds(index) else { continue; };
+            if !center.is_finite() || !radius.is_finite() || radius < 0.0 { continue; }
+            let extent = Vec3::splat(radius);
+            bounds.entry(id).and_modify(|(lo, hi)| {
+                *lo = lo.min(center - extent);
+                *hi = hi.max(center + extent);
+            }).or_insert((center - extent, center + extent));
+        }
+        candidates.into_iter().filter_map(|(_, r, binding)| {
+            let (lo, hi) = bounds.get(&r.id)?;
+            let center = (*lo + *hi) * 0.5;
+            let anchor = Vec3::new(center.x, hi.y + 0.25, center.z);
+            Some(AlifeNameplate {
+                agent: r.id, root: binding.root, anchor,
+                region: r.region, faction: r.faction, lod: living.lod.current(r.id),
+                health: r.health, max_health: r.max_health,
+                goal: living.cognition.selector.current(r.id).map(|g| g.id),
+                action: living.cognition.active_action(r.id).map(|t| t.action).or(r.intent.map(|i| i.action)),
+                task: r.task, target: r.target,
+                travel: living.travel(r.id).map(|t| (t.route.destination, t.status)),
+                fatigue: living.cognition.needs.urgency(r.id, NeedKind::Fatigue),
+                threat: living.strategic.hazards.get(&r.region).map_or(0.0, |h| h.0),
+            })
+        }).collect()
+    }
+}
+
+
 #[cfg(test)]
 #[path = "alife_tests.rs"]
 mod tests;
