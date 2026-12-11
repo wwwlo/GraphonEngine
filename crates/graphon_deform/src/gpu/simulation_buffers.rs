@@ -593,6 +593,7 @@ pub struct SimulationBuffers {
     rod_angular_damping: f32,
     damage_component: Option<TearingComponent>,
     damage_event_words: u32,
+    streaming_damage: bool,
     render_counts: (u32, u32, u32),
     fp16: bool,
 }
@@ -814,6 +815,7 @@ impl SimulationBuffers {
             rod_ribbon_nodes,
             rod_angular_damping: mesh.rod_angular_damping,
             damage_component: damage.map(|prepared| prepared.component),
+            streaming_damage: false,
             damage_event_words: damage
                 .map(|prepared| prepared.event_words() as u32)
                 .unwrap_or(0),
@@ -1038,7 +1040,7 @@ impl SimulationBuffers {
                 enable_tear: u32::from(component.enable_tearing),
                 enable_plastic: u32::from(component.enable_plasticity),
                 max_events: component.event_capacity,
-                _p0: 0,
+                _p0: u32::from(self.streaming_damage),
                 yield_thresh: component.yield_threshold,
                 yield_rate: component.yield_rate,
                 tear_thresh: component.tear_threshold,
@@ -1468,6 +1470,34 @@ impl SimulationBuffers {
     pub fn damage_event_words(&self) -> u32 {
         self.damage_event_words
     }
+    /// Opt in before the first tick of this allocation. The persistent stream
+    /// retains structural events across frames until a coherent snapshot drains it.
+    pub fn enable_streaming_damage(&mut self) -> Result<(), &'static str> {
+        let component = self.damage_component.ok_or("no damage allocation")?;
+        let bound = self
+            .topology
+            .damage_faces
+            .checked_add(self.topology.damage_edges)
+            .and_then(|n| n.checked_add(self.topology.damage_hinges))
+            .ok_or("structural damage event capacity overflow")?;
+        if component.event_capacity < bound {
+            return Err("structural damage stream capacity is insufficient");
+        }
+        self.streaming_damage = true;
+        Ok(())
+    }
+
+    pub fn streaming_damage(&self) -> bool {
+        self.streaming_damage
+    }
+
+    /// The legacy per-frame reset must never discard an unread structural event.
+    pub fn reset_damage_events_for_frame(&self, queue: &wgpu::Queue) {
+        if !self.streaming_damage {
+            self.clear_damage_events(queue);
+        }
+    }
+
     pub fn clear_damage_events(&self, queue: &wgpu::Queue) {
         if self.damage_enabled() {
             queue.write_buffer(

@@ -95,6 +95,33 @@ impl FrameClock {
         Ok(total - self.pending)
     }
 
+    /// Allocate work to this object, not to the render frame. A quiet object
+    /// spends at most its due ticks; a delayed object may catch up when queue
+    /// headroom exists. The queue-depth cap prevents a catch-up spiral.
+    pub fn realtime_step_budget(
+        &self,
+        elapsed: f64,
+        queue_depth: usize,
+        remaining_extra: u32,
+    ) -> u32 {
+        let due = (((self.pending.max(0.0) + elapsed.max(0.0)) / self.dt) + 1e-10)
+            .floor()
+            .clamp(1.0, 4.0) as u32;
+        let headroom = match queue_depth {
+            0 => 4,
+            1 => 3,
+            2 => 2,
+            _ => 1,
+        };
+        let adaptive = 1u32.saturating_add(remaining_extra);
+        adaptive.min(headroom).min(due).max(1)
+    }
+
+    /// Whole overdue ticks, excluding fractional interpolation time.
+    pub fn overdue_ticks(&self) -> u32 {
+        ((self.pending.max(0.0) / self.dt) + 1e-10).floor() as u32
+    }
+
     pub fn ready_steps(&self) -> u32 {
         ((self.pending / self.dt + 1e-10).floor().max(0.0) as u32).min(self.max_steps)
     }

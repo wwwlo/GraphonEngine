@@ -17,7 +17,7 @@ struct TearParams {
     enable_tear: u32,
     enable_plastic: u32,
     max_events: u32,
-    _p0: u32,
+    streaming_structural_events: u32,
     yield_thresh: f32,
     yield_rate: f32,
     tear_thresh: f32,
@@ -65,6 +65,11 @@ fn emit_event(
     b: u32,
     payload: vec4<u32>,
 ) {
+    // Streaming runtime snapshots plastic state only on structural change.
+    // Avoid unbounded plastic notifications in the persistent event stream.
+    if (tp.streaming_structural_events != 0u && kind == EVENT_PLASTIC_UPDATE) {
+        return;
+    }
     let slot = atomicAdd(&damage_events[0], 1u);
     if (slot >= tp.max_events) {
         atomicStore(&damage_events[1], 1u);

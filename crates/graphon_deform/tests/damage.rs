@@ -278,3 +278,21 @@ fn invalid_tearing_parameters_are_rejected() {
     .validate()
     .is_err());
 }
+
+#[test]
+fn streaming_damage_reserves_every_structural_event() {
+    let mesh = fan_mesh();
+    let bound = mesh.faces.len() + mesh.edges.len() + mesh.hinges.len();
+    let component = TearingComponent {
+        event_capacity: 1,
+        ..Default::default()
+    };
+    let topology = DynamicClothTopology::new(mesh, component).unwrap();
+    assert_eq!(
+        topology.prepare_damage().unwrap().component.event_capacity,
+        1
+    );
+    let streaming = topology.prepare_streaming_damage().unwrap();
+    assert_eq!(streaming.component.event_capacity as usize, bound);
+    assert_eq!(streaming.event_words(), 4 + 8 * bound);
+}

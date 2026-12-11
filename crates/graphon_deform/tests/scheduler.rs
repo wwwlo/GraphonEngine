@@ -135,6 +135,44 @@ fn realtime_debt_survives_uncapped_render_and_gpu_backpressure() {
 }
 
 #[test]
+fn debt_priority_and_shared_catchup_budget_preserve_fixed_ticks() {
+    let config = DeformableSolverConfig::default();
+    let dt = f64::from(config.fixed_dt);
+    let mut delayed = FrameClock::new(&config, 8).unwrap();
+    let mut on_time = FrameClock::new(&config, 8).unwrap();
+    assert_eq!(delayed.queue_realtime_elapsed(5.5 * dt, 1).unwrap(), 0.0);
+    assert_eq!(on_time.queue_realtime_elapsed(0.5 * dt, 1).unwrap(), 0.0);
+    assert_eq!(delayed.overdue_ticks(), 5);
+    assert_eq!(on_time.overdue_ticks(), 0);
+    assert_eq!(delayed.realtime_step_budget(dt * 0.5, 0, 3), 4);
+    assert_eq!(delayed.realtime_step_budget(dt * 0.5, 1, 3), 3);
+    assert_eq!(delayed.realtime_step_budget(dt * 0.5, 2, 3), 2);
+    assert_eq!(delayed.realtime_step_budget(dt * 0.5, 3, 3), 1);
+    let budget = delayed.realtime_step_budget(dt * 0.5, 0, 2);
+    assert_eq!(budget, 3);
+    delayed.queue_realtime_elapsed(dt * 0.5, budget).unwrap();
+    let r = delayed.advance(&config, 0.0, |_| Ok(())).unwrap();
+    assert_eq!(r.steps, 3);
+    let remaining_extra = 2u32.saturating_sub(r.steps.saturating_sub(1));
+    let budget = on_time.realtime_step_budget(dt * 0.5, 0, remaining_extra);
+    assert_eq!(budget, 1);
+    on_time.queue_realtime_elapsed(dt * 0.5, budget).unwrap();
+    assert_eq!(on_time.advance(&config, 0.0, |_| Ok(())).unwrap().steps, 1);
+    assert_eq!(delayed.overdue_ticks(), 3);
+    assert_eq!(delayed.realtime_step_budget(0.0, 0, 0), 1);
+    assert_eq!(delayed.realtime_step_budget(0.0, 0, 3), 3);
+    delayed.queue_realtime_elapsed(0.0, 3).unwrap();
+    assert_eq!(
+        delayed
+            .advance(&config, 0.0, |_| Ok(()))
+            .unwrap()
+            .total_ticks,
+        6
+    );
+    assert_eq!(delayed.overdue_ticks(), 0);
+}
+
+#[test]
 fn upstream_order_and_dat_binding_selection() {
     use HookPoint::*;
     use SolverCommand::*;

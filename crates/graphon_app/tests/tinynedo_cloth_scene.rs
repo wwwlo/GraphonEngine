@@ -523,6 +523,8 @@ fn tinynedo_cloth_profiler_gpu() {
     let mut gpu_seen = false;
     let mut detail_seen = false;
     let mut kernels_seen = false;
+    let mut probe_requests = 0;
+    let mut probe_completed = 0;
     let mut damage_requests = 0;
     let mut damage_completed = 0;
     let mut contact_requests = 0;
@@ -542,17 +544,20 @@ fn tinynedo_cloth_profiler_gpu() {
         assert!(p.sim_vertices > 0 && p.render_vertices > 0);
         assert!(p.total_ms + 0.01 >= p.solver_ms + p.reconstruction_ms + p.damage_readback_ms);
         steps += p.fixed_steps;
+        probe_requests += p.damage_probe_requests;
+        probe_completed += p.damage_probes;
         damage_requests += p.damage_readback_requests;
         damage_completed += p.damage_readbacks;
         contact_requests += p.contact_readback_requests;
         contact_completed += p.contact_probes;
         broadphase_reuse += p.broadphase_reuse_objects;
+        assert!(probe_completed <= probe_requests);
         assert!(damage_completed <= damage_requests);
         assert!(contact_completed <= contact_requests);
         if p.substeps > 0 {
             assert!(p.direct_dispatches > 0 && p.direct_workgroups >= p.direct_dispatches);
             assert!(p.iterations > 0);
-            assert!(p.solver_submissions >= u64::from(p.fixed_steps + p.substeps));
+            assert!(p.solver_submissions > 0);
             assert!(p.kernel_dispatches.iter().sum::<u64>() <= p.direct_dispatches);
             assert!(p.kernel_workgroups.iter().sum::<u64>() <= p.direct_workgroups);
             for &count in &p.kernel_dispatches[..13] {
@@ -604,7 +609,7 @@ fn tinynedo_cloth_profiler_gpu() {
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     }
     assert!(steps > 0);
-    assert!(damage_requests > 0 && damage_completed > 0);
+    assert!(probe_requests > 0 && probe_completed > 0);
     assert!(contact_requests > 0 && contact_completed > 0);
     assert!(
         broadphase_reuse > 0,
@@ -635,4 +640,141 @@ fn tinynedo_cloth_profiler_gpu() {
         "physical cloth profiling verified: {} aggregate={} detailed={} kernels={}",
         info.name, gpu_seen, detail_seen, kernels_seen
     );
+}
+
+#[test]
+#[ignore = "physical GPU, independent object clocks at uncapped render cadence"]
+fn tinynedo_quiet_damage_stream_uncapped_clocks_gpu() {
+    use graphon_app::{
+        deformable_interobject::InterObjectGpuContacts,
+        deformable_runtime::{collect_cloth_frames, ClothGpuRuntime},
+        world::World,
+    };
+    use graphon_render::Renderer;
+    use std::sync::Arc;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::env::set_current_dir(&root).expect("project asset root");
+    let source = fs::read_to_string("assets/scenes/tinynedo_cloth_test.ges").unwrap();
+    let registry = AssetRegistry::scan(Path::new("assets"));
+    let scene = SceneData::from_ges_str(&source, &registry).unwrap();
+    let mut world = World::from_scene_in(&scene, &registry);
+    world.start_play();
+    let mut frames = collect_cloth_frames(&world);
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames.iter().filter(|f| f.tearing.is_some()).count(), 1);
+    // Keep the actual scene's three distinct meshes and solver settings,
+    // but remove external excitation for the no-fracture acceptance case.
+    for frame in &mut frames {
+        frame.component.gravity = 0.0;
+        frame.component.wind_drag = 0.0;
+        frame.component.wind_lift = 0.0;
+        frame.wind = [0.0; 3];
+        frame.animation = None;
+        frame.rigid_colliders = Arc::new(Vec::new());
+        if let Some(tearing) = frame.tearing.as_mut() {
+            tearing.tear_threshold = 100.0;
+            tearing.yield_threshold = 50.0;
+            tearing.weakening_start = 50.0;
+            tearing.weakening_rate = 0.0;
+        }
+    }
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .unwrap();
+    let info = adapter.get_info();
+    assert!(matches!(
+        info.device_type,
+        wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+    ));
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: adapter.features()
+            & (wgpu::Features::SHADER_F16 | wgpu::Features::SUBGROUP),
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .unwrap();
+    let mut renderer = Renderer::new(
+        &device,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        (160, 120),
+        1.0,
+    );
+    let mut peers = InterObjectGpuContacts::new(&device).unwrap();
+    for fps in [120u32, 240] {
+        let mut runtime = ClothGpuRuntime::default();
+        let mut probes = 0;
+        let mut probe_pending = 0;
+        let mut snapshots = 0;
+        let mut damage_pending = 0;
+        let mut dropped_ms = 0.0f32;
+        let mut peak_backlog_ms = 0.0f32;
+        let mut submissions = 0;
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        for frame in 0..=fps * 2 {
+            world.time_s = frame as f32 / fps as f32;
+            let mut snapshot = world.extract(4.0 / 3.0, 50.0, 0.1, 100.0);
+            peers
+                .prepare(&device, &queue, &runtime.peer_meshes())
+                .unwrap();
+            runtime
+                .update_and_publish_with_peers(
+                    &device,
+                    &queue,
+                    &mut renderer,
+                    &mut snapshot,
+                    &frames,
+                    Some(&peers),
+                )
+                .unwrap();
+            let profile = runtime.profile();
+            assert!(!profile.failed);
+            probes += profile.damage_probes;
+            probe_pending += profile.damage_probe_pending_objects;
+            snapshots += profile.damage_readback_requests;
+            damage_pending += profile.damage_pending_objects;
+            dropped_ms += profile.dropped_simulation_ms;
+            peak_backlog_ms = peak_backlog_ms.max(profile.backlog_ms);
+            submissions += profile.solver_submissions;
+            // Keep multiple render updates between explicit test waits; production
+            // never waits on header maps. This tests scheduling, not measured FPS.
+            if frame % 3 == 2 {
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            }
+        }
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        // Drain any last stale header without advancing the wall clock.
+        let mut snapshot = world.extract(4.0 / 3.0, 50.0, 0.1, 100.0);
+        runtime
+            .update_and_publish(&device, &queue, &mut renderer, &mut snapshot, &frames)
+            .unwrap();
+        let ticks: Vec<_> = frames
+            .iter()
+            .map(|f| runtime.live_clock(f.object_id).unwrap().total_ticks)
+            .collect();
+        for &ticks in &ticks {
+            assert!(
+                (119..=120).contains(&ticks),
+                "{fps} FPS: object ticks={ticks}"
+            );
+        }
+        assert!(probes > 0 && probe_pending > 0);
+        assert_eq!(snapshots, 0, "quiet cloth must never read a full snapshot");
+        assert_eq!(
+            damage_pending, 0,
+            "quiet header must never freeze an object"
+        );
+        assert_eq!(dropped_ms, 0.0);
+        assert!(
+            peak_backlog_ms < 50.0,
+            "unexpected physics debt {peak_backlog_ms}"
+        );
+        assert!(pollster::block_on(scope.pop()).is_none());
+        println!("uncapped cadence={fps}Hz ticks={ticks:?} probes={probes} header_pending_frames={probe_pending} full_snapshots={snapshots} blocked_frames={damage_pending} dropped_ms={dropped_ms} peak_backlog_ms={peak_backlog_ms:.3} submissions={submissions} gpu={}", info.name);
+        // Detach all live streams before the next test runtime.
+        runtime
+            .update_and_publish(&device, &queue, &mut renderer, &mut snapshot, &[])
+            .unwrap();
+    }
 }

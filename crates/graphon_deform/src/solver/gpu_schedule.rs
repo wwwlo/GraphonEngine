@@ -100,6 +100,14 @@ pub struct ContactDiagnostics {
     pub sticky_overflow: u32,
     pub max_motion_bits: u32,
 }
+/// A cheap, non-destructive observation of the persistent damage stream.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DamageHeader {
+    pub count: u32,
+    pub overflowed: bool,
+    pub generation: u32,
+}
+
 /// Reusable staging buffer with one in-flight map. No device wait occurs
 /// in the realtime polling path. The buffer may be replaced only while idle.
 #[derive(Default)]
@@ -144,6 +152,48 @@ impl AsyncSolverReadback {
             });
         self.pending = Some(receiver);
         Ok(())
+    }
+
+    /// Encode a readback into the shared command batch. Mapping is scheduled
+    /// only after that encoder has been submitted, even on an early return.
+    fn begin_batched(
+        &mut self,
+        batch: &mut SolverSubmissionBatch<'_>,
+        size: u64,
+        label: &'static str,
+        encode: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::Buffer),
+    ) -> Result<(), String> {
+        if self.is_pending() {
+            return Err("readback already pending".into());
+        }
+        if self.buffer.as_ref().is_none_or(|b| b.size() != size) {
+            self.buffer = Some(batch.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }));
+        }
+        let buffer = self.buffer.as_ref().expect("staging allocated");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        encode(batch.encoder(), buffer);
+        batch.maps.push((buffer.clone(), sender));
+        self.pending = Some(receiver);
+        Ok(())
+    }
+
+    pub fn try_damage_header(&mut self) -> Result<Option<DamageHeader>, String> {
+        self.try_decode(|bytes| {
+            let words = bytemuck::cast_slice::<u8, u32>(bytes);
+            if words.len() != 4 {
+                return Err("invalid damage header size".into());
+            }
+            Ok(DamageHeader {
+                count: words[0],
+                overflowed: words[1] != 0,
+                generation: words[2],
+            })
+        })
     }
 
     fn try_decode<T>(
@@ -341,6 +391,10 @@ pub struct SolverSubmissionBatch<'a> {
     device: &'a wgpu::Device,
     queue: &'a wgpu::Queue,
     encoder: Option<wgpu::CommandEncoder>,
+    maps: Vec<(
+        wgpu::Buffer,
+        std::sync::mpsc::Sender<Result<(), wgpu::BufferAsyncError>>,
+    )>,
     pub submissions: u64,
     pub encode_ms: f32,
     pub submit_ms: f32,
@@ -352,6 +406,7 @@ impl<'a> SolverSubmissionBatch<'a> {
             device,
             queue,
             encoder: None,
+            maps: Vec::new(),
             submissions: 0,
             encode_ms: 0.0,
             submit_ms: 0.0,
@@ -376,6 +431,13 @@ impl<'a> SolverSubmissionBatch<'a> {
             self.queue.submit([command]);
             self.submit_ms += elapsed_ms(start);
             self.submissions += 1;
+            for (buffer, sender) in self.maps.drain(..) {
+                buffer
+                    .slice(..)
+                    .map_async(wgpu::MapMode::Read, move |result| {
+                        let _ = sender.send(result);
+                    });
+            }
         }
     }
 }
@@ -988,6 +1050,53 @@ impl<'a> GpuSolverScheduler<'a> {
         )
     }
 
+    /// Observe 16 bytes without clearing the stream or freezing simulation.
+    pub fn begin_damage_probe(
+        &self,
+        slot: &mut AsyncSolverReadback,
+        batch: &mut SolverSubmissionBatch<'_>,
+    ) -> Result<(), String> {
+        if !self.buffers.streaming_damage() {
+            return Err("damage stream is not enabled".into());
+        }
+        slot.begin_batched(batch, 16, "damage event header", |encoder, staging| {
+            encoder.copy_buffer_to_buffer(self.buffers.get("damage_events"), 0, staging, 0, 16);
+        })
+    }
+
+    /// Snapshot the latest authoritative state, including all structural events
+    /// emitted since the earlier header probe. Drain only after the full copy.
+    /// The owner must freeze this instance until it applies the snapshot.
+    pub fn begin_streaming_damage_snapshot(
+        &self,
+        slot: &mut AsyncSolverReadback,
+        batch: &mut SolverSubmissionBatch<'_>,
+    ) -> Result<(), String> {
+        if !self.buffers.streaming_damage() {
+            return Err("damage stream is not enabled".into());
+        }
+        let layout = DamageReadbackLayout::new(self.buffers)?;
+        slot.begin_batched(
+            batch,
+            layout.size as u64,
+            "conditional damage snapshot",
+            |encoder, staging| {
+                for i in 0..layout.sizes.len() {
+                    if layout.sizes[i] != 0 {
+                        encoder.copy_buffer_to_buffer(
+                            self.buffers.get(DamageReadbackLayout::SOURCES[i]),
+                            0,
+                            staging,
+                            layout.offsets[i] as u64,
+                            layout.sizes[i] as u64,
+                        );
+                    }
+                }
+                encoder.clear_buffer(self.buffers.get("damage_events"), 0, Some(16));
+            },
+        )
+    }
+
     /// The caller must not advance or replace this topology until the snapshot
     /// is consumed; otherwise a fracture rebuild could rewind GPU state.
     pub fn begin_damage_readback(&self, slot: &mut AsyncSolverReadback) -> Result<(), String> {
@@ -1488,7 +1597,7 @@ impl<'a> GpuSolverScheduler<'a> {
             self.buffers
                 .update_uniforms(self.queue, &sim, &dat, &capsules)?;
             if !damage_events_cleared {
-                self.buffers.clear_damage_events(self.queue);
+                self.buffers.reset_damage_events_for_frame(self.queue);
                 damage_events_cleared = true;
             }
             let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -1685,7 +1794,7 @@ impl<'a> GpuSolverScheduler<'a> {
             self.buffers
                 .update_uniforms(self.queue, &sim, &dat, &capsules)?;
             if first_tick {
-                self.buffers.clear_damage_events(self.queue);
+                self.buffers.reset_damage_events_for_frame(self.queue);
                 first_tick = false;
             }
             if snapshot {
@@ -1791,7 +1900,7 @@ impl<'a> GpuSolverScheduler<'a> {
             self.buffers
                 .update_uniforms(self.queue, &sim, &dat, &capsules)?;
             if !damage_events_cleared {
-                self.buffers.clear_damage_events(self.queue);
+                self.buffers.reset_damage_events_for_frame(self.queue);
                 damage_events_cleared = true;
             }
             let mut encoder = self.device.create_command_encoder(&Default::default());

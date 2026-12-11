@@ -783,3 +783,262 @@ fn gpu_render_cage_reconstructs_normals_and_tangents() {
     drop(solver);
     buffers.retire(&mut gpu.pool);
 }
+
+#[test]
+#[ignore = "physical GPU, persistent structural events and conditional snapshot"]
+fn gpu_streaming_damage_retains_events_without_freezing_quiet_ticks() {
+    use graphon_deform::{damage::DamageEventKind, solver::gpu_schedule::SolverSubmissionBatch};
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .unwrap();
+    let info = adapter.get_info();
+    assert!(matches!(
+        info.device_type,
+        wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+    ));
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: adapter.features() & wgpu::Features::SHADER_F16,
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .unwrap();
+    let mut gpu = DeformableGpuState::new(&device, &queue);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let weights = gpu
+        .shared_weights_for(&root, WeightPrecision::Fp32)
+        .unwrap();
+    let pipelines =
+        pollster::block_on(ComputePipelines::create(&device, ShaderTier::Fp32)).unwrap();
+    // Two disjoint fans: the second fracture can be generated after the
+    // first positive header was submitted, without ambiguity about adjacency.
+    let mut positions = Vec::new();
+    let mut triangles = Vec::new();
+    for fan in 0..2u32 {
+        let x = fan as f32 * 4.0;
+        positions.extend([
+            [x, 2.0, 0.0],
+            [x + 0.28, 2.0, 0.0],
+            [x, 2.0, 0.28],
+            [x - 0.28, 2.0, 0.0],
+            [x, 2.0, -0.28],
+        ]);
+        let o = fan * 5;
+        triangles.extend([
+            [o, o + 1, o + 2],
+            [o, o + 2, o + 3],
+            [o, o + 3, o + 4],
+            [o, o + 4, o + 1],
+        ]);
+    }
+    let mesh = build_cloth(
+        &positions,
+        &triangles,
+        &[
+            true, false, false, false, false, true, false, false, false, false,
+        ],
+        MeshOptions {
+            cluster_size: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let config = DeformableSolverConfig {
+        backend: DeformableBackend::Gpu,
+        substeps: 1,
+        iterations: 1,
+        ..Default::default()
+    };
+    let dt = f64::from(config.fixed_dt);
+    let options = StepOptions {
+        gravity: 0.0,
+        floor_y: -100.0,
+        mu: 0.0,
+        ka: 0.0,
+        damping: 0.0,
+        enable_ee: false,
+        enable_vt: false,
+        ..Default::default()
+    };
+    for tearing_enabled in [false, true] {
+        let component = TearingComponent {
+            mode: TearingMode::DynamicVertexSplit,
+            enable_tearing: tearing_enabled,
+            enable_plasticity: true,
+            yield_threshold: 1.01,
+            tear_threshold: 1.08,
+            weakening_start: 1.01,
+            weakening_rate: 200.0,
+            min_strength: 1.02,
+            event_capacity: 1,
+            cluster_size: 2,
+            ..Default::default()
+        };
+        let mut topology = DynamicClothTopology::new(mesh.clone(), component).unwrap();
+        let damage = topology.prepare_streaming_damage().unwrap();
+        let mut buffers = SimulationBuffers::create_with_damage(
+            &mut gpu.pool,
+            topology.mesh(),
+            BufferConfig::default(),
+            false,
+            &damage,
+            topology.capacity(),
+            None,
+        )
+        .unwrap();
+        buffers.enable_streaming_damage().unwrap();
+        let solver = pollster::block_on(GpuSolverScheduler::new(
+            &device,
+            &queue,
+            &pipelines,
+            &buffers,
+            weights.clone(),
+        ))
+        .unwrap();
+        let mut clock = FrameClock::new(&config, 8).unwrap();
+        let mut probe = AsyncSolverReadback::default();
+        let mut full = AsyncSolverReadback::default();
+        let step = |clock: &mut FrameClock| {
+            solver
+                .advance_frame(
+                    clock,
+                    &config,
+                    dt,
+                    0,
+                    |_| (options, CapsuleSet::default()),
+                    &mut (),
+                )
+                .unwrap()
+        };
+        let stretch = |fan: usize| {
+            let raw = read_positions(&device, &queue, solver.geometry());
+            let mut current: Vec<[f32; 4]> =
+                raw.chunks_exact(4).map(|p| p.try_into().unwrap()).collect();
+            let start = fan * 5;
+            let root = current[start];
+            for v in start + 1..start + 5 {
+                for axis in 0..3 {
+                    current[v][axis] =
+                        root[axis] + (mesh.positions[v][axis] - mesh.positions[start][axis]) * 2.4;
+                }
+            }
+            for name in ["pos_curr", "pos_prev", "candidate", "inertial"] {
+                queue.write_buffer(buffers.get(name), 0, bytemuck::cast_slice(&current));
+            }
+        };
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        assert_eq!(step(&mut clock).total_ticks, 1);
+        {
+            let mut batch = SolverSubmissionBatch::new(&device, &queue);
+            solver.begin_damage_probe(&mut probe, &mut batch).unwrap();
+            assert!(probe.is_pending());
+            assert!(probe.try_damage_header().unwrap().is_none());
+            batch.flush();
+        }
+        // While the quiet header is outstanding, submit additional simulation.
+        stretch(0);
+        assert_eq!(step(&mut clock).total_ticks, 2);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        assert_eq!(probe.try_damage_header().unwrap().unwrap().count, 0);
+        {
+            let mut batch = SolverSubmissionBatch::new(&device, &queue);
+            solver.begin_damage_probe(&mut probe, &mut batch).unwrap();
+            batch.flush();
+        }
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let first = probe.try_damage_header().unwrap().unwrap();
+        assert!(!first.overflowed);
+        if tearing_enabled {
+            assert!(
+                first.count > 0,
+                "first fan did not produce structural events"
+            );
+        } else {
+            assert_eq!(
+                first.count, 0,
+                "plastic-only changes must not fill structural stream"
+            );
+        }
+        stretch(1);
+        assert_eq!(step(&mut clock).total_ticks, 3);
+        let expected = solver.collect_damage_readback().unwrap();
+        assert!(!expected.events.overflowed);
+        assert!(
+            expected
+                .runtime
+                .face_dm_inv
+                .iter()
+                .zip(&mesh.face_dm_inv)
+                .any(|(a, b)| a != b),
+            "plastic state must still be updated"
+        );
+        if tearing_enabled {
+            assert!(
+                expected.events.reported_count > first.count,
+                "late fracture must join the persistent stream"
+            );
+            assert!(expected
+                .events
+                .events
+                .iter()
+                .all(|e| e.kind != DamageEventKind::PlasticUpdate));
+            assert!(expected
+                .events
+                .events
+                .iter()
+                .any(|e| e.kind == DamageEventKind::EdgeBroken && e.a < 5 && e.b < 5));
+            assert!(expected
+                .events
+                .events
+                .iter()
+                .any(|e| e.kind == DamageEventKind::EdgeBroken && e.a >= 5 && e.b >= 5));
+            {
+                let mut batch = SolverSubmissionBatch::new(&device, &queue);
+                solver
+                    .begin_streaming_damage_snapshot(&mut full, &mut batch)
+                    .unwrap();
+                batch.flush();
+            }
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let snapshot = full.try_damage(&buffers).unwrap().unwrap();
+            assert_eq!(snapshot.events, expected.events);
+            assert_eq!(snapshot.runtime.positions, expected.runtime.positions);
+            assert_eq!(snapshot.runtime.velocities, expected.runtime.velocities);
+            assert_eq!(snapshot.runtime.face_dm_inv, expected.runtime.face_dm_inv);
+            assert_eq!(snapshot.runtime.face_area, expected.runtime.face_area);
+            assert_eq!(snapshot.runtime.hinge_weight, expected.runtime.hinge_weight);
+            assert_eq!(snapshot.runtime.edge_data, expected.runtime.edge_data);
+            let update = topology.apply_readback(&snapshot).unwrap();
+            assert!(update.new_vertices > 0);
+            {
+                let mut batch = SolverSubmissionBatch::new(&device, &queue);
+                solver.begin_damage_probe(&mut probe, &mut batch).unwrap();
+                batch.flush();
+            }
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            assert_eq!(
+                probe.try_damage_header().unwrap().unwrap().count,
+                0,
+                "snapshot must drain events exactly once"
+            );
+            println!(
+                "streaming fracture: early={} latest={} new_vertices={} capacity={}",
+                first.count,
+                snapshot.events.reported_count,
+                update.new_vertices,
+                damage.component.event_capacity
+            );
+        } else {
+            assert_eq!(expected.events.reported_count, 0);
+            assert!(!full.is_pending());
+            println!("plastic-only: 3 fixed ticks, zero structural events, no full snapshot");
+        }
+        assert!(pollster::block_on(scope.pop()).is_none());
+        drop(solver);
+        buffers.retire(&mut gpu.pool);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        gpu.pool.collect();
+    }
+    println!("physical GPU: {}", info.name);
+}

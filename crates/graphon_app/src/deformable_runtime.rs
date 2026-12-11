@@ -540,6 +540,8 @@ struct ClothGpuInstance {
     animation_cursor: AnimationCursor,
     topology_generation: u64,
     damage_slot: AsyncSolverReadback,
+    damage_probe: AsyncSolverReadback,
+    damage_probe_tick: u64,
     contact_slot: AsyncSolverReadback,
     readback_failed: Option<String>,
     last_contacts: ContactDiagnostics,
@@ -630,6 +632,12 @@ impl ClothGpuRuntime {
             instance.prepared.positions.len(),
             instance.render_topology.as_ref()?.vertex_lineage.len(),
         ))
+    }
+
+    pub fn live_clock(&self, object_id: u64) -> Option<FrameReport> {
+        self.instances
+            .get(&object_id)
+            .map(|instance| instance.clock.report())
     }
 
     pub fn peer_meshes(&self) -> Vec<PeerMesh> {
@@ -904,7 +912,20 @@ impl ClothGpuRuntime {
             renderer.remove_gpu_deformable(object_id);
         }
 
-        for frame in frames {
+        // Stable ordering for on-time objects; overdue objects get first
+        // access to the shared queue without starving the others.
+        let mut ordered: Vec<_> = frames.iter().collect();
+        ordered.sort_by_key(|frame| {
+            std::cmp::Reverse(
+                self.instances
+                    .get(&frame.object_id)
+                    .map_or(0, |instance| instance.clock.overdue_ticks()),
+            )
+        });
+        let queue_depth = self.in_flight.len();
+        let mut remaining_extra = self.step_budget.saturating_sub(1);
+        self.profile.fixed_step_budget = 0;
+        for frame in ordered {
             let object_start = Instant::now();
             frame.component.validate().map_err(str::to_owned)?;
             if let Some(tearing) = frame.tearing {
@@ -959,6 +980,35 @@ impl ClothGpuRuntime {
             } else {
                 None
             };
+            let needs_damage_snapshot = match instance.damage_probe.try_damage_header() {
+                Ok(Some(header)) => {
+                    self.profile.damage_probes += 1;
+                    let capacity = instance
+                        .buffers
+                        .damage_component()
+                        .map_or(0, |c| c.event_capacity);
+                    if header.overflowed || header.count > capacity {
+                        let error = "persistent structural damage stream overflowed".to_owned();
+                        instance.readback_failed = Some(error.clone());
+                        return Err(error);
+                    }
+                    header.count != 0
+                }
+                Ok(None) => false,
+                Err(error) => {
+                    instance.readback_failed = Some(error.clone());
+                    return Err(error);
+                }
+            };
+            if let Some(readback) = damage_readback.as_ref() {
+                if readback.events.events.is_empty() || readback.events.overflowed {
+                    let error =
+                        "invalid conditional damage snapshot (empty or overflowed)".to_owned();
+                    instance.readback_failed = Some(error.clone());
+                    return Err(error);
+                }
+                self.profile.damage_structural_events += readback.events.events.len() as u64;
+            }
             if damage_readback.is_some() {
                 self.profile.damage_readbacks += 1;
             }
@@ -1035,7 +1085,7 @@ impl ClothGpuRuntime {
                             .expect("tearing cage initialized"),
                         topology,
                     )?;
-                    let damage = topology.prepare_damage()?;
+                    let damage = topology.prepare_streaming_damage()?;
                     let capacity = topology.capacity();
                     let mesh = topology.mesh().clone();
                     let mut buffer_config =
@@ -1047,7 +1097,7 @@ impl ClothGpuRuntime {
                         .max_ee_pairs
                         .max(instance.buffers.config.max_ee_pairs);
                     let mut pool = BufferPool::new(device, queue, 1024 * 1024 * 1024);
-                    let new_buffers = SimulationBuffers::create_with_damage_and_render_mesh(
+                    let mut new_buffers = SimulationBuffers::create_with_damage_and_render_mesh(
                         &mut pool,
                         &mesh,
                         buffer_config,
@@ -1058,6 +1108,7 @@ impl ClothGpuRuntime {
                         &render,
                     )
                     .map_err(str::to_owned)?;
+                    new_buffers.enable_streaming_damage()?;
                     instance.buffers = new_buffers;
                     instance.solver_bindings = None;
                     instance.prepared = mesh;
@@ -1081,6 +1132,25 @@ impl ClothGpuRuntime {
             }
 
             self.profile.topology_ms += profile_ms(start);
+            let budget = instance
+                .clock
+                .realtime_step_budget(elapsed, queue_depth, remaining_extra);
+            self.profile.fixed_step_budget = self.profile.fixed_step_budget.max(budget);
+            let discarded = instance.clock.queue_realtime_elapsed(elapsed, budget)?;
+            self.profile.dropped_simulation_ms = self
+                .profile
+                .dropped_simulation_ms
+                .max((discarded * 1000.0) as f32);
+            let paused_for_damage = instance.damage_slot.is_pending() || needs_damage_snapshot;
+            let paused = paused_for_damage || self.profile.gpu_backpressure_frames != 0;
+            if paused_for_damage {
+                self.profile.damage_pending_objects += 1;
+            }
+            if paused && instance.clock.ready_steps() != 0 {
+                self.profile.simulation_deferred_objects += 1;
+            }
+            let can_advance = !paused && instance.clock.ready_steps() != 0;
+            let elapsed = 0.0;
             let expanded_animation = match (&instance.topology, frame.animation.as_ref()) {
                 (Some(topology), Some(animation)) => {
                     Some(expand_cloth_animation(animation, topology)?)
@@ -1090,13 +1160,15 @@ impl ClothGpuRuntime {
             let animation = expanded_animation.as_ref().or(frame.animation.as_ref());
 
             let render_buffers = {
-                let collider_scene =
-                    packed_play_colliders(&frame.rigid_colliders, frame.object_id)?;
-                if instance
-                    .buffers
-                    .ensure_collision_capacity(device, &collider_scene)?
-                {
-                    instance.solver_bindings = None;
+                if can_advance {
+                    let collider_scene =
+                        packed_play_colliders(&frame.rigid_colliders, frame.object_id)?;
+                    if instance
+                        .buffers
+                        .ensure_collision_capacity(device, &collider_scene)?
+                    {
+                        instance.solver_bindings = None;
+                    }
                 }
                 let mut scheduler = if let Some(cache) = instance.solver_bindings.as_ref() {
                     GpuSolverScheduler::from_cached_bindings(
@@ -1124,11 +1196,19 @@ impl ClothGpuRuntime {
                         scheduler.enable_detail_profile();
                     }
                 }
+                if needs_damage_snapshot {
+                    let start = Instant::now();
+                    scheduler
+                        .begin_streaming_damage_snapshot(&mut instance.damage_slot, &mut batch)?;
+                    instance.damage_probe_tick = instance.clock.report().total_ticks;
+                    self.profile.damage_readback_requests += 1;
+                    self.profile.damage_readback_ms += profile_ms(start);
+                }
                 let mut options = StepOptions::default();
                 instance.component.configure_step(&mut options, frame.wind);
                 options.rest_excl_r2 = instance.prepared.rest_excl_r2;
                 let mut peer_hooks = make_peer_hooks(
-                    peers,
+                    if can_advance { peers } else { None },
                     device,
                     queue,
                     frame.object_id,
@@ -1146,24 +1226,6 @@ impl ClothGpuRuntime {
                     )
                 };
 
-                let paused_for_damage = instance.damage_slot.is_pending();
-                let paused = paused_for_damage || self.profile.gpu_backpressure_frames != 0;
-                if paused_for_damage {
-                    self.profile.damage_pending_objects += 1;
-                }
-                // Keep fixed-time debt during asynchronous GPU stalls. Only
-                // the explicit bounded debt overflow is discarded.
-                let discarded = instance
-                    .clock
-                    .queue_realtime_elapsed(elapsed, self.profile.fixed_step_budget)?;
-                if paused && instance.clock.ready_steps() != 0 {
-                    self.profile.simulation_deferred_objects += 1;
-                }
-                let elapsed = 0.0;
-                self.profile.dropped_simulation_ms = self
-                    .profile
-                    .dropped_simulation_ms
-                    .max((discarded * 1000.0) as f32);
                 // Reuse the initial broadphase like tinyNeDO's demo when the
                 // query shell has headroom and no recent high-risk input.
                 let shell = (options.query_radius - options.contact_radius).max(0.0) as f32;
@@ -1200,7 +1262,7 @@ impl ClothGpuRuntime {
                 };
                 self.profile.setup_ms += profile_ms(object_start);
                 let start = Instant::now();
-                let report = if paused || instance.clock.ready_steps() == 0 {
+                let report = if !can_advance {
                     instance.clock.report()
                 } else if let Some(animation) = animation {
                     batch.flush();
@@ -1252,6 +1314,7 @@ impl ClothGpuRuntime {
                     self.profile.kernel_dispatches[i] += work.kernel_dispatches[i];
                     self.profile.kernel_workgroups[i] += work.kernel_workgroups[i];
                 }
+                remaining_extra = remaining_extra.saturating_sub(report.steps.saturating_sub(1));
                 self.profile.fixed_steps += report.steps;
                 if report.steps > 0 {
                     instance.broadphase_cooldown =
@@ -1264,10 +1327,12 @@ impl ClothGpuRuntime {
                 }
                 let substeps = report.steps.saturating_mul(substep_count);
                 self.profile.substeps += substeps;
-                self.profile.backlog_ms = self
-                    .profile
-                    .backlog_ms
-                    .max((report.pending_seconds * 1000.0) as f32);
+                let debt_ms = (report.pending_seconds * 1000.0) as f32;
+                self.profile.total_backlog_ms += debt_ms;
+                if debt_ms > self.profile.backlog_ms {
+                    self.profile.backlog_ms = debt_ms;
+                    self.profile.backlog_object = frame.object_id;
+                }
                 *expected += substeps;
                 record_cloth_pairs(timer, keys, "solver", self.profile.sequence);
                 let (detail_expected, detail_labels) = scheduler.take_detail_profile();
@@ -1342,12 +1407,21 @@ impl ClothGpuRuntime {
                     )
                 };
                 self.profile.reconstruction_ms += profile_ms(start);
-                if instance.topology.is_some() && report.steps > 0 {
+                // A pending header is not a simulation dependency. Only a
+                // positive header requires a full, frozen authoritative snapshot.
+                if frame.tearing.is_some_and(|tearing| tearing.enable_tearing)
+                    && !paused_for_damage
+                    && report.total_ticks > instance.damage_probe_tick
+                    && !instance.damage_probe.is_pending()
+                {
                     let start = Instant::now();
-                    batch.flush();
-                    scheduler.begin_damage_readback(&mut instance.damage_slot)?;
+                    scheduler.begin_damage_probe(&mut instance.damage_probe, &mut batch)?;
+                    instance.damage_probe_tick = report.total_ticks;
+                    self.profile.damage_probe_requests += 1;
                     self.profile.damage_readback_ms += profile_ms(start);
-                    self.profile.damage_readback_requests += 1;
+                }
+                if instance.damage_probe.is_pending() {
+                    self.profile.damage_probe_pending_objects += 1;
                 }
                 render_buffers
             };
@@ -1482,10 +1556,10 @@ fn build_instance(
             )?;
             let topology = DynamicClothTopology::new(prepared, tearing)?;
             let (render, gpu_topology) = build_tearing_render_mesh(&fracture_cage, &topology)?;
-            let damage = topology.prepare_damage()?;
+            let damage = topology.prepare_streaming_damage()?;
             let buffer_config =
                 play_buffer_config(topology.mesh(), &frame.rigid_colliders, frame.object_id)?;
-            let buffers = SimulationBuffers::create_with_damage_and_render_mesh(
+            let mut buffers = SimulationBuffers::create_with_damage_and_render_mesh(
                 &mut pool,
                 topology.mesh(),
                 buffer_config,
@@ -1496,6 +1570,7 @@ fn build_instance(
                 &render,
             )
             .map_err(str::to_owned)?;
+            buffers.enable_streaming_damage()?;
             let damage_render_indices = topology.render_indices().to_vec();
             let prepared = topology.mesh().clone();
             (
@@ -1542,6 +1617,8 @@ fn build_instance(
         animation_cursor: AnimationCursor::default(),
         topology_generation,
         damage_slot: AsyncSolverReadback::default(),
+        damage_probe: AsyncSolverReadback::default(),
+        damage_probe_tick: 0,
         contact_slot: AsyncSolverReadback::default(),
         readback_failed: None,
         last_contacts: ContactDiagnostics::default(),

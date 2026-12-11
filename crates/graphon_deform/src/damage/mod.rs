@@ -486,6 +486,25 @@ impl DynamicClothTopology {
         )
     }
 
+    /// Structural events are emitted at most once per face, edge or hinge
+    /// between topology rebuilds. Reserve the complete bound, not a rate guess.
+    /// Plastic state remains GPU-resident and is captured on structural change.
+    pub fn prepare_streaming_damage(&self) -> Result<PreparedDamage, String> {
+        let mut prepared = self.prepare_damage()?;
+        let bound = self
+            .mesh
+            .faces
+            .len()
+            .checked_add(self.mesh.edges.len())
+            .and_then(|n| n.checked_add(self.mesh.hinges.len()))
+            .ok_or("structural damage event capacity overflow")?;
+        let bound =
+            u32::try_from(bound).map_err(|_| "structural damage event capacity overflow")?;
+        prepared.component.event_capacity = prepared.component.event_capacity.max(bound);
+        prepared.component.validate().map_err(str::to_owned)?;
+        Ok(prepared)
+    }
+
     pub fn apply_readback(&mut self, readback: &DamageReadback) -> Result<TopologyUpdate, String> {
         self.validate_runtime(&readback.runtime)?;
         if readback.events.overflowed {

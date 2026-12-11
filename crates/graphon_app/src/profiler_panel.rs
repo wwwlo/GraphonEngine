@@ -539,9 +539,11 @@ fn cloth_profile_ui(ui: &mut egui::Ui, panel: &PanelState) {
             ui.label(format!("Frame {} / cloth #{}: {} / {} objects, {} sim / {} render vertices",
                 sample.frame_index, p.sequence, p.completed_objects, p.objects, p.sim_vertices, p.render_vertices));
             if p.failed { ui.colored_label(COLOR_WAIT, "Cloth update failed; counters are partial"); }
-            ui.label(format!("Realtime step budget: {} per object | discarded simulation time: {:.2} ms", p.fixed_step_budget, p.dropped_simulation_ms));
+            ui.label(format!("Realtime step budget: max {} per object | discarded simulation time: {:.2} ms", p.fixed_step_budget, p.dropped_simulation_ms));
             ui.label(format!("Broadphase reuse / refresh: {} / {} objects | deferred: {} | GPU backpressure: {}", p.broadphase_reuse_objects, p.broadphase_refresh_objects, p.simulation_deferred_objects, p.gpu_backpressure_frames));
             ui.label(format!("Async damage/contact requests: {} / {} | waiting: {} / {} objects", p.damage_readback_requests, p.contact_readback_requests, p.damage_pending_objects, p.contact_pending_objects));
+            ui.label(format!("Damage header requests/completed/pending: {}/{}/{} | structural events: {}", p.damage_probe_requests, p.damage_probes, p.damage_probe_pending_objects, p.damage_structural_events));
+            ui.label(format!("Debt total {:.2} ms | largest debt object {}", p.total_backlog_ms, p.backlog_object));
             ui.label(format!("Max sampled substep motion: {:.5} m", p.max_sampled_motion));
             ui.label(format!("Fixed ticks: {} | substeps: {} | max backlog: {:.2} ms",
                 p.fixed_steps, p.substeps, p.backlog_ms));
@@ -1129,7 +1131,7 @@ const RT_DETAIL_COLUMNS: [&str; 13] = [
     "rt_tlas_build_gpu_ms",
 ];
 
-const CLOTH_DETAIL_COLUMNS: [&str; 133] = [
+const CLOTH_DETAIL_COLUMNS: [&str; 139] = [
     "cloth_broadphase_ms",
     "cloth_total_ms",
     "cloth_setup_ms",
@@ -1263,6 +1265,12 @@ const CLOTH_DETAIL_COLUMNS: [&str; 133] = [
     "cloth_simulation_deferred_objects",
     "cloth_gpu_backpressure_frames",
     "cloth_max_sampled_motion",
+    "cloth_damage_probe_requests",
+    "cloth_damage_probes",
+    "cloth_damage_probe_pending_objects",
+    "cloth_damage_structural_events",
+    "cloth_total_backlog_ms",
+    "cloth_backlog_object",
 ];
 
 pub fn csv_of(history: &ProfilerHistory) -> String {
@@ -1469,6 +1477,15 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
             p.gpu_backpressure_frames
         ));
         out.push_str(&format!(";{:.6}", p.max_sampled_motion));
+        out.push_str(&format!(
+            ";{};{};{};{};{:.3};{}",
+            p.damage_probe_requests,
+            p.damage_probes,
+            p.damage_probe_pending_objects,
+            p.damage_structural_events,
+            p.total_backlog_ms,
+            p.backlog_object
+        ));
         out.push('\n');
     }
     out
