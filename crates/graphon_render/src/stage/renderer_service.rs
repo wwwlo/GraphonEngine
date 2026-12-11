@@ -366,7 +366,8 @@ impl Renderer {
     /// owner; multiple objects sharing topology use distinct MeshIds that
     /// still intern the same static GPU index buffer.
     pub fn publish_gpu_deformable(
-        &mut self, stream: crate::deformable_gpu::GpuDeformableStream
+        &mut self,
+        stream: crate::deformable_gpu::GpuDeformableStream,
     ) -> Result<(), String> {
         self.resources.deformable_gpu.publish(stream)
     }
@@ -375,10 +376,13 @@ impl Renderer {
     /// on the deformable's final GPU stream. Original user group/binding
     /// numbers are automatically mapped to the post-solver compute layout.
     pub fn set_gpu_deformable_vertex_resources(
-        &mut self, mesh: crate::mesh::MeshId,
+        &mut self,
+        mesh: crate::mesh::MeshId,
         bindings: Vec<crate::PostModifierBinding>,
     ) {
-        self.resources.deformable_gpu.set_vertex_resources(mesh, bindings);
+        self.resources
+            .deformable_gpu
+            .set_vertex_resources(mesh, bindings);
     }
 
     pub fn clear_gpu_deformable_vertex_resources(&mut self, mesh: crate::mesh::MeshId) {
@@ -388,7 +392,9 @@ impl Renderer {
     /// Set the transparent motion coverage multiplier for a final-local
     /// deformable mesh. Combined with interpolated vertex-color alpha.
     pub fn set_gpu_deformable_motion_alpha(&mut self, mesh: crate::mesh::MeshId, alpha: f32) {
-        self.resources.deformable_gpu.set_transparent_motion_alpha(mesh, alpha);
+        self.resources
+            .deformable_gpu
+            .set_transparent_motion_alpha(mesh, alpha);
     }
 
     pub fn remove_gpu_deformable(&mut self, object_id: u64) {
@@ -1781,8 +1787,13 @@ impl Renderer {
         // shadow_taa за счёт prev_csm=None пишет историю весом 1.0, а
         // point_shadow гасит атлас огней прежней сцены (№6 аудита смены сцен).
         let scene_changed = snapshot.scene_serial != self.prev_scene_serial;
-        if snapshot.reset_history || scene_changed
-            || self.resources.deformable_gpu.needs_history_reset(&snapshot.meshes) {
+        if snapshot.reset_history
+            || scene_changed
+            || self
+                .resources
+                .deformable_gpu
+                .needs_history_reset(&snapshot.meshes)
+        {
             self.pyramid_valid = false;
             self.ray_scene.reset_shared_history();
             self.prev_view_proj = None;

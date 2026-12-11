@@ -154,7 +154,11 @@ pub(crate) enum Command {
     },
     /// Спавн пустышки (этап 20).
     GroupAdd { idx: usize, node: GroupNode },
-    DeformableEdit { entity:u64, before:Option<crate::deformable_assets::SceneDeformableComponents>, after:Option<crate::deformable_assets::SceneDeformableComponents> },
+    DeformableEdit {
+        entity: u64,
+        before: Option<crate::deformable_assets::SceneDeformableComponents>,
+        after: Option<crate::deformable_assets::SceneDeformableComponents>,
+    },
     /// Удаление пустышки (этап 20; дети остаются отвязанными — как у
     /// объектов, отвязка детей в историю не входит).
     GroupDelete { idx: usize, node: GroupNode },
@@ -878,10 +882,18 @@ fn apply_prefab(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<(
 /// обработчик: его вариант — любой не попавший в семейства выше.
 fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String> {
     match *cmd {
-        Command::DeformableEdit { entity, ref before, ref after } => {
+        Command::DeformableEdit {
+            entity,
+            ref before,
+            ref after,
+        } => {
             match if undo { before } else { after } {
-                Some(c) => { world.deformable_scene.insert(entity,c.clone()); }
-                None => { world.deformable_scene.remove(&entity); }
+                Some(c) => {
+                    world.deformable_scene.insert(entity, c.clone());
+                }
+                None => {
+                    world.deformable_scene.remove(&entity);
+                }
             }
             world.touch();
         }

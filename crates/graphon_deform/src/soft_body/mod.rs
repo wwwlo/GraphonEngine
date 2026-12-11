@@ -50,12 +50,7 @@ impl InversionControl {
     }
 
     fn gpu_params(self) -> [f32; 4] {
-        [
-            self.min_determinant,
-            self.stiffness,
-            self.max_stress,
-            0.0,
-        ]
+        [self.min_determinant, self.stiffness, self.max_stress, 0.0]
     }
 }
 
@@ -148,21 +143,23 @@ impl PreparedSoftBody {
     /// reconstruction format. Every render vertex keeps all four tetrahedral
     /// barycentric weights; no surface projection is substituted here.
     pub fn bind_render_mesh(&self, render: &RenderMeshAsset) -> Result<PreparedRenderMesh, String> {
-        let binding = self.visual_binding.as_ref()
+        let binding = self
+            .visual_binding
+            .as_ref()
             .ok_or_else(|| "soft body was prepared without a visual binding".to_owned())?;
         if binding.vertices.len() != render.positions.len() {
             return Err("soft body visual binding vertex count mismatch".into());
         }
-        let bindings = binding.vertices.iter().map(|vertex| CageBinding {
-            indices: vertex.vertices,
-            weights: vertex.weights,
-            offset: [0.0; 4],
-        }).collect();
-        PreparedRenderMesh::from_bindings(
-            render.clone(),
-            bindings,
-            self.mesh.positions.len(),
-        )
+        let bindings = binding
+            .vertices
+            .iter()
+            .map(|vertex| CageBinding {
+                indices: vertex.vertices,
+                weights: vertex.weights,
+                offset: [0.0; 4],
+            })
+            .collect();
+        PreparedRenderMesh::from_bindings(render.clone(), bindings, self.mesh.positions.len())
     }
 }
 
@@ -234,11 +231,7 @@ pub struct VisualBinding {
 
 impl VisualBinding {
     pub fn bind(render_rest: &[[f32; 3]], mesh: &PreparedMesh) -> Result<Self, String> {
-        let physics: Vec<[f32; 3]> = mesh
-            .rest_pos
-            .iter()
-            .map(|p| [p[0], p[1], p[2]])
-            .collect();
+        let physics: Vec<[f32; 3]> = mesh.rest_pos.iter().map(|p| [p[0], p[1], p[2]]).collect();
         let mut vertices = Vec::with_capacity(render_rest.len());
         for (render_index, &point) in render_rest.iter().enumerate() {
             if point.iter().any(|v| !v.is_finite()) {
@@ -249,10 +242,7 @@ impl VisualBinding {
                 let p = tet.map(|index| physics[index as usize]);
                 if let Some(weights) = tetra_barycentric(point, p) {
                     const EPS: f64 = 2.0e-4;
-                    if weights
-                        .iter()
-                        .all(|w| *w >= -EPS && *w <= 1.0 + EPS)
-                    {
+                    if weights.iter().all(|w| *w >= -EPS && *w <= 1.0 + EPS) {
                         let mut packed = weights.map(|w| w as f32);
                         let sum: f32 = packed.iter().sum();
                         if sum != 0.0 {
@@ -283,7 +273,9 @@ impl VisualBinding {
             for corner in 0..4 {
                 let p = *physics_positions
                     .get(binding.vertices[corner] as usize)
-                    .ok_or_else(|| "visual binding references a missing physics vertex".to_owned())?;
+                    .ok_or_else(|| {
+                        "visual binding references a missing physics vertex".to_owned()
+                    })?;
                 for axis in 0..3 {
                     point[axis] += p[axis] * binding.weights[corner];
                 }
@@ -357,9 +349,7 @@ pub fn stable_neo_hookean_reference(
     let cof = cofactor3(f);
     let frob2: f64 = f.iter().flatten().map(|v| v * v).sum();
     let dm = j - 1.0;
-    let mut energy = 0.5 * lame.mu * (frob2 - 3.0)
-        + 0.5 * lame.lambda * dm * dm
-        - lame.mu * dm;
+    let mut energy = 0.5 * lame.mu * (frob2 - 3.0) + 0.5 * lame.lambda * dm * dm - lame.mu * dm;
     let mut volumetric_stress = lame.lambda * dm - lame.mu;
     let mut barrier_active = false;
 

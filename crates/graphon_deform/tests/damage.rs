@@ -43,7 +43,6 @@ fn closed_tetra_mesh() -> PreparedMesh {
     .unwrap()
 }
 
-
 fn snapshot(mesh: &PreparedMesh, edge_data: Vec<[f32; 4]>) -> DamageRuntimeSnapshot {
     DamageRuntimeSnapshot {
         positions: mesh.positions.clone(),
@@ -141,7 +140,10 @@ fn element_deactivation_updates_render_topology_without_vertex_split() {
         ..Default::default()
     };
     let update = topology
-        .apply_readback(&DamageReadback { events: batch, runtime })
+        .apply_readback(&DamageReadback {
+            events: batch,
+            runtime,
+        })
         .unwrap();
     assert!(update.changed);
     assert_eq!(update.new_vertices, 0);
@@ -169,7 +171,10 @@ fn plastic_update_survives_cpu_topology_mirror() {
         ..Default::default()
     };
     topology
-        .apply_readback(&DamageReadback { events: batch, runtime })
+        .apply_readback(&DamageReadback {
+            events: batch,
+            runtime,
+        })
         .unwrap();
     assert_eq!(topology.mesh().face_dm_inv[1], dm);
 }
@@ -210,7 +215,10 @@ fn crack_tip_is_retained_until_a_second_edge_opens_the_vertex_fan() {
     assert!(update.capacity_grew);
     assert_eq!(update.render_indices.len(), 12);
     assert_eq!(update.velocities.len(), topology.mesh().positions.len());
-    assert_eq!(topology.mesh().render_to_physics.len(), topology.mesh().positions.len());
+    assert_eq!(
+        topology.mesh().render_to_physics.len(),
+        topology.mesh().positions.len()
+    );
 
     topology.mesh().fine.validate().unwrap();
     topology.mesh().coarse.adjacency.validate().unwrap();
@@ -230,7 +238,6 @@ fn crack_tip_is_retained_until_a_second_edge_opens_the_vertex_fan() {
     assert_eq!(rebuilt.edge_meta.len(), topology.mesh().edges.len());
     assert!(rebuilt.edge_data.iter().all(|edge| edge[0] > 0.0));
 }
-
 
 #[test]
 fn overflowed_event_batch_does_not_mutate_cpu_topology() {

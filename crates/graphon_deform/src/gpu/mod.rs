@@ -1,7 +1,7 @@
 pub mod allocator;
 pub mod buffers;
-pub mod capabilities;
 pub mod cage;
+pub mod capabilities;
 pub mod compute;
 pub mod pipelines;
 pub mod primitive_collision;
@@ -41,5 +41,5 @@ impl<'a> DeformableGpuState<'a> {
         &self.capabilities
     }
 }
-pub mod storage;
 pub mod simulation_buffers;
+pub mod storage;

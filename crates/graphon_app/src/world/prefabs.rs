@@ -751,7 +751,9 @@ impl World {
                 removed.push((EntitySlot::Group(i), v));
             }
         }
-        for id in &inst.entity_ids { self.deformable_scene.remove(id); }
+        for id in &inst.entity_ids {
+            self.deformable_scene.remove(id);
+        }
         self.prefab_instances
             .retain(|i| i.instance_id != instance_id);
         for id in &inst.entity_ids {

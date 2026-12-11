@@ -34,8 +34,7 @@ pub(super) struct VertexDisplacement {
 }
 
 fn requires_rt_vertex_evaluation(graph: &ShaderGraph, code: Option<&str>) -> bool {
-    graph.has_vertex_deformation()
-        || code.is_some_and(|source| source.contains("@vertex"))
+    graph.has_vertex_deformation() || code.is_some_and(|source| source.contains("@vertex"))
 }
 
 fn source(graph: &SgFrameGraph, snapshot: &RenderSnapshot) -> Result<String, String> {
@@ -446,9 +445,7 @@ impl VertexDisplacement {
             .surface_graphs
             .iter()
             .enumerate()
-            .filter(|(_, g)| {
-                requires_rt_vertex_evaluation(&g.graph, g.code.as_deref())
-            })
+            .filter(|(_, g)| requires_rt_vertex_evaluation(&g.graph, g.code.as_deref()))
             .map(|(i, g)| (material_graph::graph_variant(g), i))
             .collect();
         let mut used = HashSet::new();
@@ -859,7 +856,10 @@ mod tests {
         assert!(requires_rt_vertex_evaluation(&graph, None));
         graph.set_vertex_module_source(None);
         assert!(!requires_rt_vertex_evaluation(&graph, None));
-        assert!(requires_rt_vertex_evaluation(&graph, Some("@vertex fn user() {}")));
+        assert!(requires_rt_vertex_evaluation(
+            &graph,
+            Some("@vertex fn user() {}")
+        ));
     }
 
     #[test]

@@ -84,11 +84,24 @@ pub enum BakedShape {
 /// исходной scene-ноды: потребитель не должен повторно применять scale.
 #[derive(Clone, Debug)]
 pub enum ColliderSnapshotShape {
-    Sphere { radius: f32 },
-    Box { half: Vec3 },
-    Capsule { half_height: f32, radius: f32 },
-    Cylinder { half_height: f32, radius: f32 },
-    Cone { half_height: f32, radius: f32 },
+    Sphere {
+        radius: f32,
+    },
+    Box {
+        half: Vec3,
+    },
+    Capsule {
+        half_height: f32,
+        radius: f32,
+    },
+    Cylinder {
+        half_height: f32,
+        radius: f32,
+    },
+    Cone {
+        half_height: f32,
+        radius: f32,
+    },
     Hull {
         points: Vec<Vec3>,
         /// Ориентированные наружу грани convex hull.

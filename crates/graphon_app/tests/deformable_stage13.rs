@@ -13,9 +13,7 @@ use graphon_render::Renderer;
 const SIZE: (u32, u32) = (192, 128);
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
 
-fn play_rod_world(
-    preset: DeformablePreset,
-) -> (World, u64, graphon_render::mesh::MeshId) {
+fn play_rod_world(preset: DeformablePreset) -> (World, u64, graphon_render::mesh::MeshId) {
     std::env::set_current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .expect("repository asset root");
     let registry = AssetRegistry::scan(Path::new(ASSETS_ROOT));
@@ -39,10 +37,13 @@ fn play_rod_world(
     );
 
     let mut world = World::from_scene_in(&scene, &registry);
-    let source_mesh = world.instances.iter()
+    let source_mesh = world
+        .instances
+        .iter()
         .find(|object| object.id == entity)
         .expect("rod/hair scene object")
-        .instance.mesh;
+        .instance
+        .mesh;
     world.start_play();
     (world, entity, source_mesh)
 }
@@ -56,7 +57,10 @@ fn stage13_play_collects_isolated_rod_and_hair_frames() {
         let frame = &frames[0];
         assert_eq!(frame.object_id, entity);
         assert_eq!(frame.asset.kind(), DeformableKind::Rods);
-        assert_ne!(frame.mesh, source_mesh, "Play must fork the deforming MeshId");
+        assert_ne!(
+            frame.mesh, source_mesh,
+            "Play must fork the deforming MeshId"
+        );
         match (preset, frame.component) {
             (DeformablePreset::ElasticRod, RodPlayComponent::Rod(_)) => {}
             (DeformablePreset::Hair, RodPlayComponent::Hair(_)) => {}
@@ -76,10 +80,9 @@ fn stage13_play_collects_isolated_rod_and_hair_frames() {
 fn stage13_rods_and_hair_run_through_play_and_renderer_bridge() {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let adapter = pollster::block_on(
-        instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
-    )
-    .expect("GPU adapter");
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("GPU adapter");
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("Stage 13 rod/hair scene acceptance"),
         required_features: adapter.features() & wgpu::Features::SHADER_F16,
@@ -114,27 +117,13 @@ fn stage13_rods_and_hair_run_through_play_and_renderer_bridge() {
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
 
         for frame_index in 0..8 {
-            let mut snapshot =
-                world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 100.0);
+            let mut snapshot = world.extract(SIZE.0 as f32 / SIZE.1 as f32, 50.0, 0.1, 100.0);
             snapshot.time_s = frame_index as f32 / 60.0;
             runtime
-                .update_and_publish(
-                    &device,
-                    &queue,
-                    &mut renderer,
-                    &mut snapshot,
-                    &frames,
-                )
+                .update_and_publish(&device, &queue, &mut renderer, &mut snapshot, &frames)
                 .unwrap();
             if frame_index == 7 {
-                queue.submit([renderer.render(
-                    &device,
-                    &queue,
-                    &snapshot,
-                    &view,
-                    SIZE,
-                    false,
-                )]);
+                queue.submit([renderer.render(&device, &queue, &snapshot, &view, SIZE, false)]);
             }
         }
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();

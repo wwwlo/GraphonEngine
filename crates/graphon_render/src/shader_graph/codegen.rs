@@ -872,9 +872,16 @@ pub(crate) fn vertex_compute_source(
         // imported frame/material globals in the emitted Naga module.
         let at = source
             .rfind("\n#import")
-            .map(|start| source[start..].find('\n').map_or(source.len(), |end| start + end + 1))
+            .map(|start| {
+                source[start..]
+                    .find('\n')
+                    .map_or(source.len(), |end| start + end + 1)
+            })
             .unwrap_or(0);
-        source.insert_str(at, &format!("{}\n", crate::vertex_composition::MODULE_MARKER));
+        source.insert_str(
+            at,
+            &format!("{}\n", crate::vertex_composition::MODULE_MARKER),
+        );
         let layout_signature = custom.layout_hash()
             ^ crate::hash::fnv1a(base.as_bytes())
             ^ crate::hash::fnv1a(compute.as_bytes());
@@ -1016,13 +1023,12 @@ fn generate_fragment(
         ]
         .contains(&base)
     {
-        let previous_delta = if [MESH_WGSL, MESH_FORWARD_WGSL, MESH_FORWARD_FILL_WGSL]
-            .contains(&base)
-        {
-            "vs_prev_pos += vs_pos - graphon_pre_graph_position;\n"
-        } else {
-            ""
-        };
+        let previous_delta =
+            if [MESH_WGSL, MESH_FORWARD_WGSL, MESH_FORWARD_FILL_WGSL].contains(&base) {
+                "vs_prev_pos += vs_pos - graphon_pre_graph_position;\n"
+            } else {
+                ""
+            };
         vblock = format!(
             "if object.params5.z != -2.0 {{\nlet graphon_pre_graph_position = vs_pos;\n{vblock}\n{previous_delta}}}\n"
         );
@@ -1088,7 +1094,11 @@ vs_nrm = sg_shared.normal;
         && graph.vertex_module_source().is_some()
     {
         let glass = base == GLASS_WGSL;
-        let tangent = if glass { "var vs_tan = vec3f(1.0, 0.0, 0.0);\n" } else { "" };
+        let tangent = if glass {
+            "var vs_tan = vec3f(1.0, 0.0, 0.0);\n"
+        } else {
+            ""
+        };
         let sign = if glass { "1.0" } else { "in.tangent.w" };
         let prelude = format!(
             "{tangent}var vs_prev_pos = vs_pos;\n\
@@ -1447,27 +1457,29 @@ vs_nrm = sg_shared.normal;
     // variants and shadow hosts without per-template author edits.
     if let Some(vertex_source) = graph.vertex_module_source() {
         let at = out
-            .rfind("
-#import")
+            .rfind(
+                "
+#import",
+            )
             .map(|i| out[i..].find('\n').map_or(out.len(), |j| i + j + 1))
             .unwrap_or(0);
         out.insert_str(
             at,
-            &format!("{}
-", crate::vertex_composition::MODULE_MARKER),
+            &format!(
+                "{}
+",
+                crate::vertex_composition::MODULE_MARKER
+            ),
         );
         let pass = if base == SG_SHADOW_WGSL {
             crate::vertex_composition::VertexPass::Shadow
-        } else if [MESH_FORWARD_WGSL, MESH_FORWARD_FILL_WGSL, GLASS_WGSL]
-            .contains(&base)
-        {
+        } else if [MESH_FORWARD_WGSL, MESH_FORWARD_FILL_WGSL, GLASS_WGSL].contains(&base) {
             crate::vertex_composition::VertexPass::Forward
         } else {
             crate::vertex_composition::VertexPass::GBuffer
         };
-        let layout_signature = custom.layout_hash()
-            ^ ((group as u64) << 56)
-            ^ crate::hash::fnv1a(base.as_bytes());
+        let layout_signature =
+            custom.layout_hash() ^ ((group as u64) << 56) ^ crate::hash::fnv1a(base.as_bytes());
         let composed = crate::vertex_composition::compose_vertex_wgsl_cached(
             &out,
             vertex_source,

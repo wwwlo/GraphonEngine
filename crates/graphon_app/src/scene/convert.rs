@@ -116,15 +116,25 @@ fn deformable_to_ges(
 ) -> Option<crate::deformable_assets::SceneDeformableComponents> {
     let mut value = value?.clone();
     let mut stamp = |reference: &mut GesRef| {
-        let path = assets.and_then(|r| r.path_of(reference.uid))
-            .unwrap_or(&reference.path).to_string();
+        let path = assets
+            .and_then(|r| r.path_of(reference.uid))
+            .unwrap_or(&reference.path)
+            .to_string();
         let generated = asset_ref(&path, assets);
         reference.path = generated.path;
-        if generated.uid != 0 { reference.uid = generated.uid; }
+        if generated.uid != 0 {
+            reference.uid = generated.uid;
+        }
     };
-    if let Some(asset) = value.asset.as_mut() { stamp(asset); }
-    if let Some(material) = value.material_asset.as_mut() { stamp(material); }
-    for collider in &mut value.colliders { stamp(&mut collider.sdf); }
+    if let Some(asset) = value.asset.as_mut() {
+        stamp(asset);
+    }
+    if let Some(material) = value.material_asset.as_mut() {
+        stamp(material);
+    }
+    for collider in &mut value.colliders {
+        stamp(&mut collider.sdf);
+    }
     Some(value)
 }
 
@@ -136,12 +146,23 @@ fn deformable_from_ges(
     let mut value = value.clone();
     let mut resolve = |reference: &mut GesRef| {
         let resolved = resolve_ref_into(assets, reference, warnings);
-        reference.path = resolved.strip_prefix("assets/").unwrap_or(&resolved).to_string();
-        if let Some(uid) = assets.uid_of(&reference.path) { reference.uid = uid; }
+        reference.path = resolved
+            .strip_prefix("assets/")
+            .unwrap_or(&resolved)
+            .to_string();
+        if let Some(uid) = assets.uid_of(&reference.path) {
+            reference.uid = uid;
+        }
     };
-    if let Some(asset) = value.asset.as_mut() { resolve(asset); }
-    if let Some(material) = value.material_asset.as_mut() { resolve(material); }
-    for collider in &mut value.colliders { resolve(&mut collider.sdf); }
+    if let Some(asset) = value.asset.as_mut() {
+        resolve(asset);
+    }
+    if let Some(material) = value.material_asset.as_mut() {
+        resolve(material);
+    }
+    for collider in &mut value.colliders {
+        resolve(&mut collider.sdf);
+    }
     value
 }
 

@@ -851,6 +851,8 @@ fn hash_clear(@builtin(global_invocation_id) gid: vec3<u32>) {
         atomicStore(&pair_counts[0], 0u);
         atomicStore(&pair_counts[1], 0u);
         atomicStore(&pair_counts[2], 0u);
+        // Reserved slot is outside the hash mask and never a bucket.
+        atomicStore(&hash_head[sim.hash_table_mask + 1u], 0u);
     }
     if (i <= sim.hash_table_mask) {
         atomicStore(&hash_head[i], 0xffffffffu);
@@ -862,6 +864,7 @@ fn hash_clear_ee(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i == 0u) {
         atomicStore(&pair_counts[1], 0u);
+        atomicStore(&hash_head[sim.hash_table_mask + 1u], 0u);
     }
     if (i <= sim.hash_table_mask) {
         atomicStore(&hash_head[i], 0xffffffffu);
@@ -888,6 +891,8 @@ fn hash_insert_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bucket = cell_hash(c, sim.hash_table_mask);
     let prev = atomicExchange(&hash_head[bucket], f_id);
     prim_next[f_id] = prev;
+    // Positive f32 bit patterns preserve ordering under atomicMax.
+    atomicMax(&hash_head[sim.hash_table_mask + 1u], bitcast<u32>(face_extent(f, center)));
 }
 
 fn test_vt_pair(v_id: u32, f_id: u32, p: vec3<f32>, rv: vec4<f32>, r2: f32) {
@@ -928,9 +933,22 @@ fn hash_query_vt(@builtin(global_invocation_id) gid: vec3<u32>) {
     let base_c = vec3<i32>(floor(p / cell_size));
     let r2 = sim.query_radius * sim.query_radius;
 
-    for (var dz: i32 = -1; dz <= 1; dz++) {
-        for (var dy: i32 = -1; dy <= 1; dy++) {
-            for (var dx: i32 = -1; dx <= 1; dx++) {
+    // Conservative centroid reach: any face whose AABB intersects the
+    // vertex radius has its centroid within max face extent + radius.
+    let reach = bitcast<f32>(atomicLoad(&hash_head[sim.hash_table_mask + 1u])) + sim.query_radius;
+    // A very large primitive can make a hash traversal more expensive than
+    // a single exact scan. Both paths test every possible contact once.
+    let cells = max(1, i32(ceil(min(reach / cell_size, 4.0))));
+    let width = u32(2 * cells + 1);
+    if (reach > 3.0 * cell_size || width * width * width >= sim.num_faces) {
+        for (var f_id = 0u; f_id < sim.num_faces; f_id++) {
+            test_vt_pair(v_id, f_id, p, rv, r2);
+        }
+        return;
+    }
+    for (var dz: i32 = -cells; dz <= cells; dz++) {
+        for (var dy: i32 = -cells; dy <= cells; dy++) {
+            for (var dx: i32 = -cells; dx <= cells; dx++) {
                 let query_cell = base_c + vec3<i32>(dx, dy, dz);
                 let bucket = cell_hash(query_cell, sim.hash_table_mask);
                 var f_id = atomicLoad(&hash_head[bucket]);
@@ -949,18 +967,6 @@ fn hash_query_vt(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
     }
-    // Centroid hashing alone misses large triangles. Test out-of-neighborhood
-    // triangles explicitly when their extent can reach this vertex.
-    for (var f_id = 0u; f_id < sim.num_faces; f_id++) {
-        let f = faces[f_id];
-        if (f.w != 0u) { continue; }
-        let center = (candidate[f.x].xyz + candidate[f.y].xyz + candidate[f.z].xyz) * (1.0 / 3.0);
-        if (face_extent(f, center) + sim.query_radius <= cell_size) { continue; }
-        let cell = vec3<i32>(floor(center / cell_size));
-        if (any(abs(cell - base_c) > vec3<i32>(1))) {
-            test_vt_pair(v_id, f_id, p, rv, r2);
-        }
-    }
 }
 
 @compute @workgroup_size(64)
@@ -975,6 +981,7 @@ fn hash_insert_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bucket = cell_hash(c, sim.hash_table_mask);
     let prev = atomicExchange(&hash_head[bucket], e_id);
     prim_next[e_id] = prev;
+    atomicMax(&hash_head[sim.hash_table_mask + 1u], bitcast<u32>(edge_extent(e)));
 }
 
 fn test_ee_pair(e0: u32, e1: u32, ea: vec2<u32>, lo0: vec3<f32>, hi0: vec3<f32>, ra0: vec4<f32>, rmid0: vec3<f32>, r2: f32, max_ee: u32) {
@@ -1022,9 +1029,19 @@ fn hash_query_ee(@builtin(global_invocation_id) gid: vec3<u32>) {
     let r2 = sim.query_radius * sim.query_radius;
     let max_ee = sim.ee_params.x;
 
-    for (var dz: i32 = -1; dz <= 1; dz++) {
-        for (var dy: i32 = -1; dy <= 1; dy++) {
-            for (var dx: i32 = -1; dx <= 1; dx++) {
+    // Midpoint separation is bounded by the two half-extents and radius.
+    let reach = edge_extent(ea) + bitcast<f32>(atomicLoad(&hash_head[sim.hash_table_mask + 1u])) + sim.query_radius;
+    let cells = max(1, i32(ceil(min(reach / cell_size, 4.0))));
+    let width = u32(2 * cells + 1);
+    if (reach > 3.0 * cell_size || width * width * width >= sim.num_edges - e0) {
+        for (var e1 = e0 + 1u; e1 < sim.num_edges; e1++) {
+            test_ee_pair(e0, e1, ea, lo0, hi0, ra0, rmid0, r2, max_ee);
+        }
+        return;
+    }
+    for (var dz: i32 = -cells; dz <= cells; dz++) {
+        for (var dy: i32 = -cells; dy <= cells; dy++) {
+            for (var dx: i32 = -cells; dx <= cells; dx++) {
                 let query_cell = base_c + vec3<i32>(dx, dy, dz);
                 let bucket = cell_hash(query_cell, sim.hash_table_mask);
                 var e1 = atomicLoad(&hash_head[bucket]);
@@ -1045,19 +1062,7 @@ fn hash_query_ee(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
     }
-    // Long edges can overlap even when their midpoints occupy distant cells.
-    for (var e1 = e0 + 1u; e1 < sim.num_edges; e1++) {
-        let eb = edges[e1];
-        if (eb.x == 0xffffffffu || eb.y == 0xffffffffu) { continue; }
-        if (edge_extent(ea) + edge_extent(eb) + sim.query_radius <= cell_size) { continue; }
-        let center = 0.5 * (candidate[eb.x].xyz + candidate[eb.y].xyz);
-        let cell = vec3<i32>(floor(center / cell_size));
-        if (any(abs(cell - base_c) > vec3<i32>(1))) {
-            test_ee_pair(e0, e1, ea, lo0, hi0, ra0, rmid0, r2, max_ee);
-        }
-    }
 }
-
 
  // Overflow fallback predicates mirror the bounded spatial-hash query.
  // They deliberately enumerate the whole mesh only when the GPU pair stream

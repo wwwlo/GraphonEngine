@@ -1,16 +1,13 @@
 use graphon_deform::{
-    rods::{
-        rod_centerline_energy, HairSimulationComponent, RodChain, RodComponent, RodRootPose,
+    rods::{rod_centerline_energy, HairSimulationComponent, RodChain, RodComponent, RodRootPose},
+    solver::{
+        step_params::StepOptions,
+        uniforms::{Capsule, LEGACY_CAPSULE_SET_CAPACITY},
     },
-    solver::{step_params::StepOptions, uniforms::{Capsule, LEGACY_CAPSULE_SET_CAPACITY}},
 };
 
 fn curved_chain() -> RodChain {
-    RodChain::new(vec![
-        [0.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0],
-        [1.0, 1.0, 0.0],
-    ])
+    RodChain::new(vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]])
 }
 
 #[test]
@@ -26,7 +23,11 @@ fn arbitrary_rest_curvature_has_zero_centerline_energy() {
     );
     assert_eq!(prepared.mesh.rod_ribbon_u, vec![0.0, 0.5, 1.0]);
     assert_eq!(prepared.mesh.pinned[0], 1.0);
-    assert!(prepared.mesh.positions.iter().all(|position| position[3] > 0.0));
+    assert!(prepared
+        .mesh
+        .positions
+        .iter()
+        .all(|position| position[3] > 0.0));
 
     let rest = prepared.mesh.rod_bend_rest[0];
     let energy = rod_centerline_energy(
@@ -53,20 +54,15 @@ fn arbitrary_rest_curvature_has_zero_centerline_energy() {
 #[test]
 fn segment_directors_are_orthogonal_and_authored_twist_is_preserved() {
     let chain = RodChain {
-        points: vec![
-            [0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, 2.0, 0.0],
-        ],
+        points: vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 2.0, 0.0]],
         directors: vec![[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
     };
     let prepared = RodComponent::default().prepare(&[chain]).unwrap();
     for director in &prepared.mesh.rod_rest_director {
         assert!(director[1].abs() < 1.0e-6);
-        let length = (director[0] * director[0]
-            + director[1] * director[1]
-            + director[2] * director[2])
-            .sqrt();
+        let length =
+            (director[0] * director[0] + director[1] * director[1] + director[2] * director[2])
+                .sqrt();
         assert!((length - 1.0).abs() < 1.0e-5);
     }
     let rest_twist = prepared.mesh.rod_twist_meta[0][0].abs();
@@ -102,12 +98,15 @@ fn root_targets_cover_positions_and_material_directors() {
     let (positions, directors) = prepared.root_targets(&poses).unwrap();
     assert_eq!(positions.len(), prepared.mesh.positions.len());
     assert_eq!(directors.len(), prepared.mesh.rod_segs.len());
-    assert_eq!(positions[prepared.root_vertices[0] as usize], [10.0, 20.0, 30.0, 1.0]);
-    assert_eq!(positions[prepared.root_vertices[1] as usize], [-2.0, 4.0, 6.0, 1.0]);
     assert_eq!(
-        positions.iter().filter(|target| target[3] > 0.5).count(),
-        2
+        positions[prepared.root_vertices[0] as usize],
+        [10.0, 20.0, 30.0, 1.0]
     );
+    assert_eq!(
+        positions[prepared.root_vertices[1] as usize],
+        [-2.0, 4.0, 6.0, 1.0]
+    );
+    assert_eq!(positions.iter().filter(|target| target[3] > 0.5).count(), 2);
     assert!((directors[prepared.root_segments[0] as usize][0] - 1.0).abs() < 1.0e-6);
 }
 
@@ -143,9 +142,7 @@ fn hair_component_inflates_animated_body_capsules() {
     };
     let set = hair.character_capsules(&[capsule]).unwrap();
     assert_eq!(set.count, 1);
-    assert!(
-        (set.caps[0].p0_r[3] - (0.10 + hair.body_collision_margin)).abs() < 1.0e-6
-    );
+    assert!((set.caps[0].p0_r[3] - (0.10 + hair.body_collision_margin)).abs() < 1.0e-6);
     assert_eq!(set.caps[0].vel, capsule.vel);
     assert!(hair
         .character_capsules(&vec![capsule; LEGACY_CAPSULE_SET_CAPACITY + 1])
@@ -164,13 +161,9 @@ fn invalid_rods_are_rejected() {
         .prepare(&[RodChain::new(vec![[0.0, 0.0, 0.0]])])
         .is_err());
     assert!(RodComponent::default()
-        .prepare(&[RodChain::new(vec![
-            [0.0, 0.0, 0.0],
-            [0.0, 0.0, 0.0]
-        ])])
+        .prepare(&[RodChain::new(vec![[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])])
         .is_err());
 }
-
 
 #[test]
 fn root_orientation_pin_is_independent_from_position_pin() {
@@ -183,7 +176,6 @@ fn root_orientation_pin_is_independent_from_position_pin() {
     assert_eq!(prepared.mesh.pinned[0], 0.0);
     assert_eq!(prepared.mesh.rod_seg_meta[0][3], 1.0);
 }
-
 
 #[test]
 fn variable_length_chains_build_independent_ribbon_maps() {
@@ -199,7 +191,10 @@ fn variable_length_chains_build_independent_ribbon_maps() {
         ])
         .unwrap();
     assert_eq!(prepared.mesh.rod_ribbon_nodes.len(), 6);
-    assert_eq!(prepared.mesh.rod_ribbon_u, vec![0.0, 1.0, 0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]);
+    assert_eq!(
+        prepared.mesh.rod_ribbon_u,
+        vec![0.0, 1.0, 0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]
+    );
     assert_eq!(prepared.mesh.rod_ribbon_nodes[0], [0, 0, 1, 0]);
     assert_eq!(prepared.mesh.rod_ribbon_nodes[1], [0, 1, 1, 0]);
     assert_eq!(prepared.mesh.rod_ribbon_nodes[2], [2, 2, 3, 1]);

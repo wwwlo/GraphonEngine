@@ -14,7 +14,6 @@ pub mod debug_view;
 pub mod deformable_gpu;
 mod deformable_modifier;
 pub use deformable_modifier::{PostModifierBinding, PostModifierResource};
-pub mod vertex_composition;
 pub mod draw_list;
 pub mod gem;
 pub mod gpu_timer;
@@ -25,6 +24,7 @@ pub mod paint;
 pub mod pose_mod;
 pub mod preview;
 pub mod probe;
+pub mod vertex_composition;
 pub mod passes {
     pub mod blit;
     pub mod bloom;

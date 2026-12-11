@@ -1,0 +1,63 @@
+   Compiling graphon_deform v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_deform)
+warning: unused import: `Quat`
+  --> crates\graphon_deform\src\animation.rs:10:18
+   |
+10 | use glam::{Mat4, Quat, Vec3};
+   |                  ^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `encode_capsule_angular` is never used
+   --> crates\graphon_deform\src\animation.rs:543:4
+    |
+543 | fn encode_capsule_angular(omega: Vec3) -> (f32, f32) {
+    |    ^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `graphon_deform` (lib test) generated 2 warnings (run `cargo fix --lib -p graphon_deform --tests` to apply 1 suggestion)
+    Finished `test` profile [optimized + debuginfo] target(s) in 6.54s
+     Running unittests src\lib.rs (target\debug\deps\graphon_deform-2e1985a927abf500.exe)
+
+running 1 test
+packed cloth_hang     N= 625 F=1152 T=   0  202 KB  sha256=08e4e783ca5d
+packed cloth_sphere   N= 625 F=1152 T=   0  202 KB  sha256=39af997de8aa
+packed jelly_tet      N= 125 F= 192 T= 384  65 KB  sha256=f3a374b0d08a
+packed cloth_capsule  N= 529 F= 968 T=   0  170 KB  sha256=60f2b85d1b8d
+packed cloth_pin_drag N= 441 F= 800 T=   0  142 KB  sha256=0998ec7b2264
+packed cloth_two_layer N= 722 F=1296 T=   0  230 KB  sha256=e3bf1b5974ed
+graphon-f32/cloth_capsule
+graphon-f32/cloth_hang
+graphon-f32/cloth_pin_drag
+graphon-f32/cloth_sphere
+graphon-f32/cloth_two_layer
+graphon-f32/jelly_tet
+graphon-f16/cloth_capsule
+graphon-f16/cloth_hang
+graphon-f16/cloth_pin_drag
+graphon-f16/cloth_sphere
+graphon-f16/cloth_two_layer
+graphon-f16/jelly_tet
+variant                scene            forward fwd.small gradient frame1 mm  late mm  result
+graphon-f16            cloth_capsule    2.03e-6   1.58e-5  5.90e-7     0.127    2.711  PASS
+graphon-f32            cloth_capsule    2.62e-6   1.62e-5  5.90e-7     0.126    3.218  PASS
+graphon-f16            cloth_hang       2.68e-6   1.49e-5  4.25e-7     0.045    1.690  PASS
+graphon-f32            cloth_hang       3.08e-6   1.66e-5  4.25e-7     0.025    1.907  PASS
+graphon-f16            cloth_pin_drag   3.27e-6   3.20e-5  4.43e-7     0.032    1.593  PASS
+graphon-f32            cloth_pin_drag   2.24e-6   1.05e-5  4.43e-7     0.043    0.810  PASS
+graphon-f16            cloth_sphere     2.84e-6   1.96e-5  1.52e-6     0.106    4.798  PASS
+graphon-f32            cloth_sphere     3.29e-6   2.50e-5  1.52e-6     0.104    5.005  PASS
+graphon-f16            cloth_two_layer  4.36e-6   2.05e-5  3.49e-7     0.100    3.218  PASS
+graphon-f32            cloth_two_layer  3.59e-6   3.01e-5  3.49e-7     0.100    2.142  PASS
+graphon-f16            jelly_tet        1.86e-6   2.24e-5  3.24e-7   7.90e-3    4.250  PASS
+graphon-f32            jelly_tet        1.54e-6   7.79e-6  3.24e-7   7.96e-3    4.429  PASS
+
+platform: AMD Ryzen 7 5800X 8-Core Processor | x64 | Windows_NT | LP_NUM_THREADS=
+fingerprints: no fingerprints are recorded for this platform, device and toolchain, so bit-exact output was not checked. Record them with `node conformance/compare.mjs --record-fingerprints <report.json>` (the report of this run).
+
+CONFORMANCE: ALL PASSED (184 checks, 2 backend variants, 6 scenes)
+conformance report: D:\Destop\Проект А12\GraphonEngine\crates\graphon_deform\../..\vendor/tinynedo/conformance\out\graphon-results-16680\report.json
+test solver::gpu_schedule::conformance::tiny_nedo_gpu_conformance ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 13.41s
+

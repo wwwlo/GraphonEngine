@@ -1181,7 +1181,9 @@ impl RenderTargets {
             sg_chain,
             velocity,
             velocity_tex,
-            transparent_motion: crate::deformable_gpu::TransparentMotionTarget::new(device, internal),
+            transparent_motion: crate::deformable_gpu::TransparentMotionTarget::new(
+                device, internal,
+            ),
             mask,
             mask_tex,
             reflect,

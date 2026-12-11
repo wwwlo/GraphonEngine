@@ -159,7 +159,9 @@ impl PreparedDamage {
             return Err("tearing requires a cloth mesh with faces and edges".into());
         }
         if !mesh.tets.is_empty() || !mesh.rod_segs.is_empty() {
-            return Err("cloth tearing cannot be mixed with tet/rod topology in one instance".into());
+            return Err(
+                "cloth tearing cannot be mixed with tet/rod topology in one instance".into(),
+            );
         }
         if mesh.face_area.len() != mesh.faces.len()
             || mesh.face_dm_inv.len() != mesh.faces.len()
@@ -179,12 +181,11 @@ impl PreparedDamage {
             if face[3] != 0 || mesh.face_area[face_index] <= 0.0 {
                 continue;
             }
-            for (a, b) in [
-                (face[0], face[1]),
-                (face[1], face[2]),
-                (face[2], face[0]),
-            ] {
-                incidents.entry(edge_key(a, b)).or_default().push(face_index as u32);
+            for (a, b) in [(face[0], face[1]), (face[1], face[2]), (face[2], face[0])] {
+                incidents
+                    .entry(edge_key(a, b))
+                    .or_default()
+                    .push(face_index as u32);
             }
         }
         let mut hinge_by_edge = BTreeMap::new();
@@ -217,13 +218,14 @@ impl PreparedDamage {
                 return Err("degenerate tearing edge".into());
             }
 
-            let source_key = edge_key(
-                lineage[edge[0] as usize],
-                lineage[edge[1] as usize],
-            );
-            let damage = history.get(&source_key).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-            let strength = (component.tear_threshold * (1.0 - 0.65 * damage))
-                .max(component.min_strength);
+            let source_key = edge_key(lineage[edge[0] as usize], lineage[edge[1] as usize]);
+            let damage = history
+                .get(&source_key)
+                .copied()
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0);
+            let strength =
+                (component.tear_threshold * (1.0 - 0.65 * damage)).max(component.min_strength);
 
             let hinge_index = hinge_by_edge.get(&key).copied().unwrap_or(INVALID);
             let original_hinge_weight = if hinge_index == INVALID {
@@ -237,12 +239,7 @@ impl PreparedDamage {
                 faces.first().copied().unwrap_or(INVALID),
                 faces.get(1).copied().unwrap_or(INVALID),
             ]);
-            edge_data.push([
-                rest as f32,
-                damage,
-                strength,
-                original_hinge_weight,
-            ]);
+            edge_data.push([rest as f32, damage, strength, original_hinge_weight]);
             edge_aux.push([hinge_index, 0]);
         }
 
@@ -383,7 +380,9 @@ impl DynamicTopologyCapacity {
     pub fn ensure(&mut self, mesh: &PreparedMesh) -> bool {
         let mut grew = false;
         fn grow(slot: &mut usize, need: usize, grew: &mut bool) {
-            if need <= *slot { return; }
+            if need <= *slot {
+                return;
+            }
             let geometric = slot.saturating_add((*slot / 2).max(1));
             *slot = need.max(geometric);
             *grew = true;
@@ -444,20 +443,35 @@ impl DynamicClothTopology {
         })
     }
 
-    pub fn mesh(&self) -> &PreparedMesh { &self.mesh }
-    pub fn render_indices(&self) -> &[u32] { &self.render_indices }
-    pub fn vertex_lineage(&self) -> &[u32] { &self.material_vertex }
-    pub fn generation(&self) -> u64 { self.generation }
-    pub fn capacity(&self) -> DynamicTopologyCapacity { self.capacity }
+    pub fn mesh(&self) -> &PreparedMesh {
+        &self.mesh
+    }
+    pub fn render_indices(&self) -> &[u32] {
+        &self.render_indices
+    }
+    pub fn vertex_lineage(&self) -> &[u32] {
+        &self.material_vertex
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+    pub fn capacity(&self) -> DynamicTopologyCapacity {
+        self.capacity
+    }
 
     pub fn expand_pin_targets(
         &self,
         source_targets: &[[f32; 4]],
     ) -> Result<Vec<[f32; 4]>, &'static str> {
-        if self.material_vertex.iter().any(|&source| source as usize >= source_targets.len()) {
+        if self
+            .material_vertex
+            .iter()
+            .any(|&source| source as usize >= source_targets.len())
+        {
             return Err("pin target source count is smaller than material lineage");
         }
-        Ok(self.material_vertex
+        Ok(self
+            .material_vertex
             .iter()
             .map(|&source| source_targets[source as usize])
             .collect())
@@ -481,9 +495,13 @@ impl DynamicClothTopology {
         // Mirror persistent GPU state first. This preserves accumulated
         // elastoplastic Dm^-1 across a later topology rebuild.
         self.mesh.positions.clone_from(&readback.runtime.positions);
-        self.mesh.face_dm_inv.clone_from(&readback.runtime.face_dm_inv);
+        self.mesh
+            .face_dm_inv
+            .clone_from(&readback.runtime.face_dm_inv);
         self.mesh.face_area.clone_from(&readback.runtime.face_area);
-        self.mesh.hinge_weight.clone_from(&readback.runtime.hinge_weight);
+        self.mesh
+            .hinge_weight
+            .clone_from(&readback.runtime.hinge_weight);
 
         for (edge_index, &edge) in self.mesh.edges.iter().enumerate() {
             let source = edge_key(
@@ -492,7 +510,9 @@ impl DynamicClothTopology {
             );
             self.damage_history
                 .entry(source)
-                .and_modify(|damage| *damage = damage.max(readback.runtime.edge_data[edge_index][1]))
+                .and_modify(|damage| {
+                    *damage = damage.max(readback.runtime.edge_data[edge_index][1])
+                })
                 .or_insert(readback.runtime.edge_data[edge_index][1]);
         }
 
@@ -524,7 +544,7 @@ impl DynamicClothTopology {
                     {
                         return Err("edge fracture event out of range".into());
                     }
-                    let key=edge_key(event.a, event.b);
+                    let key = edge_key(event.a, event.b);
                     broken.insert(key);
                     let source = edge_key(
                         self.material_vertex[event.a as usize],
@@ -537,8 +557,8 @@ impl DynamicClothTopology {
         }
 
         if self.component.mode == TearingMode::DynamicVertexSplit && !broken.is_empty() {
-            let pending=self.current_pending_edges();
-            let update=self.split_edges(&pending, &readback.runtime.velocities)?;
+            let pending = self.current_pending_edges();
+            let update = self.split_edges(&pending, &readback.runtime.velocities)?;
             if update.changed {
                 self.retain_pending_interior_material_edges();
             }
@@ -582,17 +602,15 @@ impl DynamicClothTopology {
             if face[3] != 0 || self.mesh.face_area[face_index] <= 0.0 {
                 continue;
             }
-            for (a, b) in [
-                (face[0], face[1]),
-                (face[1], face[2]),
-                (face[2], face[0]),
-            ] {
+            for (a, b) in [(face[0], face[1]), (face[1], face[2]), (face[2], face[0])] {
                 *incidence.entry(edge_key(a, b)).or_default() += 1;
             }
         }
         let mut still_interior = BTreeSet::new();
         for (&edge, &count) in &incidence {
-            if count < 2 { continue; }
+            if count < 2 {
+                continue;
+            }
             let source = edge_key(
                 self.material_vertex[edge.0 as usize],
                 self.material_vertex[edge.1 as usize],
@@ -643,13 +661,18 @@ impl DynamicClothTopology {
         let mut edge_faces = BTreeMap::<(u32, u32), Vec<usize>>::new();
         let mut incident = vec![Vec::<usize>::new(); old_vertex_count];
         for (face_index, face) in old_faces.iter().copied().enumerate() {
-            if !active[face_index] { continue; }
+            if !active[face_index] {
+                continue;
+            }
             let tri = [face[0], face[1], face[2]];
             for &vertex in &tri {
                 incident[vertex as usize].push(face_index);
             }
             for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
-                edge_faces.entry(edge_key(a, b)).or_default().push(face_index);
+                edge_faces
+                    .entry(edge_key(a, b))
+                    .or_default()
+                    .push(face_index);
             }
         }
 
@@ -659,7 +682,9 @@ impl DynamicClothTopology {
 
         for vertex in 0..old_vertex_count as u32 {
             let faces = &incident[vertex as usize];
-            if faces.len() < 2 { continue; }
+            if faces.len() < 2 {
+                continue;
+            }
 
             let mut local_index = BTreeMap::new();
             for (index, &face) in faces.iter().enumerate() {
@@ -671,9 +696,13 @@ impl DynamicClothTopology {
                 let face = old_faces[face_index];
                 let tri = [face[0], face[1], face[2]];
                 for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
-                    if a != vertex && b != vertex { continue; }
+                    if a != vertex && b != vertex {
+                        continue;
+                    }
                     let key = edge_key(a, b);
-                    if broken.contains(&key) { continue; }
+                    if broken.contains(&key) {
+                        continue;
+                    }
                     if let Some(neighbors) = edge_faces.get(&key) {
                         for &other in neighbors {
                             if let (Some(&ia), Some(&ib)) =
@@ -691,7 +720,9 @@ impl DynamicClothTopology {
                 let root = find(&mut parent, local);
                 components.entry(root).or_default().push(face_index);
             }
-            if components.len() <= 1 { continue; }
+            if components.len() <= 1 {
+                continue;
+            }
 
             dirty.insert(vertex);
             let source = vertex as usize;
@@ -705,7 +736,8 @@ impl DynamicClothTopology {
             let weights: Vec<f32> = component_faces
                 .iter()
                 .map(|faces| {
-                    faces.iter()
+                    faces
+                        .iter()
                         .map(|&face| self.mesh.face_area[face].max(0.0))
                         .sum()
                 })
@@ -818,7 +850,9 @@ fn rebuild_cloth_connectivity(
     let mut length_sum = 0.0f64;
 
     for (face_index, face) in mesh.faces.iter().copied().enumerate() {
-        if face[3] != 0 || mesh.face_area[face_index] <= 0.0 { continue; }
+        if face[3] != 0 || mesh.face_area[face_index] <= 0.0 {
+            continue;
+        }
         let tri = [face[0], face[1], face[2]];
         let area = f64::from(mesh.face_area[face_index]).max(1.0e-12);
         for (a, b, opposite) in [
@@ -828,7 +862,10 @@ fn rebuild_cloth_connectivity(
         ] {
             adjacency[a as usize].insert(b);
             adjacency[b as usize].insert(a);
-            edge_map.entry(edge_key(a, b)).or_default().push((opposite, area));
+            edge_map
+                .entry(edge_key(a, b))
+                .or_default()
+                .push((opposite, area));
         }
     }
 
@@ -850,8 +887,8 @@ fn rebuild_cloth_connectivity(
         if let [(left, area_left), (right, area_right)] = incidents.as_slice() {
             mesh.hinges.push([*left, *right, a, b]);
             mesh.hinge_weight.push(
-                (component.bending_stiffness * 3.0 * len2
-                    / (area_left + area_right).max(1.0e-12)) as f32,
+                (component.bending_stiffness * 3.0 * len2 / (area_left + area_right).max(1.0e-12))
+                    as f32,
             );
         }
     }
@@ -865,19 +902,17 @@ fn rebuild_cloth_connectivity(
 
     // New duplicated vertices are included in dirty. rebuild_local preserves
     // untouched old cluster membership and reclusters only crack-adjacent clusters.
-    mesh.coarse = ClusterGraph::rebuild_local(
-        old_coarse,
-        &mesh.fine,
-        dirty,
-        component.cluster_size,
-    )
-    .map_err(|error| error.to_owned())?;
+    mesh.coarse =
+        ClusterGraph::rebuild_local(old_coarse, &mesh.fine, dirty, component.cluster_size)
+            .map_err(|error| error.to_owned())?;
 
     // Project untouched new coarse clusters back to their previous super IDs,
     // then locally rebuild only super-clusters touched by the crack neighborhood.
     let mut projected_super_ids = vec![u32::MAX; mesh.coarse.inv_size.len()];
     for vertex in 0..old_coarse.id.len().min(mesh.coarse.id.len()) {
-        if dirty.contains(&(vertex as u32)) { continue; }
+        if dirty.contains(&(vertex as u32)) {
+            continue;
+        }
         let old_cluster = old_coarse.id[vertex] as usize;
         let new_cluster = mesh.coarse.id[vertex] as usize;
         if let Some(&super_id) = old_super.id.get(old_cluster) {
@@ -929,14 +964,18 @@ fn expand_dirty(csr: &Csr, dirty: &mut BTreeSet<u32>, rings: u32) {
     for _ in 0..rings {
         let mut next = Vec::new();
         for vertex in frontier {
-            if vertex as usize + 1 >= csr.row_ptr.len() { continue; }
+            if vertex as usize + 1 >= csr.row_ptr.len() {
+                continue;
+            }
             for &neighbor in csr.row(vertex as usize) {
                 if dirty.insert(neighbor) {
                     next.push(neighbor);
                 }
             }
         }
-        if next.is_empty() { break; }
+        if next.is_empty() {
+            break;
+        }
         frontier = next;
     }
 }
@@ -948,7 +987,9 @@ fn edge_key(a: u32, b: u32) -> (u32, u32) {
 fn find(parent: &mut [usize], mut x: usize) -> usize {
     let root = {
         let mut r = x;
-        while parent[r] != r { r = parent[r]; }
+        while parent[r] != r {
+            r = parent[r];
+        }
         r
     };
     while parent[x] != x {

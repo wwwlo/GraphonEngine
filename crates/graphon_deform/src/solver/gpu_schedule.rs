@@ -1,16 +1,93 @@
 //! GPU execution of the fixed-step Tiny-NeDO schedule.
-use std::sync::Arc;
+use std::{
+    cell::{Cell, RefCell},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Arc,
+    },
+    time::Instant,
+};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SolverCpuProfile {
+    pub collider_ms: f32,
+    pub encode_ms: f32,
+    pub submit_ms: f32,
+    pub hooks_ms: f32,
+}
+
+pub const PROFILE_KERNEL_COUNT: usize = 20;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SolverWorkload {
+    pub direct_dispatches: u64,
+    pub indirect_dispatches: u64,
+    pub direct_workgroups: u64,
+    pub iterations: u64,
+    pub hook_calls: u64,
+    pub submissions: u64,
+    pub kernel_dispatches: [u64; PROFILE_KERNEL_COUNT],
+    pub kernel_workgroups: [u64; PROFILE_KERNEL_COUNT],
+}
+
+impl SolverWorkload {
+    fn direct(&mut self, stage: Stage, groups: u32) {
+        self.direct_dispatches += 1;
+        self.direct_workgroups += u64::from(groups);
+        if let Some((index, _)) = profile_kernel(stage) {
+            self.kernel_dispatches[index] += 1;
+            self.kernel_workgroups[index] += u64::from(groups);
+        }
+    }
+}
+
+fn profile_kernel(stage: Stage) -> Option<(usize, &'static str)> {
+    Some(match stage {
+        Stage::NedoReduce => (0, "NedoReduce"),
+        Stage::NedoEncode => (1, "NedoEncode"),
+        Stage::NedoRestrict => (2, "NedoRestrict"),
+        Stage::NedoCoarse1 => (3, "NedoCoarse1"),
+        Stage::SuperClear => (4, "SuperClear"),
+        Stage::SuperRestrict => (5, "SuperRestrict"),
+        Stage::SuperHop1 => (6, "SuperHop1"),
+        Stage::SuperHop2 => (7, "SuperHop2"),
+        Stage::SuperProlong => (8, "SuperProlong"),
+        Stage::NedoCoarse2 => (9, "NedoCoarse2"),
+        Stage::NedoProlong => (10, "NedoProlong"),
+        Stage::NedoUpdate => (11, "NedoUpdate"),
+        Stage::NedoFinish => (12, "NedoFinish"),
+        Stage::HashClear => (13, "HashClear"),
+        Stage::HashInsert => (14, "HashInsert"),
+        Stage::HashQuery => (15, "HashQuery"),
+        Stage::HashClearEE => (16, "HashClearEE"),
+        Stage::HashInsertEE => (17, "HashInsertEE"),
+        Stage::HashQueryEE => (18, "HashQueryEE"),
+        Stage::BuildIndirect => (19, "BuildIndirect"),
+        _ => return None,
+    })
+}
+
+fn elapsed_ms(start: Instant) -> f32 {
+    start.elapsed().as_secs_f32() * 1000.0
+}
 
 use super::{
     multigrid::{GridCounts, MultigridCycle, MultigridCycleBindings},
-    schedule::{FixedTick, FrameClock, FrameReport, HookPoint, SolverCommand, StepPlan, SubstepContext},
+    schedule::{
+        FixedTick, FrameClock, FrameReport, HookPoint, SolverCommand, StepPlan, SubstepContext,
+    },
     step_params::{StepMeshCounts, StepOptions},
     uniforms::{CapsuleSet, LEGACY_CAPSULE_SET_CAPACITY},
 };
 use crate::{
     collision::{CollisionFilter, CollisionScene, ContactMaterial, PackedCollisionScene},
     damage::{DamageEventBatch, DamageReadback, DamageRuntimeSnapshot},
-    gpu::{compute::ComputePipelines, pipelines::{stage_groups, Stage}, simulation_buffers::SimulationBuffers, weights::GpuWeights},
+    gpu::{
+        compute::ComputePipelines,
+        pipelines::{stage_groups, Stage},
+        simulation_buffers::SimulationBuffers,
+        weights::GpuWeights,
+    },
     DeformableBackend, DeformableSolverConfig,
 };
 
@@ -21,9 +98,194 @@ pub struct ContactDiagnostics {
     pub ee_pairs: u32,
     pub current_overflow: u32,
     pub sticky_overflow: u32,
+    pub max_motion_bits: u32,
 }
+/// Reusable staging buffer with one in-flight map. No device wait occurs
+/// in the realtime polling path. The buffer may be replaced only while idle.
+#[derive(Default)]
+pub struct AsyncSolverReadback {
+    buffer: Option<wgpu::Buffer>,
+    pending: Option<std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>>,
+}
+
+impl AsyncSolverReadback {
+    pub fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    fn begin(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: u64,
+        label: &'static str,
+        encode: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::Buffer),
+    ) -> Result<(), String> {
+        if self.is_pending() {
+            return Err("readback already pending".into());
+        }
+        if self.buffer.as_ref().is_none_or(|b| b.size() != size) {
+            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }));
+        }
+        let buffer = self.buffer.as_ref().expect("staging allocated");
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encode(&mut encoder, buffer);
+        queue.submit([encoder.finish()]);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+        self.pending = Some(receiver);
+        Ok(())
+    }
+
+    fn try_decode<T>(
+        &mut self,
+        decode: impl FnOnce(&[u8]) -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        let Some(receiver) = self.pending.as_ref() else {
+            return Ok(None);
+        };
+        match receiver.try_recv() {
+            Ok(result) => {
+                self.pending = None;
+                result.map_err(|e| e.to_string())?;
+                let buffer = self.buffer.as_ref().expect("mapped staging");
+                let result = {
+                    let mapped = buffer
+                        .slice(..)
+                        .get_mapped_range()
+                        .map_err(|e| e.to_string())?;
+                    decode(&mapped)
+                };
+                buffer.unmap();
+                result.map(Some)
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => Ok(None),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.pending = None;
+                Err("readback callback disconnected".into())
+            }
+        }
+    }
+
+    pub fn try_contact(&mut self) -> Result<Option<ContactDiagnostics>, String> {
+        self.try_decode(|bytes| {
+            let words = bytemuck::cast_slice::<u8, u32>(bytes);
+            if words.len() != 5 {
+                return Err("invalid contact readback size".into());
+            }
+            Ok(ContactDiagnostics {
+                vt_pairs: words[0],
+                ee_pairs: words[1],
+                current_overflow: words[2],
+                sticky_overflow: words[3],
+                max_motion_bits: words[4],
+            })
+        })
+    }
+
+    pub fn try_damage(
+        &mut self,
+        buffers: &SimulationBuffers,
+    ) -> Result<Option<DamageReadback>, String> {
+        let layout = DamageReadbackLayout::new(buffers)?;
+        self.try_decode(|bytes| layout.decode(bytes))
+    }
+}
+
+struct DamageReadbackLayout {
+    sizes: [usize; 7],
+    offsets: [usize; 7],
+    size: usize,
+    capacity: u32,
+}
+
+impl DamageReadbackLayout {
+    const SOURCES: [&'static str; 7] = [
+        "damage_events",
+        "pos_curr",
+        "vel_curr",
+        "face_dm_area",
+        "face_area",
+        "hinge_weight",
+        "damage_edge_data",
+    ];
+
+    fn new(buffers: &SimulationBuffers) -> Result<Self, String> {
+        let component = buffers
+            .damage_component()
+            .ok_or("solver instance has no tearing component")?;
+        let counts = buffers.topology_counts();
+        let sizes = [
+            buffers.damage_event_words() as usize * 4,
+            counts.vertices as usize * 16,
+            counts.vertices as usize * 16,
+            counts.faces as usize * 16,
+            counts.faces as usize * 4,
+            counts.hinges as usize * 4,
+            counts.edges as usize * 16,
+        ];
+        let mut offsets = [0; 7];
+        let mut size = 0usize;
+        for (i, bytes) in sizes.iter().enumerate() {
+            offsets[i] = size;
+            size = size
+                .checked_add(bytes.checked_add(15).ok_or("damage size overflow")? & !15)
+                .ok_or("damage size overflow")?;
+        }
+        if size == 0 {
+            return Err("empty damage readback".into());
+        }
+        Ok(Self {
+            sizes,
+            offsets,
+            size,
+            capacity: component.event_capacity,
+        })
+    }
+    fn decode(&self, bytes: &[u8]) -> Result<DamageReadback, String> {
+        if bytes.len() != self.size {
+            return Err("damage layout changed during readback".into());
+        }
+        let part = |i: usize| &bytes[self.offsets[i]..self.offsets[i] + self.sizes[i]];
+        let vec4s = |i| {
+            bytemuck::cast_slice::<u8, f32>(part(i))
+                .chunks_exact(4)
+                .map(|v| [v[0], v[1], v[2], v[3]])
+                .collect()
+        };
+        let events =
+            DamageEventBatch::decode(bytemuck::cast_slice::<u8, u32>(part(0)), self.capacity)
+                .map_err(str::to_owned)?;
+        Ok(DamageReadback {
+            events,
+            runtime: DamageRuntimeSnapshot {
+                positions: vec4s(1),
+                velocities: vec4s(2),
+                face_dm_inv: vec4s(3),
+                face_area: bytemuck::cast_slice::<u8, f32>(part(4)).to_vec(),
+                hinge_weight: bytemuck::cast_slice::<u8, f32>(part(5)).to_vec(),
+                edge_data: vec4s(6),
+            },
+        })
+    }
+}
+
 impl ContactDiagnostics {
-    pub fn overflowed(self) -> bool { self.sticky_overflow != 0 }
+    pub fn max_motion(self) -> f32 {
+        f32::from_bits(self.max_motion_bits)
+    }
+    pub fn overflowed(self) -> bool {
+        self.sticky_overflow != 0
+    }
 }
 
 #[derive(Clone)]
@@ -82,25 +344,47 @@ pub trait SolverHooks {
         _context: SubstepContext,
         _pass: &mut wgpu::ComputePass<'_>,
         _buffers: &SimulationBuffers,
-    ) {}
+    ) {
+    }
 
     /// Upload interpolated rigid transforms before a separately submitted GPU substep.
-    fn before_substep(&mut self, _tick: FixedTick, _substep: u32,
-        _total_substeps: u32, _queue: &wgpu::Queue) -> Result<(), String> { Ok(()) }
+    fn before_substep(
+        &mut self,
+        _tick: FixedTick,
+        _substep: u32,
+        _total_substeps: u32,
+        _queue: &wgpu::Queue,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 
     fn publish(&mut self, _geometry: PublishedGeometry<'_>, _report: FrameReport) {}
 
     /// Hybrid hooks need a command submission after every substep to copy
     /// the reaction accumulator before the next iteration resets it.
-    fn requires_substep_submission(&self) -> bool { false }
-    fn available_substep_readbacks(&self) -> usize { usize::MAX }
+    fn requires_substep_submission(&self) -> bool {
+        false
+    }
+    fn available_substep_readbacks(&self) -> usize {
+        usize::MAX
+    }
     fn before_substep_submission(
-        &mut self, _queue: &wgpu::Queue, _tick: FixedTick, _substep: u32,
-    ) -> Result<(), String> { Ok(()) }
+        &mut self,
+        _queue: &wgpu::Queue,
+        _tick: FixedTick,
+        _substep: u32,
+    ) -> Result<(), String> {
+        Ok(())
+    }
     fn after_substep_submission(
-        &mut self, _device: &wgpu::Device, _queue: &wgpu::Queue,
-        _tick: FixedTick, _substep: u32,
-    ) -> Result<(), String> { Ok(()) }
+        &mut self,
+        _device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        _tick: FixedTick,
+        _substep: u32,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl SolverHooks for () {}
@@ -121,6 +405,15 @@ pub struct GpuSolverScheduler<'a> {
     buffers: &'a SimulationBuffers,
     cycle: MultigridCycle<'a>,
     stages: Vec<BoundStage>,
+    cpu_profile: Cell<SolverCpuProfile>,
+    profile_queries: Option<(&'a wgpu::QuerySet, &'a AtomicU32, u32)>,
+    detail_enabled: bool,
+    detail_sampled: Cell<bool>,
+    detail_expected: Cell<u32>,
+    detail_labels: RefCell<Vec<(u32, &'static str)>>,
+    workload: Cell<SolverWorkload>,
+    kernel_seen: Cell<u32>,
+    kernel_labels: RefCell<Vec<(u32, &'static str)>>,
 }
 
 impl<'a> GpuSolverScheduler<'a> {
@@ -132,19 +425,54 @@ impl<'a> GpuSolverScheduler<'a> {
         weights: Arc<GpuWeights>,
     ) -> Result<Self, String> {
         let (vertices, clusters, supers) = buffers.counts();
-        let cycle = MultigridCycle::new(device, pipelines, buffers, weights, GridCounts {
-            vertices, clusters, supers,
-        }).await?;
+        let cycle = MultigridCycle::new(
+            device,
+            pipelines,
+            buffers,
+            weights,
+            GridCounts {
+                vertices,
+                clusters,
+                supers,
+            },
+        )
+        .await?;
         use Stage::*;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let stages = (|| {
             let mut result = Vec::new();
-            for stage in [Prepare, HashClear, HashInsert, HashQuery, HashClearEE, HashInsertEE,
-                HashQueryEE, BuildIndirect, DatInit, DatVtTrunc, DatEeTrunc, DatApplyPred,
-                VertexGrad, ElasticGrad, TetElastic, RodElastic, RodTwistGrad, RodOrient,
-                RodRibbon, VtContactGrad, EeContactGrad, DatApply, FinishStep]
-            {
-                result.push(Self::bind(device, pipelines, buffers, stage, stage == DatApplyPred)?);
+            for stage in [
+                Prepare,
+                HashClear,
+                HashInsert,
+                HashQuery,
+                HashClearEE,
+                HashInsertEE,
+                HashQueryEE,
+                BuildIndirect,
+                DatInit,
+                DatVtTrunc,
+                DatEeTrunc,
+                DatApplyPred,
+                VertexGrad,
+                ElasticGrad,
+                TetElastic,
+                RodElastic,
+                RodTwistGrad,
+                RodOrient,
+                RodRibbon,
+                VtContactGrad,
+                EeContactGrad,
+                DatApply,
+                FinishStep,
+            ] {
+                result.push(Self::bind(
+                    device,
+                    pipelines,
+                    buffers,
+                    stage,
+                    stage == DatApplyPred,
+                )?);
                 if matches!(stage, DatVtTrunc | DatEeTrunc) {
                     result.push(Self::bind(device, pipelines, buffers, stage, true)?);
                 }
@@ -164,7 +492,23 @@ impl<'a> GpuSolverScheduler<'a> {
         if let Some(error) = scope.pop().await {
             return Err(error.to_string());
         }
-        Ok(Self { device, queue, pipelines, buffers, cycle, stages: stages? })
+        Ok(Self {
+            device,
+            queue,
+            pipelines,
+            buffers,
+            cycle,
+            stages: stages?,
+            cpu_profile: Cell::new(SolverCpuProfile::default()),
+            profile_queries: None,
+            detail_enabled: false,
+            detail_sampled: Cell::new(false),
+            detail_expected: Cell::new(0),
+            detail_labels: RefCell::new(Vec::new()),
+            workload: Cell::new(SolverWorkload::default()),
+            kernel_seen: Cell::new(0),
+            kernel_labels: RefCell::new(Vec::new()),
+        })
     }
 
     /// Keep a snapshot on the owning deformable instance while its buffers stay alive.
@@ -186,10 +530,125 @@ impl<'a> GpuSolverScheduler<'a> {
         weights: Arc<GpuWeights>,
         cache: &GpuSolverBindingCache,
     ) -> Self {
-        let cycle = MultigridCycle::from_cached_bindings(
-            pipelines, buffers, weights, &cache.cycle,
-        );
-        Self { device, queue, pipelines, buffers, cycle, stages: cache.stages.clone() }
+        let cycle = MultigridCycle::from_cached_bindings(pipelines, buffers, weights, &cache.cycle);
+        Self {
+            device,
+            queue,
+            pipelines,
+            buffers,
+            cycle,
+            stages: cache.stages.clone(),
+            cpu_profile: Cell::new(SolverCpuProfile::default()),
+            profile_queries: None,
+            detail_enabled: false,
+            detail_sampled: Cell::new(false),
+            detail_expected: Cell::new(0),
+            detail_labels: RefCell::new(Vec::new()),
+            workload: Cell::new(SolverWorkload::default()),
+            kernel_seen: Cell::new(0),
+            kernel_labels: RefCell::new(Vec::new()),
+        }
+    }
+
+    pub fn set_profile_queries(
+        &mut self,
+        queries: &'a wgpu::QuerySet,
+        cursor: &'a AtomicU32,
+        capacity: u32,
+    ) {
+        self.profile_queries = Some((queries, cursor, capacity));
+    }
+
+    /// Detailed GPU profiling samples one substep, without splitting compute passes.
+    pub fn enable_detail_profile(&mut self) {
+        self.detail_enabled = self.profile_queries.is_some()
+            && self
+                .device
+                .features()
+                .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES);
+    }
+
+    pub fn take_detail_profile(&self) -> (u32, Vec<(u32, &'static str)>) {
+        (self.detail_expected.get(), self.detail_labels.take())
+    }
+
+    pub fn workload(&self) -> SolverWorkload {
+        self.workload.get()
+    }
+
+    pub fn take_kernel_profile(&self) -> (u32, Vec<(u32, &'static str)>) {
+        (
+            self.kernel_seen.get().count_ones(),
+            self.kernel_labels.take(),
+        )
+    }
+
+    // One first invocation per named kernel in the sampled substep. Nested
+    // inside the existing phase timestamps; never add kernel sums to phase sums.
+    fn begin_kernel<'q>(
+        &'q self,
+        pass: &mut wgpu::ComputePass<'_>,
+        stage: Stage,
+    ) -> Option<(&'q wgpu::QuerySet, u32)> {
+        let (index, label) = profile_kernel(stage)?;
+        let bit = 1u32 << index;
+        let seen = self.kernel_seen.get();
+        if seen & bit != 0 {
+            return None;
+        }
+        self.kernel_seen.set(seen | bit);
+        let (set, cursor, capacity) = self.profile_queries?;
+        let pair = cursor
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |index| {
+                (index + 2 <= capacity).then_some(index + 2)
+            })
+            .ok()?;
+        pass.write_timestamp(set, pair);
+        self.kernel_labels.borrow_mut().push((pair / 2, label));
+        Some((set, pair))
+    }
+
+    fn detail_phase(command: SolverCommand) -> &'static str {
+        use Stage::*;
+        match command {
+            SolverCommand::NeuralCycle => "neural",
+            SolverCommand::CommitScale => "dat",
+            SolverCommand::Hook(..) => "hooks",
+            SolverCommand::Direct(stage, _) | SolverCommand::Indirect { stage, .. } => {
+                match stage {
+                    BuildIndirect | HashClear | HashClearEE | HashInsert | HashQuery
+                    | HashInsertEE | HashQueryEE => "broadphase",
+                    VertexGrad | ElasticGrad | TetElastic | RodElastic | RodTwistGrad
+                    | RodOrient => "elastic",
+                    VtContactGrad | EeContactGrad => "contact",
+                    DatInit | DatVtTrunc | DatEeTrunc | DatApplyPred | DatApply
+                    | DatCommitScale => "dat",
+                    TearPlastic | TearEdges | TearHinges => "damage",
+                    NedoReduce | NedoEncode | NedoRestrict | NedoCoarse1 | NedoCoarse2
+                    | NedoProlong | NedoUpdate | NedoFinish | SuperClear | SuperRestrict
+                    | SuperHop1 | SuperHop2 | SuperProlong => "neural",
+                    _ => "predict_finish",
+                }
+            }
+        }
+    }
+
+    pub fn cpu_profile(&self) -> SolverCpuProfile {
+        self.cpu_profile.get()
+    }
+
+    fn timestamp_writes(&self) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+        let (query_set, cursor, capacity) = self.profile_queries?;
+        let index = cursor
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |index| {
+                (index + 2 <= capacity).then_some(index + 2)
+            })
+            .ok()?;
+        Some(wgpu::ComputePassTimestampWrites {
+            query_set,
+            beginning_of_pass_write_index: Some(index),
+            end_of_pass_write_index: Some(index + 1),
+        })
     }
 
     fn bind(
@@ -203,26 +662,41 @@ impl<'a> GpuSolverScheduler<'a> {
         let specs = stage_groups(stage, pipelines.tier.fp16());
         let mut groups = Vec::new();
         for (layout, spec) in pipeline.groups.iter().zip(specs) {
-            let entries = spec.iter().map(|entry| {
-                let name = match entry.name {
-                    "update_in" if prediction => "pred_disp",
-                    "update_in" => "update_out",
-                    name => name,
-                };
-                let buffer = buffers.lookup(name).ok_or_else(|| format!("missing solver buffer {name}"))?;
-                Ok(wgpu::BindGroupEntry { binding: entry.binding, resource: buffer.as_entire_binding() })
-            }).collect::<Result<Vec<_>, String>>()?;
+            let entries = spec
+                .iter()
+                .map(|entry| {
+                    let name = match entry.name {
+                        "update_in" if prediction => "pred_disp",
+                        "update_in" => "update_out",
+                        name => name,
+                    };
+                    let buffer = buffers
+                        .lookup(name)
+                        .ok_or_else(|| format!("missing solver buffer {name}"))?;
+                    Ok(wgpu::BindGroupEntry {
+                        binding: entry.binding,
+                        resource: buffer.as_entire_binding(),
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
             groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("persistent solver bindings"),
                 layout,
                 entries: &entries,
             }));
         }
-        Ok(BoundStage { stage, prediction, groups })
+        Ok(BoundStage {
+            stage,
+            prediction,
+            groups,
+        })
     }
 
     fn bind_stage(&self, pass: &mut wgpu::ComputePass<'_>, stage: Stage, prediction: bool) {
-        let bound = self.stages.iter().find(|entry| entry.stage == stage && entry.prediction == prediction)
+        let bound = self
+            .stages
+            .iter()
+            .find(|entry| entry.stage == stage && entry.prediction == prediction)
             .expect("complete solver binding table");
         pass.set_pipeline(&self.pipelines.get(stage).pipeline);
         for (index, group) in bound.groups.iter().enumerate() {
@@ -246,13 +720,19 @@ impl<'a> GpuSolverScheduler<'a> {
                 self.bind_stage(&mut pass, stage, stage == Stage::DatApplyPred);
                 pass.dispatch_workgroups(groups, 1, 1);
             }
-            SolverCommand::Indirect { stage, offset, prediction } => {
+            SolverCommand::Indirect {
+                stage,
+                offset,
+                prediction,
+            } => {
                 self.bind_stage(&mut pass, stage, prediction);
                 pass.dispatch_workgroups_indirect(self.buffers.get("indirect"), offset);
             }
             SolverCommand::NeuralCycle => self.cycle.encode(&mut pass),
             SolverCommand::CommitScale => self.cycle.commit_log_scale(&mut pass),
-            SolverCommand::Hook(point, context) => hooks.encode(point, tick, context, &mut pass, self.buffers),
+            SolverCommand::Hook(point, context) => {
+                hooks.encode(point, tick, context, &mut pass, self.buffers)
+            }
         });
     }
 
@@ -266,21 +746,90 @@ impl<'a> GpuSolverScheduler<'a> {
     ) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("deformable fixed step"),
-            ..Default::default()
+            timestamp_writes: self.timestamp_writes(),
         });
-        plan.visit_substep(substep, |command| match command {
-            SolverCommand::Direct(stage, groups) => {
-                self.bind_stage(&mut pass, stage, stage == Stage::DatApplyPred);
-                pass.dispatch_workgroups(groups, 1, 1);
+        let detail = self.detail_enabled && !self.detail_sampled.replace(true);
+        let mut active_phase = "";
+        let mut active_pair = None;
+        let mut workload = self.workload.get();
+        plan.visit_substep(substep, |command| {
+            if detail {
+                let phase = Self::detail_phase(command);
+                if phase != active_phase {
+                    if let Some((set, index)) = active_pair.take() {
+                        pass.write_timestamp(set, index + 1);
+                    }
+                    active_phase = phase;
+                    let count = self.detail_expected.get();
+                    self.detail_expected.set(count + 1);
+                    // Bound detailed instrumentation to 64 pairs per frame; leave room for the aggregate pass samples.
+                    if count < 64 {
+                        if let Some((set, cursor, capacity)) = self.profile_queries {
+                            if let Ok(index) =
+                                cursor.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |index| {
+                                    (index + 2 <= capacity).then_some(index + 2)
+                                })
+                            {
+                                pass.write_timestamp(set, index);
+                                active_pair = Some((set, index));
+                                self.detail_labels.borrow_mut().push((index / 2, phase));
+                            }
+                        }
+                    }
+                }
             }
-            SolverCommand::Indirect { stage, offset, prediction } => {
-                self.bind_stage(&mut pass, stage, prediction);
-                pass.dispatch_workgroups_indirect(self.buffers.get("indirect"), offset);
+            match command {
+                SolverCommand::Direct(stage, groups) => {
+                    workload.direct(stage, groups);
+                    let kernel = if detail {
+                        self.begin_kernel(&mut pass, stage)
+                    } else {
+                        None
+                    };
+                    self.bind_stage(&mut pass, stage, stage == Stage::DatApplyPred);
+                    pass.dispatch_workgroups(groups, 1, 1);
+                    if let Some((set, index)) = kernel {
+                        pass.write_timestamp(set, index + 1);
+                    }
+                }
+                SolverCommand::Indirect {
+                    stage,
+                    offset,
+                    prediction,
+                } => {
+                    workload.indirect_dispatches += 1;
+                    self.bind_stage(&mut pass, stage, prediction);
+                    pass.dispatch_workgroups_indirect(self.buffers.get("indirect"), offset);
+                }
+                SolverCommand::NeuralCycle => {
+                    workload.iterations += 1;
+                    let mut kernel = None;
+                    self.cycle
+                        .encode_observed(&mut pass, |pass, stage, groups, before| {
+                            if before {
+                                workload.direct(stage, groups);
+                                if detail {
+                                    kernel = self.begin_kernel(pass, stage);
+                                }
+                            } else if let Some((set, index)) = kernel.take() {
+                                pass.write_timestamp(set, index + 1);
+                            }
+                        });
+                }
+                SolverCommand::CommitScale => {
+                    workload.direct(Stage::DatCommitScale, 1);
+                    self.cycle.commit_log_scale(&mut pass);
+                }
+                SolverCommand::Hook(point, context) => {
+                    workload.hook_calls += 1;
+                    hooks.encode(point, tick, context, &mut pass, self.buffers)
+                }
             }
-            SolverCommand::NeuralCycle => self.cycle.encode(&mut pass),
-            SolverCommand::CommitScale => self.cycle.commit_log_scale(&mut pass),
-            SolverCommand::Hook(point, context) => hooks.encode(point, tick, context, &mut pass, self.buffers),
         });
+        if let Some((set, index)) = active_pair {
+            pass.write_timestamp(set, index + 1);
+        }
+        self.workload.set(workload);
     }
 
     pub fn geometry(&self) -> PublishedGeometry<'_> {
@@ -301,13 +850,15 @@ impl<'a> GpuSolverScheduler<'a> {
             return Err("solver instance has no prepared render mesh".into());
         }
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("deform render cage reconstruction"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("deform render cage reconstruction"),
+            });
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("deform render cage reconstruction"),
-                ..Default::default()
+                timestamp_writes: self.timestamp_writes(),
             });
             self.bind_stage(&mut pass, Stage::UpsampleRender, false);
             pass.dispatch_workgroups(vertices.div_ceil(64), 1, 1);
@@ -337,35 +888,92 @@ impl<'a> GpuSolverScheduler<'a> {
     }
 
     pub fn damage_render_topology(&self) -> Option<PublishedDamageTopology<'_>> {
-        self.buffers.damage_enabled().then(|| PublishedDamageTopology {
-            faces: self.buffers.get("faces"),
-            face_area: self.buffers.get("face_area"),
-            face_count: self.buffers.topology_counts().faces,
-        })
+        self.buffers
+            .damage_enabled()
+            .then(|| PublishedDamageTopology {
+                faces: self.buffers.get("faces"),
+                face_area: self.buffers.get("face_area"),
+                face_count: self.buffers.topology_counts().faces,
+            })
     }
 
     /// Synchronizes damage/topology state back to the CPU in one staging copy.
     /// Call only when damage events need to be consumed; normal simulation has
     /// no readback dependency.
+    /// Atomically snapshot and reset the sticky epoch in queue order. New
+    /// overflows remain in the live buffer; a failed map must be treated as
+    /// an explicit error by the caller, never as an empty report.
+    pub fn begin_contact_readback(&self, slot: &mut AsyncSolverReadback) -> Result<(), String> {
+        slot.begin(
+            self.device,
+            self.queue,
+            20,
+            "async contact diagnostics",
+            |encoder, staging| {
+                encoder.copy_buffer_to_buffer(self.buffers.get("pair_counts"), 0, staging, 0, 20);
+                encoder.clear_buffer(self.buffers.get("pair_counts"), 12, Some(8));
+            },
+        )
+    }
+
+    /// The caller must not advance or replace this topology until the snapshot
+    /// is consumed; otherwise a fracture rebuild could rewind GPU state.
+    pub fn begin_damage_readback(&self, slot: &mut AsyncSolverReadback) -> Result<(), String> {
+        let layout = DamageReadbackLayout::new(self.buffers)?;
+        slot.begin(
+            self.device,
+            self.queue,
+            layout.size as u64,
+            "async damage snapshot",
+            |encoder, staging| {
+                for i in 0..layout.sizes.len() {
+                    if layout.sizes[i] != 0 {
+                        encoder.copy_buffer_to_buffer(
+                            self.buffers.get(DamageReadbackLayout::SOURCES[i]),
+                            0,
+                            staging,
+                            layout.offsets[i] as u64,
+                            layout.sizes[i] as u64,
+                        );
+                    }
+                }
+            },
+        )
+    }
+
     pub fn collect_contact_diagnostics(&self) -> Result<ContactDiagnostics, String> {
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("deform contact diagnostics"),
-            size: 16,
+            size: 20,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(self.buffers.get("pair_counts"), 0, &staging, 0, 16);
+        encoder.copy_buffer_to_buffer(self.buffers.get("pair_counts"), 0, &staging, 0, 20);
         self.queue.submit([encoder.finish()]);
         let slice = staging.slice(..);
         let (sender, receiver) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| { let _ = sender.send(result); });
-        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
-        receiver.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-        let mapped = slice.get_mapped_range().map_err(|error| error.to_string())?;
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| e.to_string())?;
+        receiver
+            .recv()
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        let mapped = slice
+            .get_mapped_range()
+            .map_err(|error| error.to_string())?;
         let words = bytemuck::cast_slice::<u8, u32>(&mapped);
-        let result = ContactDiagnostics { vt_pairs: words[0], ee_pairs: words[1],
-            current_overflow: words[2], sticky_overflow: words[3] };
+        let result = ContactDiagnostics {
+            vt_pairs: words[0],
+            ee_pairs: words[1],
+            current_overflow: words[2],
+            sticky_overflow: words[3],
+            max_motion_bits: words[4],
+        };
         drop(mapped);
         staging.unmap();
         Ok(result)
@@ -374,7 +982,11 @@ impl<'a> GpuSolverScheduler<'a> {
     /// Explicitly resume after resolving insufficient contact capacity.
     /// Call between frame submissions only.
     pub fn reset_contact_overflow(&self) {
-        self.queue.write_buffer(self.buffers.get("pair_counts"), 8, bytemuck::cast_slice(&[0u32; 2]));
+        self.queue.write_buffer(
+            self.buffers.get("pair_counts"),
+            8,
+            bytemuck::cast_slice(&[0u32; 2]),
+        );
     }
 
     pub fn collect_damage_readback(&self) -> Result<DamageReadback, String> {
@@ -383,7 +995,9 @@ impl<'a> GpuSolverScheduler<'a> {
         }
         let counts = self.buffers.topology_counts();
         let event_words = self.buffers.damage_event_words() as usize;
-        let event_bytes = event_words.checked_mul(4).ok_or("damage readback size overflow")?;
+        let event_bytes = event_words
+            .checked_mul(4)
+            .ok_or("damage readback size overflow")?;
         let pos_bytes = counts.vertices as usize * 16;
         let vel_bytes = pos_bytes;
         let dm_bytes = counts.faces as usize * 16;
@@ -391,7 +1005,9 @@ impl<'a> GpuSolverScheduler<'a> {
         let hinge_bytes = counts.hinges as usize * 4;
         let edge_bytes = counts.edges as usize * 16;
 
-        fn align16(value: usize) -> usize { (value + 15) & !15 }
+        fn align16(value: usize) -> usize {
+            (value + 15) & !15
+        }
         let mut cursor = 0usize;
         let mut reserve = |bytes: usize| {
             let offset = cursor;
@@ -415,9 +1031,11 @@ impl<'a> GpuSolverScheduler<'a> {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("deform damage readback"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("deform damage readback"),
+            });
         let mut copy = |name: &str, offset: usize, bytes: usize| {
             if bytes > 0 {
                 encoder.copy_buffer_to_buffer(
@@ -451,10 +1069,10 @@ impl<'a> GpuSolverScheduler<'a> {
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
 
-        let mapped = slice.get_mapped_range().map_err(|error| error.to_string())?;
-        let words = bytemuck::cast_slice::<u8, u32>(
-            &mapped[event_off..event_off + event_bytes],
-        );
+        let mapped = slice
+            .get_mapped_range()
+            .map_err(|error| error.to_string())?;
+        let words = bytemuck::cast_slice::<u8, u32>(&mapped[event_off..event_off + event_bytes]);
         let component = self.buffers.damage_component().expect("checked above");
         let events = DamageEventBatch::decode(words, component.event_capacity)
             .map_err(|error| error.to_owned())?;
@@ -469,10 +1087,8 @@ impl<'a> GpuSolverScheduler<'a> {
             positions: vec4s(&mapped[pos_off..pos_off + pos_bytes]),
             velocities: vec4s(&mapped[vel_off..vel_off + vel_bytes]),
             face_dm_inv: vec4s(&mapped[dm_off..dm_off + dm_bytes]),
-            face_area: bytemuck::cast_slice::<u8, f32>(
-                &mapped[area_off..area_off + area_bytes],
-            )
-            .to_vec(),
+            face_area: bytemuck::cast_slice::<u8, f32>(&mapped[area_off..area_off + area_bytes])
+                .to_vec(),
             hinge_weight: bytemuck::cast_slice::<u8, f32>(
                 &mapped[hinge_off..hinge_off + hinge_bytes],
             )
@@ -500,9 +1116,11 @@ impl<'a> GpuSolverScheduler<'a> {
         self.buffers
             .update_ribbon_params(self.queue, camera_position, base_half_width)?;
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("rod ribbon extrusion"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("rod ribbon extrusion"),
+            });
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("rod ribbon extrusion"),
@@ -527,82 +1145,133 @@ impl<'a> GpuSolverScheduler<'a> {
     /// pose (world-space positions with mass and static pin flags preserved).
     /// A zero-tick frame still uploads the latest visual skin blend.
     pub fn advance_animated_frame<H: SolverHooks>(
-        &self, clock:&mut FrameClock, config:&DeformableSolverConfig, elapsed:f64,
-        broadphase_every:u32, animation:&crate::animation::AnimationFrame,
-        cursor:&mut crate::animation::AnimationCursor,
-        reset_pose:Option<&crate::preprocess::PreparedMesh>,
-        rest_directors:&[[f32;4]], mut options:impl FnMut(FixedTick)->StepOptions,
-        hooks:&mut H,
-    ) -> Result<FrameReport,String> {
-        if !elapsed.is_finite() || elapsed < 0.0 { return Err("invalid animation frame elapsed time".into()); }
-        if cursor.epoch.is_some_and(|epoch|epoch != animation.reset_epoch) {
+        &self,
+        clock: &mut FrameClock,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        broadphase_every: u32,
+        animation: &crate::animation::AnimationFrame,
+        cursor: &mut crate::animation::AnimationCursor,
+        reset_pose: Option<&crate::preprocess::PreparedMesh>,
+        rest_directors: &[[f32; 4]],
+        mut options: impl FnMut(FixedTick) -> StepOptions,
+        hooks: &mut H,
+    ) -> Result<FrameReport, String> {
+        if !elapsed.is_finite() || elapsed < 0.0 {
+            return Err("invalid animation frame elapsed time".into());
+        }
+        if cursor
+            .epoch
+            .is_some_and(|epoch| epoch != animation.reset_epoch)
+        {
             let pose = reset_pose.ok_or("animation epoch changed: reset pose required")?;
             self.reset_animation_pose(pose)?;
         } else if cursor.epoch.is_none() {
-            if let Some(pose) = reset_pose { self.reset_animation_pose(pose)?; }
+            if let Some(pose) = reset_pose {
+                self.reset_animation_pose(pose)?;
+            }
         }
         // Preflight even if no physics tick is due.
-        self.buffers.upload_animation_sample(self.queue,&animation.current,rest_directors)?;
+        self.buffers
+            .upload_animation_sample(self.queue, &animation.current, rest_directors)?;
         cursor.epoch = Some(animation.reset_epoch);
         let end = clock.elapsed_time() + elapsed;
         let inputs = std::cell::Cell::new(None);
-        let report = self.advance_frame_with_tick_sync(clock,config,elapsed,broadphase_every,
-            |_tick| inputs.take().expect("animation pre-tick supplies inputs"),hooks,
-            |tick,_hooks| {
-                let alpha = animation.alpha_at(tick.start_time()+tick.dt,end);
-                inputs.set(Some(self.animation_tick(animation,alpha,options(tick),rest_directors)?));
+        let report = self.advance_frame_with_tick_sync(
+            clock,
+            config,
+            elapsed,
+            broadphase_every,
+            |_tick| inputs.take().expect("animation pre-tick supplies inputs"),
+            hooks,
+            |tick, _hooks| {
+                let alpha = animation.alpha_at(tick.start_time() + tick.dt, end);
+                inputs.set(Some(self.animation_tick(
+                    animation,
+                    alpha,
+                    options(tick),
+                    rest_directors,
+                )?));
                 Ok(())
-            })?;
-        self.buffers.upload_animation_sample(self.queue,&animation.current,rest_directors)?;
+            },
+        )?;
+        self.buffers
+            .upload_animation_sample(self.queue, &animation.current, rest_directors)?;
         Ok(report)
     }
 
     /// Animated fixed-step deformables with exact per-substep rigid collision
     /// poses. Retains the standard animation reset/retargeting semantics while
     /// delegating collision uploads to the explicitly synchronized scheduler.
-    pub fn advance_animated_frame_with_rigid<H:SolverHooks>(
-        &self,clock:&mut FrameClock,config:&DeformableSolverConfig,elapsed:f64,
-        broadphase_every:u32,animation:&crate::animation::AnimationFrame,
-        cursor:&mut crate::animation::AnimationCursor,
-        reset_pose:Option<&crate::preprocess::PreparedMesh>,
-        rest_directors:&[[f32;4]],mut options:impl FnMut(FixedTick)->StepOptions,
-        hooks:&mut H,
-        sync:impl FnMut(FixedTick,u32,f64)->Result<PackedCollisionScene,String>,
-    )->Result<FrameReport,String>{
-        if !elapsed.is_finite()||elapsed<0. {
+    pub fn advance_animated_frame_with_rigid<H: SolverHooks>(
+        &self,
+        clock: &mut FrameClock,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        broadphase_every: u32,
+        animation: &crate::animation::AnimationFrame,
+        cursor: &mut crate::animation::AnimationCursor,
+        reset_pose: Option<&crate::preprocess::PreparedMesh>,
+        rest_directors: &[[f32; 4]],
+        mut options: impl FnMut(FixedTick) -> StepOptions,
+        hooks: &mut H,
+        sync: impl FnMut(FixedTick, u32, f64) -> Result<PackedCollisionScene, String>,
+    ) -> Result<FrameReport, String> {
+        if !elapsed.is_finite() || elapsed < 0. {
             return Err("invalid animation frame elapsed time".into());
         }
-        if cursor.epoch.is_some_and(|epoch|epoch!=animation.reset_epoch) {
-            let pose=reset_pose.ok_or("animation epoch changed: reset pose required")?;
+        if cursor
+            .epoch
+            .is_some_and(|epoch| epoch != animation.reset_epoch)
+        {
+            let pose = reset_pose.ok_or("animation epoch changed: reset pose required")?;
             self.reset_animation_pose(pose)?;
         } else if cursor.epoch.is_none() {
-            if let Some(pose)=reset_pose {self.reset_animation_pose(pose)?;}
+            if let Some(pose) = reset_pose {
+                self.reset_animation_pose(pose)?;
+            }
         }
-        self.buffers.upload_animation_sample(self.queue,&animation.current,rest_directors)?;
-        cursor.epoch=Some(animation.reset_epoch);
-        let end=clock.elapsed_time()+elapsed;
-        let report=self.advance_frame_with_rigid(
-            clock,config,elapsed,broadphase_every,
-            |tick|{
-                let alpha=animation.alpha_at(tick.start_time()+tick.dt,end);
-                self.animation_tick(animation,alpha,options(tick),rest_directors)
-            },hooks,sync,
+        self.buffers
+            .upload_animation_sample(self.queue, &animation.current, rest_directors)?;
+        cursor.epoch = Some(animation.reset_epoch);
+        let end = clock.elapsed_time() + elapsed;
+        let report = self.advance_frame_with_rigid(
+            clock,
+            config,
+            elapsed,
+            broadphase_every,
+            |tick| {
+                let alpha = animation.alpha_at(tick.start_time() + tick.dt, end);
+                self.animation_tick(animation, alpha, options(tick), rest_directors)
+            },
+            hooks,
+            sync,
         )?;
-        self.buffers.upload_animation_sample(self.queue,&animation.current,rest_directors)?;
+        self.buffers
+            .upload_animation_sample(self.queue, &animation.current, rest_directors)?;
         Ok(report)
     }
 
     /// Prepare a fixed-tick pose (interpolation alpha supplied by the owning clock).
     /// Use the returned inputs for the corresponding advance_frame tick.
-    pub fn animation_tick(&self, frame:&crate::animation::AnimationFrame, alpha:f32,
-        options:StepOptions, rest_directors:&[[f32;4]]) -> Result<(StepOptions,CapsuleSet),String> {
+    pub fn animation_tick(
+        &self,
+        frame: &crate::animation::AnimationFrame,
+        alpha: f32,
+        options: StepOptions,
+        rest_directors: &[[f32; 4]],
+    ) -> Result<(StepOptions, CapsuleSet), String> {
         let sample = frame.sample(alpha);
-        self.buffers.upload_animation_sample(self.queue,&sample,rest_directors)?;
+        self.buffers
+            .upload_animation_sample(self.queue, &sample, rest_directors)?;
         Ok(sample.step_inputs(options))
     }
 
-    pub fn reset_animation_pose(&self, mesh:&crate::preprocess::PreparedMesh) -> Result<(),String> {
-        self.buffers.reset_animation_pose(self.queue,mesh)
+    pub fn reset_animation_pose(
+        &self,
+        mesh: &crate::preprocess::PreparedMesh,
+    ) -> Result<(), String> {
+        self.buffers.reset_animation_pose(self.queue, mesh)
     }
 
     /// Uploads animated root positions and material directors before advancing.
@@ -612,16 +1281,14 @@ impl<'a> GpuSolverScheduler<'a> {
         position_targets: &[[f32; 4]],
         director_targets: &[[f32; 4]],
     ) -> Result<(), &'static str> {
-        self.buffers.update_pin_targets(self.queue, position_targets)?;
+        self.buffers
+            .update_pin_targets(self.queue, position_targets)?;
         self.buffers
             .update_rod_root_directors(self.queue, director_targets)
     }
 
     /// Upload an already packed collision scene.
-    pub fn update_collision_scene(
-        &self,
-        scene: &PackedCollisionScene,
-    ) -> Result<(), String> {
+    pub fn update_collision_scene(&self, scene: &PackedCollisionScene) -> Result<(), String> {
         self.buffers.update_collision_scene(self.queue, scene)
     }
 
@@ -642,10 +1309,16 @@ impl<'a> GpuSolverScheduler<'a> {
     }
 
     /// Upload the nearest authoritative collision proxies at an interpolated CPU time.
-    pub fn sync_rigid_history(&self, history: &crate::coupling::RigidHistory, time:f64,
-        filter:CollisionFilter, material:ContactMaterial, bounds:crate::coupling::QueryBounds) -> Result<usize,String> {
-        let packed=history.pack_at(time,filter,material,bounds)?;
-        let count=packed.colliders.len();
+    pub fn sync_rigid_history(
+        &self,
+        history: &crate::coupling::RigidHistory,
+        time: f64,
+        filter: CollisionFilter,
+        material: ContactMaterial,
+        bounds: crate::coupling::QueryBounds,
+    ) -> Result<usize, String> {
+        let packed = history.pack_at(time, filter, material, bounds)?;
+        let count = packed.colliders.len();
         self.update_collision_scene(&packed)?;
         Ok(count)
     }
@@ -669,8 +1342,15 @@ impl<'a> GpuSolverScheduler<'a> {
         inputs: impl FnMut(FixedTick) -> (StepOptions, CapsuleSet),
         hooks: &mut impl SolverHooks,
     ) -> Result<FrameReport, String> {
-        self.advance_frame_with_tick_sync(clock, config, elapsed, broadphase_every,
-            inputs, hooks, |_tick, _hooks| Ok(()))
+        self.advance_frame_with_tick_sync(
+            clock,
+            config,
+            elapsed,
+            broadphase_every,
+            inputs,
+            hooks,
+            |_tick, _hooks| Ok(()),
+        )
     }
 
     /// Calls pre_tick once for every fixed physics tick, before any GPU submission.
@@ -698,7 +1378,8 @@ impl<'a> GpuSolverScheduler<'a> {
         let mut damage_events_cleared = false;
         let report = clock.advance(config, elapsed, |tick| {
             if hooks.requires_substep_submission()
-                && hooks.available_substep_readbacks() < config.substeps as usize {
+                && hooks.available_substep_readbacks() < config.substeps as usize
+            {
                 return Err("hybrid reaction staging ring full; fixed tick not submitted".into());
             }
             pre_tick(tick, hooks)?;
@@ -709,18 +1390,31 @@ impl<'a> GpuSolverScheduler<'a> {
             options.dt = tick.dt;
             options.substeps = config.substeps;
             options.num_capsules = capsules.count;
-            let plan = StepPlan::new_with_contacts(counts, *config, capacity.hash_size, options.enable_vt, options.enable_ee, broadphase_every, limit)?;
+            let plan = StepPlan::new_with_contacts(
+                counts,
+                *config,
+                capacity.hash_size,
+                options.enable_vt,
+                options.enable_ee,
+                broadphase_every,
+                limit,
+            )?;
             let (mut sim, dat) = options.pack(StepMeshCounts {
-                verts: counts.vertices, faces: counts.faces, hinges: counts.hinges, edges: counts.edges,
+                verts: counts.vertices,
+                faces: counts.faces,
+                hinges: counts.hinges,
+                edges: counts.edges,
             })?;
             sim.max_vt_pairs = capacity.max_vt_pairs;
             sim.ee_params[0] = capacity.max_ee_pairs;
             sim.hash_table_mask = capacity.hash_size - 1;
             if hooks.requires_substep_submission()
-                && hooks.available_substep_readbacks() < config.substeps as usize {
+                && hooks.available_substep_readbacks() < config.substeps as usize
+            {
                 return Err("hybrid reaction staging ring full; fixed tick not submitted".into());
             }
-            self.buffers.update_uniforms(self.queue, &sim, &dat, &capsules)?;
+            self.buffers
+                .update_uniforms(self.queue, &sim, &dat, &capsules)?;
             if !damage_events_cleared {
                 self.buffers.clear_damage_events(self.queue);
                 damage_events_cleared = true;
@@ -776,9 +1470,16 @@ impl<'a> GpuSolverScheduler<'a> {
         coupling.validate_timestep(config)?;
         self.clear_collision_scene(&CollisionFilter::default())?;
         self.advance_frame_with_tick_sync(
-            clock, config, elapsed, broadphase_every, inputs, coupling,
+            clock,
+            config,
+            elapsed,
+            broadphase_every,
+            inputs,
+            coupling,
             |tick, coupling| {
-                self.device.poll(wgpu::PollType::Poll).map_err(|error| error.to_string())?;
+                self.device
+                    .poll(wgpu::PollType::Poll)
+                    .map_err(|error| error.to_string())?;
                 coupling.apply_ready(world, tick.index, generations)?;
                 cpu_step(tick, world)?;
                 coupling.sync_jolt(world, tick, generations)?;
@@ -818,25 +1519,39 @@ impl<'a> GpuSolverScheduler<'a> {
             options.dt = tick.dt;
             options.substeps = config.substeps;
             options.num_capsules = capsules.count;
-            let plan = StepPlan::new_with_contacts(counts, *config, capacity.hash_size, options.enable_vt, options.enable_ee, broadphase_every, limit)?;
+            let plan = StepPlan::new_with_contacts(
+                counts,
+                *config,
+                capacity.hash_size,
+                options.enable_vt,
+                options.enable_ee,
+                broadphase_every,
+                limit,
+            )?;
             let (mut sim, dat) = options.pack(StepMeshCounts {
-                verts: counts.vertices, faces: counts.faces, hinges: counts.hinges, edges: counts.edges,
+                verts: counts.vertices,
+                faces: counts.faces,
+                hinges: counts.hinges,
+                edges: counts.edges,
             })?;
             sim.max_vt_pairs = capacity.max_vt_pairs;
             sim.ee_params[0] = capacity.max_ee_pairs;
             sim.hash_table_mask = capacity.hash_size - 1;
             let mut scenes = Vec::with_capacity(config.substeps as usize);
             for substep in 0..config.substeps {
-                let sample_time = tick.start_time() + tick.dt * f64::from(substep + 1) / f64::from(config.substeps);
+                let sample_time = tick.start_time()
+                    + tick.dt * f64::from(substep + 1) / f64::from(config.substeps);
                 let scene = sync(tick, substep, sample_time)?;
                 if scene.params.count as usize != scene.colliders.len()
                     || scene.colliders.len() > capacity.max_colliders as usize
-                    || scene.triangles.len() > capacity.max_collision_triangles as usize {
+                    || scene.triangles.len() > capacity.max_collision_triangles as usize
+                {
                     return Err("rigid proxy capacity exceeded; fixed tick not submitted".into());
                 }
                 scenes.push(scene);
             }
-            self.buffers.update_uniforms(self.queue, &sim, &dat, &capsules)?;
+            self.buffers
+                .update_uniforms(self.queue, &sim, &dat, &capsules)?;
             if !damage_events_cleared {
                 self.buffers.clear_damage_events(self.queue);
                 damage_events_cleared = true;
@@ -848,14 +1563,33 @@ impl<'a> GpuSolverScheduler<'a> {
             }
             // Submit the previous-frame snapshot before per-substep proxy uploads.
             self.queue.submit([encoder.finish()]);
+            let mut work = self.workload.get();
+            work.submissions += 1;
+            self.workload.set(work);
             for (substep, scene) in scenes.iter().enumerate() {
+                let mut profile = self.cpu_profile.get();
+                let start = Instant::now();
                 self.update_collision_scene(scene)?;
+                profile.collider_ms += elapsed_ms(start);
+                let start = Instant::now();
                 hooks.before_substep_submission(self.queue, tick, substep as u32)?;
                 hooks.before_substep(tick, substep as u32, config.substeps, self.queue)?;
+                profile.hooks_ms += elapsed_ms(start);
+                let start = Instant::now();
                 let mut encoder = self.device.create_command_encoder(&Default::default());
                 self.encode_substep(&mut encoder, &plan, tick, substep as u32, hooks);
-                self.queue.submit([encoder.finish()]);
+                let command = encoder.finish();
+                profile.encode_ms += elapsed_ms(start);
+                let start = Instant::now();
+                self.queue.submit([command]);
+                let mut work = self.workload.get();
+                work.submissions += 1;
+                self.workload.set(work);
+                profile.submit_ms += elapsed_ms(start);
+                let start = Instant::now();
                 hooks.after_substep_submission(self.device, self.queue, tick, substep as u32)?;
+                profile.hooks_ms += elapsed_ms(start);
+                self.cpu_profile.set(profile);
             }
             Ok(())
         })?;
@@ -863,6 +1597,9 @@ impl<'a> GpuSolverScheduler<'a> {
             let mut encoder = self.device.create_command_encoder(&Default::default());
             self.buffers.snapshot_previous(&mut encoder);
             self.queue.submit([encoder.finish()]);
+            let mut work = self.workload.get();
+            work.submissions += 1;
+            self.workload.set(work);
         }
         hooks.publish(self.geometry(), report);
         Ok(report)

@@ -1,0 +1,38 @@
+warning: unused import: `Quat`
+  --> crates\graphon_deform\src\animation.rs:10:18
+   |
+10 | use glam::{Mat4, Quat, Vec3};
+   |                  ^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `encode_capsule_angular` is never used
+   --> crates\graphon_deform\src\animation.rs:543:4
+    |
+543 | fn encode_capsule_angular(omega: Vec3) -> (f32, f32) {
+    |    ^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `graphon_deform` (lib) generated 2 warnings (run `cargo fix --lib -p graphon_deform` to apply 1 suggestion)
+warning: unused import: `pipelines::*`
+ --> crates\graphon_deform\tests\stage567.rs:2:37
+  |
+2 |     gpu::{allocator::*, compute::*, pipelines::*, simulation_buffers::*},
+  |                                     ^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `graphon_deform` (test "stage567") generated 1 warning (run `cargo fix --test "stage567" -p graphon_deform` to apply 1 suggestion)
+    Finished `test` profile [optimized + debuginfo] target(s) in 0.29s
+     Running tests\stage567.rs (target\debug\deps\stage567-4ed83216737563fa.exe)
+
+running 1 test
+AdapterInfo { name: "NVIDIA GeForce RTX 4070 Ti", vendor: 4318, device: 10114, device_type: DiscreteGpu, device_pci_bus_id: "0000:05:00.0", driver: "NVIDIA", driver_info: "581.80", backend: Vulkan, subgroup_min_size: 32, subgroup_max_size: 32, transient_saves_memory: Some(false), limit_bucket: None }
+Fp32: 44 pipelines
+Fp16: 44 pipelines
+Fp16Subgroup: 44 pipelines
+test all_compute_pipelines ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 2.35s
+

@@ -1,6 +1,6 @@
 use crate::{DeformableAsset, DeformableSolverConfig};
-use std::{collections::BTreeMap, sync::Arc};
 use glam::{Mat4, Vec3};
+use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DeformableHandle(u64);
@@ -55,15 +55,22 @@ impl DeformableWorld {
     /// Convert local asset rest positions to independent world-space Play state.
     /// The shared source mesh remains immutable and can be used by other nodes.
     pub fn spawn_transformed(
-        &mut self, asset: Arc<DeformableAsset>, transform: Mat4,
+        &mut self,
+        asset: Arc<DeformableAsset>,
+        transform: Mat4,
     ) -> Result<DeformableHandle, &'static str> {
-        if !transform.is_finite() { return Err("invalid deformable entity transform"); }
+        if !transform.is_finite() {
+            return Err("invalid deformable entity transform");
+        }
         let handle = DeformableHandle(self.next_handle);
         self.next_handle = self
             .next_handle
             .checked_add(1)
             .ok_or("handle space exhausted")?;
-        let positions: Vec<[f32; 3]> = asset.mesh().rest_positions.iter()
+        let positions: Vec<[f32; 3]> = asset
+            .mesh()
+            .rest_positions
+            .iter()
             .map(|&p| transform.transform_point3(Vec3::from_array(p)).to_array())
             .collect();
         if positions.iter().flatten().any(|v| !v.is_finite()) {

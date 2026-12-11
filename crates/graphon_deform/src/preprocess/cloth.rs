@@ -57,8 +57,12 @@ pub fn build_cloth_with_uvs(
         let area = 0.5 * l * h;
         out.faces.push([tri[0], tri[1], tri[2], 0]);
         out.face_area.push(area as f32);
-        out.face_dm_inv
-            .push([(1.0 / l) as f32, 0.0, (-proj / (l * h)) as f32, (1.0 / h) as f32]);
+        out.face_dm_inv.push([
+            (1.0 / l) as f32,
+            0.0,
+            (-proj / (l * h)) as f32,
+            (1.0 / h) as f32,
+        ]);
         out.face_fiber
             .push(fiber_basis(source_tri, uvs, a, b, u, v));
         for vertex in [i, j, k] {
@@ -99,10 +103,7 @@ pub fn build_cloth_with_uvs(
     for edge in edges {
         out.edges.push(edge.edge);
         if let [(a, aa), (b, ba)] = edge.incidents.as_slice() {
-            let d = delta(
-                pos[edge.edge[1] as usize],
-                pos[edge.edge[0] as usize],
-            );
+            let d = delta(pos[edge.edge[1] as usize], pos[edge.edge[0] as usize]);
             out.hinges.push([*a, *b, edge.edge[0], edge.edge[1]]);
             out.hinge_weight
                 .push((opts.bending * 3.0 * dot(d, d) / (aa + ba).max(1e-8)) as f32);
@@ -141,8 +142,7 @@ fn fiber_basis(
 
     let sign = det.signum();
     let tangent = std::array::from_fn(|axis| sign * (a[axis] * dv2 - b[axis] * dv1));
-    let bitangent =
-        std::array::from_fn(|axis| sign * (-a[axis] * du2 + b[axis] * du1));
+    let bitangent = std::array::from_fn(|axis| sign * (-a[axis] * du2 + b[axis] * du1));
     let tangent_length = norm(tangent);
     let bitangent_length = norm(bitangent);
     if tangent_length <= 1.0e-12 || bitangent_length <= 1.0e-12 {

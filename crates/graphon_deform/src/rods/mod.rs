@@ -168,14 +168,13 @@ impl RodComponent {
 
             for (local, point) in chain.points.iter().copied().enumerate() {
                 mesh.positions.push([point[0], point[1], point[2], 0.0]);
-                mesh.rest_pos.push([
-                    point[0],
-                    point[1],
-                    point[2],
-                    chain_index as f32,
-                ]);
-                mesh.pinned
-                    .push(if self.pin_roots && local == 0 { 1.0 } else { 0.0 });
+                mesh.rest_pos
+                    .push([point[0], point[1], point[2], chain_index as f32]);
+                mesh.pinned.push(if self.pin_roots && local == 0 {
+                    1.0
+                } else {
+                    0.0
+                });
                 mesh.render_to_physics.push((vertex_base + local) as u32);
             }
 
@@ -206,8 +205,7 @@ impl RodComponent {
                 mesh.rod_ribbon_nodes
                     .push([previous, current, next, segment]);
                 mesh.rod_ribbon_output.push(current);
-                mesh.rod_ribbon_u
-                    .push(local_node as f32 / last_node as f32);
+                mesh.rod_ribbon_u.push(local_node as f32 / last_node as f32);
             }
 
             for local_seg in 0..tangents.len() {
@@ -223,10 +221,8 @@ impl RodComponent {
                 mesh.positions[v as usize][3] += share;
 
                 // Polar moment for a circular rod: J = 1/2 m r^2.
-                let inertia =
-                    (0.5 * segment_mass * f64::from(self.radius).powi(2)).max(1.0e-12);
-                let root_orientation =
-                    self.pin_root_orientation && local_seg == 0;
+                let inertia = (0.5 * segment_mass * f64::from(self.radius).powi(2)).max(1.0e-12);
+                let root_orientation = self.pin_root_orientation && local_seg == 0;
                 mesh.rod_segs.push([u, v]);
                 mesh.edges.push([u, v]);
                 mesh.rod_seg_meta.push([
@@ -257,7 +253,10 @@ impl RodComponent {
                 let t1 = tangents[local_bend + 1];
                 let kappa = sub64(t1, t0);
                 let l0 = norm(sub(chain.points[local_bend + 1], chain.points[local_bend]));
-                let l1 = norm(sub(chain.points[local_bend + 2], chain.points[local_bend + 1]));
+                let l1 = norm(sub(
+                    chain.points[local_bend + 2],
+                    chain.points[local_bend + 1],
+                ));
                 mesh.rod_bends.push([v0, v1, v2, 0]);
                 mesh.rod_bend_meta
                     .push([self.bend_stiffness, l0 as f32, l1 as f32, 0.0]);
@@ -266,12 +265,8 @@ impl RodComponent {
 
                 let seg0 = (segment_base + local_bend) as u32;
                 let seg1 = seg0 + 1;
-                let rest_twist = signed_twist(
-                    directors[local_bend],
-                    directors[local_bend + 1],
-                    t0,
-                    t1,
-                );
+                let rest_twist =
+                    signed_twist(directors[local_bend], directors[local_bend + 1], t0, t1);
                 mesh.rod_twist_links.push([seg0, seg1]);
                 mesh.rod_twist_meta
                     .push([rest_twist as f32, self.twist_stiffness, 0.0, 0.0]);
@@ -286,26 +281,24 @@ impl RodComponent {
             vertex_base += chain.points.len();
         }
 
-        for (director, diagonal) in mesh
-            .rod_rest_director
-            .iter_mut()
-            .zip(twist_diagonal)
-        {
+        for (director, diagonal) in mesh.rod_rest_director.iter_mut().zip(twist_diagonal) {
             // w stores the diagonal torsional Hessian approximation used by
             // the stable semi-implicit angular update.
             director[3] = diagonal;
         }
 
-        if mesh.positions.iter().any(|p| p[3] <= 0.0 || !p[3].is_finite()) {
+        if mesh
+            .positions
+            .iter()
+            .any(|p| p[3] <= 0.0 || !p[3].is_finite())
+        {
             return Err("rod mass generation failed".into());
         }
         mesh.fine = Csr::from_sets(adjacency).map_err(|error| error.to_owned())?;
         mesh.coarse =
-            ClusterGraph::build(&mesh.fine, self.cluster_size)
-                .map_err(|error| error.to_owned())?;
-        mesh.super_graph =
-            ClusterGraph::build(&mesh.coarse.adjacency, self.cluster_size)
-                .map_err(|error| error.to_owned())?;
+            ClusterGraph::build(&mesh.fine, self.cluster_size).map_err(|error| error.to_owned())?;
+        mesh.super_graph = ClusterGraph::build(&mesh.coarse.adjacency, self.cluster_size)
+            .map_err(|error| error.to_owned())?;
         mesh.rest_excl_r2 = (max_segment * 2.25).powi(2);
         mesh.avg_edge = Some(max_segment);
         mesh.rod_angular_damping = self.angular_damping;
@@ -457,12 +450,7 @@ impl PreparedRod {
             let director = normalize(to64(pose.director))
                 .ok_or_else(|| format!("rod root pose {root} has zero director"))?;
             let vertex = self.root_vertices[root] as usize;
-            positions[vertex] = [
-                pose.position[0],
-                pose.position[1],
-                pose.position[2],
-                1.0,
-            ];
+            positions[vertex] = [pose.position[0], pose.position[1], pose.position[2], 1.0];
             let segment = self.root_segments[root] as usize;
             directors[segment] = [
                 director[0] as f32,
@@ -499,9 +487,8 @@ pub fn rod_centerline_energy(
     if l0 <= MIN_SEGMENT_LENGTH || l1 <= MIN_SEGMENT_LENGTH {
         return Err("degenerate rod reference segment");
     }
-    let stretch = 0.5
-        * stretch_stiffness
-        * ((l0 - rest_lengths[0]).powi(2) + (l1 - rest_lengths[1]).powi(2));
+    let stretch =
+        0.5 * stretch_stiffness * ((l0 - rest_lengths[0]).powi(2) + (l1 - rest_lengths[1]).powi(2));
     let t0 = scale64(e0, 1.0 / rest_lengths[0]);
     let t1 = scale64(e1, 1.0 / rest_lengths[1]);
     let delta = sub64(sub64(t1, t0), rest_curvature);
@@ -571,10 +558,7 @@ fn choose_perpendicular(tangent: [f64; 3]) -> [f64; 3] {
 }
 
 fn project_director(director: [f64; 3], tangent: [f64; 3]) -> Option<[f64; 3]> {
-    normalize(sub64(
-        director,
-        scale64(tangent, dot64(director, tangent)),
-    ))
+    normalize(sub64(director, scale64(tangent, dot64(director, tangent))))
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f64; 3] {

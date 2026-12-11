@@ -83,6 +83,8 @@ struct CapsuleSet {
 @group(0) @binding(6) var<uniform> cap_set: CapsuleSet;
 @group(0) @binding(7) var<storage, read> rest_pos: array<vec4<f32>>;
 @group(0) @binding(8) var<uniform> sim: SimParams;
+// Only FinishStep binds this atomic view of the contact telemetry buffer.
+@group(0) @binding(9) var<storage, read_write> contact_telemetry: array<atomic<u32>>;
 
 @group(1) @binding(0) var<storage, read_write> pos_curr: array<vec4<f32>>;
 @group(1) @binding(1) var<storage, read_write> vel_curr: array<vec4<f32>>;
@@ -445,7 +447,14 @@ fn finish_step(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= dat.num_verts) { return; }
     let prev = pos_curr[i];
     let next = candidate[i];
-    let v_new = (next.xyz - prev.xyz) / dat.dt;
+    let displacement = next.xyz - prev.xyz;
+    let v_new = displacement / dat.dt;
+    // Max net displacement across all vertices and substeps in the probe
+    // epoch. Positive finite f32 values preserve ordering as unsigned bits.
+    let bits = bitcast<u32>(length(displacement));
+    if (bits > atomicLoad(&contact_telemetry[4])) {
+        atomicMax(&contact_telemetry[4], bits);
+    }
     pos_curr[i] = vec4<f32>(next.xyz, prev.w);
     vel_curr[i] = vec4<f32>(v_new, vel_curr[i].w);
 }

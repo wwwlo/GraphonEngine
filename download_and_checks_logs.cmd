@@ -8,6 +8,8 @@ set "BRANCH=master"
 set "RUST_BIN=C:\Users\Lis\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin"
 set "FMT_ARGS=--all -- --check"
 set "RESET_LOCAL=0"
+set "CARGO_BUILD_JOBS=16"
+set "GRAPHON_CLOTH_BENCH_STRICT=1"
 set "RESULT=1"
 
 set "GIT_EXIT=NOT RUN"
@@ -15,6 +17,9 @@ set "FMT_EXIT=NOT RUN"
 set "BUILD_EXIT=NOT RUN"
 set "TEST_EXIT=NOT RUN"
 set "SMOKE_EXIT=NOT RUN"
+set "CLOTH_SOLVER_EXIT=NOT RUN"
+set "CLOTH_SCENE_EXIT=NOT RUN"
+set "CLOTH_BENCH_EXIT=NOT RUN"
 
 rem Keep logs outside GAME_DIR when this script is stored outside the repo.
 rem Each run has its own directory, including failed runs.
@@ -62,7 +67,7 @@ set "PATH=%RUST_BIN%;%PATH%"
 
 echo.
 echo ==============================
-echo [1/5] Updating %BRANCH%
+echo [1/8] Updating %BRANCH%
 echo ==============================
 call :git_update > "%LOG_DIR%\01_git_update.log" 2>&1
 set "GIT_EXIT=%ERRORLEVEL%"
@@ -80,7 +85,7 @@ if errorlevel 1 (
 
 echo.
 echo ==============================
-echo [2/5] Cargo fmt %FMT_ARGS%
+echo [2/8] Cargo fmt %FMT_ARGS%
 echo ==============================
 echo Writing 02_cargo_fmt.log ...
 > "%LOG_DIR%\02_cargo_fmt.log" echo Command: cargo fmt %FMT_ARGS%
@@ -90,31 +95,31 @@ call :print_log "%LOG_DIR%\02_cargo_fmt.log"
 
 echo.
 echo ==============================
-echo [3/5] Building DEBUG
+echo [3/8] Building DEBUG
 echo ==============================
 echo Writing 03_debug_build.log ...
-> "%LOG_DIR%\03_debug_build.log" echo Command: cargo build
-cargo build >> "%LOG_DIR%\03_debug_build.log" 2>&1
+> "%LOG_DIR%\03_debug_build.log" echo Command: cargo build --jobs 16
+cargo build --jobs 16 >> "%LOG_DIR%\03_debug_build.log" 2>&1
 set "BUILD_EXIT=%ERRORLEVEL%"
 call :print_log "%LOG_DIR%\03_debug_build.log"
 
 echo.
 echo ==============================
-echo [4/5] Cargo test - workspace
+echo [4/8] Cargo test - workspace
 echo ==============================
 echo Writing 04_cargo_test.log ...
-> "%LOG_DIR%\04_cargo_test.log" echo Command: cargo test --workspace -- --test-threads=1
-cargo test --workspace -- --test-threads=1 >> "%LOG_DIR%\04_cargo_test.log" 2>&1
+> "%LOG_DIR%\04_cargo_test.log" echo Command: cargo test --workspace --jobs 16 -- --test-threads=1
+cargo test --workspace --jobs 16 -- --test-threads=1 >> "%LOG_DIR%\04_cargo_test.log" 2>&1
 set "TEST_EXIT=%ERRORLEVEL%"
 call :print_log "%LOG_DIR%\04_cargo_test.log"
 
 echo.
 echo ==============================
-echo [5/5] GPU smoke - MaterialPass
+echo [5/8] GPU smoke - MaterialPass
 echo ==============================
 echo Writing 05_gpu_smoke.log ...
-> "%LOG_DIR%\05_gpu_smoke.log" echo Command: cargo run -p graphon_app --bin material_pass_smoke
-cargo run -p graphon_app --bin material_pass_smoke >> "%LOG_DIR%\05_gpu_smoke.log" 2>&1
+> "%LOG_DIR%\05_gpu_smoke.log" echo Command: cargo run --jobs 16 -p graphon_app --bin material_pass_smoke
+cargo run --jobs 16 -p graphon_app --bin material_pass_smoke >> "%LOG_DIR%\05_gpu_smoke.log" 2>&1
 set "SMOKE_EXIT=%ERRORLEVEL%"
 if "%SMOKE_EXIT%"=="0" if not exist "artifacts\material_pass_smoke.png" (
     >> "%LOG_DIR%\05_gpu_smoke.log" echo ERROR: GPU smoke image was not found.
@@ -122,11 +127,51 @@ if "%SMOKE_EXIT%"=="0" if not exist "artifacts\material_pass_smoke.png" (
 )
 call :print_log "%LOG_DIR%\05_gpu_smoke.log"
 
+echo.
+echo ==============================
+echo [6/8] GPU cloth solver
+echo ==============================
+echo Writing 06_cloth_solver.log ...
+> "%LOG_DIR%\06_cloth_solver.log" echo Command: cargo test -p graphon_deform --test scheduler_gpu --jobs 16 -- --ignored --nocapture --test-threads=1
+cargo test -p graphon_deform --test scheduler_gpu --jobs 16 -- --ignored --nocapture --test-threads=1 >> "%LOG_DIR%\06_cloth_solver.log" 2>&1
+set "CLOTH_SOLVER_EXIT=%ERRORLEVEL%"
+call :print_log "%LOG_DIR%\06_cloth_solver.log"
+
+echo.
+echo ==============================
+echo [7/8] GPU cloth scene and fracture
+echo ==============================
+echo Writing 07_cloth_scene.log ...
+> "%LOG_DIR%\07_cloth_scene.log" echo Command: cargo test -p graphon_app --test tinynedo_cloth_scene --jobs 16 -- --ignored --nocapture --test-threads=1 --skip tinynedo_cloth_60fps_frame_budget_gpu
+cargo test -p graphon_app --test tinynedo_cloth_scene --jobs 16 -- --ignored --nocapture --test-threads=1 --skip tinynedo_cloth_60fps_frame_budget_gpu >> "%LOG_DIR%\07_cloth_scene.log" 2>&1
+set "CLOTH_SCENE_EXIT=%ERRORLEVEL%"
+call :print_log "%LOG_DIR%\07_cloth_scene.log"
+
+echo.
+echo ==============================
+echo [8/8] GPU cloth 60 FPS benchmark - strict P95
+echo ==============================
+echo Writing 08_cloth_benchmark.log ...
+> "%LOG_DIR%\08_cloth_benchmark.log" echo Command: cargo test -p graphon_app --test tinynedo_cloth_scene --jobs 16 tinynedo_cloth_60fps_frame_budget_gpu -- --ignored --exact --nocapture --test-threads=1
+cargo test -p graphon_app --test tinynedo_cloth_scene --jobs 16 tinynedo_cloth_60fps_frame_budget_gpu -- --ignored --exact --nocapture --test-threads=1 >> "%LOG_DIR%\08_cloth_benchmark.log" 2>&1
+set "CLOTH_BENCH_EXIT=%ERRORLEVEL%"
+if "%CLOTH_BENCH_EXIT%"=="0" (
+    findstr /L /C:"test result: ok. 1 passed" "%LOG_DIR%\08_cloth_benchmark.log" >nul
+    if errorlevel 1 (
+        >> "%LOG_DIR%\08_cloth_benchmark.log" echo ERROR: Expected benchmark test did not run.
+        set "CLOTH_BENCH_EXIT=1"
+    )
+)
+call :print_log "%LOG_DIR%\08_cloth_benchmark.log"
+
 set "RESULT=0"
 if not "%FMT_EXIT%"=="0" set "RESULT=1"
 if not "%BUILD_EXIT%"=="0" set "RESULT=1"
 if not "%TEST_EXIT%"=="0" set "RESULT=1"
 if not "%SMOKE_EXIT%"=="0" set "RESULT=1"
+if not "%CLOTH_SOLVER_EXIT%"=="0" set "RESULT=1"
+if not "%CLOTH_SCENE_EXIT%"=="0" set "RESULT=1"
+if not "%CLOTH_BENCH_EXIT%"=="0" set "RESULT=1"
 popd
 goto finish
 
@@ -190,6 +235,9 @@ echo Cargo fmt:   %FMT_EXIT%
 echo Debug build: %BUILD_EXIT%
 echo Cargo test:  %TEST_EXIT%
 echo GPU smoke:   %SMOKE_EXIT%
+echo Cloth solver: %CLOTH_SOLVER_EXIT%
+echo Cloth scene:  %CLOTH_SCENE_EXIT%
+echo Cloth 60 FPS: %CLOTH_BENCH_EXIT%
 if defined FAIL_REASON echo ERROR: %FAIL_REASON%
 if "%BUILD_EXIT%"=="0" echo Debug editor: "%GAME_DIR%\target\debug\graphon_app.exe"
 if "%SMOKE_EXIT%"=="0" echo GPU image: "%GAME_DIR%\artifacts\material_pass_smoke.png"

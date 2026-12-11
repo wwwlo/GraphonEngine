@@ -155,7 +155,9 @@ impl VertexSourceMap {
     pub fn original_line(&self, generated_line: u32) -> Option<(&str, u32)> {
         self.entries
             .iter()
-            .filter(|entry| entry.generated_line <= generated_line && generated_line <= entry.generated_end_line)
+            .filter(|entry| {
+                entry.generated_line <= generated_line && generated_line <= entry.generated_end_line
+            })
             .max_by_key(|entry| entry.generated_line)
             .map(|entry| {
                 (
@@ -233,10 +235,13 @@ fn parse_user(
     let resolved = crate::resources::try_resolve_imports(&combined)
         .map_err(|error| CompositionError(format!("vertex user module: {error}")))?;
     let module = naga::front::wgsl::parse_str(&resolved).map_err(|error| {
-        let at = error.location(&resolved).map(|location| {
-            let line = location.line_number.saturating_sub(contract_lines);
-            format!(" line {}:{}", line.max(1), location.line_position)
-        }).unwrap_or_default();
+        let at = error
+            .location(&resolved)
+            .map(|location| {
+                let line = location.line_number.saturating_sub(contract_lines);
+                format!(" line {}:{}", line.max(1), location.line_position)
+            })
+            .unwrap_or_default();
         CompositionError(format!("vertex user WGSL{at}: {error}"))
     })?;
     let info = naga::valid::Validator::new(
@@ -245,10 +250,13 @@ fn parse_user(
     )
     .validate(&module)
     .map_err(|error| {
-        let at = error.location(&resolved).map(|location| {
-            let line = location.line_number.saturating_sub(contract_lines);
-            format!(" line {}:{}", line.max(1), location.line_position)
-        }).unwrap_or_default();
+        let at = error
+            .location(&resolved)
+            .map(|location| {
+                let line = location.line_number.saturating_sub(contract_lines);
+                format!(" line {}:{}", line.max(1), location.line_position)
+            })
+            .unwrap_or_default();
         CompositionError(format!("vertex user WGSL{at}: {error}"))
     })?;
     Ok((resolved, module, info, contract_lines))
@@ -321,10 +329,7 @@ fn resource_type_signature(module: &naga::Module, ty: naga::Handle<naga::Type>) 
 fn resource_signature(module: &naga::Module, global: &naga::GlobalVariable) -> String {
     use naga::{AddressSpace, TypeInner};
     match global.space {
-        AddressSpace::Uniform => format!(
-            "uniform:{}",
-            resource_type_signature(module, global.ty)
-        ),
+        AddressSpace::Uniform => format!("uniform:{}", resource_type_signature(module, global.ty)),
         AddressSpace::Storage { access } => format!(
             "storage:{access:?}:{}",
             resource_type_signature(module, global.ty)
@@ -354,7 +359,11 @@ fn original_lines(
             if !contract.contains(name) {
                 out.insert(
                     name.clone(),
-                    module.types.get_span(handle).location(source).line_number
+                    module
+                        .types
+                        .get_span(handle)
+                        .location(source)
+                        .line_number
                         .saturating_sub(contract_lines)
                         .max(1),
                 );
@@ -366,7 +375,11 @@ fn original_lines(
             if !contract.contains(name) {
                 out.insert(
                     name.clone(),
-                    module.functions.get_span(handle).location(source).line_number
+                    module
+                        .functions
+                        .get_span(handle)
+                        .location(source)
+                        .line_number
                         .saturating_sub(contract_lines)
                         .max(1),
                 );
@@ -378,7 +391,11 @@ fn original_lines(
             if !contract.contains(name) {
                 out.insert(
                     name.clone(),
-                    module.global_variables.get_span(handle).location(source).line_number
+                    module
+                        .global_variables
+                        .get_span(handle)
+                        .location(source)
+                        .line_number
                         .saturating_sub(contract_lines)
                         .max(1),
                 );
@@ -390,7 +407,11 @@ fn original_lines(
             if !contract.contains(name) {
                 out.insert(
                     name.clone(),
-                    module.constants.get_span(handle).location(source).line_number
+                    module
+                        .constants
+                        .get_span(handle)
+                        .location(source)
+                        .line_number
                         .saturating_sub(contract_lines)
                         .max(1),
                 );
@@ -402,7 +423,11 @@ fn original_lines(
             if !contract.contains(name) {
                 out.insert(
                     name.clone(),
-                    module.overrides.get_span(handle).location(source).line_number
+                    module
+                        .overrides
+                        .get_span(handle)
+                        .location(source)
+                        .line_number
                         .saturating_sub(contract_lines)
                         .max(1),
                 );
@@ -422,9 +447,10 @@ fn namespace_module(
         .types
         .iter()
         .filter_map(|(handle, value)| {
-            value.name.as_ref().and_then(|name| {
-                (!contract.contains(name)).then_some((handle, name.clone()))
-            })
+            value
+                .name
+                .as_ref()
+                .and_then(|name| (!contract.contains(name)).then_some((handle, name.clone())))
         })
         .collect();
     for (handle, old) in type_handles {
@@ -477,15 +503,27 @@ fn type_is(module: &naga::Module, ty: naga::Handle<naga::Type>, label: &str) -> 
     use naga::{ScalarKind, TypeInner, VectorSize};
     match (label, &module.types[ty].inner) {
         ("u32", TypeInner::Scalar(s)) => s.kind == ScalarKind::Uint && s.width == 4,
-        ("vec2f", TypeInner::Vector { size: VectorSize::Bi, scalar }) => {
-            scalar.kind == ScalarKind::Float && scalar.width == 4
-        }
-        ("vec3f", TypeInner::Vector { size: VectorSize::Tri, scalar }) => {
-            scalar.kind == ScalarKind::Float && scalar.width == 4
-        }
-        ("vec4f", TypeInner::Vector { size: VectorSize::Quad, scalar }) => {
-            scalar.kind == ScalarKind::Float && scalar.width == 4
-        }
+        (
+            "vec2f",
+            TypeInner::Vector {
+                size: VectorSize::Bi,
+                scalar,
+            },
+        ) => scalar.kind == ScalarKind::Float && scalar.width == 4,
+        (
+            "vec3f",
+            TypeInner::Vector {
+                size: VectorSize::Tri,
+                scalar,
+            },
+        ) => scalar.kind == ScalarKind::Float && scalar.width == 4,
+        (
+            "vec4f",
+            TypeInner::Vector {
+                size: VectorSize::Quad,
+                scalar,
+            },
+        ) => scalar.kind == ScalarKind::Float && scalar.width == 4,
         _ => false,
     }
 }
@@ -499,7 +537,9 @@ fn convert_entry_adapter(
         .iter()
         .position(|entry| entry.stage == naga::ShaderStage::Vertex)
     else {
-        return Err(CompositionError("missing compatible @vertex entry point".into()));
+        return Err(CompositionError(
+            "missing compatible @vertex entry point".into(),
+        ));
     };
     if module.entry_points.len() != 1 {
         return Err(CompositionError(
@@ -525,14 +565,13 @@ fn convert_entry_adapter(
                 !type_is(module, argument.ty, expected)
                     || !expected_binding(index, argument.binding.as_ref())
             })
-        || entry
-            .function
-            .result
-            .as_ref()
-            .is_none_or(|result| {
-                !type_is(module, result.ty, "vec4f")
-                    || !matches!(result.binding, Some(naga::Binding::BuiltIn(naga::BuiltIn::Position { .. })))
-            })
+        || entry.function.result.as_ref().is_none_or(|result| {
+            !type_is(module, result.ty, "vec4f")
+                || !matches!(
+                    result.binding,
+                    Some(naga::Binding::BuiltIn(naga::BuiltIn::Position { .. }))
+                )
+        })
     {
         return Err(CompositionError(
             "vertex entry point requires @location(0..4) position/normal/tangent/uv/previous_position, @builtin(vertex_index), @builtin(instance_index), and -> @builtin(position) vec4f, all with f32/u32 types".into(),
@@ -616,7 +655,8 @@ graphon_history_valid = select(0u, 1u,
             let previous_eval = if previous_is_final {
                 String::new()
             } else {
-                format!(r#"let graphon_entry_previous = {hook}(
+                format!(
+                    r#"let graphon_entry_previous = {hook}(
     vs_prev_pos,
     vs_prev_nrm,
     vec4<f32>(vs_prev_tan, graphon_tangent_sign),
@@ -626,7 +666,8 @@ graphon_history_valid = select(0u, 1u,
     oi,
 );
 vs_prev_pos = graphon_entry_previous.xyz;
-"#)
+"#
+                )
             };
             format!(
                 r#"let graphon_entry_now = {hook}(
@@ -672,16 +713,22 @@ fn compose_uncached(
     // Naga stores entry-point functions separately from Module::functions.
     // Preserve the original entry declaration before converting it to a
     // regular callable function for the vertex adapter.
-    let original_entry = user_module.entry_points.iter()
+    let original_entry = user_module
+        .entry_points
+        .iter()
         .find(|entry| entry.stage == naga::ShaderStage::Vertex)
         .and_then(|entry| {
             let declaration = format!("fn {}", entry.name);
-            user_resolved.lines().enumerate()
+            user_resolved
+                .lines()
+                .enumerate()
                 .find(|(_, line)| line.contains(&declaration))
-                .map(|(index, _)| (
-                    entry.name.clone(),
-                    (index as u32 + 1).saturating_sub(contract_lines).max(1),
-                ))
+                .map(|(index, _)| {
+                    (
+                        entry.name.clone(),
+                        (index as u32 + 1).saturating_sub(contract_lines).max(1),
+                    )
+                })
         });
 
     let modifier = user_module
@@ -715,8 +762,17 @@ fn compose_uncached(
         ));
     }
 
-    let key_seed = format!("{}|{}|{}|{}", crate::hash::fnv1a(user.as_bytes()), pass.code(), layout_signature, crate::hash::fnv1a(host.as_bytes()));
-    let prefix = format!("graphon_u_{:016x}_", crate::hash::fnv1a(key_seed.as_bytes()));
+    let key_seed = format!(
+        "{}|{}|{}|{}",
+        crate::hash::fnv1a(user.as_bytes()),
+        pass.code(),
+        layout_signature,
+        crate::hash::fnv1a(host.as_bytes())
+    );
+    let prefix = format!(
+        "graphon_u_{:016x}_",
+        crate::hash::fnv1a(key_seed.as_bytes())
+    );
     let mut source_map = VertexSourceMap::default();
 
     let hook = if mode == VertexModuleMode::EntryAdapter {
@@ -768,21 +824,21 @@ fn compose_uncached(
         let original_name = source_map
             .renamed
             .iter()
-            .find_map(|(original, renamed)| {
-                (renamed == name).then_some(original.as_str())
-            })
+            .find_map(|(original, renamed)| (renamed == name).then_some(original.as_str()))
             .unwrap_or(name);
         // Prefer an identical host symbol even if the user's binding number
         // differs. This is a safe @group/@binding remap because the engine
         // already owns that resource at its canonical layout slot.
-        let compatible_by_name = host_bindings
-            .values()
-            .find(|(host_name, signature)| {
-                host_name == original_name && signature == &user_signature
-            });
-        let compatible_at_slot = (!independent_compute).then(|| host_bindings
-            .get(&(binding.group, binding.binding))
-            .filter(|(_, signature)| signature == &user_signature)).flatten();
+        let compatible_by_name = host_bindings.values().find(|(host_name, signature)| {
+            host_name == original_name && signature == &user_signature
+        });
+        let compatible_at_slot = (!independent_compute)
+            .then(|| {
+                host_bindings
+                    .get(&(binding.group, binding.binding))
+                    .filter(|(_, signature)| signature == &user_signature)
+            })
+            .flatten();
         let Some((host_name, _)) = compatible_by_name.or(compatible_at_slot) else {
             if independent_compute {
                 let slot = (binding.group, binding.binding);
@@ -805,15 +861,20 @@ fn compose_uncached(
         };
         aliases.insert(name.clone(), host_name.clone());
     }
-    let extra_resources: Vec<_> = extra_slots.keys().enumerate().map(|(index, &(group, binding))| {
-        VertexAdditionalResource {
+    let extra_resources: Vec<_> = extra_slots
+        .keys()
+        .enumerate()
+        .map(|(index, &(group, binding))| VertexAdditionalResource {
             original_group: group,
             original_binding: binding,
             compute_binding: index as u32,
-        }
-    }).collect();
+        })
+        .collect();
     for extra in &extra_resources {
-        extra_slots.insert((extra.original_group, extra.original_binding), extra.compute_binding);
+        extra_slots.insert(
+            (extra.original_group, extra.original_binding),
+            extra.compute_binding,
+        );
     }
     source_map.resource_aliases = aliases.clone();
     // Rebind references in Naga IR, not in emitted WGSL text. Textual token
@@ -827,7 +888,12 @@ fn compose_uncached(
                 binding.binding = slot;
             }
         }
-        if let Some(host_name) = global.name.as_ref().and_then(|name| aliases.get(name)).cloned() {
+        if let Some(host_name) = global
+            .name
+            .as_ref()
+            .and_then(|name| aliases.get(name))
+            .cloned()
+        {
             if !rebound_resources.insert(host_name.clone()) {
                 return Err(CompositionError(format!(
                     "multiple vertex resources alias the same host binding {host_name}"
@@ -843,16 +909,14 @@ fn compose_uncached(
     )
     .validate(&user_module)
     .map_err(|error| CompositionError(format!("transformed vertex module: {error}")))?;
-    let mut declarations = naga::back::wgsl::write_string(
-        &user_module,
-        &info,
-        naga::back::wgsl::WriterFlags::empty(),
-    )
-    .map_err(|error| CompositionError(format!("vertex WGSL emission: {error}")))?;
+    let mut declarations =
+        naga::back::wgsl::write_string(&user_module, &info, naga::back::wgsl::WriterFlags::empty())
+            .map_err(|error| CompositionError(format!("vertex WGSL emission: {error}")))?;
 
     if !aliases.is_empty() {
-        let parsed = naga::front::wgsl::parse_str(&declarations)
-            .map_err(|error| CompositionError(format!("internal vertex emission parse: {error}")))?;
+        let parsed = naga::front::wgsl::parse_str(&declarations).map_err(|error| {
+            CompositionError(format!("internal vertex emission parse: {error}"))
+        })?;
         let mut ranges = Vec::new();
         for (handle, global) in parsed.global_variables.iter() {
             if global
@@ -878,9 +942,7 @@ fn compose_uncached(
                             .rfind('\n')
                             .map_or(0, |offset| offset + 1);
                         let preceding = declarations[prev_start..prev_end].trim();
-                        if preceding.starts_with("@group(")
-                            || preceding.starts_with("@binding(")
-                        {
+                        if preceding.starts_with("@group(") || preceding.starts_with("@binding(") {
                             range.start = prev_start;
                         } else {
                             break;
@@ -901,12 +963,9 @@ fn compose_uncached(
     let module_at = host.find(MODULE_MARKER).expect("marker count verified");
     let generated_base_line = host[..module_at].matches('\n').count() as u32 + 1;
 
-    let emitted_for_map = naga::back::wgsl::write_string(
-        &user_module,
-        &info,
-        naga::back::wgsl::WriterFlags::empty(),
-    )
-    .map_err(|error| CompositionError(format!("vertex source-map emission: {error}")))?;
+    let emitted_for_map =
+        naga::back::wgsl::write_string(&user_module, &info, naga::back::wgsl::WriterFlags::empty())
+            .map_err(|error| CompositionError(format!("vertex source-map emission: {error}")))?;
     if let Ok(emitted_module) = naga::front::wgsl::parse_str(&emitted_for_map) {
         let mut inverse: BTreeMap<_, _> = source_map
             .renamed
@@ -920,7 +979,9 @@ fn compose_uncached(
         // Structure and constant diagnostics also need the original source
         // location, not only helper functions and resource declarations.
         for (handle, ty) in emitted_module.types.iter() {
-            if let Some((old, original_line)) = ty.name.as_ref()
+            if let Some((old, original_line)) = ty
+                .name
+                .as_ref()
                 .and_then(|name| inverse.get(name))
                 .and_then(|old| original.get(old).map(|line| (old, line)))
             {
@@ -928,15 +989,26 @@ fn compose_uncached(
                 source_map.entries.push(VertexSourceMapEntry {
                     symbol: old.clone(),
                     original_line: *original_line,
-                    generated_line: generated_base_line + span.location(&emitted_for_map).line_number - 1,
-                    generated_end_line: generated_base_line + span.to_range()
-                        .map(|range| emitted_for_map[..range.end].bytes().filter(|&b| b == b'\n').count() as u32)
-                        .unwrap_or(0),
+                    generated_line: generated_base_line
+                        + span.location(&emitted_for_map).line_number
+                        - 1,
+                    generated_end_line: generated_base_line
+                        + span
+                            .to_range()
+                            .map(|range| {
+                                emitted_for_map[..range.end]
+                                    .bytes()
+                                    .filter(|&b| b == b'\n')
+                                    .count() as u32
+                            })
+                            .unwrap_or(0),
                 });
             }
         }
         for (handle, constant) in emitted_module.constants.iter() {
-            if let Some((old, original_line)) = constant.name.as_ref()
+            if let Some((old, original_line)) = constant
+                .name
+                .as_ref()
                 .and_then(|name| inverse.get(name))
                 .and_then(|old| original.get(old).map(|line| (old, line)))
             {
@@ -944,10 +1016,19 @@ fn compose_uncached(
                 source_map.entries.push(VertexSourceMapEntry {
                     symbol: old.clone(),
                     original_line: *original_line,
-                    generated_line: generated_base_line + span.location(&emitted_for_map).line_number - 1,
-                    generated_end_line: generated_base_line + span.to_range()
-                        .map(|range| emitted_for_map[..range.end].bytes().filter(|&b| b == b'\n').count() as u32)
-                        .unwrap_or(0),
+                    generated_line: generated_base_line
+                        + span.location(&emitted_for_map).line_number
+                        - 1,
+                    generated_end_line: generated_base_line
+                        + span
+                            .to_range()
+                            .map(|range| {
+                                emitted_for_map[..range.end]
+                                    .bytes()
+                                    .filter(|&b| b == b'\n')
+                                    .count() as u32
+                            })
+                            .unwrap_or(0),
                 });
             }
         }
@@ -959,11 +1040,23 @@ fn compose_uncached(
                             symbol: old.clone(),
                             original_line: *original_line,
                             generated_line: generated_base_line
-                                + emitted_module.functions.get_span(handle).location(&emitted_for_map).line_number
+                                + emitted_module
+                                    .functions
+                                    .get_span(handle)
+                                    .location(&emitted_for_map)
+                                    .line_number
                                 - 1,
                             generated_end_line: generated_base_line
-                                + emitted_module.functions.get_span(handle).to_range()
-                                    .map(|range| emitted_for_map[..range.end].bytes().filter(|&b| b == b'\n').count() as u32)
+                                + emitted_module
+                                    .functions
+                                    .get_span(handle)
+                                    .to_range()
+                                    .map(|range| {
+                                        emitted_for_map[..range.end]
+                                            .bytes()
+                                            .filter(|&b| b == b'\n')
+                                            .count() as u32
+                                    })
                                     .unwrap_or(0),
                         });
                     }
@@ -978,11 +1071,23 @@ fn compose_uncached(
                             symbol: old.clone(),
                             original_line: *original_line,
                             generated_line: generated_base_line
-                                + emitted_module.global_variables.get_span(handle).location(&emitted_for_map).line_number
+                                + emitted_module
+                                    .global_variables
+                                    .get_span(handle)
+                                    .location(&emitted_for_map)
+                                    .line_number
                                 - 1,
                             generated_end_line: generated_base_line
-                                + emitted_module.global_variables.get_span(handle).to_range()
-                                    .map(|range| emitted_for_map[..range.end].bytes().filter(|&b| b == b'\n').count() as u32)
+                                + emitted_module
+                                    .global_variables
+                                    .get_span(handle)
+                                    .to_range()
+                                    .map(|range| {
+                                        emitted_for_map[..range.end]
+                                            .bytes()
+                                            .filter(|&b| b == b'\n')
+                                            .count() as u32
+                                    })
                                     .unwrap_or(0),
                         });
                     }
@@ -998,11 +1103,14 @@ fn compose_uncached(
     let resolved = crate::resources::try_resolve_imports(&source)
         .map_err(|error| CompositionError(format!("linked vertex host imports: {error}")))?;
     let linked = naga::front::wgsl::parse_str(&resolved).map_err(|error| {
-        let mapped = error.location(&resolved).and_then(|location| {
-            source_map
-                .original_line(location.line_number)
-                .map(|(symbol, line)| format!("; user {symbol} line {line}"))
-        }).unwrap_or_default();
+        let mapped = error
+            .location(&resolved)
+            .and_then(|location| {
+                source_map
+                    .original_line(location.line_number)
+                    .map(|(symbol, line)| format!("; user {symbol} line {line}"))
+            })
+            .unwrap_or_default();
         CompositionError(format!(
             "linked vertex WGSL{mapped}: {}",
             error.emit_to_string(&resolved)
@@ -1014,11 +1122,14 @@ fn compose_uncached(
     )
     .validate(&linked)
     .map_err(|error| {
-        let mapped = error.location(&resolved).and_then(|location| {
-            source_map
-                .original_line(location.line_number)
-                .map(|(symbol, line)| format!("; user {symbol} line {line}"))
-        }).unwrap_or_default();
+        let mapped = error
+            .location(&resolved)
+            .and_then(|location| {
+                source_map
+                    .original_line(location.line_number)
+                    .map(|(symbol, line)| format!("; user {symbol} line {line}"))
+            })
+            .unwrap_or_default();
         CompositionError(format!("linked vertex WGSL{mapped}: {error}"))
     })?;
 
@@ -1057,7 +1168,12 @@ pub fn compose_vertex_wgsl_cached(
         layout_signature,
     );
     let cache = COMPOSITION_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(value) = cache.lock().expect("vertex composition cache").get(&key).cloned() {
+    if let Some(value) = cache
+        .lock()
+        .expect("vertex composition cache")
+        .get(&key)
+        .cloned()
+    {
         return Ok(value);
     }
     let value = Arc::new(compose_uncached(host, user, pass, layout_signature)?);
@@ -1141,8 +1257,10 @@ struct GraphonTestObject {
         let result = compose_vertex_wgsl(post_host, entry, VertexPass::RayGeometry, 17)
             .expect("post-solver vertex entry");
         assert!(result.evaluation.contains("graphon_entry_now"));
-        assert!(!result.evaluation.contains("graphon_entry_previous"),
-            "previous FINAL geometry must not be modified a second time");
+        assert!(
+            !result.evaluation.contains("graphon_entry_previous"),
+            "previous FINAL geometry must not be modified a second time"
+        );
 
         let modifier = r#"
 fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {
@@ -1154,8 +1272,12 @@ fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {
 "#;
         let result = compose_vertex_wgsl(post_host, modifier, VertexPass::RayGeometry, 17)
             .expect("post-solver modifier");
-        assert!(result.evaluation.contains("vs_prev_pos = graphon_vertex_context.previous.position;"));
-        assert!(!result.evaluation.contains("vs_prev_pos = graphon_vertex_result.previous_position;"));
+        assert!(result
+            .evaluation
+            .contains("vs_prev_pos = graphon_vertex_context.previous.position;"));
+        assert!(!result
+            .evaluation
+            .contains("vs_prev_pos = graphon_vertex_result.previous_position;"));
     }
 
     #[test]
@@ -1173,11 +1295,20 @@ fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {
         assert!(!result.source.contains(EVAL_MARKER));
         assert_eq!(result.mode, VertexModuleMode::Modifier);
         assert!(result.source_map.renamed.contains_key("helper"));
-        let last_user_line = result.source_map.entries.iter()
+        let last_user_line = result
+            .source_map
+            .entries
+            .iter()
             .map(|entry| entry.generated_end_line)
-            .max().expect("mapped user functions");
-        assert!(result.source_map.original_line(last_user_line + 1).is_none(),
-            "host WGSL must not be reported as user code");
+            .max()
+            .expect("mapped user functions");
+        assert!(
+            result
+                .source_map
+                .original_line(last_user_line + 1)
+                .is_none(),
+            "host WGSL must not be reported as user code"
+        );
         let a = compose_vertex_wgsl_cached(HOST, user, VertexPass::GBuffer, 17).unwrap();
         let b = compose_vertex_wgsl_cached(HOST, user, VertexPass::GBuffer, 17).unwrap();
         assert!(Arc::ptr_eq(&a, &b));
@@ -1195,7 +1326,11 @@ fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {
 }
 "#;
         let result = compose_vertex_wgsl(HOST, user, VertexPass::Forward, 2).unwrap();
-        assert!(result.source_map.resource_aliases.values().any(|name| name == "frame"));
+        assert!(result
+            .source_map
+            .resource_aliases
+            .values()
+            .any(|name| name == "frame"));
         assert!(!result.source.contains("var<uniform> graphon_u_"));
     }
 
@@ -1242,7 +1377,8 @@ fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {
         let a = compose_vertex_wgsl_cached(HOST, user, VertexPass::GBuffer, 17).unwrap();
         let same = compose_vertex_wgsl_cached(HOST, user, VertexPass::GBuffer, 17).unwrap();
         let changed_source = format!("{}\n// revision", user);
-        let source = compose_vertex_wgsl_cached(HOST, &changed_source, VertexPass::GBuffer, 17).unwrap();
+        let source =
+            compose_vertex_wgsl_cached(HOST, &changed_source, VertexPass::GBuffer, 17).unwrap();
         let layout = compose_vertex_wgsl_cached(HOST, user, VertexPass::GBuffer, 18).unwrap();
         let pass = compose_vertex_wgsl_cached(HOST, user, VertexPass::Shadow, 17).unwrap();
         assert!(Arc::ptr_eq(&a, &same));
@@ -1264,7 +1400,11 @@ fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {
 }
 "#;
         let result = compose_vertex_wgsl(HOST, user, VertexPass::Forward, 2).unwrap();
-        assert!(result.source_map.resource_aliases.values().any(|name| name == "frame"));
+        assert!(result
+            .source_map
+            .resource_aliases
+            .values()
+            .any(|name| name == "frame"));
         assert!(!result.source.contains("@group(3) @binding(2)"));
     }
 
@@ -1334,8 +1474,14 @@ fn graphon_vertex_entry(
         assert_eq!(result.mode, VertexModuleMode::EntryAdapter);
         assert!(result.source.contains("graphon_entry_now"));
         assert!(!result.source.contains("@vertex fn graphon_vertex_entry"));
-        assert!(result.source_map.entries.iter().any(|entry| entry.symbol == "graphon_vertex_entry"),
-            "adapted vertex entry must retain original source location");
+        assert!(
+            result
+                .source_map
+                .entries
+                .iter()
+                .any(|entry| entry.symbol == "graphon_vertex_entry"),
+            "adapted vertex entry must retain original source location"
+        );
     }
 
     #[test]
@@ -1363,9 +1509,7 @@ fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {
             "engine history must be ANDed with the user response, never replaced"
         );
         assert!(
-            VERTEX_CONTRACT_WGSL.contains(
-                "c.previous.valid != 0u && v.history_valid != 0u"
-            ),
+            VERTEX_CONTRACT_WGSL.contains("c.previous.valid != 0u && v.history_valid != 0u"),
             "the clip helper must select current clip on invalid history"
         );
     }
@@ -1395,7 +1539,9 @@ fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {
         // evaluation semantics after normalizing the generated symbol.
         let normalize = |variant: &VertexComposition| {
             variant.evaluation.replace(
-                variant.source_map.renamed
+                variant
+                    .source_map
+                    .renamed
                     .get("graphon_vertex_modify")
                     .expect("namespaced modifier"),
                 "USER_VERTEX_MODIFIER",

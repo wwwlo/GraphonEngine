@@ -1,19 +1,19 @@
 //! Stage 17: force both contact streams to overflow on a real adapter and
 //! compare the lossless GPU fallback with a generously provisioned stream.
 use graphon_deform::{
-    DeformableBackend, DeformableGpuState, DeformableSolverConfig,
     gpu::{
         compute::{ComputePipelines, ShaderTier},
         simulation_buffers::{BufferConfig, SimulationBuffers},
     },
-    preprocess::{MeshOptions, build_cloth},
+    preprocess::{build_cloth, MeshOptions},
     solver::weights::WeightPrecision,
     solver::{
-        gpu_schedule::{GpuSolverScheduler, SolverHooks},
+        gpu_schedule::{AsyncSolverReadback, GpuSolverScheduler, SolverHooks},
         schedule::FrameClock,
         step_params::StepOptions,
         uniforms::CapsuleSet,
     },
+    DeformableBackend, DeformableGpuState, DeformableSolverConfig,
 };
 
 struct EmptyHooks;
@@ -125,7 +125,36 @@ fn forced_vt_ee_overflow_matches_unbounded_reference() {
                 &mut EmptyHooks,
             )
             .unwrap();
-        let diag = solver.collect_contact_diagnostics().unwrap();
+        let synchronous = solver.collect_contact_diagnostics().unwrap();
+        let mut slot = AsyncSolverReadback::default();
+        assert!(slot.try_contact().unwrap().is_none());
+        solver.begin_contact_readback(&mut slot).unwrap();
+        assert!(slot.is_pending());
+        assert!(solver.begin_contact_readback(&mut slot).is_err());
+        // Emulate an overflow written by later queue work, before CPU consumption.
+        if capacity == 1 {
+            queue.write_buffer(buffers.get("pair_counts"), 12, bytemuck::bytes_of(&2u32));
+            queue.write_buffer(
+                buffers.get("pair_counts"),
+                16,
+                bytemuck::bytes_of(&0.125f32.to_bits()),
+            );
+            queue.submit([]);
+        }
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let diag = slot
+            .try_contact()
+            .unwrap()
+            .expect("completed contact snapshot");
+        assert_eq!(diag, synchronous);
+        assert!(!slot.is_pending());
+        assert_eq!(
+            solver
+                .collect_contact_diagnostics()
+                .unwrap()
+                .sticky_overflow,
+            if capacity == 1 { 2 } else { 0 }
+        );
         eprintln!(
             "capacity={capacity} VT={} EE={} overflow={:#b}",
             diag.vt_pairs, diag.ee_pairs, diag.sticky_overflow
@@ -152,11 +181,23 @@ fn forced_vt_ee_overflow_matches_unbounded_reference() {
         positions.push(current.clone());
         drop(solver);
         if capacity == 1 {
-            assert!(
-                buffers
-                    .grow_contact_capacity(&device, &queue, diag.sticky_overflow)
-                    .unwrap()
-            );
+            assert!(buffers
+                .grow_contact_capacity_preserving_overflow(&device, &queue, diag.sticky_overflow)
+                .unwrap());
+            // A newer epoch survives growth based on the older snapshot.
+            let check = pollster::block_on(GpuSolverScheduler::new(
+                &device,
+                &queue,
+                &pipelines,
+                &buffers,
+                weights.clone(),
+            ))
+            .unwrap();
+            let later = check.collect_contact_diagnostics().unwrap();
+            assert_eq!(later.sticky_overflow, 2);
+            assert_eq!(later.max_motion(), 0.125);
+            check.reset_contact_overflow();
+            drop(check);
             assert!(buffers.config.max_vt_pairs >= 36);
             assert!(buffers.config.max_ee_pairs >= 54);
             assert_eq!(
@@ -196,16 +237,14 @@ fn forced_vt_ee_overflow_matches_unbounded_reference() {
                 after.sticky_overflow, 0,
                 "grown pair buffers must avoid overflow"
             );
-            assert!(
-                read_positions(
-                    &device,
-                    &queue,
-                    solver.geometry().current,
-                    vertices.len() as u64
-                )
-                .iter()
-                .all(|v| v.is_finite())
-            );
+            assert!(read_positions(
+                &device,
+                &queue,
+                solver.geometry().current,
+                vertices.len() as u64
+            )
+            .iter()
+            .all(|v| v.is_finite()));
         }
         buffers.retire(&mut gpu.pool);
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();

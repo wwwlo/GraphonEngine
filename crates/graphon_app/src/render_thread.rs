@@ -228,8 +228,8 @@ fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
 struct FrameJob<S> {
     snapshot: S,
     cloth: Vec<crate::deformable_runtime::ClothPlayFrame>,
-        soft_body: Vec<crate::deformable_runtime::SoftBodyPlayFrame>,
-        rods: Vec<crate::deformable_runtime::RodPlayFrame>,
+    soft_body: Vec<crate::deformable_runtime::SoftBodyPlayFrame>,
+    rods: Vec<crate::deformable_runtime::RodPlayFrame>,
     update_ms: f32,
     extract_ms: f32,
     photo: Option<std::path::PathBuf>,
@@ -652,13 +652,17 @@ impl OutputPacing {
 
     /// Пометка момента present'а: якорь следующего слота плюс замер
     /// задержки конвейера с прошлого конца паузы (EMA).
-    fn on_present(&mut self) {
+    fn on_present(&mut self) -> Option<f32> {
         let now = Instant::now();
+        let interval = self
+            .last_present
+            .map(|last| (now - last).as_secs_f32() * 1e3);
         if let Some(wait_end) = self.wait_end {
             let ms = (now - wait_end).as_secs_f32() * 1e3;
             self.pipeline_ms = (0.9 * self.pipeline_ms + 0.1 * ms).clamp(0.0, 50.0);
         }
         self.last_present = Some(now);
+        interval
     }
 
     /// Целевой темп, кадров/с: действуют оба ограничения, берётся более
@@ -752,13 +756,14 @@ fn run(
     let mut cloth_runtime = crate::deformable_runtime::ClothGpuRuntime::default();
     let mut soft_body_runtime = crate::deformable_runtime::SoftBodyGpuRuntime::default();
     let mut rod_runtime = crate::deformable_runtime::RodGpuRuntime::default();
-    let mut interobject = match crate::deformable_interobject::InterObjectGpuContacts::new(&gfx.device) {
-        Ok(scene) => Some(scene),
-        Err(error) => {
-            log::error!("Stage 17 GPU deformable inter-object initialization: {error}");
-            None
-        }
-    };
+    let mut interobject =
+        match crate::deformable_interobject::InterObjectGpuContacts::new(&gfx.device) {
+            Ok(scene) => Some(scene),
+            Err(error) => {
+                log::error!("Stage 17 GPU deformable inter-object initialization: {error}");
+                None
+            }
+        };
     // Отчёт кадра (RG-a): цикл забирает его из рендерера после render(),
     // дозаписывает кадровые тайминги (submit/present/pacing) и публикует
     // в ячейку целиком: UI не видит полупустой отчёт (гонка чтения между
@@ -982,11 +987,16 @@ fn run(
         } = frame_job;
         // Unified scene-wide broadphase. GPU positions remain owned by each
         // fixed-step instance; the hash is rebuilt at each solver substep.
-        let active_ids: std::collections::BTreeSet<u64> = cloth.iter().map(|f| f.object_id)
+        let broadphase_start = Instant::now();
+        let active_ids: std::collections::BTreeSet<u64> = cloth
+            .iter()
+            .map(|f| f.object_id)
             .chain(soft_body.iter().map(|f| f.object_id))
             .chain(rods.iter().map(|f| f.object_id))
             .collect();
-        let peer_meshes = cloth_runtime.peer_meshes().into_iter()
+        let peer_meshes = cloth_runtime
+            .peer_meshes()
+            .into_iter()
             .chain(soft_body_runtime.peer_meshes())
             .chain(rod_runtime.peer_meshes())
             .filter(|mesh| active_ids.contains(&mesh.object_id))
@@ -996,6 +1006,7 @@ fn run(
                 log::error!("Stage 17 GPU deformable broadphase: {error}");
             }
         }
+        let broadphase_ms = broadphase_start.elapsed().as_secs_f32() * 1e3;
         if let Err(error) = cloth_runtime.update_and_publish_with_peers(
             &gfx.device,
             &gfx.queue,
@@ -1234,10 +1245,12 @@ fn run(
         // Такой кадр отбрасываем — следующий пройдёт через проверку
         // минимизации в начале цикла.
         let t_present = Instant::now();
-        if submit_ok && window.is_minimized() != Some(true) {
+        let present_interval_ms = if submit_ok && window.is_minimized() != Some(true) {
             gfx.queue.present(frame);
-            pacing.on_present();
-        }
+            pacing.on_present()
+        } else {
+            None
+        };
         let present_ms = t_present.elapsed().as_secs_f32() * 1e3;
 
         // Превью Content Browser (меш/материал-шар/compute): неблокирующе.
@@ -1345,6 +1358,11 @@ fn run(
                 (Some(last), Some(end)) => (end - last).as_secs_f32() * 1e3,
                 _ => 0.0,
             };
+            report.render_present_interval_ms = present_interval_ms;
+            report.cloth = cloth_runtime.profile();
+            if report.cloth.objects > 0 {
+                report.cloth.broadphase_ms = broadphase_ms;
+            }
             report.set_frame_timing(encode_frame_ms, present_wait_ms, submit_ms);
             report.set_main_timing(update_ms, extract_ms);
             report.set_tail_timing(readback_wait_ms, present_ms, acquire_ms, post_present_ms);

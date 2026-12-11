@@ -10,10 +10,17 @@
 //! A single MeshId must not be shared by two independently deforming objects:
 //! callers must fork the MeshId while keeping its identical source geometry.
 //! Unsupported configurations fail explicitly rather than double-deforming.
-use std::{collections::{HashMap, HashSet}, sync::Arc};
-use wgpu::{util::DeviceExt, *};
-use crate::{mesh::{GpuMesh, MeshId, MeshLibrary}, snapshot::RenderSnapshot, stage::FrameContext};
+use crate::{
+    mesh::{GpuMesh, MeshId, MeshLibrary},
+    snapshot::RenderSnapshot,
+    stage::FrameContext,
+};
 use glam::Mat4;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+use wgpu::{util::DeviceExt, *};
 pub const MOTION_SHADER: &str = include_str!("../shaders/deformable_motion.wgsl");
 
 pub const TRANSPARENT_MOTION_RESOLVE: &str =
@@ -34,7 +41,9 @@ impl TransparentMotionTarget {
         let texture = device.create_texture(&TextureDescriptor {
             label: Some("deformable transparent weighted velocity"),
             size: Extent3d {
-                width: size.0.max(1), height: size.1.max(1), depth_or_array_layers: 1,
+                width: size.0.max(1),
+                height: size.1.max(1),
+                depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -61,7 +70,8 @@ impl TransparentMotionTarget {
             label: Some("transparent velocity accumulation input"),
             layout: &layout,
             entries: &[BindGroupEntry {
-                binding: 0, resource: BindingResource::TextureView(&view),
+                binding: 0,
+                resource: BindingResource::TextureView(&view),
             }],
         });
         let shader = device.create_shader_module(ShaderModuleDescriptor {
@@ -77,11 +87,14 @@ impl TransparentMotionTarget {
             label: Some("alpha-weighted transparent velocity resolve"),
             layout: Some(&pipeline_layout),
             vertex: VertexState {
-                module: &shader, entry_point: Some("vs_main"),
-                compilation_options: Default::default(), buffers: &[],
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
             },
             fragment: Some(FragmentState {
-                module: &shader, entry_point: Some("fs_main"),
+                module: &shader,
+                entry_point: Some("fs_main"),
                 compilation_options: Default::default(),
                 targets: &[Some(ColorTargetState {
                     format: crate::passes::gbuffer::VELOCITY_FORMAT,
@@ -96,13 +109,21 @@ impl TransparentMotionTarget {
                     write_mask: ColorWrites::ALL,
                 })],
             }),
-            primitive: PrimitiveState { cull_mode: None, ..Default::default() },
+            primitive: PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
             depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         });
-        Self { view, group, resolve_pipeline, _texture: texture }
+        Self {
+            view,
+            group,
+            resolve_pipeline,
+            _texture: texture,
+        }
     }
 }
 
@@ -124,7 +145,10 @@ pub struct DeformableAttributeSource {
 
 impl DeformableAttributeSource {
     pub fn identity(vertex: u32) -> Self {
-        Self { vertices: [vertex, vertex, vertex, vertex], weights: [1.0, 0.0, 0.0, 0.0] }
+        Self {
+            vertices: [vertex, vertex, vertex, vertex],
+            weights: [1.0, 0.0, 0.0, 0.0],
+        }
     }
 }
 
@@ -137,19 +161,35 @@ pub struct GpuDeformableTopology {
 }
 impl GpuDeformableTopology {
     fn validate(&self, asset: &crate::mesh::MeshAsset, vertices: u32) -> Result<(), String> {
-        if self.indices.is_empty() || self.indices.len() % 3 != 0
+        if self.indices.is_empty()
+            || self.indices.len() % 3 != 0
             || self.vertex_lineage.len() != vertices as usize
             || self.indices.len() > u32::MAX as usize
-        { return Err("invalid dynamic deformable topology counts".into()); }
+        {
+            return Err("invalid dynamic deformable topology counts".into());
+        }
         if self.indices.iter().any(|&index| index >= vertices)
-            || self.vertex_lineage.iter().any(|&source| source as usize >= asset.cpu.vertices.len())
-        { return Err("dynamic deformable topology index out of range".into()); }
+            || self
+                .vertex_lineage
+                .iter()
+                .any(|&source| source as usize >= asset.cpu.vertices.len())
+        {
+            return Err("dynamic deformable topology index out of range".into());
+        }
         if let Some(sources) = &self.vertex_sources {
-            if sources.len() != vertices as usize || sources.iter().any(|source| {
-                source.vertices.iter().any(|&v| v as usize >= asset.cpu.vertices.len())
-                    || source.weights.iter().any(|weight| !weight.is_finite() || *weight < -1e-5)
-                    || (source.weights.iter().sum::<f32>() - 1.0).abs() > 1e-4
-            }) {
+            if sources.len() != vertices as usize
+                || sources.iter().any(|source| {
+                    source
+                        .vertices
+                        .iter()
+                        .any(|&v| v as usize >= asset.cpu.vertices.len())
+                        || source
+                            .weights
+                            .iter()
+                            .any(|weight| !weight.is_finite() || *weight < -1e-5)
+                        || (source.weights.iter().sum::<f32>() - 1.0).abs() > 1e-4
+                })
+            {
                 return Err("invalid clipped deformable attribute sources".into());
             }
         }
@@ -158,9 +198,15 @@ impl GpuDeformableTopology {
         }
         let mut cursor = 0u32;
         for &(first, count) in self.surface_ranges.iter() {
-            if first != cursor || first % 3 != 0 || count % 3 != 0
-                || first.checked_add(count).is_none_or(|end| end as usize > self.indices.len())
-            { return Err("invalid dynamic deformable surface ranges".into()); }
+            if first != cursor
+                || first % 3 != 0
+                || count % 3 != 0
+                || first
+                    .checked_add(count)
+                    .is_none_or(|end| end as usize > self.indices.len())
+            {
+                return Err("invalid dynamic deformable surface ranges".into());
+            }
             cursor += count;
         }
         if cursor as usize != self.indices.len() {
@@ -187,10 +233,15 @@ pub struct GpuDeformableStream {
 }
 impl GpuDeformableStream {
     pub fn validate(&self, library: &MeshLibrary) -> Result<(), String> {
-        if self.object_id == 0 { return Err("deformation needs a nonzero stable object ID".into()); }
-        let asset = library.try_asset(self.mesh)
+        if self.object_id == 0 {
+            return Err("deformation needs a nonzero stable object ID".into());
+        }
+        let asset = library
+            .try_asset(self.mesh)
             .ok_or("deformable stream references an absent mesh")?;
-        if self.vertices == 0 { return Err("deformable stream has no vertices".into()); }
+        if self.vertices == 0 {
+            return Err("deformable stream has no vertices".into());
+        }
         match &self.topology {
             Some(topology) => topology.validate(asset, self.vertices)?,
             None if asset.cpu.vertices.len() != self.vertices as usize => {
@@ -210,7 +261,8 @@ impl GpuDeformableStream {
             (&self.tangents, POSITION_STRIDE, "tangents"),
         ] {
             if !buffer.usage().contains(BufferUsages::STORAGE)
-                || buffer.size() < minimum * self.vertices as u64 {
+                || buffer.size() < minimum * self.vertices as u64
+            {
                 return Err(format!("invalid GPU deformable {name} buffer"));
             }
         }
@@ -299,17 +351,25 @@ fn stream_vertex_modifier<'a>(
 ) -> Result<Option<SelectedVertexModifier<'a>>, String> {
     let mut selected: Option<SelectedVertexModifier<'a>> = None;
     let mut saw_unmodified = false;
-    for (index, inst) in snapshot.instances.iter().enumerate()
-        .filter(|(_, instance)| instance.mesh == stream.mesh && instance.object_id == stream.object_id)
+    for (index, inst) in snapshot
+        .instances
+        .iter()
+        .enumerate()
+        .filter(|(_, instance)| {
+            instance.mesh == stream.mesh && instance.object_id == stream.object_id
+        })
     {
-        let module = snapshot.surface_graphs.iter()
+        let module = snapshot
+            .surface_graphs
+            .iter()
             .find(|graph| graph.uid == inst.material.shader)
             .and_then(|graph| graph.graph.vertex_module_source());
         match module {
             None => saw_unmodified = true,
             Some(source) => {
                 let params = [
-                    inst.material.roughness, inst.material.metalness,
+                    inst.material.roughness,
+                    inst.material.metalness,
                     inst.material.emissive_intensity,
                     f32::from(inst.material.checker as u8),
                 ];
@@ -322,7 +382,9 @@ fn stream_vertex_modifier<'a>(
                     }
                 } else {
                     selected = Some(SelectedVertexModifier {
-                        source, instance_index: index as u32, material_params: params,
+                        source,
+                        instance_index: index as u32,
+                        material_params: params,
                     });
                 }
             }
@@ -360,7 +422,8 @@ impl DeformableGpuBridge {
             visibility: ShaderStages::COMPUTE,
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Uniform,
-                has_dynamic_offset: false, min_binding_size: None,
+                has_dynamic_offset: false,
+                min_binding_size: None,
             },
             count: None,
         });
@@ -368,31 +431,42 @@ impl DeformableGpuBridge {
         lineage_entry.binding = 8;
         entries.push(lineage_entry);
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("deformable GPU raster input"), entries: &entries,
+            label: Some("deformable GPU raster input"),
+            entries: &entries,
         });
         let pipe_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("deformable GPU raster"), bind_group_layouts: &[Some(&layout)],
+            label: Some("deformable GPU raster"),
+            bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
         let shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("deformable packed positions"), source: ShaderSource::Wgsl(COMPUTE_SHADER.into()),
+            label: Some("deformable packed positions"),
+            source: ShaderSource::Wgsl(COMPUTE_SHADER.into()),
         });
         let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            label: Some("deformable vertex bake"), layout: Some(&pipe_layout),
-            module: &shader, entry_point: Some("cs_main"),
-            compilation_options: Default::default(), cache: None,
+            label: Some("deformable vertex bake"),
+            layout: Some(&pipe_layout),
+            module: &shader,
+            entry_point: Some("cs_main"),
+            compilation_options: Default::default(),
+            cache: None,
         });
         let motion_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("deformable motion matrices"),
             entries: &[BindGroupLayoutEntry {
-                binding: 0, visibility: ShaderStages::VERTEX,
-                ty: BindingType::Buffer { ty: BufferBindingType::Uniform,
-                    has_dynamic_offset: false, min_binding_size: None },
+                binding: 0,
+                visibility: ShaderStages::VERTEX,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
                 count: None,
             }],
         });
         let motion_pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("deformable motion"), bind_group_layouts: &[Some(&motion_layout)],
+            label: Some("deformable motion"),
+            bind_group_layouts: &[Some(&motion_layout)],
             immediate_size: 0,
         });
         let motion_wgsl = device.create_shader_module(ShaderModuleDescriptor {
@@ -403,80 +477,111 @@ impl DeformableGpuBridge {
             label: Some("deformable motion overlay"),
             layout: Some(&motion_pl),
             vertex: VertexState {
-                module: &motion_wgsl, entry_point: Some("vs_main"),
+                module: &motion_wgsl,
+                entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[Some(crate::mesh::vertex_layout()), Some(VertexBufferLayout {
-                    array_stride: POSITION_STRIDE,
-                    step_mode: VertexStepMode::Vertex,
-                    attributes: &[VertexAttribute {
-                        shader_location: 7, offset: 0,
-                        format: VertexFormat::Float32x4,
-                    }],
-                })],
+                buffers: &[
+                    Some(crate::mesh::vertex_layout()),
+                    Some(VertexBufferLayout {
+                        array_stride: POSITION_STRIDE,
+                        step_mode: VertexStepMode::Vertex,
+                        attributes: &[VertexAttribute {
+                            shader_location: 7,
+                            offset: 0,
+                            format: VertexFormat::Float32x4,
+                        }],
+                    }),
+                ],
             },
             fragment: Some(FragmentState {
-                module: &motion_wgsl, entry_point: Some("fs_main"),
+                module: &motion_wgsl,
+                entry_point: Some("fs_main"),
                 compilation_options: Default::default(),
                 targets: &[Some(ColorTargetState {
                     format: crate::passes::gbuffer::VELOCITY_FORMAT,
-                    blend: None, write_mask: ColorWrites::ALL,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
                 })],
             }),
             primitive: PrimitiveState {
-                cull_mode: None, ..Default::default()
+                cull_mode: None,
+                ..Default::default()
             },
             depth_stencil: Some(DepthStencilState {
                 format: crate::passes::gbuffer::DEPTH_FORMAT,
                 depth_write_enabled: Some(false),
                 depth_compare: Some(CompareFunction::Equal),
-                stencil: Default::default(), bias: Default::default(),
+                stencil: Default::default(),
+                bias: Default::default(),
             }),
             multisample: MultisampleState::default(),
-            multiview_mask: None, cache: None,
+            multiview_mask: None,
+            cache: None,
         });
         // Glass does not write the opaque depth buffer. Its deformation
         // velocity therefore tests against the nearest opaque depth rather
         // than requiring exact equality with it.
-        let transparent_motion_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("deformable transparent motion overlay"),
-            layout: Some(&motion_pl),
-            vertex: VertexState {
-                module: &motion_wgsl, entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(crate::mesh::vertex_layout()), Some(VertexBufferLayout {
-                    array_stride: POSITION_STRIDE,
-                    step_mode: VertexStepMode::Vertex,
-                    attributes: &[VertexAttribute {
-                        shader_location: 7, offset: 0,
-                        format: VertexFormat::Float32x4,
-                    }],
-                })],
-            },
-            fragment: Some(FragmentState {
-                module: &motion_wgsl, entry_point: Some("fs_transparent"),
-                compilation_options: Default::default(),
-                targets: &[Some(ColorTargetState {
-                    format: TextureFormat::Rgba16Float,
-                    blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL,
-                })],
-            }),
-            primitive: PrimitiveState { cull_mode: None, ..Default::default() },
-            depth_stencil: Some(DepthStencilState {
-                format: crate::passes::gbuffer::DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(CompareFunction::LessEqual),
-                stencil: Default::default(), bias: Default::default(),
-            }),
-            multisample: MultisampleState::default(),
-            multiview_mask: None, cache: None,
-        });
-        Self { layout, pipeline, motion_pipeline, transparent_motion_pipeline,
+        let transparent_motion_pipeline =
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("deformable transparent motion overlay"),
+                layout: Some(&motion_pl),
+                vertex: VertexState {
+                    module: &motion_wgsl,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[
+                        Some(crate::mesh::vertex_layout()),
+                        Some(VertexBufferLayout {
+                            array_stride: POSITION_STRIDE,
+                            step_mode: VertexStepMode::Vertex,
+                            attributes: &[VertexAttribute {
+                                shader_location: 7,
+                                offset: 0,
+                                format: VertexFormat::Float32x4,
+                            }],
+                        }),
+                    ],
+                },
+                fragment: Some(FragmentState {
+                    module: &motion_wgsl,
+                    entry_point: Some("fs_transparent"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(ColorTargetState {
+                        format: TextureFormat::Rgba16Float,
+                        blend: Some(BlendState::ALPHA_BLENDING),
+                        write_mask: ColorWrites::ALL,
+                    })],
+                }),
+                primitive: PrimitiveState {
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(DepthStencilState {
+                    format: crate::passes::gbuffer::DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+        Self {
+            layout,
+            pipeline,
+            motion_pipeline,
+            transparent_motion_pipeline,
             motion_layout,
-            published: HashMap::new(), raster: HashMap::new(),
-            owners: HashMap::new(), last_frame_resets: HashMap::new(),
+            published: HashMap::new(),
+            raster: HashMap::new(),
+            owners: HashMap::new(),
+            last_frame_resets: HashMap::new(),
             modifiers: crate::deformable_modifier::PostModifierRuntime::new(device),
-            modifier_resources: HashMap::new(), motion_alpha: HashMap::new(),
-            modifier_frame: 0 }
+            modifier_resources: HashMap::new(),
+            motion_alpha: HashMap::new(),
+            modifier_frame: 0,
+        }
     }
 
     /// Register a live GPU solver result. The source buffers are NOT copied.
@@ -485,9 +590,15 @@ impl DeformableGpuBridge {
         if stream.object_id == 0 || stream.vertices == 0 {
             return Err("invalid deformable stream identity or vertex count".into());
         }
-        if self.published.values().any(|other|
-            other.mesh == stream.mesh && other.object_id != stream.object_id) {
-            return Err(format!("MeshId {} has multiple deformed owners; fork the MeshId", stream.mesh.0));
+        if self
+            .published
+            .values()
+            .any(|other| other.mesh == stream.mesh && other.object_id != stream.object_id)
+        {
+            return Err(format!(
+                "MeshId {} has multiple deformed owners; fork the MeshId",
+                stream.mesh.0
+            ));
         }
         let object_id = stream.object_id;
         let mesh = stream.mesh;
@@ -535,18 +646,26 @@ impl DeformableGpuBridge {
         self.owners.get(&mesh).copied()
     }
 
-    pub fn is_active(&self) -> bool { !self.raster.is_empty() }
+    pub fn is_active(&self) -> bool {
+        !self.raster.is_empty()
+    }
 
     pub(crate) fn active_meshes(&self) -> impl Iterator<Item = MeshId> + '_ {
         self.published.values().map(|stream| stream.mesh)
     }
 
     pub fn topology(&self, mesh: MeshId) -> Option<&GpuDeformableTopology> {
-        self.published.values().find(|stream| stream.mesh == mesh)?.topology.as_ref()
+        self.published
+            .values()
+            .find(|stream| stream.mesh == mesh)?
+            .topology
+            .as_ref()
     }
 
     pub fn topology_generation(&self, mesh: MeshId) -> Option<u64> {
-        self.published.values().find(|stream| stream.mesh == mesh)
+        self.published
+            .values()
+            .find(|stream| stream.mesh == mesh)
             .map(|stream| stream.topology_generation)
     }
 
@@ -560,19 +679,23 @@ impl DeformableGpuBridge {
 
     pub(crate) fn needs_history_reset(&self, library: &MeshLibrary) -> bool {
         self.published.values().any(|stream| {
-            stream.reset_history || self.raster.get(&stream.mesh).is_none_or(|old| {
-                old.vertices != stream.vertices
-                    || old.topology_generation != stream.topology_generation
-                    || library.try_asset(stream.mesh).is_none_or(|a| a.generation != old.base_generation)
-                    || self.owners.get(&stream.mesh) != Some(&stream.object_id)
-            })
+            stream.reset_history
+                || self.raster.get(&stream.mesh).is_none_or(|old| {
+                    old.vertices != stream.vertices
+                        || old.topology_generation != stream.topology_generation
+                        || library
+                            .try_asset(stream.mesh)
+                            .is_none_or(|a| a.generation != old.base_generation)
+                        || self.owners.get(&stream.mesh) != Some(&stream.object_id)
+                })
         })
     }
     /// Provide actual GPU resources for original user @group/@binding slots.
     /// Call before encode(); all resources are sampled by the common post-solver
     /// compute pass, never independently by the shadow/RT/raster pipelines.
     pub fn set_vertex_resources(
-        &mut self, mesh: MeshId,
+        &mut self,
+        mesh: MeshId,
         bindings: Vec<crate::deformable_modifier::PostModifierBinding>,
     ) {
         self.modifier_resources.insert(mesh, bindings);
@@ -593,10 +716,19 @@ impl DeformableGpuBridge {
     /// Coverage factor of deformable transparent geometry. Multiplied by
     /// interpolated vertex-color alpha before alpha-over accumulation.
     pub fn set_transparent_motion_alpha(&mut self, mesh: MeshId, alpha: f32) {
-        self.motion_alpha.insert(mesh, if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 0.0 });
+        self.motion_alpha.insert(
+            mesh,
+            if alpha.is_finite() {
+                alpha.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+        );
     }
 
-    pub fn has_published(&self) -> bool { !self.published.is_empty() }
+    pub fn has_published(&self) -> bool {
+        !self.published.is_empty()
+    }
     pub fn is_registered(&self, mesh: MeshId) -> bool {
         self.published.values().any(|entry| entry.mesh == mesh)
     }
@@ -605,14 +737,19 @@ impl DeformableGpuBridge {
     /// The low 31 bits carry topology generation; bit 31 carries the reset
     /// verdict from the frame's GPU bake, not the post-bake raster cache.
     pub fn vertex_composition_state(&self, mesh: MeshId) -> Option<(u32, bool)> {
-        self.published.values().find(|entry| entry.mesh == mesh).map(|entry| {
-            composition_history_state(
-                entry.topology_generation,
-                entry.reset_history,
-                self.raster.get(&mesh).map(|previous| previous.topology_generation),
-                self.last_frame_resets.get(&mesh).copied(),
-            )
-        })
+        self.published
+            .values()
+            .find(|entry| entry.mesh == mesh)
+            .map(|entry| {
+                composition_history_state(
+                    entry.topology_generation,
+                    entry.reset_history,
+                    self.raster
+                        .get(&mesh)
+                        .map(|previous| previous.topology_generation),
+                    self.last_frame_resets.get(&mesh).copied(),
+                )
+            })
     }
 
     /// Encodes the update in the caller's command encoder, BEFORE every
@@ -620,10 +757,14 @@ impl DeformableGpuBridge {
     /// Each source may be published again to replace resized GPU buffers.
     pub fn encode(
         &mut self,
-        device: &Device, queue: &Queue, encoder: &mut CommandEncoder,
+        device: &Device,
+        queue: &Queue,
+        encoder: &mut CommandEncoder,
         snapshot: &RenderSnapshot,
         static_meshes: &HashMap<MeshId, Arc<GpuMesh>>,
-        reset_temporal: bool, current_view_proj: Mat4, previous_view_proj: Option<Mat4>,
+        reset_temporal: bool,
+        current_view_proj: Mat4,
+        previous_view_proj: Option<Mat4>,
     ) -> Result<usize, String> {
         let mut processed = 0usize;
         let mut live = HashSet::new();
@@ -631,10 +772,15 @@ impl DeformableGpuBridge {
         // Prevalidate the ENTIRE frame to avoid half-updated raster output.
         for stream in self.published.values() {
             stream.validate(&snapshot.meshes)?;
-            let matches = snapshot.instances.iter().filter(|x|
-                x.mesh == stream.mesh && x.object_id == stream.object_id).count();
-            let other = snapshot.instances.iter().any(|x|
-                x.mesh == stream.mesh && x.object_id != stream.object_id);
+            let matches = snapshot
+                .instances
+                .iter()
+                .filter(|x| x.mesh == stream.mesh && x.object_id == stream.object_id)
+                .count();
+            let other = snapshot
+                .instances
+                .iter()
+                .any(|x| x.mesh == stream.mesh && x.object_id != stream.object_id);
             if matches == 0 || other {
                 return Err(format!(
                     "deformed mesh {} must belong only to object {} (sections allowed)",
@@ -647,12 +793,14 @@ impl DeformableGpuBridge {
             // the already-deformed canonical positions without a second
             // skin/morph/displacement pass.
             for instance in snapshot.instances.iter().filter(|x| x.mesh == stream.mesh) {
-                for graph in snapshot.surface_graphs.iter()
+                for graph in snapshot
+                    .surface_graphs
+                    .iter()
                     .filter(|graph| graph.uid == instance.material.shader)
                 {
                     if let Some(code) = graph.code.as_deref() {
-                        validate_raw_final_local_contract(code).map_err(|error|
-                            format!("mesh {}: {error}", stream.mesh.0))?;
+                        validate_raw_final_local_contract(code)
+                            .map_err(|error| format!("mesh {}: {error}", stream.mesh.0))?;
                     }
                 }
             }
@@ -660,20 +808,28 @@ impl DeformableGpuBridge {
                 // Validate *all* user code before any GPU command in this
                 // frame can modify the effective mesh. Bound resources need
                 // an explicit cross-pass binding plan, never a partial draw.
-                let bindings = self.modifier_resources.get(&stream.mesh)
-                    .map(Vec::as_slice).unwrap_or(&[]);
+                let bindings = self
+                    .modifier_resources
+                    .get(&stream.mesh)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
                 let already_validated = self.raster.get(&stream.mesh).is_some_and(|cached| {
                     cached.modifier_validated
-                        && cached.modifier_key == Some(crate::hash::fnv1a(selected.source.as_bytes()))
+                        && cached.modifier_key
+                            == Some(crate::hash::fnv1a(selected.source.as_bytes()))
                 });
                 if !already_validated {
                     crate::deformable_modifier::PostModifierRuntime::validate_bindings(
-                        selected.source, bindings,
+                        selected.source,
+                        bindings,
                     )?;
                 }
             }
             if !static_meshes.contains_key(&stream.mesh) {
-                return Err(format!("mesh {} not uploaded before deformable bake", stream.mesh.0));
+                return Err(format!(
+                    "mesh {} not uploaded before deformable bake",
+                    stream.mesh.0
+                ));
             }
         }
         for stream in self.published.values() {
@@ -681,16 +837,18 @@ impl DeformableGpuBridge {
             let source = &static_meshes[&stream.mesh];
             let asset = snapshot.meshes.asset(stream.mesh);
             let modifier = stream_vertex_modifier(snapshot, stream)?;
-            let modifier_key = modifier.as_ref().map(|entry|
-                crate::hash::fnv1a(entry.source.as_bytes())
-            );
-            let modifier_changed = self.raster.get(&stream.mesh).is_some_and(|old|
-                old.modifier_key != modifier_key
-            );
-            let rebuild = self.raster.get(&stream.mesh).is_none_or(|old|
+            let modifier_key = modifier
+                .as_ref()
+                .map(|entry| crate::hash::fnv1a(entry.source.as_bytes()));
+            let modifier_changed = self
+                .raster
+                .get(&stream.mesh)
+                .is_some_and(|old| old.modifier_key != modifier_key);
+            let rebuild = self.raster.get(&stream.mesh).is_none_or(|old| {
                 old.vertices != stream.vertices
-                || old.base_generation != asset.generation
-                || old.topology_generation != stream.topology_generation);
+                    || old.base_generation != asset.generation
+                    || old.topology_generation != stream.topology_generation
+            });
             if rebuild {
                 let vertex_buffer = device.create_buffer(&BufferDescriptor {
                     label: Some("deformable final raster vertices"),
@@ -717,12 +875,21 @@ impl DeformableGpuBridge {
                 });
                 let attribute_sources: Vec<DeformableAttributeSource> =
                     match stream.topology.as_ref() {
-                        Some(topology) => topology.vertex_sources.as_ref()
+                        Some(topology) => topology
+                            .vertex_sources
+                            .as_ref()
                             .map(|sources| sources.to_vec())
-                            .unwrap_or_else(|| topology.vertex_lineage.iter().copied()
-                                .map(DeformableAttributeSource::identity).collect()),
+                            .unwrap_or_else(|| {
+                                topology
+                                    .vertex_lineage
+                                    .iter()
+                                    .copied()
+                                    .map(DeformableAttributeSource::identity)
+                                    .collect()
+                            }),
                         None => (0..stream.vertices)
-                            .map(DeformableAttributeSource::identity).collect(),
+                            .map(DeformableAttributeSource::identity)
+                            .collect(),
                     };
                 let lineage = device.create_buffer_init(&util::BufferInitDescriptor {
                     label: Some("deformable interpolated source attributes"),
@@ -735,27 +902,33 @@ impl DeformableGpuBridge {
                     usage: BufferUsages::STORAGE,
                 });
                 let motion_uniform = device.create_buffer(&BufferDescriptor {
-                    label: Some("deformable motion matrices"), size: 272,
+                    label: Some("deformable motion matrices"),
+                    size: 272,
                     usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
                 let modifier_uniform = device.create_buffer(&BufferDescriptor {
-                    label: Some("deformable post-modifier frame context"), size: 48,
+                    label: Some("deformable post-modifier frame context"),
+                    size: 48,
                     usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
-                let history_attribute = |label| device.create_buffer(&BufferDescriptor {
-                    label: Some(label), size: POSITION_STRIDE * stream.vertices as u64,
-                    usage: BufferUsages::STORAGE,
-                    mapped_at_creation: false,
-                });
+                let history_attribute = |label| {
+                    device.create_buffer(&BufferDescriptor {
+                        label: Some(label),
+                        size: POSITION_STRIDE * stream.vertices as u64,
+                        usage: BufferUsages::STORAGE,
+                        mapped_at_creation: false,
+                    })
+                };
                 let normal_history = history_attribute("deformable history normals");
                 let tangent_history = history_attribute("deformable history tangents");
                 let motion_group = device.create_bind_group(&BindGroupDescriptor {
                     label: Some("deformable motion matrices group"),
                     layout: &self.motion_layout,
                     entries: &[BindGroupEntry {
-                        binding: 0, resource: motion_uniform.as_entire_binding(),
+                        binding: 0,
+                        resource: motion_uniform.as_entire_binding(),
                     }],
                 });
                 let (index_buffer, index_count, edge_buffer, lod_ranges, surface_ranges) =
@@ -766,12 +939,17 @@ impl DeformableGpuBridge {
                         for tri in indices.chunks_exact(3) {
                             for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
                                 let key = if a < b { (a, b) } else { (b, a) };
-                                if seen.insert(key) { edges.extend_from_slice(&[key.0, key.1]); }
+                                if seen.insert(key) {
+                                    edges.extend_from_slice(&[key.0, key.1]);
+                                }
                             }
                         }
                         edges.resize(indices.len().max(2), 0);
                         let bytes = |data: &[u32]| unsafe {
-                            std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), std::mem::size_of_val(data))
+                            std::slice::from_raw_parts(
+                                data.as_ptr().cast::<u8>(),
+                                std::mem::size_of_val(data),
+                            )
                         };
                         (
                             device.create_buffer_init(&util::BufferInitDescriptor {
@@ -789,43 +967,82 @@ impl DeformableGpuBridge {
                             Some(Arc::clone(&topology.surface_ranges)),
                         )
                     } else {
-                        (source.index_buffer.clone(), source.index_count, source.edge_buffer.clone(), source.lod_ranges.clone(), None)
+                        (
+                            source.index_buffer.clone(),
+                            source.index_count,
+                            source.edge_buffer.clone(),
+                            source.lod_ranges.clone(),
+                            None,
+                        )
                     };
-                self.raster.insert(stream.mesh, RasterGeometry {
-                    effective: Arc::new(GpuMesh {
-                        vertex_buffer, index_buffer, index_count, edge_buffer,
-                        skin_buffer: None, lod_ranges,
-                    }),
-                    previous, history, last_model: Mat4::IDENTITY, cfg, motion_uniform, motion_group,
-                    bake_sources: None, bake_group: None,
-                    modifier_uniform, normal_history, tangent_history,
-                    modifier_group: None, modifier_extra_group: None,
-                    modifier_validated: false, modifier_key,
-                    vertices: stream.vertices, lineage, surface_ranges,
-                    base_generation: asset.generation,
-                    topology_generation: stream.topology_generation,
-                });
+                self.raster.insert(
+                    stream.mesh,
+                    RasterGeometry {
+                        effective: Arc::new(GpuMesh {
+                            vertex_buffer,
+                            index_buffer,
+                            index_count,
+                            edge_buffer,
+                            skin_buffer: None,
+                            lod_ranges,
+                        }),
+                        previous,
+                        history,
+                        last_model: Mat4::IDENTITY,
+                        cfg,
+                        motion_uniform,
+                        motion_group,
+                        bake_sources: None,
+                        bake_group: None,
+                        modifier_uniform,
+                        normal_history,
+                        tangent_history,
+                        modifier_group: None,
+                        modifier_extra_group: None,
+                        modifier_validated: false,
+                        modifier_key,
+                        vertices: stream.vertices,
+                        lineage,
+                        surface_ranges,
+                        base_generation: asset.generation,
+                        topology_generation: stream.topology_generation,
+                    },
+                );
             }
             // Bake exact previous/current camera + object transforms into
             // the motion pass uniform; a first frame or a topology change
             // writes zero deformation velocity instead of stale history.
-            let model = snapshot.instances.iter()
-                .find(|instance| instance.object_id == stream.object_id
-                    && instance.mesh == stream.mesh)
+            let model = snapshot
+                .instances
+                .iter()
+                .find(|instance| {
+                    instance.object_id == stream.object_id && instance.mesh == stream.mesh
+                })
                 .expect("validated owner in this frame");
             let reset = reset_temporal || stream.reset_history || rebuild || modifier_changed;
             self.last_frame_resets.insert(stream.mesh, reset);
             // Match the G-buffer's actual jittered projection for depth equality.
             let now_vp = current_view_proj;
-            let previous_vp = if reset { now_vp } else { previous_view_proj.unwrap_or(now_vp) };
-            let out = self.raster.get_mut(&stream.mesh).expect("raster stream allocated");
+            let previous_vp = if reset {
+                now_vp
+            } else {
+                previous_view_proj.unwrap_or(now_vp)
+            };
+            let out = self
+                .raster
+                .get_mut(&stream.mesh)
+                .expect("raster stream allocated");
             if modifier_changed {
                 // A new user module can have a different resource layout.
                 out.modifier_extra_group = None;
             }
             let prev_model = if reset { model.model } else { out.last_model };
-            let frame = [now_vp.to_cols_array(), previous_vp.to_cols_array(),
-                model.model.to_cols_array(), prev_model.to_cols_array()];
+            let frame = [
+                now_vp.to_cols_array(),
+                previous_vp.to_cols_array(),
+                model.model.to_cols_array(),
+                prev_model.to_cols_array(),
+            ];
             out.last_model = model.model;
             let uniforms = [stream.vertices, u32::from(reset), 0, 0];
             // A single queued write carries the four matrices and alpha coverage.
@@ -835,9 +1052,7 @@ impl DeformableGpuBridge {
             }
             motion_data[64] = self.motion_alpha.get(&stream.mesh).copied().unwrap_or(0.5);
             queue.write_buffer(&out.motion_uniform, 0, unsafe {
-                std::slice::from_raw_parts(
-                    motion_data.as_ptr().cast::<u8>(), motion_data.len() * 4,
-                )
+                std::slice::from_raw_parts(motion_data.as_ptr().cast::<u8>(), motion_data.len() * 4)
             });
             queue.write_buffer(&out.cfg, 0, unsafe {
                 std::slice::from_raw_parts(uniforms.as_ptr().cast::<u8>(), 16)
@@ -846,30 +1061,52 @@ impl DeformableGpuBridge {
             // not on position updates. This also covers new tearing topology
             // (which reallocates RasterGeometry above).
             let source_handles = [
-                source.vertex_buffer.clone(), stream.current.clone(),
-                stream.normals.clone(), stream.tangents.clone(),
+                source.vertex_buffer.clone(),
+                stream.current.clone(),
+                stream.normals.clone(),
+                stream.tangents.clone(),
             ];
             if out.bake_sources.as_ref() != Some(&source_handles) {
                 let bindings = [
-                    &source.vertex_buffer, &stream.current, &out.history,
-                    &stream.normals, &stream.tangents, &out.effective.vertex_buffer,
-                    &out.previous, &out.cfg, &out.lineage,
+                    &source.vertex_buffer,
+                    &stream.current,
+                    &out.history,
+                    &stream.normals,
+                    &stream.tangents,
+                    &out.effective.vertex_buffer,
+                    &out.previous,
+                    &out.cfg,
+                    &out.lineage,
                 ];
-                out.bake_group = Some(device.create_bind_group(&BindGroupDescriptor {
-                    label: Some("deformable raster GPU bake"),
-                    layout: &self.layout,
-                    entries: &bindings.iter().enumerate().map(|(i, buffer)| BindGroupEntry {
-                        binding: i as u32, resource: buffer.as_entire_binding(),
-                    }).collect::<Vec<_>>(),
-                }));
+                out.bake_group = Some(
+                    device.create_bind_group(&BindGroupDescriptor {
+                        label: Some("deformable raster GPU bake"),
+                        layout: &self.layout,
+                        entries: &bindings
+                            .iter()
+                            .enumerate()
+                            .map(|(i, buffer)| BindGroupEntry {
+                                binding: i as u32,
+                                resource: buffer.as_entire_binding(),
+                            })
+                            .collect::<Vec<_>>(),
+                    }),
+                );
                 out.bake_sources = Some(source_handles);
             }
             {
                 let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
-                    label: Some("deformable vertex bake"), timestamp_writes: None,
+                    label: Some("deformable vertex bake"),
+                    timestamp_writes: None,
                 });
                 pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, out.bake_group.as_ref().expect("cached deformable bake group"), &[]);
+                pass.set_bind_group(
+                    0,
+                    out.bake_group
+                        .as_ref()
+                        .expect("cached deformable bake group"),
+                    &[],
+                );
                 let groups = stream.vertices.div_ceil(64);
                 let x = groups.min(device.limits().max_compute_workgroups_per_dimension);
                 pass.dispatch_workgroups(x, groups.div_ceil(x), 1);
@@ -880,10 +1117,14 @@ impl DeformableGpuBridge {
                 // canonical output. Never evaluate this modifier again in
                 // individual raster passes.
                 let modifier_layout = self.modifiers.layout.clone();
-                let resources = self.modifier_resources.get(&stream.mesh)
-                    .map(Vec::as_slice).unwrap_or(&[]);
-                let (_compiled_key, pipeline, resource_layout) =
-                    self.modifiers.pipeline_with_validated_bindings(device, modifier.source, resources)?;
+                let resources = self
+                    .modifier_resources
+                    .get(&stream.mesh)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let (_compiled_key, pipeline, resource_layout) = self
+                    .modifiers
+                    .pipeline_with_validated_bindings(device, modifier.source, resources)?;
                 let words = [
                     stream.vertices,
                     u32::from(reset),
@@ -891,7 +1132,8 @@ impl DeformableGpuBridge {
                     modifier.instance_index,
                     snapshot.time_s.to_bits(),
                     (self.modifier_frame as f32).to_bits(),
-                    0u32, 0u32,
+                    0u32,
+                    0u32,
                     modifier.material_params[0].to_bits(),
                     modifier.material_params[1].to_bits(),
                     modifier.material_params[2].to_bits(),
@@ -910,34 +1152,52 @@ impl DeformableGpuBridge {
                         &out.normal_history,
                         &out.tangent_history,
                     ];
-                    out.modifier_group = Some(device.create_bind_group(&BindGroupDescriptor {
-                        label: Some("deformable post-modifier GPU stream"),
-                        layout: &modifier_layout,
-                        entries: &inputs.iter().enumerate().map(|(i, buffer)| BindGroupEntry {
-                            binding: i as u32, resource: buffer.as_entire_binding(),
-                        }).collect::<Vec<_>>(),
-                    }));
+                    out.modifier_group = Some(
+                        device.create_bind_group(&BindGroupDescriptor {
+                            label: Some("deformable post-modifier GPU stream"),
+                            layout: &modifier_layout,
+                            entries: &inputs
+                                .iter()
+                                .enumerate()
+                                .map(|(i, buffer)| BindGroupEntry {
+                                    binding: i as u32,
+                                    resource: buffer.as_entire_binding(),
+                                })
+                                .collect::<Vec<_>>(),
+                        }),
+                    );
                 }
                 // Cache external bindings until the authored module or resource
                 // registrations change. Reuploading the texture explicitly
                 // invalidates this group via set_vertex_resources().
                 if let Some(layout) = resource_layout {
                     if out.modifier_extra_group.is_none() {
-                        let composed = crate::deformable_modifier::PostModifierRuntime::composed(modifier.source)?;
-                        let entries: Vec<_> = composed.extra_resources.iter().map(|extra| {
-                            let resource = resources.iter().find(|binding|
-                                binding.group == extra.original_group && binding.binding == extra.original_binding
-                            ).expect("prevalidated modifier resources");
-                            BindGroupEntry {
-                                binding: extra.compute_binding,
-                                resource: resource.resource.as_binding(),
-                            }
-                        }).collect();
-                        out.modifier_extra_group = Some(device.create_bind_group(&BindGroupDescriptor {
-                            label: Some("deformable user WGSL resources"),
-                            layout,
-                            entries: &entries,
-                        }));
+                        let composed = crate::deformable_modifier::PostModifierRuntime::composed(
+                            modifier.source,
+                        )?;
+                        let entries: Vec<_> = composed
+                            .extra_resources
+                            .iter()
+                            .map(|extra| {
+                                let resource = resources
+                                    .iter()
+                                    .find(|binding| {
+                                        binding.group == extra.original_group
+                                            && binding.binding == extra.original_binding
+                                    })
+                                    .expect("prevalidated modifier resources");
+                                BindGroupEntry {
+                                    binding: extra.compute_binding,
+                                    resource: resource.resource.as_binding(),
+                                }
+                            })
+                            .collect();
+                        out.modifier_extra_group =
+                            Some(device.create_bind_group(&BindGroupDescriptor {
+                                label: Some("deformable user WGSL resources"),
+                                layout,
+                                entries: &entries,
+                            }));
                     }
                 }
                 let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
@@ -945,7 +1205,11 @@ impl DeformableGpuBridge {
                     timestamp_writes: None,
                 });
                 pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, out.modifier_group.as_ref().expect("cached modifier group"), &[]);
+                pass.set_bind_group(
+                    0,
+                    out.modifier_group.as_ref().expect("cached modifier group"),
+                    &[],
+                );
                 if let Some(group) = out.modifier_extra_group.as_ref() {
                     pass.set_bind_group(1, group, &[]);
                 }
@@ -985,27 +1249,39 @@ pub fn draw_transparent_motion(ctx: &mut FrameContext) {
     // to be back-to-front for alpha-over blending, regardless of HashMap order.
     let mut draws = Vec::new();
     for (&mesh_id, geometry) in &ctx.resources.deformable_gpu.raster {
-        let Some(&owner) = ctx.resources.deformable_gpu.owners.get(&mesh_id) else { continue };
+        let Some(&owner) = ctx.resources.deformable_gpu.owners.get(&mesh_id) else {
+            continue;
+        };
         let asset = ctx.snapshot.meshes.asset(mesh_id);
-        for inst in ctx.snapshot.instances.iter().filter(|inst|
-            inst.mesh == mesh_id && inst.object_id == owner &&
-            inst.material.base_pass && inst.transparent
-        ) {
+        for inst in ctx.snapshot.instances.iter().filter(|inst| {
+            inst.mesh == mesh_id
+                && inst.object_id == owner
+                && inst.material.base_pass
+                && inst.transparent
+        }) {
             let range = if inst.sectioned {
-                geometry.surface_ranges.as_ref()
+                geometry
+                    .surface_ranges
+                    .as_ref()
                     .and_then(|ranges| ranges.get(inst.section as usize).copied())
                     .or_else(|| asset.lod_surface_range(0, inst.section as usize))
             } else {
                 Some((0, geometry.effective.lod0_index_count()))
             };
-            let Some((first, count)) = range else { continue };
-            if count == 0 { continue }
+            let Some((first, count)) = range else {
+                continue;
+            };
+            if count == 0 {
+                continue;
+            }
             let center = inst.model.transform_point3(glam::Vec3::ZERO);
             let depth = ctx.snapshot.camera.view.transform_point3(center).z;
             draws.push((depth, mesh_id.0, inst.section, geometry, first, count));
         }
     }
-    if draws.is_empty() { return; }
+    if draws.is_empty() {
+        return;
+    }
     // Right-handed view: more-negative z is further from camera.
     draws.sort_unstable_by(|a, b| {
         a.0.total_cmp(&b.0)
@@ -1017,18 +1293,24 @@ pub fn draw_transparent_motion(ctx: &mut FrameContext) {
         let mut pass = ctx.encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("transparent alpha-weighted velocity accumulation"),
             color_attachments: &[Some(RenderPassColorAttachment {
-                view: &target.view, resolve_target: None, depth_slice: None,
+                view: &target.view,
+                resolve_target: None,
+                depth_slice: None,
                 ops: Operations {
-                    load: LoadOp::Clear(Color::TRANSPARENT), store: StoreOp::Store,
+                    load: LoadOp::Clear(Color::TRANSPARENT),
+                    store: StoreOp::Store,
                 },
             })],
             // Compare against *opaque* depth. Merged glass depth is nearest
             // only and would incorrectly reject every rear transparent layer.
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                 view: &ctx.resources.rt.depth,
-                depth_ops: None, stencil_ops: None,
+                depth_ops: None,
+                stencil_ops: None,
             }),
-            timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
         });
         pass.set_pipeline(&ctx.resources.deformable_gpu.transparent_motion_pipeline);
         for (_, _, _, geo, first, count) in draws {
@@ -1043,11 +1325,18 @@ pub fn draw_transparent_motion(ctx: &mut FrameContext) {
         let mut pass = ctx.encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("transparent alpha-weighted velocity resolve"),
             color_attachments: &[Some(RenderPassColorAttachment {
-                view: &ctx.resources.rt.velocity, resolve_target: None, depth_slice: None,
-                ops: Operations { load: LoadOp::Load, store: StoreOp::Store },
+                view: &ctx.resources.rt.velocity,
+                resolve_target: None,
+                depth_slice: None,
+                ops: Operations {
+                    load: LoadOp::Load,
+                    store: StoreOp::Store,
+                },
             })],
-            depth_stencil_attachment: None, timestamp_writes: None,
-            occlusion_query_set: None, multiview_mask: None,
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
         });
         pass.set_pipeline(&target.resolve_pipeline);
         pass.set_bind_group(0, &target.group, &[]);
@@ -1057,46 +1346,74 @@ pub fn draw_transparent_motion(ctx: &mut FrameContext) {
 }
 
 fn draw_motion_impl(ctx: &mut FrameContext, guide: Option<usize>) {
-    if !ctx.resources.deformable_gpu.is_active() { return; }
+    if !ctx.resources.deformable_gpu.is_active() {
+        return;
+    }
     let timestamp = ctx.gpu_stamp("deformable per-vertex motion");
     let dither = guide.and_then(|layer| {
-        ctx.resources.rt.dither_camera.as_ref()
+        ctx.resources
+            .rt
+            .dither_camera
+            .as_ref()
             .map(|camera| camera.replay(ctx.frame_index, layer))
     });
-    let target = dither.as_ref().map_or(&ctx.resources.rt.velocity, |frame| frame.colors[4]);
-    let depth = dither.as_ref().map_or(&ctx.resources.rt.depth, |frame| frame.depth);
+    let target = dither
+        .as_ref()
+        .map_or(&ctx.resources.rt.velocity, |frame| frame.colors[4]);
+    let depth = dither
+        .as_ref()
+        .map_or(&ctx.resources.rt.depth, |frame| frame.depth);
     let mut pass = ctx.encoder.begin_render_pass(&RenderPassDescriptor {
         label: Some("deformable motion vectors"),
         color_attachments: &[Some(RenderPassColorAttachment {
-            view: target, resolve_target: None, depth_slice: None,
-            ops: Operations { load: LoadOp::Load, store: StoreOp::Store },
+            view: target,
+            resolve_target: None,
+            depth_slice: None,
+            ops: Operations {
+                load: LoadOp::Load,
+                store: StoreOp::Store,
+            },
         })],
         depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-            view: depth, depth_ops: None, stencil_ops: None,
+            view: depth,
+            depth_ops: None,
+            stencil_ops: None,
         }),
         timestamp_writes: timestamp,
-        occlusion_query_set: None, multiview_mask: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
     });
     pass.set_pipeline(&ctx.resources.deformable_gpu.motion_pipeline);
     // Deterministic opaque overlay order.
     let mut geometries: Vec<_> = ctx.resources.deformable_gpu.raster.iter().collect();
     geometries.sort_unstable_by_key(|(id, _)| id.0);
     for (&mesh_id, geometry) in geometries {
-        let Some(&owner) = ctx.resources.deformable_gpu.owners.get(&mesh_id) else { continue; };
+        let Some(&owner) = ctx.resources.deformable_gpu.owners.get(&mesh_id) else {
+            continue;
+        };
         let asset = ctx.snapshot.meshes.asset(mesh_id);
         pass.set_bind_group(0, &geometry.motion_group, &[]);
         pass.set_vertex_buffer(0, geometry.effective.vertex_buffer.slice(..));
         pass.set_vertex_buffer(1, geometry.previous.slice(..));
-        pass.set_index_buffer(geometry.effective.index_buffer.slice(..), IndexFormat::Uint32);
+        pass.set_index_buffer(
+            geometry.effective.index_buffer.slice(..),
+            IndexFormat::Uint32,
+        );
         for inst in ctx.snapshot.instances.iter().filter(|instance| {
-            instance.mesh == mesh_id && instance.object_id == owner
-                && instance.material.base_pass && !instance.transparent
+            instance.mesh == mesh_id
+                && instance.object_id == owner
+                && instance.material.base_pass
+                && !instance.transparent
         }) {
             let range = if inst.sectioned {
-                geometry.surface_ranges.as_ref()
+                geometry
+                    .surface_ranges
+                    .as_ref()
                     .and_then(|ranges| ranges.get(inst.section as usize).copied())
                     .or_else(|| asset.lod_surface_range(0, inst.section as usize))
-            } else { Some((0, geometry.effective.lod0_index_count())) };
+            } else {
+                Some((0, geometry.effective.lod0_index_count()))
+            };
             if let Some((first, count)) = range {
                 pass.draw_indexed(first..first + count, 0, 0..1);
             }
@@ -1111,9 +1428,11 @@ fn draw_motion_impl(ctx: &mut FrameContext, guide: Option<usize>) {
 /// arbitrary vertex deformation after the simulation has already finished.
 pub fn validate_raw_final_local_contract(code: &str) -> Result<(), String> {
     let module = crate::shader_code::parse_and_validate(code)?;
-    let marker = module.functions.iter().find(|(_, function)| {
-        function.name.as_deref() == Some("graphon_deform_final_local")
-    }).map(|(_, function)| function);
+    let marker = module
+        .functions
+        .iter()
+        .find(|(_, function)| function.name.as_deref() == Some("graphon_deform_final_local"))
+        .map(|(_, function)| function);
     let Some(marker) = marker else {
         return Err(
             "raw WGSL vertex program requires fn graphon_deform_final_local() -> bool { return true; } to opt into consuming the final deformable position".into()
@@ -1145,7 +1464,9 @@ pub enum DeformationDomain {
 pub fn validate_deformation_domain(domain: DeformationDomain) -> Result<(), &'static str> {
     match domain {
         DeformationDomain::FinalLocal => Ok(()),
-        DeformationDomain::PreSkin => Err("GPU position stream is not final; double deformation prevented"),
+        DeformationDomain::PreSkin => {
+            Err("GPU position stream is not final; double deformation prevented")
+        }
     }
 }
 
@@ -1162,8 +1483,11 @@ mod tests {
             let module = naga::front::wgsl::parse_str(source)
                 .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(source)));
             naga::valid::Validator::new(
-                naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all(),
-            ).validate(&module).unwrap_or_else(|e| panic!("{name}: {e}"));
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
         }
     }
     #[test]
@@ -1171,11 +1495,23 @@ mod tests {
         // After encode(), raster.topology_generation is already current.
         // The frame-local reset must remain asserted while instance uniforms
         // for GBuffer, depth, shadow and Forward are being generated.
-        assert_eq!(composition_history_state(8, false, Some(8), Some(true)), (8, true));
-        assert_eq!(composition_history_state(8, false, Some(8), Some(false)), (8, false));
-        assert_eq!(composition_history_state(9, false, Some(8), None), (9, true));
+        assert_eq!(
+            composition_history_state(8, false, Some(8), Some(true)),
+            (8, true)
+        );
+        assert_eq!(
+            composition_history_state(8, false, Some(8), Some(false)),
+            (8, false)
+        );
+        assert_eq!(
+            composition_history_state(9, false, Some(8), None),
+            (9, true)
+        );
         assert_eq!(composition_history_state(9, false, None, None), (9, true));
-        assert_eq!(composition_history_state(9, true, Some(9), Some(false)), (9, true));
+        assert_eq!(
+            composition_history_state(9, true, Some(9), Some(false)),
+            (9, true)
+        );
         assert_eq!(
             composition_history_state(0xffff_ffff, false, Some(0xffff_ffff), Some(false)),
             (0x7fff_ffff, false),
@@ -1190,8 +1526,12 @@ mod tests {
     fn block_on_test<F: std::future::Future>(future: F) -> F::Output {
         struct ThreadWake(std::thread::Thread);
         impl std::task::Wake for ThreadWake {
-            fn wake(self: std::sync::Arc<Self>) { self.0.unpark(); }
-            fn wake_by_ref(self: &std::sync::Arc<Self>) { self.0.unpark(); }
+            fn wake(self: std::sync::Arc<Self>) {
+                self.0.unpark();
+            }
+            fn wake_by_ref(self: &std::sync::Arc<Self>) {
+                self.0.unpark();
+            }
         }
         let waker = std::task::Waker::from(std::sync::Arc::new(ThreadWake(std::thread::current())));
         let mut cx = std::task::Context::from_waker(&waker);
@@ -1207,45 +1547,43 @@ mod tests {
     #[test]
     #[ignore = "requires GPU"]
     fn transparent_motion_pipeline_compiles_on_gpu() {
-        let instance = wgpu::Instance::new(
-            wgpu::InstanceDescriptor::new_without_display_handle_from_env()
-        );
-        let adapter = block_on_test(
-            instance.request_adapter(&wgpu::RequestAdapterOptions::default())
-        ).expect("GPU adapter");
-        let (device, _) = block_on_test(
-            adapter.request_device(&wgpu::DeviceDescriptor {
-                required_features: wgpu::Features::empty(),
-                required_limits: adapter.limits(),
-                ..Default::default()
-            })
-        ).expect("GPU device");
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter =
+            block_on_test(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .expect("GPU adapter");
+        let (device, _) = block_on_test(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: wgpu::Features::empty(),
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .expect("GPU device");
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let _bridge = DeformableGpuBridge::new(&device);
         let _weighted = TransparentMotionTarget::new(&device, (32, 32));
-        assert!(block_on_test(scope.pop()).is_none(), "motion and weighted resolve pipelines validation");
+        assert!(
+            block_on_test(scope.pop()).is_none(),
+            "motion and weighted resolve pipelines validation"
+        );
     }
 
     #[test]
     #[ignore = "requires GPU"]
     fn transparent_weighted_motion_two_layers_gpu() {
-        let instance = Instance::new(
-            InstanceDescriptor::new_without_display_handle_from_env()
-        );
-        let adapter = block_on_test(
-            instance.request_adapter(&RequestAdapterOptions::default())
-        ).expect("GPU adapter");
-        let (device, queue) = block_on_test(
-            adapter.request_device(&DeviceDescriptor {
-                required_features: Features::empty(),
-                required_limits: adapter.limits(),
-                ..Default::default()
-            })
-        ).expect("GPU device");
+        let instance = Instance::new(InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = block_on_test(instance.request_adapter(&RequestAdapterOptions::default()))
+            .expect("GPU adapter");
+        let (device, queue) = block_on_test(adapter.request_device(&DeviceDescriptor {
+            required_features: Features::empty(),
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .expect("GPU device");
         let weighted = TransparentMotionTarget::new(&device, (1, 1));
         let shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("two layers opposite velocity test"),
-            source: ShaderSource::Wgsl(r#"
+            source: ShaderSource::Wgsl(
+                r#"
 struct Out {
     @builtin(position) clip: vec4f,
     @location(0) @interpolate(flat) layer: u32,
@@ -1260,17 +1598,22 @@ struct Out {
     return select(vec4f(0.0, 1.0, 0.0, 0.5),
                   vec4f(1.0, 0.0, 0.0, 0.5), input.layer == 1u);
 }
-"#.into()),
+"#
+                .into(),
+            ),
         });
         let layer_pipe = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("two-layer motion accumulation"),
             layout: None,
             vertex: VertexState {
-                module: &shader, entry_point: Some("vs_main"),
-                compilation_options: Default::default(), buffers: &[],
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
             },
             fragment: Some(FragmentState {
-                module: &shader, entry_point: Some("fs_main"),
+                module: &shader,
+                entry_point: Some("fs_main"),
                 compilation_options: Default::default(),
                 targets: &[Some(ColorTargetState {
                     format: TextureFormat::Rgba16Float,
@@ -1279,13 +1622,21 @@ struct Out {
                 })],
             }),
             primitive: PrimitiveState::default(),
-            depth_stencil: None, multisample: MultisampleState::default(),
-            multiview_mask: None, cache: None,
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
         });
         let velocity = device.create_texture(&TextureDescriptor {
             label: Some("resolved velocity test"),
-            size: Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-            mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2,
+            size: Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
             format: crate::passes::gbuffer::VELOCITY_FORMAT,
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
             view_formats: &[],
@@ -1293,7 +1644,8 @@ struct Out {
         let view = velocity.create_view(&TextureViewDescriptor::default());
         let readback = device.create_buffer(&BufferDescriptor {
             label: Some("two-layer RG16F readback"),
-            size: 256, usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            size: 256,
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
@@ -1303,11 +1655,18 @@ struct Out {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("two-layer weighted accumulation"),
                 color_attachments: &[Some(RenderPassColorAttachment {
-                    view: &weighted.view, resolve_target: None, depth_slice: None,
-                    ops: Operations { load: LoadOp::Clear(Color::TRANSPARENT), store: StoreOp::Store },
+                    view: &weighted.view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
                 })],
-                depth_stencil_attachment: None, timestamp_writes: None,
-                occlusion_query_set: None, multiview_mask: None,
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
             });
             pass.set_pipeline(&layer_pipe);
             pass.draw(0..3, 0..2);
@@ -1317,25 +1676,41 @@ struct Out {
             let _pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("opaque velocity base"),
                 color_attachments: &[Some(RenderPassColorAttachment {
-                    view: &view, resolve_target: None, depth_slice: None,
+                    view: &view,
+                    resolve_target: None,
+                    depth_slice: None,
                     ops: Operations {
-                        load: LoadOp::Clear(Color { r: 0.25, g: 0.0, b: 0.0, a: 1.0 }),
+                        load: LoadOp::Clear(Color {
+                            r: 0.25,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 1.0,
+                        }),
                         store: StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: None, timestamp_writes: None,
-                occlusion_query_set: None, multiview_mask: None,
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
             });
         }
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("two-layer resolved velocity"),
                 color_attachments: &[Some(RenderPassColorAttachment {
-                    view: &view, resolve_target: None, depth_slice: None,
-                    ops: Operations { load: LoadOp::Load, store: StoreOp::Store },
+                    view: &view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: Operations {
+                        load: LoadOp::Load,
+                        store: StoreOp::Store,
+                    },
                 })],
-                depth_stencil_attachment: None, timestamp_writes: None,
-                occlusion_query_set: None, multiview_mask: None,
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
             });
             pass.set_pipeline(&weighted.resolve_pipeline);
             pass.set_bind_group(0, &weighted.group, &[]);
@@ -1343,21 +1718,31 @@ struct Out {
         }
         encoder.copy_texture_to_buffer(
             TexelCopyTextureInfo {
-                texture: &velocity, mip_level: 0, origin: Origin3d::ZERO,
+                texture: &velocity,
+                mip_level: 0,
+                origin: Origin3d::ZERO,
                 aspect: TextureAspect::All,
             },
             TexelCopyBufferInfo {
                 buffer: &readback,
                 layout: TexelCopyBufferLayout {
-                    offset: 0, bytes_per_row: Some(256), rows_per_image: Some(1),
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(1),
                 },
             },
-            Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
         );
         queue.submit([encoder.finish()]);
         let slice = readback.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(MapMode::Read, move |result| { tx.send(result).unwrap(); });
+        slice.map_async(MapMode::Read, move |result| {
+            tx.send(result).unwrap();
+        });
         device.poll(PollType::wait_indefinitely()).unwrap();
         rx.recv().unwrap().unwrap();
         let data = slice.get_mapped_range().unwrap();
@@ -1365,8 +1750,11 @@ struct Out {
         let vy = u16::from_le_bytes(data[2..4].try_into().unwrap());
         // (front * .5 + back * .5 * .5) + opaque * (1-.75):
         // (0.5 + 0.25*0.25, 0.25) = (0.5625, 0.25).
-        assert_eq!((vx, vy), (0x3880, 0x3400),
-            "RG16F motion must contain both layers and underlying opaque motion");
+        assert_eq!(
+            (vx, vy),
+            (0x3880, 0x3400),
+            "RG16F motion must contain both layers and underlying opaque motion"
+        );
         drop(data);
         readback.unmap();
     }
@@ -1375,13 +1763,11 @@ struct Out {
     fn raw_final_local_contract_requires_explicit_true() {
         let source = crate::shader_code::STARTER_SURFACE;
         assert!(validate_raw_final_local_contract(source).is_err());
-        let approved = format!(
-            "{source}\nfn graphon_deform_final_local() -> bool {{ return true; }}\n"
-        );
+        let approved =
+            format!("{source}\nfn graphon_deform_final_local() -> bool {{ return true; }}\n");
         assert!(validate_raw_final_local_contract(&approved).is_ok());
-        let denied = format!(
-            "{source}\nfn graphon_deform_final_local() -> bool {{ return false; }}\n"
-        );
+        let denied =
+            format!("{source}\nfn graphon_deform_final_local() -> bool {{ return false; }}\n");
         assert!(validate_raw_final_local_contract(&denied).is_err());
     }
 

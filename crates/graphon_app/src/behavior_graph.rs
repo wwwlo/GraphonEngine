@@ -81,7 +81,9 @@ pub fn bg_registry() -> Arc<BgNodeRegistry> {
             for def in actor_nodes::actor_defs() {
                 r.register(def);
             }
-            for def in deformable_nodes::deformable_defs(){r.register(def);}
+            for def in deformable_nodes::deformable_defs() {
+                r.register(def);
+            }
             Arc::new(r)
         })
         .clone()
@@ -90,6 +92,7 @@ pub fn bg_registry() -> Arc<BgNodeRegistry> {
 mod actor_nodes;
 mod camera_nodes;
 mod combat;
+mod deformable_nodes;
 mod exec;
 mod group;
 mod interaction_nodes;
@@ -97,7 +100,6 @@ mod migrate;
 mod nav;
 mod perception;
 mod sequence_nodes;
-mod deformable_nodes;
 mod ui;
 
 #[cfg(test)]

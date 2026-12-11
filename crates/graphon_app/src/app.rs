@@ -735,7 +735,8 @@ impl App {
         };
 
         let now = Instant::now();
-        let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
+        let frame_dt = now.duration_since(self.last_frame).as_secs_f32();
+        let dt = frame_dt.min(0.1);
         self.last_frame = now;
         // Play: ввод подаётся ДО update — поведения (FPS-контроллер) и
         // физика тикают этим же кадром.
@@ -992,6 +993,7 @@ impl App {
                     window,
                     &mut self.world,
                     dt,
+                    frame_dt,
                     self.grab != Grab::None,
                     &mut self.input,
                 );
@@ -1220,7 +1222,8 @@ impl App {
             if probe_bake_request.is_some() {
                 snapshot.reflection_probes_enabled = true;
             }
-            let (cloth, soft_body, rods) = crate::deformable_runtime::collect_play_frames(&self.world);
+            let (cloth, soft_body, rods) =
+                crate::deformable_runtime::collect_play_frames(&self.world);
             render.send(Job::Frame {
                 snapshot: Box::new(snapshot),
                 cloth,

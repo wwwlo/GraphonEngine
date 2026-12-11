@@ -508,10 +508,16 @@ impl MeshLibrary {
     /// the identical topology/content fingerprint (Global Mesh Atlas).
     /// The bridge replaces ONLY the fork's vertex stream on the GPU.
     pub fn fork_for_deformation(
-        &mut self, source: MeshId, object_id: u64,
+        &mut self,
+        source: MeshId,
+        object_id: u64,
     ) -> Result<MeshId, &'static str> {
-        if object_id == 0 { return Err("deformable object ID must be nonzero"); }
-        let original = self.assets.get(source.0 as usize)
+        if object_id == 0 {
+            return Err("deformable object ID must be nonzero");
+        }
+        let original = self
+            .assets
+            .get(source.0 as usize)
             .ok_or("source mesh is not registered")?;
         if !original.lods.is_empty() {
             return Err("deformable mesh forking requires one topology LOD");

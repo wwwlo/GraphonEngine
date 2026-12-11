@@ -722,9 +722,12 @@ impl Renderer {
                     ),
                     (Some(CullSlotGeometry::Baked(level)), _) => {
                         if level == 0 {
-                            self.resources.deformable_gpu
+                            self.resources
+                                .deformable_gpu
                                 .draw_range(MeshId(m as u32), None)
-                                .unwrap_or_else(|| asset.lod_absolute_range(level).unwrap_or((0, 0)))
+                                .unwrap_or_else(|| {
+                                    asset.lod_absolute_range(level).unwrap_or((0, 0))
+                                })
                         } else {
                             asset.lod_absolute_range(level).unwrap_or((0, 0))
                         }
@@ -1407,7 +1410,9 @@ impl Renderer {
                     if level == 0 {
                         let dynamic_section = (*section != resources::WHOLE_MESH_SECTION)
                             .then_some(*section as usize);
-                        if let Some(range) = self.resources.deformable_gpu
+                        if let Some(range) = self
+                            .resources
+                            .deformable_gpu
                             .draw_range(crate::mesh::MeshId(*mesh), dynamic_section)
                         {
                             return range;
@@ -1610,9 +1615,11 @@ impl Renderer {
             let asset = snapshot.meshes.asset(crate::mesh::MeshId(*mesh));
             let base_range = |level: usize| {
                 if level == 0 {
-                    let dynamic_section = (*section != resources::WHOLE_MESH_SECTION)
-                        .then_some(*section as usize);
-                    if let Some(range) = self.resources.deformable_gpu
+                    let dynamic_section =
+                        (*section != resources::WHOLE_MESH_SECTION).then_some(*section as usize);
+                    if let Some(range) = self
+                        .resources
+                        .deformable_gpu
                         .draw_range(crate::mesh::MeshId(*mesh), dynamic_section)
                     {
                         return range;
@@ -1742,9 +1749,11 @@ impl Renderer {
             let asset = snapshot.meshes.asset(crate::mesh::MeshId(mesh));
             let base_range = |level: usize| {
                 if level == 0 {
-                    let dynamic_section = (section != resources::WHOLE_MESH_SECTION)
-                        .then_some(section as usize);
-                    if let Some(range) = self.resources.deformable_gpu
+                    let dynamic_section =
+                        (section != resources::WHOLE_MESH_SECTION).then_some(section as usize);
+                    if let Some(range) = self
+                        .resources
+                        .deformable_gpu
                         .draw_range(crate::mesh::MeshId(mesh), dynamic_section)
                     {
                         return range;
@@ -2175,7 +2184,9 @@ impl Renderer {
                 // faces use base buffers, but grass may use cheap LOD2.
                 let range = |surface: Option<usize>| -> (u32, u32) {
                     if lod == 0 {
-                        if let Some(range) = self.resources.deformable_gpu
+                        if let Some(range) = self
+                            .resources
+                            .deformable_gpu
                             .draw_range(MeshId(m as u32), surface)
                         {
                             return range;

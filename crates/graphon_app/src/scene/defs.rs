@@ -1522,7 +1522,7 @@ pub struct GesNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub physics: Option<GesPhysics>,
     /// Stage 21: optional deformable component bundle on any .ges node.
-    #[serde(default, skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deformable: Option<crate::deformable_assets::SceneDeformableComponents>,
     /// Источник navmesh из импортированной ноды/меша с суффиксом `_walk`.
     #[serde(default, skip_serializing_if = "is_false")]

@@ -22,7 +22,11 @@ pub struct CageBinding {
 
 impl CageBinding {
     pub fn evaluate(&self, cage_positions: &[[f32; 3]]) -> Result<[f32; 3], &'static str> {
-        if self.indices.iter().any(|&index| index as usize >= cage_positions.len()) {
+        if self
+            .indices
+            .iter()
+            .any(|&index| index as usize >= cage_positions.len())
+        {
             return Err("cage binding index out of range");
         }
         let p = self.indices.map(|index| cage_positions[index as usize]);
@@ -73,7 +77,11 @@ impl RenderMeshAsset {
         if !self.uvs.is_empty() && self.uvs.len() != self.positions.len() {
             return Err("render mesh UV count mismatch");
         }
-        if self.positions.iter().flatten().any(|value| !value.is_finite())
+        if self
+            .positions
+            .iter()
+            .flatten()
+            .any(|value| !value.is_finite())
             || self.uvs.iter().flatten().any(|value| !value.is_finite())
         {
             return Err("non-finite render mesh data");
@@ -132,11 +140,7 @@ impl SimulationCageComponent {
         render.validate().map_err(|error| error.to_owned())?;
         validate_cage_surface(cage)?;
 
-        let rest: Vec<[f32; 3]> = cage
-            .rest_pos
-            .iter()
-            .map(|p| [p[0], p[1], p[2]])
-            .collect();
+        let rest: Vec<[f32; 3]> = cage.rest_pos.iter().map(|p| [p[0], p[1], p[2]]).collect();
         let mut bindings = Vec::with_capacity(render.positions.len());
 
         for (render_index, &point) in render.positions.iter().enumerate() {
@@ -166,8 +170,8 @@ impl SimulationCageComponent {
                 }
             }
 
-            let (distance2, face_index, bary, closest) = best
-                .ok_or_else(|| format!("render vertex {} has no cage surface", render_index))?;
+            let (distance2, face_index, bary, closest) =
+                best.ok_or_else(|| format!("render vertex {} has no cage surface", render_index))?;
             if self.max_binding_distance > 0.0
                 && distance2.sqrt() > f64::from(self.max_binding_distance)
             {
@@ -217,11 +221,7 @@ impl SimulationCageComponent {
             }
         }
 
-        let rest: Vec<[f32; 3]> = cage
-            .rest_pos
-            .iter()
-            .map(|p| [p[0], p[1], p[2]])
-            .collect();
+        let rest: Vec<[f32; 3]> = cage.rest_pos.iter().map(|p| [p[0], p[1], p[2]]).collect();
         let mut bindings = Vec::with_capacity(cage.positions.len() + cage.edges.len());
         let mut positions = Vec::with_capacity(cage.positions.len() + cage.edges.len());
         let mut uvs = Vec::with_capacity(cage.positions.len() + cage.edges.len());
@@ -248,8 +248,7 @@ impl SimulationCageComponent {
                 rest[face[1] as usize],
                 rest[face[2] as usize],
             ];
-            let frame = surface_frame(p[0], p[1], p[2])
-                .map_err(|error| error.to_owned())?;
+            let frame = surface_frame(p[0], p[1], p[2]).map_err(|error| error.to_owned())?;
             for (a, b, opposite) in [
                 (face[0], face[1], face[2]),
                 (face[1], face[2], face[0]),
@@ -266,13 +265,12 @@ impl SimulationCageComponent {
 
         let mut midpoint = BTreeMap::<(u32, u32), u32>::new();
         for ((a, b), info) in &edges {
-            let index = u32::try_from(bindings.len())
-                .map_err(|_| "render subdivision vertex overflow")?;
+            let index =
+                u32::try_from(bindings.len()).map_err(|_| "render subdivision vertex overflow")?;
             midpoint.insert((*a, *b), index);
 
             let smooth = info.opposites.len() == 2
-                && dot3f(info.normals[0], info.normals[1])
-                    > self.subdivision_smooth_cosine;
+                && dot3f(info.normals[0], info.normals[1]) > self.subdivision_smooth_cosine;
             let binding = if smooth {
                 CageBinding {
                     indices: [*a, *b, info.opposites[0], info.opposites[1]],
@@ -300,12 +298,7 @@ impl SimulationCageComponent {
             let ab = midpoint[&edge_key(a, b)];
             let bc = midpoint[&edge_key(b, c)];
             let ca = midpoint[&edge_key(c, a)];
-            triangles.extend_from_slice(&[
-                [a, ab, ca],
-                [ab, b, bc],
-                [ca, bc, c],
-                [ab, bc, ca],
-            ]);
+            triangles.extend_from_slice(&[[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
         }
 
         PreparedRenderMesh::new(

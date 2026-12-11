@@ -4,9 +4,7 @@
 use std::{fs, path::Path};
 
 use graphon_app::{
-    asset_ids::AssetRegistry,
-    deformable_assets::DeformablePlayState,
-    scene::SceneData,
+    asset_ids::AssetRegistry, deformable_assets::DeformablePlayState, scene::SceneData,
 };
 
 #[test]
@@ -34,13 +32,25 @@ fn tinynedo_cloth_scene_loads_and_instantiates_three_distinct_simulators() {
     assert!(falling.cloth.is_some());
     let tearing = scene.deformables.get(&30).expect("fracture test cloth");
     let settings = tearing.tearing.expect("real tear enabled in scene");
-    assert_eq!(settings.mode, graphon_deform::damage::TearingMode::DynamicVertexSplit);
+    assert_eq!(
+        settings.mode,
+        graphon_deform::damage::TearingMode::DynamicVertexSplit
+    );
     assert!(settings.enable_tearing);
     assert!(!settings.enable_plasticity);
     assert!(settings.tear_threshold < 1.1);
     assert_eq!(tearing.attachments.len(), 2);
-    assert_eq!((tearing.attachments[0].vertex, tearing.attachments[1].vertex), (0, 8));
-    assert_eq!((tearing.attachments[0].target_entity, tearing.attachments[1].target_entity), (301, 302));
+    assert_eq!(
+        (tearing.attachments[0].vertex, tearing.attachments[1].vertex),
+        (0, 8)
+    );
+    assert_eq!(
+        (
+            tearing.attachments[0].target_entity,
+            tearing.attachments[1].target_entity
+        ),
+        (301, 302)
+    );
     assert_eq!(tearing.wind_volumes.len(), 1);
     assert_eq!(hanging.attachments.len(), 2);
     assert_eq!(hanging.attachments[0].vertex, 0);
@@ -96,15 +106,15 @@ fn tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu() {
 
     let frames = collect_cloth_frames(&world);
     assert_eq!(frames.len(), 3);
-    assert!(frames.iter().any(|frame| frame.object_id == 30
-        && frame.tearing.is_some()));
+    assert!(frames
+        .iter()
+        .any(|frame| frame.object_id == 30 && frame.tearing.is_some()));
 
-    let instance = wgpu::Instance::new(
-        wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
-    );
-    let adapter = pollster::block_on(
-        instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
-    ).expect("physical GPU adapter");
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("physical GPU adapter");
     assert!(
         matches!(
             adapter.get_info().device_type,
@@ -112,23 +122,26 @@ fn tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu() {
         ),
         "fracture acceptance must run on a physical GPU",
     );
-    let (device, queue) = pollster::block_on(
-        adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("full scene cloth fracture acceptance"),
-            required_features: adapter.features() & wgpu::Features::SHADER_F16,
-            required_limits: graphon_gfx::desktop_limits(&adapter),
-            ..Default::default()
-        }),
-    ).expect("GPU device");
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("full scene cloth fracture acceptance"),
+        required_features: adapter.features() & wgpu::Features::SHADER_F16,
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .expect("GPU device");
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("live cloth fracture scene render"),
         size: wgpu::Extent3d {
-            width: WIDTH, height: HEIGHT, depth_or_array_layers: 1,
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
         },
-        mip_level_count: 1, sample_count: 1,
-        dimension: wgpu::TextureDimension::D2, format,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
@@ -143,9 +156,12 @@ fn tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu() {
     for tick in 0..=180 {
         world.time_s = tick as f32 / 60.0;
         let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, 50.0, 0.1, 100.0);
-        runtime.update_and_publish(
-            &device, &queue, &mut renderer, &mut snapshot, &frames,
-        ).expect("live GPU solver -> deformable publish");
+        runtime
+            .update_and_publish(&device, &queue, &mut renderer, &mut snapshot, &frames)
+            .expect("live GPU solver -> deformable publish");
+        // Production never waits for readback. This deterministic acceptance
+        // loop has no real-time swapchain pacing, so drain GPU work between ticks.
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
 
         let state = runtime.live_topology(30).expect("fracture cloth topology");
         if tick == 0 {
@@ -153,8 +169,12 @@ fn tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu() {
             // Render initial unsplit geometry with two-phase occlusion,
             // shadows and triangle BLAS enabled.
             queue.submit([renderer.render(
-                &device, &queue, &snapshot, &target_view,
-                (WIDTH, HEIGHT), false,
+                &device,
+                &queue,
+                &snapshot,
+                &target_view,
+                (WIDTH, HEIGHT),
+                false,
             )]);
         } else if let Some(initial) = before {
             if state.0 > initial.0 && state.1 > initial.1 && state.2 > initial.2 {
@@ -175,20 +195,26 @@ fn tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu() {
                         draw.material.shader = SHADER_UID;
                     }
                 }
-                snapshot.surface_graphs.push(graphon_render::snapshot::SgFrameGraph {
-                    uid: SHADER_UID,
-                    graph,
-                    params_key: 0,
-                    params_page: [0.0; graphon_render::shader_graph::SG_PARAMS_PAGE_FLOATS],
-                    statics: Default::default(),
-                    identity_hash: SHADER_UID,
-                    code: None,
-                });
+                snapshot
+                    .surface_graphs
+                    .push(graphon_render::snapshot::SgFrameGraph {
+                        uid: SHADER_UID,
+                        graph,
+                        params_key: 0,
+                        params_page: [0.0; graphon_render::shader_graph::SG_PARAMS_PAGE_FLOATS],
+                        statics: Default::default(),
+                        identity_hash: SHADER_UID,
+                        code: None,
+                    });
                 // Render after the solver-driven topology event through the
                 // real raster/shadow/occlusion/triangle-RT scene paths.
                 queue.submit([renderer.render(
-                    &device, &queue, &snapshot, &target_view,
-                    (WIDTH, HEIGHT), false,
+                    &device,
+                    &queue,
+                    &snapshot,
+                    &target_view,
+                    (WIDTH, HEIGHT),
+                    false,
                 )]);
                 break;
             }
@@ -200,8 +226,14 @@ fn tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu() {
     );
     let original = before.unwrap();
     assert!(fractured.0 > original.0, "topology generation must advance");
-    assert!(fractured.1 > original.1, "solver must duplicate simulation vertices");
-    assert!(fractured.2 > original.2, "render lineage must grow with split topology");
+    assert!(
+        fractured.1 > original.1,
+        "solver must duplicate simulation vertices"
+    );
+    assert!(
+        fractured.2 > original.2,
+        "render lineage must grow with split topology"
+    );
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     println!(
         "full scene GPU fracture: tick={tick}, solver vertices {}->{},          render vertices {}->{}, generation {}->{}",
@@ -214,12 +246,12 @@ fn tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu() {
 #[test]
 #[ignore = "physical GPU, warmup and 1280x720 frame timing"]
 fn tinynedo_cloth_60fps_frame_budget_gpu() {
-    use std::time::Instant;
     use graphon_app::{
         deformable_runtime::{collect_cloth_frames, ClothGpuRuntime},
         world::{GiMode, World},
     };
     use graphon_render::{raytracing::RayTracingBackend, Renderer};
+    use std::time::Instant;
 
     const WIDTH: u32 = 1280;
     const HEIGHT: u32 = 720;
@@ -239,12 +271,11 @@ fn tinynedo_cloth_60fps_frame_budget_gpu() {
     let frames = collect_cloth_frames(&world);
     assert_eq!(frames.len(), 3);
 
-    let instance = wgpu::Instance::new(
-        wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
-    );
-    let adapter = pollster::block_on(
-        instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
-    ).expect("physical GPU adapter");
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("physical GPU adapter");
     let gpu_info = adapter.get_info();
     assert!(
         matches!(
@@ -253,23 +284,26 @@ fn tinynedo_cloth_60fps_frame_budget_gpu() {
         ),
         "performance must not be sampled on a software adapter",
     );
-    let (device, queue) = pollster::block_on(
-        adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("cloth steady-state 60fps GPU benchmark"),
-            required_features: adapter.features() & wgpu::Features::SHADER_F16,
-            required_limits: graphon_gfx::desktop_limits(&adapter),
-            ..Default::default()
-        }),
-    ).expect("GPU device");
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("cloth steady-state 60fps GPU benchmark"),
+        required_features: adapter.features() & wgpu::Features::SHADER_F16,
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .expect("GPU device");
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("cloth 60fps benchmark color"),
         size: wgpu::Extent3d {
-            width: WIDTH, height: HEIGHT, depth_or_array_layers: 1,
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
         },
-        mip_level_count: 1, sample_count: 1,
-        dimension: wgpu::TextureDimension::D2, format,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
@@ -279,23 +313,41 @@ fn tinynedo_cloth_60fps_frame_budget_gpu() {
     let mut cloth_ms = Vec::with_capacity(MEASURED);
     let mut render_ms = Vec::with_capacity(MEASURED);
     let mut wait_ms = Vec::with_capacity(MEASURED);
+    let mut simulated_ticks = 0u64;
+    let mut deferred_objects = 0u64;
+    let mut reused_objects = 0u64;
+    let mut refreshed_objects = 0u64;
+    let mut damage_readback_ms = 0.0f64;
+    let mut contact_readback_ms = 0.0f64;
     for tick in 0..WARMUP + MEASURED {
         world.time_s = tick as f32 / 60.0;
         let begin = Instant::now();
         let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, 50.0, 0.1, 100.0);
         let before_cloth = Instant::now();
-        runtime.update_and_publish(
-            &device, &queue, &mut renderer, &mut snapshot, &frames,
-        ).expect("live cloth GPU update");
+        runtime
+            .update_and_publish(&device, &queue, &mut renderer, &mut snapshot, &frames)
+            .expect("live cloth GPU update");
         let before_render = Instant::now();
         queue.submit([renderer.render(
-            &device, &queue, &snapshot, &target_view,
-            (WIDTH, HEIGHT), false,
+            &device,
+            &queue,
+            &snapshot,
+            &target_view,
+            (WIDTH, HEIGHT),
+            false,
         )]);
         let before_wait = Instant::now();
-        device.poll(wgpu::PollType::wait_indefinitely())
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
             .expect("complete GPU frame before taking wall-time sample");
         if tick >= WARMUP {
+            let profile = runtime.profile();
+            simulated_ticks += u64::from(profile.fixed_steps);
+            deferred_objects += u64::from(profile.simulation_deferred_objects);
+            reused_objects += u64::from(profile.broadphase_reuse_objects);
+            refreshed_objects += u64::from(profile.broadphase_refresh_objects);
+            damage_readback_ms += f64::from(profile.damage_readback_ms);
+            contact_readback_ms += f64::from(profile.contact_readback_ms);
             total_ms.push(begin.elapsed().as_secs_f64() * 1000.0);
             cloth_ms.push((before_render - before_cloth).as_secs_f64() * 1000.0);
             render_ms.push((before_wait - before_render).as_secs_f64() * 1000.0);
@@ -319,11 +371,211 @@ fn tinynedo_cloth_60fps_frame_budget_gpu() {
          total avg={:.2}ms p50={:.2}ms p95={:.2}ms p95_fps={:.1}; \
          cloth avg={:.2}ms p95={:.2}ms; render_encode avg={:.2}ms p95={:.2}ms; \
          gpu_wait avg={:.2}ms p95={:.2}ms",
-        gpu_info.name, WIDTH, HEIGHT, WARMUP, MEASURED,
-        avg, p50, p95, 1000.0 / p95,
-        cloth_avg, cloth_p95, render_avg, render_p95, wait_avg, wait_p95,
+        gpu_info.name,
+        WIDTH,
+        HEIGHT,
+        WARMUP,
+        MEASURED,
+        avg,
+        p50,
+        p95,
+        1000.0 / p95,
+        cloth_avg,
+        cloth_p95,
+        render_avg,
+        render_p95,
+        wait_avg,
+        wait_p95,
+    );
+    println!("cloth benchmark work: ticks={simulated_ticks}/{} deferred={deferred_objects} broadphase reuse={reused_objects} refresh={refreshed_objects} damage_readback avg={:.4}ms contact_readback avg={:.4}ms", MEASURED * frames.len(), damage_readback_ms / MEASURED as f64, contact_readback_ms / MEASURED as f64);
+    // Do not mistake skipped simulation ticks for acceleration.
+    assert!(
+        simulated_ticks >= (MEASURED * frames.len() - frames.len() * 2) as u64,
+        "benchmark did not execute the expected fixed ticks"
+    );
+    assert_eq!(
+        deferred_objects, 0,
+        "GPU work was deferred despite test pacing"
     );
     if std::env::var("GRAPHON_CLOTH_BENCH_STRICT").as_deref() == Ok("1") {
         assert!(p95 <= 1000.0 / 60.0, "cloth frame p95 exceeds 60fps budget");
     }
+}
+
+/// The profiler must publish genuine, delayed timestamp results while the
+/// solver runs on a physical GPU. No render or performance threshold required.
+#[test]
+#[ignore = "physical GPU timestamp profiling"]
+fn tinynedo_cloth_profiler_gpu() {
+    use graphon_app::{
+        deformable_runtime::{collect_cloth_frames, ClothGpuRuntime},
+        profiler_panel::set_cloth_gpu_detail,
+        world::World,
+    };
+    use graphon_render::{gpu_timer::set_gpu_timing, Renderer};
+
+    struct ResetProfiling;
+    impl Drop for ResetProfiling {
+        fn drop(&mut self) {
+            set_gpu_timing(false);
+            set_cloth_gpu_detail(false);
+        }
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::env::set_current_dir(&root).expect("project asset root");
+    let source = fs::read_to_string("assets/scenes/tinynedo_cloth_test.ges").unwrap();
+    let registry = AssetRegistry::scan(Path::new("assets"));
+    let scene = SceneData::from_ges_str(&source, &registry).unwrap();
+    let mut world = World::from_scene_in(&scene, &registry);
+    world.start_play();
+    let frames = collect_cloth_frames(&world);
+    assert_eq!(frames.len(), 3);
+
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("physical GPU adapter");
+    let info = adapter.get_info();
+    assert!(matches!(
+        info.device_type,
+        wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+    ));
+    let features = adapter.features()
+        & (wgpu::Features::SHADER_F16
+            | wgpu::Features::TIMESTAMP_QUERY
+            | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES);
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("cloth profiler physical GPU test"),
+        required_features: features,
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .expect("GPU device");
+    let mut renderer = Renderer::new(
+        &device,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        (160, 120),
+        1.0,
+    );
+    let mut runtime = ClothGpuRuntime::default();
+    let _reset = ResetProfiling;
+    set_gpu_timing(true);
+    set_cloth_gpu_detail(true);
+    let mut gpu_seen = false;
+    let mut detail_seen = false;
+    let mut kernels_seen = false;
+    let mut damage_requests = 0;
+    let mut damage_completed = 0;
+    let mut contact_requests = 0;
+    let mut contact_completed = 0;
+    let mut broadphase_reuse = 0;
+    let mut steps = 0;
+    for tick in 0..5 {
+        world.time_s = tick as f32 / 60.0;
+        let mut snapshot = world.extract(4.0 / 3.0, 50.0, 0.1, 100.0);
+        runtime
+            .update_and_publish(&device, &queue, &mut renderer, &mut snapshot, &frames)
+            .unwrap();
+        let p = runtime.profile();
+        assert_eq!(p.objects, 3);
+        assert_eq!(p.completed_objects, p.objects);
+        assert!(!p.failed && p.total_ms.is_finite() && p.total_ms > 0.0);
+        assert!(p.sim_vertices > 0 && p.render_vertices > 0);
+        assert!(p.total_ms + 0.01 >= p.solver_ms + p.reconstruction_ms + p.damage_readback_ms);
+        steps += p.fixed_steps;
+        damage_requests += p.damage_readback_requests;
+        damage_completed += p.damage_readbacks;
+        contact_requests += p.contact_readback_requests;
+        contact_completed += p.contact_probes;
+        broadphase_reuse += p.broadphase_reuse_objects;
+        assert!(damage_completed <= damage_requests);
+        assert!(contact_completed <= contact_requests);
+        if p.substeps > 0 {
+            assert!(p.direct_dispatches > 0 && p.direct_workgroups >= p.direct_dispatches);
+            assert!(p.iterations > 0);
+            assert!(p.solver_submissions >= u64::from(p.fixed_steps + p.substeps));
+            assert!(p.kernel_dispatches.iter().sum::<u64>() <= p.direct_dispatches);
+            assert!(p.kernel_workgroups.iter().sum::<u64>() <= p.direct_workgroups);
+            for &count in &p.kernel_dispatches[..13] {
+                assert_eq!(
+                    count, p.iterations,
+                    "one dispatch per kernel per neural iteration"
+                );
+            }
+        }
+        if p.gpu_kernel_pairs > 0 {
+            assert!(p.gpu_kernel_pairs <= p.gpu_kernel_expected);
+            assert_eq!(
+                p.gpu_kernel_ms.iter().flatten().count(),
+                p.gpu_kernel_pairs as usize
+            );
+            assert!(p
+                .gpu_kernel_ms
+                .iter()
+                .flatten()
+                .all(|ms| ms.is_finite() && *ms >= 0.0));
+            kernels_seen |= p.gpu_kernel_ms[..13].iter().all(Option::is_some)
+                && p.gpu_kernel_ms[13].is_some()
+                && p.gpu_kernel_ms[19].is_some();
+        }
+        if p.gpu_sequence != 0 {
+            assert!(p.gpu_sequence < p.sequence);
+            assert!(p.gpu_pairs > 0 && p.gpu_pairs <= p.gpu_expected_pairs);
+            if p.gpu_solver_ms.is_some_and(|ms| ms.is_finite() && ms > 0.0)
+                && p.gpu_reconstruction_ms
+                    .is_some_and(|ms| ms.is_finite() && ms > 0.0)
+            {
+                gpu_seen = true;
+            }
+        }
+        if p.gpu_detail_pairs > 0 {
+            assert!(p.gpu_detail_pairs <= p.gpu_detail_expected);
+            assert!(frames
+                .iter()
+                .any(|frame| frame.object_id == p.gpu_detail_object));
+            assert!(p
+                .gpu_detail_ms
+                .iter()
+                .flatten()
+                .all(|ms| ms.is_finite() && *ms >= 0.0));
+            detail_seen |= p.gpu_detail_ms[4].is_some_and(|ms| ms > 0.0);
+        }
+        println!("cloth profiler frame {}: {:?}", tick, p);
+        // Only the test waits; production profiling is asynchronous.
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    }
+    assert!(steps > 0);
+    assert!(damage_requests > 0 && damage_completed > 0);
+    assert!(contact_requests > 0 && contact_completed > 0);
+    assert!(
+        broadphase_reuse > 0,
+        "quiet objects must use upstream broadphase reuse"
+    );
+    if features.contains(wgpu::Features::TIMESTAMP_QUERY) {
+        assert!(
+            gpu_seen,
+            "no delayed solver/reconstruction GPU measurements"
+        );
+    }
+    if features.contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES) {
+        assert!(detail_seen, "no in-pass neural cycle measurements");
+        assert!(
+            kernels_seen,
+            "no complete neural kernel / hash-clear / indirect-build sample"
+        );
+    }
+    let mut snapshot = world.extract(4.0 / 3.0, 50.0, 0.1, 100.0);
+    runtime
+        .update_and_publish(&device, &queue, &mut renderer, &mut snapshot, &[])
+        .unwrap();
+    let p = runtime.profile();
+    assert_eq!(p.objects, 0);
+    assert_eq!(p.fixed_steps, 0);
+    assert_eq!(p.gpu_sequence, 0);
+    println!(
+        "physical cloth profiling verified: {} aggregate={} detailed={} kernels={}",
+        info.name, gpu_seen, detail_seen, kernels_seen
+    );
 }

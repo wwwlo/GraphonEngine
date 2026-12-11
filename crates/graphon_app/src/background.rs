@@ -1058,7 +1058,10 @@ mod tests {
                 break;
             }
         }
-        assert!(returned_to_fast_path, "balanced batches should restore the shared fast path");
+        assert!(
+            returned_to_fast_path,
+            "balanced batches should restore the shared fast path"
+        );
     }
 
     #[test]

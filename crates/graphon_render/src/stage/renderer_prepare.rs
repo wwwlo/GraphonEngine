@@ -242,7 +242,8 @@ impl Renderer {
         // (GPU-буферы источника), см. ниже.
         self.tess_plan = super::frame_data::build_tess_plan(snapshot);
         // Do not tessellate the final solver topology a second time.
-        self.tess_plan.retain(|mesh, _| !self.resources.deformable_gpu.is_registered(*mesh));
+        self.tess_plan
+            .retain(|mesh, _| !self.resources.deformable_gpu.is_registered(*mesh));
         self.resources
             .ensure_tess_capacity(device, snapshot.meshes.len() as u64);
         self.resources
@@ -774,7 +775,9 @@ impl Renderer {
                     let Some(gpu) = self.resources.mesh_opt(crate::mesh::MeshId(m as u32)) else {
                         continue;
                     };
-                    let index_count = self.resources.deformable_gpu
+                    let index_count = self
+                        .resources
+                        .deformable_gpu
                         .draw_range(crate::mesh::MeshId(m as u32), None)
                         .map_or_else(|| (gpu.index_buffer.size() / 4) as u32, |range| range.1);
                     args[m as usize * 32..m as usize * 32 + 4]
@@ -1223,20 +1226,26 @@ impl Renderer {
         // Stage 22: publish the same final GPU vertex stream before recording
         // any RT transfer/refit or raster draw. Static mesh uploads are ready.
         if self.resources.deformable_gpu.is_active()
-            || self.resources.deformable_gpu.has_published() {
-            let mut deform_encoder = device.create_command_encoder(
-                &wgpu::CommandEncoderDescriptor {
+            || self.resources.deformable_gpu.has_published()
+        {
+            let mut deform_encoder =
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("GPU deformable stream before raster"),
-                },
-            );
+                });
             let result = self.resources.deformable_gpu.encode(
-                device, queue, &mut deform_encoder, snapshot,
+                device,
+                queue,
+                &mut deform_encoder,
+                snapshot,
                 &self.resources.meshes,
                 self.prev_view_proj.is_none() || snapshot.reset_history,
-                view_proj, self.prev_view_proj,
+                view_proj,
+                self.prev_view_proj,
             );
             match result {
-                Ok(count) if count > 0 => { queue.submit([deform_encoder.finish()]); }
+                Ok(count) if count > 0 => {
+                    queue.submit([deform_encoder.finish()]);
+                }
                 Ok(_) => {}
                 Err(error) => {
                     log::error!("deformable GPU render bridge: {error}");
@@ -1425,7 +1434,9 @@ impl Renderer {
             record_inputs.push(InstanceRecordInput {
                 lod,
                 forced,
-                moved: moved || morph_base != 0 || snapshot.meshes.skin_of(instance.mesh).is_some()
+                moved: moved
+                    || morph_base != 0
+                    || snapshot.meshes.skin_of(instance.mesh).is_some()
                     || self.resources.deformable_gpu.is_registered(instance.mesh),
                 bounds_inflate: bounds_inflate + morph_inflate * scale,
                 tess_stage2,
@@ -1481,8 +1492,7 @@ impl Renderer {
                     .deformable_gpu
                     .vertex_composition_state(instance.mesh)
                     .unwrap_or((0, true));
-                let composition_word =
-                    generation | (u32::from(reset_vertex_history) << 31);
+                let composition_word = generation | (u32::from(reset_vertex_history) << 31);
                 record[77] = f32::from_bits(composition_word);
                 record[78] = -2.0;
                 continue;
@@ -1515,9 +1525,15 @@ impl Renderer {
             .enumerate()
         {
             let code = record[stride - 1].to_bits() & 31;
-            let base = if self.resources.deformable_gpu.is_registered(snapshot.instances[i].mesh) {
+            let base = if self
+                .resources
+                .deformable_gpu
+                .is_registered(snapshot.instances[i].mesh)
+            {
                 0
-            } else { *base };
+            } else {
+                *base
+            };
             record[stride - 1] = f32::from_bits(code | (base << 5));
         }
         self.last_prep_breakdown.instance_pack_ms = instance_start.elapsed().as_secs_f32() * 1000.0;
@@ -1720,7 +1736,8 @@ impl Renderer {
         // on the GPU and identical to the supported RT vertex deformation.
         self.ray_scene.configure_deformable_meshes(&self.resources);
         let occlusion_gpu_bounds = crate::raytracing::occlusion_gpu_bounds_needed(snapshot)
-            || (self.resources.deformable_gpu.is_active() && snapshot.occlusion.two_phase
+            || (self.resources.deformable_gpu.is_active()
+                && snapshot.occlusion.two_phase
                 && snapshot.occlusion.active(snapshot.instances.len()));
         let ray_consumers = needs_gi_proxies(snapshot);
         let gi_needed = ray_consumers || occlusion_gpu_bounds;
@@ -1906,7 +1923,10 @@ impl Renderer {
                             })
                         });
                     }
-                    let tess_jobs = if !tess_transfer.iter().any(|(mesh, _, _)| self.resources.tess_state(*mesh).is_some()) {
+                    let tess_jobs = if !tess_transfer
+                        .iter()
+                        .any(|(mesh, _, _)| self.resources.tess_state(*mesh).is_some())
+                    {
                         Vec::new()
                     } else {
                         self.resources.tess_jobs()
@@ -2022,9 +2042,10 @@ impl Renderer {
                         let transfers = self.ray_scene.tess_transfer_jobs(arena_base);
                         let bounds = self.ray_scene.occlusion_bounds_jobs(snapshot, arena_base);
                         if !transfers.is_empty() || !bounds.is_empty() {
-                            let tess_jobs = if transfers.iter().any(|(mesh, _, _)|
-                                self.resources.tess_state(*mesh).is_some()
-                            ) {
+                            let tess_jobs = if transfers
+                                .iter()
+                                .any(|(mesh, _, _)| self.resources.tess_state(*mesh).is_some())
+                            {
                                 self.resources.tess_jobs()
                             } else {
                                 Vec::new()
@@ -2045,7 +2066,10 @@ impl Renderer {
                             uploads.encode_after_upload(device, |encoder| {
                                 if !transfers.is_empty() {
                                     crate::gpu_timer::measure_prep(
-                                        timer, keys, encoder, crate::gpu_timer::RT_DEFORM,
+                                        timer,
+                                        keys,
+                                        encoder,
+                                        crate::gpu_timer::RT_DEFORM,
                                         |encoder| {
                                             if !tess_jobs.is_empty() {
                                                 crate::passes::tessellate::encode_jobs(
@@ -2059,8 +2083,18 @@ impl Renderer {
                                     );
                                 }
                                 ray_scene.encode_gpu_refits(
-                                    device, encoder, arena, &refits, &Default::default(),
-                                    &[], resources, snapshot, &[], &bounds, timer, keys,
+                                    device,
+                                    encoder,
+                                    arena,
+                                    &refits,
+                                    &Default::default(),
+                                    &[],
+                                    resources,
+                                    snapshot,
+                                    &[],
+                                    &bounds,
+                                    timer,
+                                    keys,
                                 );
                             });
                         }
@@ -2071,7 +2105,9 @@ impl Renderer {
                     if let Some(arena_base) = self.ray_scene.uploaded_arena_base() {
                         let bounds = self.ray_scene.occlusion_bounds_jobs(snapshot, arena_base);
                         if !bounds.is_empty() {
-                            let timer = self.gpu_timer.as_ref()
+                            let timer = self
+                                .gpu_timer
+                                .as_ref()
                                 .filter(|_| crate::gpu_timer::gpu_timing_enabled())
                                 .map(|timer| timer.frame_view());
                             let resources = &self.resources;
@@ -2080,11 +2116,19 @@ impl Renderer {
                             let keys = &mut self.gpu_prep_pairs;
                             uploads.encode_after_upload(device, |encoder| {
                                 crate::gpu_timer::measure_prep(
-                                    timer, keys, encoder, crate::gpu_timer::RT_DEFORM,
-                                    |encoder| ray_scene.encode_occlusion_bounds_only(
-                                        device, encoder, arena,
-                                        resources.instances_buffer(), &bounds,
-                                    ),
+                                    timer,
+                                    keys,
+                                    encoder,
+                                    crate::gpu_timer::RT_DEFORM,
+                                    |encoder| {
+                                        ray_scene.encode_occlusion_bounds_only(
+                                            device,
+                                            encoder,
+                                            arena,
+                                            resources.instances_buffer(),
+                                            &bounds,
+                                        )
+                                    },
                                 );
                             });
                         }

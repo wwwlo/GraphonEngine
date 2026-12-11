@@ -1,31 +1,45 @@
-# tinyNeDO / GraphonEngine GPU Cloth acceptance scene.
-# Launch: GRAPHON_SCENE=assets/scenes/tinynedo_cloth_test.ges
-# Press Play to start simulation. A/B are baseline cloth instances.
-# C is a deliberately tensioned DynamicVertexSplit fracture acceptance case.
-# All three use isolated 9x9 solver/render meshes. Pins are scene groups.
-# Acceptance: C must change its topology generation while playing, then
-# exercise final render, Dynamic Bounds, shadow and BLAS updates.
-# Automated physical-GPU acceptance (when Windows MSVC linker is operational):
-# cargo test -p graphon_app --test tinynedo_cloth_scene -- --ignored --nocapture
-# This scene only defines the stress case; the GPU test fails without a real tear.
 scene:
   version: 1
-  name: "tinyNeDO Cloth Test"
+  name: tinyNeDO Cloth Test
 settings:
   camera:
     orbit_radius: 10.5
     height: 5.2
-    target: [0.0, 1.65, 0.0]
+    target:
+    - 0.0
+    - 1.65
+    - 0.0
   sun:
-    dir: [0.50004375, 0.4870426, 0.71606266]
-    color: [1.0, 0.94, 0.86]
+    dir:
+    - 0.50004375
+    - 0.4870426
+    - 0.71606266
+    color:
+    - 1.0
+    - 0.94
+    - 0.86
     intensity: 8.0
   ambient:
-    sky: [0.28, 0.38, 0.52]
-    sky_gain: 0.55
-    ground: [0.10, 0.09, 0.08]
-    ground_gain: 0.4
-  # Exercise current-frame dynamic bounds in both Hi-Z culling phases.
+    sky:
+    - 0.154
+    - 0.209
+    - 0.28599998
+    sky_gain: 1.0
+    ground:
+    - 0.040000003
+    - 0.036000002
+    - 0.032
+    ground_gain: 1.0
+  audio:
+    master_gain: 1.0
+    doppler_factor: 1.0
+    reverb_preset: off
+    reverb_wet: 0.4
+    echo_wet: 0.0
+    echo:
+      delay: 0.09
+      feedback: 0.35
+      damping: 0.3
   occlusion:
     enabled: true
     frames: 2
@@ -37,159 +51,553 @@ settings:
     min_instances: 0
     diagnostics: true
 nodes:
-  - id: 1
-    name: "Test floor (static collider)"
-    kind: mesh
-    transform: { pos: [0.0, -0.12, 0.0], scale: [12.0, 0.24, 6.5] }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.20, 0.23, 0.27], roughness: 0.9, metalness: 0.0 }
-    physics: { body: static, collider: box }
-
-  # Left: a vertical cloth sheet fixed by its two upper corners (grid indices 0, 8).
-  # Source cloth.gdf lies in XZ; a 90-degree rotation about X makes Z- the top edge.
-  - id: 10
-    name: "Cloth A - wind and pinned corners"
-    kind: mesh
-    transform:
-      pos: [-2.7, 2.30, 0.0]
-      rot_x: 1.5707963
-      scale: [2.4, 2.4, 2.4]
-    mesh:
-      source: { uid: 0, path: "deformables/presets/cloth.gltf#cloth" }
-      material: { albedo: [0.16, 0.48, 0.78], roughness: 0.82, metalness: 0.0 }
-    deformable:
-      asset: { uid: 0, path: "deformables/presets/cloth.gdf" }
-      material_asset: { uid: 0, path: "deformables/materials/fabric.gdfm" }
-      cloth:
-        substeps: 4
-        iterations: 5
-        self_collision: true
-        wind_drag: 0.7
-        wind_lift: 0.35
-      attachments:
-        - { vertex: 0, target_entity: 101, local_offset: [0.0, 0.0, 0.0], stiffness: 1.0 }
-        - { vertex: 8, target_entity: 102, local_offset: [0.0, 0.0, 0.0], stiffness: 1.0 }
-      wind_volumes:
-        - { half_extents: [8.0, 8.0, 8.0], velocity: [2.0, 0.0, 0.65], turbulence: 0.2 }
-
-  - id: 101
-    name: "Cloth A - left pin"
-    kind: group
-    transform: { pos: [-3.9, 3.5, 0.0] }
-  - id: 102
-    name: "Cloth A - right pin"
-    kind: group
-    transform: { pos: [-1.5, 3.5, 0.0] }
-
-  - id: 103
-    name: "Cloth A - frame rail (visual)"
-    kind: mesh
-    transform: { pos: [-2.7, 3.59, 0.0], scale: [2.57, 0.09, 0.10] }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.82, 0.64, 0.34], roughness: 0.44, metalness: 0.4 }
-  - id: 104
-    name: "Cloth A - left frame post"
-    kind: mesh
-    transform: { pos: [-3.9, 1.77, 0.0], scale: [0.10, 3.54, 0.10] }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.36, 0.40, 0.47], roughness: 0.65, metalness: 0.5 }
-  - id: 105
-    name: "Cloth A - right frame post"
-    kind: mesh
-    transform: { pos: [-1.5, 1.77, 0.0], scale: [0.10, 3.54, 0.10] }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.36, 0.40, 0.47], roughness: 0.65, metalness: 0.5 }
-
-  # Right: a horizontal square of cloth falling onto a static Jolt sphere.
-  - id: 20
-    name: "Cloth B - free fall and sphere collision"
-    kind: mesh
-    transform: { pos: [2.7, 2.65, 0.0], scale: [2.4, 2.4, 2.4] }
-    mesh:
-      source: { uid: 0, path: "deformables/presets/cloth.gltf#cloth" }
-      material: { albedo: [0.78, 0.32, 0.21], roughness: 0.9, metalness: 0.0 }
-    deformable:
-      asset: { uid: 0, path: "deformables/presets/cloth.gdf" }
-      material_asset: { uid: 0, path: "deformables/materials/fabric.gdfm" }
-      cloth:
-        substeps: 4
-        iterations: 5
-        self_collision: true
-        wind_drag: 0.0
-        wind_lift: 0.0
-
-  - id: 201
-    name: "Cloth B - static collision sphere"
-    kind: mesh
-    transform: { pos: [2.7, 1.18, 0.0], scale: [1.08, 1.08, 1.08] }
-    mesh:
-      source: { path: "procedural:sphere" }
-      material: { albedo: [0.77, 0.77, 0.80], roughness: 0.34, metalness: 0.55 }
-    physics: { body: static, collider: sphere }
-
-  # Center/front: intentional tensile fracture, independent of baseline A/B.
-  # The two corner targets are 4.0 m apart vs ~2.4 m rest spacing.
-  # The resulting edge stretch is intended to exceed tear_threshold=1.08.
-  # Fracture MUST be observed via topology_generation, not inferred from
-  # these authoring settings alone.
-  - id: 30
-    name: "Cloth C - DynamicVertexSplit tension fracture"
-    kind: mesh
-    transform:
-      pos: [0.0, 2.35, 1.3]
-      rot_x: 1.5707963
-      scale: [2.4, 2.4, 2.4]
-    mesh:
-      source: { uid: 0, path: "deformables/presets/cloth.gltf#cloth" }
-      material: { albedo: [0.87, 0.73, 0.19], roughness: 0.78, metalness: 0.0 }
-    deformable:
-      asset: { uid: 0, path: "deformables/presets/cloth.gdf" }
-      material_asset: { uid: 0, path: "deformables/materials/fabric.gdfm" }
-      cloth:
-        substeps: 4
-        iterations: 5
-        self_collision: true
-        wind_drag: 0.65
-        wind_lift: 0.2
-      tearing:
-        mode: DynamicVertexSplit
-        enable_tearing: true
-        enable_plasticity: false
-        yield_threshold: 1.02
-        yield_rate: 0.0
-        tear_threshold: 1.08
-        min_dm_scale: 1.5
-        weakening_start: 1.015
-        weakening_rate: 8.0
-        min_strength: 1.04
-        event_capacity: 16384
-        cluster_size: 16
-        bending_stiffness: 0.001
-        reserve_ratio: 0.75
-        local_rebuild_rings: 2
-      attachments:
-        - { vertex: 0, target_entity: 301, local_offset: [0.0, 0.0, 0.0], stiffness: 1.0 }
-        - { vertex: 8, target_entity: 302, local_offset: [0.0, 0.0, 0.0], stiffness: 1.0 }
-      wind_volumes:
-        - { half_extents: [6.0, 6.0, 6.0], velocity: [0.0, 0.0, 4.0], turbulence: 0.0 }
-
-  - id: 301
-    name: "Cloth C - left tensile pin"
-    kind: group
-    transform: { pos: [-2.0, 3.55, 1.3] }
-  - id: 302
-    name: "Cloth C - right tensile pin"
-    kind: group
-    transform: { pos: [2.0, 3.55, 1.3] }
-
-  - id: 303
-    name: "Cloth C - test frame rail"
-    kind: mesh
-    transform: { pos: [0.0, 3.63, 1.3], scale: [4.1, 0.08, 0.09] }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.82, 0.64, 0.34], roughness: 0.5, metalness: 0.35 }
+- id: 1
+  name: Test floor (static collider)
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - -0.12
+    - 0.0
+    scale:
+    - 12.0
+    - 0.24
+    - 6.5
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.2
+      - 0.23
+      - 0.27
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.2
+        - 0.23
+        - 0.27
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 10
+  name: Cloth A - wind and pinned corners
+  kind: mesh
+  transform:
+    pos:
+    - -2.7
+    - 2.3
+    - 0.0
+    rot_x: 1.5707961
+    scale:
+    - 2.4
+    - 2.4
+    - 2.4
+  mesh:
+    source:
+      uid: 16224348479628025619
+      path: deformables/presets/cloth.gltf#cloth
+    transparent: false
+    material:
+      albedo:
+      - 0.16
+      - 0.48
+      - 0.78
+      roughness: 0.82
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.16
+        - 0.48
+        - 0.78
+        roughness: 0.82
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  deformable:
+    asset:
+      uid: 7650955077921381006
+      path: deformables/presets/cloth.gdf
+    material_asset:
+      uid: 3318199416877279303
+      path: deformables/materials/fabric.gdfm
+    cloth:
+      density: 0.28
+      stretch_stiffness: 100.0
+      bending_stiffness: 1.0
+      damping: 0.02
+      friction: 0.5
+      thickness: 0.01
+      gravity: 9.81
+      wind_drag: 0.7
+      wind_lift: 0.35
+      warp_scale: 1.0
+      weft_scale: 1.0
+      self_collision: true
+      substeps: 4
+      iterations: 5
+      cluster_size: 16
+      weld_exact_vertices: false
+    attachments:
+    - vertex: 0
+      target_entity: 101
+      local_offset:
+      - 0.0
+      - 0.0
+      - 0.0
+      stiffness: 1.0
+    - vertex: 8
+      target_entity: 102
+      local_offset:
+      - 0.0
+      - 0.0
+      - 0.0
+      stiffness: 1.0
+    wind_volumes:
+    - half_extents:
+      - 8.0
+      - 8.0
+      - 8.0
+      velocity:
+      - 2.0
+      - 0.0
+      - 0.65
+      turbulence: 0.2
+- id: 101
+  name: Cloth A - left pin
+  kind: group
+  transform:
+    pos:
+    - -3.9
+    - 3.5
+    - 0.0
+- id: 102
+  name: Cloth A - right pin
+  kind: group
+  transform:
+    pos:
+    - -1.5
+    - 3.5
+    - 0.0
+- id: 103
+  name: Cloth A - frame rail (visual)
+  kind: mesh
+  transform:
+    pos:
+    - -2.7
+    - 3.59
+    - 0.0
+    scale:
+    - 2.57
+    - 0.09
+    - 0.1
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.82
+      - 0.64
+      - 0.34
+      roughness: 0.44
+      metalness: 0.4
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.82
+        - 0.64
+        - 0.34
+        roughness: 0.44
+        metalness: 0.4
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 104
+  name: Cloth A - left frame post
+  kind: mesh
+  transform:
+    pos:
+    - -3.9
+    - 1.77
+    - 0.0
+    scale:
+    - 0.1
+    - 3.54
+    - 0.1
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.36
+      - 0.4
+      - 0.47
+      roughness: 0.65
+      metalness: 0.5
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.36
+        - 0.4
+        - 0.47
+        roughness: 0.65
+        metalness: 0.5
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 105
+  name: Cloth A - right frame post
+  kind: mesh
+  transform:
+    pos:
+    - -1.5
+    - 1.77
+    - 0.0
+    scale:
+    - 0.1
+    - 3.54
+    - 0.1
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.36
+      - 0.4
+      - 0.47
+      roughness: 0.65
+      metalness: 0.5
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.36
+        - 0.4
+        - 0.47
+        roughness: 0.65
+        metalness: 0.5
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 20
+  name: Cloth B - free fall and sphere collision
+  kind: mesh
+  transform:
+    pos:
+    - 2.7
+    - 2.65
+    - 0.0
+    scale:
+    - 2.4
+    - 2.4
+    - 2.4
+  mesh:
+    source:
+      uid: 16224348479628025619
+      path: deformables/presets/cloth.gltf#cloth
+    transparent: false
+    material:
+      albedo:
+      - 0.78
+      - 0.32
+      - 0.21
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.78
+        - 0.32
+        - 0.21
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  deformable:
+    asset:
+      uid: 7650955077921381006
+      path: deformables/presets/cloth.gdf
+    material_asset:
+      uid: 3318199416877279303
+      path: deformables/materials/fabric.gdfm
+    cloth:
+      density: 0.28
+      stretch_stiffness: 100.0
+      bending_stiffness: 1.0
+      damping: 0.02
+      friction: 0.5
+      thickness: 0.01
+      gravity: 9.81
+      wind_drag: 0.0
+      wind_lift: 0.0
+      warp_scale: 1.0
+      weft_scale: 1.0
+      self_collision: true
+      substeps: 4
+      iterations: 5
+      cluster_size: 16
+      weld_exact_vertices: false
+- id: 201
+  name: Cloth B - static collision sphere
+  kind: mesh
+  transform:
+    pos:
+    - 2.7
+    - 1.18
+    - 0.0
+    scale:
+    - 1.08
+    - 1.08
+    - 1.08
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 0.77
+      - 0.77
+      - 0.8
+      roughness: 0.34
+      metalness: 0.55
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.77
+        - 0.77
+        - 0.8
+        roughness: 0.34
+        metalness: 0.55
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: sphere
+- id: 30
+  name: Cloth C - DynamicVertexSplit tension fracture
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 2.35
+    - 1.3
+    rot_x: 1.5707961
+    scale:
+    - 2.4
+    - 2.4
+    - 2.4
+  mesh:
+    source:
+      uid: 16224348479628025619
+      path: deformables/presets/cloth.gltf#cloth
+    transparent: false
+    material:
+      albedo:
+      - 0.87
+      - 0.73
+      - 0.19
+      roughness: 0.78
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.87
+        - 0.73
+        - 0.19
+        roughness: 0.78
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  deformable:
+    asset:
+      uid: 7650955077921381006
+      path: deformables/presets/cloth.gdf
+    material_asset:
+      uid: 3318199416877279303
+      path: deformables/materials/fabric.gdfm
+    cloth:
+      density: 0.28
+      stretch_stiffness: 100.0
+      bending_stiffness: 1.0
+      damping: 0.02
+      friction: 0.5
+      thickness: 0.01
+      gravity: 9.81
+      wind_drag: 0.65
+      wind_lift: 0.2
+      warp_scale: 1.0
+      weft_scale: 1.0
+      self_collision: true
+      substeps: 4
+      iterations: 5
+      cluster_size: 16
+      weld_exact_vertices: false
+    tearing:
+      mode: DynamicVertexSplit
+      enable_tearing: true
+      enable_plasticity: false
+      yield_threshold: 1.02
+      yield_rate: 0.0
+      tear_threshold: 1.08
+      min_dm_scale: 1.5
+      weakening_start: 1.015
+      weakening_rate: 8.0
+      min_strength: 1.04
+      event_capacity: 16384
+      cluster_size: 16
+      bending_stiffness: 0.001
+      reserve_ratio: 0.75
+      local_rebuild_rings: 2
+    attachments:
+    - vertex: 0
+      target_entity: 301
+      local_offset:
+      - 0.0
+      - 0.0
+      - 0.0
+      stiffness: 1.0
+    - vertex: 8
+      target_entity: 302
+      local_offset:
+      - 0.0
+      - 0.0
+      - 0.0
+      stiffness: 1.0
+    wind_volumes:
+    - half_extents:
+      - 6.0
+      - 6.0
+      - 6.0
+      velocity:
+      - 0.0
+      - 0.0
+      - 4.0
+      turbulence: 0.0
+- id: 301
+  name: Cloth C - left tensile pin
+  kind: group
+  transform:
+    pos:
+    - -2.0
+    - 3.55
+    - 1.3
+- id: 302
+  name: Cloth C - right tensile pin
+  kind: group
+  transform:
+    pos:
+    - 2.0
+    - 3.55
+    - 1.3
+- id: 303
+  name: Cloth C - test frame rail
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 3.63
+    - 1.3
+    scale:
+    - 4.1
+    - 0.08
+    - 0.09
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.82
+      - 0.64
+      - 0.34
+      roughness: 0.5
+      metalness: 0.35
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.82
+        - 0.64
+        - 0.34
+        roughness: 0.5
+        metalness: 0.35
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5

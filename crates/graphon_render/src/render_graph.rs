@@ -1722,8 +1722,121 @@ pub fn keys_by_pair(pairs: PassPairKeys) -> Vec<PassKey> {
 /// пассами через [`crate::FrameContext::note_pass`]/`note_skip` (пары
 /// таймстампов пишет `gpu_stamp`); кадровые CPU-тайминги дозаписывает
 /// рендер-поток после present ([`FrameReport::set_frame_timing`]).
+/// Stable GPU categories for the opt-in detailed substep capture.
+pub const CLOTH_GPU_PHASES: [&str; 8] = [
+    "predict_finish",
+    "broadphase",
+    "elastic",
+    "contact",
+    "neural",
+    "dat",
+    "damage",
+    "hooks",
+];
+
+/// Keep in the same order as graphon_deform::solver::gpu_schedule::profile_kernel.
+pub const CLOTH_GPU_KERNELS: [&str; 20] = [
+    "NedoReduce",
+    "NedoEncode",
+    "NedoRestrict",
+    "NedoCoarse1",
+    "SuperClear",
+    "SuperRestrict",
+    "SuperHop1",
+    "SuperHop2",
+    "SuperProlong",
+    "NedoCoarse2",
+    "NedoProlong",
+    "NedoUpdate",
+    "NedoFinish",
+    "HashClear",
+    "HashInsert",
+    "HashQuery",
+    "HashClearEE",
+    "HashInsertEE",
+    "HashQueryEE",
+    "BuildIndirect",
+];
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClothProfile {
+    pub fixed_step_budget: u32,
+    pub max_sampled_motion: f32,
+    pub broadphase_reuse_objects: u32,
+    pub broadphase_refresh_objects: u32,
+    pub damage_readback_requests: u32,
+    pub contact_readback_requests: u32,
+    pub damage_pending_objects: u32,
+    pub contact_pending_objects: u32,
+    pub simulation_deferred_objects: u32,
+    pub gpu_backpressure_frames: u32,
+    /// Maximum discarded simulation time among instances, not their sum.
+    pub dropped_simulation_ms: f32,
+    // All cloth instances, current frame; internal solver dispatches only.
+    pub direct_dispatches: u64,
+    pub indirect_dispatches: u64,
+    pub direct_workgroups: u64,
+    pub iterations: u64,
+    pub hook_calls: u64,
+    pub solver_submissions: u64,
+    pub kernel_dispatches: [u64; 20],
+    pub kernel_workgroups: [u64; 20],
+    // First invocation per named kernel in the sampled GPU substep.
+    pub gpu_kernel_pairs: u32,
+    pub gpu_kernel_expected: u32,
+    pub gpu_kernel_ms: [Option<f32>; 20],
+    pub sequence: u64,
+    pub objects: u32,
+    pub completed_objects: u32,
+    pub failed: bool,
+    pub sim_vertices: u64,
+    pub render_vertices: u64,
+    pub fixed_steps: u32,
+    pub substeps: u32,
+    pub backlog_ms: f32,
+    pub rebuilds: u32,
+    pub topology_changes: u32,
+    pub contact_growths: u32,
+    pub contact_probes: u32,
+    pub sampled_vt_pairs: u64,
+    pub sampled_ee_pairs: u64,
+    pub contact_overflow_bits: u32,
+    pub damage_readbacks: u32,
+    pub vt_capacity: u64,
+    pub ee_capacity: u64,
+    pub worst_object: u64,
+    pub worst_object_ms: f32,
+    pub broadphase_ms: f32,
+    pub total_ms: f32,
+    pub setup_ms: f32,
+    pub solver_ms: f32,
+    pub collider_ms: f32,
+    pub encode_ms: f32,
+    pub submit_ms: f32,
+    pub hooks_ms: f32,
+    pub contact_readback_ms: f32,
+    pub reconstruction_ms: f32,
+    pub damage_readback_ms: f32,
+    pub topology_ms: f32,
+    pub publish_ms: f32,
+    // Asynchronous GPU sample, explicitly tagged with its original sequence.
+    pub gpu_sequence: u64,
+    pub gpu_solver_ms: Option<f32>,
+    pub gpu_reconstruction_ms: Option<f32>,
+    pub gpu_pairs: u32,
+    pub gpu_expected_pairs: u32,
+    pub gpu_detail_supported: bool,
+    pub gpu_detail_object: u64,
+    pub gpu_detail_pairs: u32,
+    pub gpu_detail_expected: u32,
+    pub gpu_detail_ms: [Option<f32>; 8],
+}
+
 #[derive(Default, Clone)]
 pub struct FrameReport {
+    pub cloth: ClothProfile,
+    /// CPU-observed interval between completed present calls, not scanout timing.
+    pub render_present_interval_ms: Option<f32>,
     pub frame_index: u64,
     pub render_scale: f32,
     /// `play_update` + `World::update` на главном потоке, мс.
@@ -1778,6 +1891,8 @@ pub struct FrameReport {
 impl FrameReport {
     pub fn new(frame_index: u64, render_scale: f32, stage_count: usize) -> Self {
         FrameReport {
+            cloth: ClothProfile::default(),
+            render_present_interval_ms: None,
             frame_index,
             render_scale,
             update_ms: 0.0,

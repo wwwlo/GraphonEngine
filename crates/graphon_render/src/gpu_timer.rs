@@ -286,12 +286,23 @@ impl GpuTimer {
     /// Подъём готового разбора: слот, висящий на map_async, дочитался —
     /// парсим тики в мс по пассам и освобождаем слот. Без блокировки.
     pub fn poll_ready(&mut self) {
-        let ready = self
-            .map_rx
-            .as_ref()
-            .is_some_and(|rx| rx.try_recv().map(|r| r.is_ok()).unwrap_or(false));
-        if !ready {
+        let Some(rx) = self.map_rx.as_ref() else {
             return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(())) => {}
+            Err(mpsc::TryRecvError::Empty) => return,
+            _ => {
+                // A failed/disconnected map must not permanently occupy the staging slot.
+                self.map_rx = None;
+                if let Some(slot) = self.mapped_slot.take() {
+                    self.staging[slot].unmap();
+                }
+                self.map_keys = None;
+                self.last_pass_ms.clear();
+                self.last_pass_keys.clear();
+                return;
+            }
         }
         self.map_rx = None;
         let parsed = self

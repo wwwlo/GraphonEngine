@@ -82,7 +82,10 @@ fn load_obj_surface(path: &PathBuf) -> Result<TriangleSurfaceMesh, String> {
                     .collect();
                 let refs = refs?;
                 if refs.len() < 3 {
-                    return Err(format!("OBJ line {}: face has fewer than 3 vertices", line_number + 1));
+                    return Err(format!(
+                        "OBJ line {}: face has fewer than 3 vertices",
+                        line_number + 1
+                    ));
                 }
                 for i in 1..refs.len() - 1 {
                     triangles.push([refs[0], refs[i], refs[i + 1]]);

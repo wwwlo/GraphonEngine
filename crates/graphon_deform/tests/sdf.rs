@@ -1,5 +1,5 @@
 use graphon_deform::sdf::{
-    MESH_TO_SDF, OpenMeshPolicy, SdfAsset, SdfMesh, SdfResolution, VOXEL_SDF,
+    OpenMeshPolicy, SdfAsset, SdfMesh, SdfResolution, MESH_TO_SDF, VOXEL_SDF,
 };
 
 const V: [[f32; 3]; 4] = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
@@ -108,7 +108,7 @@ fn gpu_sparse_bvh_bake_and_dense_fallback() {
             allocator::BufferPool,
             simulation_buffers::{BufferConfig, SimulationBuffers},
         },
-        preprocess::{MeshOptions, build_cloth},
+        preprocess::{build_cloth, MeshOptions},
         sdf::SdfTransform,
     };
     let prepared = build_cloth(

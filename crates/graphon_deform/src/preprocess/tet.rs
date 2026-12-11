@@ -90,15 +90,10 @@ fn build_tets_impl(
         });
         out.tets.push(t);
         out.tet_dm_inv.push(rows);
-        out.tet_mat.push([
-            vol as f32,
-            lame.mu as f32,
-            lame.lambda as f32,
-            0.0,
-        ]);
+        out.tet_mat
+            .push([vol as f32, lame.mu as f32, lame.lambda as f32, 0.0]);
         for (i, &v) in t.iter().enumerate() {
-            mass[v as usize] =
-                (mass[v as usize] as f64 + material.density * vol * 0.25) as f32;
+            mass[v as usize] = (mass[v as usize] as f64 + material.density * vol * 0.25) as f32;
             for &w in &t[i + 1..] {
                 adj[v as usize].insert(w);
                 adj[w as usize].insert(v);

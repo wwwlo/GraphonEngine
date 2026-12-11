@@ -14,7 +14,9 @@ pub struct DeformableMaterial {
     pub friction: f32,
 }
 
-fn default_thickness() -> f32 { 0.001 }
+fn default_thickness() -> f32 {
+    0.001
+}
 
 impl Default for DeformableMaterial {
     fn default() -> Self {

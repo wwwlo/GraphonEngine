@@ -17,8 +17,8 @@ use graphon_jolt::shapes::{CompoundChild, Shape};
 use graphon_jolt::world::{BodyId, PhysicsSystem, QueryFilter};
 
 use crate::{
-    BakedShape, BodyKind, BodyParams, ColliderKind, ColliderSnapshot,
-    ColliderSnapshotChild, ColliderSnapshotShape, JointKind, FRICTION,
+    BakedShape, BodyKind, BodyParams, ColliderKind, ColliderSnapshot, ColliderSnapshotChild,
+    ColliderSnapshotShape, JointKind, FRICTION,
 };
 
 pub use graphon_jolt::ContactEventKind;
@@ -132,35 +132,58 @@ fn emit_deformable_shape(
 ) {
     if let Shape::Compound { children } = shape {
         for child in children {
-            emit_deformable_shape(out,id,&child.shape,
-                (from.0+from.1*child.translation,from.1*child.rotation),
-                (to.0+to.1*child.translation,to.1*child.rotation),
-                (velocities.0+velocities.1.cross(to.1*child.translation),velocities.1),friction);
+            emit_deformable_shape(
+                out,
+                id,
+                &child.shape,
+                (from.0 + from.1 * child.translation, from.1 * child.rotation),
+                (to.0 + to.1 * child.translation, to.1 * child.rotation),
+                (
+                    velocities.0 + velocities.1.cross(to.1 * child.translation),
+                    velocities.1,
+                ),
+                friction,
+            );
         }
         return;
     }
-    let (kind,dimensions,offset) = match shape {
-        Shape::Sphere {radius} => (0,Vec3::new(*radius,0.,0.),Vec3::ZERO),
-        Shape::Box {half} => (1,*half,Vec3::ZERO),
-        Shape::Capsule {radius,half_height} => (2,Vec3::new(*radius,*half_height,0.),Vec3::ZERO),
-        Shape::Cylinder {radius,half_height} => (3,Vec3::new(*radius,*half_height,0.),Vec3::ZERO),
-        Shape::Cone {radius,half_height} => (4,Vec3::new(*radius,*half_height,0.),Vec3::ZERO),
-        Shape::Hull {..}|Shape::Mesh {..} => {
-            let bounds=shape.local_bounds();
-            if !bounds.min.is_finite() || !bounds.max.is_finite() { return; }
-            (5,bounds.half_extents(),bounds.center())
+    let (kind, dimensions, offset) = match shape {
+        Shape::Sphere { radius } => (0, Vec3::new(*radius, 0., 0.), Vec3::ZERO),
+        Shape::Box { half } => (1, *half, Vec3::ZERO),
+        Shape::Capsule {
+            radius,
+            half_height,
+        } => (2, Vec3::new(*radius, *half_height, 0.), Vec3::ZERO),
+        Shape::Cylinder {
+            radius,
+            half_height,
+        } => (3, Vec3::new(*radius, *half_height, 0.), Vec3::ZERO),
+        Shape::Cone {
+            radius,
+            half_height,
+        } => (4, Vec3::new(*radius, *half_height, 0.), Vec3::ZERO),
+        Shape::Hull { .. } | Shape::Mesh { .. } => {
+            let bounds = shape.local_bounds();
+            if !bounds.min.is_finite() || !bounds.max.is_finite() {
+                return;
+            }
+            (5, bounds.half_extents(), bounds.center())
         }
-        Shape::Compound {..} => unreachable!(),
+        Shape::Compound { .. } => unreachable!(),
     };
-    if !dimensions.is_finite() || dimensions.min_element() < 0. {return;}
+    if !dimensions.is_finite() || dimensions.min_element() < 0. {
+        return;
+    }
     out.push(DeformableColliderProxy {
-        body_id:id, shape:kind, dimensions,
-        previous_position:from.0+from.1*offset,
-        current_position:to.0+to.1*offset,
-        previous_rotation:from.1,
-        current_rotation:to.1,
-        linear_velocity:velocities.0+velocities.1.cross(to.1*offset),
-        angular_velocity:velocities.1,
+        body_id: id,
+        shape: kind,
+        dimensions,
+        previous_position: from.0 + from.1 * offset,
+        current_position: to.0 + to.1 * offset,
+        previous_rotation: from.1,
+        current_rotation: to.1,
+        linear_velocity: velocities.0 + velocities.1.cross(to.1 * offset),
+        angular_velocity: velocities.1,
         friction,
     });
 }
@@ -1200,7 +1223,10 @@ impl PhysicsWorldJolt {
             previous_position: body.position - body.frame_delta,
             previous_rotation: body.frame_rotation_delta.inverse() * body.rotation,
             // Snapshot velocity is at the shape origin, not the center of mass.
-            linear_velocity: body.linear_velocity + body.angular_velocity.cross(body.position - body.center_of_mass_world()),
+            linear_velocity: body.linear_velocity
+                + body
+                    .angular_velocity
+                    .cross(body.position - body.center_of_mass_world()),
             angular_velocity: body.angular_velocity,
             friction: body.friction,
             collision_layer: body.collision_layer,
@@ -1346,16 +1372,26 @@ impl PhysicsWorldJolt {
     pub fn write_deformable_colliders(&self, out: &mut Vec<DeformableColliderProxy>) {
         out.clear();
         for &id in &self.order {
-            let Some(body_id)=self.ids.get(&id) else { continue };
-            let Some(body)=self.sys.body(*body_id) else { continue };
-            if body.is_sensor {continue;}
-            let previous_rotation=body.frame_rotation_delta.inverse()*body.rotation;
-            let previous_position=body.position-body.frame_delta;
-            emit_deformable_shape(out,id,&body.shape,
-                (previous_position,previous_rotation),
-                (body.position,body.rotation),
-                (body.linear_velocity,body.angular_velocity),
-                body.friction);
+            let Some(body_id) = self.ids.get(&id) else {
+                continue;
+            };
+            let Some(body) = self.sys.body(*body_id) else {
+                continue;
+            };
+            if body.is_sensor {
+                continue;
+            }
+            let previous_rotation = body.frame_rotation_delta.inverse() * body.rotation;
+            let previous_position = body.position - body.frame_delta;
+            emit_deformable_shape(
+                out,
+                id,
+                &body.shape,
+                (previous_position, previous_rotation),
+                (body.position, body.rotation),
+                (body.linear_velocity, body.angular_velocity),
+                body.friction,
+            );
         }
     }
 

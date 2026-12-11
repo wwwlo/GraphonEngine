@@ -1,19 +1,26 @@
 use graphon_deform::{
-    gpu::{compute::{ComputePipelines, ShaderTier}, simulation_buffers::{BufferConfig, SimulationBuffers}},
+    gpu::{
+        compute::{ComputePipelines, ShaderTier},
+        simulation_buffers::{BufferConfig, SimulationBuffers},
+    },
     preprocess::{build_cloth, MeshOptions},
     solver::{
-        gpu_schedule::{GpuSolverScheduler, PublishedGeometry, SolverHooks},
+        gpu_schedule::{AsyncSolverReadback, GpuSolverScheduler, PublishedGeometry, SolverHooks},
         schedule::{FrameClock, FrameReport},
         step_params::StepOptions,
         uniforms::CapsuleSet,
         weights::WeightPrecision,
     },
     DeformableBackend, DeformableGpuState, DeformableSolverConfig, DynamicClothTopology,
-    RenderMeshAsset, RodChain, RodComponent, SimulationCageComponent,
-    TearingComponent, TearingMode,
+    RenderMeshAsset, RodChain, RodComponent, SimulationCageComponent, TearingComponent,
+    TearingMode,
 };
 
-fn read_positions(device: &wgpu::Device, queue: &wgpu::Queue, geometry: PublishedGeometry<'_>) -> Vec<f32> {
+fn read_positions(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    geometry: PublishedGeometry<'_>,
+) -> Vec<f32> {
     let size = u64::from(geometry.vertices) * 16;
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("scheduler test readback"),
@@ -26,7 +33,9 @@ fn read_positions(device: &wgpu::Device, queue: &wgpu::Queue, geometry: Publishe
     queue.submit([encoder.finish()]);
     let slice = readback.slice(..);
     let (sender, receiver) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| { sender.send(result).unwrap(); });
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        sender.send(result).unwrap();
+    });
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     receiver.recv().unwrap().unwrap();
     let mapped = slice.get_mapped_range().unwrap();
@@ -53,13 +62,17 @@ impl SolverHooks for PublicationCounter {
 #[test]
 #[ignore = "requires GPU"]
 fn gpu_fixed_timestep_trajectory() {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .unwrap();
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_features: adapter.features() & wgpu::Features::SHADER_F16,
         required_limits: graphon_gfx::desktop_limits(&adapter),
         ..Default::default()
-    })).unwrap();
+    }))
+    .unwrap();
     let mut gpu = DeformableGpuState::new(&device, &queue);
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mesh = build_cloth(
@@ -67,7 +80,8 @@ fn gpu_fixed_timestep_trajectory() {
         &[[0, 1, 2], [1, 3, 2]],
         &[true, false, false, false],
         MeshOptions::default(),
-    ).unwrap();
+    )
+    .unwrap();
     let config = DeformableSolverConfig {
         backend: DeformableBackend::Gpu,
         substeps: 2,
@@ -76,34 +90,72 @@ fn gpu_fixed_timestep_trajectory() {
     };
     let dt = f64::from(config.fixed_dt);
     for tier in [ShaderTier::Fp32, ShaderTier::Fp16] {
-        if !tier.supported(&device) { continue; }
-        let precision = if tier.fp16() { WeightPrecision::Fp16 } else { WeightPrecision::Fp32 };
+        if !tier.supported(&device) {
+            continue;
+        }
+        let precision = if tier.fp16() {
+            WeightPrecision::Fp16
+        } else {
+            WeightPrecision::Fp32
+        };
         let weights = gpu.shared_weights_for(&root, precision).unwrap();
         let pipelines = pollster::block_on(ComputePipelines::create(&device, tier)).unwrap();
         let mut trajectories = Vec::new();
         // 12 physics ticks at 30, 60 and 120 nominal render FPS.
         for frames in [6, 12, 24] {
-            let buffers = SimulationBuffers::create(&mut gpu.pool, &mesh, BufferConfig::default(), tier.fp16()).unwrap();
-            let solver = pollster::block_on(GpuSolverScheduler::new(&device, &queue, &pipelines, &buffers, weights.clone())).unwrap();
+            let buffers = SimulationBuffers::create(
+                &mut gpu.pool,
+                &mesh,
+                BufferConfig::default(),
+                tier.fp16(),
+            )
+            .unwrap();
+            let solver = pollster::block_on(GpuSolverScheduler::new(
+                &device,
+                &queue,
+                &pipelines,
+                &buffers,
+                weights.clone(),
+            ))
+            .unwrap();
             let before = gpu.pool.stats();
             let mut clock = FrameClock::new(&config, 8).unwrap();
             let mut publications = PublicationCounter::default();
             let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
             for _ in 0..frames {
-                solver.advance_frame(
-                    &mut clock, &config, dt * 12.0 / f64::from(frames), 0,
-                    |tick| (StepOptions { gravity: 9.81 + tick.start_time(), ..Default::default() }, CapsuleSet::default()),
-                    &mut publications,
-                ).unwrap();
+                solver
+                    .advance_frame(
+                        &mut clock,
+                        &config,
+                        dt * 12.0 / f64::from(frames),
+                        0,
+                        |tick| {
+                            (
+                                StepOptions {
+                                    gravity: 9.81 + tick.start_time(),
+                                    ..Default::default()
+                                },
+                                CapsuleSet::default(),
+                            )
+                        },
+                        &mut publications,
+                    )
+                    .unwrap();
             }
             device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-            assert!(pollster::block_on(scope.pop()).is_none(), "{tier:?} GPU validation");
+            assert!(
+                pollster::block_on(scope.pop()).is_none(),
+                "{tier:?} GPU validation"
+            );
             assert_eq!(publications.frames, frames);
             assert_eq!(publications.ticks, 12);
             assert_eq!(gpu.pool.stats(), before);
             let positions = read_positions(&device, &queue, solver.geometry());
             assert!(positions.iter().all(|value| value.is_finite()));
-            assert!((positions[5] - mesh.positions[1][1]).abs() > 1e-5, "cloth did not move");
+            assert!(
+                (positions[5] - mesh.positions[1][1]).abs() > 1e-5,
+                "cloth did not move"
+            );
             trajectories.push(positions);
             drop(solver);
             buffers.retire(&mut gpu.pool);
@@ -112,12 +164,14 @@ fn gpu_fixed_timestep_trajectory() {
         }
         for trajectory in &trajectories[1..] {
             for (actual, expected) in trajectory.iter().zip(&trajectories[0]) {
-                assert!((actual - expected).abs() <= 1e-4, "{tier:?}: {actual} != {expected}");
+                assert!(
+                    (actual - expected).abs() <= 1e-4,
+                    "{tier:?}: {actual} != {expected}"
+                );
             }
         }
     }
 }
-
 
 fn read_storage_f32(
     device: &wgpu::Device,
@@ -167,17 +221,14 @@ fn segment_length_error(values: &[f32], rest_lengths: &[f32]) -> f32 {
 fn gpu_rod_recovers_stretch_and_keeps_material_frames() {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let adapter = pollster::block_on(
-        instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
-    )
-    .unwrap();
-    let (device, queue) = pollster::block_on(
-        adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: adapter.features() & wgpu::Features::SHADER_F16,
-            required_limits: graphon_gfx::desktop_limits(&adapter),
-            ..Default::default()
-        }),
-    )
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .unwrap();
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: adapter.features() & wgpu::Features::SHADER_F16,
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
     .unwrap();
     let mut gpu = DeformableGpuState::new(&device, &queue);
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -230,11 +281,7 @@ fn gpu_rod_recovers_stretch_and_keeps_material_frames() {
     let before_error = segment_length_error(&before_flat, &rest_lengths);
 
     let solver = pollster::block_on(GpuSolverScheduler::new(
-        &device,
-        &queue,
-        &pipelines,
-        &buffers,
-        weights,
+        &device, &queue, &pipelines, &buffers, weights,
     ))
     .unwrap();
     let mut clock = FrameClock::new(&config, 8).unwrap();
@@ -283,10 +330,9 @@ fn gpu_rod_recovers_stretch_and_keeps_material_frames() {
     );
     assert!(directors.iter().all(|value| value.is_finite()));
     for director in directors.chunks_exact(4) {
-        let length = (director[0] * director[0]
-            + director[1] * director[1]
-            + director[2] * director[2])
-            .sqrt();
+        let length =
+            (director[0] * director[0] + director[1] * director[1] + director[2] * director[2])
+                .sqrt();
         assert!((length - 1.0).abs() < 1.0e-3);
     }
 
@@ -326,23 +372,19 @@ fn gpu_rod_recovers_stretch_and_keeps_material_frames() {
     buffers.retire(&mut gpu.pool);
 }
 
-
 #[test]
 #[ignore = "requires GPU"]
 fn gpu_tearing_splits_render_topology_and_solver_continues() {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let adapter = pollster::block_on(
-        instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
-    )
-    .unwrap();
-    let (device, queue) = pollster::block_on(
-        adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: adapter.features() & wgpu::Features::SHADER_F16,
-            required_limits: graphon_gfx::desktop_limits(&adapter),
-            ..Default::default()
-        }),
-    )
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .unwrap();
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: adapter.features() & wgpu::Features::SHADER_F16,
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
     .unwrap();
 
     let mut gpu = DeformableGpuState::new(&device, &queue);
@@ -457,22 +499,55 @@ fn gpu_tearing_splits_render_topology_and_solver_continues() {
         "tear fracture GPU validation"
     );
 
-    let readback = solver.collect_damage_readback().unwrap();
+    let synchronous = solver.collect_damage_readback().unwrap();
+    let mut slot = AsyncSolverReadback::default();
+    assert!(slot.try_damage(&buffers).unwrap().is_none());
+    solver.begin_damage_readback(&mut slot).unwrap();
+    assert!(slot.is_pending());
+    assert!(solver.begin_damage_readback(&mut slot).is_err());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let readback = slot
+        .try_damage(&buffers)
+        .unwrap()
+        .expect("completed damage snapshot");
+    assert!(!slot.is_pending());
+    assert_eq!(readback.events, synchronous.events);
+    assert_eq!(readback.runtime.positions, synchronous.runtime.positions);
+    assert_eq!(readback.runtime.velocities, synchronous.runtime.velocities);
+    assert_eq!(
+        readback.runtime.face_dm_inv,
+        synchronous.runtime.face_dm_inv
+    );
+    assert_eq!(readback.runtime.face_area, synchronous.runtime.face_area);
+    assert_eq!(
+        readback.runtime.hinge_weight,
+        synchronous.runtime.hinge_weight
+    );
+    assert_eq!(readback.runtime.edge_data, synchronous.runtime.edge_data);
+    // Reuse the same staging allocation after unmapping.
+    solver.begin_damage_readback(&mut slot).unwrap();
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    assert_eq!(
+        slot.try_damage(&buffers).unwrap().unwrap().events,
+        readback.events
+    );
     assert!(
         readback
             .runtime
             .face_dm_inv
             .iter()
             .zip(&original_dm)
-            .any(|(actual, rest)| {
-                actual.iter().zip(rest).any(|(a, b)| (a - b).abs() > 1.0e-5)
-            }),
+            .any(|(actual, rest)| { actual.iter().zip(rest).any(|(a, b)| (a - b).abs() > 1.0e-5) }),
         "elastoplastic yield did not update residual rest state"
     );
     assert!(
-        readback.events.events.iter().filter(|event| {
-            event.kind == graphon_deform::DamageEventKind::EdgeBroken
-        }).count() >= 2,
+        readback
+            .events
+            .events
+            .iter()
+            .filter(|event| { event.kind == graphon_deform::DamageEventKind::EdgeBroken })
+            .count()
+            >= 2,
         "expected multiple radial fracture events"
     );
     let old_vertex_count = topology.mesh().positions.len();
@@ -506,9 +581,7 @@ fn gpu_tearing_splits_render_topology_and_solver_continues() {
             .face_dm_inv
             .iter()
             .zip(&original_dm)
-            .any(|(actual, rest)| {
-                actual.iter().zip(rest).any(|(a, b)| (a - b).abs() > 1.0e-5)
-            }),
+            .any(|(actual, rest)| { actual.iter().zip(rest).any(|(a, b)| (a - b).abs() > 1.0e-5) }),
         "plastic rest state was lost during topology split"
     );
     let rebuilt_damage = topology.prepare_damage().unwrap();
@@ -566,23 +639,19 @@ fn gpu_tearing_splits_render_topology_and_solver_continues() {
     rebuilt_buffers.retire(&mut gpu.pool);
 }
 
-
 #[test]
 #[ignore = "requires GPU"]
 fn gpu_render_cage_reconstructs_normals_and_tangents() {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let adapter = pollster::block_on(
-        instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
-    )
-    .unwrap();
-    let (device, queue) = pollster::block_on(
-        adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: adapter.features() & wgpu::Features::SHADER_F16,
-            required_limits: graphon_gfx::desktop_limits(&adapter),
-            ..Default::default()
-        }),
-    )
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .unwrap();
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: adapter.features() & wgpu::Features::SHADER_F16,
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
     .unwrap();
 
     let mut gpu = DeformableGpuState::new(&device, &queue);
@@ -611,13 +680,7 @@ fn gpu_render_cage_reconstructs_normals_and_tangents() {
             [0.5, 0.10, 0.5],
         ],
         triangles: vec![[0, 2, 4], [0, 4, 1], [1, 4, 3], [3, 4, 2]],
-        uvs: vec![
-            [0.0, 0.0],
-            [1.0, 0.0],
-            [0.0, 1.0],
-            [1.0, 1.0],
-            [0.5, 0.5],
-        ],
+        uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [0.5, 0.5]],
     };
     let render = SimulationCageComponent::default()
         .bind(&mesh, &render_asset)
@@ -637,11 +700,7 @@ fn gpu_render_cage_reconstructs_normals_and_tangents() {
     )
     .unwrap();
     let solver = pollster::block_on(GpuSolverScheduler::new(
-        &device,
-        &queue,
-        &pipelines,
-        &buffers,
-        weights,
+        &device, &queue, &pipelines, &buffers, weights,
     ))
     .unwrap();
 
@@ -649,11 +708,7 @@ fn gpu_render_cage_reconstructs_normals_and_tangents() {
     for position in &mut deformed {
         position[1] += 1.0;
     }
-    queue.write_buffer(
-        buffers.get("pos_curr"),
-        0,
-        bytemuck::cast_slice(&deformed),
-    );
+    queue.write_buffer(buffers.get("pos_curr"), 0, bytemuck::cast_slice(&deformed));
 
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let published = solver.reconstruct_render_mesh().unwrap();
@@ -696,30 +751,29 @@ fn gpu_render_cage_reconstructs_normals_and_tangents() {
     // metres relative to the simulated pose. The visual mesh moves by one
     // metre without changing the solver's authoritative position buffer.
     let mut anim = graphon_deform::animation::AnimationSample::empty(deformed.len());
-    for (i,p) in deformed.iter().enumerate() {
-        anim.set_pin(i as u32, glam::Vec3::new(p[0],p[1]+2.0,p[2]),0.5).unwrap();
+    for (i, p) in deformed.iter().enumerate() {
+        anim.set_pin(i as u32, glam::Vec3::new(p[0], p[1] + 2.0, p[2]), 0.5)
+            .unwrap();
     }
-    buffers.upload_animation_sample(&queue,&anim,&[]).unwrap();
+    buffers.upload_animation_sample(&queue, &anim, &[]).unwrap();
     let blended = solver.reconstruct_render_mesh().unwrap();
-    let blended_positions = read_storage_f32(&device,&queue,blended.positions,blended.vertices as usize * 4);
+    let blended_positions = read_storage_f32(
+        &device,
+        &queue,
+        blended.positions,
+        blended.vertices as usize * 4,
+    );
     assert!((blended_positions[4 * 4 + 1] - 2.10).abs() < 1.0e-4);
-    assert_eq!(read_positions(&device,&queue,solver.geometry()),deformed.iter().flatten().copied().collect::<Vec<_>>());
+    assert_eq!(
+        read_positions(&device, &queue, solver.geometry()),
+        deformed.iter().flatten().copied().collect::<Vec<_>>()
+    );
 
-    for (normal, tangent) in normals
-        .chunks_exact(4)
-        .zip(tangents.chunks_exact(4))
-    {
-        let n_len = (normal[0] * normal[0]
-            + normal[1] * normal[1]
-            + normal[2] * normal[2])
-            .sqrt();
-        let t_len = (tangent[0] * tangent[0]
-            + tangent[1] * tangent[1]
-            + tangent[2] * tangent[2])
-            .sqrt();
-        let dot = normal[0] * tangent[0]
-            + normal[1] * tangent[1]
-            + normal[2] * tangent[2];
+    for (normal, tangent) in normals.chunks_exact(4).zip(tangents.chunks_exact(4)) {
+        let n_len = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+        let t_len =
+            (tangent[0] * tangent[0] + tangent[1] * tangent[1] + tangent[2] * tangent[2]).sqrt();
+        let dot = normal[0] * tangent[0] + normal[1] * tangent[1] + normal[2] * tangent[2];
         assert!((n_len - 1.0).abs() < 1.0e-3);
         assert!((t_len - 1.0).abs() < 1.0e-3);
         assert!(dot.abs() < 1.0e-3);

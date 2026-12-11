@@ -1,6 +1,9 @@
 //! Whole-buffer pool for the graphics queue. Retire only after the last submission.
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use super::buffers::padded_size;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MemoryStats {
@@ -12,7 +15,9 @@ pub struct MemoryStats {
     pub reuses: u64,
 }
 impl MemoryStats {
-    pub fn reserved_bytes(self) -> u64 { self.live_bytes + self.free_bytes + self.pending_bytes }
+    pub fn reserved_bytes(self) -> u64 {
+        self.live_bytes + self.free_bytes + self.pending_bytes
+    }
 }
 
 pub struct PooledBuffer {
@@ -22,9 +27,15 @@ pub struct PooledBuffer {
     pool_tracked: bool,
 }
 impl PooledBuffer {
-    pub fn buffer(&self) -> &wgpu::Buffer { &self.buffer }
-    pub fn logical_size(&self) -> u64 { self.logical_size }
-    pub fn capacity(&self) -> u64 { self.buffer.size() }
+    pub fn buffer(&self) -> &wgpu::Buffer {
+        &self.buffer
+    }
+    pub fn logical_size(&self) -> u64 {
+        self.logical_size
+    }
+    pub fn capacity(&self) -> u64 {
+        self.buffer.size()
+    }
 
     /// Recreate an isolated stream when scene collider counts grow at Play.
     /// No old content is copied: the complete collision scene is uploaded again.
@@ -35,7 +46,9 @@ impl PooledBuffer {
         usage: wgpu::BufferUsages,
     ) -> Result<Self, &'static str> {
         let limits = device.limits();
-        let limit = limits.max_buffer_size.min(limits.max_storage_buffer_binding_size as u64);
+        let limit = limits
+            .max_buffer_size
+            .min(limits.max_storage_buffer_binding_size as u64);
         let size = padded_size(logical_size, 16, limit)?;
         Ok(Self {
             buffer: device.create_buffer(&wgpu::BufferDescriptor {
@@ -66,67 +79,124 @@ pub struct BufferPool<'a> {
 }
 impl<'a> BufferPool<'a> {
     pub fn new(device: &'a wgpu::Device, queue: &'a wgpu::Queue, budget: u64) -> Self {
-        Self { device, queue, free: Vec::new(), pending: Vec::new(), stats: MemoryStats::default(), budget }
+        Self {
+            device,
+            queue,
+            free: Vec::new(),
+            pending: Vec::new(),
+            stats: MemoryStats::default(),
+            budget,
+        }
     }
-    pub fn stats(&self) -> MemoryStats { self.stats }
-    pub fn queue(&self) -> &'a wgpu::Queue { self.queue }
-    pub fn limits(&self) -> wgpu::Limits { self.device.limits() }
+    pub fn stats(&self) -> MemoryStats {
+        self.stats
+    }
+    pub fn queue(&self) -> &'a wgpu::Queue {
+        self.queue
+    }
+    pub fn limits(&self) -> wgpu::Limits {
+        self.device.limits()
+    }
     pub fn collect(&mut self) {
-        let mut i=0;
-        while i<self.pending.len() {
+        let mut i = 0;
+        while i < self.pending.len() {
             if self.pending[i].done.load(Ordering::Acquire) {
-                let b=self.pending.swap_remove(i).buffer;
-                self.stats.pending_bytes-=b.capacity();
-                self.stats.free_bytes+=b.capacity();
+                let b = self.pending.swap_remove(i).buffer;
+                self.stats.pending_bytes -= b.capacity();
+                self.stats.free_bytes += b.capacity();
                 self.free.push(b);
-            } else { i+=1; }
+            } else {
+                i += 1;
+            }
         }
     }
     pub fn trim(&mut self) {
         self.collect();
         self.free.clear();
-        self.stats.free_bytes=0;
+        self.stats.free_bytes = 0;
     }
-    pub fn acquire(&mut self,label:&str,logical:u64,usage:wgpu::BufferUsages)->Result<PooledBuffer,&'static str>{
-        if !usage.contains(wgpu::BufferUsages::COPY_DST) { return Err("pool requires COPY_DST"); }
-        let limits=self.device.limits();
-        let mut limit=limits.max_buffer_size;
-        if usage.contains(wgpu::BufferUsages::STORAGE) {limit=limit.min(limits.max_storage_buffer_binding_size);}
-        if usage.contains(wgpu::BufferUsages::UNIFORM) {limit=limit.min(limits.max_uniform_buffer_binding_size);}
-        let size=padded_size(logical,16,limit)?;
+    pub fn acquire(
+        &mut self,
+        label: &str,
+        logical: u64,
+        usage: wgpu::BufferUsages,
+    ) -> Result<PooledBuffer, &'static str> {
+        if !usage.contains(wgpu::BufferUsages::COPY_DST) {
+            return Err("pool requires COPY_DST");
+        }
+        let limits = self.device.limits();
+        let mut limit = limits.max_buffer_size;
+        if usage.contains(wgpu::BufferUsages::STORAGE) {
+            limit = limit.min(limits.max_storage_buffer_binding_size);
+        }
+        if usage.contains(wgpu::BufferUsages::UNIFORM) {
+            limit = limit.min(limits.max_uniform_buffer_binding_size);
+        }
+        let size = padded_size(logical, 16, limit)?;
         self.collect();
-        if let Some((i,_))=self.free.iter().enumerate()
-            .filter(|(_,b)| b.buffer.usage()==usage && b.capacity()>=size)
-            .min_by_key(|(_,b)|b.capacity()) {
-            let mut b=self.free.swap_remove(i);
-            self.stats.free_bytes-=b.capacity();
-            self.stats.live_bytes+=b.capacity();
-            self.stats.reuses+=1;
-            b.logical_size=logical;
+        if let Some((i, _)) = self
+            .free
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.buffer.usage() == usage && b.capacity() >= size)
+            .min_by_key(|(_, b)| b.capacity())
+        {
+            let mut b = self.free.swap_remove(i);
+            self.stats.free_bytes -= b.capacity();
+            self.stats.live_bytes += b.capacity();
+            self.stats.reuses += 1;
+            b.logical_size = logical;
             return Ok(b);
         }
-        if self.stats.reserved_bytes().checked_add(size).is_none_or(|v|v>self.budget) {self.trim();}
-        if self.stats.reserved_bytes().checked_add(size).is_none_or(|v|v>self.budget) {return Err("GPU pool budget exceeded");}
-        let buffer=self.device.create_buffer(&wgpu::BufferDescriptor{label:Some(label),size,usage,mapped_at_creation:false});
-        self.stats.live_bytes+=size;
-        self.stats.allocations+=1;
-        self.stats.peak_bytes=self.stats.peak_bytes.max(self.stats.reserved_bytes());
-        Ok(PooledBuffer{buffer,logical_size:logical,pool_tracked:true})
+        if self
+            .stats
+            .reserved_bytes()
+            .checked_add(size)
+            .is_none_or(|v| v > self.budget)
+        {
+            self.trim();
+        }
+        if self
+            .stats
+            .reserved_bytes()
+            .checked_add(size)
+            .is_none_or(|v| v > self.budget)
+        {
+            return Err("GPU pool budget exceeded");
+        }
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage,
+            mapped_at_creation: false,
+        });
+        self.stats.live_bytes += size;
+        self.stats.allocations += 1;
+        self.stats.peak_bytes = self.stats.peak_bytes.max(self.stats.reserved_bytes());
+        Ok(PooledBuffer {
+            buffer,
+            logical_size: logical,
+            pool_tracked: true,
+        })
     }
     /// Call after all commands referencing these buffers have been submitted, never before.
     /// Completion callbacks are driven by normal device polling / queue submission.
-    pub fn retire(&mut self,buffers:impl IntoIterator<Item=PooledBuffer>){
-        let done=Arc::new(AtomicBool::new(false));
+    pub fn retire(&mut self, buffers: impl IntoIterator<Item = PooledBuffer>) {
+        let done = Arc::new(AtomicBool::new(false));
         for buffer in buffers {
             if !buffer.pool_tracked {
                 // Created by allocate_scene_stream after the original pool
                 // allocation. Dropping its handle is safe after submission.
                 continue;
             }
-            self.stats.live_bytes-=buffer.capacity();
-            self.stats.pending_bytes+=buffer.capacity();
-            self.pending.push(Pending{buffer,done:Arc::clone(&done)});
+            self.stats.live_bytes -= buffer.capacity();
+            self.stats.pending_bytes += buffer.capacity();
+            self.pending.push(Pending {
+                buffer,
+                done: Arc::clone(&done),
+            });
         }
-        self.queue.on_submitted_work_done(move ||done.store(true,Ordering::Release));
+        self.queue
+            .on_submitted_work_done(move || done.store(true, Ordering::Release));
     }
 }

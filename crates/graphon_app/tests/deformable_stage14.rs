@@ -51,10 +51,13 @@ fn play_tearing_world() -> (World, u64, graphon_render::mesh::MeshId) {
     scene.deformables.insert(entity, components);
 
     let mut world = World::from_scene_in(&scene, &registry);
-    let source_mesh = world.instances.iter()
+    let source_mesh = world
+        .instances
+        .iter()
         .find(|object| object.id == entity)
         .expect("cloth scene object")
-        .instance.mesh;
+        .instance
+        .mesh;
     world.start_play();
     (world, entity, source_mesh)
 }
@@ -80,7 +83,11 @@ fn closed_tetra_mesh() -> PreparedMesh {
 fn damage_runtime(mesh: &PreparedMesh, edge_data: Vec<[f32; 4]>) -> DamageRuntimeSnapshot {
     DamageRuntimeSnapshot {
         positions: mesh.positions.clone(),
-        velocities: mesh.pinned.iter().map(|&pin| [0.0, 0.0, 0.0, pin]).collect(),
+        velocities: mesh
+            .pinned
+            .iter()
+            .map(|&pin| [0.0, 0.0, 0.0, pin])
+            .collect(),
         face_dm_inv: mesh.face_dm_inv.clone(),
         face_area: mesh.face_area.clone(),
         hinge_weight: mesh.hinge_weight.clone(),
@@ -131,7 +138,11 @@ fn deterministic_split() -> (Vec<u32>, Vec<u32>, u64) {
     assert!(update.new_vertices > 0);
     assert!(update.vertex_lineage.len() > 4);
     assert!(update.render_indices.iter().any(|&index| index >= 4));
-    (update.render_indices, update.vertex_lineage, update.generation)
+    (
+        update.render_indices,
+        update.vertex_lineage,
+        update.generation,
+    )
 }
 
 #[test]
@@ -141,7 +152,10 @@ fn stage14_scene_play_collects_dynamic_tearing() {
     assert_eq!(frames.len(), 1);
     let frame = &frames[0];
     assert_eq!(frame.object_id, entity);
-    assert_ne!(frame.mesh, source_mesh, "Play must isolate the deforming MeshId");
+    assert_ne!(
+        frame.mesh, source_mesh,
+        "Play must isolate the deforming MeshId"
+    );
     let tearing = frame.tearing.expect("Stage 14 tearing component");
     assert_eq!(tearing.mode, TearingMode::DynamicVertexSplit);
     tearing.validate().unwrap();
@@ -156,12 +170,7 @@ fn stage14_cpu_split_changes_vertex_and_index_topology() {
 }
 
 fn bytes<T>(slice: &[T]) -> &[u8] {
-    unsafe {
-        std::slice::from_raw_parts(
-            slice.as_ptr().cast::<u8>(),
-            std::mem::size_of_val(slice),
-        )
-    }
+    unsafe { std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), std::mem::size_of_val(slice)) }
 }
 
 #[test]
@@ -174,10 +183,9 @@ fn stage14_dynamic_split_renders_through_stage22() {
 
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let adapter = pollster::block_on(
-        instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
-    )
-    .expect("GPU adapter");
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("GPU adapter");
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("Stage 14 topology-changing rendering acceptance"),
         required_features: adapter.features() & wgpu::Features::SHADER_F16,
@@ -210,13 +218,7 @@ fn stage14_dynamic_split_renders_through_stage22() {
     snapshot.time_s = 0.0;
     let mut runtime = ClothGpuRuntime::default();
     runtime
-        .update_and_publish(
-            &device,
-            &queue,
-            &mut renderer,
-            &mut snapshot,
-            &frames,
-        )
+        .update_and_publish(&device, &queue, &mut renderer, &mut snapshot, &frames)
         .unwrap();
 
     // Then feed the exact topology produced by the deterministic Stage 14
@@ -225,7 +227,8 @@ fn stage14_dynamic_split_renders_through_stage22() {
     let (indices, material_lineage, generation) = deterministic_split();
     let source = snapshot.meshes.asset(frame.mesh);
     let source_map = [0u32, 1, 10, 9];
-    let lineage: Vec<u32> = material_lineage.iter()
+    let lineage: Vec<u32> = material_lineage
+        .iter()
         .map(|&source_vertex| source_map[source_vertex as usize])
         .collect();
 
@@ -251,32 +254,27 @@ fn stage14_dynamic_split_renders_through_stage22() {
     let normal_buffer = make("Stage14 split normals", &normals);
     let tangent_buffer = make("Stage14 split tangents", &tangents);
 
-    renderer.publish_gpu_deformable(GpuDeformableStream {
-        object_id: entity,
-        mesh: frame.mesh,
-        current,
-        previous,
-        normals: normal_buffer,
-        tangents: tangent_buffer,
-        vertices: lineage.len() as u32,
-        topology: Some(GpuDeformableTopology {
-            indices: Arc::from(indices.into_boxed_slice()),
-            vertex_lineage: Arc::from(lineage.into_boxed_slice()),
-            vertex_sources: None,
-            surface_ranges: Arc::from(vec![(0, 12)].into_boxed_slice()),
-        }),
-        topology_generation: generation.max(2),
-        reset_history: true,
-    }).unwrap();
+    renderer
+        .publish_gpu_deformable(GpuDeformableStream {
+            object_id: entity,
+            mesh: frame.mesh,
+            current,
+            previous,
+            normals: normal_buffer,
+            tangents: tangent_buffer,
+            vertices: lineage.len() as u32,
+            topology: Some(GpuDeformableTopology {
+                indices: Arc::from(indices.into_boxed_slice()),
+                vertex_lineage: Arc::from(lineage.into_boxed_slice()),
+                vertex_sources: None,
+                surface_ranges: Arc::from(vec![(0, 12)].into_boxed_slice()),
+            }),
+            topology_generation: generation.max(2),
+            reset_history: true,
+        })
+        .unwrap();
 
-    queue.submit([renderer.render(
-        &device,
-        &queue,
-        &snapshot,
-        &view,
-        SIZE,
-        false,
-    )]);
+    queue.submit([renderer.render(&device, &queue, &snapshot, &view, SIZE, false)]);
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     assert!(
         pollster::block_on(validation.pop()).is_none(),
@@ -286,9 +284,8 @@ fn stage14_dynamic_split_renders_through_stage22() {
     // Stage 3–4 acceptance: the same fractured geometry must pass through
     // the post-solver raw WGSL GPU modifier before all raster/RT consumers.
     // Re-rendering with a new modifier must also reset the previous frame.
-    let mut shader = graphon_render::shader_graph::ShaderGraph::new_surface(
-        "fractured cloth post-solver WGSL",
-    );
+    let mut shader =
+        graphon_render::shader_graph::ShaderGraph::new_surface("fractured cloth post-solver WGSL");
     shader.set_vertex_module_source(Some(
         "fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult { \
          var out = graphon_vertex_identity(v); \
@@ -300,24 +297,19 @@ fn stage14_dynamic_split_renders_through_stage22() {
             instance.material.shader = UID;
         }
     }
-    snapshot.surface_graphs.push(graphon_render::snapshot::SgFrameGraph {
-        uid: UID,
-        graph: shader,
-        params_key: 0,
-        params_page: [0.0; graphon_render::shader_graph::SG_PARAMS_PAGE_FLOATS],
-        statics: Default::default(),
-        identity_hash: 0x4745_434c_4f54_4856,
-        code: None,
-    });
+    snapshot
+        .surface_graphs
+        .push(graphon_render::snapshot::SgFrameGraph {
+            uid: UID,
+            graph: shader,
+            params_key: 0,
+            params_page: [0.0; graphon_render::shader_graph::SG_PARAMS_PAGE_FLOATS],
+            statics: Default::default(),
+            identity_hash: 0x4745_434c_4f54_4856,
+            code: None,
+        });
     let modifier_validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    queue.submit([renderer.render(
-        &device,
-        &queue,
-        &snapshot,
-        &view,
-        SIZE,
-        false,
-    )]);
+    queue.submit([renderer.render(&device, &queue, &snapshot, &view, SIZE, false)]);
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     assert!(
         pollster::block_on(modifier_validation.pop()).is_none(),

@@ -356,10 +356,15 @@ fn section_bounds_ranges(
 ) -> HashMap<(u32, u32), (Vec3, Vec3)> {
     let mut bounds = HashMap::new();
     for &(first, count) in ranges {
-        let Some(indices) = cpu.indices.get(first as usize..first as usize + count as usize) else {
+        let Some(indices) = cpu
+            .indices
+            .get(first as usize..first as usize + count as usize)
+        else {
             continue;
         };
-        if indices.is_empty() { continue; }
+        if indices.is_empty() {
+            continue;
+        }
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = Vec3::splat(f32::NEG_INFINITY);
         for &idx in indices {
@@ -705,16 +710,28 @@ fn deformable_topology_cpu(
     topology: &crate::deformable_gpu::GpuDeformableTopology,
 ) -> Option<CpuMesh> {
     if topology.vertex_lineage.is_empty()
-        || topology.vertex_lineage.iter().any(|&source| source as usize >= asset.cpu.vertices.len())
-        || topology.indices.iter().any(|&index| index as usize >= topology.vertex_lineage.len())
+        || topology
+            .vertex_lineage
+            .iter()
+            .any(|&source| source as usize >= asset.cpu.vertices.len())
+        || topology
+            .indices
+            .iter()
+            .any(|&index| index as usize >= topology.vertex_lineage.len())
     {
         return None;
     }
     let vertices = if let Some(sources) = &topology.vertex_sources {
-        if sources.len() != topology.vertex_lineage.len() { return None; }
+        if sources.len() != topology.vertex_lineage.len() {
+            return None;
+        }
         let mut vertices = Vec::with_capacity(sources.len());
         for source in sources.iter() {
-            if source.vertices.iter().any(|&v| v as usize >= asset.cpu.vertices.len()) {
+            if source
+                .vertices
+                .iter()
+                .any(|&v| v as usize >= asset.cpu.vertices.len())
+            {
                 return None;
             }
             let mut vertex = [0.0f32; 16];
@@ -727,11 +744,17 @@ fn deformable_topology_cpu(
         }
         vertices
     } else {
-        topology.vertex_lineage.iter().map(|&source| asset.cpu.vertices[source as usize]).collect()
+        topology
+            .vertex_lineage
+            .iter()
+            .map(|&source| asset.cpu.vertices[source as usize])
+            .collect()
     };
-    Some(CpuMesh { vertices, indices: topology.indices.to_vec() })
+    Some(CpuMesh {
+        vertices,
+        indices: topology.indices.to_vec(),
+    })
 }
-
 
 /// Persistent geometry arena and transform-only TLAS cache.
 /// BLAS allocations survive unrelated mesh/instance changes; only affected ranges are dirty.
@@ -924,12 +947,15 @@ impl RaySceneCache {
         self.displacement
             .configure(device, snapshot, lods, instance_records, epoch, enabled);
         let final_meshes = &self.deformable_meshes;
-        self.displacement.active.retain(|index, _| {
-            !final_meshes.contains(&snapshot.instances[*index].mesh)
-        });
+        self.displacement
+            .active
+            .retain(|index, _| !final_meshes.contains(&snapshot.instances[*index].mesh));
     }
 
-    pub(crate) fn configure_deformable_meshes(&mut self, resources: &crate::resources::FrameResources) {
+    pub(crate) fn configure_deformable_meshes(
+        &mut self,
+        resources: &crate::resources::FrameResources,
+    ) {
         self.deformable_meshes.clear();
         self.deformable_topologies.clear();
         self.deformable_generations.clear();
@@ -1084,7 +1110,11 @@ impl RaySceneCache {
             // Refitting only moves vertices. A fractured mesh may have new
             // connectivity even if its vertex/index counts happen to match;
             // a topology generation change must rebuild the BLAS nodes.
-            if let Some(old) = self.blases.get_mut(&key).filter(|_| dynamic_topology.is_none()) {
+            if let Some(old) = self
+                .blases
+                .get_mut(&key)
+                .filter(|_| dynamic_topology.is_none())
+            {
                 if self.gpu_build || old.refits < 64 {
                     if self.gpu_build
                         && refit_vertices(&mut self.geometry[old.start..old.end()], old, cpu)
@@ -1159,9 +1189,7 @@ impl RaySceneCache {
                 pack_blas(
                     &mut packed,
                     cpu,
-                    if lod == 0 && pose.is_none() && tess.is_none()
-                        && dynamic_topology.is_none()
-                    {
+                    if lod == 0 && pose.is_none() && tess.is_none() && dynamic_topology.is_none() {
                         asset.bvh.as_ref()
                     } else {
                         None
@@ -1368,7 +1396,10 @@ impl RaySceneCache {
                 let generation = if self.deformable_meshes.contains(&inst.mesh) {
                     Self::final_stream_generation(
                         asset.generation,
-                        self.deformable_generations.get(&inst.mesh).copied().unwrap_or(0),
+                        self.deformable_generations
+                            .get(&inst.mesh)
+                            .copied()
+                            .unwrap_or(0),
                     )
                 } else if key.2.is_some() {
                     poses.insert(key, inst);
@@ -1444,8 +1475,8 @@ impl RaySceneCache {
             };
             let (root, lo, hi) = (blas.root, blas.min, blas.max);
             let dynamic_topology = self.deformable_topologies.get(&inst.mesh);
-            let dynamic_cpu = dynamic_topology
-                .and_then(|topology| deformable_topology_cpu(asset, topology));
+            let dynamic_cpu =
+                dynamic_topology.and_then(|topology| deformable_topology_cpu(asset, topology));
             if dynamic_topology.is_some() && dynamic_cpu.is_none() {
                 continue;
             }
@@ -1689,7 +1720,9 @@ impl RaySceneCache {
         self.tess_specs.clear();
         if enabled {
             for (&mesh, state) in &resources.tess_states {
-                if self.deformable_meshes.contains(&mesh) { continue; }
+                if self.deformable_meshes.contains(&mesh) {
+                    continue;
+                }
                 let factor = state.factor
                     * if state.stage2_active {
                         state.factor2
@@ -1746,9 +1779,16 @@ impl RaySceneCache {
             // mesh generation. Never reuse a warm bounds-only BLAS for it.
             if self.deformable_meshes.contains(&inst.mesh) {
                 self.deformable_generations.get(&inst.mesh).hash(&mut h);
-                self.deformable_topologies.get(&inst.mesh).map(|t| (
-                    t.indices.len(), t.vertex_lineage.len(), t.surface_ranges.len(),
-                )).hash(&mut h);
+                self.deformable_topologies
+                    .get(&inst.mesh)
+                    .map(|t| {
+                        (
+                            t.indices.len(),
+                            t.vertex_lineage.len(),
+                            t.surface_ranges.len(),
+                        )
+                    })
+                    .hash(&mut h);
             }
             let key = self.instance_blas_key(asset, inst, index);
             key.hash(&mut h);
@@ -1790,7 +1830,9 @@ impl RaySceneCache {
         let mut deformed: Vec<_> = self.deformable_meshes.iter().copied().collect();
         deformed.sort_unstable_by_key(|mesh| mesh.0);
         deformed.hash(&mut h);
-        if !deformed.is_empty() || (!self.tess_specs.is_empty() && !resources.tess_jobs().is_empty()) {
+        if !deformed.is_empty()
+            || (!self.tess_specs.is_empty() && !resources.tess_jobs().is_empty())
+        {
             frame_index.hash(&mut h);
         }
         h.finish()
@@ -1802,8 +1844,10 @@ impl RaySceneCache {
         self.blases
             .iter()
             .filter(|(key, _)| {
-                key.1 == 0 && key.2.is_none()
-                    && (self.tess_specs.contains_key(&key.0) || self.deformable_meshes.contains(&key.0))
+                key.1 == 0
+                    && key.2.is_none()
+                    && (self.tess_specs.contains_key(&key.0)
+                        || self.deformable_meshes.contains(&key.0))
             })
             .map(|(key, blas)| {
                 (
@@ -2355,19 +2399,22 @@ mod tests {
         let start = 1usize;
         let root = (start + vertices * VERTEX_SLOTS as usize + 1) as u32;
         let len = vertices * VERTEX_SLOTS as usize + 1 + 3;
-        scene.blases.insert((mesh, 0, None), BlasAllocation {
-            start,
-            len,
-            root,
-            min: Vec3::ZERO,
-            max: Vec3::ONE,
-            generation: 1,
-            vertices,
-            triangles: 1,
-            section_bounds: HashMap::new(),
-            baseline_cost: 0.0,
-            refits: 0,
-        });
+        scene.blases.insert(
+            (mesh, 0, None),
+            BlasAllocation {
+                start,
+                len,
+                root,
+                min: Vec3::ZERO,
+                max: Vec3::ONE,
+                generation: 1,
+                vertices,
+                triangles: 1,
+                section_bounds: HashMap::new(),
+                baseline_cost: 0.0,
+                refits: 0,
+            },
+        );
 
         // A warm frame streams new cloth positions and refits the existing
         // tree, but never submits a redundant GPU BLAS build.

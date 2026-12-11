@@ -46,7 +46,10 @@ pub struct AttributeSource {
 }
 impl AttributeSource {
     fn original(vertex: u32) -> Self {
-        Self { vertices: [vertex; 4], weights: [1.0, 0.0, 0.0, 0.0] }
+        Self {
+            vertices: [vertex; 4],
+            weights: [1.0, 0.0, 0.0, 0.0],
+        }
     }
 }
 
@@ -139,7 +142,9 @@ impl CrackCut {
     fn intersects_finite_edge(&self, polygon: &[ClipPoint]) -> bool {
         let edge_dir = sub(self.end, self.start);
         let edge_len2 = dot3f(edge_dir, edge_dir);
-        if edge_len2 <= 1e-16 { return false; }
+        if edge_len2 <= 1e-16 {
+            return false;
+        }
         let mut has_positive = false;
         let mut has_negative = false;
         for point in polygon {
@@ -147,17 +152,25 @@ impl CrackCut {
             has_positive |= distance > 1e-6;
             has_negative |= distance < -1e-6;
         }
-        if !(has_positive && has_negative) { return false; }
+        if !(has_positive && has_negative) {
+            return false;
+        }
         for (i, start) in polygon.iter().enumerate() {
             let end = polygon[(i + 1) % polygon.len()];
             let a = self.side(start.position);
             let b = self.side(end.position);
-            if (a > 0.0 && b > 0.0) || (a < 0.0 && b < 0.0) { continue; }
+            if (a > 0.0 && b > 0.0) || (a < 0.0 && b < 0.0) {
+                continue;
+            }
             let denominator = a - b;
-            if denominator.abs() <= 1e-12 { continue; }
+            if denominator.abs() <= 1e-12 {
+                continue;
+            }
             let intersection = start.interpolate(end, (a / denominator).clamp(0.0, 1.0));
             let along = dot3f(sub(intersection.position, self.start), edge_dir) / edge_len2;
-            if (-1e-4..=1.0001).contains(&along) { return true; }
+            if (-1e-4..=1.0001).contains(&along) {
+                return true;
+            }
         }
         false
     }
@@ -170,20 +183,28 @@ impl CrackCut {
             let b = self.side(end.position) * if positive { 1.0 } else { -1.0 };
             let inside_a = a >= -1e-6;
             let inside_b = b >= -1e-6;
-            if inside_a { out.push(*start); }
+            if inside_a {
+                out.push(*start);
+            }
             if inside_a != inside_b {
                 let t = (a / (a - b)).clamp(0.0, 1.0);
                 let crossing = start.interpolate(end, t);
                 if out.last().is_none_or(|last| {
-                    dot3f(sub(last.position, crossing.position),
-                        sub(last.position, crossing.position)) > 1e-12
+                    dot3f(
+                        sub(last.position, crossing.position),
+                        sub(last.position, crossing.position),
+                    ) > 1e-12
                 }) {
                     out.push(crossing);
                 }
             }
         }
-        if out.len() >= 2 && dot3f(sub(out[0].position, out[out.len() - 1].position),
-            sub(out[0].position, out[out.len() - 1].position)) <= 1e-12 {
+        if out.len() >= 2
+            && dot3f(
+                sub(out[0].position, out[out.len() - 1].position),
+                sub(out[0].position, out[out.len() - 1].position),
+            ) <= 1e-12
+        {
             out.pop();
         }
         out
@@ -214,12 +235,16 @@ fn clip_key(face_id: usize, face: [u32; 3], point: ClipPoint) -> ClipVertexKey {
         };
         return ClipVertexKey::Edge(start, end, (f64::from(t) * 1e6).round() as i64);
     }
-    ClipVertexKey::Interior(face_id,
-        weights.map(|w| (f64::from(w) * 1e6).round() as i64))
+    ClipVertexKey::Interior(
+        face_id,
+        weights.map(|w| (f64::from(w) * 1e6).round() as i64),
+    )
 }
 
 fn clip_triangle_area(points: &[ClipPoint]) -> f32 {
-    if points.len() < 3 { return 0.0; }
+    if points.len() < 3 {
+        return 0.0;
+    }
     // Clipped polygons can start with two collinear intersections; sum
     // the complete fan instead of considering just its first triangle.
     let mut double_area = 0.0;
@@ -332,7 +357,8 @@ impl FractureAwareCage {
     /// fractured original simulation edge. No work occurs for intact cages.
     fn clip_fractured_faces(&self, simulation: &PreparedMesh) -> Result<Option<Self>, String> {
         if simulation.faces.len() != self.simulation_faces.len()
-            || simulation.face_area.len() != simulation.faces.len() {
+            || simulation.face_area.len() != simulation.faces.len()
+        {
             return Err("fracture cage face count changed".into());
         }
         let mut incident = BTreeMap::<(u32, u32), Vec<usize>>::new();
@@ -345,45 +371,61 @@ impl FractureAwareCage {
         for ((a, b), faces) in incident {
             for (i, &f0) in faces.iter().enumerate() {
                 for &f1 in &faces[i + 1..] {
-                    let active0 = simulation.faces[f0][3] == 0
-                        && simulation.face_area[f0] > 0.0;
-                    let active1 = simulation.faces[f1][3] == 0
-                        && simulation.face_area[f1] > 0.0;
-                    if !active0 && !active1 { continue; }
+                    let active0 = simulation.faces[f0][3] == 0 && simulation.face_area[f0] > 0.0;
+                    let active1 = simulation.faces[f1][3] == 0 && simulation.face_area[f1] > 0.0;
+                    if !active0 && !active1 {
+                        continue;
+                    }
                     let physical = |face_id: usize, vertex: u32| -> Result<u32, String> {
-                        let corner = self.simulation_faces[face_id].iter().position(|&v| v == vertex)
+                        let corner = self.simulation_faces[face_id]
+                            .iter()
+                            .position(|&v| v == vertex)
                             .ok_or("fracture cage lost original face edge")?;
                         Ok(simulation.faces[face_id][corner])
                     };
-                    if active0 && active1
+                    if active0
+                        && active1
                         && physical(f0, a)? == physical(f1, a)?
-                        && physical(f0, b)? == physical(f1, b)? {
+                        && physical(f0, b)? == physical(f1, b)?
+                    {
                         continue;
                     }
                     let start = self.original_rest[a as usize];
                     let end = self.original_rest[b as usize];
                     let along = sub(end, start);
                     let squared = dot3f(along, along);
-                    if squared <= 1e-16 { continue; }
-                    let opposite = self.simulation_faces[f0].iter().copied()
+                    if squared <= 1e-16 {
+                        continue;
+                    }
+                    let opposite = self.simulation_faces[f0]
+                        .iter()
+                        .copied()
                         .find(|&v| v != a && v != b)
                         .ok_or("fracture cage degenerate face")?;
                     let toward = sub(self.original_rest[opposite as usize], start);
                     let projection = dot3f(toward, along) / squared;
-                    let normal = std::array::from_fn(|axis| toward[axis] - projection * along[axis]);
-                    if dot3f(normal, normal) <= 1e-16 { continue; }
+                    let normal =
+                        std::array::from_fn(|axis| toward[axis] - projection * along[axis]);
+                    if dot3f(normal, normal) <= 1e-16 {
+                        continue;
+                    }
                     cuts.push(CrackCut {
                         faces: [f0, f1],
-                        start, end,
+                        start,
+                        end,
                         toward_first: normal,
                     });
                 }
             }
         }
-        if cuts.is_empty() { return Ok(None); }
+        if cuts.is_empty() {
+            return Ok(None);
+        }
 
         let mut visual = RenderMeshAsset {
-            positions: Vec::new(), triangles: Vec::new(), uvs: Vec::new(),
+            positions: Vec::new(),
+            triangles: Vec::new(),
+            uvs: Vec::new(),
         };
         let mut face_owner = Vec::new();
         let mut face_bindings = Vec::new();
@@ -391,52 +433,84 @@ impl FractureAwareCage {
         let mut vertex_sources = Vec::new();
         let mut vertices = BTreeMap::<ClipVertexKey, u32>::new();
         for (face_id, &original) in self.visual.triangles.iter().enumerate() {
-            let polygon = (0..3).map(|corner| ClipPoint {
-                position: self.visual.positions[original[corner] as usize],
-                weights: std::array::from_fn(|i| if i == corner { 1.0 } else { 0.0 }),
-            }).collect::<Vec<_>>();
-            let mut pieces = vec![ClipPatch { polygon, owner: self.face_owner[face_id] }];
+            let polygon = (0..3)
+                .map(|corner| ClipPoint {
+                    position: self.visual.positions[original[corner] as usize],
+                    weights: std::array::from_fn(|i| if i == corner { 1.0 } else { 0.0 }),
+                })
+                .collect::<Vec<_>>();
+            let mut pieces = vec![ClipPatch {
+                polygon,
+                owner: self.face_owner[face_id],
+            }];
             for cut in &cuts {
                 let mut next = Vec::new();
                 for piece in pieces {
                     if !cut.faces.contains(&piece.owner)
-                        || !cut.intersects_finite_edge(&piece.polygon) {
+                        || !cut.intersects_finite_edge(&piece.polygon)
+                    {
                         next.push(piece);
                         continue;
                     }
                     let first = cut.clip(&piece.polygon, true);
                     let second = cut.clip(&piece.polygon, false);
-                    if clip_triangle_area(&first) <= 1e-18
-                        || clip_triangle_area(&second) <= 1e-18 {
+                    if clip_triangle_area(&first) <= 1e-18 || clip_triangle_area(&second) <= 1e-18 {
                         next.push(piece);
                         continue;
                     }
-                    next.push(ClipPatch { polygon: first, owner: cut.faces[0] });
-                    next.push(ClipPatch { polygon: second, owner: cut.faces[1] });
+                    next.push(ClipPatch {
+                        polygon: first,
+                        owner: cut.faces[0],
+                    });
+                    next.push(ClipPatch {
+                        polygon: second,
+                        owner: cut.faces[1],
+                    });
                 }
                 pieces = next;
             }
             for piece in pieces {
                 let coarse = simulation.faces[piece.owner];
-                if coarse[3] != 0 || simulation.face_area[piece.owner] <= 0.0 { continue; }
+                if coarse[3] != 0 || simulation.face_area[piece.owner] <= 0.0 {
+                    continue;
+                }
                 for corner in 1..piece.polygon.len().saturating_sub(1) {
-                    let points = [piece.polygon[0], piece.polygon[corner],
-                        piece.polygon[corner + 1]];
-                    if clip_triangle_area(&points) <= 1e-18 { continue; }
+                    let points = [
+                        piece.polygon[0],
+                        piece.polygon[corner],
+                        piece.polygon[corner + 1],
+                    ];
+                    if clip_triangle_area(&points) <= 1e-18 {
+                        continue;
+                    }
                     let mut triangle = [0u32; 3];
                     let mut bindings = [CageBinding::default(); 3];
                     for (i, point) in points.iter().enumerate() {
                         let key = clip_key(face_id, original, *point);
-                        let vertex = if let Some(&v) = vertices.get(&key) { v } else {
+                        let vertex = if let Some(&v) = vertices.get(&key) {
+                            v
+                        } else {
                             let v = u32::try_from(visual.positions.len())
                                 .map_err(|_| "clipped visual vertex count overflow")?;
                             let mut weights = point.weights.map(|w| w.max(0.0));
                             let sum: f32 = weights.iter().sum();
-                            if sum <= 0.0 { return Err("invalid clipped barycentric weights".into()); }
-                            for w in &mut weights { *w /= sum; }
+                            if sum <= 0.0 {
+                                return Err("invalid clipped barycentric weights".into());
+                            }
+                            for w in &mut weights {
+                                *w /= sum;
+                            }
                             let uv = std::array::from_fn(|axis| {
-                                (0..3).map(|j| weights[j] * self.visual.uvs
-                                    .get(original[j] as usize).map_or(0.0, |uv| uv[axis])).sum()
+                                (0..3)
+                                    .map(|j| {
+                                        weights[j]
+                                            * self
+                                                .visual
+                                                .uvs
+                                                .get(original[j] as usize)
+                                                .map_or(0.0, |uv| uv[axis])
+                                    })
+                                    .sum()
                             });
                             visual.positions.push(point.position);
                             visual.uvs.push(uv);
@@ -448,12 +522,20 @@ impl FractureAwareCage {
                             v
                         };
                         triangle[i] = vertex;
-                        bindings[i] = corner_binding(point.position,
-                            self.simulation_faces[piece.owner], &self.original_rest,
-                            self.config.max_binding_distance)?.0;
+                        bindings[i] = corner_binding(
+                            point.position,
+                            self.simulation_faces[piece.owner],
+                            &self.original_rest,
+                            self.config.max_binding_distance,
+                        )?
+                        .0;
                     }
-                    if triangle[0] == triangle[1] || triangle[1] == triangle[2]
-                        || triangle[0] == triangle[2] { continue; }
+                    if triangle[0] == triangle[1]
+                        || triangle[1] == triangle[2]
+                        || triangle[0] == triangle[2]
+                    {
+                        continue;
+                    }
                     visual.triangles.push(triangle);
                     face_owner.push(piece.owner);
                     face_bindings.push(bindings);
@@ -463,11 +545,15 @@ impl FractureAwareCage {
         }
         visual.validate().map_err(str::to_owned)?;
         Ok(Some(Self {
-            visual, simulation_faces: self.simulation_faces.clone(),
-            face_owner, face_bindings, visual_surfaces,
+            visual,
+            simulation_faces: self.simulation_faces.clone(),
+            face_owner,
+            face_bindings,
+            visual_surfaces,
             surface_count: self.surface_count,
             original_rest: self.original_rest.clone(),
-            config: self.config, vertex_sources,
+            config: self.config,
+            vertex_sources,
         }))
     }
 
@@ -626,9 +712,9 @@ impl FractureAwareCage {
                         binding.indices = [face[0], face[1], face[2], face[2]];
                         bindings.push(binding);
                         let source = self.vertex_sources[source_v as usize];
-                        let dominant = (0..4).max_by(|&a, &b| {
-                            source.weights[a].total_cmp(&source.weights[b])
-                        }).expect("nonempty attribute source");
+                        let dominant = (0..4)
+                            .max_by(|&a, &b| source.weights[a].total_cmp(&source.weights[b]))
+                            .expect("nonempty attribute source");
                         lineage.push(source.vertices[dominant]);
                         vertex_sources.push(source);
                         roots.insert(root, v);

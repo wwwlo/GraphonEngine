@@ -35,9 +35,7 @@ fn analytical_primitives_have_signed_distance() {
             0.25,
         ),
         (
-            CollisionShape::Box {
-                half: Vec3::ONE,
-            },
+            CollisionShape::Box { half: Vec3::ONE },
             Vec3::new(1.25, 0.0, 0.0),
             0.25,
         ),
@@ -72,8 +70,24 @@ fn analytical_primitives_have_signed_distance() {
         ContactMaterial::default(),
     )
     .unwrap();
-    assert!((plane.sample(Vec3::new(0.0, 2.5, 0.0)).unwrap().signed_distance - 0.5).abs() < 1.0e-6);
-    assert!((plane.sample(Vec3::new(0.0, 1.5, 0.0)).unwrap().signed_distance + 0.5).abs() < 1.0e-6);
+    assert!(
+        (plane
+            .sample(Vec3::new(0.0, 2.5, 0.0))
+            .unwrap()
+            .signed_distance
+            - 0.5)
+            .abs()
+            < 1.0e-6
+    );
+    assert!(
+        (plane
+            .sample(Vec3::new(0.0, 1.5, 0.0))
+            .unwrap()
+            .signed_distance
+            + 0.5)
+            .abs()
+            < 1.0e-6
+    );
 }
 
 #[test]
@@ -192,7 +206,6 @@ fn collision_layers_and_motion_are_preserved() {
     assert!(blocked.is_empty());
 }
 
-
 #[test]
 fn all_stage16_shape_kinds_pack_without_legacy_capsule_limit() {
     use graphon_deform::collision::{
@@ -203,11 +216,20 @@ fn all_stage16_shape_kinds_pack_without_legacy_capsule_limit() {
     let mut scene = CollisionScene::new(CollisionFilter::default()).unwrap();
     let shapes = vec![
         CollisionShape::Sphere { radius: 1.0 },
-        CollisionShape::Capsule { half_height: 1.0, radius: 0.5 },
+        CollisionShape::Capsule {
+            half_height: 1.0,
+            radius: 0.5,
+        },
         CollisionShape::Box { half: Vec3::ONE },
         CollisionShape::Plane { normal: Vec3::Y },
-        CollisionShape::Cylinder { half_height: 1.0, radius: 0.5 },
-        CollisionShape::Cone { half_height: 1.0, radius: 0.5 },
+        CollisionShape::Cylinder {
+            half_height: 1.0,
+            radius: 0.5,
+        },
+        CollisionShape::Cone {
+            half_height: 1.0,
+            radius: 0.5,
+        },
         CollisionShape::Hull {
             vertices: vec![
                 Vec3::new(0.0, 0.0, 0.0),
@@ -234,7 +256,11 @@ fn all_stage16_shape_kinds_pack_without_legacy_capsule_limit() {
     }
 
     let packed = scene.pack().unwrap();
-    let kinds: Vec<u32> = packed.colliders.iter().map(|collider| collider.meta[0]).collect();
+    let kinds: Vec<u32> = packed
+        .colliders
+        .iter()
+        .map(|collider| collider.meta[0])
+        .collect();
     assert_eq!(
         kinds,
         vec![

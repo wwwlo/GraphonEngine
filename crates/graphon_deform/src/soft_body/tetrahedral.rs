@@ -118,11 +118,7 @@ pub fn load_tetrahedral_asset(path: &Path) -> Result<TetrahedralMeshAsset, Strin
         .map_err(|error| error.to_string())?,
         "node" => load_tetgen(path, &path.with_extension("ele"))?,
         "ele" => load_tetgen(&path.with_extension("node"), path)?,
-        _ => {
-            return Err(
-                "unsupported tetrahedral format; expected .gtet, .node or .ele".into(),
-            )
-        }
+        _ => return Err("unsupported tetrahedral format; expected .gtet, .node or .ele".into()),
     };
     asset.validate()?;
     Ok(asset)
@@ -275,13 +271,15 @@ pub fn generate_tetrahedral_asset(
     let mut edge_uses: BTreeMap<(u32, u32), Vec<(usize, bool)>> = BTreeMap::new();
     let mut face_edges = Vec::with_capacity(triangles.len());
     for (face_index, triangle) in triangles.iter().copied().enumerate() {
-        if triangle.iter().any(|v| *v as usize >= surface.positions.len()) {
-            return Err(format!("surface triangle {face_index} references an invalid vertex"));
-        }
-        if triangle[0] == triangle[1]
-            || triangle[1] == triangle[2]
-            || triangle[2] == triangle[0]
+        if triangle
+            .iter()
+            .any(|v| *v as usize >= surface.positions.len())
         {
+            return Err(format!(
+                "surface triangle {face_index} references an invalid vertex"
+            ));
+        }
+        if triangle[0] == triangle[1] || triangle[1] == triangle[2] || triangle[2] == triangle[0] {
             return Err(format!("surface triangle {face_index} repeats a vertex"));
         }
         let p = triangle.map(|index| surface.positions[index as usize]);
@@ -420,9 +418,8 @@ fn surface_volume_centroid(
         let v = dot(to64(a), cross(to64(b), to64(c))) / 6.0;
         volume += v;
         for axis in 0..3 {
-            centroid[axis] += v
-                * (f64::from(a[axis]) + f64::from(b[axis]) + f64::from(c[axis]))
-                / 4.0;
+            centroid[axis] +=
+                v * (f64::from(a[axis]) + f64::from(b[axis]) + f64::from(c[axis])) / 4.0;
         }
     }
     if !volume.is_finite() || volume.abs() <= 1.0e-14 {

@@ -81,9 +81,15 @@ fn closed_surface_generates_tetrahedra_and_visual_binding() {
         .prepare(&asset, &[], Some(&visual))
         .unwrap();
     assert_eq!(prepared.mesh.tets.len(), 4);
-    assert_eq!(prepared.visual_binding.as_ref().unwrap().vertices.len(), visual.len());
+    assert_eq!(
+        prepared.visual_binding.as_ref().unwrap().vertices.len(),
+        visual.len()
+    );
     assert!(prepared.mass_properties.mass > 0.0);
-    assert_eq!(prepared.mesh.tet_inversion[0], InversionControl::default().min_determinant);
+    assert_eq!(
+        prepared.mesh.tet_inversion[0],
+        InversionControl::default().min_determinant
+    );
 
     let physics: Vec<[f32; 3]> = prepared
         .mesh
@@ -117,7 +123,9 @@ fn heterogeneous_materials_reach_per_tet_gpu_records_and_mass() {
     asset.material_ids = vec![0, 1, 0, 1];
     asset.validate().unwrap();
 
-    let prepared = SoftBodyComponent::default().prepare(&asset, &[], None).unwrap();
+    let prepared = SoftBodyComponent::default()
+        .prepare(&asset, &[], None)
+        .unwrap();
     assert_eq!(prepared.mesh.tet_mat.len(), 4);
     assert_ne!(prepared.mesh.tet_mat[0][1], prepared.mesh.tet_mat[1][1]);
     assert_ne!(prepared.mesh.tet_mat[0][2], prepared.mesh.tet_mat[1][2]);
@@ -143,7 +151,6 @@ fn heterogeneous_materials_reach_per_tet_gpu_records_and_mass() {
 fn open_surface_is_rejected() {
     let mut surface = tetra_surface();
     surface.triangles.pop();
-    let error =
-        generate_tetrahedral_asset(&surface, TetrahedralizeOptions::default()).unwrap_err();
+    let error = generate_tetrahedral_asset(&surface, TetrahedralizeOptions::default()).unwrap_err();
     assert!(error.contains("not closed manifold"));
 }

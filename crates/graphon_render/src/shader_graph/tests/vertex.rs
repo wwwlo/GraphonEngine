@@ -7,7 +7,7 @@ fn raw_vertex_module_is_composed_in_raster_and_shadow_passes() {
         "fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {\n\
          var result = graphon_vertex_identity(v);\n\
          result.position += vec3f(0.0, 0.125, 0.0);\n\
-         return result;\n}"
+         return result;\n}",
     ));
     let statics = graph.resolve_statics(&BTreeMap::new());
     let custom = SgCustomParams::default();
@@ -21,8 +21,14 @@ fn raw_vertex_module_is_composed_in_raster_and_shadow_passes() {
         .expect("forward vertex module");
     validate_wgsl(&forward).expect("forward WGSL valid");
     let fill = fragment_source_with_group(
-        MESH_FORWARD_FILL_WGSL, &graph, &statics, &NoFnSource, &custom, 2
-    ).expect("forward-fill vertex module");
+        MESH_FORWARD_FILL_WGSL,
+        &graph,
+        &statics,
+        &NoFnSource,
+        &custom,
+        2,
+    )
+    .expect("forward-fill vertex module");
     validate_wgsl(&fill).expect("forward-fill WGSL valid");
     for (name, source, count) in [
         ("GBuffer", &gbuffer, 2),
@@ -31,12 +37,15 @@ fn raw_vertex_module_is_composed_in_raster_and_shadow_passes() {
         ("ForwardFill", &fill, 2),
     ] {
         assert_eq!(
-            source.matches("let graphon_vertex_result =").count(), count,
+            source.matches("let graphon_vertex_result =").count(),
+            count,
             "{name}: every vertex entry must execute the shared modifier"
         );
         assert!(!source.contains(crate::vertex_composition::EVAL_MARKER));
         assert_eq!(
-            source.matches("if object.params5.z != -2.0 {\nlet graphon_vertex_context").count(),
+            source
+                .matches("if object.params5.z != -2.0 {\nlet graphon_vertex_context")
+                .count(),
             count,
             "{name}: a FINAL-local deformable must not execute a second raster modifier"
         );
@@ -50,7 +59,7 @@ fn raw_vertex_module_compiles_in_rt_geometry_arena() {
         "fn graphon_vertex_modify(v: GraphonVertexContext) -> GraphonVertexResult {\n\
          var result = graphon_vertex_identity(v);\n\
          result.position += vec3f(0.0, 0.125, 0.0);\n\
-         return result;\n}"
+         return result;\n}",
     ));
     let statics = graph.resolve_statics(&BTreeMap::new());
     let rt = vertex_compute_source(
@@ -60,13 +69,16 @@ fn raw_vertex_module_compiles_in_rt_geometry_arena() {
         &statics,
         &NoFnSource,
         &SgCustomParams::default(),
-    ).expect("RT vertex composer");
+    )
+    .expect("RT vertex composer");
     validate_wgsl(&rt).expect("RT compute + raster stages valid");
     assert!(rt.contains("fn cs_rt_vertex"));
     assert_eq!(rt.matches("let graphon_vertex_result =").count(), 1);
     assert!(!rt.contains(crate::vertex_composition::EVAL_MARKER));
     let evaluate = rt.find("let graphon_vertex_result =").unwrap();
-    let publish = rt.find("rt_vertex_arena[slot] = vec4f(vs_pos, p.w)").unwrap();
+    let publish = rt
+        .find("rt_vertex_arena[slot] = vec4f(vs_pos, p.w)")
+        .unwrap();
     assert!(evaluate < publish, "RT must publish the post-raw vertex");
 }
 
@@ -86,7 +98,8 @@ fn raw_vertex_module_compiles_in_glass_and_material_pass_hosts() {
         &glass.resolve_statics(&BTreeMap::new()),
         &NoFnSource,
         &SgCustomParams::default(),
-    ).expect("glass vertex module");
+    )
+    .expect("glass vertex module");
     validate_wgsl(&glass_src).expect("glass shader");
     assert_eq!(glass_src.matches("let graphon_vertex_result =").count(), 1);
 
@@ -116,9 +129,13 @@ fn raw_vertex_module_compiles_in_glass_and_material_pass_hosts() {
         &NoFnSource,
         &SgCustomParams::default(),
         &layout,
-    ).expect("material pass vertex module");
+    )
+    .expect("material pass vertex module");
     validate_wgsl(&material_src).expect("material pass shader");
-    assert_eq!(material_src.matches("let graphon_vertex_result =").count(), 3);
+    assert_eq!(
+        material_src.matches("let graphon_vertex_result =").count(),
+        3
+    );
 }
 
 /// Текстурная нода с мип-режимом LOD легальна в vertex-стадии (как в

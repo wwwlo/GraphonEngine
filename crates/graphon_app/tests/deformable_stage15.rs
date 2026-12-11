@@ -48,10 +48,13 @@ fn play_cage_world() -> (World, u64, graphon_render::mesh::MeshId) {
     assert_eq!(cage.max_binding_distance, 0.01);
 
     let mut world = World::from_scene_in(&scene, &registry);
-    let source_mesh = world.instances.iter()
+    let source_mesh = world
+        .instances
+        .iter()
         .find(|object| object.id == entity)
         .expect("cage scene object")
-        .instance.mesh;
+        .instance
+        .mesh;
     world.start_play();
     (world, entity, source_mesh)
 }
@@ -63,7 +66,10 @@ fn stage15_play_keeps_visual_mesh_out_of_solver_dimensions() {
     assert_eq!(frames.len(), 1);
     let frame = &frames[0];
     assert_eq!(frame.object_id, entity);
-    assert_ne!(frame.mesh, source_mesh, "Play must isolate the deforming MeshId");
+    assert_ne!(
+        frame.mesh, source_mesh,
+        "Play must isolate the deforming MeshId"
+    );
     assert_eq!(frame.asset.mesh().rest_positions.len(), 4);
     assert_eq!(frame.simulation_cage.max_binding_distance, 0.01);
 
@@ -87,10 +93,9 @@ fn stage15_high_poly_visual_runs_through_play_and_stage22() {
 
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let adapter = pollster::block_on(
-        instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
-    )
-    .expect("GPU adapter");
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("GPU adapter");
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("Stage 15 Simulation Cage acceptance"),
         required_features: adapter.features() & wgpu::Features::SHADER_F16,
@@ -123,23 +128,10 @@ fn stage15_high_poly_visual_runs_through_play_and_stage22() {
         snapshot.time_s = frame_index as f32 / 60.0;
         assert_eq!(snapshot.meshes.asset(frames[0].mesh).cpu.vertices.len(), 81);
         runtime
-            .update_and_publish(
-                &device,
-                &queue,
-                &mut renderer,
-                &mut snapshot,
-                &frames,
-            )
+            .update_and_publish(&device, &queue, &mut renderer, &mut snapshot, &frames)
             .unwrap();
         if frame_index == 2 {
-            queue.submit([renderer.render(
-                &device,
-                &queue,
-                &snapshot,
-                &view,
-                SIZE,
-                false,
-            )]);
+            queue.submit([renderer.render(&device, &queue, &snapshot, &view, SIZE, false)]);
         }
     }
 

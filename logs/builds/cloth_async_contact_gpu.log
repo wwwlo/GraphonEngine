@@ -1,0 +1,28 @@
+warning: unused import: `Quat`
+  --> crates\graphon_deform\src\animation.rs:10:18
+   |
+10 | use glam::{Mat4, Quat, Vec3};
+   |                  ^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `encode_capsule_angular` is never used
+   --> crates\graphon_deform\src\animation.rs:543:4
+    |
+543 | fn encode_capsule_angular(omega: Vec3) -> (f32, f32) {
+    |    ^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `graphon_deform` (lib) generated 2 warnings (run `cargo fix --lib -p graphon_deform` to apply 1 suggestion)
+   Compiling graphon_deform v0.1.0 (D:\Destop\Проект А12\GraphonEngine\crates\graphon_deform)
+    Finished `test` profile [optimized + debuginfo] target(s) in 2.03s
+     Running tests\contact_overflow_gpu.rs (target\debug\deps\contact_overflow_gpu-54b02643792ddda0.exe)
+
+running 1 test
+capacity=1 VT=1 EE=1 overflow=0b11
+capacity=4096 VT=36 EE=54 overflow=0b0
+test forced_vt_ee_overflow_matches_unbounded_reference ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.60s
+

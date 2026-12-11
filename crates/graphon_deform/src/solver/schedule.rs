@@ -55,6 +55,36 @@ impl FrameClock {
         })
     }
 
+    /// Realtime-only budget. Keep fractional pending time and explicitly drop
+    /// overdue ticks. Deterministic callers continue to use lossless advance.
+    /// Returns accepted elapsed and discarded seconds before animation sampling.
+    pub fn limit_realtime_elapsed(&mut self, elapsed: f64, steps: u32) -> (f64, f64) {
+        let steps = steps.clamp(1, MAX_STEPS_PER_FRAME);
+        self.max_steps = steps;
+        if !elapsed.is_finite() || elapsed < 0.0 {
+            return (elapsed, 0.0);
+        }
+        let cap = self.dt * f64::from(steps);
+        let dropped_pending = if self.pending >= cap {
+            let excess = (self.pending / self.dt).floor() * self.dt;
+            self.pending -= excess;
+            excess
+        } else {
+            0.0
+        };
+        let accepted = elapsed.min(cap);
+        (accepted, dropped_pending + elapsed - accepted)
+    }
+
+    /// Observe the clock without consuming time or submitting a tick.
+    pub fn report(&self) -> FrameReport {
+        FrameReport {
+            steps: 0,
+            total_ticks: self.ticks,
+            pending_seconds: self.pending.max(0.0),
+        }
+    }
+
     /// Submitted fixed ticks plus the unconsumed catch-up time.
     pub fn elapsed_time(&self) -> f64 {
         self.ticks as f64 * self.dt + self.pending.max(0.0)
@@ -81,7 +111,10 @@ impl FrameClock {
         let epsilon = self.dt * 1e-10;
         while steps < self.max_steps && self.pending + epsilon >= self.dt {
             let next = self.ticks.checked_add(1).ok_or("tick counter exhausted")?;
-            step(FixedTick { index: self.ticks, dt: self.dt })?;
+            step(FixedTick {
+                index: self.ticks,
+                dt: self.dt,
+            })?;
             self.pending -= self.dt;
             self.ticks = next;
             steps += 1;
@@ -126,7 +159,11 @@ pub struct SubstepContext {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SolverCommand {
     Direct(Stage, u32),
-    Indirect { stage: Stage, offset: u64, prediction: bool },
+    Indirect {
+        stage: Stage,
+        offset: u64,
+        prediction: bool,
+    },
     NeuralCycle,
     CommitScale,
     Hook(HookPoint, SubstepContext),
@@ -152,7 +189,13 @@ impl StepPlan {
         dispatch_limit: u32,
     ) -> Result<Self, &'static str> {
         Self::new_with_contacts(
-            counts, config, hash_size, true, enable_ee, broadphase_every, dispatch_limit,
+            counts,
+            config,
+            hash_size,
+            true,
+            enable_ee,
+            broadphase_every,
+            dispatch_limit,
         )
     }
 
@@ -169,10 +212,21 @@ impl StepPlan {
         if counts.vertices == 0 || !hash_size.is_power_of_two() || dispatch_limit == 0 {
             return Err("invalid solver mesh or hash size");
         }
-        if [counts.vertices, counts.faces, counts.hinges, counts.edges, counts.tets,
-            counts.rod_segments, counts.rod_bends,
-            counts.damage_faces, counts.damage_edges, counts.damage_hinges, hash_size]
-            .iter().any(|n| n.div_ceil(64) > dispatch_limit)
+        if [
+            counts.vertices,
+            counts.faces,
+            counts.hinges,
+            counts.edges,
+            counts.tets,
+            counts.rod_segments,
+            counts.rod_bends,
+            counts.damage_faces,
+            counts.damage_edges,
+            counts.damage_hinges,
+            hash_size,
+        ]
+        .iter()
+        .any(|n| n.div_ceil(64) > dispatch_limit)
         {
             return Err("solver dispatch limit");
         }
@@ -187,8 +241,8 @@ impl StepPlan {
     }
 
     fn broadphase(&self, emit: &mut impl FnMut(SolverCommand)) {
-        use Stage::*;
         use SolverCommand::Direct;
+        use Stage::*;
         emit(Direct(HashClear, self.hash_groups));
         if self.enable_vt {
             emit(Direct(HashInsert, self.counts.faces.div_ceil(64)));
@@ -203,17 +257,28 @@ impl StepPlan {
     }
 
     fn dat(&self, prediction: bool, emit: &mut impl FnMut(SolverCommand)) {
-        use Stage::*;
         use SolverCommand::{Direct, Indirect};
+        use Stage::*;
         let vertices = self.counts.vertices.div_ceil(64);
         emit(Direct(DatInit, vertices));
         if self.enable_vt {
-            emit(Indirect { stage: DatVtTrunc, offset: VT_ARGS, prediction });
+            emit(Indirect {
+                stage: DatVtTrunc,
+                offset: VT_ARGS,
+                prediction,
+            });
         }
         if self.enable_ee {
-            emit(Indirect { stage: DatEeTrunc, offset: EE_ARGS, prediction });
+            emit(Indirect {
+                stage: DatEeTrunc,
+                offset: EE_ARGS,
+                prediction,
+            });
         }
-        emit(Direct(if prediction { DatApplyPred } else { DatApply }, vertices));
+        emit(Direct(
+            if prediction { DatApplyPred } else { DatApply },
+            vertices,
+        ));
     }
 
     /// Streams the schedule without allocating a dispatch list each tick.
@@ -230,13 +295,19 @@ impl StepPlan {
         let vertices = self.counts.vertices.div_ceil(64);
         assert!(substep < self.config.substeps);
         {
-            let context = SubstepContext { substep, iteration: None };
+            let context = SubstepContext {
+                substep,
+                iteration: None,
+            };
             emit(Direct(Prepare, vertices));
             self.broadphase(&mut emit);
             self.dat(true, &mut emit);
             emit(Hook(AfterPredict, context));
             for iteration in 0..self.config.iterations {
-                let context = SubstepContext { substep, iteration: Some(iteration) };
+                let context = SubstepContext {
+                    substep,
+                    iteration: Some(iteration),
+                };
                 if self.broadphase_every > 0 && iteration % self.broadphase_every == 0 {
                     self.broadphase(&mut emit);
                 }
@@ -254,10 +325,18 @@ impl StepPlan {
                 }
                 emit(Hook(AfterElastic, context));
                 if self.enable_vt {
-                    emit(Indirect { stage: VtContactGrad, offset: VT_ARGS, prediction: false });
+                    emit(Indirect {
+                        stage: VtContactGrad,
+                        offset: VT_ARGS,
+                        prediction: false,
+                    });
                 }
                 if self.enable_ee {
-                    emit(Indirect { stage: EeContactGrad, offset: EE_ARGS, prediction: false });
+                    emit(Indirect {
+                        stage: EeContactGrad,
+                        offset: EE_ARGS,
+                        prediction: false,
+                    });
                 }
                 emit(Hook(AfterContact, context));
                 emit(NeuralCycle);

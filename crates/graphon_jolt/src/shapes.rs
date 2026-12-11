@@ -210,9 +210,7 @@ impl Shape {
         let Shape::Hull { points, faces } = self else {
             return None;
         };
-        faces
-            .get_or_init(|| convex_hull_faces(points))
-            .as_deref()
+        faces.get_or_init(|| convex_hull_faces(points)).as_deref()
     }
 
     /// Убирает произвольную вложенность Compound один раз при

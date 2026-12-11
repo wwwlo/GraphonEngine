@@ -449,6 +449,7 @@ impl EditorUi {
         window: &Window,
         world: &mut World,
         dt: f32,
+        frame_dt: f32,
         camera_grabbed: bool,
         input: &mut crate::input_map::InputBindings,
     ) -> UiFrame {
@@ -456,7 +457,7 @@ impl EditorUi {
         // в историю в конце build вместе с отчётом рендер-потока).
         let t_ui_start = std::time::Instant::now();
         // FPS: экспоненциальное среднее, при первом кадре — сразу значение.
-        let fps = if dt > 1e-5 { 1.0 / dt } else { 0.0 };
+        let fps = if frame_dt > 1e-5 { 1.0 / frame_dt } else { 0.0 };
         let session = &mut self.session;
         session.fps_ema = if session.fps_ema <= 0.0 {
             fps
@@ -625,8 +626,9 @@ impl EditorUi {
                 crate::profiler_panel::overlay_ui(ctx, session);
             }
             // Кольца гизмо переноса (40) — тот же слой, до панелей.
-            if let Some(node) = gizmo_node.filter(|_| !camera_grabbed
-                && !crate::editor::deformable_pin_paint::active(ctx,world,session)) {
+            if let Some(node) = gizmo_node.filter(|_| {
+                !camera_grabbed && !crate::editor::deformable_pin_paint::active(ctx, world, session)
+            }) {
                 gizmo_overlay_ui(ctx, world, node, session);
             }
             // Проволочный коллайдер + ручки размера (визуальное
@@ -892,8 +894,9 @@ impl EditorUi {
             // вызов строго ПОСЛЕ док-блока — Area до панелей молча ломает
             // следующую панель (egui 0.36). Кольца рисуются до ленты —
             // см. начало run_ui (gizmo_overlay_ui).
-            if let Some(node) = gizmo_node.filter(|_| !camera_grabbed
-                && !crate::editor::deformable_pin_paint::active(ctx,world,session)) {
+            if let Some(node) = gizmo_node.filter(|_| {
+                !camera_grabbed && !crate::editor::deformable_pin_paint::active(ctx, world, session)
+            }) {
                 gizmo_interact_ui(ctx, world, node, session);
             }
             // Интерактив ручек коллайдера — той же ловушкой, после гизмо
@@ -1027,7 +1030,12 @@ impl EditorUi {
             .ok()
             .and_then(|slot| slot.as_ref().cloned())
         {
-            session.profiler_panel.push_frame(&report, dt * 1e3, ui_ms);
+            session.profiler_panel.push_frame_with_timestep(
+                &report,
+                frame_dt * 1e3,
+                dt * 1e3,
+                ui_ms,
+            );
         }
         UiFrame {
             pixels_per_point: full.pixels_per_point,

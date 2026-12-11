@@ -215,7 +215,10 @@ fn wgsl_struct_layouts() {
             Some("DatParams") => 128,
             Some("Capsule") => 64,
             Some("CapsuleSet") => 2064,
-            Some("NedoUniforms" | "TetParams" | "SuperParams" | "IndParams" | "UpsampleParams" | "NormParams") => 16,
+            Some(
+                "NedoUniforms" | "TetParams" | "SuperParams" | "IndParams" | "UpsampleParams"
+                | "NormParams",
+            ) => 16,
             Some("RodParams" | "RibbonParams") => 32,
             Some("TearParams") => 64,
             _ => continue,

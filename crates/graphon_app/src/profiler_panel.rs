@@ -9,6 +9,14 @@
 //! ([`MAX_STAGES`]), история — кольцевой буфер с выделенной ёмкостью.
 
 use graphon_render::render_graph::FrameReport;
+use std::sync::atomic::{AtomicBool, Ordering};
+static CLOTH_GPU_DETAIL: AtomicBool = AtomicBool::new(false);
+pub fn cloth_gpu_detail_enabled() -> bool {
+    CLOTH_GPU_DETAIL.load(Ordering::Relaxed)
+}
+pub fn set_cloth_gpu_detail(enabled: bool) {
+    CLOTH_GPU_DETAIL.store(enabled, Ordering::Relaxed);
+}
 
 /// Потолок числа стадий конвейера в одном сэмпле (в `default_stages` 44;
 /// запас — без аллокаций на горячем пути).
@@ -20,6 +28,9 @@ pub const HISTORY_WINDOWS: [usize; 3] = [300, 600, 1200];
 /// Один кадр истории профайлера.
 #[derive(Clone, Copy, Debug)]
 pub struct FrameSample {
+    pub cloth: graphon_render::render_graph::ClothProfile,
+    pub simulation_dt_ms: f32,
+    pub render_present_interval_ms: Option<f32>,
     /// Номер кадра рендер-потока (из отчёта).
     pub frame_index: u64,
     /// Полный интервал кадра главного цикла (UI), мс.
@@ -66,6 +77,9 @@ impl FrameSample {
     /// Сэмпл из отчёта кадра + локальных замеров UI-стороны.
     pub fn from_report(report: &FrameReport, dt_ms: f32, ui_ms: f32) -> Self {
         let mut sample = FrameSample {
+            cloth: report.cloth,
+            simulation_dt_ms: dt_ms,
+            render_present_interval_ms: report.render_present_interval_ms,
             frame_index: report.frame_index,
             dt_ms,
             update_ms: report.update_ms,
@@ -230,6 +244,7 @@ pub struct PanelState {
     pub show_present_wait: bool,
     /// GPU-тайминги (этап 3): писать таймстампы и показывать ряды.
     pub gpu_timing: bool,
+    pub cloth_gpu_detail: bool,
     /// Подсветка линии бюджета кадра (пунктир на графиках).
     pub budget_line: bool,
     /// Бюджет кадра, мс (16.7 = 60 FPS по умолчанию).
@@ -266,6 +281,7 @@ impl Default for PanelState {
             show_encode: true,
             show_present_wait: true,
             gpu_timing: false,
+            cloth_gpu_detail: false,
             budget_line: true,
             budget_ms: 16.7,
             overlay: false,
@@ -282,6 +298,16 @@ impl Default for PanelState {
 impl PanelState {
     /// Пуш сэмпла в историю (вызывается из `EditorUi::build` раз в кадр).
     pub fn push_frame(&mut self, report: &FrameReport, dt_ms: f32, ui_ms: f32) {
+        self.push_frame_with_timestep(report, dt_ms, dt_ms, ui_ms);
+    }
+
+    pub fn push_frame_with_timestep(
+        &mut self,
+        report: &FrameReport,
+        frame_dt_ms: f32,
+        simulation_dt_ms: f32,
+        ui_ms: f32,
+    ) {
         self.last_report = Some(report.clone());
         if !self.capture {
             return;
@@ -299,8 +325,9 @@ impl PanelState {
         if self.history.capacity() != self.window {
             self.history.set_capacity(self.window);
         }
-        self.history
-            .push(FrameSample::from_report(report, dt_ms, ui_ms));
+        let mut sample = FrameSample::from_report(report, frame_dt_ms, ui_ms);
+        sample.simulation_dt_ms = simulation_dt_ms;
+        self.history.push(sample);
     }
 
     /// Сэмпл просматриваемого кадра: выбранный кликом (если ещё в истории),
@@ -387,6 +414,10 @@ fn profiler_body_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
         graphon_gfx::TimestampQueryState::Unknown => {}
     }
     graphon_render::gpu_timer::set_gpu_timing(panel.gpu_timing);
+    CLOTH_GPU_DETAIL.store(
+        panel.gpu_timing && panel.cloth_gpu_detail,
+        Ordering::Relaxed,
+    );
     // Выбор кадра: кольцо могло перезаписать выбранный — снимаем протухший.
     panel.prune_stale_selection();
     // ── Тулбар: захват, длина истории, ряды, GPU, бюджет ──
@@ -488,7 +519,119 @@ fn profiler_body_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
     ui.add_space(8.0);
     frame_time_chart(ui, panel);
     ui.add_space(8.0);
+    ui.add_enabled(panel.gpu_timing, egui::Checkbox::new(&mut panel.cloth_gpu_detail, "Cloth GPU detail"))
+        .on_hover_text("Sample phase timings of one substep on the slowest cloth object from the previous frame; requires in-pass timestamp support.");
+    cloth_profile_ui(ui, panel);
     stage_bars_ui(ui, panel);
+}
+
+fn cloth_profile_ui(ui: &mut egui::Ui, panel: &PanelState) {
+    let Some((sample, _)) = panel.viewed_sample() else {
+        return;
+    };
+    let p = sample.cloth;
+    if p.objects == 0 {
+        return;
+    }
+    egui::CollapsingHeader::new("Cloth simulation / Tiny-NeDO")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.label(format!("Frame {} / cloth #{}: {} / {} objects, {} sim / {} render vertices",
+                sample.frame_index, p.sequence, p.completed_objects, p.objects, p.sim_vertices, p.render_vertices));
+            if p.failed { ui.colored_label(COLOR_WAIT, "Cloth update failed; counters are partial"); }
+            ui.label(format!("Realtime step budget: {} per object | discarded simulation time: {:.2} ms", p.fixed_step_budget, p.dropped_simulation_ms));
+            ui.label(format!("Broadphase reuse / refresh: {} / {} objects | deferred: {} | GPU backpressure: {}", p.broadphase_reuse_objects, p.broadphase_refresh_objects, p.simulation_deferred_objects, p.gpu_backpressure_frames));
+            ui.label(format!("Async damage/contact requests: {} / {} | waiting: {} / {} objects", p.damage_readback_requests, p.contact_readback_requests, p.damage_pending_objects, p.contact_pending_objects));
+            ui.label(format!("Max sampled substep motion: {:.5} m", p.max_sampled_motion));
+            ui.label(format!("Fixed ticks: {} | substeps: {} | max backlog: {:.2} ms",
+                p.fixed_steps, p.substeps, p.backlog_ms));
+            ui.label(format!("Main frame dt: {:.2} ms | simulation dt: {:.2} ms | render present interval: {}",
+                sample.dt_ms, sample.simulation_dt_ms, sample.render_present_interval_ms.map_or_else(|| "N/A".to_owned(), |ms| format!("{ms:.2} ms"))));
+            ui.label(format!("Solver workload: {} direct + {} indirect dispatches | {} direct workgroups | {} iterations | {} submissions | {} hook calls",
+                p.direct_dispatches, p.indirect_dispatches, p.direct_workgroups, p.iterations, p.solver_submissions, p.hook_calls));
+            ui.weak("Solver counts exclude hook-internal, reconstruction and readback commands. Indirect workgroup counts are GPU-generated and not read back.");
+            ui.label(format!("Rebuilds: {} | topology changes: {} | contact grows: {}",
+                p.rebuilds, p.topology_changes, p.contact_growths));
+            ui.label(format!("VT/EE capacity: {} / {} | contact probes: {} | overflow bits: 0x{:x} | damage reads: {}",
+                p.vt_capacity, p.ee_capacity, p.contact_probes, p.contact_overflow_bits, p.damage_readbacks));
+            if p.contact_probes > 0 {
+                ui.label(format!("Sampled VT/EE pairs: {} / {} ({} probes)", p.sampled_vt_pairs, p.sampled_ee_pairs, p.contact_probes));
+            }
+            ui.label(format!("Slowest completed entity: {} ({:.2} ms)", p.worst_object, p.worst_object_ms));
+            ui.weak("CPU wall time, includes existing GPU waits; solver detail is nested. Shared broadphase is separate.");
+            let rows = [
+                ("Cloth total", p.total_ms),
+                ("Shared deformable broadphase", p.broadphase_ms),
+                ("Instance / bindings / setup", p.setup_ms),
+                ("Solver wall", p.solver_ms),
+                ("  Collider uploads", p.collider_ms),
+                ("  Substep encode", p.encode_ms),
+                ("  Substep submit", p.submit_ms),
+                ("  Substep hooks", p.hooks_ms),
+                ("Contact diagnostic readback", p.contact_readback_ms),
+                ("Render reconstruction / submit", p.reconstruction_ms),
+                ("Damage readback", p.damage_readback_ms),
+                ("Topology / contact growth", p.topology_ms),
+                ("Publish render stream", p.publish_ms),
+            ];
+            egui::Grid::new("cloth_profile_phases").num_columns(2).striped(true).show(ui, |ui| {
+                for (name, ms) in rows {
+                    ui.label(name);
+                    ui.label(format!("{ms:.3} ms"));
+                    ui.end_row();
+                }
+            });
+            let window = panel.history.recent(panel.window);
+            let active: Vec<f32> = window.iter().filter(|s| s.cloth.objects > 0 && !s.cloth.failed)
+                .map(|s| s.cloth.total_ms).collect();
+            if let Some(stats) = stats_of(&active) {
+                ui.label(format!("Cloth CPU history ({} frames): avg {:.2}, P95 {:.2}, max {:.2} ms",
+                    active.len(), stats.avg, stats.p95, stats.max));
+            }
+            if p.gpu_sequence != 0 {
+                ui.label(format!("GPU readback from cloth #{}: {}/{} timestamp pairs",
+                    p.gpu_sequence, p.gpu_pairs, p.gpu_expected_pairs));
+                for (label, ms) in [("Solver substeps", p.gpu_solver_ms), ("Render reconstruction", p.gpu_reconstruction_ms)] {
+                    ui.label(format!("GPU {label}: {}", ms.map_or_else(|| "N/A".to_owned(), |ms| format!("{ms:.3} ms"))));
+                }
+                if p.gpu_pairs < p.gpu_expected_pairs { ui.colored_label(COLOR_WAIT, "Partial GPU sample (timestamp capacity reached)"); }
+            } else {
+                ui.weak("GPU timestamps: N/A (enable GPU timing; asynchronous samples may arrive later).");
+            }
+            if p.gpu_detail_pairs > 0 {
+                ui.label(format!("GPU phase sample: entity {}, first substep, {}/{} timestamp pairs", p.gpu_detail_object, p.gpu_detail_pairs, p.gpu_detail_expected));
+                for (name, value) in graphon_render::render_graph::CLOTH_GPU_PHASES.into_iter().zip(p.gpu_detail_ms) {
+                    ui.label(format!("{name}: {}", value.map_or_else(|| "N/A".to_owned(), |ms| format!("{ms:.3} ms"))));
+                }
+                if p.gpu_detail_pairs < p.gpu_detail_expected {
+                    ui.colored_label(COLOR_WAIT, "Partial phase sample (64-pair limit / query capacity)");
+                }
+            } else if panel.cloth_gpu_detail && !p.gpu_detail_supported {
+                ui.weak("Detailed cloth GPU phases unavailable: TIMESTAMP_QUERY_INSIDE_PASSES is not supported.");
+            } else if panel.cloth_gpu_detail {
+                ui.weak("Detailed GPU sample not ready / no fixed substep.");
+            }
+            ui.collapsing("Neural Multigrid / Spatial Hash kernels", |ui| {
+                ui.weak("GPU: first invocation of each kernel in the sampled substep (not full-frame sum). Counts: all cloth objects in the current CPU frame.");
+                if p.gpu_kernel_pairs > 0 {
+                    ui.label(format!("GPU source #{} / entity {}: {}/{} kernels", p.gpu_sequence, p.gpu_detail_object, p.gpu_kernel_pairs, p.gpu_kernel_expected));
+                    if p.gpu_kernel_pairs < p.gpu_kernel_expected {
+                        ui.colored_label(COLOR_WAIT, "Partial kernel sample");
+                    }
+                }
+                egui::Grid::new("cloth_kernel_grid").num_columns(4).striped(true).show(ui, |ui| {
+                    for label in ["Kernel", "GPU ms / call", "Dispatches", "Workgroups"] { ui.strong(label); }
+                    ui.end_row();
+                    for (i, name) in graphon_render::render_graph::CLOTH_GPU_KERNELS.iter().enumerate() {
+                        ui.label(*name);
+                        ui.label(p.gpu_kernel_ms[i].map_or_else(|| "N/A".to_owned(), |ms| format!("{ms:.4}")));
+                        ui.label(p.kernel_dispatches[i].to_string());
+                        ui.label(p.kernel_workgroups[i].to_string());
+                        ui.end_row();
+                    }
+                });
+            });
+        });
 }
 
 /// Сумма включённых рядов сэмпла (для масштаба структуры кадра).
@@ -986,6 +1129,142 @@ const RT_DETAIL_COLUMNS: [&str; 13] = [
     "rt_tlas_build_gpu_ms",
 ];
 
+const CLOTH_DETAIL_COLUMNS: [&str; 133] = [
+    "cloth_broadphase_ms",
+    "cloth_total_ms",
+    "cloth_setup_ms",
+    "cloth_solver_ms",
+    "cloth_collider_ms",
+    "cloth_encode_ms",
+    "cloth_submit_ms",
+    "cloth_hooks_ms",
+    "cloth_contact_readback_ms",
+    "cloth_reconstruction_ms",
+    "cloth_damage_readback_ms",
+    "cloth_topology_ms",
+    "cloth_publish_ms",
+    "cloth_worst_object_ms",
+    "cloth_backlog_ms",
+    "cloth_sequence",
+    "cloth_objects",
+    "cloth_completed_objects",
+    "cloth_failed",
+    "cloth_sim_vertices",
+    "cloth_render_vertices",
+    "cloth_fixed_steps",
+    "cloth_substeps",
+    "cloth_rebuilds",
+    "cloth_topology_changes",
+    "cloth_contact_growths",
+    "cloth_contact_probes",
+    "cloth_contact_overflow_bits",
+    "cloth_damage_readbacks",
+    "cloth_vt_capacity",
+    "cloth_ee_capacity",
+    "cloth_worst_object",
+    "cloth_gpu_sequence",
+    "cloth_gpu_pairs",
+    "cloth_gpu_expected_pairs",
+    "cloth_gpu_solver_ms",
+    "cloth_gpu_reconstruction_ms",
+    "cloth_sampled_vt_pairs",
+    "cloth_sampled_ee_pairs",
+    "cloth_gpu_detail_supported",
+    "cloth_gpu_detail_object",
+    "cloth_gpu_detail_pairs",
+    "cloth_gpu_detail_expected",
+    "cloth_gpu_detail_predict_finish_ms",
+    "cloth_gpu_detail_broadphase_ms",
+    "cloth_gpu_detail_elastic_ms",
+    "cloth_gpu_detail_contact_ms",
+    "cloth_gpu_detail_neural_ms",
+    "cloth_gpu_detail_dat_ms",
+    "cloth_gpu_detail_damage_ms",
+    "cloth_gpu_detail_hooks_ms",
+    "frame_dt_ms",
+    "simulation_dt_ms",
+    "render_present_interval_ms",
+    "cloth_direct_dispatches",
+    "cloth_indirect_dispatches",
+    "cloth_direct_workgroups",
+    "cloth_iterations",
+    "cloth_hook_calls",
+    "cloth_solver_submissions",
+    "cloth_gpu_kernel_pairs",
+    "cloth_gpu_kernel_expected",
+    "cloth_kernel_NedoReduce_gpu_ms",
+    "cloth_kernel_NedoReduce_dispatches",
+    "cloth_kernel_NedoReduce_workgroups",
+    "cloth_kernel_NedoEncode_gpu_ms",
+    "cloth_kernel_NedoEncode_dispatches",
+    "cloth_kernel_NedoEncode_workgroups",
+    "cloth_kernel_NedoRestrict_gpu_ms",
+    "cloth_kernel_NedoRestrict_dispatches",
+    "cloth_kernel_NedoRestrict_workgroups",
+    "cloth_kernel_NedoCoarse1_gpu_ms",
+    "cloth_kernel_NedoCoarse1_dispatches",
+    "cloth_kernel_NedoCoarse1_workgroups",
+    "cloth_kernel_SuperClear_gpu_ms",
+    "cloth_kernel_SuperClear_dispatches",
+    "cloth_kernel_SuperClear_workgroups",
+    "cloth_kernel_SuperRestrict_gpu_ms",
+    "cloth_kernel_SuperRestrict_dispatches",
+    "cloth_kernel_SuperRestrict_workgroups",
+    "cloth_kernel_SuperHop1_gpu_ms",
+    "cloth_kernel_SuperHop1_dispatches",
+    "cloth_kernel_SuperHop1_workgroups",
+    "cloth_kernel_SuperHop2_gpu_ms",
+    "cloth_kernel_SuperHop2_dispatches",
+    "cloth_kernel_SuperHop2_workgroups",
+    "cloth_kernel_SuperProlong_gpu_ms",
+    "cloth_kernel_SuperProlong_dispatches",
+    "cloth_kernel_SuperProlong_workgroups",
+    "cloth_kernel_NedoCoarse2_gpu_ms",
+    "cloth_kernel_NedoCoarse2_dispatches",
+    "cloth_kernel_NedoCoarse2_workgroups",
+    "cloth_kernel_NedoProlong_gpu_ms",
+    "cloth_kernel_NedoProlong_dispatches",
+    "cloth_kernel_NedoProlong_workgroups",
+    "cloth_kernel_NedoUpdate_gpu_ms",
+    "cloth_kernel_NedoUpdate_dispatches",
+    "cloth_kernel_NedoUpdate_workgroups",
+    "cloth_kernel_NedoFinish_gpu_ms",
+    "cloth_kernel_NedoFinish_dispatches",
+    "cloth_kernel_NedoFinish_workgroups",
+    "cloth_kernel_HashClear_gpu_ms",
+    "cloth_kernel_HashClear_dispatches",
+    "cloth_kernel_HashClear_workgroups",
+    "cloth_kernel_HashInsert_gpu_ms",
+    "cloth_kernel_HashInsert_dispatches",
+    "cloth_kernel_HashInsert_workgroups",
+    "cloth_kernel_HashQuery_gpu_ms",
+    "cloth_kernel_HashQuery_dispatches",
+    "cloth_kernel_HashQuery_workgroups",
+    "cloth_kernel_HashClearEE_gpu_ms",
+    "cloth_kernel_HashClearEE_dispatches",
+    "cloth_kernel_HashClearEE_workgroups",
+    "cloth_kernel_HashInsertEE_gpu_ms",
+    "cloth_kernel_HashInsertEE_dispatches",
+    "cloth_kernel_HashInsertEE_workgroups",
+    "cloth_kernel_HashQueryEE_gpu_ms",
+    "cloth_kernel_HashQueryEE_dispatches",
+    "cloth_kernel_HashQueryEE_workgroups",
+    "cloth_kernel_BuildIndirect_gpu_ms",
+    "cloth_kernel_BuildIndirect_dispatches",
+    "cloth_kernel_BuildIndirect_workgroups",
+    "cloth_fixed_step_budget",
+    "cloth_dropped_simulation_ms",
+    "cloth_broadphase_reuse_objects",
+    "cloth_broadphase_refresh_objects",
+    "cloth_damage_readback_requests",
+    "cloth_contact_readback_requests",
+    "cloth_damage_pending_objects",
+    "cloth_contact_pending_objects",
+    "cloth_simulation_deferred_objects",
+    "cloth_gpu_backpressure_frames",
+    "cloth_max_sampled_motion",
+];
+
 pub fn csv_of(history: &ProfilerHistory) -> String {
     let topo = graphon_render::render_graph::topology();
     let mut out = String::from(
@@ -1004,7 +1283,7 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
         out.push_str(pass.name);
         out.push_str("_gpu");
     }
-    for name in RT_DETAIL_COLUMNS {
+    for name in RT_DETAIL_COLUMNS.into_iter().chain(CLOTH_DETAIL_COLUMNS) {
         out.push(';');
         out.push_str(name);
     }
@@ -1085,6 +1364,111 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
         ] {
             out.push_str(&format!(";{ms:.3}"));
         }
+        let p = s.cloth;
+        for ms in [
+            p.broadphase_ms,
+            p.total_ms,
+            p.setup_ms,
+            p.solver_ms,
+            p.collider_ms,
+            p.encode_ms,
+            p.submit_ms,
+            p.hooks_ms,
+            p.contact_readback_ms,
+            p.reconstruction_ms,
+            p.damage_readback_ms,
+            p.topology_ms,
+            p.publish_ms,
+            p.worst_object_ms,
+            p.backlog_ms,
+        ] {
+            out.push_str(&format!(";{ms:.3}"));
+        }
+        out.push_str(&format!(
+            ";{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}",
+            p.sequence,
+            p.objects,
+            p.completed_objects,
+            u8::from(p.failed),
+            p.sim_vertices,
+            p.render_vertices,
+            p.fixed_steps,
+            p.substeps,
+            p.rebuilds,
+            p.topology_changes,
+            p.contact_growths,
+            p.contact_probes,
+            p.contact_overflow_bits,
+            p.damage_readbacks,
+            p.vt_capacity,
+            p.ee_capacity,
+            p.worst_object,
+            p.gpu_sequence,
+            p.gpu_pairs,
+            p.gpu_expected_pairs
+        ));
+        for value in [p.gpu_solver_ms, p.gpu_reconstruction_ms] {
+            out.push(';');
+            if let Some(ms) = value {
+                out.push_str(&format!("{ms:.3}"));
+            }
+        }
+        out.push_str(&format!(
+            ";{};{};{};{};{};{}",
+            p.sampled_vt_pairs,
+            p.sampled_ee_pairs,
+            u8::from(p.gpu_detail_supported),
+            p.gpu_detail_object,
+            p.gpu_detail_pairs,
+            p.gpu_detail_expected
+        ));
+        for value in p.gpu_detail_ms {
+            out.push(';');
+            if let Some(ms) = value {
+                out.push_str(&format!("{ms:.3}"));
+            }
+        }
+        out.push_str(&format!(";{:.3};{:.3};", s.dt_ms, s.simulation_dt_ms));
+        if let Some(ms) = s.render_present_interval_ms {
+            out.push_str(&format!("{ms:.3}"));
+        }
+        out.push_str(&format!(
+            ";{};{};{};{};{};{};{};{}",
+            p.direct_dispatches,
+            p.indirect_dispatches,
+            p.direct_workgroups,
+            p.iterations,
+            p.hook_calls,
+            p.solver_submissions,
+            p.gpu_kernel_pairs,
+            p.gpu_kernel_expected
+        ));
+        for i in 0..p.gpu_kernel_ms.len() {
+            out.push(';');
+            if let Some(ms) = p.gpu_kernel_ms[i] {
+                out.push_str(&format!("{ms:.6}"));
+            }
+            out.push_str(&format!(
+                ";{};{}",
+                p.kernel_dispatches[i], p.kernel_workgroups[i]
+            ));
+        }
+        out.push_str(&format!(
+            ";{};{:.3}",
+            p.fixed_step_budget, p.dropped_simulation_ms
+        ));
+        out.push_str(&format!(
+            ";{};{};{};{};{};{};{};{}",
+            p.broadphase_reuse_objects,
+            p.broadphase_refresh_objects,
+            p.damage_readback_requests,
+            p.contact_readback_requests,
+            p.damage_pending_objects,
+            p.contact_pending_objects,
+            p.simulation_deferred_objects,
+            p.gpu_backpressure_frames
+        ));
+        out.push_str(&format!(";{:.6}", p.max_sampled_motion));
         out.push('\n');
     }
     out
@@ -1500,6 +1884,43 @@ mod tests {
     /// Экспорт CSV: заголовок + строка на сэмпл, разделитель «;», хвост —
     /// CPU-мс стадий (st_<имя>) и GPU-мс (st_<имя>_gpu) по топологии.
     #[test]
+    fn cloth_profile_preserves_gpu_source_and_missing_values() {
+        let mut report = report_with_stages(7, &[1.0]);
+        report.cloth.sequence = 12;
+        report.cloth.objects = 2;
+        report.cloth.total_ms = 25.0;
+        report.cloth.gpu_sequence = 10;
+        report.cloth.gpu_solver_ms = Some(3.5);
+        report.render_present_interval_ms = Some(322.0);
+        report.cloth.gpu_kernel_ms[0] = Some(0.001234);
+        report.cloth.kernel_dispatches[0] = 24;
+        report.cloth.kernel_workgroups[0] = 48;
+        let mut panel = PanelState::default();
+        panel.push_frame_with_timestep(&report, 320.0, 100.0, 0.0);
+        let sample = panel.history.latest().unwrap();
+        assert_eq!(sample.cloth.gpu_sequence, 10);
+        assert_eq!(sample.dt_ms, 320.0);
+        assert_eq!(sample.simulation_dt_ms, 100.0);
+        let csv = csv_of(&panel.history);
+        let mut lines = csv.lines();
+        let columns: Vec<_> = lines.next().unwrap().split(';').collect();
+        let values: Vec<_> = lines.next().unwrap().split(';').collect();
+        let get = |name| values[columns.iter().position(|column| *column == name).unwrap()];
+        assert_eq!(get("cloth_total_ms"), "25.000");
+        assert_eq!(get("cloth_gpu_sequence"), "10");
+        assert_eq!(get("cloth_gpu_solver_ms"), "3.500");
+        assert_eq!(get("cloth_gpu_reconstruction_ms"), "");
+        assert_eq!(get("dt_ms"), "320.000");
+        assert_eq!(get("frame_dt_ms"), "320.000");
+        assert_eq!(get("simulation_dt_ms"), "100.000");
+        assert_eq!(get("render_present_interval_ms"), "322.000");
+        assert_eq!(get("cloth_kernel_NedoReduce_gpu_ms"), "0.001234");
+        assert_eq!(get("cloth_kernel_NedoReduce_dispatches"), "24");
+        assert_eq!(get("cloth_kernel_NedoReduce_workgroups"), "48");
+        assert_eq!(get("cloth_kernel_NedoEncode_gpu_ms"), "");
+    }
+
+    #[test]
     fn csv_export_format() {
         let mut h = ProfilerHistory::new(4);
         h.set_capacity(4);
@@ -1539,7 +1960,7 @@ mod tests {
         let topo = graphon_render::render_graph::topology();
         assert_eq!(
             header.len(),
-            37 + topo.passes.len() * 2 + RT_DETAIL_COLUMNS.len(),
+            37 + topo.passes.len() * 2 + RT_DETAIL_COLUMNS.len() + CLOTH_DETAIL_COLUMNS.len(),
             "колонки CPU и GPU на каждую стадию"
         );
         for (i, pass) in topo.passes.iter().enumerate() {
@@ -1549,7 +1970,10 @@ mod tests {
                 format!("st_{}_gpu", pass.name)
             );
         }
-        assert_eq!(&header[37 + topo.passes.len() * 2..], &RT_DETAIL_COLUMNS);
+        let rt_start = 37 + topo.passes.len() * 2;
+        let cloth_start = rt_start + RT_DETAIL_COLUMNS.len();
+        assert_eq!(&header[rt_start..cloth_start], &RT_DETAIL_COLUMNS);
+        assert_eq!(&header[cloth_start..], &CLOTH_DETAIL_COLUMNS);
         assert_eq!(lines.len(), 3, "заголовок + два сэмпла");
         let first: Vec<&str> = lines[1].split(';').collect();
         assert_eq!(first.len(), header.len(), "строка уже заголовка");

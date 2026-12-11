@@ -7,11 +7,8 @@ use graphon_deform::{
     mesh::DeformableMesh,
     render_mesh::{RenderMeshAsset, SimulationCageComponent},
     solver::{
-        gpu_schedule::GpuSolverScheduler,
-        schedule::FrameClock,
-        step_params::StepOptions,
-        uniforms::CapsuleSet,
-        weights::WeightPrecision,
+        gpu_schedule::GpuSolverScheduler, schedule::FrameClock, step_params::StepOptions,
+        uniforms::CapsuleSet, weights::WeightPrecision,
     },
     topology::DeformableTopology,
     DeformableGpuState,
@@ -20,10 +17,9 @@ use graphon_deform::{
 fn device() -> (wgpu::Device, wgpu::Queue) {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let adapter = pollster::block_on(
-        instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
-    )
-    .expect("GPU adapter");
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("GPU adapter");
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_features: adapter.features() & wgpu::Features::SHADER_F16,
         required_limits: graphon_gfx::desktop_limits(&adapter),
@@ -124,11 +120,7 @@ fn stage11_flag_runs_with_pins_wind_anisotropy_and_gpu_cage() {
     )
     .unwrap();
     let solver = pollster::block_on(GpuSolverScheduler::new(
-        &device,
-        &queue,
-        &pipelines,
-        &buffers,
-        weights,
+        &device, &queue, &pipelines, &buffers, weights,
     ))
     .unwrap();
     let config = component.solver_config(1.0 / 60.0).unwrap();

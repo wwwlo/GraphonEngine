@@ -1626,8 +1626,7 @@ fn browser_body_ui(
                                 ("Физический материал (.gdfm)", "material"),
                             ] {
                                 if ui.button(label).clicked() {
-                                    if let Err(error) =
-                                        new_deformable_file(session, &cwd, kind) {
+                                    if let Err(error) = new_deformable_file(session, &cwd, kind) {
                                         log::error!("создание деформируемого ассета: {error}");
                                         session.add_toast(crate::toast::Kind::Error, error);
                                     }

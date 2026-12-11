@@ -6,9 +6,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Quat, Vec3};
-use graphon_physics::{
-    ColliderSnapshot, ColliderSnapshotShape, PhysicsWorld, FRICTION,
-};
+use graphon_physics::{ColliderSnapshot, ColliderSnapshotShape, PhysicsWorld, FRICTION};
 use std::collections::BTreeSet;
 
 pub const KIND_SPHERE: u32 = 1;
@@ -104,13 +102,28 @@ impl CollisionFilter {
 
 #[derive(Clone, Debug)]
 pub enum CollisionShape {
-    Sphere { radius: f32 },
-    Capsule { half_height: f32, radius: f32 },
-    Box { half: Vec3 },
+    Sphere {
+        radius: f32,
+    },
+    Capsule {
+        half_height: f32,
+        radius: f32,
+    },
+    Box {
+        half: Vec3,
+    },
     /// Infinite plane through ColliderProxy::position; normal is local.
-    Plane { normal: Vec3 },
-    Cylinder { half_height: f32, radius: f32 },
-    Cone { half_height: f32, radius: f32 },
+    Plane {
+        normal: Vec3,
+    },
+    Cylinder {
+        half_height: f32,
+        radius: f32,
+    },
+    Cone {
+        half_height: f32,
+        radius: f32,
+    },
     Hull {
         vertices: Vec<Vec3>,
         /// Outward-oriented triangles.
@@ -296,9 +309,7 @@ impl ColliderProxy {
             signed_distance,
             normal,
             surface_velocity: self.linear_velocity
-                + self
-                    .angular_velocity
-                    .cross(point - self.motion_origin),
+                + self.angular_velocity.cross(point - self.motion_origin),
             material: self.material,
         })
     }
@@ -369,13 +380,7 @@ impl CollisionScene {
             }
             let position = snapshot.position;
             let rotation = snapshot.rotation;
-            scene.append_snapshot(
-                &snapshot,
-                &snapshot.shape,
-                position,
-                rotation,
-                defaults,
-            )?;
+            scene.append_snapshot(&snapshot, &snapshot.shape, position, rotation, defaults)?;
         }
         Ok(scene)
     }
@@ -383,25 +388,38 @@ impl CollisionScene {
     /// Evaluate a Jolt fixed-step collider snapshot at an exact GPU substep
     /// fraction. No collider mesh cloning or mutations of the CPU world.
     pub fn from_snapshots_at_alpha(
-        snapshots:&[ColliderSnapshot],filter:CollisionFilter,
-        defaults:ContactMaterial,alpha:f32,
-    ) -> Result<Self,String> {
+        snapshots: &[ColliderSnapshot],
+        filter: CollisionFilter,
+        defaults: ContactMaterial,
+        alpha: f32,
+    ) -> Result<Self, String> {
         if !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
             return Err("invalid rigid substep interpolation fraction".into());
         }
         filter.validate()?;
         defaults.validate()?;
-        let mut scene=Self::new(filter)?;
+        let mut scene = Self::new(filter)?;
         for snapshot in snapshots {
-            if !scene.filter.accepts_snapshot(snapshot) {continue;}
-            let position=snapshot.previous_position.lerp(snapshot.position,alpha);
-            let rotation=snapshot.previous_rotation.normalize()
-                .slerp(snapshot.rotation.normalize(),alpha).normalize();
+            if !scene.filter.accepts_snapshot(snapshot) {
+                continue;
+            }
+            let position = snapshot.previous_position.lerp(snapshot.position, alpha);
+            let rotation = snapshot
+                .previous_rotation
+                .normalize()
+                .slerp(snapshot.rotation.normalize(), alpha)
+                .normalize();
             if !position.is_finite() || !rotation.is_finite() {
                 return Err("nonfinite interpolated Jolt pose".into());
             }
-            scene.append_snapshot_origin(snapshot,&snapshot.shape,
-                position,rotation,position,defaults)?;
+            scene.append_snapshot_origin(
+                snapshot,
+                &snapshot.shape,
+                position,
+                rotation,
+                position,
+                defaults,
+            )?;
         }
         Ok(scene)
     }
@@ -414,17 +432,24 @@ impl CollisionScene {
         rotation: Quat,
         defaults: ContactMaterial,
     ) -> Result<(), String> {
-        self.append_snapshot_origin(snapshot,shape,position,rotation,snapshot.position,defaults)
+        self.append_snapshot_origin(
+            snapshot,
+            shape,
+            position,
+            rotation,
+            snapshot.position,
+            defaults,
+        )
     }
     fn append_snapshot_origin(
         &mut self,
-        snapshot:&ColliderSnapshot,
-        shape:&ColliderSnapshotShape,
-        position:Vec3,
-        rotation:Quat,
-        body_origin:Vec3,
-        defaults:ContactMaterial,
-    ) -> Result<(),String> {
+        snapshot: &ColliderSnapshot,
+        shape: &ColliderSnapshotShape,
+        position: Vec3,
+        rotation: Quat,
+        body_origin: Vec3,
+        defaults: ContactMaterial,
+    ) -> Result<(), String> {
         if let ColliderSnapshotShape::Compound { children } = shape {
             for child in children {
                 self.append_snapshot_origin(
@@ -624,98 +649,90 @@ fn pack_proxy(
     proxy: &ColliderProxy,
     geometry: &mut Vec<GpuTriangle>,
 ) -> Result<GpuCollider, String> {
-    let (kind, shape, center_radius_w, bound_radius, geom_offset, geom_count) =
-        match &proxy.shape {
-            CollisionShape::Sphere { radius } => {
-                (KIND_SPHERE, [0.0; 4], *radius, *radius, 0, 0)
-            }
-            CollisionShape::Capsule {
-                half_height,
-                radius,
-            } => (
-                KIND_CAPSULE,
-                [*radius, *half_height, 0.0, 0.0],
+    let (kind, shape, center_radius_w, bound_radius, geom_offset, geom_count) = match &proxy.shape {
+        CollisionShape::Sphere { radius } => (KIND_SPHERE, [0.0; 4], *radius, *radius, 0, 0),
+        CollisionShape::Capsule {
+            half_height,
+            radius,
+        } => (
+            KIND_CAPSULE,
+            [*radius, *half_height, 0.0, 0.0],
+            0.0,
+            *half_height + *radius,
+            0,
+            0,
+        ),
+        CollisionShape::Box { half } => (
+            KIND_BOX,
+            [half.x, half.y, half.z, 0.0],
+            0.0,
+            half.length(),
+            0,
+            0,
+        ),
+        CollisionShape::Plane { normal } => (
+            KIND_PLANE,
+            [normal.x, normal.y, normal.z, 0.0],
+            0.0,
+            0.0,
+            0,
+            0,
+        ),
+        CollisionShape::Cylinder {
+            half_height,
+            radius,
+        } => (
+            KIND_CYLINDER,
+            [*radius, *half_height, 0.0, 0.0],
+            0.0,
+            (half_height * half_height + radius * radius).sqrt(),
+            0,
+            0,
+        ),
+        CollisionShape::Cone {
+            half_height,
+            radius,
+        } => (
+            KIND_CONE,
+            [*radius, *half_height, 0.0, 0.0],
+            0.0,
+            (half_height * half_height + radius * radius).sqrt(),
+            0,
+            0,
+        ),
+        CollisionShape::Hull {
+            vertices,
+            triangles,
+        } => {
+            let (offset, count) = append_triangles(geometry, vertices, triangles)?;
+            (
+                KIND_HULL,
+                [0.0; 4],
                 0.0,
-                *half_height + *radius,
-                0,
-                0,
-            ),
-            CollisionShape::Box { half } => (
-                KIND_BOX,
-                [half.x, half.y, half.z, 0.0],
+                proxy.bound_radius(),
+                offset,
+                count,
+            )
+        }
+        CollisionShape::Mesh {
+            vertices,
+            triangles,
+        } => {
+            let (offset, count) = append_triangles(geometry, vertices, triangles)?;
+            (
+                KIND_MESH,
+                [0.0; 4],
                 0.0,
-                half.length(),
-                0,
-                0,
-            ),
-            CollisionShape::Plane { normal } => (
-                KIND_PLANE,
-                [normal.x, normal.y, normal.z, 0.0],
-                0.0,
-                0.0,
-                0,
-                0,
-            ),
-            CollisionShape::Cylinder {
-                half_height,
-                radius,
-            } => (
-                KIND_CYLINDER,
-                [*radius, *half_height, 0.0, 0.0],
-                0.0,
-                (half_height * half_height + radius * radius).sqrt(),
-                0,
-                0,
-            ),
-            CollisionShape::Cone {
-                half_height,
-                radius,
-            } => (
-                KIND_CONE,
-                [*radius, *half_height, 0.0, 0.0],
-                0.0,
-                (half_height * half_height + radius * radius).sqrt(),
-                0,
-                0,
-            ),
-            CollisionShape::Hull {
-                vertices,
-                triangles,
-            } => {
-                let (offset, count) = append_triangles(geometry, vertices, triangles)?;
-                (
-                    KIND_HULL,
-                    [0.0; 4],
-                    0.0,
-                    proxy.bound_radius(),
-                    offset,
-                    count,
-                )
-            }
-            CollisionShape::Mesh {
-                vertices,
-                triangles,
-            } => {
-                let (offset, count) = append_triangles(geometry, vertices, triangles)?;
-                (
-                    KIND_MESH,
-                    [0.0; 4],
-                    0.0,
-                    proxy.bound_radius(),
-                    offset,
-                    count,
-                )
-            }
-        };
+                proxy.bound_radius(),
+                offset,
+                count,
+            )
+        }
+    };
 
     let entity = proxy.entity_id;
     Ok(GpuCollider {
-        meta: [
-            kind,
-            u32::from(proxy.layer_mask),
-            geom_offset,
-            geom_count,
-        ],
+        meta: [kind, u32::from(proxy.layer_mask), geom_offset, geom_count],
         entity: [entity as u32, (entity >> 32) as u32, 0, 0],
         center_radius: [
             proxy.position.x,
@@ -811,11 +828,8 @@ fn box_sdf(p: Vec3, half: Vec3) -> (f32, Vec3) {
     if outside_distance > 1.0e-7 {
         return (
             outside_distance,
-            Vec3::new(
-                sign.x * outside.x,
-                sign.y * outside.y,
-                sign.z * outside.z,
-            ) / outside_distance,
+            Vec3::new(sign.x * outside.x, sign.y * outside.y, sign.z * outside.z)
+                / outside_distance,
         );
     }
     if q.x >= q.y && q.x >= q.z {
@@ -903,11 +917,7 @@ fn cone_sdf(p: Vec3, half_height: f32, radius: f32) -> (f32, Vec3) {
     }
 }
 
-fn hull_sdf(
-    p: Vec3,
-    vertices: &[Vec3],
-    triangles: &[[u32; 3]],
-) -> Option<(f32, Vec3)> {
+fn hull_sdf(p: Vec3, vertices: &[Vec3], triangles: &[[u32; 3]]) -> Option<(f32, Vec3)> {
     let mut best_distance = f32::NEG_INFINITY;
     let mut best_normal = Vec3::ZERO;
     for &[ia, ib, ic] in triangles {
@@ -931,11 +941,7 @@ fn hull_sdf(
         .then_some((best_distance, best_normal))
 }
 
-fn mesh_sdf(
-    p: Vec3,
-    vertices: &[Vec3],
-    triangles: &[[u32; 3]],
-) -> Option<(f32, Vec3)> {
+fn mesh_sdf(p: Vec3, vertices: &[Vec3], triangles: &[[u32; 3]]) -> Option<(f32, Vec3)> {
     let mut best_d2 = f32::INFINITY;
     let mut best_delta = Vec3::ZERO;
     let mut best_face_normal = Vec3::ZERO;

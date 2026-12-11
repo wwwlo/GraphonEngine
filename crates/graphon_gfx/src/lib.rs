@@ -367,6 +367,9 @@ impl Gfx {
         } else {
             wgpu::Features::empty()
         };
+        if timestamp_query {
+            required_features |= adapter.features() & wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES;
+        }
         if adapter
             .features()
             .contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE)
@@ -380,7 +383,8 @@ impl Gfx {
             required_features |= adapter.features() & wgpu::Features::PIPELINE_CACHE;
         }
         // Optional deformable compute tiers; FP32 remains available on every device.
-        required_features |= adapter.features() & (wgpu::Features::SHADER_F16 | wgpu::Features::SUBGROUP);
+        required_features |=
+            adapter.features() & (wgpu::Features::SHADER_F16 | wgpu::Features::SUBGROUP);
         let descriptor = wgpu::DeviceDescriptor {
             label: Some("graphon device"),
             required_features,
