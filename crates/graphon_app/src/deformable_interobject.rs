@@ -631,6 +631,10 @@ pub fn make_peer_hooks<'a>(
 }
 
 impl SolverHooks for PeerContactHooks<'_> {
+    fn allows_substep_batching(&self) -> bool {
+        true
+    }
+
     fn encode(
         &mut self,
         point: HookPoint,

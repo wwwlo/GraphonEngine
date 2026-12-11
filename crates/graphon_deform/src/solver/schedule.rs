@@ -76,6 +76,29 @@ impl FrameClock {
         (accepted, dropped_pending + elapsed - accepted)
     }
 
+    /// Accumulate real elapsed time even while GPU work or damage readback
+    /// blocks execution. Bound debt to 250 ms (at least one fixed tick).
+    /// Only genuine overload beyond the debt limit is reported as discarded.
+    /// The caller subsequently advances with elapsed=0, or defers execution.
+    pub fn queue_realtime_elapsed(
+        &mut self,
+        elapsed: f64,
+        steps: u32,
+    ) -> Result<f64, &'static str> {
+        if !elapsed.is_finite() || elapsed < 0.0 || !(self.pending + elapsed).is_finite() {
+            return Err("invalid elapsed time");
+        }
+        self.max_steps = steps.clamp(1, MAX_STEPS_PER_FRAME);
+        let total = self.pending.max(0.0) + elapsed;
+        let cap = 0.25f64.max(self.dt);
+        self.pending = total.min(cap);
+        Ok(total - self.pending)
+    }
+
+    pub fn ready_steps(&self) -> u32 {
+        ((self.pending / self.dt + 1e-10).floor().max(0.0) as u32).min(self.max_steps)
+    }
+
     /// Observe the clock without consuming time or submitting a tick.
     pub fn report(&self) -> FrameReport {
         FrameReport {

@@ -89,8 +89,8 @@ struct BoundStage {
 /// Bindings live independently from solver borrows so they can be reused across frames.
 #[derive(Clone)]
 pub struct MultigridCycleBindings {
-    stages: Vec<BoundStage>,
-    commit: BoundStage,
+    stages: Arc<[BoundStage]>,
+    commit: Arc<BoundStage>,
 }
 
 /// Borrows the exact buffers and pipelines it binds, preventing premature retirement.
@@ -99,8 +99,8 @@ pub struct MultigridCycle<'a> {
     pipelines: &'a ComputePipelines,
     buffers: &'a SimulationBuffers,
     weights: Arc<GpuWeights>,
-    stages: Vec<BoundStage>,
-    commit: BoundStage,
+    stages: Arc<[BoundStage]>,
+    commit: Arc<BoundStage>,
 }
 impl<'a> MultigridCycle<'a> {
     pub async fn new(
@@ -175,8 +175,8 @@ impl<'a> MultigridCycle<'a> {
             pipelines,
             buffers,
             weights,
-            stages: stages?,
-            commit: commit?,
+            stages: stages?.into(),
+            commit: Arc::new(commit?),
         })
     }
     /// Snapshot once after GPU binding creation. Cloning the handles does not
@@ -211,7 +211,7 @@ impl<'a> MultigridCycle<'a> {
     /// Input: grad_u32 (bit-compatible vec4<f32>), history, current log scale.
     /// Output: update_out and proposed log scale. DAT must accept the update before commit.
     pub fn encode(&self, pass: &mut wgpu::ComputePass<'_>) {
-        for stage in &self.stages {
+        for stage in self.stages.iter() {
             self.record(pass, stage);
         }
     }
@@ -221,7 +221,7 @@ impl<'a> MultigridCycle<'a> {
         pass: &mut wgpu::ComputePass<'_>,
         mut observe: impl FnMut(&mut wgpu::ComputePass<'_>, Stage, u32, bool),
     ) {
-        for stage in &self.stages {
+        for stage in self.stages.iter() {
             observe(pass, stage.stage, stage.workgroups, true);
             self.record(pass, stage);
             observe(pass, stage.stage, stage.workgroups, false);

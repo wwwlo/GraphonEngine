@@ -334,6 +334,59 @@ pub struct PublishedRodRibbons<'a> {
     pub vertices: u32,
 }
 
+/// Frame-local command batch. Only independent buffer writes may be issued
+/// while commands are pending. Flush before overwriting a referenced buffer,
+/// mapping a readback, changing topology, or handing the queue to another owner.
+pub struct SolverSubmissionBatch<'a> {
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    encoder: Option<wgpu::CommandEncoder>,
+    pub submissions: u64,
+    pub encode_ms: f32,
+    pub submit_ms: f32,
+}
+
+impl<'a> SolverSubmissionBatch<'a> {
+    pub fn new(device: &'a wgpu::Device, queue: &'a wgpu::Queue) -> Self {
+        Self {
+            device,
+            queue,
+            encoder: None,
+            submissions: 0,
+            encode_ms: 0.0,
+            submit_ms: 0.0,
+        }
+    }
+
+    pub fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
+        self.encoder.get_or_insert_with(|| {
+            self.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("deformable frame batch"),
+                })
+        })
+    }
+
+    pub fn flush(&mut self) {
+        if let Some(encoder) = self.encoder.take() {
+            let start = Instant::now();
+            let command = encoder.finish();
+            self.encode_ms += elapsed_ms(start);
+            let start = Instant::now();
+            self.queue.submit([command]);
+            self.submit_ms += elapsed_ms(start);
+            self.submissions += 1;
+        }
+    }
+}
+
+impl Drop for SolverSubmissionBatch<'_> {
+    fn drop(&mut self) {
+        // Preserve already recorded/committed ticks if a later object fails.
+        self.flush();
+    }
+}
+
 /// Extensions may record dispatches at the same synchronization points as tinyNeDO.
 /// Topology-changing operations must rebuild buffers/bindings outside the compute pass.
 pub trait SolverHooks {
@@ -359,6 +412,12 @@ pub trait SolverHooks {
     }
 
     fn publish(&mut self, _geometry: PublishedGeometry<'_>, _report: FrameReport) {}
+
+    /// Opt in only when all substep callbacks are encode-only and do not
+    /// mutate GPU inputs or require submission/readback between substeps.
+    fn allows_substep_batching(&self) -> bool {
+        false
+    }
 
     /// Hybrid hooks need a command submission after every substep to copy
     /// the reaction accumulator before the next iteration resets it.
@@ -387,14 +446,19 @@ pub trait SolverHooks {
     }
 }
 
-impl SolverHooks for () {}
+impl SolverHooks for () {
+    fn allows_substep_batching(&self) -> bool {
+        true
+    }
+}
 
 /// GPU bindings cached for an unchanged SimulationBuffers allocation.
 /// Invalidate on any topology, collision-stream, or contact-capacity reallocation.
 #[derive(Clone)]
 pub struct GpuSolverBindingCache {
-    stages: Vec<BoundStage>,
+    stages: Arc<[BoundStage]>,
     cycle: MultigridCycleBindings,
+    stage_indices: [[usize; 2]; Stage::ALL.len()],
 }
 
 /// One persistent scheduler per GPU instance. Borrows all bound resources.
@@ -404,7 +468,8 @@ pub struct GpuSolverScheduler<'a> {
     pipelines: &'a ComputePipelines,
     buffers: &'a SimulationBuffers,
     cycle: MultigridCycle<'a>,
-    stages: Vec<BoundStage>,
+    stages: Arc<[BoundStage]>,
+    stage_indices: [[usize; 2]; Stage::ALL.len()],
     cpu_profile: Cell<SolverCpuProfile>,
     profile_queries: Option<(&'a wgpu::QuerySet, &'a AtomicU32, u32)>,
     detail_enabled: bool,
@@ -492,13 +557,19 @@ impl<'a> GpuSolverScheduler<'a> {
         if let Some(error) = scope.pop().await {
             return Err(error.to_string());
         }
+        let stages: Arc<[BoundStage]> = stages?.into();
+        let mut stage_indices = [[usize::MAX; 2]; Stage::ALL.len()];
+        for (index, bound) in stages.iter().enumerate() {
+            stage_indices[bound.stage as usize][usize::from(bound.prediction)] = index;
+        }
         Ok(Self {
             device,
             queue,
             pipelines,
             buffers,
             cycle,
-            stages: stages?,
+            stages,
+            stage_indices,
             cpu_profile: Cell::new(SolverCpuProfile::default()),
             profile_queries: None,
             detail_enabled: false,
@@ -517,6 +588,7 @@ impl<'a> GpuSolverScheduler<'a> {
         GpuSolverBindingCache {
             stages: self.stages.clone(),
             cycle: self.cycle.snapshot_bindings(),
+            stage_indices: self.stage_indices,
         }
     }
 
@@ -538,6 +610,7 @@ impl<'a> GpuSolverScheduler<'a> {
             buffers,
             cycle,
             stages: cache.stages.clone(),
+            stage_indices: cache.stage_indices,
             cpu_profile: Cell::new(SolverCpuProfile::default()),
             profile_queries: None,
             detail_enabled: false,
@@ -693,11 +766,7 @@ impl<'a> GpuSolverScheduler<'a> {
     }
 
     fn bind_stage(&self, pass: &mut wgpu::ComputePass<'_>, stage: Stage, prediction: bool) {
-        let bound = self
-            .stages
-            .iter()
-            .find(|entry| entry.stage == stage && entry.prediction == prediction)
-            .expect("complete solver binding table");
+        let bound = &self.stages[self.stage_indices[stage as usize][usize::from(prediction)]];
         pass.set_pipeline(&self.pipelines.get(stage).pipeline);
         for (index, group) in bound.groups.iter().enumerate() {
             pass.set_bind_group(index as u32, group, &[]);
@@ -845,16 +914,20 @@ impl<'a> GpuSolverScheduler<'a> {
     /// Reconstructs high-resolution positions, normals and tangents entirely
     /// on the GPU after the latest physics submission.
     pub fn reconstruct_render_mesh(&self) -> Result<PublishedRenderMesh<'_>, String> {
+        let mut batch = SolverSubmissionBatch::new(self.device, self.queue);
+        let mesh = self.reconstruct_render_mesh_into(batch.encoder())?;
+        batch.flush();
+        Ok(mesh)
+    }
+
+    pub fn reconstruct_render_mesh_into(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<PublishedRenderMesh<'_>, String> {
         let (vertices, faces, index_count) = self.buffers.render_mesh_counts();
         if vertices == 0 || faces == 0 || index_count == 0 {
             return Err("solver instance has no prepared render mesh".into());
         }
-
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("deform render cage reconstruction"),
-            });
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("deform render cage reconstruction"),
@@ -869,7 +942,6 @@ impl<'a> GpuSolverScheduler<'a> {
             self.bind_stage(&mut pass, Stage::FinalizeNormals, false);
             pass.dispatch_workgroups(vertices.div_ceil(64), 1, 1);
         }
-        self.queue.submit([encoder.finish()]);
 
         let (positions, normals, tangents, uvs, indices) = self
             .buffers
@@ -1491,6 +1563,172 @@ impl<'a> GpuSolverScheduler<'a> {
     /// The callback uploads authoritative rigid proxies before each substep.
     /// Each upload is followed by its own submission, preserving queue ordering.
     pub fn advance_frame_with_rigid(
+        &self,
+        clock: &mut FrameClock,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        broadphase_every: u32,
+        inputs: impl FnMut(FixedTick) -> Result<(StepOptions, CapsuleSet), String>,
+        hooks: &mut impl SolverHooks,
+        sync: impl FnMut(FixedTick, u32, f64) -> Result<PackedCollisionScene, String>,
+    ) -> Result<FrameReport, String> {
+        if !hooks.allows_substep_batching() || hooks.requires_substep_submission() {
+            return self.advance_frame_with_rigid_immediate(
+                clock,
+                config,
+                elapsed,
+                broadphase_every,
+                inputs,
+                hooks,
+                sync,
+            );
+        }
+        let mut batch = SolverSubmissionBatch::new(self.device, self.queue);
+        let report = self.advance_frame_with_rigid_batched(
+            clock,
+            config,
+            elapsed,
+            broadphase_every,
+            inputs,
+            hooks,
+            sync,
+            &mut batch,
+        )?;
+        batch.flush();
+        let mut work = self.workload.get();
+        work.submissions += batch.submissions;
+        self.workload.set(work);
+        let mut profile = self.cpu_profile.get();
+        profile.encode_ms += batch.encode_ms;
+        profile.submit_ms += batch.submit_ms;
+        self.cpu_profile.set(profile);
+        Ok(report)
+    }
+
+    /// Caller may combine independent objects in a single frame batch.
+    /// Each object must appear once; flush before rewriting its uniforms.
+    pub fn advance_frame_with_rigid_batched(
+        &self,
+        clock: &mut FrameClock,
+        config: &DeformableSolverConfig,
+        elapsed: f64,
+        broadphase_every: u32,
+        mut inputs: impl FnMut(FixedTick) -> Result<(StepOptions, CapsuleSet), String>,
+        hooks: &mut impl SolverHooks,
+        mut sync: impl FnMut(FixedTick, u32, f64) -> Result<PackedCollisionScene, String>,
+        batch: &mut SolverSubmissionBatch<'_>,
+    ) -> Result<FrameReport, String> {
+        if !hooks.allows_substep_batching() || hooks.requires_substep_submission() {
+            batch.flush();
+            return self.advance_frame_with_rigid_immediate(
+                clock,
+                config,
+                elapsed,
+                broadphase_every,
+                inputs,
+                hooks,
+                sync,
+            );
+        }
+        if config.backend != DeformableBackend::Gpu {
+            return Err("GPU solver requires GPU backend".into());
+        }
+        let counts = self.buffers.topology_counts();
+        let capacity = self.buffers.config;
+        let limit = self.device.limits().max_compute_workgroups_per_dimension;
+        let mut first_tick = true;
+        let mut snapshot = true;
+        let report = clock.advance(config, elapsed, |tick| {
+            if !first_tick {
+                // A new tick reuses the same uniform and animated-input buffers.
+                batch.flush();
+            }
+            let (mut options, capsules) = inputs(tick)?;
+            if capsules.count > LEGACY_CAPSULE_SET_CAPACITY as u32 {
+                return Err("legacy CapsuleSet exceeds its 32-entry compatibility ABI".into());
+            }
+            options.dt = tick.dt;
+            options.substeps = config.substeps;
+            options.num_capsules = capsules.count;
+            let plan = StepPlan::new_with_contacts(
+                counts,
+                *config,
+                capacity.hash_size,
+                options.enable_vt,
+                options.enable_ee,
+                broadphase_every,
+                limit,
+            )?;
+            let (mut sim, dat) = options.pack(StepMeshCounts {
+                verts: counts.vertices,
+                faces: counts.faces,
+                hinges: counts.hinges,
+                edges: counts.edges,
+            })?;
+            sim.max_vt_pairs = capacity.max_vt_pairs;
+            sim.ee_params[0] = capacity.max_ee_pairs;
+            sim.hash_table_mask = capacity.hash_size - 1;
+            // Validate every snapshot before committing any portion of this tick.
+            let mut scenes = Vec::with_capacity(config.substeps as usize);
+            for substep in 0..config.substeps {
+                let time = tick.start_time()
+                    + tick.dt * f64::from(substep + 1) / f64::from(config.substeps);
+                let scene = sync(tick, substep, time)?;
+                if scene.params.count as usize != scene.colliders.len()
+                    || scene.colliders.len() > capacity.max_colliders as usize
+                    || scene.triangles.len() > capacity.max_collision_triangles as usize
+                {
+                    return Err("rigid proxy capacity exceeded; fixed tick not submitted".into());
+                }
+                scenes.push(scene);
+            }
+            self.buffers
+                .update_uniforms(self.queue, &sim, &dat, &capsules)?;
+            if first_tick {
+                self.buffers.clear_damage_events(self.queue);
+                first_tick = false;
+            }
+            if snapshot {
+                self.buffers.snapshot_previous(batch.encoder());
+                snapshot = false;
+            }
+            for (substep, scene) in scenes.iter().enumerate() {
+                let mut profile = self.cpu_profile.get();
+                let start = Instant::now();
+                let changed = substep == 0 || {
+                    let previous = &scenes[substep - 1];
+                    previous.params != scene.params
+                        || bytemuck::cast_slice::<_, u8>(&previous.colliders)
+                            != bytemuck::cast_slice::<_, u8>(&scene.colliders)
+                        || bytemuck::cast_slice::<_, u8>(&previous.triangles)
+                            != bytemuck::cast_slice::<_, u8>(&scene.triangles)
+                };
+                if changed {
+                    if substep != 0 {
+                        batch.flush();
+                    }
+                    self.update_collision_scene(scene)?;
+                }
+                profile.collider_ms += elapsed_ms(start);
+                let start = Instant::now();
+                hooks.before_substep_submission(self.queue, tick, substep as u32)?;
+                hooks.before_substep(tick, substep as u32, config.substeps, self.queue)?;
+                profile.hooks_ms += elapsed_ms(start);
+                let start = Instant::now();
+                self.encode_substep(batch.encoder(), &plan, tick, substep as u32, hooks);
+                profile.encode_ms += elapsed_ms(start);
+                self.cpu_profile.set(profile);
+            }
+            Ok(())
+        })?;
+        if snapshot {
+            self.buffers.snapshot_previous(batch.encoder());
+        }
+        // Opt-in hooks are encode-only; publish is a CPU notification.
+        hooks.publish(self.geometry(), report);
+        Ok(report)
+    }
+    fn advance_frame_with_rigid_immediate(
         &self,
         clock: &mut FrameClock,
         config: &DeformableSolverConfig,

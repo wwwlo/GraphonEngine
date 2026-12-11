@@ -34,6 +34,7 @@ use graphon_deform::{
     solver::{
         gpu_schedule::{
             AsyncSolverReadback, ContactDiagnostics, GpuSolverBindingCache, GpuSolverScheduler,
+            SolverSubmissionBatch,
         },
         schedule::{FrameClock, FrameReport, DEFAULT_MAX_STEPS_PER_FRAME},
         step_params::StepOptions,
@@ -150,6 +151,38 @@ fn snapshot_previous_render_positions(
     });
     encoder.copy_buffer_to_buffer(source, 0, previous_buffer, 0, bytes);
     queue.submit([encoder.finish()]);
+    previous_buffer.clone()
+}
+
+fn snapshot_previous_render_positions_into(
+    device: &wgpu::Device,
+    batch: &mut SolverSubmissionBatch<'_>,
+    source: &wgpu::Buffer,
+    previous: &mut Option<wgpu::Buffer>,
+    reset_history: bool,
+) -> wgpu::Buffer {
+    if reset_history {
+        *previous = None;
+        return source.clone();
+    }
+    let bytes = source.size();
+    if previous
+        .as_ref()
+        .is_none_or(|buffer| buffer.size() != bytes)
+    {
+        *previous = Some(device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("deformable previous render positions"),
+            size: bytes,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::VERTEX
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }));
+    }
+    let previous_buffer = previous.as_ref().expect("previous buffer allocated");
+    batch
+        .encoder()
+        .copy_buffer_to_buffer(source, 0, previous_buffer, 0, bytes);
     previous_buffer.clone()
 }
 
@@ -523,8 +556,7 @@ pub struct ClothGpuRuntime {
     profile_timer: Option<GpuTimer>,
     tick_cost_ms: Option<f32>,
     step_budget: u32,
-    // At most two cloth frames in flight. GPU completion time, not just
-    // CPU encode time, drives the realtime step budget.
+    // Bound outstanding physics work; completion callbacks measure queue latency.
     in_flight: std::collections::VecDeque<std::sync::mpsc::Receiver<f32>>,
 }
 
@@ -655,19 +687,32 @@ impl ClothGpuRuntime {
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
             }
         }
-        let gpu_backpressure = self.in_flight.len() >= 2;
-        // Reserve ~4.7 ms of a 60 Hz frame for the rest of the engine.
-        // Shrink immediately, recover at most one tick per frame.
+        let gpu_backpressure = self.in_flight.len() >= 4;
+        // Completion latency includes earlier render work and CPU polling delay,
+        // so it is a pressure signal, not a per-tick GPU execution timestamp.
+        // Never throttle fixed ticks merely because the render rate exceeds 60 Hz.
         if frames.is_empty() || self.profile.objects != frames.len() as u32 {
             self.tick_cost_ms = None;
-            self.step_budget = 1;
-        } else if let Some(cost) = completed_cost {
-            if cost.is_finite() && cost > 0.0 {
-                let ema = self.tick_cost_ms.map_or(cost, |old| old * 0.8 + cost * 0.2);
-                self.tick_cost_ms = Some(ema);
-                let desired = (12.0 / cost.max(ema)).floor().clamp(1.0, 4.0) as u32;
-                self.step_budget = desired.min(self.step_budget.max(1) + 1);
+            self.step_budget = 2;
+        } else {
+            if let Some(cost) = completed_cost.filter(|cost| cost.is_finite() && *cost > 0.0) {
+                self.tick_cost_ms =
+                    Some(self.tick_cost_ms.map_or(cost, |old| old * 0.8 + cost * 0.2));
             }
+            // Recover debt when the queue drains; keep one tick available under
+            // pressure and permit at least two when there is queue headroom.
+            let desired = match self.in_flight.len() {
+                0 => {
+                    if self.tick_cost_ms.is_some_and(|cost| cost < 8.0) {
+                        4
+                    } else {
+                        3
+                    }
+                }
+                1 => 2,
+                _ => 1,
+            };
+            self.step_budget = desired.min(self.step_budget.max(1) + 1);
         }
         let sequence = self.profile.sequence.wrapping_add(1).max(1);
         self.profile = ClothProfile {
@@ -837,13 +882,17 @@ impl ClothGpuRuntime {
         let now = snapshot.time_s;
         let elapsed = match self.last_time_s {
             Some(previous) if now.is_finite() && previous.is_finite() && now >= previous => {
-                f64::from((now - previous).min(0.5))
+                f64::from(now) - f64::from(previous)
             }
             _ => 0.0,
         };
         self.last_time_s = Some(now);
 
         let active: BTreeSet<u64> = frames.iter().map(|frame| frame.object_id).collect();
+        if active.len() != frames.len() {
+            return Err("duplicate cloth object in frame batch".into());
+        }
+        let mut batch = SolverSubmissionBatch::new(device, queue);
         let removed: Vec<u64> = self
             .instances
             .keys()
@@ -876,6 +925,7 @@ impl ClothGpuRuntime {
             });
 
             if rebuild {
+                batch.flush();
                 self.profile.rebuilds += 1;
                 let topology_generation =
                     self.instances.get(&frame.object_id).map_or(1, |instance| {
@@ -934,6 +984,7 @@ impl ClothGpuRuntime {
                 let overflow = diag.sticky_overflow & 3;
                 self.profile.contact_overflow_bits |= overflow;
                 if overflow != 0 {
+                    batch.flush();
                     instance.broadphase_cooldown = 4;
                     match instance
                         .buffers
@@ -976,6 +1027,7 @@ impl ClothGpuRuntime {
                 instance.prepared = topology.mesh().clone();
 
                 if render_changed {
+                    batch.flush();
                     let (render, gpu_topology) = build_tearing_render_mesh(
                         instance
                             .fracture_cage
@@ -1099,18 +1151,15 @@ impl ClothGpuRuntime {
                 if paused_for_damage {
                     self.profile.damage_pending_objects += 1;
                 }
-                if paused {
+                // Keep fixed-time debt during asynchronous GPU stalls. Only
+                // the explicit bounded debt overflow is discarded.
+                let discarded = instance
+                    .clock
+                    .queue_realtime_elapsed(elapsed, self.profile.fixed_step_budget)?;
+                if paused && instance.clock.ready_steps() != 0 {
                     self.profile.simulation_deferred_objects += 1;
                 }
-                // Do not advance a topology while its exact position/velocity
-                // snapshot is in flight. Freeze rather than rewind on fracture.
-                let (elapsed, discarded) = if paused {
-                    (0.0, elapsed)
-                } else {
-                    instance
-                        .clock
-                        .limit_realtime_elapsed(elapsed, self.profile.fixed_step_budget)
-                };
+                let elapsed = 0.0;
                 self.profile.dropped_simulation_ms = self
                     .profile
                     .dropped_simulation_ms
@@ -1151,9 +1200,10 @@ impl ClothGpuRuntime {
                 };
                 self.profile.setup_ms += profile_ms(object_start);
                 let start = Instant::now();
-                let report = if paused {
+                let report = if paused || instance.clock.ready_steps() == 0 {
                     instance.clock.report()
                 } else if let Some(animation) = animation {
+                    batch.flush();
                     if animation.current.targets.len() != instance.prepared.positions.len() {
                         return Err(format!(
                             "cloth {} animation target count differs from simulation vertices",
@@ -1174,7 +1224,7 @@ impl ClothGpuRuntime {
                         sync,
                     )?
                 } else {
-                    scheduler.advance_frame_with_rigid(
+                    scheduler.advance_frame_with_rigid_batched(
                         &mut instance.clock,
                         &instance.config,
                         elapsed,
@@ -1182,6 +1232,7 @@ impl ClothGpuRuntime {
                         |_| Ok((options, CapsuleSet::default())),
                         &mut peer_hooks,
                         sync,
+                        &mut batch,
                     )?
                 };
                 self.profile.solver_ms += profile_ms(start);
@@ -1242,6 +1293,7 @@ impl ClothGpuRuntime {
                             >= 4)
                 {
                     let start = Instant::now();
+                    batch.flush();
                     scheduler.begin_contact_readback(&mut instance.contact_slot)?;
                     instance.contact_probe_tick = report.total_ticks;
                     self.profile.contact_readback_ms += profile_ms(start);
@@ -1271,14 +1323,14 @@ impl ClothGpuRuntime {
                         positions.clone(),
                     )
                 } else {
-                    let previous_positions = snapshot_previous_render_positions(
+                    let previous_positions = snapshot_previous_render_positions_into(
                         device,
-                        queue,
+                        &mut batch,
                         instance.buffers.get("render_pos"),
                         &mut instance.previous_render,
                         rebuild || topology_changed,
                     );
-                    let render = scheduler.reconstruct_render_mesh()?;
+                    let render = scheduler.reconstruct_render_mesh_into(batch.encoder())?;
                     *expected += 1;
                     record_cloth_pairs(timer, keys, "reconstruction", self.profile.sequence);
                     (
@@ -1292,6 +1344,7 @@ impl ClothGpuRuntime {
                 self.profile.reconstruction_ms += profile_ms(start);
                 if instance.topology.is_some() && report.steps > 0 {
                     let start = Instant::now();
+                    batch.flush();
                     scheduler.begin_damage_readback(&mut instance.damage_slot)?;
                     self.profile.damage_readback_ms += profile_ms(start);
                     self.profile.damage_readback_requests += 1;
@@ -1352,6 +1405,11 @@ impl ClothGpuRuntime {
                 self.profile.worst_object = frame.object_id;
             }
         }
+        batch.flush();
+        self.profile.solver_submissions += batch.submissions;
+        self.profile.solver_ms += batch.encode_ms + batch.submit_ms;
+        self.profile.encode_ms += batch.encode_ms;
+        self.profile.submit_ms += batch.submit_ms;
         Ok(())
     }
 }

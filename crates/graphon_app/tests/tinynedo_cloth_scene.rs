@@ -246,6 +246,16 @@ fn tinynedo_full_scene_solver_fracture_bounds_and_blas_gpu() {
 #[test]
 #[ignore = "physical GPU, warmup and 1280x720 frame timing"]
 fn tinynedo_cloth_60fps_frame_budget_gpu() {
+    cloth_frame_benchmark(false);
+}
+
+#[test]
+#[ignore = "physical GPU, uncapped wall-clock and bounded frames in flight"]
+fn tinynedo_cloth_uncapped_frame_budget_gpu() {
+    cloth_frame_benchmark(true);
+}
+
+fn cloth_frame_benchmark(uncapped: bool) {
     use graphon_app::{
         deformable_runtime::{collect_cloth_frames, ClothGpuRuntime},
         world::{GiMode, World},
@@ -255,8 +265,8 @@ fn tinynedo_cloth_60fps_frame_budget_gpu() {
 
     const WIDTH: u32 = 1280;
     const HEIGHT: u32 = 720;
-    const WARMUP: usize = 12;
-    const MEASURED: usize = 60;
+    let warmup = if uncapped { 30 } else { 12 };
+    let measured = if uncapped { 300 } else { 60 };
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     std::env::set_current_dir(&root).expect("project asset root");
@@ -309,18 +319,34 @@ fn tinynedo_cloth_60fps_frame_budget_gpu() {
     });
     let target_view = target.create_view(&Default::default());
     let mut runtime = ClothGpuRuntime::default();
-    let mut total_ms = Vec::with_capacity(MEASURED);
-    let mut cloth_ms = Vec::with_capacity(MEASURED);
-    let mut render_ms = Vec::with_capacity(MEASURED);
-    let mut wait_ms = Vec::with_capacity(MEASURED);
+    let mut total_ms = Vec::with_capacity(measured);
+    let mut cloth_ms = Vec::with_capacity(measured);
+    let mut render_ms = Vec::with_capacity(measured);
+    let mut wait_ms = Vec::with_capacity(measured);
     let mut simulated_ticks = 0u64;
     let mut deferred_objects = 0u64;
     let mut reused_objects = 0u64;
     let mut refreshed_objects = 0u64;
     let mut damage_readback_ms = 0.0f64;
     let mut contact_readback_ms = 0.0f64;
-    for tick in 0..WARMUP + MEASURED {
-        world.time_s = tick as f32 / 60.0;
+    let mut submissions = 0u64;
+    let mut gpu_backpressure = 0u64;
+    let mut dropped_ms = 0.0f64;
+    let mut max_backlog_ms = 0.0f32;
+    let mut encode_ms = 0.0f64;
+    let mut submit_ms = 0.0f64;
+    let mut render_in_flight = std::collections::VecDeque::new();
+    let wall = Instant::now();
+    let mut window_start = 0.0f32;
+    for tick in 0..warmup + measured {
+        if tick == warmup {
+            window_start = world.time_s;
+        }
+        world.time_s = if uncapped {
+            wall.elapsed().as_secs_f32()
+        } else {
+            tick as f32 / 60.0
+        };
         let begin = Instant::now();
         let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, 50.0, 0.1, 100.0);
         let before_cloth = Instant::now();
@@ -328,7 +354,7 @@ fn tinynedo_cloth_60fps_frame_budget_gpu() {
             .update_and_publish(&device, &queue, &mut renderer, &mut snapshot, &frames)
             .expect("live cloth GPU update");
         let before_render = Instant::now();
-        queue.submit([renderer.render(
+        let submission = queue.submit([renderer.render(
             &device,
             &queue,
             &snapshot,
@@ -337,12 +363,32 @@ fn tinynedo_cloth_60fps_frame_budget_gpu() {
             false,
         )]);
         let before_wait = Instant::now();
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("complete GPU frame before taking wall-time sample");
-        if tick >= WARMUP {
+        if uncapped {
+            render_in_flight.push_back(submission);
+            if render_in_flight.len() >= 3 {
+                device
+                    .poll(wgpu::PollType::Wait {
+                        submission_index: render_in_flight.pop_front(),
+                        timeout: None,
+                    })
+                    .expect("bound uncapped render queue");
+            } else {
+                device.poll(wgpu::PollType::Poll).expect("poll GPU");
+            }
+        } else {
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("complete GPU frame before taking wall-time sample");
+        }
+        if tick >= warmup {
             let profile = runtime.profile();
             simulated_ticks += u64::from(profile.fixed_steps);
+            submissions += profile.solver_submissions;
+            gpu_backpressure += u64::from(profile.gpu_backpressure_frames);
+            dropped_ms += f64::from(profile.dropped_simulation_ms);
+            max_backlog_ms = max_backlog_ms.max(profile.backlog_ms);
+            encode_ms += f64::from(profile.encode_ms);
+            submit_ms += f64::from(profile.submit_ms);
             deferred_objects += u64::from(profile.simulation_deferred_objects);
             reused_objects += u64::from(profile.broadphase_reuse_objects);
             refreshed_objects += u64::from(profile.broadphase_refresh_objects);
@@ -355,6 +401,7 @@ fn tinynedo_cloth_60fps_frame_budget_gpu() {
         }
     }
 
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     fn stats(times: &mut [f64]) -> (f64, f64, f64) {
         times.sort_by(f64::total_cmp);
         let median = times[times.len() / 2];
@@ -374,8 +421,8 @@ fn tinynedo_cloth_60fps_frame_budget_gpu() {
         gpu_info.name,
         WIDTH,
         HEIGHT,
-        WARMUP,
-        MEASURED,
+        warmup,
+        measured,
         avg,
         p50,
         p95,
@@ -387,16 +434,26 @@ fn tinynedo_cloth_60fps_frame_budget_gpu() {
         wait_avg,
         wait_p95,
     );
-    println!("cloth benchmark work: ticks={simulated_ticks}/{} deferred={deferred_objects} broadphase reuse={reused_objects} refresh={refreshed_objects} damage_readback avg={:.4}ms contact_readback avg={:.4}ms", MEASURED * frames.len(), damage_readback_ms / MEASURED as f64, contact_readback_ms / MEASURED as f64);
-    // Do not mistake skipped simulation ticks for acceleration.
+    let expected_ticks = if uncapped {
+        f64::from(world.time_s - window_start) * 60.0 * frames.len() as f64
+    } else {
+        (measured * frames.len()) as f64
+    };
+    println!("cloth benchmark work: uncapped={uncapped} ticks={simulated_ticks}/{expected_ticks:.2} simulated_ratio={:.4} deferred={deferred_objects} backpressure={gpu_backpressure} dropped_ms={dropped_ms:.3} max_backlog_ms={max_backlog_ms:.3} submissions={submissions} encode_ms={:.4} submit_ms={:.4} broadphase reuse={reused_objects} refresh={refreshed_objects} damage_readback avg={:.4}ms contact_readback avg={:.4}ms",
+        simulated_ticks as f64 / expected_ticks, encode_ms / measured as f64,
+        submit_ms / measured as f64, damage_readback_ms / measured as f64, contact_readback_ms / measured as f64);
+    // Allow at most one fixed tick per object at the measurement boundary.
     assert!(
-        simulated_ticks >= (MEASURED * frames.len() - frames.len() * 2) as u64,
+        simulated_ticks as f64 + frames.len() as f64 >= expected_ticks * 0.99,
         "benchmark did not execute the expected fixed ticks"
     );
-    assert_eq!(
-        deferred_objects, 0,
-        "GPU work was deferred despite test pacing"
-    );
+    assert!(dropped_ms < 0.1, "simulation debt was discarded");
+    if !uncapped {
+        assert_eq!(
+            deferred_objects, 0,
+            "GPU work was deferred despite test pacing"
+        );
+    }
     if std::env::var("GRAPHON_CLOTH_BENCH_STRICT").as_deref() == Ok("1") {
         assert!(p95 <= 1000.0 / 60.0, "cloth frame p95 exceeds 60fps budget");
     }

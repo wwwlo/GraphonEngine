@@ -222,10 +222,9 @@ impl ComputePipelines {
         })
     }
     pub fn get(&self, stage: Stage) -> &StagePipeline {
-        self.stages
-            .iter()
-            .find(|p| p.stage == stage)
-            .expect("complete pipeline table")
+        let pipeline = &self.stages[stage as usize];
+        debug_assert_eq!(pipeline.stage, stage);
+        pipeline
     }
 }
 

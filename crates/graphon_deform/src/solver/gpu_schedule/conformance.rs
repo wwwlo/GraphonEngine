@@ -1221,3 +1221,192 @@ fn tiny_nedo_broadphase_gpu_benchmark() {
         }
     }
 }
+
+#[test]
+#[ignore = "physical GPU, immediate vs shared encoder with static and moving colliders"]
+fn rigid_submission_batch_gpu_ab() {
+    use crate::collision::{ColliderProxy, CollisionShape};
+    use glam::{Quat, Vec3};
+    let base = reference_dir();
+    node(&base.join("pack_scenes.mjs"), &[]);
+    let pack = Pack::load(&base.join("out/packs/cloth_hang.tnpk"));
+    let mesh = crate::preprocess::build_cloth(
+        &[[-0.1, 0.12, 0.0], [0.1, 0.12, 0.0], [0.0, 0.25, 0.0]],
+        &[[0, 1, 2]],
+        &[],
+        crate::preprocess::MeshOptions::default(),
+    )
+    .unwrap();
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .unwrap();
+    let info = adapter.get_info();
+    assert!(matches!(
+        info.device_type,
+        wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+    ));
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: adapter.features()
+            & (wgpu::Features::SHADER_F16 | wgpu::Features::SUBGROUP),
+        required_limits: graphon_gfx::desktop_limits(&adapter),
+        ..Default::default()
+    }))
+    .unwrap();
+    let tier = ShaderTier::preferred(&device);
+    let mut gpu = DeformableGpuState::new(&device, &queue);
+    let weights = gpu
+        .shared_weights_for(
+            &root(),
+            if tier.fp16() {
+                WeightPrecision::Fp16
+            } else {
+                WeightPrecision::Fp32
+            },
+        )
+        .unwrap();
+    let pipelines = pollster::block_on(ComputePipelines::create(&device, tier)).unwrap();
+    let cfg = DeformableSolverConfig {
+        substeps: 4,
+        iterations: 3,
+        ..pack.config()
+    };
+    let elapsed = f64::from(cfg.fixed_dt);
+    for moving in [false, true] {
+        let buffers: Vec<_> = (0..4)
+            .map(|_| {
+                SimulationBuffers::create(
+                    &mut gpu.pool,
+                    &mesh,
+                    BufferConfig::default(),
+                    tier.fp16(),
+                )
+                .unwrap()
+            })
+            .collect();
+        let solvers: Vec<_> = buffers
+            .iter()
+            .map(|b| {
+                pollster::block_on(GpuSolverScheduler::new(
+                    &device,
+                    &queue,
+                    &pipelines,
+                    b,
+                    weights.clone(),
+                ))
+                .unwrap()
+            })
+            .collect();
+        let mut clocks: Vec<_> = (0..4).map(|_| FrameClock::new(&cfg, 8).unwrap()).collect();
+        let mut options = pack.options();
+        options.enable_ee = false;
+        options.enable_vt = false;
+        options.rest_excl_r2 = mesh.rest_excl_r2;
+        let scene = |object: usize,
+                     tick: FixedTick,
+                     substep: u32|
+         -> Result<PackedCollisionScene, String> {
+            let filter = CollisionFilter {
+                owner_entity: Some(object as u64 + 1),
+                ..Default::default()
+            };
+            let mut scene = CollisionScene::new(filter)?;
+            let x = if moving {
+                (tick.index as f32 * 4.0 + substep as f32) * 0.001
+            } else {
+                0.0
+            };
+            let position = Vec3::new(x, 0.1, object as f32 * 0.1);
+            scene.push(ColliderProxy {
+                entity_id: 99,
+                position,
+                rotation: Quat::IDENTITY,
+                motion_origin: position,
+                linear_velocity: Vec3::ZERO,
+                angular_velocity: Vec3::ZERO,
+                layer_mask: u16::MAX,
+                material: ContactMaterial::default(),
+                shape: CollisionShape::Sphere { radius: 0.2 },
+            })?;
+            scene.pack()
+        };
+        let mut batched_submissions = 0;
+        let mut immediate_cpu = 0.0f32;
+        let mut batched_cpu = 0.0f32;
+        for frame in 0..12 {
+            // Include catch-up frames: same-object uniforms must not be overwritten.
+            let dt = if frame % 4 == 3 {
+                elapsed * 2.0
+            } else {
+                elapsed
+            };
+            let start = Instant::now();
+            for object in 0..2 {
+                solvers[object]
+                    .advance_frame_with_rigid_immediate(
+                        &mut clocks[object],
+                        &cfg,
+                        dt,
+                        4,
+                        |_| Ok((options, CapsuleSet::default())),
+                        &mut (),
+                        |tick, substep, _| scene(object, tick, substep),
+                    )
+                    .unwrap();
+            }
+            immediate_cpu += elapsed_ms(start);
+            let start = Instant::now();
+            let mut batch = SolverSubmissionBatch::new(&device, &queue);
+            for object in 0..2 {
+                solvers[object + 2]
+                    .advance_frame_with_rigid_batched(
+                        &mut clocks[object + 2],
+                        &cfg,
+                        dt,
+                        4,
+                        |_| Ok((options, CapsuleSet::default())),
+                        &mut (),
+                        |tick, substep, _| scene(object, tick, substep),
+                        &mut batch,
+                    )
+                    .unwrap();
+            }
+            batch.flush();
+            batched_submissions += batch.submissions;
+            batched_cpu += elapsed_ms(start);
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        }
+        let immediate_submissions = solvers[..2]
+            .iter()
+            .map(|s| s.workload().submissions)
+            .sum::<u64>();
+        for object in 0..2 {
+            assert_eq!(clocks[object].report().total_ticks, 15);
+            assert_eq!(clocks[object].report(), clocks[object + 2].report());
+            for name in ["pos_curr", "vel_curr", "pos_prev"] {
+                let a = read(&solvers[object], name, mesh.positions.len() * 4);
+                let b = read(&solvers[object + 2], name, mesh.positions.len() * 4);
+                assert!(a.iter().chain(&b).all(|x| x.is_finite()));
+                let max_error = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0.0f32, f32::max);
+                assert!(max_error < 0.00001, "{name} moving={moving}: {max_error}");
+                println!("{name} object={object} moving={moving}: max error={max_error}");
+            }
+        }
+        assert!(batched_submissions < immediate_submissions);
+        if !moving {
+            assert!(batched_submissions * 4 <= immediate_submissions);
+        }
+        println!("batch A/B {info:?} moving={moving} ticks=30 submissions={immediate_submissions}->{batched_submissions} CPU={immediate_cpu:.3}->{batched_cpu:.3}ms");
+        drop(solvers);
+        for b in buffers {
+            b.retire(&mut gpu.pool);
+        }
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        gpu.pool.collect();
+    }
+}

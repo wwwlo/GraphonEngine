@@ -106,6 +106,35 @@ fn realtime_budget_prevents_catch_up_spiral_and_preserves_fixed_dt() {
 }
 
 #[test]
+fn realtime_debt_survives_uncapped_render_and_gpu_backpressure() {
+    let config = DeformableSolverConfig::default();
+    let dt = f64::from(config.fixed_dt);
+    for fps in [60u32, 120, 144, 240, 360] {
+        let mut clock = FrameClock::new(&config, 8).unwrap();
+        let mut discarded = 0.0;
+        for frame in 0..fps * 4 {
+            discarded += clock
+                .queue_realtime_elapsed(dt * 60.0 / f64::from(fps), 3)
+                .unwrap();
+            // Periodic stalls model asynchronous GPU or topology completion.
+            if frame % 17 < 3 {
+                continue;
+            }
+            clock.advance(&config, 0.0, |_| Ok(())).unwrap();
+        }
+        let report = clock.advance(&config, 0.0, |_| Ok(())).unwrap();
+        assert_eq!(report.total_ticks, 240, "{fps} FPS");
+        assert_eq!(discarded, 0.0);
+    }
+    let mut clock = FrameClock::new(&config, 8).unwrap();
+    let dropped = clock.queue_realtime_elapsed(1.0, 2).unwrap();
+    assert!((dropped - 0.75).abs() < 1e-12);
+    assert_eq!(clock.ready_steps(), 2);
+    assert_eq!(clock.advance(&config, 0.0, |_| Ok(())).unwrap().steps, 2);
+    assert!(clock.report().pending_seconds > dt);
+}
+
+#[test]
 fn upstream_order_and_dat_binding_selection() {
     use HookPoint::*;
     use SolverCommand::*;
