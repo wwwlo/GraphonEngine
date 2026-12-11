@@ -138,6 +138,7 @@ pub struct ComputePipelines {
     pub stages: Vec<StagePipeline>,
     pub(crate) cooperative_hops: bool,
     pub(crate) cooperative_update: bool,
+    pub(crate) fused_neural: bool,
 }
 impl ComputePipelines {
     /// Compiles all entry points once per solver context. Validation errors are returned.
@@ -180,6 +181,8 @@ impl ComputePipelines {
             }
             compiled.push((kind, shader));
         }
+        let fused_neural = neural_source.contains("override FUSE_RESTRICT")
+            && neural_source.contains("override FUSE_PROLONG");
         let mut stages = Vec::new();
         for &stage in Stage::ALL {
             let (kind, name) = entry(stage);
@@ -197,12 +200,24 @@ impl ComputePipelines {
                 bind_group_layouts: &refs,
                 immediate_size: 0,
             });
+            let constants: &[(&str, f64)] = if fused_neural {
+                match stage {
+                    Stage::NedoEncode => &[("FUSE_RESTRICT", 1.0)],
+                    Stage::NedoUpdate => &[("FUSE_PROLONG", 1.0)],
+                    _ => &[],
+                }
+            } else {
+                &[]
+            };
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(name),
                 layout: Some(&layout),
                 module,
                 entry_point: Some(name),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants,
+                    ..Default::default()
+                },
                 cache: None,
             });
             if let Some(e) = scope.pop().await {
@@ -219,6 +234,7 @@ impl ComputePipelines {
             stages,
             cooperative_hops,
             cooperative_update: neural_source.contains("wg_update_features"),
+            fused_neural,
         })
     }
     pub fn get(&self, stage: Stage) -> &StagePipeline {

@@ -307,15 +307,15 @@ fn query_local_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var z = -1; z <= 1; z++) {
         for (var y = -1; y <= 1; y++) {
             for (var x = -1; x <= 1; x++) {
-                let target = cell + vec3<i32>(x, y, z);
-                var other_id = atomicLoad(&edge_hash_head[edge_cell_hash(target)]);
+                let target_cell = cell + vec3<i32>(x, y, z);
+                var other_id = atomicLoad(&edge_hash_head[edge_cell_hash(target_cell)]);
                 var hops = 0u;
                 while (other_id != 0xffffffffu && hops < edge_query.edge_count) {
                     hops++;
                     let other = scene_edges[other_id];
                     if (other.owner.z != 0u) {
                         let center = 0.5 * (other.a.xyz + other.b.xyz);
-                        if (all(vec3<i32>(floor(center / edge_cell_size())) == target)) {
+                        if (all(vec3<i32>(floor(center / edge_cell_size())) == target_cell)) {
                             evaluate_edge(id, other_id, e, p, q);
                         }
                     }

@@ -76,3 +76,45 @@ GPU acceptance tests:
 
 The uncapped clock test drives 120/240 Hz frame cadence with actual GPU work,
 but is not a wall-clock FPS benchmark.
+## Fused neural dispatch, peer geometry batching and CPU/GPU queue profiling
+
+The production V-cycle fuses NedoEncode with NedoRestrict and NedoUpdate
+with NedoProlong on all three shader tiers. The override constants are enabled
+by production pipeline construction; historical source modules keep their
+13-dispatch schedule. The fused V-cycle uses 11 dispatches, preserves
+fixed-point coarse accumulation and the debug h0 intermediate, and leaves
+global synchronization boundaries before coarse/neighbor-dependent phases.
+Profiler NedoEncode and NedoUpdate timings now include the fused work;
+NedoRestrict and NedoProlong have zero dispatches and no separate timestamp.
+Do not compare the individual fused kernel times without their eliminated
+predecessors/successors; compare the full cycle.
+
+Peer geometry expansion combines up to three independent mesh sources in
+one 2D dispatch, processing their triangles and edges into disjoint ranges
+of the shared scene-domain buffers. The X dimension covers primitives, Y
+selects a source object. Devices without four bind groups, eleven storage
+bindings and three uniform bindings use the legacy expansion. Empty domains
+also retain the legacy path. The global hash and contact query boundaries
+remain unchanged. This is not a packed multi-object neural V-cycle: the
+per-object solve order and inter-object contact dependencies remain intact.
+
+Contact diagnostics are captured and sticky overflow/motion cleared in the
+shared frame command batch. Mapping starts only after submit; subsequent
+overflows belong to the next epoch.
+
+CPU phase accounting separates exclusive setup, solver wall, topology,
+reconstruction, readbacks, publication and final batch flush. Batch
+encode/submit/map columns are inclusive breakdowns, not additional wall
+time. GPU profiling records observed graphics queue completion markers before
+and after swapchain acquire, including the original completed frame ID,
+oldest pending age, callback latency, acquire attempts, acquire call time,
+recovery time, actual present mode and the overhead of nonblocking polling.
+The markers are bounded to 64 and no additional GPU submission or blocking
+wait is introduced. Callback latency includes scheduling and polling; it is
+not an isolated GPU execution timestamp. Queue observations are absent when
+GPU profiling is disabled. Compare acquire with queue depth and completed
+frame IDs; do not infer exact compositor/GPU wait durations from callbacks.
+
+Tests: tiny_nedo_gpu_conformance; tiny_nedo_gpu_kernel_benchmark with
+GRAPHON_NEDO_BASELINE_REF=76fa27f6; forced_vt_ee_overflow_matches_unbounded_reference;
+peer_batch_matches_legacy_gpu; profiler CSV tests.

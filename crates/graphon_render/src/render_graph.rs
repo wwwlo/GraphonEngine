@@ -1816,6 +1816,15 @@ pub struct ClothProfile {
     pub total_ms: f32,
     pub setup_ms: f32,
     pub solver_ms: f32,
+    /// Final frame-batch flush outside per-object solver wall times.
+    pub batch_finalize_ms: f32,
+    /// Inclusive shared-batch overhead, not additive to solver wall time.
+    pub batch_encode_ms: f32,
+    pub batch_submit_ms: f32,
+    pub batch_map_ms: f32,
+    pub batch_maps: u64,
+    pub peer_batch_dispatches: u64,
+    pub peer_legacy_dispatches: u64,
     pub collider_ms: f32,
     pub encode_ms: f32,
     pub submit_ms: f32,
@@ -1838,9 +1847,28 @@ pub struct ClothProfile {
     pub gpu_detail_ms: [Option<f32>; 8],
 }
 
+/// CPU-observed graphics queue progress around swapchain acquire.
+/// A completion callback can be delivered late by polling: latency is not
+/// pure GPU execution time, and pending counts are not GPU timestamps.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GpuQueueObservation {
+    pub pending_before: u32,
+    pub pending_after: u32,
+    pub oldest_pending_ms: f32,
+    pub completed_frame: u64,
+    pub completion_latency_ms: Option<f32>,
+    pub poll_ms: f32,
+    pub saturated: bool,
+    pub acquire_attempts: u32,
+    pub acquire_call_ms: f32,
+    pub acquire_recovery_ms: f32,
+    pub present_mode: &'static str,
+}
+
 #[derive(Default, Clone)]
 pub struct FrameReport {
     pub cloth: ClothProfile,
+    pub queue_observation: Option<GpuQueueObservation>,
     /// CPU-observed interval between completed present calls, not scanout timing.
     pub render_present_interval_ms: Option<f32>,
     pub frame_index: u64,
@@ -1898,6 +1926,7 @@ impl FrameReport {
     pub fn new(frame_index: u64, render_scale: f32, stage_count: usize) -> Self {
         FrameReport {
             cloth: ClothProfile::default(),
+            queue_observation: None,
             render_present_interval_ms: None,
             frame_index,
             render_scale,

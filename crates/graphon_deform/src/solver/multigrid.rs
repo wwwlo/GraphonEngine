@@ -166,7 +166,14 @@ impl<'a> MultigridCycle<'a> {
                 workgroups: n,
             })
         };
-        let stages: Result<Vec<_>, _> = schedule.into_iter().map(|(s, n)| bind(s, n)).collect();
+        let stages: Result<Vec<_>, _> = schedule
+            .into_iter()
+            .filter(|(stage, _)| {
+                !pipelines.fused_neural
+                    || !matches!(stage, Stage::NedoRestrict | Stage::NedoProlong)
+            })
+            .map(|(s, n)| bind(s, n))
+            .collect();
         let commit = bind(Stage::DatCommitScale, 1);
         if let Some(e) = scope.pop().await {
             return Err(e.to_string());

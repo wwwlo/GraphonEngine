@@ -413,6 +413,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
             vec![
                 spec(0, "u_nedo", Uniform, 16),
                 spec(1, "weights", ReadOnly, 16),
+                spec(4, "cluster_id", ReadOnly, 4),
             ],
             vec![
                 spec(1, "raw_grad", ReadWrite, 16),
@@ -424,6 +425,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
                 spec(0, "reduce_stats", ReadWrite, 16),
                 spec(1, "h0_buf", ReadWrite, 4),
                 spec(2, "v_buf", ReadWrite, 4),
+                spec(5, "coarse_acc", ReadWrite, 4),
             ],
         ],
         Stage::NedoRestrict => vec![
@@ -481,6 +483,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
                 spec(1, "weights", ReadOnly, 16),
                 spec(2, "csr_row_ptr", ReadOnly, 4),
                 spec(3, "csr_neighbors", ReadOnly, 4),
+                spec(4, "cluster_id", ReadOnly, 4),
             ],
             vec![],
             vec![
@@ -488,6 +491,7 @@ pub fn stage_groups(stage: Stage, fp16: bool) -> Vec<Vec<BindingSpec>> {
                 spec(2, "v_buf", ReadWrite, 4),
                 spec(3, "dir_buf", ReadWrite, 16),
                 spec(4, "pool_acc", ReadWrite, 128),
+                spec(7, "coarse_out", ReadWrite, 4),
             ],
         ],
         Stage::NedoFinish => vec![

@@ -4,6 +4,8 @@
 // Every entry point uses <= 8 storage buffers/stage & < 16 KB workgroup SRAM.
 // ============================================================================
 
+override FUSE_RESTRICT: bool = false;
+override FUSE_PROLONG: bool = false;
 const W: u32 = 32u;
 const HIDDEN: u32 = 64u;
 const WG_SIZE: u32 = 64u;
@@ -258,6 +260,7 @@ fn nedo_encode(
         for (var c: u32 = 0u; c < 4u; c++) {
             h0_buf[base + o + c] = val[c];
             v_buf[base + o + c] = normalized[c];
+            if (FUSE_RESTRICT) { atomicAdd(&coarse_acc[cluster_id[i] * W + o + c], i32(round(normalized[c] * POOL_SCALE))); }
         }
     }
 }
@@ -455,7 +458,17 @@ fn nedo_update(
         var r = vec4<f32>(0.0);
         if (active_vertex) {
             let b = i * W + o;
-            r = vec4<f32>(h0_buf[b], h0_buf[b + 1u], h0_buf[b + 2u], h0_buf[b + 3u]) + update_weight4(OFF_PROJ_B + o);
+            var fine = vec4<f32>(h0_buf[b], h0_buf[b + 1u], h0_buf[b + 2u], h0_buf[b + 3u]);
+            if (FUSE_PROLONG) {
+                let cb = cluster_id[i] * W + o;
+                fine += vec4<f32>(coarse_out[cb], coarse_out[cb + 1u], coarse_out[cb + 2u], coarse_out[cb + 3u]);
+                // Preserve intermediate h0 for debug/readback callers.
+                h0_buf[b] = fine.x;
+                h0_buf[b + 1u] = fine.y;
+                h0_buf[b + 2u] = fine.z;
+                h0_buf[b + 3u] = fine.w;
+            }
+            r = fine + update_weight4(OFF_PROJ_B + o);
             for (var k = 0u; k < 8u; k++) {
                 let x = wg_update_features[tile * 8u + k];
                 let row = OFF_PROJ_W + k * 128u + o;

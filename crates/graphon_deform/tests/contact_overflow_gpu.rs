@@ -8,7 +8,9 @@ use graphon_deform::{
     preprocess::{build_cloth, MeshOptions},
     solver::weights::WeightPrecision,
     solver::{
-        gpu_schedule::{AsyncSolverReadback, GpuSolverScheduler, SolverHooks},
+        gpu_schedule::{
+            AsyncSolverReadback, GpuSolverScheduler, SolverHooks, SolverSubmissionBatch,
+        },
         schedule::FrameClock,
         step_params::StepOptions,
         uniforms::CapsuleSet,
@@ -128,9 +130,19 @@ fn forced_vt_ee_overflow_matches_unbounded_reference() {
         let synchronous = solver.collect_contact_diagnostics().unwrap();
         let mut slot = AsyncSolverReadback::default();
         assert!(slot.try_contact().unwrap().is_none());
-        solver.begin_contact_readback(&mut slot).unwrap();
+        let mut batch = SolverSubmissionBatch::new(&device, &queue);
+        solver
+            .begin_contact_readback_batched(&mut slot, &mut batch)
+            .unwrap();
         assert!(slot.is_pending());
-        assert!(solver.begin_contact_readback(&mut slot).is_err());
+        assert!(solver
+            .begin_contact_readback_batched(&mut slot, &mut batch)
+            .is_err());
+        assert!(slot.try_contact().unwrap().is_none());
+        assert_eq!(batch.submissions, 0);
+        batch.flush();
+        assert_eq!(batch.submissions, 1);
+        assert_eq!(batch.maps_started, 1);
         // Emulate an overflow written by later queue work, before CPU consumption.
         if capacity == 1 {
             queue.write_buffer(buffers.get("pair_counts"), 12, bytemuck::bytes_of(&2u32));

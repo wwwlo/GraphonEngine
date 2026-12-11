@@ -396,6 +396,8 @@ pub struct SolverSubmissionBatch<'a> {
         std::sync::mpsc::Sender<Result<(), wgpu::BufferAsyncError>>,
     )>,
     pub submissions: u64,
+    pub maps_started: u64,
+    pub map_ms: f32,
     pub encode_ms: f32,
     pub submit_ms: f32,
 }
@@ -408,6 +410,8 @@ impl<'a> SolverSubmissionBatch<'a> {
             encoder: None,
             maps: Vec::new(),
             submissions: 0,
+            maps_started: 0,
+            map_ms: 0.0,
             encode_ms: 0.0,
             submit_ms: 0.0,
         }
@@ -431,6 +435,8 @@ impl<'a> SolverSubmissionBatch<'a> {
             self.queue.submit([command]);
             self.submit_ms += elapsed_ms(start);
             self.submissions += 1;
+            let map_start = Instant::now();
+            self.maps_started += self.maps.len() as u64;
             for (buffer, sender) in self.maps.drain(..) {
                 buffer
                     .slice(..)
@@ -438,6 +444,7 @@ impl<'a> SolverSubmissionBatch<'a> {
                         let _ = sender.send(result);
                     });
             }
+            self.map_ms += elapsed_ms(map_start);
         }
     }
 }
@@ -1043,6 +1050,24 @@ impl<'a> GpuSolverScheduler<'a> {
             self.queue,
             20,
             "async contact diagnostics",
+            |encoder, staging| {
+                encoder.copy_buffer_to_buffer(self.buffers.get("pair_counts"), 0, staging, 0, 20);
+                encoder.clear_buffer(self.buffers.get("pair_counts"), 12, Some(8));
+            },
+        )
+    }
+
+    /// Contact copy and sticky-epoch reset are ordered after this object's
+    /// solver work, before its next substep. Mapping follows the batch submit.
+    pub fn begin_contact_readback_batched(
+        &self,
+        slot: &mut AsyncSolverReadback,
+        batch: &mut SolverSubmissionBatch<'_>,
+    ) -> Result<(), String> {
+        slot.begin_batched(
+            batch,
+            20,
+            "async batched contact diagnostics",
             |encoder, staging| {
                 encoder.copy_buffer_to_buffer(self.buffers.get("pair_counts"), 0, staging, 0, 20);
                 encoder.clear_buffer(self.buffers.get("pair_counts"), 12, Some(8));

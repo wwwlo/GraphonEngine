@@ -27,7 +27,201 @@ struct ExpandDispatch {
     workgroups: u32,
 }
 
+struct PeerExpandBatch {
+    groups: [wgpu::BindGroup; 3],
+    workgroups: u32,
+    objects: u32,
+}
+
+/// A real 2D dispatch across independent source meshes. One writable scene
+/// binding per domain avoids aliasing the same storage buffer across groups.
+struct PeerBatchPipeline {
+    pipeline: wgpu::ComputePipeline,
+    source_layout: wgpu::BindGroupLayout,
+    output_layout: wgpu::BindGroupLayout,
+}
+impl PeerBatchPipeline {
+    fn new(device: &wgpu::Device) -> Result<Option<Self>, String> {
+        let limits = device.limits();
+        if limits.max_bind_groups < 4
+            || limits.max_storage_buffers_per_shader_stage < 11
+            || limits.max_uniform_buffers_per_shader_stage < 3
+        {
+            return Ok(None);
+        }
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let read = wgpu::BufferBindingType::Storage { read_only: true };
+        let write = wgpu::BufferBindingType::Storage { read_only: false };
+        let source_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("peer batch source"),
+            entries: &[
+                entry(0, wgpu::BufferBindingType::Uniform),
+                entry(1, read),
+                entry(2, read),
+                entry(3, read),
+            ],
+        });
+        let output_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("peer batch outputs"),
+            entries: &[entry(0, write), entry(1, write)],
+        });
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("multi-object peer geometry"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("deformable_peer_batch.wgsl").into()),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("multi-object peer geometry"),
+            bind_group_layouts: &[
+                Some(&output_layout),
+                Some(&source_layout),
+                Some(&source_layout),
+                Some(&source_layout),
+            ],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("expand peer geometry batch"),
+            layout: Some(&layout),
+            module: &module,
+            entry_point: Some("expand_peer_batch"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            return Err(error.to_string());
+        }
+        Ok(Some(Self {
+            pipeline,
+            source_layout,
+            output_layout,
+        }))
+    }
+
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        meshes: &[PeerMesh],
+        faces: &wgpu::Buffer,
+        edges: &wgpu::Buffer,
+    ) -> (wgpu::BindGroup, Vec<PeerExpandBatch>) {
+        let output = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("peer batch outputs"),
+            layout: &self.output_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: faces.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: edges.as_entire_binding(),
+                },
+            ],
+        });
+        let mut face_offset = 0u32;
+        let mut edge_offset = 0u32;
+        let mut batches = Vec::new();
+        let mut pending = Vec::with_capacity(3);
+        let mut workgroups = 0;
+        for peer in meshes
+            .iter()
+            .filter(|p| p.face_count != 0 || p.edge_count != 0)
+        {
+            let params = new_uniform(device, "peer batch source info");
+            queue.write_buffer(
+                &params,
+                0,
+                &uniform_bytes([
+                    face_offset,
+                    peer.face_count,
+                    edge_offset,
+                    peer.edge_count,
+                    peer.object_id as u32,
+                    (peer.object_id >> 32) as u32,
+                    0,
+                    0,
+                ]),
+            );
+            face_offset += peer.face_count;
+            edge_offset += peer.edge_count;
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("peer batch source"),
+                layout: &self.source_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: params.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: peer.positions.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: peer.faces.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: peer.edges.as_entire_binding(),
+                    },
+                ],
+            });
+            workgroups = workgroups.max(peer.face_count.max(peer.edge_count).div_ceil(64));
+            pending.push(group);
+            if pending.len() == 3 {
+                batches.push(PeerExpandBatch {
+                    groups: [pending[0].clone(), pending[1].clone(), pending[2].clone()],
+                    workgroups,
+                    objects: 3,
+                });
+                pending.clear();
+                workgroups = 0;
+            }
+        }
+        if !pending.is_empty() {
+            // Unused slots duplicate a read-only source. Dispatch Y excludes them.
+            let groups = std::array::from_fn(|i| pending[i.min(pending.len() - 1)].clone());
+            batches.push(PeerExpandBatch {
+                groups,
+                workgroups,
+                objects: pending.len() as u32,
+            });
+        }
+        (output, batches)
+    }
+
+    fn encode(
+        &self,
+        pass: &mut wgpu::ComputePass<'_>,
+        output: &wgpu::BindGroup,
+        batches: &[PeerExpandBatch],
+    ) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, output, &[]);
+        for batch in batches {
+            for (i, group) in batch.groups.iter().enumerate() {
+                pass.set_bind_group(i as u32 + 1, group, &[]);
+            }
+            pass.dispatch_workgroups(batch.workgroups, batch.objects, 1);
+        }
+    }
+}
+
 pub struct InterObjectGpuContacts {
+    batch_pipeline: Option<PeerBatchPipeline>,
+    batch_output: Option<wgpu::BindGroup>,
+    batch_expands: Vec<PeerExpandBatch>,
     expand: wgpu::ComputePipeline,
     clear: wgpu::ComputePipeline,
     insert: wgpu::ComputePipeline,
@@ -83,7 +277,9 @@ fn new_storage(
     Ok(device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size: size.max(16),
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        usage: wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     }))
 }
@@ -136,7 +332,17 @@ impl InterObjectGpuContacts {
         if let Some(error) = pollster::block_on(error_scope.pop()) {
             return Err(format!("inter-object GPU shader validation: {error}"));
         }
+        let batch_pipeline = match PeerBatchPipeline::new(device) {
+            Ok(pipeline) => pipeline,
+            Err(error) => {
+                log::warn!("peer batch pipeline unavailable: {error}");
+                None
+            }
+        };
         Ok(Self {
+            batch_pipeline,
+            batch_output: None,
+            batch_expands: Vec::new(),
             expand,
             clear,
             insert,
@@ -179,6 +385,8 @@ impl InterObjectGpuContacts {
         meshes: &[PeerMesh],
     ) -> Result<(), String> {
         self.expands.clear();
+        self.batch_output = None;
+        self.batch_expands.clear();
         self.edge_expands.clear();
         self.triangle_count = 0;
         self.edge_count = 0;
@@ -206,6 +414,7 @@ impl InterObjectGpuContacts {
             return Err("inter-object broadphase dispatch exceeds GPU limit".into());
         }
 
+        let use_batch = self.batch_pipeline.is_some() && face_count > 0 && edge_count > 0;
         if face_count > 0 {
             let hash_size = face_count
                 .checked_mul(2)
@@ -282,7 +491,10 @@ impl InterObjectGpuContacts {
                 ],
             ));
             let mut offset = 0u32;
-            for peer in meshes.iter().filter(|peer| peer.face_count != 0) {
+            for peer in meshes
+                .iter()
+                .filter(|peer| !use_batch && peer.face_count != 0)
+            {
                 let params = new_uniform(device, "deform triangle source info");
                 queue.write_buffer(
                     &params,
@@ -408,7 +620,10 @@ impl InterObjectGpuContacts {
                 ],
             ));
             let mut offset = 0u32;
-            for peer in meshes.iter().filter(|peer| peer.edge_count != 0) {
+            for peer in meshes
+                .iter()
+                .filter(|peer| !use_batch && peer.edge_count != 0)
+            {
                 let params = new_uniform(device, "deform edge source info");
                 queue.write_buffer(
                     &params,
@@ -457,7 +672,26 @@ impl InterObjectGpuContacts {
             self.edge_hash_mask = hash_size - 1;
             self.edge_count = edge_count;
         }
+        if use_batch {
+            let (output, batches) = self.batch_pipeline.as_ref().unwrap().prepare(
+                device,
+                queue,
+                meshes,
+                self.scene_faces.as_ref().unwrap(),
+                self.scene_edges.as_ref().unwrap(),
+            );
+            self.batch_output = Some(output);
+            self.batch_expands = batches;
+        }
         Ok(())
+    }
+
+    /// Source expansion dispatches per AfterPredict hook; excludes hash/query.
+    pub fn expansion_dispatch_counts(&self) -> (u32, u32) {
+        (
+            self.batch_expands.len() as u32,
+            (self.expands.len() + self.edge_expands.len()) as u32,
+        )
     }
 
     pub fn hooks_for(
@@ -591,6 +825,8 @@ impl InterObjectGpuContacts {
             edge_group,
             groups: counts.vertices.div_ceil(64),
             edge_groups: counts.edges.div_ceil(64),
+            batched_dispatches: 0,
+            legacy_dispatches: 0,
         })
     }
 }
@@ -602,8 +838,13 @@ pub struct PeerContactHooks<'a> {
     edge_group: Option<wgpu::BindGroup>,
     groups: u32,
     edge_groups: u32,
+    batched_dispatches: u64,
+    legacy_dispatches: u64,
 }
 impl PeerContactHooks<'_> {
+    pub fn expansion_workload(&self) -> (u64, u64) {
+        (self.batched_dispatches, self.legacy_dispatches)
+    }
     pub fn disabled() -> Self {
         Self {
             scene: None,
@@ -611,6 +852,8 @@ impl PeerContactHooks<'_> {
             edge_group: None,
             groups: 0,
             edge_groups: 0,
+            batched_dispatches: 0,
+            legacy_dispatches: 0,
         }
     }
 }
@@ -648,8 +891,31 @@ impl SolverHooks for PeerContactHooks<'_> {
         };
         match point {
             HookPoint::AfterPredict => {
+                if (self.query_group.is_some() || self.edge_group.is_some())
+                    && scene.batch_output.is_some()
+                {
+                    self.batched_dispatches += scene.batch_expands.len() as u64;
+                } else {
+                    if self.query_group.is_some() {
+                        self.legacy_dispatches += scene.expands.len() as u64;
+                    }
+                    if self.edge_group.is_some() {
+                        self.legacy_dispatches += scene.edge_expands.len() as u64;
+                    }
+                }
+                if (self.query_group.is_some() || self.edge_group.is_some())
+                    && scene.batch_output.is_some()
+                {
+                    scene.batch_pipeline.as_ref().unwrap().encode(
+                        pass,
+                        scene.batch_output.as_ref().unwrap(),
+                        &scene.batch_expands,
+                    );
+                }
                 if self.query_group.is_some() {
-                    pass.set_pipeline(&scene.expand);
+                    if !scene.expands.is_empty() {
+                        pass.set_pipeline(&scene.expand);
+                    }
                     for dispatch in &scene.expands {
                         pass.set_bind_group(0, &dispatch.group, &[]);
                         pass.dispatch_workgroups(dispatch.workgroups, 1, 1);
@@ -662,7 +928,9 @@ impl SolverHooks for PeerContactHooks<'_> {
                     pass.dispatch_workgroups(scene.triangle_count.div_ceil(64), 1, 1);
                 }
                 if self.edge_group.is_some() {
-                    pass.set_pipeline(&scene.edge_expand);
+                    if !scene.edge_expands.is_empty() {
+                        pass.set_pipeline(&scene.edge_expand);
+                    }
                     for dispatch in &scene.edge_expands {
                         pass.set_bind_group(0, &dispatch.group, &[]);
                         pass.dispatch_workgroups(dispatch.workgroups, 1, 1);
@@ -689,5 +957,174 @@ impl SolverHooks for PeerContactHooks<'_> {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod gpu_batch_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "physical GPU, independent peer mesh expansion A/B"]
+    fn peer_batch_matches_legacy_gpu() {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .unwrap();
+        let info = adapter.get_info();
+        assert!(matches!(
+            info.device_type,
+            wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+        ));
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: graphon_gfx::desktop_limits(&adapter),
+            ..Default::default()
+        }))
+        .unwrap();
+        let upload = |data: &[u8]| {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("peer A/B input"),
+                size: data.len().max(16) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&buffer, 0, data);
+            buffer
+        };
+        let mut meshes = Vec::new();
+        for object in 0..5u32 {
+            let n = 67 + object * 13;
+            let positions: Vec<_> = (0..n)
+                .map(|i| [object as f32 * 4.0, i as f32 * 0.1, 0.25, 1.0])
+                .collect();
+            let faces: Vec<_> = (0..n - 2)
+                .map(|i| {
+                    if i % 7 == 0 {
+                        [i, i + 1, i + 2, 1]
+                    } else {
+                        [i, i + 1, i + 2, 0]
+                    }
+                })
+                .collect();
+            let edges: Vec<_> = (0..n - 1)
+                .map(|i| {
+                    if i % 11 == 0 {
+                        [u32::MAX, u32::MAX]
+                    } else {
+                        [i, i + 1]
+                    }
+                })
+                .collect();
+            meshes.push(PeerMesh {
+                object_id: 0x1234_5678_0000_0000u64 + u64::from(object),
+                positions: upload(
+                    &positions
+                        .iter()
+                        .flatten()
+                        .flat_map(|x| x.to_le_bytes())
+                        .collect::<Vec<_>>(),
+                ),
+                faces: upload(
+                    &faces
+                        .iter()
+                        .flatten()
+                        .flat_map(|x| x.to_le_bytes())
+                        .collect::<Vec<_>>(),
+                ),
+                face_count: faces.len() as u32,
+                edges: upload(
+                    &edges
+                        .iter()
+                        .flatten()
+                        .flat_map(|x| x.to_le_bytes())
+                        .collect::<Vec<_>>(),
+                ),
+                edge_count: edges.len() as u32,
+            });
+        }
+        let mut batched = InterObjectGpuContacts::new(&device).unwrap();
+        assert!(
+            batched.batch_pipeline.is_some(),
+            "physical GPU batch pipeline unavailable"
+        );
+        let mut legacy = InterObjectGpuContacts::new(&device).unwrap();
+        legacy.batch_pipeline = None;
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        for count in [2, 3, 4, 5] {
+            batched.prepare(&device, &queue, &meshes[..count]).unwrap();
+            legacy.prepare(&device, &queue, &meshes[..count]).unwrap();
+            assert_eq!(
+                batched.expansion_dispatch_counts(),
+                ((count as u32).div_ceil(3), 0)
+            );
+            assert_eq!(legacy.expansion_dispatch_counts(), (0, count as u32 * 2));
+            let fb = u64::from(batched.triangle_count) * 64;
+            let eb = u64::from(batched.edge_count) * 48;
+            let bytes = fb + eb;
+            let staging = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("peer A/B output"),
+                size: bytes * 2,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                batched.batch_pipeline.as_ref().unwrap().encode(
+                    &mut pass,
+                    batched.batch_output.as_ref().unwrap(),
+                    &batched.batch_expands,
+                );
+                pass.set_pipeline(&legacy.expand);
+                for dispatch in &legacy.expands {
+                    pass.set_bind_group(0, &dispatch.group, &[]);
+                    pass.dispatch_workgroups(dispatch.workgroups, 1, 1);
+                }
+                pass.set_pipeline(&legacy.edge_expand);
+                for dispatch in &legacy.edge_expands {
+                    pass.set_bind_group(0, &dispatch.group, &[]);
+                    pass.dispatch_workgroups(dispatch.workgroups, 1, 1);
+                }
+            }
+            for (offset, scene) in [(0, &batched), (bytes, &legacy)] {
+                encoder.copy_buffer_to_buffer(
+                    scene.scene_faces.as_ref().unwrap(),
+                    0,
+                    &staging,
+                    offset,
+                    fb,
+                );
+                encoder.copy_buffer_to_buffer(
+                    scene.scene_edges.as_ref().unwrap(),
+                    0,
+                    &staging,
+                    offset + fb,
+                    eb,
+                );
+            }
+            queue.submit([encoder.finish()]);
+            let (tx, rx) = std::sync::mpsc::channel();
+            staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            rx.recv().unwrap().unwrap();
+            let mapped = staging.slice(..).get_mapped_range().unwrap();
+            assert_eq!(
+                &mapped[..bytes as usize],
+                &mapped[bytes as usize..],
+                "peer geometry differs for {count} objects"
+            );
+            drop(mapped);
+            staging.unmap();
+            println!(
+                "peer A/B objects={count} dispatches={} -> {} bytes={bytes} exact",
+                count * 2,
+                count.div_ceil(3)
+            );
+        }
+        assert!(pollster::block_on(scope.pop()).is_none());
+        println!("peer A/B GPU {}", info.name);
     }
 }

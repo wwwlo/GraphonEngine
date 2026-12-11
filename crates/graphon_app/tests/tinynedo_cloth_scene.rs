@@ -542,7 +542,22 @@ fn tinynedo_cloth_profiler_gpu() {
         assert_eq!(p.completed_objects, p.objects);
         assert!(!p.failed && p.total_ms.is_finite() && p.total_ms > 0.0);
         assert!(p.sim_vertices > 0 && p.render_vertices > 0);
-        assert!(p.total_ms + 0.01 >= p.solver_ms + p.reconstruction_ms + p.damage_readback_ms);
+        assert!(
+            p.total_ms + 0.01
+                >= p.solver_ms + p.reconstruction_ms + p.damage_readback_ms + p.batch_finalize_ms
+        );
+        assert!(
+            p.total_ms + 0.05
+                >= p.setup_ms
+                    + p.solver_ms
+                    + p.reconstruction_ms
+                    + p.damage_readback_ms
+                    + p.contact_readback_ms
+                    + p.topology_ms
+                    + p.publish_ms
+                    + p.batch_finalize_ms,
+            "overlapping cloth CPU phase accounting: {p:?}"
+        );
         steps += p.fixed_steps;
         probe_requests += p.damage_probe_requests;
         probe_completed += p.damage_probes;
@@ -560,9 +575,14 @@ fn tinynedo_cloth_profiler_gpu() {
             assert!(p.solver_submissions > 0);
             assert!(p.kernel_dispatches.iter().sum::<u64>() <= p.direct_dispatches);
             assert!(p.kernel_workgroups.iter().sum::<u64>() <= p.direct_workgroups);
-            for &count in &p.kernel_dispatches[..13] {
+            for (index, &count) in p.kernel_dispatches[..13].iter().enumerate() {
                 assert_eq!(
-                    count, p.iterations,
+                    count,
+                    if matches!(index, 2 | 10) {
+                        0
+                    } else {
+                        p.iterations
+                    },
                     "one dispatch per kernel per neural iteration"
                 );
             }
@@ -578,7 +598,10 @@ fn tinynedo_cloth_profiler_gpu() {
                 .iter()
                 .flatten()
                 .all(|ms| ms.is_finite() && *ms >= 0.0));
-            kernels_seen |= p.gpu_kernel_ms[..13].iter().all(Option::is_some)
+            kernels_seen |= p.gpu_kernel_ms[..13]
+                .iter()
+                .enumerate()
+                .all(|(index, ms)| matches!(index, 2 | 10) || ms.is_some())
                 && p.gpu_kernel_ms[13].is_some()
                 && p.gpu_kernel_ms[19].is_some();
         }

@@ -747,6 +747,15 @@ fn run(
         gfx.surface_format(),
         gfx.light_buffer_format
     );
+    // Track graphics-tail completions only while GPU profiling is enabled.
+    // Bounded queue; never wait for callbacks or submit extra GPU commands.
+    let mut queue_markers: std::collections::VecDeque<(
+        u64,
+        Instant,
+        std::sync::mpsc::Receiver<Instant>,
+    )> = Default::default();
+    let mut queue_completed_frame = 0u64;
+    let mut queue_completion_latency = None;
     let mut pacing = OutputPacing::new();
     // Момент последнего перезаказа redraw по вотчдогу (rate-limit,
     // см. [`WATCHDOG_RETRY`]).
@@ -927,10 +936,55 @@ fn run(
         sync_size(&mut gfx, &window);
         // Acquire с повтором на месте: Outdated при драге — норма, круг
         // «рендер → главный → рендер» на каждый тик мыши незачем.
+        let observe_queue = graphon_render::gpu_timer::gpu_timing_enabled();
+        let mut queue_observation = graphon_render::render_graph::GpuQueueObservation::default();
+        let mut poll_markers = |device: &wgpu::Device,
+                                markers: &mut std::collections::VecDeque<(
+            u64,
+            Instant,
+            std::sync::mpsc::Receiver<Instant>,
+        )>| {
+            let start = Instant::now();
+            let _ = device.poll(wgpu::PollType::Poll);
+            while let Some((frame, submitted, receiver)) = markers.front() {
+                match receiver.try_recv() {
+                    Ok(completed) => {
+                        queue_completed_frame = *frame;
+                        queue_completion_latency = Some(
+                            completed
+                                .saturating_duration_since(*submitted)
+                                .as_secs_f32()
+                                * 1e3,
+                        );
+                        markers.pop_front();
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        markers.pop_front();
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                }
+            }
+            start.elapsed().as_secs_f32() * 1e3
+        };
+        if observe_queue {
+            queue_observation.poll_ms = poll_markers(&gfx.device, &mut queue_markers);
+            queue_observation.pending_before = queue_markers.len() as u32;
+            queue_observation.oldest_pending_ms =
+                queue_markers.front().map_or(0.0, |(_, submitted, _)| {
+                    submitted.elapsed().as_secs_f32() * 1e3
+                });
+            queue_observation.saturated = queue_markers.len() >= 64;
+        } else {
+            queue_markers.clear();
+        }
         let acquire_start = Instant::now();
         let mut frame = None;
         for _ in 0..4 {
-            match gfx.acquire_frame() {
+            let call_start = Instant::now();
+            let acquired = gfx.acquire_frame();
+            queue_observation.acquire_attempts += 1;
+            queue_observation.acquire_call_ms += call_start.elapsed().as_secs_f32() * 1e3;
+            match acquired {
                 wgpu::CurrentSurfaceTexture::Success(f)
                 | wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
                     frame = Some(f);
@@ -958,6 +1012,25 @@ fn run(
             }
         }
         let acquire_ms = acquire_start.elapsed().as_secs_f32() * 1e3;
+        if observe_queue {
+            queue_observation.poll_ms += poll_markers(&gfx.device, &mut queue_markers);
+            queue_observation.pending_after = queue_markers.len() as u32;
+            queue_observation.completed_frame = queue_completed_frame;
+            queue_observation.completion_latency_ms = queue_completion_latency;
+            queue_observation.acquire_recovery_ms =
+                (acquire_ms - queue_observation.acquire_call_ms).max(0.0);
+            queue_observation.present_mode = match gfx.config.present_mode {
+                wgpu::PresentMode::AutoVsync => "AutoVsync",
+                wgpu::PresentMode::AutoNoVsync => "AutoNoVsync",
+                wgpu::PresentMode::Fifo => "Fifo",
+                wgpu::PresentMode::FifoRelaxed => "FifoRelaxed",
+                wgpu::PresentMode::Immediate => "Immediate",
+                wgpu::PresentMode::Mailbox => "Mailbox",
+            };
+        } else {
+            queue_completed_frame = 0;
+            queue_completion_latency = None;
+        }
         let Some(frame) = frame else {
             // Кадр не получен (например, серия Outdated на шторме
             // maximize/restore): сцену пропускаем, но дельты текстур UI
@@ -1181,6 +1254,20 @@ fn run(
             }
         };
         let submit_ms = t_submit.elapsed().as_secs_f32() * 1e3;
+        if observe_queue && submit_ok {
+            if let Some(report) = pending_report.as_ref() {
+                if queue_markers.len() < 64 {
+                    let submitted = Instant::now();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    gfx.queue.on_submitted_work_done(move || {
+                        let _ = tx.send(Instant::now());
+                    });
+                    queue_markers.push_back((report.frame_index, submitted, rx));
+                } else {
+                    queue_observation.saturated = true;
+                }
+            }
+        }
         let mut readback_wait_ms = 0.0;
         // Бейк reflection-пробы: слой куба захвачен и префильтрован этим
         // кадром — readback и ответ заказчику (редкий синхронный, как
@@ -1359,6 +1446,7 @@ fn run(
                 _ => 0.0,
             };
             report.render_present_interval_ms = present_interval_ms;
+            report.queue_observation = observe_queue.then_some(queue_observation);
             report.cloth = cloth_runtime.profile();
             if report.cloth.objects > 0 {
                 report.cloth.broadphase_ms = broadphase_ms;

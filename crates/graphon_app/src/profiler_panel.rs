@@ -29,6 +29,7 @@ pub const HISTORY_WINDOWS: [usize; 3] = [300, 600, 1200];
 #[derive(Clone, Copy, Debug)]
 pub struct FrameSample {
     pub cloth: graphon_render::render_graph::ClothProfile,
+    pub queue_observation: Option<graphon_render::render_graph::GpuQueueObservation>,
     pub simulation_dt_ms: f32,
     pub render_present_interval_ms: Option<f32>,
     /// Номер кадра рендер-потока (из отчёта).
@@ -78,6 +79,7 @@ impl FrameSample {
     pub fn from_report(report: &FrameReport, dt_ms: f32, ui_ms: f32) -> Self {
         let mut sample = FrameSample {
             cloth: report.cloth,
+            queue_observation: report.queue_observation,
             simulation_dt_ms: dt_ms,
             render_present_interval_ms: report.render_present_interval_ms,
             frame_index: report.frame_index,
@@ -551,7 +553,18 @@ fn cloth_profile_ui(ui: &mut egui::Ui, panel: &PanelState) {
                 sample.dt_ms, sample.simulation_dt_ms, sample.render_present_interval_ms.map_or_else(|| "N/A".to_owned(), |ms| format!("{ms:.2} ms"))));
             ui.label(format!("Solver workload: {} direct + {} indirect dispatches | {} direct workgroups | {} iterations | {} submissions | {} hook calls",
                 p.direct_dispatches, p.indirect_dispatches, p.direct_workgroups, p.iterations, p.solver_submissions, p.hook_calls));
-            ui.weak("Solver counts exclude hook-internal, reconstruction and readback commands. Indirect workgroup counts are GPU-generated and not read back.");
+            ui.label(format!("Peer geometry expansion: {} batched / {} legacy dispatches", p.peer_batch_dispatches, p.peer_legacy_dispatches));
+            ui.weak("Solver dispatches exclude hook-internal/reconstruction/readback commands; submissions include shared frame batches. Fused NedoEncode includes Restrict and NedoUpdate includes Prolong.");
+            ui.label(format!("Batch final flush: {:.3} ms | inclusive encode/submit/map: {:.3}/{:.3}/{:.3} ms, {} maps",
+                p.batch_finalize_ms, p.batch_encode_ms, p.batch_submit_ms, p.batch_map_ms, p.batch_maps));
+            if let Some(q) = sample.queue_observation {
+                ui.label(format!("GPU queue before/after acquire: {}/{} | oldest {:.2} ms | completed frame {} | callback latency {}",
+                    q.pending_before, q.pending_after, q.oldest_pending_ms, q.completed_frame,
+                    q.completion_latency_ms.map_or_else(|| "N/A".to_owned(), |ms| format!("{ms:.2} ms"))));
+                ui.label(format!("Swapchain {} | attempts {} | acquire call {:.3} ms | recovery {:.3} ms | poll {:.3} ms",
+                    q.present_mode, q.acquire_attempts, q.acquire_call_ms, q.acquire_recovery_ms, q.poll_ms));
+                ui.weak("Queue completion is observed by CPU polling; latency includes queue wait and callback delay, not GPU execution alone.");
+            }
             ui.label(format!("Rebuilds: {} | topology changes: {} | contact grows: {}",
                 p.rebuilds, p.topology_changes, p.contact_growths));
             ui.label(format!("VT/EE capacity: {} / {} | contact probes: {} | overflow bits: 0x{:x} | damage reads: {}",
@@ -566,6 +579,7 @@ fn cloth_profile_ui(ui: &mut egui::Ui, panel: &PanelState) {
                 ("Shared deformable broadphase", p.broadphase_ms),
                 ("Instance / bindings / setup", p.setup_ms),
                 ("Solver wall", p.solver_ms),
+                ("Final batch flush", p.batch_finalize_ms),
                 ("  Collider uploads", p.collider_ms),
                 ("  Substep encode", p.encode_ms),
                 ("  Substep submit", p.submit_ms),
@@ -1131,7 +1145,7 @@ const RT_DETAIL_COLUMNS: [&str; 13] = [
     "rt_tlas_build_gpu_ms",
 ];
 
-const CLOTH_DETAIL_COLUMNS: [&str; 139] = [
+const CLOTH_DETAIL_COLUMNS: [&str; 157] = [
     "cloth_broadphase_ms",
     "cloth_total_ms",
     "cloth_setup_ms",
@@ -1271,6 +1285,24 @@ const CLOTH_DETAIL_COLUMNS: [&str; 139] = [
     "cloth_damage_structural_events",
     "cloth_total_backlog_ms",
     "cloth_backlog_object",
+    "cloth_batch_finalize_ms",
+    "cloth_batch_encode_ms",
+    "cloth_batch_submit_ms",
+    "cloth_batch_map_ms",
+    "cloth_batch_maps",
+    "gpu_queue_pending_before_acquire",
+    "gpu_queue_pending_after_acquire",
+    "gpu_queue_oldest_pending_ms",
+    "gpu_queue_completed_frame",
+    "gpu_queue_completion_latency_ms",
+    "gpu_queue_poll_ms",
+    "gpu_queue_saturated",
+    "acquire_attempts",
+    "acquire_call_ms",
+    "acquire_recovery_ms",
+    "swapchain_present_mode",
+    "cloth_peer_batch_dispatches",
+    "cloth_peer_legacy_dispatches",
 ];
 
 pub fn csv_of(history: &ProfilerHistory) -> String {
@@ -1485,6 +1517,34 @@ pub fn csv_of(history: &ProfilerHistory) -> String {
             p.damage_structural_events,
             p.total_backlog_ms,
             p.backlog_object
+        ));
+        out.push_str(&format!(
+            ";{:.3};{:.3};{:.3};{:.3};{}",
+            p.batch_finalize_ms, p.batch_encode_ms, p.batch_submit_ms, p.batch_map_ms, p.batch_maps
+        ));
+        if let Some(q) = s.queue_observation {
+            out.push_str(&format!(
+                ";{};{};{:.3};{};",
+                q.pending_before, q.pending_after, q.oldest_pending_ms, q.completed_frame
+            ));
+            if let Some(ms) = q.completion_latency_ms {
+                out.push_str(&format!("{ms:.3}"));
+            }
+            out.push_str(&format!(
+                ";{:.3};{};{};{:.3};{:.3};{}",
+                q.poll_ms,
+                u32::from(q.saturated),
+                q.acquire_attempts,
+                q.acquire_call_ms,
+                q.acquire_recovery_ms,
+                q.present_mode
+            ));
+        } else {
+            out.push_str(";;;;;;;;;;;");
+        }
+        out.push_str(&format!(
+            ";{};{}",
+            p.peer_batch_dispatches, p.peer_legacy_dispatches
         ));
         out.push('\n');
     }

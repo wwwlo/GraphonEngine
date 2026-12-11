@@ -968,6 +968,7 @@ impl ClothGpuRuntime {
                     frame.object_id
                 ));
             }
+            self.profile.setup_ms += profile_ms(object_start);
             let start = Instant::now();
             let damage_readback = if instance.damage_slot.is_pending() {
                 match instance.damage_slot.try_damage(&instance.buffers) {
@@ -1132,6 +1133,7 @@ impl ClothGpuRuntime {
             }
 
             self.profile.topology_ms += profile_ms(start);
+            let mut setup_start = Instant::now();
             let budget = instance
                 .clock
                 .realtime_step_budget(elapsed, queue_depth, remaining_extra);
@@ -1197,12 +1199,14 @@ impl ClothGpuRuntime {
                     }
                 }
                 if needs_damage_snapshot {
+                    self.profile.setup_ms += profile_ms(setup_start);
                     let start = Instant::now();
                     scheduler
                         .begin_streaming_damage_snapshot(&mut instance.damage_slot, &mut batch)?;
                     instance.damage_probe_tick = instance.clock.report().total_ticks;
                     self.profile.damage_readback_requests += 1;
                     self.profile.damage_readback_ms += profile_ms(start);
+                    setup_start = Instant::now();
                 }
                 let mut options = StepOptions::default();
                 instance.component.configure_step(&mut options, frame.wind);
@@ -1260,7 +1264,7 @@ impl ClothGpuRuntime {
                 } else {
                     0
                 };
-                self.profile.setup_ms += profile_ms(object_start);
+                self.profile.setup_ms += profile_ms(setup_start);
                 let start = Instant::now();
                 let report = if !can_advance {
                     instance.clock.report()
@@ -1303,6 +1307,9 @@ impl ClothGpuRuntime {
                 self.profile.encode_ms += cpu.encode_ms;
                 self.profile.submit_ms += cpu.submit_ms;
                 self.profile.hooks_ms += cpu.hooks_ms;
+                let (batched_peer, legacy_peer) = peer_hooks.expansion_workload();
+                self.profile.peer_batch_dispatches += batched_peer;
+                self.profile.peer_legacy_dispatches += legacy_peer;
                 let work = scheduler.workload();
                 self.profile.direct_dispatches += work.direct_dispatches;
                 self.profile.indirect_dispatches += work.indirect_dispatches;
@@ -1358,8 +1365,8 @@ impl ClothGpuRuntime {
                             >= 4)
                 {
                     let start = Instant::now();
-                    batch.flush();
-                    scheduler.begin_contact_readback(&mut instance.contact_slot)?;
+                    scheduler
+                        .begin_contact_readback_batched(&mut instance.contact_slot, &mut batch)?;
                     instance.contact_probe_tick = report.total_ticks;
                     self.profile.contact_readback_ms += profile_ms(start);
                     self.profile.contact_readback_requests += 1;
@@ -1479,9 +1486,14 @@ impl ClothGpuRuntime {
                 self.profile.worst_object = frame.object_id;
             }
         }
+        let final_flush_start = Instant::now();
         batch.flush();
+        self.profile.batch_finalize_ms = profile_ms(final_flush_start);
+        self.profile.batch_encode_ms = batch.encode_ms;
+        self.profile.batch_submit_ms = batch.submit_ms;
+        self.profile.batch_map_ms = batch.map_ms;
+        self.profile.batch_maps = batch.maps_started;
         self.profile.solver_submissions += batch.submissions;
-        self.profile.solver_ms += batch.encode_ms + batch.submit_ms;
         self.profile.encode_ms += batch.encode_ms;
         self.profile.submit_ms += batch.submit_ms;
         Ok(())
