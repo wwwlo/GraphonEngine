@@ -1569,6 +1569,7 @@ dependencies = [
 name = "graphon_alife"
 version = "0.1.0"
 dependencies = [
+ "graphon_simulation",
  "serde",
  "serde_yaml_ng",
 ]
@@ -1692,6 +1693,14 @@ dependencies = [
  "serde",
  "serde_yaml_ng",
  "wgpu",
+]
+
+[[package]]
+name = "graphon_simulation"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_yaml_ng",
 ]
 
 [[package]]

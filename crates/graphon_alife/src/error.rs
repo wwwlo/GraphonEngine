@@ -32,3 +32,9 @@ impl fmt::Display for AlifeError {
 }
 
 impl std::error::Error for AlifeError {}
+
+impl From<graphon_simulation::InvalidEntityId> for AlifeError {
+    fn from(_: graphon_simulation::InvalidEntityId) -> Self {
+        Self::ZeroId { kind: "AgentId" }
+    }
+}

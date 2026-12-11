@@ -65,6 +65,8 @@ impl RegionStreamingPolicy{
 #[serde(deny_unknown_fields)]
 pub struct AlifeAgentDefinition {
     pub id:AgentId,
+    #[serde(default, skip_serializing_if = "SimulationProfile::is_default")]
+    pub simulation_profile:SimulationProfile,
     pub prefab:AssetUid,
     pub region:RegionId,
     pub position:[f32;3],
@@ -790,7 +792,7 @@ impl World {
         let mut registry=AgentRegistry::default();
         for a in &def.agents{
             if !a.presentation.valid(){return Err("invalid agent presentation".into())}
-            let mut r=AgentRecord::new(a.id,a.prefab,a.region,a.max_health);r.position=a.position;r.inventory=a.inventory.clone();r.intent=a.intent;
+            let mut r=AgentRecord::new(a.id,a.prefab,a.region,a.max_health);r.position=a.position;r.inventory=a.inventory.clone();r.intent=a.intent;r.simulation_profile=a.simulation_profile;
             registry.register(r).map_err(|e|e.to_string())?;
         }
         let mut living=LivingWorld::new(SimulationRuntime::new(self.project.alife,registry));
@@ -1214,7 +1216,7 @@ impl World {
                             return Err("conflicting A-Life AgentId".into())
                         }
                     } else {
-                        def.agents.push(AlifeAgentDefinition{id:*agent,prefab:*archetype,region:*region,
+                        def.agents.push(AlifeAgentDefinition{id:*agent,prefab:*archetype,region:*region,simulation_profile:SimulationProfile::default(),
                             position:*position,max_health:*max_health,destination:None,class:0,
                             presentation:AgentPresentation::default(),inventory:Vec::new(),
                             intent:None});

@@ -31,3 +31,37 @@
 `cargo run --locked -p graphon_app --bin alife_scene_smoke`
 
 `cargo run --locked -p graphon_app --bin alife_headless -- --fixture . --seed 42 --ticks 300 --roundtrip`
+
+## Этап 1 — Simulation LOD Core
+
+Независимый crate graphon_simulation содержит PersistentEntityId (ненулевой
+64-битный ID), SimulationLod (Full, Reduced, Abstract, Strategic),
+SimulationProfile, SimulationLodManager и сериализуемое состояние переходов.
+Он зависит только от serde, не от graphon_alife, World, физики или рендера.
+AgentId теперь является псевдонимом PersistentEntityId; остальные домены ID
+(регионы, порталы, ассеты) остаются отдельными типами.
+
+SimulationLodManager вычисляет решения без побочных эффектов и фиксирует
+переход только после подтверждения вызывающей подсистемой. Старый LodController
+делегирует ядру политику и хранение состояния; поля старого LodState и YAML
+остаются совместимыми. Event по-прежнему читается как Strategic.
+
+SimulationProfile задаёт ненулевые интервалы логических обновлений в микросекундах:
+full_micros=100000, reduced_micros=200000, abstract_micros=1000000,
+strategic_micros=10000000. AgentRecord хранит индивидуальный профиль;
+старые записи без поля получают прежние значения. Профиль применяется при
+первичном планировании, переходах LOD и логическом перемещении.
+Это не частота кадров рендера или физики. Настройка профиля через общий
+редактор и реестр всех типов объектов относится к последующим этапам.
+
+Глобальная навигация, стриминг, сцены и механизм событий не перенесены
+и не изменены на данном этапе. Полное разделение жизненного цикла
+и представления относится к этапу 2.
+Профиль можно задавать в alife_world.yaml для элемента agents:
+
+    simulation_profile:
+      abstract_micros: 300000
+      strategic_micros: 700000
+
+Неуказанные поля используют значения по умолчанию. Авторинг сцены без
+явного профиля сохраняет старое поведение. CI alife-core проверяет оба crate.

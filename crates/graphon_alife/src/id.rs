@@ -32,9 +32,9 @@ macro_rules! persistent_ids {
     };
 }
 
-// Separate identity domains: no implicit cross-domain conversions.
+// Agent identity shares the persistent simulation domain.
+pub use graphon_simulation::PersistentEntityId as AgentId;
 persistent_ids!(
-    AgentId,
     RegionId,
     PortalId,
     TerrainId,
@@ -58,7 +58,9 @@ persistent_ids!(
 /// let agent = AgentId::new(1).unwrap();
 /// let _: RegionId = agent;
 /// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(transparent)]
 pub struct SimulationTick(u64);
 

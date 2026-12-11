@@ -63,6 +63,8 @@ impl AgentHandoffState {
 #[serde(deny_unknown_fields)]
 pub struct AgentRecord {
     pub id: AgentId,
+    #[serde(default, skip_serializing_if = "crate::SimulationProfile::is_default")]
+    pub simulation_profile: crate::SimulationProfile,
     pub archetype: AssetUid,
     pub region: RegionId,
     pub faction: Option<FactionId>,
@@ -84,6 +86,7 @@ impl AgentRecord {
     pub fn new(id: AgentId, archetype: AssetUid, region: RegionId, max_health: f32) -> Self {
         Self {
             id,
+            simulation_profile: crate::SimulationProfile::default(),
             archetype,
             region,
             faction: None,

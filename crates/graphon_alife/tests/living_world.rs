@@ -220,3 +220,33 @@ fn transfer_region_ownership_repeatedly_without_duplicates(){
         assert_eq!(registry.entities(region(2)),Some(vec![]));
     }
 }
+
+#[test]
+fn simulation_profile_drives_scheduler_and_survives_checkpoint() {
+    let config = SimulationConfig::try_new(SimulationSettings { enabled: true, ..Default::default() }).unwrap();
+    let mut registry = AgentRegistry::default();
+    let id = AgentId::new(1).unwrap();
+    let mut record = AgentRecord::new(id, asset(1), region(1), 100.);
+    let legacy_yaml = serde_yaml_ng::to_string(&record).unwrap();
+    assert!(!legacy_yaml.contains("simulation_profile"));
+    assert_eq!(serde_yaml_ng::from_str::<AgentRecord>(&legacy_yaml).unwrap().simulation_profile, SimulationProfile::default());
+    record.simulation_profile = serde_yaml_ng::from_str("abstract_micros: 300000\nstrategic_micros: 700000").unwrap();
+    let profile = record.simulation_profile;
+    registry.register(record).unwrap();
+    let mut world = LivingWorld::new(SimulationRuntime::new(config, registry));
+    world.navigation = graph();
+    world.initialize_decisions();
+    let quantum = world.runtime().clock().tick_micros();
+    assert_eq!(world.runtime().scheduler().jobs().next().unwrap().interval, profile.interval_ticks(AiLod::Strategic, quantum));
+    let input = LodInput { agent: id, distance: 250., resident: false, critical: false, visible: false, audible: false, override_lod: None };
+    let results = world.apply_lod(LodConfig::default(), &[input], &mut Host::default());
+    assert_eq!(results.len(), 1);
+    assert!(results[0].1.is_ok());
+    assert_eq!(world.lod.current(id), AiLod::Abstract);
+    assert_eq!(world.runtime().scheduler().jobs().next().unwrap().interval, profile.interval_ticks(AiLod::Abstract, quantum));
+    let checkpoint = world.runtime().registry().checkpoint();
+    let yaml = serde_yaml_ng::to_string(&checkpoint).unwrap();
+    let saved: RegistryCheckpoint = serde_yaml_ng::from_str(&yaml).unwrap();
+    assert_eq!(saved.agents[0].id, id);
+    assert_eq!(saved.agents[0].simulation_profile, profile);
+}

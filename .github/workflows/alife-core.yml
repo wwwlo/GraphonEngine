@@ -7,6 +7,7 @@ name: A-Life core
       - 'feature/alife-*'
     paths:
       - 'crates/graphon_alife/**'
+      - 'crates/graphon_simulation/**'
       - 'crates/graphon_render/src/mesh.rs'
       - 'crates/graphon_render/src/textures.rs'
       - 'crates/graphon_render/src/resources/ensure.rs'
@@ -34,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Core tests
-        run: cargo test --locked -p graphon_alife
+        run: cargo test --locked -p graphon_alife -p graphon_simulation
 
   project-config:
     runs-on: windows-latest

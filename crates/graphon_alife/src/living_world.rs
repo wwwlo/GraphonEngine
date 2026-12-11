@@ -235,7 +235,7 @@ impl LivingWorld {
         }else{Err(QuestError::Invalid)}
     }
     pub fn seed_cognition(&mut self){self.cognition.seed(self.runtime.registry(),self.runtime.clock().tick());}
-    pub fn initialize_decisions(&mut self){self.seed_cognition();let ids:Vec<_>=self.runtime.registry().records().filter(|r|r.life==LifeState::Unmaterialized).map(|r|r.id).collect();if let Ok(due)=self.runtime.clock().tick().checked_next(){let interval=AiLod::Strategic.interval_ticks(self.runtime.clock().tick_micros());for id in ids{let _=self.runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});}}}
+    pub fn initialize_decisions(&mut self){self.seed_cognition();let ids:Vec<_>=self.runtime.registry().records().filter(|r|r.life==LifeState::Unmaterialized).map(|r|r.id).collect();if let Ok(due)=self.runtime.clock().tick().checked_next(){for id in ids{let interval=self.simulation_interval(id,AiLod::Strategic);let _=self.runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});}}}
     pub fn take_loot_item(&mut self,source:AgentId,loot_revision:u64,item:ItemInstanceId,recipient:AgentId,recipient_revision:u64)->Result<(),RegistryError>{
         if self.quests.item_reserved(item,recipient,self.runtime.clock().tick()){
             return Err(RegistryError::ClaimOccupied)
@@ -250,6 +250,9 @@ impl LivingWorld {
         let region=record.region;let position=record.position;
         self.runtime.registry_mut().apply_online_state(id,revision,region,position,state)
     }
+    fn simulation_interval(&self,id:AgentId,lod:AiLod)->u64{
+        self.runtime.registry().get(id).map(|r|r.simulation_profile).unwrap_or_default().interval_ticks(lod,self.runtime.clock().tick_micros())
+    }
     pub fn runtime(&self)->&SimulationRuntime{&self.runtime}
     pub fn runtime_mut(&mut self)->&mut SimulationRuntime{&mut self.runtime}
     /// Maximum completed arrivals per portal per logical tick. Zero closes
@@ -262,7 +265,7 @@ impl LivingWorld {
         cancel(&mut self.travel_due,&mut self.travel_at,id);
         if let Some(t)=self.travel.get(&id){
             if self.runtime.registry().get(id).is_some_and(|r|r.life==LifeState::Unmaterialized){
-                let cadence=self.lod.current(id).interval_ticks(self.runtime.clock().tick_micros());
+                let cadence=self.simulation_interval(id,self.lod.current(id));
                 if let Some(delay)=t.next_delay(&self.navigation,t.last_health_permille,cadence){
                     if let Some(due)=tick.get().checked_add(delay){self.queue_travel(id,SimulationTick::new(due));}
                 }
@@ -320,7 +323,7 @@ impl LivingWorld {
         let tick=self.runtime.clock().tick();
         self.lod.confirm(id,AiLod::Abstract,tick);
         self.resume_at_exit(id).map_err(|_|BridgeError::Stale)?;
-        if let Ok(due)=tick.checked_next(){let interval=AiLod::Abstract.interval_ticks(self.runtime.clock().tick_micros());let _=self.runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});}
+        if let Ok(due)=tick.checked_next(){let interval=self.simulation_interval(id,AiLod::Abstract);let _=self.runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});}
         Ok(())
     }
     /// Tick observer is invoked after each committed tick, not once per frame.
@@ -383,7 +386,7 @@ impl LivingWorld {
                     if let Err(e)=registry.set_location(id,record.revision,region,pos){for portal in claimed{if let Some(n)=admitted.get_mut(&portal){*n-=1;}}failure=Some(e.into());if let Ok(t)=tick.checked_next(){queue(due,at,id,t);}continue}
                 }
                 *state=next;spatial.update(id,region,pos);
-                if let Some(delay)=state.next_delay(navigation,state.last_health_permille,lod.current(id).interval_ticks(quantum)){
+                if let Some(delay)=state.next_delay(navigation,state.last_health_permille,record.simulation_profile.interval_ticks(lod.current(id),quantum)){
                     if let Some(t)=tick.get().checked_add(delay){queue(due,at,id,SimulationTick::new(t));}
                 }
             }
@@ -449,8 +452,8 @@ impl LivingWorld {
         if !new_agents.is_empty(){
             self.cognition.seed(self.runtime.registry(),self.runtime.clock().tick());
             if let Ok(due)=self.runtime.clock().tick().checked_next(){
-                let interval=AiLod::Abstract.interval_ticks(self.runtime.clock().tick_micros());
                 for id in new_agents {
+                    let interval=self.simulation_interval(id,AiLod::Abstract);
                     let _=self.runtime.schedule(ScheduledJob{agent:id,due,priority:0,interval});
                 }
             }
@@ -518,7 +521,7 @@ impl LivingWorld {
                 self.lod.confirm(d.agent,d.desired,tick);
                 if d.desired.online(){self.runtime.cancel(d.agent);cancel(&mut self.travel_due,&mut self.travel_at,d.agent);}
                 else if let Ok(due)=tick.checked_next(){
-                    let interval=d.desired.interval_ticks(self.runtime.clock().tick_micros());
+                    let interval=self.simulation_interval(d.agent,d.desired);
                     let _=self.runtime.schedule(ScheduledJob{agent:d.agent,due,priority:0,interval});
                     if actual_online{if let Some(t)=self.travel.get_mut(&d.agent){t.last_tick=tick;}}
                     self.reschedule_travel(d.agent,tick);
