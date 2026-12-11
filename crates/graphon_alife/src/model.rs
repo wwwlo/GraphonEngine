@@ -51,6 +51,8 @@ pub struct AgentRecord {
     pub id: AgentId,
     #[serde(default, skip_serializing_if = "crate::SimulationProfile::is_default")]
     pub simulation_profile: crate::SimulationProfile,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub channel_preferences: std::collections::BTreeMap<crate::SimulationChannel, crate::ChannelPreference>,
     pub archetype: AssetUid,
     pub region: RegionId,
     pub faction: Option<FactionId>,
@@ -77,6 +79,7 @@ impl AgentRecord {
         Self {
             id,
             simulation_profile: crate::SimulationProfile::default(),
+            channel_preferences: Default::default(),
             archetype,
             region,
             faction: None,

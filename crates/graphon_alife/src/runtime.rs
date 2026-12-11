@@ -236,6 +236,9 @@ impl SimulationRuntime {
         Ok(())
     }
 
+    pub(crate) fn set_job_interval(&mut self, agent: AgentId, interval: u64) -> bool {
+        self.scheduler.set_interval(agent, interval)
+    }
     pub fn cancel(&mut self, agent: AgentId) {
         self.scheduler.cancel(agent);
     }

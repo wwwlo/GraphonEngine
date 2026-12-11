@@ -250,3 +250,38 @@ fn simulation_profile_drives_scheduler_and_survives_checkpoint() {
     assert_eq!(saved.agents[0].id, id);
     assert_eq!(saved.agents[0].simulation_profile, profile);
 }
+#[test]
+fn independent_channels_drive_offline_cadence_and_roundtrip() {
+    use SimulationChannel::*;
+    let (mut world,id)=fixture();
+    let mut behavior=ChannelLodPolicy::default();
+    behavior.distances.full=300.;
+    behavior.distances.reduced=400.;
+    behavior.distances.dwell_ticks=0;
+    let mut nav=ChannelLodPolicy::default();
+    nav.distances.full=10.;
+    nav.distances.reduced=20.;
+    nav.distances.strategic=100.;
+    nav.distances.hysteresis=2.;
+    nav.distances.dwell_ticks=0;
+    let physical=ChannelLodPolicy{require_resident:true,..behavior};
+    world.configure_channel_lod([(Behavior,behavior),(Navigation,nav),(Physics,physical)].into_iter().collect()).unwrap();
+    world.initialize_decisions();
+    let input=LodInput{agent:id,distance:250.,resident:false,critical:false,visible:false,audible:false,override_lod:None};
+    world.apply_lod(LodConfig::default(),&[input],&mut Host::default());
+    assert_eq!(world.lod.current(id),AiLod::Abstract);
+    assert_eq!(world.channel_lod().current(Behavior,id),Some(AiLod::Full));
+    assert_eq!(world.channel_lod().current(Navigation,id),Some(AiLod::Strategic));
+    assert_eq!(world.channel_lod().current(Physics,id),Some(AiLod::Strategic));
+    assert_eq!(world.channel_plans().iter().find(|p|p.channel==Physics).unwrap().decisions[0].desired,AiLod::Abstract);
+    let quantum=world.runtime().clock().tick_micros();
+    assert_eq!(world.runtime().scheduler().jobs().next().unwrap().interval,AiLod::Full.interval_ticks(quantum));
+    world.set_destination(id,region(3),0,0,0).unwrap();
+    let yaml=serde_yaml_ng::to_string(&world.checkpoint()).unwrap();
+    let saved:LivingWorldCheckpoint=serde_yaml_ng::from_str(&yaml).unwrap();
+    let restored=LivingWorld::restore(saved).unwrap();
+    assert_eq!(restored.channel_lod().current(Behavior,id),Some(AiLod::Full));
+    assert_eq!(restored.channel_lod().current(Navigation,id),Some(AiLod::Strategic));
+    assert_eq!(restored.runtime().scheduler().jobs().next().unwrap().interval,AiLod::Full.interval_ticks(quantum));
+    assert!(restored.travel(id).is_some());
+}

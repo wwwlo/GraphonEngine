@@ -44,6 +44,12 @@ impl Scheduler {
         self.queue.insert((job.due, job.agent), job);
     }
 
+    /// Change cadence without dropping a pending occurrence or resetting queue debt.
+    pub(crate) fn set_interval(&mut self, agent: AgentId, interval: u64) -> bool {
+        let Some(due) = self.by_agent.get(&agent).copied() else { return false; };
+        let Some(job) = self.queue.get_mut(&(due, agent)) else { return false; };
+        job.interval = interval; true
+    }
     pub fn cancel(&mut self, agent: AgentId) {
         if let Some(due) = self.by_agent.remove(&agent) {
             self.queue.remove(&(due, agent));

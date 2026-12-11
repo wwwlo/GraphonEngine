@@ -449,3 +449,6 @@ pub use entity_registry::*;
 
 mod representation;
 pub use representation::*;
+
+mod channels;
+pub use channels::*;

@@ -25,3 +25,14 @@ streaming:
   - { region: 3, min: [72, -10, -16], max: [120, 30, 16], load_distance: 12, unload_distance: 28 }
 portal_capacity: { 11: 2, 12: 2, 13: 2, 14: 2 }
 lod: { full: 22, reduced: 32, strategic: 110, hysteresis: 4, dwell_ticks: 5, max_online: 64, max_changes: 8 }
+
+# Independent offline channels. Existing representation LOD remains unchanged.
+channel_lod:
+  behavior:
+    distances: { full: 22, reduced: 40, strategic: 110, hysteresis: 4, dwell_ticks: 5, max_online: 64, max_changes: 8 }
+    burst: 32
+    full_burst_at: 32
+  navigation:
+    distances: { full: 16, reduced: 48, strategic: 120, hysteresis: 4, dwell_ticks: 5, max_online: 64, max_changes: 8 }
+    burst: 16
+    full_burst_at: 16

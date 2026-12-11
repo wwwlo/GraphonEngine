@@ -67,6 +67,8 @@ pub struct AlifeAgentDefinition {
     pub id:AgentId,
     #[serde(default, skip_serializing_if = "SimulationProfile::is_default")]
     pub simulation_profile:SimulationProfile,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub channel_preferences:BTreeMap<SimulationChannel,ChannelPreference>,
     pub prefab:AssetUid,
     pub region:RegionId,
     pub position:[f32;3],
@@ -118,6 +120,7 @@ pub struct AlifeWorldDefinition {
     #[serde(default)] pub opaque_shader_leases:BTreeMap<u64,OpaqueShaderLease>,
     #[serde(default)] pub loot_prefab:Option<AssetUid>,
     #[serde(default)] pub lod:LodConfig,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub channel_lod:ChannelLodConfig,
 }
 /// Optional autonomous behavior file (alife_cognition.yaml). Kept separate
 /// from alife_world.yaml so existing project definitions remain compatible.
@@ -731,7 +734,7 @@ impl World {
                     agents:Vec::new(),streaming:Vec::new(),local_bakes:Vec::new(),
                     portal_capacity:BTreeMap::new(),portal_markers:Vec::new(),
                     stream_primary:false,opaque_shader_leases:BTreeMap::new(),
-                    loot_prefab:None,lod:LodConfig::default()}
+                    loot_prefab:None,lod:LodConfig::default(),channel_lod:Default::default()}
             },
             Err(e)=>{log::warn!("A-Life {}: {e}",path.display());return}
         };
@@ -792,10 +795,11 @@ impl World {
         let mut registry=AgentRegistry::default();
         for a in &def.agents{
             if !a.presentation.valid(){return Err("invalid agent presentation".into())}
-            let mut r=AgentRecord::new(a.id,a.prefab,a.region,a.max_health);r.position=a.position;r.inventory=a.inventory.clone();r.intent=a.intent;r.simulation_profile=a.simulation_profile;
+            let mut r=AgentRecord::new(a.id,a.prefab,a.region,a.max_health);r.position=a.position;r.inventory=a.inventory.clone();r.intent=a.intent;r.simulation_profile=a.simulation_profile;r.channel_preferences=a.channel_preferences.clone();
             registry.register(r).map_err(|e|e.to_string())?;
         }
         let mut living=LivingWorld::new(SimulationRuntime::new(self.project.alife,registry));
+        living.configure_channel_lod(def.channel_lod.clone()).map_err(|e|format!("{e:?}"))?;
         living.navigation=NavigationGraph::from_definitions(def.regions.clone(),def.portals).map_err(|e|format!("{e:?}"))?;
         let mut navmeshes=BTreeMap::new();
         for r in &def.regions{
@@ -1015,13 +1019,14 @@ impl World {
         }
         let mut candidates:BTreeSet<_>=s.living.lod.tracked().collect();
         candidates.extend(s.living.bridge.agents());
+        candidates.extend(s.living.channel_lod().tracked());
+        if !s.living.channel_lod().config().is_empty(){candidates.extend(s.living.runtime().registry().channel_preferred());}
         candidates.extend(s.lod_overrides.keys().copied());
         candidates.extend(s.presentation.iter().filter(|(_,p)|p.critical).map(|(id,_)|*id));
-        for r in s.living.navigation.regions(){candidates.extend(s.living.spatial.query(r.id,self.play_cam.pos.to_array(),s.lod_config.strategic+s.lod_config.hysteresis));}
+        for r in s.living.navigation.regions(){candidates.extend(s.living.spatial.query(r.id,self.play_cam.pos.to_array(),(s.lod_config.strategic+s.lod_config.hysteresis).max(s.living.channel_lod().max_distance())));}
         let eye=self.play_cam.pos;let forward=super::camera::camera_dir(self.play_cam.yaw,self.play_cam.pitch);
         let tick=s.living.runtime().clock().tick();
         let inputs:Vec<_>=candidates.into_iter().filter_map(|id|{
-            if s.retry_lod.get(&id).is_some_and(|due|*due>tick){return None}
             let r=s.living.runtime().registry().get(id).filter(|r|r.is_alive())?;
             let delta=Vec3::from_array(r.position)-eye;let distance=delta.length();
             let visible=distance<s.lod_config.reduced&&delta.normalize_or_zero().dot(forward)>0.3;
@@ -1031,7 +1036,8 @@ impl World {
         let root_agents=s.living.bridge.agents().filter_map(|id|Some((s.living.bridge.binding(id)?.root,id))).collect();
         let was_online:BTreeSet<_>=s.living.bridge.agents().collect();
         let mut backend=WorldAgentBackend{world:self,primary:s.primary,navmeshes:&s.navmeshes,regions,presentation:&s.presentation,root_agents,animation_cache:&mut s.animation_cache,templates:&mut s.templates,initial:s.initial,visibility_distance:s.lod_config.reduced};
-        let changes=s.living.apply_lod(s.lod_config,&inputs,&mut backend);
+        let representation_inputs:Vec<_>=inputs.iter().copied().filter(|i|!s.retry_lod.get(&i.agent).is_some_and(|due|*due>tick)).collect();
+        let changes=s.living.apply_lod_with_channels(s.lod_config,&representation_inputs,&inputs,&mut backend);
         s.initial=false;
         drop(backend);
         for (id,result) in changes{
@@ -1216,7 +1222,7 @@ impl World {
                             return Err("conflicting A-Life AgentId".into())
                         }
                     } else {
-                        def.agents.push(AlifeAgentDefinition{id:*agent,prefab:*archetype,region:*region,simulation_profile:SimulationProfile::default(),
+                        def.agents.push(AlifeAgentDefinition{id:*agent,prefab:*archetype,region:*region,simulation_profile:SimulationProfile::default(),channel_preferences:Default::default(),
                             position:*position,max_health:*max_health,destination:None,class:0,
                             presentation:AgentPresentation::default(),inventory:Vec::new(),
                             intent:None});

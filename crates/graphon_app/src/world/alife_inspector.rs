@@ -329,6 +329,7 @@ impl World {
                     opaque_shader_leases: BTreeMap::new(),
                     loot_prefab: None,
                     lod: LodConfig::default(),
+                    channel_lod: Default::default(),
                 }
             }
             Err(e) => return Err(format!("{}: {e}", path.display())),

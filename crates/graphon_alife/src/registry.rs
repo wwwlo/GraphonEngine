@@ -58,6 +58,7 @@ pub struct AgentRegistry {
 
     agents: PersistentEntityRegistry<AgentRecord>,
     regions: Index<RegionId>,
+    channel_preferences: BTreeSet<AgentId>,
     factions: Index<FactionId>,
     squads: Index<SquadId>,
     targets: Index<AgentId>,
@@ -78,6 +79,7 @@ impl Default for AgentRegistry {
 
             agents: PersistentEntityRegistry::default(),
             regions: BTreeMap::new(),
+            channel_preferences: BTreeSet::new(),
             factions: BTreeMap::new(),
             squads: BTreeMap::new(),
             targets: BTreeMap::new(),
@@ -169,6 +171,7 @@ impl AgentRegistry {
         self.agents.is_empty()
     }
 
+    pub fn channel_preferred(&self) -> impl Iterator<Item=AgentId> + '_ { self.channel_preferences.iter().copied() }
     pub fn by_region(&self, id: RegionId) -> impl Iterator<Item = AgentId> + '_ {
         self.regions.get(&id).into_iter().flatten().copied()
     }
@@ -325,6 +328,7 @@ impl AgentRegistry {
         if !record.is_alive() {
             return;
         }
+        if !record.channel_preferences.is_empty(){self.channel_preferences.insert(record.id);}
         add(&mut self.regions, record.region, record.id);
         if let Some(id) = record.faction {
             add(&mut self.factions, id, record.id);
@@ -345,6 +349,7 @@ impl AgentRegistry {
         if !record.is_alive() {
             return;
         }
+        self.channel_preferences.remove(&record.id);
         remove(&mut self.regions, record.region, record.id);
         if let Some(id) = record.faction {
             remove(&mut self.factions, id, record.id);
