@@ -2,11 +2,11 @@ name: Physics fast CI
 
 on:
   push:
-    branches: [fix/physics-stability-2026-12-07]
+    branches: [master]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: physics-fast-${{ github.ref }}
@@ -21,15 +21,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Resolve new snapshot dependencies
         run: cargo metadata --format-version 1 > /dev/null
-      - name: Update lockfile in physics branch if needed
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.lock
-          if ! git diff --cached --quiet; then
-            git commit -m "build(physics): resolve snapshot serde dependencies in Cargo.lock"
-            git push origin HEAD:fix/physics-stability-2026-12-07
-          fi
+      - name: Verify Cargo.lock remains unchanged
+        run: git diff --exit-code -- Cargo.lock
       - name: Physics core and adapter unit tests
         run: cargo test --locked -p graphon_jolt -p graphon_physics --lib
       - name: Physics compilation checks

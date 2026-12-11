@@ -3,7 +3,7 @@ name: tinyNeDO Stage 12 Soft Body
 on:
   push:
     branches:
-      - feature/cloth-tinynedo-20261209
+      - master
     paths:
       - crates/graphon_deform/**
       - crates/graphon_app/src/deformable_runtime.rs

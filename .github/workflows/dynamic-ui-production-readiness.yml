@@ -3,7 +3,7 @@ name: Dynamic UI — Production Readiness
 on:
   push:
     branches:
-      - feature/dynamic-ui-production-readiness-20261208
+      - master
     paths:
       - "crates/graphon_ui/**"
       - "crates/graphon_app/src/ui_panel.rs"

@@ -3,7 +3,7 @@ name: Animation feature validation
 on:
   push:
     branches:
-      - feature/animator-lifecycle-retargeting-20261208
+      - master
 
 permissions:
   contents: read

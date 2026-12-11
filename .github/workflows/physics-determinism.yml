@@ -2,7 +2,7 @@ name: Physics cross-platform determinism probe
 
 on:
   push:
-    branches: [fix/physics-stability-2026-12-07]
+    branches: [master]
   workflow_dispatch:
 
 permissions:
