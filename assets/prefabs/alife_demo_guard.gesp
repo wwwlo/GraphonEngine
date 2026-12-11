@@ -10,7 +10,8 @@ nodes:
   - id: 101
     name: "A-Life ranger"
     kind: mesh
-    transform: { pos: [0.0, 0.9, 0.0], scale: [0.65, 1.7, 0.65] }
+    transform: { pos: [0.0, 0.0, 0.0], scale: [0.65, 1.7, 0.65] }
     mesh:
       source: { path: "procedural:cube" }
       material: { albedo: [0.18, 0.43, 0.24], roughness: 0.65 }
+    physics: { body: kinematic, collider: box }

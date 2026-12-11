@@ -10,15 +10,15 @@ terrains:
       - { id: 6011, action: 8011, capacity: 3, priority: 8, max_threat: 1.0 }
   - id: 5002
     region: 2
-    entrance: [-4.0, 0.0, 0.0]
-    exit: [4.0, 0.0, 0.0]
+    entrance: [44.0, 0.0, 0.0]
+    exit: [52.0, 0.0, 0.0]
     jobs:
       - { id: 6002, action: 8002, capacity: 4, priority: 10, max_threat: 0.8 }
       - { id: 6012, action: 8012, capacity: 3, priority: 8, max_threat: 1.0 }
   - id: 5003
     region: 3
-    entrance: [-4.0, 0.0, 0.0]
-    exit: [4.0, 0.0, 0.0]
+    entrance: [92.0, 0.0, 0.0]
+    exit: [100.0, 0.0, 0.0]
     jobs:
       - { id: 6003, action: 8003, capacity: 4, priority: 10, max_threat: 0.8 }
       - { id: 6013, action: 8013, capacity: 3, priority: 8, max_threat: 1.0 }

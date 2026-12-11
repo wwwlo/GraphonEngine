@@ -1,34 +1,49 @@
-# A-Life vertical slice — M6 / Stage 31
+# A-Life acceptance test scene
 
-This fixture is isolated from user scenes and requires no proprietary S.T.A.L.K.E.R. content.
+Open the scene using `examples/alife_demo/run_editor.cmd` from the repository. It selects the isolated test project via GRAPHON_PROJECT and the camp via GRAPHON_SCENE. The main project.gproj and its start scene are not changed. The launcher expects a current Debug build of graphon_app.
 
-## Scene layout
+## Layout
 
-| RegionId | Scene | Purpose |
-| --- | --- | --- |
-| 1 | `assets/scenes/alife_demo.ges` | Ranger camp, protected shelter, patrol and supply |
-| 2 | `assets/scenes/alife_demo_market.ges` | Neutral trader, market and cargo handoff |
-| 3 | `assets/scenes/alife_demo_factory.ges` | Bandit territory, hazard and contested salvage |
+| Region | Scene | Center X | Test content |
+| --- | --- | ---: | --- |
+| 1 | assets/scenes/alife_demo.ges | 0 m | Ranger camp, supply depot, cover, work/rest areas |
+| 2 | assets/scenes/alife_demo_market.ges | 48 m | Neutral market, protected trader, trade and supplies |
+| 3 | assets/scenes/alife_demo_factory.ges | 96 m | Hostile factory, cover, hazards, contested territory |
 
-Assets include `assets/prefabs/alife_demo_{guard,bandit,trader}.gesp` and stable `.meta` UIDs.
+Each region has its own baked .genav, unique static entity IDs, physical ground slab, and color-coded portals. East gates are cyan, west gates amber. Green and blue pads indicate work and rest. The 8 persistent seed agents use colored physical cube proxies (rangers green, bandits red, trader yellow); additional NPCs can spawn through population rules. No NPC is duplicated in the static scene.
 
-**Play setup:** enable `project.alife.enabled` in the active `.gproj`, open the camp scene, and copy these four authored YAML files beside the active project file:
+The project automatically reads the four YAML definitions in this folder:
+- alife_world.yaml: roster, regions, directed portal routes, capacity, LOD and streaming bounds.
+- alife_cognition.yaml: work/rest goals, needs, Smart Terrain jobs and claims.
+- alife_strategic.yaml: factions, squads, trade, markets, caravans, populations, combat and world events.
+- alife_quests.yaml: hard protection of trader AgentId 105.
 
-- `alife_world.yaml`: persistent agent roster and bidirectional region portals.
-- `alife_cognition.yaml`: work/rest GOAP, needs, Smart Terrain claims.
-- `alife_strategic.yaml`: factions, offline combat, markets, caravans, populations, squads and hazards.
-- `alife_quests.yaml`: hard quest protection for trader AgentId 105.
+## Manual Play checklist
 
-The Editor A-Life panel is opt-in with the project setting. `.ges` stores authored UID references, not runtime instances. `.gesave` stores the persistent simulated world. The demo uses a procedural cube visual for each NPC; animation, detailed attacks and interactions depend on authored Behavior Graphs.
+1. Run run_editor.cmd, press Play. The active fly camera starts in the camp at [0,7,12]. WASD + mouse; move to market (+48 X) and factory (+96 X). The primary region stays pinned to preserve the observer camera; market/factory can unload.
+2. NPC promotion deliberately refuses to materialize in the observer's visible cone or within 15 m. Before entering a new region, fly to its north-side staging point [center X,7,25], look toward +Z (away from the NPCs), and allow the loader/LOD scheduler to work. Then turn back and approach. The automated test uses these same staging positions.
+3. In the A-Life editor panel, enable Validation / Simulation debugger and inspect agent IDs, LOD, location, health, goals, claims, market and event counts. Seed agents 102 and 104 have opposing multi-region destinations. Agent 105 is the protected trader. Agent 107 has loot inventory.
+4. Save in Play, continue, restore and compare tick, persistent agent count, region ownership, inventory and health. Return to the far west of the camp (X=-20 m) to observe unloading of regions 2 and 3.
+5. The scene uses a fly observer, not a fully authored player character or interactive combat animation. Detailed online action execution requires Behavior Graph authoring. Offline strategic simulation and World materialization are independent of those visuals.
 
-**Headless replay:** the same four definitions are read by:
+## Automated checks
+
+From the repository root, with Cargo on PATH:
 
 ```powershell
-cargo run --locked -p graphon_app --bin alife_headless -- --fixture examples/alife_demo --seed 42 --ticks 300 --roundtrip --csv artifacts/alife/fixture.csv
+cargo run --locked -p graphon_app --bin alife_scene_smoke -- --bake
+cargo run --locked -p graphon_app --bin alife_scene_smoke
 ```
 
-To compare deterministic replay, repeat the command using the same seed and verify the `fingerprint` output. This runner does not instantiate Play entities or run GPU rendering, physics, or animation. It is not a substitute for in-editor Play and region-streaming acceptance.
+The first command rebuilds the three navigation assets and verifies a cross-region transit lane. The second runs the actual CPU World in Play: initial materialization, automatic streaming, local online agents in every region, capture of .gesave, restore from disk, return and unload. It is not a GPU rendering or interactive UI test. The save artifact is written to logs/builds/alife_scene_smoke.gesave.
 
-**Region visits:** load camp, visit market, then factory, leave factory, inspect A-Life debugger's world events and agent state, return after many logical ticks. Observe spawn, supply, threats, Utility AI, worker claims, territory status and preserved quest actor. Online visuals are intentionally minimal.
+Separate logical replay:
 
-The `.meta` files carry stable UID and kind; the asset scanner fills optional source fingerprint fields. No existing project files or scenes are overwritten by this fixture.
+```powershell
+cargo run --locked -p graphon_app --bin alife_headless -- --fixture examples/alife_demo --seed 42 --ticks 300 --roundtrip --csv logs/builds/alife_fixture.csv
+```
+
+This headless runner does not instantiate Play entities or render/animate them. The real scene smoke above covers World ownership, physics-backed NPC materialization and streaming.
+## Validation record - 2026-12-11
+
+Debug editor build exited 0. Scene smoke exited 0: 8 initial agents, 3 initially online; 9 agents after population growth, online NPCs in all three regions, save/restore, both secondary regions unloaded on return. A repeated run recorded a transient UnsafePosition promotion rejection for travelling agent 102; the smoke does not assert that every promotion succeeds. Logical headless replay also exited 0. Graphical interaction, full online Behavior Graph combat and production performance have not been measured. Logs: logs/builds/alife_scene_smoke_verified.log, alife_scene_editor_build.log, alife_scene_headless.log.
